@@ -4297,3 +4297,55 @@ Not yet:
 
 Tests `00tslang_issue_222.ts` (all models), `00tslang_issue_222_any_symbol_key.ts` (gc, rc, none); default library
 `object_define_property_symbol_description.ts`, `object_create_null.ts`.
+
+223. -mm=own leftovers, and a spread bug of every model (2026-11-28). Fixed:
+- **`{ ...src, k: 3 }`** read src's `k` (1), in every model: a field named after a spread was a second field of that
+  name, and a read found the first. It writes over the spread's now, as in JavaScript (a field of another type too:
+  the later one's type is the field's). `{ k: 0, ...src }` was right already.
+- **-mm=own: a spread of a plain literal** (`{ ...{ s: "q" + i }, k: i }`) never gave the new string back (4M rounds
+  129 MB against rc's 33). Such a literal - plain fields, none named elsewhere in the outer one - is its fields.
+- **-mm=own: a cast of an `any` to a tuple holding no heap value** (`<{ code: number }>a`) copies the value out and
+  keeps nothing of the box. Two casts of one named `any` were "a value takes a second reference"; and a box holding
+  `{ code: 7 }` (an s32 field: one cast for each layout it may hold, 211) threw "the object's fields are not those of
+  type" - under own only the type's own layout was tried. A tuple with a string (or anything on the heap) stays as it
+  was: two casts of it are still the error.
+
+Checked and already fine (struck from the open list): an interface method backed by an object literal's function field
+(213), a tuple literal of a new string given to a keeping callee (`k.keepOne(["a" + i, i])`), a function that makes
+the object it writes (217) - each flat over 4M rounds.
+
+Not yet, design questions:
+- `c ? e : new B(1)` of a borrow `e` and a new value: own's merge rule (a merge of a borrow and an owned value). 221
+  left it out on purpose; counting the borrow (a reference of its own on its branch, as 219 does) would lift it.
+- `let x: C;` declared without a value, then assigned (`own_err_alias_read_stale`): own's rule is that such a local owns
+  nothing, so it can't be given a value; under rc it is a counted slot (a default value, RetainSlot/ReleaseSlot).
+  Making it one under own too, counted where the analysis fails (219), would lift it.
+- An optional interface field filled by an accessor stays a clear error in every model.
+- Found by the fuzzer (seed 932231, pre-existing): a program it makes fails to compile under -mm=gc, "EH pads can't
+  handle each other's exceptions" (an `assert` in a catch funclet whose catchswitch unwinds to another pad).
+
+Test `00tslang_issue_223.ts` (all models).
+
+224. -mm=own: 223's two design questions (2026-11-28, USER RULING: count, as 219, only where own's analysis fails).
+- **A borrow merged with a new value** (`const f = c ? e : new B(1)` of `const e = arr[0]`) was "'e' borrows 'arr[]'
+  and cannot be stored, returned or captured". rc's retain of the borrow on its way into the merge is kept (counted),
+  so the merge owns whichever value it holds and its release at the end gives it back, as under rc. A merge of
+  several borrows and a new value (`i == 0 ? e : (i == 1 ? new B() : g)`) too.
+- **`let x: C;` declared without a value**, then given one (`x = t`, `if (c) x = t; else x = new C()`, `x = arr[i]`),
+  was "'x' owns nothing under -mm=own ... so it cannot be given a new value here". It starts empty under own too, as
+  under rc, and owns what it is given; where own can't prove the move or the borrow it is counted with each value it
+  is given. A borrow given to it (`x = t` of `const t = h.c`, of a global, of a static field) keeps rc's retain right
+  before the store as the slot's own reference, so the overwrite of `h.c` no longer frees what `x` holds. Only a
+  `let` statement of a class: a local the compiler makes, a closure, a union and an array declared without a value
+  still own nothing, as before (programs own accepted are decided as they were). One declared in a catch or finally
+  clause still owns nothing (its release would be a call inside an exception funclet), and keeps that error.
+
+A `let` declared without a value inside a loop is empty again each round, as under rc: one read in a round that gave
+it no value reads null (JavaScript reads `undefined` and throws).
+
+Four `own_err_*` cases now compile and print what rc prints, renamed `own_counted_*` and run: `local_owns_nothing`
+(`own_counted_let_without_value`), `alias_read_stale`, `global_uninit_let` and `global_uninit_let_static` (the last
+two with the `let` out of the loop, the stale read they were about). The catch clause's error is
+`own_err_catch_let_without_value`.
+
+Test `00tslang_issue_224.ts` (all models); `own_counted_let_without_value`, `own_counted_merge_borrow_new`.

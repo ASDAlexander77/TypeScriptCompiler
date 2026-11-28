@@ -1,7 +1,8 @@
-// -mm=own rejects: `let l!: V` inside the static block's loop stores nothing, so the slot keeps
-// the value of the round before - the read of `K.w` stored in round 1 - and the later rounds read
-// it after `K.w = new V(i + 1)` freed that block. A declaration without an initializer gives a
-// holder no new value (spec 25).
+// Accepted under -mm=own since TSLANG 224 (USER RULING 11-28): a `let l!: V` declared without a value owns what it is
+// given, so `l = c` of a read of the static field 'K.w' takes a reference of its own (rc's retain before the store, kept), and
+// the rounds after read it after the overwrite freed the old value's other owner. It was an error: the slot owned
+// nothing, so it only borrowed the static field 'K.w', which the overwrite freed. (The `let` was in the loop then, read in a round
+// that gave it no value: under rc that reads null.)
 class V {
     a: number[] = [];
     constructor(public x: number) {
@@ -22,8 +23,8 @@ function churn() {
 class K {
     static w: V;
     static {
+        let l!: V;
         for (let i = 0; i < 4; i++) {
-            let l!: V;
             if (i > 1) {
                 print(l.x, l.a.length);
             }

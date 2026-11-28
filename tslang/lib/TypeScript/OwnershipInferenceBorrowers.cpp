@@ -495,6 +495,190 @@ namespace own_inference
         });
     }
 
+    // `const f = c ? e : new B(1)` of a borrow `e`: the dry run refuses rc's retain of it on its way into the merge (the
+    // branch that ends its block passes it on). USER RULING 2026-11-28: the borrow takes a reference of its own there -
+    // the real run keeps that retain as the merge's share (markMergeShares, isFreshMerge)
+    void OwnershipInferencePass::noteMergedBorrow(mlir::Operation *op)
+    {
+        if (!dryRun || !op)
+        {
+            return;
+        }
+
+        // ...and a borrow given to a `let` declared without a value (`let x: C; ... x = t` of `const t = h.c`): rc's
+        // retain right before the store is the slot's share, the slot counted (countUninitializedLets)
+        auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(op);
+        auto retainOp = mlir::dyn_cast<mlir_ts::RetainOp>(op);
+        if (retainOp)
+        {
+            storeOp = storeAfterRetain(retainOp);
+        }
+        else if (storeOp)
+        {
+            retainOp = retainBeforeStore(storeOp);
+        }
+
+        auto slot = storeOp ? storeOp.getReference().getDefiningOp<mlir_ts::VariableOp>() : mlir_ts::VariableOp();
+        if (retainOp && slot && slot.getInitializer() && slot.getInitializer().getDefiningOp<mlir_ts::DefaultOp>() &&
+            isOwningVariable(slot))
+        {
+            mergeShareRetains.insert(retainOp);
+            uninitializedLets.insert(slot);
+            return;
+        }
+
+        if (!retainOp)
+        {
+            return;
+        }
+
+        auto value = retainOp.getReference();
+        auto *terminator = retainOp->getBlock()->getTerminator();
+        auto branchOp = mlir::dyn_cast<mlir::BranchOpInterface>(terminator);
+        if (!branchOp || !mlir::isa<mlir::cf::BranchOp, mlir::cf::CondBranchOp>(terminator) ||
+            !llvm::is_contained(terminator->getOperands(), value))
+        {
+            return;
+        }
+
+        // only what is passed on to a block's argument, not a condition
+        for (auto &operand : terminator->getOpOperands())
+        {
+            if (operand.get() == value && !branchOp.getSuccessorBlockArgument(operand.getOperandNumber()))
+            {
+                return;
+            }
+        }
+
+        mergeShareRetains.insert(op);
+    }
+
+    void OwnershipInferencePass::markMergeShares()
+    {
+        // (counted for the lowering: one more owner in the header word, which the merge's release takes away)
+        auto unit = mlir::UnitAttr::get(&getContext());
+        for (auto *retain : mergeShareRetains)
+        {
+            retain->setAttr(OWN_MERGE_SHARE_ATTR_NAME, unit);
+            retain->setAttr(OWN_COUNTED_ATTR_NAME, unit);
+        }
+    }
+
+    // rc's store of a retained value: `ts.Retain(v)`, the old value's `ts.ReleaseSlot`, then `ts.Store(v, slot)`
+    mlir_ts::StoreOp OwnershipInferencePass::storeAfterRetain(mlir_ts::RetainOp retainOp)
+    {
+        for (auto *next = retainOp->getNextNode(); next; next = next->getNextNode())
+        {
+            if (auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(next))
+            {
+                return storeOp.getValue() == retainOp.getReference() ? storeOp : mlir_ts::StoreOp();
+            }
+
+            if (!mlir::isa<mlir_ts::ReleaseSlotOp>(next))
+            {
+                break;
+            }
+        }
+
+        return {};
+    }
+
+    mlir_ts::RetainOp OwnershipInferencePass::retainBeforeStore(mlir_ts::StoreOp storeOp)
+    {
+        for (auto *prev = storeOp->getPrevNode(); prev; prev = prev->getPrevNode())
+        {
+            if (auto retainOp = mlir::dyn_cast<mlir_ts::RetainOp>(prev))
+            {
+                return retainOp.getReference() == storeOp.getValue() ? retainOp : mlir_ts::RetainOp();
+            }
+
+            if (!mlir::isa<mlir_ts::ReleaseSlotOp>(prev))
+            {
+                break;
+            }
+        }
+
+        return {};
+    }
+
+    bool OwnershipInferencePass::isMergeShareUse(mlir::Operation *user, mlir::Value value)
+    {
+        if (mlir::isa<mlir_ts::RetainOp>(user))
+        {
+            return user->hasAttr(OWN_MERGE_SHARE_ATTR_NAME);
+        }
+
+        // the store of a share into its counted slot
+        if (auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(user); storeOp && storeOp.getValue() == value)
+        {
+            auto retainOp = retainBeforeStore(storeOp);
+            return retainOp && retainOp->hasAttr(OWN_MERGE_SHARE_ATTR_NAME);
+        }
+
+        return mlir::isa<mlir::cf::BranchOp, mlir::cf::CondBranchOp>(user) &&
+               llvm::any_of(value.getUsers(), [&](mlir::Operation *other) {
+                   return mlir::isa<mlir_ts::RetainOp>(other) && other->hasAttr(OWN_MERGE_SHARE_ATTR_NAME) &&
+                          other->getBlock() == user->getBlock();
+               });
+    }
+
+    // `let x: C;` assigned later: MLIRGen gives it rc's default value under -mm=own too; where the dry run cannot prove
+    // what it holds, it is a counted slot as under rc (USER RULING 2026-11-28)
+    void OwnershipInferencePass::noteUninitializedLet(mlir::Operation *op)
+    {
+        if (!dryRun || !op)
+        {
+            return;
+        }
+
+        auto varOp = mlir::dyn_cast<mlir_ts::VariableOp>(op);
+        if (auto retainSlotOp = mlir::dyn_cast<mlir_ts::RetainSlotOp>(op))
+        {
+            varOp = retainSlotOp.getSlot().getDefiningOp<mlir_ts::VariableOp>();
+        }
+        else if (auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(op))
+        {
+            varOp = storeOp.getReference().getDefiningOp<mlir_ts::VariableOp>();
+        }
+
+        if (varOp && varOp.getInitializer() && varOp.getInitializer().getDefiningOp<mlir_ts::DefaultOp>())
+        {
+            uninitializedLets.insert(varOp);
+        }
+    }
+
+    void OwnershipInferencePass::countUninitializedLets()
+    {
+        for (auto *candidate : uninitializedLets)
+        {
+            auto varOp = mlir::cast<mlir_ts::VariableOp>(candidate);
+            auto slot = varOp.getResult();
+            if (varOp.getCaptured().value_or(false) || isCellVariable(slot) || isHandle(slot) || countedValues.contains(slot))
+            {
+                continue;
+            }
+
+            llvm::SetVector<mlir::Value> group;
+            if (countedGroup(slot, group))
+            {
+                countedValues.insert(group.begin(), group.end());
+                continue;
+            }
+
+            // not counted: no share is kept for it, nothing would give it back (it stays the error it was)
+            for (auto *user : slot.getUsers())
+            {
+                auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(user);
+                auto retainOp = storeOp && storeOp.getReference() == slot ? retainBeforeStore(storeOp) : mlir_ts::RetainOp();
+                if (retainOp && retainOp->hasAttr(OWN_MERGE_SHARE_ATTR_NAME))
+                {
+                    retainOp->removeAttr(OWN_MERGE_SHARE_ATTR_NAME);
+                    retainOp->removeAttr(OWN_COUNTED_ATTR_NAME);
+                }
+            }
+        }
+    }
+
     void OwnershipInferencePass::classifyLocalBorrowingLets()
     {
         localBorrowingLets.clear();
@@ -1036,6 +1220,13 @@ namespace own_inference
                 }
 
                 uses.push_back({user, pending.kills, isCall(user) && isCalleeOperand(use)});
+                // a merge's share of the borrow (OWN_MERGE_SHARE_ATTR_NAME): rc's retain of it, used while it is borrowed,
+                // and the branch that hands the share on, after which the merge holds a reference of its own
+                if (isMergeShareUse(user, pending.value))
+                {
+                    continue;
+                }
+
                 // a move out of a record's field, its retain and its taker, which checkPlaceRead
                 // decides (spec 48): a use of the borrow until it is taken
                 if (takenOps.contains(user))

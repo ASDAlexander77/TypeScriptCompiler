@@ -189,7 +189,8 @@ namespace own_inference
             auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(op);
             auto varOp = mlir::dyn_cast<mlir_ts::VariableOp>(op);
             auto value = storeOp ? storeOp.getValue() : varOp ? varOp.getInitializer() : mlir::Value();
-            if (!value || !mayPointInto(value))
+            // (a store of a share of its own into a counted slot holds no borrow: noteMergedBorrow)
+            if (!value || !mayPointInto(value) || isMergeShareUse(op, value))
             {
                 continue;
             }
@@ -207,6 +208,8 @@ namespace own_inference
                 return;
             }
 
+            // (a share of it for a merge or a `let` declared without a value, where the dry run fails: noteMergedBorrow)
+            noteMergedBorrow(keptAt ? keptAt : kept);
             if (reporting())
             {
                 auto *at = keptAt ? keptAt : kept;
@@ -257,6 +260,16 @@ namespace own_inference
             {
                 if (use.op != end && reachableAfter(end, use.op, use.kills))
                 {
+                    // a `let` declared without a value given the borrow (`l = c`): a share of its own, where the dry run
+                    // fails (noteMergedBorrow) - then the slot's uses are its own, not the global's
+                    for (auto &other : uses)
+                    {
+                        if (mlir::isa<mlir_ts::StoreOp>(other.op))
+                        {
+                            noteMergedBorrow(other.op);
+                        }
+                    }
+
                     reportBorrowOutlives(use.op, end, ownerName(read.getResult()), global);
                     return;
                 }

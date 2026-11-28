@@ -2961,8 +2961,17 @@ class MLIRGenImpl
         // -mm=rc: `let failure: any;` of a heap type starts empty, so that it owns what it is given like any other
         // local (takeOwnershipOfLocal). With no initializer it borrowed: `failure = e` in a catch clause took no
         // reference, the clause gave the caught value back, and `throw failure` after it threw freed memory.
-        // Not a catch clause's variable, which the landing pad writes.
-        if (!variableDeclarationInfo.initial && compileOptions.memoryModel == MemoryModelRC && !variableDeclarationInfo.isConst &&
+        // Not a catch clause's variable, which the landing pad writes. -mm=own too (USER RULING 2026-11-28): `let x: C;`
+        // then `x = t` was "'x' owns nothing"; it is an owning local of a value it is given, counted where own's
+        // analysis can't prove the move or the borrow (OwnershipInferencePass::countUninitializedLets). Under own only a
+        // `let` statement's, of a class (genContext.declaringLetWithoutValue): a local the compiler makes, a closure, a
+        // union or an array keep owning nothing, as programs own accepted were decided; nor one in a catch or finally
+        // clause, which owns nothing there (takeOwnershipOfLocal) and keeps own's error for that.
+        if (!variableDeclarationInfo.initial
+            && (compileOptions.memoryModel == MemoryModelRC ||
+                (compileOptions.memoryModel == MemoryModelOwn && genContext.declaringLetWithoutValue &&
+                 isa<mlir_ts::ClassType>(type) && !blockIsInsideCatchOrFinally()))
+            && !variableDeclarationInfo.isConst &&
             !variableDeclarationInfo.isGlobal && !genContext.declaringCatchVariable && genContext.ownedVars != nullptr &&
             !isa<mlir_ts::OptionalType>(type) && mth.ownsHeapMemory(location, mth.wideStorageType(type)))
         {
@@ -17733,6 +17742,29 @@ class MLIRGenImpl
             }
 
             type = receiverElementType;
+        }
+
+        // `{ ...src, k: 3 }`: a field named again writes over the one before (a spread's, or an earlier spread's), as in
+        // JavaScript. It was a second field of that name, and a read found the first (`k` was src's). Not one of
+        // the literal's methods, which are kept by their index
+        auto isMethodIndex = [&](size_t index) {
+            return llvm::is_contained(oli.methodInfos, index)
+                   || llvm::any_of(oli.methodInfosWithCaptures, [&](auto &info) { return std::get<1>(info) == index; });
+        };
+        for (auto index = 0u; fieldId && index < oli.fieldInfos.size(); index++)
+        {
+            if (oli.fieldInfos[index].id == fieldId && !isMethodIndex(index))
+            {
+                oli.values[index] = value;
+                oli.fieldInfos[index].type = type;
+                llvm::erase_if(oli.fieldsToSet, [&](auto &fieldToSet) { return fieldToSet.first == fieldId; });
+                if (!isConstValue)
+                {
+                    oli.fieldsToSet.push_back({fieldId, itemValue});
+                }
+
+                return mlir::success();
+            }
         }
 
         oli.values.push_back(value);

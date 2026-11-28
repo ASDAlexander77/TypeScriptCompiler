@@ -1420,6 +1420,17 @@ namespace mlirgen
             return mlirGen(item, varClass, localGenContext);
         }
 
+        // -mm=own: `let x: C;` written as a statement, with no value (not a local the compiler makes, nor one a
+        // destructuring or a loop's head declares)
+        if (compileOptions.memoryModel == MemoryModelOwn && !genContext.declaringLetWithoutValue && !item->initializer &&
+            item->type && varClass.type == VariableType::Let && item->name == SyntaxKind::Identifier && item->parent &&
+            item->parent->parent && item->parent->parent == SyntaxKind::VariableStatement)
+        {
+            GenContext localGenContext(genContext);
+            localGenContext.declaringLetWithoutValue = true;
+            return mlirGen(item, varClass, localGenContext);
+        }
+
         auto location = loc(item);
 
         // `declare var { a, b: c } : Foo;`: an ambient pattern has no value to take apart; it declares each name, of

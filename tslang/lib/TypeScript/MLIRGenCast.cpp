@@ -5811,7 +5811,10 @@ namespace mlirgen
 
         // (not under -mm=own: each layout is a cast of the `any` of its own, and -mm=own takes a named `any` cast to a
         // tuple more than once for a second reference of its box - `const c = <T>a; const d = <T>a` is refused as well)
-        if (numberFields.empty() || numberFields.size() > 3 || compileOptions.memoryModel == MemoryModelOwn)
+        // A tuple that holds nothing on the heap (numbers, booleans) is read out of the box as a value, under -mm=own too:
+        // no reference of it is taken)
+        if (numberFields.empty() || numberFields.size() > 3
+            || (compileOptions.memoryModel == MemoryModelOwn && mth.ownsHeapMemory(location, type)))
         {
             return castAnyToTuple(location, type, value, genContext);
         }

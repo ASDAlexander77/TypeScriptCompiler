@@ -1,6 +1,7 @@
-// -mm=own, phase 3 rejects: `x` owns nothing and keeps the first iteration's `h.c`; the next
-// iteration reads `h.c` again, but `x` was not assigned on that path, so it still names the value
-// the overwrite destroyed.
+// Accepted under -mm=own since TSLANG 224 (USER RULING 11-28): `let x: C;` declared without a value owns what it is
+// given, so `x = t` of a read of `h.c` takes a reference of its own (rc's retain before the store, kept), and the
+// later rounds read it after `h.c = new C(...)` freed the field's. It was an error: `x` owned nothing and borrowed
+// `h.c`, which the overwrite destroyed.
 class C {
     v: number[] = [];
     constructor(public x: number) {}
