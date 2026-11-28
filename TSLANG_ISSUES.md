@@ -4349,3 +4349,39 @@ two with the `let` out of the loop, the stale read they were about). The catch c
 `own_err_catch_let_without_value`.
 
 Test `00tslang_issue_224.ts` (all models); `own_counted_let_without_value`, `own_counted_merge_borrow_new`.
+
+225. Hardening pass (2026-11-28): the memory-model fuzzer's open findings, and the Debug compiler.
+- **Fuzzer findings R1-R10, A1, G1, O4 re-checked** with a repro for each (R9 has none recorded: not re-checked). gc and
+  rc print the right values for all of them (fixed in #649-#663). Under -mm=own none miscompiles; R8 (`f(n, n.items[0])`,
+  `f` overwrites the element), R10 (`f(GA[0])`, `f` assigns `GA[0]`), A1 and O4 (a parameter assigned in the callee)
+  stay refused under plain own (USER RULING 11-28: counting a call's argument or a reassigned parameter is the flag's,
+  not plain own's); --own-fallback=count compiles R8, R10 and O4 with the right output (A1 is refused there too).
+- **R1, -mm=own: a local holding a global's value, used after the global is given another one** (`const n = G; G =
+  mk(); print(n.x)`, `let m = G; reset(); print(m.x)`, `let m = G; reset(); m = G`) was "'n' borrows 'G' but is used
+  here after 'G' is released or overwritten" or "the value read from 'G' is kept where its end at an assignment of 'G'
+  cannot be checked". The local takes a reference of its own where the dry run fails (USER RULING 11-27, TSLANG
+  219/221): the global read's report site asks for it as a place read's does, a `let` declared from a global's read
+  can be counted (bornRoot), and a counted local or folded read is the local's own, not the global's, in the repair.
+  Six `own_err_global_*` cases now print what rc prints, renamed `own_counted_*` (`global_const_store`, `_script`,
+  `_static`, `global_read_callee_assigns`, `_transitive`, `global_let_call`). Still refused: a function returning the
+  global's old value after assigning it (`const old = G; G = mk(); return old`).
+- **Debug compiler: `<f32>"2.5"`, `<bigint>"7"` asserted** ("cast<Ty>() argument of incompatible type"): the cast made
+  `ts.parseFloat` with an `f32` result and `ts.parseInt` with a bigint one, which the ops' result types did not allow;
+  the lowerings already convert to any width. The result types are any type now (00throw_f32, 00cast_to_f32,
+  00parse_number_range, 00throw_bool_bigint).
+- **Debug compiler crashed on every program** in the translation to LLVM IR (a block pointer read a byte off in
+  IRBuilder::CreateRet). Not the compiler's code: the 11-13 source crashes the same way. The Debug LLVM was built with
+  MSVC 14.51 and tslang with 14.52 after the 11-25 Visual Studio update; the Debug LLVM is rebuilt with 14.52.
+- Flaky tests: `check_declarations` was made deterministic in #810 (union members by printed text); the async-pool
+  "flake" was an exit deadlock, fixed in #826; `for-await`/`for-await-yield` passed 25 repeats each locally (not
+  reproduced, not shown fixed). `(() => T) | null` fields work since 00function_or_null (11-13).
+
+- **--own-fallback=count: an object a constructor keeps, given to a second constructor that keeps it** (native_ts_graphics
+  streamline_demo.ts: `const uiData = new UIData(); const demo = new StreamlineDemo(app, uiData); ... new
+  UserInterface(uiData, ...)`) stayed "a value that borrows 'demo.ui' cannot be stored, returned or captured" with the
+  flag. After the first constructor the signature pass reads `demo.ui` in place of `uiData` (TSLANG 53), and the
+  count's group refused that read: fieldReadPartner, which pairs such a read with the value it stands for, knew only
+  `h.node = n` before it, not a constructor that keeps the value. It now takes the constructor's kept argument of the
+  field's type (one only), so the object is counted with both owners, as rc counts it.
+
+Tests `own_counted_global_read_overwritten`, `own_fallback_constructor_kept_second_owner`.
