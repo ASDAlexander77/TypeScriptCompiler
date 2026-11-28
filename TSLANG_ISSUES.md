@@ -4321,5 +4321,7 @@ Not yet, design questions:
   nothing, so it can't be given a value; under rc it is a counted slot (a default value, RetainSlot/ReleaseSlot).
   Making it one under own too, counted where the analysis fails (219), would lift it.
 - An optional interface field filled by an accessor stays a clear error in every model.
+- Found by the fuzzer (seed 932231, pre-existing): a program it makes fails to compile under -mm=gc, "EH pads can't
+  handle each other's exceptions" (an `assert` in a catch funclet whose catchswitch unwinds to another pad).
 
 Test `00tslang_issue_223.ts` (all models).
