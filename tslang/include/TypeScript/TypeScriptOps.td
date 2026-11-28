@@ -446,7 +446,8 @@ def TypeScript_ParseIntOp : TypeScript_Op<"parseInt"> {
   }];
 
   let arguments = (ins TypeScript_String:$arg, Optional<I32>:$base);
-  let results = (outs AnyInteger:$res);
+  // an integer of any width, or a type lowered to one (`<bigint>"7"`): the lowering saturates at its range
+  let results = (outs AnyType:$res);
 }
 
 def TypeScript_ParseFloatOp : TypeScript_Op<"parseFloat"> {
@@ -462,7 +463,8 @@ def TypeScript_ParseFloatOp : TypeScript_Op<"parseFloat"> {
   }];
 
   let arguments = (ins TypeScript_String:$arg);
-  let results = (outs TypeScript_Number:$res);
+  // a number, or a float of another width (`<f32>"2.5"`): the lowering converts strtod's double to it
+  let results = (outs AnyType:$res);
 }
 
 def TypeScript_IsNaNOp : TypeScript_Op<"isNaN"> {
