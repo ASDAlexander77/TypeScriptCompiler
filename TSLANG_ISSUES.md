@@ -4297,3 +4297,29 @@ Not yet:
 
 Tests `00tslang_issue_222.ts` (all models), `00tslang_issue_222_any_symbol_key.ts` (gc, rc, none); default library
 `object_define_property_symbol_description.ts`, `object_create_null.ts`.
+
+223. -mm=own leftovers, and a spread bug of every model (2026-11-28). Fixed:
+- **`{ ...src, k: 3 }`** read src's `k` (1), in every model: a field named after a spread was a second field of that
+  name, and a read found the first. It writes over the spread's now, as in JavaScript (a field of another type too:
+  the later one's type is the field's). `{ k: 0, ...src }` was right already.
+- **-mm=own: a spread of a plain literal** (`{ ...{ s: "q" + i }, k: i }`) never gave the new string back (4M rounds
+  129 MB against rc's 33). Such a literal - plain fields, none named elsewhere in the outer one - is its fields.
+- **-mm=own: a cast of an `any` to a tuple holding no heap value** (`<{ code: number }>a`) copies the value out and
+  keeps nothing of the box. Two casts of one named `any` were "a value takes a second reference"; and a box holding
+  `{ code: 7 }` (an s32 field: one cast for each layout it may hold, 211) threw "the object's fields are not those of
+  type" - under own only the type's own layout was tried. A tuple with a string (or anything on the heap) stays as it
+  was: two casts of it are still the error.
+
+Checked and already fine (struck from the open list): an interface method backed by an object literal's function field
+(213), a tuple literal of a new string given to a keeping callee (`k.keepOne(["a" + i, i])`), a function that makes
+the object it writes (217) - each flat over 4M rounds.
+
+Not yet, design questions:
+- `c ? e : new B(1)` of a borrow `e` and a new value: own's merge rule (a merge of a borrow and an owned value). 221
+  left it out on purpose; counting the borrow (a reference of its own on its branch, as 219 does) would lift it.
+- `let x: C;` declared without a value, then assigned (`own_err_alias_read_stale`): own's rule is that such a local owns
+  nothing, so it can't be given a value; under rc it is a counted slot (a default value, RetainSlot/ReleaseSlot).
+  Making it one under own too, counted where the analysis fails (219), would lift it.
+- An optional interface field filled by an accessor stays a clear error in every model.
+
+Test `00tslang_issue_223.ts` (all models).
