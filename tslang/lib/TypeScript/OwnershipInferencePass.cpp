@@ -1152,6 +1152,12 @@ namespace own_inference
 
         for (auto read : ops.globalReads)
         {
+            // (a `const` folded into a global's read, counted by the repair: countLetsUsedAfterCalls)
+            if (!dryRun && countedValues.contains(countedUnitOf(read.getResult())))
+            {
+                continue;
+            }
+
             SubjectScope subject(*this, read.getResult());
             checkGlobalRead(read);
         }
@@ -1918,7 +1924,9 @@ namespace own_inference
                 return isFresh(root);
             }
 
-            return mlir::isa<mlir_ts::LoadOp>(rootDef) && placeReadOf(root) == rootDef;
+            // (a mortal global's read, as a place's: rc retains it for the local it declares - TSLANG 225)
+            auto loadOp = mlir::dyn_cast<mlir_ts::LoadOp>(rootDef);
+            return loadOp && (placeReadOf(root) == rootDef || isGlobalRead(loadOp));
         };
 
         // A read of a place kept as a borrow past its retains. rc reads a place where it takes it, but
@@ -2055,6 +2063,38 @@ namespace own_inference
             if (mlir::isa<mlir_ts::PropertyRefOp, mlir_ts::CastOp, mlir_ts::ConstantOp>(op) || variableRead)
             {
                 continue;
+            }
+
+            // `const d = new Demo(ui); ...ui...` as the signature pass leaves it (TSLANG 53): the constructor that
+            // keeps a parameter in that field, then right after it the read of the field that later uses of `ui`
+            // read. The kept argument of the field's type is the value the read stands for (one of them only)
+            if (auto callOp = mlir::dyn_cast<mlir_ts::SymbolCallInternalOp>(op);
+                callOp && callOp.getCallee().ends_with(".constructor"))
+            {
+                auto args = callArgs(op);
+                if (args.empty() || !sameObject(args.front(), refOp.getObjectRef()))
+                {
+                    return {};
+                }
+
+                mlir::Value kept;
+                for (auto index : ownedParams(op))
+                {
+                    if (index <= 0 || static_cast<size_t>(index) >= args.size() || args[index].getType() != loadOp.getType())
+                    {
+                        continue;
+                    }
+
+                    if (kept)
+                    {
+                        return {};
+                    }
+
+                    kept = args[index];
+                }
+
+                auto stored = kept ? countedUnitOf(kept) : mlir::Value();
+                return !stored || stored.getDefiningOp<mlir_ts::LoadOp>() ? mlir::Value() : stored;
             }
 
             auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(op);

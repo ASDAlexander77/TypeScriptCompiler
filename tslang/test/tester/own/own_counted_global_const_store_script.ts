@@ -1,4 +1,5 @@
-// -mm=own rejects: `c` names the read of `K.w` itself, a borrow of the block the static owns. The
+// Accepted under -mm=own since TSLANG 225 (USER RULING 11-27, TSLANG 219/221): the local takes a reference of its
+// own where own cannot prove the borrow. It was refused because `c` names the read of `K.w` itself, a borrow of the block the static owns. The
 // top-level loop gives `K.w` a new value before `c` is read, which frees that block.
 class V {
     a: number[] = [];

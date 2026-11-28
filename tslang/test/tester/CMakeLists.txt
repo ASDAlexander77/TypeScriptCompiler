@@ -6943,7 +6943,7 @@ foreach(fallback_test own_fallback_second_owner own_fallback_move_overwrite own_
                       own_fallback_keeper own_fallback_fuzz_1122184 own_fallback_fuzz_1122290
                       own_fallback_fuzz_1122304 own_fallback_let_from_counted_local own_fallback_array_counted
                       own_fallback_literal_temp_counted own_fallback_literal_temp_mixed_counted
-                      own_fallback_literal_temp_repeated)
+                      own_fallback_literal_temp_repeated own_fallback_constructor_kept_second_owner)
     add_test(NAME test-own-fallback-run-${fallback_test}
              COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang> -DMODE=RUN
                      "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/own/${fallback_test}.ts"
@@ -6965,7 +6965,8 @@ add_test(NAME test-own-fallback-ir-own_fallback_not_promoted
          COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang> -DMODE=IR -DCOUNTED=1 -DHEAP_AT=11:13
                  "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_not_promoted.ts"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/own-fallback.cmake")
-foreach(fallback_test own_fallback_move_overwrite own_fallback_unwind own_fallback_unwind_kept_param)
+foreach(fallback_test own_fallback_move_overwrite own_fallback_unwind own_fallback_unwind_kept_param
+                      own_fallback_constructor_kept_second_owner)
     add_test(NAME test-own-fallback-run-exe-${fallback_test}
              COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang> -DMODE=RUN -DEXE=1
                      "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib" "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/own/${fallback_test}.ts"
@@ -7587,9 +7588,6 @@ set(own_error_cases
     "own_err_immortal_region_call|:10:11: error: the initializer of global 'c' holds the result of 'id', which borrows its argument"
     "own_err_global_loop_store_static|:18:5: error: '[^']*' borrows the global 'K[.]w' and cannot be stored, returned or captured"
     "own_err_global_loop_store_script|:16:5: error: '[^']*' borrows the global 'K[.]w' and cannot be stored, returned or captured"
-    "own_err_global_const_store_static|:21:28: error: '[^']*' borrows 'K[.]w' but is used here after 'K[.]w' is released or overwritten"
-    "own_err_global_const_store_script|:21:20: error: '[^']*' borrows 'K[.]w' but is used here after 'K[.]w' is released or overwritten"
-    "own_err_global_const_store|:19:16: error: '[^']*' borrows 'G' but is used here after 'G' is released or overwritten"
     "own_err_global_record_static|:30:23: error: '[^']*' borrows 'K[.]w' but is used here after 'K[.]w' is released or overwritten"
     "own_err_global_record|:26:11: error: a value that borrows 'G' is used here after 'G' is released or overwritten"
     "own_err_global_let_holder_static|:30:28: error: a value that borrows 'K[.]w' is used here after 'K[.]w' is released or overwritten"
@@ -7600,8 +7598,6 @@ set(own_error_cases
     "own_err_global_argument_assigned|:19:5: error: a value read out of the global 'G' is lent to a call that may release or overwrite it"
     "own_err_global_method_assigns|:15:11: error: a value read out of the global 'G' is lent to a call that may release or overwrite it"
     "own_err_global_argument_transitive|:23:5: error: a value read out of the global 'G' is lent to a call that may release or overwrite it"
-    "own_err_global_read_callee_assigns|borrows 'G' but is used here after 'G' is released or overwritten"
-    "own_err_global_read_callee_assigns_transitive|borrows 'G' but is used here after 'G' is released or overwritten"
     "own_err_argument_assigned|is lent to 'g', but is given a new value before the call takes it"
     "own_err_argument_assigned_conditional|is lent to 'g', but is given a new value before the call takes it"
     "own_err_argument_assigned_closure|is lent to 'g', but is given a new value before the call takes it"
@@ -7610,7 +7606,6 @@ set(own_error_cases
     "own_err_global_argument_field_let|:21:5: error: a value read out of the global 'G' is lent to a call that may release or overwrite it"
     "own_err_global_kept_field|:25:5: error: the value read from 'g' is kept where its end at an assignment of 'g' cannot be checked"
     "own_err_global_argument_indirect|:20:11: error: a value read out of the global 'G' is lent to a call that may release or overwrite it"
-    "own_err_global_let_call|borrows the global 'names', but -mm=own cannot prove the global keeps its value"
     "own_err_global_from_global|:8:5: error: the initializer of global 'k' reads a value another owner keeps"
     "own_err_global_from_field|:12:7: error: the initializer of global 'k' reads a value another owner keeps"
     "own_err_global_kept_typeof|:15:9: error: the value read from 'M[.]w' is kept where its end at an assignment of 'M[.]w' cannot be checked"
@@ -7947,6 +7942,13 @@ set(own_counted_cases
     "own_counted_global_uninit_let|1 64[\r\n]+1 64[\r\n]+4[\r\n]+done[.]"
     "own_counted_global_uninit_let_static|1 64[\r\n]+1 64[\r\n]+4[\r\n]+done[.]"
     "own_counted_merge_borrow_new|a0 n1 a0 n3 [\r\n]+a0[\r\n]+m1[\r\n]+a1[\r\n]+a1 a1 2"
+    "own_counted_global_read_overwritten|g1 g2[\r\n]+g2 r3[\r\n]+r3[\r\n]+r3 l0 l1  l2[\r\n]+r5 r5[\r\n]+done[.]"
+    "own_counted_global_const_store_static|1 64[\r\n]+2 64[\r\n]+3 64[\r\n]+4 64[\r\n]+5[\r\n]+done[.]"
+    "own_counted_global_const_store_script|1 64[\r\n]+2 64[\r\n]+3 64[\r\n]+4 64[\r\n]+5[\r\n]+done[.]"
+    "own_counted_global_const_store|0 64[\r\n]+1 64[\r\n]+2 64[\r\n]+3 64[\r\n]+4 64[\r\n]+5[\r\n]+done[.]"
+    "own_counted_global_read_callee_assigns|^0[\r\n]*$"
+    "own_counted_global_read_callee_assigns_transitive|^0[\r\n]*$"
+    "own_counted_global_let_call|^2[\r\n]*$"
 )
 foreach(own_counted_case ${own_counted_cases})
     string(FIND "${own_counted_case}" "|" own_counted_sep)

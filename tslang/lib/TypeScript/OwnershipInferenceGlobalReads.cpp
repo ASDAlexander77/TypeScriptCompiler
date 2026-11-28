@@ -88,6 +88,8 @@ namespace own_inference
         auto global = read.getReference().getDefiningOp<mlir_ts::AddressOfOp>().getGlobalName();
         llvm::SmallVector<BorrowUse> uses;
         llvm::StringSet<> followed;
+        // the locals that hold the read itself (`const n = G`), for a reference of their own
+        llvm::SmallVector<mlir_ts::VariableOp> holderLets;
         mlir::Operation *keptAt = nullptr;
         // rc's temporary release of a call's result that borrows an argument goes with that result
         // (walkBorrowed's `keeping`); the owner checks decide it
@@ -112,6 +114,11 @@ namespace own_inference
             if (!followed.insert(keyOut.str()).second)
             {
                 return true;
+            }
+
+            if (holder.path.empty())
+            {
+                holderLets.push_back(holder.local);
             }
 
             auto localKills = holderRenewals(holder);
@@ -176,6 +183,12 @@ namespace own_inference
             }
 
             auto holder = borrowHolderOf(user);
+            // (a local counted by the repair holds a reference of its own, not the global's: countLetsUsedAfterCalls)
+            if (holder && holder->path.empty() && countedValues.contains(holder->local.getResult()))
+            {
+                return true;
+            }
+
             return holder && followHolder(*holder);
         };
 
@@ -210,6 +223,24 @@ namespace own_inference
 
             // (a share of it for a merge or a `let` declared without a value, where the dry run fails: noteMergedBorrow)
             noteMergedBorrow(keptAt ? keptAt : kept);
+            // a `let` given the read again (`let m = G; reset(); m = G`): counted with each value it is given, where the
+            // dry run fails (countedGroup - USER RULING 11-27, TSLANG 221)
+            if (dryRun)
+            {
+                auto *at = keptAt ? keptAt : kept;
+                // (rc's retain for the store: the store's slot)
+                if (auto retainOp = mlir::dyn_cast<mlir_ts::RetainOp>(at))
+                {
+                    auto storeOp = storeAfterRetain(retainOp);
+                    at = storeOp ? storeOp.getOperation() : at;
+                }
+
+                if (auto holder = borrowHolderOf(at); holder && holder->path.empty() && isOwningVariable(holder->local))
+                {
+                    letsUsedAfterCalls.insert(holder->local.getOperation());
+                }
+            }
+
             if (reporting())
             {
                 auto *at = keptAt ? keptAt : kept;
@@ -267,6 +298,22 @@ namespace own_inference
                         if (mlir::isa<mlir_ts::StoreOp>(other.op))
                         {
                             noteMergedBorrow(other.op);
+                        }
+                    }
+
+                    // a local holding the read, used after the global is given another value (`const n = G; G = mk();
+                    // print(n.x)`): the local takes a reference of its own where the dry run fails (USER RULING 11-27,
+                    // TSLANG 219/221, as PlaceReads' `outlives` asks for a place's read)
+                    if (dryRun)
+                    {
+                        for (auto holderLet : holderLets)
+                        {
+                            letsUsedAfterCalls.insert(holderLet.getOperation());
+                        }
+
+                        if (holderLets.empty() && read->hasAttr(OWNED_RESULT_NAMED_ATTR_NAME))
+                        {
+                            letsUsedAfterCalls.insert(read.getOperation());
                         }
                     }
 
