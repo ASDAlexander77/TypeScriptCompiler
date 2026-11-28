@@ -4325,3 +4325,27 @@ Not yet, design questions:
   handle each other's exceptions" (an `assert` in a catch funclet whose catchswitch unwinds to another pad).
 
 Test `00tslang_issue_223.ts` (all models).
+
+224. -mm=own: 223's two design questions (2026-11-28, USER RULING: count, as 219, only where own's analysis fails).
+- **A borrow merged with a new value** (`const f = c ? e : new B(1)` of `const e = arr[0]`) was "'e' borrows 'arr[]'
+  and cannot be stored, returned or captured". rc's retain of the borrow on its way into the merge is kept (counted),
+  so the merge owns whichever value it holds and its release at the end gives it back, as under rc. A merge of
+  several borrows and a new value (`i == 0 ? e : (i == 1 ? new B() : g)`) too.
+- **`let x: C;` declared without a value**, then given one (`x = t`, `if (c) x = t; else x = new C()`, `x = arr[i]`),
+  was "'x' owns nothing under -mm=own ... so it cannot be given a new value here". It starts empty under own too, as
+  under rc, and owns what it is given; where own can't prove the move or the borrow it is counted with each value it
+  is given. A borrow given to it (`x = t` of `const t = h.c`, of a global, of a static field) keeps rc's retain right
+  before the store as the slot's own reference, so the overwrite of `h.c` no longer frees what `x` holds. Only a
+  `let` statement of a class: a local the compiler makes, a closure, a union and an array declared without a value
+  still own nothing, as before (programs own accepted are decided as they were). One declared in a catch or finally
+  clause still owns nothing (its release would be a call inside an exception funclet), and keeps that error.
+
+A `let` declared without a value inside a loop is empty again each round, as under rc: one read in a round that gave
+it no value reads null (JavaScript reads `undefined` and throws).
+
+Four `own_err_*` cases now compile and print what rc prints, renamed `own_counted_*` and run: `local_owns_nothing`
+(`own_counted_let_without_value`), `alias_read_stale`, `global_uninit_let` and `global_uninit_let_static` (the last
+two with the `let` out of the loop, the stale read they were about). The catch clause's error is
+`own_err_catch_let_without_value`.
+
+Test `00tslang_issue_224.ts` (all models); `own_counted_let_without_value`, `own_counted_merge_borrow_new`.

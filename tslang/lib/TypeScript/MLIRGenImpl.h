@@ -2961,8 +2961,17 @@ class MLIRGenImpl
         // -mm=rc: `let failure: any;` of a heap type starts empty, so that it owns what it is given like any other
         // local (takeOwnershipOfLocal). With no initializer it borrowed: `failure = e` in a catch clause took no
         // reference, the clause gave the caught value back, and `throw failure` after it threw freed memory.
-        // Not a catch clause's variable, which the landing pad writes.
-        if (!variableDeclarationInfo.initial && compileOptions.memoryModel == MemoryModelRC && !variableDeclarationInfo.isConst &&
+        // Not a catch clause's variable, which the landing pad writes. -mm=own too (USER RULING 2026-11-28): `let x: C;`
+        // then `x = t` was "'x' owns nothing"; it is an owning local of a value it is given, counted where own's
+        // analysis can't prove the move or the borrow (OwnershipInferencePass::countUninitializedLets). Under own only a
+        // `let` statement's, of a class (genContext.declaringLetWithoutValue): a local the compiler makes, a closure, a
+        // union or an array keep owning nothing, as programs own accepted were decided; nor one in a catch or finally
+        // clause, which owns nothing there (takeOwnershipOfLocal) and keeps own's error for that.
+        if (!variableDeclarationInfo.initial
+            && (compileOptions.memoryModel == MemoryModelRC ||
+                (compileOptions.memoryModel == MemoryModelOwn && genContext.declaringLetWithoutValue &&
+                 isa<mlir_ts::ClassType>(type) && !blockIsInsideCatchOrFinally()))
+            && !variableDeclarationInfo.isConst &&
             !variableDeclarationInfo.isGlobal && !genContext.declaringCatchVariable && genContext.ownedVars != nullptr &&
             !isa<mlir_ts::OptionalType>(type) && mth.ownsHeapMemory(location, mth.wideStorageType(type)))
         {

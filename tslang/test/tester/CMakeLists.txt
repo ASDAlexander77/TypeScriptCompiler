@@ -2672,6 +2672,12 @@ foreach(issue223_mm gc rc none own)
     tslang_add_test(NAME test-jit-00tslang_issue_223-${issue223_mm} COMMAND test-runner -jit -mm=${issue223_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00tslang_issue_223.ts")
     tslang_add_test(NAME test-compile-00tslang_issue_223-${issue223_mm} COMMAND test-runner -mm=${issue223_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00tslang_issue_223.ts")
 endforeach()
+# TSLANG 224: -mm=own, a borrow merged with a new value (`c ? e : new B(1)`) and a `let` declared without a value are
+# counted where own's analysis fails (USER RULING 11-28)
+foreach(issue224_mm gc rc none own)
+    tslang_add_test(NAME test-jit-00tslang_issue_224-${issue224_mm} COMMAND test-runner -jit -mm=${issue224_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00tslang_issue_224.ts")
+    tslang_add_test(NAME test-compile-00tslang_issue_224-${issue224_mm} COMMAND test-runner -mm=${issue224_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00tslang_issue_224.ts")
+endforeach()
 # ...and what was refused for it, accepted since TSLANG 219 (USER RULING 11-27): an argument and a borrow neither of
 # which this function owns (two parameters, `this` and a parameter), the array a loop reads emptied by the call, a
 # field given a value it does not make - the borrowing local takes a reference of its own
@@ -7531,7 +7537,6 @@ set(own_error_cases
     "own_err_union_moved|:10:11: error: a value that borrows 'h[.]c' is used here after it may be released or overwritten"
     "own_err_merge_read_overwritten|:28:5: error: a value that borrows 'n[.]c' is used here after it may be released or overwritten"
     "own_err_alias_read_popped|:28:9: error: a value that borrows an element is used here after it may be released or overwritten"
-    "own_err_alias_read_stale|:31:19: error: 't' borrows 'h[.]c' but is used here after it may be released or overwritten"
     "own_err_container_read_stored|:27:5: error: a value that borrows 'h[.]c' cannot be stored, returned or captured"
     "own_err_field_let_assigned|:12:5: error: 'a' borrows 'h[.]a' and cannot be assigned. -mm=own cannot prove that yet"
     "own_err_call_given_borrow|:21:5: error: a value that borrows 'g[.]c' is used here after it may be released or overwritten"
@@ -7549,7 +7554,7 @@ set(own_error_cases
     "own_err_param_kept_not_owned|is given to 'keep', which keeps it, but -mm=own cannot move it here"
     "own_err_mixed_return|:13:28: error: '[^']*' is used here after its value was moved"
     "own_err_mixed_return_join_use|:14:15: error: '[^']*' is moved here on some paths only"
-    "own_err_callback_escapes|cannot make the callers of 'pick' give it up"
+    "own_err_callback_escapes|error: 'v' borrows an element but is used here after it may be released or overwritten"
     "own_err_callback_disagrees|a function passed in its place disagrees"
     "own_err_callback_promoted_used|:25:26: error: '[^']*' is used here after its value was moved"
     "own_err_kept_and_borrowed_arg|:41:14: error: '[^']*' is used here after its value was moved"
@@ -7569,7 +7574,7 @@ set(own_error_cases
     "own_err_param_assigned|:12:21: error: '[^']*' is used here after its value was moved"
     "own_err_param_assigned_exported|is a parameter, kept here, but -mm=own cannot make the callers of 'pick' give it up"
     "own_err_delete_param|:7:5: error: 'delete' of a value this function does not own"
-    "own_err_local_owns_nothing|:8:5: error: '[^']*' owns nothing under -mm=own [(]it is declared without a value, or in a catch or finally clause[)], so it cannot be given a new value here"
+    "own_err_catch_let_without_value|:13:9: error: '[^']*' owns nothing under -mm=own [(]it is declared without a value, or in a catch or finally clause[)], so it cannot be given a new value here"
     "own_err_merged_result|:7:5: error: a value is merged from several branches [(]`[?]:`, `&&`, `[|][|]`, `[?][?]`, a loop[)]. -mm=own cannot prove which one owns it yet"
     "own_err_global_borrowed_result|the initializer of global 'c' holds the result of 'child', which borrows its argument"
     "own_err_global_borrowed_temporary|:11:11: error: the initializer of global 'c' holds the result of 'id', which borrows its argument"
@@ -7592,8 +7597,6 @@ set(own_error_cases
     "own_err_global_let_holder|:27:16: error: a value that borrows 'G' is used here after 'G' is released or overwritten"
     "own_err_global_outer_holder|:32:15: error: '[^']*' borrows 'G' but is used here after 'G' is released or overwritten"
     "own_err_global_outer_holder_static|:33:23: error: '[^']*' borrows 'K[.]w' but is used here after 'K[.]w' is released or overwritten"
-    "own_err_global_uninit_let|:28:19: error: '[^']*' borrows 'G' but is used here after 'G' is released or overwritten"
-    "own_err_global_uninit_let_static|:28:23: error: '[^']*' borrows 'K[.]w' but is used here after 'K[.]w' is released or overwritten"
     "own_err_global_argument_assigned|:19:5: error: a value read out of the global 'G' is lent to a call that may release or overwrite it"
     "own_err_global_method_assigns|:15:11: error: a value read out of the global 'G' is lent to a call that may release or overwrite it"
     "own_err_global_argument_transitive|:23:5: error: a value read out of the global 'G' is lent to a call that may release or overwrite it"
@@ -7939,6 +7942,11 @@ set(own_counted_cases
     "own_counted_immortal_array_element_overwritten|^1"
     "own_counted_readonly_reassigned|^1 0"
     "own_counted_literal_temp_object_kept|^1"
+    "own_counted_let_without_value|d1[\r\n]+t2 t2[\r\n]+t2[\r\n]+y4 t2[\r\n]+a6 2"
+    "own_counted_alias_read_stale|5[\r\n]+5"
+    "own_counted_global_uninit_let|1 64[\r\n]+1 64[\r\n]+4[\r\n]+done[.]"
+    "own_counted_global_uninit_let_static|1 64[\r\n]+1 64[\r\n]+4[\r\n]+done[.]"
+    "own_counted_merge_borrow_new|a0 n1 a0 n3 [\r\n]+a0[\r\n]+m1[\r\n]+a1[\r\n]+a1 a1 2"
 )
 foreach(own_counted_case ${own_counted_cases})
     string(FIND "${own_counted_case}" "|" own_counted_sep)

@@ -321,6 +321,8 @@ namespace own_inference
 
     void OwnershipInferencePass::reportSecondReference(mlir::Operation *op, mlir::Value value)
     {
+        noteUninitializedLet(op);
+        noteMergedBorrow(op);
         if (!reporting())
         {
             return;
@@ -973,6 +975,7 @@ namespace own_inference
     void OwnershipInferencePass::reportPlaceBorrowEscapes(mlir::Operation *op, llvm::StringRef name, llvm::StringRef place)
     {
         noteLocalLetCandidate(op, name);
+        noteMergedBorrow(op);
         if (!reporting())
         {
             return;

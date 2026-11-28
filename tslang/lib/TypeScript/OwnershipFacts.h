@@ -107,6 +107,10 @@ constexpr int64_t OWN_CAPTURED_CELL_POSITION = -5;
 // the function among its `__own_no_drops` - and only its blocks are ones this module may destroy:
 // a block made under rc still carries a count its own module holds.
 #define OWN_FRESH_RESULT_ATTR_NAME "__own_fresh_result"
+// On rc's `ts.Retain` of a borrow on its way into a merge with a new value (`c ? e : new B(1)`), which own's dry run
+// refused: the real run keeps it, as the merge's own reference to the block (USER RULING 2026-11-28), and the merge is
+// the function's own (isFreshMerge). Made OWN_COUNTED_ATTR_NAME for the lowering.
+#define OWN_MERGE_SHARE_ATTR_NAME "__own_merge_share"
 // On a closure (`ts.CreateBoundFunction`, OWNS_CAPTURE_ATTR_NAME): the fields of its capture box
 // whose captured variable its body assigns, itself or through a closure it builds over the same
 // cell. A cell that borrows its value (a captured parameter's) cannot be assigned: the old value is
@@ -753,6 +757,16 @@ inline bool isFreshMerge(mlir::BlockArgument argument, unsigned depth = 0, bool 
                    callOp.getCallee().ends_with(".constructor") &&
                    llvm::count(callOp->getOperands(), value) == 1;
         };
+        // a borrow given a reference of its own for the merge (USER RULING 2026-11-28: `c ? e : new B(1)`): rc's retain
+        // on its way in, kept, is the merge's share, whatever else reads it
+        if (llvm::any_of(incoming.getUsers(), [&](mlir::Operation *user) {
+                return mlir::isa<mlir_ts::RetainOp>(user) && user->hasAttr(OWN_MERGE_SHARE_ATTR_NAME) &&
+                       user->getBlock() == *predecessor;
+            }))
+        {
+            continue;
+        }
+
         for (auto value = incoming;;)
         {
             auto uses = llvm::count_if(value.getUsers(), [&](mlir::Operation *user) { return !constructs(value, user); });

@@ -490,6 +490,19 @@ class OwnershipInferencePass
     // analysis accepts keeps its moves.
     llvm::SmallPtrSet<mlir::Operation *, 4> localLetCandidates;
     void noteLocalLetCandidate(mlir::Operation *op, llvm::StringRef name);
+    // rc's retains of borrows on their way into a merge the dry run refused (noteMergedBorrow): the real run keeps them
+    // as the merge's shares (OWN_MERGE_SHARE_ATTR_NAME)
+    llvm::SetVector<mlir::Operation *> mergeShareRetains;
+    void noteMergedBorrow(mlir::Operation *op);
+    void markMergeShares();
+    // a merge's share of `value`: its retain, or the branch that hands it on
+    static bool isMergeShareUse(mlir::Operation *user, mlir::Value value);
+    static mlir_ts::StoreOp storeAfterRetain(mlir_ts::RetainOp retainOp);
+    static mlir_ts::RetainOp retainBeforeStore(mlir_ts::StoreOp storeOp);
+    // `let x: C;` declared without a value, refused in the dry run (noteUninitializedLet): counted for the real run
+    llvm::SetVector<mlir::Operation *> uninitializedLets;
+    void noteUninitializedLet(mlir::Operation *op);
+    void countUninitializedLets();
     // The owning, uncaptured local whose slot `value` reads, other than a parameter's, or null.
     mlir_ts::VariableOp owningLocalReadOf(mlir::Value value);
     // Does `value` read owning locals other than `self` - one, or a merge of several (and of null)?

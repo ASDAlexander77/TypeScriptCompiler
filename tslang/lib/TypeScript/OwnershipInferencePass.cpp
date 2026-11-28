@@ -210,6 +210,8 @@ namespace own_inference
         dryRunCapture.clear();
         countedErrors.clear();
         letsUsedAfterCalls.clear();
+        mergeShareRetains.clear();
+        uninitializedLets.clear();
         adapterCaptures.clear();
         reportSubject = {};
         armedSubject = {};
@@ -287,6 +289,9 @@ namespace own_inference
             {
                 // a `let` used after a call that may free what it borrows: a reference of its own (USER RULING 11-27)
                 countLetsUsedAfterCalls(toErase);
+                // (the shares first: a counted slot's group leaves out what a share gives it)
+                markMergeShares();
+                countUninitializedLets();
 
                 // a closure an adapter this compiler made captures: rc's retain before the capture kept, counted, the
                 // box's extra owner of it (TSLANG 220)
@@ -1188,6 +1193,11 @@ namespace own_inference
                 continue; // a `let` that borrows a merge: borrowsThroughMerge erased it
             }
 
+            if (op->hasAttr(OWN_MERGE_SHARE_ATTR_NAME))
+            {
+                continue; // a merge's share of a borrow: kept (markMergeShares)
+            }
+
             if (toErase.contains(op))
             {
                 continue; // decided already: a `let` that borrows a field of a record (checkValueMoves)
@@ -1994,6 +2004,13 @@ namespace own_inference
                 return false;
             }
 
+            // `let x: C;`: rc's default value, null, holds nothing; each value it is given is counted with it
+            // (countedGroup) - USER RULING 2026-11-28
+            if (init.getDefiningOp<mlir_ts::DefaultOp>())
+            {
+                return true;
+            }
+
             auto initUnit = countedUnitOf(init);
             if (auto initVar = initUnit.getDefiningOp<mlir_ts::VariableOp>())
             {
@@ -2664,7 +2681,8 @@ namespace own_inference
         // counted alone may be moved into a local own then erases the release of.
         auto add = [&](mlir::Value value) {
             // (a literal is not skipped: it is no root rc and own count alike, so its group is refused)
-            if (value && !holdsNoBlock(value))
+            // (the default value of a `let` declared without one is null: nothing to count - USER RULING 2026-11-28)
+            if (value && !holdsNoBlock(value) && !value.getDefiningOp<mlir_ts::DefaultOp>())
             {
                 group.insert(countedUnitOf(value));
             }
@@ -2705,7 +2723,9 @@ namespace own_inference
 
                 for (auto *user : member.getUsers())
                 {
-                    if (auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(user); storeOp && storeOp.getReference() == member)
+                    // (a value given with a share of its own, OWN_MERGE_SHARE_ATTR_NAME: the slot's from then on)
+                    if (auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(user);
+                        storeOp && storeOp.getReference() == member && !isMergeShareUse(storeOp, storeOp.getValue()))
                     {
                         add(storeOp.getValue());
                     }
