@@ -2666,6 +2666,12 @@ foreach(issue222_any_mm gc rc none)
     tslang_add_test(NAME test-jit-00tslang_issue_222_any_symbol_key-${issue222_any_mm} COMMAND test-runner -jit -mm=${issue222_any_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00tslang_issue_222_any_symbol_key.ts")
     tslang_add_test(NAME test-compile-00tslang_issue_222_any_symbol_key-${issue222_any_mm} COMMAND test-runner -mm=${issue222_any_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00tslang_issue_222_any_symbol_key.ts")
 endforeach()
+# TSLANG 223: a field after a spread writes over it; -mm=own, a spread of a plain literal is its fields, and a cast of
+# an `any` to a tuple of no heap values reads it (twice; a box holding an s32 field)
+foreach(issue223_mm gc rc none own)
+    tslang_add_test(NAME test-jit-00tslang_issue_223-${issue223_mm} COMMAND test-runner -jit -mm=${issue223_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00tslang_issue_223.ts")
+    tslang_add_test(NAME test-compile-00tslang_issue_223-${issue223_mm} COMMAND test-runner -mm=${issue223_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00tslang_issue_223.ts")
+endforeach()
 # ...and what was refused for it, accepted since TSLANG 219 (USER RULING 11-27): an argument and a borrow neither of
 # which this function owns (two parameters, `this` and a parameter), the array a loop reads emptied by the call, a
 # field given a value it does not make - the borrowing local takes a reference of its own
