@@ -17735,6 +17735,29 @@ class MLIRGenImpl
             type = receiverElementType;
         }
 
+        // `{ ...src, k: 3 }`: a field named again writes over the one before (a spread's, or an earlier spread's), as in
+        // JavaScript. It was a second field of that name, and a read found the first (`k` was src's). Not one of
+        // the literal's methods, which are kept by their index
+        auto isMethodIndex = [&](size_t index) {
+            return llvm::is_contained(oli.methodInfos, index)
+                   || llvm::any_of(oli.methodInfosWithCaptures, [&](auto &info) { return std::get<1>(info) == index; });
+        };
+        for (auto index = 0u; fieldId && index < oli.fieldInfos.size(); index++)
+        {
+            if (oli.fieldInfos[index].id == fieldId && !isMethodIndex(index))
+            {
+                oli.values[index] = value;
+                oli.fieldInfos[index].type = type;
+                llvm::erase_if(oli.fieldsToSet, [&](auto &fieldToSet) { return fieldToSet.first == fieldId; });
+                if (!isConstValue)
+                {
+                    oli.fieldsToSet.push_back({fieldId, itemValue});
+                }
+
+                return mlir::success();
+            }
+        }
+
         oli.values.push_back(value);
         oli.fieldInfos.push_back({fieldId, type, false, mlir_ts::AccessLevel::Public});
         if (!isConstValue)

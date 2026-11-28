@@ -4843,6 +4843,84 @@ namespace mlirgen
     {
         auto location = loc(objectLiteral);
 
+        // -mm=own: `{ ...{ s: "q" + i }, k: i }` is `{ s: "q" + i, k: i }`. The literal spread was a value of its own, read
+        // field by field into this one, and a new string in it was never given back (4M rounds 129 MB against 33). Only
+        // a literal of plain fields, none of whose names is another property's here
+        if (compileOptions.memoryModel == MemoryModelOwn)
+        {
+            auto names = [](ObjectLiteralExpression literal, llvm::StringMap<int> &counts) {
+                for (auto property : literal->properties)
+                {
+                    if (property == SyntaxKind::PropertyAssignment || property == SyntaxKind::ShorthandPropertyAssignment)
+                    {
+                        counts[MLIRHelper::getName(property.as<PropertyAssignment>()->name)]++;
+                    }
+                }
+            };
+
+            auto plainLiteral = [](Node node) -> ObjectLiteralExpression {
+                if (node != SyntaxKind::ObjectLiteralExpression)
+                {
+                    return ObjectLiteralExpression();
+                }
+
+                auto literal = node.as<ObjectLiteralExpression>();
+                for (auto property : literal->properties)
+                {
+                    if ((property != SyntaxKind::PropertyAssignment && property != SyntaxKind::ShorthandPropertyAssignment)
+                        || property.as<PropertyAssignment>()->name != SyntaxKind::Identifier)
+                    {
+                        return ObjectLiteralExpression();
+                    }
+                }
+
+                return literal;
+            };
+
+            auto flattened = false;
+            llvm::StringMap<int> counts;
+            names(objectLiteral, counts);
+            for (auto property : objectLiteral->properties)
+            {
+                if (property == SyntaxKind::SpreadAssignment)
+                {
+                    if (auto inner = plainLiteral(stripParentheses(property.as<SpreadAssignment>()->expression)))
+                    {
+                        names(inner, counts);
+                        flattened = true;
+                    }
+                }
+            }
+
+            if (flattened && llvm::all_of(counts, [](auto &entry) { return entry.getValue() == 1; }))
+            {
+                NodeFactory nf(NodeFactoryFlags::None);
+                NodeArray<ObjectLiteralElementLike> properties;
+                for (auto property : objectLiteral->properties)
+                {
+                    auto inner = property == SyntaxKind::SpreadAssignment
+                                     ? plainLiteral(stripParentheses(property.as<SpreadAssignment>()->expression))
+                                     : ObjectLiteralExpression();
+                    if (!inner)
+                    {
+                        properties.push_back(property);
+                        continue;
+                    }
+
+                    for (auto innerProperty : inner->properties)
+                    {
+                        properties.push_back(innerProperty);
+                    }
+                }
+
+                auto literal = nf.createObjectLiteralExpression(properties, false);
+                literal->pos = objectLiteral->pos;
+                literal->_end = objectLiteral->_end;
+                literal->parent = objectLiteral->parent;
+                return mlirGen(literal, genContext);
+            }
+        }
+
         // A literal of a @value type is built as its storage tuple - its fields reordered to the
         // declaration's, as for a type literal - and that tuple is the value. It is never boxed.
         // Received as one that may be missing (`T | null`), the literal is the T: so is each branch of
