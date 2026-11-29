@@ -4595,3 +4595,30 @@ Tests `00tslang_issue_229.ts` (all models), `00tslang_issue_229_self_closure.ts`
 
 Tests `00tslang_issue_230_typed_arrow.ts` (gc, rc, none); default library `generic_dictionary_untyped_arrow.ts` (not own:
 `groups` stores borrowed elements).
+
+231. The "can't cast from 'null' to 'X' in 'strict null mode'" group of the tsc compiler-tests sweep (131 tests,
+2026-11-29). 92 are tests tsc reports errors for too. Of the 39 tsc-clean ones, 23 do not ask tsc for strict null
+checks (tsc's default is off, tslang's on, by design) and 16 do - the real gaps. Fixed:
+- **The sweep follows each test's options** (scripts/tsc_compiler_tests.ps1): tslang's strict null checks only where
+  the test asks tsc for them (`@strictNullChecks: true`, or `@strict: true` without a `@strictNullChecks`; a list of
+  both is on); `-AlwaysStrictNull` for the old behaviour, which the sweeps before this were run with.
+- **`null!` (and `undefined!`) is `never`**, as TypeScript types it (`null! as P`, `<P>null!`, `let v = null!; v as
+  B`): it was the null, which strict null mode does not give a type that holds none. A cast of a `never` is zero, the
+  null pointer (it was LLVM's undef), so `null!` still reads as null. A `never` global (`let v = null!` of a script)
+  has a byte of storage, and a store of a `never` value, or a read of one nothing uses, is dropped in the lowering.
+- **Destructuring is narrowed as the field is** (`if (o.bar) { const { bar } = o; }`, nested patterns too, `{ nested:
+  { b } }` of `o.nested.b`): narrowedFieldOfBindingSource walked up from the binding element through parents the
+  parser never set, so it never narrowed anything.
+- **Assertion functions narrow**: after a call of one (`asserts value`, `asserts x is T`) as a statement, the rest of
+  the scope is narrowed by what it asserts, as an `if` of it narrows its branch; in a comma expression, the operands
+  after it (`c ? (assert(p !== undefined), p) : null`). They narrowed nothing.
+- **`switch ((v.type))`** narrows as `switch (v.type)` does (the parentheses kept the cases from narrowing `v`).
+
+With strict null checks where the tests ask for them, 27 of the 39 compile; the rest need what this does not do:
+tsc's evolving `let x = null` (circularControlFlowNarrowingWithCurrentElement01), mapped-type `as` clauses, generic
+inference gaps, and multi-file tests run alone.
+
+Found on the way, not fixed: an object literal given to an interface that narrows a field it inherits (`interface Bar
+extends Base { type: "bar" }` of `Base { type: "foo" | "bar" }`) is "field 'type' not matching type".
+
+Test `00tslang_issue_231.ts` (all models).

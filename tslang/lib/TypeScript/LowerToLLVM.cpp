@@ -5842,6 +5842,13 @@ struct LoadOpLowering : public TsLlvmPattern<mlir_ts::LoadOp>
     LogicalResult matchAndRewrite(mlir_ts::LoadOp loadOp, Adaptor transformed,
                                   ConversionPatternRewriter &rewriter) const final
     {
+        // ...nor anything to read: a read of a `never` slot is used only to be cast (to zero, castNever), or not at all
+        if (isa<mlir_ts::NeverType>(loadOp.getType()) && loadOp->use_empty())
+        {
+            rewriter.eraseOp(loadOp);
+            return success();
+        }
+
         TypeHelper th(rewriter);
         TypeConverterHelper tch(getTypeConverter());
         CodeLogicHelper clh(loadOp, rewriter);
@@ -6067,6 +6074,13 @@ struct StoreOpLowering : public TsLlvmPattern<mlir_ts::StoreOp>
     LogicalResult matchAndRewrite(mlir_ts::StoreOp storeOp, Adaptor transformed,
                                   ConversionPatternRewriter &rewriter) const final
     {
+        // a `never` value (`let v = null!`) holds nothing, and there is nothing to store
+        if (isa<mlir_ts::NeverType>(storeOp.getValue().getType()))
+        {
+            rewriter.eraseOp(storeOp);
+            return success();
+        }
+
         if (auto boundRefType = dyn_cast<mlir_ts::BoundRefType>(storeOp.getReference().getType()))
         {
             auto storeBoundRefOp = rewriter.create<mlir_ts::StoreBoundRefOp>(storeOp->getLoc(), storeOp.getValue(), storeOp.getReference());
@@ -6472,12 +6486,25 @@ struct GlobalOpLowering : public TsLlvmPattern<mlir_ts::GlobalOp>
         }
 
         auto linkage = globalOp.getLinkage();
+        // a `never` global (`let v = null!` at the top of a script, TypeScript's `never`) holds nothing: a byte, as a
+        // `never` field is, given no value - LLVM has no global of `void`
+        auto globalLlvmType = getTypeConverter()->convertType(globalOp.getType());
+        if (isa<mlir_ts::NeverType>(globalOp.getType()))
+        {
+            globalLlvmType = rewriter.getI8Type();
+            createAsGlobalConstructor = false;
+            if (!globalOp.getInitializerRegion().empty())
+            {
+                rewriter.eraseBlock(&globalOp.getInitializerRegion().front());
+            }
+        }
+
         LLVM::GlobalOp llvmGlobalOp;
         if (createAsGlobalConstructor)
         {
             // we can't have constant here as we need to initialize it in global construct
             llvmGlobalOp = lch.createUndefGlobalVarIfNew(
-                globalOp.getSymName(), getTypeConverter()->convertType(globalOp.getType()),
+                globalOp.getSymName(), globalLlvmType,
                 globalOp.getValueAttr(), false /*globalOp.getConstant()*/, linkage);
 
             auto name = globalOp.getSymName().str();
@@ -6556,7 +6583,7 @@ struct GlobalOpLowering : public TsLlvmPattern<mlir_ts::GlobalOp>
         }
         else
         {
-            llvmGlobalOp = lch.createGlobalVarIfNew(globalOp.getSymName(), getTypeConverter()->convertType(globalOp.getType()),
+            llvmGlobalOp = lch.createGlobalVarIfNew(globalOp.getSymName(), globalLlvmType,
                                      globalOp.getValueAttr(), globalOp.getConstant(), globalOp.getInitializerRegion(),
                                      linkage);
         }

@@ -1004,14 +1004,47 @@ namespace mlirgen
                                                          mlir::Attribute fieldName)
     {
         auto fieldNameAttr = dyn_cast_or_null<mlir::StringAttr>(fieldName);
-        Node pattern = objectBindingElement->parent;
-        if (!fieldNameAttr || !pattern || pattern != SyntaxKind::ObjectBindingPattern)
+        if (!fieldNameAttr)
         {
             return mlir::Type();
         }
 
-        Node declaration = pattern->parent;
-        if (!declaration || declaration != SyntaxKind::VariableDeclaration)
+        // the path from the declaration's value to the field, through the patterns nested in it (`const { nested: {
+        // b } } = o` reads `o.nested.b`)
+        std::string path = "." + fieldNameAttr.getValue().str();
+        Node element = objectBindingElement;
+        Node declaration;
+        for (auto depth = 0; depth < 16; depth++)
+        {
+            Node pattern = element->parent;
+            if (!pattern || pattern != SyntaxKind::ObjectBindingPattern)
+            {
+                return mlir::Type();
+            }
+
+            Node owner = pattern->parent;
+            if (owner && owner == SyntaxKind::VariableDeclaration)
+            {
+                declaration = owner;
+                break;
+            }
+
+            if (!owner || owner != SyntaxKind::BindingElement)
+            {
+                return mlir::Type();
+            }
+
+            auto ownerField = dyn_cast_or_null<mlir::StringAttr>(getFieldNameFromBindingElement(owner.as<BindingElement>()));
+            if (!ownerField)
+            {
+                return mlir::Type();
+            }
+
+            path = "." + ownerField.getValue().str() + path;
+            element = owner;
+        }
+
+        if (!declaration)
         {
             return mlir::Type();
         }
@@ -1024,7 +1057,7 @@ namespace mlirgen
             return mlir::Type();
         }
 
-        auto accessText = print(initializer) + "." + fieldNameAttr.getValue().str();
+        auto accessText = print(initializer) + path;
         auto accessTextRef = mlir::StringRef(accessText).copy(stringAllocator);
         return safeTypesMap.lookup({init.getType(), accessTextRef});
     }
@@ -1321,6 +1354,8 @@ namespace mlirgen
 
         for (auto objectBindingElement : objectBindingPattern->elements)
         {
+            // (the parser sets no parents below a statement: narrowedFieldOfBindingSource walks up from the element)
+            objectBindingElement->parent = objectBindingPattern;
             auto subValueFunc = [&] (mlir::Location location, const GenContext &genContext) {
 
                 auto isSpreadBinding = !!objectBindingElement->dotDotDotToken;
