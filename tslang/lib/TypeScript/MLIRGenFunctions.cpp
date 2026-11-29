@@ -1515,7 +1515,15 @@ namespace mlirgen
             NodeArray<Statement> statements;
             statements.push_back(nf.createIfStatement(paused(), nf.createBlock(resume, false), undefined));
             statements.push_back(finished());
-            statements.push_back(nf.createReturnStatement(nf.createObjectLiteralExpression(resultProperties, false)));
+            // (its storage is named after its location: the body's span, which no other literal of the generator has - the
+            // generator object takes the function's. With none, the name came from an empty span, which a debug
+            // compiler stopped on, and two generators at one position would have shared it)
+            auto result = nf.createObjectLiteralExpression(resultProperties, false);
+            auto spanOf = functionLikeDeclarationBaseAST->body ? static_cast<Node>(functionLikeDeclarationBaseAST->body)
+                                                               : static_cast<Node>(functionLikeDeclarationBaseAST);
+            result->pos = spanOf->pos;
+            result->_end = spanOf->_end;
+            statements.push_back(nf.createReturnStatement(result));
             addMethod("return", parameters, statements);
         }
 

@@ -1099,7 +1099,8 @@ namespace mlirgen
             // an index past a tuple's elements (`const { 3: d } = t` of a `[boolean, string, number]`) failed without
             // an error
             auto checkIndex = [&](auto tupleType) {
-                auto index = mlir::cast<mlir::IntegerAttr>(fieldName).getInt();
+                // (a literal key is an `si32` constant: getInt() asserts on a signed type, getValue() reads any)
+                auto index = mlir::cast<mlir::IntegerAttr>(fieldName).getValue().getSExtValue();
                 if (tupleType.getIndex(fieldName) < 0 && (index < 0 || static_cast<size_t>(index) >= tupleType.size()))
                 {
                     emitError(location) << "a tuple of type '" << to_print(type) << "' has no element at index "

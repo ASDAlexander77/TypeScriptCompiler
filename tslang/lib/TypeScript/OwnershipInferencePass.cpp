@@ -198,8 +198,59 @@ namespace own_inference
         }
     }
 
+    // A string put into one tuple twice (`<[V, V]>[value, value]`, a generator's `yield [v, v]` reading its state's slot
+    // twice): the tuple owns each of its fields, and its release gave the one string back twice - a double free (a
+    // set's entries() under -mm=own, TSLANG 225). Each repeat is a copy of its own, as a string given a second owner
+    // is. A repeat is the same value, or a read of the same place (two loads through one reference, nothing stored in
+    // between). An object given twice is refused by the move checks (a use after its move) and stays so.
+    static void copyRepeatedTupleStrings(mlir::Operation *function)
+    {
+        llvm::SmallVector<mlir_ts::CreateTupleOp> tuples;
+        function->walk([&](mlir_ts::CreateTupleOp createTupleOp) { tuples.push_back(createTupleOp); });
+        for (auto createTupleOp : tuples)
+        {
+            llvm::SmallDenseMap<mlir::Value, unsigned, 4> seen;
+            for (auto &operand : createTupleOp->getOpOperands())
+            {
+                auto value = operand.get();
+                if (!isCopyableString(value.getType()))
+                {
+                    continue;
+                }
+
+                auto key = value;
+                if (auto loadOp = value.getDefiningOp<mlir_ts::LoadOp>(); loadOp && loadOp->getBlock() == createTupleOp->getBlock())
+                {
+                    // (a store through the same reference between the two reads gives the second a value of its own)
+                    auto storedBetween = false;
+                    for (auto *op = loadOp->getNextNode(); op && op != createTupleOp.getOperation(); op = op->getNextNode())
+                    {
+                        if (auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(op); storeOp && storeOp.getReference() == loadOp.getReference())
+                        {
+                            storedBetween = true;
+                        }
+                    }
+
+                    key = storedBetween ? value : loadOp.getReference();
+                }
+
+                if (seen.try_emplace(key, operand.getOperandNumber()).second)
+                {
+                    continue;
+                }
+
+                mlir::OpBuilder builder(createTupleOp);
+                auto copy = builder.create<mlir_ts::StringCopyOp>(createTupleOp->getLoc(), value.getType(), value);
+                operand.set(copy);
+            }
+        }
+    }
+
     void OwnershipInferencePass::runOnFunction()
     {
+        // (after the analysis has decided rc's ops: the copy is then the repeat's own reference, which nothing else gives it)
+        auto copyRepeats = llvm::make_scope_exit([&]() { copyRepeatedTupleStrings(getFunction()); });
+
         // what the real run may do that the dry run did not: only where the dry run failed, so a
         // function today's analysis accepts is decided as it was
         localLetCandidates.clear();

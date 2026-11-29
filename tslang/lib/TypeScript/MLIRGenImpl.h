@@ -8575,6 +8575,15 @@ class MLIRGenImpl
         auto result = mlirGen(leftExpression, genContext);
         EXIT_IF_FAILED_OR_NO_VALUE(result)
         auto leftExpressionValue = V(result);
+        // a @weak field's view (own spec 93), taken now: storing the right side drops the view once nothing uses
+        // it (dropWeakFieldView), and asking it afterwards read the erased op
+        mlir::Type weakViewType;
+        mlir::StringAttr weakViewName;
+        if (auto viewOp = weakFieldView(leftExpressionValue))
+        {
+            weakViewType = viewOp.getType();
+            weakViewName = viewOp->getAttrOfType<mlir::StringAttr>(WEAK_FIELD_VIEW_ATTR_NAME);
+        }
 
         // only a place read by a load is read again (through a test's narrowing of it); an accessor's
         // getter is not run twice: it is stored the merge, as before
@@ -8651,9 +8660,9 @@ class MLIRGenImpl
 
         auto reloaded = builder.create<mlir_ts::LoadOp>(location, leftLoad.getType(), reference);
         // a @weak field (own spec 93): read again as its declared type, checked
-        if (auto viewOp = weakFieldView(leftExpressionValue))
+        if (weakViewType)
         {
-            return V(weakFieldReread(location, viewOp, reloaded, genContext));
+            return V(weakFieldReread(location, weakViewType, weakViewName, reloaded, genContext));
         }
 
         return V(reloaded);
@@ -21331,8 +21340,9 @@ class MLIRGenImpl
                               mlir::Value loaded, const GenContext &genContext);
     mlir::Value weakFieldValue(mlir::Location location, mlir::Value pointer, mlir::Type declaredType,
                                const GenContext &genContext);
-    // own spec 93: `loaded`, the slot read again, as the checked read `viewOp` is
-    mlir::Value weakFieldReread(mlir::Location location, mlir_ts::SafeCastOp viewOp, mlir::Value loaded,
+    // own spec 93: `loaded`, the slot read again, as the checked read of the view of type `viewType` (naming the
+    // field `name`, when it has one) is. The view's type and name, not the view: it may be gone by then
+    mlir::Value weakFieldReread(mlir::Location location, mlir::Type viewType, mlir::StringAttr name, mlir::Value loaded,
                                 const GenContext &genContext);
     // own spec 93: the view weakFieldRead made, if `value` is one (or a test's narrowing of one)
     mlir_ts::SafeCastOp weakFieldView(mlir::Value value);
@@ -23400,7 +23410,8 @@ class MLIRGenImpl
                 break;
             }
 
-            folder = parent;
+            // (`parent` points into `folder`, a prefix of it: assigning it read the buffer being written)
+            folder.resize(parent.size());
         }
 
         return std::nullopt;

@@ -2678,6 +2678,12 @@ foreach(issue224_mm gc rc none own)
     tslang_add_test(NAME test-jit-00tslang_issue_224-${issue224_mm} COMMAND test-runner -jit -mm=${issue224_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00tslang_issue_224.ts")
     tslang_add_test(NAME test-compile-00tslang_issue_224-${issue224_mm} COMMAND test-runner -mm=${issue224_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00tslang_issue_224.ts")
 endforeach()
+# TSLANG 225: a string put into one tuple twice (a generator's `yield [v, v]`, a Set's entries()) - under -mm=own its
+# release gave it back twice
+foreach(tuple_repeat_mm gc rc none own)
+    tslang_add_test(NAME test-jit-00tuple_repeated_string-${tuple_repeat_mm} COMMAND test-runner -jit -mm=${tuple_repeat_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00tuple_repeated_string.ts")
+    tslang_add_test(NAME test-compile-00tuple_repeated_string-${tuple_repeat_mm} COMMAND test-runner -mm=${tuple_repeat_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00tuple_repeated_string.ts")
+endforeach()
 # ...and what was refused for it, accepted since TSLANG 219 (USER RULING 11-27): an argument and a borrow neither of
 # which this function owns (two parameters, `this` and a parameter), the array a loop reads emptied by the call, a
 # field given a value it does not make - the borrowing local takes a reference of its own

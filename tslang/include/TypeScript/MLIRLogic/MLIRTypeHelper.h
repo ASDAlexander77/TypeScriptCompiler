@@ -1543,9 +1543,16 @@ class MLIRTypeHelper
         LLVM_DEBUG(llvm::dbgs() << "\n!!"
                                 << "@ TestFunctionTypesMatchWithObjectMethods:" << inFuncType << " -> " << resFuncType << "\n";);
 
-        // TODO: seems capture function with wrong function type
-        assert(startParamIn > 0 || inFuncType.getNumInputs() == 0 
-            || startParamIn == 0 && inFuncType.getNumInputs() > 0 && !isRefTuple(inFuncType.getInput(0)));
+        // A function of a closure takes its captures first, a reference to their tuple (`ref<tuple<...>>`): no parameter
+        // a caller gives, so it is skipped as a receiver is below (generic_arrow_any: an arrow given where a function of
+        // `any` is expected, asserted in a debug compiler and compared the captures with the first parameter)
+        // (the same captures on both sides are compared as they are, as any parameters)
+        auto inCaptures = startParamIn == 0 && inFuncType.getNumInputs() > 0 && isRefTuple(inFuncType.getInput(0));
+        auto resCaptures = startParamRes == 0 && resFuncType.getNumInputs() > 0 && isRefTuple(resFuncType.getInput(0));
+        if (inCaptures && !resCaptures)
+        {
+            startParamIn = 1;
+        }
 
         // 1 we need to skip opaque and objects
         // TODO: we need to refactor func types the way that we can understand if this is func with "captured var", bound to object etc
