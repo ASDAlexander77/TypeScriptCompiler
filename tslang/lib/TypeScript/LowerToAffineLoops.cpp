@@ -1898,6 +1898,16 @@ struct TryOpLowering : public TsPattern<mlir_ts::TryOp>
                         tsContext->jumps[newOp] = jump;
                     }
 
+                    // ...and the catch clauses a jump in it leaves: in a finally of a try that is itself in a
+                    // finally's exceptional copy (that finally's pad), a `continue` of a copy made here forgot
+                    // the pad around it and branched out without ending it - the loop after it ran inside the
+                    // funclet ("EH pads can't handle each other's exceptions", "Instruction does not dominate
+                    // all uses", fuzzer seed 932231)
+                    if (auto left = tsContext->catchesLeft.lookup(oldOp))
+                    {
+                        tsContext->catchesLeft[newOp] = left;
+                    }
+
                     if (auto parent = tsContext->parentTryOp.lookup(oldOp))
                     {
                         tsContext->parentTryOp[newOp] = parent;

@@ -2023,6 +2023,46 @@ namespace mlirgen
                 return mlirGenNullInterfaceVTableCast(location, interfaceType, interfaceInfo, genContext, value);
             }
 
+            // a function given to an interface of one call signature that stays an interface (it names another such
+            // interface, `interface A { (x: number): B }`, `interface B { (s: string): A }`: callSignatureOnlyType) is
+            // an object of one field, `.call`, which a call of the interface calls. It was "invalid cast".
+            if (mth.isAnyFunctionType(valueType))
+            {
+                auto interfaceInfo = getInterfaceInfoByFullName(interfaceType.getName().getValue());
+                auto onlyCallSignature = interfaceInfo && interfaceInfo->fields.empty() && interfaceInfo->accessors.empty()
+                    && interfaceInfo->indexes.empty() && !interfaceInfo->hasNew && interfaceInfo->extends.empty()
+                    && interfaceInfo->methods.size() == 1 && interfaceInfo->methods.front().name == CALL_FIELD_NAME
+                    && interfaceInfo->methods.front().funcType && !interfaceInfo->methods.front().genericSignature;
+                // ...once every interface its signature names is done: before, it may still become a function type
+                // (callSignatureOnlyType), and a function made for the interface would not be one of it
+                auto methodType = onlyCallSignature ? interfaceInfo->methods.front().funcType : mlir_ts::FunctionType();
+                auto namesUndone = [&](mlir::Type type) {
+                    auto namedType = dyn_cast<mlir_ts::InterfaceType>(type);
+                    auto named = namedType ? getInterfaceInfoByFullName(namedType.getName().getValue()) : InterfaceInfo::TypePtr();
+                    return named && !named->membersResolved;
+                };
+                if (onlyCallSignature && (!interfaceInfo->membersResolved
+                                          || llvm::any_of(methodType.getInputs(), namesUndone)
+                                          || llvm::any_of(methodType.getResults(), namesUndone)
+                                          || callSignatureOnlyType(interfaceInfo)))
+                {
+                    onlyCallSignature = false;
+                }
+
+                if (onlyCallSignature)
+                {
+                    auto callType = mlir_ts::HybridFunctionType::get(builder.getContext(), methodType.getInputs().drop_front(),
+                                                                     methodType.getResults(), methodType.isVarArg());
+                    auto callValue = cast(location, callType, value, genContext);
+                    EXIT_IF_FAILED_OR_NO_VALUE(callValue)
+                    SmallVector<mlir_ts::FieldInfo> callFields{{MLIRHelper::TupleFieldName(CALL_FIELD_NAME, builder.getContext()),
+                                                                callType, false, mlir_ts::AccessLevel::Public}};
+                    auto callObject = builder.create<mlir_ts::CreateTupleOp>(location, getTupleType(callFields),
+                                                                             mlir::ValueRange{V(callValue)});
+                    return cast(location, interfaceType, callObject, genContext);
+                }
+            }
+
             // A class object is a pointer that may be null (`C | null` is stored as `C`), and null
             // stays null: an interface over a null `this`. The vtable may be read through the object,
             // so it is chosen by a test for null: a null object is seen through the interface's null

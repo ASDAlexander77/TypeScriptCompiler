@@ -4440,3 +4440,117 @@ Test `00tuple_repeated_string` (all models).
   them as before.
 
 Test `00field_store_reassigns_object` (all models).
+
+228. -mm=own: a borrowed array element stored in a field of a temporary object is refused (2026-11-29, open).
+native_ts_graphics' hologram (PR #334) builds an icosphere with `new IcosphereBuilder(meshes[MESH_ICOSPHERE]).build();`,
+a builder whose constructor keeps the mesh in a field (`this.mesh = mesh`) and whose `build()` fills it. CI's
+build-own fails there; gc and rc compile it, and pre-alpha139 is the version. Repro (complete file, compiled with
+`tslang -mm=own --own-fallback=error --emit=obj repro.ts`, Windows x64, v0.0-pre-alpha139):
+
+```ts
+class Mesh {
+    faces: int[] = [];
+}
+
+class Builder {
+    private mesh: Mesh;
+    constructor(mesh: Mesh) {
+        this.mesh = mesh;
+    }
+    build() {
+        this.mesh.faces.push(1);
+    }
+}
+
+function fill(mesh: Mesh) {
+    mesh.faces.push(2);
+}
+
+function main() {
+    const meshes: Mesh[] = [];
+    meshes.push(new Mesh());
+    meshes.push(new Mesh());
+    fill(meshes[0]);                   // borrow passed to a function: accepted
+    new Builder(meshes[1]).build();    // borrow stored in a field: refused
+    console.log(meshes[0].faces.length, meshes[1].faces.length);
+}
+```
+
+```
+repro.ts:24:5: error: a value that borrows 'meshes[]' cannot be stored, returned or captured
+    new Builder(meshes[1]).build();    // borrow stored in a field
+    ^
+repro.ts:24:5: note: called from
+```
+
+Expected: `1 1`. The `Builder` is a temporary that nothing keeps: it is made, `build()` is called on it and it
+is released in the same statement, while `meshes` outlives it, so the field never holds the element past its
+owner. The analysis refuses any store of a borrow into a field, as if the object could escape. Suspect (not
+checked in the source): the own pass' store check doesn't look at whether the object receiving the store
+outlives the borrow's owner (a `new` given only to its own method calls and then released). The same holds
+for a local `const b = new Builder(meshes[1]); b.build();` that is never stored or returned, if that is refused too.
+`--own-fallback=count` compiles it (warning "-mm=own counts this object here"). Workaround in native_ts_graphics:
+hologram alone gets `--own-fallback=count` under -mm=own (a target option after the global `--own-fallback=error`;
+the last one wins); drop it once this is fixed. Another would be the builder as functions taking the mesh as a
+parameter, as `fill` above.
+
+229. The "not yet" of 222-227, and what turned up on the way (2026-11-29). Fixed:
+- **`Object.is`** of an `any` or a union that may hold a number (`Object.is(a, b)` of `a: any = NaN`) was `===`, so
+  NaN was not NaN; it is compared at run time now (NaN is NaN, 0 is not -0). Of integers (`Object.is(0, -0)`: `0` and
+  `-0` are `s32` literals, `-0` folds to the number -0) the operands are numbers: it is false, as in JavaScript.
+- **`Symbol().description`** was `""`: a symbol made with no description reads undefined (one known at run time only
+  still reads `""`). Its text stays `Symbol()`. (`00tslang_issue_222.ts` asserted the `""`; it asserts undefined.)
+- **`Object.keys` of a value of type `object`** was "its keys are not known": they are read at run time, as an `any`'s
+  (under -mm=own it stays the error an `any`'s keys are).
+- **`Object.groupBy(items, f)`**: a dictionary of arrays, each item in the array of the key `f(item, index)` gives, in
+  the order the keys first come. `f` is made as `(item: T, index: number) => string` of the items' T, so an arrow's
+  untyped parameters are those; items that are not an array (a Set, a generator) are spread into one.
+- **`[...set]`**, a spread of an iterable that is not an iterator itself, was "can't estimate element of array": it is
+  spread through its `[Symbol.iterator]()`, as `for...of` reads it.
+- **An interface of one call signature naming another** (`interface A { (x: number): B }`, `interface B { (s: string):
+  number }`) was a plain function type, so a closure given to it lost what it captured: `(x) => (s) => x + s.length`
+  read garbage (`1.4348e-319`) or crashed ("losing this reference"). It is a hybrid function, as a written function
+  type is, and the interface it names is that one's function type.
+- **A function returning a closure given as one returning a function** (`const a: (x: number) => (s: string) => number
+  = f`, every model, with a type alias too) was "'ts.Call' op result type mismatch": the canonicalizer called the
+  function directly as one of the cast's type. Only a function of the same signature is.
+- **Callable interfaces naming each other** (`interface P { (x: number): Q }`, `interface Q { (s: string): P }`) stay
+  interfaces (each would be a function type holding the other), and a function given to one was "invalid cast": it is
+  an object of one field, `.call`, which a call of the interface calls. An untyped arrow given to one takes the call
+  signature's parameter and result types.
+- **Two functions reading each other as values** (`function fa(): F { return fb; }`, `function fb(): G { const h = fa;
+  ... }`) were "can't resolve name", in every model: the discovery of each body failed for want of the other, and
+  neither was ever known by its name (a call is put off, a value was not). A function of the module's top level
+  whose parameters and result are declared, and that has a body, is known by its declared type before its body is
+  discovered: worked out again on each pass, and replaced by the function's own entry once it is made (its symbol and
+  dll name). A `declare function` stays out of it: an entry for one of a shared library's declarations named a function
+  the module never made, and `typeof printf` lost its C variadic flag.
+- **gc, rc, own: a `continue` in a finally of a try in a finally**, reached from the inner try's own `continue`
+  (fuzzer seed 932231, 225's finding): the copy of the inner finally made for that jump lost what it was inside (the
+  outer finally's exceptional copy, a catch pad), so its `continue` left the pad without ending it. The module did not
+  verify ("EH pads can't handle each other's exceptions", "Instruction does not dominate all uses"), and the JIT hung.
+  A finally's copies keep the catch clauses a jump in them leaves (catchesLeft).
+- **-mm=own: a module with a dictionary leaked every result of a call through a function value** (a callback's `s +
+  "x"`, 3M calls 65 MB against 33). The default library's Map iterators' `next` lend a key in the `{ value, done }`
+  they return, so they are rightly unclassified, and one such function turned the whole-module answer off for every
+  call through a value. Now only one that may stand for the call's function does: of the call's result type, or any
+  that may be given as it without an adapter (a class as its base); for a string result, or a tuple one given as
+  anything else, an adapter of the call's type would be in between, itself unclassified. (No ctest for it: it needs
+  the default library and a peak-memory probe; `I:\temp\lo3\probe.ps1 -NoOpt` of 3M calls, flat at 33 MB.)
+
+Re-checked: `own_counted_list_cut_in_step` under a Debug compiler's JIT prints 2 (227 fixed it).
+
+Not yet:
+- A generic function with a dictionary of its T, called with an untyped arrow (`gb([1, 2], (s) => "a")` of `gb<T>(items:
+  T[], f: (item: T) => string): { [key: string]: T }`), fails in every model, before this too: the trial that types the
+  arrow instantiates `ObjectDictionary<T>` with T unresolved, whose `delete` does not verify ("'ts.Call' op result type
+  mismatch" in lib.generics.ts). A typed arrow, `(s: number) => "a"`, compiles.
+- A callable interface naming another, given an arrow whose parameters are typed (`(x: number) => { ... return (s:
+  string) => ... }`) but not its result: "Declare the return type to get one" (an untyped one works).
+- -mm=own: `const old = G; G = mk(); return old` stays refused (225), even with --own-fallback=count; taking the old
+  value out of the global is a change of the model, not a count.
+- `Object.create` of a prototype, `Object.setPrototypeOf`, `getOwnPropertySymbols`, `getOwnPropertyDescriptors`: an
+  object here has no prototype, and its symbol keys are not kept apart.
+
+Tests `00tslang_issue_229.ts` (all models), `00tslang_issue_229_self_closure.ts` (gc, rc, none); default library
+`object_group_by.ts`, `object_keys_of_object.ts` (not own).

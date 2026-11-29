@@ -2699,6 +2699,19 @@ foreach(field_reassign_mm gc rc none own)
     tslang_add_test(NAME test-jit-00field_store_reassigns_object-${field_reassign_mm} COMMAND test-runner -jit -mm=${field_reassign_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00field_store_reassigns_object.ts")
     tslang_add_test(NAME test-compile-00field_store_reassigns_object-${field_reassign_mm} COMMAND test-runner -mm=${field_reassign_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00field_store_reassigns_object.ts")
 endforeach()
+# TSLANG 229: Object.is of any/union operands and of 0 and -0, Symbol().description, callable interfaces naming
+# callable interfaces (a closure kept its captures; ones naming each other take a function as an object of `.call`), a
+# function returning a closure as a curried type, functions reading each other as values, a `continue` in a finally of
+# a try in a finally (EH pads, fuzzer seed 932231); and closures that return themselves through such interfaces (not
+# -mm=own: a closure holding itself is a second reference to it there)
+foreach(issue229_mm gc rc none own)
+    tslang_add_test(NAME test-jit-00tslang_issue_229-${issue229_mm} COMMAND test-runner -jit -mm=${issue229_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00tslang_issue_229.ts")
+    tslang_add_test(NAME test-compile-00tslang_issue_229-${issue229_mm} COMMAND test-runner -mm=${issue229_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00tslang_issue_229.ts")
+endforeach()
+foreach(issue229_self_mm gc rc none)
+    tslang_add_test(NAME test-jit-00tslang_issue_229_self_closure-${issue229_self_mm} COMMAND test-runner -jit -mm=${issue229_self_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00tslang_issue_229_self_closure.ts")
+    tslang_add_test(NAME test-compile-00tslang_issue_229_self_closure-${issue229_self_mm} COMMAND test-runner -mm=${issue229_self_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00tslang_issue_229_self_closure.ts")
+endforeach()
 # ...and what was refused for it, accepted since TSLANG 219 (USER RULING 11-27): an argument and a borrow neither of
 # which this function owns (two parameters, `this` and a parameter), the array a loop reads emptied by the call, a
 # field given a value it does not make - the borrowing local takes a reference of its own

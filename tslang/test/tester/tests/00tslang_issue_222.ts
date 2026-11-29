@@ -57,7 +57,8 @@ function main() {
     const s = Symbol("k");
     assert(s.toString() == "Symbol(k)" && s.description == "k", "symbol members");
     const e = Symbol();
-    assert(e.toString() == "Symbol()" && e.description == "", "symbol with no description");
+    // (its description is undefined since TSLANG 229, as in JavaScript)
+    assert(e.toString() == "Symbol()" && e.description === undefined, "symbol with no description");
     assert(Symbol.iterator.description == "Symbol.iterator", "well-known symbol");
 
     // Object.assign
