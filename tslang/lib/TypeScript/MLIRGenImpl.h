@@ -18032,6 +18032,45 @@ class MLIRGenImpl
     std::optional<ValueOrLogicalResult> mlirGenObjectLiteralFields(mlir::Location location, ObjectLiteralInfo &oli,
                                                                    const GenContext &genContext)
     {
+        // `{ type: s }` of a `string` for `type: "bar"`: refused, as `let x: "bar" = s` is (TS2322); it was stored
+        auto checkLiteralField = [&](Node initializer, mlir::Value value, mlir::Type fieldType) {
+            // a template of string literals only (`${"s"}`) is the text it makes, as TypeScript types it (and
+            // unionMemberNamedByLiteral picks a member by it)
+            auto valueType = value.getType();
+            if (initializer == SyntaxKind::TemplateExpression)
+            {
+                auto templateExpr = initializer.as<TemplateExpression>();
+                auto text = convertWideToUTF8(templateExpr->head->text);
+                auto allLiterals = true;
+                for (auto &span : templateExpr->templateSpans)
+                {
+                    if (span->expression != SyntaxKind::StringLiteral)
+                    {
+                        allLiterals = false;
+                        break;
+                    }
+
+                    text += convertWideToUTF8(span->expression.as<ts::StringLiteral>()->text);
+                    text += convertWideToUTF8(span->literal->text);
+                }
+
+                if (allLiterals)
+                {
+                    valueType = mlir_ts::LiteralType::get(builder.getStringAttr(text), getStringType());
+                }
+            }
+
+            if (!fieldType || untypedParametersInScope(genContext) || genContext.allowPartialResolve
+                || !isStringLiteralMismatch(valueType, fieldType))
+            {
+                return mlir::success();
+            }
+
+            emitError(loc(initializer)) << "type '" << to_print(value.getType()) << "' is not assignable to type '"
+                                        << to_print(fieldType) << "'";
+            return mlir::failure();
+        };
+
         auto propertyIndex = 0;
         for (auto &item : oli.objectLiteral->properties)
         {
@@ -18074,6 +18113,10 @@ class MLIRGenImpl
                 auto result = mlirGen(propertyAssignment->initializer, receiverTypeGenContext);
                 EXIT_IF_FAILED_OR_NO_VALUE(result)
                 itemValue = V(result);
+                if (mlir::failed(checkLiteralField(propertyAssignment->initializer, itemValue, receiverElementType)))
+                {
+                    return mlir::failure();
+                }
 
                 // a finished generator's value, of a value type - a number, a boolean, a tuple: its zero, as the cast
                 // of undefined to it lowers to (see UndefOpLowering), without that cast's warning in every generator
@@ -18135,6 +18178,10 @@ class MLIRGenImpl
                 auto result = mlirGen(shorthandPropertyAssignment->name.as<Expression>(), receiverTypeGenContext);
                 EXIT_IF_FAILED_OR_NO_VALUE(result)
                 itemValue = V(result);
+                if (mlir::failed(checkLiteralField(shorthandPropertyAssignment->name, itemValue, receiverElementType)))
+                {
+                    return mlir::failure();
+                }
             }
             else if (item == SyntaxKind::MethodDeclaration || item == SyntaxKind::GetAccessor || item == SyntaxKind::SetAccessor)
             {

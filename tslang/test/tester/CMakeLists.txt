@@ -2709,6 +2709,11 @@ foreach(issue228_mm gc rc none own)
     tslang_add_test(NAME test-jit-00tslang_issue_228_param-${issue228_mm} COMMAND test-runner -jit -mm=${issue228_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00tslang_issue_228_param.ts")
     tslang_add_test(NAME test-compile-00tslang_issue_228_param-${issue228_mm} COMMAND test-runner -mm=${issue228_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00tslang_issue_228_param.ts")
 endforeach()
+# TSLANG 232: an object literal's field given to a literal-typed field takes only its literals (see the errors below)
+foreach(issue232_mm gc rc none own)
+    tslang_add_test(NAME test-jit-00tslang_issue_232-${issue232_mm} COMMAND test-runner -jit -mm=${issue232_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00tslang_issue_232.ts")
+    tslang_add_test(NAME test-compile-00tslang_issue_232-${issue232_mm} COMMAND test-runner -mm=${issue232_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00tslang_issue_232.ts")
+endforeach()
 # TSLANG 231: `null!` is `never`; destructuring narrowed by a type guard; assertion functions narrow what follows
 # them (a statement, a comma expression); `switch ((v.type))` narrows
 foreach(issue231_mm gc rc none own)
@@ -3044,6 +3049,15 @@ add_test(NAME test-compile-assign-string-to-literal-union-error
          COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/assign_string_to_literal_union_error.ts")
 set_tests_properties(test-compile-assign-string-to-literal-union-error PROPERTIES PASS_REGULAR_EXPRESSION "type 'string' is not assignable to type '\"no\" . \"yes\"'"
                                                                                   FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed")
+# ...and a string given to such a field of an object literal (TSLANG 232)
+add_test(NAME test-compile-object-field-string-to-literal-error
+         COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/object_field_string_to_literal_error.ts")
+set_tests_properties(test-compile-object-field-string-to-literal-error PROPERTIES PASS_REGULAR_EXPRESSION "type 'string' is not assignable to type '\"bar\"'"
+                                                                                 FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed")
+add_test(NAME test-compile-object-field-shorthand-literal-union-error
+         COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/object_field_shorthand_literal_union_error.ts")
+set_tests_properties(test-compile-object-field-shorthand-literal-union-error PROPERTIES PASS_REGULAR_EXPRESSION "type 'string' is not assignable to type '\"a\" . \"b\"'"
+                                                                                       FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed")
 add_test(NAME test-compile-argument-string-literal-union-error
          COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/argument_string_literal_union_error.ts")
 set_tests_properties(test-compile-argument-string-literal-union-error PROPERTIES PASS_REGULAR_EXPRESSION "argument of type '\"maybe\"' is not assignable to parameter of type '\"no\" . \"yes\"'"

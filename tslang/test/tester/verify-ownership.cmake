@@ -94,6 +94,9 @@ set(not_compilable_alone
     assign_string_literal_union_error.ts
     assign_string_to_literal_union_error.ts
     argument_string_literal_union_error.ts
+    # errors by design (test-compile-object-field-string-to-literal-error, -shorthand-literal-union-error)
+    object_field_string_to_literal_error.ts
+    object_field_shorthand_literal_union_error.ts
     # errors by design (test-compile-argument-union-member-to-class-error, -assign-union-member-to-class-error,
     # -declare-union-member-to-class-error)
     argument_union_member_to_class_error.ts
