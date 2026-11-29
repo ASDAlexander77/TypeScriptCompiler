@@ -4642,3 +4642,36 @@ makes as in 196) compile as before.
 
 Tests `00tslang_issue_232.ts` (all models), `object_field_string_to_literal_error.ts`,
 `object_field_shorthand_literal_union_error.ts`.
+
+233. The open-item inventory re-checked (2026-11-29). Already fixed on main, struck from the list: own 56, 128, 159 (217),
+`new c(...a)` of a rest `any[]`, `Object.is` of `any`/unions and of `0`/`-0`, `Symbol().description`, own escaping
+string closures (flat), recursive conditional types, 132's generic class for a constructor type, own 144/152/164,
+191's `x.slice(1) as readonly string[]`. 153 stays as it is, by design (217). Fixed:
+- **A declared class's constructors** (140, USER RULING: name them as the class that implements them does). A class
+  with several constructors makes each one a function, `constructor`, `constructor#1`, ... in their order, and the
+  declarations it writes for a module list them so. A class none of whose constructors has a body (`declare class`, a
+  module's declarations read by `import` of a shared library) now names them the same way, and `new` picks one by its
+  arguments (resolveConstructorOverload): only the first was kept (`new Two("q")` was refused), or, used, "redefinition
+  of symbol named 'C.constructor'".
+- **An imported module's overload signatures** (`constructor(x: number); constructor(x: string); constructor(x: number
+  | string) {}`, and a method's): through its source each signature was declared as a member of its own,
+  "redefinition of symbol named 'One.constructor'". A body-less constructor or method of a class that has the
+  implementation (isOverloadSignatureOfImplementedMember) is a type only, as in the module itself.
+- **`const S = Symbol; S("x")`** is `Symbol("x")`: it was "not a function to call: a value of type 'symbol'". A
+  symbol is still made at compile time (user ruling 11-18), so only a `const` given the built-in is it.
+- **`Object.setPrototypeOf`, `getPrototypeOf`, `getOwnPropertyDescriptor(s)`, `getOwnPropertySymbols`** (USER
+  RULING: a clear error): an object here has no prototype, keeps no descriptors, and its symbol keys are fields like
+  its other keys. They were "'Object' is a type here, not a value". `Object.create` of a prototype already was one.
+
+Not yet:
+- -mm=own: a field read of a temporary of an IMPORTED class before another call (`print(new B(1).v, new B(2).v)`) is
+  "a value that borrows a field is used here after it may be released" (before this too; one module compiles).
+- -mm=own: `make(L)` of `class L<T> { constructor(...items: T[]) { this.items = items } }` given as `new (...args:
+  number[]) => X` stays refused ("'items' is a parameter, kept here"): the callers of a constructor type release
+  the rest array they make, so a constructor keeping it would need every caller to hand it over - a convention for
+  every call, across modules.
+- A method of a declared class with several signatures and no body keeps its first only (no class makes such a
+  method two functions, except a @cpp class's, named by mlirGenClassCppOverloadNames).
+
+Tests `00tslang_issue_233.ts` (all models); `import_ctor_overloads.ts` with `export_ctor_overloads.ts` (gc, rc, none;
+static, -shared, -shared JIT); `object_set_prototype_of_error.ts`, `object_get_own_property_descriptors_error.ts`.

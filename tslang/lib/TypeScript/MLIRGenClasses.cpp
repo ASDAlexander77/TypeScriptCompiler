@@ -781,13 +781,22 @@ namespace mlirgen
     // class, an import), it leaves the names as they are.
     void MLIRGenImpl::mlirGenClassConstructorOverloadNames(ClassLikeDeclaration classDeclarationAST)
     {
+        // a declared class (`declare class`, a module's declarations) has constructors without bodies, each one a
+        // constructor of the class that implements it, in its order (TSLANG 233, user ruling: as the class names its
+        // own - the declarations a module writes list them so, DeclarationPrinter): they are named the same way.
+        // With a body in any of them, one without is an overload signature, a type only
+        auto isConstructor = [](ClassElement classMember) {
+            return classMember == SyntaxKind::Constructor && !hasModifier(classMember, SyntaxKind::StaticKeyword);
+        };
+        auto declaredOnly = llvm::none_of(classDeclarationAST->members, [&](ClassElement classMember) {
+            return isConstructor(classMember) && classMember.as<ConstructorDeclaration>()->body;
+        });
+
         NodeFactory nf(NodeFactoryFlags::None);
         auto index = 0;
         for (auto &classMember : classDeclarationAST->members)
         {
-            // an overload signature (no body) is a type only, not a constructor of its own
-            if (classMember != SyntaxKind::Constructor || hasModifier(classMember, SyntaxKind::StaticKeyword)
-                || !classMember.as<ConstructorDeclaration>()->body)
+            if (!isConstructor(classMember) || (!declaredOnly && !classMember.as<ConstructorDeclaration>()->body))
             {
                 continue;
             }
@@ -803,6 +812,34 @@ namespace mlirgen
             renamed->_end = constructorDeclaration->_end;
             constructorDeclaration->name = renamed;
         }
+    }
+
+    // A constructor or a method without a body whose class has one of its kind and name with a body (any constructor
+    // for a constructor): an overload signature of that implementation
+    bool MLIRGenImpl::isOverloadSignatureOfImplementedMember(ClassLikeDeclaration classDeclarationAST, ClassElement classMember)
+    {
+        auto isStatic = hasModifier(classMember, SyntaxKind::StaticKeyword);
+        auto isConstructor = classMember == SyntaxKind::Constructor;
+        if (!isConstructor && classMember != SyntaxKind::MethodDeclaration)
+        {
+            return false;
+        }
+
+        auto name = isConstructor ? std::string() : MLIRHelper::getName(classMember.as<MethodDeclaration>()->name);
+        return llvm::any_of(classDeclarationAST->members, [&](ClassElement other) {
+            if (other == classMember || hasModifier(other, SyntaxKind::StaticKeyword) != isStatic)
+            {
+                return false;
+            }
+
+            if (isConstructor)
+            {
+                return other == SyntaxKind::Constructor && !!other.as<ConstructorDeclaration>()->body;
+            }
+
+            return other == SyntaxKind::MethodDeclaration && !!other.as<MethodDeclaration>()->body
+                   && MLIRHelper::getName(other.as<MethodDeclaration>()->name) == name;
+        });
     }
 
     // The name a C++ overload was declared with: `write#1` is `write`
@@ -5804,6 +5841,16 @@ genContext);
             || (newClassPtr->isCppVTable && classMember == SyntaxKind::MethodDeclaration);
         if (!funcLikeDeclaration->body && !classMethodMemberInfo.isAbstract && !isAmbientMember
             && (classMember == SyntaxKind::MethodDeclaration || classMember == SyntaxKind::Constructor))
+        {
+            return mlir::success();
+        }
+
+        // ...and of an imported class too, when the class has the implementation (an import of a module's source:
+        // `constructor(x: number); constructor(x: string); constructor(x: number | string) {}` was three
+        // constructors, "redefinition of symbol named 'B.constructor'")
+        if (!funcLikeDeclaration->body && !classMethodMemberInfo.isAbstract && isAmbientMember
+            && !(newClassPtr->isCppVTable && classMember == SyntaxKind::MethodDeclaration)
+            && isOverloadSignatureOfImplementedMember(classDeclarationAST, classMember))
         {
             return mlir::success();
         }
