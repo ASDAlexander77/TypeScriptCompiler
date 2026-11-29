@@ -4663,15 +4663,21 @@ string closures (flat), recursive conditional types, 132's generic class for a c
   RULING: a clear error): an object here has no prototype, keeps no descriptors, and its symbol keys are fields like
   its other keys. They were "'Object' is a type here, not a value". `Object.create` of a prototype already was one.
 
+- **-mm=own: a field read of a temporary of an imported class, used after another `new` of it** (`print(new B(1).v, new
+  B(2).v)`): "a value that borrows a field is used here after it may be released" (before this too). Of an imported
+  class `new` calls the class's `B..new`, which the compiler makes for every class (it allocates and stores the
+  vtable) and which said nothing of what it frees. It frees nothing: a declared `C..new` of no parameters returning
+  the class is taken as such (addImported), and so its result is the caller's too, as a library's is.
+
 Not yet:
-- -mm=own: a field read of a temporary of an IMPORTED class before another call (`print(new B(1).v, new B(2).v)`) is
-  "a value that borrows a field is used here after it may be released" (before this too; one module compiles).
 - -mm=own: `make(L)` of `class L<T> { constructor(...items: T[]) { this.items = items } }` given as `new (...args:
   number[]) => X` stays refused ("'items' is a parameter, kept here"): the callers of a constructor type release
   the rest array they make, so a constructor keeping it would need every caller to hand it over - a convention for
   every call, across modules.
 - A method of a declared class with several signatures and no body keeps its first only (no class makes such a
-  method two functions, except a @cpp class's, named by mlirGenClassCppOverloadNames).
+  method two functions, except a @cpp class's, named by mlirGenClassCppOverloadNames). The class that implements one
+  exports one symbol typed by its implementation, which the signatures don't give; refusing them where they are
+  declared also refused declared classes nothing uses (140), so it would have to be where such a method is called.
 
-Tests `00tslang_issue_233.ts` (all models); `import_ctor_overloads.ts` with `export_ctor_overloads.ts` (gc, rc, none;
+Tests `00tslang_issue_233.ts` (all models); `import_ctor_overloads.ts` with `export_ctor_overloads.ts` (all models;
 static, -shared, -shared JIT); `object_set_prototype_of_error.ts`, `object_get_own_property_descriptors_error.ts`.

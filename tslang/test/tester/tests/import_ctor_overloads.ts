@@ -11,5 +11,7 @@ function main() {
     const c = new One(1);
     const d = new One("z");
     assert(c.v == "u1" && d.v == "uz" && c.m(2) == "m2" && d.m("y") == "my");
+    // -mm=own: the second `new` of an imported class (its `..new`) frees nothing of the first temporary
+    assert(new Two(1).v + new Two("b").v == "n1sb");
     print("done.");
 }
