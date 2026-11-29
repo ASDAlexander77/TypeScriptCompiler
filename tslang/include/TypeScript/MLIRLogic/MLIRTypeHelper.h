@@ -712,6 +712,35 @@ class MLIRTypeHelper
         return type;
     }
 
+    // `literalType` ("bar", or "bar" | "baz") is one of the members of `unionType` ("foo" | "bar" | "baz"), all of one
+    // base type that the union, needing no tag, is stored as: a value of the one is a value of the other
+    bool isLiteralOfUntaggedUnion(mlir::Location location, mlir::Type literalType, mlir::Type unionTypeIn)
+    {
+        auto unionType = dyn_cast<mlir_ts::UnionType>(unionTypeIn);
+        if (!unionType)
+        {
+            return false;
+        }
+
+        mlir::Type baseType;
+        if (isUnionTypeNeedsTag(location, unionType, baseType) || !baseType)
+        {
+            return false;
+        }
+
+        auto isMember = [&](mlir::Type member) {
+            return isa<mlir_ts::LiteralType>(member) && stripLiteralType(member) == baseType
+                   && llvm::is_contained(unionType.getTypes(), member);
+        };
+
+        if (auto literalUnion = dyn_cast<mlir_ts::UnionType>(literalType))
+        {
+            return llvm::all_of(literalUnion.getTypes(), isMember);
+        }
+
+        return isMember(literalType);
+    }
+
     mlir::Type stripLiteralType(mlir::Type type)
     {
         if (auto literalType = dyn_cast<mlir_ts::LiteralType>(type))
@@ -1776,6 +1805,13 @@ class MLIRTypeHelper
                     // a `?` member is read through the vtable as its T, and an optional<T> field (`v?: T` of a
                     // type literal) holds T first: the slot points at that value, and is patched to absent when
                     // the field has none (mlirGenCreateInterfaceVTableForObject)
+                    // the inherited slot of a field an interface narrows (`type: "foo" | "bar"` of a base, `type:
+                    // "bar"` of it): the object holds the narrower literal, stored as the union is when it needs no tag
+                    if (!test)
+                    {
+                        test = isLiteralOfUntaggedUnion(location, foundField.type, fieldType);
+                    }
+
                     if (!test && isConditional)
                     {
                         if (auto optionalType = dyn_cast<mlir_ts::OptionalType>(foundField.type))

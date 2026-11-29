@@ -4613,12 +4613,21 @@ checks (tsc's default is off, tslang's on, by design) and 16 do - the real gaps.
   the scope is narrowed by what it asserts, as an `if` of it narrows its branch; in a comma expression, the operands
   after it (`c ? (assert(p !== undefined), p) : null`). They narrowed nothing.
 - **`switch ((v.type))`** narrows as `switch (v.type)` does (the parentheses kept the cases from narrowing `v`).
+- **An interface that narrows a field it inherits** (`interface Bar extends Base { type: "bar" }` of `Base { type:
+  "foo" | "bar" }`): an object literal given to it was "field 'type' not matching type", and a `Bar` given as a `Base`
+  "member 'type' has another type". The object literal was typed by the inherited field (getTupleTypeFields kept the
+  first of the two), unlike findField, which finds the interface's own; the interface's own now takes the inherited
+  one's place. The inherited slot, and a cast to the base, accept the narrower literal (or union of them) where the
+  wider union needs no tag (isLiteralOfUntaggedUnion): both are stored as the base type (`string`, `number`).
+- **A class field declared with a literal type and a value** (`type: "bar" = "bar"`) keeps the declared type: it
+  was widened to `string` (as an undeclared `x = "a"` rightly is), so the class could not implement `type: "bar"`,
+  nor a base's `"foo" | "bar"`. A parameter property already kept it.
 
 With strict null checks where the tests ask for them, 27 of the 39 compile; the rest need what this does not do:
 tsc's evolving `let x = null` (circularControlFlowNarrowingWithCurrentElement01), mapped-type `as` clauses, generic
 inference gaps, and multi-file tests run alone.
 
-Found on the way, not fixed: an object literal given to an interface that narrows a field it inherits (`interface Bar
-extends Base { type: "bar" }` of `Base { type: "foo" | "bar" }`) is "field 'type' not matching type".
+Not yet: a run-time string given to a literal-typed field of an object literal (`{ type: s }` for `type: "bar"`) is
+accepted, as it was before (no inheritance needed); tsc refuses it.
 
 Test `00tslang_issue_231.ts` (all models).

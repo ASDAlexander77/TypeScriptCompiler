@@ -443,6 +443,16 @@ struct InterfaceInfo
 
         for (auto &field : fields)
         {
+            // a field this interface declares again (`type: "bar"` of an inherited `type: "foo" | "bar"`) is
+            // the one an object given to it holds, as findField finds it: it takes the inherited one's place
+            auto inherited = std::find_if(tupleFields.begin(), tupleFields.end(),
+                                          [&](mlir_ts::FieldInfo &tupleField) { return tupleField.id == field.id; });
+            if (inherited != tupleFields.end())
+            {
+                *inherited = {field.id, field.type, field.isConditional, mlir_ts::AccessLevel::Public};
+                continue;
+            }
+
             tupleFields.push_back({field.id, field.type, field.isConditional, mlir_ts::AccessLevel::Public});
         }
 

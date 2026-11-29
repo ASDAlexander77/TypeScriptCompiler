@@ -2692,7 +2692,9 @@ namespace mlirgen
                 auto srcOffset = 0;
                 if (auto *srcField = srcInterfaceInfo->findField(field.id, srcOffset))
                 {
-                    if (mth.stripLiteralType(srcField->type) != mth.stripLiteralType(field.type))
+                    // a narrowed field (`type: "bar"` of a base's `"foo" | "bar"`) is read as the wider one
+                    if (mth.stripLiteralType(srcField->type) != mth.stripLiteralType(field.type)
+                        && !mth.isLiteralOfUntaggedUnion(location, srcField->type, field.type))
                     {
                         cannotCast(field.id, "has another type");
                         if (!refusedMember && otherArity(srcField->type, field.type))

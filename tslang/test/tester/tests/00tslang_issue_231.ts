@@ -5,6 +5,10 @@
 // - An assertion function narrows what follows its call: `check(p !== undefined)` (`asserts value`), `assertIsString(v)`
 //   (`asserts v is string`), and in a comma expression, `c ? (check(p !== undefined), p) : null`.
 // - `switch ((v.type))` narrows `v` in its cases as `switch (v.type)` does.
+// - An object literal given to an interface that narrows a field it inherits (`type: "bar"` of `"foo" | "bar"`), and
+//   that interface given as its base: it was "field 'type' not matching type".
+// - A class field declared with a literal type and a value (`type: "bar" = "bar"`) keeps it: it implements `type:
+//   "bar"` (and `"foo" | "bar"`), it was widened to a string.
 
 class C {
     x = 1;
@@ -54,10 +58,30 @@ function inComma(p: number | null | undefined, c: boolean): number | null {
     return c ? (check(p !== undefined), p) : null;
 }
 
-// (type aliases: an object literal given to an interface that narrows a field it inherits, `type: "bar"` of `"foo" |
-// "bar"`, is refused - "field 'type' not matching type", found on the way, TSLANG 231)
 type FooItem = { type: "foo"; foo: string };
 type BarItem = { type: "bar"; bar: number };
+
+interface BaseItem { type: "foo" | "bar" | "baz"; id: number; }
+interface BarIface extends BaseItem { type: "bar"; bar: number; }
+interface PairIface extends BaseItem { type: "foo" | "baz"; }
+interface Kind { kind: 1 | 2; }
+interface KindOne extends Kind { kind: 1; }
+interface MidItem extends BaseItem { }
+interface BarOfMid extends MidItem { type: "bar"; }
+
+class BarClass implements BarIface {
+    type: "bar" = "bar";
+    bar: number = 2;
+    id: number = 4;
+}
+
+function barOf(x: BarIface): number {
+    return x.bar + x.id;
+}
+
+function typeOf(x: BaseItem): string {
+    return x.type;
+}
 
 function parenthesizedSwitch(item: FooItem | BarItem): number {
     switch ((item.type)) {
@@ -95,6 +119,22 @@ function main() {
 
     const bar: BarItem = { type: "bar", bar: 12 };
     assert(parenthesizedSwitch(bar) == 12);
+
+    assert(barOf({ type: "bar", bar: 12, id: 1 }) == 13);
+    const barItem: BarIface = { type: "bar", bar: 1, id: 3 };
+    assert(typeOf(barItem) == "bar" && barItem.type == "bar");
+    const pair: PairIface = { type: "baz", id: 2 };
+    assert(typeOf(pair) == "baz");
+    const one: KindOne = { kind: 1 };
+    const kind: Kind = one;
+    assert(kind.kind == 1 && one.kind == 1);
+    const barClass = new BarClass();
+    const barOfClass: BarIface = barClass;
+    const baseOfClass: BaseItem = barClass;
+    assert(barOf(barOfClass) == 6 && typeOf(baseOfClass) == "bar");
+    const barOfMid: BarOfMid = { type: "bar", id: 5 };
+    const mid: MidItem = barOfMid;
+    assert(typeOf(mid) == "bar" && mid.id == 5);
 
     print("done.");
 }

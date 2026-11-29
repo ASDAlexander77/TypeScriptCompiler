@@ -2387,7 +2387,9 @@ namespace mlirgen
                                                                      const GenContext &genContext)
     {
         auto [type, init, typeProvided] = evaluateTypeAndInit(propertyDeclaration, genContext);
-        if (init)
+        // the initializer's type is widened (`x = "a"` is a string); a declared one is kept (`type: "bar" = "bar"`
+        // implements an interface's `type: "bar"`), as a parameter property's is
+        if (init && !typeProvided)
         {
             type = mth.wideStorageType(type);
         }
@@ -4813,7 +4815,10 @@ genContext);
                 // (a tagged slot, see isStoredAsOptional below)
                 auto optionalStorage = found && isConditional && isa<mlir_ts::OptionalType>(foundField.type)
                     && mlir::cast<mlir_ts::OptionalType>(foundField.type).getElementType() == fieldType;
-                if (!found || (fieldType != foundField.type && !optionalStorage))
+                // a class field narrowing the interface's (`type: "bar"` for `type: "foo" | "bar"`) is read as the
+                // wider one: both are stored as their base type
+                auto narrowedLiteral = found && mth.isLiteralOfUntaggedUnion(location, foundField.type, fieldType);
+                if (!found || (fieldType != foundField.type && !optionalStorage && !narrowedLiteral))
                 {
                     if (!found && !isConditional || found)
                     {
