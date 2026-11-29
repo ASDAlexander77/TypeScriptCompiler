@@ -303,6 +303,9 @@ class OwnershipInferencePass
     // The repair of letsUsedAfterCalls, under plain own and the flag alike
     void countLetsUsedAfterCalls(llvm::SetVector<mlir::Operation *> &erased);
     void countFoldedConstRead(mlir::Operation *read);
+    // `c.next = (c = c.next, null)` of a counted `c`: the object whose field is stored into, held across the
+    // store into `c` (after the analysis, runOnFunction).
+    void holdFieldObjectsAcrossReassign();
     // A call that keeps a counted value's argument takes one owner of it: a retain of its own before
     // the call (rc's callee retains for what it keeps; own's erases that).
     void retainKeptCountedArguments();

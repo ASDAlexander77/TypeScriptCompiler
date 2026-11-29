@@ -2626,9 +2626,25 @@ namespace mlirgen
         SmallVector<mlir_ts::FieldInfo> fields;
         if (auto unionType = dyn_cast<mlir_ts::UnionType>(constrainType))
         {
+            // `{[K in manyprops]: {[K2 in manyprops]: ...}}` of 676 keys each: 457k fields, 4.4 s to build in a
+            // Release compiler and past the test's 300 s in a Debug one, to reach TS2589 when the type was named
+            // (typeArgumentsTooLong). Past MaxMappedTypeMembers, counting the fields of the object types it holds,
+            // it is TS2589 here.
+            size_t members = 0;
             for (auto typeParamItem : unionType.getTypes())
             {
+                auto before = fields.size();
                 processKeyItem(fields, typeParamItem);
+                for (auto index = before; index < fields.size(); index++)
+                {
+                    members += 1 + countObjectMembers(fields[index].type, MaxMappedTypeMembers);
+                }
+
+                if (members > MaxMappedTypeMembers)
+                {
+                    reportExcessiveInstantiation(loc(mappedTypeNode));
+                    return mlir::Type();
+                }
             }
         }
         else if (auto litType = dyn_cast<mlir_ts::LiteralType>(constrainType))

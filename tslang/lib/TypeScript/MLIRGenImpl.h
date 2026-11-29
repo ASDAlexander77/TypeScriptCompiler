@@ -1673,6 +1673,52 @@ class MLIRGenImpl
         return true;
     }
 
+    // `c.next = (c = c.next, null)`: the left side named a field of the object read out of the counted local `c`, and
+    // the right side gave `c` another value, releasing the one read - the last reference to it, and the store then
+    // released what the field held and wrote into the freed object. The object is held from where its field was
+    // named until after the store (the caller releases what this returns), as an array is (mlirGenGrowArrayForWrite).
+    // -mm=rc: under -mm=own whether the local is counted is only known after its analysis, which holds the object
+    // there (OwnershipInferencePass, holdFieldObjectsAcrossReassign).
+    mlir::Value holdFieldObjectForWrite(mlir::Location location, mlir::Value storeReference)
+    {
+        auto propertyRefOp = storeReference.getDefiningOp<mlir_ts::PropertyRefOp>();
+        if (compileOptions.memoryModel != MemoryModelRC || !propertyRefOp ||
+            propertyRefOp->getBlock() != builder.getInsertionBlock())
+        {
+            return mlir::Value();
+        }
+
+        auto object = propertyRefOp.getObjectRef();
+        auto read = object;
+        if (auto castOp = read.getDefiningOp<mlir_ts::CastOp>())
+        {
+            read = castOp.getIn();
+        }
+
+        auto loadOp = read.getDefiningOp<mlir_ts::LoadOp>();
+        if (!loadOp || !isOwnedLocalSlot(loadOp.getReference()) || !mth.ownsHeapMemory(location, object.getType()))
+        {
+            return mlir::Value();
+        }
+
+        auto slot = loadOp.getReference();
+        auto reassigned = false;
+        for (auto *op = propertyRefOp->getNextNode(); op && !reassigned; op = op->getNextNode())
+        {
+            op->walk([&](mlir_ts::StoreOp storeOp) { reassigned |= storeOp.getReference() == slot; });
+        }
+
+        if (!reassigned)
+        {
+            return mlir::Value();
+        }
+
+        mlir::OpBuilder::InsertionGuard guard(builder);
+        builder.setInsertionPointAfter(propertyRefOp);
+        builder.create<mlir_ts::RetainOp>(location, object);
+        return object;
+    }
+
     // Storage that hands ownership over when it is overwritten: the incoming value gains an
     // owner and the outgoing one loses one.
     //
@@ -10171,6 +10217,8 @@ class MLIRGenImpl
                 storeReference = builder.clone(*elementRefOp)->getResult(0);
             }
 
+            auto heldObject = holdFieldObjectForWrite(location, storeReference);
+
             // `n = n`, or `n = (n = f(), n)`: the value was just read out of this local and nothing since has
             // written anywhere, so storing it back changes nothing. Emitting it anyway costs -mm=own the
             // local: the read moves the value out, and the release of what the slot held came after it.
@@ -10179,6 +10227,11 @@ class MLIRGenImpl
                 if (heldArray)
                 {
                     builder.create<mlir_ts::ReleaseOp>(location, heldArray);
+                }
+
+                if (heldObject)
+                {
+                    builder.create<mlir_ts::ReleaseOp>(location, heldObject);
                 }
 
                 return mlir::success();
@@ -10221,6 +10274,11 @@ class MLIRGenImpl
             if (heldArray)
             {
                 builder.create<mlir_ts::ReleaseOp>(location, heldArray);
+            }
+
+            if (heldObject)
+            {
+                builder.create<mlir_ts::ReleaseOp>(location, heldObject);
             }
         }
         else if (auto extractPropertyOp = leftExpressionValueBeforeCast.getDefiningOp<mlir_ts::ExtractPropertyOp>())
@@ -24176,6 +24234,32 @@ class MLIRGenImpl
     // spelled with its name quoted, escaped once more at each level: `interface Foo<T> { x: Foo<Foo<T>> }` doubled
     // the name at each level (268 MB at the 29th) and never got near the depth limit. Past this length it is TS2589.
     static constexpr size_t MaxTypeArgumentNameLength = 1 << 16;
+
+    // The fields an object type spelled by a mapped type may have, those of the object types it holds counted too
+    // (getMappedType): as many as TypeScript lets a union have (TS2590's 100,000)
+    static constexpr size_t MaxMappedTypeMembers = 100000;
+
+    // the fields of an object type and of the object types they hold, counted up to `limit`
+    static size_t countObjectMembers(mlir::Type type, size_t limit)
+    {
+        auto tupleType = dyn_cast_or_null<mlir_ts::TupleType>(type);
+        if (!tupleType)
+        {
+            return 0;
+        }
+
+        size_t members = 0;
+        for (auto &field : tupleType.getFields())
+        {
+            members += 1 + countObjectMembers(field.type, limit);
+            if (members > limit)
+            {
+                break;
+            }
+        }
+
+        return members;
+    }
 
     bool typeArgumentsTooLong(mlir::Location location,
                               const llvm::StringMap<std::pair<TypeParameterDOM::TypePtr, mlir::Type>> &typeParamsWithArgs)
