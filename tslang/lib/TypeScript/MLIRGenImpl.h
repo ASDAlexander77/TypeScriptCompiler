@@ -18034,8 +18034,34 @@ class MLIRGenImpl
     {
         // `{ type: s }` of a `string` for `type: "bar"`: refused, as `let x: "bar" = s` is (TS2322); it was stored
         auto checkLiteralField = [&](Node initializer, mlir::Value value, mlir::Type fieldType) {
+            // a template of string literals only (`${"s"}`) is the text it makes, as TypeScript types it (and
+            // unionMemberNamedByLiteral picks a member by it)
+            auto valueType = value.getType();
+            if (initializer == SyntaxKind::TemplateExpression)
+            {
+                auto templateExpr = initializer.as<TemplateExpression>();
+                auto text = convertWideToUTF8(templateExpr->head->text);
+                auto allLiterals = true;
+                for (auto &span : templateExpr->templateSpans)
+                {
+                    if (span->expression != SyntaxKind::StringLiteral)
+                    {
+                        allLiterals = false;
+                        break;
+                    }
+
+                    text += convertWideToUTF8(span->expression.as<ts::StringLiteral>()->text);
+                    text += convertWideToUTF8(span->literal->text);
+                }
+
+                if (allLiterals)
+                {
+                    valueType = mlir_ts::LiteralType::get(builder.getStringAttr(text), getStringType());
+                }
+            }
+
             if (!fieldType || untypedParametersInScope(genContext) || genContext.allowPartialResolve
-                || !isStringLiteralMismatch(value.getType(), fieldType))
+                || !isStringLiteralMismatch(valueType, fieldType))
             {
                 return mlir::success();
             }

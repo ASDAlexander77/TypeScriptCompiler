@@ -4637,7 +4637,8 @@ type: s }` of a `string` `s` for `type: "bar"`, or `{ kind }` of a `string` for 
 alias, a call's argument), compiled and stored the string, though `let x: "bar" = s` was already refused. Each
 `name: value` and shorthand field of an object literal given to a type is checked as a `let` of the field's type is
 (isStringLiteralMismatch): "type 'string' is not assignable to type '"bar"'". Literals it allows (a `const` of one,
-`as const`, a `let` of the field's own union type) compile as before.
+`as const`, a `let` of the field's own union type, a template of string literals only, `` `${"s"}` ``, which is the text it
+makes as in 196) compile as before.
 
 Tests `00tslang_issue_232.ts` (all models), `object_field_string_to_literal_error.ts`,
 `object_field_shorthand_literal_union_error.ts`.
