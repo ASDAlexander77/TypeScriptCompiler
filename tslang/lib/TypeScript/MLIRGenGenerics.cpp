@@ -1974,6 +1974,16 @@ namespace mlirgen
 
             GenContext genericTypeGenContext(genContext);
             genericTypeGenContext.instantiateSpecializedFunction = false;
+            // (the parameters-only discovery of an untyped arrow is the arrow's: a class it makes has its methods' result
+            // types found as anywhere else - found nowhere, its calls of them kept no result, `ts.Call` op result type
+            // mismatch in ObjectDictionary<T>.delete of a generic function given `(s) => "a"`)
+            genericTypeGenContext.discoverParamsOnly = false;
+            // ...nor the dummy run of a function's body it is first met in: the class is the module's, and made there
+            // its members were erased with the run while its type stayed made ("'ts.Call' op
+            // 'ObjectDictionary<si32>.constructor' does not reference a valid function")
+            genericTypeGenContext.dummyRun = false;
+            genericTypeGenContext.cleanUps = nullptr;
+            genericTypeGenContext.cleanUpOps = nullptr;
             auto typeParams = genericClassInfo->typeParams;
             shadowTypeParameters(typeParams, genericTypeGenContext);
             auto [result, hasAnyNamedGenericType] = zipTypeParametersWithArguments(
@@ -2068,6 +2078,11 @@ namespace mlirgen
 
             GenContext genericTypeGenContext(genContext);
             genericTypeGenContext.instantiateSpecializedFunction = false;
+            // (as above: not the parameters-only discovery of an untyped arrow it is made in, nor its dummy run)
+            genericTypeGenContext.discoverParamsOnly = false;
+            genericTypeGenContext.dummyRun = false;
+            genericTypeGenContext.cleanUps = nullptr;
+            genericTypeGenContext.cleanUpOps = nullptr;
             auto typeParams = genericClassInfo->typeParams;
             auto [result, hasAnyNamedGenericType] = zipTypeParametersWithArguments(
                 location, typeParams, typeArguments, genericTypeGenContext.typeParamsWithArgs, genContext);

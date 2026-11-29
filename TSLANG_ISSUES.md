@@ -4576,3 +4576,22 @@ Not yet:
 
 Tests `00tslang_issue_229.ts` (all models), `00tslang_issue_229_self_closure.ts` (gc, rc, none); default library
 `object_group_by.ts`, `object_keys_of_object.ts` (not own).
+
+230. Two of 229's "not yet" (2026-11-29). Fixed:
+- **A generic function with a dictionary of its type parameter, called with an untyped arrow** (`groups([1, 2],
+  (n) => ...)` of `groups<T>(items: T[], key: (item: T) => string): { [key: string]: T[] }`), in every model, was
+  "'ts.Call' op result type mismatch" in the default library's ObjectDictionary.delete. Typing the arrow instantiates
+  the function in a parameters-only discovery inside a dummy run, and the dictionary class was first made there: its
+  methods' result types were not found (its calls of `Map.set`, which returns `this`, kept no result), and, once they
+  were, its members were erased with the run while its type stayed made ("...constructor does not reference a valid
+  function"). A generic class is now instantiated as the module's, outside the arrow's discovery and the dummy run
+  (instantiateSpecializedClassType); a dictionary of a value type still generic is not made at all
+  (getObjectDictionaryType). A typed arrow, `(n: number) => ...`, compiled before.
+- **Callable interfaces naming each other, given an arrow with typed parameters and no result type** (`const a: A =
+  (x: number) => { ...; return (s: string) => ...; }`): the arrow returns the closure it makes, and was "return type
+  '(p0: string) => A' is not 'B'". A function result given where the type returns an interface is one an adapter
+  converts (resultWidensTo): the closure becomes the interface's `.call` object, as a function given to it does. Under
+  -mm=own such closures, which return themselves, stay the error a second reference is.
+
+Tests `00tslang_issue_230_typed_arrow.ts` (gc, rc, none); default library `generic_dictionary_untyped_arrow.ts` (not own:
+`groups` stores borrowed elements).

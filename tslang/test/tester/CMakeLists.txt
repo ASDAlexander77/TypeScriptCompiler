@@ -2709,6 +2709,12 @@ foreach(issue228_mm gc rc none own)
     tslang_add_test(NAME test-jit-00tslang_issue_228_param-${issue228_mm} COMMAND test-runner -jit -mm=${issue228_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00tslang_issue_228_param.ts")
     tslang_add_test(NAME test-compile-00tslang_issue_228_param-${issue228_mm} COMMAND test-runner -mm=${issue228_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00tslang_issue_228_param.ts")
 endforeach()
+# TSLANG 230: callable interfaces naming each other, given an arrow with typed parameters and no result type (not
+# -mm=own: the closures return themselves)
+foreach(issue230_mm gc rc none)
+    tslang_add_test(NAME test-jit-00tslang_issue_230_typed_arrow-${issue230_mm} COMMAND test-runner -jit -mm=${issue230_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00tslang_issue_230_typed_arrow.ts")
+    tslang_add_test(NAME test-compile-00tslang_issue_230_typed_arrow-${issue230_mm} COMMAND test-runner -mm=${issue230_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00tslang_issue_230_typed_arrow.ts")
+endforeach()
 # TSLANG 229: Object.is of any/union operands and of 0 and -0, Symbol().description, callable interfaces naming
 # callable interfaces (a closure kept its captures; ones naming each other take a function as an object of `.call`), a
 # function returning a closure as a curried type, functions reading each other as values, a `continue` in a finally of

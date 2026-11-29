@@ -4209,6 +4209,16 @@ namespace mlirgen
             return true;
         }
 
+        // a function (a closure) where the type returns an interface of one call signature that stays one (interfaces
+        // naming each other: `interface A { (x: number): B }`, `interface B { (s: string): A }`): the adapter casts it,
+        // the function becoming the interface's `.call` (castToInterfaceSpecialCases). An arrow with typed parameters
+        // and no result type given as A returns the closure it makes, not a B ("return type ... is not 'B'")
+        if (isa<mlir_ts::InterfaceType>(to)
+            && isa<mlir_ts::FunctionType, mlir_ts::HybridFunctionType, mlir_ts::BoundFunctionType>(from))
+        {
+            return true;
+        }
+
         if (auto optionalType = dyn_cast<mlir_ts::OptionalType>(to))
         {
             return optionalType.getElementType() == from;

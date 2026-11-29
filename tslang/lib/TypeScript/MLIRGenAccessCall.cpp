@@ -4218,6 +4218,15 @@ namespace mlirgen
             return mlir::Type();
         }
 
+        // a value type still generic (`{ [key: string]: T }` while a generic function's T is not known yet - the pass
+        // that types an untyped arrow given to it): no class is made of it. Made with T itself, its methods were
+        // generated over a T nothing binds, and the module did not verify ("'ts.Call' op result type mismatch" in
+        // the default library's `delete`)
+        if (mth.isGenericType(valueType))
+        {
+            return mlir::Type();
+        }
+
         SmallVector<mlir::Type> typeArguments{valueType};
         auto [result, specializedType] =
             instantiateSpecializedClassType(location, genericClassInfo->classType, typeArguments, genContext, true);
