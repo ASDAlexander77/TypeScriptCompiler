@@ -4417,3 +4417,26 @@ Tests `own_counted_global_read_overwritten`, `own_fallback_constructor_kept_seco
   of the allocator and falls back while it runs (34-98 MB over 2M-6M calls), with or without the catch.
 
 Test `00tuple_repeated_string` (all models).
+
+227. What the Debug-compiler suite left open (2026-11-29).
+- **-mm=rc and -mm=own: `c.next = (c = c.next, null)` wrote into a freed node.** The left side names a field of
+  the node `c` holds, and the right side gives `c` the next node, releasing the one held - its last reference once
+  the step before had cut it off. The store then released what the field held, and wrote null, into the freed node.
+  A Debug CRT's heap faulted there (own_counted_list_cut_in_step under a Debug compiler's JIT: the JIT's heap is
+  the compiler's); a Release one hid it, and under -mm=own a churn of allocations after it crashed a Release
+  compiler's JIT too. The node is held from where its field is named until after the store: by MLIRGen under rc
+  (holdFieldObjectForWrite, a local the right side stores into), and under own after the analysis, for a `let` it
+  counted (OwnershipInferencePass::holdFieldObjectsAcrossReassign: whether the `let` is counted is known only there,
+  and the hold before the analysis read as a store of a borrow).
+- **A mapped type past 100,000 members is TS2589 where it is built.** `{[K in manyprops]: {[K2 in manyprops]: ..}}`
+  of 676 keys each, 457k fields, took 4.4 s to build in a Release compiler and was refused only when its name was
+  spelled (crash-errors huge-object-type-from-any: 6.7 s, and past the 300 s limit in a Debug compiler). The count
+  takes in the fields of the object types the fields hold, as many as TypeScript lets a union have (TS2590's
+  100,000): 0.9 s, 37 s in a Debug compiler. A declaration of such a type, which compiled before, is TS2589 too.
+- **A Debug build tree on Windows no longer registers the tests that link an optimized exe or DLL** with its
+  runtime libraries (TSLANG_TEST_DEBUG_CRT_TREE): those and 3rdParty's debug gc.lib are built with the debug CRT
+  and an optimized program links the release one (`_CrtDbgReport` unresolved, LNK2038 beside a release default
+  library): gc --opt uncaught-exe, atomic-rc, foreign-thread-gc, borrow-facts-defaultlib. The release trees run
+  them as before.
+
+Test `00field_store_reassigns_object` (all models).

@@ -246,10 +246,81 @@ namespace own_inference
         }
     }
 
+    // `c.next = (c = c.next, null)` of a `let c` the analysis counted (TSLANG 227): the field is named through the
+    // object `c` held, and the right side gives `c` the next node, releasing the one held - its last reference once
+    // the step before cut it off. The store then released what the field held, and wrote, into the freed object (a
+    // Debug CRT's heap faulted there: own_counted_list_cut_in_step). The object is held from where its field is named
+    // until the field's last use in that block, as -mm=rc holds it (MLIRGen's holdFieldObjectForWrite).
+    void OwnershipInferencePass::holdFieldObjectsAcrossReassign()
+    {
+        llvm::SmallVector<mlir_ts::PropertyRefOp> fields;
+        getFunction()->walk([&](mlir_ts::PropertyRefOp propertyRefOp) { fields.push_back(propertyRefOp); });
+        for (auto propertyRefOp : fields)
+        {
+            auto object = propertyRefOp.getObjectRef();
+            auto read = object;
+            if (auto castOp = read.getDefiningOp<mlir_ts::CastOp>())
+            {
+                read = castOp.getIn();
+            }
+
+            auto loadOp = read.getDefiningOp<mlir_ts::LoadOp>();
+            if (!loadOp || !mlir::isa<mlir_ts::ClassType>(object.getType()) || !countedValues.contains(loadOp.getReference()) ||
+                !loadOp.getReference().getDefiningOp<mlir_ts::VariableOp>())
+            {
+                continue;
+            }
+
+            auto slot = loadOp.getReference();
+            auto field = propertyRefOp.getResult();
+            mlir::Operation *reassign = nullptr;
+            mlir::Operation *lastUse = nullptr;
+            for (auto *op = propertyRefOp->getNextNode(); op; op = op->getNextNode())
+            {
+                auto storesSlot = false;
+                auto usesField = false;
+                op->walk([&](mlir::Operation *inner) {
+                    if (auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(inner); storeOp && storeOp.getReference() == slot)
+                    {
+                        storesSlot = true;
+                    }
+
+                    usesField |= llvm::is_contained(inner->getOperands(), field);
+                });
+
+                if (reassign && usesField)
+                {
+                    lastUse = op;
+                }
+
+                if (storesSlot && !reassign)
+                {
+                    reassign = op;
+                }
+            }
+
+            if (!lastUse)
+            {
+                continue;
+            }
+
+            // (counted ops, as the lowering takes a counted value's: markCountedRetains)
+            auto unit = mlir::UnitAttr::get(&getContext());
+            mlir::OpBuilder builder(propertyRefOp->getContext());
+            builder.setInsertionPointAfter(propertyRefOp);
+            builder.create<mlir_ts::RetainOp>(propertyRefOp->getLoc(), object)->setAttr(OWN_COUNTED_ATTR_NAME, unit);
+            builder.setInsertionPointAfter(lastUse);
+            builder.create<mlir_ts::ReleaseOp>(propertyRefOp->getLoc(), object)->setAttr(OWN_COUNTED_ATTR_NAME, unit);
+        }
+    }
+
     void OwnershipInferencePass::runOnFunction()
     {
         // (after the analysis has decided rc's ops: the copy is then the repeat's own reference, which nothing else gives it)
-        auto copyRepeats = llvm::make_scope_exit([&]() { copyRepeatedTupleStrings(getFunction()); });
+        auto copyRepeats = llvm::make_scope_exit([&]() {
+            copyRepeatedTupleStrings(getFunction());
+            holdFieldObjectsAcrossReassign();
+        });
 
         // what the real run may do that the dry run did not: only where the dry run failed, so a
         // function today's analysis accepts is decided as it was

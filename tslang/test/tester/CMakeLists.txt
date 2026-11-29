@@ -224,6 +224,15 @@ if (TSLANG_TEST_X86)
     endforeach()
 endif()
 
+# A Debug build tree on Windows: its runtime libraries and 3rdParty's debug gc.lib are built with the debug CRT
+# (/MTd), and an optimized executable or DLL links the release one (tslang/exe.cpp) - `_CrtDbgReport` unresolved, or
+# LNK2038 beside a release default library. The tests that link one so are left to the other trees, as the release
+# workflows build them (gc --opt uncaught exes, atomic-rc, foreign-thread-gc, borrow-facts-defaultlib).
+set(TSLANG_TEST_DEBUG_CRT_TREE OFF)
+if (WIN32 AND "${CMAKE_BUILD_TYPE}" STREQUAL "Debug")
+    set(TSLANG_TEST_DEBUG_CRT_TREE ON)
+endif()
+
 # tslang_add_test(NAME <name> COMMAND test-runner <args...>)
 # add_test, plus the x86 twin described above. Sets TSLANG_X86_TWIN in the caller to the twin's
 # name, or to empty when there is none, so a caller that sets properties on the test can set
@@ -2684,6 +2693,12 @@ foreach(tuple_repeat_mm gc rc none own)
     tslang_add_test(NAME test-jit-00tuple_repeated_string-${tuple_repeat_mm} COMMAND test-runner -jit -mm=${tuple_repeat_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00tuple_repeated_string.ts")
     tslang_add_test(NAME test-compile-00tuple_repeated_string-${tuple_repeat_mm} COMMAND test-runner -mm=${tuple_repeat_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00tuple_repeated_string.ts")
 endforeach()
+# TSLANG 227: `c.next = (c = c.next, null)` - under -mm=rc and own the right side released the node whose field the
+# store then wrote into
+foreach(field_reassign_mm gc rc none own)
+    tslang_add_test(NAME test-jit-00field_store_reassigns_object-${field_reassign_mm} COMMAND test-runner -jit -mm=${field_reassign_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00field_store_reassigns_object.ts")
+    tslang_add_test(NAME test-compile-00field_store_reassigns_object-${field_reassign_mm} COMMAND test-runner -mm=${field_reassign_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00field_store_reassigns_object.ts")
+endforeach()
 # ...and what was refused for it, accepted since TSLANG 219 (USER RULING 11-27): an argument and a borrow neither of
 # which this function owns (two parameters, `this` and a parameter), the array a loop reads emptied by the call, a
 # field given a value it does not make - the borrowing local takes a reference of its own
@@ -4504,8 +4519,9 @@ add_test(NAME test-compile-shared-layout-check
                  "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/shared-layout-check.cmake")
 # A gc shared library called from a non-tslang host's own threads - see foreign-thread-gc.cmake.
-# Windows needs gc.dll (a shared library takes its collector from it); ELF links libgc.a in.
-if (NOT WIN32 OR TSLANG_HAVE_SHARED_GC)
+# Windows needs gc.dll (a shared library takes its collector from it); ELF links libgc.a in. An optimized DLL: not in
+# a Debug tree (TSLANG_TEST_DEBUG_CRT_TREE).
+if ((NOT WIN32 OR TSLANG_HAVE_SHARED_GC) AND NOT TSLANG_TEST_DEBUG_CRT_TREE)
     add_executable(foreign-thread-gc-host foreign-thread-gc-host.cpp)
     if (NOT WIN32)
         target_link_libraries(foreign-thread-gc-host PRIVATE ${CMAKE_DL_LIBS} pthread)
@@ -4548,15 +4564,18 @@ add_executable(atomic-rc-host atomic-rc-host.cpp)
 if (NOT WIN32)
     target_link_libraries(atomic-rc-host PRIVATE ${CMAKE_DL_LIBS} pthread)
 endif()
-add_test(NAME test-compile-atomic-rc
-         COMMAND ${CMAKE_COMMAND}
-                 "-DTSLANG=$<TARGET_FILE:tslang>"
-                 "-DHOST=$<TARGET_FILE:atomic-rc-host>"
-                 "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/atomic-rc"
-                 "-DLLVM_LIB=${LLVM_LIBRARY_DIR}"
-                 "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
-                 "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build;${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
-                 -P "${CMAKE_CURRENT_SOURCE_DIR}/atomic-rc.cmake")
+# (an optimized DLL: not in a Debug tree, TSLANG_TEST_DEBUG_CRT_TREE)
+if (NOT TSLANG_TEST_DEBUG_CRT_TREE)
+    add_test(NAME test-compile-atomic-rc
+             COMMAND ${CMAKE_COMMAND}
+                     "-DTSLANG=$<TARGET_FILE:tslang>"
+                     "-DHOST=$<TARGET_FILE:atomic-rc-host>"
+                     "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/atomic-rc"
+                     "-DLLVM_LIB=${LLVM_LIBRARY_DIR}"
+                     "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
+                     "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build;${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
+                     -P "${CMAKE_CURRENT_SOURCE_DIR}/atomic-rc.cmake")
+endif()
 
 # One collector per process with the real default library in it - see defaultlib-collector.cmake.
 # Skipped (not failed) when no default library has been built; the release workflows run them after
@@ -5085,8 +5104,9 @@ set(crash_error_cases
     # was dropped with the pass that made it, and the program compiled with the field cut off.
     "infinite_generic_expansion.ts|infinite_generic_expansion\\.ts:2:8: error: Type instantiation is excessively deep and possibly infinite"
     "nested_self_instantiation.ts|nested_self_instantiation\\.ts:3:8: error: Type instantiation is excessively deep and possibly infinite"
-    # an `any` cast to an object type of 676 x 676 fields: its name went into the check made for the cast
-    "huge_object_type_from_any.ts|huge_object_type_from_any\\.ts:4:12: error: Type instantiation is excessively deep and possibly infinite"
+    # an `any` cast to an object type of 676 x 676 fields: its name went into the check made for the cast. Since TSLANG
+    # 227 the mapped type stops past 100,000 members (it took 300 s and more in a Debug compiler)
+    "huge_object_type_from_any.ts|huge_object_type_from_any\\.ts:4:27: error: Type instantiation is excessively deep and possibly infinite"
     # what tslang does not do, said as it is (user ruling 11-18): JSX, dynamic import(), `new.target`;
     # and a symbol is known at compile time, so its description is a constant
     "jsx_element.tsx|jsx_element\\.tsx:2:11: error: JSX is not supported"
@@ -8748,6 +8768,10 @@ if (WIN32 OR (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT ANDROID))
         foreach(uncaught_model gc rc none own)
             foreach(uncaught_opt opt noopt)
                 if (uncaught_opt STREQUAL "opt")
+                    # (the debug gc.lib of a Debug tree, TSLANG_TEST_DEBUG_CRT_TREE)
+                    if (TSLANG_TEST_DEBUG_CRT_TREE AND uncaught_model STREQUAL "gc")
+                        continue()
+                    endif()
                     set(uncaught_opt_flags "--opt;--opt_level=3")
                 else()
                     set(uncaught_opt_flags "--opt_level=0")
@@ -8998,19 +9022,22 @@ foreach(stack_mm gc rc own none)
                      "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
                      -P "${CMAKE_CURRENT_SOURCE_DIR}/borrow-facts.cmake")
 endforeach()
-# ...and from the real default library, when one built with facts is there
-add_test(NAME test-borrow-facts-defaultlib
-         COMMAND ${CMAKE_COMMAND}
-                 "-DTSLANG=$<TARGET_FILE:tslang>"
-                 "-DSOURCE_DIR=${PROJECT_SOURCE_DIR}/test/tester/stack-promotion"
-                 "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/borrow-facts-defaultlib"
-                 "-DAR=${CMAKE_AR}"
-                 "-DGC_LIB=${TEST_GC_LIBDIR}"
-                 "-DLLVM_LIB=${LLVM_LIBRARY_DIR}"
-                 "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
-                 "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build;${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
-                 -P "${CMAKE_CURRENT_SOURCE_DIR}/borrow-facts-defaultlib.cmake")
-set_tests_properties(test-borrow-facts-defaultlib PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
+# ...and from the real default library, when one built with facts is there (a release one, its archives built with the
+# release CRT: not in a Debug tree, TSLANG_TEST_DEBUG_CRT_TREE)
+if (NOT TSLANG_TEST_DEBUG_CRT_TREE)
+    add_test(NAME test-borrow-facts-defaultlib
+             COMMAND ${CMAKE_COMMAND}
+                     "-DTSLANG=$<TARGET_FILE:tslang>"
+                     "-DSOURCE_DIR=${PROJECT_SOURCE_DIR}/test/tester/stack-promotion"
+                     "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/borrow-facts-defaultlib"
+                     "-DAR=${CMAKE_AR}"
+                     "-DGC_LIB=${TEST_GC_LIBDIR}"
+                     "-DLLVM_LIB=${LLVM_LIBRARY_DIR}"
+                     "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
+                     "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build;${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
+                     -P "${CMAKE_CURRENT_SOURCE_DIR}/borrow-facts-defaultlib.cmake")
+    set_tests_properties(test-borrow-facts-defaultlib PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
+endif()
 # The same site is a stack site where nothing counts, and a heap site where a Shared count would see it.
 foreach(stack_case "gc|stack" "none|stack" "rc|heap: shared-handle" "own|heap: shared-handle")
     string(FIND "${stack_case}" "|" stack_sep)
