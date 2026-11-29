@@ -4674,13 +4674,17 @@ string closures (flat), recursive conditional types, 132's generic class for a c
   address (the class value's `.constructor`), so the constructor's callers are not all known and none can be made to
   give the array up. A rest array is made for each call, so its copy would be invisible, but the copy repair decides
   by type, and making every array of that type copyable would change what a program sees of its other arrays.
-- **A method of a declared class with several signatures and no body** keeps its first only, as before, and a
-  warning says so where the class declares it. The class that implements one exports one function, `C.m`, of its
-  implementation's type, which the signatures don't give; an error would also refuse declared classes nothing calls
-  (140). A call that fits only a later signature is "argument of type ... is not assignable" without the warning:
-  the call is compiled before the class's members are.
+- **A method of a declared class with several signatures and no body** (USER RULING: option 1). The class that
+  implements it exports one function, `C.m`, of its implementation's type - `m(x: number | string)`, as the
+  declarations a module writes say - which no single signature gives: only the first was used (`f.show("q")` of
+  `show(x: number, digits: number); show(x: string)` was refused). The first is now given the others too
+  (mlirGenDeclaredMethodOverloads): each parameter the union of theirs at its place, optional where one has none there
+  or says `?`, and the result the union of theirs - `show(x: number | string, digits?: number)`. Signatures with type
+  parameters, a rest parameter or a type left out are not merged: the first is used, with a warning. The default
+  library declares no such method.
 
 Tests `00tslang_issue_233.ts`, `00tslang_issue_233_copies.ts` (all models); `import_ctor_overloads.ts` with
 `export_ctor_overloads.ts` (all models; static, -shared, -shared JIT); `object_set_prototype_of_error.ts`,
 `object_get_own_property_descriptors_error.ts`, `own_rest_kept_through_class_value_error.ts`,
-`declared_method_overloads_warning.ts` (the warning).
+`declared_method_overloads_warning.ts` (the warning); `import_declared_method_overloads.ts` with
+`export_declared_method_overloads.ts` (all models).

@@ -104,6 +104,8 @@ set(not_compilable_alone
     own_rest_kept_through_class_value_error.ts
     # imports export_ctor_overloads.ts (test-compile-export-import-ctor-overloads-*)
     import_ctor_overloads.ts
+    # declares a class export_declared_method_overloads.ts implements (test-compile-import-declared-method-overloads-*)
+    import_declared_method_overloads.ts
     # errors by design (test-compile-argument-union-member-to-class-error, -assign-union-member-to-class-error,
     # -declare-union-member-to-class-error)
     argument_union_member_to_class_error.ts

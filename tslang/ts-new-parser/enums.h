@@ -608,7 +608,10 @@ enum class InternalFlags : number
     GeneratorWrapper = 1 << 26,
     // the const an `export default <expression>` is lowered into: of a name that is a type only (`export default Foo`
     // of an imported `type Foo`), there is no value to export (mlirGenVariableDeclaration)
-    DefaultExport = 1 << 27
+    DefaultExport = 1 << 27,
+    // the first of a declared class's method signatures, given the others' too (their parameter types and results as
+    // unions, mlirGenDeclaredMethodOverloads): the one function the class that implements it exports
+    MergedSignatures = 1 << 28
 };
 
 ENUM_OPS(InternalFlags)

@@ -2727,6 +2727,9 @@ add_test(NAME test-compile-own-rest-kept-through-class-value-error
          COMMAND test-runner -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/own_rest_kept_through_class_value_error.ts")
 set_tests_properties(test-compile-own-rest-kept-through-class-value-error PROPERTIES PASS_REGULAR_EXPRESSION "'@copies' on 'L.constructor' lets -mm=own keep a copy of it"
                                                                                      FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed")
+foreach(issue233_mm gc rc none own)
+    tslang_add_test(NAME test-compile-import-declared-method-overloads-${issue233_mm} COMMAND test-runner -mm=${issue233_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/import_declared_method_overloads.ts" "${PROJECT_SOURCE_DIR}/test/tester/tests/export_declared_method_overloads.ts")
+endforeach()
 add_test(NAME test-compile-declared-method-overloads-warning
          COMMAND $<TARGET_FILE:tslang> --emit=obj --no-default-lib -mm=none
                  "${PROJECT_SOURCE_DIR}/test/tester/tests/declared_method_overloads_warning.ts"
