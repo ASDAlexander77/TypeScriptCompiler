@@ -880,21 +880,17 @@ class OwnershipInferencePass
     {
         mlir_ts::NewOp object;
         llvm::SmallVector<int32_t> fields;
+        // the constructor's arguments it borrows, one for each field
+        llvm::SmallVector<mlir::Value> borrowedArgs;
         RecordWalk walk;
     };
 
     llvm::SmallVector<std::shared_ptr<BorrowingObject>> borrowingObjects;
     llvm::DenseMap<mlir::Operation *, BorrowingObject *> borrowingObjectCalls;
 
+    // (borrowingConstructorField, fieldGivenAwayElsewhere: OwnershipFacts.h)
     void classifyBorrowingObjects();
 
-    // The field the constructor `ctor` keeps its parameter `index` in, and nothing else, or -1
-    static int32_t constructorFieldOfParam(mlir_ts::FuncOp ctor, unsigned index);
-
-    // Is field `position` of a `classType` object written, released or given away anywhere in the module but in
-    // `ctor`'s store of its parameter?
-    static bool fieldGivenAwayElsewhere(mlir::ModuleOp module, mlir_ts::ClassType classType, int32_t position,
-                                        mlir_ts::FuncOp ctor);
     // a store of a place read into a borrowing record's field -> the record's uses, which are the
     // read's uses too (walkBorrowed)
     llvm::DenseMap<mlir::Operation *, BorrowingRecord *> recordStoreUses;

@@ -1501,6 +1501,13 @@ namespace own_inference
                 }
 
                 auto arg = args[index];
+                // lent to a borrowing object's constructor, which the object borrows (TSLANG 228): nothing moves
+                if (auto found = borrowingObjectCalls.find(call);
+                    found != borrowingObjectCalls.end() && llvm::is_contained(found->second->borrowedArgs, arg))
+                {
+                    continue;
+                }
+
                 SubjectScope subject(*this, arg);
                 auto root = rootOf(arg);
                 if (auto load = slotLoadOf(arg))

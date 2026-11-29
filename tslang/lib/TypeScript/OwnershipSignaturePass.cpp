@@ -1385,9 +1385,12 @@ namespace own_signature
         if (isCall(user))
         {
             auto args = callArgs(user);
-            return llvm::any_of(ownedParams(user), [&](int32_t index) {
+            auto given = llvm::any_of(ownedParams(user), [&](int32_t index) {
                 return static_cast<size_t>(index) < args.size() && args[index] == used;
             });
+            // ...but not given to the constructor of a borrowing object (TSLANG 228): the object made here borrows it
+            // and stays here, so the caller only lends it (`function f(m: Mesh) { new Builder(m).build(); }`)
+            return given && borrowingObjectArgumentField(user, used) < 0;
         }
 
         // `let r = init; ... r = f(r, v)`: a local that owns what it is declared from and is given
