@@ -1,4 +1,5 @@
-// -mm=own rejects: `c` names the read of `G` itself, a borrow of the block the global owns, and `f`
+// Accepted under -mm=own since TSLANG 225 (USER RULING 11-27, TSLANG 219/221): the local takes a reference of its
+// own where own cannot prove the borrow. It was refused because `c` names the read of `G` itself, a borrow of the block the global owns, and `f`
 // gives `G` a new value before `c` is read, which frees that block. (`let c = G` is rejected as a
 // borrowing local; a `const` names the read and was not.)
 class V {

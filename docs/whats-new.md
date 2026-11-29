@@ -1,5 +1,6 @@
 # What's new
 
+- -mm=own: a local holding a global's value can be used after the global is given another one (`const n = G; G = mk(); print(n.x)`, or after a call that assigns `G`): it takes a reference of its own where own can't prove the borrow; the debug compiler no longer asserts on `<f32>"2.5"` or `<bigint>"7"`
 - -mm=own: `c ? e : new B(1)` of a borrow `e` compiles (the merge takes a reference of its own to the borrow), and so does `let x: C;` declared without a value and given one later, a field's or a global's value too (it owns what it is given, counted where own can't prove the move)
 - `{ ...src, k: 3 }` has the `k` written after the spread (it kept src's); under -mm=own a spread of a literal holding a new string no longer leaks it, and `<{ code: number }>a` of an `any` can be cast more than once, and of a box holding `{ code: 7 }`
 - Recursive conditional types (`type Flat<T> = T extends (infer U)[] ? Flat<U> : T`); `{ x: string } & T` in a generic function (it was `never`); `s.toString()` and `s.description` of a symbol; `Object.assign` into a literal or into a value that has the fields, `Object.is`, `Object.create(null)`, `Object.defineProperty` of a value; `const t = { a: 1 }; t.a = 2` (a `const` literal's fields could not be written)
