@@ -2705,6 +2705,9 @@ endforeach()
 foreach(issue228_mm gc rc none own)
     tslang_add_test(NAME test-jit-00tslang_issue_228-${issue228_mm} COMMAND test-runner -jit -mm=${issue228_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00tslang_issue_228.ts")
     tslang_add_test(NAME test-compile-00tslang_issue_228-${issue228_mm} COMMAND test-runner -mm=${issue228_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00tslang_issue_228.ts")
+    # ...and a parameter given to one (the signature pass takes the function for one that lends it)
+    tslang_add_test(NAME test-jit-00tslang_issue_228_param-${issue228_mm} COMMAND test-runner -jit -mm=${issue228_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00tslang_issue_228_param.ts")
+    tslang_add_test(NAME test-compile-00tslang_issue_228_param-${issue228_mm} COMMAND test-runner -mm=${issue228_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00tslang_issue_228_param.ts")
 endforeach()
 # TSLANG 229: Object.is of any/union operands and of 0 and -0, Symbol().description, callable interfaces naming
 # callable interfaces (a closure kept its captures; ones naming each other take a function as an object of `.call`), a
@@ -7909,7 +7912,8 @@ set(own_error_cases
     "own_err_borrowing_object_stored|:21:15: error: a value that borrows 'meshes[[][]]' cannot be stored, returned or captured"
     "own_err_borrowing_object_returned|:18:12: error: a value that borrows 'meshes[[][]]' cannot be stored, returned or captured"
     "own_err_borrowing_object_owner_popped|:21:5: error: a value that borrows 'meshes[[][]]' is used here after it may be released or overwritten"
-    "own_err_borrowing_object_field_written|:20:5: error: a value that borrows 'meshes[[][]]' cannot be stored, returned or captured")
+    "own_err_borrowing_object_field_written|:20:5: error: a value that borrows 'meshes[[][]]' cannot be stored, returned or captured"
+    "own_err_borrowing_object_param_stored|:26:5: error: a value that borrows 'meshes[[][]]' cannot be stored, returned or captured")
 foreach(own_error_case ${own_error_cases})
     string(FIND "${own_error_case}" "|" own_error_sep)
     string(SUBSTRING "${own_error_case}" 0 ${own_error_sep} own_error_name)

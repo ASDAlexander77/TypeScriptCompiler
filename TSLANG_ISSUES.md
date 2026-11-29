@@ -4505,11 +4505,16 @@ paths - first empties the field without a release (UnwindReleasePass), so the fi
 counted. Both forms of the repro print `1 1`; 3M rounds of a temporary, a local and an owned builder, and 300k thrown
 out of one, stay at 33 MB with the meshes intact. native_ts_graphics can drop hologram's `--own-fallback=count`.
 
-Not yet: a parameter given to such a constructor (`function f(m: Mesh) { new Builder(m).build(); }`): the signature
-pass, which runs before this, takes `f` for one that keeps `m`, so `f(meshes[0])` stays refused.
+A parameter given to such a constructor (`function f(m: Mesh) { new Builder(m).build(); }`), first left refused (the
+signature pass took `f` for one that keeps `m`, so `f(meshes[0])` was the error), is lent as well: the signature pass
+does not count a call of such a constructor as keeping its argument when the object is made in the function and
+visibly stays there (own_facts::borrowingObjectArgumentField, objectStaysHere: given only to calls that keep none of
+it and return nothing that owns a block, held in locals no closure captures), and the inference does not move a
+borrowed argument into it (giveKeptArguments). An object made of the parameter and stored, returned or captured
+keeps the parameter, as before.
 
-Tests `00tslang_issue_228.ts` (all models), `own_err_borrowing_object_stored`, `_returned`, `_owner_popped`,
-`_field_written`.
+Tests `00tslang_issue_228.ts` and `00tslang_issue_228_param.ts` (all models), `own_err_borrowing_object_stored`,
+`_returned`, `_owner_popped`, `_field_written`, `_param_stored`.
 
 229. The "not yet" of 222-227, and what turned up on the way (2026-11-29). Fixed:
 - **`Object.is`** of an `any` or a union that may hold a number (`Object.is(a, b)` of `a: any = NaN`) was `===`, so
