@@ -754,6 +754,8 @@ namespace own_inference
         classifyBorrowingFields();
         // ...and whether an object literal borrows what its fields hold (spec 32)
         classifyRecords();
+        // ...and whether a class instance kept nowhere borrows what its constructor stored (TSLANG 228)
+        classifyBorrowingObjects();
         // ...and whether an array given to a rest parameter takes its elements (spec 49)
         classifyArgumentArrays();
         // ...and whether an array literal in a local only borrows its elements (TSLANG 55)
@@ -931,6 +933,8 @@ namespace own_inference
         records.clear();
         recordStoreUses.clear();
         arrayElementUses.clear();
+        borrowingObjects.clear();
+        borrowingObjectCalls.clear();
     }
 
     // A store of a value that owns a block into a parameter's own slot: the function's argument, which no local

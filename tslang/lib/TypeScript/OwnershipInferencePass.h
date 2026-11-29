@@ -869,6 +869,32 @@ class OwnershipInferencePass
     };
 
     llvm::SmallVector<std::shared_ptr<BorrowingRecord>> records;
+
+    // A borrowing object (USER RULING 11-29, TSLANG 228): `new C(b)` of a class whose constructor keeps `b` only in a
+    // field nothing else writes or takes, `b` a value this function does not own (a place read, a parameter, a
+    // borrowing local), and the object kept nowhere (walkRecord): the object borrows what the field holds, for as
+    // long as it is used, and its end leaves the field to its owner (OWN_BORROWED_OBJECT_FIELDS_ATTR_NAME on the
+    // `new`, UnwindReleasePass). The constructor call -> the object's uses, which are the borrow's too
+    // (walkBorrowed); and rc's retain for the argument, if any, which goes.
+    struct BorrowingObject
+    {
+        mlir_ts::NewOp object;
+        llvm::SmallVector<int32_t> fields;
+        RecordWalk walk;
+    };
+
+    llvm::SmallVector<std::shared_ptr<BorrowingObject>> borrowingObjects;
+    llvm::DenseMap<mlir::Operation *, BorrowingObject *> borrowingObjectCalls;
+
+    void classifyBorrowingObjects();
+
+    // The field the constructor `ctor` keeps its parameter `index` in, and nothing else, or -1
+    static int32_t constructorFieldOfParam(mlir_ts::FuncOp ctor, unsigned index);
+
+    // Is field `position` of a `classType` object written, released or given away anywhere in the module but in
+    // `ctor`'s store of its parameter?
+    static bool fieldGivenAwayElsewhere(mlir::ModuleOp module, mlir_ts::ClassType classType, int32_t position,
+                                        mlir_ts::FuncOp ctor);
     // a store of a place read into a borrowing record's field -> the record's uses, which are the
     // read's uses too (walkBorrowed)
     llvm::DenseMap<mlir::Operation *, BorrowingRecord *> recordStoreUses;
@@ -896,7 +922,10 @@ class OwnershipInferencePass
     // itself is `kept` when it is stored anywhere but a local, given to a callee that keeps it, or
     // captured; returned, it is in `returns`. A call given it hands back its own block, unless that
     // is a borrowing record that holds it, whose uses are then this one's as well.
-    void walkRecord(llvm::ArrayRef<mlir::Value> starts, llvm::ArrayRef<mlir::Operation *> kills, RecordWalk &walk);
+    // (`borrowedFields`: a borrowing object's, TSLANG 228 - only a write of one of those keeps it; its other fields,
+    // its vtable among them, are its own)
+    void walkRecord(llvm::ArrayRef<mlir::Value> starts, llvm::ArrayRef<mlir::Operation *> kills, RecordWalk &walk,
+                    const llvm::SmallVectorImpl<int32_t> *borrowedFields = nullptr);
 
     // The name the record goes by: the local that holds it, or a folded `const`'s.
     llvm::StringRef recordName(mlir::Value value);

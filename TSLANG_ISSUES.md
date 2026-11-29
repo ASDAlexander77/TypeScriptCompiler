@@ -4441,7 +4441,7 @@ Test `00tuple_repeated_string` (all models).
 
 Test `00field_store_reassigns_object` (all models).
 
-228. -mm=own: a borrowed array element stored in a field of a temporary object is refused (2026-11-29, open).
+228. -mm=own: a borrowed array element stored in a field of a temporary object is refused (2026-11-29, fixed below).
 native_ts_graphics' hologram (PR #334) builds an icosphere with `new IcosphereBuilder(meshes[MESH_ICOSPHERE]).build();`,
 a builder whose constructor keeps the mesh in a field (`this.mesh = mesh`) and whose `build()` fills it. CI's
 build-own fails there; gc and rc compile it, and pre-alpha139 is the version. Repro (complete file, compiled with
@@ -4493,6 +4493,23 @@ for a local `const b = new Builder(meshes[1]); b.build();` that is never stored 
 hologram alone gets `--own-fallback=count` under -mm=own (a target option after the global `--own-fallback=error`;
 the last one wins); drop it once this is fixed. Another would be the builder as functions taking the mesh as a
 parameter, as `fill` above.
+
+Fixed (USER RULING 11-29: a borrowing object, not a count): under plain -mm=own an object made here and kept nowhere
+may hold a value it does not own - a place read (an array element, a field), a borrowing local - that its constructor
+stores in a field, when the constructor stores that parameter nowhere else and no function of the module writes,
+releases or gives away that field of the class (a store, a return, a callee that keeps it). The object's uses are the
+borrow's (OwnershipInferencePass::classifyBorrowingObjects, walkRecord), so the owner may not change while it is used;
+storing, returning or capturing the object is the error it was. Its `new` is marked (OWN_BORROWED_OBJECT_FIELDS_ATTR_NAME),
+and each of its ends - its release, its stack copy's (stack promotion), the local's, and their copies on the exception
+paths - first empties the field without a release (UnwindReleasePass), so the field is left to its owner. Nothing is
+counted. Both forms of the repro print `1 1`; 3M rounds of a temporary, a local and an owned builder, and 300k thrown
+out of one, stay at 33 MB with the meshes intact. native_ts_graphics can drop hologram's `--own-fallback=count`.
+
+Not yet: a parameter given to such a constructor (`function f(m: Mesh) { new Builder(m).build(); }`): the signature
+pass, which runs before this, takes `f` for one that keeps `m`, so `f(meshes[0])` stays refused.
+
+Tests `00tslang_issue_228.ts` (all models), `own_err_borrowing_object_stored`, `_returned`, `_owner_popped`,
+`_field_written`.
 
 229. The "not yet" of 222-227, and what turned up on the way (2026-11-29). Fixed:
 - **`Object.is`** of an `any` or a union that may hold a number (`Object.is(a, b)` of `a: any = NaN`) was `===`, so
