@@ -4627,7 +4627,17 @@ With strict null checks where the tests ask for them, 27 of the 39 compile; the 
 tsc's evolving `let x = null` (circularControlFlowNarrowingWithCurrentElement01), mapped-type `as` clauses, generic
 inference gaps, and multi-file tests run alone.
 
-Not yet: a run-time string given to a literal-typed field of an object literal (`{ type: s }` for `type: "bar"`) is
-accepted, as it was before (no inheritance needed); tsc refuses it.
+Found on the way: a run-time string given to a literal-typed field of an object literal (`{ type: s }` for `type:
+"bar"`) was accepted, as it was before (no inheritance needed); tsc refuses it. Fixed in 232.
 
 Test `00tslang_issue_231.ts` (all models).
+
+232. A field of an object literal given to a literal-typed field (231's finding, 2026-11-29). `const item: Item = {
+type: s }` of a `string` `s` for `type: "bar"`, or `{ kind }` of a `string` for `kind: "a" | "b"` (an interface, a type
+alias, a call's argument), compiled and stored the string, though `let x: "bar" = s` was already refused. Each
+`name: value` and shorthand field of an object literal given to a type is checked as a `let` of the field's type is
+(isStringLiteralMismatch): "type 'string' is not assignable to type '"bar"'". Literals it allows (a `const` of one,
+`as const`, a `let` of the field's own union type) compile as before.
+
+Tests `00tslang_issue_232.ts` (all models), `object_field_string_to_literal_error.ts`,
+`object_field_shorthand_literal_union_error.ts`.

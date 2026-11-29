@@ -18032,6 +18032,19 @@ class MLIRGenImpl
     std::optional<ValueOrLogicalResult> mlirGenObjectLiteralFields(mlir::Location location, ObjectLiteralInfo &oli,
                                                                    const GenContext &genContext)
     {
+        // `{ type: s }` of a `string` for `type: "bar"`: refused, as `let x: "bar" = s` is (TS2322); it was stored
+        auto checkLiteralField = [&](Node initializer, mlir::Value value, mlir::Type fieldType) {
+            if (!fieldType || untypedParametersInScope(genContext) || genContext.allowPartialResolve
+                || !isStringLiteralMismatch(value.getType(), fieldType))
+            {
+                return mlir::success();
+            }
+
+            emitError(loc(initializer)) << "type '" << to_print(value.getType()) << "' is not assignable to type '"
+                                        << to_print(fieldType) << "'";
+            return mlir::failure();
+        };
+
         auto propertyIndex = 0;
         for (auto &item : oli.objectLiteral->properties)
         {
@@ -18074,6 +18087,10 @@ class MLIRGenImpl
                 auto result = mlirGen(propertyAssignment->initializer, receiverTypeGenContext);
                 EXIT_IF_FAILED_OR_NO_VALUE(result)
                 itemValue = V(result);
+                if (mlir::failed(checkLiteralField(propertyAssignment->initializer, itemValue, receiverElementType)))
+                {
+                    return mlir::failure();
+                }
 
                 // a finished generator's value, of a value type - a number, a boolean, a tuple: its zero, as the cast
                 // of undefined to it lowers to (see UndefOpLowering), without that cast's warning in every generator
@@ -18135,6 +18152,10 @@ class MLIRGenImpl
                 auto result = mlirGen(shorthandPropertyAssignment->name.as<Expression>(), receiverTypeGenContext);
                 EXIT_IF_FAILED_OR_NO_VALUE(result)
                 itemValue = V(result);
+                if (mlir::failed(checkLiteralField(shorthandPropertyAssignment->name, itemValue, receiverElementType)))
+                {
+                    return mlir::failure();
+                }
             }
             else if (item == SyntaxKind::MethodDeclaration || item == SyntaxKind::GetAccessor || item == SyntaxKind::SetAccessor)
             {
