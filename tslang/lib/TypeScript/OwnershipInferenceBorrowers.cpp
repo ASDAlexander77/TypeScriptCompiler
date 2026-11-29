@@ -1253,6 +1253,18 @@ namespace own_inference
                     }
                 }
 
+                // given to the constructor of a borrowing object (TSLANG 228), which keeps it in a field: whatever uses
+                // the object reads it - and nothing else keeps it: the object's end leaves the field to its owner
+                if (auto found = borrowingObjectCalls.find(user); pending.borrowed && found != borrowingObjectCalls.end())
+                {
+                    for (auto &objectUse : found->second->walk.uses)
+                    {
+                        uses.push_back({objectUse.op, pending.kills, objectUse.callee});
+                    }
+
+                    continue;
+                }
+
                 // an element of an array literal that only borrows (TSLANG 55): whatever uses the
                 // array reads it - and nothing else: its release leaves the element to its owner
                 if (auto found = arrayElementUses.find(user); found != arrayElementUses.end())

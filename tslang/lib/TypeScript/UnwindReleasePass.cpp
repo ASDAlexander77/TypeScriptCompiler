@@ -94,6 +94,9 @@ class UnwindReleasePass : public mlir::PassWrapper<UnwindReleasePass, mlir::Oper
 
     void runOnOperation() final
     {
+        // last, after the releases the exception paths get here are copied (and on wasm, which gets none)
+        auto emptied = llvm::make_scope_exit([&]() { emptyBorrowedObjectFields(getOperation()); });
+
         if (!compileOptions.tracksOwnership() || compileOptions.isWasm)
         {
             return;
@@ -117,6 +120,98 @@ class UnwindReleasePass : public mlir::PassWrapper<UnwindReleasePass, mlir::Oper
     }
 
   private:
+    // -mm=own, a borrowing object (OWN_BORROWED_OBJECT_FIELDS_ATTR_NAME, TSLANG 228): the fields its constructor
+    // stored a value it does not own into are emptied, without a release, right before each end of the object -
+    // its release, the release of its stack copy's contents (stack promotion: at each return, and where it is made
+    // again in a loop), the release of the local that holds it, and the copies of those on the exception paths
+    // made above - so that its end leaves what they hold to its owner
+    static void emptyBorrowedObjectFields(mlir::ModuleOp module)
+    {
+        auto borrowedOf = [](mlir::Value value) -> std::pair<mlir::Value, llvm::ArrayRef<int32_t>> {
+            while (auto castOp = value.getDefiningOp<mlir_ts::CastOp>())
+            {
+                value = castOp.getIn();
+            }
+
+            // (a read of the local declared with it)
+            if (auto loadOp = value.getDefiningOp<mlir_ts::LoadOp>())
+            {
+                if (auto varOp = loadOp.getReference().getDefiningOp<mlir_ts::VariableOp>(); varOp && varOp.getInitializer())
+                {
+                    value = varOp.getInitializer();
+                    while (auto castOp = value.getDefiningOp<mlir_ts::CastOp>())
+                    {
+                        value = castOp.getIn();
+                    }
+                }
+            }
+
+            auto newOp = value.getDefiningOp<mlir_ts::NewOp>();
+            auto attr = newOp ? newOp->getAttrOfType<mlir::DenseI32ArrayAttr>(OWN_BORROWED_OBJECT_FIELDS_ATTR_NAME)
+                              : mlir::DenseI32ArrayAttr();
+            return attr ? std::make_pair(newOp.getResult(), attr.asArrayRef()) : std::make_pair(mlir::Value(), llvm::ArrayRef<int32_t>());
+        };
+
+        llvm::SmallVector<mlir::Operation *> ends;
+        module.walk([&](mlir::Operation *op) {
+            if (mlir::isa<mlir_ts::ReleaseOp, mlir_ts::ReleaseContentsOp>(op) && borrowedOf(op->getOperand(0)).first)
+            {
+                ends.push_back(op);
+                return;
+            }
+
+            // the local the object is held in: its initializer, or a value stored into it
+            if (auto releaseSlotOp = mlir::dyn_cast<mlir_ts::ReleaseSlotOp>(op))
+            {
+                auto varOp = releaseSlotOp.getSlot().getDefiningOp<mlir_ts::VariableOp>();
+                if (varOp && varOp.getInitializer() && borrowedOf(varOp.getInitializer()).first)
+                {
+                    ends.push_back(op);
+                }
+            }
+        });
+
+        for (auto *end : ends)
+        {
+            mlir::OpBuilder builder(end);
+            mlir::Value object;
+            llvm::ArrayRef<int32_t> fields;
+            if (auto releaseSlotOp = mlir::dyn_cast<mlir_ts::ReleaseSlotOp>(end))
+            {
+                auto varOp = releaseSlotOp.getSlot().getDefiningOp<mlir_ts::VariableOp>();
+                fields = borrowedOf(varOp.getInitializer()).second;
+                auto slotType = mlir::cast<mlir_ts::RefType>(varOp.getType()).getElementType();
+                object = builder.create<mlir_ts::LoadOp>(end->getLoc(), slotType, releaseSlotOp.getSlot());
+            }
+            else
+            {
+                std::tie(object, fields) = borrowedOf(end->getOperand(0));
+            }
+
+            auto classType = mlir::dyn_cast<mlir_ts::ClassType>(object.getType());
+            auto storageType = classType ? mlir::dyn_cast<mlir_ts::ClassStorageType>(classType.getStorageType())
+                                         : mlir_ts::ClassStorageType();
+            if (!storageType)
+            {
+                continue;
+            }
+
+            for (auto field : fields)
+            {
+                if (field < 0 || static_cast<size_t>(field) >= storageType.getFields().size())
+                {
+                    continue;
+                }
+
+                auto fieldType = storageType.getFields()[field].type;
+                auto fieldRef = builder.create<mlir_ts::PropertyRefOp>(end->getLoc(), mlir_ts::RefType::get(fieldType), object,
+                                                                       builder.getI32IntegerAttr(field));
+                auto empty = builder.create<mlir_ts::DefaultOp>(end->getLoc(), fieldType);
+                builder.create<mlir_ts::StoreOp>(end->getLoc(), empty, fieldRef);
+            }
+        }
+    }
+
     // ---- which calls may throw ----
 
     static bool isRethrow(mlir::Operation *throwOp)

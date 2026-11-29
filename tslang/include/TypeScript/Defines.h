@@ -229,6 +229,12 @@
 // its own, which frees the box and the fields it owns and leaves these to their owners: the routine
 // travels with the value, so records made at different sites may meet in one local.
 #define OWN_RECORD_BORROWED_FIELDS_ATTR_NAME "__own_record_borrowed_fields"
+// -mm=own only, set by OwnershipInferencePass on the `ts.New` of a borrowing object (TSLANG 228): a class
+// instance kept nowhere whose constructor stored a value it does not own into these fields. Each end of the
+// object - its ts.Release, ts.ReleaseContents (stack promotion) or the ts.ReleaseSlot of the local holding it,
+// and their copies on the exception path - first empties them without a release (UnwindReleasePass), so they
+// are left to their owners.
+#define OWN_BORROWED_OBJECT_FIELDS_ATTR_NAME "__own_borrowed_object_fields"
 #define RETURN_VARIABLE_NAME ".return"
 #define CAPTURED_NAME ".captured"
 #define LABEL_ATTR_NAME "label"

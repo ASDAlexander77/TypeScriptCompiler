@@ -365,7 +365,8 @@ namespace own_inference
         });
     }
 
-    void OwnershipInferencePass::walkRecord(llvm::ArrayRef<mlir::Value> starts, llvm::ArrayRef<mlir::Operation *> kills, RecordWalk &walk)
+    void OwnershipInferencePass::walkRecord(llvm::ArrayRef<mlir::Value> starts, llvm::ArrayRef<mlir::Operation *> kills, RecordWalk &walk,
+                                            const llvm::SmallVectorImpl<int32_t> *borrowedFields)
     {
         struct Pending
         {
@@ -576,7 +577,13 @@ namespace own_inference
 
                 // a field written through the record: its old value may be one the record borrows,
                 // which the overwrite would release, and the field may be one its release leaves
-                if (pending.record && mlir::isa<mlir_ts::InterfaceSymbolRefOp, mlir_ts::PropertyRefOp>(user))
+                auto ownField = false;
+                if (auto propertyRefOp = mlir::dyn_cast<mlir_ts::PropertyRefOp>(user); propertyRefOp && borrowedFields)
+                {
+                    ownField = !llvm::is_contained(*borrowedFields, static_cast<int32_t>(propertyRefOp.getPosition()));
+                }
+
+                if (pending.record && !ownField && mlir::isa<mlir_ts::InterfaceSymbolRefOp, mlir_ts::PropertyRefOp>(user))
                 {
                     for (auto *fieldUser : user->getResult(0).getUsers())
                     {
@@ -816,6 +823,285 @@ namespace own_inference
                     }
                 }
             }
+        });
+    }
+
+    // the object a field reference is made of, through the slot a method keeps its `this` in: the
+    // function's argument `index`, or null
+    static bool isArgumentObject(mlir::Value object, mlir::BlockArgument argument)
+    {
+        while (auto castOp = object.getDefiningOp<mlir_ts::CastOp>())
+        {
+            object = castOp.getIn();
+        }
+
+        if (object == argument)
+        {
+            return true;
+        }
+
+        auto loadOp = object.getDefiningOp<mlir_ts::LoadOp>();
+        auto varOp = loadOp ? loadOp.getReference().getDefiningOp<mlir_ts::VariableOp>() : mlir_ts::VariableOp();
+        return varOp && varOp.getInitializer() == argument;
+    }
+
+    int32_t OwnershipInferencePass::constructorFieldOfParam(mlir_ts::FuncOp ctor, unsigned index)
+    {
+        if (!ctor || ctor.getBody().empty())
+        {
+            return -1;
+        }
+
+        auto &entry = ctor.getBody().front();
+        if (index >= entry.getNumArguments() || entry.getNumArguments() == 0)
+        {
+            return -1;
+        }
+
+        auto thisArgument = entry.getArgument(0);
+        auto param = entry.getArgument(index);
+        int32_t field = -1;
+        // each use of the parameter's value: rc's retain, or the store into one field of `this`
+        auto storesOnly = [&](mlir::Value value) {
+            for (auto *user : value.getUsers())
+            {
+                if (mlir::isa<mlir_ts::RetainOp, mlir_ts::DebugVariableOp>(user))
+                {
+                    continue;
+                }
+
+                auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(user);
+                auto propertyRefOp =
+                    storeOp && storeOp.getValue() == value ? storeOp.getReference().getDefiningOp<mlir_ts::PropertyRefOp>()
+                                                           : mlir_ts::PropertyRefOp();
+                if (!propertyRefOp || !isArgumentObject(propertyRefOp.getObjectRef(), thisArgument) ||
+                    (field >= 0 && field != static_cast<int32_t>(propertyRefOp.getPosition())))
+                {
+                    return false;
+                }
+
+                field = propertyRefOp.getPosition();
+            }
+
+            return true;
+        };
+
+        for (auto *user : param.getUsers())
+        {
+            auto slot = mlir::dyn_cast<mlir_ts::VariableOp>(user);
+            if (mlir::isa<mlir_ts::DebugVariableOp>(user))
+            {
+                continue;
+            }
+
+            if (!slot || slot.getInitializer() != param)
+            {
+                if (!storesOnly(param))
+                {
+                    return -1;
+                }
+
+                continue;
+            }
+
+            for (auto *slotUser : slot->getUsers())
+            {
+                if (mlir::isa<mlir_ts::DebugVariableOp>(slotUser))
+                {
+                    continue;
+                }
+
+                auto loadOp = mlir::dyn_cast<mlir_ts::LoadOp>(slotUser);
+                if (!loadOp || !storesOnly(loadOp.getResult()))
+                {
+                    return -1;
+                }
+            }
+        }
+
+        return field;
+    }
+
+    bool OwnershipInferencePass::fieldGivenAwayElsewhere(mlir::ModuleOp module, mlir_ts::ClassType classType, int32_t position,
+                                                         mlir_ts::FuncOp ctor)
+    {
+        // what a read of the field may be given to that takes it: a store, a return, a callee that keeps it, rc's
+        // retain for any of those
+        std::function<bool(mlir::Value)> givenAway = [&](mlir::Value value) {
+            for (auto &use : value.getUses())
+            {
+                auto *user = use.getOwner();
+                if (mlir::isa<mlir_ts::CastOp>(user))
+                {
+                    if (givenAway(user->getResult(0)))
+                    {
+                        return true;
+                    }
+
+                    continue;
+                }
+
+                if (mlir::isa<mlir_ts::RetainOp, mlir_ts::ReturnInternalOp, mlir_ts::ReturnValOp>(user))
+                {
+                    return true;
+                }
+
+                if (auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(user); storeOp && storeOp.getValue() == value)
+                {
+                    return true;
+                }
+
+                if (isCall(user) && isKeptArgument(user, value))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        };
+
+        auto found = false;
+        module.walk([&](mlir_ts::PropertyRefOp propertyRefOp) {
+            if (found || static_cast<int32_t>(propertyRefOp.getPosition()) != position)
+            {
+                return;
+            }
+
+            auto objectType = propertyRefOp.getObjectRef().getType();
+            if (objectType != classType)
+            {
+                return;
+            }
+
+            auto inCtor = propertyRefOp->getParentOfType<mlir_ts::FuncOp>() == ctor;
+            for (auto *user : propertyRefOp->getUsers())
+            {
+                if (auto loadOp = mlir::dyn_cast<mlir_ts::LoadOp>(user))
+                {
+                    found = found || givenAway(loadOp.getResult());
+                    continue;
+                }
+
+                // the constructor's own store of its parameter, and the release of what was there before
+                if (inCtor && mlir::isa<mlir_ts::StoreOp, mlir_ts::ReleaseSlotOp>(user))
+                {
+                    continue;
+                }
+
+                found = true;
+            }
+        });
+
+        return found;
+    }
+
+    void OwnershipInferencePass::classifyBorrowingObjects()
+    {
+        auto module = getFunction()->getParentOfType<mlir::ModuleOp>();
+        if (!module)
+        {
+            return;
+        }
+
+        getFunction().walk([&](mlir_ts::NewOp newOp) {
+            auto classType = mlir::dyn_cast<mlir_ts::ClassType>(newOp.getType());
+            if (!classType || newOp->hasAttr(OWN_RECORD_BORROWED_FIELDS_ATTR_NAME))
+            {
+                return;
+            }
+
+            // its constructor's call, given the object first
+            mlir::Operation *ctorCall = nullptr;
+            for (auto *user : newOp->getUsers())
+            {
+                if (!isCall(user))
+                {
+                    continue;
+                }
+
+                auto args = callArgs(user);
+                if (!args.empty() && args.front() == newOp.getResult() && llvm::StringRef(calleeName(user)).ends_with(".constructor"))
+                {
+                    if (ctorCall)
+                    {
+                        return;
+                    }
+
+                    ctorCall = user;
+                }
+            }
+
+            auto ctor = ctorCall ? module.lookupSymbol<mlir_ts::FuncOp>(calleeName(ctorCall)) : mlir_ts::FuncOp();
+            if (!ctor)
+            {
+                return;
+            }
+
+            // the arguments it keeps that are not this function's to give: not made here, not an owning local's value
+            auto object = std::make_shared<BorrowingObject>();
+            object->object = newOp;
+            llvm::SmallVector<mlir::Value> borrowedArgs;
+            auto args = callArgs(ctorCall);
+            for (unsigned index = 1; index < args.size(); index++)
+            {
+                auto arg = args[index];
+                if (!mayPointInto(arg) || !isKeptArgument(ctorCall, arg))
+                {
+                    continue;
+                }
+
+                auto root = rootOf(arg);
+                auto rootLoad = root.getDefiningOp<mlir_ts::LoadOp>();
+                auto rootSlot = rootLoad ? rootLoad.getReference().getDefiningOp<mlir_ts::VariableOp>() : mlir_ts::VariableOp();
+                if (own_facts::isFresh(root) || (rootSlot && isOwningVariable(rootSlot)))
+                {
+                    continue;
+                }
+
+                auto field = constructorFieldOfParam(ctor, index);
+                if (field < 0 || fieldGivenAwayElsewhere(module, classType, field, ctor))
+                {
+                    return;
+                }
+
+                object->fields.push_back(field);
+                borrowedArgs.push_back(arg);
+            }
+
+            if (object->fields.empty())
+            {
+                return;
+            }
+
+            llvm::SmallVector<mlir::Operation *, 1> kills{newOp.getOperation()};
+            walkRecord({newOp.getResult()}, kills, object->walk, &object->fields);
+            // kept somewhere, or returned: the borrow is what it was, an error where the constructor keeps it
+            if (object->walk.kept || !object->walk.returns.empty())
+            {
+                return;
+            }
+
+            // the object borrows from its constructor's call on: what is done to it before (`new`'s vtable store,
+            // made ahead of the arguments) reads nothing it borrows
+            llvm::erase_if(object->walk.uses, [&](BorrowUse &use) {
+                return use.op != ctorCall && dominance && dominance->properlyDominates(use.op, ctorCall);
+            });
+
+            for (auto arg : borrowedArgs)
+            {
+                if (auto *retain = retainBefore(arg, ctorCall))
+                {
+                    fieldBorrowRetains.insert(retain);
+                }
+            }
+
+            if (!dryRun)
+            {
+                newOp->setAttr(OWN_BORROWED_OBJECT_FIELDS_ATTR_NAME, mlir::DenseI32ArrayAttr::get(&getContext(), object->fields));
+            }
+
+            borrowingObjectCalls[ctorCall] = object.get();
+            borrowingObjects.push_back(std::move(object));
         });
     }
 
