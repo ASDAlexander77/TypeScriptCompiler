@@ -152,6 +152,14 @@ class CastLogicHelper
             return in;
         }
 
+        // A value seen as `null` (a narrowing to the null side: an interface, `null | V` of a @value V) is the null
+        // pointer, whatever it was. Not a cast of its bytes: an interface's two words or a union's tag and payload
+        // reached castLLVMTypes as a struct to a pointer, its "review usage" stop in a debug compiler
+        if (isa<mlir_ts::NullType>(resType) && isa<LLVM::LLVMPointerType>(resLLVMType))
+        {
+            return rewriter.create<LLVM::ZeroOp>(loc, resLLVMType);
+        }
+
         // `unknown` is the box `any` is (MLIRGenImpl::cast boxes into it and unboxes out of it)
         if ((isa<mlir_ts::AnyType>(inType) && isa<mlir_ts::UnknownType>(resType))
             || (isa<mlir_ts::UnknownType>(inType) && isa<mlir_ts::AnyType>(resType)))

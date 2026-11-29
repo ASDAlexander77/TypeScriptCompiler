@@ -261,7 +261,16 @@ int main(int argc, char **argv)
     }
 
     out << printed->text;
-    out.close();
+    // (`-o -` is stdout, which the stream does not own: close() asserts there, so it is flushed instead)
+    if (outputFile.getValue() == "-")
+    {
+        out.flush();
+    }
+    else
+    {
+        out.close();
+    }
+
     if (out.has_error())
     {
         llvm::WithColor::error(llvm::errs(), "tsbindgen") << "cannot write '" << outputFile << "'\n";

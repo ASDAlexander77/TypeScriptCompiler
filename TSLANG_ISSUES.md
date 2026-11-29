@@ -4385,3 +4385,35 @@ Test `00tslang_issue_224.ts` (all models); `own_counted_let_without_value`, `own
   field's type (one only), so the object is counted with both owners, as rc counts it.
 
 Tests `own_counted_global_read_overwritten`, `own_fallback_constructor_kept_second_owner`.
+
+226. The Debug-compiler suite, and a double free under -mm=own (2026-11-29).
+- **-mm=own: one string put into a tuple twice was freed twice.** `<[V, V]>[value, value]` yielded by a generator
+  (it reads its state's slot twice) and `const p = <[string, string]>[s, s]` gave the tuple two owners of one string,
+  and its release gave it back twice: the program hung or crashed at exit (a Set's entries() made so). After the
+  analysis each repeat of a string in a tuple - the same value, or a read of the same place - is a copy of its own
+  (an object given twice is still refused as a use after its move).
+- **The Debug-compiler suite on the rebuilt Debug LLVM: 153 of 10,139 failed.** Fixed here:
+  - a generator's return() result literal had no source span, and its storage name came from an empty span: about
+    80 generator tests (and callee_non_null, iterable_string_for_of, 217) stopped on `loc_->pos != loc_->_end`. It
+    takes the body's span (the generator object has the function's);
+  - a cast of an interface, or of `null | V` of a @value V, to `null` reached castLLVMTypes' "review usage" stop
+    (class_to_interface_null, value_missing_niche): a value seen as `null` is the null pointer;
+  - a closure's function type compared with a function type had its captures compared with the first parameter
+    (generic_arrow_any): they are skipped, as a receiver is;
+  - `const { 0: a } = t` read its key with IntegerAttr::getInt() on an `si32` (declarationsAndAssignments);
+  - `resolveModuleFile` assigned a path its own parent, a view into itself (ambient_module_import; undefined
+    behaviour in Release too);
+  - `x.w ??= v` of a @weak field read its view after storing the right side had erased it (own_weak_field_logical).
+  - `tsbindgen -o -` closed stdout, which its stream does not own (LLVM's `ShouldClose` assert): it is flushed.
+  Rerun by name on the Debug compiler, 139 of the 153 pass. Still open: under a Debug compiler's JIT
+  own_counted_list_cut_in_step crashes before it prints (its exe, and the Release compiler's JIT, print 2; the
+  IR the two compilers make is the same); crash-errors huge-object-type-from-any times out (300 s) in a Debug
+  compiler; and in a Debug build tree the tests that build an optimized exe link the tree's debug-CRT runtime
+  (`_CrtDbgReport` unresolved, LNK2038: gc-opt-uncaught-throw_*, atomic-rc, foreign-thread-gc,
+  borrow-facts-defaultlib), as on 11-13. The Debug tree's CMake cache also named MSVC 14.51's lib.exe and link.exe
+  (borrow-facts-*): cleared and reconfigured locally.
+- `Map.entries()` yields `[k, v]` tuples and `Set.entries()` `[v, v]`, as in JavaScript (DefaultLib #125).
+- Re-checked, not a leak: an rc async function with a catch and a finally that awaits. Its peak grows in 32 MB steps
+  of the allocator and falls back while it runs (34-98 MB over 2M-6M calls), with or without the catch.
+
+Test `00tuple_repeated_string` (all models).

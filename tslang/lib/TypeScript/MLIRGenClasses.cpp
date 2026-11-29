@@ -3092,25 +3092,25 @@ namespace mlirgen
         return viewOp->getAttrOfType<mlir::StringAttr>(WEAK_FIELD_VIEW_ATTR_NAME);
     }
 
-    mlir::Value MLIRGenImpl::weakFieldReread(mlir::Location location, mlir_ts::SafeCastOp viewOp, mlir::Value loaded,
-                                             const GenContext &genContext)
+    mlir::Value MLIRGenImpl::weakFieldReread(mlir::Location location, mlir::Type viewType, mlir::StringAttr name,
+                                             mlir::Value loaded, const GenContext &genContext)
     {
         auto weakRefType = mlir::cast<mlir_ts::WeakRefType>(loaded.getType());
         auto derefOp = builder.create<mlir_ts::WeakRefDerefOp>(location, weakRefType.getElementType(), loaded);
         derefOp.setChecked(true);
-        if (auto name = weakFieldNameOf(viewOp))
+        if (name)
         {
             derefOp.setWeakFieldAttr(name);
         }
 
-        auto castValue = weakFieldValue(location, derefOp.getResult(), viewOp.getType(), genContext);
+        auto castValue = weakFieldValue(location, derefOp.getResult(), viewType, genContext);
         if (!castValue)
         {
             return mlir::Value();
         }
 
-        auto rereadOp = builder.create<mlir_ts::SafeCastOp>(location, viewOp.getType(), castValue, loaded);
-        if (auto name = weakFieldNameOf(viewOp))
+        auto rereadOp = builder.create<mlir_ts::SafeCastOp>(location, viewType, castValue, loaded);
+        if (name)
         {
             rereadOp->setAttr(WEAK_FIELD_VIEW_ATTR_NAME, name);
         }
