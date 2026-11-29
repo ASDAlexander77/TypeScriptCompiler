@@ -2015,10 +2015,66 @@ namespace mlirgen
         {
             auto leftType = evaluate(arguments[0], genContext);
             auto rightType = evaluate(arguments[1], genContext);
-            auto isNumber = [&](mlir::Type type) {
-                return type && isa<mlir_ts::NumberType>(mth.stripLiteralType(type));
+            // a number or an integer (`0` and `-0` are `s32` literals; `-0` folds to the number -0)
+            auto isNumeric = [&](mlir::Type type) {
+                auto stripped = type ? mth.stripLiteralType(type) : mlir::Type();
+                return stripped && (isa<mlir_ts::NumberType>(stripped) || isa<mlir::IntegerType>(stripped));
             };
-            if (!isNumber(leftType) || !isNumber(rightType))
+            // an `any`, an `unknown` or a union that may hold a number: which it holds is known at run time only
+            auto mayHoldNumber = [&](mlir::Type type) {
+                if (!type)
+                {
+                    return false;
+                }
+
+                type = mth.stripLiteralType(type);
+                if (isa<mlir_ts::AnyType>(type) || isa<mlir_ts::UnknownType>(type))
+                {
+                    return true;
+                }
+
+                if (auto unionType = dyn_cast<mlir_ts::UnionType>(type))
+                {
+                    return llvm::any_of(unionType.getTypes(), [&](mlir::Type member) {
+                        auto stripped = mth.stripLiteralType(member);
+                        return isa<mlir_ts::NumberType>(stripped) || isa<mlir::IntegerType>(stripped);
+                    });
+                }
+
+                return false;
+            };
+
+            if (mayHoldNumber(leftType) || mayHoldNumber(rightType))
+            {
+                auto is = helperFunction(
+                    ".object_is_any",
+                    "function __object_is_any<T>(a: T, b: T): boolean {\n"
+                    "if (a !== a) return b !== b;\n"
+                    "if (a !== b) return false;\n"
+                    "if (typeof a == \"number\" || typeof b == \"number\") {\n"
+                    "const x: number = <number>a; const y: number = <number>b;\n"
+                    "return x !== 0 || 1 / x === 1 / y; }\n"
+                    "return true;\n}\n");
+                if (!is)
+                {
+                    return mlir::failure();
+                }
+
+                auto anyType = getAnyType();
+                SmallVector<mlir::Value, 4> operands;
+                for (auto argument : arguments)
+                {
+                    auto result = mlirGen(argument, genContext);
+                    EXIT_IF_FAILED_OR_NO_VALUE(result)
+                    auto anyValue = cast(location, anyType, V(result), genContext);
+                    EXIT_IF_FAILED_OR_NO_VALUE(anyValue)
+                    operands.push_back(V(anyValue));
+                }
+
+                return mlirGenCallExpression(location, is, {}, operands, genContext);
+            }
+
+            if (!isNumeric(leftType) || !isNumeric(rightType))
             {
                 auto equals = nf.createBinaryExpression(arguments[0], nf.createToken(SyntaxKind::EqualsEqualsEqualsToken),
                                                         arguments[1]);
@@ -2035,11 +2091,17 @@ namespace mlirgen
                 return mlir::failure();
             }
 
-            auto leftResult = mlirGen(arguments[0], genContext);
-            EXIT_IF_FAILED_OR_NO_VALUE(leftResult)
-            auto rightResult = mlirGen(arguments[1], genContext);
-            EXIT_IF_FAILED_OR_NO_VALUE(rightResult)
-            SmallVector<mlir::Value, 4> operands{V(leftResult), V(rightResult)};
+            auto numberType = getNumberType();
+            SmallVector<mlir::Value, 4> operands;
+            for (auto argument : arguments)
+            {
+                auto result = mlirGen(argument, genContext);
+                EXIT_IF_FAILED_OR_NO_VALUE(result)
+                auto numberValue = cast(location, numberType, V(result), genContext);
+                EXIT_IF_FAILED_OR_NO_VALUE(numberValue)
+                operands.push_back(V(numberValue));
+            }
+
             return mlirGenCallExpression(location, is, {}, operands, genContext);
         }
 
@@ -2188,6 +2250,73 @@ namespace mlirgen
             CAST_A(keyValue, location, getStringType(), V(keyResult), genContext);
             SmallVector<mlir::Value, 4> operands{V(keysResult), keyValue};
             return mlirGenCallExpression(location, hasOwn, {}, operands, genContext);
+        }
+
+        // `Object.groupBy(items, f)`: a dictionary of arrays, each item in the array of the key `f(item, index)` gives,
+        // keys in the order they first come
+        if (method == "groupBy")
+        {
+            auto group = helperFunction(
+                ".object_group_by",
+                "function __object_group_by<T>(items: T[], f: (item: T, index: number) => string): "
+                "{ [key: string]: T[] } {\n"
+                "const out: { [key: string]: T[] } = {};\n"
+                "for (let i = 0; i < items.length; i++) {\n"
+                "const item = items[i];\n"
+                "const k = f(item, i);\n"
+                "if (k in out) out[k].push(item); else out[k] = [item];\n"
+                "}\n"
+                "return out;\n}\n");
+            if (!group)
+            {
+                return mlir::failure();
+            }
+
+            // the items as an array (T inferred through `Iterable<T>` was `any`): one that is not an array, a Set or
+            // a generator, is spread into one, `[...items]`
+            auto itemsType = evaluate(arguments[0], genContext);
+            auto itemsExpression = arguments[0];
+            if (itemsType && !isa<mlir_ts::ArrayType, mlir_ts::ConstArrayType>(itemsType))
+            {
+                NodeArray<Expression> spreadItems;
+                spreadItems.push_back(nf.createSpreadElement(arguments[0]));
+                auto arrayLiteral = nf.createArrayLiteralExpression(spreadItems, false);
+                arrayLiteral->pos = arguments[0]->pos;
+                arrayLiteral->_end = arguments[0]->_end;
+                itemsExpression = arrayLiteral;
+            }
+
+            auto itemsResult = mlirGen(itemsExpression, genContext);
+            EXIT_IF_FAILED_OR_NO_VALUE(itemsResult)
+            auto items = V(itemsResult);
+
+            // `f` is made as `(item: T, index: number) => string` of the items' T, so that an arrow's untyped
+            // parameters are those (they were `any`: `w[0]` of a string item was refused under -mm=own)
+            mlir::Type itemType;
+            if (auto arrayType = dyn_cast<mlir_ts::ArrayType>(items.getType()))
+            {
+                itemType = arrayType.getElementType();
+            }
+            else if (auto constArrayType = dyn_cast<mlir_ts::ConstArrayType>(items.getType()))
+            {
+                itemType = constArrayType.getElementType();
+                CAST(items, location, mlir_ts::ArrayType::get(itemType), items, genContext);
+            }
+
+            GenContext callbackGenContext(genContext);
+            if (itemType)
+            {
+                auto callbackType = mlir_ts::HybridFunctionType::get(
+                    builder.getContext(), {mth.wideStorageType(itemType), getNumberType()}, {getStringType()}, false);
+                callbackGenContext.receiverFuncType = callbackType;
+                callbackGenContext.receiverType = callbackType;
+            }
+
+            auto callbackResult = mlirGen(arguments[1], callbackGenContext);
+            EXIT_IF_FAILED_OR_NO_VALUE(callbackResult)
+
+            SmallVector<mlir::Value, 4> operands{items, V(callbackResult)};
+            return mlirGenCallExpression(location, group, {}, operands, genContext);
         }
 
         if (method == "fromEntries")
@@ -2339,6 +2468,15 @@ namespace mlirgen
         EXIT_IF_FAILED_OR_NO_VALUE(result)
         auto objectValue = V(result);
         auto isAny = isa<mlir_ts::AnyType, mlir_ts::UnknownType>(objectValue.getType());
+        // a value of type `object` (object<any>): its keys, as an `any`'s, are known at run time only
+        if (method == "keys")
+        {
+            if (auto objectType = dyn_cast<mlir_ts::ObjectType>(objectValue.getType()))
+            {
+                isAny = isAny || isa<mlir_ts::AnyType>(objectType.getStorageType());
+            }
+        }
+
         auto dictionaryInfo = dictionaryClassInfoOf(objectValue.getType(), genContext);
         auto isDictionary = dictionaryInfo != nullptr;
 
@@ -2739,6 +2877,7 @@ namespace mlirgen
                      && count == 1)
                     || (method == "hasOwn" && count == 2) || (method == "assign" && count >= 1)
                     || (method == "is" && count == 2) || (method == "create" && count >= 1)
+                    || (method == "groupBy" && count == 2)
                     || (method == "defineProperty" && count == 3))
                 {
                     auto savedErrorMessagesCount = genContext.postponedMessages ? genContext.postponedMessages->size() : 0;
@@ -3364,6 +3503,16 @@ namespace mlirgen
         {
             where = "for";
         }
+        else if (callExpression->arguments.empty())
+        {
+            // `Symbol()`: no description (`~`), which `s.description` reads as undefined; its text is `Symbol()`,
+            // as `Symbol("")`'s is
+            std::string locationText;
+            llvm::raw_string_ostream os(locationText);
+            location.print(os);
+            os.flush();
+            where = "~" + llvm::utohexstr(llvm::xxh3_64bits(locationText));
+        }
         else
         {
             std::string locationText;
@@ -3378,8 +3527,8 @@ namespace mlirgen
     }
 
     // `s.toString()` of a symbol: its text, `Symbol(d)`, as `String(s)` gives it. `s.description`: `d`, what it was
-    // made with (`Symbol.iterator` for the well-known one). A symbol with no description has the empty one, not
-    // `undefined`: the property is a string
+    // made with (`Symbol.iterator` for the well-known one). A symbol known here that was made with no description
+    // (`Symbol()`) has undefined; one known at run time only reads the empty string for it
     ValueOrLogicalResult MLIRGenImpl::mlirGenSymbolMember(mlir::Location location, mlir::Value symbolValue,
                                                           StringRef member, const GenContext &genContext)
     {
@@ -3406,6 +3555,14 @@ namespace mlirgen
                 auto text = MLIRHelper::symbolText(name.getValue());
                 if (member == "description")
                 {
+                    // `Symbol()`, made with no description: undefined
+                    auto at = name.getValue().rfind('@');
+                    if (at != StringRef::npos && name.getValue().substr(at + 1).starts_with("~"))
+                    {
+                        NodeFactory nf(NodeFactoryFlags::None);
+                        return mlirGen(nf.createIdentifier(S("undefined")).as<Expression>(), genContext);
+                    }
+
                     // `Symbol(` ... `)`
                     text = text.size() >= 8 ? text.substr(7, text.size() - 8) : std::string();
                 }

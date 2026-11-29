@@ -1338,7 +1338,12 @@ struct SimplifyIndirectCallWithKnownCallee : public OpRewritePattern<mlir_ts::Ca
         // CreateBoundFunction(null, func)), so call the plain function and skip the runtime `this` test
         if (auto castOp = indirectCall.getCallee().getDefiningOp<mlir_ts::CastOp>())
         {
-            if (isa<mlir_ts::HybridFunctionType>(castOp.getRes().getType()) && isa<mlir_ts::FunctionType>(castOp.getIn().getType()))
+            // (only of the same signature: a function returning a closure, `bound_func`, given as one returning a
+            // `hybrid_func`, called directly, was "'ts.Call' op result type mismatch")
+            auto hybridType = dyn_cast<mlir_ts::HybridFunctionType>(castOp.getRes().getType());
+            auto plainType = dyn_cast<mlir_ts::FunctionType>(castOp.getIn().getType());
+            if (hybridType && plainType && hybridType.getInputs() == plainType.getInputs()
+                && hybridType.getResults() == plainType.getResults())
             {
                 rewriter.modifyOpInPlace(indirectCall, [&] { indirectCall->setOperand(0, castOp.getIn()); });
 

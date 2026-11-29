@@ -3990,6 +3990,11 @@ class MLIRGenImpl
                 {
                     genContextWithTypeReceiver.receiverFuncType = type;
                 }
+                // ...or from the call signature of an interface that stays one (callableInterfaceCallType)
+                else if (auto callType = callableInterfaceCallType(type))
+                {
+                    genContextWithTypeReceiver.receiverFuncType = callType;
+                }
 
                 LLVM_DEBUG(dbgs() << "\n!! variable receiverType " << type << "\n");
             }
@@ -4573,9 +4578,10 @@ class MLIRGenImpl
         funcProto->setNameWithoutNamespace(name);
         funcProto->setIsGeneric(isGenericType);
 
-        // check if function already discovered
+        // check if function already discovered (not one only entered by its declared type before its body was
+        // discovered, preRegisteredFunctions: its type is worked out again, as the types it names may have changed)
         auto funcIt = getFunctionMap().find(name);
-        if (funcIt != getFunctionMap().end())
+        if (funcIt != getFunctionMap().end() && !preRegisteredFunctions.contains(name))
         {
             auto cachedFuncType = funcIt->second.funcType;
             if (cachedFuncType.getNumResults() > 0)
@@ -16638,6 +16644,23 @@ class MLIRGenImpl
             return mlir::success();
         }        
 
+        // an iterable that is not an iterator itself (`[...set]`, `[...map.keys()]` of one that gives an iterable): its
+        // `[Symbol.iterator]()`, spread as the iterator it gives, as `for...of` reads it. It was "can't estimate
+        // element of array"
+        if (!isa<mlir_ts::TupleType, mlir_ts::ConstTupleType>(type)
+            && !evaluateProperty(location, itemValue, ITERATOR_NEXT, genContext)
+            && evaluateProperty(location, itemValue, SYMBOL_ITERATOR, genContext))
+        {
+            if (auto iteratorResult = mlirGenCallThisMethod(location, itemValue, SYMBOL_ITERATOR, undefined, undefined, genContext))
+            {
+                auto iteratorValue = V(iteratorResult);
+                if (iteratorValue && evaluateProperty(location, iteratorValue, ITERATOR_NEXT, genContext))
+                {
+                    return processArrayValuesSpreadElement(location, iteratorValue, values, arrayInfo, genContext);
+                }
+            }
+        }
+
         if (auto nextPropertyType = evaluateProperty(location, itemValue, ITERATOR_NEXT, genContext))
         {
             LLVM_DEBUG(llvm::dbgs() << "\n!! SpreadElement, next type is: " << nextPropertyType << "\n";);
@@ -20465,8 +20488,47 @@ class MLIRGenImpl
     // interface, to which the intersection adds members (cleared once an interface is resolved, TSLANG 191)
     bool keepCallableInterface = false;
 
+    // The function type of the call signature of an interface of that one member that stays an interface (it names
+    // another such interface that names it: callSignatureOnlyType), without the `this` its method takes: what a
+    // function given to it is made as (an arrow's parameter and result types), before it becomes the object of its
+    // `.call` (castToInterfaceSpecialCases). Null for any other type
+    mlir::Type callableInterfaceCallType(mlir::Type type)
+    {
+        auto interfaceType = dyn_cast_or_null<mlir_ts::InterfaceType>(type);
+        auto info = interfaceType ? getInterfaceInfoByFullName(interfaceType.getName().getValue()) : InterfaceInfo::TypePtr();
+        if (!info || !info->membersResolved || !info->fields.empty() || !info->accessors.empty() || !info->indexes.empty()
+            || info->hasNew || !info->extends.empty() || info->methods.size() != 1
+            || info->methods.front().name != CALL_FIELD_NAME || !info->methods.front().funcType
+            || info->methods.front().genericSignature)
+        {
+            return mlir::Type();
+        }
+
+        auto methodType = info->methods.front().funcType;
+        if (methodType.getNumInputs() == 0 || !isa<mlir_ts::OpaqueType>(methodType.getInput(0)))
+        {
+            return mlir::Type();
+        }
+
+        return mlir_ts::HybridFunctionType::get(builder.getContext(), methodType.getInputs().drop_front(),
+                                                methodType.getResults(), methodType.isVarArg());
+    }
+
     mlir::Type callSignatureOnlyType(InterfaceInfo::TypePtr interfaceInfo)
     {
+        llvm::SmallPtrSet<InterfaceInfo *, 4> visiting;
+        return callSignatureOnlyType(interfaceInfo, visiting);
+    }
+
+    // (`visiting`: the interfaces whose function types are being made, to find those that name each other)
+    mlir::Type callSignatureOnlyType(InterfaceInfo::TypePtr interfaceInfo, llvm::SmallPtrSet<InterfaceInfo *, 4> &visiting)
+    {
+        if (!interfaceInfo || !visiting.insert(interfaceInfo.get()).second)
+        {
+            return mlir::Type();
+        }
+
+        auto unvisit = llvm::make_scope_exit([&]() { visiting.erase(interfaceInfo.get()); });
         mlir::Type callType;
         std::function<bool(InterfaceInfo::TypePtr)> walk = [&](InterfaceInfo::TypePtr info) {
             if (!info || !info->membersResolved || !info->fields.empty() || !info->accessors.empty()
@@ -20489,23 +20551,71 @@ class MLIRGenImpl
                     return false;
                 }
 
-                // ...not one whose signature names another callable interface (`interface A { (): B }`, `interface B
-                // { (): A }`): each would become a function type when it is done, while the other still holds the
-                // interface ("invalid cast from () => A to B", TSLANG 191)
-                auto callable = [&](mlir::Type type) {
+                // another callable interface its signature names (`interface A { (x: number): B }`, `interface B {
+                // (s: string): number }`) is that one's function type, as a use of B is. Interfaces that name each
+                // other (`interface B { (s: string): A }`) have none: each would become a function type holding the
+                // other, which a type can't, so they all stay interfaces ("invalid cast from () => A to B", TSLANG
+                // 191), and a function given to one is an object of one field, `.call` (castToInterfaceSpecialCases).
+                // One not done yet may be callable too: not decided until it is
+                auto noCallType = false;
+                auto callable = [&](mlir::Type type) -> mlir::Type {
                     auto interfaceType = dyn_cast<mlir_ts::InterfaceType>(type);
                     auto other = interfaceType ? getInterfaceInfoByFullName(interfaceType.getName().getValue()) : InterfaceInfo::TypePtr();
-                    // (one not done yet may be callable too)
-                    return other && (!other->membersResolved ||
-                                     llvm::any_of(other->methods, [](auto &otherMethod) { return otherMethod.name == CALL_FIELD_NAME; }));
+                    if (!other)
+                    {
+                        return type;
+                    }
+
+                    if (!other->membersResolved)
+                    {
+                        noCallType = true;
+                        return type;
+                    }
+
+                    if (llvm::none_of(other->methods, [](auto &otherMethod) { return otherMethod.name == CALL_FIELD_NAME; }))
+                    {
+                        return type;
+                    }
+
+                    auto otherCallType = callSignatureOnlyType(other, visiting);
+                    if (!otherCallType)
+                    {
+                        // one of a call signature only that has no function type names this one, or another being
+                        // made: they name each other. An interface of more members stays the interface it is
+                        auto callOnly = other->fields.empty() && other->accessors.empty() && other->indexes.empty()
+                                        && !other->hasNew && !other->isValue && other->typeParamsWithArgs.empty()
+                                        && llvm::all_of(other->methods, [](auto &otherMethod) {
+                                               return otherMethod.name == CALL_FIELD_NAME;
+                                           });
+                        noCallType = noCallType || callOnly;
+                        return type;
+                    }
+
+                    return otherCallType;
                 };
-                if (llvm::any_of(funcType.getInputs().drop_front(), callable) || llvm::any_of(funcType.getResults(), callable))
+
+                SmallVector<mlir::Type> inputs;
+                for (auto input : funcType.getInputs().drop_front())
+                {
+                    inputs.push_back(callable(input));
+                }
+
+                SmallVector<mlir::Type> results;
+                for (auto result : funcType.getResults())
+                {
+                    results.push_back(callable(result));
+                }
+
+                if (noCallType)
                 {
                     return false;
                 }
 
-                // (the signature of the interface it extends declared again is that one, TSLANG 191)
-                auto signature = getFunctionType(funcType.getInputs().drop_front(), funcType.getResults(), funcType.isVarArg());
+                // (the signature of the interface it extends declared again is that one, TSLANG 191). A hybrid
+                // function, as a written function type is: it holds a closure too. A plain one dropped what a
+                // closure given to it captured (`(x) => (s) => x + s.length` returned as such an interface read
+                // garbage or crashed)
+                auto signature = mlir_ts::HybridFunctionType::get(builder.getContext(), inputs, results, funcType.isVarArg());
                 if (callType && callType != signature)
                 {
                     return false;
@@ -23792,6 +23902,10 @@ class MLIRGenImpl
     // functions of the program named as a function the default library declares, under a symbol of their own
     // (getNameOfFunction): the program's name is theirs (registerFunctionOp)
     llvm::StringSet<> functionsShadowingDeclarations;
+
+    // functions of the module's top level entered in the function map by their declared type before their body was
+    // discovered (mlirGenFunctionPrototype): registerFunctionOp puts in the entry of the function it makes
+    llvm::StringSet<> preRegisteredFunctions;
 
     mlir::StringRef mainSourceFileName;
 

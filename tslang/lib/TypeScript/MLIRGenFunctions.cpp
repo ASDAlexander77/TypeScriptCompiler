@@ -875,6 +875,33 @@ namespace mlirgen
                 getFunctionMap().insert({funcProto->getNameWithoutNamespace(), FunctionEntry{fullName.str(), funcType, std::string()}});
             }
         }
+        // ...and so is a function of the module's top level whose type is declared, parameters and result: two that
+        // read each other as values (`function fa(): F { return fb; }`, `function fb(): G { return fa; }`) each
+        // failed the discovery of its body for want of the other, and neither was ever known by its name ("can't
+        // resolve name: fb"). A call of one not known yet is put off, a value of it was not. Such a function captures
+        // nothing (none of a function in a block of the module's code: InModuleBlock), so its declared type is the one
+        // it has
+        // (one with a body: a declaration - another module's, `declare function f(): T` - is registered as the external
+        // function it is, by its own name, and an entry here named a function this module never makes: "'ts.Call' op
+        // 'chain20' does not reference a valid function" of a shared library's import)
+        else if (detectReturnType && functionLikeDeclarationBaseAST == SyntaxKind::FunctionDeclaration
+                 && functionLikeDeclarationBaseAST->body && !hasModifier(functionLikeDeclarationBaseAST, SyntaxKind::DeclareKeyword)
+                 && functionLikeDeclarationBaseAST->type && funcType && funcType.getNumResults() > 0
+                 && !mth.isNoneType(funcType.getResult(0)) && !genContext.funcOp && !funcProto->getIsGeneric()
+                 && (functionLikeDeclarationBaseAST->internalFlags & InternalFlags::InModuleBlock) != InternalFlags::InModuleBlock
+                 && (functionLikeDeclarationBaseAST->internalFlags & InternalFlags::GeneratorWrapper) != InternalFlags::GeneratorWrapper
+                 && !functionLikeDeclarationBaseAST->asteriskToken
+                 && !hasModifier(functionLikeDeclarationBaseAST, SyntaxKind::AsyncKeyword)
+                 && llvm::all_of(functionLikeDeclarationBaseAST->parameters, [](auto parameter) { return !!parameter->type; })
+                 && (!getFunctionMap().count(funcProto->getNameWithoutNamespace())
+                     || preRegisteredFunctions.contains(funcProto->getNameWithoutNamespace())))
+        {
+            // (again on each pass that discovers it, with the type worked out on that pass)
+            getFunctionMap()[funcProto->getNameWithoutNamespace()] = FunctionEntry{fullName.str(), funcType, std::string()};
+            // (until the function is made: registerFunctionOp puts its own entry in, with the name and the dll name its
+            // decorators give it, and the type its body is generated with)
+            preRegisteredFunctions.insert(funcProto->getNameWithoutNamespace());
+        }
 
         // A getter with a declared type that reads itself (`get p(): number { return this.p; }`): it is known as its
         // class's accessor while its body is discovered, as a method is ("Class member 'p' can't be found", TSLANG
@@ -2137,7 +2164,9 @@ namespace mlirgen
         // discovered again with another return type (a return value that could not be made the first time:
         // functionsWithUnresolvedReturn): a call of it reads the type it has now
         if (functionsWithUnresolvedReturnRediscovered.erase(funcProto->getName())
-            || functionsShadowingDeclarations.contains(funcProto->getName()))
+            || functionsShadowingDeclarations.contains(funcProto->getName())
+            // (or one known by its declared type before its body was discovered, mlirGenFunctionPrototype)
+            || preRegisteredFunctions.erase(name))
         {
             getFunctionMap()[name] = makeFunctionEntry(funcOp);
         }

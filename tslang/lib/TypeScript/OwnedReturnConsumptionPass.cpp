@@ -92,7 +92,12 @@ class OwnedReturnConsumptionPass
         // -mm=own: which of those are declarations that say they lend their result (`@lends`, a result type `this`) -
         // a convention, not the absence of one: see unclassifiedReachedByValue - and is there any other?
         llvm::DenseSet<mlir::StringRef> unclassifiedOwning;
-        auto anyUnclassifiedNotLending = false;
+        // ...and the result types of the others: a call through a value of a function type gets a function of that
+        // type, or an adapter made for it (fewerParametersThunk, functionValueAdapter), which returns what the type does
+        // and is itself unclassified when what it calls is. One of another result type is out of its reach: the
+        // default library's Map iterators' `next` (lending a key of the `{ value, done }` they return), there in every
+        // module with a dictionary, made every call through a function value returning a string keep its result
+        llvm::DenseSet<mlir::Type> unclassifiedNotLendingResults;
         module.walk([&](mlir_ts::FuncOp funcOp) {
             // a method of an interface's null vtable throws, and returns nothing to anyone
             // (mlirGenNullInterfaceVTable)
@@ -122,7 +127,7 @@ class OwnedReturnConsumptionPass
                         }
                         else
                         {
-                            anyUnclassifiedNotLending = true;
+                            unclassifiedNotLendingResults.insert(resultType);
                         }
 
                         LLVM_DEBUG(llvm::dbgs() << "\n!! unclassified owning return: " << name << "\n";);
@@ -283,8 +288,27 @@ class OwnedReturnConsumptionPass
             // names one is never read as handing a reference over. Any other unclassified function (a foreign
             // declaration, one with no `@owned`) still turns it off: a value of it can come from a module that has
             // no convention at all (owned-declarations.cmake).
+            // (a function of another result type stands for one of this type only through an adapter of this type -
+            // for a string, or for a tuple given as anything but a tuple; a class or an array may be given as its
+            // base's without one, so any other is taken to reach it)
+            auto mayReach = [&](mlir::Type unclassifiedResult) {
+                auto callResult = result.getType();
+                if (unclassifiedResult == callResult)
+                {
+                    return true;
+                }
+
+                if (mlir::isa<mlir_ts::StringType>(callResult))
+                {
+                    return false;
+                }
+
+                return !(mlir::isa<mlir_ts::TupleType, mlir_ts::ConstTupleType>(unclassifiedResult)
+                         && !mlir::isa<mlir_ts::TupleType, mlir_ts::ConstTupleType>(callResult));
+            };
             auto closedWorld =
-                own ? !anyUnclassifiedNotLending && !unclassifiedValueTaken : !anyUnclassifiedOwningReturn;
+                own ? !llvm::any_of(unclassifiedNotLendingResults, mayReach) && !unclassifiedValueTaken
+                    : !anyUnclassifiedOwningReturn;
             if (own && closedWorld && !calleeReturnsOwned && callNamesUnclassified(callOp, unclassifiedOwning, methodsByMemberName))
             {
                 return;
