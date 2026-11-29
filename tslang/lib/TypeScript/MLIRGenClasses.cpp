@@ -5855,6 +5855,40 @@ genContext);
             return mlir::success();
         }
 
+        // A declared method's second signature (`m(x: number): string; m(x: string): string;` of a declared class): the
+        // class that implements it exports one function, `C.m`, of its implementation's type, which no signature
+        // gives. The first is kept, as before, and a warning says so (TSLANG 233). Not an error: a declared class nothing
+        // calls compiles.
+        if (!funcLikeDeclaration->body && !classMethodMemberInfo.isAbstract && isAmbientMember
+            && classMember == SyntaxKind::MethodDeclaration && !newClassPtr->isCppVTable
+            && classMember.as<MethodDeclaration>()->name == SyntaxKind::Identifier)
+        {
+            auto name = MLIRHelper::getName(classMember.as<MethodDeclaration>()->name);
+            auto isStatic = hasModifier(classMember, SyntaxKind::StaticKeyword);
+            auto declaredBefore = false;
+            for (auto &other : classDeclarationAST->members)
+            {
+                if (other == classMember)
+                {
+                    break;
+                }
+
+                declaredBefore = declaredBefore
+                    || (other == SyntaxKind::MethodDeclaration && !other.as<MethodDeclaration>()->body
+                        && hasModifier(other, SyntaxKind::StaticKeyword) == isStatic
+                        && other.as<MethodDeclaration>()->name == SyntaxKind::Identifier
+                        && MLIRHelper::getName(other.as<MethodDeclaration>()->name) == name);
+            }
+
+            if (declaredBefore)
+            {
+                emitWarning(location) << "'" << name << "' of a declared class has another signature before this one: "
+                                      << "the class that implements it exports one function, so only the first is used. "
+                                      << "Declare it once, with optional or union parameters";
+                return mlir::success();
+            }
+        }
+
         if (mlir::failed(getMethodNameOrPropertyName(
             newClassPtr->isStatic,
             funcLikeDeclaration, 

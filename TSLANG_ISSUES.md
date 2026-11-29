@@ -4668,16 +4668,19 @@ string closures (flat), recursive conditional types, 132's generic class for a c
   class `new` calls the class's `B..new`, which the compiler makes for every class (it allocates and stores the
   vtable) and which said nothing of what it frees. It frees nothing: a declared `C..new` of no parameters returning
   the class is taken as such (addImported), and so its result is the caller's too, as a library's is.
+- **-mm=own: a constructor that keeps its rest array, its class given as a value** (`make(L)` for `new (...args:
+  number[]) => L`, generic or not): stays refused, now with a note that `@copies` on the constructor lifts it (spec
+  71: an array is copied only where the function says so). A class given as a value carries its constructor's
+  address (the class value's `.constructor`), so the constructor's callers are not all known and none can be made to
+  give the array up. A rest array is made for each call, so its copy would be invisible, but the copy repair decides
+  by type, and making every array of that type copyable would change what a program sees of its other arrays.
+- **A method of a declared class with several signatures and no body** keeps its first only, as before, and a
+  warning says so where the class declares it. The class that implements one exports one function, `C.m`, of its
+  implementation's type, which the signatures don't give; an error would also refuse declared classes nothing calls
+  (140). A call that fits only a later signature is "argument of type ... is not assignable" without the warning:
+  the call is compiled before the class's members are.
 
-Not yet:
-- -mm=own: `make(L)` of `class L<T> { constructor(...items: T[]) { this.items = items } }` given as `new (...args:
-  number[]) => X` stays refused ("'items' is a parameter, kept here"): the callers of a constructor type release
-  the rest array they make, so a constructor keeping it would need every caller to hand it over - a convention for
-  every call, across modules.
-- A method of a declared class with several signatures and no body keeps its first only (no class makes such a
-  method two functions, except a @cpp class's, named by mlirGenClassCppOverloadNames). The class that implements one
-  exports one symbol typed by its implementation, which the signatures don't give; refusing them where they are
-  declared also refused declared classes nothing uses (140), so it would have to be where such a method is called.
-
-Tests `00tslang_issue_233.ts` (all models); `import_ctor_overloads.ts` with `export_ctor_overloads.ts` (all models;
-static, -shared, -shared JIT); `object_set_prototype_of_error.ts`, `object_get_own_property_descriptors_error.ts`.
+Tests `00tslang_issue_233.ts`, `00tslang_issue_233_copies.ts` (all models); `import_ctor_overloads.ts` with
+`export_ctor_overloads.ts` (all models; static, -shared, -shared JIT); `object_set_prototype_of_error.ts`,
+`object_get_own_property_descriptors_error.ts`, `own_rest_kept_through_class_value_error.ts`,
+`declared_method_overloads_warning.ts` (the warning).

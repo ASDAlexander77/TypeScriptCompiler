@@ -100,6 +100,8 @@ set(not_compilable_alone
     # errors by design (test-compile-object-set-prototype-of-error, -get-own-property-descriptors-error)
     object_set_prototype_of_error.ts
     object_get_own_property_descriptors_error.ts
+    # error by design (test-compile-own-rest-kept-through-class-value-error)
+    own_rest_kept_through_class_value_error.ts
     # imports export_ctor_overloads.ts (test-compile-export-import-ctor-overloads-*)
     import_ctor_overloads.ts
     # errors by design (test-compile-argument-union-member-to-class-error, -assign-union-member-to-class-error,
