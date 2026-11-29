@@ -44,7 +44,11 @@ param(
     # Keep the temp folder of each test (by default only failing tests keep theirs)
     [switch]$KeepAll,
     # Stop after this many tests (0 = all)
-    [int]$Limit = 0
+    [int]$Limit = 0,
+    # Compile every test with tslang's strict null checks, whatever the test asks for (the sweeps before 2026-11-29
+    # did; compare with their results only so). By default a test gets them only when it asks tsc for them -
+    # `// @strictNullChecks: true`, or `// @strict: true` without a `@strictNullChecks` - as tsc's default is off
+    [switch]$AlwaysStrictNull
 )
 
 $ErrorActionPreference = 'Stop'
@@ -82,6 +86,7 @@ $results = $tests | ForEach-Object -ThrottleLimit $Jobs -Parallel {
     $logDir = $using:logDir
     $timeoutMs = $using:TimeoutSec * 1000
     $extraArgs = $using:ExtraArgs
+    $alwaysStrictNull = $using:AlwaysStrictNull
     $includeDts = $using:IncludeDts
     $keepAll = $using:KeepAll
 
@@ -90,9 +95,16 @@ $results = $tests | ForEach-Object -ThrottleLimit $Jobs -Parallel {
     $units = [System.Collections.Generic.List[object]]::new()
     $curName = $null
     $curText = $null
+    # the test's own tsc options: `@strict` and `@strictNullChecks` ("true", "false", or a list of both, which tsc
+    # runs each way: then they are on, the stricter)
+    $strictOption = $null
+    $strictNullOption = $null
     foreach ($line in [IO.File]::ReadAllLines($test.FullName)) {
         if ($line -match $directive) {
-            if ($Matches[1].ToLowerInvariant() -eq 'filename') {
+            $optionName = $Matches[1].ToLowerInvariant()
+            if ($optionName -eq 'strict') { $strictOption = $Matches[2] -match 'true' }
+            if ($optionName -eq 'strictnullchecks') { $strictNullOption = $Matches[2] -match 'true' }
+            if ($optionName -eq 'filename') {
                 if ($curName) { $units.Add([pscustomobject]@{ Name = $curName; Text = $curText }); $curText = $null }
                 $curName = $Matches[2].Trim()
             }
@@ -102,6 +114,7 @@ $results = $tests | ForEach-Object -ThrottleLimit $Jobs -Parallel {
     }
     if (-not $curName) { $curName = $test.Name }
     $units.Add([pscustomobject]@{ Name = $curName; Text = $curText })
+    $strictNull = if ($null -ne $strictNullOption) { $strictNullOption } elseif ($null -ne $strictOption) { $strictOption } else { $false }
 
     # --- write units ---
     # Windows drops a trailing dot from a folder name ("indexSignatureWithoutTypeAnnotation1..ts"), and
@@ -144,6 +157,7 @@ $results = $tests | ForEach-Object -ThrottleLimit $Jobs -Parallel {
         $psi.RedirectStandardError = $true
         $psi.CreateNoWindow = $true
         $psi.ArgumentList.Add('--emit=obj')
+        if (-not $alwaysStrictNull -and -not $strictNull) { $psi.ArgumentList.Add('--strict-null-checks=false') }
         foreach ($a in $extraArgs) { $psi.ArgumentList.Add($a) }
         $psi.ArgumentList.Add($path)
         $psi.ArgumentList.Add('-o')

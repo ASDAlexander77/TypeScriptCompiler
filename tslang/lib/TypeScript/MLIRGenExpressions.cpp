@@ -1276,6 +1276,17 @@ namespace mlirgen
         }
 
         auto leftExpressionValue = V(result);
+        // `(assert(x !== undefined), x)`: the assertion narrows what comes after it
+        // (only there: the scopes end with the comma expression)
+        std::optional<SymbolTableScopeT> assertionScope;
+        std::optional<SafeTypesMapScopeT> assertionSafeTypesScope;
+        if (opCode == SyntaxKind::CommaToken)
+        {
+            assertionScope.emplace(symbolTable);
+            assertionSafeTypesScope.emplace(safeTypesMap);
+            narrowByAssertionCall(leftExpression, leftExpressionValue, genContext);
+        }
+
         auto result2 = mlirGen(rightExpression, genContext);
         EXIT_IF_FAILED_OR_NO_VALUE(result2)
         auto rightExpressionValue = V(result2);
@@ -4244,6 +4255,15 @@ namespace mlirgen
 
                 return value;
             }
+        }
+
+        // `null!` (and `undefined!`): `never`, as TypeScript types it - a value of every type (`null! as P`,
+        // `let v = null!; equal(v as B, ...)`), a declaration's trick. It was the null, which strict null mode does not
+        // give a type that holds none ("can't cast from 'null' to '{name:string}'"). Its value is still the null
+        // pointer, or zero, the cast of a `never` makes (castNever)
+        if (isa<mlir_ts::NullType, mlir_ts::UndefinedType>(value.getType()))
+        {
+            return V(builder.create<mlir_ts::UndefOp>(loc(nonNullExpression), mlir_ts::NeverType::get(builder.getContext())));
         }
 
         // `n!` of a `number | null` (a union with a tag, one member and null) is that member, read out

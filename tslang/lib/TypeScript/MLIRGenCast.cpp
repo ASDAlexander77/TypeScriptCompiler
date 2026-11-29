@@ -1296,10 +1296,11 @@ namespace mlirgen
         }
 
         // a `never` is every type (`return assertNever(x)`, `const n: number = fail()`): the code that has
-        // one is never reached, so whatever it is converted to is only a placeholder for that type
+        // one is never reached, so whatever it is converted to is only a placeholder for that type - zero, the null
+        // pointer, which is also what `null!` (a `never` TypeScript lets code reach) holds in JavaScript
         if (isa<mlir_ts::NeverType>(valueType))
         {
-            return V(builder.create<mlir_ts::UndefOp>(location, type));
+            return V(builder.create<mlir_ts::DefaultOp>(location, type));
         }
 
         // `any | undefined` (an optional `any` field, `{ baz?: any }`) is the `any` it holds, or undefined boxed:
@@ -2691,7 +2692,9 @@ namespace mlirgen
                 auto srcOffset = 0;
                 if (auto *srcField = srcInterfaceInfo->findField(field.id, srcOffset))
                 {
-                    if (mth.stripLiteralType(srcField->type) != mth.stripLiteralType(field.type))
+                    // a narrowed field (`type: "bar"` of a base's `"foo" | "bar"`) is read as the wider one
+                    if (mth.stripLiteralType(srcField->type) != mth.stripLiteralType(field.type)
+                        && !mth.isLiteralOfUntaggedUnion(location, srcField->type, field.type))
                     {
                         cannotCast(field.id, "has another type");
                         if (!refusedMember && otherArity(srcField->type, field.type))

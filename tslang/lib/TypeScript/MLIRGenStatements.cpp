@@ -792,6 +792,54 @@ namespace mlirgen
         return mlir::Value();
     }
 
+    // `assert(param !== undefined)` of `declare function assert(value: any): asserts value`: the rest of the scope runs
+    // only where the argument held, as a branch of `if (param !== undefined)` does; `assertIsString(x)` of `asserts x is
+    // string` narrows x to string. Neither narrowed at all (`param` stayed `number | null | undefined`)
+    void MLIRGenImpl::narrowByAssertionCall(Expression expression, mlir::Value result, const GenContext &genContext)
+    {
+        auto predicateType = result ? dyn_cast<mlir_ts::TypePredicateType>(result.getType()) : mlir_ts::TypePredicateType();
+        while (expression == SyntaxKind::ParenthesizedExpression)
+        {
+            expression = expression.as<ParenthesizedExpression>()->expression;
+        }
+
+        if (!predicateType || !predicateType.getAsserts() || expression != SyntaxKind::CallExpression)
+        {
+            return;
+        }
+
+        auto callExpression = expression.as<CallExpression>();
+        auto index = predicateType.getParameterIndex();
+        if (index < 0 || static_cast<size_t>(index) >= callExpression->arguments.size())
+        {
+            return;
+        }
+
+        auto argument = callExpression->arguments[index];
+        auto assertedType = predicateType.getElementType();
+        // (`asserts value` has no type: it is `unknown` here)
+        if (!assertedType || isa<mlir::NoneType, mlir_ts::BooleanType, mlir_ts::UnknownType, mlir_ts::AnyType>(assertedType))
+        {
+            // `asserts value`: the argument held, as a condition does (its value: true from here on)
+            auto held = builder.create<mlir_ts::ConstantOp>(loc(argument), getBooleanType(), builder.getBoolAttr(true));
+            checkSafeCast(argument, held, nullptr, genContext);
+            return;
+        }
+
+        // `asserts x is T`: the argument is a place to narrow, not a test (an expression given - `isT(a === b)` - narrows
+        // nothing: addSafeCastStatement of a comparison did not return)
+        auto place = argument;
+        while (place == SyntaxKind::ParenthesizedExpression)
+        {
+            place = place.as<ParenthesizedExpression>()->expression;
+        }
+
+        if (place == SyntaxKind::Identifier || place == SyntaxKind::PropertyAccessExpression || place == SyntaxKind::ThisKeyword)
+        {
+            addSafeCastStatement(place, assertedType, false, nullptr, genContext);
+        }
+    }
+
     mlir::LogicalResult MLIRGenImpl::mlirGen(ExpressionStatement expressionStatementAST, const GenContext &genContext)
     {
         // `yield x;` and `v = yield x;`
@@ -828,6 +876,8 @@ namespace mlirgen
         }
 
         EXIT_IF_FAILED(result)
+
+        narrowByAssertionCall(expression, result.value, genContext);
 
         // `obj.prop;` calls the getter, as in JavaScript, though nothing uses what it gives: the
         // canonicalizer erased an unused getter, and with it whatever the getter does
@@ -2579,6 +2629,13 @@ namespace mlirgen
         auto location = loc(switchStatementAST);
 
         auto switchExpr = switchStatementAST->expression;
+        // `switch ((v.type))` is `switch (v.type)`: the parentheses kept each case from narrowing `v` by its
+        // discriminant ("Interface member 'foo' can't be found in interface 'Bar'")
+        while (switchExpr == SyntaxKind::ParenthesizedExpression)
+        {
+            switchExpr = switchExpr.as<ParenthesizedExpression>()->expression;
+        }
+
         auto result = mlirGen(switchExpr, genContext);
         EXIT_IF_FAILED_OR_NO_VALUE(result)
         auto switchValue = V(result);

@@ -2033,6 +2033,10 @@ class MLIRGenImpl
     bool withScopeHasProperty(mlir::Type objectType, StringRef name);
     mlir::LogicalResult mlirGen(ExpressionStatement expressionStatementAST, const GenContext &genContext);
 
+    // After a call of an assertion function (`asserts value`, `asserts x is T`) whose result is `result`: what it
+    // asserts narrows its argument for the code that follows in this scope
+    void narrowByAssertionCall(Expression expression, mlir::Value result, const GenContext &genContext);
+
     ValueOrLogicalResult mlirGen(Expression expressionAST, const GenContext &genContext);
 
     // inferType helpers; return true when the template kind matched and inference was handled

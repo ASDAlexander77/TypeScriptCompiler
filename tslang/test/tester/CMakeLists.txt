@@ -2709,6 +2709,12 @@ foreach(issue228_mm gc rc none own)
     tslang_add_test(NAME test-jit-00tslang_issue_228_param-${issue228_mm} COMMAND test-runner -jit -mm=${issue228_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00tslang_issue_228_param.ts")
     tslang_add_test(NAME test-compile-00tslang_issue_228_param-${issue228_mm} COMMAND test-runner -mm=${issue228_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00tslang_issue_228_param.ts")
 endforeach()
+# TSLANG 231: `null!` is `never`; destructuring narrowed by a type guard; assertion functions narrow what follows
+# them (a statement, a comma expression); `switch ((v.type))` narrows
+foreach(issue231_mm gc rc none own)
+    tslang_add_test(NAME test-jit-00tslang_issue_231-${issue231_mm} COMMAND test-runner -jit -mm=${issue231_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00tslang_issue_231.ts")
+    tslang_add_test(NAME test-compile-00tslang_issue_231-${issue231_mm} COMMAND test-runner -mm=${issue231_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00tslang_issue_231.ts")
+endforeach()
 # TSLANG 230: callable interfaces naming each other, given an arrow with typed parameters and no result type (not
 # -mm=own: the closures return themselves)
 foreach(issue230_mm gc rc none)
