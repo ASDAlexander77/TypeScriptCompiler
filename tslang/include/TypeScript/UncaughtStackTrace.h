@@ -26,8 +26,10 @@
 
 #ifdef TSLANG_DESCRIBES_UNCAUGHT
 
+#include <cstdarg>
 #include <cstdint>
 #include <cstdio>
+#include <mutex>
 #include <cstring>
 
 #ifdef _WIN32
@@ -46,6 +48,7 @@ namespace typescript
 {
 
 constexpr int uncaughtStackMaxFrames = 64;
+constexpr int errorStackMaxFrames = 10;
 
 // What a frame is called: its function, and its source line when debug info has one
 struct UncaughtFrameName
@@ -697,15 +700,56 @@ inline void lineAt(const Module *module, uintptr_t pc, UncaughtFrameName &name)
 
 #endif
 
+// Where a trace is said: a FILE (the uncaught report), or a buffer (an Error's `stack`, formatErrorStack).
+// `length` counts all that was said, past `size` too, so a caller can ask again with room for it.
+struct StackOut
+{
+    FILE *file = nullptr;
+    char *buffer = nullptr;
+    int size = 0;
+    int length = 0;
+
+    void say(const char *format, ...)
+    {
+        va_list args;
+        va_start(args, format);
+        if (file)
+        {
+            vfprintf(file, format, args);
+        }
+        else
+        {
+            char line[1024];
+            auto count = vsnprintf(line, sizeof(line), format, args);
+            if (count > 0)
+            {
+                if (count >= static_cast<int>(sizeof(line)))
+                {
+                    count = static_cast<int>(sizeof(line)) - 1;
+                }
+
+                if (buffer && length + count < size)
+                {
+                    memcpy(buffer + length, line, count);
+                }
+
+                length += count;
+            }
+        }
+
+        va_end(args);
+    }
+};
+
 // A frame with no name: its module and the offset in it (what a symbolizer takes), or its address
-inline void sayUnnamedFrame(FILE *out, uintptr_t pc, uintptr_t lookup)
+inline void sayUnnamedFrame(StackOut &out, uintptr_t pc, uintptr_t lookup)
 {
 #ifdef _WIN32
     if (auto module = moduleOf(lookup))
     {
         char path[MAX_PATH];
         auto length = GetModuleFileNameA(module, path, MAX_PATH);
-        fprintf(out, "    at %s+0x%llx\n", length > 0 && length < MAX_PATH ? baseName(path) : "?",
+        out.say("    at %s+0x%llx\n", length > 0 && length < MAX_PATH ? baseName(path) : "?",
                 static_cast<unsigned long long>(pc - reinterpret_cast<uintptr_t>(module)));
         return;
     }
@@ -713,13 +757,13 @@ inline void sayUnnamedFrame(FILE *out, uintptr_t pc, uintptr_t lookup)
     if (auto *module = moduleOf(lookup))
     {
         auto *name = strrchr(module->path, '/');
-        fprintf(out, "    at %s+0x%llx\n", name ? name + 1 : module->path,
+        out.say("    at %s+0x%llx\n", name ? name + 1 : module->path,
                 static_cast<unsigned long long>(pc - module->bias));
         return;
     }
 #endif
 
-    fprintf(out, "    at 0x%llx\n", static_cast<unsigned long long>(pc));
+    out.say("    at 0x%llx\n", static_cast<unsigned long long>(pc));
 }
 
 struct Frame
@@ -747,11 +791,18 @@ struct UncaughtStackOptions
     UncaughtFrameNamer namer = nullptr;
 };
 
-// Says the frames under "uncaught exception: ...". `pcs` are as walked from the throw (the first one is
-// the throw's own pc, the others return addresses).
-inline void sayUncaughtStack(FILE *out, const uintptr_t *pcs, int count, const UncaughtStackOptions &options)
+namespace uncaught_stack
 {
-    using namespace uncaught_stack;
+
+// The frames from a throw (the uncaught report) or from where an Error was made (`errorStack`). From a throw,
+// `pcs` are as walked from it (the first one is the throw's own pc, the others return addresses); for an
+// Error, all are return addresses, from the caller of what captured them outward, and the Error's own
+// constructors (`Error.constructor`, `RangeError.constructor`, ...) and the capture are left out at the top.
+inline void sayStack(StackOut &out, const uintptr_t *pcs, int count, const UncaughtStackOptions &options, bool errorStack)
+{
+    // one walk of the frames at a time: dbghelp is not safe to call from two threads
+    static std::mutex sayingStack;
+    std::lock_guard<std::mutex> lock(sayingStack);
 
     static Frame frames[uncaughtStackMaxFrames];
     if (count > uncaughtStackMaxFrames)
@@ -765,7 +816,7 @@ inline void sayUncaughtStack(FILE *out, const uintptr_t *pcs, int count, const U
         memset(&frame, 0, sizeof(frame));
         frame.pc = pcs[i];
         // a return address is the instruction after the call: the call is the one before it
-        auto lookup = i == 0 ? frame.pc : frame.pc - 1;
+        auto lookup = i == 0 && !errorStack ? frame.pc : frame.pc - 1;
 #ifdef _WIN32
         auto *module = moduleOf(lookup);
         if (module && module == static_cast<HMODULE>(const_cast<void *>(options.host)))
@@ -831,7 +882,7 @@ inline void sayUncaughtStack(FILE *out, const uintptr_t *pcs, int count, const U
     // one linked in), after which the program's frames start.
     auto first = 0;
 #ifndef _WIN32
-    while (first < count && frames[first].kind != FrameKind::System)
+    while (!errorStack && first < count && frames[first].kind != FrameKind::System)
     {
         first++;
     }
@@ -842,6 +893,26 @@ inline void sayUncaughtStack(FILE *out, const uintptr_t *pcs, int count, const U
     }
 #endif
     while (first < count && frames[first].kind != FrameKind::Program)
+    {
+        first++;
+    }
+
+    // an Error's own making: its capture, and the constructors of the library's errors
+    auto isErrorMaking = [](const Frame &frame) {
+        if (!frame.named)
+        {
+            return false;
+        }
+
+        auto *function = frame.name.function;
+        auto length = strlen(function);
+        constexpr const char *constructor = "Error.constructor";
+        auto constructorLength = strlen(constructor);
+        return strcmp(function, "error_stack_capture") == 0 || strcmp(function, "tslang_stack_capture") == 0 ||
+               (length >= constructorLength && strcmp(function + length - constructorLength, constructor) == 0);
+    };
+
+    while (errorStack && first < count && (frames[first].kind != FrameKind::Program || isErrorMaking(frames[first])))
     {
         first++;
     }
@@ -861,17 +932,24 @@ inline void sayUncaughtStack(FILE *out, const uintptr_t *pcs, int count, const U
             continue;
         }
 
+        // an Error's stack says as many as V8 does by default (Error.stackTraceLimit): unnamed, the frames go on
+        // past main into the C runtime's startup
+        if (errorStack && said == errorStackMaxFrames)
+        {
+            break;
+        }
+
         said++;
         if (frame.named)
         {
             namedAny = true;
             if (frame.name.file[0])
             {
-                fprintf(out, "    at %s (%s:%u)\n", frame.name.function, frame.name.file, frame.name.line);
+                out.say("    at %s (%s:%u)\n", frame.name.function, frame.name.file, frame.name.line);
             }
             else
             {
-                fprintf(out, "    at %s\n", frame.name.function);
+                out.say("    at %s\n", frame.name.function);
             }
         }
         else
@@ -886,10 +964,38 @@ inline void sayUncaughtStack(FILE *out, const uintptr_t *pcs, int count, const U
         }
     }
 
-    if (said > 0 && !namedAny)
+    if (said > 0 && !namedAny && !errorStack)
     {
-        fprintf(out, "    (compile with --di for function names and source lines)\n");
+        out.say("    (compile with --di for function names and source lines)\n");
     }
+}
+
+} // namespace uncaught_stack
+
+// Says the frames under "uncaught exception: ...", from a throw
+inline void sayUncaughtStack(FILE *out, const uintptr_t *pcs, int count, const UncaughtStackOptions &options)
+{
+    uncaught_stack::StackOut stackOut;
+    stackOut.file = out;
+    uncaught_stack::sayStack(stackOut, pcs, count, options, false);
+}
+
+// An Error's `stack` below its first line: `    at f (a.ts:7)` lines, from where it was made outward, written to
+// `out` (`size` bytes, zero-terminated). Returns the length of all of it, which may be more than `size`.
+// `pcs` are return addresses, from the caller of what captured them (the default library's
+// tslang_stack_capture) outward.
+inline int formatErrorStack(const uintptr_t *pcs, int count, char *out, int size, const UncaughtStackOptions &options)
+{
+    uncaught_stack::StackOut stackOut;
+    stackOut.buffer = out;
+    stackOut.size = size;
+    uncaught_stack::sayStack(stackOut, pcs, count, options, true);
+    if (out && size > 0)
+    {
+        out[stackOut.length < size ? stackOut.length : size - 1] = 0;
+    }
+
+    return stackOut.length;
 }
 
 } // namespace typescript
