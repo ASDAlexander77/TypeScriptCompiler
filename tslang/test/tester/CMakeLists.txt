@@ -4789,6 +4789,28 @@ foreach(own_defaultlib_mode jit compile)
     set_tests_properties(test-${own_defaultlib_mode}-own-defaultlib-facts PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
 endforeach()
 
+# Array.from with a map function, and of `{ length: n }`, against the real default library (the same driver, in
+# each model). Skipped when that model's default library has not been built.
+foreach(array_from_mm gc own)
+    foreach(array_from_mode jit compile)
+        add_test(NAME test-${array_from_mode}-${array_from_mm}-defaultlib-array-from-map
+                 COMMAND ${CMAKE_COMMAND}
+                         "-DMODE=${array_from_mode}"
+                         "-DMM=${array_from_mm}"
+                         "-DTSLANG=$<TARGET_FILE:tslang>"
+                         "-DTSLANG_BIN=${CMAKE_BINARY_DIR}/bin"
+                         "-DTEST=${CMAKE_CURRENT_SOURCE_DIR}/defaultlib/array_from_map.ts"
+                         "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/array-from-map-${array_from_mm}-${array_from_mode}"
+                         "-DGC_LIB=${TEST_GC_LIBDIR}"
+                         "-DLLVM_LIB=${defaultlib_collector_llvm_lib}"
+                         "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
+                         "-DOPT=${defaultlib_collector_opt}"
+                         "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build;${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
+                         -P "${CMAKE_CURRENT_SOURCE_DIR}/own-defaultlib-facts.cmake")
+        set_tests_properties(test-${array_from_mode}-${array_from_mm}-defaultlib-array-from-map PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
+    endforeach()
+endforeach()
+
 # An Error's `stack` under the JIT (-mm=own, the driver's), against the real default library: named by tslang (jit.cpp
 # __tslang_stack_text), found by the library's DLL. Skipped when no default library has been built.
 add_test(NAME test-jit-own-defaultlib-error-stack-names
