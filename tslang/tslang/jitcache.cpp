@@ -371,6 +371,8 @@ class JitUnitBuilder
            << " lldb=" << compileOptions.lldbDebugInfo << " no-default-lib=" << compileOptions.noDefaultLib
            << " builtins=" << compileOptions.enableBuiltins << " strict-null-checks=" << compileOptions.strictNullChecks
            << " fast-math=" << compileOptions.enableFastMath << " gctors-as-method=" << compileOptions.appendGCtorsToMethod
+           << " jsx=" << compileOptions.jsxMode << " jsx-factory=" << compileOptions.jsxFactory
+           << " jsx-fragment-factory=" << compileOptions.jsxFragmentFactory
            << " embed-declarations=" << compileOptions.embedExportDeclarations
            << " verify-ownership=" << verifyOwnership.getValue() << " own-skip-inference=" << ownSkipInference.getValue()
            << " own-fallback=" << static_cast<int>(compileOptions.ownFallback)

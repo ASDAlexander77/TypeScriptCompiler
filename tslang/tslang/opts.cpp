@@ -30,6 +30,9 @@ extern cl::opt<std::string> outputFilename;
 extern cl::opt<bool> appendGCtorsToMethod;
 extern cl::opt<bool> entryPoint;
 extern cl::opt<bool> strictNullChecks;
+extern cl::opt<std::string> jsxMode;
+extern cl::opt<std::string> jsxFactory;
+extern cl::opt<std::string> jsxFragmentFactory;
 extern cl::opt<bool> embedExportDeclarationsAction;
 extern cl::opt<bool> enableFastMath;
 extern cl::opt<bool> jitCache;
@@ -73,6 +76,9 @@ CompileOptions prepareOptions()
         (compileOptions.isJit || compileOptions.isExecutable || entryPoint.getValue());
     compileOptions.appendGCtorsToMethod = appendGCtorsToMethod.getValue();
     compileOptions.strictNullChecks = strictNullChecks.getValue();
+    compileOptions.jsxMode = jsxMode.getValue();
+    compileOptions.jsxFactory = jsxFactory.getValue();
+    compileOptions.jsxFragmentFactory = jsxFragmentFactory.getValue();
     compileOptions.enableFastMath = enableFastMath.getValue();
     // Not for a program read from stdin, which has no folder to keep it in, nor for
     // --dump-object-file, which writes the object the JIT makes of the one module.

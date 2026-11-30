@@ -132,8 +132,9 @@ tslang
 - The file to compile is `tslang.entry`, else the only name in `files`, else the only `.ts` named
   in `include` (no wildcards). An input file on the command line wins over all of them. tslang
   compiles that file and what it imports, not a set of files.
-- Of `compilerOptions`, tslang reads `strictNullChecks` (or `strict`), `outFile` (as `-o`) and
-  `outDir` (the default output name in that folder). The rest are tsc's and ignored, `noEmit`
+- Of `compilerOptions`, tslang reads `strictNullChecks` (or `strict`), `outFile` (as `-o`),
+  `outDir` (the default output name in that folder), and `jsx`, `jsxFactory` and
+  `jsxFragmentFactory` (as `--jsx`, `--jsx-factory`, `--jsx-fragment-factory`: [JSX](jsx.md)). The rest are tsc's and ignored, `noEmit`
   among them, since the `tsconfig.json` that `tslang --new` writes sets it for the editor.
 - An option given on the command line wins over the file, for a list too (the two are not merged).
   An option in `tslang` wins over the `compilerOptions` one that means the same.

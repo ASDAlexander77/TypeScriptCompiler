@@ -384,6 +384,9 @@ add_test(NAME test-members-table-empty COMMAND $<TARGET_FILE:tslang> --emit=llvm
 set_tests_properties(test-members-table-empty PROPERTIES PASS_REGULAR_EXPRESSION "@Q\\.\\.members = [^\n]*zeroinitializer" FAIL_REGULAR_EXPRESSION "error:|Stack dump")
 tslang_add_test(NAME test-compile-00-any-keys-write COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00any_keys_write.ts")
 tslang_add_test(NAME test-compile-00-any-keys-object-literal-function COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00any_keys_object_literal_function.ts")
+tslang_add_test(NAME test-compile-00-jsx-factory COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00jsx_factory.tsx")
+tslang_add_test(NAME test-compile-00-jsx-default-factory COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00jsx_default_factory.tsx")
+tslang_add_test(NAME test-compile-00-jsx-typed-factory COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00jsx_typed_factory.tsx")
 tslang_add_test(NAME test-compile-00-for-in-any COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00for_in_any.ts")
 tslang_add_test(NAME test-compile-00-instanceof-generic COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00instanceof_generic.ts")
 tslang_add_test(NAME test-compile-00-any-cast-back-function COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00any_cast_back_function.ts")
@@ -1199,6 +1202,18 @@ tslang_add_test(NAME test-jit-00-any-keys-union-members COMMAND test-runner -jit
 tslang_add_test(NAME test-jit-00-class-keyof-keys COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00class_keyof_keys.ts")
 tslang_add_test(NAME test-jit-00-any-keys-write COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00any_keys_write.ts")
 tslang_add_test(NAME test-jit-00-any-keys-object-literal-function COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00any_keys_object_literal_function.ts")
+tslang_add_test(NAME test-jit-00-jsx-factory COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00jsx_factory.tsx")
+tslang_add_test(NAME test-jit-00-jsx-default-factory COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00jsx_default_factory.tsx")
+tslang_add_test(NAME test-jit-00-jsx-typed-factory COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00jsx_typed_factory.tsx")
+# a typed factory needs no `any`: JSX under -mm=own too (it refuses the keys of an `any` the other models read)
+tslang_add_test(NAME test-jit-own-00-jsx-typed-factory COMMAND test-runner -jit -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00jsx_typed_factory.tsx")
+tslang_add_test(NAME test-compile-own-00-jsx-typed-factory COMMAND test-runner -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00jsx_typed_factory.tsx")
+# JSX options: --jsx-factory, tsconfig.json, the @jsx comment winning, .ts importing .tsx, and the errors
+add_test(NAME test-jsx-options
+         COMMAND ${CMAKE_COMMAND}
+                 "-DTSLANG=$<TARGET_FILE:tslang>"
+                 "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/jsx-options"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/jsx-options.cmake")
 tslang_add_test(NAME test-jit-00-for-in-any COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00for_in_any.ts")
 tslang_add_test(NAME test-jit-00-instanceof-generic COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00instanceof_generic.ts")
 tslang_add_test(NAME test-jit-00-any-cast-back-function COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00any_cast_back_function.ts")
@@ -4107,6 +4122,9 @@ set(TSLANG_CORPUS
     00class_keyof_keys.ts
     00any_keys_write.ts
     00any_keys_object_literal_function.ts
+    00jsx_factory.tsx
+    00jsx_default_factory.tsx
+    00jsx_typed_factory.tsx
     00for_in_any.ts
     00instanceof_generic.ts
     00any_cast_back_function.ts
@@ -4417,7 +4435,7 @@ set(TSLANG_CORPUS_BROKEN_AOT_NONE
     )
 
 foreach(corpus_file ${TSLANG_CORPUS})
-    string(REGEX REPLACE "\\.ts$" "" corpus_slug "${corpus_file}")
+    string(REGEX REPLACE "\\.tsx?$" "" corpus_slug "${corpus_file}")
     string(REGEX REPLACE "[_.]" "-" corpus_slug "${corpus_slug}")
     set(corpus_path "${PROJECT_SOURCE_DIR}/test/tester/tests/${corpus_file}")
 
@@ -5169,8 +5187,11 @@ endforeach()
 # Each file in crash-errors/ is one of them; the test passes when the compiler reports the error.
 set(crash_error_cases
     "jsx_mismatched_closing_tag.tsx|jsx_mismatched_closing_tag\\.tsx:1:16: error: Expected corresponding JSX closing tag for 'div'"
-    "jsx_no_children.tsx|jsx_no_children\\.tsx:1:9: error: JSX is not supported"
-    "jsx_namespaced_tag.tsx|jsx_namespaced_tag\\.tsx:1:9: error: JSX is not supported"
+    # an element is a call of the JSX factory (React.createElement by default), which these files do not declare
+    "jsx_no_children.tsx|jsx_no_children\\.tsx:1:9: error: the JSX factory 'React' can't be found"
+    "jsx_namespaced_tag.tsx|jsx_namespaced_tag\\.tsx:1:9: error: the JSX factory 'React' can't be found"
+    "jsx_automatic_runtime.tsx|jsx_automatic_runtime\\.tsx:2:11: error: the automatic JSX runtime .* is not supported"
+    "jsx_bad_factory_name.tsx|jsx_bad_factory_name\\.tsx:2:11: error: the JSX factory 'h\\.\\.x' is not a name or a dotted name"
     # a file's `export default <expression>` is an exported constant (export-default.cmake); one in a `declare module` block is not
     "export_default_in_module_block.ts|export_default_in_module_block\\.ts:2:5: error: 'export default <expression>' is not supported here: only at a file's top level"
     # what can't be assigned to says what it is (it said "saving to constant object")
@@ -5215,9 +5236,8 @@ set(crash_error_cases
     # an `any` cast to an object type of 676 x 676 fields: its name went into the check made for the cast. Since TSLANG
     # 227 the mapped type stops past 100,000 members (it took 300 s and more in a Debug compiler)
     "huge_object_type_from_any.ts|huge_object_type_from_any\\.ts:4:27: error: Type instantiation is excessively deep and possibly infinite"
-    # what tslang does not do, said as it is (user ruling 11-18): JSX, dynamic import(), `new.target`;
+    # what tslang does not do, said as it is (user ruling 11-18): dynamic import(), `new.target`;
     # and a symbol is known at compile time, so its description is a constant
-    "jsx_element.tsx|jsx_element\\.tsx:2:11: error: JSX is not supported"
     "dynamic_import.ts|dynamic_import\\.ts:2:12: error: dynamic 'import\\(\\)' is not supported"
     "new_target.ts|new_target\\.ts:2:12: error: 'new.target' and 'import.meta' are not supported"
     # an `object` holds no type information, so which class it is can't be asked (it said false for every object)

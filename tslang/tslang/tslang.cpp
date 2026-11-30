@@ -232,6 +232,11 @@ cl::opt<bool> appendGCtorsToMethod("gctors-as-method", cl::desc("Creeate method 
 
 cl::opt<bool> strictNullChecks("strict-null-checks", cl::desc("Strict Null Checks"), cl::init(true), cl::cat(TypeScriptCompilerCategory));
 
+// JSX (.tsx): an element is a call of the factory, as tsc's "jsx": "react" emits it (docs/jsx.md)
+cl::opt<std::string> jsxMode("jsx", cl::desc("How JSX is compiled, as tsc's \"jsx\" option: react (the default), preserve and react-native are a call of the --jsx-factory; react-jsx and react-jsxdev (the automatic runtime) are not supported"), cl::init(""), cl::cat(TypeScriptCompilerCategory));
+cl::opt<std::string> jsxFactory("jsx-factory", cl::desc("The function a JSX element calls, as tsc's \"jsxFactory\": a name or a dotted name (default React.createElement). A file's /** @jsx name */ comment wins"), cl::init(""), cl::cat(TypeScriptCompilerCategory));
+cl::opt<std::string> jsxFragmentFactory("jsx-fragment-factory", cl::desc("What a JSX fragment <>...</> passes as its tag, as tsc's \"jsxFragmentFactory\" (default React.Fragment). A file's /** @jsxFrag name */ comment wins"), cl::init(""), cl::cat(TypeScriptCompilerCategory));
+
 cl::opt<bool> enableFastMath("fast-math", cl::desc("Allow aggressive floating-point optimizations (reassociation, reciprocal, FMA contraction, approximate math functions). "
                                                    "May change results of floating-point computations; NaN and Infinity semantics are preserved."), cl::init(false), cl::cat(TypeScriptCompilerCategory));
 

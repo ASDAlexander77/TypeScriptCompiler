@@ -71,6 +71,11 @@ struct CompileOptions
     bool appendGCtorsToMethod;
     bool strictNullChecks;
     bool enableFastMath;
+    // JSX (.tsx), as tsc's "jsx", "jsxFactory" and "jsxFragmentFactory": empty = the default (react;
+    // React.createElement; React.Fragment). A file's @jsx / @jsxFrag / @jsxRuntime comment wins (MLIRGenJsx.cpp).
+    std::string jsxMode;
+    std::string jsxFactory;
+    std::string jsxFragmentFactory;
 
     // Whether the module imports a tslang shared library (`import './lib'` resolving to a DLL).
     // Set once the module is generated, and read when linking: under `-mm=gc` such a program must

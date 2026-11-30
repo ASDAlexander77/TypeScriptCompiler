@@ -1,5 +1,6 @@
 # What's new
 
+- **JSX** in `.tsx` files: an element is a call of a factory of your own (`h("div", { id: "a" }, "hi")`), as tsc emits it for `"jsx": "react"`, with tsc's rules for tags, attributes, text white space and entities. The factory is named by a `/** @jsx h */` comment, `--jsx-factory` or `"jsxFactory"` in tsconfig.json (default `React.createElement`), a fragment's tag likewise (`@jsxFrag`, `--jsx-fragment-factory`, `"jsxFragmentFactory"`). The automatic runtime (`"jsx": "react-jsx"`) is not supported. See [JSX](jsx.md)
 - Migrated to **LLVM 23.1.6**
 - A generic interface can name a deeper instantiation of itself (`interface I<T> { n?: I<T[]> }`, `interface Foo<T> { x?: Foo<Foo<T>> }`), as a generic class can: each level is made when it is used (it was TS2589)
 - -mm=own: an ownership cycle is a compile error at the store or push that closes it, naming the objects: an object stored into itself (`a.self = a`), or into an object it already owns, kept by its constructor or moved into it, around a ring of any length (`const bb = new B(b); b.inner = bb` gives `ownership cycle: 'bb' is moved into 'b.inner', inside an object it already owns`; it crashed with "operand does not dominate this use"). Make a field in the cycle `@weak`, or use `--own-fallback=count`, which compiles it with a warning (the cycle is never freed)

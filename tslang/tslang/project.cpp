@@ -14,8 +14,9 @@
 //   with no table of its own. A list option takes an array. An unknown key is an error.
 // - "tslang.entry", else the only name in "files", else the only literal .ts in "include", is the
 //   file to compile: tslang compiles one file and what it imports, not a set of files.
-// - Of "compilerOptions" only those that mean something here are read: strictNullChecks (or strict)
-//   and outFile / outDir. The rest are tsc's and ignored, as tsc ignores the "tslang" section.
+// - Of "compilerOptions" only those that mean something here are read: strictNullChecks (or strict),
+//   outFile / outDir, and jsx / jsxFactory / jsxFragmentFactory. The rest are tsc's and ignored, as tsc
+//   ignores the "tslang" section.
 // - An option given on the command line wins over the file, for a list too (it is not merged).
 // - Relative paths are relative to the file that names them, including in a file "extends" reads.
 //
@@ -82,6 +83,9 @@ struct ProjectConfig
     std::optional<bool> strictNullChecks;
     std::optional<std::string> outFile;
     std::optional<std::string> outDir;
+    std::optional<std::string> jsx;
+    std::optional<std::string> jsxFactory;
+    std::optional<std::string> jsxFragmentFactory;
     // option name -> its values, in order; one value for an option that is not a list
     std::map<std::string, std::vector<std::string>> options;
 
@@ -95,6 +99,9 @@ struct ProjectConfig
         if (over.strictNullChecks) strictNullChecks = over.strictNullChecks;
         if (over.outFile) outFile = std::move(over.outFile);
         if (over.outDir) outDir = std::move(over.outDir);
+        if (over.jsx) jsx = std::move(over.jsx);
+        if (over.jsxFactory) jsxFactory = std::move(over.jsxFactory);
+        if (over.jsxFragmentFactory) jsxFragmentFactory = std::move(over.jsxFragmentFactory);
         for (auto &[name, values] : over.options)
         {
             options[name] = std::move(values);
@@ -372,6 +379,21 @@ class ProjectLoader
             {
                 own.outDir = absolutePath(dir, *outDir);
             }
+
+            if (auto jsx = object->getString("jsx"))
+            {
+                own.jsx = jsx->str();
+            }
+
+            if (auto jsxFactory = object->getString("jsxFactory"))
+            {
+                own.jsxFactory = jsxFactory->str();
+            }
+
+            if (auto jsxFragmentFactory = object->getString("jsxFragmentFactory"))
+            {
+                own.jsxFragmentFactory = jsxFragmentFactory->str();
+            }
         }
 
         if (auto *section = root.get("tslang"))
@@ -631,6 +653,21 @@ int applyProjectConfig(bool takesInput)
     if (config.outFile)
     {
         options["o"] = {*config.outFile};
+    }
+
+    if (config.jsx)
+    {
+        options["jsx"] = {*config.jsx};
+    }
+
+    if (config.jsxFactory)
+    {
+        options["jsx-factory"] = {*config.jsxFactory};
+    }
+
+    if (config.jsxFragmentFactory)
+    {
+        options["jsx-fragment-factory"] = {*config.jsxFragmentFactory};
     }
 
     for (auto &[name, values] : config.options)

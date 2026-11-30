@@ -218,8 +218,7 @@ namespace mlirgen
         }
         else if (kind == SyntaxKind::JsxElement || kind == SyntaxKind::JsxSelfClosingElement || kind == SyntaxKind::JsxFragment)
         {
-            emitError(loc(expressionAST)) << "JSX is not supported";
-            return ValueOrLogicalResult(mlir::failure());
+            return mlirGenJsx(expressionAST, genContext);
         }
         else if (kind == SyntaxKind::ImportKeyword)
         {
