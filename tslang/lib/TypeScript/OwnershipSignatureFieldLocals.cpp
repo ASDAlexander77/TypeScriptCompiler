@@ -1281,6 +1281,77 @@ namespace own_signature
                         continue;
                     }
 
+                    // The object moved into a field of the value it keeps (`const bb = new B(b); b.inner = bb;`):
+                    // its new place is read through that value, so the value cannot be read through it - each
+                    // owns the other, a cycle no single owner frees. The uses stay uses of the moved value, and
+                    // the move is marked: own's checks report the cycle there (OWN_CYCLE_MOVE_ATTR_NAME).
+                    // A local's value is read again out of its slot (readFieldAt): any read of the slot is it.
+                    auto rootSlot = slotRead ? rootLoad.getReference() : mlir::Value();
+                    auto readsThroughRoot = [&](mlir::Value place) {
+                        llvm::SmallPtrSet<mlir::Operation *, 16> seen;
+                        llvm::SmallVector<mlir::Value> work{place};
+                        while (!work.empty())
+                        {
+                            auto value = work.pop_back_val();
+                            auto valueLoad = value.getDefiningOp<mlir_ts::LoadOp>();
+                            if (value == root || (rootSlot && valueLoad && valueLoad.getReference() == rootSlot))
+                            {
+                                return true;
+                            }
+
+                            // only the object a place is reached through: a field's object, a read's
+                            // reference, an element's array, a view's value - not an index
+                            auto *valueDef = value.getDefiningOp();
+                            if (valueDef && valueDef->getNumOperands() > 0 && seen.insert(valueDef).second &&
+                                mlir::isa<mlir_ts::PropertyRefOp, mlir_ts::LoadOp, mlir_ts::ElementRefOp, mlir_ts::CastOp,
+                                          mlir_ts::ValueOp, mlir_ts::ValueOrDefaultOp, mlir_ts::OptionalValueOp>(valueDef))
+                            {
+                                work.push_back(valueDef->getOperand(0));
+                            }
+                        }
+
+                        return false;
+                    };
+
+                    // the moves of the object after the call (a store, a push - of it or of a view widening it)
+                    // into a place read through the value it keeps
+                    auto cycle = false;
+                    llvm::SmallVector<mlir::Value> views{object};
+                    for (size_t index = 0; index < views.size(); ++index)
+                    {
+                        for (auto &use : views[index].getUses())
+                        {
+                            auto *user = use.getOwner();
+                            if (mlir::isa<mlir_ts::OptionalValueOp>(user) || (mlir::isa<mlir_ts::CastOp>(user) && isView(user)))
+                            {
+                                views.push_back(user->getResult(0));
+                                continue;
+                            }
+
+                            // the place it moves into: the store's reference, the array pushed on
+                            mlir::Value place;
+                            if (auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(user); storeOp && storeOp.getValue() == use.get())
+                            {
+                                place = storeOp.getReference();
+                            }
+                            else if (auto pushOp = mlir::dyn_cast<mlir_ts::ArrayPushOp>(user); pushOp && pushOp.getOp() != use.get())
+                            {
+                                place = pushOp.getOp();
+                            }
+
+                            if (place && dominance.properlyDominates(callOp, user) && readsThroughRoot(place))
+                            {
+                                user->setAttr(OWN_CYCLE_MOVE_ATTR_NAME, mlir::cast<mlir::LocationAttr>(callOp->getLoc()));
+                                cycle = true;
+                            }
+                        }
+                    }
+
+                    if (cycle)
+                    {
+                        continue;
+                    }
+
                     // each use read through the object's latest place before it: the last move
                     // of the object that the use comes after, else the object right after the call
                     llvm::DenseMap<mlir::Value, mlir::Value> reads;
@@ -1355,39 +1426,6 @@ namespace own_signature
 
                         return std::make_pair(after, place);
                     };
-
-                    // The object moved into a field of the value it keeps (`const bb = new B(b); b.inner = bb;`):
-                    // its new place is read through that value, so the value cannot be read through it - each
-                    // owns the other, a cycle no single owner frees. The uses stay uses of the moved value,
-                    // which the checks then report.
-                    auto readsThroughRoot = [&](mlir::Value place) {
-                        llvm::SmallPtrSet<mlir::Operation *, 16> seen;
-                        llvm::SmallVector<mlir::Value> work{place};
-                        while (!work.empty())
-                        {
-                            auto value = work.pop_back_val();
-                            if (value == root)
-                            {
-                                return true;
-                            }
-
-                            auto *valueDef = value.getDefiningOp();
-                            if (valueDef && seen.insert(valueDef).second)
-                            {
-                                work.append(valueDef->getOperands().begin(), valueDef->getOperands().end());
-                            }
-                        }
-
-                        return false;
-                    };
-
-                    if (llvm::any_of(uses, [&](mlir::OpOperand *use) {
-                            auto place = latestPlace(use->getOwner()).second;
-                            return place != object && readsThroughRoot(place);
-                        }))
-                    {
-                        continue;
-                    }
 
                     llvm::DenseMap<mlir::Value, mlir::Value> refs;
                     for (auto *use : uses)

@@ -78,6 +78,13 @@
 #define OWN_KEPT_PARAM_ATTR_NAME "__own_kept_param"
 #define OWN_KEPT_PARAM_TAKER_ATTR_NAME "__own_kept_param_taker"
 
+// -mm=own only, set by OwnershipSignaturePass for OwnershipInferencePass. On the move of an object into a field of a
+// value its constructor keeps (`const bb = new B(b); b.inner = bb;`): the two own each other, a cycle no single owner
+// frees. The attribute is the location of the constructor call that keeps the value. A use of the kept value after
+// its move into the object, or of a borrow of the field the move overwrites, is reported as that cycle, at this move
+// (USER RULING 11-30: a dedicated error, not a use after move).
+#define OWN_CYCLE_MOVE_ATTR_NAME "__own_cycle_move"
+
 // Marks an owned local that took its reference by consuming an OWNED_RESULT_ATTR_NAME value
 // instead of by retaining. The slot still releases at every scope exit - that release is what
 // gives the consumed reference back - so the pair is still balanced, but there is no
