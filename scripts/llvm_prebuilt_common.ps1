@@ -53,6 +53,57 @@ function Install-OfficialLlvm([string]$version, [string]$prefix, [string]$workDi
         throw "$prefix holds an LLVM other than $version (see $llvmConfig)"
     }
     Repair-DiaSdkPath $prefix
+    Repair-LinkDependencies $prefix
+}
+
+# The libraries the package's LLVM was built with but does not ship: LLVM's release script
+# (llvm/utils/release/build_llvm_release.bat) builds them static, /MT, and links them in.
+# build_mlir_prebuilt_release.ps1 builds the same versions the same way and packs them into the
+# MLIR archive, so they land in the prefix's lib/ and include/.
+$script:linkDependencies = @(
+    @{ Name = "zlib";    Version = "1.3.2";  Library = "zs.lib";
+       Url = "https://github.com/madler/zlib/releases/download/v1.3.2/zlib-1.3.2.tar.gz";
+       Sha256 = "bb329a0a2cd0274d05519d61c667c062e06990d72e125ee2dfa8de64f0119d16"; License = "LICENSE" },
+    @{ Name = "zstd";    Version = "1.5.7";  Library = "zstd_static.lib";
+       Url = "https://github.com/facebook/zstd/releases/download/v1.5.7/zstd-1.5.7.tar.gz";
+       Sha256 = "eb33e51f49a15e023950cd7825ca74a4a2b43db8354825ac24fc1b7ee09e6fa3"; License = "LICENSE" },
+    @{ Name = "libxml2"; Version = "2.9.12"; Library = "libxml2s.lib";
+       Url = "https://gitlab.gnome.org/GNOME/libxml2/-/archive/v2.9.12/libxml2-v2.9.12.tar.gz";
+       Sha256 = "98bfa7a9a5e2a75638422050740448ee9f02bf4dc2075c9822d7747d5ff9e617"; License = "Copyright" }
+)
+
+# From LLVM 23 the package's LLVMConfig.cmake finds zlib, zstd, libxml2 and the DIA SDK with
+# find_package, and its exported targets link ZLIB::ZLIB, zstd::libzstd_static, LibXml2::LibXml2 and
+# DIASDK::Diaguids; with none of them found, configuring against it fails ("the target was not
+# found"). Point those finds at the copies in the prefix (relative to LLVMConfig.cmake, so the
+# prefix can move) and the DIA SDK at the Visual Studio CMake is generating for.
+function Repair-LinkDependencies([string]$prefix) {
+    $config = Join-Path $prefix "lib\cmake\llvm\LLVMConfig.cmake"
+    $text = [IO.File]::ReadAllText($config)
+    $marker = "# install_llvm_prebuilt_release.ps1:"
+    if ($text.Contains($marker)) { return }
+    if ($text -notmatch 'find_package\(ZLIB\)') { return }   # an LLVM that still links them by path
+    $anchor = "set(LLVM_ENABLE_ZLIB "
+    $at = $text.IndexOf($anchor)
+    if ($at -lt 0) { throw "$config finds ZLIB but has no '$anchor' line to put the hints before" }
+    $hints = @"
+$marker the libraries the package was built with, from the MLIR archive
+get_filename_component(_TSLANG_LLVM_PREFIX "`${CMAKE_CURRENT_LIST_DIR}/../../.." ABSOLUTE)
+set(ZLIB_INCLUDE_DIR "`${_TSLANG_LLVM_PREFIX}/include" CACHE PATH "")
+set(ZLIB_LIBRARY "`${_TSLANG_LLVM_PREFIX}/lib/zs.lib" CACHE FILEPATH "")
+set(ZLIB_LIBRARY_RELEASE "`${_TSLANG_LLVM_PREFIX}/lib/zs.lib" CACHE FILEPATH "")
+set(zstd_INCLUDE_DIR "`${_TSLANG_LLVM_PREFIX}/include" CACHE PATH "")
+set(zstd_LIBRARY "`${_TSLANG_LLVM_PREFIX}/lib/zstd_static.lib" CACHE FILEPATH "")
+set(LIBXML2_INCLUDE_DIR "`${_TSLANG_LLVM_PREFIX}/include/libxml2" CACHE PATH "")
+set(LIBXML2_LIBRARY "`${_TSLANG_LLVM_PREFIX}/lib/libxml2s.lib" CACHE FILEPATH "")
+if(NOT DEFINED MSVC_DIA_SDK_DIR AND NOT DEFINED ENV{VSINSTALLDIR} AND CMAKE_GENERATOR_INSTANCE)
+  set(MSVC_DIA_SDK_DIR "`${CMAKE_GENERATOR_INSTANCE}/DIA SDK" CACHE PATH "Path to the DIA SDK")
+endif()
+
+
+"@ -replace "`r`n", "`n"
+    [IO.File]::WriteAllText($config, $text.Insert($at, $hints))
+    Write-Host "LLVMConfig.cmake: zlib, zstd, libxml2 and the DIA SDK found in $prefix"
 }
 
 # LLVMDebugInfoPDB's exported link line names the DIA SDK at the path it had on the machine that
