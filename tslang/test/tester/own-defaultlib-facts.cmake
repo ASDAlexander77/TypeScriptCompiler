@@ -6,11 +6,16 @@
 #   MODE=jit     run it under the JIT
 #   MODE=compile build an exe and run it
 #   EXTRA        more options for tslang (`--own-fallback=count`: the fallback against the library)
+#   MM           the memory model (own when not given): another model runs a program against its library too
 #
 # Every test-runner test passes --no-default-lib, so this drives tslang itself. With no default
 # library built the test prints SKIPPED and CTest reports it skipped.
 
 cmake_minimum_required(VERSION 3.17.3)
+
+if(NOT DEFINED MM)
+    set(MM own)
+endif()
 
 foreach(var MODE TSLANG TSLANG_BIN TEST WORK_DIR GC_LIB LLVM_LIB TSLANG_LIB OPT DEFAULT_LIB_CANDIDATES)
     if(NOT DEFINED ${var})
@@ -33,12 +38,12 @@ else()
     set(kind "lib")
 endif()
 
-execute_process(COMMAND "${TSLANG}" --print-default-lib-dir=${kind} ${OPT} -mm=own
+execute_process(COMMAND "${TSLANG}" --print-default-lib-dir=${kind} ${OPT} -mm=${MM}
     OUTPUT_VARIABLE default_lib_subdir
     OUTPUT_STRIP_TRAILING_WHITESPACE
     RESULT_VARIABLE status)
 if(NOT status EQUAL 0 OR default_lib_subdir STREQUAL "")
-    message(FATAL_ERROR "tslang --print-default-lib-dir=${kind} ${OPT} -mm=own: exit ${status}")
+    message(FATAL_ERROR "tslang --print-default-lib-dir=${kind} ${OPT} -mm=${MM}: exit ${status}")
 endif()
 
 set(default_lib "")
@@ -61,7 +66,7 @@ set(ENV{DEFAULT_LIB_PATH} "")
 file(REMOVE_RECURSE "${WORK_DIR}")
 file(MAKE_DIRECTORY "${WORK_DIR}")
 
-set(common ${OPT} -mm=own ${EXTRA} "--default-lib-path=${default_lib}" "--llvm-lib-path=${LLVM_LIB}"
+set(common ${OPT} -mm=${MM} ${EXTRA} "--default-lib-path=${default_lib}" "--llvm-lib-path=${LLVM_LIB}"
     "--tslang-lib-path=${TSLANG_LIB}" "--gc-lib-path=${GC_LIB}")
 
 if(WIN32)
@@ -81,7 +86,7 @@ else()
     execute_process(COMMAND "${TSLANG}" --emit=exe ${common} "${TEST}" -o "${WORK_DIR}/test${exe_suffix}"
         OUTPUT_VARIABLE out ERROR_VARIABLE err RESULT_VARIABLE status)
     if(NOT status EQUAL 0)
-        message(FATAL_ERROR "--emit=exe -mm=own: exit ${status}\n${out}\n${err}")
+        message(FATAL_ERROR "--emit=exe -mm=${MM}: exit ${status}\n${out}\n${err}")
     endif()
     set(build_log "${out}${err}")
 
@@ -92,15 +97,15 @@ execute_process(COMMAND ${CMAKE_COMMAND} -E env "${run_env}" ${command}
     WORKING_DIRECTORY "${WORK_DIR}"
     OUTPUT_VARIABLE out ERROR_VARIABLE err RESULT_VARIABLE status)
 if(NOT status EQUAL 0 OR NOT out MATCHES "done\.")
-    message(FATAL_ERROR "${MODE} -mm=own: exit ${status}\n${out}\n${err}")
+    message(FATAL_ERROR "${MODE} -mm=${MM}: exit ${status}\n${out}\n${err}")
 endif()
 
 # with --own-fallback=count, the program exercises it: a value is counted
 if(EXTRA MATCHES "own-fallback")
     string(FIND "${build_log}${out}${err}" "counts this object here" counted)
     if(counted EQUAL -1)
-        message(FATAL_ERROR "${MODE} -mm=own ${EXTRA}: nothing was counted\n${build_log}${out}${err}")
+        message(FATAL_ERROR "${MODE} -mm=${MM} ${EXTRA}: nothing was counted\n${build_log}${out}${err}")
     endif()
 endif()
 
-message(STATUS "${MODE} -mm=own: done.")
+message(STATUS "${MODE} -mm=${MM}: done.")
