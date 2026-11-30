@@ -1753,6 +1753,11 @@ class OwnershipInferencePass
     static std::string namedByCapture(llvm::StringRef name, const CaptureSite &first, const CaptureSite &second);
 
     void reportUseAfterMove(mlir::Operation *use, mlir::Operation *move, llvm::StringRef name);
+    // the move marked OWN_CYCLE_MOVE_ATTR_NAME that comes after `move` and that `use` is (a read
+    // feeding it, or an op it dominates), or null
+    static mlir::Operation *cycleMoveBefore(mlir::Operation *use, mlir::Operation *move);
+    // the ownership cycle a move marked OWN_CYCLE_MOVE_ATTR_NAME closes, reported at the move
+    void reportCycleMove(mlir::Operation *cycleMove);
 
     void reportMovedInLoop(mlir::Operation *move, llvm::StringRef name);
 
