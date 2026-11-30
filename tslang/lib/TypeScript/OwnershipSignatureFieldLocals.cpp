@@ -1339,10 +1339,9 @@ namespace own_signature
                         continue;
                     }
 
-                    llvm::DenseMap<mlir::Value, mlir::Value> refs;
-                    for (auto *use : uses)
-                    {
-                        auto *user = use->getOwner();
+                    // the object's latest place before `user`: the last move of the object the use comes after,
+                    // else the object itself
+                    auto latestPlace = [&](mlir::Operation *user) {
                         mlir::Operation *after = callOp;
                         mlir::Value place = object;
                         for (auto &[move, read] : movedTo.lookup(object))
@@ -1353,6 +1352,48 @@ namespace own_signature
                                 place = read;
                             }
                         }
+
+                        return std::make_pair(after, place);
+                    };
+
+                    // The object moved into a field of the value it keeps (`const bb = new B(b); b.inner = bb;`):
+                    // its new place is read through that value, so the value cannot be read through it - each
+                    // owns the other, a cycle no single owner frees. The uses stay uses of the moved value,
+                    // which the checks then report.
+                    auto readsThroughRoot = [&](mlir::Value place) {
+                        llvm::SmallPtrSet<mlir::Operation *, 16> seen;
+                        llvm::SmallVector<mlir::Value> work{place};
+                        while (!work.empty())
+                        {
+                            auto value = work.pop_back_val();
+                            if (value == root)
+                            {
+                                return true;
+                            }
+
+                            auto *valueDef = value.getDefiningOp();
+                            if (valueDef && seen.insert(valueDef).second)
+                            {
+                                work.append(valueDef->getOperands().begin(), valueDef->getOperands().end());
+                            }
+                        }
+
+                        return false;
+                    };
+
+                    if (llvm::any_of(uses, [&](mlir::OpOperand *use) {
+                            auto place = latestPlace(use->getOwner()).second;
+                            return place != object && readsThroughRoot(place);
+                        }))
+                    {
+                        continue;
+                    }
+
+                    llvm::DenseMap<mlir::Value, mlir::Value> refs;
+                    for (auto *use : uses)
+                    {
+                        auto *user = use->getOwner();
+                        auto [after, place] = latestPlace(user);
 
                         auto &fieldRead = reads[place];
                         if (!fieldRead)
