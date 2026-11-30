@@ -9325,3 +9325,31 @@ add_test(NAME test-jit-print-inspect-forms
 set_tests_properties(test-jit-print-inspect-forms PROPERTIES
     PASS_REGULAR_EXPRESSION "${PRINT_INSPECT_FORMS_OUTPUT}" FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed|error:")
 
+# --sanitize=address (Linux executables): a double free planted in the program is reported, and a program with
+# nothing wrong runs clean under each model (sanitize-address.cmake). Skipped where the LLVM has no sanitizer
+# runtime (compiler-rt).
+if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_test(NAME test-compile-rc-sanitize-address-double-free
+             COMMAND ${CMAKE_COMMAND}
+                     "-DTSLANG=$<TARGET_FILE:tslang>"
+                     "-DSOURCE=${PROJECT_SOURCE_DIR}/test/tester/sanitize/double_free.ts"
+                     "-DMODEL=rc"
+                     "-DEXPECT=AddressSanitizer: attempting double-free"
+                     "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/sanitize-address-double-free"
+                     "-DGC_LIB=${TEST_GC_LIBDIR}"
+                     "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
+                     -P "${CMAKE_CURRENT_SOURCE_DIR}/sanitize-address.cmake")
+    set_tests_properties(test-compile-rc-sanitize-address-double-free PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
+    foreach(sanitize_model gc rc own)
+        add_test(NAME test-compile-${sanitize_model}-sanitize-address-clean
+                 COMMAND ${CMAKE_COMMAND}
+                         "-DTSLANG=$<TARGET_FILE:tslang>"
+                         "-DSOURCE=${PROJECT_SOURCE_DIR}/test/tester/sanitize/clean.ts"
+                         "-DMODEL=${sanitize_model}"
+                         "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/sanitize-address-clean-${sanitize_model}"
+                         "-DGC_LIB=${TEST_GC_LIBDIR}"
+                         "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
+                         -P "${CMAKE_CURRENT_SOURCE_DIR}/sanitize-address.cmake")
+        set_tests_properties(test-compile-${sanitize_model}-sanitize-address-clean PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
+    endforeach()
+endif()

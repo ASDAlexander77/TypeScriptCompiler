@@ -23517,14 +23517,9 @@ class MLIRGenImpl
     // names one module.
     std::string includeFilePath(StringRef fileName)
     {
-        SmallString<256> fileNameStr(fileName);
-
-        if (fileNameStr.starts_with("./"))
-        {
-            auto subStr = fileNameStr.substr(2);
-            fileNameStr.clear();
-            fileNameStr.append(subStr);
-        }
+        // "./" left out before the name is copied: dropped after, the rest was appended from the string's own
+        // buffer onto itself, a memcpy of overlapping memory (AddressSanitizer: memcpy-param-overlap)
+        SmallString<256> fileNameStr(fileName.starts_with("./") ? fileName.drop_front(2) : fileName);
 
         SmallString<256> fullPath;
 

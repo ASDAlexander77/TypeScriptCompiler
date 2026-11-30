@@ -242,3 +242,24 @@ Result
 ```text
 Hello World!
 ```
+
+### AddressSanitizer (Linux)
+
+`--sanitize=address` instruments the program with AddressSanitizer and links its runtime. A use after free, a double
+free, or an out-of-bounds read or write of the heap, the stack or a global stops the program with a report that says
+where it happened and where the block was allocated and freed:
+
+```bash
+./tslang --emit=exe --sanitize=address -mm=rc hello.ts
+./hello
+```
+
+- Linux executables only (`--emit=exe`); the JIT runs inside tslang, which has no sanitizer runtime.
+- The runtime (`libclang_rt.asan.a`) comes from the clang resource directory (`lib/clang/<version>`) of an LLVM with
+  compiler-rt, such as the official LLVM release package: `--clang-resource-dir`, `TSLANG_CLANG_RESOURCE_DIR`, the
+  LLVM tslang was built with, or `lib/clang/<version>` beside tslang.
+- Under -mm=rc and -mm=own every object is the C library's `malloc`, which the sanitizer watches, and LeakSanitizer
+  reports what is never freed. Under -mm=gc the collector's heap is its own: only what the program allocates with
+  `malloc` is watched, and leak checking is off (it would take blocks only the collector's objects point at for
+  leaks).
+- mimalloc, the heap an executable uses otherwise, is left out: the sanitizer's `malloc` is the one that watches.

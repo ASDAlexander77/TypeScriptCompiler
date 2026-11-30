@@ -53,6 +53,7 @@
 #include "llvm/Target/TargetMachine.h"
 #include "llvm/Passes/OptimizationLevel.h"
 #include "llvm/Passes/PassBuilder.h"
+#include "llvm/Transforms/Instrumentation/AddressSanitizer.h"
 #include "llvm/Transforms/Scalar/SROA.h"
 #include "llvm/Transforms/Scalar/JumpThreading.h"
 #include "llvm/Transforms/Utils/BasicBlockUtils.h"
@@ -1294,6 +1295,39 @@ std::function<llvm::Error(llvm::Module *)> makeCustomPassesWithOptimizingTransfo
             fpm.addPass(UnfoldSelectOverPhiPass());
             fpm.addPass(llvm::JumpThreadingPass());
         });
+        // --sanitize=address: as clang does it, after the optimizer, at -O0 too (the O0 pipeline runs these
+        // callbacks), over every function given the attribute below
+        if (compileOptions.sanitizeAddress)
+        {
+            for (auto &function : *m)
+            {
+                if (!function.isDeclaration())
+                {
+                    function.addFnAttr(llvm::Attribute::SanitizeAddress);
+                }
+            }
+
+            // gc: what the collector's heap holds LeakSanitizer can't see (it is not malloc's), so it would take a
+            // block only the collector's objects point at for a leak; under rc and own what leaks is a leak
+            if (compileOptions.needsGCRuntime() && m->getFunction("main") && !m->getFunction("__asan_default_options"))
+            {
+                auto &context = m->getContext();
+                auto *options = llvm::ConstantDataArray::getString(context, "detect_leaks=0");
+                auto *optionsGlobal = new llvm::GlobalVariable(*m, options->getType(), true, llvm::GlobalValue::PrivateLinkage,
+                                                               options, "__tslang_asan_options");
+                auto *ptrType = llvm::PointerType::getUnqual(context);
+                auto *defaultOptions = llvm::Function::Create(llvm::FunctionType::get(ptrType, false),
+                                                              llvm::GlobalValue::ExternalLinkage, "__asan_default_options", *m);
+                defaultOptions->addFnAttr(llvm::Attribute::NoUnwind);
+                auto *entry = llvm::BasicBlock::Create(context, "entry", defaultOptions);
+                llvm::ReturnInst::Create(context, optionsGlobal, entry);
+            }
+
+            pb.registerOptimizerLastEPCallback([](llvm::ModulePassManager &pm, llvm::OptimizationLevel, llvm::ThinOrFullLTOPhase) {
+                pm.addPass(llvm::AddressSanitizerPass(llvm::AddressSanitizerOptions()));
+            });
+        }
+
         pb.registerModuleAnalyses(mam);
         pb.registerCGSCCAnalyses(cgam);
         pb.registerFunctionAnalyses(fam);

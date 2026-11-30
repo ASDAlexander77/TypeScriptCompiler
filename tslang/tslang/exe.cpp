@@ -58,6 +58,56 @@ extern cl::list<std::string> libs;
 extern cl::list<std::string> objs;
 extern cl::opt<bool> verbose;
 extern cl::opt<bool> processHeap;
+extern cl::opt<std::string> clangResourceDir;
+
+// The clang resource directory (lib/clang/<version>) that has the AddressSanitizer runtime for a Linux
+// target, for --sanitize=address: --clang-resource-dir, TSLANG_CLANG_RESOURCE_DIR, the LLVM tslang was built
+// with, or lib/clang/<version> beside tslang. Empty when none has it.
+static std::string findSanitizerResourceDir(const std::string &driverPath, const llvm::Triple &triple)
+{
+    auto hasAsanRuntime = [&](llvm::StringRef dir) {
+        llvm::SmallString<256> perTarget(dir);
+        llvm::sys::path::append(perTarget, "lib", triple.str(), "libclang_rt.asan.a");
+        llvm::SmallString<256> perTargetUnknown(dir);
+        llvm::sys::path::append(perTargetUnknown, "lib", (triple.getArchName() + "-unknown-linux-gnu").str(), "libclang_rt.asan.a");
+        llvm::SmallString<256> oldLayout(dir);
+        llvm::sys::path::append(oldLayout, "lib", "linux", ("libclang_rt.asan-" + triple.getArchName() + ".a").str());
+        return llvm::sys::fs::exists(perTarget) || llvm::sys::fs::exists(perTargetUnknown) || llvm::sys::fs::exists(oldLayout);
+    };
+
+    llvm::SmallVector<std::string> candidates;
+    if (!clangResourceDir.empty())
+    {
+        candidates.push_back(clangResourceDir);
+    }
+
+    if (auto fromEnv = llvm::sys::Process::GetEnv("TSLANG_CLANG_RESOURCE_DIR"))
+    {
+        candidates.push_back(*fromEnv);
+    }
+
+#ifdef TSLANG_LLVM_CLANG_RESOURCE_DIR
+    candidates.push_back(TSLANG_LLVM_CLANG_RESOURCE_DIR);
+#endif
+
+    llvm::SmallString<256> beside(llvm::sys::path::parent_path(llvm::sys::path::parent_path(driverPath)));
+    llvm::sys::path::append(beside, "lib", "clang");
+    std::error_code ec;
+    for (llvm::sys::fs::directory_iterator it(beside, ec), end; it != end && !ec; it.increment(ec))
+    {
+        candidates.push_back(it->path());
+    }
+
+    for (auto &candidate : candidates)
+    {
+        if (hasAsanRuntime(candidate))
+        {
+            return candidate;
+        }
+    }
+
+    return std::string();
+}
 
 std::string getDefaultOutputFileName(enum Action);
 int writeLibraryDeclarations(llvm::StringRef, llvm::StringRef);
@@ -840,6 +890,32 @@ int linkBinary(const char *argv0, const LinkRequest &request, CompileOptions &co
         }
     }
 
+    // --sanitize=address: the driver links the sanitizer's runtime from the clang resource directory
+    std::string sanitizerResourceDirOpt;
+    if (compileOptions.sanitizeAddress)
+    {
+        if (os != llvm::Triple::Linux || android || shared)
+        {
+            llvm::WithColor::error(llvm::errs(), "tslang")
+                << "--sanitize=address builds a Linux executable; the target is " << TheTriple.str() << "\n";
+            return 1;
+        }
+
+        auto resourceDir = findSanitizerResourceDir(driverPath, TheTriple);
+        if (resourceDir.empty())
+        {
+            llvm::WithColor::error(llvm::errs(), "tslang")
+                << "--sanitize=address: no clang resource directory with the AddressSanitizer runtime (libclang_rt.asan.a) "
+                   "was found. Give it with --clang-resource-dir or TSLANG_CLANG_RESOURCE_DIR: lib/clang/<version> of an LLVM "
+                   "installation with compiler-rt\n";
+            return 1;
+        }
+
+        sanitizerResourceDirOpt = "-resource-dir=" + resourceDir;
+        args.push_back("-fsanitize=address");
+        args.push_back(sanitizerResourceDirOpt.c_str());
+    }
+
     for (auto &obj : request.objects)
     {
         args.push_back(obj.c_str());
@@ -1062,7 +1138,9 @@ int linkBinary(const char *argv0, const LinkRequest &request, CompileOptions &co
         // executable's malloc is the process's. A library never owns the heap. gc allocates from the
         // collector either way. --process-heap keeps the system's heap, for heap debugging tools.
         auto linuxTarget = os == llvm::Triple::Linux && !android;
-        useMimalloc = (winX86OrX64 || linuxTarget) && !shared && !compileOptions.needsGCRuntime() && !processHeap;
+        // Not under --sanitize=address: the sanitizer's own malloc is the one that watches every block
+        useMimalloc = (winX86OrX64 || linuxTarget) && !shared && !compileOptions.needsGCRuntime() && !processHeap
+                      && !compileOptions.sanitizeAddress;
         if (useMimalloc && !tslangLibPath.empty())
         {
             auto mimallocName = getTargetStaticLibName("TypeScriptMimalloc");

@@ -237,6 +237,16 @@ cl::opt<std::string> jsxMode("jsx", cl::desc("How JSX is compiled, as tsc's \"js
 cl::opt<std::string> jsxFactory("jsx-factory", cl::desc("The function a JSX element calls, as tsc's \"jsxFactory\": a name or a dotted name (default React.createElement). A file's /** @jsx name */ comment wins"), cl::init(""), cl::cat(TypeScriptCompilerCategory));
 cl::opt<std::string> jsxFragmentFactory("jsx-fragment-factory", cl::desc("What a JSX fragment <>...</> passes as its tag, as tsc's \"jsxFragmentFactory\" (default React.Fragment). A file's /** @jsxFrag name */ comment wins"), cl::init(""), cl::cat(TypeScriptCompilerCategory));
 
+cl::opt<std::string> sanitize("sanitize", cl::desc("Build the executable with a sanitizer: 'address' (AddressSanitizer: use after free, double free, "
+                                                   "out-of-bounds reads and writes of the heap, the stack and globals). Linux executables (--emit=exe) only; "
+                                                   "the clang resource directory with the sanitizer runtime is --clang-resource-dir, TSLANG_CLANG_RESOURCE_DIR, "
+                                                   "the LLVM tslang was built with, or lib/clang/<version> beside tslang"),
+                              cl::value_desc("address"), cl::init(""), cl::cat(TypeScriptCompilerBuildCategory));
+
+cl::opt<std::string> clangResourceDir("clang-resource-dir", cl::desc("The clang resource directory (lib/clang/<version>) whose sanitizer runtime --sanitize links "
+                                                                     "(or TSLANG_CLANG_RESOURCE_DIR)"),
+                                      cl::value_desc("dir"), cl::init(""), cl::cat(TypeScriptCompilerBuildCategory));
+
 cl::opt<bool> enableFastMath("fast-math", cl::desc("Allow aggressive floating-point optimizations (reassociation, reciprocal, FMA contraction, approximate math functions). "
                                                    "May change results of floating-point computations; NaN and Infinity semantics are preserved."), cl::init(false), cl::cat(TypeScriptCompilerCategory));
 
@@ -559,6 +569,23 @@ int main(int argc, char **argv)
     {
         llvm::WithColor::error(llvm::errs(), "tslang") << "--atomic-rc needs -mm=rc\n";
         return -1;
+    }
+
+    // --sanitize: the one sanitizer there is, for an executable: the JIT runs in tslang's own process, which has
+    // no sanitizer runtime, and a library leaves the runtime to the program that loads it
+    if (!sanitize.empty())
+    {
+        if (sanitize != "address")
+        {
+            llvm::WithColor::error(llvm::errs(), "tslang") << "--sanitize takes 'address', got '" << sanitize << "'\n";
+            return -1;
+        }
+
+        if (emitAction != Action::BuildExe)
+        {
+            llvm::WithColor::error(llvm::errs(), "tslang") << "--sanitize=address builds an executable: use it with --emit=exe\n";
+            return -1;
+        }
     }
 
     // Before program arguments existed a second positional was an error; keep it one wherever
