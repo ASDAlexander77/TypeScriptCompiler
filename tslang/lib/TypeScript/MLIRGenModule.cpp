@@ -1251,6 +1251,10 @@ namespace mlirgen
             fullNameGenericFunctionsMap);
         llvm::ScopedHashTableScope<StringRef, EnumInfo::TypePtr> fullNameEnumsMapScope(fullNameEnumsMap);
         llvm::ScopedHashTableScope<StringRef, ClassInfo::TypePtr> fullNameClassesMapScope(fullNameClassesMap);
+        // the specializations deferred while this module is generated go with its classes (DeferredClassSpecialization)
+        auto savedDeferredClassSpecializations = deferredClassSpecializations;
+        auto restoreDeferredClassSpecializations = llvm::make_scope_exit(
+            [&]() { deferredClassSpecializations = std::move(savedDeferredClassSpecializations); });
         llvm::ScopedHashTableScope<StringRef, GenericClassInfo::TypePtr> fullNameGenericClassesMapScope(
             fullNameGenericClassesMap);
         llvm::ScopedHashTableScope<StringRef, InterfaceInfo::TypePtr> fullNameInterfacesMapScope(fullNameInterfacesMap);
