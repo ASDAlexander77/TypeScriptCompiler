@@ -105,6 +105,10 @@ elseif (CMAKE_SYSTEM_NAME STREQUAL "Linux")
 endif()
 target_compile_definitions(tslang PUBLIC TSLANG_PACKAGE_VERSION="${TSLANG_PACKAGE_VERSION}")
 target_compile_definitions(tslang PRIVATE ${TSLANG_TARGET_DEFINITIONS})
+# --sanitize=address finds the sanitizer runtime there first after what it is given (exe.cpp)
+if (DEFINED LLVM_LIBRARY_DIR AND DEFINED LLVM_VERSION_MAJOR)
+    target_compile_definitions(tslang PRIVATE TSLANG_LLVM_CLANG_RESOURCE_DIR="${LLVM_LIBRARY_DIR}/clang/${LLVM_VERSION_MAJOR}")
+endif()
 
 # TSLANG_PACKAGE_VERSION is only set by a release build (CI passes the tag via
 # -DTSLANG_PACKAGE_VERSION / the TSLANG_PACKAGE_VERSION env var); a plain dev
