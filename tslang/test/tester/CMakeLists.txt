@@ -2725,6 +2725,12 @@ foreach(issue233_mm gc rc none own)
     tslang_add_test(NAME test-compile-shared-export-import-ctor-overloads-${issue233_mm} COMMAND test-runner -shared -mm=${issue233_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/import_ctor_overloads.ts" "${PROJECT_SOURCE_DIR}/test/tester/tests/export_ctor_overloads.ts")
     tslang_add_test(NAME test-jit-shared-export-import-ctor-overloads-${issue233_mm} COMMAND test-runner -jit -shared -mm=${issue233_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/import_ctor_overloads.ts" "${PROJECT_SOURCE_DIR}/test/tester/tests/export_ctor_overloads.ts")
 endforeach()
+# an object moved into a field of the object it keeps (a cycle): an error under own (own_err_kept_object_cycle),
+# ordinary TypeScript under every other model
+foreach(kept_cycle_mm gc rc none)
+    tslang_add_test(NAME test-jit-own_err_kept_object_cycle-${kept_cycle_mm} COMMAND test-runner -jit -mm=${kept_cycle_mm} "${PROJECT_SOURCE_DIR}/test/tester/own/own_err_kept_object_cycle.ts")
+    tslang_add_test(NAME test-compile-own_err_kept_object_cycle-${kept_cycle_mm} COMMAND test-runner -mm=${kept_cycle_mm} "${PROJECT_SOURCE_DIR}/test/tester/own/own_err_kept_object_cycle.ts")
+endforeach()
 foreach(issue233_mm gc rc none own)
     tslang_add_test(NAME test-jit-00tslang_issue_233_copies-${issue233_mm} COMMAND test-runner -jit -mm=${issue233_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00tslang_issue_233_copies.ts")
     tslang_add_test(NAME test-compile-00tslang_issue_233_copies-${issue233_mm} COMMAND test-runner -mm=${issue233_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00tslang_issue_233_copies.ts")
@@ -7670,6 +7676,7 @@ set(own_error_cases
     "own_err_borrowed_result_escapes|could return a borrow or keep a parameter, but it is used other than by a call"
     "own_err_borrowed_result_family|an override in its class family disagrees"
     "own_err_param_kept_used|:19:11: error: '[^']*' is used here after its value was moved"
+    "own_err_kept_object_cycle|:14:16: error: 'b' is used here after its value was moved"
     "own_err_any_unboxed_outlives|:11:11: error: '[^']*' borrows a call's result but is used here after it may be released or overwritten"
     "own_err_param_kept_loop|:19:9: error: '[^']*' is moved inside a loop but was made outside it"
     "own_err_param_kept_not_owned|is given to 'keep', which keeps it, but -mm=own cannot move it here"
