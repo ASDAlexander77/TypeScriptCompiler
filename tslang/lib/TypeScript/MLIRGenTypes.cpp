@@ -1302,22 +1302,22 @@ namespace mlirgen
 
         auto kind = llvm::StringSwitch<EmbeddedType>(name)
             .Case("TypeOf", EmbeddedType::TypeOf)
-            .Cases("Reference", "Ref", EmbeddedType::Reference)
+            .Cases({"Reference", "Ref"}, EmbeddedType::Reference)
             .Case("BoxedObject", EmbeddedType::BoxedObject)
             .Case("Shared", EmbeddedType::Shared)
             .Case("WeakRef", EmbeddedType::WeakRef)
             .Case("CVarArgs", EmbeddedType::CVarArgs)
-            .Cases("Readonly", "Partial", "Required", "ThisType", EmbeddedType::FirstTypeArgument)
+            .Cases({"Readonly", "Partial", "Required", "ThisType"}, EmbeddedType::FirstTypeArgument)
             // an async function runs to completion and returns its value (an `await` waits for
             // the expression it awaits), so a promise of T is T
-            .Cases("Promise", "PromiseLike", "Awaited", EmbeddedType::FirstTypeArgument)
+            .Cases({"Promise", "PromiseLike", "Awaited"}, EmbeddedType::FirstTypeArgument)
             .Case("NonNullable", EmbeddedType::NonNullable)
 #ifdef ARRAY_TYPE_AS_ARRAY_CLASS
             .Case("Array", EmbeddedType::Array)
 #endif
             .Case("ReadonlyArray", EmbeddedType::ReadonlyArray)
             .Case("ReturnType", EmbeddedType::ReturnType)
-            .Cases("Parameters", "ConstructorParameters", EmbeddedType::Parameters)
+            .Cases({"Parameters", "ConstructorParameters"}, EmbeddedType::Parameters)
             .Case("ThisParameterType", EmbeddedType::ThisParameterType)
             .Case("OmitThisParameter", EmbeddedType::OmitThisParameter)
             .Case("Uppercase", EmbeddedType::Uppercase)
@@ -1412,14 +1412,14 @@ namespace mlirgen
 
         auto kind = llvm::StringSwitch<EmbeddedType>(name)
             .Case("TypeOf", EmbeddedType::TypeOf)
-            .Cases("Reference", "Ref", EmbeddedType::Reference)
+            .Cases({"Reference", "Ref"}, EmbeddedType::Reference)
             .Case("BoxedObject", EmbeddedType::BoxedObject)
             .Case("Shared", EmbeddedType::Shared)
             .Case("WeakRef", EmbeddedType::WeakRef)
             .Case("CVarArgs", EmbeddedType::CVarArgs)
             .Case("ThisType", EmbeddedType::ThisType)
             // a promise of T is T, see getEmbeddedTypeWithParamBuiltins
-            .Cases("Promise", "PromiseLike", "Awaited", EmbeddedType::ThisType)
+            .Cases({"Promise", "PromiseLike", "Awaited"}, EmbeddedType::ThisType)
 #ifdef ARRAY_TYPE_AS_ARRAY_CLASS
             .Case("Array", EmbeddedType::Array)
 #endif

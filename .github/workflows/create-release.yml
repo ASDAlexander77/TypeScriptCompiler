@@ -15,7 +15,7 @@ env:
   CACHE_VERSION: v10
   # The official LLVM release package (plus, on Windows, a prebuilt MLIR archive), installed where
   # a custom LLVM build would be - see scripts/install_llvm_prebuilt_release.{ps1,sh}.
-  LLVM_FULL_VERSION: "22.1.8"
+  LLVM_FULL_VERSION: "23.1.6"
   GC_VERSION: "8.2.12"
   LIBATOMIC_OPS_VERSION: "7.10.0"
 

@@ -19,7 +19,7 @@ on:
 
 env:
   # the LLVM the compiler is built with (LLVM_FULL_VERSION in create-release.yml)
-  LLVM_FULL_VERSION: "22.1.8"
+  LLVM_FULL_VERSION: "23.1.6"
 
 jobs:
   build:
@@ -54,8 +54,9 @@ jobs:
           set -e
           name=llvm-project-${LLVM_FULL_VERSION}.src
           curl -L --fail --retry 3 -o $name.tar.xz https://github.com/llvm/llvm-project/releases/download/llvmorg-${LLVM_FULL_VERSION}/$name.tar.xz
-          # lld and what it builds with
-          tar -xJf $name.tar.xz $name/llvm $name/lld $name/cmake $name/third-party $name/libunwind
+          # lld and what it builds with; LLVM 23's llvm/CMakeLists.txt also requires libc's
+          # shared utility headers (FindLibcCommonUtils), whatever is built
+          tar -xJf $name.tar.xz $name/llvm $name/lld $name/cmake $name/third-party $name/libunwind $name/libc
           rm $name.tar.xz
           mv $name llvm-src
 

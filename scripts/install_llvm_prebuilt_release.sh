@@ -17,7 +17,7 @@
 # Skips everything when the prefix already has MLIR, so it never overwrites a custom build.
 set -e
 
-VERSION=${1:-22.1.8}
+VERSION=${1:-23.1.6}
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 PREFIX=${PREFIX:-$ROOT/3rdParty/llvm/release}
 WORK_DIR=${WORK_DIR:-$ROOT/__build/llvm-prebuilt}
