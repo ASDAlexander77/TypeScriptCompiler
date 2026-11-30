@@ -2709,6 +2709,33 @@ foreach(issue228_mm gc rc none own)
     tslang_add_test(NAME test-jit-00tslang_issue_228_param-${issue228_mm} COMMAND test-runner -jit -mm=${issue228_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00tslang_issue_228_param.ts")
     tslang_add_test(NAME test-compile-00tslang_issue_228_param-${issue228_mm} COMMAND test-runner -mm=${issue228_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00tslang_issue_228_param.ts")
 endforeach()
+# TSLANG 233: `const S = Symbol`; an imported class's constructor overloads, through its source and its declarations
+foreach(issue233_mm gc rc none own)
+    tslang_add_test(NAME test-jit-00tslang_issue_233-${issue233_mm} COMMAND test-runner -jit -mm=${issue233_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00tslang_issue_233.ts")
+    tslang_add_test(NAME test-compile-00tslang_issue_233-${issue233_mm} COMMAND test-runner -mm=${issue233_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00tslang_issue_233.ts")
+endforeach()
+foreach(issue233_mm gc rc none own)
+    tslang_add_test(NAME test-compile-export-import-ctor-overloads-${issue233_mm} COMMAND test-runner -mm=${issue233_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/import_ctor_overloads.ts" "${PROJECT_SOURCE_DIR}/test/tester/tests/export_ctor_overloads.ts")
+    tslang_add_test(NAME test-compile-shared-export-import-ctor-overloads-${issue233_mm} COMMAND test-runner -shared -mm=${issue233_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/import_ctor_overloads.ts" "${PROJECT_SOURCE_DIR}/test/tester/tests/export_ctor_overloads.ts")
+    tslang_add_test(NAME test-jit-shared-export-import-ctor-overloads-${issue233_mm} COMMAND test-runner -jit -shared -mm=${issue233_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/import_ctor_overloads.ts" "${PROJECT_SOURCE_DIR}/test/tester/tests/export_ctor_overloads.ts")
+endforeach()
+foreach(issue233_mm gc rc none own)
+    tslang_add_test(NAME test-jit-00tslang_issue_233_copies-${issue233_mm} COMMAND test-runner -jit -mm=${issue233_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00tslang_issue_233_copies.ts")
+    tslang_add_test(NAME test-compile-00tslang_issue_233_copies-${issue233_mm} COMMAND test-runner -mm=${issue233_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00tslang_issue_233_copies.ts")
+endforeach()
+add_test(NAME test-compile-own-rest-kept-through-class-value-error
+         COMMAND test-runner -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/own_rest_kept_through_class_value_error.ts")
+set_tests_properties(test-compile-own-rest-kept-through-class-value-error PROPERTIES PASS_REGULAR_EXPRESSION "'@copies' on 'L.constructor' lets -mm=own keep a copy of it"
+                                                                                     FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed")
+foreach(issue233_mm gc rc none own)
+    tslang_add_test(NAME test-compile-import-declared-method-overloads-${issue233_mm} COMMAND test-runner -mm=${issue233_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/import_declared_method_overloads.ts" "${PROJECT_SOURCE_DIR}/test/tester/tests/export_declared_method_overloads.ts")
+endforeach()
+add_test(NAME test-compile-declared-method-overloads-warning
+         COMMAND $<TARGET_FILE:tslang> --emit=obj --no-default-lib -mm=none
+                 "${PROJECT_SOURCE_DIR}/test/tester/tests/declared_method_overloads_warning.ts"
+                 -o "${CMAKE_CURRENT_BINARY_DIR}/declared-method-overloads-warning.obj")
+set_tests_properties(test-compile-declared-method-overloads-warning PROPERTIES PASS_REGULAR_EXPRESSION "'m' of a declared class has another signature before this one"
+                                                                               FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed")
 # TSLANG 232: an object literal's field given to a literal-typed field takes only its literals (see the errors below)
 foreach(issue232_mm gc rc none own)
     tslang_add_test(NAME test-jit-00tslang_issue_232-${issue232_mm} COMMAND test-runner -jit -mm=${issue232_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00tslang_issue_232.ts")
@@ -3049,6 +3076,15 @@ add_test(NAME test-compile-assign-string-to-literal-union-error
          COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/assign_string_to_literal_union_error.ts")
 set_tests_properties(test-compile-assign-string-to-literal-union-error PROPERTIES PASS_REGULAR_EXPRESSION "type 'string' is not assignable to type '\"no\" . \"yes\"'"
                                                                                   FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed")
+# Object.setPrototypeOf, getOwnPropertyDescriptors: an object here has no prototype or descriptors (TSLANG 233)
+add_test(NAME test-compile-object-set-prototype-of-error
+         COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/object_set_prototype_of_error.ts")
+set_tests_properties(test-compile-object-set-prototype-of-error PROPERTIES PASS_REGULAR_EXPRESSION "'Object.setPrototypeOf' is not supported: an object has no prototype"
+                                                                           FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed")
+add_test(NAME test-compile-object-get-own-property-descriptors-error
+         COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/object_get_own_property_descriptors_error.ts")
+set_tests_properties(test-compile-object-get-own-property-descriptors-error PROPERTIES PASS_REGULAR_EXPRESSION "'Object.getOwnPropertyDescriptors' is not supported: an object here keeps no property descriptors"
+                                                                                     FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed")
 # ...and a string given to such a field of an object literal (TSLANG 232)
 add_test(NAME test-compile-object-field-string-to-literal-error
          COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/object_field_string_to_literal_error.ts")

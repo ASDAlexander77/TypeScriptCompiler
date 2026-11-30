@@ -167,8 +167,15 @@ namespace own_signature
             return false;
         }
 
+        // a class's `C..new`, which the compiler makes for every class: it allocates the object and stores its vtable,
+        // nothing else, so it frees nothing whatever module it is in (TSLANG 233: `print(new B(1).v, new B(2).v)` of an
+        // imported B, whose second `..new` was taken to free the first object's field)
+        auto allocatorType = funcOp.getFunctionType();
+        auto classAllocator = symbol.getValue().ends_with("." NEW_METHOD_NAME) && allocatorType.getInputs().empty()
+                              && allocatorType.getResults().size() == 1
+                              && mlir::isa<mlir_ts::ClassType>(allocatorType.getResults().front());
         if (!(importedNoDrops.contains(symbol.getValue()) || funcOp->hasAttr(OWN_DECLARED_NO_DROPS_ATTR_NAME) ||
-              (scalarDeclaration(funcOp) && !functionsEscape)))
+              classAllocator || (scalarDeclaration(funcOp) && !functionsEscape)))
         {
             // a function of an imported module that overwrites only these places (--own-facts)
             auto found = importedFieldDrops.find(symbol.getValue());

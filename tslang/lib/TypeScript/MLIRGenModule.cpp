@@ -2467,9 +2467,40 @@ namespace mlirgen
         // and the well-known keys are resolved through, with nothing in the program behind it (the lowering failed
         // on its address, "'llvm.mlir.addressof' op must reference a global")
         auto builtinValueUsed = false;
+        SmallVector<mlir_ts::SymbolRefOp> symbolRefOps;
         theModule.walk([&](mlir_ts::SymbolRefOp symbolRefOp) {
-            if (isa<mlir_ts::SymbolType>(symbolRefOp.getType()) && !symbolRefOp->use_empty()
-                && !mlir::SymbolTable::lookupNearestSymbolFrom(symbolRefOp, symbolRefOp.getIdentifierAttr()))
+            if (isa<mlir_ts::SymbolType>(symbolRefOp.getType()))
+            {
+                symbolRefOps.push_back(symbolRefOp);
+            }
+        });
+
+        // (erased after the walk: the walk had already stepped onto an op it erased)
+        for (auto symbolRefOp : symbolRefOps)
+        {
+            if (symbolRefOp->use_empty()
+                || mlir::SymbolTable::lookupNearestSymbolFrom(symbolRefOp, symbolRefOp.getIdentifierAttr()))
+            {
+                continue;
+            }
+
+            // a `const` given it (`const S = Symbol`, TSLANG 233) has debug info under --di: it describes a value with
+            // nothing behind it at run time, so it goes (the calls through the const are made at compile time)
+            SmallVector<mlir::Operation *, 4> debugUsers;
+            for (auto *user : symbolRefOp->getUsers())
+            {
+                if (isa<mlir_ts::DebugVariableOp>(user))
+                {
+                    debugUsers.push_back(user);
+                }
+            }
+
+            for (auto *user : debugUsers)
+            {
+                user->erase();
+            }
+
+            if (!symbolRefOp->use_empty())
             {
                 emitError(symbolRefOp.getLoc(), "the built-in '")
                     << symbolRefOp.getIdentifier()
@@ -2477,7 +2508,7 @@ namespace mlirgen
                        "('Symbol.iterator') are supported";
                 builtinValueUsed = true;
             }
-        });
+        }
 
         if (builtinValueUsed)
         {

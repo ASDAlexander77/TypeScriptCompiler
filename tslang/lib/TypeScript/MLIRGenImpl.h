@@ -19275,6 +19275,8 @@ class MLIRGenImpl
     void mlirGenClassConstructorOverloadNames(ClassLikeDeclaration classDeclarationAST);
 
     static StringRef cppOverloadedName(StringRef methodName);
+    bool isOverloadSignatureOfImplementedMember(ClassLikeDeclaration classDeclarationAST, ClassElement classMember);
+    void mlirGenDeclaredMethodOverloads(ClassLikeDeclaration classDeclarationAST, ClassInfo::TypePtr newClassPtr);
 
     mlir::Value resolveCppOverload(mlir::Location location, mlir::Value funcRefValue, mlir::ArrayRef<mlir::Value> operands,
                                    const GenContext &genContext);

@@ -97,6 +97,15 @@ set(not_compilable_alone
     # errors by design (test-compile-object-field-string-to-literal-error, -shorthand-literal-union-error)
     object_field_string_to_literal_error.ts
     object_field_shorthand_literal_union_error.ts
+    # errors by design (test-compile-object-set-prototype-of-error, -get-own-property-descriptors-error)
+    object_set_prototype_of_error.ts
+    object_get_own_property_descriptors_error.ts
+    # error by design (test-compile-own-rest-kept-through-class-value-error)
+    own_rest_kept_through_class_value_error.ts
+    # imports export_ctor_overloads.ts (test-compile-export-import-ctor-overloads-*)
+    import_ctor_overloads.ts
+    # declares a class export_declared_method_overloads.ts implements (test-compile-import-declared-method-overloads-*)
+    import_declared_method_overloads.ts
     # errors by design (test-compile-argument-union-member-to-class-error, -assign-union-member-to-class-error,
     # -declare-union-member-to-class-error)
     argument_union_member_to_class_error.ts

@@ -401,6 +401,7 @@ namespace mlirgen
         }
 
         mlirGenClassConstructorOverloadNames(classDeclarationAST);
+        mlirGenDeclaredMethodOverloads(classDeclarationAST, newClassPtr);
 
         if (mlir::failed(mlirGenClassCppVTableCheck(location, classDeclarationAST, newClassPtr, classGenContext)))
         {
@@ -781,13 +782,22 @@ namespace mlirgen
     // class, an import), it leaves the names as they are.
     void MLIRGenImpl::mlirGenClassConstructorOverloadNames(ClassLikeDeclaration classDeclarationAST)
     {
+        // a declared class (`declare class`, a module's declarations) has constructors without bodies, each one a
+        // constructor of the class that implements it, in its order (TSLANG 233, user ruling: as the class names its
+        // own - the declarations a module writes list them so, DeclarationPrinter): they are named the same way.
+        // With a body in any of them, one without is an overload signature, a type only
+        auto isConstructor = [](ClassElement classMember) {
+            return classMember == SyntaxKind::Constructor && !hasModifier(classMember, SyntaxKind::StaticKeyword);
+        };
+        auto declaredOnly = llvm::none_of(classDeclarationAST->members, [&](ClassElement classMember) {
+            return isConstructor(classMember) && classMember.as<ConstructorDeclaration>()->body;
+        });
+
         NodeFactory nf(NodeFactoryFlags::None);
         auto index = 0;
         for (auto &classMember : classDeclarationAST->members)
         {
-            // an overload signature (no body) is a type only, not a constructor of its own
-            if (classMember != SyntaxKind::Constructor || hasModifier(classMember, SyntaxKind::StaticKeyword)
-                || !classMember.as<ConstructorDeclaration>()->body)
+            if (!isConstructor(classMember) || (!declaredOnly && !classMember.as<ConstructorDeclaration>()->body))
             {
                 continue;
             }
@@ -803,6 +813,141 @@ namespace mlirgen
             renamed->_end = constructorDeclaration->_end;
             constructorDeclaration->name = renamed;
         }
+    }
+
+    // A method a declared class gives several signatures and no body (`m(x: number): string; m(x: string): string;`): the
+    // class that implements it exports one function, `C.m`, of its implementation's type - `m(x: number | string)` as
+    // the declarations a module writes say (DeclarationPrinter). The first signature is given the others' too: each
+    // parameter the union of theirs at its place, optional where one has none there or says `?`, and the result the
+    // union of theirs (TSLANG 233, user ruling: option 1). The others are left to mlirGenClassMethodMember, which skips
+    // them. Not one with type parameters, a rest parameter or a type left out: those keep the first, with the warning.
+    void MLIRGenImpl::mlirGenDeclaredMethodOverloads(ClassLikeDeclaration classDeclarationAST, ClassInfo::TypePtr newClassPtr)
+    {
+        if (newClassPtr->isCppVTable)
+        {
+            return;
+        }
+
+        auto isDeclaredSignature = [&](ClassElement classMember) {
+            if (classMember != SyntaxKind::MethodDeclaration || classMember.as<MethodDeclaration>()->body
+                || classMember.as<MethodDeclaration>()->name != SyntaxKind::Identifier
+                || hasModifier(classMember, SyntaxKind::AbstractKeyword))
+            {
+                return false;
+            }
+
+            return newClassPtr->isDeclaration || newClassPtr->isImport
+                   || (classMember->flags & NodeFlags::Ambient) == NodeFlags::Ambient;
+        };
+
+        // by staticness and name, in their order
+        std::map<std::pair<bool, std::string>, SmallVector<MethodDeclaration>> groups;
+        for (auto &classMember : classDeclarationAST->members)
+        {
+            if (!isDeclaredSignature(classMember) || isOverloadSignatureOfImplementedMember(classDeclarationAST, classMember))
+            {
+                continue;
+            }
+
+            auto methodDeclaration = classMember.as<MethodDeclaration>();
+            groups[{hasModifier(classMember, SyntaxKind::StaticKeyword), MLIRHelper::getName(methodDeclaration->name)}]
+                .push_back(methodDeclaration);
+        }
+
+        NodeFactory nf(NodeFactoryFlags::None);
+        for (auto &[key, signatures] : groups)
+        {
+            auto first = signatures.front();
+            if (signatures.size() < 2 || !!(first->internalFlags & InternalFlags::MergedSignatures))
+            {
+                continue;
+            }
+
+            auto mergeable = llvm::all_of(signatures, [](MethodDeclaration signature) {
+                return !signature->typeParameters && signature->type
+                       && llvm::all_of(signature->parameters, [](ParameterDeclaration parameter) {
+                              return !parameter->dotDotDotToken && parameter->type
+                                     && parameter->name == SyntaxKind::Identifier;
+                          });
+            });
+            if (!mergeable)
+            {
+                continue;
+            }
+
+            size_t count = 0;
+            for (auto signature : signatures)
+            {
+                count = std::max(count, signature->parameters.size());
+            }
+
+            NodeArray<ParameterDeclaration> parameters;
+            for (size_t index = 0; index < count; index++)
+            {
+                NodeArray<TypeNode> types;
+                ParameterDeclaration named;
+                auto optional = false;
+                for (auto signature : signatures)
+                {
+                    if (index >= signature->parameters.size())
+                    {
+                        optional = true;
+                        continue;
+                    }
+
+                    auto parameter = signature->parameters[index];
+                    named = named ? named : parameter;
+                    optional = optional || !!parameter->questionToken || !!parameter->initializer;
+                    types.push_back(parameter->type);
+                }
+
+                auto type = types.size() == 1 ? types.front() : TypeNode(nf.createUnionTypeNode(types));
+                auto merged = nf.createParameterDeclaration(undefined, undefined, named->name,
+                                                            optional ? nf.createToken(SyntaxKind::QuestionToken) : undefined,
+                                                            type);
+                merged->pos = named->pos;
+                merged->_end = named->_end;
+                parameters.push_back(merged);
+            }
+
+            NodeArray<TypeNode> results;
+            for (auto signature : signatures)
+            {
+                results.push_back(signature->type);
+            }
+
+            first->parameters = parameters;
+            first->type = nf.createUnionTypeNode(results);
+            first->internalFlags |= InternalFlags::MergedSignatures;
+        }
+    }
+
+    // A constructor or a method without a body whose class has one of its kind and name with a body (any constructor
+    // for a constructor): an overload signature of that implementation
+    bool MLIRGenImpl::isOverloadSignatureOfImplementedMember(ClassLikeDeclaration classDeclarationAST, ClassElement classMember)
+    {
+        auto isStatic = hasModifier(classMember, SyntaxKind::StaticKeyword);
+        auto isConstructor = classMember == SyntaxKind::Constructor;
+        if (!isConstructor && classMember != SyntaxKind::MethodDeclaration)
+        {
+            return false;
+        }
+
+        auto name = isConstructor ? std::string() : MLIRHelper::getName(classMember.as<MethodDeclaration>()->name);
+        return llvm::any_of(classDeclarationAST->members, [&](ClassElement other) {
+            if (other == classMember || hasModifier(other, SyntaxKind::StaticKeyword) != isStatic)
+            {
+                return false;
+            }
+
+            if (isConstructor)
+            {
+                return other == SyntaxKind::Constructor && !!other.as<ConstructorDeclaration>()->body;
+            }
+
+            return other == SyntaxKind::MethodDeclaration && !!other.as<MethodDeclaration>()->body
+                   && MLIRHelper::getName(other.as<MethodDeclaration>()->name) == name;
+        });
     }
 
     // The name a C++ overload was declared with: `write#1` is `write`
@@ -5806,6 +5951,59 @@ genContext);
             && (classMember == SyntaxKind::MethodDeclaration || classMember == SyntaxKind::Constructor))
         {
             return mlir::success();
+        }
+
+        // ...and of an imported class too, when the class has the implementation (an import of a module's source:
+        // `constructor(x: number); constructor(x: string); constructor(x: number | string) {}` was three
+        // constructors, "redefinition of symbol named 'B.constructor'")
+        if (!funcLikeDeclaration->body && !classMethodMemberInfo.isAbstract && isAmbientMember
+            && !(newClassPtr->isCppVTable && classMember == SyntaxKind::MethodDeclaration)
+            && isOverloadSignatureOfImplementedMember(classDeclarationAST, classMember))
+        {
+            return mlir::success();
+        }
+
+        // A declared method's second signature (`m(x: number): string; m(x: string): string;` of a declared class): the
+        // first was given it (mlirGenDeclaredMethodOverloads), or, where they can't be merged (type parameters, a rest
+        // parameter, a type left out), the first is kept and a warning says so (TSLANG 233).
+        if (!funcLikeDeclaration->body && !classMethodMemberInfo.isAbstract && isAmbientMember
+            && classMember == SyntaxKind::MethodDeclaration && !newClassPtr->isCppVTable
+            && classMember.as<MethodDeclaration>()->name == SyntaxKind::Identifier)
+        {
+            auto name = MLIRHelper::getName(classMember.as<MethodDeclaration>()->name);
+            auto isStatic = hasModifier(classMember, SyntaxKind::StaticKeyword);
+            auto declaredBefore = false;
+            auto merged = false;
+            for (auto &other : classDeclarationAST->members)
+            {
+                if (other == classMember)
+                {
+                    break;
+                }
+
+                if (other == SyntaxKind::MethodDeclaration && !other.as<MethodDeclaration>()->body
+                    && hasModifier(other, SyntaxKind::StaticKeyword) == isStatic
+                    && other.as<MethodDeclaration>()->name == SyntaxKind::Identifier
+                    && MLIRHelper::getName(other.as<MethodDeclaration>()->name) == name)
+                {
+                    declaredBefore = true;
+                    merged = merged || !!(other.as<MethodDeclaration>()->internalFlags & InternalFlags::MergedSignatures);
+                }
+            }
+
+            // given to the first (mlirGenDeclaredMethodOverloads)
+            if (declaredBefore && merged)
+            {
+                return mlir::success();
+            }
+
+            if (declaredBefore)
+            {
+                emitWarning(location) << "'" << name << "' of a declared class has another signature before this one: "
+                                      << "the class that implements it exports one function, so only the first is used. "
+                                      << "Declare it once, with optional or union parameters";
+                return mlir::success();
+            }
         }
 
         if (mlir::failed(getMethodNameOrPropertyName(

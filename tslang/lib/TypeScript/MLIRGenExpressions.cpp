@@ -2771,26 +2771,41 @@ namespace mlirgen
         }
 
         // the language's own `Symbol`, not one the program or a library declares (TSLANG_ISSUES 38)
+        // A `const` given it (`const S = Symbol; S("x")`) is it too (TSLANG 233): a symbol is still made at compile time.
         auto isBuiltinSymbol = [&](Expression expression) {
-            if (expression != SyntaxKind::Identifier || MLIRHelper::getName(expression.as<Identifier>()) != "Symbol")
+            if (expression != SyntaxKind::Identifier)
             {
                 return false;
             }
 
-            auto resolved = resolveIdentifier(location, "Symbol", genContext);
+            auto calleeName = MLIRHelper::getName(expression.as<Identifier>());
+            auto isSymbolName = calleeName == "Symbol";
+            if (!isSymbolName)
+            {
+                // only a callee of the type `symbol` (not a symbol's literal), told by its type before any code is made
+                auto calleeType = evaluate(expression, genContext);
+                if (!calleeType || !isa<mlir_ts::SymbolType>(calleeType))
+                {
+                    return false;
+                }
+            }
+
+            auto resolved = resolveIdentifier(location, calleeName, genContext);
             if (!resolved)
             {
-                return true;
+                return isSymbolName;
             }
 
             auto symbolRefOp = resolved.getDefiningOp<mlir_ts::SymbolRefOp>();
-            if (!symbolRefOp || !isa<mlir_ts::SymbolType>(resolved.getType()))
+            if (!symbolRefOp || !isa<mlir_ts::SymbolType>(resolved.getType())
+                || (!isSymbolName && symbolRefOp.getIdentifier() != "Symbol"))
             {
                 return false;
             }
 
-            // the reference the lookup made: the call is made of a constant instead
-            if (symbolRefOp->use_empty())
+            // the reference the lookup made: the call is made of a constant instead (a `const`'s is the one its
+            // initializer made, which the `const` still holds)
+            if (isSymbolName && symbolRefOp->use_empty())
             {
                 symbolRefOp->erase();
             }
@@ -2901,6 +2916,38 @@ namespace mlirgen
                     if (!declared)
                     {
                         return mlirGenObjectBuiltin(location, method, callExpression->arguments, genContext);
+                    }
+                }
+
+                // what needs a prototype, or property descriptors and symbol keys kept apart, which an object here
+                // has not got (TSLANG 233, user ruling: a clear error) - it was "'Object' is a type here, not a value"
+                auto isPrototypeMethod = method == "setPrototypeOf" || method == "getPrototypeOf";
+                auto isDescriptorMethod = method == "getOwnPropertyDescriptors" || method == "getOwnPropertyDescriptor"
+                                          || method == "getOwnPropertySymbols";
+                if (isPrototypeMethod || isDescriptorMethod)
+                {
+                    auto savedErrorMessagesCount = genContext.postponedMessages ? genContext.postponedMessages->size() : 0;
+                    auto declared = resolveIdentifier(location, "Object", genContext);
+                    if (genContext.postponedMessages)
+                    {
+                        rollbackPostponedErrorMessages(genContext.postponedMessages, savedErrorMessagesCount);
+                    }
+
+                    if (!declared)
+                    {
+                        if (isPrototypeMethod)
+                        {
+                            emitError(location) << "'Object." << method << "' is not supported: an object has no prototype "
+                                                << "here. Its class or its literal decides what it has";
+                        }
+                        else
+                        {
+                            emitError(location) << "'Object." << method << "' is not supported: an object here keeps no "
+                                                << "property descriptors, and its symbol keys are fields as its other keys "
+                                                << "are. Read the fields (Object.keys, Object.entries)";
+                        }
+
+                        return mlir::failure();
                     }
                 }
             }

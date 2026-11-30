@@ -472,6 +472,17 @@ namespace own_inference
                     diag.attachNote(f.getLoc()) << "a generator method of an exported class borrows its 'this' only when it "
                                                    "says '@" BORROWS_DECORATOR "(\"this\")'";
                 }
+
+                // an array of values that own nothing: the function may keep a copy of it, when it says so (spec 71) -
+                // a rest parameter's above all, which no caller sees again (TSLANG 233: `make(L)` of a constructor that
+                // keeps `...items: number[]`, given as `new (...args: number[]) => L`)
+                auto inputs = f.getArgumentTypes();
+                if (static_cast<size_t>(param) < inputs.size() && isCopyableArray(inputs[param]) &&
+                    !f->hasAttr(OWN_DECLARED_COPIES_ATTR_NAME))
+                {
+                    diag.attachNote(f.getLoc()) << "'@" COPIES_DECORATOR "' on " << quotedFunctionName(f.getName())
+                                                << " lets -mm=own keep a copy of it";
+                }
             }
 
             noteLostFacts(diag);

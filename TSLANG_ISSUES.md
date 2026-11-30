@@ -4642,3 +4642,49 @@ makes as in 196) compile as before.
 
 Tests `00tslang_issue_232.ts` (all models), `object_field_string_to_literal_error.ts`,
 `object_field_shorthand_literal_union_error.ts`.
+
+233. The open-item inventory re-checked (2026-11-29). Already fixed on main, struck from the list: own 56, 128, 159 (217),
+`new c(...a)` of a rest `any[]`, `Object.is` of `any`/unions and of `0`/`-0`, `Symbol().description`, own escaping
+string closures (flat), recursive conditional types, 132's generic class for a constructor type, own 144/152/164,
+191's `x.slice(1) as readonly string[]`. 153 stays as it is, by design (217). Fixed:
+- **A declared class's constructors** (140, USER RULING: name them as the class that implements them does). A class
+  with several constructors makes each one a function, `constructor`, `constructor#1`, ... in their order, and the
+  declarations it writes for a module list them so. A class none of whose constructors has a body (`declare class`, a
+  module's declarations read by `import` of a shared library) now names them the same way, and `new` picks one by its
+  arguments (resolveConstructorOverload): only the first was kept (`new Two("q")` was refused), or, used, "redefinition
+  of symbol named 'C.constructor'".
+- **An imported module's overload signatures** (`constructor(x: number); constructor(x: string); constructor(x: number
+  | string) {}`, and a method's): through its source each signature was declared as a member of its own,
+  "redefinition of symbol named 'One.constructor'". A body-less constructor or method of a class that has the
+  implementation (isOverloadSignatureOfImplementedMember) is a type only, as in the module itself.
+- **`const S = Symbol; S("x")`** is `Symbol("x")`: it was "not a function to call: a value of type 'symbol'". A
+  symbol is still made at compile time (user ruling 11-18), so only a `const` given the built-in is it.
+- **`Object.setPrototypeOf`, `getPrototypeOf`, `getOwnPropertyDescriptor(s)`, `getOwnPropertySymbols`** (USER
+  RULING: a clear error): an object here has no prototype, keeps no descriptors, and its symbol keys are fields like
+  its other keys. They were "'Object' is a type here, not a value". `Object.create` of a prototype already was one.
+
+- **-mm=own: a field read of a temporary of an imported class, used after another `new` of it** (`print(new B(1).v, new
+  B(2).v)`): "a value that borrows a field is used here after it may be released" (before this too). Of an imported
+  class `new` calls the class's `B..new`, which the compiler makes for every class (it allocates and stores the
+  vtable) and which said nothing of what it frees. It frees nothing: a declared `C..new` of no parameters returning
+  the class is taken as such (addImported), and so its result is the caller's too, as a library's is.
+- **-mm=own: a constructor that keeps its rest array, its class given as a value** (`make(L)` for `new (...args:
+  number[]) => L`, generic or not): stays refused, now with a note that `@copies` on the constructor lifts it (spec
+  71: an array is copied only where the function says so). A class given as a value carries its constructor's
+  address (the class value's `.constructor`), so the constructor's callers are not all known and none can be made to
+  give the array up. A rest array is made for each call, so its copy would be invisible, but the copy repair decides
+  by type, and making every array of that type copyable would change what a program sees of its other arrays.
+- **A method of a declared class with several signatures and no body** (USER RULING: option 1). The class that
+  implements it exports one function, `C.m`, of its implementation's type - `m(x: number | string)`, as the
+  declarations a module writes say - which no single signature gives: only the first was used (`f.show("q")` of
+  `show(x: number, digits: number); show(x: string)` was refused). The first is now given the others too
+  (mlirGenDeclaredMethodOverloads): each parameter the union of theirs at its place, optional where one has none there
+  or says `?`, and the result the union of theirs - `show(x: number | string, digits?: number)`. Signatures with type
+  parameters, a rest parameter or a type left out are not merged: the first is used, with a warning. The default
+  library declares no such method.
+
+Tests `00tslang_issue_233.ts`, `00tslang_issue_233_copies.ts` (all models); `import_ctor_overloads.ts` with
+`export_ctor_overloads.ts` (all models; static, -shared, -shared JIT); `object_set_prototype_of_error.ts`,
+`object_get_own_property_descriptors_error.ts`, `own_rest_kept_through_class_value_error.ts`,
+`declared_method_overloads_warning.ts` (the warning); `import_declared_method_overloads.ts` with
+`export_declared_method_overloads.ts` (all models).
