@@ -362,10 +362,8 @@ static std::optional<llvm::OptimizationLevel> mapToLevel(unsigned optLevel, unsi
                                    : llvm::OptimizationLevel::O3;
 
         case 1:
-            return llvm::OptimizationLevel::Os;
-
         case 2:
-            return llvm::OptimizationLevel::Oz;
+            return llvm::OptimizationLevel::O2;
         }
         break;
     }
@@ -1125,10 +1123,12 @@ struct SpeculativeDirectCallPass : llvm::PassInfoMixin<SpeculativeDirectCallPass
 // --size_level: the pipeline's level alone decides little - the inliner's thresholds, the
 // vectorizer, the unroller and the backend all ask the function whether it is optimized for
 // size. clang marks every function `optsize` under -Os and `optsize minsize` under -Oz.
-static void applySizeAttributes(llvm::Module &m, llvm::OptimizationLevel level)
+// LLVM 23 has no Os/Oz pipeline levels any more: a size level runs the O2 pipeline (see
+// mapToLevel) and these attributes alone make it a size pipeline, as clang does.
+static void applySizeAttributes(llvm::Module &m, unsigned sizeLevel)
 {
-    auto minSize = level == llvm::OptimizationLevel::Oz;
-    if (!minSize && level != llvm::OptimizationLevel::Os)
+    auto minSize = sizeLevel >= 2;
+    if (sizeLevel == 0)
     {
         return;
     }
@@ -1212,7 +1212,10 @@ std::function<llvm::Error(llvm::Module *)> makeCustomPassesWithOptimizingTransfo
             internalizeModulePrivateFunctions(*m);
         }
 
-        applySizeAttributes(*m, *ol);
+        if (*ol != llvm::OptimizationLevel::O0)
+        {
+            applySizeAttributes(*m, mbSizeLevel.value());
+        }
 
         // Without a TargetMachine the -O2/-O3 cost model has no target information: no vector
         // registers are known, so LoopVectorize/SLP never consider vectorization profitable.

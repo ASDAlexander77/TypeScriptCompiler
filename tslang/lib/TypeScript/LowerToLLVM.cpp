@@ -1288,7 +1288,15 @@ static bool isInsidePresplitCoroutine(mlir::Operation *op)
 {
     for (auto *parent = op->getParentOp(); parent; parent = parent->getParentOp())
     {
-        if (auto passthrough = parent->getAttrOfType<mlir::ArrayAttr>("passthrough"))
+        // a func.func carries it as the discardable `llvm.passthrough` (LLVM 23 drops an
+        // unprefixed one); an llvm.func has it as its own `passthrough` property
+        auto passthrough = parent->getAttrOfType<mlir::ArrayAttr>("llvm.passthrough");
+        if (!passthrough)
+        {
+            passthrough = parent->getAttrOfType<mlir::ArrayAttr>("passthrough");
+        }
+
+        if (passthrough)
         {
             for (auto attr : passthrough)
             {
@@ -2819,14 +2827,14 @@ struct FuncOpLowering : public TsLlvmPattern<mlir_ts::FuncOp>
         // ts loop with a call/store in its body already satisfies the (weaker)
         // mustprogress contract; a body-less `while(true){}` is the only case this
         // attribute changes the meaning of, same as in C/C++/Rust.
-        funcAttrs.push_back(ATTR("mustprogress"));
+        funcAttrs.push_back(TS_ATTR("mustprogress"));
 
         // A function that returns `never` does not come back (it traps at its end, above): what follows a call
         // of it is unreachable, which lets LLVM drop that code, and tells it no value is missing where a
         // function falls off its end after the call
         if (llvm::any_of(fnType.getResults(), [](mlir::Type type) { return isa<mlir_ts::NeverType>(type); }))
         {
-            funcAttrs.push_back(ATTR("noreturn"));
+            funcAttrs.push_back(TS_ATTR("noreturn"));
         }
 
         if (funcOp.getPersonality().has_value() && funcOp.getPersonality().value())
@@ -2840,7 +2848,7 @@ struct FuncOpLowering : public TsLlvmPattern<mlir_ts::FuncOp>
             // so elsewhere a function is not kept out of line for having a `try` or a `using`.
             if (tsLlvmContext->compileOptions.isWindows)
             {
-                funcAttrs.push_back(ATTR("noinline"));
+                funcAttrs.push_back(TS_ATTR("noinline"));
             }
         }
 
@@ -2896,33 +2904,33 @@ struct FuncOpLowering : public TsLlvmPattern<mlir_ts::FuncOp>
 #ifdef DISABLE_OPT
         // add LLVM attributes to fix issue with shift >> 32
         funcAttrs.append({
-            ATTR("noinline"),
-            // ATTR("norecurse"),
-            // ATTR("nounwind"),
-            ATTR("optnone"),
-            // ATTR("uwtable"),
-            // NAMED_ATTR("correctly-rounded-divide-sqrt-fp-math","false"),
-            // NAMED_ATTR("disable-tail-calls","false"),
-            // NAMED_ATTR("frame-pointer","none"),
-            // NAMED_ATTR("less-precise-fpmad","false"),
-            // NAMED_ATTR("min-legal-vector-width","0"),
-            // NAMED_ATTR("no-infs-fp-math","false"),
-            // NAMED_ATTR("no-jump-tables","false"),
-            // NAMED_ATTR("no-nans-fp-math","false"),
-            // NAMED_ATTR("no-signed-zeros-fp-math","false"),
-            // NAMED_ATTR("no-trapping-math","true"),
-            // NAMED_ATTR("stack-protector-buffer-size","8"),
-            // NAMED_ATTR("target-cpu","x86-64"),
-            // NAMED_ATTR("target-features","+cx8,+fxsr,+mmx,+sse,+sse2,+x87"),
-            // NAMED_ATTR("tune-cpu","generic"),
-            // NAMED_ATTR("unsafe-fp-math","false"),
-            // NAMED_ATTR("use-soft-float","false"),
+            TS_ATTR("noinline"),
+            // TS_ATTR("norecurse"),
+            // TS_ATTR("nounwind"),
+            TS_ATTR("optnone"),
+            // TS_ATTR("uwtable"),
+            // NAMED_TS_ATTR("correctly-rounded-divide-sqrt-fp-math","false"),
+            // NAMED_TS_ATTR("disable-tail-calls","false"),
+            // NAMED_TS_ATTR("frame-pointer","none"),
+            // NAMED_TS_ATTR("less-precise-fpmad","false"),
+            // NAMED_TS_ATTR("min-legal-vector-width","0"),
+            // NAMED_TS_ATTR("no-infs-fp-math","false"),
+            // NAMED_TS_ATTR("no-jump-tables","false"),
+            // NAMED_TS_ATTR("no-nans-fp-math","false"),
+            // NAMED_TS_ATTR("no-signed-zeros-fp-math","false"),
+            // NAMED_TS_ATTR("no-trapping-math","true"),
+            // NAMED_TS_ATTR("stack-protector-buffer-size","8"),
+            // NAMED_TS_ATTR("target-cpu","x86-64"),
+            // NAMED_TS_ATTR("target-features","+cx8,+fxsr,+mmx,+sse,+sse2,+x87"),
+            // NAMED_TS_ATTR("tune-cpu","generic"),
+            // NAMED_TS_ATTR("unsafe-fp-math","false"),
+            // NAMED_TS_ATTR("use-soft-float","false"),
         }));
 #endif
 
         if (funcAttrs.size() > 0)
         {
-            newFuncOp->setAttr("passthrough", ArrayAttr::get(rewriter.getContext(), funcAttrs));
+            newFuncOp->setAttr("llvm.passthrough", ArrayAttr::get(rewriter.getContext(), funcAttrs));
         }
 
         rewriter.inlineRegionBefore(funcOp.getBody(), newFuncOp.getBody(), newFuncOp.end());
@@ -2938,7 +2946,10 @@ struct FuncOpLowering : public TsLlvmPattern<mlir_ts::FuncOp>
 
     static void addComdat(mlir::func::FuncOp &func,
                         mlir::ConversionPatternRewriter &rewriter, CompileOptions &compileOptions) {
-        func->setAttr("comdat", addComdatSelector(func->getParentOfType<mlir::ModuleOp>(), func.getSymName(),
+        // `llvm.` prefixed: LLVM 23 drops an unprefixed func.func attribute named like an llvm.func
+        // property; a linkonce_odr function without its comdat is then a COFF weak external whose
+        // generated name (.weak.<f>.default.<first symbol>) collides across objects
+        func->setAttr("llvm.comdat", addComdatSelector(func->getParentOfType<mlir::ModuleOp>(), func.getSymName(),
                                                   mlir::LLVM::comdat::Comdat::Any, rewriter, compileOptions));
     }
 };
@@ -9211,8 +9222,8 @@ struct GlobalConstructorOpLowering : public TsLlvmPattern<mlir_ts::GlobalConstru
                 if (true || tsLlvmContext->compileOptions.isDLL)
                 {
                     SmallVector<mlir::Attribute> funcAttrs;
-                    funcAttrs.push_back(ATTR("export"));
-                    initFunc->setAttr("passthrough", ArrayAttr::get(rewriter.getContext(), funcAttrs));
+                    funcAttrs.push_back(TS_ATTR("export"));
+                    initFunc->setAttr("llvm.passthrough", ArrayAttr::get(rewriter.getContext(), funcAttrs));
                 }
 
                 auto &entryBlock = *initFunc.addEntryBlock();

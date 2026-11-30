@@ -8,7 +8,7 @@
 # package it needs no absolute paths. About 10 minutes at -j20; far longer on a 4-core CI runner,
 # which is why CI downloads the result instead.
 param(
-    [string]$Version = "22.1.8",
+    [string]$Version = "23.1.6",
     [string]$WorkDir = "",
     [string]$Out = "",
     [string]$Generator = "Visual Studio 18 2026",

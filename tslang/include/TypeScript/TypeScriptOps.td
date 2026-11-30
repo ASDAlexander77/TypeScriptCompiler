@@ -1993,7 +1993,7 @@ def TypeScript_ReturnInternalOp : TypeScript_Op<"ReturnInternal", [Pure, HasPare
 }
 
 def TypeScript_IfOp : TypeScript_Op<"If",
-      [DeclareOpInterfaceMethods<RegionBranchOpInterface>, SingleBlockImplicitTerminator<"typescript::ResultOp">, 
+      [DeclareOpInterfaceMethods<RegionBranchOpInterface, ["getSuccessorInputs"]>, SingleBlockImplicitTerminator<"typescript::ResultOp">,
       NoRegionArguments]> {
   let summary = "if-then-else operation";
 
@@ -2051,7 +2051,7 @@ def TypeScript_WhileOp : TypeScript_Op<"While",
     [
         LoopLikeOpInterface,
         ConditionallySpeculatable,
-        DeclareOpInterfaceMethods<RegionBranchOpInterface, ["getEntrySuccessorOperands"]>
+        DeclareOpInterfaceMethods<RegionBranchOpInterface, ["getEntrySuccessorOperands", "getSuccessorInputs"]>
     ]> {
   let summary = "a generic 'while' loop";
   let description = [{
@@ -2096,7 +2096,7 @@ def TypeScript_DoWhileOp : TypeScript_Op<"DoWhile",
     [
         LoopLikeOpInterface,
         ConditionallySpeculatable,
-        DeclareOpInterfaceMethods<RegionBranchOpInterface, ["getEntrySuccessorOperands"]>
+        DeclareOpInterfaceMethods<RegionBranchOpInterface, ["getEntrySuccessorOperands", "getSuccessorInputs"]>
     ]> {
   let summary = "a generic 'do-while' loop";
   let description = [{
@@ -2124,7 +2124,7 @@ def TypeScript_ForOp : TypeScript_Op<"For",
     [
         LoopLikeOpInterface,
         ConditionallySpeculatable,
-        DeclareOpInterfaceMethods<RegionBranchOpInterface, ["getEntrySuccessorOperands"]>
+        DeclareOpInterfaceMethods<RegionBranchOpInterface, ["getEntrySuccessorOperands", "getSuccessorInputs"]>
     ]> {
   let summary = "a generic 'for' loop";
 
@@ -2190,7 +2190,7 @@ def TypeScript_BreakOp : TypeScript_Op<"Break"> {
 }
 
 def TypeScript_LabelOp : TypeScript_Op<"Label",
-      [DeclareOpInterfaceMethods<RegionBranchOpInterface>,
+      [DeclareOpInterfaceMethods<RegionBranchOpInterface, ["getSuccessorInputs"]>,
        NoRegionArguments]> {
   let summary = "label operation";
 
@@ -2236,7 +2236,7 @@ def TypeScript_StateLabelOp : TypeScript_Op<"StateLabel",
 }
 
 def TypeScript_SwitchOp : TypeScript_Op<"Switch",
-      [DeclareOpInterfaceMethods<RegionBranchOpInterface>, NoRegionArguments]> {
+      [DeclareOpInterfaceMethods<RegionBranchOpInterface, ["getSuccessorInputs"]>, NoRegionArguments]> {
   let summary = "switch operation";
 
   let arguments = (ins AnyType:$value);
@@ -2264,7 +2264,7 @@ def TypeScript_MergeOp : TypeScript_Op<"Merge", [Pure, HasParent<"SwitchOp, Labe
 }
 
 def TypeScript_TryOp : TypeScript_Op<"Try",
-    [DeclareOpInterfaceMethods<RegionBranchOpInterface, ["getEntrySuccessorOperands"]>]> {
+    [DeclareOpInterfaceMethods<RegionBranchOpInterface, ["getEntrySuccessorOperands", "getSuccessorInputs"]>]> {
   let summary = "a generic 'try' clause";
   let description = [{
     This operation represents a generic "try" clause.
@@ -2474,7 +2474,7 @@ def TypeScript_AppendToUsedOp : TypeScript_Op<"AppendToUsed"> {
 }
 
 def TypeScript_BodyInternalOp : TypeScript_Op<"BodyInternal",
-    [DeclareOpInterfaceMethods<RegionBranchOpInterface, ["getEntrySuccessorOperands"]>, SingleBlockImplicitTerminator<"typescript::BodyResultInternalOp">]> {
+    [DeclareOpInterfaceMethods<RegionBranchOpInterface, ["getEntrySuccessorOperands", "getSuccessorInputs"]>, SingleBlockImplicitTerminator<"typescript::BodyResultInternalOp">]> {
   let summary = "a generic 'body'";
 
   let arguments = (ins );

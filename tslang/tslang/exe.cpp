@@ -1425,7 +1425,6 @@ int linkBinary(const char *argv0, const LinkRequest &request, CompileOptions &co
         }
     }
 
-    diags.getClient()->finish();
 
     // A binary linked against gc.dll does not start without it, so put it beside the output.
     if (res == 0 && useSharedGC)

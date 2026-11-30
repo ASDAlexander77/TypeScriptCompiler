@@ -4,7 +4,7 @@
 #
 # Skips everything when the prefix already has MLIR, so it never overwrites a custom build.
 param(
-    [string]$Version = "22.1.8",
+    [string]$Version = "23.1.6",
     [string]$Prefix = "",
     [string]$WorkDir = "",
     # A URL or a local file; defaults to the release asset named in llvm_prebuilt_common.ps1.

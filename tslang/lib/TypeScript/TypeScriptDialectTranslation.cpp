@@ -1,5 +1,6 @@
 #include "TypeScript/TypeScriptDialectTranslation.h"
 #include "TypeScript/Defines.h"
+#undef ATTR
 #include "TypeScript/TypeScriptDialect.h"
 #include "TypeScript/TypeScriptOps.h"
 
@@ -77,13 +78,17 @@ class TypeScriptDialectLLVMIRTranslationInterface : public LLVMTranslationDialec
 
     /// Attaches module-level metadata for functions marked as kernels.
     virtual LogicalResult 
-    amendOperation(Operation *op, NamedAttribute attribute, LLVM::ModuleTranslation &moduleTranslation) const final
+    amendOperation(Operation *op, ArrayRef<llvm::Instruction *> instructions, NamedAttribute attribute, LLVM::ModuleTranslation &moduleTranslation) const final
     {
         LLVM_DEBUG(llvm::dbgs() << "\n === amendOperation === \n");
         LLVM_DEBUG(llvm::dbgs() << "attribute: " << attribute.getName() << " val: " << attribute.getValue() << "\n");
 
         auto isNestAttr = attribute.getName() == TS_NEST_ATTRIBUTE;
-        auto isGcAttr = dyn_cast<StringAttr>(attribute.getValue()).str() == TS_GC_ATTRIBUTE;
+        // Most `ts.*` attributes on a function hold a UnitAttr (ts.own_declared_no_drops, ...): the
+        // value is not always a string. (Under LLVM 22 this hook had the old signature, overrode
+        // nothing and never ran; with LLVM 23's it runs for every `ts.*` attribute.)
+        auto stringValue = dyn_cast<StringAttr>(attribute.getValue());
+        auto isGcAttr = stringValue && stringValue.getValue() == TS_GC_ATTRIBUTE;
 
         // TODO:
         if (isNestAttr || isGcAttr)

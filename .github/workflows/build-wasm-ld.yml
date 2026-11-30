@@ -19,7 +19,7 @@ on:
 
 env:
   # the LLVM the compiler is built with (LLVM_FULL_VERSION in create-release.yml)
-  LLVM_FULL_VERSION: "22.1.8"
+  LLVM_FULL_VERSION: "23.1.6"
 
 jobs:
   build:
