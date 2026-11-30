@@ -919,9 +919,10 @@ namespace mlirgen
         return concatStrings(location, strs);
     }
 
-    // A helper made from source once per module (parsePartialStatements: `__x` is `.x`), called with the value
-    ValueOrLogicalResult MLIRGenImpl::callInspectHelper(mlir::Location location, StringRef helperName, StringRef source,
-        ArrayRef<mlir::Value> values, const GenContext &genContext)
+    // A helper made from source once per module (parsePartialStatements: `__x` is `.x`): its reference, made first
+    // when the module has none yet
+    mlir::Value MLIRGenImpl::ensureSourceHelper(mlir::Location location, StringRef helperName, StringRef source,
+        const GenContext &genContext)
     {
         auto funcName = ("." + helperName).str();
         auto funcRef = resolveIdentifier(location, funcName, genContext);
@@ -931,14 +932,23 @@ namespace mlirgen
             overwriteLoc = location;
             if (mlir::failed(parsePartialStatements(stows(source.str()))))
             {
-                return mlir::failure();
+                return mlir::Value();
             }
 
             funcRef = resolveIdentifier(location, funcName, genContext);
-            if (!funcRef)
-            {
-                return mlir::failure();
-            }
+        }
+
+        return funcRef;
+    }
+
+    // A helper made from source once per module, called with the values
+    ValueOrLogicalResult MLIRGenImpl::callInspectHelper(mlir::Location location, StringRef helperName, StringRef source,
+        ArrayRef<mlir::Value> values, const GenContext &genContext)
+    {
+        auto funcRef = ensureSourceHelper(location, helperName, source, genContext);
+        if (!funcRef)
+        {
+            return mlir::failure();
         }
 
         SmallVector<mlir::Value, 4> operands(values.begin(), values.end());
@@ -1037,7 +1047,8 @@ namespace mlirgen
         auto type = value.getType();
         auto plainType = mth.stripLiteralType(type);
 
-        if (isa<mlir_ts::StringType>(plainType))
+        // a char is a string of one (`Array.from("abc")` is `[ 'a', 'b', 'c' ]`; it printed `[ a, b, c ]`)
+        if (isa<mlir_ts::StringType, mlir_ts::CharType>(plainType))
         {
             if (!isa<mlir_ts::StringType>(type))
             {
