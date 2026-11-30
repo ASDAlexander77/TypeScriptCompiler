@@ -383,6 +383,7 @@ set_tests_properties(test-members-table-entries PROPERTIES PASS_REGULAR_EXPRESSI
 add_test(NAME test-members-table-empty COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${PROJECT_SOURCE_DIR}/test/tester/tests/00class_members_table.ts" -o -)
 set_tests_properties(test-members-table-empty PROPERTIES PASS_REGULAR_EXPRESSION "@Q\\.\\.members = [^\n]*zeroinitializer" FAIL_REGULAR_EXPRESSION "error:|Stack dump")
 tslang_add_test(NAME test-compile-00-any-keys-write COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00any_keys_write.ts")
+tslang_add_test(NAME test-compile-00-any-keys-object-literal-function COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00any_keys_object_literal_function.ts")
 tslang_add_test(NAME test-compile-00-for-in-any COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00for_in_any.ts")
 tslang_add_test(NAME test-compile-00-instanceof-generic COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00instanceof_generic.ts")
 tslang_add_test(NAME test-compile-00-any-cast-back-function COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00any_cast_back_function.ts")
@@ -1197,6 +1198,7 @@ tslang_add_test(NAME test-jit-00-class-keys-heap-values COMMAND test-runner -jit
 tslang_add_test(NAME test-jit-00-any-keys-union-members COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00any_keys_union_members.ts")
 tslang_add_test(NAME test-jit-00-class-keyof-keys COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00class_keyof_keys.ts")
 tslang_add_test(NAME test-jit-00-any-keys-write COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00any_keys_write.ts")
+tslang_add_test(NAME test-jit-00-any-keys-object-literal-function COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00any_keys_object_literal_function.ts")
 tslang_add_test(NAME test-jit-00-for-in-any COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00for_in_any.ts")
 tslang_add_test(NAME test-jit-00-instanceof-generic COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00instanceof_generic.ts")
 tslang_add_test(NAME test-jit-00-any-cast-back-function COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00any_cast_back_function.ts")
@@ -4104,6 +4106,7 @@ set(TSLANG_CORPUS
     00any_keys_union_members.ts
     00class_keyof_keys.ts
     00any_keys_write.ts
+    00any_keys_object_literal_function.ts
     00for_in_any.ts
     00instanceof_generic.ts
     00any_cast_back_function.ts

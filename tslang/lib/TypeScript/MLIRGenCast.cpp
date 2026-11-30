@@ -1783,8 +1783,10 @@ namespace mlirgen
             // its keys adapter, for each of a union's members it may hold
             auto ensureKeys = [&](mlir::Type boxedType) {
                 boxedType = TypeOfOpHelper::typeOfBaseType(boxedType);
-                if (isa<mlir_ts::TupleType, mlir_ts::ConstTupleType, mlir_ts::ClassType, mlir_ts::InterfaceType,
-                        mlir_ts::ArrayType, mlir_ts::ConstArrayType>(boxedType))
+                // (an object literal with a function written in it, `{ n: 1, f: () => 0 }`, is an object: the
+                // function takes it as `this`)
+                if (isa<mlir_ts::TupleType, mlir_ts::ConstTupleType, mlir_ts::ObjectType, mlir_ts::ClassType,
+                        mlir_ts::InterfaceType, mlir_ts::ArrayType, mlir_ts::ConstArrayType>(boxedType))
                 {
                     ensureAnyKeysAdapter(location, boxedType, genContext);
                 }
@@ -7342,7 +7344,7 @@ namespace mlirgen
             return true;
         }
 
-        if (isa<mlir_ts::TupleType, mlir_ts::ConstTupleType>(type))
+        if (isa<mlir_ts::TupleType, mlir_ts::ConstTupleType, mlir_ts::ObjectType>(type))
         {
             SmallVector<std::string> keys;
             if (!forInFieldKeys(type, keys))
@@ -7353,6 +7355,14 @@ namespace mlirgen
             for (auto &key : keys)
             {
                 addKey(values, key);
+                // what a write through `any` gives the field (an object's is written: it is no copy, as a tuple is)
+                if (types)
+                {
+                    if (auto fieldType = mth.getFieldTypeByFieldName(type, MLIRHelper::TupleFieldName(key, builder.getContext())))
+                    {
+                        types->try_emplace(key, fieldType);
+                    }
+                }
             }
 
             return true;
