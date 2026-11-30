@@ -3241,17 +3241,29 @@ namespace own_inference
     }
 
     // What OwnershipInferencePass asks of the whole module, computed here, where nothing changes it,
-    // and kept for the function passes after it to read (DescriptorObjectsAnalysis). It changes nothing.
+    // and kept for the function passes after it to read (BorrowingConstructorsAnalysis, and
+    // DescriptorObjectsAnalysis under --own-fallback=count). It changes nothing.
     struct OwnershipModuleFactsPass
         : public mlir::PassWrapper<OwnershipModuleFactsPass, mlir::OperationPass<mlir::ModuleOp>>
     {
         MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(OwnershipModuleFactsPass)
 
+        explicit OwnershipModuleFactsPass(bool countsFallback) : countsFallback(countsFallback)
+        {
+        }
+
         void runOnOperation() override
         {
-            getAnalysis<DescriptorObjectsAnalysis>();
+            getAnalysis<BorrowingConstructorsAnalysis>();
+            if (countsFallback)
+            {
+                getAnalysis<DescriptorObjectsAnalysis>();
+            }
+
             markAllAnalysesPreserved();
         }
+
+        bool countsFallback;
     };
 
 } // namespace own_inference
@@ -3263,7 +3275,7 @@ std::unique_ptr<mlir::Pass> mlir_ts::createOwnershipInferencePass(bool countsFal
     return std::make_unique<own_inference::OwnershipInferencePass>(countsFallback);
 }
 
-std::unique_ptr<mlir::Pass> mlir_ts::createOwnershipModuleFactsPass()
+std::unique_ptr<mlir::Pass> mlir_ts::createOwnershipModuleFactsPass(bool countsFallback)
 {
-    return std::make_unique<own_inference::OwnershipModuleFactsPass>();
+    return std::make_unique<own_inference::OwnershipModuleFactsPass>(countsFallback);
 }

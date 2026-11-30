@@ -186,12 +186,10 @@ int runMLIRPasses(mlir::MLIRContext &context, llvm::SourceMgr &sourceMgr, mlir::
             pm.addPass(mlir::typescript::createOwnershipSignaturePass(
                 compileOptions.isExecutable || compileOptions.isJit,
                 linkedByOthers ? SHARED_LIB_OWN_OBJECT_FACTS + typescript::moduleSymbolSuffix(moduleFile) : ""));
-            if (compileOptions.ownCountsFallback())
-            {
-                // computed once, here, for the function passes below to read; the two nests are one
-                // adaptor (adjacent ones merge), so it stays cached for both
-                pm.addPass(mlir::typescript::createOwnershipModuleFactsPass());
-            }
+            // what the function passes below ask of the whole module, computed once, here, for them to
+            // read: they run on several threads at once. The two nests are one adaptor (adjacent ones
+            // merge), so it stays cached for both
+            pm.addPass(mlir::typescript::createOwnershipModuleFactsPass(compileOptions.ownCountsFallback()));
 
             pm.nest<mlir::typescript::FuncOp>().addPass(mlir::typescript::createOwnershipInferencePass(compileOptions.ownCountsFallback()));
             // an `await`'s continuation and a `for await` body, outlined by the async lowering
