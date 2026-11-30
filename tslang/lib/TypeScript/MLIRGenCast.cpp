@@ -955,68 +955,63 @@ namespace mlirgen
     // objects, `console.log(e)` of a caught error). It does not call that unboxing either: made from in here while
     // it was itself being made, it was made twice ("redefinition of symbol named '.unbox<!ts.string>'"). What a
     // `typeof` narrows `a` to is made a string instead.
+    // Its names are written `__x` (`.x`, as a helper's are): made from inside a function (`__Array.join` of the
+    // default library), a plain name (`i`) was resolved to that function's own, and the helper was made a closure of
+    // it, taking it as a hidden argument ("Expected 4 arguments, but got 3").
     static const char *ANY_STRING_HELPER_SOURCE =
-        "function __any_string<T>(a: any, inspect: boolean, nested: boolean): string {\n"
-        "    const b = a;\n"
-        "    if (typeof a == 'string') return inspect && nested ? \"'\" + a + \"'\" : a;\n"
-        "    if (typeof a == 'undefined') return 'undefined';\n"
-        "    if (typeof a == 'null') return 'null';\n"
-        "    if (typeof a == 'number') return \"\" + a;\n"
-        "    if (typeof a == 'boolean') return \"\" + a;\n"
-        "    if (typeof a == 'bigint') return \"\" + a;\n"
-        "    if (typeof a == 'char') return \"\" + a;\n"
-        "    if (typeof a == 'f32') return \"\" + a;\n"
-        "    if (typeof a == 'f64') return \"\" + a;\n"
-        "    if (typeof a == 'index') return \"\" + a;\n"
-        "    if (typeof a == 'i8') return \"\" + a;\n"
-        "    if (typeof a == 's8') return \"\" + a;\n"
-        "    if (typeof a == 'u8') return \"\" + a;\n"
-        "    if (typeof a == 'i16') return \"\" + a;\n"
-        "    if (typeof a == 's16') return \"\" + a;\n"
-        "    if (typeof a == 'u16') return \"\" + a;\n"
-        "    if (typeof a == 'i32') return \"\" + a;\n"
-        "    if (typeof a == 's32') return \"\" + a;\n"
-        "    if (typeof a == 'u32') return \"\" + a;\n"
-        "    if (typeof a == 'i64') return \"\" + a;\n"
-        "    if (typeof a == 's64') return \"\" + a;\n"
-        "    if (typeof a == 'u64') return \"\" + a;\n"
-        "    if (typeof a == 'array') {\n"
-        "        let s = \"\";\n"
-        "        for (let i = 0; i < b.length; i++) {\n"
-        "            if (i > 0) s += inspect ? \", \" : \",\";\n"
-        "            const item = b[i];\n"
-        "            if (!inspect && (typeof item == 'undefined' || typeof item == 'null')) continue;\n"
-        "            s += __any_string(item, inspect, true);\n"
-        "        }\n"
-        "        if (!inspect) return s;\n"
-        "        return b.length == 0 ? \"[]\" : \"[ \" + s + \" ]\";\n"
-        "    }\n"
-        // a tuple whose keys are 0, 1, ... is an array literal of mixed elements (`[{ v: 1 }, \"s\"]`)
-        "    if (typeof a == 'tuple' || typeof a == 'object') {\n"
-        "        let count = 0;\n"
-        "        let isArray = typeof a == 'tuple';\n"
-        "        for (const k in b) { if (k != \"\" + count) isArray = false; count++; }\n"
-        "        if (!inspect && !isArray) return \"[object Object]\";\n"
-        "        let s = \"\";\n"
-        "        let i = 0;\n"
-        "        for (const k in b) {\n"
-        "            const v = b[k];\n"
-        "            if (i > 0) s += inspect ? \", \" : \",\";\n"
-        "            i++;\n"
-        "            if (isArray) {\n"
-        "                if (inspect || !(typeof v == 'undefined' || typeof v == 'null')) s += __any_string(v, inspect, true);\n"
+        "function __any_string<TAnyString>(__value: any, __show: boolean, __nested: boolean): string {\n"
+        "    const __box = __value;\n"
+        "    if (typeof __value == 'string') return __show && __nested ? \"'\" + __value + \"'\" : __value;\n"
+        "    if (typeof __value == 'undefined') return 'undefined';\n"
+        "    if (typeof __value == 'null') return 'null';\n"
+        "    if (typeof __value == 'number') return \"\" + __value;\n"
+        "    if (typeof __value == 'boolean') return \"\" + __value;\n"
+        "    if (typeof __value == 'bigint') return \"\" + __value;\n"
+        "    if (typeof __value == 'char') return \"\" + __value;\n"
+        "    if (typeof __value == 'f32') return \"\" + __value;\n"
+        "    if (typeof __value == 'f64') return \"\" + __value;\n"
+        "    if (typeof __value == 'index') return \"\" + __value;\n"
+        "    if (typeof __value == 'i8') return \"\" + __value;\n"
+        "    if (typeof __value == 's8') return \"\" + __value;\n"
+        "    if (typeof __value == 'u8') return \"\" + __value;\n"
+        "    if (typeof __value == 'i16') return \"\" + __value;\n"
+        "    if (typeof __value == 's16') return \"\" + __value;\n"
+        "    if (typeof __value == 'u16') return \"\" + __value;\n"
+        "    if (typeof __value == 'i32') return \"\" + __value;\n"
+        "    if (typeof __value == 's32') return \"\" + __value;\n"
+        "    if (typeof __value == 'u32') return \"\" + __value;\n"
+        "    if (typeof __value == 'i64') return \"\" + __value;\n"
+        "    if (typeof __value == 's64') return \"\" + __value;\n"
+        "    if (typeof __value == 'u64') return \"\" + __value;\n"
+        // An array, a tuple or an object, walked by its keys (an array's by for-in too: its `length` read here was
+        // taken for a local of the function the helper was first made in, `__Array.join`'s, as a capture). A tuple
+        // whose keys are 0, 1, ... is an array literal of mixed elements (`[{ v: 1 }, "s"]`).
+        "    if (typeof __value == 'array' || typeof __value == 'tuple' || typeof __value == 'object') {\n"
+        "        let __count = 0;\n"
+        "        let __isArray = typeof __value != 'object';\n"
+        "        for (const __k in __box) { if (__k != \"\" + __count) __isArray = false; __count++; }\n"
+        "        if (!__show && !__isArray) return \"[object Object]\";\n"
+        "        let __s = \"\";\n"
+        "        let __seen = 0;\n"
+        "        for (const __k in __box) {\n"
+        // (an array is read by its index: by the key's text it read undefined)
+        "            const __v = typeof __value == 'array' ? __box[__seen] : __box[__k];\n"
+        "            if (__seen > 0) __s += __show ? \", \" : \",\";\n"
+        "            __seen++;\n"
+        "            if (__isArray) {\n"
+        "                if (__show || !(typeof __v == 'undefined' || typeof __v == 'null')) __s += __any_string(__v, __show, true);\n"
         "                continue;\n"
         "            }\n"
-        "            s += k + \": \" + (typeof v == 'function' ? \"[Function: \" + k + \"]\" : __any_string(v, true, true));\n"
+        "            __s += __k + \": \" + (typeof __v == 'function' ? \"[Function: \" + __k + \"]\" : __any_string(__v, true, true));\n"
         "        }\n"
-        "        if (isArray) return inspect ? (count == 0 ? \"[]\" : \"[ \" + s + \" ]\") : s;\n"
-        "        return count == 0 ? \"{}\" : \"{ \" + s + \" }\";\n"
+        "        if (__isArray) return __show ? (__count == 0 ? \"[]\" : \"[ \" + __s + \" ]\") : __s;\n"
+        "        return __count == 0 ? \"{}\" : \"{ \" + __s + \" }\";\n"
         "    }\n"
-        "    if (typeof a == 'class' || typeof a == 'interface') {\n"
-        "        if (\"toString\" in b) { const text = b.toString(); if (typeof text == 'string') return text; }\n"
+        "    if (typeof __value == 'class' || typeof __value == 'interface') {\n"
+        "        if (\"toString\" in __box) { const __text = __box.toString(); if (typeof __text == 'string') return __text; }\n"
         "        return \"[object Object]\";\n"
         "    }\n"
-        "    if (typeof a == 'function') return inspect ? \"[Function (anonymous)]\" : \"function\";\n"
+        "    if (typeof __value == 'function') return __show ? \"[Function (anonymous)]\" : \"function\";\n"
         "    return \"[object Object]\";\n"
         "}\n";
 
@@ -1066,7 +1061,7 @@ namespace mlirgen
             }
 
             return callInspectHelper(location, "inspect_number",
-                "function __inspect_number<T>(n: T): string { return n == 0 && 1 / n < 0 ? \"-0\" : \"\" + n; }",
+                "function __inspect_number<TInspectNumber>(__n: TInspectNumber): string { return __n == 0 && 1 / __n < 0 ? \"-0\" : \"\" + __n; }",
                 value, genContext);
         }
 
@@ -1079,14 +1074,14 @@ namespace mlirgen
         if (isa<mlir_ts::ArrayType>(type))
         {
             return callInspectHelper(location, "inspect_array",
-                "function __inspect_array<T>(a: T[]): string {\n"
-                "    if (a.length == 0) return \"[]\";\n"
-                "    let s = \"[ \";\n"
-                "    for (let i = 0; i < a.length; i++) {\n"
-                "        if (i > 0) s += \", \";\n"
-                "        s += __inspect(a[i]);\n"
+                "function __inspect_array<TInspectArray>(__a: TInspectArray[]): string {\n"
+                "    if (__a.length == 0) return \"[]\";\n"
+                "    let __s = \"[ \";\n"
+                "    for (let __i = 0; __i < __a.length; __i++) {\n"
+                "        if (__i > 0) __s += \", \";\n"
+                "        __s += __inspect(__a[__i]);\n"
                 "    }\n"
-                "    return s + \" ]\";\n"
+                "    return __s + \" ]\";\n"
                 "}\n",
                 value, genContext);
         }
@@ -2199,13 +2194,13 @@ namespace mlirgen
 
                 // no default library: the elements joined by ",", as Array.prototype.toString does
                 return callInspectHelper(location, "array_join",
-                    "function __array_join<T>(a: T[]): string {\n"
-                    "    let s = \"\";\n"
-                    "    for (let i = 0; i < a.length; i++) {\n"
-                    "        if (i > 0) s += \",\";\n"
-                    "        s += a[i];\n"
+                    "function __array_join<TArrayJoin>(__a: TArrayJoin[]): string {\n"
+                    "    let __s = \"\";\n"
+                    "    for (let __i = 0; __i < __a.length; __i++) {\n"
+                    "        if (__i > 0) __s += \",\";\n"
+                    "        __s += __a[__i];\n"
                     "    }\n"
-                    "    return s;\n"
+                    "    return __s;\n"
                     "}\n",
                     value, genContext);
             }
