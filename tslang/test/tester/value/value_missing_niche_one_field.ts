@@ -63,7 +63,7 @@ function main() {
 
     assert(outer(-1) == null && (outer(4) as Outer).one.h.x == 4, "nested one-field value");
 
-    assert(`${f(-1)}` == "null" && `${f(7)}` == "{ h: H7 }", "printed");
+    assert(`${f(-1)}` == "null" && `${f(7)}` == "[object Object]", "printed");
 
     print("done.");
 }

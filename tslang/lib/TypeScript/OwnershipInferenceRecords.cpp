@@ -826,10 +826,70 @@ namespace own_inference
         });
     }
 
+    BorrowingConstructorsAnalysis::BorrowingConstructorsAnalysis(mlir::Operation *moduleOp)
+    {
+        // Run from a module pass, while no function pass changes the bodies it reads
+        auto module = mlir::cast<mlir::ModuleOp>(moduleOp);
+        module.walk([&](mlir_ts::NewOp newOp) {
+            auto classType = mlir::dyn_cast<mlir_ts::ClassType>(newOp.getType());
+            if (!classType)
+            {
+                return;
+            }
+
+            for (auto *user : newOp->getUsers())
+            {
+                if (!isCall(user))
+                {
+                    continue;
+                }
+
+                auto args = callArgs(user);
+                auto name = OwnershipInferencePass::calleeName(user);
+                if (args.empty() || args.front() != newOp.getResult() || !llvm::StringRef(name).ends_with(".constructor"))
+                {
+                    continue;
+                }
+
+                auto ctor = module.lookupSymbol<mlir_ts::FuncOp>(name);
+                if (!ctor)
+                {
+                    continue;
+                }
+
+                for (unsigned index = 1; index < args.size(); index++)
+                {
+                    auto key = std::make_tuple(ctor.getOperation(), classType.getAsOpaquePointer(), index);
+                    if (fields.contains(key))
+                    {
+                        continue;
+                    }
+
+                    auto field = borrowingConstructorField(ctor, index);
+                    if (field >= 0 && fieldGivenAwayElsewhere(module, classType, field, ctor))
+                    {
+                        field = -1;
+                    }
+
+                    fields[key] = field;
+                }
+            }
+        });
+    }
+
     void OwnershipInferencePass::classifyBorrowingObjects()
     {
         auto module = getFunction()->getParentOfType<mlir::ModuleOp>();
         if (!module)
+        {
+            return;
+        }
+
+        // Never a read of another function's body from here (BorrowingConstructorsAnalysis): only the answers
+        // OwnershipModuleFactsPass computed before the function passes started. Without them no object borrows.
+        auto constructors = getCachedParentAnalysis<BorrowingConstructorsAnalysis>(module);
+        assert(constructors && "OwnershipModuleFactsPass must run before OwnershipInferencePass");
+        if (!constructors)
         {
             return;
         }
@@ -888,8 +948,8 @@ namespace own_inference
                     continue;
                 }
 
-                auto field = borrowingConstructorField(ctor, index);
-                if (field < 0 || fieldGivenAwayElsewhere(module, classType, field, ctor))
+                auto field = constructors->get().field(ctor, classType, index);
+                if (field < 0)
                 {
                     return;
                 }

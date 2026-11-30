@@ -65,6 +65,30 @@ struct DescriptorObjectsAnalysis
     bool held = false;
 };
 
+// TSLANG 228, borrowing objects: for each `new` of a class in the module, the field its constructor keeps each
+// parameter in and does nothing else with, or -1 (borrowingConstructorField), and -1 too where anything of the
+// module writes or gives that field away (fieldGivenAwayElsewhere). A module analysis like DescriptorObjectsAnalysis,
+// computed by OwnershipModuleFactsPass and only read by the function passes (classifyBorrowingObjects): both
+// questions read other functions' bodies, the constructor's and every one of the module's, which the other threads
+// are changing - the compiler ended with an access violation about once in 50 runs
+// (test/tester/tests/00tslang_issues_31_33.ts). Computed where the signature pass asks the same questions
+// (borrowingObjectArgumentField), before inference changes any body, so both see the same module.
+struct BorrowingConstructorsAnalysis
+{
+    MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(BorrowingConstructorsAnalysis)
+
+    explicit BorrowingConstructorsAnalysis(mlir::Operation *module);
+
+    // the field, or -1: also for a constructor, class or parameter the module's `new`s did not ask about
+    int32_t field(mlir::Operation *ctor, mlir::Type classType, unsigned index) const
+    {
+        auto found = fields.find({ctor, classType.getAsOpaquePointer(), index});
+        return found != fields.end() ? found->second : -1;
+    }
+
+    llvm::DenseMap<std::tuple<mlir::Operation *, const void *, unsigned>, int32_t> fields;
+};
+
 // Ownership inference for -mm=own, phases 0 and 1. See
 // docs/superpowers/specs/2026-09-24-own-memory-model-design.md, sections 4.2, 10.6, 11 and 12.
 //
@@ -89,6 +113,9 @@ struct DescriptorObjectsAnalysis
 class OwnershipInferencePass
     : public mlir::PassWrapper<OwnershipInferencePass, mlir::InterfacePass<mlir::FunctionOpInterface>>
 {
+    // finds the constructor calls as classifyBorrowingObjects does (calleeName)
+    friend struct BorrowingConstructorsAnalysis;
+
   public:
     MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(OwnershipInferencePass)
 

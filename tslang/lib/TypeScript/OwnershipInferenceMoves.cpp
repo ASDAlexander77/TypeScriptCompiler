@@ -706,7 +706,10 @@ namespace own_inference
                       mlir_ts::ThisSymbolRefOp, mlir_ts::VirtualSymbolRefOp, mlir_ts::ThisVirtualSymbolRefOp,
                       mlir_ts::InterfaceSymbolRefOp, mlir_ts::GetThisOp, mlir_ts::GetMethodOp,
                       mlir_ts::ArithmeticBinaryOp, mlir_ts::LogicalBinaryOp, mlir_ts::StringConcatOp,
-                      mlir_ts::StringResizeOp, mlir_ts::StringLengthOp, mlir_ts::StringCopyOp>(user))
+                      mlir_ts::StringResizeOp, mlir_ts::StringLengthOp, mlir_ts::StringCopyOp,
+                      // the builtin parseFloat/parseInt read the text into a number: `parseFloat(texts[i])` was
+                      // refused under -mm=own as storing a value that borrows texts[]
+                      mlir_ts::ParseFloatOp, mlir_ts::ParseIntOp>(user))
         {
             return true;
         }

@@ -729,6 +729,8 @@ class MLIRCustomMethods
 
         auto parseFloatOp =
             builder.create<mlir_ts::ParseFloatOp>(location, mlir_ts::NumberType::get(builder.getContext()), op);
+        // the number at the start of the text, not the whole text as a conversion reads it
+        parseFloatOp->setAttr(PARSE_FLOAT_PREFIX_ATTR_NAME, builder.getUnitAttr());
 
         return V(parseFloatOp);
     }

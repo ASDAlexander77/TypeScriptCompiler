@@ -66,8 +66,8 @@ function main() {
 
     // printed
     assert(`${mark(-1)}` == "null", "null of a T holding a class");
-    assert(`${mark(2)}` == "{ at: 2, owner: Owner2 }");
-    assert(`${num(-1)}` == "null" && `${num(5)}` == "{ at: 5 }");
+    assert(`${mark(2)}` == "[object Object]", "an object is String()'s form (user ruling 2026-11-30)");
+    assert(`${num(-1)}` == "null" && `${num(5)}` == "[object Object]");
     const u: Mark | undefined = undefined;
     const v: Num | undefined = undefined;
     const n: Mark | null | undefined = null;
