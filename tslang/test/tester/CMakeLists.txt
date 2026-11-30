@@ -899,6 +899,7 @@ tslang_add_test(NAME test-compile-00-class-or-interface-to-tuple COMMAND test-ru
 tslang_add_test(NAME test-compile-00-any COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00any.ts")
 tslang_add_test(NAME test-compile-00-to-string-forms COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00to_string_forms.ts")
 tslang_add_test(NAME test-compile-00-to-string-forms-any COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00to_string_forms_any.ts")
+tslang_add_test(NAME test-compile-00-string-join-twice COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00string_join_twice.ts")
 tslang_add_test(NAME test-compile-00-number-conversion-forms COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00number_conversion_forms.ts")
 tslang_add_test(NAME test-compile-00-any-unbox-interface-class COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00any_unbox_interface_class.ts")
 tslang_add_test(NAME test-compile-00-any-to-interface COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00any_to_interface.ts")
@@ -1951,6 +1952,7 @@ tslang_add_test(NAME test-jit-00-class-or-interface-to-tuple COMMAND test-runner
 tslang_add_test(NAME test-jit-00-any COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00any.ts")
 tslang_add_test(NAME test-jit-00-to-string-forms COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00to_string_forms.ts")
 tslang_add_test(NAME test-jit-00-to-string-forms-any COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00to_string_forms_any.ts")
+tslang_add_test(NAME test-jit-00-string-join-twice COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00string_join_twice.ts")
 tslang_add_test(NAME test-jit-00-number-conversion-forms COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00number_conversion_forms.ts")
 tslang_add_test(NAME test-jit-00-any-unbox-interface-class COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00any_unbox_interface_class.ts")
 tslang_add_test(NAME test-jit-00-any-to-interface COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00any_to_interface.ts")
@@ -3621,6 +3623,7 @@ tslang_add_test(NAME test-jit-none-strings COMMAND test-runner -jit -mm=none "${
 set(TSLANG_CORPUS
     00to_string_forms.ts
     00to_string_forms_any.ts
+    00string_join_twice.ts
     00number_conversion_forms.ts
     00generic_class_static.ts
     00static_instance_same_name.ts

@@ -12654,6 +12654,31 @@ class MLIRGenImpl
         case SyntaxKind::CommaToken:
             return rightExpressionValue;
         default:
+            // two constant strings joined is a constant: `"" + c` of a constant made by a cast (`"" + {}` is
+            // "[object Object]"). Made at run time, two such joins of the same constants were merged into one (the
+            // op is Pure) while each had its new string released: one string freed twice (the wasm heap caught it)
+            if (opCode == SyntaxKind::PlusToken && isa<mlir_ts::StringType>(leftExpressionValue.getType())
+                && isa<mlir_ts::StringType>(rightExpressionValue.getType()))
+            {
+                // a constant, or a literal's constant cast to string (`""` is `ts.Cast` of a `ts.Constant`)
+                auto constantText = [](mlir::Value value) -> mlir::StringAttr {
+                    if (auto castOp = value.getDefiningOp<mlir_ts::CastOp>())
+                    {
+                        value = castOp.getIn();
+                    }
+
+                    auto constantOp = value.getDefiningOp<mlir_ts::ConstantOp>();
+                    return constantOp ? dyn_cast<mlir::StringAttr>(constantOp.getValue()) : mlir::StringAttr();
+                };
+                auto leftText = constantText(leftExpressionValue);
+                auto rightText = constantText(rightExpressionValue);
+                if (leftText && rightText)
+                {
+                    return builder.create<mlir_ts::ConstantOp>(location, getStringType(),
+                        getStringAttr((leftText.getValue() + rightText.getValue()).str()));
+                }
+            }
+
             result = builder.create<mlir_ts::ArithmeticBinaryOp>(location, leftExpressionValue.getType(),
                                                                  builder.getI32IntegerAttr((int)opCode),
                                                                  leftExpressionValue, rightExpressionValue);
