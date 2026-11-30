@@ -2786,6 +2786,92 @@ namespace mlirgen
             }
         }
 
+        // `Array.from(x, f)` is `Array.from(x).map(f)`: map's parameters give f's their types (the default library's
+        // from takes one argument, and an arrow given to it untyped was "can't find type by name: TGenParam_x").
+        // `Array.from({ length: n })` is n elements, each undefined: an object of a length and no iterator is no
+        // iterable to spread (it gave `[ 3 ]`, the values of its fields), so `Array.from({ length: 3 }, (_, i) => i)`
+        // is [0, 1, 2]. An array-like object with elements of its own (`{ length: 2, 0: "a" }`) is refused.
+        if (callExpr == SyntaxKind::PropertyAccessExpression
+            && callExpr.as<PropertyAccessExpression>()->expression == SyntaxKind::Identifier
+            && MLIRHelper::getName(callExpr.as<PropertyAccessExpression>()->expression.as<Identifier>()) == "Array"
+            && MLIRHelper::getName(callExpr.as<PropertyAccessExpression>()->name) == "from"
+            && (callExpression->arguments.size() == 1 || callExpression->arguments.size() == 2)
+            && callExpression->arguments.front() != SyntaxKind::SpreadElement
+            && (callExpression->arguments.size() == 1 || callExpression->arguments.back() != SyntaxKind::SpreadElement))
+        {
+            Expression source = callExpression->arguments.front();
+            auto sourceType = evaluate(source, genContext);
+            auto lengthOnly = false;
+            if (sourceType)
+            {
+                auto storageType = mth.wideStorageType(mth.stripLiteralType(sourceType));
+                if (auto objectType = dyn_cast<mlir_ts::ObjectType>(storageType))
+                {
+                    storageType = objectType.getStorageType();
+                }
+
+                auto isObject = isa<mlir_ts::TupleType, mlir_ts::ConstTupleType, mlir_ts::InterfaceType>(storageType);
+                if (isObject && evaluateProperty(source, LENGTH_FIELD_NAME, genContext)
+                    && !evaluateProperty(source, SYMBOL_ITERATOR, genContext))
+                {
+                    auto fieldCount = isa<mlir_ts::TupleType>(storageType)
+                        ? mlir::cast<mlir_ts::TupleType>(storageType).getFields().size()
+                        : isa<mlir_ts::ConstTupleType>(storageType)
+                            ? mlir::cast<mlir_ts::ConstTupleType>(storageType).getFields().size()
+                            : (size_t)2;
+                    if (fieldCount != 1)
+                    {
+                        emitError(location) << "Array.from of an array-like object is supported for { length: n } only "
+                                               "(its elements, each undefined): give it an array or another iterable";
+                        return mlir::failure();
+                    }
+
+                    lengthOnly = true;
+                }
+            }
+
+            if (lengthOnly || callExpression->arguments.size() == 2)
+            {
+                NodeFactory nf(NodeFactoryFlags::None);
+                Expression fromCall;
+                if (lengthOnly)
+                {
+                    if (!ensureSourceHelper(location, "array_of_length",
+                            "function __array_of_length<TArrayOfLength>(__n: TArrayOfLength): any[] {\n"
+                            "    const __items: any[] = [];\n"
+                            "    for (let __i = 0; __i < __n; __i++) __items.push(undefined);\n"
+                            "    return __items;\n"
+                            "}\n",
+                            genContext))
+                    {
+                        return mlir::failure();
+                    }
+
+                    NodeArray<Expression> lengthArguments;
+                    lengthArguments.push_back(nf.createPropertyAccessExpression(source, nf.createIdentifier(S(LENGTH_FIELD_NAME))));
+                    fromCall = nf.createCallExpression(nf.createIdentifier(S(".array_of_length")), undefined, lengthArguments);
+                }
+                else
+                {
+                    NodeArray<Expression> fromArguments;
+                    fromArguments.push_back(source);
+                    fromCall = nf.createCallExpression(callExpr, callExpression->typeArguments, fromArguments);
+                }
+
+                if (callExpression->arguments.size() == 2)
+                {
+                    NodeArray<Expression> mapArguments;
+                    mapArguments.push_back(callExpression->arguments.back());
+                    fromCall = nf.createCallExpression(
+                        nf.createPropertyAccessExpression(fromCall, nf.createIdentifier(S("map"))), undefined, mapArguments);
+                }
+
+                fromCall->pos = callExpression->pos;
+                fromCall->_end = callExpression->_end;
+                return mlirGen(fromCall.as<CallExpression>(), genContext);
+            }
+        }
+
         // the language's own `Symbol`, not one the program or a library declares (TSLANG_ISSUES 38)
         // A `const` given it (`const S = Symbol; S("x")`) is it too (TSLANG 233): a symbol is still made at compile time.
         auto isBuiltinSymbol = [&](Expression expression) {

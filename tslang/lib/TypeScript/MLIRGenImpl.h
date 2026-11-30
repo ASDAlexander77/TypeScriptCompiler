@@ -21373,6 +21373,9 @@ class MLIRGenImpl
     ValueOrLogicalResult mlirGenInspectString(mlir::Location location, mlir::Value value, bool nested,
         const GenContext &genContext);
 
+    mlir::Value ensureSourceHelper(mlir::Location location, StringRef helperName, StringRef source,
+        const GenContext &genContext);
+
     ValueOrLogicalResult callInspectHelper(mlir::Location location, StringRef helperName, StringRef source,
         ArrayRef<mlir::Value> values, const GenContext &genContext);
 
