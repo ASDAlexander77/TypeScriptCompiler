@@ -39,7 +39,7 @@ std::unique_ptr<mlir::Pass> createOwnershipInferencePass(bool countsFallback = f
 
 /// --own-fallback=count only: what OwnershipInferencePass asks of the whole module, computed once
 /// before its function passes run on several threads, which only read it. Changes nothing.
-std::unique_ptr<mlir::Pass> createOwnershipModuleFactsPass();
+std::unique_ptr<mlir::Pass> createOwnershipModuleFactsPass(bool countsFallback = false);
 
 /// The callee facts -mm=own infers across the module - a parameter the callee keeps, a result that
 /// borrows an argument, a callee that destroys nothing its caller can reach - pinned on each call it

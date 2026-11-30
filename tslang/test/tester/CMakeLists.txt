@@ -897,6 +897,10 @@ tslang_add_test(NAME test-compile-00-interface-new COMMAND test-runner "${PROJEC
 tslang_add_test(NAME test-compile-00-interface-indexer COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00interface_indexer.ts")
 tslang_add_test(NAME test-compile-00-class-or-interface-to-tuple COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00class_or_interface_to_tuple.ts")
 tslang_add_test(NAME test-compile-00-any COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00any.ts")
+tslang_add_test(NAME test-compile-00-to-string-forms COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00to_string_forms.ts")
+tslang_add_test(NAME test-compile-00-to-string-forms-any COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00to_string_forms_any.ts")
+tslang_add_test(NAME test-compile-00-string-join-twice COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00string_join_twice.ts")
+tslang_add_test(NAME test-compile-00-number-conversion-forms COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00number_conversion_forms.ts")
 tslang_add_test(NAME test-compile-00-any-unbox-interface-class COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00any_unbox_interface_class.ts")
 tslang_add_test(NAME test-compile-00-any-to-interface COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00any_to_interface.ts")
 tslang_add_test(NAME test-compile-own-00-any-to-interface COMMAND test-runner -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00any_to_interface.ts")
@@ -1946,6 +1950,10 @@ tslang_add_test(NAME test-jit-00-interface-new COMMAND test-runner -jit "${PROJE
 tslang_add_test(NAME test-jit-00-interface-indexer COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00interface_indexer.ts")
 tslang_add_test(NAME test-jit-00-class-or-interface-to-tuple COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00class_or_interface_to_tuple.ts")
 tslang_add_test(NAME test-jit-00-any COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00any.ts")
+tslang_add_test(NAME test-jit-00-to-string-forms COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00to_string_forms.ts")
+tslang_add_test(NAME test-jit-00-to-string-forms-any COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00to_string_forms_any.ts")
+tslang_add_test(NAME test-jit-00-string-join-twice COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00string_join_twice.ts")
+tslang_add_test(NAME test-jit-00-number-conversion-forms COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00number_conversion_forms.ts")
 tslang_add_test(NAME test-jit-00-any-unbox-interface-class COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00any_unbox_interface_class.ts")
 tslang_add_test(NAME test-jit-00-any-to-interface COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00any_to_interface.ts")
 tslang_add_test(NAME test-jit-own-00-any-to-interface COMMAND test-runner -jit -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00any_to_interface.ts")
@@ -3613,6 +3621,10 @@ tslang_add_test(NAME test-jit-none-strings COMMAND test-runner -jit -mm=none "${
 
 # every single-file test the default model runs, in either tier
 set(TSLANG_CORPUS
+    00to_string_forms.ts
+    00to_string_forms_any.ts
+    00string_join_twice.ts
+    00number_conversion_forms.ts
     00generic_class_static.ts
     00static_instance_same_name.ts
     00array_splice_result.ts
@@ -9279,3 +9291,15 @@ foreach(debug_own_test own/own_interface_getter_read own/own_immortal_keepers te
     tslang_add_test(NAME test-jit-debug-own-${debug_own_name} COMMAND test-runner -jit -mm=own -noopt "${PROJECT_SOURCE_DIR}/test/tester/${debug_own_test}.ts")
     tslang_add_test(NAME test-compile-debug-own-${debug_own_name} COMMAND test-runner -mm=own -noopt "${PROJECT_SOURCE_DIR}/test/tester/${debug_own_test}.ts")
 endforeach()
+
+# print prints a value as console.log does (Node's inspect form: user ruling 2026-11-30), not as String() makes it:
+# tuples and nested arrays were `{ 1, 'a' }` and `{ 1, 2,3 }`, run-time arrays `x,y`, an object with a method "",
+# -0 was 0, and an `any` holding a mixed array was read as an object. The whole output is matched.
+set(PRINT_INSPECT_FORMS_OUTPUT
+    "A \\[ 1, 2 \\] \\[ 1, \\[ 2, 3 \\] \\][\r\n]+B \\[ 1, 'a' \\][\r\n]+C \\[ 'x', 'y' \\][\r\n]+D \\{ a: 1, b: 's', c: \\[ 1, 2 \\] \\} \\{\\}[\r\n]+E \\{ a: 1, f: \\[Function: f\\] \\}[\r\n]+F -0 \\[ -0, 1\\.5 \\][\r\n]+G \\[ \\{ v: 1 \\}, 's' \\][\r\n]+done\\.")
+# (run by tslang itself: test-runner keeps a program's output to itself, and checks only for "done.")
+add_test(NAME test-jit-print-inspect-forms
+         COMMAND $<TARGET_FILE:tslang> --emit=jit --no-default-lib "${PROJECT_SOURCE_DIR}/test/tester/tests/print_inspect_forms.ts")
+set_tests_properties(test-jit-print-inspect-forms PROPERTIES
+    PASS_REGULAR_EXPRESSION "${PRINT_INSPECT_FORMS_OUTPUT}" FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed|error:")
+

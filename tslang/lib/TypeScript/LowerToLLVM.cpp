@@ -322,6 +322,140 @@ class ParseIntOpLowering : public TsLlvmPattern<mlir_ts::ParseIntOp>
     }
 };
 
+// `f64 __ts_string_to_number(ptr s, i1 whole)`, internal to the module: a string read as a number, as JavaScript
+// reads one. `whole` (Number(s), +s, a cast): white space around it is skipped, "" is 0, and anything left
+// over is NaN (`Number("12px")`). Else (parseFloat): the longest number at its start, NaN where there is none
+// (`parseFloat("abc")`; strtod gave 0 for both). A null string is NaN, or 0 when whole (Number(null)). The
+// reading itself is strtod's (hexadecimal, "Infinity").
+static LLVM::LLVMFuncOp getOrCreateStringToNumberRoutine(Operation *op, ConversionPatternRewriter &rewriter,
+                                                        const TypeConverter *typeConverter, CompileOptions &compileOptions)
+{
+    constexpr auto name = "__ts_string_to_number";
+    auto parentModule = op->getParentOfType<ModuleOp>();
+    if (auto existing = LLVMGlobalsIndex::lookupOwnSymbolAs<LLVM::LLVMFuncOp>(compileOptions, parentModule, name))
+    {
+        return existing;
+    }
+
+    TypeHelper th(rewriter);
+    LLVMCodeHelper ch(op, rewriter, typeConverter, compileOptions);
+    CodeLogicHelper clh(op, rewriter);
+    auto ptrTy = th.getPtrType();
+    auto i8Ty = th.getI8Type();
+    auto i1Ty = rewriter.getI1Type();
+    auto f64Ty = rewriter.getF64Type();
+    auto noLoc = mlir::UnknownLoc::get(rewriter.getContext());
+    auto strtodType = th.getFunctionType(f64Ty, {ptrTy, ptrTy});
+
+    OpBuilder::InsertionGuard insertGuard(rewriter);
+    rewriter.setInsertionPointToStart(parentModule.getBody());
+
+    auto funcOp = LLVMGlobalsIndex::createSymbol<LLVM::LLVMFuncOp>(compileOptions, rewriter, noLoc, name,
+        th.getFunctionType(f64Ty, {ptrTy, i1Ty}), LLVM::Linkage::Internal);
+
+    auto *entry = funcOp.addEntryBlock(rewriter);
+    auto &body = funcOp.getBody();
+    auto str = entry->getArgument(0);
+    auto whole = entry->getArgument(1);
+
+    auto newBlock = [&](TypeRange types = {}) {
+        SmallVector<mlir::Location> locs(types.size(), noLoc);
+        return rewriter.createBlock(&body, body.end(), types, locs);
+    };
+    auto icmp = [&](LLVM::ICmpPredicate predicate, mlir::Value l, mlir::Value r) -> mlir::Value {
+        return rewriter.create<LLVM::ICmpOp>(noLoc, predicate, l, r);
+    };
+    auto charAt = [&](mlir::Value p) -> mlir::Value { return rewriter.create<LLVM::LoadOp>(noLoc, i8Ty, p); };
+    auto next = [&](mlir::Value p) -> mlir::Value {
+        return rewriter.create<LLVM::GEPOp>(noLoc, ptrTy, i8Ty, p, ArrayRef<LLVM::GEPArg>{1});
+    };
+    // ' ', and '\t' to '\r'
+    auto isSpace = [&](mlir::Value c) -> mlir::Value {
+        auto space = icmp(LLVM::ICmpPredicate::eq, c, clh.createI8ConstantOf(' '));
+        auto fromTab = icmp(LLVM::ICmpPredicate::uge, c, clh.createI8ConstantOf('\t'));
+        auto toCr = icmp(LLVM::ICmpPredicate::ule, c, clh.createI8ConstantOf('\r'));
+        mlir::Value control = rewriter.create<LLVM::AndOp>(noLoc, fromTab, toCr);
+        return rewriter.create<LLVM::OrOp>(noLoc, space, control);
+    };
+    auto nan = [&]() { return clh.createF64ConstantOf(std::numeric_limits<double>::quiet_NaN()); };
+    auto zeroOrNaN = [&]() -> mlir::Value {
+        return rewriter.create<LLVM::SelectOp>(noLoc, whole, clh.createF64ConstantOf(0.0), nan());
+    };
+
+    auto *nullBlock = newBlock();
+    auto *notNullBlock = newBlock();
+    auto *skipBlock = newBlock({ptrTy});
+    auto *skipNextBlock = newBlock();
+    auto *startBlock = newBlock();
+    auto *readBlock = newBlock();
+    auto *nothingBlock = newBlock();
+    auto *readSomethingBlock = newBlock();
+    auto *returnValueBlock = newBlock();
+    auto *trailBlock = newBlock({ptrTy});
+    auto *trailNextBlock = newBlock();
+    auto *trailEndBlock = newBlock();
+    auto *nanBlock = newBlock();
+
+    // entry: the end strtod reports, then a null string
+    rewriter.setInsertionPointToEnd(entry);
+    auto endSlot = rewriter.create<LLVM::AllocaOp>(noLoc, ptrTy, ptrTy, clh.createI32ConstantOf(1));
+    auto nullPtr = rewriter.create<LLVM::ZeroOp>(noLoc, ptrTy);
+    rewriter.create<LLVM::CondBrOp>(noLoc, icmp(LLVM::ICmpPredicate::eq, str, nullPtr), nullBlock, notNullBlock);
+
+    rewriter.setInsertionPointToEnd(nullBlock);
+    rewriter.create<LLVM::ReturnOp>(noLoc, ValueRange{zeroOrNaN()});
+
+    rewriter.setInsertionPointToEnd(notNullBlock);
+    rewriter.create<LLVM::BrOp>(noLoc, ValueRange{str}, skipBlock);
+
+    // the white space before it
+    rewriter.setInsertionPointToEnd(skipBlock);
+    mlir::Value p = skipBlock->getArgument(0);
+    auto pChar = charAt(p);
+    rewriter.create<LLVM::CondBrOp>(noLoc, isSpace(pChar), skipNextBlock, startBlock);
+
+    rewriter.setInsertionPointToEnd(skipNextBlock);
+    rewriter.create<LLVM::BrOp>(noLoc, ValueRange{next(p)}, skipBlock);
+
+    // nothing but white space: 0 when whole ("" and "  "), else NaN
+    rewriter.setInsertionPointToEnd(startBlock);
+    rewriter.create<LLVM::CondBrOp>(noLoc, icmp(LLVM::ICmpPredicate::eq, pChar, clh.createI8ConstantOf(0)), nothingBlock,
+                                    readBlock);
+
+    rewriter.setInsertionPointToEnd(nothingBlock);
+    rewriter.create<LLVM::ReturnOp>(noLoc, ValueRange{zeroOrNaN()});
+
+    rewriter.setInsertionPointToEnd(readBlock);
+    mlir::Value value = ch.callOrInsertFunction(noLoc, "strtod", strtodType, ValueRange{p, endSlot}).getResult();
+    mlir::Value end = rewriter.create<LLVM::LoadOp>(noLoc, ptrTy, endSlot);
+    rewriter.create<LLVM::CondBrOp>(noLoc, icmp(LLVM::ICmpPredicate::eq, end, p), nanBlock, readSomethingBlock);
+
+    // parseFloat: what follows the number does not matter
+    rewriter.setInsertionPointToEnd(readSomethingBlock);
+    rewriter.create<LLVM::CondBrOp>(noLoc, whole, trailBlock, ValueRange{end}, returnValueBlock, ValueRange{});
+
+    rewriter.setInsertionPointToEnd(returnValueBlock);
+    rewriter.create<LLVM::ReturnOp>(noLoc, ValueRange{value});
+
+    // whole: only white space may follow it
+    rewriter.setInsertionPointToEnd(trailBlock);
+    mlir::Value q = trailBlock->getArgument(0);
+    auto qChar = charAt(q);
+    rewriter.create<LLVM::CondBrOp>(noLoc, isSpace(qChar), trailNextBlock, trailEndBlock);
+
+    rewriter.setInsertionPointToEnd(trailNextBlock);
+    rewriter.create<LLVM::BrOp>(noLoc, ValueRange{next(q)}, trailBlock);
+
+    rewriter.setInsertionPointToEnd(trailEndBlock);
+    rewriter.create<LLVM::CondBrOp>(noLoc, icmp(LLVM::ICmpPredicate::eq, qChar, clh.createI8ConstantOf(0)),
+                                    returnValueBlock, nanBlock);
+
+    rewriter.setInsertionPointToEnd(nanBlock);
+    rewriter.create<LLVM::ReturnOp>(noLoc, ValueRange{nan()});
+
+    return funcOp;
+}
+
 class ParseFloatOpLowering : public TsLlvmPattern<mlir_ts::ParseFloatOp>
 {
   public:
@@ -330,21 +464,15 @@ class ParseFloatOpLowering : public TsLlvmPattern<mlir_ts::ParseFloatOp>
     LogicalResult matchAndRewrite(mlir_ts::ParseFloatOp op, Adaptor transformed,
                                   ConversionPatternRewriter &rewriter) const final
     {
-        
-
-        TypeHelper th(rewriter);
-        LLVMCodeHelper ch(op, rewriter, getTypeConverter(), tsLlvmContext->compileOptions);
-
         auto loc = op->getLoc();
 
-        // `strtod`, not `atof`: atof leaves a value out of range undefined, strtod gives an infinity
-        // or 0
-        auto i8PtrTy = th.getPtrType();
-        auto strtodType = th.getFunctionType(rewriter.getF64Type(), {i8PtrTy, th.getPtrType()});
-        auto nullOp = rewriter.create<LLVM::ZeroOp>(loc, th.getPtrType());
+        // parseFloat reads the number at the start (PARSE_FLOAT_PREFIX_ATTR_NAME); a conversion reads the whole string
+        auto whole = !op->hasAttr(PARSE_FLOAT_PREFIX_ATTR_NAME);
+        auto routine = getOrCreateStringToNumberRoutine(op, rewriter, getTypeConverter(), tsLlvmContext->compileOptions);
+        auto wholeValue = rewriter.create<LLVM::ConstantOp>(loc, rewriter.getI1Type(), rewriter.getBoolAttr(whole));
+        auto funcCall = rewriter.create<LLVM::CallOp>(loc, routine, ValueRange{transformed.getArg(), wholeValue});
 
-        // strtod gives a double whatever the result is: `<f32>"2.5"` wants a float
-        auto funcCall = ch.callOrInsertFunction(loc, "strtod", strtodType, ValueRange{transformed.getArg(), nullOp});
+        // a double whatever the result is: `<f32>"2.5"` wants a float
         auto resultType = getTypeConverter()->convertType(op.getType());
         if (resultType == rewriter.getF64Type())
         {

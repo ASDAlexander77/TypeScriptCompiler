@@ -2247,6 +2247,20 @@ namespace mlirgen
             return mlirGenArrayReduce(location, operands, genContext);
         }
 
+        // `print(x)` prints x as console.log does (`[ 1, 'a' ]`), not as String() makes it
+        if (functionName == "print")
+        {
+            for (auto &operand : operands)
+            {
+                if (!isa<mlir_ts::StringType>(operand.getType()))
+                {
+                    auto inspected = mlirGenInspectString(location, operand, false, genContext);
+                    EXIT_IF_FAILED_OR_NO_VALUE(inspected)
+                    operand = V(inspected);
+                }
+            }
+        }
+
         // resolve function           
         MLIRCustomMethods cm(builder, location, compileOptions);
         mlir::SmallVector<mlir::Type> typeArgs;

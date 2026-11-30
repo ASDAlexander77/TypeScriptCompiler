@@ -1,7 +1,8 @@
 // @strict-null false
-// An interface value printed, or put into a string: its `toString` when it has one, as a class's is;
-// else its fields, read through it, as an object literal's are; null as null. It crashed at run time,
-// whatever object was behind it. A field of its own type again prints `[Object]`.
+// An interface value printed, or put into a string: its `toString` when it has one, as a class's is; null as
+// null. It crashed at run time, whatever object was behind it. Without a toString, a string made of it is
+// "[object Object]" (String()'s form, user ruling 2026-11-30), and print prints its fields, read through it, as an
+// object literal's are (a field of its own type again as `[Object]`).
 interface Thing {
     n: number;
     name: string;
@@ -42,10 +43,10 @@ function find(d: number): Hit | null {
 
 function main() {
     const t: Thing = new Ball(3, "b");
-    assert(`${t}` == "{ n: 3, name: 'b' }", "a class seen through an interface");
+    assert(`${t}` == "[object Object]", "a class seen through an interface");
 
     const lit: Thing = { n: 4, name: "lit" };
-    assert(`${lit}` == "{ n: 4, name: 'lit' }", "an object literal seen through an interface");
+    assert(`${lit}` == "[object Object]", "an object literal seen through an interface");
 
     const none: Thing = null;
     assert(`${none}` == "null");
@@ -60,14 +61,14 @@ function main() {
 
     const base: Base = { a: 1 };
     const derived: Derived = { a: base.a, b: "two" };
-    assert(`${derived}` == "{ a: 1, b: 'two' }", "the fields of what it extends first");
+    assert(`${derived}` == "[object Object]", "one that extends another");
 
     const chain: Chain = { v: 1, next: { v: 2, next: null } };
-    assert(`${chain}` == "{ v: 1, next: [Object] }");
+    assert(`${chain}` == "[object Object]");
 
-    assert(`${find(2)}` == "{ thing: { n: 1, name: 'ball' }, dist: 2 }", "a @value value holding an interface");
+    assert(`${find(2)}` == "[object Object]", "a @value value holding an interface");
     assert(`${find(-1)}` == "null");
 
-    print(t, lit, named);
+    print(t, lit, named, derived, chain, find(2));
     print("done.");
 }
