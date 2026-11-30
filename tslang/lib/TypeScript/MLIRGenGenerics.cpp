@@ -2023,6 +2023,11 @@ namespace mlirgen
             MLIRValueGuard<bool> declarationModeGuard(declarationMode);
             declarationMode = false;
 
+            if (auto deferredType = deferClassSpecialization(location, genericClassInfo, genericTypeGenContext))
+            {
+                return {mlir::success(), deferredType};
+            }
+
             // create new instance of interface with TypeArguments
             if (mlir::failed(checkSharedElements(location, genericClassInfo, genericTypeGenContext, genContext)))
             {
@@ -2030,7 +2035,10 @@ namespace mlirgen
             }
 
             auto ownLayout = suspendValueLayoutFrames();
-            if (mlir::failed(std::get<0>(mlirGen(genericClassInfo->classDeclaration, genericTypeGenContext))))
+            classInstantiationsInProgress.push_back(genericClassInfo.get());
+            auto res = std::get<0>(mlirGen(genericClassInfo->classDeclaration, genericTypeGenContext));
+            classInstantiationsInProgress.pop_back();
+            if (mlir::failed(res))
             {
                 return {mlir::failure(), mlir::Type()};
             }
@@ -2110,6 +2118,11 @@ namespace mlirgen
                        << " name: " << typeAlias.getKey() << " type: " << typeAlias.getValue();
                        llvm::dbgs() << "\n";);
 
+            if (auto deferredType = deferClassSpecialization(location, genericClassInfo, genericTypeGenContext))
+            {
+                return {mlir::success(), deferredType};
+            }
+
             static auto count = 0;
             count++;
             if (count > 99)
@@ -2140,7 +2153,9 @@ namespace mlirgen
             }
 
             auto ownLayout = suspendValueLayoutFrames();
+            classInstantiationsInProgress.push_back(genericClassInfo.get());
             auto res = std::get<0>(mlirGen(genericClassInfo->classDeclaration, genericTypeGenContext));
+            classInstantiationsInProgress.pop_back();
             count--;
 
             // create new instance of class with TypeArguments
@@ -2156,6 +2171,99 @@ namespace mlirgen
 
         // can't find generic instance
         return {mlir::success(), mlir::Type()};
+    }
+
+    // See DeferredClassSpecialization: the type alone of an instantiation asked for while its generic is being
+    // instantiated, or null when it is made in full now.
+    mlir_ts::ClassType MLIRGenImpl::deferClassSpecialization(mlir::Location location,
+                                                             GenericClassInfo::TypePtr genericClassInfo,
+                                                             const GenContext &genericTypeGenContext)
+    {
+        if (!llvm::is_contained(classInstantiationsInProgress, genericClassInfo.get()))
+        {
+            return mlir_ts::ClassType();
+        }
+
+        auto name = getSpecializedClassName(genericClassInfo, genericTypeGenContext);
+        // made already, or being made; or the deferred one being made in full now
+        if (fullNameClassesMap.lookup(name) || name == realizingClassSpecialization)
+        {
+            return mlir_ts::ClassType();
+        }
+
+        // a @cpp class's storage says so (setCpp) when it is made, and whether its references are counted is read off it
+        auto isCpp = false;
+        iterateDecorators(genericClassInfo->classDeclaration, genericTypeGenContext,
+                          [&](StringRef decoratorName, SmallVector<StringRef> args) {
+                              isCpp = isCpp || decoratorName == CPP_VTABLE || decoratorName == CPP_VTABLE_OLD_NAME;
+                          });
+        if (isCpp)
+        {
+            return mlir_ts::ClassType();
+        }
+
+        SmallVector<mlir::Type> typeArguments;
+        for (auto &typeParam : genericClassInfo->typeParams)
+        {
+            auto found = genericTypeGenContext.typeParamsWithArgs.find(typeParam->getName());
+            if (found == genericTypeGenContext.typeParamsWithArgs.end() || !std::get<1>(found->getValue()))
+            {
+                return mlir_ts::ClassType();
+            }
+
+            typeArguments.push_back(std::get<1>(found->getValue()));
+        }
+
+        auto namePtr = StringRef(name).copy(stringAllocator);
+        deferredClassSpecializations.insert_or_assign(
+            namePtr, DeferredClassSpecialization{genericClassInfo, typeArguments, location, theModule.getOperation()});
+
+        LLVM_DEBUG(llvm::dbgs() << "\n!! deferred specialized class: " << namePtr << "\n";);
+
+        auto classFullNameSymbol = mlir::FlatSymbolRefAttr::get(builder.getContext(), namePtr);
+        return getClassType(classFullNameSymbol, getClassStorageType(classFullNameSymbol));
+    }
+
+    ClassInfo::TypePtr MLIRGenImpl::realizeDeferredClassSpecialization(StringRef fullName)
+    {
+        auto found = deferredClassSpecializations.find(fullName);
+        if (found == deferredClassSpecializations.end())
+        {
+            return ClassInfo::TypePtr();
+        }
+
+        auto deferred = found->second;
+        deferredClassSpecializations.erase(found);
+        // (of a module that is gone: a discovery pass's; or of a generic one of which failed already)
+        if (deferred.module != theModule.getOperation() || failedGenericClasses.contains(deferred.genericClassInfo->fullName))
+        {
+            return ClassInfo::TypePtr();
+        }
+
+        if (nestedClassRealizations >= MaxNestedClassRealizations)
+        {
+            failedGenericClasses.insert(deferred.genericClassInfo->fullName);
+            reportExcessiveInstantiation(deferred.location);
+            return ClassInfo::TypePtr();
+        }
+
+        LLVM_DEBUG(llvm::dbgs() << "\n!! realize deferred specialized class: " << fullName << "\n";);
+
+        auto namePtr = StringRef(fullName).copy(stringAllocator);
+        MLIRValueGuard<StringRef> realizingGuard(realizingClassSpecialization, namePtr);
+        MLIRValueGuard<int> nestedGuard(nestedClassRealizations, nestedClassRealizations + 1);
+        mlir::OpBuilder::InsertionGuard insertionGuard(builder);
+        GenContext genContext{};
+        auto [result, specType] = instantiateSpecializedClassType(
+            deferred.location, deferred.genericClassInfo->classType, deferred.typeArguments, genContext);
+        auto classInfo = fullNameClassesMap.lookup(fullName);
+        if (mlir::failed(result) || !classInfo)
+        {
+            failedGenericClasses.insert(deferred.genericClassInfo->fullName);
+            return ClassInfo::TypePtr();
+        }
+
+        return classInfo;
     }
 
     // `new Set([2, 4, 6, 8])`: a generic class written without type arguments takes them from its

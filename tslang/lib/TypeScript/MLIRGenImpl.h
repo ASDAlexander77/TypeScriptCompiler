@@ -22965,7 +22965,14 @@ class MLIRGenImpl
 
     auto getClassInfoByFullName(StringRef fullName) -> ClassInfo::TypePtr
     {
-        return fullNameClassesMap.lookup(fullName);
+        auto classInfo = fullNameClassesMap.lookup(fullName);
+        if (!classInfo && !deferredClassSpecializations.empty())
+        {
+            // a specialization made as its type alone (deferClassSpecialization) is made in full when first looked up
+            classInfo = realizeDeferredClassSpecialization(fullName);
+        }
+
+        return classInfo;
     }
 
     auto getGenericClassInfoByFullName(StringRef fullName) -> GenericClassInfo::TypePtr
@@ -24347,6 +24354,41 @@ class MLIRGenImpl
     // level, which the depth alone let run for hours (2^64)
     int instantiationCount = 0;
     static constexpr int MaxInstantiationCount = 20000;
+
+    // A generic class whose fields or method signatures name a deeper instantiation of itself (`class Box<T> {
+    // inner?: Box<Box<T>> }`) made Box<number>, Box<Box<number>>, ... while laying out the first, and was TS2589.
+    // Laying it out needs only a reference to the deeper one: an instantiation of a generic class asked for while
+    // that same generic is being instantiated is its type alone, made in full the first time its class is looked
+    // up (getClassInfoByFullName) - a member read, a `new`, a cast. One never looked up stays a name: nothing of
+    // it is generated, and the release routine of an empty storage releases nothing, as no object of it exists.
+    // A method body that uses the deeper one's members still makes it there and then, and so the next: that
+    // stays TS2589 (every body of every instantiation is generated).
+    struct DeferredClassSpecialization
+    {
+        GenericClassInfo::TypePtr genericClassInfo;
+        SmallVector<mlir::Type> typeArguments;
+        mlir::Location location;
+        mlir::Operation *module;
+    };
+
+    llvm::StringMap<DeferredClassSpecialization> deferredClassSpecializations;
+    // the generic classes being instantiated, outermost first
+    SmallVector<GenericClassInfo *> classInstantiationsInProgress;
+    // the deferred specialization being made in full: not deferred again
+    StringRef realizingClassSpecialization;
+    // ...and how many are made so one inside another. A method body that uses the deeper one's members makes it, and
+    // its body the next: the same body at each level, so a chain past a few is one without end. Left to the
+    // instantiation limits, each level's name three times the one before, every pass trying the failed classes
+    // again walked down the whole chain, and took minutes. Past this it is TS2589.
+    int nestedClassRealizations = 0;
+    static constexpr int MaxNestedClassRealizations = 4;
+    // the generics one of which failed so: theirs are deferred still, but not made in full again - the program has
+    // its error, and made eagerly or again, each pass walked down the chain once more
+    llvm::StringSet<> failedGenericClasses;
+
+    mlir_ts::ClassType deferClassSpecialization(mlir::Location location, GenericClassInfo::TypePtr genericClassInfo,
+                                                const GenContext &genericTypeGenContext);
+    ClassInfo::TypePtr realizeDeferredClassSpecialization(StringRef fullName);
 
     bool instantiationTooDeep(mlir::Location location)
     {
