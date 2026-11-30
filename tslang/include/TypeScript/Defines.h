@@ -78,6 +78,14 @@
 #define OWN_KEPT_PARAM_ATTR_NAME "__own_kept_param"
 #define OWN_KEPT_PARAM_TAKER_ATTR_NAME "__own_kept_param_taker"
 
+// -mm=own only, set by OwnershipSignaturePass (markOwnershipCycles) for OwnershipInferencePass. On a store or push that
+// closes an ownership cycle no single owner frees: an object moved into a place in itself (`a.self = a`), or into an
+// object it already owns - kept by its constructor (`const bb = new B(b); b.inner = bb;`) or moved into it, around a
+// ring of any length. The attribute is the location of the move that made it own that object (the store's own, for a
+// place in itself). Under plain own each is an error at the store (USER RULING 11-30: a dedicated error); with
+// --own-fallback=count the checks run as before and count what they must.
+#define OWN_CYCLE_MOVE_ATTR_NAME "__own_cycle_move"
+
 // Marks an owned local that took its reference by consuming an OWNED_RESULT_ATTR_NAME value
 // instead of by retaining. The slot still releases at every scope exit - that release is what
 // gives the consumed reference back - so the pair is still balanced, but there is no

@@ -826,6 +826,114 @@ namespace own_inference
         return !first.name.empty() ? first.name : !second.name.empty() ? second.name : name.str();
     }
 
+    void OwnershipInferencePass::reportCycleMove(mlir::Operation *cycleMove)
+    {
+        // the caller's `reporting()` said to report, or no check runs (asked once: a dry run counts each)
+        mlir::Value value;
+        mlir::Value place;
+        if (auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(cycleMove))
+        {
+            value = storeOp.getValue();
+            place = storeOp.getReference();
+        }
+        else if (auto pushOp = mlir::dyn_cast<mlir_ts::ArrayPushOp>(cycleMove))
+        {
+            value = pushOp.getItems().empty() ? mlir::Value() : pushOp.getItems().front();
+            place = pushOp.getOp();
+        }
+
+        // the object moved: through the views that widen it, read out of its local
+        while (value && value.getDefiningOp() &&
+               (mlir::isa<mlir_ts::OptionalValueOp>(value.getDefiningOp()) ||
+                (mlir::isa<mlir_ts::CastOp>(value.getDefiningOp()) && isView(value.getDefiningOp()))))
+        {
+            value = value.getDefiningOp()->getOperand(0);
+        }
+
+        std::string moved = "the object";
+        if (value)
+        {
+            auto loadOp = value.getDefiningOp<mlir_ts::LoadOp>();
+            auto varOp = loadOp ? loadOp.getReference().getDefiningOp<mlir_ts::VariableOp>() : mlir_ts::VariableOp();
+            auto name = varOp ? varName(varOp) : describe(value);
+            if (!name.empty() && name != "this value" && !name.starts_with("."))
+            {
+                moved = "'" + name.str() + "'";
+            }
+        }
+
+        auto where = place ? describePlace(place) : std::string("a field");
+        auto kept = cycleMove->getAttrOfType<mlir::LocationAttr>(OWN_CYCLE_MOVE_ATTR_NAME);
+        auto self = !kept || kept == cycleMove->getLoc();
+        auto diag = cycleMove->emitError("ownership cycle: ")
+                    << moved << " is moved into " << where << ", " << (self ? "a place in itself" : "inside an object it already owns")
+                    << "; -mm=own cannot free a cycle";
+        if (!self)
+        {
+            diag.attachNote(kept) << "it came to own that object here";
+        }
+
+        diag.attachNote() << "make a field in the cycle @" WEAK_DECORATOR ", or use --own-fallback=count (which never frees the cycle)";
+        signalPassFailure();
+    }
+
+    mlir::Operation *OwnershipInferencePass::cycleMoveBefore(mlir::Operation *use, mlir::Operation *move)
+    {
+        auto *function = use->getParentWithTrait<mlir::OpTrait::IsIsolatedFromAbove>();
+        if (!function || !move || function != move->getParentWithTrait<mlir::OpTrait::IsIsolatedFromAbove>())
+        {
+            return nullptr;
+        }
+
+        llvm::SmallVector<mlir::Operation *> cycleMoves;
+        function->walk([&](mlir::Operation *op) {
+            if (op->hasAttr(OWN_CYCLE_MOVE_ATTR_NAME))
+            {
+                cycleMoves.push_back(op);
+            }
+        });
+
+        if (cycleMoves.empty())
+        {
+            return nullptr;
+        }
+
+        mlir::DominanceInfo dominance(function);
+        for (auto *cycleMove : cycleMoves)
+        {
+            if (!dominance.properlyDominates(move, cycleMove))
+            {
+                continue;
+            }
+
+            if (cycleMove == use || dominance.properlyDominates(cycleMove, use))
+            {
+                return cycleMove;
+            }
+
+            // a read feeding the move: the object whose field it stores into
+            llvm::SmallPtrSet<mlir::Operation *, 16> seen;
+            llvm::SmallVector<mlir::Value> work(cycleMove->getOperands().begin(), cycleMove->getOperands().end());
+            while (!work.empty())
+            {
+                auto *def = work.pop_back_val().getDefiningOp();
+                if (!def || !seen.insert(def).second || !dominance.properlyDominates(move, def))
+                {
+                    continue;
+                }
+
+                if (def == use)
+                {
+                    return cycleMove;
+                }
+
+                work.append(def->getOperands().begin(), def->getOperands().end());
+            }
+        }
+
+        return nullptr;
+    }
+
     void OwnershipInferencePass::reportUseAfterMove(mlir::Operation *use, mlir::Operation *move, llvm::StringRef name)
     {
         noteLocalLetCandidate(move, llvm::StringRef());
@@ -837,6 +945,16 @@ namespace own_inference
         auto useSite = captureSiteOf(use);
         auto moveSite = captureSiteOf(move);
         auto named = namedByCapture(name, useSite, moveSite);
+
+        // the value moved into an object that is then moved into a field of the value itself
+        // (OWN_CYCLE_MOVE_ATTR_NAME): the use reads it through that cycle - reported as the cycle, at
+        // the move that closes it
+        if (auto *cycleMove = cycleMoveBefore(use, move))
+        {
+            reportCycleMove(cycleMove);
+            return;
+        }
+
         auto diag = named == "this value"
                         ? mlir::emitError(useSite.location) << "a value is used here after it was moved"
                         : mlir::emitError(useSite.location) << "'" << named << "' is used here after its value was moved";

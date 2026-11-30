@@ -17,10 +17,44 @@ namespace own_inference
 
     void OwnershipInferencePass::runOnOperation()
     {
-        if (!getFunction().isExternal())
+        if (getFunction().isExternal())
         {
-            runOnFunction();
+            return;
         }
+
+        // a move that closes an ownership cycle (OWN_CYCLE_MOVE_ATTR_NAME: an object stored into itself, or
+        // into what it keeps) is an error under plain own, there, whatever the checks below would say
+        // (USER RULING 11-30); --own-fallback=count counts it and warns
+        if (!countsFallback)
+        {
+            auto cycles = false;
+            getFunction()->walk([&](mlir::Operation *op) {
+                if (op->hasAttr(OWN_CYCLE_MOVE_ATTR_NAME))
+                {
+                    reportCycleMove(op);
+                    cycles = true;
+                }
+            });
+
+            if (cycles)
+            {
+                return;
+            }
+        }
+        else
+        {
+            // an object moved into a place in itself: nothing below sees a second owner to count, so the
+            // warning a counted cycle gets is given here
+            getFunction()->walk([&](mlir::Operation *op) {
+                if (auto kept = op->getAttrOfType<mlir::LocationAttr>(OWN_CYCLE_MOVE_ATTR_NAME); kept && kept == op->getLoc())
+                {
+                    mlir::emitWarning(op->getLoc(), "-mm=own counts this object here (--own-fallback=count); a cycle through "
+                                                    "it is never freed");
+                }
+            });
+        }
+
+        runOnFunction();
     }
 
     mlir::FunctionOpInterface OwnershipInferencePass::getFunction()
