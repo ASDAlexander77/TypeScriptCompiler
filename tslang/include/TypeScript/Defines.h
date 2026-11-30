@@ -78,11 +78,12 @@
 #define OWN_KEPT_PARAM_ATTR_NAME "__own_kept_param"
 #define OWN_KEPT_PARAM_TAKER_ATTR_NAME "__own_kept_param_taker"
 
-// -mm=own only, set by OwnershipSignaturePass for OwnershipInferencePass. On the move of an object into a field of a
-// value its constructor keeps (`const bb = new B(b); b.inner = bb;`): the two own each other, a cycle no single owner
-// frees. The attribute is the location of the constructor call that keeps the value. A use of the kept value after
-// its move into the object, or of a borrow of the field the move overwrites, is reported as that cycle, at this move
-// (USER RULING 11-30: a dedicated error, not a use after move).
+// -mm=own only, set by OwnershipSignaturePass (markOwnershipCycles) for OwnershipInferencePass. On a store or push that
+// closes an ownership cycle no single owner frees: an object moved into a place in itself (`a.self = a`), or into an
+// object it already owns - kept by its constructor (`const bb = new B(b); b.inner = bb;`) or moved into it, around a
+// ring of any length. The attribute is the location of the move that made it own that object (the store's own, for a
+// place in itself). Under plain own each is an error at the store (USER RULING 11-30: a dedicated error); with
+// --own-fallback=count the checks run as before and count what they must.
 #define OWN_CYCLE_MOVE_ATTR_NAME "__own_cycle_move"
 
 // Marks an owned local that took its reference by consuming an OWNED_RESULT_ATTR_NAME value

@@ -1756,10 +1756,8 @@ class OwnershipInferencePass
     // the move marked OWN_CYCLE_MOVE_ATTR_NAME that comes after `move` and that `use` is (a read
     // feeding it, or an op it dominates), or null
     static mlir::Operation *cycleMoveBefore(mlir::Operation *use, mlir::Operation *move);
-    // the move marked OWN_CYCLE_MOVE_ATTR_NAME that `drop` is, or whose field's old value it releases, or null
-    static mlir::Operation *cycleMoveOf(mlir::Operation *drop);
-    // the cycle a move marked OWN_CYCLE_MOVE_ATTR_NAME closes; `name`: the value moved into the object, if known
-    void reportCycleMove(mlir::Operation *cycleMove, llvm::StringRef name);
+    // the ownership cycle a move marked OWN_CYCLE_MOVE_ATTR_NAME closes, reported at the move
+    void reportCycleMove(mlir::Operation *cycleMove);
 
     void reportMovedInLoop(mlir::Operation *move, llvm::StringRef name);
 

@@ -616,6 +616,247 @@ namespace own_signature
                               (mlir::isa<mlir_ts::PropertyRefOp>(user) && fieldOnlyLoaded(user, depth + 1));
                    });
         }
+
+        // An object, as a move sees it: the value without the views that widen it, or the local a read
+        // of it comes out of, when nothing assigns that local again (two reads of it are one object).
+        mlir::Value cycleObject(mlir::Value value)
+        {
+            value = stripViews(value);
+            // a local nothing writes again (its release at the end of its scope writes nothing) and
+            // nothing captures
+            auto unwritten = [](mlir::Value slot) {
+                auto varOp = slot.getDefiningOp<mlir_ts::VariableOp>();
+                return varOp && !varOp.getCaptured().value_or(false) && llvm::none_of(slot.getUsers(), [&](mlir::Operation *user) {
+                           auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(user);
+                           return (storeOp && storeOp.getReference() == slot) || mlir::isa<mlir_ts::SwapOp>(user);
+                       });
+            };
+
+            if (auto loadOp = value.getDefiningOp<mlir_ts::LoadOp>(); loadOp && unwritten(loadOp.getReference()))
+            {
+                // ...the value it is declared with, when it has one: `let b = new A(1)` is that object
+                auto varOp = loadOp.getReference().getDefiningOp<mlir_ts::VariableOp>();
+                return varOp->getNumOperands() > 0 ? stripViews(varOp->getOperand(0)) : loadOp.getReference();
+            }
+
+            // ...or a local assigned again elsewhere, read twice in a block with no assignment of it between
+            // (`if (c) b = new A(2); const bb = new B(b); b.inner = bb;`): the first of those reads
+            if (auto loadOp = value.getDefiningOp<mlir_ts::LoadOp>())
+            {
+                auto slot = loadOp.getReference();
+                auto varOp = slot.getDefiningOp<mlir_ts::VariableOp>();
+                if (!varOp || varOp.getCaptured().value_or(false))
+                {
+                    return value;
+                }
+
+                mlir::Value first = value;
+                for (auto *op = loadOp->getPrevNode(); op; op = op->getPrevNode())
+                {
+                    auto writes = false;
+                    op->walk([&](mlir::Operation *inner) {
+                        auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(inner);
+                        writes |= (storeOp && storeOp.getReference() == slot) || mlir::isa<mlir_ts::SwapOp>(inner) ||
+                                  (inner->getNumRegions() > 0 && inner != op);
+                    });
+                    if (writes || op->getNumRegions() > 0)
+                    {
+                        break;
+                    }
+
+                    if (auto earlier = mlir::dyn_cast<mlir_ts::LoadOp>(op); earlier && earlier.getReference() == slot)
+                    {
+                        first = earlier.getResult();
+                    }
+                }
+
+                return first;
+            }
+
+            return value;
+        }
+
+        // The object a place is reached through: a field's object, an element's array, a read's
+        // reference, a view's value - not an index. Null for a place of the function's own (a local).
+        mlir::Value placeObject(mlir::Value place)
+        {
+            mlir::Value object;
+            for (auto depth = 0; depth < 32; ++depth)
+            {
+                auto *def = place.getDefiningOp();
+                if (def && mlir::isa<mlir_ts::PropertyRefOp, mlir_ts::ElementRefOp>(def))
+                {
+                    place = def->getOperand(0);
+                    object = place;
+                    continue;
+                }
+
+                if (def && mlir::isa<mlir_ts::CastOp, mlir_ts::ValueOp, mlir_ts::ValueOrDefaultOp, mlir_ts::OptionalValueOp>(def))
+                {
+                    place = def->getOperand(0);
+                    object = place;
+                    continue;
+                }
+
+                // a read out of a field: the object that field is in
+                if (auto loadOp = mlir::dyn_cast_or_null<mlir_ts::LoadOp>(def);
+                    loadOp && loadOp.getReference().getDefiningOp<mlir_ts::PropertyRefOp>())
+                {
+                    place = loadOp.getReference();
+                    continue;
+                }
+
+                break;
+            }
+
+            return object ? cycleObject(object) : mlir::Value();
+        }
+
+        // An ownership cycle -mm=own cannot free (USER RULING 11-30): a move of an object into a place
+        // reached through the object itself (`b.self = b`), or through an object it owns - kept by its
+        // constructor (`const bb = new B(b); b.inner = bb;`) or moved into it before, around a ring of
+        // any length. Each such move is marked OWN_CYCLE_MOVE_ATTR_NAME, with the location of the move
+        // that made the object it is moved into the moved object's own (its own, when it is stored into
+        // itself); OwnershipInferencePass reports it there.
+        void markOwnershipCycles(mlir::ModuleOp module, mlir::Region *body)
+        {
+            mlir::DominanceInfo dominance(body->getParentOp());
+            struct Owns
+            {
+                mlir::Value owner;
+                mlir::Value owned;
+                mlir::Operation *move;
+            };
+            llvm::SmallVector<Owns> owns;
+
+            // is `target` `from`, or owned by it through moves that dominate `at`? The move that made
+            // `target` owned, or `at` itself when it is `from`
+            auto ownedBy = [&](mlir::Value from, mlir::Value target, mlir::Operation *at) -> mlir::Operation * {
+                if (from == target)
+                {
+                    return at;
+                }
+
+                llvm::SmallVector<mlir::Value> work{from};
+                llvm::SmallPtrSet<mlir::Value, 16> seen{from};
+                while (!work.empty())
+                {
+                    auto owner = work.pop_back_val();
+                    for (auto &edge : owns)
+                    {
+                        if (edge.owner != owner || !dominance.properlyDominates(edge.move, at))
+                        {
+                            continue;
+                        }
+
+                        if (edge.owned == target)
+                        {
+                            return edge.move;
+                        }
+
+                        if (seen.insert(edge.owned).second)
+                        {
+                            work.push_back(edge.owned);
+                        }
+                    }
+                }
+
+                return nullptr;
+            };
+
+            auto moved = [&](mlir::Operation *at, mlir::Value value) {
+                auto root = stripViews(value);
+                return own_facts::ownsHeap(root) && !own_facts::isCopyableValueAt(at, root.getType()) &&
+                       !MLIRTypeHelper::isSharedHandleType(root.getType()) &&
+                       mlir::isa<mlir_ts::ClassType, mlir_ts::InterfaceType, mlir_ts::ArrayType, mlir_ts::OptionalType,
+                                 mlir_ts::UnionType>(root.getType());
+            };
+
+            // a move of `value` into `place` at `at`: a cycle, or one more object `place`'s object owns
+            auto move = [&](mlir::Operation *at, mlir::Value value, mlir::Value place) {
+                auto object = placeObject(place);
+                auto owned = cycleObject(value);
+                if (!object || !owned || !moved(at, value))
+                {
+                    return;
+                }
+
+                if (auto *closing = ownedBy(owned, object, at))
+                {
+                    at->setAttr(OWN_CYCLE_MOVE_ATTR_NAME, mlir::cast<mlir::LocationAttr>(closing->getLoc()));
+                    return;
+                }
+
+                owns.push_back({object, owned, at});
+            };
+
+            body->walk([&](mlir::Operation *op) {
+                if (auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(op))
+                {
+                    move(op, storeOp.getValue(), storeOp.getReference());
+                    return;
+                }
+
+                if (auto pushOp = mlir::dyn_cast<mlir_ts::ArrayPushOp>(op))
+                {
+                    for (auto item : pushOp.getItems())
+                    {
+                        move(op, item, pushOp.getOp());
+                    }
+
+                    return;
+                }
+
+                // a constructor that keeps its parameters: the new object owns what it is given for them
+                mlir::Value object;
+                llvm::StringRef callee;
+                llvm::SmallVector<mlir::Value> operands;
+                if (auto callOp = mlir::dyn_cast<mlir_ts::SymbolCallInternalOp>(op))
+                {
+                    callee = callOp.getCallee();
+                    operands = llvm::to_vector(callOp.getCallOperands());
+                }
+                else if (auto callOp = mlir::dyn_cast<mlir_ts::CallIndirectOp>(op))
+                {
+                    auto getMethodOp = callOp.getCallee().getDefiningOp<mlir_ts::GetMethodOp>();
+                    auto symbolRefOp = getMethodOp ? getMethodOp.getBoundFunc().getDefiningOp<mlir_ts::ThisSymbolRefOp>() : mlir_ts::ThisSymbolRefOp();
+                    if (!symbolRefOp || callOp.getCallOperands().empty())
+                    {
+                        return;
+                    }
+
+                    callee = symbolRefOp.getIdentifier();
+                    operands.push_back(symbolRefOp.getThisVal());
+                    operands.append(callOp.getCallOperands().begin() + 1, callOp.getCallOperands().end());
+                }
+
+                if (operands.empty() || !operands.front().getDefiningOp<mlir_ts::NewOp>() || !callee.ends_with(".constructor"))
+                {
+                    return;
+                }
+
+                auto ctor = module.lookupSymbol<mlir_ts::FuncOp>(callee);
+                if (!ctor)
+                {
+                    return;
+                }
+
+                object = cycleObject(operands.front());
+                for (auto &[number, kept] : keptParameters(ctor))
+                {
+                    if (number < operands.size() && moved(op, operands[number]))
+                    {
+                        auto owned = cycleObject(operands[number]);
+                        if (owned == object)
+                        {
+                            continue;
+                        }
+
+                        owns.push_back({object, owned, op});
+                    }
+                }
+            });
+        }
     } // namespace
 
     void OwnershipSignaturePass::borrowParametersInLocals(mlir::ModuleOp module)
@@ -757,6 +998,10 @@ namespace own_signature
 
         for (auto *body : bodies)
         {
+            // the moves that close an ownership cycle, marked before anything below reads a moved value
+            // through its new place (a cycle has none to read it through)
+            markOwnershipCycles(module, body);
+
             // A value stored into a local while it is what a field holds - a read of the field nothing
             // has written since (`const hit = this.cached; if (hit) return hit;`), or what was just
             // moved into the field (`this.cached = result; return result;`, `result` a `const`) - is
@@ -1281,71 +1526,39 @@ namespace own_signature
                         continue;
                     }
 
-                    // The object moved into a field of the value it keeps (`const bb = new B(b); b.inner = bb;`):
-                    // its new place is read through that value, so the value cannot be read through it - each
-                    // owns the other, a cycle no single owner frees. The uses stay uses of the moved value, and
-                    // the move is marked: own's checks report the cycle there (OWN_CYCLE_MOVE_ATTR_NAME).
-                    // A local's value is read again out of its slot (readFieldAt): any read of the slot is it.
-                    auto rootSlot = slotRead ? rootLoad.getReference() : mlir::Value();
-                    auto readsThroughRoot = [&](mlir::Value place) {
+                    // A move after the call that closes an ownership cycle (markOwnershipCycles) through the object or
+                    // the value it keeps: `const bb = new B(b); b.inner = bb;`, or a longer ring (`a.inner = b`, `b`
+                    // keeping what keeps `a`). Read through its keeper, the value would be read through itself: the
+                    // uses stay uses of the moved value, and own reports the cycle at the move.
+                    auto cycle = false;
+                    auto keptSlot = slotRead ? rootLoad.getReference() : mlir::Value();
+                    body->walk([&](mlir::Operation *move) {
+                        if (cycle || !move->hasAttr(OWN_CYCLE_MOVE_ATTR_NAME) || !dominance.properlyDominates(callOp, move))
+                        {
+                            return;
+                        }
+
                         llvm::SmallPtrSet<mlir::Operation *, 16> seen;
-                        llvm::SmallVector<mlir::Value> work{place};
-                        while (!work.empty())
+                        llvm::SmallVector<mlir::Value> work(move->getOperands().begin(), move->getOperands().end());
+                        while (!work.empty() && !cycle)
                         {
                             auto value = work.pop_back_val();
                             auto valueLoad = value.getDefiningOp<mlir_ts::LoadOp>();
-                            if (value == root || (rootSlot && valueLoad && valueLoad.getReference() == rootSlot))
+                            if (value == object || value == root || (keptSlot && valueLoad && valueLoad.getReference() == keptSlot))
                             {
-                                return true;
+                                cycle = true;
+                                break;
                             }
 
-                            // only the object a place is reached through: a field's object, a read's
-                            // reference, an element's array, a view's value - not an index
                             auto *valueDef = value.getDefiningOp();
-                            if (valueDef && valueDef->getNumOperands() > 0 && seen.insert(valueDef).second &&
-                                mlir::isa<mlir_ts::PropertyRefOp, mlir_ts::LoadOp, mlir_ts::ElementRefOp, mlir_ts::CastOp,
-                                          mlir_ts::ValueOp, mlir_ts::ValueOrDefaultOp, mlir_ts::OptionalValueOp>(valueDef))
+                            if (valueDef && seen.insert(valueDef).second && valueDef->getNumOperands() > 0 &&
+                                mlir::isa<mlir_ts::PropertyRefOp, mlir_ts::LoadOp, mlir_ts::ElementRefOp, mlir_ts::CastOp, mlir_ts::ValueOp,
+                                          mlir_ts::ValueOrDefaultOp, mlir_ts::OptionalValueOp>(valueDef))
                             {
                                 work.push_back(valueDef->getOperand(0));
                             }
                         }
-
-                        return false;
-                    };
-
-                    // the moves of the object after the call (a store, a push - of it or of a view widening it)
-                    // into a place read through the value it keeps
-                    auto cycle = false;
-                    llvm::SmallVector<mlir::Value> views{object};
-                    for (size_t index = 0; index < views.size(); ++index)
-                    {
-                        for (auto &use : views[index].getUses())
-                        {
-                            auto *user = use.getOwner();
-                            if (mlir::isa<mlir_ts::OptionalValueOp>(user) || (mlir::isa<mlir_ts::CastOp>(user) && isView(user)))
-                            {
-                                views.push_back(user->getResult(0));
-                                continue;
-                            }
-
-                            // the place it moves into: the store's reference, the array pushed on
-                            mlir::Value place;
-                            if (auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(user); storeOp && storeOp.getValue() == use.get())
-                            {
-                                place = storeOp.getReference();
-                            }
-                            else if (auto pushOp = mlir::dyn_cast<mlir_ts::ArrayPushOp>(user); pushOp && pushOp.getOp() != use.get())
-                            {
-                                place = pushOp.getOp();
-                            }
-
-                            if (place && dominance.properlyDominates(callOp, user) && readsThroughRoot(place))
-                            {
-                                user->setAttr(OWN_CYCLE_MOVE_ATTR_NAME, mlir::cast<mlir::LocationAttr>(callOp->getLoc()));
-                                cycle = true;
-                            }
-                        }
-                    }
+                    });
 
                     if (cycle)
                     {

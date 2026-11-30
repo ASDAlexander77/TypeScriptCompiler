@@ -826,52 +826,54 @@ namespace own_inference
         return !first.name.empty() ? first.name : !second.name.empty() ? second.name : name.str();
     }
 
-    mlir::Operation *OwnershipInferencePass::cycleMoveOf(mlir::Operation *drop)
+    void OwnershipInferencePass::reportCycleMove(mlir::Operation *cycleMove)
     {
-        if (!drop)
+        // the caller's `reporting()` said to report, or no check runs (asked once: a dry run counts each)
+        mlir::Value value;
+        mlir::Value place;
+        if (auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(cycleMove))
         {
-            return nullptr;
+            value = storeOp.getValue();
+            place = storeOp.getReference();
+        }
+        else if (auto pushOp = mlir::dyn_cast<mlir_ts::ArrayPushOp>(cycleMove))
+        {
+            value = pushOp.getItems().empty() ? mlir::Value() : pushOp.getItems().front();
+            place = pushOp.getOp();
         }
 
-        if (drop->hasAttr(OWN_CYCLE_MOVE_ATTR_NAME))
+        // the object moved: through the views that widen it, read out of its local
+        while (value && value.getDefiningOp() &&
+               (mlir::isa<mlir_ts::OptionalValueOp>(value.getDefiningOp()) ||
+                (mlir::isa<mlir_ts::CastOp>(value.getDefiningOp()) && isView(value.getDefiningOp()))))
         {
-            return drop;
+            value = value.getDefiningOp()->getOperand(0);
         }
 
-        // the release of the field's old value, right before the store
-        if (auto releaseSlot = mlir::dyn_cast<mlir_ts::ReleaseSlotOp>(drop))
+        std::string moved = "the object";
+        if (value)
         {
-            for (auto *user : releaseSlot.getSlot().getUsers())
+            auto loadOp = value.getDefiningOp<mlir_ts::LoadOp>();
+            auto varOp = loadOp ? loadOp.getReference().getDefiningOp<mlir_ts::VariableOp>() : mlir_ts::VariableOp();
+            auto name = varOp ? varName(varOp) : describe(value);
+            if (!name.empty() && name != "this value" && !name.starts_with("."))
             {
-                auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(user);
-                if (storeOp && storeOp.getReference() == releaseSlot.getSlot() && storeOp->hasAttr(OWN_CYCLE_MOVE_ATTR_NAME))
-                {
-                    return user;
-                }
+                moved = "'" + name.str() + "'";
             }
         }
 
-        return nullptr;
-    }
-
-    void OwnershipInferencePass::reportCycleMove(mlir::Operation *cycleMove, llvm::StringRef name)
-    {
-        // the caller's `reporting()` said to report (asked once: a dry run counts each)
-        auto diag = cycleMove->emitError("this makes a cycle: the object stored here owns the object it is stored into; -mm=own "
-                                         "cannot free a cycle");
-        if (auto kept = cycleMove->getAttrOfType<mlir::LocationAttr>(OWN_CYCLE_MOVE_ATTR_NAME))
+        auto where = place ? describePlace(place) : std::string("a field");
+        auto kept = cycleMove->getAttrOfType<mlir::LocationAttr>(OWN_CYCLE_MOVE_ATTR_NAME);
+        auto self = !kept || kept == cycleMove->getLoc();
+        auto diag = cycleMove->emitError("ownership cycle: ")
+                    << moved << " is moved into " << where << ", " << (self ? "a place in itself" : "inside an object it already owns")
+                    << "; -mm=own cannot free a cycle";
+        if (!self)
         {
-            if (name.empty() || name == "this value")
-            {
-                diag.attachNote(kept) << "the object it is stored into was moved into it here";
-            }
-            else
-            {
-                diag.attachNote(kept) << "'" << name << "' was moved into it here";
-            }
+            diag.attachNote(kept) << "it came to own that object here";
         }
 
-        diag.attachNote() << "make one of the two fields @" WEAK_DECORATOR ", or use --own-fallback=count (which never frees it)";
+        diag.attachNote() << "make a field in the cycle @" WEAK_DECORATOR ", or use --own-fallback=count (which never frees the cycle)";
         signalPassFailure();
     }
 
@@ -949,7 +951,7 @@ namespace own_inference
         // the move that closes it
         if (auto *cycleMove = cycleMoveBefore(use, move))
         {
-            reportCycleMove(cycleMove, named);
+            reportCycleMove(cycleMove);
             return;
         }
 
