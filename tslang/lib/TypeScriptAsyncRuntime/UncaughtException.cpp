@@ -129,4 +129,22 @@ int installReportUncaught()
 // what the executable's link names to take this file; set once its initializer has run
 extern "C" int __tslang_report_uncaught = installReportUncaught();
 
+// An Error's `stack` below its first line (the default library's Error, through its wrappers'
+// tslang_stack_text, which finds this by name: on Windows in the executable's exports, on Linux as a weak
+// symbol): the frames `pcs` were captured at, named as the report of an uncaught exception names them. Into
+// `out`, `size` bytes; the length of all of it.
+#ifdef _WIN32
+extern "C" __declspec(dllexport) int __tslang_stack_text(const uintptr_t *pcs, int count, char *out, int size)
+#else
+extern "C" int __tslang_stack_text(const uintptr_t *pcs, int count, char *out, int size)
+#endif
+{
+    typescript::UncaughtStackOptions options;
+#ifdef _WIN32
+    options.throwFunction = reinterpret_cast<const void *>(&_CxxThrowException);
+    options.mainFunction = reinterpret_cast<const void *>(&tslangProgramMain);
+#endif
+    return typescript::formatErrorStack(pcs, count, out, size, options);
+}
+
 #endif

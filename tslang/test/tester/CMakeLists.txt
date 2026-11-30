@@ -4789,6 +4789,23 @@ foreach(own_defaultlib_mode jit compile)
     set_tests_properties(test-${own_defaultlib_mode}-own-defaultlib-facts PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
 endforeach()
 
+# An Error's `stack` under the JIT (-mm=own, the driver's), against the real default library: named by tslang (jit.cpp
+# __tslang_stack_text), found by the library's DLL. Skipped when no default library has been built.
+add_test(NAME test-jit-own-defaultlib-error-stack-names
+         COMMAND ${CMAKE_COMMAND}
+                 "-DMODE=jit"
+                 "-DTSLANG=$<TARGET_FILE:tslang>"
+                 "-DTSLANG_BIN=${CMAKE_BINARY_DIR}/bin"
+                 "-DTEST=${CMAKE_CURRENT_SOURCE_DIR}/defaultlib/error_stack_names.ts"
+                 "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/error-stack-names-jit"
+                 "-DGC_LIB=${TEST_GC_LIBDIR}"
+                 "-DLLVM_LIB=${defaultlib_collector_llvm_lib}"
+                 "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
+                 "-DOPT=${defaultlib_collector_opt}"
+                 "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build;${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/own-defaultlib-facts.cmake")
+set_tests_properties(test-jit-own-defaultlib-error-stack-names PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
+
 # x86 twin of the compile-mode default-library collector test above (the x86 default library,
 # spec Phase 4, As built). No JIT twin: the JIT refuses an x86 target by design (see jit.cpp).
 # GC_LIB and TSLANG_LIB stay ROOT paths - tslang appends the `x86` segment itself for an i686

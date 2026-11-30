@@ -761,6 +761,25 @@ static void sayUncaughtJitStack(const uintptr_t *pcs, int count)
     typescript::sayUncaughtStack(stderr, pcs, count, options);
     fflush(stderr);
 }
+
+// An Error's `stack` below its first line, for a program the JIT runs: the default library's wrappers
+// (tslang_stack_text, in its DLL or shared object) find this in tslang by name, and name the frames as the
+// uncaught report does - the JIT's code by the JIT. Exported for that: tslang/CMakeLists.txt on Linux.
+#ifdef _WIN32
+extern "C" __declspec(dllexport) int __tslang_stack_text(const uintptr_t *pcs, int count, char *out, int size)
+#else
+extern "C" __attribute__((visibility("default"))) int __tslang_stack_text(const uintptr_t *pcs, int count, char *out, int size)
+#endif
+{
+    typescript::UncaughtStackOptions options;
+#ifdef _WIN32
+    options.host = GetModuleHandleW(nullptr);
+#else
+    options.host = &jitFrameNames; // the executable
+#endif
+    options.namer = nameJitFrame;
+    return typescript::formatErrorStack(pcs, count, out, size, options);
+}
 #endif
 
 #ifdef _WIN32
