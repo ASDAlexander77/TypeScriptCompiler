@@ -782,6 +782,12 @@ tslang_add_test(NAME test-jit-00-union-member-assign COMMAND test-runner -jit "$
 tslang_add_test(NAME test-compile-rc-00-union-member-assign COMMAND test-runner -mm=rc "${PROJECT_SOURCE_DIR}/test/tester/tests/00union_member_assign.ts")
 tslang_add_test(NAME test-compile-own-00-union-member-assign COMMAND test-runner -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00union_member_assign.ts")
 tslang_add_test(NAME test-compile-none-00-union-member-assign COMMAND test-runner -mm=none "${PROJECT_SOURCE_DIR}/test/tester/tests/00union_member_assign.ts")
+# a generic class whose fields and signatures name a deeper instantiation of itself (Box<Box<T>>): made when used
+tslang_add_test(NAME test-compile-00-generic-self-nesting-members COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00generic_self_nesting_members.ts")
+tslang_add_test(NAME test-jit-00-generic-self-nesting-members COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00generic_self_nesting_members.ts")
+tslang_add_test(NAME test-compile-rc-00-generic-self-nesting-members COMMAND test-runner -mm=rc "${PROJECT_SOURCE_DIR}/test/tester/tests/00generic_self_nesting_members.ts")
+tslang_add_test(NAME test-compile-own-00-generic-self-nesting-members COMMAND test-runner -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00generic_self_nesting_members.ts")
+tslang_add_test(NAME test-compile-none-00-generic-self-nesting-members COMMAND test-runner -mm=none "${PROJECT_SOURCE_DIR}/test/tester/tests/00generic_self_nesting_members.ts")
 tslang_add_test(NAME test-compile-00-object-literal-contextual-lambda COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00object_literal_contextual_lambda.ts")
 tslang_add_test(NAME test-compile-own-00-object-literal-contextual-lambda COMMAND test-runner -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00object_literal_contextual_lambda.ts")
 tslang_add_test(NAME test-compile-00-interface-field-getter-owned COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00interface_field_getter_owned.ts")
@@ -5189,6 +5195,9 @@ set(crash_error_cases
     # was dropped with the pass that made it, and the program compiled with the field cut off.
     "infinite_generic_expansion.ts|infinite_generic_expansion\\.ts:2:8: error: Type instantiation is excessively deep and possibly infinite"
     "nested_self_instantiation.ts|nested_self_instantiation\\.ts:3:8: error: Type instantiation is excessively deep and possibly infinite"
+    # a generic class's field or signature naming a deeper instantiation of itself compiles (made when used); a method
+    # body that makes it makes the next one in its own body, and so on: that stays TS2589
+    "nested_self_instantiation_body.ts|nested_self_instantiation_body\\.ts:5:36: error: Type instantiation is excessively deep and possibly infinite"
     # an `any` cast to an object type of 676 x 676 fields: its name went into the check made for the cast. Since TSLANG
     # 227 the mapped type stops past 100,000 members (it took 300 s and more in a Debug compiler)
     "huge_object_type_from_any.ts|huge_object_type_from_any\\.ts:4:27: error: Type instantiation is excessively deep and possibly infinite"

@@ -1,5 +1,6 @@
 # What's new
 
+- A generic class can name a deeper instantiation of itself in a field or a method signature (`class Box<T> { inner?: Box<Box<T>>; same(o: Box<Box<T>>) { return o; } }`): the deeper one is made only when something uses it (it was TS2589). A method body that makes or reads the deeper one stays TS2589: every body of every instantiation is generated, so each level makes the next
 - -mm=rc and -mm=own: `c.next = (c = c.next, null)` no longer writes into the node the right side freed (a list cut while walking it); a mapped type of more than 100,000 members, nested object types counted, is TS2589 as soon as it is built (it took seconds, and minutes in a debug compiler)
 - `Map.entries()` gives `[key, value]` tuples and `Set.entries()` `[value, value]`, as in JavaScript (`JSON.stringify` writes them as arrays); under -mm=own a string put into one tuple twice is no longer freed twice; a debug compiler no longer stops on generators, a cast of an interface to `null`, or a closure given where a function of `any` is expected
 - -mm=own: a local holding a global's value can be used after the global is given another one (`const n = G; G = mk(); print(n.x)`, or after a call that assigns `G`): it takes a reference of its own where own can't prove the borrow; the debug compiler no longer asserts on `<f32>"2.5"` or `<bigint>"7"`
