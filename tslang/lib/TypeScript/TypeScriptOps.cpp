@@ -88,7 +88,10 @@ bool mlir_ts::castToStringAllocates(mlir::Type valueType)
         valueType = literalType.getElementType();
     }
 
-    return isa<mlir_ts::NumberType, mlir_ts::CharType>(valueType) || valueType.isIntOrIndex();
+    // a bigint and a float (f32, f64) are written into a buffer too: left out, the string a cast made of one
+    // was given back nowhere (`print(5n)`, `"" + b` leaked it under rc and own)
+    return isa<mlir_ts::NumberType, mlir_ts::CharType, mlir_ts::BigIntType, mlir::FloatType>(valueType) ||
+           valueType.isIntOrIndex();
 }
 
 //===----------------------------------------------------------------------===//

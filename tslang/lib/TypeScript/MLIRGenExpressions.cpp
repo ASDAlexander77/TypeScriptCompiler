@@ -4660,6 +4660,16 @@ namespace mlirgen
             builder.create<mlir_ts::ConstantOp>(location, getConstArrayType(getStringType(), strs.size()), arrayAttr);
 
         CAST_A(strArrayValue, location, getArrayType(getStringType()), constStringArray, genContext);
+        // the array is a copy of the constant on the heap (castToArrayType) that only this call holds: under -mm=own
+        // it arrives with its reference, given back after the call (as a constant's cast it was taken for an
+        // immortal literal and never freed). rc's call takes a reference of the argument and gives it back.
+        if (compileOptions.tracksOwnership() && !compileOptions.isRefCounted())
+        {
+            if (auto *castOp = strArrayValue.getDefiningOp(); castOp && mlir::isa<mlir_ts::CastOp>(castOp))
+            {
+                castOp->setAttr(OWNED_RESULT_ATTR_NAME, builder.getUnitAttr());
+            }
+        }
 
         vals.insert(vals.begin(), strArrayValue);
 

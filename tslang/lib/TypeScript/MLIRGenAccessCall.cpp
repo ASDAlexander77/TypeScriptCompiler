@@ -2215,6 +2215,29 @@ namespace mlirgen
             operands.insert(operands.begin(), thisSymbolRefOp.getThisVal());
         }
 
+        // The receiver of an array builtin, made here from a constant array (`[1, 2, 3].reduce(f, 0)`): a copy on the
+        // heap (castToArrayType) that nothing holds. Marked as arriving with a reference, it is given back after the
+        // call; as a constant's cast it was taken for an immortal literal and never freed (rc and own).
+        if (functionName.starts_with("__array_") && !operands.empty())
+        {
+            auto castOp = operands.front().getDefiningOp<mlir_ts::CastOp>();
+            if (castOp && mlir::isa<mlir_ts::ConstArrayType>(castOp.getIn().getType()) &&
+                mlir::isa<mlir_ts::ArrayType>(castOp.getType()) && !castOp->hasAttr(OWNED_RESULT_ATTR_NAME) &&
+                compileOptions.tracksOwnership())
+            {
+                // under rc the copy is born at count 0: the reference it arrives with is taken where it is made,
+                // as markFreshBlockOwned takes a fresh string's
+                if (compileOptions.isRefCounted())
+                {
+                    mlir::OpBuilder::InsertionGuard guard(builder);
+                    builder.setInsertionPointAfter(castOp);
+                    builder.create<mlir_ts::RetainOp>(castOp.getLoc(), castOp.getResult());
+                }
+
+                castOp->setAttr(OWNED_RESULT_ATTR_NAME, builder.getUnitAttr());
+            }
+        }
+
         // temp hack
         if (functionName == "__array_foreach")
         {
