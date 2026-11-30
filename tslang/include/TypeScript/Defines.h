@@ -255,6 +255,8 @@
 #define ITANIUM_TRY_ID_ATTR_NAME "__itanium_try_id"
 #define UNDEFINED_NAME "undefined"
 #define NULL_NAME "null"
+// on a ts.parseFloat made by parseFloat(): it reads the number at the start of the text
+#define PARSE_FLOAT_PREFIX_ATTR_NAME "ts.prefix"
 #define INFINITY_NAME "Infinity"
 #define NAN_NAME "NaN"
 #define THIS_NAME "this"

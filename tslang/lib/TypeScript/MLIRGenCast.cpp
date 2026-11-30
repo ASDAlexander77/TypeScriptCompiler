@@ -784,86 +784,39 @@ namespace mlirgen
         return NewClassInstanceWithSettingFields(location, classType, fields, values, genContext);
     }
 
-    ValueOrLogicalResult MLIRGenImpl::castConstArrayToString(mlir::Location location, mlir::Value value, const GenContext &genContext)
+    // the strings concatenated into one new string, owned as a template's is (TSLANG 27)
+    ValueOrLogicalResult MLIRGenImpl::concatStrings(mlir::Location location, ArrayRef<mlir::Value> parts)
     {
-        if (auto constArray = dyn_cast<mlir_ts::ConstArrayType>(value.getType()))
+        auto stringType = getStringType();
+        if (parts.empty())
         {
-            auto stringType = getStringType();
-            SmallVector<mlir::Value, 4> strs;
-
-            auto spaceText = " ";
-            auto spaceValue = builder.create<mlir_ts::ConstantOp>(location, stringType, getStringAttr(spaceText));
-
-            auto spanText = ",";
-            auto spanValue = builder.create<mlir_ts::ConstantOp>(location, stringType, getStringAttr(spanText));
-
-            auto beginText = "[";
-            auto beginValue = builder.create<mlir_ts::ConstantOp>(location, stringType, getStringAttr(beginText));
-
-            auto endText = "]";
-            auto endValue = builder.create<mlir_ts::ConstantOp>(location, stringType, getStringAttr(endText));
-
-            strs.push_back(beginValue);
-
-            auto constantOp = value.getDefiningOp<mlir_ts::ConstantOp>();
-            auto arrayAttr = mlir::cast<mlir::ArrayAttr>(constantOp.getValue());
-            for (auto [index, val] : enumerate(arrayAttr))
-            {
-                if (index > 0) 
-                {
-                    // text
-                    strs.push_back(spanValue);
-                }
-
-                // we need to convert it into string
-                if (auto typedAttr = dyn_cast<mlir::TypedAttr>(val))
-                {
-                    strs.push_back(spaceValue);
-
-                    auto itemConstValue = builder.create<mlir_ts::ConstantOp>(location, typedAttr);
-                    if (itemConstValue.getType() != stringType)
-                    {
-                        CAST_A(convertedValue, location, stringType, itemConstValue, genContext);
-                        strs.push_back(convertedValue);
-                    }
-                    else
-                    {
-                        strs.push_back(itemConstValue);                
-                    }                    
-                }
-                else
-                {
-                    return mlir::failure();
-                }
-            }
-
-            if (strs.size() > 1)
-            {
-                strs.push_back(spaceValue);
-            }
-
-            strs.push_back(endValue);
-
-            if (strs.size() <= 0)
-            {
-                return V(builder.create<mlir_ts::ConstantOp>(location, stringType, getStringAttr("")));
-            }
-
-            auto concatValues =
-                builder.create<mlir_ts::StringConcatOp>(location, stringType, mlir::ArrayRef<mlir::Value>{strs});
-
-            // a new string, owned as a template's is (TSLANG 27)
-            markFreshBlockOwned(location, concatValues);
-
-            return V(concatValues);
+            return V(builder.create<mlir_ts::ConstantOp>(location, stringType, getStringAttr("")));
         }
 
-        return mlir::failure();
-    }     
+        if (parts.size() == 1)
+        {
+            return V(parts.front());
+        }
 
+        auto concatValues = builder.create<mlir_ts::StringConcatOp>(location, stringType, parts);
+        markFreshBlockOwned(location, concatValues);
+        return V(concatValues);
+    }
+
+    // A tuple or an object literal made a string. String()'s form (`inspect` false), as JavaScript's
+    // toString: a tuple of unnamed elements is an array, its elements joined by "," (`1,a`); an object
+    // is "[object Object]". console.log's form (`inspect`): `[ 1, 'a' ]`, `{ a: 1, b: 'x' }`.
     ValueOrLogicalResult MLIRGenImpl::castTupleToString(mlir::Location location, mlir::Value value, mlir_ts::TupleType tupleType,
-        ::llvm::ArrayRef<::mlir::typescript::FieldInfo> fields, const GenContext &genContext)
+        ::llvm::ArrayRef<::mlir::typescript::FieldInfo> fields, bool inspect, const GenContext &genContext)
     {
+        auto stringType = getStringType();
+        // `{}` is an object of no fields, not an array
+        auto isArray = !fields.empty() && llvm::all_of(fields, [](auto &fieldInfo) { return !fieldInfo.id; });
+        if (!inspect && !isArray)
+        {
+            return V(builder.create<mlir_ts::ConstantOp>(location, stringType, getStringAttr("[object Object]")));
+        }
+
         SmallVector<std::pair<mlir::Attribute, mlir::Value>> fieldValues;
         for (auto [index, fieldInfo] : enumerate(fields))
         {
@@ -875,97 +828,343 @@ namespace mlirgen
             fieldValues.push_back({fieldInfo.id, fieldValue});
         }
 
-        return fieldsToString(location, fieldValues, genContext);
+        if (inspect)
+        {
+            return fieldsToString(location, fieldValues, genContext);
+        }
+
+        // `1,a`: an element that is null or undefined is "" (Array.prototype.join)
+        SmallVector<mlir::Value> strs;
+        auto commaValue = builder.create<mlir_ts::ConstantOp>(location, stringType, getStringAttr(","));
+        for (auto [index, field] : enumerate(fieldValues))
+        {
+            if (index > 0)
+            {
+                strs.push_back(commaValue);
+            }
+
+            auto fieldValue = field.second;
+            if (isa<mlir_ts::NullType, mlir_ts::UndefinedType>(fieldValue.getType()))
+            {
+                continue;
+            }
+
+            if (!isa<mlir_ts::StringType>(fieldValue.getType()))
+            {
+                CAST(fieldValue, location, stringType, fieldValue, genContext);
+            }
+
+            strs.push_back(fieldValue);
+        }
+
+        return concatStrings(location, strs);
     }
 
-    // `{ a: 1, b: 'text' }`: each field's name and its value as a string, a string's in quotes
+    // console.log's form of fields: `{ a: 1, b: 'text' }`, a string's in quotes, a function's
+    // `[Function: name]`; `[ 1, 'a' ]` when none has a name (a tuple); `{}` and `[]` when there are none
     ValueOrLogicalResult MLIRGenImpl::fieldsToString(mlir::Location location,
         ::llvm::ArrayRef<std::pair<mlir::Attribute, mlir::Value>> fieldValues, const GenContext &genContext)
     {
         auto stringType = getStringType();
-        SmallVector<mlir::Value, 4> strs;
+        if (fieldValues.empty())
+        {
+            return V(builder.create<mlir_ts::ConstantOp>(location, stringType, getStringAttr("{}")));
+        }
 
-        auto spaceText = " ";
-        auto spaceValue = builder.create<mlir_ts::ConstantOp>(location, stringType, getStringAttr(spaceText));
+        auto isArray = llvm::all_of(fieldValues, [](auto &field) { return !field.first; });
 
-        auto fieldSepText = ": ";
-        auto fieldSepValue = builder.create<mlir_ts::ConstantOp>(location, stringType, getStringAttr(fieldSepText));
+        auto text = [&](StringRef s) -> mlir::Value {
+            return builder.create<mlir_ts::ConstantOp>(location, stringType, getStringAttr(s));
+        };
 
-        auto spanText = ",";
-        auto spanValue = builder.create<mlir_ts::ConstantOp>(location, stringType, getStringAttr(spanText));
-
-        auto quotText = "'";
-        auto quotValue = builder.create<mlir_ts::ConstantOp>(location, stringType, getStringAttr(quotText));
-
-        auto beginText = "{";
-        auto beginValue = builder.create<mlir_ts::ConstantOp>(location, stringType, getStringAttr(beginText));
-
-        auto endText = "}";
-        auto endValue = builder.create<mlir_ts::ConstantOp>(location, stringType, getStringAttr(endText));
-
-        strs.push_back(beginValue);
-
+        SmallVector<mlir::Value> strs;
+        strs.push_back(text(isArray ? "[ " : "{ "));
         for (auto [index, field] : enumerate(fieldValues))
         {
             auto fieldId = field.first;
             auto fieldValue = field.second;
             if (index > 0)
             {
-                // text
-                strs.push_back(spanValue);
+                strs.push_back(text(", "));
             }
 
-            strs.push_back(spaceValue);
+            std::string fieldName;
+            if (auto nameAttr = dyn_cast_or_null<mlir::StringAttr>(fieldId))
+            {
+                fieldName = nameAttr.getValue().str();
+            }
+            else if (fieldId)
+            {
+                llvm::raw_string_ostream os(fieldName);
+                fieldId.print(os);
+            }
+
             if (fieldId)
             {
-                auto fieldNameValue = builder.create<mlir_ts::ConstantOp>(location, stringType, fieldId);
-                strs.push_back(fieldNameValue);
-                strs.push_back(fieldSepValue);
+                strs.push_back(text(fieldName + ": "));
             }
 
-            if (fieldValue.getType() != stringType)
+            if (mth.isAnyFunctionType(fieldValue.getType()))
             {
-                CAST(fieldValue, location, stringType, fieldValue, genContext);
-                // expr value
-                strs.push_back(fieldValue);
+                strs.push_back(text(fieldName.empty() ? "[Function (anonymous)]" : "[Function: " + fieldName + "]"));
+                continue;
             }
-            else
+
+            auto inspected = mlirGenInspectString(location, fieldValue, true, genContext);
+            EXIT_IF_FAILED_OR_NO_VALUE(inspected)
+            strs.push_back(V(inspected));
+        }
+
+        strs.push_back(text(isArray ? " ]" : " }"));
+        return concatStrings(location, strs);
+    }
+
+    // A helper made from source once per module (parsePartialStatements: `__x` is `.x`), called with the value
+    ValueOrLogicalResult MLIRGenImpl::callInspectHelper(mlir::Location location, StringRef helperName, StringRef source,
+        ArrayRef<mlir::Value> values, const GenContext &genContext)
+    {
+        auto funcName = ("." + helperName).str();
+        auto funcRef = resolveIdentifier(location, funcName, genContext);
+        if (!funcRef)
+        {
+            MLIRLocationGuard vgLoc(overwriteLoc);
+            overwriteLoc = location;
+            if (mlir::failed(parsePartialStatements(stows(source.str()))))
             {
-                // expr value
-                strs.push_back(quotValue);
-                strs.push_back(fieldValue);
-                strs.push_back(quotValue);
+                return mlir::failure();
+            }
+
+            funcRef = resolveIdentifier(location, funcName, genContext);
+            if (!funcRef)
+            {
+                return mlir::failure();
             }
         }
 
-        if (strs.size() > 1)
+        SmallVector<mlir::Value, 4> operands(values.begin(), values.end());
+        GenContext helperGenContext(genContext);
+        helperGenContext.inspectArguments = false;
+        return mlirGenCallExpression(location, funcRef, {}, operands, helperGenContext);
+    }
+
+    // An `any` made a string, by what it holds (its `typeof`), as String() makes it (`inspect` false: an array's
+    // elements joined by ",", null and undefined ones as "", an object "[object Object]" or its toString's) or as
+    // console.log prints it (`[ 1, 'a' ]`, `{ a: 1 }`; `nested`: inside an array or an object, a string in
+    // quotes). Every `any` made a string is made so here (castToStringSpecialCases): the unboxing to string
+    // threw "Can't cast from any type" for an object, an array or a function (`String(a)` of an `any[]` holding
+    // objects, `console.log(e)` of a caught error). It does not call that unboxing either: made from in here while
+    // it was itself being made, it was made twice ("redefinition of symbol named '.unbox<!ts.string>'"). What a
+    // `typeof` narrows `a` to is made a string instead.
+    static const char *ANY_STRING_HELPER_SOURCE =
+        "function __any_string<T>(a: any, inspect: boolean, nested: boolean): string {\n"
+        "    const b = a;\n"
+        "    if (typeof a == 'string') return inspect && nested ? \"'\" + a + \"'\" : a;\n"
+        "    if (typeof a == 'undefined') return 'undefined';\n"
+        "    if (typeof a == 'null') return 'null';\n"
+        "    if (typeof a == 'number') return \"\" + a;\n"
+        "    if (typeof a == 'boolean') return \"\" + a;\n"
+        "    if (typeof a == 'bigint') return \"\" + a;\n"
+        "    if (typeof a == 'char') return \"\" + a;\n"
+        "    if (typeof a == 'f32') return \"\" + a;\n"
+        "    if (typeof a == 'f64') return \"\" + a;\n"
+        "    if (typeof a == 'index') return \"\" + a;\n"
+        "    if (typeof a == 'i8') return \"\" + a;\n"
+        "    if (typeof a == 's8') return \"\" + a;\n"
+        "    if (typeof a == 'u8') return \"\" + a;\n"
+        "    if (typeof a == 'i16') return \"\" + a;\n"
+        "    if (typeof a == 's16') return \"\" + a;\n"
+        "    if (typeof a == 'u16') return \"\" + a;\n"
+        "    if (typeof a == 'i32') return \"\" + a;\n"
+        "    if (typeof a == 's32') return \"\" + a;\n"
+        "    if (typeof a == 'u32') return \"\" + a;\n"
+        "    if (typeof a == 'i64') return \"\" + a;\n"
+        "    if (typeof a == 's64') return \"\" + a;\n"
+        "    if (typeof a == 'u64') return \"\" + a;\n"
+        "    if (typeof a == 'array') {\n"
+        "        let s = \"\";\n"
+        "        for (let i = 0; i < b.length; i++) {\n"
+        "            if (i > 0) s += inspect ? \", \" : \",\";\n"
+        "            const item = b[i];\n"
+        "            if (!inspect && (typeof item == 'undefined' || typeof item == 'null')) continue;\n"
+        "            s += __any_string(item, inspect, true);\n"
+        "        }\n"
+        "        if (!inspect) return s;\n"
+        "        return b.length == 0 ? \"[]\" : \"[ \" + s + \" ]\";\n"
+        "    }\n"
+        // a tuple whose keys are 0, 1, ... is an array literal of mixed elements (`[{ v: 1 }, \"s\"]`)
+        "    if (typeof a == 'tuple' || typeof a == 'object') {\n"
+        "        let count = 0;\n"
+        "        let isArray = typeof a == 'tuple';\n"
+        "        for (const k in b) { if (k != \"\" + count) isArray = false; count++; }\n"
+        "        if (!inspect && !isArray) return \"[object Object]\";\n"
+        "        let s = \"\";\n"
+        "        let i = 0;\n"
+        "        for (const k in b) {\n"
+        "            const v = b[k];\n"
+        "            if (i > 0) s += inspect ? \", \" : \",\";\n"
+        "            i++;\n"
+        "            if (isArray) {\n"
+        "                if (inspect || !(typeof v == 'undefined' || typeof v == 'null')) s += __any_string(v, inspect, true);\n"
+        "                continue;\n"
+        "            }\n"
+        "            s += k + \": \" + (typeof v == 'function' ? \"[Function: \" + k + \"]\" : __any_string(v, true, true));\n"
+        "        }\n"
+        "        if (isArray) return inspect ? (count == 0 ? \"[]\" : \"[ \" + s + \" ]\") : s;\n"
+        "        return count == 0 ? \"{}\" : \"{ \" + s + \" }\";\n"
+        "    }\n"
+        "    if (typeof a == 'class' || typeof a == 'interface') {\n"
+        "        if (\"toString\" in b) { const text = b.toString(); if (typeof text == 'string') return text; }\n"
+        "        return \"[object Object]\";\n"
+        "    }\n"
+        "    if (typeof a == 'function') return inspect ? \"[Function (anonymous)]\" : \"function\";\n"
+        "    return \"[object Object]\";\n"
+        "}\n";
+
+    ValueOrLogicalResult MLIRGenImpl::callAnyStringHelper(mlir::Location location, mlir::Value value, bool inspect,
+        bool nested, const GenContext &genContext)
+    {
+        auto boolValue = [&](bool flag) -> mlir::Value {
+            return builder.create<mlir_ts::ConstantOp>(location, getBooleanType(), builder.getBoolAttr(flag));
+        };
+
+        return callInspectHelper(location, "any_string", ANY_STRING_HELPER_SOURCE,
+                                 {value, boolValue(inspect), boolValue(nested)}, genContext);
+    }
+
+    // A value made a string as console.log prints it (Node's util.inspect, on one line): an array is
+    // `[ 1, 'a' ]`, an object literal `{ a: 1 }`, -0 is "-0". `nested`: the value is inside an array or
+    // an object, where a string is printed in quotes. What has no form of its own is made a string as
+    // String() makes it.
+    ValueOrLogicalResult MLIRGenImpl::mlirGenInspectString(mlir::Location location, mlir::Value value, bool nested,
+        const GenContext &genContext)
+    {
+        auto stringType = getStringType();
+        auto type = value.getType();
+        auto plainType = mth.stripLiteralType(type);
+
+        if (isa<mlir_ts::StringType>(plainType))
         {
-            strs.push_back(spaceValue);
+            if (!isa<mlir_ts::StringType>(type))
+            {
+                CAST(value, location, stringType, value, genContext);
+            }
+
+            if (!nested)
+            {
+                return V(value);
+            }
+
+            auto quote = builder.create<mlir_ts::ConstantOp>(location, stringType, getStringAttr("'"));
+            return concatStrings(location, {quote, value, quote});
         }
 
-        strs.push_back(endValue);
-
-        if (strs.size() <= 0)
+        if (isa<mlir_ts::NumberType>(plainType))
         {
-            return V(builder.create<mlir_ts::ConstantOp>(location, stringType, getStringAttr("")));
+            if (!isa<mlir_ts::NumberType>(type))
+            {
+                CAST(value, location, plainType, value, genContext);
+            }
+
+            return callInspectHelper(location, "inspect_number",
+                "function __inspect_number<T>(n: T): string { return n == 0 && 1 / n < 0 ? \"-0\" : \"\" + n; }",
+                value, genContext);
         }
 
-        auto concatValues =
-            builder.create<mlir_ts::StringConcatOp>(location, stringType, mlir::ArrayRef<mlir::Value>{strs});
+        if (auto constArrayType = dyn_cast<mlir_ts::ConstArrayType>(type))
+        {
+            CAST(value, location, getArrayType(constArrayType.getElementType()), value, genContext);
+            type = value.getType();
+        }
 
-        // `<string>{ a: 1 }` builds a new string, owned as a template's is: unmarked, passed
-        // straight to a call it reached the callee with no reference behind it (TSLANG 27)
-        markFreshBlockOwned(location, concatValues);
+        if (isa<mlir_ts::ArrayType>(type))
+        {
+            return callInspectHelper(location, "inspect_array",
+                "function __inspect_array<T>(a: T[]): string {\n"
+                "    if (a.length == 0) return \"[]\";\n"
+                "    let s = \"[ \";\n"
+                "    for (let i = 0; i < a.length; i++) {\n"
+                "        if (i > 0) s += \", \";\n"
+                "        s += __inspect(a[i]);\n"
+                "    }\n"
+                "    return s + \" ]\";\n"
+                "}\n",
+                value, genContext);
+        }
 
-        return V(concatValues);
-    }       
+        // an object literal is printed as its fields, a toString among them or not, as Node prints one
+        if (auto constTupleType = dyn_cast<mlir_ts::ConstTupleType>(type))
+        {
+            return castTupleToString(location, value, mth.convertConstTupleTypeToTupleType(constTupleType),
+                                     constTupleType.getFields(), true, genContext);
+        }
+
+        if (auto tupleType = dyn_cast<mlir_ts::TupleType>(type))
+        {
+            return castTupleToString(location, value, tupleType, tupleType.getFields(), true, genContext);
+        }
+
+        // an object literal with a method in it (`{ a: 1, f() {} }`): its fields read through it
+        if (auto objectType = dyn_cast<mlir_ts::ObjectType>(type))
+        {
+            if (auto storageTupleType = dyn_cast<mlir_ts::TupleType>(objectType.getStorageType()))
+            {
+                SmallVector<std::pair<mlir::Attribute, mlir::Value>> fieldValues;
+                for (auto &field : storageTupleType.getFields())
+                {
+                    auto name = dyn_cast_or_null<mlir::StringAttr>(field.id);
+                    if (!name)
+                    {
+                        continue;
+                    }
+
+                    // a method is printed by its name only (fieldsToString): not read (bound) for nothing
+                    if (mth.isAnyFunctionType(field.type))
+                    {
+                        fieldValues.push_back({field.id, builder.create<mlir_ts::UndefOp>(location, field.type)});
+                        continue;
+                    }
+
+                    auto fieldValue = mlirGenPropertyAccessExpression(location, value, name.getValue(), genContext);
+                    EXIT_IF_FAILED_OR_NO_VALUE(fieldValue)
+                    fieldValues.push_back({field.id, V(fieldValue)});
+                }
+
+                return fieldsToString(location, fieldValues, genContext);
+            }
+        }
+
+        if (auto interfaceType = dyn_cast<mlir_ts::InterfaceType>(type))
+        {
+            return castInterfaceToString(location, value, interfaceType, true, genContext);
+        }
+
+        // what an `any` holds is known at run time: the helper reads its `typeof` (not under -mm=own: above)
+        if (isa<mlir_ts::AnyType>(type) && compileOptions.memoryModel != MemoryModelOwn)
+        {
+            return callAnyStringHelper(location, value, true, nested, genContext);
+        }
+
+        if (mth.isAnyFunctionType(type))
+        {
+            std::string name;
+            if (auto symbolRefOp = value.getDefiningOp<mlir_ts::SymbolRefOp>())
+            {
+                name = symbolRefOp.getIdentifier().str();
+            }
+
+            return V(builder.create<mlir_ts::ConstantOp>(location, stringType,
+                getStringAttr(name.empty() ? "[Function (anonymous)]" : "[Function: " + name + "]")));
+        }
+
+        return cast(location, stringType, value, genContext);
+    }
 
     // An interface printed: its `toString` when it has one, as a class's is; else its fields, read
     // through it, as an object literal's are (`{ n: 3 }`), those of the interfaces it extends first;
     // and null as "null". An interface whose fields hold its own type again is printed `[Object]`
     // there: the text is made inline, and the type nests without end.
     ValueOrLogicalResult MLIRGenImpl::castInterfaceToString(mlir::Location location, mlir::Value value,
-        mlir_ts::InterfaceType interfaceType, const GenContext &genContext)
+        mlir_ts::InterfaceType interfaceType, bool inspect, const GenContext &genContext)
     {
         auto stringType = getStringType();
         auto interfaceInfo = getInterfaceInfoByFullName(interfaceType.getName().getValue());
@@ -973,6 +1172,7 @@ namespace mlirgen
         {
             return mlir::failure();
         }
+
 
         if (llvm::is_contained(interfacesBeingPrinted, interfaceType))
         {
@@ -1002,6 +1202,11 @@ namespace mlirgen
             {
                 CAST(text, location, stringType, text, genContext);
             }
+        }
+        else if (!inspect)
+        {
+            // String() of an object with no toString: "[object Object]", as JavaScript's (console.log prints its fields)
+            text = builder.create<mlir_ts::ConstantOp>(location, stringType, getStringAttr("[object Object]"));
         }
         else
         {
@@ -1944,6 +2149,13 @@ namespace mlirgen
     {
         if (auto stringType = dyn_cast<mlir_ts::StringType>(type))
         {
+            // what an `any` holds, by its `typeof` (ANY_STRING_HELPER_SOURCE). Not under -mm=own, which reads no
+            // `any` by key (mlirGenAnyKey): there it is unboxed as before, and an object in it is an error at run time
+            if (isa<mlir_ts::AnyType>(valueType) && compileOptions.memoryModel != MemoryModelOwn)
+            {
+                return callAnyStringHelper(location, value, false, false, genContext);
+            }
+
             if (auto classType = dyn_cast<mlir_ts::ClassType>(valueType))
             {
                 // the class itself (`f += ""` of a `class f {}`): it has no instance to call a method of (the error
@@ -1966,12 +2178,14 @@ namespace mlirgen
 
             if (auto interfaceType = dyn_cast<mlir_ts::InterfaceType>(valueType))
             {
-                return castInterfaceToString(location, value, interfaceType, genContext);
+                return castInterfaceToString(location, value, interfaceType, false, genContext);
             }
 
-            if (auto arrayType = dyn_cast<mlir_ts::ConstArrayType>(valueType))
+            // `String([1, 2])` is "1,2": the array's toString, as a run-time array's
+            if (auto constArrayType = dyn_cast<mlir_ts::ConstArrayType>(valueType))
             {
-                return castConstArrayToString(location, value, genContext);
+                CAST_A(arrayValue, location, getArrayType(constArrayType.getElementType()), value, genContext);
+                return cast(location, stringType, arrayValue, genContext);
             }
             else if (auto arrayType = dyn_cast<mlir_ts::ArrayType>(valueType))
             {
@@ -1982,6 +2196,29 @@ namespace mlirgen
                 {
                     return mlirGenCallThisMethod(location, value, TO_STRING, undefined, undefined, genContext);
                 }
+
+                // no default library: the elements joined by ",", as Array.prototype.toString does
+                return callInspectHelper(location, "array_join",
+                    "function __array_join<T>(a: T[]): string {\n"
+                    "    let s = \"\";\n"
+                    "    for (let i = 0; i < a.length; i++) {\n"
+                    "        if (i > 0) s += \",\";\n"
+                    "        s += a[i];\n"
+                    "    }\n"
+                    "    return s;\n"
+                    "}\n",
+                    value, genContext);
+            }
+
+            if (auto objectType = dyn_cast<mlir_ts::ObjectType>(valueType);
+                objectType && isa<mlir_ts::TupleType>(objectType.getStorageType()))
+            {
+                if (evaluateProperty(location, value, TO_STRING, genContext))
+                {
+                    return mlirGenCallThisMethod(location, value, TO_STRING, undefined, undefined, genContext);
+                }
+
+                return V(builder.create<mlir_ts::ConstantOp>(location, stringType, getStringAttr("[object Object]")));
             }
 
             if (auto srcConstTupleType = dyn_cast<mlir_ts::ConstTupleType>(valueType))
@@ -1992,7 +2229,7 @@ namespace mlirgen
                 }
 
                 return castTupleToString(location, value, mth.convertConstTupleTypeToTupleType(srcConstTupleType),
-                    srcConstTupleType.getFields(), genContext);
+                    srcConstTupleType.getFields(), false, genContext);
             }
             else if (auto srcTupleType = dyn_cast<mlir_ts::TupleType>(valueType))
             {
@@ -2001,7 +2238,7 @@ namespace mlirgen
                     return mlirGenCallThisMethod(location, value, TO_STRING, undefined, undefined, genContext);
                 }
 
-                return castTupleToString(location, value, srcTupleType, srcTupleType.getFields(), genContext);
+                return castTupleToString(location, value, srcTupleType, srcTupleType.getFields(), false, genContext);
             }
         }
 

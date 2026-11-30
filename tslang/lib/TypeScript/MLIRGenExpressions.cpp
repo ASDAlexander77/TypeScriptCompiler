@@ -2680,6 +2680,23 @@ namespace mlirgen
 
         auto callExpr = callExpression->expression.as<Expression>();
 
+        // `.inspect(x)`, in the helpers mlirGenInspectString makes (`__inspect` there): x as console.log prints
+        // it inside an array or an object
+        if (callExpr == SyntaxKind::Identifier && callExpression->arguments.size() == 1
+            && MLIRHelper::getName(callExpr.as<Identifier>()) == ".inspect")
+        {
+            auto result = mlirGen(callExpression->arguments.front(), genContext);
+            EXIT_IF_FAILED_OR_NO_VALUE(result)
+            return mlirGenInspectString(location, V(result), true, genContext);
+        }
+
+        // `console.log(x)`: its arguments are printed as Node prints them (`[ 1, 'a' ]`), not as String() makes them
+        auto isConsoleOutput = callExpr == SyntaxKind::PropertyAccessExpression
+            && callExpr.as<PropertyAccessExpression>()->expression == SyntaxKind::Identifier
+            && MLIRHelper::getName(callExpr.as<PropertyAccessExpression>()->expression.as<Identifier>()) == "console"
+            && llvm::is_contained({"log", "info", "warn", "error", "debug", "trace"},
+                                  MLIRHelper::getName(callExpr.as<PropertyAccessExpression>()->name));
+
         // `f!(x)`: f read out checked, a TypeError where it is missing (CalleeNonNull, TSLANG 187)
         if (callExpr == SyntaxKind::NonNullExpression)
         {
@@ -3194,7 +3211,9 @@ namespace mlirgen
             }
         }
 
-        if (mlir::failed(mlirGenOperands(callExpression->arguments, operands, operandsFuncType, genContext, offsetArgs,
+        GenContext operandsGenContext(genContext);
+        operandsGenContext.inspectArguments = isConsoleOutput;
+        if (mlir::failed(mlirGenOperands(callExpression->arguments, operands, operandsFuncType, operandsGenContext, offsetArgs,
                                          noReceiverTypesForGenericCall, argumentReceivers)))
         {
             return mlir::failure();

@@ -39,15 +39,16 @@ function main() {
         assert(kept == "Keep " + i + ": " + NAMES[i % 4], "the function kept its template argument");
         assert(again.length == 10 + NAMES[(i + 2) % 4].length, "the template after it");
 
-        // an object or a literal array printed into a string is a new string too
-        keep(<string>{ a: i });
+        // a tuple or a literal array made a string is a new string too (its elements joined by ",": an
+        // object's is the constant "[object Object]")
+        keep(<string>[i, "a"]);
         const third = `ZZZZZZZZ: ${NAMES[(i + 3) % 4]}`;
-        assert(kept == "{ a: " + i + " }", "the function kept an object printed into a string");
-        assert(third.length == 10 + NAMES[(i + 3) % 4].length, "the template after the object");
+        assert(kept == i + ",a", "the function kept a tuple made a string");
+        assert(third.length == 10 + NAMES[(i + 3) % 4].length, "the template after the tuple");
 
         hud.show(<string>[1, 2]);
         const fourth = `WWWWWWWW: ${NAMES[i % 4]}`;
-        assert(hud.message == "[ 1, 2 ]", "the method kept a literal array printed into a string");
+        assert(hud.message == "1,2", "the method kept a literal array made a string");
         assert(fourth.length == 10 + NAMES[i % 4].length, "the template after the array");
     }
 

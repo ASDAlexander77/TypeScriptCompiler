@@ -331,6 +331,10 @@ struct GenContext
     ArrayRef<mlir::Value> callOperands;
     int *state = nullptr;
     bool disableSpreadParams = false;
+    // the rest arguments being made are console.log's (log, info, warn, error, debug, trace): each is made a
+    // string in the form console.log prints (`[ 1, 'a' ]`, `{ a: 1 }`: mlirGenInspectString), not String()'s.
+    // Only for the arguments themselves: what they are made of is generated without it.
+    bool inspectArguments = false;
     const GenContext* parentBlockContext = nullptr;
     const GenContext* rootContext = nullptr;
     // Set by a loop on the context it hands its body, and inherited by every context copied

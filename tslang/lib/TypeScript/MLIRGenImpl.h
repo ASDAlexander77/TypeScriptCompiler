@@ -12166,6 +12166,31 @@ class MLIRGenImpl
             return mlir::success();
         }
 
+        // `+` and `==` ask an object's [Symbol.toPrimitive] with the hint "default", as JavaScript's do (`o + ""`
+        // passed "string"); what it gives is then made the other operand's type. The other operators cast the
+        // object, which asks with the type's hint ("number").
+        auto defaultHint = opCode == SyntaxKind::PlusToken || opCode == SyntaxKind::EqualsEqualsToken
+            || opCode == SyntaxKind::ExclamationEqualsToken;
+        auto toPrimitive = [&](mlir::Value &operand, mlir::Type type) -> mlir::LogicalResult {
+            if (defaultHint)
+            {
+                NodeFactory nf(NodeFactoryFlags::None);
+                auto callResult = mlirGenCallThisMethod(location, operand, SYMBOL_TO_PRIMITIVE, undefined,
+                                                        {nf.createStringLiteral(S("default"))}, genContext);
+                EXIT_IF_FAILED_OR_NO_VALUE(callResult)
+                operand = V(callResult);
+            }
+
+            if (operand.getType() != type)
+            {
+                auto castValue = cast(location, type, operand, genContext);
+                EXIT_IF_FAILED_OR_NO_VALUE(castValue)
+                operand = V(castValue);
+            }
+
+            return mlir::success();
+        };
+
         if (MLIRTypeCore::canHaveToPrimitiveMethod(leftExpressionValue.getType())
             && evaluateProperty(location, leftExpressionValue, SYMBOL_TO_PRIMITIVE, genContext)
             && !isa<mlir_ts::UndefinedType>(rightExpressionValue.getType())
@@ -12174,7 +12199,10 @@ class MLIRGenImpl
             auto type = isa<mlir_ts::StringType>(rightExpressionValue.getType()) 
                 ? static_cast<mlir::Type>(getStringType()) 
                 : static_cast<mlir::Type>(getNumberType());
-            CAST(leftExpressionValue, location, type, leftExpressionValue, genContext);
+            if (mlir::failed(toPrimitive(leftExpressionValue, type)))
+            {
+                return mlir::failure();
+            }
         }
 
         if (MLIRTypeCore::canHaveToPrimitiveMethod(rightExpressionValue.getType())
@@ -12185,7 +12213,10 @@ class MLIRGenImpl
             auto type = isa<mlir_ts::StringType>(leftExpressionValue.getType()) 
                 ? static_cast<mlir::Type>(getStringType()) 
                 : static_cast<mlir::Type>(getNumberType());
-            CAST(rightExpressionValue, location, type, rightExpressionValue, genContext);
+            if (mlir::failed(toPrimitive(rightExpressionValue, type)))
+            {
+                return mlir::failure();
+            }
         }
 
         // A bigint is a 64-bit integer, and so is what `/`, `%`, a shift or a bitwise operator makes of
@@ -16794,6 +16825,7 @@ class MLIRGenImpl
 
         GenContext noReceiverGenContext(genContext);
         noReceiverGenContext.clearReceiverTypes();
+        noReceiverGenContext.inspectArguments = false;
         recevierContext.setReceiverTo(noReceiverGenContext);
 
         auto result = mlirGen(item, noReceiverGenContext);
@@ -16839,6 +16871,17 @@ class MLIRGenImpl
         }
         else
         {
+            // an argument of console.log: printed as console.log prints it (`[ 1, 2 ]`), not as String() makes it
+            if (genContext.inspectArguments && !isa<mlir_ts::StringType>(type))
+            {
+                GenContext plainGenContext(genContext);
+                plainGenContext.inspectArguments = false;
+                auto inspected = mlirGenInspectString(location, itemValue, false, plainGenContext);
+                EXIT_IF_FAILED_OR_NO_VALUE(inspected)
+                itemValue = V(inspected);
+                type = itemValue.getType();
+            }
+
             if (auto castType = recevierContext.isCastNeeded(type))
             {
                 CAST(itemValue, location, castType, itemValue, genContext);
@@ -21293,17 +21336,25 @@ class MLIRGenImpl
         ::llvm::ArrayRef<::mlir::typescript::FieldInfo> fields, 
         mlir_ts::ClassType classType, const GenContext &genContext, bool errorAsWarning = false);
 
-    // TODO: finish it
-    ValueOrLogicalResult castConstArrayToString(mlir::Location location, mlir::Value value, const GenContext &genContext);
-
     ValueOrLogicalResult castTupleToString(mlir::Location location, mlir::Value value, mlir_ts::TupleType tupleType,
-        ::llvm::ArrayRef<::mlir::typescript::FieldInfo> fields, const GenContext &genContext);
+        ::llvm::ArrayRef<::mlir::typescript::FieldInfo> fields, bool inspect, const GenContext &genContext);
 
     ValueOrLogicalResult fieldsToString(mlir::Location location,
         ::llvm::ArrayRef<std::pair<mlir::Attribute, mlir::Value>> fieldValues, const GenContext &genContext);
 
     ValueOrLogicalResult castInterfaceToString(mlir::Location location, mlir::Value value,
-        mlir_ts::InterfaceType interfaceType, const GenContext &genContext);
+        mlir_ts::InterfaceType interfaceType, bool inspect, const GenContext &genContext);
+
+    ValueOrLogicalResult mlirGenInspectString(mlir::Location location, mlir::Value value, bool nested,
+        const GenContext &genContext);
+
+    ValueOrLogicalResult callInspectHelper(mlir::Location location, StringRef helperName, StringRef source,
+        ArrayRef<mlir::Value> values, const GenContext &genContext);
+
+    ValueOrLogicalResult callAnyStringHelper(mlir::Location location, mlir::Value value, bool inspect, bool nested,
+        const GenContext &genContext);
+
+    ValueOrLogicalResult concatStrings(mlir::Location location, ArrayRef<mlir::Value> parts);
 
     ValueOrLogicalResult generatingStaticNewCtorForClass(mlir::Location location, ClassInfo::TypePtr classInfo, int posIndex, mlir::Type fieldType, const GenContext &genContext);
 
