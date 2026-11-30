@@ -788,6 +788,12 @@ tslang_add_test(NAME test-jit-00-generic-self-nesting-members COMMAND test-runne
 tslang_add_test(NAME test-compile-rc-00-generic-self-nesting-members COMMAND test-runner -mm=rc "${PROJECT_SOURCE_DIR}/test/tester/tests/00generic_self_nesting_members.ts")
 tslang_add_test(NAME test-compile-own-00-generic-self-nesting-members COMMAND test-runner -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00generic_self_nesting_members.ts")
 tslang_add_test(NAME test-compile-none-00-generic-self-nesting-members COMMAND test-runner -mm=none "${PROJECT_SOURCE_DIR}/test/tester/tests/00generic_self_nesting_members.ts")
+# ...and a generic interface's (I<T[]>, Foo<Foo<T>>): TS2589 before
+tslang_add_test(NAME test-compile-00-generic-interface-self-nesting COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00generic_interface_self_nesting.ts")
+tslang_add_test(NAME test-jit-00-generic-interface-self-nesting COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00generic_interface_self_nesting.ts")
+tslang_add_test(NAME test-compile-rc-00-generic-interface-self-nesting COMMAND test-runner -mm=rc "${PROJECT_SOURCE_DIR}/test/tester/tests/00generic_interface_self_nesting.ts")
+tslang_add_test(NAME test-compile-own-00-generic-interface-self-nesting COMMAND test-runner -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00generic_interface_self_nesting.ts")
+tslang_add_test(NAME test-compile-none-00-generic-interface-self-nesting COMMAND test-runner -mm=none "${PROJECT_SOURCE_DIR}/test/tester/tests/00generic_interface_self_nesting.ts")
 tslang_add_test(NAME test-compile-00-object-literal-contextual-lambda COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00object_literal_contextual_lambda.ts")
 tslang_add_test(NAME test-compile-own-00-object-literal-contextual-lambda COMMAND test-runner -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00object_literal_contextual_lambda.ts")
 tslang_add_test(NAME test-compile-00-interface-field-getter-owned COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00interface_field_getter_owned.ts")
@@ -5199,12 +5205,8 @@ set(crash_error_cases
     "never_variable_no_initializer.ts|never_variable_no_initializer\\.ts:2:9: error: variable 'x' can't be 'never' type without an initializer"
     "never_property_access.ts|never_property_access\\.ts:5:12: error: Can't resolve property 'n' of type never"
     "never_call.ts|never_call\\.ts:5:5: error: not a function to call"
-    # a generic that expands forever is TS2589: `I<T>` with a field `I<T[]>` (past the depth limit), and
-    # `Foo<T>` with a field `Foo<Foo<T>>`, whose name doubled at each level and took the time instead. The error
-    # was dropped with the pass that made it, and the program compiled with the field cut off.
-    "infinite_generic_expansion.ts|infinite_generic_expansion\\.ts:2:8: error: Type instantiation is excessively deep and possibly infinite"
-    "nested_self_instantiation.ts|nested_self_instantiation\\.ts:3:8: error: Type instantiation is excessively deep and possibly infinite"
-    # a generic class's field or signature naming a deeper instantiation of itself compiles (made when used); a method
+    # a generic class's or interface's field or signature naming a deeper instantiation of itself compiles (made when
+    # used: 00generic_self_nesting_members, 00generic_interface_self_nesting); a method
     # body that makes it makes the next one in its own body, and so on: that stays TS2589
     "nested_self_instantiation_body.ts|nested_self_instantiation_body\\.ts:5:36: error: Type instantiation is excessively deep and possibly infinite"
     # an `any` cast to an object type of 676 x 676 fields: its name went into the check made for the cast. Since TSLANG

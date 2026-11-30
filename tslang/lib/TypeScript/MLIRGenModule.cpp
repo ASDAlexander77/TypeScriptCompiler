@@ -1255,6 +1255,9 @@ namespace mlirgen
         auto savedDeferredClassSpecializations = deferredClassSpecializations;
         auto restoreDeferredClassSpecializations = llvm::make_scope_exit(
             [&]() { deferredClassSpecializations = std::move(savedDeferredClassSpecializations); });
+        auto savedDeferredInterfaceSpecializations = deferredInterfaceSpecializations;
+        auto restoreDeferredInterfaceSpecializations = llvm::make_scope_exit(
+            [&]() { deferredInterfaceSpecializations = std::move(savedDeferredInterfaceSpecializations); });
         llvm::ScopedHashTableScope<StringRef, GenericClassInfo::TypePtr> fullNameGenericClassesMapScope(
             fullNameGenericClassesMap);
         llvm::ScopedHashTableScope<StringRef, InterfaceInfo::TypePtr> fullNameInterfacesMapScope(fullNameInterfacesMap);

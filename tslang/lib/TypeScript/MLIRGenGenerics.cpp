@@ -2266,6 +2266,106 @@ namespace mlirgen
         return classInfo;
     }
 
+    // See DeferredInterfaceSpecialization: the type alone of an instantiation asked for while its generic is being
+    // instantiated, or null when it is made in full now.
+    mlir_ts::InterfaceType MLIRGenImpl::deferInterfaceSpecialization(mlir::Location location,
+                                                                     GenericInterfaceInfo::TypePtr genericInterfaceInfo,
+                                                                     const GenContext &genericTypeGenContext)
+    {
+        if (!llvm::is_contained(interfaceInstantiationsInProgress, genericInterfaceInfo.get()))
+        {
+            return mlir_ts::InterfaceType();
+        }
+
+        // (one whose arguments are still generic is made as before: nothing of it is generated)
+        for (auto &typeParamWithArg : genericTypeGenContext.typeParamsWithArgs)
+        {
+            auto type = std::get<1>(typeParamWithArg.getValue());
+            if (!type || mth.isGenericType(type))
+            {
+                return mlir_ts::InterfaceType();
+            }
+        }
+
+        auto name = getSpecializedInterfaceName(genericInterfaceInfo, genericTypeGenContext);
+        if (fullNameInterfacesMap.lookup(name))
+        {
+            return mlir_ts::InterfaceType();
+        }
+
+        auto namePtr = StringRef(name).copy(stringAllocator);
+        deferredInterfaceSpecializations.insert_or_assign(
+            namePtr, DeferredInterfaceSpecialization{genericInterfaceInfo, genericTypeGenContext.typeParamsWithArgs,
+                                                     location, theModule.getOperation()});
+
+        LLVM_DEBUG(llvm::dbgs() << "\n!! deferred specialized interface: " << namePtr << "\n";);
+
+        return getInterfaceType(namePtr);
+    }
+
+    InterfaceInfo::TypePtr MLIRGenImpl::realizeDeferredInterfaceSpecialization(StringRef fullName)
+    {
+        auto found = deferredInterfaceSpecializations.find(fullName);
+        if (found == deferredInterfaceSpecializations.end())
+        {
+            return InterfaceInfo::TypePtr();
+        }
+
+        auto deferred = found->second;
+        deferredInterfaceSpecializations.erase(found);
+        auto genericInterfaceInfo = deferred.genericInterfaceInfo;
+        // (of a module that is gone: a discovery pass's; or of a generic one of which failed already)
+        if (deferred.module != theModule.getOperation() || failedGenericInterfaces.contains(genericInterfaceInfo->fullName))
+        {
+            return InterfaceInfo::TypePtr();
+        }
+
+        if (nestedInterfaceRealizations >= MaxNestedClassRealizations || instantiationTooDeep(deferred.location))
+        {
+            failedGenericInterfaces.insert(genericInterfaceInfo->fullName);
+            if (nestedInterfaceRealizations >= MaxNestedClassRealizations)
+            {
+                reportExcessiveInstantiation(deferred.location);
+            }
+
+            return InterfaceInfo::TypePtr();
+        }
+
+        LLVM_DEBUG(llvm::dbgs() << "\n!! realize deferred specialized interface: " << fullName << "\n";);
+
+        MLIRValueGuard<int> instantiationDepthGuard(instantiationDepth, instantiationDepth + 1);
+        MLIRValueGuard<int> nestedGuard(nestedInterfaceRealizations, nestedInterfaceRealizations + 1);
+        MLIRNamespaceGuard ng(currentNamespace);
+        currentNamespace = genericInterfaceInfo->elementNamespace;
+        SourceFileScope sourceFileScope(*this, genericInterfaceInfo->sourceFile, genericInterfaceInfo->fileName);
+        mlir::OpBuilder::InsertionGuard insertionGuard(builder);
+
+        GenContext genericTypeGenContext{};
+        genericTypeGenContext.typeParamsWithArgs = deferred.typeParamsWithArgs;
+        shadowTypeParameterAliases(genericInterfaceInfo->typeParams, genericTypeGenContext);
+        auto result = instantiateInterfaceDeclaration(genericInterfaceInfo, genericTypeGenContext);
+        auto interfaceInfo = fullNameInterfacesMap.lookup(fullName);
+        if (mlir::failed(result) || !interfaceInfo)
+        {
+            failedGenericInterfaces.insert(genericInterfaceInfo->fullName);
+            return InterfaceInfo::TypePtr();
+        }
+
+        interfaceInfo->originInterfaceType = genericInterfaceInfo->interfaceType;
+        return interfaceInfo;
+    }
+
+    // An instantiation of a generic interface, its type arguments given (genericTypeGenContext.typeParamsWithArgs)
+    mlir::LogicalResult MLIRGenImpl::instantiateInterfaceDeclaration(GenericInterfaceInfo::TypePtr genericInterfaceInfo,
+                                                                     const GenContext &genericTypeGenContext)
+    {
+        auto ownLayout = suspendValueLayoutFrames();
+        interfaceInstantiationsInProgress.push_back(genericInterfaceInfo.get());
+        auto result = mlirGen(genericInterfaceInfo->interfaceDeclaration, genericTypeGenContext);
+        interfaceInstantiationsInProgress.pop_back();
+        return result;
+    }
+
     // `new Set([2, 4, 6, 8])`: a generic class written without type arguments takes them from its
     // constructor's arguments, as a generic function's call does (`first([2, 4])` is first<si32>).
     // Nothing did: the class fell back to its defaults (`Set<V = any>` made Set<any>) or, with none,
@@ -2544,13 +2644,14 @@ namespace mlirgen
                        << " name: " << typeAlias.getKey() << " type: " << typeAlias.getValue();
                        llvm::dbgs() << "\n";);
 
-            // create new instance of interface with TypeArguments
-            auto ownLayout = suspendValueLayoutFrames();
-            if (mlir::failed(mlirGen(genericInterfaceInfo->interfaceDeclaration, genericTypeGenContext)))
+            if (auto deferredType = deferInterfaceSpecialization(location, genericInterfaceInfo, genericTypeGenContext))
             {
-                // return mlir::Type();
-                // type can't be resolved, so return generic base type
-                //return {mlir::success(), genericInterfaceInfo->interfaceType};
+                return {mlir::success(), deferredType};
+            }
+
+            // create new instance of interface with TypeArguments
+            if (mlir::failed(instantiateInterfaceDeclaration(genericInterfaceInfo, genericTypeGenContext)))
+            {
                 return {mlir::failure(), mlir::Type()};
             }
 
