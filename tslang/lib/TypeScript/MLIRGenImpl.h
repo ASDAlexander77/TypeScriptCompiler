@@ -2039,6 +2039,10 @@ class MLIRGenImpl
 
     ValueOrLogicalResult mlirGen(Expression expressionAST, const GenContext &genContext);
 
+    // JSX (.tsx): an element, a self-closing element or a fragment is a call of the JSX factory (MLIRGenJsx.cpp)
+    ValueOrLogicalResult mlirGenJsx(Expression jsxAST, const GenContext &genContext);
+    Expression lowerJsx(Node jsxNode, const GenContext &genContext, bool &failed);
+
     // inferType helpers; return true when the template kind matched and inference was handled
 
     bool tryInferNamedGeneric(mlir::Location location, mlir::Type templateType, mlir::Type concreteType,
@@ -24311,6 +24315,11 @@ class MLIRGenImpl
     // helper to get line number
     Parser parser;
     ts::SourceFile sourceFile;
+
+    // a JSX node's call of the factory, made once: every pass (discovery, dummy runs, the real one) generates
+    // the same nodes, and the JSX node is held beside it so that its address is not reused for another while
+    // it is a key (made anew each time, a cache keyed by a node's address could match a freed one)
+    std::map<void *, std::pair<Node, Expression>> jsxLowered;
 
     // `Class.method` names of the source file whose class has a namespace of its name with a function of the
     // method's name (getNameOfFunction), found once

@@ -25,6 +25,7 @@ add_mlir_dialect_library(MLIRTypeScript
     MLIRGenFunctions.cpp
     MLIRGenGenerics.cpp
     MLIRGenInterfaces.cpp
+    MLIRGenJsx.cpp
     MLIRGenMemberTable.cpp
     MLIRGenModule.cpp
     MLIRGenStatements.cpp
