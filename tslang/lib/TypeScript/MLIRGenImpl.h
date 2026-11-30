@@ -22982,7 +22982,14 @@ class MLIRGenImpl
 
     auto getInterfaceInfoByFullName(StringRef fullName) -> InterfaceInfo::TypePtr
     {
-        return fullNameInterfacesMap.lookup(fullName);
+        auto interfaceInfo = fullNameInterfacesMap.lookup(fullName);
+        if (!interfaceInfo && !deferredInterfaceSpecializations.empty())
+        {
+            // made as its type alone (deferInterfaceSpecialization): made in full when first looked up
+            interfaceInfo = realizeDeferredInterfaceSpecialization(fullName);
+        }
+
+        return interfaceInfo;
     }
 
     auto getGenericInterfaceInfoByFullName(StringRef fullName) -> GenericInterfaceInfo::TypePtr
@@ -24389,6 +24396,30 @@ class MLIRGenImpl
     mlir_ts::ClassType deferClassSpecialization(mlir::Location location, GenericClassInfo::TypePtr genericClassInfo,
                                                 const GenContext &genericTypeGenContext);
     ClassInfo::TypePtr realizeDeferredClassSpecialization(StringRef fullName);
+
+    // The same for a generic interface (`interface I<T> { n: I<T[]> }`, `interface Foo<T> { x: Foo<Foo<T>> }`): an
+    // interface type is its name, and its members are made the first time it is looked up
+    // (getInterfaceInfoByFullName) - a field read, a cast to it. An interface has no bodies, so a use makes one
+    // level only; the nesting limit is there for a chain of uses that never ends all the same.
+    struct DeferredInterfaceSpecialization
+    {
+        GenericInterfaceInfo::TypePtr genericInterfaceInfo;
+        llvm::StringMap<std::pair<TypeParameterDOM::TypePtr, mlir::Type>> typeParamsWithArgs;
+        mlir::Location location;
+        mlir::Operation *module;
+    };
+
+    llvm::StringMap<DeferredInterfaceSpecialization> deferredInterfaceSpecializations;
+    SmallVector<GenericInterfaceInfo *> interfaceInstantiationsInProgress;
+    int nestedInterfaceRealizations = 0;
+    llvm::StringSet<> failedGenericInterfaces;
+
+    mlir_ts::InterfaceType deferInterfaceSpecialization(mlir::Location location,
+                                                        GenericInterfaceInfo::TypePtr genericInterfaceInfo,
+                                                        const GenContext &genericTypeGenContext);
+    InterfaceInfo::TypePtr realizeDeferredInterfaceSpecialization(StringRef fullName);
+    mlir::LogicalResult instantiateInterfaceDeclaration(GenericInterfaceInfo::TypePtr genericInterfaceInfo,
+                                                        const GenContext &genericTypeGenContext);
 
     bool instantiationTooDeep(mlir::Location location)
     {
