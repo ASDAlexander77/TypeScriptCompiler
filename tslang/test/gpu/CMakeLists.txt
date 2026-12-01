@@ -27,6 +27,12 @@ if ("NVPTX" IN_LIST LLVM_TARGETS_TO_BUILD)
     set_tests_properties(test-gpu-compile-float PROPERTIES PASS_REGULAR_EXPRESSION "\\.param \\.f32 __gpu_k_param_2"
                                                            FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}|\\.f64"
                                                            TIMEOUT 120)
+    # gpuReduce of a number and of an int, and a kernel gpuLaunch and gpuReduce both run: an entry for each
+    add_test(NAME test-gpu-compile-reduce-both
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib --gpu-arch=sm_75 "${gpu_compile_dir}/reduce_both.ts" -o -)
+    set_tests_properties(test-gpu-compile-reduce-both PROPERTIES
+                         PASS_REGULAR_EXPRESSION "\\.entry __gpu_counts\\(.*\\.entry __gpu_reduce_counts\\(|\\.entry __gpu_reduce_counts\\(.*\\.entry __gpu_counts\\("
+                         FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}" TIMEOUT 120)
 endif()
 
 # Intel: the SPIR-V image is in the table; and, where spirv-val is found (the Vulkan SDK has it), it is valid
@@ -43,6 +49,13 @@ if ("SPIRV" IN_LIST LLVM_TARGETS_TO_BUILD)
                  COMMAND "${TSLANG_SPIRV_VAL}" --target-env opencl2.2 "${CMAKE_CURRENT_BINARY_DIR}/kernel.intel")
         set_tests_properties(test-gpu-spirv-val PROPERTIES FIXTURES_REQUIRED gpu-intel-spirv TIMEOUT 60)
     endif()
+    # an atomic on 16-bit integers has no SPIR-V form every Intel GPU takes (LLVM's backend would stop the
+    # compiler): refused for intel, by name
+    add_test(NAME test-gpu-error-atomics16-intel
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib --gpu-arch=intel "${gpu_compile_dir}/atomics16.ts" -o -)
+    set_tests_properties(test-gpu-error-atomics16-intel PROPERTIES
+                         PASS_REGULAR_EXPRESSION "'k' has an atomic on 16-bit integers, which Intel's GPUs do not all have"
+                         FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed|LLVM ERROR" TIMEOUT 120)
 endif()
 
 # AMD: needs an ld.lld that runs (the Linux package's needs libxml2.so.2, which not every system has), for a GPU's
@@ -177,6 +190,12 @@ if (gpu_any_backend)
              COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/reduce_void.ts" -o -)
     set_tests_properties(test-gpu-error-reduce-void PROPERTIES
                          PASS_REGULAR_EXPRESSION "gpuReduce adds up what its kernel returns: 'k' has to return a number"
+                         FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed" TIMEOUT 120)
+
+    add_test(NAME test-gpu-error-reduce-u8
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/reduce_u8.ts" -o -)
+    set_tests_properties(test-gpu-error-reduce-u8 PROPERTIES
+                         PASS_REGULAR_EXPRESSION "gpuReduce adds up 32- and 64-bit numbers: 'k' returns an integer of 8 bits"
                          FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed" TIMEOUT 120)
 
     add_test(NAME test-gpu-error-batch-own

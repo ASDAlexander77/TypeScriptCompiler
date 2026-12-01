@@ -2385,6 +2385,14 @@ namespace mlirgen
                     << kernelName << "' has to return a number (number, float or an integer)";
                 return mlir::failure();
             }
+
+            // a sum of bytes wraps at 256, and a GPU's atomics on them are not everywhere (Intel's SPIR-V)
+            if (auto integerType = dyn_cast<mlir::IntegerType>(resultType); integerType && integerType.getWidth() < 32)
+            {
+                emitError(location, "gpuReduce adds up 32- and 64-bit numbers: '")
+                    << kernelName << "' returns an integer of " << integerType.getWidth() << " bits (return an int)";
+                return mlir::failure();
+            }
         }
 
         if (operands.size() - 2 != inputs.size() - 1)

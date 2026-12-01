@@ -94,7 +94,8 @@ function stats(i: int, values: number[], sums: number[], histogram: int[]) {
 - An array changed by `Atomics` is copied back after the launch, as any array the kernel writes.
 - Intel: a float `add`, `sub`, `max` or `min` is a compare-and-swap loop, which needs no SPIR-V extension. A
   64-bit atomic (on `number[]` or `s64[]`) needs the GPU to have 64-bit atomics, which OpenCL leaves optional;
-  32-bit ones (`float[]`, `int[]`) run everywhere.
+  32-bit ones (`float[]`, `int[]`) run everywhere. One on 16-bit integers (`u16[]`) is not compiled for Intel
+  at all: with `--gpu-arch=intel` it is an error, and by default Intel is left out with a warning.
 - Every thread adding into one element waits its turn there. On the RTX 5080, a million threads adding into one
   sum take about 1.2 ms (`number` or `float` alike), where a kernel copying the same million numbers takes
   0.03 ms. Many elements (a histogram's bins) contend less; for one sum, `gpuReduce` is the fast way.
@@ -102,8 +103,8 @@ function stats(i: int, values: number[], sums: number[], histogram: int[]) {
 ## Adding up: `gpuReduce`
 
 `gpuReduce(kernel, n, ...args)` returns the sum of `kernel(i, ...args)` for every `i` from `0` to `n - 1`, added
-up on the GPU. The kernel returns the number to add: a `number`, a `float` or an integer, which is also the
-sum's type.
+up on the GPU. The kernel returns the number to add: a `number`, a `float` or a 32- or 64-bit integer, which
+is also the sum's type.
 
 ```ts
 @kernel

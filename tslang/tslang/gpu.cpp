@@ -1107,6 +1107,26 @@ llvm::Expected<std::string> compileForTarget(const llvm::Module &prepared, const
     }
     else if (target.intel())
     {
+        // an 8- or 16-bit atomic (Atomics on a u16[]) needs SPV_INTEL_16bit_atomics, which LLVM's backend stops
+        // the compiler for: refused for Intel's GPUs, by name (left out with a warning if Intel is a default)
+        for (auto &function : *device)
+        {
+            for (auto &instruction : llvm::instructions(function))
+            {
+                llvm::Type *type = nullptr;
+                if (auto rmw = llvm::dyn_cast<llvm::AtomicRMWInst>(&instruction))
+                    type = rmw->getType();
+                else if (auto exchange = llvm::dyn_cast<llvm::AtomicCmpXchgInst>(&instruction))
+                    type = exchange->getCompareOperand()->getType();
+                if (type && type->isIntegerTy() && type->getIntegerBitWidth() < 32)
+                {
+                    return makeError("'" + function.getName() + "' has an atomic on " +
+                                     llvm::Twine(type->getIntegerBitWidth()) +
+                                     "-bit integers, which Intel's GPUs do not all have: use an int[] array");
+                }
+            }
+        }
+
         expandFloatAtomics(*device);
         device = toGenericPointers(*device);
     }
@@ -1565,11 +1585,12 @@ llvm::Error outlineGpuKernels(llvm::Module &module, const std::vector<std::strin
             {
                 // the sums, zeroed, and an array header for them; then n
                 auto sumsType = llvm::ArrayType::get(valueType, reduceSums);
-                sums = entryBuilder.CreateAlloca(sumsType, nullptr, ".gpu.sums");
+                auto sumsAlloca = entryBuilder.CreateAlloca(sumsType, nullptr, ".gpu.sums");
+                sums = sumsAlloca;
                 auto headerType = llvm::StructType::get(context, {ptr, i64, i64});
                 auto header = entryBuilder.CreateAlloca(headerType, nullptr, ".gpu.sums.header");
                 builder.CreateMemSet(sums, builder.getInt8(0), module.getDataLayout().getTypeAllocSize(sumsType),
-                                     llvm::MaybeAlign(8));
+                                     sumsAlloca->getAlign());
                 builder.CreateStore(sums, builder.CreateStructGEP(headerType, header, 0));
                 builder.CreateStore(llvm::ConstantInt::get(i64, reduceSums),
                                     builder.CreateStructGEP(headerType, header, 1));
