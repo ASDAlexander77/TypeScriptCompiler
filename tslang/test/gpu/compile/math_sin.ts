@@ -1,3 +1,8 @@
+// the default library's declaration of Math.sin: the test compiles with --no-default-lib
+declare namespace Math {
+    function sin(x: number): number;
+}
+
 @kernel
 function k(i: int, x: number[], y: number[]) {
     y[i] = Math.sin(x[i]);

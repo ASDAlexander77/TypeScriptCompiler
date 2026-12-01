@@ -97,10 +97,10 @@ if (gpu_any_backend)
         set_tests_properties(test-gpu-read-only-arrays PROPERTIES ENVIRONMENT "TSLANG_LLD=${TSLANG_GPU_LLD}")
     endif()
 
-    # the Math functions a kernel can use (with the default library, which declares them) compile for every GPU,
-    # and one it cannot is refused by name
+    # the Math functions a kernel can use compile for every GPU, and one it cannot is refused by name. The files
+    # declare Math as the default library does, so that they need none (CI's test runs may have none)
     add_test(NAME test-gpu-compile-math
-             COMMAND $<TARGET_FILE:tslang> --emit=llvm "${gpu_compile_dir}/math.ts" -o -)
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/math.ts" -o -)
     set_tests_properties(test-gpu-compile-math PROPERTIES PASS_REGULAR_EXPRESSION "call void @__tslang_gpu_run"
                                                           FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}"
                                                           TIMEOUT 120)
@@ -108,7 +108,7 @@ if (gpu_any_backend)
         set_tests_properties(test-gpu-compile-math PROPERTIES ENVIRONMENT "TSLANG_LLD=${TSLANG_GPU_LLD}")
     endif()
     add_test(NAME test-gpu-error-math-sin
-             COMMAND $<TARGET_FILE:tslang> --emit=llvm "${gpu_compile_dir}/math_sin.ts" -o -)
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/math_sin.ts" -o -)
     set_tests_properties(test-gpu-error-math-sin PROPERTIES
                          PASS_REGULAR_EXPRESSION "a kernel calls 'Math\\.sin' \\(from 'k'\\), which does not run on the GPU"
                          FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed" TIMEOUT 120)
