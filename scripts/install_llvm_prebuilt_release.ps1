@@ -36,4 +36,6 @@ Invoke-Checked "Unpacking the MLIR archive" { & $script:tar -xf $MlirArchive -C 
 foreach ($required in @($mlirConfig, (Join-Path $Prefix "bin\mlir-tblgen.exe"))) {
     if (-not (Test-Path $required)) { throw "MLIR install is missing $required" }
 }
+# AMDGPU and SPIRV, when the archive has them (gpuLaunch on AMD and Intel GPUs)
+Register-GpuTargets $Prefix
 Write-Host "LLVM $Version with MLIR installed in $Prefix"
