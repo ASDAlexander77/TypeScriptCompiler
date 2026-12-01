@@ -1412,6 +1412,12 @@ class CastLogicHelper
                 LLVM_DEBUG(llvm::dbgs() << "\n!! union storage type: " << storageType << "\n";);
                 valueForBoxing = rewriter.create<mlir_ts::GetValueFromUnionOp>(loc, storageType, in);
             }
+            else if (!isa<LLVM::LLVMPointerType>(inLLVMType) && !isa<mlir_ts::ValueType>(baseType))
+            {
+                // ...a union of literals of one type (`c ? 2 : 3`, `2 | 3`) is that type's value, no pointer to test
+                // for null: it boxes under that type's descriptor (it compared an i32 with a null pointer)
+                typeOfValue = toh.typeOfLogic(loc, baseType);
+            }
             else
             {
                 // a union without a tag (`Node | null`, `Shared<T> | null`) is one pointer: set, it
