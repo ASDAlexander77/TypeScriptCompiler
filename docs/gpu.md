@@ -306,7 +306,8 @@ Arithmetic on `number`s brings 64-bit floats back: `Math.sqrt(v) + 1` is a `numb
 
 ## What has been run
 
-The NVIDIA path runs on an RTX 5080, as executables and under the JIT. The AMD and Intel ones are checked as
+The NVIDIA path runs on an RTX 5080, as executables and under the JIT, on Windows and on Linux (Ubuntu under WSL2,
+whose CUDA driver is the Windows one's: every running test below passes there too). The AMD and Intel ones are checked as
 far as their compiled code goes (the AMD code object's kernel table, the SPIR-V by `spirv-val`): neither has
 been run on its GPU yet. The test suite compiles a kernel for every GPU there is a backend for, and checks the
 errors (`tslang/test/gpu`). Running ones, which need a GPU: `tslang/test/gpu/gpu_add_arrays.ts`,
