@@ -444,6 +444,22 @@ std::unique_ptr<mlir::MLIRContext> createMLIRContext()
     LLVMInitialize##T##AsmPrinter();                                                               \
     LLVMInitialize##T##AsmParser();
 
+#ifdef TSLANG_TARGET_AMDGPU
+// declared here: an LLVM whose llvm/Config/Targets.def predates the AMDGPU libraries added to it does not
+// declare them
+extern "C" void LLVMInitializeAMDGPUTargetInfo();
+extern "C" void LLVMInitializeAMDGPUTarget();
+extern "C" void LLVMInitializeAMDGPUTargetMC();
+extern "C" void LLVMInitializeAMDGPUAsmPrinter();
+#endif
+#ifdef TSLANG_TARGET_SPIRV
+// as AMDGPU's above
+extern "C" void LLVMInitializeSPIRVTargetInfo();
+extern "C" void LLVMInitializeSPIRVTarget();
+extern "C" void LLVMInitializeSPIRVTargetMC();
+extern "C" void LLVMInitializeSPIRVAsmPrinter();
+#endif
+
 static void initializeTargets()
 {
 #ifdef TSLANG_TARGET_X86
@@ -457,6 +473,27 @@ static void initializeTargets()
 #endif
 #ifdef TSLANG_TARGET_WEBASSEMBLY
     TSLANG_INITIALIZE_TARGET(WebAssembly)
+#endif
+#ifdef TSLANG_TARGET_NVPTX
+    // no AsmParser: PTX is only emitted (gpu.cpp)
+    LLVMInitializeNVPTXTargetInfo();
+    LLVMInitializeNVPTXTarget();
+    LLVMInitializeNVPTXTargetMC();
+    LLVMInitializeNVPTXAsmPrinter();
+#endif
+#ifdef TSLANG_TARGET_AMDGPU
+    // AMD GPU code objects (gpu.cpp); no AsmParser needed either
+    LLVMInitializeAMDGPUTargetInfo();
+    LLVMInitializeAMDGPUTarget();
+    LLVMInitializeAMDGPUTargetMC();
+    LLVMInitializeAMDGPUAsmPrinter();
+#endif
+#ifdef TSLANG_TARGET_SPIRV
+    // Intel GPU SPIR-V (gpu.cpp)
+    LLVMInitializeSPIRVTargetInfo();
+    LLVMInitializeSPIRVTarget();
+    LLVMInitializeSPIRVTargetMC();
+    LLVMInitializeSPIRVAsmPrinter();
 #endif
 }
 

@@ -39,6 +39,7 @@
 #include "llvm/Support/Debug.h"
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/Path.h"
+#include "llvm/Support/Process.h"
 #include "llvm/Support/Program.h"
 #include "llvm/Support/SourceMgr.h"
 #include "llvm/Support/WithColor.h"
@@ -382,6 +383,8 @@ class JitUnitBuilder
            << "\n";
         os << "export=" << llvm::join(compileOptions.exportFilters, ",") << "\n";
         os << "default-lib=" << compileOptions.defaultDeclarationTSFile << "\n";
+        // the GPU gpuLaunch's kernels are compiled for (tslang/gpu.cpp): their code is in the object
+        os << "gpu-arch=" << llvm::sys::Process::GetEnv("TSLANG_GPU_ARCH").value_or("") << "\n";
         os << "target=" << tmBuilder.getTargetTriple().str() << " cpu=" << tmBuilder.getCPU()
            << " features=" << tmBuilder.getFeatures().getString() << "\n";
         return key;

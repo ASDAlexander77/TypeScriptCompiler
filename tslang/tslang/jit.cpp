@@ -101,6 +101,12 @@ void reportCompileTiming();
 namespace llvm { class TargetMachine; }
 std::function<llvm::Error(llvm::Module *)> getTransformer(bool, int, int, CompileOptions &, llvm::TargetMachine *);
 
+// gpuLaunch's launchers (lib/TypeScriptAsyncRuntime/GpuRuntime.c)
+extern "C" void __tslang_cuda_launch(const char *, const char *, int32_t, int32_t, const int32_t *, const int64_t *);
+extern "C" void __tslang_hip_launch(const void *, const char *, int32_t, int32_t, const int32_t *, const int64_t *);
+extern "C" void __tslang_level_zero_launch(const void *, const char *, int32_t, int32_t, const int32_t *,
+                                           const int64_t *);
+
 using MlirRunnerInitFn = void (*)(llvm::StringMap<void *> &);
 using MlirRunnerDestroyFn = void (*)();
 
@@ -1287,6 +1293,14 @@ static std::unique_ptr<llvm::orc::LLJIT> createJit(llvm::orc::JITTargetMachineBu
             llvm::orc::ExecutorAddr::fromPtr(&jitSearchForAddressOfSymbol), llvm::JITSymbolFlags::Exported};
         dynamicLibrarySymbols[interner("tslang_check_members")] = {
             llvm::orc::ExecutorAddr::fromPtr(&jitCheckMembers), llvm::JITSymbolFlags::Exported};
+        // gpuLaunch's launchers (lib/TypeScriptAsyncRuntime/GpuRuntime.c, compiled into tslang as well): an
+        // executable links them from TypeScriptAsyncRuntime, which the JIT does not load
+        dynamicLibrarySymbols[interner("__tslang_cuda_launch")] = {
+            llvm::orc::ExecutorAddr::fromPtr(&__tslang_cuda_launch), llvm::JITSymbolFlags::Exported};
+        dynamicLibrarySymbols[interner("__tslang_hip_launch")] = {
+            llvm::orc::ExecutorAddr::fromPtr(&__tslang_hip_launch), llvm::JITSymbolFlags::Exported};
+        dynamicLibrarySymbols[interner("__tslang_level_zero_launch")] = {
+            llvm::orc::ExecutorAddr::fromPtr(&__tslang_level_zero_launch), llvm::JITSymbolFlags::Exported};
         if (auto err = jit->getMainJITDylib().define(llvm::orc::absoluteSymbols(std::move(dynamicLibrarySymbols))))
         {
             llvm::WithColor::error(llvm::errs(), "tslang") << "failed to define the shared library loader, error: " << err << "\n";

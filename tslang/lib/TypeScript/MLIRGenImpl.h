@@ -5082,6 +5082,12 @@ class MLIRGenImpl
                 addAttr(name, mlir::UnitAttr::get(builder.getContext()));
             }
 
+            // a GPU kernel (prototype): `gpuLaunch(kernel, n, ...args)` runs it on n GPU threads (tslang/gpu.cpp)
+            if (name == "kernel")
+            {
+                addAttr("tslang.gpu_kernel", mlir::UnitAttr::get(builder.getContext()));
+            }
+
             if (name == "varargs")
             {
                 addAttr("func.varargs", mlir::BoolAttr::get(builder.getContext(), true));
@@ -14632,6 +14638,9 @@ class MLIRGenImpl
 
     ValueOrLogicalResult mlirGenArrayReduce(mlir::Location location, SmallVector<mlir::Value, 4> &operands,
                                             const GenContext &genContext);
+
+    ValueOrLogicalResult mlirGenGpuLaunch(mlir::Location location, SmallVector<mlir::Value, 4> &operands,
+                                          const GenContext &genContext);
 
     ValueOrLogicalResult mlirGenCallBuiltInFunction(
         mlir::Location location, mlir::Value actualFuncRefValue, NodeArray<TypeNode> typeArguments,

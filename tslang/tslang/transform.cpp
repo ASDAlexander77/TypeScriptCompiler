@@ -1413,6 +1413,8 @@ std::function<llvm::Error(llvm::Module *)> makeCustomPassesWithOptimizingTransfo
     };
 }
 
+llvm::Error outlineGpuKernels(llvm::Module &module);
+
 std::function<llvm::Error(llvm::Module *)> getTransformer(bool enableOpt, int optLevel, int sizeLevel, CompileOptions &compileOptions,
                                                           llvm::TargetMachine *targetMachine)
 {
@@ -1430,5 +1432,13 @@ std::function<llvm::Error(llvm::Module *)> getTransformer(bool enableOpt, int op
         targetMachine);
 #endif
 
-    return optPipeline;
+    // gpuLaunch's kernels to PTX first (gpu.cpp), from the module as the program wrote it
+    return [optPipeline](llvm::Module *module) -> llvm::Error {
+        if (auto error = outlineGpuKernels(*module))
+        {
+            return error;
+        }
+
+        return optPipeline(module);
+    };
 }

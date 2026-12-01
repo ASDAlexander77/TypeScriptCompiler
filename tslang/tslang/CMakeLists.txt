@@ -13,6 +13,21 @@ foreach(target ${TSLANG_TARGETS})
         list(APPEND TSLANG_TARGET_DEFINITIONS TSLANG_TARGET_${TARGET_UPPER})
     endif()
 endforeach()
+# NVPTX, for gpuLaunch (GPU prototype, gpu.cpp): it has no AsmParser, so it is not in the list above
+if ("NVPTX" IN_LIST LLVM_TARGETS_TO_BUILD)
+    list(APPEND TSLANG_TARGET_COMPONENTS NVPTXCodeGen NVPTXDesc NVPTXInfo)
+    list(APPEND TSLANG_TARGET_DEFINITIONS TSLANG_TARGET_NVPTX)
+endif()
+# AMDGPU, for gpuLaunch on AMD GPUs (gpu.cpp): code objects only, so no AsmParser or Disassembler
+if ("AMDGPU" IN_LIST LLVM_TARGETS_TO_BUILD)
+    list(APPEND TSLANG_TARGET_COMPONENTS AMDGPUCodeGen AMDGPUDesc AMDGPUInfo AMDGPUUtils)
+    list(APPEND TSLANG_TARGET_DEFINITIONS TSLANG_TARGET_AMDGPU)
+endif()
+# SPIRV, for gpuLaunch on Intel GPUs through Level Zero (gpu.cpp)
+if ("SPIRV" IN_LIST LLVM_TARGETS_TO_BUILD)
+    list(APPEND TSLANG_TARGET_COMPONENTS SPIRVCodeGen SPIRVDesc SPIRVInfo SPIRVAnalysis)
+    list(APPEND TSLANG_TARGET_DEFINITIONS TSLANG_TARGET_SPIRV)
+endif()
 message(STATUS "tslang backends: ${TSLANG_TARGET_COMPONENTS}")
 
 set(LLVM_LINK_COMPONENTS
@@ -82,7 +97,10 @@ add_llvm_executable(tslang
     cmake.cpp
     defaultlib.cpp
     borrowfacts.cpp
-    project.cpp)
+    project.cpp
+    gpu.cpp
+    # gpuLaunch's launchers, for the JIT (jit.cpp): an executable links them from TypeScriptAsyncRuntime
+    ../lib/TypeScriptAsyncRuntime/GpuRuntime.c)
 
 llvm_update_compile_flags(tslang)
 target_link_libraries(tslang PRIVATE ${LIBS})
