@@ -1345,8 +1345,63 @@ llvm::Expected<std::string> compileForTarget(const llvm::Module &prepared, const
 
 } // namespace
 
+// `gpuBatch` begins with `__tslang_gpu_batch_begin()` (mlirGenGpuBatch); the runtime is given the collector's
+// allocator there, GC_malloc_uncollectable and GC_free, to keep its table of the arrays the GPU holds in, which the
+// collector scans: so those arrays stay alive until the batch ends (GpuRuntime.c). gpuBatch is -mm=gc only, so the
+// program has the collector.
+static void passCollectorToBatches(llvm::Module &module)
+{
+    auto begin = module.getFunction("__tslang_gpu_batch_begin");
+    if (!begin || !begin->isDeclaration() || begin->arg_size() != 0)
+    {
+        return;
+    }
+
+    auto &context = module.getContext();
+    auto ptr = llvm::PointerType::getUnqual(context);
+    auto sizeType = module.getDataLayout().getIntPtrType(context);
+    auto alloc = module.getOrInsertFunction("GC_malloc_uncollectable", llvm::FunctionType::get(ptr, {sizeType}, false));
+    auto release = module.getOrInsertFunction("GC_free", llvm::FunctionType::get(llvm::Type::getVoidTy(context), {ptr}, false));
+
+    begin->setName("__tslang_gpu_batch_begin.old");
+    auto newBegin = llvm::Function::Create(
+        llvm::FunctionType::get(llvm::Type::getVoidTy(context), {ptr, ptr}, false), begin->getLinkage(),
+        "__tslang_gpu_batch_begin", module);
+    newBegin->copyAttributesFrom(begin);
+    for (auto user : llvm::make_early_inc_range(begin->users()))
+    {
+        auto call = llvm::dyn_cast<llvm::CallBase>(user);
+        if (!call || call->getCalledOperand() != begin)
+        {
+            continue;
+        }
+
+        llvm::SmallVector<llvm::Value *> args{alloc.getCallee(), release.getCallee()};
+        llvm::Instruction *replacement;
+        if (auto invoke = llvm::dyn_cast<llvm::InvokeInst>(call))
+        {
+            replacement = llvm::InvokeInst::Create(newBegin, invoke->getNormalDest(), invoke->getUnwindDest(), args, "",
+                                                   invoke->getIterator());
+        }
+        else
+        {
+            replacement = llvm::CallInst::Create(newBegin, args, "", call->getIterator());
+        }
+
+        replacement->setDebugLoc(call->getDebugLoc());
+        call->eraseFromParent();
+    }
+
+    if (begin->use_empty())
+    {
+        begin->eraseFromParent();
+    }
+}
+
 llvm::Error outlineGpuKernels(llvm::Module &module, const std::vector<std::string> &gpuArchs)
 {
+    passCollectorToBatches(module);
+
     std::vector<LaunchStub> stubs;
     for (auto &function : module)
     {

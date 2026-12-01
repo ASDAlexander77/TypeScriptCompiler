@@ -795,6 +795,13 @@ static double gpuNow(void)
 // uses the GPU's copy, and the outermost end copies back the ones a kernel may have written and frees them all.
 // The CPU is not to change those arrays inside the batch; one it resized (its storage moved, or its length
 // changed) is found when it is next used and stops the program, as copying it back would write freed memory.
+//
+// The table of those arrays is the collector's to see: the program (gpu.cpp) hands __tslang_gpu_batch_begin the
+// collector's allocator (GC_malloc_uncollectable, GC_free), and the table lives in that memory, which the
+// collector scans but never frees. So an array the GPU holds stays alive until the batch ends, even one the
+// program has stopped using (a temporary given to gpuLaunch in a loop): otherwise it could be collected, its
+// address given to a new array that would then be taken for it, and the end of the batch would copy into freed
+// memory. This runtime is not linked with the collector itself, which is why the program passes it in.
 
 typedef struct
 {
@@ -808,10 +815,17 @@ typedef struct
     int written;           // a kernel may have written it: it goes back at the end
 } GpuResident;
 
+typedef void *(*GpuTableAlloc)(size_t);
+typedef void (*GpuTableFree)(void *);
+
 static int gpuBatchDepth;
 static GpuResident *gpuResident;
 static int gpuResidentCount;
 static int gpuResidentCapacity;
+// the collector's allocator, from the program; and the free that goes with the table's memory
+static GpuTableAlloc gpuTableAlloc;
+static GpuTableFree gpuTableFree;
+static GpuTableFree gpuResidentFree;
 
 static void gpuResidentCheck(GpuResident *resident)
 {
@@ -857,13 +871,30 @@ static GpuResident *gpuResidentFor(GpuDriver *driver, TsArray *array, size_t ele
         // handed to another GPU (a kernel of another program's table), or seen as other elements: start over
         gpuResidentRelease(resident);
         gpuResident[i] = gpuResident[--gpuResidentCount];
+        // the slot left holds no array the collector should keep
+        memset(&gpuResident[gpuResidentCount], 0, sizeof(GpuResident));
         break;
     }
 
     if (gpuResidentCount == gpuResidentCapacity)
     {
-        gpuResidentCapacity = gpuResidentCapacity ? gpuResidentCapacity * 2 : 16;
-        gpuResident = (GpuResident *)realloc(gpuResident, (size_t)gpuResidentCapacity * sizeof(GpuResident));
+        int capacity = gpuResidentCapacity ? gpuResidentCapacity * 2 : 16;
+        size_t bytes = (size_t)capacity * sizeof(GpuResident);
+        GpuResident *grown = (GpuResident *)(gpuTableAlloc ? gpuTableAlloc(bytes) : malloc(bytes));
+        if (!grown)
+        {
+            fprintf(stderr, "tslang gpu: out of memory\n");
+            exit(1);
+        }
+        memset(grown, 0, bytes);
+        if (gpuResident)
+        {
+            memcpy(grown, gpuResident, (size_t)gpuResidentCount * sizeof(GpuResident));
+            gpuResidentFree(gpuResident);
+        }
+        gpuResident = grown;
+        gpuResidentCapacity = capacity;
+        gpuResidentFree = gpuTableAlloc ? gpuTableFree : free;
     }
 
     GpuResident *resident = &gpuResident[gpuResidentCount++];
@@ -891,8 +922,14 @@ static GpuResident *gpuResidentFor(GpuDriver *driver, TsArray *array, size_t ele
 static double gpuNow(void);
 static int gpuProfile(void);
 
-TSLANG_GPU_EXPORT void __tslang_gpu_batch_begin(void)
+// alloc and release: the collector's GC_malloc_uncollectable and GC_free (see above)
+TSLANG_GPU_EXPORT void __tslang_gpu_batch_begin(GpuTableAlloc alloc, GpuTableFree release)
 {
+    if (alloc && release)
+    {
+        gpuTableAlloc = alloc;
+        gpuTableFree = release;
+    }
     gpuBatchDepth++;
 }
 
@@ -911,6 +948,9 @@ TSLANG_GPU_EXPORT void __tslang_gpu_batch_end(void)
             GPU(driver, driver->makeCurrent(), "making the GPU current");
         bytesOut += gpuResidentRelease(&gpuResident[i]);
     }
+    // the arrays are the collector's again
+    if (gpuResident)
+        memset(gpuResident, 0, (size_t)gpuResidentCount * sizeof(GpuResident));
     gpuResidentCount = 0;
 
     if (gpuProfile() && count > 0)

@@ -126,11 +126,12 @@ if (gpu_any_backend)
                          PASS_REGULAR_EXPRESSION "a kernel calls 'Math\\.sin' \\(from 'k'\\), which does not run on the GPU"
                          FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed" TIMEOUT 120)
 
-    # gpuBatch brackets its function with the runtime's begin and end: two ends, the way out and the unwind edge
+    # gpuBatch brackets its function with the runtime's begin, given the collector's allocator (the table of the
+    # arrays the GPU holds is the collector's to scan), and end: two ends, the way out and the unwind edge
     add_test(NAME test-gpu-compile-batch
              COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/batch.ts" -o -)
     set_tests_properties(test-gpu-compile-batch PROPERTIES
-                         PASS_REGULAR_EXPRESSION "call void @__tslang_gpu_batch_begin\\(\\).*void @__tslang_gpu_batch_end\\(\\).*void @__tslang_gpu_batch_end\\(\\)"
+                         PASS_REGULAR_EXPRESSION "call void @__tslang_gpu_batch_begin\\(ptr @GC_malloc_uncollectable, ptr @GC_free\\).*void @__tslang_gpu_batch_end\\(\\).*void @__tslang_gpu_batch_end\\(\\)"
                          FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}" TIMEOUT 120)
     if (TSLANG_GPU_LLD AND gpu_lld_result EQUAL 0)
         set_tests_properties(test-gpu-compile-batch PROPERTIES ENVIRONMENT "TSLANG_LLD=${TSLANG_GPU_LLD}")

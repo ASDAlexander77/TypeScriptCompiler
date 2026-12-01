@@ -206,6 +206,8 @@ without it.
   tslang gpu: an array the GPU holds in gpuBatch was resized by the CPU (length 3, now 4): inside gpuBatch, leave the arrays given to gpuLaunch to the GPU
   ```
 
+- An array a launch gives the GPU stays alive until the batch ends, even one the program has stopped using
+  (an array made for one step of a loop): the batch's list of them is the collector's to see.
 - An exception out of `fn` ends the batch as well: the arrays come back before it goes on.
 - A `gpuBatch` inside another one is part of it: the arrays come back when the outermost one ends.
 - With `TSLANG_GPU_PROFILE=1`, the end of a batch prints what it copied back.
@@ -239,7 +241,7 @@ far as their compiled code goes (the AMD code object's kernel table, the SPIR-V 
 been run on its GPU yet. The test suite compiles a kernel for every GPU there is a backend for, and checks the
 errors (`tslang/test/gpu`). Running ones, which need a GPU: `tslang/test/gpu/gpu_add_arrays.ts`,
 `gpu_saxpy_table.ts`, `gpu_add_ints.ts`, `gpu_math.ts`, `gpu_copy_back.ts`, `gpu_batch.ts`, `gpu_float.ts`,
-`gpu_atomics.ts`, `gpu_reduce.ts`.
+`gpu_atomics.ts`, `gpu_reduce.ts`, `gpu_batch_temporaries.ts`.
 
 ## Not yet
 
