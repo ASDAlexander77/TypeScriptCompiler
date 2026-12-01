@@ -2523,6 +2523,9 @@ namespace mlirgen
             return mlir::failure();
         }
 
+        // the scope-exit releases of the module's top-level code (each function's own were settled at its end)
+        releaseCapturedSlotsAsCells(theModule);
+
         // Verify the module after we have finished constructing it, this will check
         // the structural properties of the IR and invoke any specific verifiers we
         // have on the TypeScript operations.

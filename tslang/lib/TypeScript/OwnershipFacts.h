@@ -623,6 +623,16 @@ inline bool isLiteral(mlir::Operation *def)
         return false;
     }
 
+    // ...nor a constant array copied to the heap as an array that arrives with its reference (`mk([1, 2, 3])` of a
+    // generic `mk<T>(xs: T[])`, made owned for the call): a block of its own, which a callee may keep. Taken for
+    // constant data, its move into a keeping callee was never checked, and the release given to it after the call
+    // freed what the callee kept. (A copy nothing marked - a `let`'s initializer - stays constant data, as before.)
+    if (mlir::isa<mlir_ts::ArrayType>(out) && mlir::isa<mlir_ts::ConstArrayType>(castOp.getIn().getType()) &&
+        castOp->hasAttr(OWNED_RESULT_ATTR_NAME))
+    {
+        return false;
+    }
+
     auto *in = castOp.getIn().getDefiningOp();
     return in && mlir::isa<mlir_ts::ConstantOp, mlir_ts::NullOp, mlir_ts::UndefOp>(in);
 }

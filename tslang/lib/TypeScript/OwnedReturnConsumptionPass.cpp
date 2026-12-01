@@ -68,6 +68,8 @@ class OwnedReturnConsumptionPass
         auto module = getOperation();
         MLIRTypeHelper mth(module->getContext(), compileOptions);
 
+        weakBoundMethodsOnOwnObject(module);
+
         copyEscapingStringViews(module);
 
         retainYieldedRecords(mth, module);
@@ -436,16 +438,30 @@ class OwnedReturnConsumptionPass
     // literal and the retains it took of it - that can own what it holds itself. It moves into the outer one as a
     // call's result does, and goes with it (claimNestedLiterals); before, the outer literal looked as if it
     // borrowed it, and neither was ever given back.
+    // A constant array copied to the heap where it is used: `ts.Cast` of a `!ts.const_array` constant to an array. It
+    // holds no arrays (castConstArrayToArray rebuilds a literal of arrays element by element): only numbers, string
+    // literals and tuples of those, none a block its release frees. A new block of its own, though made of a constant.
+    static bool isConstArrayCopy(mlir::Operation *op)
+    {
+        auto castOp = mlir::dyn_cast_or_null<mlir_ts::CastOp>(op);
+        return castOp && mlir::isa<mlir_ts::ConstArrayType>(castOp.getIn().getType()) &&
+               mlir::isa<mlir_ts::ArrayType>(castOp.getType()) && castOp.getIn().getDefiningOp<mlir_ts::ConstantOp>();
+    }
+
+    // (a constant array's copy on the heap is one too - `len([[1], [2, 3]])` of a generic `len<T>(v: T[])`, the rest
+    // array of `a.concat("x", ["y", "z"])`: each inner literal stays a constant, cast to an array there)
     static bool isNestedLiteral(MLIRTypeHelper &mth, mlir_ts::CreateArrayOp arrayOp, mlir::Value element)
     {
-        auto innerOp = element.getDefiningOp<mlir_ts::CreateArrayOp>();
-        return innerOp && !innerOp->hasAttr(OWNED_RESULT_ATTR_NAME) && innerOp->getBlock() == arrayOp->getBlock() &&
+        auto *innerOp = element.getDefiningOp();
+        auto innerLiteral = mlir::dyn_cast_or_null<mlir_ts::CreateArrayOp>(innerOp);
+        return (innerLiteral || isConstArrayCopy(innerOp)) && !innerOp->hasAttr(OWNED_RESULT_ATTR_NAME) &&
+               innerOp->getBlock() == arrayOp->getBlock() &&
                llvm::count(arrayOp->getOperands(), element) == 1 &&
                llvm::all_of(element.getUsers(), [&](mlir::Operation *user) {
                    return user == arrayOp.getOperation() ||
                           (mlir::isa<mlir_ts::RetainOp>(user) && user->getBlock() == arrayOp->getBlock() && user->isBeforeInBlock(arrayOp));
                }) &&
-               holdsWhatItIsGiven(mth, innerOp, /*givenToCall=*/false);
+               (!innerLiteral || holdsWhatItIsGiven(mth, innerLiteral, /*givenToCall=*/false));
     }
 
     // ...or a tuple literal built in place (`[["a" + i, 1]]`, `new Map([["a" + i, 1]])`): a local nothing releases,
@@ -649,6 +665,13 @@ class OwnedReturnConsumptionPass
             return true;
         }
 
+        // ...a constant array's copy on the heap (`first(["a", "b"])` of a generic `first<T>(items: T[])`): its elements
+        // are constants, so it owns what it holds as a literal of numbers does; nothing gave it back, each call leaked it
+        if (isConstArrayCopy(op))
+        {
+            return true;
+        }
+
         // ...and a literal of no elements: the rest array of a call given none (`mk()` of `mk(...a: any[])`, a construct
         // signature's `new c()` of `new (...args: any[])`), which was given back by nothing under own (38 bytes a call)
         auto arrayOp = mlir::dyn_cast_or_null<mlir_ts::CreateArrayOp>(op);
@@ -792,7 +815,10 @@ class OwnedReturnConsumptionPass
         {
             for (auto item : pushOp.getItems())
             {
-                if (mth.ownsHeapMemory(pushOp->getLoc(), item.getType()) && !movedIn(item) && !isBorrowedText(item))
+                // (an `any` box is copied as text is - `x.x(...args)` of `args: any[]`: isCopyableValue. Refused, the
+                // spread array leaked each call)
+                if (mth.ownsHeapMemory(pushOp->getLoc(), item.getType()) && !movedIn(item) && !isBorrowedText(item) &&
+                    !own_facts::isCopyableValue(item.getType()))
                 {
                     return false;
                 }
@@ -856,13 +882,125 @@ class OwnedReturnConsumptionPass
 
             auto elementRefOp = mlir::dyn_cast<mlir_ts::ElementRefOp>(user);
             if (!elementRefOp || elementRefOp.getArray() != value ||
-                llvm::any_of(elementRefOp->getUsers(), [](mlir::Operation *refUser) { return !mlir::isa<mlir_ts::LoadOp, mlir_ts::StoreOp>(refUser); }))
+                // (an element that holds a reference is stored over the one it replaces, given back first: `[[1], [2]]`
+                // given as a `number[][]`)
+                llvm::any_of(elementRefOp->getUsers(), [](mlir::Operation *refUser) {
+                    return !mlir::isa<mlir_ts::LoadOp, mlir_ts::StoreOp, mlir_ts::ReleaseSlotOp>(refUser);
+                }))
             {
                 return false;
             }
         }
 
         return calls == 1 && llvm::count(call->getOperands(), value) == 1;
+    }
+
+    // ...and it owns what the conversion stores into it when each element that owns memory is a new value made for
+    // it there, used by nothing but that store (and the retain taken for it): a box (`count(l)` of an `L[]` given as
+    // `any[]`), or an inner array converted in turn (`[[1], [2]]` given as a `number[][]`). Under own nothing gave
+    // such an array back (ownsWhatItHolds is for literals): every call leaked it and what it held.
+    static bool holdsOnlyConvertedElements(MLIRTypeHelper &mth, mlir::Value array)
+    {
+        for (auto *user : array.getUsers())
+        {
+            auto elementRefOp = mlir::dyn_cast<mlir_ts::ElementRefOp>(user);
+            if (!elementRefOp || elementRefOp->getOperand(0) != array)
+            {
+                continue;
+            }
+
+            for (auto *refUser : elementRefOp->getUsers())
+            {
+                auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(refUser);
+                if (!storeOp || !mth.ownsHeapMemory(storeOp->getLoc(), storeOp.getValue().getType()))
+                {
+                    continue;
+                }
+
+                auto stored = storeOp.getValue();
+                auto *storedOp = stored.getDefiningOp();
+                auto innerArray = mlir::dyn_cast_or_null<mlir_ts::NewArrayOp>(storedOp);
+                auto made = storedOp && ((storedOp->hasAttr(OWNED_RESULT_ATTR_NAME) && storedOp->hasAttr(OWNED_RESULT_CONSUMED_ATTR_NAME)) ||
+                                         (innerArray && holdsOnlyConvertedElements(mth, stored)));
+                if (!made || !llvm::all_of(stored.getUsers(), [&](mlir::Operation *storedUser) {
+                        return storedUser == storeOp.getOperation() || mlir::isa<mlir_ts::RetainOp>(storedUser) ||
+                               (innerArray && mlir::isa<mlir_ts::ElementRefOp>(storedUser) && storedUser->getOperand(0) == stored);
+                    }))
+                {
+                    return false;
+                }
+            }
+        }
+
+        return true;
+    }
+
+    // The object a value is of: itself, or the reference a read of it was made from (`this` read again and again
+    // out of the constructor's slot of it)
+    static mlir::Value sameObjectKey(mlir::Value value)
+    {
+        while (auto castOp = value.getDefiningOp<mlir_ts::CastOp>())
+        {
+            value = castOp.getIn();
+        }
+
+        if (auto loadOp = value.getDefiningOp<mlir_ts::LoadOp>())
+        {
+            return loadOp.getReference();
+        }
+
+        return value;
+    }
+
+    // Under rc a method bound to a class object counts the object (getBoundObjectTypeTag): stored into a field of that
+    // same object (`this.fn = this.m` in a constructor, a field initializer `fn = this.twice`), the count is the
+    // object's own, a cycle - the object was never freed. By ruling (2026-11-30) such a method holds its object
+    // weakly: marked here, its lowering gives it no tag, so neither the field nor a copy of it (`const g = o.fn`)
+    // counts the object.
+    void weakBoundMethodsOnOwnObject(mlir::ModuleOp module)
+    {
+        if (!compileOptions.isRefCounted())
+        {
+            return;
+        }
+
+        module.walk([&](mlir::Operation *op) {
+            if (!mlir::isa<mlir_ts::ThisSymbolRefOp, mlir_ts::ThisVirtualSymbolRefOp>(op) || op->getNumResults() != 1 ||
+                !mlir::isa<mlir_ts::BoundFunctionType>(op->getResult(0).getType()))
+            {
+                return;
+            }
+
+            auto thisSymbolRefOp = mlir::dyn_cast<mlir_ts::ThisSymbolRefOp>(op);
+            auto object = sameObjectKey(thisSymbolRefOp ? thisSymbolRefOp.getThisVal()
+                                                        : mlir::cast<mlir_ts::ThisVirtualSymbolRefOp>(op).getThisVal());
+            llvm::SmallVector<mlir::Value> values{op->getResult(0)};
+            while (!values.empty())
+            {
+                auto value = values.pop_back_val();
+                for (auto *user : value.getUsers())
+                {
+                    if (mlir::isa<mlir_ts::CastOp>(user))
+                    {
+                        values.push_back(user->getResult(0));
+                        continue;
+                    }
+
+                    auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(user);
+                    if (!storeOp || storeOp.getValue() != value)
+                    {
+                        continue;
+                    }
+
+                    auto propertyRefOp = storeOp.getReference().getDefiningOp<mlir_ts::PropertyRefOp>();
+                    if (propertyRefOp && sameObjectKey(propertyRefOp->getOperand(0)) == object)
+                    {
+                        op->setAttr(BOUND_TO_OWN_OBJECT_ATTR_NAME, mlir::UnitAttr::get(op->getContext()));
+                        return;
+                    }
+                }
+            }
+        });
     }
 
     // A new array, born uncounted: a literal's CreateArray, `new Array(n)`, or the read of a spread literal's slot
@@ -905,7 +1043,8 @@ class OwnedReturnConsumptionPass
                 return true;
             }
 
-            if (!mlir::isa<mlir_ts::CastOp, mlir_ts::OptionalValueOp>(user))
+            // (or the tuple literal it is a field of, given to the call: `g([x, [1, 2]])` of a `t: [number, number[]]`)
+            if (!mlir::isa<mlir_ts::CastOp, mlir_ts::OptionalValueOp, mlir_ts::CreateTupleOp>(user))
             {
                 return false;
             }
@@ -1031,9 +1170,12 @@ class OwnedReturnConsumptionPass
                     }
                 }
 
+                auto converted = isConvertedArrayFor(argument, op);
                 if (!definingOp || !mlir::isa<mlir_ts::ArrayType>(argument.getType()) || !seen.insert(argument).second ||
-                    definingOp->hasAttr(OWNED_RESULT_ATTR_NAME) || !ownsWhatItHolds(mth, definingOp, /*givenToCall=*/true) ||
-                    !(arrayMadeFor(argument, op, false) || isConvertedArrayFor(argument, op)))
+                    definingOp->hasAttr(OWNED_RESULT_ATTR_NAME) ||
+                    !(ownsWhatItHolds(mth, definingOp, /*givenToCall=*/true) ||
+                      (converted && holdsOnlyConvertedElements(mth, argument))) ||
+                    !(arrayMadeFor(argument, op, false) || converted))
                 {
                     continue;
                 }
@@ -1162,6 +1304,16 @@ class OwnedReturnConsumptionPass
         module.walk([&](mlir::Operation *op) {
             if (!isNewArray(op) || op->getNumResults() != 1 || !mlir::isa<mlir_ts::ArrayType>(op->getResult(0).getType()) ||
                 op->hasAttr(OWNED_RESULT_ATTR_NAME) || op->use_empty() || !op->getParentOfType<mlir_ts::FuncOp>())
+            {
+                return;
+            }
+
+            // (a spread literal's array another read of its slot already gives back - the one made after it is copied
+            // out, MLIRGenImpl::markCopiedOutArrayOwned (`b.unshift(...xs)`): held here too, it was freed twice)
+            if (auto loadOp = mlir::dyn_cast<mlir_ts::LoadOp>(op);
+                loadOp && llvm::any_of(loadOp.getReference().getUsers(), [&](mlir::Operation *user) {
+                    return user != op && mlir::isa<mlir_ts::LoadOp>(user) && user->hasAttr(OWNED_RESULT_ATTR_NAME);
+                }))
             {
                 return;
             }
@@ -2341,8 +2493,13 @@ class OwnedReturnConsumptionPass
 
         llvm::SmallVector<std::pair<mlir::Operation *, mlir::Value>> held;
         module.walk([&](mlir::Operation *op) {
+            // a global's initializer too, for a new array given to the call (`const n = count(1, "x")` of a
+            // `count(...a: any[])`): under rc the rest array, and what it holds, was given back by nothing - under
+            // own ownNewArrayArguments gives it back (TSLANG 190). Only that: the other holds are about locals and
+            // globals a callee may overwrite, which an initializer running once does not need.
+            auto inGlobal = !op->getParentOfType<mlir::FunctionOpInterface>() && op->getParentOfType<mlir_ts::GlobalOp>();
             if (!own_facts::isCall(op) || op->hasTrait<mlir::OpTrait::IsTerminator>() ||
-                !op->getParentOfType<mlir::FunctionOpInterface>())
+                !(op->getParentOfType<mlir::FunctionOpInterface>() || inGlobal))
             {
                 return;
             }
@@ -2362,6 +2519,21 @@ class OwnedReturnConsumptionPass
                 }
 
                 readsOf(op, argument, reads);
+
+                // a tuple literal given to the call: its new arrays are read by the callee through it and held by
+                // nothing - held across the call as one given alone is (arrayMadeFor looks through the tuple). Each
+                // call of `g([x, [1, 2]])` leaked the array.
+                if (auto tupleOp = argument.getDefiningOp<mlir_ts::CreateTupleOp>();
+                    compileOptions.isRefCounted() && tupleOp && argument.hasOneUse())
+                {
+                    for (auto field : tupleOp->getOperands())
+                    {
+                        if (mlir::isa<mlir_ts::ArrayType>(field.getType()))
+                        {
+                            reads.push_back(field);
+                        }
+                    }
+                }
             }
 
             for (auto argument : reads)
@@ -2374,6 +2546,19 @@ class OwnedReturnConsumptionPass
                 if (compileOptions.isRefCounted() && arrayMadeFor(arrayInsideOptional(argument), op, true))
                 {
                     held.push_back({op, arrayInsideOptional(argument)});
+                    continue;
+                }
+
+                // (and the copy a cast makes to convert the elements - `f(ints)` of an `s32[]` to a `number[]`
+                // parameter - whose other uses only fill it: given back by nothing, each call leaked it)
+                if (compileOptions.isRefCounted() && isConvertedArrayFor(argument, op))
+                {
+                    held.push_back({op, argument});
+                    continue;
+                }
+
+                if (inGlobal)
+                {
                     continue;
                 }
 
@@ -3017,7 +3202,12 @@ class OwnedReturnConsumptionPass
     // or by a function it is passed to, is not copied.
     void copyEscapingStringViews(mlir::ModuleOp module)
     {
-        if (!compileOptions.isRefCounted())
+        // -mm=own: the `let` half only. A `let` of a view that ownership inference sees owning starts from a copy
+        // (copyForRetain), so the bytes written through it after (`strcpy(s, v)`) went into a one-byte copy, and its
+        // read for the `return` was decided as the slot's move. Borrowing here, before inference, the read keeps its
+        // retain, and inference copies at that receiver as it does for a `const` of a view.
+        auto own = compileOptions.memoryModel == MemoryModelOwn;
+        if (!compileOptions.isRefCounted() && !own)
         {
             return;
         }
@@ -3072,6 +3262,12 @@ class OwnedReturnConsumptionPass
 
             if (assignedAgain)
             {
+                // (own copies a `let` assigned again at its RetainSlot itself: copyForRetain)
+                if (own)
+                {
+                    continue;
+                }
+
                 mlir::OpBuilder builder(varOp);
                 auto copy = builder.create<mlir_ts::StringCopyOp>(varOp.getLoc(), init.getType(), init);
                 varOp.getInitializerMutable().assign(copy);
@@ -3094,6 +3290,12 @@ class OwnedReturnConsumptionPass
 
             varOp->removeAttr(OWNED_LOCAL_ATTR_NAME);
             viewLocals.insert(varOp);
+        }
+
+        // under own the receivers' copies are ownership inference's (copyForRetain at each retain it is left)
+        if (own)
+        {
+            return;
         }
 
         // a receiver's retain: MLIRGen puts it right in front of the receiver, with nothing but
@@ -3640,6 +3842,14 @@ class OwnedReturnConsumptionPass
             }
 
             auto *producer = produced.getDefiningOp();
+            // (a constant array's copy on the heap, `location: [x, y] = [1, 2]`: a new array the default makes, born
+            // with no owner - as rc's consumeValueOrDefaultResults takes it. Not stored, it was given back by nothing)
+            if (producer && isConstArrayCopy(producer) && !producer->hasAttr(OWNED_RESULT_ATTR_NAME) && produced.hasOneUse() &&
+                producer->getParentRegion() == resultOp->getParentRegion())
+            {
+                producer->setAttr(OWNED_RESULT_ATTR_NAME, mlir::UnitAttr::get(&getContext()));
+            }
+
             if (producer && ::typescript::mayTakeOverReference(produced) && yielded.getType() == slotType)
             {
                 producer->setAttr(OWNED_RESULT_CONSUMED_ATTR_NAME, mlir::UnitAttr::get(&getContext()));
@@ -3825,11 +4035,18 @@ class OwnedReturnConsumptionPass
             auto *producer = produced.getDefiningOp();
             // (an array literal it makes too: `p = [mk(1)][0]`, given back at the end of the region by
             // holdReadOnlyNewArrays once the region's yield is counted)
+            // (and a constant array's copy on the heap, `location: [x, y] = [1, 2]`: born at count 0 as a new array is, it
+            // was given back by nothing)
+            auto isConstArrayCopy = [](mlir::Operation *inner) {
+                auto castOp = mlir::dyn_cast<mlir_ts::CastOp>(inner);
+                return castOp && mlir::isa<mlir_ts::ConstArrayType>(castOp.getIn().getType()) &&
+                       mlir::isa<mlir_ts::ArrayType>(castOp.getType());
+            };
             auto makesTemporary = [&]() {
                 auto found = false;
                 region->walk([&](mlir::Operation *inner) {
                     if (inner->getNumResults() == 1 && inner->getParentRegion() == region &&
-                        (::typescript::mayTakeOverReference(inner->getResult(0)) || isNewArray(inner)))
+                        (::typescript::mayTakeOverReference(inner->getResult(0)) || isNewArray(inner) || isConstArrayCopy(inner)))
                     {
                         found = true;
                     }
@@ -4270,7 +4487,13 @@ class OwnedReturnConsumptionPass
         {
             if (auto tryOp = mlir::dyn_cast<mlir_ts::TryOp>(parent))
             {
-                if (child->getParentRegion() != &tryOp.getCatches() || !finallyIsEmpty(tryOp))
+                // a catch-less TryOp with nothing in its finally (the one around a `using` block) lets the exception
+                // go on: its cleanup gives back that block's slots, not the temporaries the blocks around it hold
+                auto catchesNothing = llvm::all_of(tryOp.getCatches(), [](mlir::Block &catchBlock) {
+                    return catchBlock.empty() || &catchBlock.front() == catchBlock.getTerminator();
+                });
+                auto passesThrough = catchesNothing && finallyIsEmpty(tryOp);
+                if ((child->getParentRegion() != &tryOp.getCatches() && !passesThrough) || !finallyIsEmpty(tryOp))
                 {
                     return true;
                 }

@@ -186,7 +186,8 @@ int runMLIRPasses(mlir::MLIRContext &context, llvm::SourceMgr &sourceMgr, mlir::
             // library is compiled with --export=none.
             pm.addPass(mlir::typescript::createOwnershipSignaturePass(
                 compileOptions.isExecutable || compileOptions.isJit,
-                linkedByOthers ? SHARED_LIB_OWN_OBJECT_FACTS + typescript::moduleSymbolSuffix(moduleFile) : ""));
+                linkedByOthers ? SHARED_LIB_OWN_OBJECT_FACTS + typescript::moduleSymbolSuffix(moduleFile) : "",
+                compileOptions.ownCountsFallback()));
             // what the function passes below ask of the whole module, computed once, here, for them to
             // read: they run on several threads at once. The two nests are one adaptor (adjacent ones
             // merge), so it stays cached for both

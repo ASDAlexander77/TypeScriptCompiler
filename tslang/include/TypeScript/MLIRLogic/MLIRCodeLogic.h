@@ -1112,6 +1112,16 @@ class MLIRCustomMethods
                 castedValues[0], 
                 countPlusOne);
 
+        // The view is a new array (ArrayViewOpLowering copies the slice), born uncounted: used where it is made
+        // (`a.view(1, 2).length`) nothing took a count of it or gave it back, and under rc each one leaked. It takes
+        // the count a receiver would and arrives with it, as splice's result does. (Not under own, where a view
+        // borrows its array's elements and is checked as such: own_array_view_borrows.)
+        if (compileOptions.isRefCounted())
+        {
+            builder.create<mlir_ts::RetainOp>(location, arrayViewValue);
+            markResultOwned(arrayViewValue);
+        }
+
         return arrayViewValue;
     }    
 

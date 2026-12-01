@@ -24,6 +24,9 @@
 // closure written later may capture the local, and its storage then is a cell, which a scope exit gives
 // back with `ts.ReleaseCell` (releaseCapturedSlotsAsCells). Removed when the function is done.
 #define SCOPE_EXIT_RELEASE_ATTR_NAME "__scope_exit_release"
+// ...and on one made for a local that owns nothing, listed only because a closure written later may capture
+// it (trackPossibleCell): it is the cell's release if one does, and is dropped if none does.
+#define POSSIBLE_CELL_RELEASE_ATTR_NAME "__possible_cell_release"
 
 // Marks a variable's storage (its ts.Variable, or its ts.Global) whose type was inferred from an
 // integer literal - `let s = 0` is an s32 - so that storing a fraction into it can be warned about.
@@ -170,6 +173,12 @@
 // lowering casts `this` away from. Under rc the bound value counts the object through that type's
 // tag at CLOSURE_TYPE_INDEX, as an interface over it does.
 #define BOUND_OBJECT_TYPE_ATTR_NAME "__bound_object_type"
+
+// On a method bound to an object (`ts.ThisSymbolRef`, `ts.ThisVirtualSymbolRef`, then the `ts.CreateBoundFunction` its
+// lowering makes) whose value is stored into a field of that same object (`this.fn = this.m`, `fn = this.twice`):
+// under rc it holds the object weakly - no count of it, by ruling (2026-11-30) - as a count would be the object's
+// own, a cycle never freed. OwnedReturnConsumptionPass (weakBoundMethodsOnOwnObject) marks it.
+#define BOUND_TO_OWN_OBJECT_ATTR_NAME "__bound_to_own_object"
 
 // -mm=own: on a `ts.ThisSymbolRef` read as a value (a method taken from an object, `h.f = v.get`) that
 // the object moved into (USER RULING 2026-11-16), and on the `ts.CreateBoundFunction` it lowers to:

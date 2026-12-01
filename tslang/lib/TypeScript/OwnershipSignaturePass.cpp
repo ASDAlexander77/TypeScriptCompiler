@@ -892,7 +892,16 @@ namespace own_signature
                 auto local = factsLocal.lookup(funcOp);
                 auto keeps = declared(funcOp, OWN_DECLARED_KEEPS_ATTR_NAME);
                 auto lends = declaredLends(funcOp);
-                if (local.borrows != lends)
+                // a body that returns only what no release frees (a string literal: `get name() { return "a"; }`
+                // implementing an abstract field, which lends `this` - USER RULING 2026-11-30) keeps any `@lends`:
+                // what it returns outlives every parameter it could borrow
+                auto returnsOnlyImmortal = [&]() {
+                    auto returned = returnedValues(funcOp);
+                    return !funcOp.isDeclaration() && !returned.empty() && llvm::all_of(returned, [](mlir::Value value) {
+                        return holdsNoBlock(value) || isConstantData(value) || isImmortalGlobalRead(value);
+                    });
+                };
+                if (local.borrows != lends && !(local.borrows.empty() && !lends.empty() && returnsOnlyImmortal()))
                 {
                     if (lends.empty())
                     {
@@ -915,7 +924,7 @@ namespace own_signature
 
                     signalPassFailure();
                 }
-                else if (llvm::ArrayRef<int32_t>(local.owned) != keeps)
+                else if (llvm::ArrayRef<int32_t>(local.owned) != keeps && !keepsOnlyUnusedMore(funcOp, local.owned, keeps))
                 {
                     if (funcOp->hasAttr(OWN_DECLARED_KEEPS_ATTR_NAME))
                     {
@@ -1576,6 +1585,53 @@ namespace own_signature
 
         everyPathCache[funcOp] = taken;
         return taken;
+    }
+
+    // `@keeps` of parameters the body keeps, and of others it never reads at all: those it is given and gives back
+    // (the setter that throws for a getter-only implementation of an abstract field, which has to say the `@keeps`
+    // of its family - USER RULING 2026-11-30 - and only throws)
+    bool OwnershipSignaturePass::keepsOnlyUnusedMore(mlir_ts::FuncOp funcOp, llvm::ArrayRef<int32_t> owned,
+                                                     llvm::ArrayRef<int32_t> keeps)
+    {
+        if (funcOp.isDeclaration() || funcOp.getBody().empty())
+        {
+            return false;
+        }
+
+        auto &entryBlock = funcOp.getBody().front();
+        for (auto index : owned)
+        {
+            if (!llvm::is_contained(keeps, index))
+            {
+                return false;
+            }
+        }
+
+        for (auto index : keeps)
+        {
+            if (llvm::is_contained(owned, index))
+            {
+                continue;
+            }
+
+            if (index < 0 || static_cast<unsigned>(index) >= entryBlock.getNumArguments())
+            {
+                return false;
+            }
+
+            auto unused = llvm::all_of(entryBlock.getArgument(index).getUsers(), [](mlir::Operation *user) {
+                return mlir::isa<mlir_ts::ParamOp>(user) &&
+                       llvm::all_of(user->getUsers(), [](mlir::Operation *paramUser) {
+                           return mlir::isa<mlir_ts::DebugVariableOp>(paramUser);
+                       });
+            });
+            if (!unused)
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     void OwnershipSignaturePass::computeFacts()
@@ -3149,7 +3205,7 @@ namespace own_signature
 
 #undef DEBUG_TYPE
 
-std::unique_ptr<mlir::Pass> mlir_ts::createOwnershipSignaturePass(bool executable, std::string objectFactsSymbol)
+std::unique_ptr<mlir::Pass> mlir_ts::createOwnershipSignaturePass(bool executable, std::string objectFactsSymbol, bool countsFallback)
 {
-    return std::make_unique<own_signature::OwnershipSignaturePass>(executable, std::move(objectFactsSymbol));
+    return std::make_unique<own_signature::OwnershipSignaturePass>(executable, std::move(objectFactsSymbol), countsFallback);
 }

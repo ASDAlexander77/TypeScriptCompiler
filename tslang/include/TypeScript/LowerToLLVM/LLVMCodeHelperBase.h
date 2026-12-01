@@ -496,6 +496,14 @@ class LLVMCodeHelperBase
         // reserve the block header in front of the payload
         auto headerSizeValue = createHeapBlockHeaderSizeConstant(loc, llvmIndexType);
         mlir::Value paddedSize = rewriter.create<LLVM::AddOp>(loc, llvmIndexType, ValueRange{effectiveSize, headerSizeValue});
+        // --sanitize=address: one byte more, so that an empty payload (an empty array's data) is not addressed one
+        // past its block's end - LeakSanitizer takes no such pointer as reaching the block, and an empty array a
+        // global still held at exit was reported as a leak of its block (USER RULING 2026-11-30)
+        if (compileOptions.sanitizeAddress)
+        {
+            auto one = rewriter.create<LLVM::ConstantOp>(loc, llvmIndexType, rewriter.getIntegerAttr(llvmIndexType, 1));
+            paddedSize = rewriter.create<LLVM::AddOp>(loc, llvmIndexType, ValueRange{paddedSize, one});
+        }
 
         mlir::Value blockPtr;
         if (useCalloc)
@@ -592,6 +600,14 @@ class LLVMCodeHelperBase
         // block must stay large enough for the header it carries
         auto headerSizeValue = createHeapBlockHeaderSizeConstant(loc, llvmIndexType);
         mlir::Value paddedSize = rewriter.create<LLVM::AddOp>(loc, llvmIndexType, ValueRange{effectiveSize, headerSizeValue});
+        // --sanitize=address: one byte more, so that an empty payload (an empty array's data) is not addressed one
+        // past its block's end - LeakSanitizer takes no such pointer as reaching the block, and an empty array a
+        // global still held at exit was reported as a leak of its block (USER RULING 2026-11-30)
+        if (compileOptions.sanitizeAddress)
+        {
+            auto one = rewriter.create<LLVM::ConstantOp>(loc, llvmIndexType, rewriter.getIntegerAttr(llvmIndexType, 1));
+            paddedSize = rewriter.create<LLVM::AddOp>(loc, llvmIndexType, ValueRange{paddedSize, one});
+        }
         // A null payload has no block: an empty array's data (a header with data = null) is
         // reallocated by its first push, and realloc(NULL, n) - GC_realloc's too - is malloc(n)
         auto nullPtr = rewriter.create<LLVM::ZeroOp>(loc, i8PtrTy);

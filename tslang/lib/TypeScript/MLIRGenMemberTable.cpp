@@ -481,11 +481,23 @@ namespace mlirgen
             }
         }
 
+        // The branches are exclusive, so each store may take over the reference the value arrives with, as the one
+        // store of `c.name = v` does. The first branch's store marked it consumed and every later one retained it
+        // again: what was written through any key but the first leaked (rc), `h[k] = new Item(i)`.
+        auto *valueOp = value.getDefiningOp();
+        auto owned = valueOp && producesOwnedReference(value);
+        auto consumedAny = false;
         auto storeTo = [&](StringRef name) -> mlir::LogicalResult {
+            if (owned)
+            {
+                valueOp->removeAttr(OWNED_RESULT_CONSUMED_ATTR_NAME);
+            }
+
             auto place = mlirGenPropertyAccessExpression(location, object, getStringAttr(name), false, genContext);
             EXIT_IF_FAILED_OR_NO_VALUE(place)
             auto stored = mlirGenSaveLogicOneItem(location, V(place), value, genContext);
             EXIT_IF_FAILED(stored)
+            consumedAny = consumedAny || (owned && valueOp->hasAttr(OWNED_RESULT_CONSUMED_ATTR_NAME));
             return mlir::success();
         };
 
@@ -520,6 +532,11 @@ namespace mlirgen
         if (mlir::failed(storeFrom(0)))
         {
             return mlir::failure();
+        }
+
+        if (consumedAny)
+        {
+            valueOp->setAttr(OWNED_RESULT_CONSUMED_ATTR_NAME, builder.getUnitAttr());
         }
 
         return value;

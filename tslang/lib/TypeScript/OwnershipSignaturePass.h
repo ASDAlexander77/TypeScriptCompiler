@@ -60,13 +60,16 @@ class OwnershipSignaturePass : public mlir::PassWrapper<OwnershipSignaturePass, 
     // whose exports no other module sees (USER decision, spec 31). Unknown is a library.
     // `objectFactsSymbol`: the name of this module's SHARED_LIB_OWN_OBJECT_FACTS char array, or
     // empty when no other module links its object (the JIT's)
-    explicit OwnershipSignaturePass(bool executable = false, std::string objectFactsSymbol = "")
-        : executable(executable), objectFactsSymbol(std::move(objectFactsSymbol))
+    // `countsFallback`: --own-fallback=count, a global's initializer that reads a value another owner keeps
+    // counts it instead of being an error (USER RULING 2026-11-30)
+    explicit OwnershipSignaturePass(bool executable = false, std::string objectFactsSymbol = "", bool countsFallback = false)
+        : executable(executable), objectFactsSymbol(std::move(objectFactsSymbol)), countsFallback(countsFallback)
     {
     }
 
     bool executable = false;
     std::string objectFactsSymbol;
+    bool countsFallback = false;
 
     // A global is a root (rc 5ai): what its initializer makes moves into it, and nothing gives it
     // back. rc retains a fresh value for its `ts.GlobalResult`, and that retain is the move: it
@@ -1220,6 +1223,8 @@ class OwnershipSignaturePass : public mlir::PassWrapper<OwnershipSignaturePass, 
     // move the value out of its owner, and a global cannot hold a borrow. A handle is counted
     // under own too.
     void rejectBorrowedGlobalInitializers(mlir::ModuleOp module);
+
+    static bool keepsOnlyUnusedMore(mlir_ts::FuncOp funcOp, llvm::ArrayRef<int32_t> owned, llvm::ArrayRef<int32_t> keeps);
 
     // A local that holds what a field holds is read as the field (TSLANG 47): `let r = this.cached;
     // if (!r) { r = new Q(); this.cached = r; } return r;` returns `this.cached`. Before the facts,
