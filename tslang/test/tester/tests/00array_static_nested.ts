@@ -3,7 +3,7 @@ const aa: number[][] = [[1], [2, 3]];
 const t: [number, number[]] = [1, [4, 5]];
 // inferred: a tuple literal folded to a constant, whose array is a heap copy (#479), which the
 // global holds a count of under rc
-const st = [1, [6, 7]];
+const st: [number, number[]] = [1, [6, 7]];
 
 function main() {
     assert(aa.length == 2 && aa[1].length == 2 && aa[1][1] == 3, "nested constant array");

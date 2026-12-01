@@ -14,5 +14,6 @@ function main() {
     print("F", -0, [-0, 1.5]);
     const held: any = [{ v: 1 }, "s"];
     print("G", held);
+    print("H", [3, { a: 4 }], [1, "a"]);
     print("done.");
 }

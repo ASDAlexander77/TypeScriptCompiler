@@ -2411,6 +2411,10 @@ namespace mlirgen
         // the arguments' types, in the caller's scope; a function argument's parameters are typed
         // by the constructor's, which is what is being worked out, so it tells nothing
         SmallVector<mlir::Type> argumentTypes(knownArgumentTypes.begin(), knownArgumentTypes.end());
+        // an array literal's type where the parameter asks for a tuple (`[K, V]`) or an array of tuples (`[K, V][]`):
+        // made on its own, elements of different types are an array of their union, which tells K and V nothing
+        // (`new Pairs([["one", 1]])` is a `Pairs<string, s32>`, as tsc infers it)
+        SmallVector<std::pair<mlir::Type, mlir::Type>> argumentTupleTypes(knownArgumentTypes.size());
         auto hasSpread = false;
         for (auto argument : arguments)
         {
@@ -2423,6 +2427,21 @@ namespace mlirgen
             argumentTypes.push_back(argument == SyntaxKind::ArrowFunction || argument == SyntaxKind::FunctionExpression
                                         ? mlir::Type()
                                         : evaluate(argument, genContext));
+
+            std::pair<mlir::Type, mlir::Type> tupleTypes;
+            if (stripParentheses(argument) == SyntaxKind::ArrayLiteralExpression)
+            {
+                SmallVector<mlir_ts::FieldInfo> noFields;
+                auto shapeType = getTupleType(noFields);
+                GenContext tupleGenContext(genContext);
+                tupleGenContext.clearReceiverTypes();
+                tupleGenContext.receiverFuncType = shapeType;
+                tupleTypes.first = evaluate(argument, tupleGenContext);
+                tupleGenContext.receiverFuncType = getArrayType(shapeType);
+                tupleTypes.second = evaluate(argument, tupleGenContext);
+            }
+
+            argumentTupleTypes.push_back(tupleTypes);
         }
 
         // the parameters' types in the class's own scope, its type parameters standing for themselves
@@ -2552,7 +2571,22 @@ namespace mlirgen
 
                 if (parameterType)
                 {
-                    inferType(location, parameterType, argumentType, inferredTypes, templateGenContext);
+                    auto shape = mth.stripOptionalType(parameterType);
+                    auto givenType = argumentType;
+                    if (index < argumentTupleTypes.size())
+                    {
+                        auto arrayShape = dyn_cast<mlir_ts::ArrayType>(shape);
+                        auto tupleType = isa<mlir_ts::TupleType>(shape) ? argumentTupleTypes[index].first
+                                         : arrayShape && isa<mlir_ts::TupleType>(arrayShape.getElementType())
+                                             ? argumentTupleTypes[index].second
+                                             : mlir::Type();
+                        if (tupleType && !mth.isNoneType(tupleType))
+                        {
+                            givenType = tupleType;
+                        }
+                    }
+
+                    inferType(location, parameterType, givenType, inferredTypes, templateGenContext);
                 }
             }
 

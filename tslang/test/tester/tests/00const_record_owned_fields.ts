@@ -46,7 +46,7 @@ function newField(i: number) {
 }
 
 function tupleField(i: number) {
-    const o = { t: [i, [i]], n: i };
+    const o: { t: [number, number[]]; n: number } = { t: [i, [i]], n: i };
     churn();
     return o.t[1].length == 1 && o.t[1][0] == i;
 }

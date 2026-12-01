@@ -3319,15 +3319,28 @@ namespace mlirgen
         {
             auto calleeName = thisSymbolRefOp->getAttrOfType<mlir::FlatSymbolRefAttr>(StringRef(IDENTIFIER_ATTR_NAME));
             auto arrayType = dyn_cast<mlir_ts::ArrayType>(thisSymbolRefOp.getThisVal().getType());
-            if (calleeName && arrayType && mth.isAnyFunctionType(arrayType.getElementType())
-                && (calleeName.getValue() == "__array_push" || calleeName.getValue() == "__array_unshift"))
+            // ...and an array literal pushed into an array of tuples (`r.push([k, d[k]])` of a `[string, number][]`) is
+            // that tuple, as tsc types it: made on its own, elements of different types are an array of their union
+            auto elementIsTuple = arrayType && isa<mlir_ts::TupleType>(mth.stripOptionalType(arrayType.getElementType()));
+            if (calleeName && arrayType && (mth.isAnyFunctionType(arrayType.getElementType()) || elementIsTuple)
+                && (calleeName.getValue() == "__array_push" || calleeName.getValue() == "__array_unshift" ||
+                    (elementIsTuple && calleeName.getValue() == "__array_splice")))
             {
+                // (`splice(start, deleteCount, ...items)`: the items after its two numbers)
+                auto skip = calleeName.getValue() == "__array_splice" ? 2 : 0;
                 for (auto argument : callExpression->arguments)
                 {
-                    argumentReceivers.push_back(
-                        argument == SyntaxKind::ArrowFunction || argument == SyntaxKind::FunctionExpression
-                            ? arrayType.getElementType()
-                            : mlir::Type());
+                    if (skip > 0)
+                    {
+                        skip--;
+                        argumentReceivers.push_back(mlir::Type());
+                        continue;
+                    }
+
+                    auto takesElementType = elementIsTuple
+                        ? stripParentheses(argument) == SyntaxKind::ArrayLiteralExpression
+                        : argument == SyntaxKind::ArrowFunction || argument == SyntaxKind::FunctionExpression;
+                    argumentReceivers.push_back(takesElementType ? arrayType.getElementType() : mlir::Type());
                 }
             }
         }

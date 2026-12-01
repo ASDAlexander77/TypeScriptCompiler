@@ -237,6 +237,12 @@ struct GenContext
     // (ownedVars is null), and -mm=own's slot for a pattern default that makes a new value is the frame's, given back
     // at the function's exit (MLIRGenImpl::ownPatternDefaultSlot, mlirGenFunctionBody)
     bool bindingParamPatterns = false;
+    // the array pattern an array literal is taken apart by (`const [a, b] = [1, "a"]`, `[x, y] = [y, x]`): the literal is
+    // a tuple there, as tsc types it, not an array of the union of its elements (USER DECISION 2026-12-01). Each
+    // element is given the pattern it is taken apart by, or none
+    Node destructuringPattern;
+    // ...or what it is given to takes a tuple of type parameters (`new Pairs([["one", 1]])` of `[K, V][]`): a tuple too
+    bool arrayLiteralAsTuple = false;
     bool forceDiscover = false;
     bool discoverParamsOnly = false;
     bool insertIntoParentScope = false;

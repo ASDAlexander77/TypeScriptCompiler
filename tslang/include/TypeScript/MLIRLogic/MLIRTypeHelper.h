@@ -4961,6 +4961,13 @@ protected:
                         return isPlainData(literalType.getElementType());
                     }
 
+                    // ...or an object shape of plain data (`number | { a: number }`, the element of `[3, { a: 4 }]`): the
+                    // union holds it inline, as it is
+                    if (isa<mlir_ts::TupleType, mlir_ts::ConstTupleType>(member))
+                    {
+                        return !ownsHeapMemory(location, member, visiting);
+                    }
+
                     return isa<mlir::IntegerType, mlir::FloatType, mlir::IndexType, mlir_ts::NumberType,
                                mlir_ts::BooleanType, mlir_ts::CharType, mlir_ts::NullType, mlir_ts::UndefinedType,
                                mlir_ts::ClassValueType>(member);

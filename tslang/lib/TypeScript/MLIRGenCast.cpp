@@ -1082,6 +1082,20 @@ namespace mlirgen
             type = value.getType();
         }
 
+        // a union is printed as the member it holds (`[ 3, { a: 4 } ]`, `[ 1, 'a' ]`): told apart by its tag; null and
+        // undefined members print as their names
+        if (auto unionType = dyn_cast<mlir_ts::UnionType>(type); unionType && isUnionToldApartByTag(location, unionType))
+        {
+            return mlirGenOfUnionMember(location, stringType, value, [&](mlir::Value memberValue) -> ValueOrLogicalResult {
+                if (isa<mlir_ts::NullType, mlir_ts::UndefinedType>(memberValue.getType()))
+                {
+                    return V(builder.create<mlir_ts::ConstantOp>(location, getStringType(), getStringAttr(isa<mlir_ts::NullType>(memberValue.getType()) ? "null" : "undefined")));
+                }
+
+                return mlirGenInspectString(location, memberValue, nested, genContext);
+            }, genContext);
+        }
+
         if (isa<mlir_ts::ArrayType>(type))
         {
             return callInspectHelper(location, "inspect_array",
@@ -6526,6 +6540,15 @@ namespace mlirgen
                         });
                 }
 
+                // a union of primitives and object shapes (`number | { a: number }`, the element of `[3, { a: 4 }]`): no
+                // `typeof` tells the shapes, but the tag does - each member is tested for and cast as it is
+                if (hasUnsupportedType && isUnionToldApartByTag(location, unionType))
+                {
+                    return mlirGenOfUnionMember(location, type, value, [&](mlir::Value memberValue) -> ValueOrLogicalResult {
+                        return cast(location, type, memberValue, genContext);
+                    }, genContext);
+                }
+
                 if (hasUnsupportedType)
                 {
                     // e.g. a tuple/object-literal-shaped member of the union - see the
@@ -6651,6 +6674,14 @@ namespace mlirgen
                         else if (pair.getKey() == "class")
                         {
                             writeClassTests();
+                        }
+                        else if (isa<mlir_ts::ArrayType, mlir_ts::ConstArrayType>(type) && pair.getKey() != "array"
+                                 && pair.getKey() != "null" && pair.getKey() != "undefined" && pair.getKey() != "object")
+                        {
+                            // a primitive is no array: the element of `["a", [1, 2]]`, a `(string | number[])[]`,
+                            // spread into `(name: string, values: number[])` is cast to number[] holding the array
+                            // (`return t` there was the compile error "cast from 'string' to array type")
+                            ss << S("throw \"Can't cast from union type\";\n");
                         }
                         else
                         {

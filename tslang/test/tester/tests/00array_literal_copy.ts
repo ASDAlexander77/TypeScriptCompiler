@@ -1,7 +1,7 @@
 // Arrays inside an inferred tuple or record literal can be changed (#479). Such a literal is
 // folded to a constant, and its arrays used to be headers in constant global data over the
 // literal's constant data: push reallocated a global, pop and `length =` wrote one.
-const gst = [1, [6, 7]];
+const gst: [number, number[]] = [1, [6, 7]];
 const go = { name: "g", items: ["a", "b"] };
 const ga = [6, 7];
 
@@ -16,12 +16,12 @@ function grow(t: [number, number[]]) {
 }
 
 function fresh() {
-    const ft = [1, [2]];
+    const ft: [number, number[]] = [1, [2]];
     return ft[1];
 }
 
 function main() {
-    const lt = [1, [6, 7]];
+    const lt: [number, number[]] = [1, [6, 7]];
     const x = lt[1];
     const p = x.pop();
     assert(p == 7 && x.length == 1 && x[0] == 6, "pop");
@@ -53,11 +53,11 @@ function main() {
     mo.inner.items.push(2);
     assert(mo.inner.items.length == 2, "record in a record");
 
-    let nt = [1, [2, [3, 4]]];
+    let nt: [number, [number, number[]]] = [1, [2, [3, 4]]];
     nt[1][1].push(5);
     assert(nt[1][1].length == 3, "tuple in a tuple");
 
-    const at = [[1, [2]], [3, [4, 5]]];
+    const at: [number, number[]][] = [[1, [2]], [3, [4, 5]]];
     at[1][1].push(6);
     assert(at[1][1].length == 3 && at[0][1].length == 1, "array of tuples");
 
@@ -72,7 +72,7 @@ function main() {
     assert(fresh()[0] == 2, "each evaluation makes a new array");
 
     for (let i = 0; i < 3; i++) {
-        const lst = [1, [6, 7]];
+        const lst: [number, number[]] = [1, [6, 7]];
         lst[1].push(i);
         assert(lst[1].length == 3, "a new array on each pass");
     }

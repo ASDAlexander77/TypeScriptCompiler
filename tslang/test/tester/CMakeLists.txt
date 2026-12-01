@@ -4190,6 +4190,7 @@ set(TSLANG_CORPUS
     00union_to_any.ts
     00union_literal_to_any.ts
     00array_literal_of_arrays_union.ts
+    00array_literal_mixed_union.ts
     00union_type.ts
     00using_nested_scopes.ts
     00using_dispose_throws.ts
@@ -9362,7 +9363,7 @@ endforeach()
 # tuples and nested arrays were `{ 1, 'a' }` and `{ 1, 2,3 }`, run-time arrays `x,y`, an object with a method "",
 # -0 was 0, and an `any` holding a mixed array was read as an object. The whole output is matched.
 set(PRINT_INSPECT_FORMS_OUTPUT
-    "A \\[ 1, 2 \\] \\[ 1, \\[ 2, 3 \\] \\][\r\n]+B \\[ 1, 'a' \\][\r\n]+C \\[ 'x', 'y' \\][\r\n]+D \\{ a: 1, b: 's', c: \\[ 1, 2 \\] \\} \\{\\}[\r\n]+E \\{ a: 1, f: \\[Function: f\\] \\}[\r\n]+F -0 \\[ -0, 1\\.5 \\][\r\n]+G \\[ \\{ v: 1 \\}, 's' \\][\r\n]+done\\.")
+    "A \\[ 1, 2 \\] \\[ 1, \\[ 2, 3 \\] \\][\r\n]+B \\[ 1, 'a' \\][\r\n]+C \\[ 'x', 'y' \\][\r\n]+D \\{ a: 1, b: 's', c: \\[ 1, 2 \\] \\} \\{\\}[\r\n]+E \\{ a: 1, f: \\[Function: f\\] \\}[\r\n]+F -0 \\[ -0, 1\\.5 \\][\r\n]+G \\[ \\{ v: 1 \\}, 's' \\][\r\n]+H \\[ 3, \\{ a: 4 \\} \\] \\[ 1, 'a' \\][\r\n]+done\\.")
 # (run by tslang itself: test-runner keeps a program's output to itself, and checks only for "done.")
 add_test(NAME test-jit-print-inspect-forms
          COMMAND $<TARGET_FILE:tslang> --emit=jit --no-default-lib "${PROJECT_SOURCE_DIR}/test/tester/tests/print_inspect_forms.ts")
