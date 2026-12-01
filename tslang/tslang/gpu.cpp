@@ -92,6 +92,8 @@ struct LaunchStub
     llvm::SmallVector<int32_t> kinds;
     // gpuReduce's: the sum of what the kernel returns
     bool reduce = false;
+    // gpuLaunch(kernel, [w, h], ...) and [w, h, d]: 2 and 3, the kernel taking x, y (and z) first
+    unsigned dimensions = 1;
 };
 
 // gpuReduce: at most this many threads, each adding up every reduceThreads-th index into a sum of its own, which
@@ -277,6 +279,12 @@ std::string entryName(llvm::StringRef kernelName)
     }
 
     return name;
+}
+
+// a kernel launched on a grid has an entry of its own: __gpu_<kernel>_2d, _3d
+std::string launchEntryName(llvm::StringRef kernelName, unsigned dimensions)
+{
+    return dimensions == 1 ? entryName(kernelName) : entryName(kernelName) + "_" + std::to_string(dimensions) + "d";
 }
 
 std::string reduceEntryName(llvm::StringRef kernelName)
@@ -1434,13 +1442,14 @@ void lowerBlockBuiltins(llvm::Module &device, const GpuTarget &target)
 }
 
 // the prepared device module compiled for one GPU
-llvm::Expected<std::string> compileForTarget(const llvm::Module &prepared, const std::set<std::string> &kernelNames,
+llvm::Expected<std::string> compileForTarget(const llvm::Module &prepared,
+                                             const std::map<std::string, std::set<unsigned>> &launchKernels,
                                              const std::set<std::string> &reduceKernelNames, const GpuTarget &target)
 {
     auto device = llvm::CloneModule(prepared);
     // the kernels that wait at gpuBarrier, found while the barrier is still a call
     std::set<std::string> barrierKernelNames;
-    for (auto &kernelName : kernelNames)
+    for (auto &[kernelName, dimensionsLaunched] : launchKernels)
     {
         if (reachesBarrier(device->getFunction(kernelName)))
         {
@@ -1535,10 +1544,16 @@ llvm::Expected<std::string> compileForTarget(const llvm::Module &prepared, const
         return target.intel() && type->isPointerTy() ? llvm::PointerType::get(context, GenericPointerTypes::globalSpace)
                                                      : type;
     };
-    auto kernelArgs = [&](llvm::IRBuilder<> &builder, llvm::Function *kernel, llvm::Value *index,
+    // the kernel's arguments: its indices (i, or x, y and z), then the entry's own arguments
+    auto kernelArgs = [&](llvm::IRBuilder<> &builder, llvm::Function *kernel, llvm::ArrayRef<llvm::Value *> indices,
                           llvm::iterator_range<llvm::Function::arg_iterator> entryArgs) {
-        llvm::SmallVector<llvm::Value *> callArgs{builder.CreateZExtOrTrunc(index, kernel->getArg(0)->getType())};
-        for (auto [arg, param] : llvm::zip(entryArgs, llvm::drop_begin(kernel->args())))
+        llvm::SmallVector<llvm::Value *> callArgs;
+        for (auto [position, index] : llvm::enumerate(indices))
+        {
+            callArgs.push_back(builder.CreateZExtOrTrunc(index, kernel->getArg(position)->getType()));
+        }
+
+        for (auto [arg, param] : llvm::zip(entryArgs, llvm::drop_begin(kernel->args(), indices.size())))
         {
             callArgs.push_back(arg.getType() == param.getType()
                                    ? static_cast<llvm::Value *>(&arg)
@@ -1548,19 +1563,26 @@ llvm::Expected<std::string> compileForTarget(const llvm::Module &prepared, const
         return callArgs;
     };
 
-    // per kernel gpuLaunch runs, its entry: if (i < n) kernel(i, args...)
-    for (auto &kernelName : kernelNames)
+    // per kernel gpuLaunch runs, its entry: if (i < n) kernel(i, args...); on a grid (i32 n, i32 w, i32 h[, i32 d],
+    // args...): if (i < n) kernel(i % w, i / w, args...), and with z, kernel(i % w, (i / w) % h, i / (w * h), ...)
+    for (auto &[kernelName, dimensionsLaunched] : launchKernels)
+    for (auto dimensions : dimensionsLaunched)
     {
         auto kernel = device->getFunction(kernelName);
         llvm::SmallVector<llvm::Type *> params{i32};
-        for (auto &arg : llvm::drop_begin(kernel->args()))
+        if (dimensions > 1)
+        {
+            params.append(dimensions, i32);
+        }
+
+        for (auto &arg : llvm::drop_begin(kernel->args(), dimensions))
         {
             params.push_back(entryParamType(arg.getType()));
         }
 
         auto entryType = llvm::FunctionType::get(llvm::Type::getVoidTy(context), params, false);
-        auto entry = llvm::Function::Create(entryType, llvm::GlobalValue::ExternalLinkage, entryName(kernelName),
-                                            *device);
+        auto entry = llvm::Function::Create(entryType, llvm::GlobalValue::ExternalLinkage,
+                                            launchEntryName(kernelName, dimensions), *device);
         makeEntry(entry);
 
         auto entryBlock = llvm::BasicBlock::Create(context, "entry", entry);
@@ -1580,7 +1602,24 @@ llvm::Expected<std::string> compileForTarget(const llvm::Module &prepared, const
         }
 
         builder.SetInsertPoint(runBlock);
-        auto call = builder.CreateCall(kernel, kernelArgs(builder, kernel, index, llvm::drop_begin(entry->args())));
+        llvm::SmallVector<llvm::Value *> indices{index};
+        if (dimensions > 1)
+        {
+            // i is below n = w * h (* d), so not negative: unsigned division
+            auto width = entry->getArg(1);
+            auto x = builder.CreateURem(index, width, "x");
+            auto rest = builder.CreateUDiv(index, width);
+            indices = {x, rest};
+            if (dimensions == 3)
+            {
+                auto height = entry->getArg(2);
+                indices = {x, builder.CreateURem(rest, height, "y"), builder.CreateUDiv(rest, height, "z")};
+            }
+        }
+
+        auto call = builder.CreateCall(
+            kernel, kernelArgs(builder, kernel, indices,
+                               llvm::drop_begin(entry->args(), dimensions == 1 ? 1 : 1 + dimensions)));
         call->setCallingConv(kernel->getCallingConv());
         builder.CreateBr(doneBlock);
 
@@ -1629,7 +1668,7 @@ llvm::Expected<std::string> compileForTarget(const llvm::Module &prepared, const
         builder.CreateCondBr(builder.CreateICmpSLT(index, count), bodyBlock, addBlock);
 
         builder.SetInsertPoint(bodyBlock);
-        auto call = builder.CreateCall(kernel, kernelArgs(builder, kernel, index, llvm::drop_begin(entry->args(), 3)));
+        auto call = builder.CreateCall(kernel, kernelArgs(builder, kernel, {index}, llvm::drop_begin(entry->args(), 3)));
         call->setCallingConv(kernel->getCallingConv());
         auto added = valueType->isFloatingPointTy() ? builder.CreateFAdd(sum, call) : builder.CreateAdd(sum, call);
         index->addIncoming(builder.CreateAdd(index, builder.CreateSExt(threads, i64)), bodyBlock);
@@ -1652,7 +1691,7 @@ llvm::Expected<std::string> compileForTarget(const llvm::Module &prepared, const
     }
 
     // the kernels themselves are the entries' to inline now
-    for (auto &kernelName : kernelNames)
+    for (auto &[kernelName, dimensionsLaunched] : launchKernels)
     {
         device->getFunction(kernelName)->setLinkage(llvm::GlobalValue::InternalLinkage);
     }
@@ -1882,14 +1921,26 @@ llvm::Error outlineGpuKernels(llvm::Module &module, const std::vector<std::strin
     {
         auto name = function.getName();
         auto reduce = name.starts_with(REDUCE_STUB_PREFIX);
-        if (!function.isDeclaration() || !(reduce || name.starts_with(STUB_PREFIX)))
+        // __tslang_gpu_launch|, and on a grid __tslang_gpu_launch2| and __tslang_gpu_launch3|
+        unsigned dimensions = 1;
+        size_t prefixLength = reduce ? sizeof(REDUCE_STUB_PREFIX) - 1 : sizeof(STUB_PREFIX) - 1;
+        if (name.starts_with("__tslang_gpu_launch2|") || name.starts_with("__tslang_gpu_launch3|"))
+        {
+            dimensions = name[sizeof("__tslang_gpu_launch") - 1] - '0';
+            prefixLength = sizeof("__tslang_gpu_launch2|") - 1;
+        }
+        else if (!(reduce || name.starts_with(STUB_PREFIX)))
         {
             continue;
         }
 
-        auto [kernelName, kindsText] =
-            name.drop_front(reduce ? sizeof(REDUCE_STUB_PREFIX) - 1 : sizeof(STUB_PREFIX) - 1).rsplit('|');
-        LaunchStub stub{&function, kernelName.str(), {}, reduce};
+        if (!function.isDeclaration())
+        {
+            continue;
+        }
+
+        auto [kernelName, kindsText] = name.drop_front(prefixLength).rsplit('|');
+        LaunchStub stub{&function, kernelName.str(), {}, reduce, dimensions};
         llvm::SmallVector<llvm::StringRef> kinds;
         kindsText.split(kinds, ',', -1, false);
         for (auto kind : kinds)
@@ -1940,14 +1991,17 @@ llvm::Error outlineGpuKernels(llvm::Module &module, const std::vector<std::strin
         return llvm::Error::success();
     }
 
-    // every kernel; those gpuLaunch runs; those gpuReduce adds up (a kernel can be both)
+    // every kernel; those gpuLaunch runs, with how many dimensions; those gpuReduce adds up (a kernel can be both)
     std::set<std::string> kernelNames;
-    std::set<std::string> launchKernelNames;
+    std::map<std::string, std::set<unsigned>> launchKernels;
     std::set<std::string> reduceKernelNames;
     for (auto &stub : stubs)
     {
         kernelNames.insert(stub.kernelName);
-        (stub.reduce ? reduceKernelNames : launchKernelNames).insert(stub.kernelName);
+        if (stub.reduce)
+            reduceKernelNames.insert(stub.kernelName);
+        else
+            launchKernels[stub.kernelName].insert(stub.dimensions);
     }
 
     // the GPUs: as named (each one an error if it cannot be compiled for), or the defaults (each one left out
@@ -2004,10 +2058,12 @@ llvm::Error outlineGpuKernels(llvm::Module &module, const std::vector<std::strin
     auto readOnly = findReadOnlyArrays(**prepared, kernelNames);
     for (auto &stub : stubs)
     {
+        // per argument after the kernel's first, which on a grid are its other indices too
         auto &arrays = readOnly[stub.kernelName];
-        for (size_t k = 0; k < stub.kinds.size() && k < arrays.size(); k++)
+        auto skip = stub.dimensions - 1;
+        for (size_t k = 0; k < stub.kinds.size() && k + skip < arrays.size(); k++)
         {
-            if (stub.kinds[k] > 0 && arrays[k])
+            if (stub.kinds[k] > 0 && arrays[k + skip])
             {
                 stub.kinds[k] |= 0x10000;
             }
@@ -2023,7 +2079,7 @@ llvm::Error outlineGpuKernels(llvm::Module &module, const std::vector<std::strin
     std::vector<Image> images;
     for (auto &target : targets)
     {
-        auto code = compileForTarget(**prepared, launchKernelNames, reduceKernelNames, target);
+        auto code = compileForTarget(**prepared, launchKernels, reduceKernelNames, target);
         if (!code)
         {
             if (explicitTargets)
@@ -2081,7 +2137,8 @@ llvm::Error outlineGpuKernels(llvm::Module &module, const std::vector<std::strin
     for (auto &stub : stubs)
     {
         auto entryConstant = llvm::ConstantDataArray::getString(
-            context, stub.reduce ? reduceEntryName(stub.kernelName) : entryName(stub.kernelName), true);
+            context, stub.reduce ? reduceEntryName(stub.kernelName) : launchEntryName(stub.kernelName, stub.dimensions),
+            true);
         auto entryGlobal = new llvm::GlobalVariable(module, entryConstant->getType(), true,
                                                     llvm::GlobalValue::PrivateLinkage, entryConstant, ".gpu.entry");
         auto argc = stub.kinds.size();
@@ -2094,6 +2151,12 @@ llvm::Error outlineGpuKernels(llvm::Module &module, const std::vector<std::strin
             kinds.push_back(0);
         }
 
+        // a grid's entry takes its extents (i32s) first
+        if (stub.dimensions > 1)
+        {
+            kinds.append(stub.dimensions, 0);
+        }
+
         kinds.append(stub.kinds.begin(), stub.kinds.end());
         auto launchArgc = kinds.size();
         auto kindsConstant = llvm::ConstantDataArray::get(context, llvm::ArrayRef<int32_t>(kinds));
@@ -2103,8 +2166,9 @@ llvm::Error outlineGpuKernels(llvm::Module &module, const std::vector<std::strin
         for (auto user : llvm::make_early_inc_range(stub.stub->users()))
         {
             auto call = llvm::dyn_cast<llvm::CallBase>(user);
-            // (kernel, n, args...)
-            if (!call || call->getCalledOperand() != stub.stub || call->arg_size() != argc + 2)
+            // (kernel, n, args...), on a grid (kernel, w, h[, d], args...)
+            auto argsFrom = 1 + stub.dimensions;
+            if (!call || call->getCalledOperand() != stub.stub || call->arg_size() != argc + argsFrom)
             {
                 return makeError("the launch of '" + stub.kernelName + "' is not a direct call");
             }
@@ -2124,6 +2188,25 @@ llvm::Error outlineGpuKernels(llvm::Module &module, const std::vector<std::strin
             llvm::IRBuilder<> builder(call);
             auto count = builder.CreateSExtOrTrunc(call->getArgOperand(1), i32);
             size_t first = 0;
+            if (stub.dimensions > 1)
+            {
+                // n = w * h (* d), and none if an extent is not above 0; the extents go to the entry first
+                auto zero = llvm::ConstantInt::get(i32, 0);
+                llvm::Value *positive = builder.getTrue();
+                count = llvm::ConstantInt::get(i32, 1);
+                for (unsigned dimension = 0; dimension < stub.dimensions; dimension++)
+                {
+                    auto extent = builder.CreateSExtOrTrunc(call->getArgOperand(1 + dimension), i32);
+                    positive = builder.CreateAnd(positive, builder.CreateICmpSGT(extent, zero));
+                    count = builder.CreateMul(count, extent);
+                    builder.CreateStore(builder.CreateSExt(extent, i64),
+                                        builder.CreateConstInBoundsGEP2_32(argvType, argv, 0, dimension));
+                }
+
+                count = builder.CreateSelect(positive, count, zero);
+                first = stub.dimensions;
+            }
+
             llvm::Value *sums = nullptr;
             if (stub.reduce)
             {
@@ -2149,7 +2232,7 @@ llvm::Error outlineGpuKernels(llvm::Module &module, const std::vector<std::strin
 
             for (size_t k = 0; k < argc; k++)
             {
-                auto arg = call->getArgOperand(k + 2);
+                auto arg = call->getArgOperand(k + argsFrom);
                 llvm::Value *slot;
                 if (arg->getType()->isPointerTy())
                     slot = builder.CreatePtrToInt(arg, i64);

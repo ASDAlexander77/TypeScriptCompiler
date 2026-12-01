@@ -33,6 +33,13 @@ if ("NVPTX" IN_LIST LLVM_TARGETS_TO_BUILD)
     set_tests_properties(test-gpu-compile-shared-nvidia PROPERTIES
                          PASS_REGULAR_EXPRESSION "\\.shared \\.align 8 \\.b8 __gpu_shared_[0-9A-F]+\\[2048\\].*barrier\\.sync"
                          FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}" TIMEOUT 120)
+    # kernels on 2D and 3D grids: an entry each, the extents passed first, and an array only read still not
+    # copied back (b, 0x10000 over 4)
+    add_test(NAME test-gpu-compile-grid-nvidia
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib --gpu-arch=sm_75 "${gpu_compile_dir}/grid.ts" -o -)
+    set_tests_properties(test-gpu-compile-grid-nvidia PROPERTIES
+                         PASS_REGULAR_EXPRESSION "\\.entry __gpu_place_3d\\(.*\\.entry __gpu_scale_2d\\(.*\\[5 x i32\\] \\[i32 0, i32 0, i32 4, i32 65540, i32 0\\]"
+                         FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}" TIMEOUT 120)
     # the Math library's float functions in a float kernel: no 64-bit floats
     add_test(NAME test-gpu-compile-math-float
              COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib --gpu-arch=sm_75 "${gpu_compile_dir}/math_float.ts" -o -)
@@ -253,6 +260,38 @@ if (gpu_any_backend)
     if (gpu_shared_environment)
         set_tests_properties(test-gpu-compile-shared PROPERTIES ENVIRONMENT "${gpu_shared_environment}")
     endif()
+
+    # grids compile for every GPU; Intel's SPIR-V of them is valid
+    add_test(NAME test-gpu-compile-grid
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/grid.ts" -o -)
+    set_tests_properties(test-gpu-compile-grid PROPERTIES PASS_REGULAR_EXPRESSION "call void @__tslang_gpu_run"
+                                                          FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}|LLVM ERROR"
+                                                          TIMEOUT 120)
+    set(gpu_grid_environment "")
+    if (TSLANG_GPU_LLD AND gpu_lld_result EQUAL 0)
+        list(APPEND gpu_grid_environment "TSLANG_LLD=${TSLANG_GPU_LLD}")
+    endif()
+    if (TSLANG_SPIRV_VAL)
+        list(APPEND gpu_grid_environment "TSLANG_GPU_DUMP=${CMAKE_CURRENT_BINARY_DIR}/grid")
+        set_tests_properties(test-gpu-compile-grid PROPERTIES FIXTURES_SETUP gpu-intel-grid)
+        add_test(NAME test-gpu-spirv-val-grid
+                 COMMAND "${TSLANG_SPIRV_VAL}" --target-env opencl2.2 "${CMAKE_CURRENT_BINARY_DIR}/grid.intel")
+        set_tests_properties(test-gpu-spirv-val-grid PROPERTIES FIXTURES_REQUIRED gpu-intel-grid TIMEOUT 60)
+    endif()
+    if (gpu_grid_environment)
+        set_tests_properties(test-gpu-compile-grid PROPERTIES ENVIRONMENT "${gpu_grid_environment}")
+    endif()
+
+    add_test(NAME test-gpu-error-grid-extents
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/grid_extents.ts" -o -)
+    set_tests_properties(test-gpu-error-grid-extents PROPERTIES
+                         PASS_REGULAR_EXPRESSION "a grid has 2 or 3 extents"
+                         FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed" TIMEOUT 120)
+    add_test(NAME test-gpu-error-grid-index
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/grid_index.ts" -o -)
+    set_tests_properties(test-gpu-error-grid-index PROPERTIES
+                         PASS_REGULAR_EXPRESSION "a @kernel launched on a grid of 2 takes its x and y \\(ints\\) first"
+                         FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed" TIMEOUT 120)
 
     add_test(NAME test-gpu-error-shared-reduce
              COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/shared_reduce.ts" -o -)

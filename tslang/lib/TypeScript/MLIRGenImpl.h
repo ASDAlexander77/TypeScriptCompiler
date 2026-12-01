@@ -14640,7 +14640,7 @@ class MLIRGenImpl
                                             const GenContext &genContext);
 
     ValueOrLogicalResult mlirGenGpuLaunch(mlir::Location location, SmallVector<mlir::Value, 4> &operands, bool reduce,
-                                          const GenContext &genContext);
+                                          const GenContext &genContext, unsigned dimensions = 1);
 
     ValueOrLogicalResult mlirGenGpuBatch(mlir::Location location, SmallVector<mlir::Value, 4> &operands,
                                          const GenContext &genContext);

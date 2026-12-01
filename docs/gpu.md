@@ -82,6 +82,31 @@ functions a kernel calls are added to it.
 - `gpumath/generate.cmake` remakes the IR (`gpumath.ll`, which is checked in) with LLVM's clang after a change
   to the library.
 
+## Grids: images, matrices, volumes
+
+`gpuLaunch(kernel, [w, h], ...args)` runs `kernel(x, y, ...args)` for every `x` from `0` to `w - 1` and `y` from
+`0` to `h - 1`; `[w, h, d]` runs `kernel(x, y, z, ...args)`. The kernel takes its `x` and `y` (and `z`) first, as
+`int`s:
+
+```ts
+@kernel
+function invert(x: int, y: int, image: float[], out: float[], w: int) {
+    out[y * w + x] = 255 - image[y * w + x];
+}
+
+gpuLaunch(invert, [width, height], image, out, width);
+```
+
+- The extents are written out as an array literal (`[w, h]`), each any `int` expression. A grid with an extent of
+  0 or less runs nothing.
+- It is one launch of `w * h` (`* d`) threads, `x` the fastest: a block's 256 threads are 256 consecutive `x`
+  (across rows when `w` is smaller), and `gpuThreadIndex()`, `gpuBlockIndex()` are those of that flat launch.
+  `w * h * d` is at most 2^31 - 1.
+- Arrays are passed as they are (an image is a flat array, row by row): the kernel works out where `(x, y)` is.
+- A kernel on a grid that calls `gpuBarrier()` runs past the grid's end too, as a flat one does: it checks
+  `y < h` (and `x < w`) itself.
+- `gpuReduce` takes a count, not a grid.
+
 ## Threads that work together: blocks, shared memory, barriers
 
 The GPU runs a kernel's threads in blocks of 256 (on every GPU here). The threads of a block can share a small,
@@ -312,10 +337,10 @@ far as their compiled code goes (the AMD code object's kernel table, the SPIR-V 
 been run on its GPU yet. The test suite compiles a kernel for every GPU there is a backend for, and checks the
 errors (`tslang/test/gpu`). Running ones, which need a GPU: `tslang/test/gpu/gpu_add_arrays.ts`,
 `gpu_saxpy_table.ts`, `gpu_add_ints.ts`, `gpu_math.ts`, `gpu_copy_back.ts`, `gpu_batch.ts`, `gpu_float.ts`,
-`gpu_atomics.ts`, `gpu_reduce.ts`, `gpu_batch_temporaries.ts`, `gpu_math_library.ts`, `gpu_shared.ts`.
+`gpu_atomics.ts`, `gpu_reduce.ts`, `gpu_batch_temporaries.ts`, `gpu_math_library.ts`, `gpu_shared.ts`, `gpu_grid.ts`.
 
 ## Not yet
 
 - `Math.min`, `Math.max` and `Math.hypot` inside a kernel (their arguments come as an array).
-- 2D and 3D launches; a block size other than 256.
+- A block size other than 256; a 2D or 3D block shape.
 - Typed arrays (`Float32Array`) as arguments: `float[]` is the 32-bit array a kernel takes.

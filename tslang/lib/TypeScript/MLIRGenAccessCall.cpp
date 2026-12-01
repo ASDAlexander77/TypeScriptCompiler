@@ -2339,9 +2339,13 @@ namespace mlirgen
     // `gpuReduce(kernel, n, ...args)`: the sum of `kernel(i, ...args)` for i in [0, n), a kernel that returns a number
     // (`number`, `float` or an integer) adding it up on the GPU. The stub is `__tslang_gpu_reduce|<kernel>|<kinds>`,
     // returning the sum; gpu.cpp gives the kernel a second entry for it.
+    //
+    // `gpuLaunch(kernel, [w, h], ...args)` and `[w, h, d]` (mlirGen(CallExpression) gives the extents as operands
+    // after the kernel, `dimensions` of them): `kernel(x, y, ...args)` (and z) for every x < w, y < h, as a flat
+    // launch of w * h threads whose entry works out x and y. The stub is `__tslang_gpu_launch2|...` (and 3).
     ValueOrLogicalResult MLIRGenImpl::mlirGenGpuLaunch(mlir::Location location, SmallVector<mlir::Value, 4> &operands,
                                                        bool reduce,
-                                                       const GenContext &genContext)
+                                                       const GenContext &genContext, unsigned dimensions)
     {
         auto builtin = reduce ? "gpuReduce" : "gpuLaunch";
         if (compileOptions.tracksOwnership())
@@ -2350,9 +2354,15 @@ namespace mlirgen
             return mlir::failure();
         }
 
-        if (operands.size() < 2)
+        if (operands.size() < 1 + dimensions)
         {
             emitError(location) << builtin << "(kernel, n, ...args) needs a kernel and " << (reduce ? "a count" : "a thread count");
+            return mlir::failure();
+        }
+
+        if (reduce && dimensions > 1)
+        {
+            emitError(location, "gpuReduce takes a count, not a grid: gpuReduce(kernel, n, ...args)");
             return mlir::failure();
         }
 
@@ -2375,9 +2385,14 @@ namespace mlirgen
         }
 
         auto inputs = kernelType.getInputs();
-        if (inputs.empty() || !isa<mlir::IntegerType>(inputs[0]))
+        if (inputs.size() < dimensions ||
+            llvm::any_of(inputs.take_front(dimensions), [](mlir::Type type) { return !isa<mlir::IntegerType>(type); }))
         {
-            emitError(location, "a @kernel function takes the thread's index (int) first");
+            if (dimensions == 1)
+                emitError(location, "a @kernel function takes the thread's index (int) first");
+            else
+                emitError(location, "a @kernel launched on a grid of ")
+                    << dimensions << " takes its " << (dimensions == 2 ? "x and y" : "x, y and z") << " (ints) first";
             return mlir::failure();
         }
 
@@ -2403,10 +2418,10 @@ namespace mlirgen
             }
         }
 
-        if (operands.size() - 2 != inputs.size() - 1)
+        if (operands.size() - 1 - dimensions != inputs.size() - dimensions)
         {
-            emitError(location) << builtin << " passes " << operands.size() - 2 << " arguments to '" << kernelName
-                                << "', which takes " << inputs.size() - 1;
+            emitError(location) << builtin << " passes " << operands.size() - 1 - dimensions << " arguments to '"
+                                << kernelName << "', which takes " << inputs.size() - dimensions;
             return mlir::failure();
         }
 
@@ -2424,10 +2439,14 @@ namespace mlirgen
         // the kernel itself first: it keeps the kernel in the module (under the JIT a program's functions are
         // private, and one inlined into its callers would otherwise be dropped), and it is how gpu.cpp finds it
         SmallVector<mlir::Value> callOperands{operands[0]};
-        auto count = cast(location, inputs[0], operands[1], genContext);
-        EXIT_IF_FAILED_OR_NO_VALUE(count)
-        callOperands.push_back(V(count));
-        for (auto [index, type] : llvm::enumerate(inputs.drop_front()))
+        for (unsigned dimension = 0; dimension < dimensions; dimension++)
+        {
+            auto count = cast(location, inputs[dimension], operands[1 + dimension], genContext);
+            EXIT_IF_FAILED_OR_NO_VALUE(count)
+            callOperands.push_back(V(count));
+        }
+
+        for (auto [index, type] : llvm::enumerate(inputs.drop_front(dimensions)))
         {
             int kind;
             if (auto arrayType = dyn_cast<mlir_ts::ArrayType>(type))
@@ -2454,13 +2473,15 @@ namespace mlirgen
                 kinds += ",";
             kinds += std::to_string(kind);
 
-            auto arg = cast(location, type, operands[index + 2], genContext);
+            auto arg = cast(location, type, operands[index + 1 + dimensions], genContext);
             EXIT_IF_FAILED_OR_NO_VALUE(arg)
             callOperands.push_back(V(arg));
         }
 
-        auto stubName =
-            (llvm::Twine(reduce ? "__tslang_gpu_reduce|" : "__tslang_gpu_launch|") + kernelName + "|" + kinds).str();
+        auto stubPrefix = reduce ? std::string("__tslang_gpu_reduce|")
+                          : dimensions == 1 ? std::string("__tslang_gpu_launch|")
+                                            : "__tslang_gpu_launch" + std::to_string(dimensions) + "|";
+        auto stubName = (llvm::Twine(stubPrefix) + kernelName + "|" + kinds).str();
         auto stubOp = theModule.lookupSymbol<mlir_ts::FuncOp>(stubName);
         if (!stubOp)
         {
