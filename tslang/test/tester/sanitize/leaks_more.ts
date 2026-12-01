@@ -123,6 +123,32 @@ class Square2 extends Named2 {
 }
 function getterOfAbstract(i: number) { const s = new Square2(); s.name = "sq" + i; return s.name.length; }
 
+// a spread copy or a new array literal an array builtin runs on in place (rc and own: the array was given back by
+// nothing; under rc giving it back after its last read freed it before the loop ran)
+function builtinOnNewArray(i: number) {
+    const xs = ["a" + i, "b"];
+    let n = 0;
+    [...xs].forEach((x) => { n += x.length; });
+    ["p" + i, "q"].forEach((x) => { n += x.length; });
+    if ([...xs].some((x) => x == "b")) n++;
+    if (["e" + i].every((x) => x.length == 2)) n++;
+    return n + [...xs, "c"].reduce((a, x) => a + x.length, 0);
+}
+
+// object literals of data in an array literal given to a call (-mm=own: the literal was given back by nothing, and
+// with it the text in its objects)
+function countNamed(a: { s: string }[]) { return a.length; }
+function objectLiteralsToCall(i: number) { return countNamed([{ s: "x" + i }, { s: "z" }]); }
+
+// an array literal taken apart by a declaration or an assignment (-mm=own: the new text moved into the literal was
+// given back by nothing)
+function destructuredLiteral(i: number) {
+    const [n, s] = [i, "d" + i];
+    let x = 0, y = "";
+    [x, y] = [2, "z" + i];
+    return n + s.length + x + y.length;
+}
+
 function main() {
     for (let i = 0; i < 4; i++) {
         assert(literalMethod(i) == i + 1, "literal with a method");
@@ -151,6 +177,9 @@ function main() {
         assert(numberName(i) == i + "1", "number in a string field");
         assert(anyToNullableFunction(i) == i + 1, "any cast back to a function or null");
         assert(getterOfAbstract(i) == 3, "getter of an abstract member");
+        assert(builtinOnNewArray(i) == 12, "array builtin on a new array");
+        assert(objectLiteralsToCall(i) == 2, "object literals given to a call");
+        assert(destructuredLiteral(i) == i + 6, "array literal taken apart");
     }
 
     print("done.");

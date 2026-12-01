@@ -995,7 +995,18 @@ namespace own_inference
                     }
 
                     auto fieldLoad = mlir::dyn_cast<mlir_ts::LoadOp>(use.getOwner());
-                    return fieldLoad && fieldLoad->use_empty();
+                    if (!fieldLoad || fieldLoad->use_empty())
+                    {
+                        return !!fieldLoad;
+                    }
+
+                    // ...or the literal a destructuring takes apart field by field (`const [n, s] = [i, "d" + i]`,
+                    // `[x, y] = [2, "z" + i]`): what it reads out of a field is a value that owns nothing, or text the
+                    // target borrows while the literal holds it or is given a copy of. Taken for a move into the
+                    // literal, the new text in it was given back by nothing (-mm=own, one string a destructuring).
+                    wholeReads++;
+                    return !own_facts::ownsHeap(fieldLoad.getLoc(), fieldLoad.getType()) ||
+                           own_facts::isCopyableString(fieldLoad.getType());
                 });
             }
 

@@ -2223,41 +2223,74 @@ namespace mlirgen
         // The receiver of an array builtin, made here from a constant array (`[1, 2, 3].reduce(f, 0)`): a copy on the
         // heap (castToArrayType) that nothing holds. Marked as arriving with a reference, it is given back after the
         // call; as a constant's cast it was taken for an immortal literal and never freed (rc and own).
-        if (functionName.starts_with("__array_") && !operands.empty())
+        // So is a new array literal (`["p" + n, "q"].forEach(f)`) or a spread copy (`[...xs].forEach(f)`, read out of
+        // the slot it was filled in, SPREAD_ARRAY_LITERAL_ATTR_NAME) of a builtin run in place (forEach, every, some,
+        // reduce): nothing else holds it either. Not map/filter: their iterator keeps the array.
+        mlir::Value releaseAfterLoop;
+        if (functionName.starts_with("__array_") && !operands.empty() && compileOptions.tracksOwnership())
         {
-            auto castOp = operands.front().getDefiningOp<mlir_ts::CastOp>();
-            if (castOp && mlir::isa<mlir_ts::ConstArrayType>(castOp.getIn().getType()) &&
-                mlir::isa<mlir_ts::ArrayType>(castOp.getType()) && !castOp->hasAttr(OWNED_RESULT_ATTR_NAME) &&
-                compileOptions.tracksOwnership())
+            auto *receiverOp = operands.front().getDefiningOp();
+            auto castOp = dyn_cast_or_null<mlir_ts::CastOp>(receiverOp);
+            auto isConstArrayCopy = castOp && mlir::isa<mlir_ts::ConstArrayType>(castOp.getIn().getType()) &&
+                                    mlir::isa<mlir_ts::ArrayType>(castOp.getType());
+            auto runsInPlace = llvm::is_contained({"__array_foreach", "__array_every", "__array_some", "__array_reduce"},
+                                                  functionName);
+            auto isNewArrayLiteral =
+                runsInPlace && mlir::isa<mlir_ts::ArrayType>(operands.front().getType()) &&
+                (mlir::isa_and_nonnull<mlir_ts::CreateArrayOp>(receiverOp) ||
+                 (mlir::isa_and_nonnull<mlir_ts::LoadOp>(receiverOp) && receiverOp->hasAttr(SPREAD_ARRAY_LITERAL_ATTR_NAME)));
+            if ((isConstArrayCopy || isNewArrayLiteral) && !receiverOp->hasAttr(OWNED_RESULT_ATTR_NAME))
             {
                 // under rc the copy is born at count 0: the reference it arrives with is taken where it is made,
                 // as markFreshBlockOwned takes a fresh string's
                 if (compileOptions.isRefCounted())
                 {
                     mlir::OpBuilder::InsertionGuard guard(builder);
-                    builder.setInsertionPointAfter(castOp);
-                    builder.create<mlir_ts::RetainOp>(castOp.getLoc(), castOp.getResult());
+                    builder.setInsertionPointAfter(receiverOp);
+                    builder.create<mlir_ts::RetainOp>(receiverOp->getLoc(), receiverOp->getResult(0));
                 }
 
-                castOp->setAttr(OWNED_RESULT_ATTR_NAME, builder.getUnitAttr());
+                // the loop of a literal's builtin reads the array out of the slot it was filled in, not through this
+                // value: given back after its last use here, it was freed before the loop ran. Under rc it is given
+                // back after the loop
+                if (isNewArrayLiteral && compileOptions.isRefCounted())
+                {
+                    releaseAfterLoop = operands.front();
+                }
+                else
+                {
+                    receiverOp->setAttr(OWNED_RESULT_ATTR_NAME, builder.getUnitAttr());
+                }
             }
         }
+
+        auto releaseReceiver = [&]() {
+            if (releaseAfterLoop)
+            {
+                builder.create<mlir_ts::ReleaseOp>(location, releaseAfterLoop);
+            }
+        };
 
         // temp hack
         if (functionName == "__array_foreach")
         {
             mlirGenArrayForEach(location, operands, genContext);
+            releaseReceiver();
             return mlir::success();
         }
 
         if (functionName == "__array_every")
         {
-            return mlirGenArrayEvery(location, operands, genContext);
+            auto result = mlirGenArrayEvery(location, operands, genContext);
+            releaseReceiver();
+            return result;
         }
 
         if (functionName == "__array_some")
         {
-            return mlirGenArraySome(location, operands, genContext);
+            auto result = mlirGenArraySome(location, operands, genContext);
+            releaseReceiver();
+            return result;
         }
 
         if (functionName == "__array_map")
@@ -2272,7 +2305,9 @@ namespace mlirgen
 
         if (functionName == "__array_reduce")
         {
-            return mlirGenArrayReduce(location, operands, genContext);
+            auto result = mlirGenArrayReduce(location, operands, genContext);
+            releaseReceiver();
+            return result;
         }
 
         if (functionName == "gpuLaunch" || functionName == "gpuReduce")
