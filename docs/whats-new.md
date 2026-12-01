@@ -1,5 +1,6 @@
 # What's new
 
+- An array literal of arrays with different element types is an array of their union: `[[...t], [3]]` is a `(number[] | s32[])[]` and `[[1, 2], ["x"]]` a `(s32[] | string[])[]` (they were tuples, `[number[], s32[]]`). An element read out of one (`a[0][1]`) is the element of the array the union holds, told apart by its element type
 - -mm=own accepts three shapes it refused: the rest of a string array destructured (`const [w0, ...ws] = words`), a literal with a spread in it as an element of another (`[[...xs]]`), and a getter's string used after another getter or method is called (`this.name + " " + this.sides`, `` `${this.color} area=${this.area()}` ``: the string is copied, as a `let` holding it is). -mm=rc: a getter of a member some class declares `abstract` gives back the string it returns; the abstract member's empty getter made every override's result look borrowed
 - -mm=own: a closure boxed into `any` and cast back to a function or null (`<F | null>box`, then `f ? f(n) : -1`) is given back with its box; it leaked both
 - A union of literals of one type given to `any` (`const x: any = c ? 2 : 3`, `f(c ? 2 : 3)` of an `any` parameter) compiles: it failed with "'llvm.icmp' op requires all operands to have the same type"

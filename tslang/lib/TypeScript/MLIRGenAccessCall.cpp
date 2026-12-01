@@ -1905,6 +1905,11 @@ namespace mlirgen
             {
                 return *element;
             }
+            // `x[i]` of a union of arrays (`[[...t], [3]]`'s element, `number[] | s32[]`)
+            else if (auto arrayElement = mlirGenUnionOfArraysElementAt(location, expression, unionType, argumentExpression, genContext))
+            {
+                return *arrayElement;
+            }
         }
 
         if (isa<mlir_ts::LiteralType>(arrayType))
