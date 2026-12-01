@@ -35,7 +35,9 @@
 // the runtime copies to the GPU. A write past an array's end, which would grow it, traps on the GPU instead.
 // A kernel that calls anything not in the program (the GC, the C library) is refused here, by name.
 
+#include "llvm/ADT/PostOrderIterator.h"
 #include "llvm/ADT/SmallPtrSet.h"
+#include "llvm/AsmParser/Parser.h"
 #include "llvm/ADT/SmallString.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/IR/DebugInfo.h"
@@ -48,6 +50,7 @@
 #include "llvm/IR/LegacyPassManager.h"
 #include "llvm/IR/Module.h"
 #include "llvm/IR/Verifier.h"
+#include "llvm/Linker/Linker.h"
 #include "llvm/MC/TargetRegistry.h"
 #include "llvm/Passes/PassBuilder.h"
 #include "llvm/Support/Error.h"
@@ -56,6 +59,7 @@
 #include "llvm/Support/MemoryBuffer.h"
 #include "llvm/Support/Path.h"
 #include "llvm/Support/Process.h"
+#include "llvm/Support/SourceMgr.h"
 #include "llvm/Support/Program.h"
 #include "llvm/Support/WithColor.h"
 #include "llvm/Support/raw_ostream.h"
@@ -70,6 +74,9 @@
 #include <functional>
 #include <map>
 #include <set>
+
+// gpumathIr: the GPU's Math library as LLVM IR text, NUL-terminated (gpumath/, embedded by gpumath/embed.cmake)
+#include "gpumath_ir.inc"
 
 #define STUB_PREFIX "__tslang_gpu_launch|"
 #define REDUCE_STUB_PREFIX "__tslang_gpu_reduce|"
@@ -723,9 +730,9 @@ llvm::Expected<std::string> linkCodeObject(llvm::StringRef object)
 }
 
 // The library's Math functions (`double @Math.sqrt(double)`, in the default library) are not on the GPU. Those
-// every GPU backend has an instruction or an exact expansion for become that, with JavaScript's semantics; the
-// rest (sin, exp, pow: no device math library is linked; min/max, whose arguments come in an array on the heap)
-// stay calls, which the kernel subset refuses by name.
+// every GPU backend has an instruction or an exact expansion for become that, with JavaScript's semantics; sin,
+// exp, pow and the like are the GPU Math library's (linkMathLibrary); the rest (random; min/max, whose arguments
+// come in an array on the heap) stay calls, which the kernel subset refuses by name.
 void inlineMathFunctions(llvm::Module &device)
 {
     auto unary = [](llvm::Intrinsic::ID id) {
@@ -824,6 +831,156 @@ void inlineMathFunctions(llvm::Module &device)
             call->eraseFromParent();
         }
     }
+}
+
+// The Math functions the GPU's Math library has (gpumath/gpumath.c, Sun's fdlibm compiled to IR): Math.<name> is
+// tslang_gpu_<name> there, and tslang_gpu_<name>f its float version
+const char *const libraryMathNames[] = {"sin",   "cos",   "tan",   "asin", "acos",  "atan", "atan2",
+                                        "sinh",  "cosh",  "tanh",  "asinh", "acosh", "atanh", "exp",
+                                        "expm1", "log",   "log2",  "log10", "log1p", "pow",  "cbrt"};
+
+#define GPUMATH_PREFIX ".gpumath."
+
+// Each call of one of those (`double @Math.sin(double)`, the default library's, which the GPU does not have) becomes
+// a call of the library's function, and the library is linked in: only what the calls reach, under names of its
+// own (.gpumath.*), so that nothing of the program's is taken for it. The float version when the arguments are
+// floats made numbers (or constants a float holds exactly: Math.pow(x, 2)) and the result goes straight back to a
+// float: the kernel then needs no 64-bit floats, which most Intel GPUs lack. Its result is the float function's,
+// within an ulp or two of the double one rounded.
+llvm::Error linkMathLibrary(llvm::Module &device)
+{
+    auto &context = device.getContext();
+    auto narrowed = [&](llvm::Value *arg) -> llvm::Value * {
+        if (auto widened = llvm::dyn_cast<llvm::FPExtInst>(arg); widened && widened->getSrcTy()->isFloatTy())
+        {
+            return widened->getOperand(0);
+        }
+
+        if (auto constant = llvm::dyn_cast<llvm::ConstantFP>(arg))
+        {
+            auto value = constant->getValueAPF();
+            bool lost = false;
+            if (value.convert(llvm::APFloat::IEEEsingle(), llvm::APFloat::rmNearestTiesToEven, &lost) ==
+                    llvm::APFloat::opOK &&
+                !lost)
+            {
+                return llvm::ConstantFP::get(context, value);
+            }
+        }
+
+        return nullptr;
+    };
+
+    auto used = false;
+    for (auto name : libraryMathNames)
+    {
+        auto function = device.getFunction(std::string("Math.") + name);
+        if (!function || !function->isDeclaration() || !function->getReturnType()->isDoubleTy() ||
+            !llvm::all_of(function->args(), [](llvm::Argument &arg) { return arg.getType()->isDoubleTy(); }))
+        {
+            continue;
+        }
+
+        for (auto user : llvm::make_early_inc_range(function->users()))
+        {
+            auto call = llvm::dyn_cast<llvm::CallInst>(user);
+            if (!call || call->getCalledFunction() != function)
+            {
+                continue;
+            }
+
+            llvm::IRBuilder<> builder(call);
+            llvm::SmallVector<llvm::Value *> floatArgs;
+            auto floats = !call->use_empty();
+            for (auto &arg : call->args())
+            {
+                auto narrow = floats ? narrowed(arg) : nullptr;
+                if (!narrow)
+                {
+                    floats = false;
+                    break;
+                }
+
+                floatArgs.push_back(narrow);
+            }
+
+            floats = floats && llvm::all_of(call->users(), [](llvm::User *callUser) {
+                auto truncation = llvm::dyn_cast<llvm::FPTruncInst>(callUser);
+                return truncation && truncation->getDestTy()->isFloatTy();
+            });
+
+            if (floats)
+            {
+                llvm::SmallVector<llvm::Type *> floatTypes(floatArgs.size(), builder.getFloatTy());
+                auto callee = device.getOrInsertFunction(GPUMATH_PREFIX "tslang_gpu_" + std::string(name) + "f",
+                                                         llvm::FunctionType::get(builder.getFloatTy(), floatTypes, false));
+                auto result = builder.CreateCall(callee, floatArgs);
+                for (auto callUser : llvm::make_early_inc_range(call->users()))
+                {
+                    auto truncation = llvm::cast<llvm::Instruction>(callUser);
+                    truncation->replaceAllUsesWith(result);
+                    truncation->eraseFromParent();
+                }
+            }
+            else
+            {
+                auto callee =
+                    device.getOrInsertFunction(GPUMATH_PREFIX "tslang_gpu_" + std::string(name), function->getFunctionType());
+                llvm::SmallVector<llvm::Value *> args(call->args());
+                call->replaceAllUsesWith(builder.CreateCall(callee, args));
+            }
+
+            call->eraseFromParent();
+            used = true;
+        }
+    }
+
+    if (!used)
+    {
+        return llvm::Error::success();
+    }
+
+    llvm::SMDiagnostic diagnostic;
+    auto library = llvm::parseAssemblyString(
+        llvm::StringRef(reinterpret_cast<const char *>(gpumathIr), sizeof(gpumathIr) - 1), diagnostic, context);
+    if (!library)
+    {
+        return makeError("the GPU's Math library does not read: " + diagnostic.getMessage());
+    }
+
+    library->setTargetTriple(device.getTargetTriple());
+    library->setDataLayout(device.getDataLayout());
+    // its own names; only its entry points are for the kernels to call
+    for (auto &function : *library)
+    {
+        if (function.isDeclaration())
+        {
+            continue;
+        }
+
+        auto entry = function.getName().starts_with("tslang_gpu_");
+        function.setName(GPUMATH_PREFIX + function.getName());
+        if (!entry)
+        {
+            function.setLinkage(llvm::GlobalValue::InternalLinkage);
+        }
+    }
+
+    for (auto &global : library->globals())
+    {
+        if (!global.isDeclaration())
+        {
+            global.setName(GPUMATH_PREFIX + global.getName());
+            global.setLinkage(llvm::GlobalValue::InternalLinkage);
+        }
+    }
+
+    if (llvm::Linker::linkModules(device, std::move(library), llvm::Linker::Flags::LinkOnlyNeeded))
+    {
+        return makeError("the GPU's Math library could not be linked into the kernels");
+    }
+
+    return llvm::Error::success();
 }
 
 // Whether a kernel may write the elements of the array its parameter `header` points at: what its code does with
@@ -978,6 +1135,24 @@ llvm::Expected<std::unique_ptr<llvm::Module>> prepareDeviceModule(llvm::Module &
     }
 
     inlineMathFunctions(*device);
+    if (auto linked = linkMathLibrary(*device))
+    {
+        return std::move(linked);
+    }
+
+    // no lifetime markers: they have to be on an alloca itself, and on AMD (whose stack is address space 5) and
+    // Intel (generic pointers) a local moves and is seen through a cast (the Math library's arrays have them)
+    for (auto &function : *device)
+    {
+        for (auto &instruction : llvm::make_early_inc_range(llvm::instructions(function)))
+        {
+            if (auto intrinsic = llvm::dyn_cast<llvm::IntrinsicInst>(&instruction);
+                intrinsic && intrinsic->isLifetimeStartOrEnd())
+            {
+                intrinsic->eraseFromParent();
+            }
+        }
+    }
 
     for (auto &kernelName : kernelNames)
     {
@@ -1086,9 +1261,13 @@ llvm::Expected<std::string> compileForTarget(const llvm::Module &prepared, const
     }
 
     llvm::TargetOptions options;
+    // Intel: the IR is optimized (O3, below) and the driver compiles the SPIR-V for its GPU; the backend's own
+    // optimizations moved blocks before the blocks that dominate them, which SPIR-V does not allow (the Math
+    // library's loops), so it runs without them
     std::unique_ptr<llvm::TargetMachine> machine(llvmTarget->createTargetMachine(
         triple, target.intel() ? "" : target.arch, "", options,
-        target.amd() ? llvm::Reloc::PIC_ : llvm::Reloc::Static, std::nullopt, llvm::CodeGenOptLevel::Aggressive));
+        target.amd() ? llvm::Reloc::PIC_ : llvm::Reloc::Static, std::nullopt,
+        target.intel() ? llvm::CodeGenOptLevel::None : llvm::CodeGenOptLevel::Aggressive));
     if (!machine)
     {
         return makeError("no " + triple.str() + " target machine for '" + target.arch + "'");
@@ -1299,6 +1478,32 @@ llvm::Expected<std::string> compileForTarget(const llvm::Module &prepared, const
         passBuilder.registerLoopAnalyses(lam);
         passBuilder.crossRegisterProxies(lam, fam, cgam, mam);
         passBuilder.buildPerModuleDefaultPipeline(llvm::OptimizationLevel::O3).run(*device, mam);
+    }
+
+    // SPIR-V has a block come after every block that dominates it, and LLVM's backend writes them in the order the
+    // function has them: reverse post-order is such an order (the Math library's loops were not)
+    if (target.intel())
+    {
+        for (auto &function : *device)
+        {
+            if (function.isDeclaration())
+            {
+                continue;
+            }
+
+            llvm::removeUnreachableBlocks(function);
+            llvm::ReversePostOrderTraversal<llvm::Function *> order(&function);
+            llvm::BasicBlock *previous = nullptr;
+            for (auto block : order)
+            {
+                if (previous)
+                {
+                    block->moveAfter(previous);
+                }
+
+                previous = block;
+            }
+        }
     }
 
     // NVIDIA: PTX text; AMD: an object, linked into a code object below; Intel: the SPIR-V binary

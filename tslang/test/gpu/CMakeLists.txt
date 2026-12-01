@@ -27,6 +27,12 @@ if ("NVPTX" IN_LIST LLVM_TARGETS_TO_BUILD)
     set_tests_properties(test-gpu-compile-float PROPERTIES PASS_REGULAR_EXPRESSION "\\.param \\.f32 __gpu_k_param_2"
                                                            FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}|\\.f64"
                                                            TIMEOUT 120)
+    # the Math library's float functions in a float kernel: no 64-bit floats
+    add_test(NAME test-gpu-compile-math-float
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib --gpu-arch=sm_75 "${gpu_compile_dir}/math_float.ts" -o -)
+    set_tests_properties(test-gpu-compile-math-float PROPERTIES PASS_REGULAR_EXPRESSION "\\.entry __gpu_k\\("
+                                                                FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}|\\.f64"
+                                                                TIMEOUT 120)
     # gpuReduce of a number and of an int, and a kernel gpuLaunch and gpuReduce both run: an entry for each
     add_test(NAME test-gpu-compile-reduce-both
              COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib --gpu-arch=sm_75 "${gpu_compile_dir}/reduce_both.ts" -o -)
@@ -120,11 +126,33 @@ if (gpu_any_backend)
     if (TSLANG_GPU_LLD AND gpu_lld_result EQUAL 0)
         set_tests_properties(test-gpu-compile-math PROPERTIES ENVIRONMENT "TSLANG_LLD=${TSLANG_GPU_LLD}")
     endif()
-    add_test(NAME test-gpu-error-math-sin
-             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/math_sin.ts" -o -)
-    set_tests_properties(test-gpu-error-math-sin PROPERTIES
-                         PASS_REGULAR_EXPRESSION "a kernel calls 'Math\\.sin' \\(from 'k'\\), which does not run on the GPU"
+    add_test(NAME test-gpu-error-math-random
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/math_random.ts" -o -)
+    set_tests_properties(test-gpu-error-math-random PROPERTIES
+                         PASS_REGULAR_EXPRESSION "a kernel calls 'Math\\.random' \\(from 'k'\\), which does not run on the GPU"
                          FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed" TIMEOUT 120)
+
+    # the GPU's Math library (tslang/gpumath): every function of it, linked into a kernel, compiles for every GPU;
+    # and Intel's SPIR-V of it is valid
+    add_test(NAME test-gpu-compile-math-library
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/math_library.ts" -o -)
+    set_tests_properties(test-gpu-compile-math-library PROPERTIES PASS_REGULAR_EXPRESSION "call void @__tslang_gpu_run"
+                                                                  FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}|LLVM ERROR"
+                                                                  TIMEOUT 300)
+    set(gpu_math_environment "")
+    if (TSLANG_GPU_LLD AND gpu_lld_result EQUAL 0)
+        list(APPEND gpu_math_environment "TSLANG_LLD=${TSLANG_GPU_LLD}")
+    endif()
+    if (TSLANG_SPIRV_VAL)
+        list(APPEND gpu_math_environment "TSLANG_GPU_DUMP=${CMAKE_CURRENT_BINARY_DIR}/math_library")
+        set_tests_properties(test-gpu-compile-math-library PROPERTIES FIXTURES_SETUP gpu-intel-math)
+        add_test(NAME test-gpu-spirv-val-math-library
+                 COMMAND "${TSLANG_SPIRV_VAL}" --target-env opencl2.2 "${CMAKE_CURRENT_BINARY_DIR}/math_library.intel")
+        set_tests_properties(test-gpu-spirv-val-math-library PROPERTIES FIXTURES_REQUIRED gpu-intel-math TIMEOUT 60)
+    endif()
+    if (gpu_math_environment)
+        set_tests_properties(test-gpu-compile-math-library PROPERTIES ENVIRONMENT "${gpu_math_environment}")
+    endif()
 
     # gpuBatch brackets its function with the runtime's begin, given the collector's allocator (the table of the
     # arrays the GPU holds is the collector's to scan), and end: two ends, the way out and the unwind edge

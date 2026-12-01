@@ -32,15 +32,19 @@ across launches (below).
   `float`, `int`).
 - It can do what a function on numbers and arrays does: arithmetic, branches, loops, locals, other functions of
   the program that do the same.
-- Of `Math`, it can use `Math.sqrt`, `Math.abs`, `Math.floor`, `Math.ceil`, `Math.trunc`, `Math.round`,
-  `Math.sign` and `Math.fround`: each becomes the GPU's own instruction, with JavaScript's results (`Math.round`
-  rounds halves up, and gives `-0` for `-0.5`).
+- Of `Math`, it can use:
+  - `Math.sqrt`, `Math.abs`, `Math.floor`, `Math.ceil`, `Math.trunc`, `Math.round`, `Math.sign` and
+    `Math.fround`, each the GPU's own instruction, with JavaScript's results (`Math.round` rounds halves up, and
+    gives `-0` for `-0.5`);
+  - `Math.sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `sinh`, `cosh`, `tanh`, `asinh`, `acosh`,
+    `atanh`, `exp`, `expm1`, `log`, `log2`, `log10`, `log1p`, `pow` and `cbrt`, from tslang's own GPU math
+    library (below).
 - It cannot call what does not run on a GPU: printing, anything that allocates (a string, an object, a new
-  array, `push`), the library's other functions (`Math.sin`, `Math.exp`, `Math.pow`, and `Math.min`/`Math.max`,
-  whose arguments are an array). The compiler says which call it is:
+  array, `push`), the library's other functions (`Math.random`, and `Math.min`/`Math.max`/`Math.hypot`, whose
+  arguments are an array). The compiler says which call it is:
 
   ```
-  error: gpuLaunch: a kernel calls 'Math.sin' (from 'k'), which does not run on the GPU
+  error: gpuLaunch: a kernel calls 'Math.random' (from 'k'), which does not run on the GPU
   ```
 
 - It cannot read a variable of the program: it is set when the program starts, which the GPU never sees. Pass
@@ -53,6 +57,30 @@ across launches (below).
 - A write past an array's end, which would grow it on the CPU, stops the kernel with a trap on NVIDIA and AMD.
   On Intel it is undefined.
 - `gpuLaunch`, `gpuReduce` and `gpuBatch` need the default memory model (`-mm=gc`).
+
+## The GPU's `Math` library
+
+NVIDIA's and AMD's GPUs have no math library without their SDKs (libdevice, ROCm), so tslang carries its own:
+Sun's fdlibm (newlib's copy, in `tslang/tslang/gpumath`), compiled to LLVM IR and linked into a kernel that
+calls `Math.sin` and the like. The same code runs on every GPU, nothing needs installing, and only the
+functions a kernel calls are added to it.
+
+- **Accuracy:** against the CPU's results (the C library's, which the kernel's CPU run calls), on an RTX 5080 over
+  100000 arguments each: within 1 ulp (unit in the last place) for `sin`, `cos`, `tan`, the inverse
+  trigonometric functions, `exp`, `log`, `log1p` and `pow`, and within 3 ulp for the rest. Infinities, NaNs,
+  zeros and subnormals give what the CPU gives, `Math.pow(1, NaN)` included: 1, as C's `pow` gives (JavaScript's
+  is NaN).
+- **Floats:** a `float` given to one of them, whose result goes straight back to a `float`, runs the library's
+  float version, so the kernel needs no 64-bit floats:
+
+  ```ts
+  const s: float = Math.sin(v);   // v a float: sin in floats
+  ```
+
+  A constant a float holds exactly counts as a float (`Math.pow(v, 2)`).
+- Large arguments of `sin`, `cos` and `tan` are reduced exactly, as on the CPU, at some cost in speed.
+- `gpumath/generate.cmake` remakes the IR (`gpumath.ll`, which is checked in) with LLVM's clang after a change
+  to the library.
 
 ## Combining what the threads find: `Atomics`
 
@@ -241,10 +269,10 @@ far as their compiled code goes (the AMD code object's kernel table, the SPIR-V 
 been run on its GPU yet. The test suite compiles a kernel for every GPU there is a backend for, and checks the
 errors (`tslang/test/gpu`). Running ones, which need a GPU: `tslang/test/gpu/gpu_add_arrays.ts`,
 `gpu_saxpy_table.ts`, `gpu_add_ints.ts`, `gpu_math.ts`, `gpu_copy_back.ts`, `gpu_batch.ts`, `gpu_float.ts`,
-`gpu_atomics.ts`, `gpu_reduce.ts`, `gpu_batch_temporaries.ts`.
+`gpu_atomics.ts`, `gpu_reduce.ts`, `gpu_batch_temporaries.ts`, `gpu_math_library.ts`.
 
 ## Not yet
 
-- `Math.sin`, `Math.exp`, `Math.pow` and the like, and `Math.min`/`Math.max`, inside a kernel.
+- `Math.min`, `Math.max` and `Math.hypot` inside a kernel (their arguments come as an array).
 - 2D and 3D launches, shared memory, barriers.
 - Typed arrays (`Float32Array`) as arguments: `float[]` is the 32-bit array a kernel takes.
