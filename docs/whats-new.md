@@ -1,5 +1,6 @@
 # What's new
 
+- -mm=own: a closure boxed into `any` and cast back to a function or null (`<F | null>box`, then `f ? f(n) : -1`) is given back with its box; it leaked both
 - A union of literals of one type given to `any` (`const x: any = c ? 2 : 3`, `f(c ? 2 : 3)` of an `any` parameter) compiles: it failed with "'llvm.icmp' op requires all operands to have the same type"
 - -mm=own leaks found by `--sanitize=address` are freed: a literal array of strings spread into a call (`ss.push(...["a" + i], "b")`, and the array the call is given), the rest array an array spread over a fixed parameter and a rest one fills (`withRest(...n)` of `withRest(a: any, ...args: any[])`), and a number given to a string field of a `const` (`const o: { name: string } = { name: i }`)
 - -mm=own: an object literal boxed on the heap - one with a method (`{ x: 1, inc() { this.x++; } }`), or whose arrows capture locals - is given back when it ends; it was given back by nothing. Its interface view borrows it, and the box of what its arrows capture leaves what it borrows to its owners

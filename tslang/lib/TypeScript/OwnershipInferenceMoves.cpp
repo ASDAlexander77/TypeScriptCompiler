@@ -873,8 +873,9 @@ namespace own_inference
 
         // what an `any` holds, read out of it, and a narrowed name's view of a value (`typeof a === "string"` of a
         // `const a` holding a call's `any`, then `print(a)`): the same block, borrowed while only read (USER RULING
-        // 2026-11-16, an `any` cast back borrows)
-        if (mlir::isa<mlir_ts::UnboxOp, mlir_ts::SafeCastOp>(user))
+        // 2026-11-16, an `any` cast back borrows). And a union's member read out of it (`f ? f(n) : -1` of an `<F | null>`
+        // cast out of an `any`): taken for a move, the box's release went, and each box leaked with the closure it held
+        if (mlir::isa<mlir_ts::UnboxOp, mlir_ts::SafeCastOp, mlir_ts::GetValueFromUnionOp>(user))
         {
             auto result = user->getResult(0);
             return !result.use_empty() && llvm::all_of(result.getUses(), [&](mlir::OpOperand &use) {

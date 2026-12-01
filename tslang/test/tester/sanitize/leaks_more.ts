@@ -105,6 +105,14 @@ function spreadOverRest(i: number) { let n: number[] = [i]; return firstIsNumber
 // a number given to a string field of a `const` (-mm=own: the text was given back by nothing)
 function numberName(i: number) { const o: { name: string } = { name: i }; const c: { name: string } = { name: 1 }; return o.name + c.name; }
 
+// a closure boxed into `any`, cast back to a function or null and called (-mm=own: the box and the closure were given back by nothing)
+function anyToNullableFunction(i: number) {
+    const captured = i;
+    const add: any = (n: number) => n + captured;
+    const back = <((n: number) => number) | null>add;
+    return back !== null ? back(1) : 0;
+}
+
 function main() {
     for (let i = 0; i < 4; i++) {
         assert(literalMethod(i) == i + 1, "literal with a method");
@@ -131,6 +139,7 @@ function main() {
         assert(spreadStrings(i) == 6, "strings spread into a push");
         assert(spreadOverRest(i) == 1, "spread over a rest parameter");
         assert(numberName(i) == i + "1", "number in a string field");
+        assert(anyToNullableFunction(i) == i + 1, "any cast back to a function or null");
     }
 
     print("done.");
