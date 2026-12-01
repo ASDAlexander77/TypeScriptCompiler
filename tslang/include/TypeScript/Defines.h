@@ -33,6 +33,11 @@
 // See MLIRGen's warnIfIntegerLiteralVariableTruncates.
 #define INTEGER_LITERAL_INFERRED_ATTR_NAME "__int_literal_inferred"
 
+// Marks the ts.Variable of a `let v: number[] | string;` declared without a value, which MLIRGen starts at its type's
+// default (a value of a member: "", 0, an empty array): -mm=own takes it as it takes `let x: C;` (rc's ts.Default),
+// counted where it can't prove what it holds (OwnershipInferencePass::countUninitializedLets).
+#define UNINITIALIZED_LET_ATTR_NAME "__uninitialized_let"
+
 // Marks an operation whose result already carries a reference the receiver is expected to take
 // over, rather than one it must retain for itself. `new C()` is the case that matters. Of a class
 // from another module it lowers to a call of that class's generated `C..new`, and every function

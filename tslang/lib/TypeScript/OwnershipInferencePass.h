@@ -532,6 +532,12 @@ class OwnershipInferencePass
     // `let x: C;` declared without a value, refused in the dry run (noteUninitializedLet): counted for the real run
     llvm::SetVector<mlir::Operation *> uninitializedLets;
     void noteUninitializedLet(mlir::Operation *op);
+    // `let x: C;` (rc's default value) or `let v: number[] | string;` (its type's default) declared without a value
+    static bool isUninitializedLet(mlir_ts::VariableOp varOp)
+    {
+        return varOp.getInitializer() && (varOp.getInitializer().getDefiningOp<mlir_ts::DefaultOp>() ||
+                                          varOp->hasAttr(UNINITIALIZED_LET_ATTR_NAME));
+    }
     void countUninitializedLets();
     // The owning, uncaptured local whose slot `value` reads, other than a parameter's, or null.
     mlir_ts::VariableOp owningLocalReadOf(mlir::Value value);
