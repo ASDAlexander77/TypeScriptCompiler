@@ -210,6 +210,124 @@ class UnwindReleasePass : public mlir::PassWrapper<UnwindReleasePass, mlir::Oper
                 builder.create<mlir_ts::StoreOp>(end->getLoc(), empty, fieldRef);
             }
         }
+
+        emptyBorrowedCaptureFields(module);
+    }
+
+    // -mm=own, an object literal of its own whose arrows' `.captured` box borrows what they capture
+    // (OWN_BORROWED_CAPTURE_FIELDS_ATTR_NAME, spec 67): the box's borrowing fields are emptied, without a release,
+    // right before each end of the literal - its release, the release of the local holding it - so that its end
+    // gives back the literal and its box, and leaves what the box borrowed to its owners
+    static void emptyBorrowedCaptureFields(mlir::ModuleOp module)
+    {
+        auto literalOf = [](mlir::Value value) -> mlir_ts::NewOp {
+            for (auto depth = 0; depth < 8 && value; depth++)
+            {
+                if (auto castOp = value.getDefiningOp<mlir_ts::CastOp>())
+                {
+                    value = castOp.getIn();
+                    continue;
+                }
+
+                if (auto loadOp = value.getDefiningOp<mlir_ts::LoadOp>())
+                {
+                    auto varOp = loadOp.getReference().getDefiningOp<mlir_ts::VariableOp>();
+                    value = varOp ? varOp.getInitializer() : mlir::Value();
+                    continue;
+                }
+
+                break;
+            }
+
+            auto newOp = value ? value.getDefiningOp<mlir_ts::NewOp>() : mlir_ts::NewOp();
+            return newOp && newOp->hasAttr(OWN_BORROWED_CAPTURE_FIELDS_ATTR_NAME) ? newOp : mlir_ts::NewOp();
+        };
+
+        llvm::SmallVector<std::pair<mlir::Operation *, mlir_ts::NewOp>> ends;
+        module.walk([&](mlir::Operation *op) {
+            if (mlir::isa<mlir_ts::ReleaseOp, mlir_ts::ReleaseContentsOp>(op))
+            {
+                if (auto newOp = literalOf(op->getOperand(0)))
+                {
+                    ends.push_back({op, newOp});
+                }
+
+                return;
+            }
+
+            if (auto releaseSlotOp = mlir::dyn_cast<mlir_ts::ReleaseSlotOp>(op))
+            {
+                auto varOp = releaseSlotOp.getSlot().getDefiningOp<mlir_ts::VariableOp>();
+                if (auto newOp = varOp && varOp.getInitializer() ? literalOf(varOp.getInitializer()) : mlir_ts::NewOp())
+                {
+                    ends.push_back({op, newOp});
+                }
+            }
+        });
+
+        for (auto [end, newOp] : ends)
+        {
+            auto fields = newOp->getAttrOfType<mlir::DenseI32ArrayAttr>(OWN_BORROWED_CAPTURE_FIELDS_ATTR_NAME).asArrayRef();
+            auto valueRefType = mlir::dyn_cast<mlir_ts::ValueRefType>(newOp.getType());
+            auto literalType = valueRefType ? mlir::dyn_cast<mlir_ts::TupleType>(valueRefType.getElementType()) : mlir_ts::TupleType();
+            if (fields.empty() || !literalType || fields.front() < 0 ||
+                static_cast<size_t>(fields.front()) >= literalType.getFields().size())
+            {
+                continue;
+            }
+
+            auto loc = end->getLoc();
+            mlir::OpBuilder builder(end);
+            // the literal's block, reached through the one value every end of it names: what `ts.New` made
+            auto literalRef = builder.create<mlir_ts::CastOp>(loc, mlir_ts::RefType::get(literalType), newOp.getResult());
+            auto boxType = literalType.getFields()[fields.front()].type;
+            auto boxRefType = mlir::dyn_cast<mlir_ts::RefType>(boxType);
+            auto cellType = boxRefType ? mlir::dyn_cast<mlir_ts::TupleType>(boxRefType.getElementType()) : mlir_ts::TupleType();
+            if (!cellType)
+            {
+                literalRef->erase();
+                continue;
+            }
+
+            auto boxFieldRef = builder.create<mlir_ts::PropertyRefOp>(loc, mlir_ts::RefType::get(boxType), literalRef,
+                                                                      builder.getI32IntegerAttr(fields.front()));
+            auto box = builder.create<mlir_ts::LoadOp>(loc, boxType, boxFieldRef);
+
+            // the stack copy's reset where the literal is made (stack promotion) runs the first time over the zeroed
+            // slot: no box yet to empty
+            auto releaseContentsOp = mlir::dyn_cast<mlir_ts::ReleaseContentsOp>(end);
+            if (releaseContentsOp && releaseContentsOp.getReset())
+            {
+                auto *before = end->getBlock();
+                auto *after = before->splitBlock(end);
+                auto *emptyBlock = new mlir::Block();
+                after->getParent()->getBlocks().insert(after->getIterator(), emptyBlock);
+
+                builder.setInsertionPointToEnd(before);
+                auto boxPtr = builder.create<mlir_ts::CastOp>(loc, mlir_ts::OpaqueType::get(builder.getContext()), box);
+                auto hasBox = builder.create<mlir_ts::CastOp>(loc, mlir_ts::BooleanType::get(builder.getContext()), boxPtr);
+                auto hasBoxI1 = builder.create<mlir_ts::DialectCastOp>(loc, builder.getI1Type(), hasBox);
+                builder.create<mlir::cf::CondBranchOp>(loc, hasBoxI1, emptyBlock, after);
+
+                builder.setInsertionPointToStart(emptyBlock);
+                auto branchOp = builder.create<mlir::cf::BranchOp>(loc, after);
+                builder.setInsertionPoint(branchOp);
+            }
+
+            for (auto field : fields.drop_front())
+            {
+                if (field < 0 || static_cast<size_t>(field) >= cellType.getFields().size())
+                {
+                    continue;
+                }
+
+                auto fieldType = cellType.getFields()[field].type;
+                auto fieldRef = builder.create<mlir_ts::PropertyRefOp>(loc, mlir_ts::RefType::get(fieldType), box,
+                                                                       builder.getI32IntegerAttr(field));
+                auto empty = builder.create<mlir_ts::DefaultOp>(loc, fieldType);
+                builder.create<mlir_ts::StoreOp>(loc, empty, fieldRef);
+            }
+        }
     }
 
     // ---- which calls may throw ----

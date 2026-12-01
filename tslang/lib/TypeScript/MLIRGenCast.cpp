@@ -7041,8 +7041,18 @@ namespace mlirgen
         // mostly used for - is released at the end of the block that made it (§9.30). Without
         // the +1 that last shape has no owner at all and neither retains nor releases, which is
         // where the whole of raytrace's remaining leak sat.
-        builder.create<mlir_ts::RetainOp>(location, interfaceValue);
-        interfaceValue.getDefiningOp()->setAttr(OWNED_RESULT_ATTR_NAME, builder.getUnitAttr());
+        //
+        // -mm=own: not when the object is a new block that carries its reference itself (a boxed object literal,
+        // mlirGen(ObjectLiteralExpression)): the interface is then a view of it, as one of a class object is, and the
+        // object stays its one owner - two owners of one block was "a second reference"
+        auto objectCastOp = inEffective.getDefiningOp<mlir_ts::CastOp>();
+        auto ownedLiteralBox = objectCastOp && objectCastOp->hasAttr(OWNED_RESULT_ATTR_NAME) &&
+                               objectCastOp.getIn().getDefiningOp<mlir_ts::NewOp>();
+        if (!(compileOptions.memoryModel == MemoryModelOwn && ownedLiteralBox))
+        {
+            builder.create<mlir_ts::RetainOp>(location, interfaceValue);
+            interfaceValue.getDefiningOp()->setAttr(OWNED_RESULT_ATTR_NAME, builder.getUnitAttr());
+        }
 
         return V(interfaceValue);
     }

@@ -63,8 +63,27 @@ function keepLater(n: number): string {
     return kept + "!";
 }
 
+// an object literal with a method, boxed on the heap (-mm=own: given back by nothing), given as an interface,
+// returned, and one whose arrows capture locals (its box borrows them: emptied before the literal's end)
+interface Scaler { w(x: number): number; }
+function useScaler(s: Scaler) { return s.w(2); }
+function literalMethod(i: number) { const a = { x: i, inc() { this.x = this.x + 1; } }; a.inc(); return a.x; }
+function literalAsInterface(i: number) { const o = { k: i, w(x: number) { return x * this.k; } }; return useScaler(o); }
+function literalReturned(i: number): Scaler { return { k: i, w(x: number) { return x + this.k; } }; }
+function literalCaptures(i: number) {
+    const b = new Item(i);
+    let k = 2;
+    const q = { w: (x: number) => x * b.n + k };
+    const r = q.w(1) + useScaler(q);
+    return r + b.n;
+}
+
 function main() {
     for (let i = 0; i < 4; i++) {
+        assert(literalMethod(i) == i + 1, "literal with a method");
+        assert(literalAsInterface(i) == 2 * i, "literal given as an interface");
+        assert(literalReturned(i).w(1) == i + 1, "literal returned");
+        assert(literalCaptures(i) == 4 * i + 4, "literal capturing locals");
         assert(classExpression() == 2, "class expression");
         assert(first(["a", "b"]) == "a", "generic first");
         assert(mk([1, 2, 3]).items.length == 3, "kept by the callee");

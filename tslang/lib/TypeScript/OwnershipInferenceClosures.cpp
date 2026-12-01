@@ -302,10 +302,16 @@ namespace own_inference
 
                 uses.append(walk.uses.begin(), walk.uses.end());
             }
-            else if (walkBorrowed(objects.front(), {}, uses))
+            // (an owned literal's own end - its release, or that of the local holding it: no use of what its box
+            // borrows, which is emptied before it, OWN_BORROWED_CAPTURE_FIELDS_ATTR_NAME)
+            else if (walkBorrowed(objects.front(), {}, uses, [&](mlir::Operation *user, llvm::ArrayRef<mlir::Operation *>) {
+                         return mlir::isa<mlir_ts::ReleaseOp, mlir_ts::ReleaseSlotOp>(user);
+                     }))
             {
                 return;
             }
+
+            llvm::erase_if(uses, [](BorrowUse &use) { return mlir::isa<mlir_ts::ReleaseOp, mlir_ts::ReleaseSlotOp>(use.op); });
 
             for (auto &use : uses)
             {
@@ -363,6 +369,32 @@ namespace own_inference
             {
                 setAttrTracked(storeOp, OWN_CAPTURE_BORROW_ATTR_NAME);
                 captureStores[storeOp] = box.get();
+            }
+
+            // a literal that is its own (owned, given back): its end gives back its box too, which must leave what it
+            // borrows - each copy, and each cell of a `let` - to their owners
+            if (!dryRun && llvm::any_of(newOp->getUsers(), [](mlir::Operation *user) {
+                    return mlir::isa<mlir_ts::CastOp>(user) && user->hasAttr(OWNED_RESULT_ATTR_NAME);
+                }))
+            {
+                llvm::SmallVector<int32_t> fields{capturedPosition};
+                auto addField = [&](mlir_ts::StoreOp storeOp) {
+                    if (auto fieldOp = storeOp.getReference().getDefiningOp<mlir_ts::PropertyRefOp>())
+                    {
+                        fields.push_back(static_cast<int32_t>(fieldOp.getPosition()));
+                    }
+                };
+                for (auto storeOp : borrowed)
+                {
+                    addField(storeOp);
+                }
+
+                for (auto &fill : box->fills)
+                {
+                    addField(fill.second);
+                }
+
+                newOp->setAttr(OWN_BORROWED_CAPTURE_FIELDS_ATTR_NAME, mlir::DenseI32ArrayAttr::get(&getContext(), fields));
             }
 
             literalBoxes.push_back(std::move(box));
