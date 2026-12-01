@@ -2280,6 +2280,11 @@ namespace mlirgen
             return mlirGenGpuLaunch(location, operands, genContext);
         }
 
+        if (functionName == "gpuBatch")
+        {
+            return mlirGenGpuBatch(location, operands, genContext);
+        }
+
         // `print(x)` prints x as console.log does (`[ 1, 'a' ]`), not as String() makes it
         if (functionName == "print")
         {
@@ -2434,6 +2439,94 @@ namespace mlirgen
         }
 
         builder.create<mlir_ts::CallOp>(location, stubOp, callOperands);
+        return mlir::success();
+    }
+
+    // `gpuBatch(fn)`: runs fn, and the arrays its gpuLaunch calls hand the GPU stay there until it returns (the
+    // runtime, lib/TypeScriptAsyncRuntime/GpuRuntime.c, copies in each one once and back the written ones at the
+    // end). `__tslang_gpu_batch_begin(); try { fn(); } cleanup { __tslang_gpu_batch_end(); }` and the end on the
+    // way out as well: an exception leaving fn still ends the batch, or the launches after it would go on using
+    // the GPU's copies of arrays the CPU has since changed.
+    ValueOrLogicalResult MLIRGenImpl::mlirGenGpuBatch(mlir::Location location, SmallVector<mlir::Value, 4> &operands,
+                                                      const GenContext &genContext)
+    {
+        if (compileOptions.tracksOwnership())
+        {
+            emitError(location, "gpuBatch is supported under the default memory model (-mm=gc) only");
+            return mlir::failure();
+        }
+
+        if (operands.size() != 1)
+        {
+            emitError(location, "gpuBatch(fn) takes the function to run");
+            return mlir::failure();
+        }
+
+        auto runtimeFunction = [&](StringRef name) {
+            auto funcOp = theModule.lookupSymbol<mlir_ts::FuncOp>(name);
+            if (!funcOp)
+            {
+                auto funcType = mlir_ts::FunctionType::get(builder.getContext(), {}, {}, false);
+                mlir::OpBuilder::InsertionGuard guard(builder);
+                builder.setInsertionPointToStart(theModule.getBody());
+                funcOp = mlir_ts::FuncOp::create(stripMetadata(location), name, funcType);
+                funcOp.setPrivate();
+                pushFunction(funcOp);
+            }
+
+            return funcOp;
+        };
+
+        auto begin = runtimeFunction("__tslang_gpu_batch_begin");
+        auto end = runtimeFunction("__tslang_gpu_batch_end");
+        auto fn = operands[0];
+
+        builder.create<mlir_ts::CallOp>(location, begin, mlir::ValueRange{});
+
+        // at a module's top level there is no function to unwind through: the plain sequence
+        if (!genContext.funcOp)
+        {
+            SmallVector<mlir::Value, 4> noOperands;
+            auto result = mlirGenCall(location, fn, noOperands, genContext);
+            EXIT_IF_FAILED(result)
+            builder.create<mlir_ts::CallOp>(location, end, mlir::ValueRange{});
+            return mlir::success();
+        }
+
+        mlir_ts::FuncOp funcOp = genContext.funcOp;
+        funcOp.setPersonalityAttr(builder.getBoolAttr(true));
+
+        // as mlirGenBlockWithUnwindCleanup's: a catch-less TryOp, whose cleanup runs on the unwind edge only
+        auto tryOp = builder.create<mlir_ts::TryOp>(location);
+        SmallVector<mlir::Type, 0> types;
+        builder.createBlock(&tryOp.getBody(), {}, types);
+        builder.createBlock(&tryOp.getCleanup(), {}, types);
+        builder.createBlock(&tryOp.getCatches(), {}, types);
+        builder.createBlock(&tryOp.getFinally(), {}, types);
+
+        builder.setInsertionPointToStart(&tryOp.getBody().front());
+        {
+            GenContext bodyGenContext(genContext);
+            bodyGenContext.currentOperation = tryOp;
+            bodyGenContext.allocateScopeOwnedVarsOutsideOfOperation = true;
+            SmallVector<mlir::Value, 4> noOperands;
+            auto result = mlirGenCall(location, fn, noOperands, bodyGenContext);
+            EXIT_IF_FAILED(result)
+        }
+        builder.create<mlir_ts::CallOp>(location, end, mlir::ValueRange{});
+        builder.create<mlir_ts::ResultOp>(location);
+
+        builder.setInsertionPointToStart(&tryOp.getCleanup().front());
+        builder.create<mlir_ts::CallOp>(location, end, mlir::ValueRange{});
+        builder.create<mlir_ts::ResultOp>(location);
+
+        builder.setInsertionPointToStart(&tryOp.getCatches().front());
+        builder.create<mlir_ts::ResultOp>(location);
+
+        builder.setInsertionPointToStart(&tryOp.getFinally().front());
+        builder.create<mlir_ts::ResultOp>(location);
+
+        builder.setInsertionPointAfter(tryOp);
         return mlir::success();
     }
 

@@ -673,7 +673,41 @@ void inlineMathFunctions(llvm::Module &device)
             }
 
             llvm::IRBuilder<> builder(call);
-            call->replaceAllUsesWith(expand(builder, call->getArgOperand(0)));
+            auto arg = call->getArgOperand(0);
+
+            // a `float` made a number for the call: worked out as a float, so that a kernel on float[] needs no
+            // 64-bit floats (most Intel GPUs have none, and NVIDIA's are slow). Exact for all of these but sqrt,
+            // whose float result is the double one rounded only when that goes back to a float anyway
+            auto widened = llvm::dyn_cast<llvm::FPExtInst>(arg);
+            if (widened && widened->getSrcTy()->isFloatTy())
+            {
+                auto narrow = widened->getOperand(0);
+                if (name != "Math.sqrt")
+                {
+                    call->replaceAllUsesWith(builder.CreateFPExt(expand(builder, narrow), call->getType()));
+                    call->eraseFromParent();
+                    continue;
+                }
+
+                auto backToFloat = llvm::all_of(call->users(), [](llvm::User *callUser) {
+                    auto truncation = llvm::dyn_cast<llvm::FPTruncInst>(callUser);
+                    return truncation && truncation->getDestTy()->isFloatTy();
+                });
+                if (backToFloat && !call->use_empty())
+                {
+                    auto root = expand(builder, narrow);
+                    for (auto callUser : llvm::make_early_inc_range(call->users()))
+                    {
+                        auto truncation = llvm::cast<llvm::Instruction>(callUser);
+                        truncation->replaceAllUsesWith(root);
+                        truncation->eraseFromParent();
+                    }
+                    call->eraseFromParent();
+                    continue;
+                }
+            }
+
+            call->replaceAllUsesWith(expand(builder, arg));
             call->eraseFromParent();
         }
     }

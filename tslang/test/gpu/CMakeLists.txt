@@ -21,6 +21,12 @@ set(gpu_any_backend FALSE)
 if ("NVPTX" IN_LIST LLVM_TARGETS_TO_BUILD)
     set(gpu_any_backend TRUE)
     tslang_add_gpu_compile_test(nvidia sm_75 "\\.entry __gpu_add")
+    # a float[] kernel and a float argument stay 32-bit
+    add_test(NAME test-gpu-compile-float
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib --gpu-arch=sm_75 "${gpu_compile_dir}/float.ts" -o -)
+    set_tests_properties(test-gpu-compile-float PROPERTIES PASS_REGULAR_EXPRESSION "\\.param \\.f32 __gpu_k_param_2"
+                                                           FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}|\\.f64"
+                                                           TIMEOUT 120)
 endif()
 
 # Intel: the SPIR-V image is in the table; and, where spirv-val is found (the Vulkan SDK has it), it is valid
@@ -105,6 +111,22 @@ if (gpu_any_backend)
              COMMAND $<TARGET_FILE:tslang> --emit=llvm "${gpu_compile_dir}/math_sin.ts" -o -)
     set_tests_properties(test-gpu-error-math-sin PROPERTIES
                          PASS_REGULAR_EXPRESSION "a kernel calls 'Math\\.sin' \\(from 'k'\\), which does not run on the GPU"
+                         FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed" TIMEOUT 120)
+
+    # gpuBatch brackets its function with the runtime's begin and end: two ends, the way out and the unwind edge
+    add_test(NAME test-gpu-compile-batch
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/batch.ts" -o -)
+    set_tests_properties(test-gpu-compile-batch PROPERTIES
+                         PASS_REGULAR_EXPRESSION "call void @__tslang_gpu_batch_begin\\(\\).*void @__tslang_gpu_batch_end\\(\\).*void @__tslang_gpu_batch_end\\(\\)"
+                         FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}" TIMEOUT 120)
+    if (TSLANG_GPU_LLD AND gpu_lld_result EQUAL 0)
+        set_tests_properties(test-gpu-compile-batch PROPERTIES ENVIRONMENT "TSLANG_LLD=${TSLANG_GPU_LLD}")
+    endif()
+
+    add_test(NAME test-gpu-error-batch-own
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib -mm=own "${gpu_compile_dir}/batch_empty.ts" -o -)
+    set_tests_properties(test-gpu-error-batch-own PROPERTIES
+                         PASS_REGULAR_EXPRESSION "gpuBatch is supported under the default memory model \\(-mm=gc\\) only"
                          FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed" TIMEOUT 120)
 
     add_test(NAME test-gpu-error-own

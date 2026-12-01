@@ -9,7 +9,8 @@
 // order: the first one the driver loads is the program's for good. Nothing is fatal while trying: a driver
 // that is not installed, finds no GPU or loads none of its images says why, and only when none is left are
 // the reasons printed and the program stopped. TSLANG_GPU_VERBOSE=1 prints the one chosen, TSLANG_GPU_PROFILE=1
-// what each launch spends its time on.
+// what each launch spends its time on. Inside gpuBatch(fn) the arrays stay on the GPU between launches (see
+// gpuBatch below).
 //
 // No CUDA toolkit, HIP SDK or oneAPI is needed at build time: the driver library (nvcuda.dll / libcuda.so.1,
 // amdhip64_*.dll / libamdhip64.so, ze_loader.dll / libze_loader.so.1) is loaded at run time and the few entry
@@ -760,6 +761,14 @@ typedef struct
 #define GPU_ARRAY_READ_ONLY 0x10000
 
 // TSLANG_GPU_PROFILE=1: what each launch spent its time on
+static int gpuProfile(void)
+{
+    static int profile = -1;
+    if (profile < 0)
+        profile = getenv("TSLANG_GPU_PROFILE") != NULL;
+    return profile;
+}
+
 static double gpuNow(void)
 {
 #ifdef _WIN32
@@ -776,15 +785,143 @@ static double gpuNow(void)
 #endif
 }
 
+// ---- gpuBatch: arrays that stay on the GPU between launches
+//
+// Inside gpuBatch(fn) (the compiler brackets fn with __tslang_gpu_batch_begin/end, the end on an exception's way
+// out too), an array a launch hands the GPU is copied in once and stays: the next launch given the same array
+// uses the GPU's copy, and the outermost end copies back the ones a kernel may have written and frees them all.
+// The CPU is not to change those arrays inside the batch; one it resized (its storage moved, or its length
+// changed) is found when it is next used and stops the program, as copying it back would write freed memory.
+
+typedef struct
+{
+    TsArray *host;         // the array as the program has it
+    void *hostData;        // its storage and length when copied in
+    int64_t length;
+    size_t elementSize;
+    GpuDriver *driver;
+    GpuPtr data;           // the GPU's copy, and the header pointing at it
+    GpuPtr header;
+    int written;           // a kernel may have written it: it goes back at the end
+} GpuResident;
+
+static int gpuBatchDepth;
+static GpuResident *gpuResident;
+static int gpuResidentCount;
+static int gpuResidentCapacity;
+
+static void gpuResidentCheck(GpuResident *resident)
+{
+    if (resident->host->data != resident->hostData || resident->host->length != resident->length)
+    {
+        fprintf(stderr, "tslang gpu: an array the GPU holds in gpuBatch was resized by the CPU (length %lld, now "
+                        "%lld): inside gpuBatch, leave the arrays given to gpuLaunch to the GPU\n",
+                (long long)resident->length, (long long)resident->host->length);
+        exit(1);
+    }
+}
+
+// copies back what a kernel wrote, and frees the GPU's copy
+static size_t gpuResidentRelease(GpuResident *resident)
+{
+    size_t bytes = 0;
+    GpuDriver *driver = resident->driver;
+    if (resident->data)
+    {
+        if (resident->written)
+        {
+            gpuResidentCheck(resident);
+            bytes = (size_t)resident->length * resident->elementSize;
+            GPU(driver, driver->toHost(resident->hostData, resident->data, bytes), "copying from the device");
+        }
+        driver->free(resident->data);
+    }
+    driver->free(resident->header);
+    return bytes;
+}
+
+// the GPU's copy of the array, made (and copied in) on its first launch in the batch
+static GpuResident *gpuResidentFor(GpuDriver *driver, TsArray *array, size_t elementSize, size_t *bytesIn)
+{
+    for (int i = 0; i < gpuResidentCount; i++)
+    {
+        GpuResident *resident = &gpuResident[i];
+        if (resident->host != array)
+            continue;
+        gpuResidentCheck(resident);
+        if (resident->driver == driver && resident->elementSize == elementSize)
+            return resident;
+        // handed to another GPU (a kernel of another program's table), or seen as other elements: start over
+        gpuResidentRelease(resident);
+        gpuResident[i] = gpuResident[--gpuResidentCount];
+        break;
+    }
+
+    if (gpuResidentCount == gpuResidentCapacity)
+    {
+        gpuResidentCapacity = gpuResidentCapacity ? gpuResidentCapacity * 2 : 16;
+        gpuResident = (GpuResident *)realloc(gpuResident, (size_t)gpuResidentCapacity * sizeof(GpuResident));
+    }
+
+    GpuResident *resident = &gpuResident[gpuResidentCount++];
+    memset(resident, 0, sizeof(*resident));
+    resident->host = array;
+    resident->hostData = array->data;
+    resident->length = array->length;
+    resident->elementSize = elementSize;
+    resident->driver = driver;
+    TsArray device = {0, 0, 0};
+    if (array->length > 0)
+    {
+        size_t bytes = (size_t)array->length * elementSize;
+        GPU(driver, driver->alloc(&resident->data, bytes), "allocating device memory");
+        GPU(driver, driver->toDevice(resident->data, array->data, bytes), "copying to the device");
+        *bytesIn += bytes;
+        device.data = (void *)(uintptr_t)resident->data;
+        device.length = device.capacity = array->length;
+    }
+    GPU(driver, driver->alloc(&resident->header, sizeof(TsArray)), "allocating device memory");
+    GPU(driver, driver->toDevice(resident->header, &device, sizeof(TsArray)), "copying to the device");
+    return resident;
+}
+
+static double gpuNow(void);
+static int gpuProfile(void);
+
+TSLANG_GPU_EXPORT void __tslang_gpu_batch_begin(void)
+{
+    gpuBatchDepth++;
+}
+
+TSLANG_GPU_EXPORT void __tslang_gpu_batch_end(void)
+{
+    if (gpuBatchDepth <= 0 || --gpuBatchDepth > 0)
+        return;
+
+    double start = gpuProfile() ? gpuNow() : 0;
+    size_t bytesOut = 0;
+    int count = gpuResidentCount;
+    for (int i = 0; i < gpuResidentCount; i++)
+    {
+        GpuDriver *driver = gpuResident[i].driver;
+        if (driver->makeCurrent)
+            GPU(driver, driver->makeCurrent(), "making the GPU current");
+        bytesOut += gpuResidentRelease(&gpuResident[i]);
+    }
+    gpuResidentCount = 0;
+
+    if (gpuProfile() && count > 0)
+        fprintf(stderr, "tslang gpu: gpuBatch end: %d arrays, out %.3f ms (%.1f MB)\n", count, gpuNow() - start,
+                bytesOut / 1e6);
+}
+
 TSLANG_GPU_EXPORT void __tslang_gpu_run(const TsGpuImage *images, int32_t imageCount, const char *kernelName, int32_t n,
                                         int32_t argc, const int32_t *kinds, const int64_t *argv)
 {
     if (n <= 0)
         return;
 
-    static int profile = -1;
-    if (profile < 0)
-        profile = getenv("TSLANG_GPU_PROFILE") != NULL;
+    int profile = gpuProfile();
     double start = profile ? gpuNow() : 0;
 
     void *module = NULL;
@@ -802,6 +939,8 @@ TSLANG_GPU_EXPORT void __tslang_gpu_run(const TsGpuImage *images, int32_t imageC
     GpuPtr *data = (GpuPtr *)calloc((size_t)argc + 1, sizeof(GpuPtr));
     GpuPtr *headers = (GpuPtr *)calloc((size_t)argc + 1, sizeof(GpuPtr));
     size_t *sizes = (size_t *)calloc((size_t)argc + 1, sizeof(size_t));
+    // in a batch, the GPU's copies the batch keeps (not freed here)
+    char *resident = (char *)calloc((size_t)argc + 1, 1);
     size_t bytesIn = 0;
     size_t bytesOut = 0;
 
@@ -811,7 +950,16 @@ TSLANG_GPU_EXPORT void __tslang_gpu_run(const TsGpuImage *images, int32_t imageC
     for (int k = 0; k < argc; k++)
     {
         slots[k] = argv[k];
-        if (kinds[k] > 0)
+        if (kinds[k] > 0 && gpuBatchDepth > 0 && argv[k])
+        {
+            GpuResident *kept = gpuResidentFor(driver, (TsArray *)(intptr_t)argv[k],
+                                               (size_t)GPU_ARRAY_ELEMENT_SIZE(kinds[k]), &bytesIn);
+            if (!(kinds[k] & GPU_ARRAY_READ_ONLY))
+                kept->written = 1;
+            slots[k] = (int64_t)kept->header;
+            resident[k] = 1;
+        }
+        else if (kinds[k] > 0)
         {
             TsArray *array = (TsArray *)(intptr_t)argv[k];
             TsArray device = {0, 0, 0};
@@ -843,7 +991,7 @@ TSLANG_GPU_EXPORT void __tslang_gpu_run(const TsGpuImage *images, int32_t imageC
 
     for (int k = 0; k < argc; k++)
     {
-        if (kinds[k] <= 0)
+        if (kinds[k] <= 0 || resident[k])
             continue;
         TsArray *array = (TsArray *)(intptr_t)argv[k];
         if (data[k])
@@ -873,4 +1021,5 @@ TSLANG_GPU_EXPORT void __tslang_gpu_run(const TsGpuImage *images, int32_t imageC
     free(data);
     free(headers);
     free(sizes);
+    free(resident);
 }

@@ -14642,6 +14642,9 @@ class MLIRGenImpl
     ValueOrLogicalResult mlirGenGpuLaunch(mlir::Location location, SmallVector<mlir::Value, 4> &operands,
                                           const GenContext &genContext);
 
+    ValueOrLogicalResult mlirGenGpuBatch(mlir::Location location, SmallVector<mlir::Value, 4> &operands,
+                                         const GenContext &genContext);
+
     ValueOrLogicalResult mlirGenCallBuiltInFunction(
         mlir::Location location, mlir::Value actualFuncRefValue, NodeArray<TypeNode> typeArguments,
         SmallVector<mlir::Value, 4> &operands, const GenContext &genContext);

@@ -21,12 +21,14 @@ function main() {
 The kernel stays an ordinary function too: `add(0, a, b, c)` runs it on the CPU.
 
 It works for executables (`--emit=exe`) and under the JIT (`--emit=jit`), on NVIDIA, AMD and Intel GPUs. No GPU
-SDK is needed to compile or to run: the program loads the GPU's driver itself.
+SDK is needed to compile or to run: the program loads the GPU's driver itself. `gpuBatch` keeps arrays on the GPU
+across launches (below).
 
 ## A kernel
 
 - It is a function marked `@kernel`. It returns nothing, and its first parameter is the thread's index (`int`).
-- Its other parameters are arrays of numbers (`number[]`, `int[]`) or plain numbers.
+- Its other parameters are arrays of numbers (`number[]`, `float[]`, `int[]`) or plain numbers (`number`,
+  `float`, `int`).
 - It can do what a function on numbers and arrays does: arithmetic, branches, loops, locals, other functions of
   the program that do the same.
 - Of `Math`, it can use `Math.sqrt`, `Math.abs`, `Math.floor`, `Math.ceil`, `Math.trunc`, `Math.round`,
@@ -49,7 +51,7 @@ SDK is needed to compile or to run: the program loads the GPU's driver itself.
 
 - A write past an array's end, which would grow it on the CPU, stops the kernel with a trap on NVIDIA and AMD.
   On Intel it is undefined.
-- `gpuLaunch` needs the default memory model (`-mm=gc`).
+- `gpuLaunch` and `gpuBatch` need the default memory model (`-mm=gc`).
 
 ## Which GPU
 
@@ -102,13 +104,59 @@ tslang gpu: __gpu_add n=1000000: start 0.005 ms, in 2.697 ms (24.0 MB), kernel 0
 
 The first launch also starts the driver and has it compile the kernels (about 100 ms there). As the numbers
 show, a small kernel costs far less than moving its data: the GPU pays off for work that does much more per
-element than this, or (not yet possible) for data that stays on it between launches.
+element than this, or for data that stays on it between launches, which is what `gpuBatch` is for.
+
+## Keeping arrays on the GPU: `gpuBatch`
+
+`gpuBatch(fn)` runs `fn`, and the arrays its launches hand the GPU stay there until it returns: each is copied
+in at its first launch, the next launches given it use the GPU's copy, and when `gpuBatch` returns, the arrays a
+kernel may have written are copied back.
+
+```ts
+gpuBatch(() => {
+    for (let step = 0; step < 1000; step++) {
+        gpuLaunch(move, n, pos, vel);
+    }
+});
+// pos is back on the CPU here
+```
+
+On the RTX 5080, a step of `move` over a million numbers costs about 0.015 ms inside `gpuBatch` and about 4 ms
+without it.
+
+- Inside it, leave those arrays to the GPU: the CPU sees them as they were before the batch, and what it
+  writes to them may be overwritten when the batch ends. An array the CPU resizes inside the batch (`push`)
+  stops the program when it is next used:
+
+  ```
+  tslang gpu: an array the GPU holds in gpuBatch was resized by the CPU (length 3, now 4): inside gpuBatch, leave the arrays given to gpuLaunch to the GPU
+  ```
+
+- An exception out of `fn` ends the batch as well: the arrays come back before it goes on.
+- A `gpuBatch` inside another one is part of it: the arrays come back when the outermost one ends.
+- With `TSLANG_GPU_PROFILE=1`, the end of a batch prints what it copied back.
 
 ## Numbers on the GPU
 
 `number` is a 64-bit float. Most NVIDIA cards run those at a fraction of their 32-bit speed, and most Intel
 GPUs cannot run them at all: on those, a kernel on `number[]` is refused when it is loaded, with the driver's
-reason. A kernel on `int[]` does not need them.
+reason.
+
+`float` is a 32-bit one. A kernel on `float[]` (and `float` arguments) whose values stay in `float`s works in
+32 bits only, `Math` calls on them included, so it is fast on every GPU and runs on one without 64-bit floats,
+and its arrays are half the size to copy:
+
+```ts
+@kernel
+function k(i: int, a: float[], b: float[], s: float) {
+    const v: float = a[i];
+    const r: float = Math.sqrt(v);
+    b[i] = r * s;
+}
+```
+
+Arithmetic on `number`s brings 64-bit floats back: `Math.sqrt(v) + 1` is a `number`, so keep each step in a
+`float` (`const r: float = Math.sqrt(v)`). A kernel on `int[]` needs no floats at all.
 
 ## What has been run
 
@@ -116,11 +164,10 @@ The NVIDIA path runs on an RTX 5080, as executables and under the JIT. The AMD a
 far as their compiled code goes (the AMD code object's kernel table, the SPIR-V by `spirv-val`): neither has
 been run on its GPU yet. The test suite compiles a kernel for every GPU there is a backend for, and checks the
 errors (`tslang/test/gpu`). Running ones, which need a GPU: `tslang/test/gpu/gpu_add_arrays.ts`,
-`gpu_saxpy_table.ts`, `gpu_add_ints.ts`, `gpu_math.ts`, `gpu_copy_back.ts`.
+`gpu_saxpy_table.ts`, `gpu_add_ints.ts`, `gpu_math.ts`, `gpu_copy_back.ts`, `gpu_batch.ts`, `gpu_float.ts`.
 
 ## Not yet
 
 - `Math.sin`, `Math.exp`, `Math.pow` and the like, and `Math.min`/`Math.max`, inside a kernel.
-- Arrays that stay on the GPU between launches: every launch copies each array there (and back, if written).
 - 2D and 3D launches, shared memory, barriers, atomics.
-- Typed arrays (`Float32Array`) as arguments.
+- Typed arrays (`Float32Array`) as arguments: `float[]` is the 32-bit array a kernel takes.
