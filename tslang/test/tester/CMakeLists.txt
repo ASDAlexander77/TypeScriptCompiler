@@ -9352,4 +9352,18 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
                          -P "${CMAKE_CURRENT_SOURCE_DIR}/sanitize-address.cmake")
         set_tests_properties(test-compile-${sanitize_model}-sanitize-address-clean PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
     endforeach()
+    # what LeakSanitizer found given back by nothing (a bigint made a string, an array builtin's receiver made from a
+    # constant array, a tag's strings, an array given to a union parameter): each given back now
+    foreach(sanitize_model rc own)
+        add_test(NAME test-compile-${sanitize_model}-sanitize-address-leaks
+                 COMMAND ${CMAKE_COMMAND}
+                         "-DTSLANG=$<TARGET_FILE:tslang>"
+                         "-DSOURCE=${PROJECT_SOURCE_DIR}/test/tester/sanitize/leaks.ts"
+                         "-DMODEL=${sanitize_model}"
+                         "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/sanitize-address-leaks-${sanitize_model}"
+                         "-DGC_LIB=${TEST_GC_LIBDIR}"
+                         "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
+                         -P "${CMAKE_CURRENT_SOURCE_DIR}/sanitize-address.cmake")
+        set_tests_properties(test-compile-${sanitize_model}-sanitize-address-leaks PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
+    endforeach()
 endif()

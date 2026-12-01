@@ -926,6 +926,15 @@ class OwnedReturnConsumptionPass
             return optionalValueOp->getOperand(0);
         }
 
+        // ...and one given to a union parameter (`lengthOf([7, 8])` of `lengthOf(u: number[] | string)`): the array
+        // the union is made of, its one use. It was given back by nothing
+        auto castOp = argument.getDefiningOp<mlir_ts::CastOp>();
+        if (castOp && mlir::isa<mlir_ts::UnionType>(castOp.getType()) && castOp.getIn().hasOneUse() &&
+            mlir::isa<mlir_ts::ArrayType>(castOp.getIn().getType()))
+        {
+            return castOp.getIn();
+        }
+
         return argument;
     }
 
