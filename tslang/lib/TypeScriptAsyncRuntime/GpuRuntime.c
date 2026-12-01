@@ -1,11 +1,18 @@
-// tslang GPU launcher (prototype): runs a kernel the compiler outlined (tslang/gpu.cpp) on an NVIDIA GPU through
-// the CUDA driver API (__tslang_cuda_launch, the code is PTX), on an AMD GPU through HIP (__tslang_hip_launch,
-// the code is a code object for the GPU's gfx architecture) or on an Intel GPU through Level Zero
-// (__tslang_level_zero_launch, the code is SPIR-V with its size ahead of it).
+// tslang's gpuLaunch runtime: runs a kernel the compiler outlined (tslang/gpu.cpp) on whichever GPU the machine has.
+//
+// The program carries the kernels compiled for several GPUs, a table of images { kind, arch, code, size }:
+//   kind 1  NVIDIA, through the CUDA driver API; the code is PTX (NUL-terminated)
+//   kind 2  AMD, through HIP's module API; the code is a code object for one GPU or a family of them
+//   kind 3  Intel, through Level Zero; the code is SPIR-V
+// On the first launch from a table the drivers are tried in turn (CUDA, HIP, Level Zero, or the order
+// TSLANG_GPU names, e.g. TSLANG_GPU=level-zero,cuda), and of a driver that starts, its images in the table's
+// order: the first one the driver loads is the program's for good. Nothing is fatal while trying: a driver
+// that is not installed, finds no GPU or loads none of its images says why, and only when none is left are
+// the reasons printed and the program stopped. TSLANG_GPU_VERBOSE=1 prints the one chosen.
 //
 // No CUDA toolkit, HIP SDK or oneAPI is needed at build time: the driver library (nvcuda.dll / libcuda.so.1,
-// amdhip64_*.dll / libamdhip64.so, or ze_loader.dll / libze_loader.so.1) is loaded on the first launch and the
-// few entry points used are looked up by name.
+// amdhip64_*.dll / libamdhip64.so, ze_loader.dll / libze_loader.so.1) is loaded at run time and the few entry
+// points used are looked up by name.
 //
 // Arguments are passed as one int64 slot each, described by `kinds`:
 //   kinds[k] > 0   a tslang array (pointer to its { ptr data, i64 length, i64 capacity } header) whose elements
@@ -40,15 +47,32 @@ static const char *hipLibraries[] = {"libamdhip64.so.7", "libamdhip64.so.6", "li
 static const char *levelZeroLibraries[] = {"libze_loader.so.1", NULL};
 #endif
 
-typedef int GpuResult; // CUresult / hipError_t: 0 is success
+typedef int GpuResult; // CUresult / hipError_t / ze_result_t: 0 is success
 typedef unsigned long long GpuPtr;
+
+enum
+{
+    GPU_KIND_CUDA = 1,
+    GPU_KIND_HIP = 2,
+    GPU_KIND_LEVEL_ZERO = 3
+};
+
+// an image of the program's kernels (gpu.cpp builds the table)
+typedef struct
+{
+    int32_t kind;
+    const char *arch;
+    const void *code;
+    int64_t size;
+} TsGpuImage;
 
 // what a launch needs of a driver
 typedef struct
 {
     const char *name;
-    int ready; // 0 = not tried, 1 = ok
-    void *(*loadModule)(const void *code, char *log, size_t logSize, GpuResult *result);
+    int ready;          // 0 = not tried, 1 = ok, -1 = not usable (reason says why)
+    char reason[256];   // why it is not usable
+    void *(*loadModule)(const void *code, size_t size, char *log, size_t logSize, GpuResult *result);
     GpuResult (*getFunction)(void **fn, void *module, const char *name);
     GpuResult (*alloc)(GpuPtr *ptr, size_t bytes);
     GpuResult (*free)(GpuPtr ptr);
@@ -58,10 +82,7 @@ typedef struct
     GpuResult (*launch)(void *fn, unsigned grid, unsigned block, int count, void **params, const size_t *sizes);
     GpuResult (*synchronize)(void);
     const char *(*errorText)(GpuResult result);
-    // one module per code image (the compiler emits each program's code once)
-    const void *moduleCode[16];
-    void *modules[16];
-    int moduleCount;
+    GpuResult (*makeCurrent)(void); // before a launch from this thread (CUDA's context); may be NULL
 } GpuDriver;
 
 static void gpuFail(GpuDriver *driver, const char *what, GpuResult r)
@@ -79,7 +100,24 @@ static void gpuFail(GpuDriver *driver, const char *what, GpuResult r)
             gpuFail(driver, what, r_);                                                                                 \
     } while (0)
 
-static void *gpuLoadFirst(const char **names, const char *what)
+// a driver that cannot be used, and why
+static GpuDriver *gpuUnusable(GpuDriver *driver, const char *reason, GpuResult r)
+{
+    driver->ready = -1;
+    if (r != 0)
+    {
+        const char *text = driver->errorText ? driver->errorText(r) : NULL;
+        snprintf(driver->reason, sizeof(driver->reason), "%s (%d%s%s)", reason, r, text && *text ? " " : "",
+                 text ? text : "");
+    }
+    else
+    {
+        snprintf(driver->reason, sizeof(driver->reason), "%s", reason);
+    }
+    return NULL;
+}
+
+static void *gpuLoadFirst(const char **names)
 {
     for (int i = 0; names[i]; i++)
     {
@@ -87,20 +125,13 @@ static void *gpuLoadFirst(const char **names, const char *what)
         if (lib)
             return lib;
     }
-    fprintf(stderr, "tslang gpu: %s is not installed\n", what);
-    exit(1);
+    return NULL;
 }
 
-static void *gpuRequire(void *lib, const char *name)
-{
-    void *sym = gpuSym(lib, name);
-    if (!sym)
-    {
-        fprintf(stderr, "tslang gpu: the driver has no %s\n", name);
-        exit(1);
-    }
-    return sym;
-}
+// looks the entry points up; the first missing one is the driver's reason
+#define GPU_SYM(driver, lib, field, name)                                                                              \
+    if (!(*(void **)&(field) = gpuSym((lib), (name))))                                                                \
+    return gpuUnusable((driver), "the driver has no " name, 0)
 
 // ---- NVIDIA: the CUDA driver API, the primary context of device 0
 
@@ -123,8 +154,9 @@ static struct
     void *ctx;
 } cu;
 
-static void *cudaLoadModule(const void *code, char *log, size_t logSize, GpuResult *result)
+static void *cudaLoadModule(const void *code, size_t size, char *log, size_t logSize, GpuResult *result)
 {
+    (void)size; // PTX is read as a C string
     // the driver's JIT log says why PTX does not compile
     int options[] = {5 /*CU_JIT_ERROR_LOG_BUFFER*/, 6 /*CU_JIT_ERROR_LOG_BUFFER_SIZE_BYTES*/};
     void *values[] = {log, (void *)(uintptr_t)logSize};
@@ -151,36 +183,42 @@ static const char *cudaErrorText(GpuResult r)
         cu.cuGetErrorString(r, &text);
     return text;
 }
+static GpuResult cudaMakeCurrent(void) { return cu.cuCtxSetCurrent(cu.ctx); }
 
-static GpuDriver cudaDriver = {"cuda", 0, cudaLoadModule, cudaGetFunction, cudaAlloc, cudaFree, cudaToDevice,
-                               cudaToHost, cudaLaunch, cudaSynchronize, cudaErrorText};
+static GpuDriver cudaDriver = {"cuda", 0, "", cudaLoadModule, cudaGetFunction, cudaAlloc, cudaFree, cudaToDevice,
+                               cudaToHost, cudaLaunch, cudaSynchronize, cudaErrorText, cudaMakeCurrent};
 
 static GpuDriver *cudaInit(void)
 {
-    if (!cudaDriver.ready)
-    {
-        void *lib = gpuLoadFirst(cudaLibraries, "the NVIDIA driver (nvcuda)");
-        *(void **)&cu.cuInit = gpuRequire(lib, "cuInit");
-        *(void **)&cu.cuDeviceGet = gpuRequire(lib, "cuDeviceGet");
-        *(void **)&cu.cuDevicePrimaryCtxRetain = gpuRequire(lib, "cuDevicePrimaryCtxRetain");
-        *(void **)&cu.cuCtxSetCurrent = gpuRequire(lib, "cuCtxSetCurrent");
-        *(void **)&cu.cuModuleLoadDataEx = gpuRequire(lib, "cuModuleLoadDataEx");
-        *(void **)&cu.cuModuleGetFunction = gpuRequire(lib, "cuModuleGetFunction");
-        *(void **)&cu.cuMemAlloc = gpuRequire(lib, "cuMemAlloc_v2");
-        *(void **)&cu.cuMemFree = gpuRequire(lib, "cuMemFree_v2");
-        *(void **)&cu.cuMemcpyHtoD = gpuRequire(lib, "cuMemcpyHtoD_v2");
-        *(void **)&cu.cuMemcpyDtoH = gpuRequire(lib, "cuMemcpyDtoH_v2");
-        *(void **)&cu.cuLaunchKernel = gpuRequire(lib, "cuLaunchKernel");
-        *(void **)&cu.cuCtxSynchronize = gpuRequire(lib, "cuCtxSynchronize");
-        *(void **)&cu.cuGetErrorString = gpuRequire(lib, "cuGetErrorString");
-        int dev;
-        GPU(&cudaDriver, cu.cuInit(0), "cuInit");
-        GPU(&cudaDriver, cu.cuDeviceGet(&dev, 0), "cuDeviceGet");
-        GPU(&cudaDriver, cu.cuDevicePrimaryCtxRetain(&cu.ctx, dev), "cuDevicePrimaryCtxRetain");
-        cudaDriver.ready = 1;
-    }
-    GPU(&cudaDriver, cu.cuCtxSetCurrent(cu.ctx), "cuCtxSetCurrent");
-    return &cudaDriver;
+    GpuDriver *driver = &cudaDriver;
+    void *lib = gpuLoadFirst(cudaLibraries);
+    if (!lib)
+        return gpuUnusable(driver, "the NVIDIA driver (nvcuda) is not installed", 0);
+    GPU_SYM(driver, lib, cu.cuInit, "cuInit");
+    GPU_SYM(driver, lib, cu.cuDeviceGet, "cuDeviceGet");
+    GPU_SYM(driver, lib, cu.cuDevicePrimaryCtxRetain, "cuDevicePrimaryCtxRetain");
+    GPU_SYM(driver, lib, cu.cuCtxSetCurrent, "cuCtxSetCurrent");
+    GPU_SYM(driver, lib, cu.cuModuleLoadDataEx, "cuModuleLoadDataEx");
+    GPU_SYM(driver, lib, cu.cuModuleGetFunction, "cuModuleGetFunction");
+    GPU_SYM(driver, lib, cu.cuMemAlloc, "cuMemAlloc_v2");
+    GPU_SYM(driver, lib, cu.cuMemFree, "cuMemFree_v2");
+    GPU_SYM(driver, lib, cu.cuMemcpyHtoD, "cuMemcpyHtoD_v2");
+    GPU_SYM(driver, lib, cu.cuMemcpyDtoH, "cuMemcpyDtoH_v2");
+    GPU_SYM(driver, lib, cu.cuLaunchKernel, "cuLaunchKernel");
+    GPU_SYM(driver, lib, cu.cuCtxSynchronize, "cuCtxSynchronize");
+    GPU_SYM(driver, lib, cu.cuGetErrorString, "cuGetErrorString");
+    int dev;
+    GpuResult r = cu.cuInit(0);
+    if (r != 0)
+        return gpuUnusable(driver, "cuInit failed: no NVIDIA GPU", r);
+    if ((r = cu.cuDeviceGet(&dev, 0)) != 0)
+        return gpuUnusable(driver, "no NVIDIA GPU", r);
+    if ((r = cu.cuDevicePrimaryCtxRetain(&cu.ctx, dev)) != 0)
+        return gpuUnusable(driver, "cuDevicePrimaryCtxRetain failed", r);
+    if ((r = cu.cuCtxSetCurrent(cu.ctx)) != 0)
+        return gpuUnusable(driver, "cuCtxSetCurrent failed", r);
+    driver->ready = 1;
+    return driver;
 }
 
 // ---- AMD: HIP's module API (the driver-API mirror of CUDA's), device 0
@@ -201,11 +239,13 @@ static struct
     const char *(*hipGetErrorString)(GpuResult);
 } hip;
 
-static void *hipLoadModule(const void *code, char *log, size_t logSize, GpuResult *result)
+static void *hipLoadModule(const void *code, size_t size, char *log, size_t logSize, GpuResult *result)
 {
+    (void)size;
     (void)log;
     (void)logSize;
     void *module = NULL;
+    // a code object for another GPU is refused here (hipErrorNoBinaryForGpu), and the next image tried
     *result = hip.hipModuleLoadData(&module, code);
     return module;
 }
@@ -234,31 +274,35 @@ static GpuResult hipLaunch(void *fn, unsigned grid, unsigned block, int count, v
 }
 static GpuResult hipSynchronize(void) { return hip.hipDeviceSynchronize(); }
 static const char *hipErrorText(GpuResult r) { return hip.hipGetErrorString ? hip.hipGetErrorString(r) : ""; }
+static GpuResult hipMakeCurrent(void) { return hip.hipSetDevice(0); }
 
-static GpuDriver hipDriver = {"hip", 0, hipLoadModule, hipGetFunction, hipAlloc, hipFreeBuffer, hipToDevice,
-                              hipToHost, hipLaunch, hipSynchronize, hipErrorText};
+static GpuDriver hipDriver = {"hip", 0, "", hipLoadModule, hipGetFunction, hipAlloc, hipFreeBuffer, hipToDevice,
+                              hipToHost, hipLaunch, hipSynchronize, hipErrorText, hipMakeCurrent};
 
 static GpuDriver *hipInitDriver(void)
 {
-    if (!hipDriver.ready)
-    {
-        void *lib = gpuLoadFirst(hipLibraries, "the AMD HIP runtime (amdhip64)");
-        *(void **)&hip.hipInit = gpuRequire(lib, "hipInit");
-        *(void **)&hip.hipSetDevice = gpuRequire(lib, "hipSetDevice");
-        *(void **)&hip.hipModuleLoadData = gpuRequire(lib, "hipModuleLoadData");
-        *(void **)&hip.hipModuleGetFunction = gpuRequire(lib, "hipModuleGetFunction");
-        *(void **)&hip.hipMalloc = gpuRequire(lib, "hipMalloc");
-        *(void **)&hip.hipFree = gpuRequire(lib, "hipFree");
-        *(void **)&hip.hipMemcpyHtoD = gpuRequire(lib, "hipMemcpyHtoD");
-        *(void **)&hip.hipMemcpyDtoH = gpuRequire(lib, "hipMemcpyDtoH");
-        *(void **)&hip.hipModuleLaunchKernel = gpuRequire(lib, "hipModuleLaunchKernel");
-        *(void **)&hip.hipDeviceSynchronize = gpuRequire(lib, "hipDeviceSynchronize");
-        *(void **)&hip.hipGetErrorString = gpuRequire(lib, "hipGetErrorString");
-        GPU(&hipDriver, hip.hipInit(0), "hipInit");
-        hipDriver.ready = 1;
-    }
-    GPU(&hipDriver, hip.hipSetDevice(0), "hipSetDevice");
-    return &hipDriver;
+    GpuDriver *driver = &hipDriver;
+    void *lib = gpuLoadFirst(hipLibraries);
+    if (!lib)
+        return gpuUnusable(driver, "the AMD HIP runtime (amdhip64) is not installed", 0);
+    GPU_SYM(driver, lib, hip.hipInit, "hipInit");
+    GPU_SYM(driver, lib, hip.hipSetDevice, "hipSetDevice");
+    GPU_SYM(driver, lib, hip.hipModuleLoadData, "hipModuleLoadData");
+    GPU_SYM(driver, lib, hip.hipModuleGetFunction, "hipModuleGetFunction");
+    GPU_SYM(driver, lib, hip.hipMalloc, "hipMalloc");
+    GPU_SYM(driver, lib, hip.hipFree, "hipFree");
+    GPU_SYM(driver, lib, hip.hipMemcpyHtoD, "hipMemcpyHtoD");
+    GPU_SYM(driver, lib, hip.hipMemcpyDtoH, "hipMemcpyDtoH");
+    GPU_SYM(driver, lib, hip.hipModuleLaunchKernel, "hipModuleLaunchKernel");
+    GPU_SYM(driver, lib, hip.hipDeviceSynchronize, "hipDeviceSynchronize");
+    GPU_SYM(driver, lib, hip.hipGetErrorString, "hipGetErrorString");
+    GpuResult r = hip.hipInit(0);
+    if (r != 0)
+        return gpuUnusable(driver, "hipInit failed: no AMD GPU", r);
+    if ((r = hip.hipSetDevice(0)) != 0)
+        return gpuUnusable(driver, "no AMD GPU", r);
+    driver->ready = 1;
+    return driver;
 }
 
 // ---- Intel: Level Zero, the first GPU device of the drivers the loader finds. Constants and layouts as in
@@ -369,13 +413,10 @@ static struct
     int kernelCount;
 } ze;
 
-static void *levelZeroLoadModule(const void *code, char *log, size_t logSize, GpuResult *result)
+static void *levelZeroLoadModule(const void *code, size_t size, char *log, size_t logSize, GpuResult *result)
 {
-    // the compiler puts the SPIR-V's size ahead of it (gpu.cpp)
-    uint64_t size;
-    memcpy(&size, code, sizeof(size));
-    ze_module_desc_t desc = {ZE_STRUCTURE_TYPE_MODULE_DESC, NULL, ZE_MODULE_FORMAT_IL_SPIRV, (size_t)size,
-                             (const uint8_t *)code + sizeof(size), "", NULL};
+    ze_module_desc_t desc = {ZE_STRUCTURE_TYPE_MODULE_DESC, NULL, ZE_MODULE_FORMAT_IL_SPIRV, size,
+                             (const uint8_t *)code, "", NULL};
     void *module = NULL;
     void *buildLog = NULL;
     *result = ze.zeModuleCreate(ze.context, ze.device, &desc, &module, &buildLog);
@@ -384,8 +425,8 @@ static void *levelZeroLoadModule(const void *code, char *log, size_t logSize, Gp
         // why the driver could not compile it (a GPU without fp64 for a kernel on number[], say)
         if (*result != 0)
         {
-            size_t size = logSize;
-            ze.zeModuleBuildLogGetString(buildLog, &size, log);
+            size_t logLength = logSize;
+            ze.zeModuleBuildLogGetString(buildLog, &logLength, log);
         }
         ze.zeModuleBuildLogDestroy(buildLog);
     }
@@ -458,34 +499,34 @@ static const char *levelZeroErrorText(GpuResult r)
     return text;
 }
 
-static GpuDriver levelZeroDriver = {"level zero", 0, levelZeroLoadModule, levelZeroGetFunction, levelZeroAlloc,
-                                    levelZeroFree, levelZeroToDevice, levelZeroToHost, levelZeroLaunch,
-                                    levelZeroSynchronize, levelZeroErrorText};
+static GpuDriver levelZeroDriver = {"level zero", 0, "", levelZeroLoadModule, levelZeroGetFunction,
+                                    levelZeroAlloc, levelZeroFree, levelZeroToDevice, levelZeroToHost,
+                                    levelZeroLaunch, levelZeroSynchronize, levelZeroErrorText, NULL};
 
 static GpuDriver *levelZeroInit(void)
 {
-    if (levelZeroDriver.ready)
-        return &levelZeroDriver;
-
-    void *lib = gpuLoadFirst(levelZeroLibraries, "the Level Zero loader (ze_loader, Intel's GPU driver)");
-    *(void **)&ze.zeInit = gpuRequire(lib, "zeInit");
-    *(void **)&ze.zeDriverGet = gpuRequire(lib, "zeDriverGet");
-    *(void **)&ze.zeDeviceGet = gpuRequire(lib, "zeDeviceGet");
-    *(void **)&ze.zeDeviceGetProperties = gpuRequire(lib, "zeDeviceGetProperties");
-    *(void **)&ze.zeContextCreate = gpuRequire(lib, "zeContextCreate");
-    *(void **)&ze.zeCommandListCreateImmediate = gpuRequire(lib, "zeCommandListCreateImmediate");
-    *(void **)&ze.zeMemAllocDevice = gpuRequire(lib, "zeMemAllocDevice");
-    *(void **)&ze.zeMemFree = gpuRequire(lib, "zeMemFree");
-    *(void **)&ze.zeCommandListAppendMemoryCopy = gpuRequire(lib, "zeCommandListAppendMemoryCopy");
-    *(void **)&ze.zeCommandListHostSynchronize = gpuRequire(lib, "zeCommandListHostSynchronize");
-    *(void **)&ze.zeModuleCreate = gpuRequire(lib, "zeModuleCreate");
-    *(void **)&ze.zeModuleBuildLogGetString = gpuRequire(lib, "zeModuleBuildLogGetString");
-    *(void **)&ze.zeModuleBuildLogDestroy = gpuRequire(lib, "zeModuleBuildLogDestroy");
-    *(void **)&ze.zeKernelCreate = gpuRequire(lib, "zeKernelCreate");
-    *(void **)&ze.zeKernelSetGroupSize = gpuRequire(lib, "zeKernelSetGroupSize");
-    *(void **)&ze.zeKernelSetArgumentValue = gpuRequire(lib, "zeKernelSetArgumentValue");
-    *(void **)&ze.zeKernelSetIndirectAccess = gpuRequire(lib, "zeKernelSetIndirectAccess");
-    *(void **)&ze.zeCommandListAppendLaunchKernel = gpuRequire(lib, "zeCommandListAppendLaunchKernel");
+    GpuDriver *driver = &levelZeroDriver;
+    void *lib = gpuLoadFirst(levelZeroLibraries);
+    if (!lib)
+        return gpuUnusable(driver, "the Level Zero loader (ze_loader, Intel's GPU driver) is not installed", 0);
+    GPU_SYM(driver, lib, ze.zeInit, "zeInit");
+    GPU_SYM(driver, lib, ze.zeDriverGet, "zeDriverGet");
+    GPU_SYM(driver, lib, ze.zeDeviceGet, "zeDeviceGet");
+    GPU_SYM(driver, lib, ze.zeDeviceGetProperties, "zeDeviceGetProperties");
+    GPU_SYM(driver, lib, ze.zeContextCreate, "zeContextCreate");
+    GPU_SYM(driver, lib, ze.zeCommandListCreateImmediate, "zeCommandListCreateImmediate");
+    GPU_SYM(driver, lib, ze.zeMemAllocDevice, "zeMemAllocDevice");
+    GPU_SYM(driver, lib, ze.zeMemFree, "zeMemFree");
+    GPU_SYM(driver, lib, ze.zeCommandListAppendMemoryCopy, "zeCommandListAppendMemoryCopy");
+    GPU_SYM(driver, lib, ze.zeCommandListHostSynchronize, "zeCommandListHostSynchronize");
+    GPU_SYM(driver, lib, ze.zeModuleCreate, "zeModuleCreate");
+    GPU_SYM(driver, lib, ze.zeModuleBuildLogGetString, "zeModuleBuildLogGetString");
+    GPU_SYM(driver, lib, ze.zeModuleBuildLogDestroy, "zeModuleBuildLogDestroy");
+    GPU_SYM(driver, lib, ze.zeKernelCreate, "zeKernelCreate");
+    GPU_SYM(driver, lib, ze.zeKernelSetGroupSize, "zeKernelSetGroupSize");
+    GPU_SYM(driver, lib, ze.zeKernelSetArgumentValue, "zeKernelSetArgumentValue");
+    GPU_SYM(driver, lib, ze.zeKernelSetIndirectAccess, "zeKernelSetIndirectAccess");
+    GPU_SYM(driver, lib, ze.zeCommandListAppendLaunchKernel, "zeCommandListAppendLaunchKernel");
     *(void **)&ze.zeDriverGetLastErrorDescription = gpuSym(lib, "zeDriverGetLastErrorDescription");
 
     // GPU drivers only (not the NPU's), and of their devices the first GPU
@@ -524,45 +565,182 @@ static GpuDriver *levelZeroInit(void)
     }
 
     if (!ze.device)
-    {
-        fprintf(stderr, "tslang gpu (level zero): no Intel GPU (Level Zero finds no GPU device)\n");
-        exit(1);
-    }
+        return gpuUnusable(driver, "no Intel GPU (Level Zero finds no GPU device)", 0);
 
     ze_context_desc_t contextDesc = {ZE_STRUCTURE_TYPE_CONTEXT_DESC, NULL, 0};
-    GPU(&levelZeroDriver, ze.zeContextCreate(ze.driver, &contextDesc, &ze.context), "zeContextCreate");
+    GpuResult r = ze.zeContextCreate(ze.driver, &contextDesc, &ze.context);
+    if (r != 0)
+        return gpuUnusable(driver, "zeContextCreate failed", r);
     ze_command_queue_desc_t queueDesc = {ZE_STRUCTURE_TYPE_COMMAND_QUEUE_DESC, NULL, 0, 0, 0,
                                          ZE_COMMAND_QUEUE_MODE_SYNCHRONOUS, 0};
-    GPU(&levelZeroDriver, ze.zeCommandListCreateImmediate(ze.context, ze.device, &queueDesc, &ze.list),
-        "zeCommandListCreateImmediate");
-    levelZeroDriver.ready = 1;
-    return &levelZeroDriver;
+    if ((r = ze.zeCommandListCreateImmediate(ze.context, ze.device, &queueDesc, &ze.list)) != 0)
+        return gpuUnusable(driver, "zeCommandListCreateImmediate failed", r);
+    driver->ready = 1;
+    return driver;
+}
+
+// ---- choosing the GPU
+
+static GpuDriver *gpuDriverOf(int kind)
+{
+    switch (kind)
+    {
+    case GPU_KIND_CUDA:
+        return &cudaDriver;
+    case GPU_KIND_HIP:
+        return &hipDriver;
+    case GPU_KIND_LEVEL_ZERO:
+        return &levelZeroDriver;
+    default:
+        return NULL;
+    }
+}
+
+// the driver of that kind, started on its first use; NULL (with its reason) if it cannot be used
+static GpuDriver *gpuStart(int kind)
+{
+    GpuDriver *driver = gpuDriverOf(kind);
+    if (!driver || driver->ready < 0)
+        return NULL;
+    if (driver->ready > 0)
+        return driver;
+    switch (kind)
+    {
+    case GPU_KIND_CUDA:
+        return cudaInit();
+    case GPU_KIND_HIP:
+        return hipInitDriver();
+    default:
+        return levelZeroInit();
+    }
+}
+
+static int gpuKindOfName(const char *name, size_t length)
+{
+#define GPU_NAME_IS(text) (length == sizeof(text) - 1 && strncmp(name, text, length) == 0)
+    if (GPU_NAME_IS("cuda") || GPU_NAME_IS("nvidia"))
+        return GPU_KIND_CUDA;
+    if (GPU_NAME_IS("hip") || GPU_NAME_IS("amd"))
+        return GPU_KIND_HIP;
+    if (GPU_NAME_IS("level-zero") || GPU_NAME_IS("levelzero") || GPU_NAME_IS("intel"))
+        return GPU_KIND_LEVEL_ZERO;
+#undef GPU_NAME_IS
+    return 0;
+}
+
+// the drivers to try, in order: TSLANG_GPU's, or CUDA, HIP, Level Zero (a discrete GPU before an integrated one)
+static int gpuDriverOrder(int *order)
+{
+    int count = 0;
+    const char *names = getenv("TSLANG_GPU");
+    if (names && *names)
+    {
+        while (*names && count < 3)
+        {
+            const char *end = strchr(names, ',');
+            size_t length = end ? (size_t)(end - names) : strlen(names);
+            int kind = gpuKindOfName(names, length);
+            if (kind == 0)
+            {
+                fprintf(stderr, "tslang gpu: TSLANG_GPU names '%.*s', which is not cuda, hip or level-zero\n",
+                        (int)length, names);
+                exit(1);
+            }
+            order[count++] = kind;
+            names = end ? end + 1 : names + length;
+        }
+        return count;
+    }
+    order[0] = GPU_KIND_CUDA;
+    order[1] = GPU_KIND_HIP;
+    order[2] = GPU_KIND_LEVEL_ZERO;
+    return 3;
+}
+
+// what a table of images was given: the driver and the module, chosen on its first launch
+static struct
+{
+    const TsGpuImage *images;
+    GpuDriver *driver;
+    void *module;
+} gpuChosen[16];
+static int gpuChosenCount;
+
+static void gpuAppend(char *text, size_t size, const char *line)
+{
+    size_t used = strlen(text);
+    if (used + 1 < size)
+        snprintf(text + used, size - used, "  %s\n", line);
+}
+
+static GpuDriver *gpuChoose(const TsGpuImage *images, int32_t imageCount, void **module)
+{
+    for (int i = 0; i < gpuChosenCount; i++)
+    {
+        if (gpuChosen[i].images == images)
+        {
+            *module = gpuChosen[i].module;
+            return gpuChosen[i].driver;
+        }
+    }
+
+    char reasons[4096] = "";
+    char line[512];
+    int order[3];
+    int orderCount = gpuDriverOrder(order);
+    for (int o = 0; o < orderCount; o++)
+    {
+        int kind = order[o];
+        int images0 = 0;
+        for (int i = 0; i < imageCount; i++)
+            images0 += images[i].kind == kind;
+        if (images0 == 0)
+            continue;
+
+        GpuDriver *driver = gpuStart(kind);
+        if (!driver)
+        {
+            snprintf(line, sizeof(line), "%s: %s", gpuDriverOf(kind)->name, gpuDriverOf(kind)->reason);
+            gpuAppend(reasons, sizeof(reasons), line);
+            continue;
+        }
+
+        for (int i = 0; i < imageCount; i++)
+        {
+            if (images[i].kind != kind)
+                continue;
+            char log[8192] = {0};
+            GpuResult r = 0;
+            void *loaded = driver->loadModule(images[i].code, (size_t)images[i].size, log, sizeof(log), &r);
+            if (r == 0)
+            {
+                if (getenv("TSLANG_GPU_VERBOSE"))
+                    fprintf(stderr, "tslang gpu: running the kernels through %s (%s)\n", driver->name,
+                            images[i].arch);
+                if (gpuChosenCount < 16)
+                {
+                    gpuChosen[gpuChosenCount].images = images;
+                    gpuChosen[gpuChosenCount].driver = driver;
+                    gpuChosen[gpuChosenCount++].module = loaded;
+                }
+                *module = loaded;
+                return driver;
+            }
+            const char *text = driver->errorText ? driver->errorText(r) : "";
+            snprintf(line, sizeof(line), "%s: the GPU does not load the %s code (%d %s)%s%.200s", driver->name,
+                     images[i].arch, r, text ? text : "", log[0] ? ": " : "", log);
+            gpuAppend(reasons, sizeof(reasons), line);
+        }
+    }
+
+    fprintf(stderr, "tslang gpu: no GPU here runs the program's kernels, built for:");
+    for (int i = 0; i < imageCount; i++)
+        fprintf(stderr, " %s", images[i].arch);
+    fprintf(stderr, "\n%s", reasons);
+    exit(1);
 }
 
 // ---- the launch, the same for all three
-
-static void *gpuModule(GpuDriver *driver, const void *code)
-{
-    for (int i = 0; i < driver->moduleCount; i++)
-        if (driver->moduleCode[i] == code)
-            return driver->modules[i];
-
-    char log[8192] = {0};
-    GpuResult r = 0;
-    void *module = driver->loadModule(code, log, sizeof(log), &r);
-    if (r != 0)
-    {
-        if (log[0])
-            fprintf(stderr, "%s\n", log);
-        gpuFail(driver, "loading the kernel code", r);
-    }
-    if (driver->moduleCount < 16)
-    {
-        driver->moduleCode[driver->moduleCount] = code;
-        driver->modules[driver->moduleCount++] = module;
-    }
-    return module;
-}
 
 typedef struct
 {
@@ -571,11 +749,19 @@ typedef struct
     int64_t capacity;
 } TsArray;
 
-static void gpuLaunch(GpuDriver *driver, const void *code, const char *kernelName, int32_t n, int32_t argc,
-                      const int32_t *kinds, const int64_t *argv)
+TSLANG_GPU_EXPORT void __tslang_gpu_run(const TsGpuImage *images, int32_t imageCount, const char *kernelName, int32_t n,
+                                        int32_t argc, const int32_t *kinds, const int64_t *argv)
 {
+    if (n <= 0)
+        return;
+
+    void *module = NULL;
+    GpuDriver *driver = gpuChoose(images, imageCount, &module);
+    if (driver->makeCurrent)
+        GPU(driver, driver->makeCurrent(), "making the GPU current");
+
     void *fn;
-    GPU(driver, driver->getFunction(&fn, gpuModule(driver, code), kernelName), "finding the kernel");
+    GPU(driver, driver->getFunction(&fn, module, kernelName), "finding the kernel");
 
     // kernel params: n, then one per argument (a device header pointer for an array)
     int64_t *slots = (int64_t *)calloc((size_t)argc + 1, sizeof(int64_t));
@@ -635,25 +821,4 @@ static void gpuLaunch(GpuDriver *driver, const void *code, const char *kernelNam
     free(data);
     free(headers);
     free(sizes);
-}
-
-TSLANG_GPU_EXPORT void __tslang_cuda_launch(const char *ptx, const char *kernelName, int32_t n, int32_t argc,
-                                            const int32_t *kinds, const int64_t *argv)
-{
-    if (n > 0)
-        gpuLaunch(cudaInit(), ptx, kernelName, n, argc, kinds, argv);
-}
-
-TSLANG_GPU_EXPORT void __tslang_hip_launch(const void *codeObject, const char *kernelName, int32_t n, int32_t argc,
-                                           const int32_t *kinds, const int64_t *argv)
-{
-    if (n > 0)
-        gpuLaunch(hipInitDriver(), codeObject, kernelName, n, argc, kinds, argv);
-}
-
-TSLANG_GPU_EXPORT void __tslang_level_zero_launch(const void *spirv, const char *kernelName, int32_t n, int32_t argc,
-                                                  const int32_t *kinds, const int64_t *argv)
-{
-    if (n > 0)
-        gpuLaunch(levelZeroInit(), spirv, kernelName, n, argc, kinds, argv);
 }

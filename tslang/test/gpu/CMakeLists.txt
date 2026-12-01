@@ -1,0 +1,95 @@
+# gpuLaunch (docs/gpu.md), tested without a GPU: the kernels are compiled for each GPU this tslang has an LLVM
+# backend for (--emit=llvm, which runs tslang/gpu.cpp), and the errors for what cannot run on one are checked.
+# Running them needs a GPU and its driver: gpu_add_arrays.ts, gpu_saxpy_table.ts, gpu_add_ints.ts by hand.
+
+set(gpu_compile_dir "${CMAKE_CURRENT_SOURCE_DIR}/compile")
+# a compile that reports an error has failed whatever else it prints
+set(gpu_fail_pattern "error:|Stack dump|Assertion failed")
+
+function(tslang_add_gpu_compile_test name arch pattern)
+    add_test(NAME test-gpu-compile-${name}
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib --gpu-arch=${arch}
+                     "${gpu_compile_dir}/kernel.ts" -o -)
+    set_tests_properties(test-gpu-compile-${name} PROPERTIES PASS_REGULAR_EXPRESSION "${pattern}"
+                                                             FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}"
+                                                             TIMEOUT 120)
+endfunction()
+
+set(gpu_any_backend FALSE)
+
+# NVIDIA: the PTX, as text in the program, has the kernel's entry
+if ("NVPTX" IN_LIST LLVM_TARGETS_TO_BUILD)
+    set(gpu_any_backend TRUE)
+    tslang_add_gpu_compile_test(nvidia sm_75 "\\.entry __gpu_add")
+endif()
+
+# Intel: the SPIR-V image is in the table; and, where spirv-val is found (the Vulkan SDK has it), it is valid
+# under OpenCL's rules
+if ("SPIRV" IN_LIST LLVM_TARGETS_TO_BUILD)
+    set(gpu_any_backend TRUE)
+    tslang_add_gpu_compile_test(intel intel "c\"intel\\\\00\"")
+    find_program(TSLANG_SPIRV_VAL spirv-val HINTS "$ENV{VULKAN_SDK}/Bin" "$ENV{VULKAN_SDK}/bin")
+    if (TSLANG_SPIRV_VAL)
+        set_tests_properties(test-gpu-compile-intel PROPERTIES
+                             ENVIRONMENT "TSLANG_GPU_DUMP=${CMAKE_CURRENT_BINARY_DIR}/kernel"
+                             FIXTURES_SETUP gpu-intel-spirv)
+        add_test(NAME test-gpu-spirv-val
+                 COMMAND "${TSLANG_SPIRV_VAL}" --target-env opencl2.2 "${CMAKE_CURRENT_BINARY_DIR}/kernel.intel")
+        set_tests_properties(test-gpu-spirv-val PROPERTIES FIXTURES_REQUIRED gpu-intel-spirv TIMEOUT 60)
+    endif()
+endif()
+
+# AMD: needs an ld.lld that runs (the Linux package's needs libxml2.so.2, which not every system has), for a GPU's
+# own code object and for a family's
+if ("AMDGPU" IN_LIST LLVM_TARGETS_TO_BUILD)
+    set(gpu_any_backend TRUE)
+    find_program(TSLANG_GPU_LLD NAMES ld.lld HINTS "${LLVM_TOOLS_BINARY_DIR}" NO_DEFAULT_PATH)
+    if (TSLANG_GPU_LLD)
+        execute_process(COMMAND "${TSLANG_GPU_LLD}" --version RESULT_VARIABLE gpu_lld_result OUTPUT_QUIET ERROR_QUIET)
+        if (gpu_lld_result EQUAL 0)
+            tslang_add_gpu_compile_test(amd "gfx1100,gfx11-generic" "c\"gfx11-generic\\\\00\"")
+            set_tests_properties(test-gpu-compile-amd PROPERTIES ENVIRONMENT "TSLANG_LLD=${TSLANG_GPU_LLD}")
+        else()
+            message(STATUS "gpuLaunch AMD test skipped: ${TSLANG_GPU_LLD} does not run")
+        endif()
+    endif()
+endif()
+
+if (gpu_any_backend)
+    # no --gpu-arch: every GPU there is a backend for (an AMD one without lld is left out with a warning)
+    add_test(NAME test-gpu-compile-default
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/kernel.ts" -o -)
+    set_tests_properties(test-gpu-compile-default PROPERTIES PASS_REGULAR_EXPRESSION "call void @__tslang_gpu_run"
+                                                             FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}"
+                                                             TIMEOUT 120)
+    if (TSLANG_GPU_LLD AND gpu_lld_result EQUAL 0)
+        set_tests_properties(test-gpu-compile-default PROPERTIES ENVIRONMENT "TSLANG_LLD=${TSLANG_GPU_LLD}")
+    endif()
+
+    # what cannot run on a GPU is refused, with the reason
+    set(gpu_error_names calls-print not-kernel reads-variable)
+    set(gpu_error_files calls_print not_kernel reads_variable)
+    set(gpu_error_patterns
+        "a kernel calls '[^']+' \\(from 'k'\\), which does not run on the GPU"
+        "'k' is not a @kernel function"
+        "a kernel reads the program's variable 'scale', which the GPU does not share")
+    foreach(gpu_error_name gpu_error_file gpu_error_pattern IN ZIP_LISTS gpu_error_names gpu_error_files gpu_error_patterns)
+        add_test(NAME test-gpu-error-${gpu_error_name}
+                 COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/${gpu_error_file}.ts" -o -)
+        set_tests_properties(test-gpu-error-${gpu_error_name} PROPERTIES PASS_REGULAR_EXPRESSION "${gpu_error_pattern}"
+                                                                         FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed"
+                                                                         TIMEOUT 120)
+    endforeach()
+
+    add_test(NAME test-gpu-error-own
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib -mm=own "${gpu_compile_dir}/kernel.ts" -o -)
+    set_tests_properties(test-gpu-error-own PROPERTIES
+                         PASS_REGULAR_EXPRESSION "gpuLaunch is supported under the default memory model \\(-mm=gc\\) only"
+                         FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed" TIMEOUT 120)
+
+    add_test(NAME test-gpu-error-arch
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib --gpu-arch=rtx5080 "${gpu_compile_dir}/kernel.ts" -o -)
+    set_tests_properties(test-gpu-error-arch PROPERTIES PASS_REGULAR_EXPRESSION "'rtx5080' is not a GPU"
+                                                        FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed"
+                                                        TIMEOUT 120)
+endif()

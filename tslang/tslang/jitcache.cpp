@@ -383,8 +383,9 @@ class JitUnitBuilder
            << "\n";
         os << "export=" << llvm::join(compileOptions.exportFilters, ",") << "\n";
         os << "default-lib=" << compileOptions.defaultDeclarationTSFile << "\n";
-        // the GPU gpuLaunch's kernels are compiled for (tslang/gpu.cpp): their code is in the object
-        os << "gpu-arch=" << llvm::sys::Process::GetEnv("TSLANG_GPU_ARCH").value_or("") << "\n";
+        // the GPUs gpuLaunch's kernels are compiled for (tslang/gpu.cpp): their code is in the object. As opts.cpp
+        // resolved --gpu-arch / TSLANG_GPU_ARCH; empty = the defaults, which go with the compiler
+        os << "gpu-arch=" << llvm::join(compileOptions.gpuArchs, ",") << "\n";
         os << "target=" << tmBuilder.getTargetTriple().str() << " cpu=" << tmBuilder.getCPU()
            << " features=" << tmBuilder.getFeatures().getString() << "\n";
         return key;

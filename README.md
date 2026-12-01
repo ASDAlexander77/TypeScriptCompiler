@@ -98,6 +98,7 @@ par with it on array loops — see [Performance](docs/performance.md).
 | C and C++ bindings with `tsbindgen` | [docs/tsbindgen.md](docs/tsbindgen.md) |
 | Calling C++ classes (`@cpp`) | [docs/cpp-classes.md](docs/cpp-classes.md) |
 | JSX in `.tsx` files: elements as calls of your own factory | [docs/jsx.md](docs/jsx.md) |
+| GPU kernels (`@kernel`, `gpuLaunch`) on NVIDIA, AMD and Intel GPUs | [docs/gpu.md](docs/gpu.md) |
 | Building the compiler from source | [docs/building.md](docs/building.md) |
 | What's new and roadmap | [docs/whats-new.md](docs/whats-new.md) |
 | JavaScript built-in objects library | [Default Library repo](https://github.com/ASDAlexander77/TypeScriptCompilerDefaultLib/) |
