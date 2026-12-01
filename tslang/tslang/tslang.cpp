@@ -458,6 +458,13 @@ static void initializeTargets()
 #ifdef TSLANG_TARGET_WEBASSEMBLY
     TSLANG_INITIALIZE_TARGET(WebAssembly)
 #endif
+#ifdef TSLANG_TARGET_NVPTX
+    // no AsmParser: PTX is only emitted (gpu.cpp)
+    LLVMInitializeNVPTXTargetInfo();
+    LLVMInitializeNVPTXTarget();
+    LLVMInitializeNVPTXTargetMC();
+    LLVMInitializeNVPTXAsmPrinter();
+#endif
 }
 
 #undef TSLANG_INITIALIZE_TARGET

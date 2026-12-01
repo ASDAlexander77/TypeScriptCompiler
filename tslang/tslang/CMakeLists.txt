@@ -13,6 +13,11 @@ foreach(target ${TSLANG_TARGETS})
         list(APPEND TSLANG_TARGET_DEFINITIONS TSLANG_TARGET_${TARGET_UPPER})
     endif()
 endforeach()
+# NVPTX, for gpuLaunch (GPU prototype, gpu.cpp): it has no AsmParser, so it is not in the list above
+if ("NVPTX" IN_LIST LLVM_TARGETS_TO_BUILD)
+    list(APPEND TSLANG_TARGET_COMPONENTS NVPTXCodeGen NVPTXDesc NVPTXInfo)
+    list(APPEND TSLANG_TARGET_DEFINITIONS TSLANG_TARGET_NVPTX)
+endif()
 message(STATUS "tslang backends: ${TSLANG_TARGET_COMPONENTS}")
 
 set(LLVM_LINK_COMPONENTS
@@ -82,7 +87,8 @@ add_llvm_executable(tslang
     cmake.cpp
     defaultlib.cpp
     borrowfacts.cpp
-    project.cpp)
+    project.cpp
+    gpu.cpp)
 
 llvm_update_compile_flags(tslang)
 target_link_libraries(tslang PRIVATE ${LIBS})

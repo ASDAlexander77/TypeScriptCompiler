@@ -2270,6 +2270,11 @@ namespace mlirgen
             return mlirGenArrayReduce(location, operands, genContext);
         }
 
+        if (functionName == "gpuLaunch")
+        {
+            return mlirGenGpuLaunch(location, operands, genContext);
+        }
+
         // `print(x)` prints x as console.log does (`[ 1, 'a' ]`), not as String() makes it
         if (functionName == "print")
         {
@@ -2304,6 +2309,124 @@ namespace mlirgen
             operands, 
             [this](mlir::Location location, mlir::Type type, mlir::Value value, const GenContext &genContext, bool disableStrictNullCheck) { return cast(location, type, value, genContext, disableStrictNullCheck); },
             genContext);
+    }
+
+    // `gpuLaunch(kernel, n, ...args)` (GPU prototype): runs `kernel(i, ...args)` for i in [0, n) on the GPU. The
+    // kernel is a `@kernel` function whose first parameter is the thread's index. The call here is to a
+    // declared stub, `__tslang_gpu_launch|<kernel>|<kinds>`, which tslang/gpu.cpp (at the LLVM level) turns into
+    // a call of the runtime's __tslang_gpu_launch, after it compiled the kernel to PTX. The kinds, one per
+    // argument, are what the runtime needs to know to copy it: an array's element size, or 0 (i32), -1 (f64),
+    // -2 (i64) for a scalar.
+    ValueOrLogicalResult MLIRGenImpl::mlirGenGpuLaunch(mlir::Location location, SmallVector<mlir::Value, 4> &operands,
+                                                       const GenContext &genContext)
+    {
+        if (compileOptions.tracksOwnership())
+        {
+            emitError(location, "gpuLaunch is supported under the default memory model (-mm=gc) only");
+            return mlir::failure();
+        }
+
+        if (operands.size() < 2)
+        {
+            emitError(location, "gpuLaunch(kernel, n, ...args) needs a kernel and a thread count");
+            return mlir::failure();
+        }
+
+        auto symbolRefOp = operands[0].getDefiningOp<mlir_ts::SymbolRefOp>();
+        auto kernelType = dyn_cast<mlir_ts::FunctionType>(operands[0].getType());
+        if (!symbolRefOp || !kernelType)
+        {
+            emitError(location, "gpuLaunch's first argument must name a @kernel function");
+            return mlir::failure();
+        }
+
+        auto kernelName = symbolRefOp.getIdentifier();
+        if (auto kernelOp = theModule.lookupSymbol<mlir_ts::FuncOp>(kernelName))
+        {
+            if (!kernelOp->hasAttr("tslang.gpu_kernel"))
+            {
+                emitError(location, "'") << kernelName << "' is not a @kernel function";
+                return mlir::failure();
+            }
+        }
+
+        auto inputs = kernelType.getInputs();
+        if (kernelType.getNumResults() > 0 || inputs.empty() ||
+            !isa<mlir::IntegerType>(inputs[0]))
+        {
+            emitError(location, "a @kernel function returns nothing and takes the thread's index (int) first");
+            return mlir::failure();
+        }
+
+        if (operands.size() - 2 != inputs.size() - 1)
+        {
+            emitError(location, "gpuLaunch passes ") << operands.size() - 2 << " arguments to '" << kernelName
+                                                     << "', which takes " << inputs.size() - 1;
+            return mlir::failure();
+        }
+
+        auto byteSize = [&](mlir::Type type) -> int {
+            if (isa<mlir_ts::NumberType>(type))
+                return 8;
+            if (auto intType = dyn_cast<mlir::IntegerType>(type))
+                return intType.getWidth() / 8;
+            if (auto floatType = dyn_cast<mlir::FloatType>(type))
+                return floatType.getWidth() / 8;
+            return 0;
+        };
+
+        std::string kinds;
+        SmallVector<mlir::Value> callOperands;
+        auto count = cast(location, inputs[0], operands[1], genContext);
+        EXIT_IF_FAILED_OR_NO_VALUE(count)
+        callOperands.push_back(V(count));
+        for (auto [index, type] : llvm::enumerate(inputs.drop_front()))
+        {
+            int kind;
+            if (auto arrayType = dyn_cast<mlir_ts::ArrayType>(type))
+            {
+                kind = byteSize(arrayType.getElementType());
+            }
+            else if (isa<mlir_ts::NumberType>(type))
+            {
+                kind = -1;
+            }
+            else
+            {
+                auto size = byteSize(type);
+                kind = size == 4 ? 0 : size == 8 && !isa<mlir::FloatType>(type) ? -2 : 1;
+            }
+
+            if (kind == 1 || (isa<mlir_ts::ArrayType>(type) && kind == 0))
+            {
+                emitError(location, "a @kernel parameter is an array of numbers or a number: ") << type;
+                return mlir::failure();
+            }
+
+            if (!kinds.empty())
+                kinds += ",";
+            kinds += std::to_string(kind);
+
+            auto arg = cast(location, type, operands[index + 2], genContext);
+            EXIT_IF_FAILED_OR_NO_VALUE(arg)
+            callOperands.push_back(V(arg));
+        }
+
+        auto stubName = (llvm::Twine("__tslang_gpu_launch|") + kernelName + "|" + kinds).str();
+        auto stubOp = theModule.lookupSymbol<mlir_ts::FuncOp>(stubName);
+        if (!stubOp)
+        {
+            SmallVector<mlir::Type> stubInputs(inputs.begin(), inputs.end());
+            auto stubType = mlir_ts::FunctionType::get(builder.getContext(), stubInputs, {}, false);
+            mlir::OpBuilder::InsertionGuard guard(builder);
+            builder.setInsertionPointToStart(theModule.getBody());
+            stubOp = mlir_ts::FuncOp::create(stripMetadata(location), stubName, stubType);
+            stubOp.setPrivate();
+            pushFunction(stubOp);
+        }
+
+        builder.create<mlir_ts::CallOp>(location, stubOp, callOperands);
+        return mlir::success();
     }
 
     // `a.push(...xs)`, `a.unshift(...xs)`, `a.splice(start, count, ...xs)`. The builtins take one

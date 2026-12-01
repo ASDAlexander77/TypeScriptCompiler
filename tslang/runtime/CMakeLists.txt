@@ -39,7 +39,8 @@ add_library(TypeScriptAsyncRuntime STATIC
   "${SRC}/HalfTruncSingle.c"
   "${SRC}/HalfTruncDouble.c"
   "${SRC}/HalfExtendSingle.c"
-  "${SRC}/HalfExtendDouble.c")
+  "${SRC}/HalfExtendDouble.c"
+  "${SRC}/GpuRuntime.c")
 target_include_directories(TypeScriptAsyncRuntime PRIVATE
   "${CMAKE_CURRENT_SOURCE_DIR}/../include"
   "${CMAKE_CURRENT_SOURCE_DIR}/../lib"
