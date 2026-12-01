@@ -8,7 +8,8 @@
 // TSLANG_GPU names, e.g. TSLANG_GPU=level-zero,cuda), and of a driver that starts, its images in the table's
 // order: the first one the driver loads is the program's for good. Nothing is fatal while trying: a driver
 // that is not installed, finds no GPU or loads none of its images says why, and only when none is left are
-// the reasons printed and the program stopped. TSLANG_GPU_VERBOSE=1 prints the one chosen.
+// the reasons printed and the program stopped. TSLANG_GPU_VERBOSE=1 prints the one chosen, TSLANG_GPU_PROFILE=1
+// what each launch spends its time on.
 //
 // No CUDA toolkit, HIP SDK or oneAPI is needed at build time: the driver library (nvcuda.dll / libcuda.so.1,
 // amdhip64_*.dll / libamdhip64.so, ze_loader.dll / libze_loader.so.1) is loaded at run time and the few entry
@@ -16,8 +17,9 @@
 //
 // Arguments are passed as one int64 slot each, described by `kinds`:
 //   kinds[k] > 0   a tslang array (pointer to its { ptr data, i64 length, i64 capacity } header) whose elements
-//                  are kinds[k] bytes: its data is copied to the device, a device header made for it, and the
-//                  data copied back after the kernel ran
+//                  are (kinds[k] & 0xffff) bytes: its data is copied to the device, a device header made for it,
+//                  and the data copied back after the kernel ran, unless GPU_ARRAY_READ_ONLY (0x10000) says the
+//                  kernel never writes it
 //   kinds[k] == 0  an i32 scalar
 //   kinds[k] == -1 an f64 scalar (its bits)
 //   kinds[k] == -2 an i64 scalar
@@ -27,6 +29,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifndef _WIN32
+#include <time.h>
+#endif
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -749,11 +754,38 @@ typedef struct
     int64_t capacity;
 } TsArray;
 
+// an array argument's kind: its element size, and what the compiler found the kernel does with its elements
+#define GPU_ARRAY_ELEMENT_SIZE(kind) ((kind) & 0xffff)
+// the kernel never writes the elements: they are not copied back
+#define GPU_ARRAY_READ_ONLY 0x10000
+
+// TSLANG_GPU_PROFILE=1: what each launch spent its time on
+static double gpuNow(void)
+{
+#ifdef _WIN32
+    static LARGE_INTEGER frequency;
+    LARGE_INTEGER counter;
+    if (!frequency.QuadPart)
+        QueryPerformanceFrequency(&frequency);
+    QueryPerformanceCounter(&counter);
+    return (double)counter.QuadPart * 1000.0 / (double)frequency.QuadPart;
+#else
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return (double)now.tv_sec * 1000.0 + (double)now.tv_nsec / 1e6;
+#endif
+}
+
 TSLANG_GPU_EXPORT void __tslang_gpu_run(const TsGpuImage *images, int32_t imageCount, const char *kernelName, int32_t n,
                                         int32_t argc, const int32_t *kinds, const int64_t *argv)
 {
     if (n <= 0)
         return;
+
+    static int profile = -1;
+    if (profile < 0)
+        profile = getenv("TSLANG_GPU_PROFILE") != NULL;
+    double start = profile ? gpuNow() : 0;
 
     void *module = NULL;
     GpuDriver *driver = gpuChoose(images, imageCount, &module);
@@ -762,6 +794,7 @@ TSLANG_GPU_EXPORT void __tslang_gpu_run(const TsGpuImage *images, int32_t imageC
 
     void *fn;
     GPU(driver, driver->getFunction(&fn, module, kernelName), "finding the kernel");
+    double chosen = profile ? gpuNow() : 0;
 
     // kernel params: n, then one per argument (a device header pointer for an array)
     int64_t *slots = (int64_t *)calloc((size_t)argc + 1, sizeof(int64_t));
@@ -769,6 +802,8 @@ TSLANG_GPU_EXPORT void __tslang_gpu_run(const TsGpuImage *images, int32_t imageC
     GpuPtr *data = (GpuPtr *)calloc((size_t)argc + 1, sizeof(GpuPtr));
     GpuPtr *headers = (GpuPtr *)calloc((size_t)argc + 1, sizeof(GpuPtr));
     size_t *sizes = (size_t *)calloc((size_t)argc + 1, sizeof(size_t));
+    size_t bytesIn = 0;
+    size_t bytesOut = 0;
 
     int32_t count = n;
     params[0] = &count;
@@ -782,9 +817,11 @@ TSLANG_GPU_EXPORT void __tslang_gpu_run(const TsGpuImage *images, int32_t imageC
             TsArray device = {0, 0, 0};
             if (array && array->length > 0)
             {
-                size_t bytes = (size_t)array->length * (size_t)kinds[k];
+                size_t bytes = (size_t)array->length * (size_t)GPU_ARRAY_ELEMENT_SIZE(kinds[k]);
                 GPU(driver, driver->alloc(&data[k], bytes), "allocating device memory");
+                // copied in even when the kernel only writes it: it may not write every element
                 GPU(driver, driver->toDevice(data[k], array->data, bytes), "copying to the device");
+                bytesIn += bytes;
                 device.data = (void *)(uintptr_t)data[k];
                 device.length = device.capacity = array->length;
             }
@@ -796,11 +833,13 @@ TSLANG_GPU_EXPORT void __tslang_gpu_run(const TsGpuImage *images, int32_t imageC
         // an i32 (or an f32's bits) is 4 bytes, everything else (a pointer, an f64, an i64) 8
         sizes[k + 1] = kinds[k] == 0 ? 4 : 8;
     }
+    double copiedIn = profile ? gpuNow() : 0;
 
     unsigned block = 256;
     unsigned grid = (unsigned)((n + block - 1) / block);
     GPU(driver, driver->launch(fn, grid, block, argc + 1, params, sizes), "launching the kernel");
     GPU(driver, driver->synchronize(), "running the kernel");
+    double ran = profile ? gpuNow() : 0;
 
     for (int k = 0; k < argc; k++)
     {
@@ -809,11 +848,24 @@ TSLANG_GPU_EXPORT void __tslang_gpu_run(const TsGpuImage *images, int32_t imageC
         TsArray *array = (TsArray *)(intptr_t)argv[k];
         if (data[k])
         {
-            GPU(driver, driver->toHost(array->data, data[k], (size_t)array->length * (size_t)kinds[k]),
-                "copying from the device");
+            if (!(kinds[k] & GPU_ARRAY_READ_ONLY))
+            {
+                size_t bytes = (size_t)array->length * (size_t)GPU_ARRAY_ELEMENT_SIZE(kinds[k]);
+                GPU(driver, driver->toHost(array->data, data[k], bytes), "copying from the device");
+                bytesOut += bytes;
+            }
             driver->free(data[k]);
         }
         driver->free(headers[k]);
+    }
+
+    if (profile)
+    {
+        double end = gpuNow();
+        fprintf(stderr,
+                "tslang gpu: %s n=%d: start %.3f ms, in %.3f ms (%.1f MB), kernel %.3f ms, out %.3f ms (%.1f MB)\n",
+                kernelName, n, chosen - start, copiedIn - chosen, bytesIn / 1e6, ran - copiedIn, end - ran,
+                bytesOut / 1e6);
     }
 
     free(slots);

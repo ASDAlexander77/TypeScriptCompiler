@@ -196,14 +196,12 @@ struct TypeScriptInlinerInterface : public mlir::DialectInlinerInterface
     // TODO: something happening when inlining class methods
     bool isLegalToInline(mlir::Operation *call, mlir::Operation *callable, bool wouldBeCloned) const final
     {
-        // a @kernel (gpuLaunch) keeps an array's growth a call: on the GPU it becomes a trap (tslang/gpu.cpp),
-        // which the growth's allocation, inlined, could not
+        // an array's growth stays a call here, wherever it is: in what a @kernel (gpuLaunch) runs, directly or through
+        // the functions it calls, it becomes a trap on the GPU (tslang/gpu.cpp), which the growth's allocation,
+        // inlined, could not. It is the rare path of a write; LLVM's inliner still decides for the CPU's code
         if (auto callableFunc = dyn_cast<mlir_ts::FuncOp>(callable); callableFunc && callableFunc.getName().starts_with(".array_grow."))
         {
-            if (auto caller = call->getParentOfType<mlir_ts::FuncOp>(); caller && caller->hasAttr("tslang.gpu_kernel"))
-            {
-                return false;
-            }
+            return false;
         }
 
         LLVM_DEBUG(llvm::dbgs() << "!! Legal To Inline(call): TRUE = " << *call << "\n";);

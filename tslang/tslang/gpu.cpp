@@ -32,11 +32,13 @@
 // the runtime copies to the GPU. A write past an array's end, which would grow it, traps on the GPU instead.
 // A kernel that calls anything not in the program (the GC, the C library) is refused here, by name.
 
+#include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallString.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/IR/DebugInfo.h"
 #include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/InstIterator.h"
+#include "llvm/IR/IntrinsicInst.h"
 #include "llvm/IR/Intrinsics.h"
 #include "llvm/IR/IntrinsicsAMDGPU.h"
 #include "llvm/IR/IntrinsicsNVPTX.h"
@@ -60,6 +62,7 @@
 #include "llvm/Transforms/IPO/GlobalDCE.h"
 #include "llvm/Transforms/Utils/Cloning.h"
 
+#include <functional>
 #include <map>
 #include <set>
 
@@ -606,6 +609,187 @@ llvm::Expected<std::string> linkCodeObject(llvm::StringRef object)
     return (*codeObject)->getBuffer().str();
 }
 
+// The library's Math functions (`double @Math.sqrt(double)`, in the default library) are not on the GPU. Those
+// every GPU backend has an instruction or an exact expansion for become that, with JavaScript's semantics; the
+// rest (sin, exp, pow: no device math library is linked; min/max, whose arguments come in an array on the heap)
+// stay calls, which the kernel subset refuses by name.
+void inlineMathFunctions(llvm::Module &device)
+{
+    auto unary = [](llvm::Intrinsic::ID id) {
+        return [id](llvm::IRBuilder<> &builder, llvm::Value *v) -> llvm::Value * {
+            return builder.CreateUnaryIntrinsic(id, v);
+        };
+    };
+
+    std::map<std::string, std::function<llvm::Value *(llvm::IRBuilder<> &, llvm::Value *)>> expansions{
+        {"Math.sqrt", unary(llvm::Intrinsic::sqrt)},
+        {"Math.abs", unary(llvm::Intrinsic::fabs)},
+        {"Math.floor", unary(llvm::Intrinsic::floor)},
+        {"Math.ceil", unary(llvm::Intrinsic::ceil)},
+        {"Math.trunc", unary(llvm::Intrinsic::trunc)},
+        // halves up: floor(v), plus one when what it dropped is .5 or more; -0 for a v in [-0.5, -0]
+        {"Math.round",
+         [](llvm::IRBuilder<> &builder, llvm::Value *v) -> llvm::Value * {
+             auto down = builder.CreateUnaryIntrinsic(llvm::Intrinsic::floor, v);
+             auto dropped = builder.CreateFSub(v, down);
+             auto half = llvm::ConstantFP::get(v->getType(), 0.5);
+             auto one = llvm::ConstantFP::get(v->getType(), 1.0);
+             auto rounded = builder.CreateSelect(builder.CreateFCmpOGE(dropped, half), builder.CreateFAdd(down, one), down);
+             auto zero = llvm::ConstantFP::get(v->getType(), 0.0);
+             return builder.CreateSelect(builder.CreateFCmpOEQ(rounded, zero),
+                                         builder.CreateBinaryIntrinsic(llvm::Intrinsic::copysign, rounded, v), rounded);
+         }},
+        // 1, -1, or v itself (0, -0, NaN)
+        {"Math.sign",
+         [](llvm::IRBuilder<> &builder, llvm::Value *v) -> llvm::Value * {
+             auto zero = llvm::ConstantFP::get(v->getType(), 0.0);
+             auto one = llvm::ConstantFP::get(v->getType(), 1.0);
+             auto minusOne = llvm::ConstantFP::get(v->getType(), -1.0);
+             return builder.CreateSelect(builder.CreateFCmpOGT(v, zero), one,
+                                         builder.CreateSelect(builder.CreateFCmpOLT(v, zero), minusOne, v));
+         }},
+        // to the nearest float and back
+        {"Math.fround",
+         [](llvm::IRBuilder<> &builder, llvm::Value *v) -> llvm::Value * {
+             return builder.CreateFPExt(builder.CreateFPTrunc(v, builder.getFloatTy()), v->getType());
+         }},
+    };
+
+    for (auto &[name, expand] : expansions)
+    {
+        auto function = device.getFunction(name);
+        if (!function || !function->isDeclaration() || function->arg_size() != 1 ||
+            !function->getReturnType()->isDoubleTy() || !function->getArg(0)->getType()->isDoubleTy())
+        {
+            continue;
+        }
+
+        for (auto user : llvm::make_early_inc_range(function->users()))
+        {
+            auto call = llvm::dyn_cast<llvm::CallInst>(user);
+            if (!call || call->getCalledFunction() != function)
+            {
+                continue;
+            }
+
+            llvm::IRBuilder<> builder(call);
+            call->replaceAllUsesWith(expand(builder, call->getArgOperand(0)));
+            call->eraseFromParent();
+        }
+    }
+}
+
+// Whether a kernel may write the elements of the array its parameter `header` points at: what its code does with
+// the header and with the data pointer read from it, after optimization (so through its locals and the helpers
+// inlined into it). Anything this does not follow (a call it passes either to, a store of either somewhere, a
+// write to the header) counts as a write.
+bool mayWriteElements(llvm::Argument *header)
+{
+    enum Level
+    {
+        Header,
+        Elements
+    };
+    llvm::SmallVector<std::pair<llvm::Value *, Level>> work{{header, Header}};
+    llvm::SmallPtrSet<llvm::Value *, 16> seen;
+    while (!work.empty())
+    {
+        auto [value, level] = work.pop_back_val();
+        if (!seen.insert(value).second)
+        {
+            continue;
+        }
+
+        for (auto user : value->users())
+        {
+            if (llvm::isa<llvm::GetElementPtrInst, llvm::BitCastInst, llvm::AddrSpaceCastInst, llvm::PHINode,
+                          llvm::SelectInst, llvm::FreezeInst>(user))
+            {
+                work.push_back({user, level});
+            }
+            else if (auto load = llvm::dyn_cast<llvm::LoadInst>(user))
+            {
+                // the header's data pointer: what is reached through it is the elements
+                if (level == Header && load->getType()->isPointerTy())
+                {
+                    work.push_back({load, Elements});
+                }
+            }
+            else if (llvm::isa<llvm::StoreInst>(user))
+            {
+                // a write through it, or the pointer itself stored somewhere
+                return true;
+            }
+            else if (llvm::isa<llvm::ICmpInst>(user))
+            {
+                // compared (with null, with another pointer): neither read nor written
+            }
+            else if (auto intrinsic = llvm::dyn_cast<llvm::IntrinsicInst>(user))
+            {
+                switch (intrinsic->getIntrinsicID())
+                {
+                case llvm::Intrinsic::lifetime_start:
+                case llvm::Intrinsic::lifetime_end:
+                case llvm::Intrinsic::assume:
+                    break;
+                case llvm::Intrinsic::memcpy:
+                case llvm::Intrinsic::memmove:
+                    // read from, as the source; written, as the destination
+                    if (intrinsic->getArgOperand(0) == value)
+                    {
+                        return true;
+                    }
+                    break;
+                default:
+                    return true;
+                }
+            }
+            else
+            {
+                return true;
+            }
+        }
+    }
+
+    return false;
+}
+
+// per kernel, per argument after the index: true if the kernel never writes that array's elements, which then
+// need not come back from the GPU
+std::map<std::string, std::vector<bool>> findReadOnlyArrays(const llvm::Module &prepared,
+                                                            const std::set<std::string> &kernelNames)
+{
+    // optimized, so the arguments are followed through the code as it ends up and not through the locals it
+    // starts with; the kernels are external here, so they keep their parameters
+    auto module = llvm::CloneModule(prepared);
+    {
+        llvm::LoopAnalysisManager lam;
+        llvm::FunctionAnalysisManager fam;
+        llvm::CGSCCAnalysisManager cgam;
+        llvm::ModuleAnalysisManager mam;
+        llvm::PassBuilder passBuilder;
+        passBuilder.registerModuleAnalyses(mam);
+        passBuilder.registerCGSCCAnalyses(cgam);
+        passBuilder.registerFunctionAnalyses(fam);
+        passBuilder.registerLoopAnalyses(lam);
+        passBuilder.crossRegisterProxies(lam, fam, cgam, mam);
+        passBuilder.buildPerModuleDefaultPipeline(llvm::OptimizationLevel::O2).run(*module, mam);
+    }
+
+    std::map<std::string, std::vector<bool>> readOnly;
+    for (auto &kernelName : kernelNames)
+    {
+        auto kernel = module->getFunction(kernelName);
+        auto &arrays = readOnly[kernelName];
+        for (auto &arg : llvm::drop_begin(kernel->args()))
+        {
+            arrays.push_back(arg.getType()->isPointerTy() && !mayWriteElements(&arg));
+        }
+    }
+
+    return readOnly;
+}
+
 // the device module, whatever the GPU: the kernels and what they reach, or an error for what cannot run on one
 llvm::Expected<std::unique_ptr<llvm::Module>> prepareDeviceModule(llvm::Module &hostModule,
                                                                   const std::set<std::string> &kernelNames)
@@ -645,6 +829,8 @@ llvm::Expected<std::unique_ptr<llvm::Module>> prepareDeviceModule(llvm::Module &
         builder.CreateIntrinsic(llvm::Intrinsic::trap, {});
         call->eraseFromParent();
     }
+
+    inlineMathFunctions(*device);
 
     for (auto &kernelName : kernelNames)
     {
@@ -1007,6 +1193,20 @@ llvm::Error outlineGpuKernels(llvm::Module &module, const std::vector<std::strin
     if (!prepared)
     {
         return prepared.takeError();
+    }
+
+    // an array the kernel never writes is not copied back from the GPU (GpuRuntime.c's GPU_ARRAY_READ_ONLY)
+    auto readOnly = findReadOnlyArrays(**prepared, kernelNames);
+    for (auto &stub : stubs)
+    {
+        auto &arrays = readOnly[stub.kernelName];
+        for (size_t k = 0; k < stub.kinds.size() && k < arrays.size(); k++)
+        {
+            if (stub.kinds[k] > 0 && arrays[k])
+            {
+                stub.kinds[k] |= 0x10000;
+            }
+        }
     }
 
     struct Image

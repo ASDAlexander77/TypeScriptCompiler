@@ -81,6 +81,32 @@ if (gpu_any_backend)
                                                                          TIMEOUT 120)
     endforeach()
 
+    # an array the kernel only reads is marked so (0x10000 over its element size): it is not copied back
+    add_test(NAME test-gpu-read-only-arrays
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/kernel.ts" -o -)
+    set_tests_properties(test-gpu-read-only-arrays PROPERTIES
+                         PASS_REGULAR_EXPRESSION "\\.gpu\\.kinds = private constant \\[3 x i32\\] \\[i32 65540, i32 65540, i32 4\\]"
+                         FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}" TIMEOUT 120)
+    if (TSLANG_GPU_LLD AND gpu_lld_result EQUAL 0)
+        set_tests_properties(test-gpu-read-only-arrays PROPERTIES ENVIRONMENT "TSLANG_LLD=${TSLANG_GPU_LLD}")
+    endif()
+
+    # the Math functions a kernel can use (with the default library, which declares them) compile for every GPU,
+    # and one it cannot is refused by name
+    add_test(NAME test-gpu-compile-math
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm "${gpu_compile_dir}/math.ts" -o -)
+    set_tests_properties(test-gpu-compile-math PROPERTIES PASS_REGULAR_EXPRESSION "call void @__tslang_gpu_run"
+                                                          FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}"
+                                                          TIMEOUT 120)
+    if (TSLANG_GPU_LLD AND gpu_lld_result EQUAL 0)
+        set_tests_properties(test-gpu-compile-math PROPERTIES ENVIRONMENT "TSLANG_LLD=${TSLANG_GPU_LLD}")
+    endif()
+    add_test(NAME test-gpu-error-math-sin
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm "${gpu_compile_dir}/math_sin.ts" -o -)
+    set_tests_properties(test-gpu-error-math-sin PROPERTIES
+                         PASS_REGULAR_EXPRESSION "a kernel calls 'Math\\.sin' \\(from 'k'\\), which does not run on the GPU"
+                         FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed" TIMEOUT 120)
+
     add_test(NAME test-gpu-error-own
              COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib -mm=own "${gpu_compile_dir}/kernel.ts" -o -)
     set_tests_properties(test-gpu-error-own PROPERTIES

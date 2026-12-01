@@ -29,11 +29,15 @@ SDK is needed to compile or to run: the program loads the GPU's driver itself.
 - Its other parameters are arrays of numbers (`number[]`, `int[]`) or plain numbers.
 - It can do what a function on numbers and arrays does: arithmetic, branches, loops, locals, other functions of
   the program that do the same.
+- Of `Math`, it can use `Math.sqrt`, `Math.abs`, `Math.floor`, `Math.ceil`, `Math.trunc`, `Math.round`,
+  `Math.sign` and `Math.fround`: each becomes the GPU's own instruction, with JavaScript's results (`Math.round`
+  rounds halves up, and gives `-0` for `-0.5`).
 - It cannot call what does not run on a GPU: printing, anything that allocates (a string, an object, a new
-  array, `push`), the library's functions, `Math.*` included for now. The compiler says which call it is:
+  array, `push`), the library's other functions (`Math.sin`, `Math.exp`, `Math.pow`, and `Math.min`/`Math.max`,
+  whose arguments are an array). The compiler says which call it is:
 
   ```
-  error: gpuLaunch: a kernel calls 'Math.sqrt' (from 'k'), which does not run on the GPU
+  error: gpuLaunch: a kernel calls 'Math.sin' (from 'k'), which does not run on the GPU
   ```
 
 - It cannot read a variable of the program: it is set when the program starts, which the GPU never sees. Pass
@@ -83,6 +87,23 @@ When the program runs:
 
 `TSLANG_GPU_DUMP=<path>` writes each GPU's code, as compiled, to `<path>.<arch>`.
 
+## What a launch costs
+
+Each launch copies its arrays to the GPU and, of those the kernel may write, back: the compiler sees which
+arrays a kernel only reads (directly or through the functions it calls), and those are not copied back. An
+array the kernel only writes is still copied in, since it may not write every element.
+
+`TSLANG_GPU_PROFILE=1` prints where each launch's time goes. Adding two arrays of a million numbers on an RTX
+5080:
+
+```
+tslang gpu: __gpu_add n=1000000: start 0.005 ms, in 2.697 ms (24.0 MB), kernel 0.024 ms, out 1.294 ms (8.0 MB)
+```
+
+The first launch also starts the driver and has it compile the kernels (about 100 ms there). As the numbers
+show, a small kernel costs far less than moving its data: the GPU pays off for work that does much more per
+element than this, or (not yet possible) for data that stays on it between launches.
+
 ## Numbers on the GPU
 
 `number` is a 64-bit float. Most NVIDIA cards run those at a fraction of their 32-bit speed, and most Intel
@@ -95,11 +116,11 @@ The NVIDIA path runs on an RTX 5080, as executables and under the JIT. The AMD a
 far as their compiled code goes (the AMD code object's kernel table, the SPIR-V by `spirv-val`): neither has
 been run on its GPU yet. The test suite compiles a kernel for every GPU there is a backend for, and checks the
 errors (`tslang/test/gpu`). Running ones, which need a GPU: `tslang/test/gpu/gpu_add_arrays.ts`,
-`gpu_saxpy_table.ts`, `gpu_add_ints.ts`.
+`gpu_saxpy_table.ts`, `gpu_add_ints.ts`, `gpu_math.ts`, `gpu_copy_back.ts`.
 
 ## Not yet
 
-- `Math.*` and other library functions inside a kernel.
-- Arrays that stay on the GPU between launches: every launch copies each array there and back.
+- `Math.sin`, `Math.exp`, `Math.pow` and the like, and `Math.min`/`Math.max`, inside a kernel.
+- Arrays that stay on the GPU between launches: every launch copies each array there (and back, if written).
 - 2D and 3D launches, shared memory, barriers, atomics.
 - Typed arrays (`Float32Array`) as arguments.
