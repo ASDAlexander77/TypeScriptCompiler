@@ -30,13 +30,17 @@ New-Item -ItemType Directory -Force -Path $WorkDir | Out-Null
 $llvmPrefix = Join-Path $WorkDir "llvm"
 Install-OfficialLlvm $Version $llvmPrefix $WorkDir
 
-# 2. MLIR sources: mlir/ plus the shared cmake/ modules it includes.
+# 2. Sources: mlir/ plus the shared cmake/ modules it includes, and llvm/ (with third-party/ and libc/,
+#    whose common headers LLVM's configure requires) for the GPU backends the package leaves out (step 5).
 $srcRoot = Join-Path $WorkDir "llvm-project-$Version.src"
-if (-not (Test-Path (Join-Path $srcRoot "mlir\CMakeLists.txt"))) {
+if (-not (Test-Path (Join-Path $srcRoot "mlir\CMakeLists.txt")) -or
+    -not (Test-Path (Join-Path $srcRoot "llvm\CMakeLists.txt")) -or
+    -not (Test-Path (Join-Path $srcRoot "libc\CMakeLists.txt"))) {
     $sources = Get-LlvmAsset $Version "llvm-project-$Version.src.tar.xz" $WorkDir
-    Write-Host "Unpacking mlir/ and cmake/ from $sources"
-    Invoke-Checked "Unpacking the MLIR sources" {
-        & $script:tar -xf $sources -C $WorkDir "llvm-project-$Version.src/mlir" "llvm-project-$Version.src/cmake"
+    Write-Host "Unpacking mlir/, llvm/, third-party/, libc/ and cmake/ from $sources"
+    Invoke-Checked "Unpacking the sources" {
+        & $script:tar -xf $sources -C $WorkDir "llvm-project-$Version.src/mlir" "llvm-project-$Version.src/cmake" `
+            "llvm-project-$Version.src/llvm" "llvm-project-$Version.src/third-party" "llvm-project-$Version.src/libc"
     }
 }
 
@@ -114,7 +118,51 @@ foreach ($required in @("lib\cmake\mlir\MLIRConfig.cmake", "bin\mlir-tblgen.exe"
     if (-not (Test-Path (Join-Path $mlirPrefix $required))) { throw "MLIR install is missing $required" }
 }
 
-# 5. The archive: MLIR plus the link dependencies.
+# 5. The GPU backends gpuLaunch compiles for that the package does not have (it has NVPTX): AMDGPU
+#    (AMD) and SPIRV (Intel). Only their libraries, from an LLVM configured for those two targets with
+#    the package's flags (Release, /MT, no assertions, RTTI or EH), so they link against the package's
+#    own LLVM libraries. Their CMake targets go beside the package's exports as
+#    LLVMExports-gputargets.cmake (LLVMExports.cmake includes every LLVMExports-*.cmake), and
+#    install_llvm_prebuilt_release.ps1 adds them to LLVM_TARGETS_TO_BUILD (Register-GpuTargets).
+$gpuBuild = Join-Path $WorkDir "gpu-targets-build"
+Invoke-Checked "Configuring the GPU backends" {
+    cmake -S (Join-Path $srcRoot "llvm") -B $gpuBuild -G $Generator -A x64 -Thost=x64 -Wno-dev `
+        -DCMAKE_BUILD_TYPE=Release `
+        -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded `
+        "-DLLVM_TARGETS_TO_BUILD=$($script:gpuTargets -join ';')" `
+        -DLLVM_ENABLE_ASSERTIONS=OFF -DLLVM_ENABLE_RTTI=OFF -DLLVM_ENABLE_EH=OFF `
+        -DLLVM_ENABLE_ZLIB=OFF -DLLVM_ENABLE_ZSTD=OFF -DLLVM_ENABLE_LIBXML2=OFF `
+        -DLLVM_INCLUDE_TESTS=OFF -DLLVM_INCLUDE_BENCHMARKS=OFF -DLLVM_INCLUDE_EXAMPLES=OFF
+}
+$gpuLibraries = $script:gpuTargetLibraries
+Invoke-Checked "Building the GPU backends" {
+    cmake --build $gpuBuild --config Release -j $Jobs --target @gpuLibraries
+}
+# what each links, as LLVM itself says it (the build tree's exports), so the list follows the version
+$buildExports = [IO.File]::ReadAllText((Join-Path $gpuBuild "lib\cmake\llvm\LLVMExports.cmake"))
+$gpuExports = "# The GPU backends gpuLaunch compiles for (AMDGPU, SPIRV), built by build_mlir_prebuilt_release.ps1`n" +
+    "# with the official package's flags. Included by LLVMExports.cmake, with _IMPORT_PREFIX set.`n"
+foreach ($library in $gpuLibraries) {
+    $file = Join-Path $gpuBuild "Release\lib\$library.lib"
+    if (-not (Test-Path $file)) { throw "the GPU backend build has no $file" }
+    Copy-Item $file (Join-Path $mlirPrefix "lib")
+    $match = [regex]::Match($buildExports,
+        "set_target_properties\($library PROPERTIES\s+INTERFACE_LINK_LIBRARIES `"([^`"]*)`"")
+    if (-not $match.Success) { throw "the GPU backend build's exports do not say what $library links" }
+    $gpuExports += "if(NOT TARGET $library)`n" +
+        "  add_library($library STATIC IMPORTED)`n" +
+        "  set_target_properties($library PROPERTIES`n" +
+        "    INTERFACE_LINK_LIBRARIES `"$($match.Groups[1].Value)`"`n" +
+        "    IMPORTED_CONFIGURATIONS RELEASE`n" +
+        "    IMPORTED_LINK_INTERFACE_LANGUAGES_RELEASE CXX`n" +
+        "    IMPORTED_LOCATION_RELEASE `"`${_IMPORT_PREFIX}/lib/$library.lib`")`n" +
+        "endif()`n"
+}
+$gpuExportsDir = Join-Path $mlirPrefix "lib\cmake\llvm"
+New-Item -ItemType Directory -Force -Path $gpuExportsDir | Out-Null
+[IO.File]::WriteAllText((Join-Path $gpuExportsDir $script:gpuExportsFile), $gpuExports)
+
+# 6. The archive: MLIR, the GPU backends and the link dependencies.
 Copy-Item -Recurse -Force (Join-Path $depsArchive "*") $mlirPrefix
 if (Test-Path $Out) { Remove-Item -Force $Out }
 Invoke-Checked "Packing MLIR" { & $script:tar -cJf $Out -C $mlirPrefix . }

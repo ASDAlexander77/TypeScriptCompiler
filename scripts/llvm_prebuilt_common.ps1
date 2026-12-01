@@ -123,6 +123,33 @@ function Repair-DiaSdkPath([string]$prefix) {
     }
 }
 
+# The GPU backends the package leaves out (it has NVPTX, for NVIDIA): AMDGPU for AMD GPUs and SPIRV for
+# Intel's, which tslang's gpuLaunch compiles kernels for (tslang/gpu.cpp). build_mlir_prebuilt_release.ps1
+# builds their libraries into the MLIR archive with the CMake targets in $gpuExportsFile; only the
+# libraries tslang links (tslang/CMakeLists.txt), not the targets' AsmParser or Disassembler.
+$script:gpuTargets = @("AMDGPU", "SPIRV")
+$script:gpuTargetLibraries = @(
+    "LLVMAMDGPUCodeGen", "LLVMAMDGPUDesc", "LLVMAMDGPUInfo", "LLVMAMDGPUUtils",
+    "LLVMSPIRVCodeGen", "LLVMSPIRVDesc", "LLVMSPIRVInfo", "LLVMSPIRVAnalysis")
+$script:gpuExportsFile = "LLVMExports-gputargets.cmake"
+
+# The MLIR archive brought the GPU backends' libraries and targets: name them in LLVM_TARGETS_TO_BUILD,
+# which tslang/CMakeLists.txt reads to link them. An archive without them leaves the package as it is.
+function Register-GpuTargets([string]$prefix) {
+    if (-not (Test-Path (Join-Path $prefix "lib\cmake\llvm\$($script:gpuExportsFile)"))) { return }
+    $config = Join-Path $prefix "lib\cmake\llvm\LLVMConfig.cmake"
+    $text = [IO.File]::ReadAllText($config)
+    $match = [regex]::Match($text, 'set\(LLVM_TARGETS_TO_BUILD ([^)]*)\)')
+    if (-not $match.Success) { throw "$config sets no LLVM_TARGETS_TO_BUILD" }
+    $targets = [Collections.Generic.List[string]]($match.Groups[1].Value -split ';')
+    foreach ($target in $script:gpuTargets) { if (-not $targets.Contains($target)) { $targets.Add($target) } }
+    $line = "set(LLVM_TARGETS_TO_BUILD $($targets -join ';'))"
+    if ($line -ne $match.Value) {
+        [IO.File]::WriteAllText($config, $text.Remove($match.Index, $match.Length).Insert($match.Index, $line))
+        Write-Host "LLVMConfig.cmake: $line"
+    }
+}
+
 # The MLIR archive's name, and where install_llvm_prebuilt_release.ps1 looks for it by default.
 function Get-MlirArchiveName([string]$version) { return "mlir-$version-x86_64-pc-windows-msvc-mt.tar.xz" }
 function Get-MlirArchiveUrl([string]$version) {
