@@ -27,6 +27,12 @@ if ("NVPTX" IN_LIST LLVM_TARGETS_TO_BUILD)
     set_tests_properties(test-gpu-compile-float PROPERTIES PASS_REGULAR_EXPRESSION "\\.param \\.f32 __gpu_k_param_2"
                                                            FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}|\\.f64"
                                                            TIMEOUT 120)
+    # a kernel on its block's shared memory: a .shared array, and the barrier
+    add_test(NAME test-gpu-compile-shared-nvidia
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib --gpu-arch=sm_75 "${gpu_compile_dir}/shared.ts" -o -)
+    set_tests_properties(test-gpu-compile-shared-nvidia PROPERTIES
+                         PASS_REGULAR_EXPRESSION "\\.shared \\.align 8 \\.b8 __gpu_shared_[0-9A-F]+\\[2048\\].*barrier\\.sync"
+                         FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}" TIMEOUT 120)
     # the Math library's float functions in a float kernel: no 64-bit floats
     add_test(NAME test-gpu-compile-math-float
              COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib --gpu-arch=sm_75 "${gpu_compile_dir}/math_float.ts" -o -)
@@ -225,6 +231,45 @@ if (gpu_any_backend)
              COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/reduce_u8.ts" -o -)
     set_tests_properties(test-gpu-error-reduce-u8 PROPERTIES
                          PASS_REGULAR_EXPRESSION "gpuReduce adds up 32- and 64-bit numbers: 'k' returns an integer of 8 bits"
+                         FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed" TIMEOUT 120)
+
+    # shared memory and barriers compile for every GPU; Intel's SPIR-V of them is valid
+    add_test(NAME test-gpu-compile-shared
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/shared.ts" -o -)
+    set_tests_properties(test-gpu-compile-shared PROPERTIES PASS_REGULAR_EXPRESSION "call void @__tslang_gpu_run"
+                                                            FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}|LLVM ERROR"
+                                                            TIMEOUT 120)
+    set(gpu_shared_environment "")
+    if (TSLANG_GPU_LLD AND gpu_lld_result EQUAL 0)
+        list(APPEND gpu_shared_environment "TSLANG_LLD=${TSLANG_GPU_LLD}")
+    endif()
+    if (TSLANG_SPIRV_VAL)
+        list(APPEND gpu_shared_environment "TSLANG_GPU_DUMP=${CMAKE_CURRENT_BINARY_DIR}/shared")
+        set_tests_properties(test-gpu-compile-shared PROPERTIES FIXTURES_SETUP gpu-intel-shared)
+        add_test(NAME test-gpu-spirv-val-shared
+                 COMMAND "${TSLANG_SPIRV_VAL}" --target-env opencl2.2 "${CMAKE_CURRENT_BINARY_DIR}/shared.intel")
+        set_tests_properties(test-gpu-spirv-val-shared PROPERTIES FIXTURES_REQUIRED gpu-intel-shared TIMEOUT 60)
+    endif()
+    if (gpu_shared_environment)
+        set_tests_properties(test-gpu-compile-shared PROPERTIES ENVIRONMENT "${gpu_shared_environment}")
+    endif()
+
+    add_test(NAME test-gpu-error-shared-reduce
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/shared_reduce.ts" -o -)
+    set_tests_properties(test-gpu-error-shared-reduce PROPERTIES
+                         PASS_REGULAR_EXPRESSION "gpuReduce cannot add up 'blockSums': it waits at gpuBarrier"
+                         FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed" TIMEOUT 120)
+    add_test(NAME test-gpu-error-shared-count
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/shared_count.ts" -o -)
+    set_tests_properties(test-gpu-error-shared-count PROPERTIES
+                         PASS_REGULAR_EXPRESSION "gpuShared<T>\\(n\\) takes the element type and a constant count"
+                         FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed" TIMEOUT 120)
+    # called on the CPU, where there is no block, such a kernel stops the program, saying why (no GPU needed: it is
+    # never launched)
+    add_test(NAME test-gpu-shared-on-cpu
+             COMMAND $<TARGET_FILE:tslang> --emit=jit --no-default-lib "${gpu_compile_dir}/shared_on_cpu.ts")
+    set_tests_properties(test-gpu-shared-on-cpu PROPERTIES
+                         PASS_REGULAR_EXPRESSION "gpuShared\\(\\) is for a kernel gpuLaunch runs on the GPU, and was called on the CPU"
                          FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed" TIMEOUT 120)
 
     add_test(NAME test-gpu-error-batch-own

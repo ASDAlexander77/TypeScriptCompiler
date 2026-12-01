@@ -933,6 +933,14 @@ TSLANG_GPU_EXPORT void __tslang_gpu_batch_begin(GpuTableAlloc alloc, GpuTableFre
     gpuBatchDepth++;
 }
 
+// gpuBarrier(), gpuShared() and the rest outside a GPU's block: a kernel that uses them was called on the CPU
+// (tslang/gpu.cpp puts a call of this where they are in the program's CPU code)
+TSLANG_GPU_EXPORT void __tslang_gpu_cpu_only(const char *what)
+{
+    fprintf(stderr, "tslang gpu: %s is for a kernel gpuLaunch runs on the GPU, and was called on the CPU\n", what);
+    exit(1);
+}
+
 TSLANG_GPU_EXPORT void __tslang_gpu_batch_end(void)
 {
     if (gpuBatchDepth <= 0 || --gpuBatchDepth > 0)

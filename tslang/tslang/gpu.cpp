@@ -102,6 +102,56 @@ constexpr int32_t reduceSums = 256;
 // GpuRuntime.c's GPU_ARRAY_PER_LAUNCH: the sums, on the caller's stack, are not kept on the GPU by gpuBatch
 constexpr int32_t arrayPerLaunch = 0x20000;
 
+// the threads of a block: GpuRuntime.c's __tslang_gpu_run launches blocks of this many, on every GPU
+constexpr int32_t gpuBlockThreads = 256;
+
+// What a kernel's threads share within their block (MLIRGenImpl::mlirGenGpuBlockBuiltin): declared stubs, which a
+// kernel gets as the GPU's own (lowerBlockBuiltins) and the program's CPU code as a stop (stopBlockBuiltinsOnCpu)
+#define THREAD_INDEX_STUB "__tslang_gpu_thread_index"
+#define BLOCK_INDEX_STUB "__tslang_gpu_block_index"
+#define BLOCK_SIZE_STUB "__tslang_gpu_block_size"
+#define BARRIER_STUB "__tslang_gpu_barrier"
+#define SHARED_STUB_PREFIX "__tslang_gpu_shared|"
+
+bool isBlockBuiltin(llvm::StringRef name)
+{
+    return name == THREAD_INDEX_STUB || name == BLOCK_INDEX_STUB || name == BLOCK_SIZE_STUB || name == BARRIER_STUB ||
+           name.starts_with(SHARED_STUB_PREFIX);
+}
+
+// whether a function waits at gpuBarrier, itself or through what it calls
+bool reachesBarrier(llvm::Function *function)
+{
+    llvm::SmallVector<llvm::Function *> work{function};
+    llvm::SmallPtrSet<llvm::Function *, 16> seen;
+    while (!work.empty())
+    {
+        auto current = work.pop_back_val();
+        if (!seen.insert(current).second)
+        {
+            continue;
+        }
+
+        if (current->getName() == BARRIER_STUB)
+        {
+            return true;
+        }
+
+        for (auto &instruction : llvm::instructions(*current))
+        {
+            if (auto call = llvm::dyn_cast<llvm::CallBase>(&instruction))
+            {
+                if (auto callee = llvm::dyn_cast<llvm::Function>(call->getCalledOperand()->stripPointerCasts()))
+                {
+                    work.push_back(callee);
+                }
+            }
+        }
+    }
+
+    return false;
+}
+
 // a GPU the kernels are compiled for
 struct GpuTarget
 {
@@ -1204,10 +1254,12 @@ llvm::Expected<std::unique_ptr<llvm::Module>> prepareDeviceModule(llvm::Module &
     llvm::ModuleAnalysisManager dceAnalyses;
     llvm::GlobalDCEPass().run(*device, dceAnalyses);
 
-    // the kernel subset: what is left to call is the GPU's own (llvm.* intrinsics), or it is refused
+    // the kernel subset: what is left to call is the GPU's own (llvm.* intrinsics, the block's builtins), or it is
+    // refused
     for (auto &function : *device)
     {
-        if (function.isDeclaration() && !function.isIntrinsic() && !function.use_empty())
+        if (function.isDeclaration() && !function.isIntrinsic() && !function.use_empty() &&
+            !isBlockBuiltin(function.getName()))
         {
             std::string users;
             for (auto user : function.users())
@@ -1244,11 +1296,158 @@ llvm::Expected<std::unique_ptr<llvm::Module>> prepareDeviceModule(llvm::Module &
     return std::move(device);
 }
 
+// The block's builtins as the GPU has them: its thread and block ids, its barrier, and for each gpuShared stub an
+// array in the block's shared memory (address space 3 on every GPU here), whose header is a local of the function
+// that asks for it. After the address-space work, so that what is made here stays where it is put.
+void lowerBlockBuiltins(llvm::Module &device, const GpuTarget &target)
+{
+    auto &context = device.getContext();
+    auto i32 = llvm::Type::getInt32Ty(context);
+    auto i64 = llvm::Type::getInt64Ty(context);
+
+    // OpenCL's work-item functions, which the SPIR-V backend makes its builtins
+    auto openCl = [&](llvm::IRBuilder<> &builder, llvm::StringRef name, llvm::Type *result,
+                      llvm::ArrayRef<llvm::Value *> args) -> llvm::Value * {
+        llvm::SmallVector<llvm::Type *> types;
+        for (auto arg : args)
+        {
+            types.push_back(arg->getType());
+        }
+
+        auto callee = device.getOrInsertFunction(name, llvm::FunctionType::get(result, types, false));
+        llvm::cast<llvm::Function>(callee.getCallee())->setCallingConv(llvm::CallingConv::SPIR_FUNC);
+        auto call = builder.CreateCall(callee, args);
+        call->setCallingConv(llvm::CallingConv::SPIR_FUNC);
+        return call;
+    };
+
+    std::map<std::string, llvm::GlobalVariable *> sharedArrays;
+    llvm::SmallVector<llvm::Function *> stubs;
+    for (auto &function : device)
+    {
+        if (function.isDeclaration() && isBlockBuiltin(function.getName()))
+        {
+            stubs.push_back(&function);
+        }
+    }
+
+    for (auto stub : stubs)
+    {
+        auto name = stub->getName();
+        for (auto user : llvm::make_early_inc_range(stub->users()))
+        {
+            auto call = llvm::dyn_cast<llvm::CallBase>(user);
+            if (!call)
+            {
+                continue;
+            }
+
+            if (auto invoke = llvm::dyn_cast<llvm::InvokeInst>(call))
+            {
+                call = llvm::changeToCall(invoke);
+            }
+
+            llvm::IRBuilder<> builder(call);
+            llvm::Value *result = nullptr;
+            if (name == THREAD_INDEX_STUB)
+            {
+                result = target.intel()  ? builder.CreateTrunc(openCl(builder, "_Z12get_local_idj", i64, {builder.getInt32(0)}), i32)
+                         : target.amd() ? builder.CreateIntrinsic(llvm::Intrinsic::amdgcn_workitem_id_x, {})
+                                        : builder.CreateIntrinsic(llvm::Intrinsic::nvvm_read_ptx_sreg_tid_x, {});
+            }
+            else if (name == BLOCK_INDEX_STUB)
+            {
+                result = target.intel()  ? builder.CreateTrunc(openCl(builder, "_Z12get_group_idj", i64, {builder.getInt32(0)}), i32)
+                         : target.amd() ? builder.CreateIntrinsic(llvm::Intrinsic::amdgcn_workgroup_id_x, {})
+                                        : builder.CreateIntrinsic(llvm::Intrinsic::nvvm_read_ptx_sreg_ctaid_x, {});
+            }
+            else if (name == BLOCK_SIZE_STUB)
+            {
+                result = builder.getInt32(gpuBlockThreads);
+            }
+            else if (name == BARRIER_STUB)
+            {
+                // every thread of the block waits here, and what each wrote before (to shared memory or the
+                // GPU's) is seen by all of them after: CUDA's __syncthreads
+                if (target.intel())
+                {
+                    // barrier(CLK_LOCAL_MEM_FENCE | CLK_GLOBAL_MEM_FENCE)
+                    openCl(builder, "_Z7barrierj", llvm::Type::getVoidTy(context), {builder.getInt32(3)});
+                }
+                else if (target.amd())
+                {
+                    // as HIP's __syncthreads: the workgroup's memory fenced around the barrier
+                    auto workgroup = context.getOrInsertSyncScopeID("workgroup");
+                    builder.CreateFence(llvm::AtomicOrdering::Release, workgroup);
+                    builder.CreateIntrinsic(llvm::Intrinsic::amdgcn_s_barrier, {});
+                    builder.CreateFence(llvm::AtomicOrdering::Acquire, workgroup);
+                }
+                else
+                {
+                    builder.CreateIntrinsic(llvm::Intrinsic::nvvm_barrier_cta_sync_all, {builder.getInt32(0)});
+                }
+            }
+            else
+            {
+                // __tslang_gpu_shared|<place>|<element size>|<count>
+                llvm::SmallVector<llvm::StringRef> parts;
+                name.split(parts, '|');
+                uint64_t elementSize = 0, count = 0;
+                parts[2].getAsInteger(10, elementSize);
+                parts[3].getAsInteger(10, count);
+                auto &shared = sharedArrays[name.str()];
+                if (!shared)
+                {
+                    auto arrayType = llvm::ArrayType::get(llvm::Type::getIntNTy(context, (unsigned)elementSize * 8), count);
+                    shared = new llvm::GlobalVariable(device, arrayType, false, llvm::GlobalValue::InternalLinkage,
+                                                      llvm::UndefValue::get(arrayType), "__gpu_shared_" + parts[1], nullptr,
+                                                      llvm::GlobalValue::NotThreadLocal, 3);
+                    shared->setAlignment(llvm::Align(8));
+                }
+
+                // the array's header { data, length, capacity }, a local of the function, in the generic address
+                // space the function's pointers are in
+                auto headerPointerType = llvm::cast<llvm::PointerType>(call->getType());
+                auto dataType = llvm::PointerType::get(context, headerPointerType->getAddressSpace());
+                auto headerType = llvm::StructType::get(context, {dataType, i64, i64});
+                auto function = call->getFunction();
+                llvm::IRBuilder<> entryBuilder(&*function->getEntryBlock().getFirstInsertionPt());
+                llvm::Value *header = entryBuilder.CreateAlloca(headerType, device.getDataLayout().getAllocaAddrSpace(),
+                                                                nullptr, ".gpu.shared.header");
+                header = builder.CreateAddrSpaceCast(header, headerPointerType);
+                builder.CreateStore(builder.CreateAddrSpaceCast(shared, dataType), builder.CreateStructGEP(headerType, header, 0));
+                builder.CreateStore(llvm::ConstantInt::get(i64, count), builder.CreateStructGEP(headerType, header, 1));
+                builder.CreateStore(llvm::ConstantInt::get(i64, count), builder.CreateStructGEP(headerType, header, 2));
+                result = header;
+            }
+
+            if (result && !call->getType()->isVoidTy())
+            {
+                call->replaceAllUsesWith(builder.CreateZExtOrTrunc(result, call->getType()));
+            }
+
+            call->eraseFromParent();
+        }
+
+        stub->eraseFromParent();
+    }
+}
+
 // the prepared device module compiled for one GPU
 llvm::Expected<std::string> compileForTarget(const llvm::Module &prepared, const std::set<std::string> &kernelNames,
                                              const std::set<std::string> &reduceKernelNames, const GpuTarget &target)
 {
     auto device = llvm::CloneModule(prepared);
+    // the kernels that wait at gpuBarrier, found while the barrier is still a call
+    std::set<std::string> barrierKernelNames;
+    for (auto &kernelName : kernelNames)
+    {
+        if (reachesBarrier(device->getFunction(kernelName)))
+        {
+            barrierKernelNames.insert(kernelName);
+        }
+    }
+
     auto &context = device->getContext();
     auto i32 = llvm::Type::getInt32Ty(context);
 
@@ -1310,6 +1509,8 @@ llvm::Expected<std::string> compileForTarget(const llvm::Module &prepared, const
         device = toGenericPointers(*device);
     }
 
+    lowerBlockBuiltins(*device, target);
+
     // a kernel's entry is the GPU's kind of function
     auto makeEntry = [&](llvm::Function *entry) {
         switch (target.kind)
@@ -1367,7 +1568,16 @@ llvm::Expected<std::string> compileForTarget(const llvm::Module &prepared, const
         auto doneBlock = llvm::BasicBlock::Create(context, "done", entry);
         llvm::IRBuilder<> builder(entryBlock);
         auto index = threadIndex(builder, target);
-        builder.CreateCondBr(builder.CreateICmpSLT(index, entry->getArg(0)), runBlock, doneBlock);
+        // a kernel that waits at gpuBarrier runs on every thread of every block, the last block's past n too (it
+        // checks i < n itself): a barrier is reached by all the threads of a block, or it waits for ever
+        if (barrierKernelNames.count(kernelName))
+        {
+            builder.CreateBr(runBlock);
+        }
+        else
+        {
+            builder.CreateCondBr(builder.CreateICmpSLT(index, entry->getArg(0)), runBlock, doneBlock);
+        }
 
         builder.SetInsertPoint(runBlock);
         auto call = builder.CreateCall(kernel, kernelArgs(builder, kernel, index, llvm::drop_begin(entry->args())));
@@ -1550,6 +1760,66 @@ llvm::Expected<std::string> compileForTarget(const llvm::Module &prepared, const
 
 } // namespace
 
+// In the program's CPU code the block's builtins stop it (GpuRuntime.c's __tslang_gpu_cpu_only, which says which):
+// a kernel that uses them runs as a GPU's block of threads, not as a function called on the CPU. gpuBlockSize()
+// is the block's size there too.
+static void stopBlockBuiltinsOnCpu(llvm::Module &module)
+{
+    auto &context = module.getContext();
+    auto ptr = llvm::PointerType::getUnqual(context);
+    llvm::SmallVector<llvm::Function *> stubs;
+    for (auto &function : module)
+    {
+        if (function.isDeclaration() && isBlockBuiltin(function.getName()))
+        {
+            stubs.push_back(&function);
+        }
+    }
+
+    for (auto stub : stubs)
+    {
+        auto name = stub->getName();
+        auto what = name == THREAD_INDEX_STUB    ? "gpuThreadIndex()"
+                    : name == BLOCK_INDEX_STUB  ? "gpuBlockIndex()"
+                    : name == BARRIER_STUB      ? "gpuBarrier()"
+                    : name == BLOCK_SIZE_STUB   ? "gpuBlockSize()"
+                                                : "gpuShared()";
+        for (auto user : llvm::make_early_inc_range(stub->users()))
+        {
+            auto call = llvm::dyn_cast<llvm::CallBase>(user);
+            if (!call)
+            {
+                continue;
+            }
+
+            if (auto invoke = llvm::dyn_cast<llvm::InvokeInst>(call))
+            {
+                call = llvm::changeToCall(invoke);
+            }
+
+            llvm::IRBuilder<> builder(call);
+            if (name == BLOCK_SIZE_STUB)
+            {
+                call->replaceAllUsesWith(llvm::ConstantInt::get(call->getType(), gpuBlockThreads));
+            }
+            else
+            {
+                auto stop = module.getOrInsertFunction("__tslang_gpu_cpu_only",
+                                                       llvm::FunctionType::get(llvm::Type::getVoidTy(context), {ptr}, false));
+                builder.CreateCall(stop, {builder.CreateGlobalString(what, ".gpu.cpu_only")});
+                if (!call->getType()->isVoidTy())
+                {
+                    call->replaceAllUsesWith(llvm::Constant::getNullValue(call->getType()));
+                }
+            }
+
+            call->eraseFromParent();
+        }
+
+        stub->eraseFromParent();
+    }
+}
+
 // `gpuBatch` begins with `__tslang_gpu_batch_begin()` (mlirGenGpuBatch); the runtime is given the collector's
 // allocator there, GC_malloc_uncollectable and GC_free, to keep its table of the arrays the GPU holds in, which the
 // collector scans: so those arrays stay alive until the batch ends (GpuRuntime.c). gpuBatch is -mm=gc only, so the
@@ -1666,6 +1936,7 @@ llvm::Error outlineGpuKernels(llvm::Module &module, const std::vector<std::strin
 
     if (stubs.empty())
     {
+        stopBlockBuiltinsOnCpu(module);
         return llvm::Error::success();
     }
 
@@ -1714,6 +1985,19 @@ llvm::Error outlineGpuKernels(llvm::Module &module, const std::vector<std::strin
     if (!prepared)
     {
         return prepared.takeError();
+    }
+
+    // the device module has them as they were; the program's own code stops at them
+    stopBlockBuiltinsOnCpu(module);
+
+    // gpuReduce's threads each add up a different number of indices, so they do not all reach a barrier
+    for (auto &kernelName : reduceKernelNames)
+    {
+        if (reachesBarrier((*prepared)->getFunction(kernelName)))
+        {
+            return makeError("gpuReduce cannot add up '" + kernelName +
+                             "': it waits at gpuBarrier, which every thread of a block has to reach (gpuLaunch it)");
+        }
     }
 
     // an array the kernel never writes is not copied back from the GPU (GpuRuntime.c's GPU_ARRAY_READ_ONLY)

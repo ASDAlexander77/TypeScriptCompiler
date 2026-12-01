@@ -82,6 +82,48 @@ functions a kernel calls are added to it.
 - `gpumath/generate.cmake` remakes the IR (`gpumath.ll`, which is checked in) with LLVM's clang after a change
   to the library.
 
+## Threads that work together: blocks, shared memory, barriers
+
+The GPU runs a kernel's threads in blocks of 256 (on every GPU here). The threads of a block can share a small,
+fast array and wait for each other, which a kernel uses to work on a tile of its data together: a block's sum, a
+tile of a matrix product, a stencil.
+
+- `gpuThreadIndex()`: the thread's place in its block, 0 to 255.
+- `gpuBlockIndex()`: the block's place among the blocks; the thread's `i` is `gpuBlockIndex() * 256 +
+  gpuThreadIndex()`.
+- `gpuBlockSize()`: 256.
+- `gpuShared<T>(n)`: an array of `n` numbers (`number`, `float`, `int`, ...) that the threads of a block share, one
+  for each block. `n` is a constant, of 48 KB at most. It starts with whatever was there: write before reading.
+  Each `gpuShared` in the source is an array of its own.
+- `gpuBarrier()`: each thread of the block waits there until all of them have reached it; what they wrote before
+  it (to the shared array or to the GPU's arrays) is seen by all of them after it, as CUDA's `__syncthreads`.
+
+```ts
+// each block adds up its 256 values: sums[block]
+@kernel
+function blockSums(i: int, a: number[], sums: number[], n: int) {
+    const tile = gpuShared<number>(256);
+    const t = gpuThreadIndex();
+    tile[t] = i < n ? a[i] : 0;
+    gpuBarrier();
+    for (let s = 128; s > 0; s = s >> 1) {
+        if (t < s) tile[t] = tile[t] + tile[t + s];
+        gpuBarrier();
+    }
+    if (t == 0) sums[gpuBlockIndex()] = tile[0];
+}
+```
+
+- A barrier has to be reached by every thread of the block, or the block waits for ever. So a kernel that calls
+  `gpuBarrier()` (or a function that does) runs on every thread of every block, the last block's threads past
+  `n` too: it checks `i < n` itself, as above, and pass it `n` to do that. Keep a barrier out of an `if` that
+  only some threads take.
+- `gpuReduce` does not take such a kernel (its threads do not all reach the barrier); `gpuLaunch` it.
+- Such a kernel is not for the CPU: there is no block there, and calling it stops the program (`gpuShared() is
+  for a kernel gpuLaunch runs on the GPU, and was called on the CPU`). `gpuBlockSize()` is 256 on the CPU too.
+- On the RTX 5080, `tslang/test/gpu/gpu_shared.ts` runs a block sum and a 16 x 16 tiled matrix product many
+  times; without the barrier between the halving steps, nearly every block's sum comes out wrong.
+
 ## Combining what the threads find: `Atomics`
 
 Threads that write the same element would overwrite each other. `Atomics.add(a, i, v)` and the rest, given a
@@ -269,10 +311,10 @@ far as their compiled code goes (the AMD code object's kernel table, the SPIR-V 
 been run on its GPU yet. The test suite compiles a kernel for every GPU there is a backend for, and checks the
 errors (`tslang/test/gpu`). Running ones, which need a GPU: `tslang/test/gpu/gpu_add_arrays.ts`,
 `gpu_saxpy_table.ts`, `gpu_add_ints.ts`, `gpu_math.ts`, `gpu_copy_back.ts`, `gpu_batch.ts`, `gpu_float.ts`,
-`gpu_atomics.ts`, `gpu_reduce.ts`, `gpu_batch_temporaries.ts`, `gpu_math_library.ts`.
+`gpu_atomics.ts`, `gpu_reduce.ts`, `gpu_batch_temporaries.ts`, `gpu_math_library.ts`, `gpu_shared.ts`.
 
 ## Not yet
 
 - `Math.min`, `Math.max` and `Math.hypot` inside a kernel (their arguments come as an array).
-- 2D and 3D launches, shared memory, barriers.
+- 2D and 3D launches; a block size other than 256.
 - Typed arrays (`Float32Array`) as arguments: `float[]` is the 32-bit array a kernel takes.

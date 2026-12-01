@@ -2,6 +2,8 @@
 
 #include "MLIRGenImpl.h"
 
+#include "llvm/Support/xxhash.h"
+
 namespace typescript
 {
 namespace mlirgen
@@ -2285,6 +2287,12 @@ namespace mlirgen
             return mlirGenGpuBatch(location, operands, genContext);
         }
 
+        if (functionName == "gpuThreadIndex" || functionName == "gpuBlockIndex" || functionName == "gpuBlockSize" ||
+            functionName == "gpuBarrier" || functionName == "gpuShared")
+        {
+            return mlirGenGpuBlockBuiltin(location, functionName, typeArguments, operands, genContext);
+        }
+
         // `print(x)` prints x as console.log does (`[ 1, 'a' ]`), not as String() makes it
         if (functionName == "print")
         {
@@ -2567,6 +2575,123 @@ namespace mlirgen
 
         builder.setInsertionPointAfter(tryOp);
         return mlir::success();
+    }
+
+    // What a kernel's threads share within their block (docs/gpu.md): gpuThreadIndex() (the thread's place in its
+    // block), gpuBlockIndex(), gpuBlockSize(), gpuBarrier() (every thread of the block waits there for the others) and
+    // gpuShared<T>(n) (an array of n in the block's shared memory, one per block). Each is a call of a declared stub,
+    // which tslang/gpu.cpp makes the GPU's own in a kernel and, in the program's CPU code, a stop: there is no block
+    // on the CPU. gpuShared's stub is `__tslang_gpu_shared|<place>|<element size>|<n>`: the place in the source, so
+    // that each gpuShared call is an array of its own, and a call the JIT's inliner copies is still one.
+    ValueOrLogicalResult MLIRGenImpl::mlirGenGpuBlockBuiltin(mlir::Location location, StringRef functionName,
+                                                             NodeArray<TypeNode> typeArguments,
+                                                             SmallVector<mlir::Value, 4> &operands,
+                                                             const GenContext &genContext)
+    {
+        auto stub = [&](StringRef name, mlir::Type result) {
+            auto funcOp = theModule.lookupSymbol<mlir_ts::FuncOp>(name);
+            if (!funcOp)
+            {
+                SmallVector<mlir::Type> results;
+                if (result)
+                {
+                    results.push_back(result);
+                }
+
+                auto funcType = mlir_ts::FunctionType::get(builder.getContext(), {}, results, false);
+                mlir::OpBuilder::InsertionGuard guard(builder);
+                builder.setInsertionPointToStart(theModule.getBody());
+                funcOp = mlir_ts::FuncOp::create(stripMetadata(location), name, funcType);
+                funcOp.setPrivate();
+                pushFunction(funcOp);
+            }
+
+            return funcOp;
+        };
+
+        if (functionName == "gpuShared")
+        {
+            if (compileOptions.tracksOwnership())
+            {
+                emitError(location, "gpuShared is supported under the default memory model (-mm=gc) only");
+                return mlir::failure();
+            }
+
+            const char *usage = "gpuShared<T>(n) takes the element type and a constant count: gpuShared<number>(256)";
+            if (typeArguments.size() != 1 || operands.size() != 1)
+            {
+                emitError(location, usage);
+                return mlir::failure();
+            }
+
+            auto elementType = getType(typeArguments.front(), genContext);
+            if (!elementType)
+            {
+                return mlir::failure();
+            }
+
+            int elementSize = 0;
+            if (isa<mlir_ts::NumberType>(elementType))
+                elementSize = 8;
+            else if (auto floatType = dyn_cast<mlir::FloatType>(elementType))
+                elementSize = floatType.getWidth() / 8;
+            else if (auto integerType = dyn_cast<mlir::IntegerType>(elementType))
+                elementSize = integerType.getWidth() / 8;
+            if (elementSize != 2 && elementSize != 4 && elementSize != 8)
+            {
+                emitError(location, "gpuShared's elements are numbers (number, float, int, ...), not '")
+                    << to_print(elementType) << "'";
+                return mlir::failure();
+            }
+
+            // the count: a constant, as the GPU's shared memory is laid out when the kernel is compiled
+            std::optional<int64_t> count;
+            mlir::Attribute countAttr;
+            if (auto constantOp = operands[0].getDefiningOp<mlir_ts::ConstantOp>())
+                countAttr = constantOp.getValue();
+            else if (auto literalType = dyn_cast<mlir_ts::LiteralType>(operands[0].getType()))
+                countAttr = literalType.getValue();
+            if (auto integerAttr = dyn_cast_or_null<mlir::IntegerAttr>(countAttr))
+                count = integerAttr.getValue().getSExtValue();
+            else if (auto floatAttr = dyn_cast_or_null<mlir::FloatAttr>(countAttr);
+                     floatAttr && floatAttr.getValueAsDouble() == (double)(int64_t)floatAttr.getValueAsDouble())
+                count = (int64_t)floatAttr.getValueAsDouble();
+            // 48 KB: a block's shared memory on NVIDIA's GPUs (without asking for more), and within AMD's and Intel's
+            if (!count || *count <= 0 || *count * elementSize > 48 * 1024)
+            {
+                emitError(location, usage) << ", of 48 KB at most";
+                return mlir::failure();
+            }
+
+            std::string place;
+            llvm::raw_string_ostream placeStream(place);
+            location.print(placeStream);
+            auto name = (llvm::Twine("__tslang_gpu_shared|") + llvm::utohexstr(llvm::xxh3_64bits(place)) + "|" +
+                         llvm::Twine(elementSize) + "|" + llvm::Twine(*count))
+                            .str();
+            auto callOp = builder.create<mlir_ts::CallOp>(location, stub(name, mlir_ts::ArrayType::get(elementType)),
+                                                          mlir::ValueRange{});
+            return V(callOp.getResult(0));
+        }
+
+        if (!operands.empty())
+        {
+            emitError(location) << functionName << "() takes no arguments";
+            return mlir::failure();
+        }
+
+        if (functionName == "gpuBarrier")
+        {
+            builder.create<mlir_ts::CallOp>(location, stub("__tslang_gpu_barrier", mlir::Type()), mlir::ValueRange{});
+            return mlir::success();
+        }
+
+        auto name = functionName == "gpuThreadIndex"  ? "__tslang_gpu_thread_index"
+                    : functionName == "gpuBlockIndex" ? "__tslang_gpu_block_index"
+                                                      : "__tslang_gpu_block_size";
+        auto callOp = builder.create<mlir_ts::CallOp>(location, stub(name, builder.getIntegerType(32, true)),
+                                                      mlir::ValueRange{});
+        return V(callOp.getResult(0));
     }
 
     // `Atomics.<op>(array, index, ...)` on a plain array (see mlirGen(CallExpression)): one sequentially consistent

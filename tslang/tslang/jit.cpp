@@ -106,6 +106,7 @@ extern "C" void __tslang_gpu_run(const void *images, int32_t imageCount, const c
                                  int32_t argc, const int32_t *kinds, const int64_t *argv);
 extern "C" void __tslang_gpu_batch_begin(void *(*alloc)(size_t), void (*release)(void *));
 extern "C" void __tslang_gpu_batch_end(void);
+extern "C" void __tslang_gpu_cpu_only(const char *what);
 
 using MlirRunnerInitFn = void (*)(llvm::StringMap<void *> &);
 using MlirRunnerDestroyFn = void (*)();
@@ -1301,6 +1302,8 @@ static std::unique_ptr<llvm::orc::LLJIT> createJit(llvm::orc::JITTargetMachineBu
             llvm::orc::ExecutorAddr::fromPtr(&__tslang_gpu_batch_begin), llvm::JITSymbolFlags::Exported};
         dynamicLibrarySymbols[interner("__tslang_gpu_batch_end")] = {
             llvm::orc::ExecutorAddr::fromPtr(&__tslang_gpu_batch_end), llvm::JITSymbolFlags::Exported};
+        dynamicLibrarySymbols[interner("__tslang_gpu_cpu_only")] = {
+            llvm::orc::ExecutorAddr::fromPtr(&__tslang_gpu_cpu_only), llvm::JITSymbolFlags::Exported};
         if (auto err = jit->getMainJITDylib().define(llvm::orc::absoluteSymbols(std::move(dynamicLibrarySymbols))))
         {
             llvm::WithColor::error(llvm::errs(), "tslang") << "failed to define the shared library loader, error: " << err << "\n";
