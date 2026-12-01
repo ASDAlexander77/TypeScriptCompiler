@@ -444,6 +444,15 @@ std::unique_ptr<mlir::MLIRContext> createMLIRContext()
     LLVMInitialize##T##AsmPrinter();                                                               \
     LLVMInitialize##T##AsmParser();
 
+#ifdef TSLANG_TARGET_AMDGPU
+// declared here: an LLVM whose llvm/Config/Targets.def predates the AMDGPU libraries added to it does not
+// declare them
+extern "C" void LLVMInitializeAMDGPUTargetInfo();
+extern "C" void LLVMInitializeAMDGPUTarget();
+extern "C" void LLVMInitializeAMDGPUTargetMC();
+extern "C" void LLVMInitializeAMDGPUAsmPrinter();
+#endif
+
 static void initializeTargets()
 {
 #ifdef TSLANG_TARGET_X86
@@ -464,6 +473,13 @@ static void initializeTargets()
     LLVMInitializeNVPTXTarget();
     LLVMInitializeNVPTXTargetMC();
     LLVMInitializeNVPTXAsmPrinter();
+#endif
+#ifdef TSLANG_TARGET_AMDGPU
+    // AMD GPU code objects (gpu.cpp); no AsmParser needed either
+    LLVMInitializeAMDGPUTargetInfo();
+    LLVMInitializeAMDGPUTarget();
+    LLVMInitializeAMDGPUTargetMC();
+    LLVMInitializeAMDGPUAsmPrinter();
 #endif
 }
 

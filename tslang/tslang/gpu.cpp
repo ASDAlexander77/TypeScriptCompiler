@@ -1,14 +1,22 @@
-// gpuLaunch (GPU prototype): the kernels a program launches, compiled to PTX and embedded in the program.
+// gpuLaunch (GPU prototype): the kernels a program launches, compiled for the GPU and embedded in the program.
 //
 // MLIRGen (mlirGenGpuLaunch) turns `gpuLaunch(kernel, n, ...args)` into a call of a declared stub
 // `__tslang_gpu_launch|<kernel>|<kinds>`; `@kernel` marks the kernel with the attribute "tslang.gpu_kernel".
 // Here, on the program's LLVM module before it is optimized:
-//   1. a copy of the module becomes the device module: per kernel a `ptx_kernel` entry
-//      `__gpu_<kernel>(i32 n, args...)` that runs `kernel(i, args...)` for the thread's i < n; everything else
-//      internal, so what the kernels do not reach is dropped; compiled for nvptx64 to PTX
-//   2. the PTX is a constant of the program, and each stub call a call of the runtime's
-//      __tslang_gpu_launch(ptx, entry, n, argc, kinds, args) (lib/TypeScriptAsyncRuntime/GpuRuntime.c)
+//   1. a copy of the module becomes the device module: per kernel an entry `__gpu_<kernel>(i32 n, args...)`
+//      that runs `kernel(i, args...)` for the thread's i < n; everything else internal, so what the kernels do
+//      not reach is dropped; compiled for the GPU
+//   2. the device code is a constant of the program, and each stub call a call of the runtime's launcher
+//      (lib/TypeScriptAsyncRuntime/GpuRuntime.c) with it: (code, entry, n, argc, kinds, args)
 // The kernel stays an ordinary function of the program as well, so `kernel(i, ...)` still runs on the CPU.
+//
+// Two GPUs, chosen by TSLANG_GPU_ARCH (sm_75 when it is not set):
+//   NVIDIA (sm_*):  nvptx64 -> PTX text, which the CUDA driver compiles for the GPU it runs on (PTX is forward
+//                   compatible, so sm_75 runs on Turing and newer); __tslang_cuda_launch
+//   AMD (gfx*):     amdgcn -> an object linked by ld.lld into a code object for exactly that GPU (gfx1100, ...);
+//                   __tslang_hip_launch. ld.lld is TSLANG_LLD, or found next to tslang, in the HIP SDK
+//                   (HIP_PATH) or on PATH.
+// TSLANG_GPU_DUMP writes the device code (the PTX, or the code object) to the file it names.
 //
 // The device code is what the kernel's own LLVM IR is: an array is its { data, length, capacity } header, which
 // the runtime copies to the GPU. A write past an array's end, which would grow it, traps on the GPU instead.
@@ -18,7 +26,9 @@
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/IR/DebugInfo.h"
 #include "llvm/IR/IRBuilder.h"
+#include "llvm/IR/InstIterator.h"
 #include "llvm/IR/Intrinsics.h"
+#include "llvm/IR/IntrinsicsAMDGPU.h"
 #include "llvm/IR/IntrinsicsNVPTX.h"
 #include "llvm/IR/LegacyPassManager.h"
 #include "llvm/IR/Module.h"
@@ -26,7 +36,12 @@
 #include "llvm/MC/TargetRegistry.h"
 #include "llvm/Passes/PassBuilder.h"
 #include "llvm/Support/Error.h"
+#include "llvm/Support/FileSystem.h"
+#include "llvm/Support/FileUtilities.h"
+#include "llvm/Support/MemoryBuffer.h"
+#include "llvm/Support/Path.h"
 #include "llvm/Support/Process.h"
+#include "llvm/Support/Program.h"
 #include "llvm/Support/raw_ostream.h"
 #include "llvm/Target/TargetMachine.h"
 #include "llvm/Target/TargetOptions.h"
@@ -50,6 +65,29 @@ struct LaunchStub
     llvm::SmallVector<int32_t> kinds;
 };
 
+// the GPU the kernels are compiled for
+struct GpuTarget
+{
+    bool amd;
+    std::string arch;
+
+    static GpuTarget fromEnvironment()
+    {
+        std::string arch = "sm_75";
+        if (auto fromEnv = llvm::sys::Process::GetEnv("TSLANG_GPU_ARCH"); fromEnv && !fromEnv->empty())
+        {
+            arch = *fromEnv;
+        }
+
+        return {llvm::StringRef(arch).starts_with("gfx"), arch};
+    }
+
+    const char *launcher() const
+    {
+        return amd ? "__tslang_hip_launch" : "__tslang_cuda_launch";
+    }
+};
+
 std::string entryName(llvm::StringRef kernelName)
 {
     // PTX names: letters, digits, _ and $ (a `.` in a tslang name is not one)
@@ -67,12 +105,177 @@ llvm::Error makeError(const llvm::Twine &message)
     return llvm::createStringError(llvm::inconvertibleErrorCode(), "gpuLaunch: " + message);
 }
 
-// the device module: the kernels and what they reach, compiled to PTX
-llvm::Expected<std::string> compileKernels(llvm::Module &hostModule, const std::set<std::string> &kernelNames)
+// the thread's index, i = block index * block size + thread index in the block
+llvm::Value *threadIndex(llvm::IRBuilder<> &builder, const GpuTarget &target)
+{
+    if (!target.amd)
+    {
+        auto tid = builder.CreateIntrinsic(llvm::Intrinsic::nvvm_read_ptx_sreg_tid_x, {});
+        auto ctaid = builder.CreateIntrinsic(llvm::Intrinsic::nvvm_read_ptx_sreg_ctaid_x, {});
+        auto ntid = builder.CreateIntrinsic(llvm::Intrinsic::nvvm_read_ptx_sreg_ntid_x, {});
+        return builder.CreateAdd(builder.CreateMul(ctaid, ntid), tid, "i");
+    }
+
+    // the block size is the dispatch packet's workgroup_size_x (a u16 at byte 4 of hsa_kernel_dispatch_packet_t)
+    auto workitem = builder.CreateIntrinsic(llvm::Intrinsic::amdgcn_workitem_id_x, {});
+    auto workgroup = builder.CreateIntrinsic(llvm::Intrinsic::amdgcn_workgroup_id_x, {});
+    auto packet = builder.CreateIntrinsic(llvm::Intrinsic::amdgcn_dispatch_ptr, {});
+    auto sizeAddress = builder.CreateConstInBoundsGEP1_64(builder.getInt8Ty(), packet, 4);
+    auto size = builder.CreateZExt(builder.CreateAlignedLoad(builder.getInt16Ty(), sizeAddress, llvm::Align(4)),
+                                   builder.getInt32Ty());
+    return builder.CreateAdd(builder.CreateMul(workgroup, size), workitem, "i");
+}
+
+// AMD keeps its stack in address space 5 and its globals in 1, where the host's IR has them in 0 (generic): each
+// moves there, and its uses read it through a cast to generic
+void moveToAmdAddressSpaces(llvm::Module &device)
+{
+    const unsigned globalSpace = 1;
+    const unsigned privateSpace = 5;
+
+    for (auto &global : llvm::make_early_inc_range(device.globals()))
+    {
+        if (global.getAddressSpace() != 0)
+        {
+            continue;
+        }
+
+        auto moved = new llvm::GlobalVariable(device, global.getValueType(), global.isConstant(), global.getLinkage(),
+                                              global.hasInitializer() ? global.getInitializer() : nullptr, "",
+                                              nullptr, llvm::GlobalValue::NotThreadLocal, globalSpace);
+        moved->takeName(&global);
+        moved->setAlignment(global.getAlign());
+        global.replaceAllUsesWith(llvm::ConstantExpr::getAddrSpaceCast(moved, global.getType()));
+        global.eraseFromParent();
+    }
+
+    llvm::SmallVector<llvm::AllocaInst *> allocas;
+    for (auto &function : device)
+    {
+        for (auto &inst : llvm::instructions(function))
+        {
+            if (auto alloca = llvm::dyn_cast<llvm::AllocaInst>(&inst); alloca && alloca->getAddressSpace() != privateSpace)
+            {
+                allocas.push_back(alloca);
+            }
+        }
+    }
+
+    for (auto alloca : allocas)
+    {
+        llvm::IRBuilder<> builder(alloca);
+        auto moved = builder.CreateAlloca(alloca->getAllocatedType(), privateSpace, alloca->getArraySize());
+        moved->setAlignment(alloca->getAlign());
+        moved->takeName(alloca);
+        alloca->replaceAllUsesWith(builder.CreateAddrSpaceCast(moved, alloca->getType()));
+        alloca->eraseFromParent();
+    }
+}
+
+// ld.lld, which links AMD's object into a loadable code object
+std::optional<std::string> findLld()
+{
+    if (auto fromEnv = llvm::sys::Process::GetEnv("TSLANG_LLD"); fromEnv && !fromEnv->empty())
+    {
+        return *fromEnv;
+    }
+
+    llvm::SmallVector<std::string> dirs;
+    auto self = llvm::sys::fs::getMainExecutable(nullptr, nullptr);
+    if (!self.empty())
+    {
+        dirs.push_back(llvm::sys::path::parent_path(self).str());
+    }
+
+    if (auto hip = llvm::sys::Process::GetEnv("HIP_PATH"); hip && !hip->empty())
+    {
+        llvm::SmallString<256> bin(*hip);
+        llvm::sys::path::append(bin, "bin");
+        dirs.push_back(bin.str().str());
+    }
+
+    llvm::SmallVector<llvm::StringRef> dirRefs(dirs.begin(), dirs.end());
+    if (auto found = llvm::sys::findProgramByName("ld.lld", dirRefs))
+    {
+        return *found;
+    }
+
+    if (auto found = llvm::sys::findProgramByName("ld.lld"))
+    {
+        return *found;
+    }
+
+    return std::nullopt;
+}
+
+llvm::Expected<std::string> linkCodeObject(llvm::StringRef object)
+{
+    auto lld = findLld();
+    if (!lld)
+    {
+        return makeError("AMD GPU code needs ld.lld: set TSLANG_LLD, or put it next to tslang or on PATH "
+                         "(the HIP SDK has one)");
+    }
+
+    llvm::SmallString<128> objectPath;
+    llvm::SmallString<128> codeObjectPath;
+    if (auto ec = llvm::sys::fs::createTemporaryFile("tslang-gpu", "o", objectPath))
+    {
+        return makeError("cannot create a temporary file: " + ec.message());
+    }
+
+    llvm::FileRemover removeObject(objectPath);
+    if (auto ec = llvm::sys::fs::createTemporaryFile("tslang-gpu", "hsaco", codeObjectPath))
+    {
+        return makeError("cannot create a temporary file: " + ec.message());
+    }
+
+    llvm::FileRemover removeCodeObject(codeObjectPath);
+    {
+        std::error_code ec;
+        llvm::raw_fd_ostream out(objectPath, ec, llvm::sys::fs::OF_None);
+        if (ec)
+        {
+            return makeError("cannot write " + objectPath + ": " + ec.message());
+        }
+
+        out << object;
+    }
+
+    llvm::SmallVector<llvm::StringRef> args{*lld, "-shared", "--no-undefined", "-o", codeObjectPath, objectPath};
+    std::string message;
+    if (auto rc = llvm::sys::ExecuteAndWait(*lld, args, std::nullopt, {}, 0, 0, &message); rc != 0)
+    {
+        return makeError("ld.lld (" + *lld + ") could not link the AMD code object" +
+                         (message.empty() ? "" : ": " + message));
+    }
+
+    auto codeObject = llvm::MemoryBuffer::getFile(codeObjectPath);
+    if (!codeObject)
+    {
+        return makeError("cannot read " + codeObjectPath + ": " + codeObject.getError().message());
+    }
+
+    return (*codeObject)->getBuffer().str();
+}
+
+// the device module: the kernels and what they reach, compiled for the GPU
+llvm::Expected<std::string> compileKernels(llvm::Module &hostModule, const std::set<std::string> &kernelNames,
+                                           const GpuTarget &target)
 {
 #ifndef TSLANG_TARGET_NVPTX
-    return makeError("this tslang is built without LLVM's NVPTX backend");
-#else
+    if (!target.amd)
+    {
+        return makeError("this tslang is built without LLVM's NVPTX backend (NVIDIA GPUs)");
+    }
+#endif
+#ifndef TSLANG_TARGET_AMDGPU
+    if (target.amd)
+    {
+        return makeError("this tslang is built without LLVM's AMDGPU backend (AMD GPUs)");
+    }
+#endif
+
     auto device = llvm::CloneModule(hostModule);
 
     // nothing of the host's: its constructors, what it keeps alive, its debug info, its comdats
@@ -90,16 +293,13 @@ llvm::Expected<std::string> compileKernels(llvm::Module &hostModule, const std::
     llvm::SmallVector<llvm::CallInst *> growCalls;
     for (auto &function : *device)
     {
-        for (auto &block : function)
+        for (auto &inst : llvm::instructions(function))
         {
-            for (auto &inst : block)
+            if (auto call = llvm::dyn_cast<llvm::CallInst>(&inst))
             {
-                if (auto call = llvm::dyn_cast<llvm::CallInst>(&inst))
+                if (auto callee = call->getCalledFunction(); callee && callee->getName().starts_with(".array_grow."))
                 {
-                    if (auto callee = call->getCalledFunction(); callee && callee->getName().starts_with(".array_grow."))
-                    {
-                        growCalls.push_back(call);
-                    }
+                    growCalls.push_back(call);
                 }
             }
         }
@@ -112,7 +312,7 @@ llvm::Expected<std::string> compileKernels(llvm::Module &hostModule, const std::
         call->eraseFromParent();
     }
 
-    // per kernel, its entry: i = blockIdx.x * blockDim.x + threadIdx.x; if (i < n) kernel(i, args...)
+    // per kernel, its entry: if (i < n) kernel(i, args...)
     auto &context = device->getContext();
     auto i32 = llvm::Type::getInt32Ty(context);
     std::set<std::string> entries;
@@ -133,17 +333,24 @@ llvm::Expected<std::string> compileKernels(llvm::Module &hostModule, const std::
         auto entryType = llvm::FunctionType::get(llvm::Type::getVoidTy(context), params, false);
         auto name = entryName(kernelName);
         auto entry = llvm::Function::Create(entryType, llvm::GlobalValue::ExternalLinkage, name, *device);
-        entry->setCallingConv(llvm::CallingConv::PTX_Kernel);
+        if (target.amd)
+        {
+            entry->setCallingConv(llvm::CallingConv::AMDGPU_KERNEL);
+            // the runtime launches blocks of 256
+            entry->addFnAttr("amdgpu-flat-work-group-size", "1,256");
+        }
+        else
+        {
+            entry->setCallingConv(llvm::CallingConv::PTX_Kernel);
+        }
+
         entries.insert(name);
 
         auto entryBlock = llvm::BasicBlock::Create(context, "entry", entry);
         auto runBlock = llvm::BasicBlock::Create(context, "run", entry);
         auto doneBlock = llvm::BasicBlock::Create(context, "done", entry);
         llvm::IRBuilder<> builder(entryBlock);
-        auto tid = builder.CreateIntrinsic(llvm::Intrinsic::nvvm_read_ptx_sreg_tid_x, {});
-        auto ctaid = builder.CreateIntrinsic(llvm::Intrinsic::nvvm_read_ptx_sreg_ctaid_x, {});
-        auto ntid = builder.CreateIntrinsic(llvm::Intrinsic::nvvm_read_ptx_sreg_ntid_x, {});
-        auto index = builder.CreateAdd(builder.CreateMul(ctaid, ntid), tid, "i");
+        auto index = threadIndex(builder, target);
         builder.CreateCondBr(builder.CreateICmpSLT(index, entry->getArg(0)), runBlock, doneBlock);
 
         builder.SetInsertPoint(runBlock);
@@ -226,29 +433,42 @@ llvm::Expected<std::string> compileKernels(llvm::Module &hostModule, const std::
         {
             return makeError("a kernel reads '" + global.getName() + "', which is not on the GPU");
         }
+
+        // a variable of the program is set when it runs (its initializer is the startup code's, which the GPU
+        // does not run): on the GPU it would stay as it was compiled, and reading it as the program sees it
+        // would be wrong, silently. Only constants (literal text, tables) go to the GPU.
+        if (!global.isConstant() && !global.use_empty())
+        {
+            return makeError("a kernel reads the program's variable '" + global.getName() +
+                             "', which the GPU does not share: pass it to the kernel as an argument");
+        }
     }
 
-    // nvptx64: PTX the driver compiles for the GPU it runs on. sm_75 by default (Turing and newer, PTX is
-    // forward compatible); TSLANG_GPU_ARCH chooses another.
-    llvm::Triple triple("nvptx64-nvidia-cuda");
+    llvm::Triple triple(target.amd ? "amdgcn-amd-amdhsa" : "nvptx64-nvidia-cuda");
     std::string error;
-    auto target = llvm::TargetRegistry::lookupTarget(triple, error);
-    if (!target)
+    auto llvmTarget = llvm::TargetRegistry::lookupTarget(triple, error);
+    if (!llvmTarget)
     {
         return makeError(error);
     }
 
-    std::string arch = "sm_75";
-    if (auto fromEnv = llvm::sys::Process::GetEnv("TSLANG_GPU_ARCH"))
+    llvm::TargetOptions options;
+    std::unique_ptr<llvm::TargetMachine> machine(llvmTarget->createTargetMachine(
+        triple, target.arch, "", options, target.amd ? llvm::Reloc::PIC_ : llvm::Reloc::Static, std::nullopt,
+        llvm::CodeGenOptLevel::Aggressive));
+    if (!machine)
     {
-        arch = *fromEnv;
+        return makeError("no " + triple.str() + " target machine for '" + target.arch + "'");
     }
 
-    llvm::TargetOptions options;
-    std::unique_ptr<llvm::TargetMachine> machine(target->createTargetMachine(
-        triple, arch, "", options, llvm::Reloc::Static, std::nullopt, llvm::CodeGenOptLevel::Aggressive));
     device->setTargetTriple(triple);
     device->setDataLayout(machine->createDataLayout());
+    if (target.amd)
+    {
+        moveToAmdAddressSpaces(*device);
+        // code object v5 (ROCm 5.0 and newer load it), not LLVM's newer default v6, which older ROCm refuses
+        device->addModuleFlag(llvm::Module::Error, "amdhsa_code_object_version", 500);
+    }
 
     std::string verifyErrors;
     llvm::raw_string_ostream verifyStream(verifyErrors);
@@ -272,28 +492,46 @@ llvm::Expected<std::string> compileKernels(llvm::Module &hostModule, const std::
         passBuilder.buildPerModuleDefaultPipeline(llvm::OptimizationLevel::O3).run(*device, mam);
     }
 
-    llvm::SmallString<0> ptx;
-    llvm::raw_svector_ostream ptxStream(ptx);
+    // NVIDIA: PTX text; AMD: an object, linked into a code object below
+    llvm::SmallString<0> emitted;
+    llvm::raw_svector_ostream emittedStream(emitted);
     llvm::legacy::PassManager codegen;
-    if (machine->addPassesToEmitFile(codegen, ptxStream, nullptr, llvm::CodeGenFileType::AssemblyFile))
+    if (machine->addPassesToEmitFile(codegen, emittedStream, nullptr,
+                                     target.amd ? llvm::CodeGenFileType::ObjectFile
+                                                : llvm::CodeGenFileType::AssemblyFile))
     {
-        return makeError("the NVPTX backend cannot emit PTX");
+        return makeError("the " + triple.str() + " backend cannot emit code");
     }
 
     codegen.run(*device);
 
-    if (auto dumpTo = llvm::sys::Process::GetEnv("TSLANG_GPU_DUMP_PTX"))
+    std::string code;
+    if (target.amd)
+    {
+        auto codeObject = linkCodeObject(emitted);
+        if (!codeObject)
+        {
+            return codeObject.takeError();
+        }
+
+        code = std::move(*codeObject);
+    }
+    else
+    {
+        code = emitted.str().str();
+    }
+
+    if (auto dumpTo = llvm::sys::Process::GetEnv("TSLANG_GPU_DUMP"); dumpTo && !dumpTo->empty())
     {
         std::error_code ec;
-        llvm::raw_fd_ostream out(*dumpTo, ec);
+        llvm::raw_fd_ostream out(*dumpTo, ec, llvm::sys::fs::OF_None);
         if (!ec)
         {
-            out << ptx;
+            out << code;
         }
     }
 
-    return std::string(ptx.str());
-#endif
+    return code;
 }
 
 } // namespace
@@ -349,23 +587,26 @@ llvm::Error outlineGpuKernels(llvm::Module &module)
         kernelNames.insert(stub.kernelName);
     }
 
-    auto ptx = compileKernels(module, kernelNames);
-    if (!ptx)
+    auto target = GpuTarget::fromEnvironment();
+    auto code = compileKernels(module, kernelNames, target);
+    if (!code)
     {
-        return ptx.takeError();
+        return code.takeError();
     }
 
-    // the host: the PTX, and the launches
+    // the host: the device code, and the launches
     auto &context = module.getContext();
     auto i32 = llvm::Type::getInt32Ty(context);
     auto i64 = llvm::Type::getInt64Ty(context);
     auto ptr = llvm::PointerType::getUnqual(context);
     auto launchType = llvm::FunctionType::get(llvm::Type::getVoidTy(context), {ptr, ptr, i32, i32, ptr, ptr}, false);
-    auto launch = module.getOrInsertFunction("__tslang_gpu_launch", launchType);
+    auto launch = module.getOrInsertFunction(target.launcher(), launchType);
 
-    auto ptxConstant = llvm::ConstantDataArray::getString(context, *ptx, true);
-    auto ptxGlobal = new llvm::GlobalVariable(module, ptxConstant->getType(), true, llvm::GlobalValue::PrivateLinkage,
-                                              ptxConstant, ".gpu.ptx");
+    auto codeConstant = llvm::ConstantDataArray::getString(context, *code, true);
+    auto codeGlobal = new llvm::GlobalVariable(module, codeConstant->getType(), true, llvm::GlobalValue::PrivateLinkage,
+                                               codeConstant, ".gpu.code");
+    // a code object is an ELF image the loader reads in place
+    codeGlobal->setAlignment(llvm::Align(16));
 
     for (auto &stub : stubs)
     {
@@ -411,7 +652,8 @@ llvm::Error outlineGpuKernels(llvm::Module &module)
             }
 
             auto count = builder.CreateSExtOrTrunc(call->getArgOperand(0), i32);
-            builder.CreateCall(launch, {ptxGlobal, entryGlobal, count, llvm::ConstantInt::get(i32, argc), kindsGlobal, argv});
+            builder.CreateCall(launch,
+                               {codeGlobal, entryGlobal, count, llvm::ConstantInt::get(i32, argc), kindsGlobal, argv});
             call->eraseFromParent();
         }
 

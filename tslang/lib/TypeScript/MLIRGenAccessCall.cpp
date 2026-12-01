@@ -2314,7 +2314,7 @@ namespace mlirgen
     // `gpuLaunch(kernel, n, ...args)` (GPU prototype): runs `kernel(i, ...args)` for i in [0, n) on the GPU. The
     // kernel is a `@kernel` function whose first parameter is the thread's index. The call here is to a
     // declared stub, `__tslang_gpu_launch|<kernel>|<kinds>`, which tslang/gpu.cpp (at the LLVM level) turns into
-    // a call of the runtime's __tslang_gpu_launch, after it compiled the kernel to PTX. The kinds, one per
+    // a call of the runtime's launcher, after it compiled the kernel for the GPU (PTX, or an AMD code object). The kinds, one per
     // argument, are what the runtime needs to know to copy it: an array's element size, or 0 (i32), -1 (f64),
     // -2 (i64) for a scalar.
     ValueOrLogicalResult MLIRGenImpl::mlirGenGpuLaunch(mlir::Location location, SmallVector<mlir::Value, 4> &operands,
