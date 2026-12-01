@@ -1,7 +1,7 @@
 // gpuLaunch (GPU prototype): c = a + b on the GPU, checked against the same kernel run on the CPU.
 // Needs a GPU and its driver, so it is not part of the test suite.
 //
-//   NVIDIA:  tslang --emit=exe gpu_add_arrays.ts -o gpu_add_arrays.exe
+//   NVIDIA:  tslang --emit=exe gpu_add_arrays.ts -o gpu_add_arrays.exe   (or tslang --emit=jit gpu_add_arrays.ts)
 //   AMD:     set TSLANG_GPU_ARCH=gfx1100 (the GPU's own gfx name) and make ld.lld reachable (TSLANG_LLD,
 //            next to tslang, the HIP SDK's bin, or PATH), then the same command; it runs through HIP
 

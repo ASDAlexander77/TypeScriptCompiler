@@ -2313,7 +2313,7 @@ namespace mlirgen
 
     // `gpuLaunch(kernel, n, ...args)` (GPU prototype): runs `kernel(i, ...args)` for i in [0, n) on the GPU. The
     // kernel is a `@kernel` function whose first parameter is the thread's index. The call here is to a
-    // declared stub, `__tslang_gpu_launch|<kernel>|<kinds>`, which tslang/gpu.cpp (at the LLVM level) turns into
+    // declared stub, `__tslang_gpu_launch|<kernel>|<kinds>(kernel, n, args...)`, which tslang/gpu.cpp (at the LLVM level) turns into
     // a call of the runtime's launcher, after it compiled the kernel for the GPU (PTX, or an AMD code object). The kinds, one per
     // argument, are what the runtime needs to know to copy it: an array's element size, or 0 (i32), -1 (f64),
     // -2 (i64) for a scalar.
@@ -2376,7 +2376,9 @@ namespace mlirgen
         };
 
         std::string kinds;
-        SmallVector<mlir::Value> callOperands;
+        // the kernel itself first: it keeps the kernel in the module (under the JIT a program's functions are
+        // private, and one inlined into its callers would otherwise be dropped), and it is how gpu.cpp finds it
+        SmallVector<mlir::Value> callOperands{operands[0]};
         auto count = cast(location, inputs[0], operands[1], genContext);
         EXIT_IF_FAILED_OR_NO_VALUE(count)
         callOperands.push_back(V(count));
@@ -2416,7 +2418,8 @@ namespace mlirgen
         auto stubOp = theModule.lookupSymbol<mlir_ts::FuncOp>(stubName);
         if (!stubOp)
         {
-            SmallVector<mlir::Type> stubInputs(inputs.begin(), inputs.end());
+            SmallVector<mlir::Type> stubInputs{kernelType};
+            stubInputs.append(inputs.begin(), inputs.end());
             auto stubType = mlir_ts::FunctionType::get(builder.getContext(), stubInputs, {}, false);
             mlir::OpBuilder::InsertionGuard guard(builder);
             builder.setInsertionPointToStart(theModule.getBody());

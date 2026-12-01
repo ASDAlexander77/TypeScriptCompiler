@@ -93,7 +93,9 @@ add_llvm_executable(tslang
     defaultlib.cpp
     borrowfacts.cpp
     project.cpp
-    gpu.cpp)
+    gpu.cpp
+    # gpuLaunch's launchers, for the JIT (jit.cpp): an executable links them from TypeScriptAsyncRuntime
+    ../lib/TypeScriptAsyncRuntime/GpuRuntime.c)
 
 llvm_update_compile_flags(tslang)
 target_link_libraries(tslang PRIVATE ${LIBS})

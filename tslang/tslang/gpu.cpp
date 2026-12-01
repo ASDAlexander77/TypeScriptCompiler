@@ -9,6 +9,8 @@
 //   2. the device code is a constant of the program, and each stub call a call of the runtime's launcher
 //      (lib/TypeScriptAsyncRuntime/GpuRuntime.c) with it: (code, entry, n, argc, kinds, args)
 // The kernel stays an ordinary function of the program as well, so `kernel(i, ...)` still runs on the CPU.
+// The same happens for --emit=jit (getTransformer runs here first for every path); there the launchers are
+// tslang's own copies (jit.cpp), and the JIT cache keys its objects on TSLANG_GPU_ARCH.
 //
 // Two GPUs, chosen by TSLANG_GPU_ARCH (sm_75 when it is not set):
 //   NVIDIA (sm_*):  nvptx64 -> PTX text, which the CUDA driver compiles for the GPU it runs on (PTX is forward
@@ -591,7 +593,23 @@ llvm::Error outlineGpuKernels(llvm::Module &module)
             stub.kinds.push_back(value);
         }
 
-        auto kernel = module.getFunction(kernelName);
+        // the kernel is the launch's first argument (by name it may not be there: the JIT's private functions
+        // are inlined and dropped unless something refers to them)
+        llvm::Function *kernel = nullptr;
+        for (auto user : function.users())
+        {
+            if (auto call = llvm::dyn_cast<llvm::CallBase>(user); call && call->arg_size() > 0)
+            {
+                kernel = llvm::dyn_cast<llvm::Function>(call->getArgOperand(0)->stripPointerCasts());
+                break;
+            }
+        }
+
+        if (function.use_empty())
+        {
+            continue;
+        }
+
         if (!kernel || kernel->isDeclaration())
         {
             return makeError("'" + kernelName + "' is not a function of this program");
@@ -602,6 +620,7 @@ llvm::Error outlineGpuKernels(llvm::Module &module)
             return makeError("'" + kernelName + "' is not a @kernel function");
         }
 
+        stub.kernelName = kernel->getName().str();
         stubs.push_back(std::move(stub));
     }
 
@@ -650,7 +669,8 @@ llvm::Error outlineGpuKernels(llvm::Module &module)
         for (auto user : llvm::make_early_inc_range(stub.stub->users()))
         {
             auto call = llvm::dyn_cast<llvm::CallBase>(user);
-            if (!call || call->getCalledOperand() != stub.stub || call->arg_size() != argc + 1)
+            // (kernel, n, args...)
+            if (!call || call->getCalledOperand() != stub.stub || call->arg_size() != argc + 2)
             {
                 return makeError("the launch of '" + stub.kernelName + "' is not a direct call");
             }
@@ -664,7 +684,7 @@ llvm::Error outlineGpuKernels(llvm::Module &module)
             llvm::IRBuilder<> builder(call);
             for (size_t k = 0; k < argc; k++)
             {
-                auto arg = call->getArgOperand(k + 1);
+                auto arg = call->getArgOperand(k + 2);
                 llvm::Value *slot;
                 if (arg->getType()->isPointerTy())
                     slot = builder.CreatePtrToInt(arg, i64);
@@ -680,7 +700,7 @@ llvm::Error outlineGpuKernels(llvm::Module &module)
                 builder.CreateStore(slot, builder.CreateConstInBoundsGEP2_32(argvType, argv, 0, k));
             }
 
-            auto count = builder.CreateSExtOrTrunc(call->getArgOperand(0), i32);
+            auto count = builder.CreateSExtOrTrunc(call->getArgOperand(1), i32);
             builder.CreateCall(launch,
                                {codeGlobal, entryGlobal, count, llvm::ConstantInt::get(i32, argc), kindsGlobal, argv});
             call->eraseFromParent();
