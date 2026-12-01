@@ -151,6 +151,13 @@ const needHalf = () => {
 const halfBits = (x) => { needHalf(); halfSlot[0] = x; return halfSlotBits[0]; };
 const halfValue = (h) => { needHalf(); halfSlotBits[0] = h & 0xffff; return halfSlot[0]; };
 
+// C's fmax (max) and fmin: the number when the other is a NaN, and -0 below +0
+const cMinMax = (x, y, max) => {
+    if (Number.isNaN(x)) return y;
+    if (Number.isNaN(y)) return x;
+    return max ? Math.max(x, y) : Math.min(x, y);
+};
+
 export function createHost(options = {})
 {
     const args = options.args ?? ["program.wasm"];
@@ -1147,7 +1154,11 @@ export function createHost(options = {})
         __truncsfhf2: (x) => halfBits(x),
         __extendhfsf2: (h) => halfValue(h),
         __extendhfdf2: (h) => halfValue(h),
-        fmin: Math.min, fmax: Math.max,
+        // C's fmin and fmax (LLVM's minnum and maxnum, which wasm's own f32.min/f64.min are not, so LLVM calls these
+        // for them: a float Atomics.max on an array, say): a NaN is ignored where the other operand is a number, and
+        // -0 is below +0. Math.min and Math.max give NaN for a NaN
+        fmin: (x, y) => cMinMax(x, y, false), fmax: (x, y) => cMinMax(x, y, true),
+        fminf: (x, y) => cMinMax(x, y, false), fmaxf: (x, y) => cMinMax(x, y, true),
         abs: (x) => (x < 0 ? -x | 0 : x),
         labs: (x) => (typeof x === "bigint" ? (x < 0n ? -x : x) : (x < 0 ? -x | 0 : x)),
         llabs: (x) => (x < 0n ? -x : x),

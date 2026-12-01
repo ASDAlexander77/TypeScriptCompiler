@@ -41,6 +41,9 @@ set(LLVM_LINK_COMPONENTS
     nativecodegen
     native
     OrcJIT
+    # the GPU's Math library, read as IR and linked into kernels (gpu.cpp)
+    AsmParser
+    Linker
     )
 
 get_property(dialect_libs GLOBAL PROPERTY MLIR_DIALECT_LIBS)
@@ -103,6 +106,20 @@ add_llvm_executable(tslang
     ../lib/TypeScriptAsyncRuntime/GpuRuntime.c)
 
 llvm_update_compile_flags(tslang)
+
+# the GPU's Math library (gpumath/: fdlibm, compiled to IR by gpumath/generate.cmake), carried in tslang as bytes,
+# which gpu.cpp links into a kernel that calls Math.sin and the like
+set(TSLANG_GPUMATH_IR "${CMAKE_CURRENT_SOURCE_DIR}/gpumath/gpumath.ll")
+set(TSLANG_GPUMATH_INC "${CMAKE_CURRENT_BINARY_DIR}/gpumath_ir.inc")
+add_custom_command(OUTPUT "${TSLANG_GPUMATH_INC}"
+                   COMMAND ${CMAKE_COMMAND} -DIN=${TSLANG_GPUMATH_IR} -DOUT=${TSLANG_GPUMATH_INC}
+                           -P "${CMAKE_CURRENT_SOURCE_DIR}/gpumath/embed.cmake"
+                   DEPENDS "${TSLANG_GPUMATH_IR}" "${CMAKE_CURRENT_SOURCE_DIR}/gpumath/embed.cmake"
+                   COMMENT "Embedding the GPU math library")
+add_custom_target(tslang-gpumath DEPENDS "${TSLANG_GPUMATH_INC}")
+add_dependencies(tslang tslang-gpumath)
+set_source_files_properties(gpu.cpp PROPERTIES OBJECT_DEPENDS "${TSLANG_GPUMATH_INC}")
+target_include_directories(tslang PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 target_link_libraries(tslang PRIVATE ${LIBS})
 if (WIN32)
     # mimalloc, which the JIT gives the program it runs as its heap (jit.cpp)

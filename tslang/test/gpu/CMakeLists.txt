@@ -27,6 +27,18 @@ if ("NVPTX" IN_LIST LLVM_TARGETS_TO_BUILD)
     set_tests_properties(test-gpu-compile-float PROPERTIES PASS_REGULAR_EXPRESSION "\\.param \\.f32 __gpu_k_param_2"
                                                            FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}|\\.f64"
                                                            TIMEOUT 120)
+    # the Math library's float functions in a float kernel: no 64-bit floats
+    add_test(NAME test-gpu-compile-math-float
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib --gpu-arch=sm_75 "${gpu_compile_dir}/math_float.ts" -o -)
+    set_tests_properties(test-gpu-compile-math-float PROPERTIES PASS_REGULAR_EXPRESSION "\\.entry __gpu_k\\("
+                                                                FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}|\\.f64"
+                                                                TIMEOUT 120)
+    # gpuReduce of a number and of an int, and a kernel gpuLaunch and gpuReduce both run: an entry for each
+    add_test(NAME test-gpu-compile-reduce-both
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib --gpu-arch=sm_75 "${gpu_compile_dir}/reduce_both.ts" -o -)
+    set_tests_properties(test-gpu-compile-reduce-both PROPERTIES
+                         PASS_REGULAR_EXPRESSION "\\.entry __gpu_counts\\(.*\\.entry __gpu_reduce_counts\\(|\\.entry __gpu_reduce_counts\\(.*\\.entry __gpu_counts\\("
+                         FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}" TIMEOUT 120)
 endif()
 
 # Intel: the SPIR-V image is in the table; and, where spirv-val is found (the Vulkan SDK has it), it is valid
@@ -43,6 +55,13 @@ if ("SPIRV" IN_LIST LLVM_TARGETS_TO_BUILD)
                  COMMAND "${TSLANG_SPIRV_VAL}" --target-env opencl2.2 "${CMAKE_CURRENT_BINARY_DIR}/kernel.intel")
         set_tests_properties(test-gpu-spirv-val PROPERTIES FIXTURES_REQUIRED gpu-intel-spirv TIMEOUT 60)
     endif()
+    # an atomic on 16-bit integers has no SPIR-V form every Intel GPU takes (LLVM's backend would stop the
+    # compiler): refused for intel, by name
+    add_test(NAME test-gpu-error-atomics16-intel
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib --gpu-arch=intel "${gpu_compile_dir}/atomics16.ts" -o -)
+    set_tests_properties(test-gpu-error-atomics16-intel PROPERTIES
+                         PASS_REGULAR_EXPRESSION "'k' has an atomic on 16-bit integers, which Intel's GPUs do not all have"
+                         FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed|LLVM ERROR" TIMEOUT 120)
 endif()
 
 # AMD: needs an ld.lld that runs (the Linux package's needs libxml2.so.2, which not every system has), for a GPU's
@@ -107,21 +126,106 @@ if (gpu_any_backend)
     if (TSLANG_GPU_LLD AND gpu_lld_result EQUAL 0)
         set_tests_properties(test-gpu-compile-math PROPERTIES ENVIRONMENT "TSLANG_LLD=${TSLANG_GPU_LLD}")
     endif()
-    add_test(NAME test-gpu-error-math-sin
-             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/math_sin.ts" -o -)
-    set_tests_properties(test-gpu-error-math-sin PROPERTIES
-                         PASS_REGULAR_EXPRESSION "a kernel calls 'Math\\.sin' \\(from 'k'\\), which does not run on the GPU"
+    add_test(NAME test-gpu-error-math-random
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/math_random.ts" -o -)
+    set_tests_properties(test-gpu-error-math-random PROPERTIES
+                         PASS_REGULAR_EXPRESSION "a kernel calls 'Math\\.random' \\(from 'k'\\), which does not run on the GPU"
                          FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed" TIMEOUT 120)
 
-    # gpuBatch brackets its function with the runtime's begin and end: two ends, the way out and the unwind edge
+    # the GPU's Math library (tslang/gpumath): every function of it, linked into a kernel, compiles for every GPU;
+    # and Intel's SPIR-V of it is valid
+    add_test(NAME test-gpu-compile-math-library
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/math_library.ts" -o -)
+    set_tests_properties(test-gpu-compile-math-library PROPERTIES PASS_REGULAR_EXPRESSION "call void @__tslang_gpu_run"
+                                                                  FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}|LLVM ERROR"
+                                                                  TIMEOUT 300)
+    set(gpu_math_environment "")
+    if (TSLANG_GPU_LLD AND gpu_lld_result EQUAL 0)
+        list(APPEND gpu_math_environment "TSLANG_LLD=${TSLANG_GPU_LLD}")
+    endif()
+    if (TSLANG_SPIRV_VAL)
+        list(APPEND gpu_math_environment "TSLANG_GPU_DUMP=${CMAKE_CURRENT_BINARY_DIR}/math_library")
+        set_tests_properties(test-gpu-compile-math-library PROPERTIES FIXTURES_SETUP gpu-intel-math)
+        add_test(NAME test-gpu-spirv-val-math-library
+                 COMMAND "${TSLANG_SPIRV_VAL}" --target-env opencl2.2 "${CMAKE_CURRENT_BINARY_DIR}/math_library.intel")
+        set_tests_properties(test-gpu-spirv-val-math-library PROPERTIES FIXTURES_REQUIRED gpu-intel-math TIMEOUT 60)
+    endif()
+    if (gpu_math_environment)
+        set_tests_properties(test-gpu-compile-math-library PROPERTIES ENVIRONMENT "${gpu_math_environment}")
+    endif()
+
+    # gpuBatch brackets its function with the runtime's begin, given the collector's allocator (the table of the
+    # arrays the GPU holds is the collector's to scan), and end: two ends, the way out and the unwind edge
     add_test(NAME test-gpu-compile-batch
              COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/batch.ts" -o -)
     set_tests_properties(test-gpu-compile-batch PROPERTIES
-                         PASS_REGULAR_EXPRESSION "call void @__tslang_gpu_batch_begin\\(\\).*void @__tslang_gpu_batch_end\\(\\).*void @__tslang_gpu_batch_end\\(\\)"
+                         PASS_REGULAR_EXPRESSION "call void @__tslang_gpu_batch_begin\\(ptr @GC_malloc_uncollectable, ptr @GC_free\\).*void @__tslang_gpu_batch_end\\(\\).*void @__tslang_gpu_batch_end\\(\\)"
                          FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}" TIMEOUT 120)
     if (TSLANG_GPU_LLD AND gpu_lld_result EQUAL 0)
         set_tests_properties(test-gpu-compile-batch PROPERTIES ENVIRONMENT "TSLANG_LLD=${TSLANG_GPU_LLD}")
     endif()
+
+    # Atomics on arrays compile for every GPU (on Intel's, a float add is a cmpxchg loop); an array written by
+    # them goes back to the CPU (not 0x10000), the one only read does not
+    add_test(NAME test-gpu-compile-atomics
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/atomics.ts" -o -)
+    set_tests_properties(test-gpu-compile-atomics PROPERTIES
+                         PASS_REGULAR_EXPRESSION "\\.gpu\\.kinds = private constant \\[4 x i32\\] \\[i32 65544, i32 4, i32 4, i32 4\\]"
+                         FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}" TIMEOUT 120)
+    set(gpu_atomics_environment "")
+    if (TSLANG_GPU_LLD AND gpu_lld_result EQUAL 0)
+        list(APPEND gpu_atomics_environment "TSLANG_LLD=${TSLANG_GPU_LLD}")
+    endif()
+    if (TSLANG_SPIRV_VAL)
+        # and Intel's is valid SPIR-V, 32-bit atomics needing no extension
+        list(APPEND gpu_atomics_environment "TSLANG_GPU_DUMP=${CMAKE_CURRENT_BINARY_DIR}/atomics")
+        set_tests_properties(test-gpu-compile-atomics PROPERTIES FIXTURES_SETUP gpu-intel-atomics)
+        add_test(NAME test-gpu-spirv-val-atomics
+                 COMMAND "${TSLANG_SPIRV_VAL}" --target-env opencl2.2 "${CMAKE_CURRENT_BINARY_DIR}/atomics.intel")
+        set_tests_properties(test-gpu-spirv-val-atomics PROPERTIES FIXTURES_REQUIRED gpu-intel-atomics TIMEOUT 60)
+    endif()
+    if (gpu_atomics_environment)
+        set_tests_properties(test-gpu-compile-atomics PROPERTIES ENVIRONMENT "${gpu_atomics_environment}")
+    endif()
+
+    add_test(NAME test-gpu-error-atomics-float-and
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/atomics_float_and.ts" -o -)
+    set_tests_properties(test-gpu-error-atomics-float-and PROPERTIES
+                         PASS_REGULAR_EXPRESSION "Atomics\\.and takes an array of integers, not of 'number'"
+                         FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed" TIMEOUT 120)
+
+    # gpuReduce: its own entry, the sums first (never kept by gpuBatch: 0x20000), then n, then the kernel's arrays
+    add_test(NAME test-gpu-compile-reduce
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/reduce.ts" -o -)
+    set_tests_properties(test-gpu-compile-reduce PROPERTIES
+                         PASS_REGULAR_EXPRESSION "\\.gpu\\.kinds = private constant \\[3 x i32\\] \\[i32 131076, i32 0, i32 65540\\]"
+                         FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}" TIMEOUT 120)
+    set(gpu_reduce_environment "")
+    if (TSLANG_GPU_LLD AND gpu_lld_result EQUAL 0)
+        list(APPEND gpu_reduce_environment "TSLANG_LLD=${TSLANG_GPU_LLD}")
+    endif()
+    if (TSLANG_SPIRV_VAL)
+        list(APPEND gpu_reduce_environment "TSLANG_GPU_DUMP=${CMAKE_CURRENT_BINARY_DIR}/reduce")
+        set_tests_properties(test-gpu-compile-reduce PROPERTIES FIXTURES_SETUP gpu-intel-reduce)
+        add_test(NAME test-gpu-spirv-val-reduce
+                 COMMAND "${TSLANG_SPIRV_VAL}" --target-env opencl2.2 "${CMAKE_CURRENT_BINARY_DIR}/reduce.intel")
+        set_tests_properties(test-gpu-spirv-val-reduce PROPERTIES FIXTURES_REQUIRED gpu-intel-reduce TIMEOUT 60)
+    endif()
+    if (gpu_reduce_environment)
+        set_tests_properties(test-gpu-compile-reduce PROPERTIES ENVIRONMENT "${gpu_reduce_environment}")
+    endif()
+
+    add_test(NAME test-gpu-error-reduce-void
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/reduce_void.ts" -o -)
+    set_tests_properties(test-gpu-error-reduce-void PROPERTIES
+                         PASS_REGULAR_EXPRESSION "gpuReduce adds up what its kernel returns: 'k' has to return a number"
+                         FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed" TIMEOUT 120)
+
+    add_test(NAME test-gpu-error-reduce-u8
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/reduce_u8.ts" -o -)
+    set_tests_properties(test-gpu-error-reduce-u8 PROPERTIES
+                         PASS_REGULAR_EXPRESSION "gpuReduce adds up 32- and 64-bit numbers: 'k' returns an integer of 8 bits"
+                         FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed" TIMEOUT 120)
 
     add_test(NAME test-gpu-error-batch-own
              COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib -mm=own "${gpu_compile_dir}/batch_empty.ts" -o -)

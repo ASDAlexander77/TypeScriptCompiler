@@ -104,7 +104,7 @@ std::function<llvm::Error(llvm::Module *)> getTransformer(bool, int, int, Compil
 // gpuLaunch's runtime (lib/TypeScriptAsyncRuntime/GpuRuntime.c); the images are its TsGpuImage table
 extern "C" void __tslang_gpu_run(const void *images, int32_t imageCount, const char *kernelName, int32_t n,
                                  int32_t argc, const int32_t *kinds, const int64_t *argv);
-extern "C" void __tslang_gpu_batch_begin(void);
+extern "C" void __tslang_gpu_batch_begin(void *(*alloc)(size_t), void (*release)(void *));
 extern "C" void __tslang_gpu_batch_end(void);
 
 using MlirRunnerInitFn = void (*)(llvm::StringMap<void *> &);

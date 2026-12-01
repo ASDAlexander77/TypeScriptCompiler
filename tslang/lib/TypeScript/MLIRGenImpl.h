@@ -14639,11 +14639,14 @@ class MLIRGenImpl
     ValueOrLogicalResult mlirGenArrayReduce(mlir::Location location, SmallVector<mlir::Value, 4> &operands,
                                             const GenContext &genContext);
 
-    ValueOrLogicalResult mlirGenGpuLaunch(mlir::Location location, SmallVector<mlir::Value, 4> &operands,
+    ValueOrLogicalResult mlirGenGpuLaunch(mlir::Location location, SmallVector<mlir::Value, 4> &operands, bool reduce,
                                           const GenContext &genContext);
 
     ValueOrLogicalResult mlirGenGpuBatch(mlir::Location location, SmallVector<mlir::Value, 4> &operands,
                                          const GenContext &genContext);
+
+    ValueOrLogicalResult mlirGenAtomicsOnArray(mlir::Location location, CallExpression callExpression, StringRef op,
+                                               const GenContext &genContext);
 
     ValueOrLogicalResult mlirGenCallBuiltInFunction(
         mlir::Location location, mlir::Value actualFuncRefValue, NodeArray<TypeNode> typeArguments,

@@ -1,11 +1,11 @@
-// the default library's declaration of Math.sin: the test compiles with --no-default-lib
+// the default library's declaration of Math.random: the test compiles with --no-default-lib
 declare namespace Math {
-    function sin(x: number): number;
+    function random(): number;
 }
 
 @kernel
 function k(i: int, x: number[], y: number[]) {
-    y[i] = Math.sin(x[i]);
+    y[i] = x[i] * Math.random();
 }
 
 function main() {

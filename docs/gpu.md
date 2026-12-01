@@ -26,20 +26,25 @@ across launches (below).
 
 ## A kernel
 
-- It is a function marked `@kernel`. It returns nothing, and its first parameter is the thread's index (`int`).
+- It is a function marked `@kernel`, whose first parameter is the thread's index (`int`). It returns nothing,
+  or, for `gpuReduce`, the number to add up.
 - Its other parameters are arrays of numbers (`number[]`, `float[]`, `int[]`) or plain numbers (`number`,
   `float`, `int`).
 - It can do what a function on numbers and arrays does: arithmetic, branches, loops, locals, other functions of
   the program that do the same.
-- Of `Math`, it can use `Math.sqrt`, `Math.abs`, `Math.floor`, `Math.ceil`, `Math.trunc`, `Math.round`,
-  `Math.sign` and `Math.fround`: each becomes the GPU's own instruction, with JavaScript's results (`Math.round`
-  rounds halves up, and gives `-0` for `-0.5`).
+- Of `Math`, it can use:
+  - `Math.sqrt`, `Math.abs`, `Math.floor`, `Math.ceil`, `Math.trunc`, `Math.round`, `Math.sign` and
+    `Math.fround`, each the GPU's own instruction, with JavaScript's results (`Math.round` rounds halves up, and
+    gives `-0` for `-0.5`);
+  - `Math.sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `sinh`, `cosh`, `tanh`, `asinh`, `acosh`,
+    `atanh`, `exp`, `expm1`, `log`, `log2`, `log10`, `log1p`, `pow` and `cbrt`, from tslang's own GPU math
+    library (below).
 - It cannot call what does not run on a GPU: printing, anything that allocates (a string, an object, a new
-  array, `push`), the library's other functions (`Math.sin`, `Math.exp`, `Math.pow`, and `Math.min`/`Math.max`,
-  whose arguments are an array). The compiler says which call it is:
+  array, `push`), the library's other functions (`Math.random`, and `Math.min`/`Math.max`/`Math.hypot`, whose
+  arguments are an array). The compiler says which call it is:
 
   ```
-  error: gpuLaunch: a kernel calls 'Math.sin' (from 'k'), which does not run on the GPU
+  error: gpuLaunch: a kernel calls 'Math.random' (from 'k'), which does not run on the GPU
   ```
 
 - It cannot read a variable of the program: it is set when the program starts, which the GPU never sees. Pass
@@ -51,7 +56,104 @@ across launches (below).
 
 - A write past an array's end, which would grow it on the CPU, stops the kernel with a trap on NVIDIA and AMD.
   On Intel it is undefined.
-- `gpuLaunch` and `gpuBatch` need the default memory model (`-mm=gc`).
+- `gpuLaunch`, `gpuReduce` and `gpuBatch` need the default memory model (`-mm=gc`).
+
+## The GPU's `Math` library
+
+NVIDIA's and AMD's GPUs have no math library without their SDKs (libdevice, ROCm), so tslang carries its own:
+Sun's fdlibm (newlib's copy, in `tslang/tslang/gpumath`), compiled to LLVM IR and linked into a kernel that
+calls `Math.sin` and the like. The same code runs on every GPU, nothing needs installing, and only the
+functions a kernel calls are added to it.
+
+- **Accuracy:** against the CPU's results (the C library's, which the kernel's CPU run calls), on an RTX 5080 over
+  100000 arguments each: within 1 ulp (unit in the last place) for `sin`, `cos`, `tan`, the inverse
+  trigonometric functions, `exp`, `log`, `log1p` and `pow`, and within 3 ulp for the rest. Infinities, NaNs,
+  zeros and subnormals give what the CPU gives, `Math.pow(1, NaN)` included: 1, as C's `pow` gives (JavaScript's
+  is NaN).
+- **Floats:** a `float` given to one of them, whose result goes straight back to a `float`, runs the library's
+  float version, so the kernel needs no 64-bit floats:
+
+  ```ts
+  const s: float = Math.sin(v);   // v a float: sin in floats
+  ```
+
+  A constant a float holds exactly counts as a float (`Math.pow(v, 2)`).
+- Large arguments of `sin`, `cos` and `tan` are reduced exactly, as on the CPU, at some cost in speed.
+- `gpumath/generate.cmake` remakes the IR (`gpumath.ll`, which is checked in) with LLVM's clang after a change
+  to the library.
+
+## Combining what the threads find: `Atomics`
+
+Threads that write the same element would overwrite each other. `Atomics.add(a, i, v)` and the rest, given a
+plain array, change the element in one step that no other thread can come between:
+
+```ts
+@kernel
+function stats(i: int, values: number[], sums: number[], histogram: int[]) {
+    const v = values[i];
+    Atomics.add(sums, 0, v);      // the sum
+    Atomics.max(sums, 1, v);      // the largest
+    Atomics.add(histogram, Math.floor(v / 10), 1);
+}
+```
+
+| | Arrays | Returns |
+| --- | --- | --- |
+| `Atomics.add(a, i, v)`, `sub` | any | the value the element had before |
+| `Atomics.max(a, i, v)`, `min` | any | the value before |
+| `Atomics.and(a, i, v)`, `or`, `xor` | integers | the value before |
+| `Atomics.exchange(a, i, v)` | any | the value before |
+| `Atomics.compareExchange(a, i, expected, v)` | integers | the value before; `v` is written only if that was `expected` |
+| `Atomics.load(a, i)`, `Atomics.store(a, i, v)` | any | the element; the value stored |
+
+"Any" is `number[]`, `float[]` and the integer arrays (`int[]`, `u32[]`, `s64[]`, ...). An integer array's
+`max` and `min` follow its signedness.
+
+- These are JavaScript's `Atomics`, but on plain arrays: JavaScript's take only integer typed arrays
+  (`Int32Array`), and have no `max` or `min`. They are the compiler's own, there without the default library, and
+  work on the CPU too, so the kernel's CPU run (`stats(i, ...)`) gives the same results. Given a typed array,
+  `Atomics` is still the default library's.
+- The index is not checked: it has to be one of the array's.
+- Float sums are added in whatever order the threads get there, so with fractions the last bits can differ
+  between runs, and from the CPU's sum.
+- On the GPU they are relaxed and GPU-wide, as CUDA's `atomicAdd` is: each thread sees each atomic change whole,
+  but in no particular order with its other writes. On the CPU they are JavaScript's (sequentially consistent),
+  which on a GPU would put a fence across the whole system around each one.
+- An array changed by `Atomics` is copied back after the launch, as any array the kernel writes.
+- Intel: a float `add`, `sub`, `max` or `min` is a compare-and-swap loop, which needs no SPIR-V extension. A
+  64-bit atomic (on `number[]` or `s64[]`) needs the GPU to have 64-bit atomics, which OpenCL leaves optional;
+  32-bit ones (`float[]`, `int[]`) run everywhere. One on 16-bit integers (`u16[]`) is not compiled for Intel
+  at all: with `--gpu-arch=intel` it is an error, and by default Intel is left out with a warning.
+- Every thread adding into one element waits its turn there. On the RTX 5080, a million threads adding into one
+  sum take about 1.2 ms (`number` or `float` alike), where a kernel copying the same million numbers takes
+  0.03 ms. Many elements (a histogram's bins) contend less; for one sum, `gpuReduce` is the fast way.
+
+## Adding up: `gpuReduce`
+
+`gpuReduce(kernel, n, ...args)` returns the sum of `kernel(i, ...args)` for every `i` from `0` to `n - 1`, added
+up on the GPU. The kernel returns the number to add: a `number`, a `float` or a 32- or 64-bit integer, which
+is also the sum's type.
+
+```ts
+@kernel
+function product(i: int, a: number[], b: number[]): number {
+    return a[i] * b[i];
+}
+
+const dot = gpuReduce(product, n, a, b);
+```
+
+- It runs at most 65536 threads: each adds up every 65536th index on its own, then adds its sum, atomically,
+  into one of 256 sums, which the CPU adds up. On the RTX 5080, adding up a million numbers takes 0.02 ms on the
+  GPU (and 0.1 ms to bring the 256 sums back), where a million threads adding into one sum take 1.2 ms.
+- Floats are added in no particular order, so with fractions the last bits can differ between runs and from a
+  sum on the CPU. An integer sum wraps as its type does (`int` at 2^31).
+- On Intel, a sum of `number`s or of 64-bit integers needs the GPU's 64-bit atomics (as `Atomics` on those
+  arrays does); a `float` or `int` sum runs everywhere.
+- The kernel can write arrays too, as a `gpuLaunch` one does; the arrays come back the same way. A kernel that
+  returns a value can be given to `gpuLaunch` as well, which drops what it returns.
+- Inside `gpuBatch`, the arrays stay on the GPU as for `gpuLaunch`, and each `gpuReduce` returns its sum at
+  once: a loop can stop when a sum says it is done.
 
 ## Which GPU
 
@@ -132,6 +234,8 @@ without it.
   tslang gpu: an array the GPU holds in gpuBatch was resized by the CPU (length 3, now 4): inside gpuBatch, leave the arrays given to gpuLaunch to the GPU
   ```
 
+- An array a launch gives the GPU stays alive until the batch ends, even one the program has stopped using
+  (an array made for one step of a loop): the batch's list of them is the collector's to see.
 - An exception out of `fn` ends the batch as well: the arrays come back before it goes on.
 - A `gpuBatch` inside another one is part of it: the arrays come back when the outermost one ends.
 - With `TSLANG_GPU_PROFILE=1`, the end of a batch prints what it copied back.
@@ -164,10 +268,11 @@ The NVIDIA path runs on an RTX 5080, as executables and under the JIT. The AMD a
 far as their compiled code goes (the AMD code object's kernel table, the SPIR-V by `spirv-val`): neither has
 been run on its GPU yet. The test suite compiles a kernel for every GPU there is a backend for, and checks the
 errors (`tslang/test/gpu`). Running ones, which need a GPU: `tslang/test/gpu/gpu_add_arrays.ts`,
-`gpu_saxpy_table.ts`, `gpu_add_ints.ts`, `gpu_math.ts`, `gpu_copy_back.ts`, `gpu_batch.ts`, `gpu_float.ts`.
+`gpu_saxpy_table.ts`, `gpu_add_ints.ts`, `gpu_math.ts`, `gpu_copy_back.ts`, `gpu_batch.ts`, `gpu_float.ts`,
+`gpu_atomics.ts`, `gpu_reduce.ts`, `gpu_batch_temporaries.ts`, `gpu_math_library.ts`.
 
 ## Not yet
 
-- `Math.sin`, `Math.exp`, `Math.pow` and the like, and `Math.min`/`Math.max`, inside a kernel.
-- 2D and 3D launches, shared memory, barriers, atomics.
+- `Math.min`, `Math.max` and `Math.hypot` inside a kernel (their arguments come as an array).
+- 2D and 3D launches, shared memory, barriers.
 - Typed arrays (`Float32Array`) as arguments: `float[]` is the 32-bit array a kernel takes.

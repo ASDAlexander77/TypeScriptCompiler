@@ -20,7 +20,8 @@
 //   kinds[k] > 0   a tslang array (pointer to its { ptr data, i64 length, i64 capacity } header) whose elements
 //                  are (kinds[k] & 0xffff) bytes: its data is copied to the device, a device header made for it,
 //                  and the data copied back after the kernel ran, unless GPU_ARRAY_READ_ONLY (0x10000) says the
-//                  kernel never writes it
+//                  kernel never writes it; GPU_ARRAY_PER_LAUNCH (0x20000): copied in and back at this launch even
+//                  inside gpuBatch (gpuReduce's sums, on the caller's stack: another call's would have its address)
 //   kinds[k] == 0  an i32 scalar
 //   kinds[k] == -1 an f64 scalar (its bits)
 //   kinds[k] == -2 an i64 scalar
@@ -759,6 +760,8 @@ typedef struct
 #define GPU_ARRAY_ELEMENT_SIZE(kind) ((kind) & 0xffff)
 // the kernel never writes the elements: they are not copied back
 #define GPU_ARRAY_READ_ONLY 0x10000
+// never kept on the GPU by gpuBatch
+#define GPU_ARRAY_PER_LAUNCH 0x20000
 
 // TSLANG_GPU_PROFILE=1: what each launch spent its time on
 static int gpuProfile(void)
@@ -792,6 +795,13 @@ static double gpuNow(void)
 // uses the GPU's copy, and the outermost end copies back the ones a kernel may have written and frees them all.
 // The CPU is not to change those arrays inside the batch; one it resized (its storage moved, or its length
 // changed) is found when it is next used and stops the program, as copying it back would write freed memory.
+//
+// The table of those arrays is the collector's to see: the program (gpu.cpp) hands __tslang_gpu_batch_begin the
+// collector's allocator (GC_malloc_uncollectable, GC_free), and the table lives in that memory, which the
+// collector scans but never frees. So an array the GPU holds stays alive until the batch ends, even one the
+// program has stopped using (a temporary given to gpuLaunch in a loop): otherwise it could be collected, its
+// address given to a new array that would then be taken for it, and the end of the batch would copy into freed
+// memory. This runtime is not linked with the collector itself, which is why the program passes it in.
 
 typedef struct
 {
@@ -805,10 +815,17 @@ typedef struct
     int written;           // a kernel may have written it: it goes back at the end
 } GpuResident;
 
+typedef void *(*GpuTableAlloc)(size_t);
+typedef void (*GpuTableFree)(void *);
+
 static int gpuBatchDepth;
 static GpuResident *gpuResident;
 static int gpuResidentCount;
 static int gpuResidentCapacity;
+// the collector's allocator, from the program; and the free that goes with the table's memory
+static GpuTableAlloc gpuTableAlloc;
+static GpuTableFree gpuTableFree;
+static GpuTableFree gpuResidentFree;
 
 static void gpuResidentCheck(GpuResident *resident)
 {
@@ -854,13 +871,30 @@ static GpuResident *gpuResidentFor(GpuDriver *driver, TsArray *array, size_t ele
         // handed to another GPU (a kernel of another program's table), or seen as other elements: start over
         gpuResidentRelease(resident);
         gpuResident[i] = gpuResident[--gpuResidentCount];
+        // the slot left holds no array the collector should keep
+        memset(&gpuResident[gpuResidentCount], 0, sizeof(GpuResident));
         break;
     }
 
     if (gpuResidentCount == gpuResidentCapacity)
     {
-        gpuResidentCapacity = gpuResidentCapacity ? gpuResidentCapacity * 2 : 16;
-        gpuResident = (GpuResident *)realloc(gpuResident, (size_t)gpuResidentCapacity * sizeof(GpuResident));
+        int capacity = gpuResidentCapacity ? gpuResidentCapacity * 2 : 16;
+        size_t bytes = (size_t)capacity * sizeof(GpuResident);
+        GpuResident *grown = (GpuResident *)(gpuTableAlloc ? gpuTableAlloc(bytes) : malloc(bytes));
+        if (!grown)
+        {
+            fprintf(stderr, "tslang gpu: out of memory\n");
+            exit(1);
+        }
+        memset(grown, 0, bytes);
+        if (gpuResident)
+        {
+            memcpy(grown, gpuResident, (size_t)gpuResidentCount * sizeof(GpuResident));
+            gpuResidentFree(gpuResident);
+        }
+        gpuResident = grown;
+        gpuResidentCapacity = capacity;
+        gpuResidentFree = gpuTableAlloc ? gpuTableFree : free;
     }
 
     GpuResident *resident = &gpuResident[gpuResidentCount++];
@@ -888,8 +922,14 @@ static GpuResident *gpuResidentFor(GpuDriver *driver, TsArray *array, size_t ele
 static double gpuNow(void);
 static int gpuProfile(void);
 
-TSLANG_GPU_EXPORT void __tslang_gpu_batch_begin(void)
+// alloc and release: the collector's GC_malloc_uncollectable and GC_free (see above)
+TSLANG_GPU_EXPORT void __tslang_gpu_batch_begin(GpuTableAlloc alloc, GpuTableFree release)
 {
+    if (alloc && release)
+    {
+        gpuTableAlloc = alloc;
+        gpuTableFree = release;
+    }
     gpuBatchDepth++;
 }
 
@@ -908,6 +948,9 @@ TSLANG_GPU_EXPORT void __tslang_gpu_batch_end(void)
             GPU(driver, driver->makeCurrent(), "making the GPU current");
         bytesOut += gpuResidentRelease(&gpuResident[i]);
     }
+    // the arrays are the collector's again
+    if (gpuResident)
+        memset(gpuResident, 0, (size_t)gpuResidentCount * sizeof(GpuResident));
     gpuResidentCount = 0;
 
     if (gpuProfile() && count > 0)
@@ -950,7 +993,7 @@ TSLANG_GPU_EXPORT void __tslang_gpu_run(const TsGpuImage *images, int32_t imageC
     for (int k = 0; k < argc; k++)
     {
         slots[k] = argv[k];
-        if (kinds[k] > 0 && gpuBatchDepth > 0 && argv[k])
+        if (kinds[k] > 0 && gpuBatchDepth > 0 && argv[k] && !(kinds[k] & GPU_ARRAY_PER_LAUNCH))
         {
             GpuResident *kept = gpuResidentFor(driver, (TsArray *)(intptr_t)argv[k],
                                                (size_t)GPU_ARRAY_ELEMENT_SIZE(kinds[k]), &bytesIn);
