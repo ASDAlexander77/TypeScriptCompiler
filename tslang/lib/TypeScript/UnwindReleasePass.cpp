@@ -363,7 +363,11 @@ class UnwindReleasePass : public mlir::PassWrapper<UnwindReleasePass, mlir::Oper
         for (auto &entry : functions)
         {
             auto funcOp = entry.second;
-            if (funcOp->hasAttr(NULL_INTERFACE_VTABLE_ATTR_NAME))
+            // (but not the stub a write through an interface calls when the object has no place for the optional
+            // field (mlirGenThrowIfNoPlace): made as a null vtable's methods are, its TypeError is an ordinary
+            // exception a program catches (`throws(() => { yj.o = "a"; })`), not a fault - USER RULING 2026-11-30.
+            // Taken not to throw, the any-keys adapter's frame gave nothing back on such a write)
+            if (funcOp->hasAttr(NULL_INTERFACE_VTABLE_ATTR_NAME) && funcOp.getName() != ".optional_field.no_place")
             {
                 continue;
             }
@@ -418,6 +422,48 @@ class UnwindReleasePass : public mlir::PassWrapper<UnwindReleasePass, mlir::Oper
     }
 
     // ---- the releases a call that throws owes ----
+
+    // the object a call constructs: a call of a constructor on what a heap `ts.New` (owned, not on the stack) just
+    // made, or none
+    static mlir::Value constructedObject(mlir::Operation *call)
+    {
+        mlir::Value object;
+        // (a call's callee, and an invoke's - a SymbolRefAttr there)
+        if (auto callee = call->getAttrOfType<mlir::SymbolRefAttr>("callee"))
+        {
+            if (!callee.getLeafReference().getValue().ends_with(".constructor") || call->getNumOperands() == 0)
+            {
+                return mlir::Value();
+            }
+
+            object = call->getOperand(0);
+        }
+        // (the method of the object, bound to it: CallIndirect(GetMethod(ThisSymbolRef @X.constructor), this, ...))
+        else if (auto callIndirectOp = mlir::dyn_cast<mlir_ts::CallIndirectOp>(call))
+        {
+            auto getMethodOp = callIndirectOp.getCallee().getDefiningOp<mlir_ts::GetMethodOp>();
+            auto thisSymbolRefOp =
+                getMethodOp ? getMethodOp->getOperand(0).getDefiningOp<mlir_ts::ThisSymbolRefOp>() : mlir_ts::ThisSymbolRefOp();
+            if (!thisSymbolRefOp || !thisSymbolRefOp.getIdentifier().ends_with(".constructor"))
+            {
+                return mlir::Value();
+            }
+
+            object = thisSymbolRefOp.getThisVal();
+        }
+        else
+        {
+            return mlir::Value();
+        }
+
+        auto newOp = object.getDefiningOp<mlir_ts::NewOp>();
+        if (!newOp || newOp.getStackAlloc().value_or(false) || !newOp->hasAttr(OWNED_RESULT_ATTR_NAME))
+        {
+            return mlir::Value();
+        }
+
+        return object;
+    }
 
     // what a release gives back, and how
     static mlir::Value resourceOf(mlir::Operation *op)
@@ -865,6 +911,16 @@ class UnwindReleasePass : public mlir::PassWrapper<UnwindReleasePass, mlir::Oper
             {
                 if (storeOp.getValue() == resource)
                 {
+                    // a slot that takes a count of its own right after the store (ts.RetainSlot: an owned local given
+                    // a call's result, `const a = make(1)`, a for-of's `.b`) holds the value with that count: the
+                    // handler's ReleaseSlot gives back the slot's, and the value's own is still owed. Taken as a name
+                    // of the value, an invoke in a `try` gave back nothing for it on a throw into the catch
+                    if (auto *next = storeOp->getNextNode();
+                        next && mlir::isa<mlir_ts::RetainSlotOp>(next) && next->getOperand(0) == storeOp.getReference())
+                    {
+                        continue;
+                    }
+
                     slots.push_back(storeOp.getReference());
                     aliases.push_back(storeOp.getReference());
                 }
@@ -1382,6 +1438,24 @@ class UnwindReleasePass : public mlir::PassWrapper<UnwindReleasePass, mlir::Oper
                     // a release to copy into the pad, in no block: what the pad runs, never this function
                     mlir::OpBuilder detached(funcOp.getContext());
                     release = detached.create<mlir_ts::ReleaseSlotOp>(slot.getLoc(), slot);
+                }
+
+                plan.releases.push_back(release);
+            }
+
+            // The object a `new` just made, given to its constructor, which throws (`using r = new Boom(true)`, a
+            // constructor with a `throw`): nothing has it yet - the local it is for is stored only once the
+            // constructor returns - so nothing gave it back (rc and own leaked it). The pad does. Not where the
+            // handler the call unwinds to uses the object itself (it cannot reach it but through that local).
+            if (auto object = constructedObject(site.call);
+                object && !llvm::any_of(plan.releases, [&](mlir::Operation *release) { return resourceOf(release) == object; }) &&
+                !(site.dest && usedAgainFrom(site.dest, object)))
+            {
+                auto &release = keptReleases[object];
+                if (!release)
+                {
+                    mlir::OpBuilder detached(funcOp.getContext());
+                    release = detached.create<mlir_ts::ReleaseOp>(object.getLoc(), object);
                 }
 
                 plan.releases.push_back(release);

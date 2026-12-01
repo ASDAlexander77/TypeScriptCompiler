@@ -626,6 +626,17 @@ namespace mlirgen
                             return mlir::Value();
                         }
 
+                        // the cast copies the constant to the heap, born uncounted, and the rest copy only reads it
+                        // (`const [a, ...r] = [1]`): nothing held it or gave it back under rc. Marked as arriving with
+                        // a count, as an array builtin's receiver made the same way is, it is given back at the end of
+                        // its block, after the copy's loop
+                        if (auto castOp = V(arrayValue).getDefiningOp<mlir_ts::CastOp>();
+                            castOp && compileOptions.tracksOwnership() && !castOp->hasAttr(OWNED_RESULT_ATTR_NAME))
+                        {
+                            builder.create<mlir_ts::RetainOp>(location, V(arrayValue));
+                            castOp->setAttr(OWNED_RESULT_ATTR_NAME, builder.getUnitAttr());
+                        }
+
                         return V(mlirGenArrayRestCopy(location, mlir::cast<mlir_ts::ArrayType>(arrayType), arrayValue, index, genContext));
                     }
 

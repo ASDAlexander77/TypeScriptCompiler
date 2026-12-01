@@ -1867,6 +1867,7 @@ namespace mlirgen
         }
 
         addInheritedStaticsReadingThis(classDeclarationAST, newClassPtr);
+        inheritAbstractFieldAccessorMarkers(classDeclarationAST, newClassPtr);
 
         // add methods when we have classType
         auto notResolved = 0;
@@ -2456,6 +2457,90 @@ namespace mlirgen
     // A getter alone implementing an abstract accessor pair of a base class (`abstract prop: T` there): a write
     // through the base fills the setter's slot, so the class gets a setter that throws, as JavaScript's write to a
     // property with only a getter does - a TypeError, or a failing assert without the default library.
+    // -mm=own (USER RULING 2026-11-30): an accessor implementing an `abstract` field of a base says what the field's
+    // abstract accessors say (`@lends("this")`, `@keeps("value")`, mlirGenClassSynthAccessors). Saying nothing, its
+    // getter returned an owned copy that a read through the base took for a borrow, and never gave back. A getter that
+    // cannot lend is then own's error for it. Added once: a class is processed more than once.
+    void MLIRGenImpl::inheritAbstractFieldAccessorMarkers(ClassLikeDeclaration classDeclarationAST, ClassInfo::TypePtr newClassPtr)
+    {
+        if (compileOptions.memoryModel != MemoryModelOwn || newClassPtr->baseClasses.empty())
+        {
+            return;
+        }
+
+        auto ownMarkerOf = [&](ModifierLike modifier) -> StringRef {
+            if (modifier != SyntaxKind::Decorator)
+            {
+                return {};
+            }
+
+            auto expr = modifier.as<Decorator>()->expression;
+            if (expr != SyntaxKind::CallExpression || expr.as<CallExpression>()->expression != SyntaxKind::Identifier)
+            {
+                return {};
+            }
+
+            auto name = MLIRHelper::getName(expr.as<CallExpression>()->expression.as<Node>(), stringAllocator);
+            return name == KEEPS_DECORATOR || name == BORROWS_DECORATOR || name == LENDS_DECORATOR ? name : StringRef();
+        };
+
+        // the class's own accessors, and the ones made for it (the throwing setter of a getter-only implementation,
+        // mlirGenClassGetterOnlyForBase, which has to say what its sibling overrides say)
+        llvm::SmallVector<ClassElement> members(classDeclarationAST->members.begin(), classDeclarationAST->members.end());
+        members.append(newClassPtr->extraMembersPost.begin(), newClassPtr->extraMembersPost.end());
+        for (auto &classMember : members)
+        {
+            if ((classMember != SyntaxKind::GetAccessor && classMember != SyntaxKind::SetAccessor) ||
+                hasModifier(classMember, SyntaxKind::StaticKeyword) || hasModifier(classMember, SyntaxKind::AbstractKeyword))
+            {
+                continue;
+            }
+
+            auto accessor = classMember.as<AccessorDeclaration>();
+            if (llvm::any_of(accessor->modifiers, [&](ModifierLike modifier) { return !ownMarkerOf(modifier).empty(); }))
+            {
+                continue;
+            }
+
+            auto isGetter = classMember == SyntaxKind::GetAccessor;
+            auto nameStr = MLIRHelper::getName(accessor->name);
+            for (auto *base = newClassPtr->baseClasses.front().get(); base;
+                 base = base->baseClasses.empty() ? nullptr : base->baseClasses.front().get())
+            {
+                auto found = llvm::find_if(base->extraMembersPost, [&](ClassElement member) {
+                    return (isGetter ? member == SyntaxKind::GetAccessor : member == SyntaxKind::SetAccessor) && hasModifier(member, SyntaxKind::AbstractKeyword) &&
+                           MLIRHelper::getName(member.as<AccessorDeclaration>()->name) == nameStr;
+                });
+                if (found == base->extraMembersPost.end())
+                {
+                    continue;
+                }
+
+                for (auto modifier : (*found).as<AccessorDeclaration>()->modifiers)
+                {
+                    auto marker = ownMarkerOf(modifier);
+                    if (marker.empty())
+                    {
+                        continue;
+                    }
+
+                    // (a setter's marker names the abstract one's parameter, `value`: this setter's own name for it)
+                    if (!isGetter && !accessor->parameters.empty())
+                    {
+                        NodeFactory nf(NodeFactoryFlags::None);
+                        NodeArray<Expression> arguments;
+                        arguments.push_back(nf.createStringLiteral(stows(MLIRHelper::getName(accessor->parameters.front()->name))));
+                        modifier = nf.createDecorator(nf.createCallExpression(nf.createIdentifier(stows(marker.str())), undefined, arguments));
+                    }
+
+                    accessor->modifiers.push_back(modifier);
+                }
+
+                break;
+            }
+        }
+    }
+
     void MLIRGenImpl::mlirGenClassGetterOnlyForBase(ClassInfo::TypePtr newClassPtr, ClassLikeDeclaration classDeclarationAST)
     {
         for (auto &classMember : classDeclarationAST->members)

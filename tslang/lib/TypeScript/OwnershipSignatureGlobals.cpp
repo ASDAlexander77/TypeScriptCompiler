@@ -471,9 +471,12 @@ namespace own_signature
     void OwnershipSignaturePass::rejectBorrowedGlobalInitializers(mlir::ModuleOp module)
     {
         module.walk([&](mlir_ts::GlobalOp globalOp) {
-            auto *block = globalOp.getInitializerBlock();
-            auto resultOp = block && !block->empty() ? mlir::dyn_cast<mlir_ts::GlobalResultOp>(block->getTerminator())
-                                                     : mlir_ts::GlobalResultOp();
+            // the region's result, wherever its block is: an interface made of a class object picks its vtable in a
+            // branch on null, so the GlobalResult is in the last of several blocks - looked for in the first only,
+            // `let a: I = h.v` was never asked and made the global a second owner of h.v (a use after free once
+            // either side was assigned again)
+            mlir_ts::GlobalResultOp resultOp;
+            globalOp.getInitializerRegion().walk([&](mlir_ts::GlobalResultOp found) { resultOp = found; });
             if (!resultOp || resultOp->getNumOperands() != 1)
             {
                 return;
@@ -492,6 +495,19 @@ namespace own_signature
                 isHandle(value) || isConstantData(value) || isImmortalGlobalRead(value) ||
                 !ownsHeap(value.getLoc(), value.getType()))
             {
+                return;
+            }
+
+            // --own-fallback=count (USER RULING 2026-11-30): the global is one more owner, counted in the header word
+            if (countsFallback)
+            {
+                mlir::OpBuilder builder(resultOp);
+                auto retainOp = builder.create<mlir_ts::RetainOp>(resultOp.getLoc(), resultOp->getOperand(0));
+                retainOp->setAttr(OWN_COUNTED_ATTR_NAME, builder.getUnitAttr());
+                mlir::emitWarning(resultOp.getLoc(), "-mm=own counts this object here (--own-fallback=count); a cycle through "
+                                                     "it is never freed")
+                        .attachNote(resultOp.getLoc())
+                    << "the initializer of global '" << globalOp.getSymName() << "' reads a value another owner keeps";
                 return;
             }
 

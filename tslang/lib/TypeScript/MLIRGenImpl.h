@@ -1163,8 +1163,16 @@ class MLIRGenImpl
         for (auto releaseOp : releases)
         {
             releaseOp->removeAttr(SCOPE_EXIT_RELEASE_ATTR_NAME);
+            auto possibleCell = releaseOp->hasAttr(POSSIBLE_CELL_RELEASE_ATTR_NAME);
+            releaseOp->removeAttr(POSSIBLE_CELL_RELEASE_ATTR_NAME);
             if (!isCapturedVariableCell(releaseOp.getSlot()))
             {
+                // (a local that owns nothing and no closure captured: there was nothing to give back)
+                if (possibleCell)
+                {
+                    releaseOp->erase();
+                }
+
                 continue;
             }
 
@@ -1245,6 +1253,22 @@ class MLIRGenImpl
                 releaseOp = builder.create<mlir_ts::ReleaseSlotOp>(location, storage);
                 // a closure written further on may still capture it (releaseCapturedSlotsAsCells)
                 releaseOp->setAttr(SCOPE_EXIT_RELEASE_ATTR_NAME, builder.getUnitAttr());
+            }
+            // A local that owns nothing, listed because a closure written further on may capture it (trackPossibleCell):
+            // an exit generated before that closure - a `continue` ahead of `fs.push(() => i)` in a `for (let i ...)` body -
+            // released nothing, and the iteration's cell leaked on that path. A release that becomes the cell's
+            // if a closure captures it, and is dropped if none does (releaseCapturedSlotsAsCells).
+            else if (auto varOp = storage.getDefiningOp<mlir_ts::VariableOp>(); varOp && !isPatternDefaultSlotOutOfReach(storage))
+            {
+                auto possibleRelease = builder.create<mlir_ts::ReleaseSlotOp>(location, storage);
+                possibleRelease->setAttr(SCOPE_EXIT_RELEASE_ATTR_NAME, builder.getUnitAttr());
+                possibleRelease->setAttr(POSSIBLE_CELL_RELEASE_ATTR_NAME, builder.getUnitAttr());
+                if (!onlyOnAttr.empty())
+                {
+                    possibleRelease->setAttr(onlyOnAttr, builder.getUnitAttr());
+                }
+
+                continue;
             }
 
             if (releaseOp && !onlyOnAttr.empty())
@@ -3024,12 +3048,23 @@ class MLIRGenImpl
         if (!variableDeclarationInfo.initial
             && (compileOptions.memoryModel == MemoryModelRC ||
                 (compileOptions.memoryModel == MemoryModelOwn && genContext.declaringLetWithoutValue &&
-                 isa<mlir_ts::ClassType>(type) && !blockIsInsideCatchOrFinally()))
+                 isa<mlir_ts::ClassType, mlir_ts::StringType>(type) && !blockIsInsideCatchOrFinally()))
             && !variableDeclarationInfo.isConst &&
             !variableDeclarationInfo.isGlobal && !genContext.declaringCatchVariable && genContext.ownedVars != nullptr &&
             !isa<mlir_ts::OptionalType>(type) && mth.ownsHeapMemory(location, mth.wideStorageType(type)))
         {
-            variableDeclarationInfo.setInitial(builder.create<mlir_ts::DefaultOp>(location, mth.wideStorageType(type)));
+            // -mm=own, a string (USER RULING 2026-11-30): it starts as the empty string - a literal, which no release
+            // frees - and owns what it is given; left owning nothing, `let s: string; { const m = "v" + n; s = m; }`
+            // moved `m` into a slot that never gave it back
+            if (compileOptions.memoryModel == MemoryModelOwn && isa<mlir_ts::StringType>(type))
+            {
+                variableDeclarationInfo.setInitial(
+                    builder.create<mlir_ts::ConstantOp>(location, getStringType(), builder.getStringAttr("")));
+            }
+            else
+            {
+                variableDeclarationInfo.setInitial(builder.create<mlir_ts::DefaultOp>(location, mth.wideStorageType(type)));
+            }
         }
 
         if (variableDeclarationInfo.isConst)
@@ -5254,17 +5289,36 @@ class MLIRGenImpl
     ValueOrLogicalResult anyOrUndefined(mlir::Location location, mlir::Value condValue, 
         std::function<ValueOrLogicalResult(const GenContext &)> exprFunc, const GenContext &genContext)
     {
+        // Each branch yields a new box carrying its reference, so that consumeConditionalResults settles the
+        // conditional. A value already `any` (the spread's element, cast to the parameter there) was cast again: the
+        // box was hidden behind the second cast and given back at the end of its branch (rc: freed before the call
+        // read it), and the result was nobody's (own: `f(...xs)` leaked a box per argument); the undefined box too.
         return conditionalValue(location, condValue, 
             [&]() { 
                 auto result = exprFunc(genContext);
                 EXIT_IF_FAILED_OR_NO_VALUE(result)
                 auto value = V(result);
+                if (isa<mlir_ts::AnyType>(value.getType()))
+                {
+                    return ValueOrLogicalResult(value);
+                }
+
                 auto anyValue = V(builder.create<mlir_ts::CastOp>(location, getAnyType(), value));
+                if (compileOptions.tracksOwnership())
+                {
+                    markFreshBlockOwned(location, anyValue);
+                }
+
                 return ValueOrLogicalResult(anyValue); 
             }, 
             [&](mlir::Type trueValueType) {
                 auto undefValue = builder.create<mlir_ts::UndefOp>(location, getUndefinedType());
                 auto anyUndefValue = V(builder.create<mlir_ts::CastOp>(location, trueValueType, undefValue));
+                if (compileOptions.tracksOwnership())
+                {
+                    markFreshBlockOwned(location, anyUndefValue);
+                }
+
                 return ValueOrLogicalResult(anyUndefValue); 
             });
     }
@@ -6078,10 +6132,38 @@ class MLIRGenImpl
         }
         else
         {
+            // A `return` in a `finally` replaces the value a `return` in the `try` left in the function's result
+            // (`try { return s + "r"; } finally { return s + "f"; }`), which nothing then gave back (rc and own).
+            // It is given back first. Where the `try` returned nothing the result is empty, and that release
+            // does nothing (VariableOpLowering empties a slot made without a value).
+            if (compileOptions.tracksOwnership() && returnsInFinally() &&
+                mth.ownsHeapMemory(location, expressionValue.getType()))
+            {
+                builder.create<mlir_ts::ReleaseSlotOp>(location, retVarInfo.first);
+            }
+
             builder.create<mlir_ts::ReturnValOp>(location, expressionValue, retVarInfo.first);
         }
 
         return mlir::success();
+    }
+
+    // is the insertion point in the `finally` of a `try`, in this function?
+    bool returnsInFinally()
+    {
+        auto *block = builder.getInsertionBlock();
+        for (auto *op = block ? block->getParentOp() : nullptr; op && !mlir::isa<mlir_ts::FuncOp>(op); op = op->getParentOp())
+        {
+            if (auto tryOp = mlir::dyn_cast<mlir_ts::TryOp>(op))
+            {
+                if (tryOp.getFinally().isAncestor(block->getParent()))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
     }
 
     struct ElseSafeCase
@@ -17487,6 +17569,52 @@ class MLIRGenImpl
         return V(newArrayOp);
     }
 
+    // A new array (a literal, one filled at run time) only read here, element by element, into another array (`a.push(...xs)`,
+    // `[...[...xs]]`): no call or local holds it, and nothing gave it back (each evaluation leaked it, rc and own).
+    // Marked as arriving with a reference, it is given back at the end of the block (releaseDiscardedTemporaries);
+    // under rc it is born at count 0, so the reference is taken where it is made. Under own only an array of
+    // values that own nothing: one of strings or objects owns them, and what is copied out of it is a read of them.
+    void markCopiedOutArrayOwned(mlir::Location location, mlir::Value array)
+    {
+        auto *arrayOp = array.getDefiningOp();
+        auto arrayType = dyn_cast<mlir_ts::ArrayType>(array.getType());
+        auto isNew = mlir::isa_and_nonnull<mlir_ts::CreateArrayOp>(arrayOp) ||
+                     (mlir::isa_and_nonnull<mlir_ts::LoadOp>(arrayOp) && arrayOp->hasAttr(SPREAD_ARRAY_LITERAL_ATTR_NAME));
+        if (!isNew || !arrayType || arrayOp->hasAttr(OWNED_RESULT_ATTR_NAME) || !compileOptions.tracksOwnership())
+        {
+            return;
+        }
+
+        if (!compileOptions.isRefCounted() && mth.ownsHeapMemory(location, arrayType.getElementType()))
+        {
+            return;
+        }
+
+        // Called once it has been copied out. A literal filled at run time is copied out of the slot it was filled
+        // in, not through this read of it, which nothing uses: given back after its last use, it would go before
+        // the copy. It is read again here, after the copy, and that read is the one given back.
+        if (auto loadOp = mlir::dyn_cast<mlir_ts::LoadOp>(arrayOp))
+        {
+            auto again = builder.create<mlir_ts::LoadOp>(location, arrayType, loadOp.getReference());
+            if (compileOptions.isRefCounted())
+            {
+                builder.create<mlir_ts::RetainOp>(location, again);
+            }
+
+            again->setAttr(OWNED_RESULT_ATTR_NAME, builder.getUnitAttr());
+            return;
+        }
+
+        if (compileOptions.isRefCounted())
+        {
+            mlir::OpBuilder::InsertionGuard guard(builder);
+            builder.setInsertionPointAfter(arrayOp);
+            builder.create<mlir_ts::RetainOp>(location, array);
+        }
+
+        arrayOp->setAttr(OWNED_RESULT_ATTR_NAME, builder.getUnitAttr());
+    }
+
     ValueOrLogicalResult createDynamicArrayFromArrayLiteral(mlir::Location location, ArrayRef<ArrayElement> values, struct ArrayInfo arrayInfo, const GenContext &genContext)
     {
         MLIRCustomMethods cm(builder, location, compileOptions);
@@ -17504,6 +17632,7 @@ class MLIRGenImpl
             if (val.isVariableSizeOfSpreadElement)
             {
                 mlirGenAppendArrayByEachElement(location, varArray, val.value, genContext);
+                markCopiedOutArrayOwned(location, val.value);
             }
             else
             {
@@ -20399,6 +20528,8 @@ class MLIRGenImpl
                                                 const GenContext &genContext);
 
     void addInheritedStaticsReadingThis(ClassLikeDeclaration classDeclarationAST, ClassInfo::TypePtr newClassPtr);
+
+    void inheritAbstractFieldAccessorMarkers(ClassLikeDeclaration classDeclarationAST, ClassInfo::TypePtr newClassPtr);
 
     mlir::LogicalResult mlirGenClassMethodMember(ClassLikeDeclaration classDeclarationAST,
                                                  ClassInfo::TypePtr newClassPtr, ClassElement classMember,

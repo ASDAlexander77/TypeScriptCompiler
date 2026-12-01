@@ -675,7 +675,8 @@ namespace own_inference
             return false;
         }
 
-        if (castOp.getIn().getDefiningOp<mlir_ts::ConstantOp>())
+        // (a number constant printed into a string - `{ v: 3 }` as `{ v: string }` - is a new block, not the literal)
+        if (castOp.getIn().getDefiningOp<mlir_ts::ConstantOp>() && !mlir_ts::castToStringAllocates(castOp.getIn().getType()))
         {
             return true;
         }
@@ -838,6 +839,22 @@ namespace own_inference
             auto storage = castOp.getResult();
             return !storage.use_empty() && llvm::all_of(storage.getUsers(), [](mlir::Operation *storageUser) {
                 return mlir::isa<mlir_ts::PropertyRefOp>(storageUser);
+            });
+        }
+
+        // what an `any` holds, cast back out of it (`<F | null>box`, `cl as any as F`, `(<Failed><any>s).code`): the same
+        // block, borrowed while what it is cast to is only read - called, tested, its fields read (USER RULING 2026-11-16,
+        // an `any` cast back borrows). Taken for a move, the box's release went and nothing released the cast: each box
+        // leaked, and the closure it held with it.
+        if (auto castOp = mlir::dyn_cast<mlir_ts::CastOp>(user);
+            castOp && castOp.getIn() == value && mlir::isa<mlir_ts::AnyType>(value.getType()) &&
+            !mlir::isa<mlir_ts::AnyType, mlir_ts::UnknownType>(castOp.getType()))
+        {
+            auto result = castOp.getResult();
+            return !result.use_empty() && llvm::all_of(result.getUses(), [&](mlir::OpOperand &use) {
+                auto *resultUser = use.getOwner();
+                // (a field read out of it: decided as a place read of the box's payload, checkPlaceRead)
+                return mlir::isa<mlir_ts::ExtractPropertyOp, mlir_ts::DebugVariableOp>(resultUser) || isBorrow(resultUser, use.get());
             });
         }
 

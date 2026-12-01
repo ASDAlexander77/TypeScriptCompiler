@@ -2502,6 +2502,8 @@ namespace mlirgen
                 }
             }
 
+            markCopiedOutArrayOwned(location, items);
+
             // splice gives back what it removed; push and unshift the new length
             if (removed)
             {

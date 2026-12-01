@@ -2255,10 +2255,27 @@ namespace mlirgen
             objectArgument.push_back(arguments[0]);
             auto keysResult = mlirGenObjectBuiltin(location, "keys", objectArgument, genContext);
             EXIT_IF_FAILED_OR_NO_VALUE(keysResult)
+            auto keys = V(keysResult);
+            // the keys are a constant array; given as `T[]` they are copied to the heap, a new block nothing took.
+            // It arrives with a reference of its own and the end of the block gives it back (the callee keeps
+            // nothing; the elements are literals, which no release frees)
+            if (auto constArrayType = dyn_cast<mlir_ts::ConstArrayType>(keys.getType());
+                constArrayType && constArrayType.getSize() > 0 && compileOptions.memoryModel == MemoryModelOwn)
+            {
+                CAST_A(keysArray, location, getArrayType(constArrayType.getElementType()), keys, genContext);
+                keys = keysArray;
+                auto *definingOp = keys.getDefiningOp();
+                if (definingOp && !definingOp->hasAttr(OWNED_RESULT_ATTR_NAME))
+                {
+                    builder.create<mlir_ts::RetainOp>(location, keys);
+                    definingOp->setAttr(OWNED_RESULT_ATTR_NAME, builder.getUnitAttr());
+                }
+            }
+
             auto keyResult = mlirGen(arguments[1], genContext);
             EXIT_IF_FAILED_OR_NO_VALUE(keyResult)
             CAST_A(keyValue, location, getStringType(), V(keyResult), genContext);
-            SmallVector<mlir::Value, 4> operands{V(keysResult), keyValue};
+            SmallVector<mlir::Value, 4> operands{keys, keyValue};
             return mlirGenCallExpression(location, hasOwn, {}, operands, genContext);
         }
 
@@ -4299,7 +4316,7 @@ namespace mlirgen
             return mlir::success();
         }
 
-        builder.create<mlir_ts::DeleteOp>(location, expr);
+        auto deleteOp = builder.create<mlir_ts::DeleteOp>(location, expr);
 
         // Under reference counting `delete` gives up the reference the expression named, so the
         // storage that named it has to stop holding one. Otherwise the release that storage
@@ -4315,7 +4332,21 @@ namespace mlirgen
             // releases those at the end of the block. This is the claim.
             if (producesOwnedReferenceAtLastUse(expr))
             {
-                consumeOwnedReference(expr);
+                // ...only where the delete runs whenever the value's block does. In a branch (`if (c) delete x;` of a
+                // `const x = new C()`) the path that does not delete still needs the end-of-block release, and the
+                // consumed mark took it from every path: under rc the object leaked wherever the branch was not
+                // taken. There the delete gives up a count of its own instead.
+                auto *definingOp = expr.getDefiningOp();
+                if (compileOptions.isRefCounted() && definingOp && definingOp->getBlock() != deleteOp->getBlock())
+                {
+                    mlir::OpBuilder::InsertionGuard guard(builder);
+                    builder.setInsertionPoint(deleteOp);
+                    builder.create<mlir_ts::RetainOp>(location, expr);
+                }
+                else
+                {
+                    consumeOwnedReference(expr);
+                }
             }
 
             // And the other way the same reference gets released twice: a variable with real
@@ -5567,7 +5598,9 @@ namespace mlirgen
 
         // the block is fresh and carries its one reference to whoever takes it, as `new C()`'s does
         // (markFreshBlockOwned): a `const` holding it took none, so the block was counted 0 and freed by the
-        // first retain and release another holder made (`takeAny(user)`, a box of it; TSLANG 169)
+        // first retain and release another holder made (`takeAny(user)`, a box of it; TSLANG 169). (Under own the box
+        // is given back by nothing yet: owned here, inference refused the programs that hand it on - a call keeping
+        // it, an interface view of it - as a second reference.)
         if (compileOptions.isRefCounted())
         {
             builder.create<mlir_ts::RetainOp>(location, objValue);
@@ -5788,16 +5821,32 @@ namespace mlirgen
         auto *regionOwner = builder.getInsertionBlock() ? builder.getInsertionBlock()->getParentOp() : nullptr;
         if (mlir::isa_and_nonnull<mlir_ts::ForOp, mlir_ts::WhileOp, mlir_ts::DoWhileOp>(regionOwner))
         {
+            mlir::Value temporary = argumentsArray;
             if (argumentsCount)
             {
                 auto arrayRef = builder.create<mlir_ts::VariableOp>(location, mlir_ts::RefType::get(argumentsArray.getType()),
                                                                     argumentsArray, builder.getBoolAttr(false),
                                                                     builder.getIndexAttr(0));
                 builder.create<mlir_ts::SetLengthOfOp>(location, arrayRef, argumentsCount);
-                return V(builder.create<mlir_ts::LoadOp>(location, argumentsArray.getType(), arrayRef));
+                temporary = builder.create<mlir_ts::LoadOp>(location, argumentsArray.getType(), arrayRef);
             }
 
-            return argumentsArray;
+            // ...a temporary nothing gave back (each test of `i < arguments.length`, each `arguments[i]` leaked the
+            // array and the values boxed into it, rc and own): marked as arriving with a reference, it is given
+            // back at the end of its block (releaseDiscardedTemporaries), as a discarded `new C()` is. Under rc it
+            // is born at count 0, so the reference is taken here. (The array holds the boxes it was made of, and
+            // gives them back with it; one with a rest parameter's elements pushed in is left as it was.)
+            if (!restArguments && compileOptions.tracksOwnership())
+            {
+                if (compileOptions.isRefCounted())
+                {
+                    builder.create<mlir_ts::RetainOp>(location, temporary);
+                }
+
+                temporary.getDefiningOp()->setAttr(OWNED_RESULT_ATTR_NAME, builder.getUnitAttr());
+            }
+
+            return temporary;
         }
 
         auto name = ".arguments" + std::to_string(argumentsLocals++);
@@ -5957,7 +6006,15 @@ namespace mlirgen
                 // that `new X(...)`, casts to an interface and the like work on it. Allocate it and
                 // set the vtable, but do not run the constructor: that would execute user code at
                 // the class definition, with no arguments for its parameters.
-                return V(NewClassInstanceLogicAsOp(location, classInfo, false, genContext));
+                // It is a new object as `new C()`'s is, and arrives owned the same way (NewClassInstanceAsMethodCallOp):
+                // unmarked, nothing gave it back (rc and own leaked one at each evaluation of the expression).
+                auto newOp = NewClassInstanceLogicAsOp(location, classInfo, false, genContext);
+                if (auto *definingOp = newOp.getDefiningOp())
+                {
+                    definingOp->setAttr(OWNED_RESULT_ATTR_NAME, builder.getUnitAttr());
+                }
+
+                return V(newOp);
             }
         }
 

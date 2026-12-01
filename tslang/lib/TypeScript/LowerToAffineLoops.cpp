@@ -132,6 +132,15 @@ struct EntryOpLowering : public TsPattern<mlir_ts::EntryOp>
             returnType = result.getType();
             allocValue = rewriter.create<mlir_ts::VariableOp>(
                 location, returnType, mlir::Value(), rewriter.getBoolAttr(false), rewriter.getIndexAttr(0));
+
+            // a `return` in a `finally` gives back what the result holds before it replaces it (MLIRGen's
+            // returnsInFinally): the result starts empty then, as an owned local does (VariableOpLowering), so
+            // that release finds nothing where the `try` returned nothing
+            if (tsContext->compileOptions.tracksOwnership() &&
+                llvm::any_of(result.getUsers(), [](mlir::Operation *user) { return mlir::isa<mlir_ts::ReleaseSlotOp>(user); }))
+            {
+                allocValue.getDefiningOp()->setAttr(OWNED_LOCAL_ATTR_NAME, rewriter.getUnitAttr());
+            }
         }
 
         // create return block
@@ -1163,6 +1172,28 @@ static mlir::SmallVector<mlir::Type> indexSetterResults(mlir::Operation *from, m
     return funcOp ? indexSetterResults(funcOp.getFunctionType()) : mlir::SmallVector<mlir::Type>{};
 }
 
+// What an indexer's `set` returns (`set(key, value): this`) comes back counted under rc, as any call's result does,
+// and `obj[key] = value` drops it. The call is made here, after OwnedReturnConsumptionPass, so nothing gave the result
+// back: the object `set` returned leaked once per write. Only for a setter of this module, whose result is known to
+// come back counted.
+static void releaseDroppedSetterResults(PatternRewriter &rewriter, Location loc, mlir::Operation *call,
+                                        mlir_ts::FuncOp setter, CompileOptions &compileOptions)
+{
+    if (!compileOptions.isRefCounted() || !setter || setter.isDeclaration())
+    {
+        return;
+    }
+
+    MLIRTypeHelper mth(rewriter.getContext(), compileOptions);
+    for (auto result : call->getResults())
+    {
+        if (mth.ownsHeapMemory(loc, result.getType()))
+        {
+            rewriter.create<mlir_ts::ReleaseOp>(loc, result);
+        }
+    }
+}
+
 struct ThisIndexAccessorOpLowering : public TsPattern<mlir_ts::ThisIndexAccessorOp>
 {
     using TsPattern<mlir_ts::ThisIndexAccessorOp>::TsPattern;
@@ -1180,9 +1211,12 @@ struct ThisIndexAccessorOpLowering : public TsPattern<mlir_ts::ThisIndexAccessor
             }
 
             auto setterResults = indexSetterResults(thisIndexAccessorOp, thisIndexAccessorOp.getSetAccessorAttr());
-            createCall<mlir_ts::CallOp>(rewriter, thisIndexAccessorOp, loc, thisIndexAccessorOp.getSetAccessor().value(),
+            auto setterCall = createCall<mlir_ts::CallOp>(rewriter, thisIndexAccessorOp, loc, thisIndexAccessorOp.getSetAccessor().value(),
                 mlir::TypeRange{setterResults}, mlir::ValueRange{thisIndexAccessorOp.getThisVal(),
                     thisIndexAccessorOp.getIndex(), thisIndexAccessorOp.getSetValue()});
+            releaseDroppedSetterResults(rewriter, loc, setterCall.getOperation(),
+                mlir::SymbolTable::lookupNearestSymbolFrom<mlir_ts::FuncOp>(thisIndexAccessorOp, thisIndexAccessorOp.getSetAccessorAttr()),
+                tsContext->compileOptions);
         }
 
         if (thisIndexAccessorOp.getNumResults() > 0)

@@ -9365,5 +9365,17 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
                          "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
                          -P "${CMAKE_CURRENT_SOURCE_DIR}/sanitize-address.cmake")
         set_tests_properties(test-compile-${sanitize_model}-sanitize-address-leaks PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
+        # and the rest the corpus run found (a class expression's object, a constructor that throws in a `using`, a
+        # constant array copied for a generic parameter, a view, a rest, a key write, a `delete` in a branch, ...)
+        add_test(NAME test-compile-${sanitize_model}-sanitize-address-leaks-more
+                 COMMAND ${CMAKE_COMMAND}
+                         "-DTSLANG=$<TARGET_FILE:tslang>"
+                         "-DSOURCE=${PROJECT_SOURCE_DIR}/test/tester/sanitize/leaks_more.ts"
+                         "-DMODEL=${sanitize_model}"
+                         "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/sanitize-address-leaks-more-${sanitize_model}"
+                         "-DGC_LIB=${TEST_GC_LIBDIR}"
+                         "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
+                         -P "${CMAKE_CURRENT_SOURCE_DIR}/sanitize-address.cmake")
+        set_tests_properties(test-compile-${sanitize_model}-sanitize-address-leaks-more PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
     endforeach()
 endif()
