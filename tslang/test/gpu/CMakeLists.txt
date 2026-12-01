@@ -46,6 +46,12 @@ if ("NVPTX" IN_LIST LLVM_TARGETS_TO_BUILD)
     set_tests_properties(test-gpu-compile-call PROPERTIES
                          PASS_REGULAR_EXPRESSION "\\.entry __gpu_fill\\(.*\\.entry __gpu_place_2d\\(|\\.entry __gpu_place_2d\\(.*\\.entry __gpu_fill\\("
                          FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}" TIMEOUT 120)
+    # Math.min/max of floats are compared as floats: no 64-bit floats
+    add_test(NAME test-gpu-compile-min-max-float
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib --gpu-arch=sm_75 "${gpu_compile_dir}/min_max_float.ts" -o -)
+    set_tests_properties(test-gpu-compile-min-max-float PROPERTIES PASS_REGULAR_EXPRESSION "\\.entry __gpu_k\\("
+                                                                   FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}|\\.f64"
+                                                                   TIMEOUT 120)
     # the Math library's float functions in a float kernel: no 64-bit floats
     add_test(NAME test-gpu-compile-math-float
              COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib --gpu-arch=sm_75 "${gpu_compile_dir}/math_float.ts" -o -)
@@ -286,6 +292,27 @@ if (gpu_any_backend)
     endif()
     if (gpu_grid_environment)
         set_tests_properties(test-gpu-compile-grid PROPERTIES ENVIRONMENT "${gpu_grid_environment}")
+    endif()
+
+    # Math.min/max/hypot of two or three numbers in a kernel compile for every GPU; Intel's SPIR-V is valid
+    add_test(NAME test-gpu-compile-min-max
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/min_max.ts" -o -)
+    set_tests_properties(test-gpu-compile-min-max PROPERTIES PASS_REGULAR_EXPRESSION "call void @__tslang_gpu_run"
+                                                             FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}|LLVM ERROR"
+                                                             TIMEOUT 120)
+    set(gpu_min_max_environment "")
+    if (TSLANG_GPU_LLD AND gpu_lld_result EQUAL 0)
+        list(APPEND gpu_min_max_environment "TSLANG_LLD=${TSLANG_GPU_LLD}")
+    endif()
+    if (TSLANG_SPIRV_VAL)
+        list(APPEND gpu_min_max_environment "TSLANG_GPU_DUMP=${CMAKE_CURRENT_BINARY_DIR}/min_max")
+        set_tests_properties(test-gpu-compile-min-max PROPERTIES FIXTURES_SETUP gpu-intel-min-max)
+        add_test(NAME test-gpu-spirv-val-min-max
+                 COMMAND "${TSLANG_SPIRV_VAL}" --target-env opencl2.2 "${CMAKE_CURRENT_BINARY_DIR}/min_max.intel")
+        set_tests_properties(test-gpu-spirv-val-min-max PROPERTIES FIXTURES_REQUIRED gpu-intel-min-max TIMEOUT 60)
+    endif()
+    if (gpu_min_max_environment)
+        set_tests_properties(test-gpu-compile-min-max PROPERTIES ENVIRONMENT "${gpu_min_max_environment}")
     endif()
 
     add_test(NAME test-gpu-error-grid-extents

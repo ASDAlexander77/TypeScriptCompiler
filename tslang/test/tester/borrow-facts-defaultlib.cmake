@@ -1,5 +1,5 @@
 # Borrow facts from the real default library (docs/superpowers/specs/2026-10-18-borrow-facts-across-modules-design.md):
-# `Math.max(a, b, c)` builds its rest array at the call, and the default library lists that parameter
+# `Math.max(a, b, c, d)` builds its rest array at the call, and the default library lists that parameter
 # as only read, so the array goes on the stack - read from the static library an exe links, and from
 # the DLL the JIT loads. A JIT cache entry depends on that DLL.
 #

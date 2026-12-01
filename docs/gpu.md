@@ -38,10 +38,15 @@ across launches (below).
     gives `-0` for `-0.5`);
   - `Math.sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `sinh`, `cosh`, `tanh`, `asinh`, `acosh`,
     `atanh`, `exp`, `expm1`, `log`, `log2`, `log10`, `log1p`, `pow` and `cbrt`, from tslang's own GPU math
-    library (below).
+    library (below);
+  - `Math.min`, `Math.max` and `Math.hypot` of two or three numbers, compiled as they are (everywhere, not only
+    in kernels: the default library's take an array of their arguments, made on the heap for each call). Their
+    results are JavaScript's: a NaN makes `min` and `max` NaN, `-0` is below `0`, and `hypot` does not overflow
+    (`Math.hypot(1e200, 1e200)` is `1.414213562373095e200`) and is `Infinity` if an argument is, NaN or not.
+    `min` and `max` of `float`s stay floats.
 - It cannot call what does not run on a GPU: printing, anything that allocates (a string, an object, a new
-  array, `push`), the library's other functions (`Math.random`, and `Math.min`/`Math.max`/`Math.hypot`, whose
-  arguments are an array). The compiler says which call it is:
+  array, `push`), the library's other functions (`Math.random`, and `Math.min`/`Math.max`/`Math.hypot` of more
+  than three arguments or of a spread, whose arguments are an array). The compiler says which call it is:
 
   ```
   error: gpuLaunch: a kernel calls 'Math.random' (from 'k'), which does not run on the GPU
@@ -357,10 +362,9 @@ far as their compiled code goes (the AMD code object's kernel table, the SPIR-V 
 been run on its GPU yet. The test suite compiles a kernel for every GPU there is a backend for, and checks the
 errors (`tslang/test/gpu`). Running ones, which need a GPU: `tslang/test/gpu/gpu_add_arrays.ts`,
 `gpu_saxpy_table.ts`, `gpu_add_ints.ts`, `gpu_math.ts`, `gpu_copy_back.ts`, `gpu_batch.ts`, `gpu_float.ts`,
-`gpu_atomics.ts`, `gpu_reduce.ts`, `gpu_batch_temporaries.ts`, `gpu_math_library.ts`, `gpu_shared.ts`, `gpu_grid.ts`, `gpu_call.ts`.
+`gpu_atomics.ts`, `gpu_reduce.ts`, `gpu_batch_temporaries.ts`, `gpu_math_library.ts`, `gpu_shared.ts`, `gpu_grid.ts`, `gpu_call.ts`, `gpu_min_max.ts`.
 
 ## Not yet
 
-- `Math.min`, `Math.max` and `Math.hypot` inside a kernel (their arguments come as an array).
 - A block size other than 256; a 2D or 3D block shape.
 - Typed arrays (`Float32Array`) as arguments: `float[]` is the 32-bit array a kernel takes.

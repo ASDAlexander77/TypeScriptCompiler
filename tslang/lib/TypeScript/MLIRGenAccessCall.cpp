@@ -2715,6 +2715,134 @@ namespace mlirgen
         return V(callOp.getResult(0));
     }
 
+    // Math.min, Math.max and Math.hypot of two or three numbers (number, an integer, float), compiled as they are:
+    // the default library's take their arguments as an array, made on the heap for each call, which a GPU kernel
+    // cannot make (docs/gpu.md), and which is slow on the CPU too. Their results are JavaScript's: a NaN makes min
+    // and max NaN, -0 is below +0; hypot is +Infinity if any argument is infinite, else NaN for a NaN, and is scaled
+    // where squares would overflow or underflow. Floats are compared as floats (exactly: the result is one of
+    // them), so a float kernel stays in floats. Success with no value when the call is not one of these.
+    static const char *MATH_MIN_MAX_HELPERS_SOURCE =
+        "function __math_min2<TMathMin>(__a: number, __b: number): number {\n"
+        "    if (__a != __a) return __a;\n"
+        "    if (__b != __b) return __b;\n"
+        "    if (__a < __b) return __a;\n"
+        "    if (__b < __a) return __b;\n"
+        "    // equal: of 0 and -0, -0 (-0 + -0 is -0, and -(-a + -b) gives -0 if either is)\n"
+        "    if (__a == 0) return -(-__a + -__b);\n"
+        "    return __a;\n"
+        "}\n"
+        "function __math_max2<TMathMax>(__a: number, __b: number): number {\n"
+        "    if (__a != __a) return __a;\n"
+        "    if (__b != __b) return __b;\n"
+        "    if (__a > __b) return __a;\n"
+        "    if (__b > __a) return __b;\n"
+        "    if (__a == 0) return __a + __b;\n"
+        "    return __a;\n"
+        "}\n"
+        "function __math_min2f<TMathMinF>(__a: float, __b: float): float {\n"
+        "    if (__a != __a) return __a;\n"
+        "    if (__b != __b) return __b;\n"
+        "    if (__a < __b) return __a;\n"
+        "    if (__b < __a) return __b;\n"
+        "    if (__a == 0) return -(-__a + -__b);\n"
+        "    return __a;\n"
+        "}\n"
+        "function __math_max2f<TMathMaxF>(__a: float, __b: float): float {\n"
+        "    if (__a != __a) return __a;\n"
+        "    if (__b != __b) return __b;\n"
+        "    if (__a > __b) return __a;\n"
+        "    if (__b > __a) return __b;\n"
+        "    if (__a == 0) return __a + __b;\n"
+        "    return __a;\n"
+        "}\n"
+        "function __math_hypot3<TMathHypot>(__x: number, __y: number, __z: number): number {\n"
+        "    const __ax = __x < 0.0 ? -__x : __x;\n"
+        "    const __ay = __y < 0.0 ? -__y : __y;\n"
+        "    const __az = __z < 0.0 ? -__z : __z;\n"
+        "    const __inf = 1.0 / 0.0;\n"
+        "    if (__ax == __inf || __ay == __inf || __az == __inf) return __inf;\n"
+        "    if (__ax != __ax || __ay != __ay || __az != __az) return __ax + __ay + __az;\n"
+        "    let __m = __ax > __ay ? __ax : __ay;\n"
+        "    if (__az > __m) __m = __az;\n"
+        "    if (__m == 0.0) return 0.0;\n"
+        "    // squares that neither overflow nor lose all their digits: summed as they are\n"
+        "    if (__m < 1e150 && __m > 1e-150) return call_intrinsic<number>(\"llvm.sqrt\", __ax * __ax + __ay * __ay + __az * __az);\n"
+        "    const __p = __ax / __m;\n"
+        "    const __q = __ay / __m;\n"
+        "    const __r = __az / __m;\n"
+        "    return __m * call_intrinsic<number>(\"llvm.sqrt\", __p * __p + __q * __q + __r * __r);\n"
+        "}\n";
+
+    ValueOrLogicalResult MLIRGenImpl::mlirGenMathMinMaxHypot(mlir::Location location, CallExpression callExpression,
+                                                             StringRef name, const GenContext &genContext)
+    {
+        auto arguments = callExpression->arguments;
+        if (arguments.size() < 2 || arguments.size() > 3 ||
+            llvm::any_of(arguments, [](auto argument) { return argument == SyntaxKind::SpreadElement; }))
+        {
+            return mlir::success();
+        }
+
+        // numbers only: anything else goes to the library, which makes it a number as JavaScript does
+        auto allFloats = true;
+        for (auto argument : arguments)
+        {
+            auto type = evaluate(argument, genContext);
+            type = type ? mth.wideStorageType(mth.stripLiteralType(type)) : type;
+            if (!type || !(isa<mlir_ts::NumberType>(type) || isa<mlir::IntegerType>(type) || isa<mlir::FloatType>(type)))
+            {
+                return mlir::success();
+            }
+
+            auto floatType = dyn_cast<mlir::FloatType>(type);
+            allFloats = allFloats && floatType && floatType.getWidth() == 32;
+        }
+
+        SmallVector<mlir::Value, 4> values;
+        for (auto argument : arguments)
+        {
+            auto value = mlirGen(argument, genContext);
+            EXIT_IF_FAILED_OR_NO_VALUE(value)
+            values.push_back(V(value));
+        }
+
+        auto numberType = getNumberType();
+        auto call = [&](StringRef helper, ArrayRef<mlir::Value> operands) -> ValueOrLogicalResult {
+            auto funcRef = ensureSourceHelper(location, helper, MATH_MIN_MAX_HELPERS_SOURCE, genContext);
+            if (!funcRef)
+            {
+                return mlir::failure();
+            }
+
+            SmallVector<mlir::Value, 4> callOperands(operands.begin(), operands.end());
+            return mlirGenCallExpression(location, funcRef, {}, callOperands, genContext);
+        };
+
+        if (name == "hypot")
+        {
+            SmallVector<mlir::Value, 4> operands(values.begin(), values.end());
+            if (operands.size() == 2)
+            {
+                operands.push_back(builder.create<mlir_ts::ConstantOp>(location, numberType, builder.getF64FloatAttr(0.0)));
+            }
+
+            return call("math_hypot3", operands);
+        }
+
+        // min/max of three: of the first two, then of that and the third
+        auto helper = (name == "min" ? std::string("math_min2") : std::string("math_max2")) + (allFloats ? "f" : "");
+        auto result = call(helper, {values[0], values[1]});
+        EXIT_IF_FAILED_OR_NO_VALUE(result)
+        if (values.size() == 3)
+        {
+            result = call(helper, {V(result), values[2]});
+            EXIT_IF_FAILED_OR_NO_VALUE(result)
+        }
+
+        // a number, as JavaScript's is (a float min is exact as a float)
+        return allFloats ? cast(location, numberType, V(result), genContext) : result;
+    }
+
     // `Atomics.<op>(array, index, ...)` on a plain array (see mlirGen(CallExpression)): one sequentially consistent
     // atomic instruction on `array[index]`, which returns the value the element had before, as JavaScript's Atomics do
     // (store returns the value stored). The index is not checked: it must be one of the array's. Success with no value

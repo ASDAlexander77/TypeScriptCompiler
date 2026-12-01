@@ -2870,6 +2870,23 @@ namespace mlirgen
             return mlirGenGpuLaunch(location, operands, false, genContext, (unsigned)extents.size());
         }
 
+        // `Math.min(a, b)`, `Math.max(a, b, c)`, `Math.hypot(x, y)` of numbers: compiled as they are, not as a call with
+        // an array of the arguments (mlirGenMathMinMaxHypot)
+        if (callExpr == SyntaxKind::PropertyAccessExpression
+            && callExpr.as<PropertyAccessExpression>()->expression == SyntaxKind::Identifier
+            && MLIRHelper::getName(callExpr.as<PropertyAccessExpression>()->expression.as<Identifier>()) == "Math")
+        {
+            auto name = MLIRHelper::getName(callExpr.as<PropertyAccessExpression>()->name);
+            if (name == "min" || name == "max" || name == "hypot")
+            {
+                auto result = mlirGenMathMinMaxHypot(location, callExpression, name, genContext);
+                if (result.failed() || result.value)
+                {
+                    return result;
+                }
+            }
+        }
+
         // `Atomics.add(a, i, v)` and the rest on a plain array (`number[]`, `float[]`, `int[]`, ...), not a TypedArray:
         // one atomic instruction on the element (docs/gpu.md), so that a @kernel can combine what its threads find. It is
         // the compiler's, not the default library's (whose Atomics takes TypedArrays), so that it is there without one, and
