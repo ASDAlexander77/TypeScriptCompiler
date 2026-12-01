@@ -1200,6 +1200,19 @@ namespace own_inference
                 return llvm::any_of(chain.places, [&](auto &place) { return place.first == Chain::SharedValue; });
             }
 
+            // An element of an array made here and not yet given a name (the rest of `const [w0, ...ws] = words`,
+            // filled element by element): no borrow read before it was made is under it, unless read out of it
+            if (auto elementRefOp = slot.getDefiningOp<mlir_ts::ElementRefOp>())
+            {
+                auto array = rootOf(elementRefOp->getOperand(0));
+                if (mlir::isa_and_nonnull<mlir_ts::NewArrayOp, mlir_ts::CreateArrayOp, mlir_ts::NewEmptyArrayOp>(
+                        array.getDefiningOp()) &&
+                    llvm::none_of(chain.roots, [&](auto &root) { return root.first == array; }))
+                {
+                    return false;
+                }
+            }
+
             int64_t position = -1;
             if (auto propertyRefOp = slot.getDefiningOp<mlir_ts::PropertyRefOp>())
             {
@@ -1808,7 +1821,11 @@ namespace own_inference
                         {
                             letsUsedAfterCalls.insert(assignedLet.getOperation());
                         }
-                        else if (!assignedLet && read->getNumResults() == 1 && read->hasAttr(OWNED_RESULT_NAMED_ATTR_NAME))
+                        else if (!assignedLet && read->getNumResults() == 1 &&
+                                 (read->hasAttr(OWNED_RESULT_NAMED_ATTR_NAME) ||
+                                  // ...and a string no name holds, used after it (`this.name + " " + this.sides`,
+                                  // the second getter a call that may free what the first one lends): a copy
+                                  isCopyableValueAt(read, read->getResult(0).getType())))
                         {
                             letsUsedAfterCalls.insert(read);
                         }

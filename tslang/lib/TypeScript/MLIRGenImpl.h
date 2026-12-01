@@ -17024,6 +17024,17 @@ class MLIRGenImpl
         auto result = mlirGen(item, noReceiverGenContext);
         EXIT_IF_FAILED_OR_NO_VALUE(result)
         auto itemValue = V(result);
+
+        // -mm=own: a literal with a spread in it, an element of this one (`[[...xs]]`), is read out of the slot it
+        // was filled in, which nothing owns: "a second reference". It goes into an owned local of its own, as
+        // `const inner = [...xs]; [inner]` puts it, which the outer literal takes it from
+        if (auto spreadLoad = itemValue.getDefiningOp<mlir_ts::LoadOp>();
+            spreadLoad && spreadLoad->hasAttr(SPREAD_ARRAY_LITERAL_ATTR_NAME) && !spreadLoad->hasAttr(OWNED_RESULT_ATTR_NAME) &&
+            stripParentheses(item) == SyntaxKind::ArrayLiteralExpression && canMakeOwnedTemporaryLocal(genContext))
+        {
+            itemValue = ownedTemporaryLocal(location, itemValue, genContext);
+        }
+
         if (itemValue.getDefiningOp<mlir_ts::UndefOp>())
         {
             // process ommited expression

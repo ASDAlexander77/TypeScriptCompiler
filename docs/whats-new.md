@@ -1,5 +1,6 @@
 # What's new
 
+- -mm=own accepts three shapes it refused: the rest of a string array destructured (`const [w0, ...ws] = words`), a literal with a spread in it as an element of another (`[[...xs]]`), and a getter's string used after another getter or method is called (`this.name + " " + this.sides`, `` `${this.color} area=${this.area()}` ``: the string is copied, as a `let` holding it is). -mm=rc: a getter of a member some class declares `abstract` gives back the string it returns; the abstract member's empty getter made every override's result look borrowed
 - -mm=own: a closure boxed into `any` and cast back to a function or null (`<F | null>box`, then `f ? f(n) : -1`) is given back with its box; it leaked both
 - A union of literals of one type given to `any` (`const x: any = c ? 2 : 3`, `f(c ? 2 : 3)` of an `any` parameter) compiles: it failed with "'llvm.icmp' op requires all operands to have the same type"
 - -mm=own leaks found by `--sanitize=address` are freed: a literal array of strings spread into a call (`ss.push(...["a" + i], "b")`, and the array the call is given), the rest array an array spread over a fixed parameter and a rest one fills (`withRest(...n)` of `withRest(a: any, ...args: any[])`), and a number given to a string field of a `const` (`const o: { name: string } = { name: i }`)
