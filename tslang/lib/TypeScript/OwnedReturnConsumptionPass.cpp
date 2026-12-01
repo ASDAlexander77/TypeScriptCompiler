@@ -142,7 +142,12 @@ class OwnedReturnConsumptionPass
             auto inputs = funcOp.getFunctionType().getInputs();
             auto isClassMethod = !inputs.empty() && mlir::isa<mlir_ts::ClassType, mlir_ts::ClassStorageType>(inputs.front());
             auto dot = name.rfind('.');
-            if (isClassMethod && dot != mlir::StringRef::npos && dot + 1 < name.size())
+            // (not an abstract member's: a private function with no body, never run - `abstract name: string`'s
+            // `get_name`. Counted, every override of `name`'s getter was taken to return a borrow: under -mm=rc the
+            // string each one returned with a count was never given back. Under -mm=own a getter's result is decided by
+            // its @lends facts, and the read stays a borrow, copied where it must be)
+            auto abstractMember = compileOptions.isRefCounted() && funcOp.getBody().empty() && funcOp.isPrivate();
+            if (isClassMethod && !abstractMember && dot != mlir::StringRef::npos && dot + 1 < name.size())
             {
                 methodsByMemberName[name.substr(dot + 1)].push_back({name, inputs.front()});
             }

@@ -6635,7 +6635,8 @@ foreach(own_test own_fresh_string own_fresh_array own_return_new own_try_local o
                  own_moved_some_paths_break own_literal_let_fields own_select_two_locals own_literal_array_union_fields own_record_nested_tuple own_global_record_assigned own_borrowing_record_let_field own_record_literal_nested_pushed own_value_record_returned_let own_method_value_moves own_method_value_reassigned own_subclass_fields_released own_try_let_borrows own_switch_narrowed_param own_logical_assignment own_subclass_fields_freed own_array_view_borrows own_any_round_trip own_opaque_borrows own_ternary_subclasses_to_base own_new_through_value_union own_param_borrowed_or_moved own_param_borrowing_let own_param_element_then_borrow own_field_taken_through_copy own_moved_then_continue own_param_moved_then_borrow_in_loop
                  own_literal_temp_indexed own_literal_temp_argument own_literal_temp_let_reassigned own_literal_temp_reads
                  own_literal_temp_nested own_literal_temp_mixed own_literal_temp_conditional own_literal_temp_conditional_nested
-                 own_literal_temp_conditional_other own_literal_temp_conditional_sibling own_literal_temp_conditional_try own_literal_temp_merge_borrow)
+                 own_literal_temp_conditional_other own_literal_temp_conditional_sibling own_literal_temp_conditional_try own_literal_temp_merge_borrow
+                 own_refusals_lifted)
     tslang_add_test(NAME test-jit-own-${own_test} COMMAND test-runner -jit -mm=own "${PROJECT_SOURCE_DIR}/test/tester/own/${own_test}.ts")
     tslang_add_test(NAME test-compile-own-${own_test} COMMAND test-runner -mm=own "${PROJECT_SOURCE_DIR}/test/tester/own/${own_test}.ts")
     # The promise: no counting at all in what own emits.
@@ -7785,7 +7786,6 @@ set(own_error_cases
     "own_err_call_given_borrow|:21:5: error: a value that borrows 'g[.]c' is used here after it may be released or overwritten"
     "own_err_call_this_borrow|:19:5: error: a value that borrows 'g[.]c' is used here after it may be released or overwritten"
     "own_err_declared_drops|:15:16: error: a value that borrows 'this[.]value' is used here after it may be released or overwritten"
-    "own_err_exported_virtual_call|:11:16: error: a value that borrows 'this[.]color' is used here after it may be released or overwritten"
     "own_err_borrowed_result_stored|a value that borrows the result of 'firstOf' cannot be stored, returned or captured"
     "own_err_borrowed_result_outlives|:19:11: error: '[^']*' borrows the result of 'firstOf' but is used here after it may be released or overwritten"
     "own_err_borrowed_result_let_outlives|borrows the result of 'H.first' but is used here after it may be released or overwritten"
@@ -8128,6 +8128,7 @@ endforeach()
 # free what it borrows, takes a reference of its own. Each runs, printing what it prints under rc (a block freed too
 # early reads the churn's values); those calling a declared function that nothing defines are compiled only.
 set(own_counted_cases
+    "own_counted_exported_virtual_call|^red area=4"
     "own_counted_call_in_try_drops|^1"
     "own_counted_cell_assigned_in_closure|^1"
     "own_counted_closure_assigns_captured_field|^1 1"

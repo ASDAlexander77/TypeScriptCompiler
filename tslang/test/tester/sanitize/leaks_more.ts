@@ -113,6 +113,16 @@ function anyToNullableFunction(i: number) {
     return back !== null ? back(1) : 0;
 }
 
+// a getter of a member some class declares `abstract` (-mm=rc: the abstract member's empty getter made every `name`
+// getter's result look borrowed, and the string each returned with a count was given back by nothing)
+abstract class Named2 { abstract name: string; }
+class Square2 extends Named2 {
+    private n = "square";
+    get name() { return this.n; }
+    set name(v: string) { this.n = v; }
+}
+function getterOfAbstract(i: number) { const s = new Square2(); s.name = "sq" + i; return s.name.length; }
+
 function main() {
     for (let i = 0; i < 4; i++) {
         assert(literalMethod(i) == i + 1, "literal with a method");
@@ -140,6 +150,7 @@ function main() {
         assert(spreadOverRest(i) == 1, "spread over a rest parameter");
         assert(numberName(i) == i + "1", "number in a string field");
         assert(anyToNullableFunction(i) == i + 1, "any cast back to a function or null");
+        assert(getterOfAbstract(i) == 3, "getter of an abstract member");
     }
 
     print("done.");
