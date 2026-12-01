@@ -16,6 +16,552 @@ namespace typescript
 namespace mlirgen
 {
 
+    // TypeScript's definite assignment (TS2454) for one `let` declared without a value: the reads of its name that a
+    // path reaches before any assignment, over what follows the declaration in its block. Reads in a nested function
+    // are not its (tsc reports none there), an assignment in a loop's body, under `&&`, `||`, `??`, `?:` or `?.` is
+    // not one after it, and `v += x` reads. Where it can't tell - a label's break, a `for (;;)`, a switch with a
+    // default, a do-while that breaks, a destructuring - it takes the name as assigned: it misses an error rather than
+    // reports a wrong one (the slot holds its type's default either way, adjustLocalVariableType).
+    class UnassignedReads
+    {
+        std::string name;
+        llvm::SmallVector<Node> &reads;
+        // whether the name is assigned on every path that reaches here (true where nothing does: after a return)
+        bool assigned = false;
+
+        bool isName(Node node)
+        {
+            return node == SyntaxKind::Identifier && MLIRHelper::getName(node.as<Identifier>()) == name;
+        }
+
+        static bool isFunctionLike(Node node)
+        {
+            switch ((SyntaxKind)node)
+            {
+            case SyntaxKind::ArrowFunction:
+            case SyntaxKind::FunctionExpression:
+            case SyntaxKind::FunctionDeclaration:
+            case SyntaxKind::ClassExpression:
+            case SyntaxKind::ClassDeclaration:
+            case SyntaxKind::MethodDeclaration:
+            case SyntaxKind::GetAccessor:
+            case SyntaxKind::SetAccessor:
+            case SyntaxKind::Constructor:
+                return true;
+            default:
+                return false;
+            }
+        }
+
+        static bool isTypeNode(Node node)
+        {
+            auto kind = (SyntaxKind)node;
+            return kind >= SyntaxKind::FirstTypeNode && kind <= SyntaxKind::LastTypeNode;
+        }
+
+        // whether `node` mentions the name anywhere (a destructuring target, say)
+        bool mentions(Node node)
+        {
+            // (the visitor visits what is under the node, not the node)
+            auto found = node && isName(node);
+            ts::VisitorAST visitor([&](Node child) { found = found || isName(child); });
+            visitor.visit(node);
+            return found;
+        }
+
+        // whether a statement has a break or continue of its own (not a nested function's)
+        static bool breaksOrContinues(Node node)
+        {
+            auto found = false;
+            ts::FuncT<> visitNode;
+            ts::ArrayFuncT<> visitArray;
+            visitNode = [&](Node child) -> Node {
+                if (found || !child || isFunctionLike(child))
+                {
+                    return undefined;
+                }
+
+                if (child == SyntaxKind::BreakStatement || child == SyntaxKind::ContinueStatement)
+                {
+                    found = true;
+                    return undefined;
+                }
+
+                ts::forEachChild(child, visitNode, visitArray);
+                return undefined;
+            };
+            visitArray = [&](NodeArray<Node> array) -> Node {
+                for (auto child : array)
+                {
+                    visitNode(child);
+                }
+
+                return undefined;
+            };
+            visitNode(node);
+            return found;
+        }
+
+        // the reads and assignments of an expression, in the order they run
+        void expression(Node node)
+        {
+            if (!node || isFunctionLike(node) || isTypeNode(node))
+            {
+                return;
+            }
+
+            switch ((SyntaxKind)node)
+            {
+            case SyntaxKind::Identifier:
+                if (!assigned && isName(node))
+                {
+                    reads.push_back(node);
+                }
+
+                return;
+            case SyntaxKind::BinaryExpression: {
+                auto binaryExpression = node.as<BinaryExpression>();
+                auto left = binaryExpression->left;
+                auto right = binaryExpression->right;
+                auto op = (SyntaxKind)binaryExpression->operatorToken;
+                if (op == SyntaxKind::EqualsToken)
+                {
+                    if (isName(left))
+                    {
+                        expression(right);
+                        assigned = true;
+                        return;
+                    }
+
+                    // a destructuring that names it: taken as assigned (its defaults are not looked at)
+                    if ((left == SyntaxKind::ArrayLiteralExpression || left == SyntaxKind::ObjectLiteralExpression) &&
+                        mentions(left))
+                    {
+                        expression(right);
+                        assigned = true;
+                        return;
+                    }
+
+                    expression(left);
+                    expression(right);
+                    return;
+                }
+
+                if (op == SyntaxKind::AmpersandAmpersandToken || op == SyntaxKind::BarBarToken ||
+                    op == SyntaxKind::QuestionQuestionToken || ts::isLogicalOrCoalescingAssignmentOperator(op))
+                {
+                    expression(left);
+                    auto before = assigned;
+                    expression(right);
+                    assigned = before;
+                    return;
+                }
+
+                expression(left);
+                expression(right);
+                // `v += x` read it first
+                if (ts::isAssignmentOperator(op) && isName(left))
+                {
+                    assigned = true;
+                }
+
+                return;
+            }
+            case SyntaxKind::ConditionalExpression: {
+                auto conditional = node.as<ConditionalExpression>();
+                expression(conditional->condition);
+                auto before = assigned;
+                expression(conditional->whenTrue);
+                auto whenTrue = assigned;
+                assigned = before;
+                expression(conditional->whenFalse);
+                assigned = assigned && whenTrue;
+                return;
+            }
+            case SyntaxKind::PropertyAccessExpression:
+                // (`o.v` names a property)
+                expression(node.as<PropertyAccessExpression>()->expression);
+                return;
+            case SyntaxKind::ElementAccessExpression: {
+                auto elementAccess = node.as<ElementAccessExpression>();
+                expression(elementAccess->expression);
+                auto before = assigned;
+                expression(elementAccess->argumentExpression);
+                if (elementAccess->questionDotToken)
+                {
+                    assigned = before;
+                }
+
+                return;
+            }
+            case SyntaxKind::CallExpression: {
+                auto callExpression = node.as<CallExpression>();
+                expression(callExpression->expression);
+                auto before = assigned;
+                for (auto argument : callExpression->arguments)
+                {
+                    expression(argument);
+                }
+
+                if (callExpression->questionDotToken)
+                {
+                    assigned = before;
+                }
+
+                return;
+            }
+            case SyntaxKind::PropertyAssignment: {
+                // (`{ v: 1 }` names a property; a computed one reads)
+                auto propertyAssignment = node.as<PropertyAssignment>();
+                if (propertyAssignment->name == SyntaxKind::ComputedPropertyName)
+                {
+                    expression(propertyAssignment->name);
+                }
+
+                expression(propertyAssignment->initializer);
+                return;
+            }
+            case SyntaxKind::ShorthandPropertyAssignment: {
+                auto shorthand = node.as<ShorthandPropertyAssignment>();
+                expression(shorthand->name);
+                expression(shorthand->objectAssignmentInitializer);
+                return;
+            }
+            case SyntaxKind::JsxAttribute:
+                expression(node.as<JsxAttribute>()->initializer);
+                return;
+            case SyntaxKind::NonNullExpression:
+                // (`v!` says it is assigned: tsc reports none)
+                if (isName(node.as<NonNullExpression>()->expression))
+                {
+                    return;
+                }
+
+                break;
+            default:
+                break;
+            }
+
+            ts::FuncT<> visitNode;
+            ts::ArrayFuncT<> visitArray;
+            visitNode = [&](Node child) -> Node {
+                expression(child);
+                return undefined;
+            };
+            visitArray = [&](NodeArray<Node> array) -> Node {
+                for (auto child : array)
+                {
+                    expression(child);
+                }
+
+                return undefined;
+            };
+            ts::forEachChild(node, visitNode, visitArray);
+        }
+
+        void declarations(Node declarationList)
+        {
+            for (auto declaration : declarationList.as<VariableDeclarationList>()->declarations)
+            {
+                expression(declaration->initializer);
+            }
+        }
+
+        void statements(NodeArray<Statement> list)
+        {
+            for (auto item : list)
+            {
+                statement(item);
+            }
+        }
+
+        void statement(Node node)
+        {
+            if (!node)
+            {
+                return;
+            }
+
+            switch ((SyntaxKind)node)
+            {
+            case SyntaxKind::Block:
+                statements(node.as<ts::Block>()->statements);
+                return;
+            case SyntaxKind::ExpressionStatement:
+                expression(node.as<ExpressionStatement>()->expression);
+                return;
+            case SyntaxKind::VariableStatement:
+                declarations(node.as<VariableStatement>()->declarationList);
+                return;
+            case SyntaxKind::IfStatement: {
+                auto ifStatement = node.as<IfStatement>();
+                expression(ifStatement->expression);
+                auto before = assigned;
+                statement(ifStatement->thenStatement);
+                auto thenAssigned = assigned;
+                assigned = before;
+                statement(ifStatement->elseStatement);
+                assigned = assigned && thenAssigned;
+                return;
+            }
+            case SyntaxKind::ReturnStatement:
+                expression(node.as<ReturnStatement>()->expression);
+                assigned = true;
+                return;
+            case SyntaxKind::ThrowStatement:
+                expression(node.as<ThrowStatement>()->expression);
+                assigned = true;
+                return;
+            case SyntaxKind::BreakStatement:
+            case SyntaxKind::ContinueStatement:
+                assigned = true;
+                return;
+            case SyntaxKind::WhileStatement: {
+                auto whileStatement = node.as<WhileStatement>();
+                expression(whileStatement->expression);
+                auto afterCondition = assigned;
+                statement(whileStatement->statement);
+                // (`while (true)` leaves only by a break)
+                assigned = afterCondition || whileStatement->expression == SyntaxKind::TrueKeyword;
+                return;
+            }
+            case SyntaxKind::DoStatement: {
+                auto doStatement = node.as<DoStatement>();
+                statement(doStatement->statement);
+                expression(doStatement->expression);
+                assigned = assigned || breaksOrContinues(doStatement->statement);
+                return;
+            }
+            case SyntaxKind::ForStatement: {
+                auto forStatement = node.as<ForStatement>();
+                if (forStatement->initializer == SyntaxKind::VariableDeclarationList)
+                {
+                    declarations(forStatement->initializer);
+                }
+                else
+                {
+                    expression(forStatement->initializer);
+                }
+
+                expression(forStatement->condition);
+                auto afterCondition = assigned;
+                statement(forStatement->statement);
+                expression(forStatement->incrementor);
+                assigned = afterCondition || !forStatement->condition ||
+                           forStatement->condition == SyntaxKind::TrueKeyword;
+                return;
+            }
+            case SyntaxKind::ForOfStatement:
+            case SyntaxKind::ForInStatement: {
+                auto initializer = node == SyntaxKind::ForOfStatement ? node.as<ForOfStatement>()->initializer
+                                                                       : node.as<ForInStatement>()->initializer;
+                auto iterationStatement = node.as<IterationStatement>();
+                expression(iterationStatement->expression);
+                auto beforeLoop = assigned;
+                if (initializer != SyntaxKind::VariableDeclarationList && mentions(initializer))
+                {
+                    assigned = true;
+                }
+
+                statement(iterationStatement->statement);
+                // (none may run)
+                assigned = beforeLoop;
+                return;
+            }
+            case SyntaxKind::SwitchStatement: {
+                auto switchStatement = node.as<SwitchStatement>();
+                expression(switchStatement->expression);
+                auto afterExpression = assigned;
+                auto hasDefault = false;
+                for (auto clause : switchStatement->caseBlock->clauses)
+                {
+                    // a case may be where the switch goes first
+                    assigned = afterExpression;
+                    if (clause == SyntaxKind::CaseClause)
+                    {
+                        expression(clause.as<CaseClause>()->expression);
+                    }
+                    else
+                    {
+                        hasDefault = true;
+                    }
+
+                    statements(clause->statements);
+                }
+
+                // with a default one case runs, but which one breaks before assigning is not followed; without one,
+                // the cases may cover every value (tsc's exhaustive switch over a union of literals), which types
+                // tell, not this walk: taken as assigned when a case assigns it, else as before the switch
+                assigned = afterExpression || hasDefault || mentions(switchStatement->caseBlock);
+                return;
+            }
+            case SyntaxKind::TryStatement: {
+                auto tryStatement = node.as<TryStatement>();
+                auto beforeTry = assigned;
+                statement(tryStatement->tryBlock);
+                auto afterTry = assigned;
+                auto afterCatch = true;
+                if (tryStatement->catchClause)
+                {
+                    // (what threw may have been before the assignment)
+                    assigned = beforeTry;
+                    statement(tryStatement->catchClause->block);
+                    afterCatch = assigned;
+                }
+
+                auto afterBoth = afterTry && afterCatch;
+                if (tryStatement->finallyBlock)
+                {
+                    assigned = beforeTry;
+                    statement(tryStatement->finallyBlock);
+                    afterBoth = afterBoth || assigned;
+                }
+
+                assigned = afterBoth;
+                return;
+            }
+            case SyntaxKind::LabeledStatement:
+                statement(node.as<LabeledStatement>()->statement);
+                return;
+            default:
+                // a declaration (a function, a class: its reads are not this one's), an empty statement
+                return;
+            }
+        }
+
+      public:
+        UnassignedReads(std::string name, llvm::SmallVector<Node> &reads) : name(std::move(name)), reads(reads)
+        {
+        }
+
+        // the declarations after the one in its list, then the statements after it
+        void run(NodeArray<VariableDeclaration> restOfList, NodeArray<Statement> following)
+        {
+            // another declaration of the name there (a nested block's, a closure's parameter) would need scopes told
+            // apart: none is reported then
+            auto shadowed = false;
+            auto check = [&](Node child) {
+                if (child == SyntaxKind::VariableDeclaration || child == SyntaxKind::Parameter ||
+                    child == SyntaxKind::BindingElement)
+                {
+                    shadowed = shadowed || mentions(child.as<NamedDeclaration>()->name);
+                }
+                else if (child == SyntaxKind::FunctionDeclaration || child == SyntaxKind::ClassDeclaration)
+                {
+                    auto declared = child.as<NamedDeclaration>()->name;
+                    shadowed = shadowed || (declared && isName(declared));
+                }
+            };
+            // (the visitor visits what is under a node, not the node)
+            ts::VisitorAST visitor(check);
+            for (auto item : restOfList)
+            {
+                check(item);
+                visitor.visit(item);
+            }
+
+            for (auto item : following)
+            {
+                check(item);
+                visitor.visit(item);
+            }
+
+            if (shadowed)
+            {
+                return;
+            }
+
+            for (auto item : restOfList)
+            {
+                expression(item->initializer);
+            }
+
+            statements(following);
+        }
+    };
+
+    // Of each `let v: T;` a statement of this list declares without a value: the reads of `v` before it is definitely
+    // assigned, for mlirGen(VariableDeclaration) to report once the type is known to be a union that owns heap
+    // memory (checkUnionLetReadsBeforeAssignment). Only with strict null checks; a `let v!: T;` says it is assigned.
+    void MLIRGenImpl::noteUnassignedLetReads(NodeArray<Statement> statements)
+    {
+        for (size_t index = 0; index < statements.size(); index++)
+        {
+            auto statement = statements[index];
+            if (statement != SyntaxKind::VariableStatement)
+            {
+                continue;
+            }
+
+            auto declarationList = statement.as<VariableStatement>()->declarationList;
+            if ((declarationList->flags & NodeFlags::Let) != NodeFlags::Let)
+            {
+                continue;
+            }
+
+            auto &declarations = declarationList->declarations;
+            for (size_t position = 0; position < declarations.size(); position++)
+            {
+                auto declaration = declarations[position];
+                if (declaration->initializer || !declaration->type || declaration->name != SyntaxKind::Identifier)
+                {
+                    continue;
+                }
+
+                NodeArray<VariableDeclaration> restOfList;
+                for (auto next = position + 1; next < declarations.size(); next++)
+                {
+                    restOfList.push_back(declarations[next]);
+                }
+
+                NodeArray<Statement> following;
+                for (auto next = index + 1; next < statements.size(); next++)
+                {
+                    following.push_back(statements[next]);
+                }
+
+                auto name = MLIRHelper::getName(declaration->name.as<Identifier>());
+                UnassignedLet noted{declaration};
+                if (compileOptions.strictNullChecks && !declaration->exclamationToken)
+                {
+                    UnassignedReads(name, noted.reads).run(restOfList, following);
+                }
+
+                // (a loop head naming it: `for (v of xs)`, `for ([v] of xs)`)
+                auto checkHead = [&](Node node) {
+                    if (node != SyntaxKind::ForOfStatement && node != SyntaxKind::ForInStatement)
+                    {
+                        return;
+                    }
+
+                    auto initializer = node == SyntaxKind::ForOfStatement ? node.as<ForOfStatement>()->initializer
+                                                                           : node.as<ForInStatement>()->initializer;
+                    if (initializer == SyntaxKind::VariableDeclarationList)
+                    {
+                        return;
+                    }
+
+                    auto found = initializer == SyntaxKind::Identifier &&
+                                 MLIRHelper::getName(initializer.as<Identifier>()) == name;
+                    ts::VisitorAST names([&](Node child) {
+                        found = found || (child == SyntaxKind::Identifier && MLIRHelper::getName(child.as<Identifier>()) == name);
+                    });
+                    names.visit(initializer);
+                    noted.assignedByLoopHead = noted.assignedByLoopHead || found;
+                };
+                // (the visitor visits what is under a node, not the node)
+                ts::VisitorAST loopHeads(checkHead);
+                for (auto item : following)
+                {
+                    checkHead(item);
+                    loopHeads.visit(item);
+                }
+
+                unassignedLetReads[static_cast<void *>(declaration.instance.get())] = std::move(noted);
+            }
+        }
+    }
+
     mlir::LogicalResult MLIRGenImpl::mlirGenBody(Node body, const GenContext &genContext)
     {
         auto kind = (SyntaxKind)body;
@@ -131,6 +677,8 @@ namespace mlirgen
     mlir::LogicalResult MLIRGenImpl::mlirGen(NodeArray<Statement> statements, const GenContext &genContext)
     {
         SymbolTableScopeT varScope(symbolTable);
+
+        noteUnassignedLetReads(statements);
 
         // What a run before this one did is cleared when it ends, but for the statements a failed run
         // of the real pass generated: the run is tried again (a namespace whose function names a class

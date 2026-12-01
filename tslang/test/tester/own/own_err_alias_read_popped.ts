@@ -16,7 +16,7 @@ function churn() {
 
 function main() {
     const arr: C[] = [new C(1)];
-    let x: C | number;
+    let x!: C | number;
     for (x of arr) {
     }
 

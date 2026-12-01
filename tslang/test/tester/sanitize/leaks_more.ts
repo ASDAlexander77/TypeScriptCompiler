@@ -78,6 +78,17 @@ function literalCaptures(i: number) {
     return r + b.n;
 }
 
+// `let v: number[] | string;` given an array later (-mm=own: the slot owned nothing, the array leaked)
+function unionLater(n: number): number {
+    let v: number[] | string;
+    v = [n, 5, 6];
+    if (typeof v === "array") {
+        return v.length;
+    }
+
+    return 0;
+}
+
 function main() {
     for (let i = 0; i < 4; i++) {
         assert(literalMethod(i) == i + 1, "literal with a method");
@@ -100,6 +111,7 @@ function main() {
         try { constructorThrows(); } catch (e) { }
         assert(numberField() == "3", "number field");
         assert(keepLater(i) == "v" + i + "!", "let given later");
+        assert(unionLater(i) == 3, "union let given later");
     }
 
     print("done.");

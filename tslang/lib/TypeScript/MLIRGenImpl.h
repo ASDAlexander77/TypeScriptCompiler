@@ -587,6 +587,10 @@ class MLIRGenImpl
 
     void clearState(NodeArray<Statement> statements);
 
+    void noteUnassignedLetReads(NodeArray<Statement> statements);
+
+    mlir::LogicalResult checkUnionLetReadsBeforeAssignment(VariableDeclaration item, mlir::Type type);
+
     mlir::LogicalResult mlirGen(NodeArray<Statement> statements, const GenContext &genContext);
 
     mlir::LogicalResult mlirGen(
@@ -882,6 +886,8 @@ class MLIRGenImpl
     mlir::LogicalResult mlirGenNoScopeVarsAndDisposable(ts::Block blockAST, const GenContext &genContext, int skipStatements = 0)
     {
         auto location = loc(blockAST);
+
+        noteUnassignedLetReads(blockAST->statements);
 
         // a constructor's field initializers run once `super(...)` has returned, as in TypeScript:
         // before it, the base's constructor would set a field the subclass declares again
@@ -2926,6 +2932,8 @@ class MLIRGenImpl
         // `let s = 0`: no type given and an integer literal to infer it from, so it is an s32 -
         // see warnIfIntegerLiteralVariableTruncates
         bool inferredFromIntegerLiteral;
+        // `let v: number[] | string;`: started at its type's default (UNINITIALIZED_LET_ATTR_NAME)
+        bool startsAtDefault = false;
 
         // See createLocalVariable: set only for a `using` declaration hoisted out in front of a
         // TryOp, and carried onto the VariableDeclarationDOM that mlirGenDisposable walks.
@@ -3012,6 +3020,36 @@ class MLIRGenImpl
                               << "Declare it 'number' (e.g. `let s: number = 0`) to keep fractions";
     }
 
+    // The value a `let` of this union starts as when it is declared without one: "" for a string member, else the
+    // zero of a number, integer or boolean member, else an empty array; none for a union of other members.
+    mlir::Value unionLetDefault(mlir::Location location, mlir_ts::UnionType unionType)
+    {
+        auto members = unionType.getTypes();
+        if (llvm::any_of(members, [](mlir::Type member) { return isa<mlir_ts::StringType>(member); }))
+        {
+            return builder.create<mlir_ts::ConstantOp>(location, getStringType(), builder.getStringAttr(""));
+        }
+
+        for (auto member : members)
+        {
+            if (isa<mlir_ts::NumberType, mlir::IntegerType, mlir_ts::BooleanType>(member))
+            {
+                return builder.create<mlir_ts::DefaultOp>(location, member);
+            }
+        }
+
+        for (auto member : members)
+        {
+            // (an array of its own, as `= []` makes: -mm=own takes a default value's slot for a second reference)
+            if (isa<mlir_ts::ArrayType>(member))
+            {
+                return builder.create<mlir_ts::CreateArrayOp>(location, member, mlir::ValueRange{});
+            }
+        }
+
+        return mlir::Value();
+    }
+
     mlir::LogicalResult adjustLocalVariableType(mlir::Location location, struct VariableDeclarationInfo &variableDeclarationInfo, const GenContext &genContext)
     {
         auto type = variableDeclarationInfo.type;
@@ -3036,14 +3074,40 @@ class MLIRGenImpl
             variableDeclarationInfo.setInitial(castedValue);
         }
 
+        // `let v: number[] | string;`, a `let` statement of a union that owns heap memory, starts as its type's default:
+        // "" when the union has a string, else 0 (number, integer, boolean), else an empty array; a union with none of
+        // those keeps the slot as it was. Without strict null checks that value is what a read before an assignment
+        // sees; with them such a read is an error (checkUnionLetReadsBeforeAssignment), and the value is only what a
+        // path that never assigns gives back at the scope's end. Under -mm=own the slot then owns what it is given,
+        // as one with an initializer does: left owning nothing, `v = [4, 5, 6]` leaked the array. Not under own in a
+        // catch or finally clause, where a local owns nothing (takeOwnershipOfLocal).
+        if (!variableDeclarationInfo.initial && genContext.declaringLetWithoutValue && isa<mlir_ts::UnionType>(type) &&
+            !variableDeclarationInfo.isConst && !variableDeclarationInfo.isGlobal && !genContext.declaringCatchVariable &&
+            !(compileOptions.memoryModel == MemoryModelOwn && blockIsInsideCatchOrFinally()) &&
+            mth.ownsHeapMemory(location, mth.wideStorageType(type)))
+        {
+            // -mm=own: not one a `for (v of xs)` or `for (v in o)` gives its values to - the loop borrows each element,
+            // which a slot that owns could not hold; left owning nothing, as before, it gives nothing back
+            if (compileOptions.memoryModel == MemoryModelOwn && genContext.letAssignedByLoopHead)
+            {
+            }
+            else if (auto seed = unionLetDefault(location, mlir::cast<mlir_ts::UnionType>(type)))
+            {
+                CAST_A(castedValue, location, type, seed, genContext);
+                variableDeclarationInfo.setInitial(castedValue);
+                variableDeclarationInfo.startsAtDefault = true;
+            }
+        }
+
         // -mm=rc: `let failure: any;` of a heap type starts empty, so that it owns what it is given like any other
         // local (takeOwnershipOfLocal). With no initializer it borrowed: `failure = e` in a catch clause took no
         // reference, the clause gave the caught value back, and `throw failure` after it threw freed memory.
         // Not a catch clause's variable, which the landing pad writes. -mm=own too (USER RULING 2026-11-28): `let x: C;`
         // then `x = t` was "'x' owns nothing"; it is an owning local of a value it is given, counted where own's
         // analysis can't prove the move or the borrow (OwnershipInferencePass::countUninitializedLets). Under own only a
-        // `let` statement's, of a class (genContext.declaringLetWithoutValue): a local the compiler makes, a closure, a
-        // union or an array keep owning nothing, as programs own accepted were decided; nor one in a catch or finally
+        // `let` statement's, of a class (genContext.declaringLetWithoutValue): a local the compiler makes, a closure or
+        // an array keep owning nothing, as programs own accepted were decided (a union starts at its type's default,
+        // above, and owns that way); nor one in a catch or finally
         // clause, which owns nothing there (takeOwnershipOfLocal) and keeps own's error for that.
         if (!variableDeclarationInfo.initial
             && (compileOptions.memoryModel == MemoryModelRC ||
@@ -24544,6 +24608,16 @@ class MLIRGenImpl
     // the same nodes, and the JSX node is held beside it so that its address is not reused for another while
     // it is a key (made anew each time, a cache keyed by a node's address could match a freed one)
     std::map<void *, std::pair<Node, Expression>> jsxLowered;
+
+    // of a `let v: T;` declared without a value (keyed by its node, held beside it): the reads of `v` before it is
+    // definitely assigned (noteUnassignedLetReads), and whether a `for (v of xs)` or `for (v in o)` gives it its values
+    struct UnassignedLet
+    {
+        Node declaration;
+        llvm::SmallVector<Node> reads;
+        bool assignedByLoopHead = false;
+    };
+    std::map<void *, UnassignedLet> unassignedLetReads;
 
     // `Class.method` names of the source file whose class has a namespace of its name with a function of the
     // method's name (getNameOfFunction), found once

@@ -490,6 +490,14 @@ namespace mlirgen
             }
         }
 
+        if (variableDeclarationInfo.startsAtDefault && !variableDeclarationInfo.deleted && variableDeclarationInfo.storage)
+        {
+            if (auto varOp = variableDeclarationInfo.storage.getDefiningOp<mlir_ts::VariableOp>())
+            {
+                varOp->setAttr(UNINITIALIZED_LET_ATTR_NAME, builder.getUnitAttr());
+            }
+        }
+
         //LLVM_DEBUG(variableDeclarationInfo.printDebugInfo(););
 
         takeOwnershipOfLocal(location, variableDeclarationInfo, genContext);
@@ -1457,6 +1465,28 @@ namespace mlirgen
         return processDeclarationName(item->name, varClass, func, genContext, showWarnings);
     }
 
+    // With strict null checks, `let v: number[] | string;` read before it is definitely assigned is TypeScript's
+    // error TS2454 (USER RULING 2026-12-01: on the read; the declaration stays legal), for a union that owns heap
+    // memory - the slot starts as its type's default (adjustLocalVariableType), which strict code may not see.
+    // Other types keep reading what they did.
+    mlir::LogicalResult MLIRGenImpl::checkUnionLetReadsBeforeAssignment(VariableDeclaration item, mlir::Type type)
+    {
+        auto found = unassignedLetReads.find(static_cast<void *>(item.instance.get()));
+        if (found == unassignedLetReads.end() || found->second.reads.empty() || !isa<mlir_ts::UnionType>(type) ||
+            !mth.ownsHeapMemory(loc(item), mth.wideStorageType(type)))
+        {
+            return mlir::success();
+        }
+
+        auto name = MLIRHelper::getName(item->name);
+        for (auto read : found->second.reads)
+        {
+            emitError(loc(read)) << "variable '" << name << "' is used before being assigned";
+        }
+
+        return mlir::failure();
+    }
+
     mlir::LogicalResult MLIRGenImpl::mlirGen(VariableDeclaration item, VariableClass varClass, const GenContext &genContext)
     {
         // a local of the function generated, in a generator's next() too (InternalFlags::StackLocal)
@@ -1467,18 +1497,32 @@ namespace mlirgen
             return mlirGen(item, varClass, localGenContext);
         }
 
-        // -mm=own: `let x: C;` written as a statement, with no value (not a local the compiler makes, nor one a
-        // destructuring or a loop's head declares)
-        if (compileOptions.memoryModel == MemoryModelOwn && !genContext.declaringLetWithoutValue && !item->initializer &&
+        // `let x: C;` written as a statement, with no value (not a local the compiler makes, nor one a destructuring
+        // or a loop's head declares): -mm=own owns a class's or a string's (adjustLocalVariableType), and a union
+        // that owns heap memory starts as its type's default in every model
+        if (!genContext.declaringLetWithoutValue && !item->initializer &&
             item->type && varClass.type == VariableType::Let && item->name == SyntaxKind::Identifier && item->parent &&
             item->parent->parent && item->parent->parent == SyntaxKind::VariableStatement)
         {
             GenContext localGenContext(genContext);
             localGenContext.declaringLetWithoutValue = true;
+            auto noted = unassignedLetReads.find(static_cast<void *>(item.instance.get()));
+            localGenContext.letAssignedByLoopHead = noted != unassignedLetReads.end() && noted->second.assignedByLoopHead;
             return mlirGen(item, varClass, localGenContext);
         }
 
         auto location = loc(item);
+
+        if (genContext.declaringLetWithoutValue && !genContext.dummyRun)
+        {
+            if (auto type = getType(item->type, genContext))
+            {
+                if (mlir::failed(checkUnionLetReadsBeforeAssignment(item, type)))
+                {
+                    return mlir::failure();
+                }
+            }
+        }
 
         // `declare var { a, b: c } : Foo;`: an ambient pattern has no value to take apart; it declares each name, of
         // the type its field has (`Foo["a"]`), as `declare var a: Foo["a"]` would. A rest element (`...x`) or a

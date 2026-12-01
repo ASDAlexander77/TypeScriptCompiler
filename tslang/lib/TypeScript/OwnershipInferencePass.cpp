@@ -2181,7 +2181,7 @@ namespace own_inference
 
             // `let x: C;`: rc's default value, null, holds nothing; each value it is given is counted with it
             // (countedGroup) - USER RULING 2026-11-28
-            if (init.getDefiningOp<mlir_ts::DefaultOp>())
+            if (isUninitializedLet(varOp))
             {
                 return true;
             }
