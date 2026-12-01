@@ -452,6 +452,13 @@ extern "C" void LLVMInitializeAMDGPUTarget();
 extern "C" void LLVMInitializeAMDGPUTargetMC();
 extern "C" void LLVMInitializeAMDGPUAsmPrinter();
 #endif
+#ifdef TSLANG_TARGET_SPIRV
+// as AMDGPU's above
+extern "C" void LLVMInitializeSPIRVTargetInfo();
+extern "C" void LLVMInitializeSPIRVTarget();
+extern "C" void LLVMInitializeSPIRVTargetMC();
+extern "C" void LLVMInitializeSPIRVAsmPrinter();
+#endif
 
 static void initializeTargets()
 {
@@ -480,6 +487,13 @@ static void initializeTargets()
     LLVMInitializeAMDGPUTarget();
     LLVMInitializeAMDGPUTargetMC();
     LLVMInitializeAMDGPUAsmPrinter();
+#endif
+#ifdef TSLANG_TARGET_SPIRV
+    // Intel GPU SPIR-V (gpu.cpp)
+    LLVMInitializeSPIRVTargetInfo();
+    LLVMInitializeSPIRVTarget();
+    LLVMInitializeSPIRVTargetMC();
+    LLVMInitializeSPIRVAsmPrinter();
 #endif
 }
 

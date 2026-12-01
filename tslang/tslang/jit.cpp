@@ -104,6 +104,8 @@ std::function<llvm::Error(llvm::Module *)> getTransformer(bool, int, int, Compil
 // gpuLaunch's launchers (lib/TypeScriptAsyncRuntime/GpuRuntime.c)
 extern "C" void __tslang_cuda_launch(const char *, const char *, int32_t, int32_t, const int32_t *, const int64_t *);
 extern "C" void __tslang_hip_launch(const void *, const char *, int32_t, int32_t, const int32_t *, const int64_t *);
+extern "C" void __tslang_level_zero_launch(const void *, const char *, int32_t, int32_t, const int32_t *,
+                                           const int64_t *);
 
 using MlirRunnerInitFn = void (*)(llvm::StringMap<void *> &);
 using MlirRunnerDestroyFn = void (*)();
@@ -1297,6 +1299,8 @@ static std::unique_ptr<llvm::orc::LLJIT> createJit(llvm::orc::JITTargetMachineBu
             llvm::orc::ExecutorAddr::fromPtr(&__tslang_cuda_launch), llvm::JITSymbolFlags::Exported};
         dynamicLibrarySymbols[interner("__tslang_hip_launch")] = {
             llvm::orc::ExecutorAddr::fromPtr(&__tslang_hip_launch), llvm::JITSymbolFlags::Exported};
+        dynamicLibrarySymbols[interner("__tslang_level_zero_launch")] = {
+            llvm::orc::ExecutorAddr::fromPtr(&__tslang_level_zero_launch), llvm::JITSymbolFlags::Exported};
         if (auto err = jit->getMainJITDylib().define(llvm::orc::absoluteSymbols(std::move(dynamicLibrarySymbols))))
         {
             llvm::WithColor::error(llvm::errs(), "tslang") << "failed to define the shared library loader, error: " << err << "\n";

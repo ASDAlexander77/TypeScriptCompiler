@@ -12,14 +12,18 @@
 // The same happens for --emit=jit (getTransformer runs here first for every path); there the launchers are
 // tslang's own copies (jit.cpp), and the JIT cache keys its objects on TSLANG_GPU_ARCH.
 //
-// Two GPUs, chosen by TSLANG_GPU_ARCH (sm_75 when it is not set):
+// Three GPUs, chosen by TSLANG_GPU_ARCH (sm_75 when it is not set):
 //   NVIDIA (sm_*):  nvptx64 -> PTX text, which the CUDA driver compiles for the GPU it runs on (PTX is forward
 //                   compatible, so sm_75 runs on Turing and newer); __tslang_cuda_launch
 //   AMD (gfx*):     amdgcn -> an object linked by ld.lld into a code object for exactly that GPU (gfx1100, ...);
 //                   __tslang_hip_launch. ld.lld is TSLANG_LLD, or found next to tslang, in the HIP SDK
 //                   (HIP_PATH) or on PATH; failing that, the wasm-ld next to tslang (the same lld, run with
 //                   `-flavor gnu`), which tslang's release package has.
-// TSLANG_GPU_DUMP writes the device code (the PTX, or the code object) to the file it names.
+//   Intel (intel, spirv*): spirv64 (SPIR-V 1.2, OpenCL's flavour) -> the binary, which the Level Zero driver
+//                   compiles for the GPU it runs on; __tslang_level_zero_launch. Every pointer in the kernels
+//                   becomes a generic one (toGenericPointers). There is no trap: a write past an array's end is
+//                   undefined there.
+// TSLANG_GPU_DUMP writes the device code (the PTX, the code object, or the SPIR-V) to the file it names.
 //
 // The device code is what the kernel's own LLVM IR is: an array is its { data, length, capacity } header, which
 // the runtime copies to the GPU. A write past an array's end, which would grow it, traps on the GPU instead.
@@ -71,8 +75,23 @@ struct LaunchStub
 // the GPU the kernels are compiled for
 struct GpuTarget
 {
-    bool amd;
+    enum Kind
+    {
+        Nvidia,
+        Amd,
+        Intel
+    } kind;
     std::string arch;
+
+    bool amd() const
+    {
+        return kind == Amd;
+    }
+
+    bool intel() const
+    {
+        return kind == Intel;
+    }
 
     static GpuTarget fromEnvironment()
     {
@@ -82,12 +101,46 @@ struct GpuTarget
             arch = *fromEnv;
         }
 
-        return {llvm::StringRef(arch).starts_with("gfx"), arch};
+        llvm::StringRef name(arch);
+        if (name.starts_with("gfx"))
+        {
+            return {Amd, arch};
+        }
+
+        if (name == "intel" || name.starts_with("spirv"))
+        {
+            return {Intel, arch};
+        }
+
+        return {Nvidia, arch};
     }
 
     const char *launcher() const
     {
-        return amd ? "__tslang_hip_launch" : "__tslang_cuda_launch";
+        switch (kind)
+        {
+        case Amd:
+            return "__tslang_hip_launch";
+        case Intel:
+            return "__tslang_level_zero_launch";
+        default:
+            return "__tslang_cuda_launch";
+        }
+    }
+
+    const char *triple() const
+    {
+        switch (kind)
+        {
+        case Amd:
+            return "amdgcn-amd-amdhsa";
+        case Intel:
+            // SPIR-V 1.2, what OpenCL 2.2 drivers (Intel's Level Zero among them) all read; the backend's own
+            // default is a newer version
+            return "spirv64v1.2-unknown-unknown";
+        default:
+            return "nvptx64-nvidia-cuda";
+        }
     }
 };
 
@@ -111,7 +164,21 @@ llvm::Error makeError(const llvm::Twine &message)
 // the thread's index, i = block index * block size + thread index in the block
 llvm::Value *threadIndex(llvm::IRBuilder<> &builder, const GpuTarget &target)
 {
-    if (!target.amd)
+    if (target.intel())
+    {
+        // OpenCL's get_global_id(0), which the SPIR-V backend makes the GlobalInvocationId builtin
+        auto &module = *builder.GetInsertBlock()->getModule();
+        auto i64 = builder.getInt64Ty();
+        auto getGlobalId = module.getOrInsertFunction("_Z13get_global_idj",
+                                                      llvm::FunctionType::get(i64, {builder.getInt32Ty()}, false));
+        auto callee = llvm::cast<llvm::Function>(getGlobalId.getCallee());
+        callee->setCallingConv(llvm::CallingConv::SPIR_FUNC);
+        auto call = builder.CreateCall(getGlobalId, {builder.getInt32(0)});
+        call->setCallingConv(llvm::CallingConv::SPIR_FUNC);
+        return builder.CreateTrunc(call, builder.getInt32Ty(), "i");
+    }
+
+    if (!target.amd())
     {
         auto tid = builder.CreateIntrinsic(llvm::Intrinsic::nvvm_read_ptx_sreg_tid_x, {});
         auto ctaid = builder.CreateIntrinsic(llvm::Intrinsic::nvvm_read_ptx_sreg_ctaid_x, {});
@@ -173,6 +240,208 @@ void moveToAmdAddressSpaces(llvm::Module &device)
         alloca->replaceAllUsesWith(builder.CreateAddrSpaceCast(moved, alloca->getType()));
         alloca->eraseFromParent();
     }
+}
+
+// SPIR-V's address spaces (OpenCL's): 0 is a thread's own memory (Function), 1 the GPU's (CrossWorkgroup), 4
+// generic. The host's IR has every pointer in 0, which on SPIR-V would make every array a thread's private one:
+// each pointer type becomes a generic one (4), through every type that holds one ({ ptr, i64, i64 } and the
+// like). A local stays in 0 and is seen through a cast to generic; a constant moves to 1 (not 2,
+// UniformConstant, which cannot be cast to generic).
+class GenericPointerTypes : public llvm::ValueMapTypeRemapper
+{
+  public:
+    static const unsigned genericSpace = 4;
+    static const unsigned globalSpace = 1;
+
+    explicit GenericPointerTypes(llvm::LLVMContext &context) : context(context)
+    {
+    }
+
+    llvm::Type *remapType(llvm::Type *type) override
+    {
+        if (auto found = remapped.find(type); found != remapped.end())
+        {
+            return found->second;
+        }
+
+        llvm::Type *result = type;
+        if (auto pointerType = llvm::dyn_cast<llvm::PointerType>(type))
+        {
+            if (pointerType->getAddressSpace() == 0)
+            {
+                result = llvm::PointerType::get(context, genericSpace);
+            }
+        }
+        else if (auto structType = llvm::dyn_cast<llvm::StructType>(type))
+        {
+            if (structType->isLiteral())
+            {
+                result = llvm::StructType::get(context, remapAll(structType->elements()), structType->isPacked());
+            }
+            else if (!structType->isOpaque())
+            {
+                // named first: it may hold a pointer to itself
+                auto generic = llvm::StructType::create(context, (structType->getName() + ".generic").str());
+                remapped[type] = generic;
+                generic->setBody(remapAll(structType->elements()), structType->isPacked());
+                result = generic;
+            }
+        }
+        else if (auto arrayType = llvm::dyn_cast<llvm::ArrayType>(type))
+        {
+            result = llvm::ArrayType::get(remapType(arrayType->getElementType()), arrayType->getNumElements());
+        }
+        else if (auto vectorType = llvm::dyn_cast<llvm::VectorType>(type))
+        {
+            result = llvm::VectorType::get(remapType(vectorType->getElementType()), vectorType->getElementCount());
+        }
+        else if (auto functionType = llvm::dyn_cast<llvm::FunctionType>(type))
+        {
+            result = llvm::FunctionType::get(remapType(functionType->getReturnType()),
+                                             remapAll(functionType->params()), functionType->isVarArg());
+        }
+
+        remapped[type] = result;
+        return result;
+    }
+
+  private:
+    llvm::SmallVector<llvm::Type *> remapAll(llvm::ArrayRef<llvm::Type *> types)
+    {
+        llvm::SmallVector<llvm::Type *> result;
+        for (auto type : types)
+        {
+            result.push_back(remapType(type));
+        }
+
+        return result;
+    }
+
+    llvm::LLVMContext &context;
+    llvm::DenseMap<llvm::Type *, llvm::Type *> remapped;
+};
+
+std::unique_ptr<llvm::Module> toGenericPointers(llvm::Module &source)
+{
+    auto &context = source.getContext();
+    auto target = std::make_unique<llvm::Module>(source.getModuleIdentifier(), context);
+    target->setTargetTriple(source.getTargetTriple());
+    target->setDataLayout(source.getDataLayout());
+
+    GenericPointerTypes types(context);
+    auto genericPointer = llvm::PointerType::get(context, GenericPointerTypes::genericSpace);
+    llvm::ValueToValueMapTy map;
+
+    std::vector<std::pair<llvm::GlobalVariable *, llvm::GlobalVariable *>> globals;
+    for (auto &global : source.globals())
+    {
+        auto moved = new llvm::GlobalVariable(*target, types.remapType(global.getValueType()), global.isConstant(),
+                                              global.getLinkage(), nullptr, global.getName(), nullptr,
+                                              llvm::GlobalValue::NotThreadLocal, GenericPointerTypes::globalSpace);
+        moved->setAlignment(global.getAlign());
+        moved->setUnnamedAddr(global.getUnnamedAddr());
+        map[&global] = llvm::ConstantExpr::getAddrSpaceCast(moved, genericPointer);
+        globals.push_back({&global, moved});
+    }
+
+    std::vector<std::pair<llvm::Function *, llvm::Function *>> functions;
+    for (auto &function : source)
+    {
+        auto moved = llvm::Function::Create(llvm::cast<llvm::FunctionType>(types.remapType(function.getFunctionType())),
+                                            function.getLinkage(), function.getName(), target.get());
+        moved->copyAttributesFrom(&function);
+        // OpenCL's convention for what is not a kernel
+        moved->setCallingConv(llvm::CallingConv::SPIR_FUNC);
+        map[&function] = moved;
+        functions.push_back({&function, moved});
+    }
+
+    for (auto [global, moved] : globals)
+    {
+        if (global->hasInitializer())
+        {
+            moved->setInitializer(llvm::MapValue(global->getInitializer(), map, llvm::RF_None, &types));
+        }
+    }
+
+    for (auto [function, moved] : functions)
+    {
+        if (function->isDeclaration())
+        {
+            continue;
+        }
+
+        auto movedArg = moved->arg_begin();
+        for (auto &arg : function->args())
+        {
+            movedArg->setName(arg.getName());
+            map[&arg] = &*movedArg++;
+        }
+
+        llvm::SmallVector<llvm::ReturnInst *> returns;
+        llvm::CloneFunctionInto(moved, function, map, llvm::CloneFunctionChangeType::DifferentModule, returns, "",
+                                nullptr, &types);
+    }
+
+    // the cloning made every local generic: back to 0, and the generic pointer a cast of it
+    llvm::SmallVector<llvm::AllocaInst *> allocas;
+    for (auto &function : *target)
+    {
+        for (auto &inst : llvm::instructions(function))
+        {
+            if (auto alloca = llvm::dyn_cast<llvm::AllocaInst>(&inst); alloca && alloca->getAddressSpace() != 0)
+            {
+                allocas.push_back(alloca);
+            }
+
+            if (auto call = llvm::dyn_cast<llvm::CallBase>(&inst))
+            {
+                call->setCallingConv(llvm::CallingConv::SPIR_FUNC);
+            }
+        }
+    }
+
+    for (auto alloca : allocas)
+    {
+        llvm::IRBuilder<> builder(alloca);
+        auto local = builder.CreateAlloca(alloca->getAllocatedType(), 0u, alloca->getArraySize());
+        local->setAlignment(alloca->getAlign());
+        local->takeName(alloca);
+        alloca->replaceAllUsesWith(builder.CreateAddrSpaceCast(local, alloca->getType()));
+        alloca->eraseFromParent();
+    }
+
+    // an intrinsic overloaded on a pointer's type (llvm.memset.p0...) is another one for a generic pointer
+    for (auto &function : llvm::make_early_inc_range(*target))
+    {
+        if (!function.isIntrinsic())
+        {
+            continue;
+        }
+
+        function.setCallingConv(llvm::CallingConv::C);
+        if (auto remangled = llvm::Intrinsic::remangleIntrinsicFunction(&function))
+        {
+            function.replaceAllUsesWith(*remangled);
+            function.eraseFromParent();
+        }
+    }
+
+    for (auto &function : *target)
+    {
+        for (auto &inst : llvm::instructions(function))
+        {
+            if (auto call = llvm::dyn_cast<llvm::CallBase>(&inst))
+            {
+                if (auto callee = call->getCalledFunction(); callee && callee->isIntrinsic())
+                {
+                    call->setCallingConv(llvm::CallingConv::C);
+                }
+            }
+        }
+    }
+
+    return target;
 }
 
 // ld.lld, which links AMD's object into a loadable code object
@@ -295,15 +564,21 @@ llvm::Expected<std::string> compileKernels(llvm::Module &hostModule, const std::
                                            const GpuTarget &target)
 {
 #ifndef TSLANG_TARGET_NVPTX
-    if (!target.amd)
+    if (target.kind == GpuTarget::Nvidia)
     {
         return makeError("this tslang is built without LLVM's NVPTX backend (NVIDIA GPUs)");
     }
 #endif
 #ifndef TSLANG_TARGET_AMDGPU
-    if (target.amd)
+    if (target.amd())
     {
         return makeError("this tslang is built without LLVM's AMDGPU backend (AMD GPUs)");
+    }
+#endif
+#ifndef TSLANG_TARGET_SPIRV
+    if (target.intel())
+    {
+        return makeError("this tslang is built without LLVM's SPIRV backend (Intel GPUs)");
     }
 #endif
 
@@ -343,10 +618,8 @@ llvm::Expected<std::string> compileKernels(llvm::Module &hostModule, const std::
         call->eraseFromParent();
     }
 
-    // per kernel, its entry: if (i < n) kernel(i, args...)
     auto &context = device->getContext();
     auto i32 = llvm::Type::getInt32Ty(context);
-    std::set<std::string> entries;
     for (auto &kernelName : kernelNames)
     {
         auto kernel = device->getFunction(kernelName);
@@ -354,56 +627,15 @@ llvm::Expected<std::string> compileKernels(llvm::Module &hostModule, const std::
         {
             return makeError("the kernel '" + kernelName + "' has no body in this module");
         }
-
-        llvm::SmallVector<llvm::Type *> params{i32};
-        for (auto &arg : llvm::drop_begin(kernel->args()))
-        {
-            params.push_back(arg.getType());
-        }
-
-        auto entryType = llvm::FunctionType::get(llvm::Type::getVoidTy(context), params, false);
-        auto name = entryName(kernelName);
-        auto entry = llvm::Function::Create(entryType, llvm::GlobalValue::ExternalLinkage, name, *device);
-        if (target.amd)
-        {
-            entry->setCallingConv(llvm::CallingConv::AMDGPU_KERNEL);
-            // the runtime launches blocks of 256
-            entry->addFnAttr("amdgpu-flat-work-group-size", "1,256");
-        }
-        else
-        {
-            entry->setCallingConv(llvm::CallingConv::PTX_Kernel);
-        }
-
-        entries.insert(name);
-
-        auto entryBlock = llvm::BasicBlock::Create(context, "entry", entry);
-        auto runBlock = llvm::BasicBlock::Create(context, "run", entry);
-        auto doneBlock = llvm::BasicBlock::Create(context, "done", entry);
-        llvm::IRBuilder<> builder(entryBlock);
-        auto index = threadIndex(builder, target);
-        builder.CreateCondBr(builder.CreateICmpSLT(index, entry->getArg(0)), runBlock, doneBlock);
-
-        builder.SetInsertPoint(runBlock);
-        llvm::SmallVector<llvm::Value *> callArgs{builder.CreateZExtOrTrunc(index, kernel->getArg(0)->getType())};
-        for (auto &arg : llvm::drop_begin(entry->args()))
-        {
-            callArgs.push_back(&arg);
-        }
-
-        builder.CreateCall(kernel, callArgs);
-        builder.CreateBr(doneBlock);
-
-        builder.SetInsertPoint(doneBlock);
-        builder.CreateRetVoid();
     }
 
-    // everything but the entries internal (what they do not reach goes), and nothing of the host's ABI
+    // everything but the kernels internal (what they do not reach goes), and nothing of the host's ABI
     for (auto &function : *device)
     {
-        if (!function.isDeclaration() && !entries.count(function.getName().str()))
+        if (!function.isDeclaration())
         {
-            function.setLinkage(llvm::GlobalValue::InternalLinkage);
+            function.setLinkage(kernelNames.count(function.getName().str()) ? llvm::GlobalValue::ExternalLinkage
+                                                                            : llvm::GlobalValue::InternalLinkage);
         }
 
         function.setComdat(nullptr);
@@ -475,7 +707,7 @@ llvm::Expected<std::string> compileKernels(llvm::Module &hostModule, const std::
         }
     }
 
-    llvm::Triple triple(target.amd ? "amdgcn-amd-amdhsa" : "nvptx64-nvidia-cuda");
+    llvm::Triple triple(target.triple());
     std::string error;
     auto llvmTarget = llvm::TargetRegistry::lookupTarget(triple, error);
     if (!llvmTarget)
@@ -485,8 +717,8 @@ llvm::Expected<std::string> compileKernels(llvm::Module &hostModule, const std::
 
     llvm::TargetOptions options;
     std::unique_ptr<llvm::TargetMachine> machine(llvmTarget->createTargetMachine(
-        triple, target.arch, "", options, target.amd ? llvm::Reloc::PIC_ : llvm::Reloc::Static, std::nullopt,
-        llvm::CodeGenOptLevel::Aggressive));
+        triple, target.intel() ? "" : target.arch, "", options,
+        target.amd() ? llvm::Reloc::PIC_ : llvm::Reloc::Static, std::nullopt, llvm::CodeGenOptLevel::Aggressive));
     if (!machine)
     {
         return makeError("no " + triple.str() + " target machine for '" + target.arch + "'");
@@ -494,11 +726,77 @@ llvm::Expected<std::string> compileKernels(llvm::Module &hostModule, const std::
 
     device->setTargetTriple(triple);
     device->setDataLayout(machine->createDataLayout());
-    if (target.amd)
+    if (target.amd())
     {
         moveToAmdAddressSpaces(*device);
         // code object v5 (ROCm 5.0 and newer load it), not LLVM's newer default v6, which older ROCm refuses
         device->addModuleFlag(llvm::Module::Error, "amdhsa_code_object_version", 500);
+    }
+    else if (target.intel())
+    {
+        device = toGenericPointers(*device);
+    }
+
+    // per kernel, its entry: if (i < n) kernel(i, args...). On SPIR-V an array comes in as a pointer to the GPU's
+    // memory (1), which an OpenCL kernel's pointer parameter has to be, and the kernel sees it as a generic one.
+    for (auto &kernelName : kernelNames)
+    {
+        auto kernel = device->getFunction(kernelName);
+        llvm::SmallVector<llvm::Type *> params{i32};
+        for (auto &arg : llvm::drop_begin(kernel->args()))
+        {
+            auto type = arg.getType();
+            if (target.intel() && type->isPointerTy())
+            {
+                type = llvm::PointerType::get(context, GenericPointerTypes::globalSpace);
+            }
+
+            params.push_back(type);
+        }
+
+        auto entryType = llvm::FunctionType::get(llvm::Type::getVoidTy(context), params, false);
+        auto entry = llvm::Function::Create(entryType, llvm::GlobalValue::ExternalLinkage, entryName(kernelName),
+                                            *device);
+        switch (target.kind)
+        {
+        case GpuTarget::Amd:
+            entry->setCallingConv(llvm::CallingConv::AMDGPU_KERNEL);
+            // the runtime launches blocks of 256
+            entry->addFnAttr("amdgpu-flat-work-group-size", "1,256");
+            break;
+        case GpuTarget::Intel:
+            entry->setCallingConv(llvm::CallingConv::SPIR_KERNEL);
+            break;
+        default:
+            entry->setCallingConv(llvm::CallingConv::PTX_Kernel);
+            break;
+        }
+
+        auto entryBlock = llvm::BasicBlock::Create(context, "entry", entry);
+        auto runBlock = llvm::BasicBlock::Create(context, "run", entry);
+        auto doneBlock = llvm::BasicBlock::Create(context, "done", entry);
+        llvm::IRBuilder<> builder(entryBlock);
+        auto index = threadIndex(builder, target);
+        builder.CreateCondBr(builder.CreateICmpSLT(index, entry->getArg(0)), runBlock, doneBlock);
+
+        builder.SetInsertPoint(runBlock);
+        llvm::SmallVector<llvm::Value *> callArgs{builder.CreateZExtOrTrunc(index, kernel->getArg(0)->getType())};
+        for (auto [arg, param] : llvm::zip(llvm::drop_begin(entry->args()), llvm::drop_begin(kernel->args())))
+        {
+            callArgs.push_back(arg.getType() == param.getType()
+                                   ? static_cast<llvm::Value *>(&arg)
+                                   : builder.CreateAddrSpaceCast(&arg, param.getType()));
+        }
+
+        auto call = builder.CreateCall(kernel, callArgs);
+        call->setCallingConv(kernel->getCallingConv());
+        builder.CreateBr(doneBlock);
+
+        builder.SetInsertPoint(doneBlock);
+        builder.CreateRetVoid();
+
+        // the kernel itself is the entry's to inline now
+        kernel->setLinkage(llvm::GlobalValue::InternalLinkage);
     }
 
     std::string verifyErrors;
@@ -523,13 +821,13 @@ llvm::Expected<std::string> compileKernels(llvm::Module &hostModule, const std::
         passBuilder.buildPerModuleDefaultPipeline(llvm::OptimizationLevel::O3).run(*device, mam);
     }
 
-    // NVIDIA: PTX text; AMD: an object, linked into a code object below
+    // NVIDIA: PTX text; AMD: an object, linked into a code object below; Intel: the SPIR-V binary
     llvm::SmallString<0> emitted;
     llvm::raw_svector_ostream emittedStream(emitted);
     llvm::legacy::PassManager codegen;
     if (machine->addPassesToEmitFile(codegen, emittedStream, nullptr,
-                                     target.amd ? llvm::CodeGenFileType::ObjectFile
-                                                : llvm::CodeGenFileType::AssemblyFile))
+                                     target.kind == GpuTarget::Nvidia ? llvm::CodeGenFileType::AssemblyFile
+                                                                      : llvm::CodeGenFileType::ObjectFile))
     {
         return makeError("the " + triple.str() + " backend cannot emit code");
     }
@@ -537,7 +835,7 @@ llvm::Expected<std::string> compileKernels(llvm::Module &hostModule, const std::
     codegen.run(*device);
 
     std::string code;
-    if (target.amd)
+    if (target.amd())
     {
         auto codeObject = linkCodeObject(emitted);
         if (!codeObject)
@@ -649,6 +947,14 @@ llvm::Error outlineGpuKernels(llvm::Module &module)
     auto ptr = llvm::PointerType::getUnqual(context);
     auto launchType = llvm::FunctionType::get(llvm::Type::getVoidTy(context), {ptr, ptr, i32, i32, ptr, ptr}, false);
     auto launch = module.getOrInsertFunction(target.launcher(), launchType);
+
+    // Level Zero is given SPIR-V with its size, which the binary does not say itself: 8 bytes ahead of it
+    if (target.intel())
+    {
+        uint64_t size = code->size();
+        std::string sized(reinterpret_cast<const char *>(&size), sizeof(size));
+        *code = sized + *code;
+    }
 
     auto codeConstant = llvm::ConstantDataArray::getString(context, *code, true);
     auto codeGlobal = new llvm::GlobalVariable(module, codeConstant->getType(), true, llvm::GlobalValue::PrivateLinkage,
