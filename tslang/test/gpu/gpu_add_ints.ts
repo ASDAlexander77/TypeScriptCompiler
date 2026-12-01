@@ -1,5 +1,5 @@
 // gpuLaunch on int[]: no 64-bit floats in the kernel, so it also runs on a GPU without them (most Intel GPUs).
-// Not in ctest: CI has no GPU. Intel: TSLANG_GPU_ARCH=intel (SPIR-V through Level Zero).
+// Not in ctest: CI has no GPU. See docs/gpu.md.
 @kernel
 function addi(i: int, a: int[], b: int[], c: int[]) {
     c[i] = a[i] + b[i];

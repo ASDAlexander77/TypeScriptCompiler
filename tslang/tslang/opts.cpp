@@ -2,6 +2,7 @@
 #include "llvm/Support/ToolOutputFile.h"
 #include "llvm/Support/Path.h"
 #include "llvm/Support/FileSystem.h"
+#include "llvm/Support/Process.h"
 #include "llvm/Support/WithColor.h"
 #include "llvm/TargetParser/Triple.h"
 #include "llvm/TargetParser/Host.h"
@@ -24,6 +25,7 @@ extern cl::opt<bool> generateDebugInfo;
 extern cl::opt<bool> lldbDebugInfo;
 extern cl::opt<std::string> TargetTriple;
 extern cl::list<std::string> exportFilters;
+extern cl::list<std::string> gpuArchs;
 extern cl::opt<bool> enableBuiltins;
 extern cl::opt<bool> noDefaultLib;
 extern cl::opt<std::string> outputFilename;
@@ -59,6 +61,20 @@ CompileOptions prepareOptions()
     compileOptions.noDefaultLib = noDefaultLib.getValue();
     compileOptions.disableWarnings = disableWarnings.getValue();
     compileOptions.exportFilters.assign(exportFilters.begin(), exportFilters.end());
+    compileOptions.gpuArchs.assign(gpuArchs.begin(), gpuArchs.end());
+    if (compileOptions.gpuArchs.empty())
+    {
+        // the variable the prototype took the one GPU from
+        if (auto fromEnv = llvm::sys::Process::GetEnv("TSLANG_GPU_ARCH"); fromEnv && !fromEnv->empty())
+        {
+            llvm::SmallVector<llvm::StringRef> archs;
+            llvm::StringRef(*fromEnv).split(archs, ',', -1, false);
+            for (auto arch : archs)
+            {
+                compileOptions.gpuArchs.push_back(arch.trim().str());
+            }
+        }
+    }
     compileOptions.embedExportDeclarations = embedExportDeclarationsAction.getValue();
     compileOptions.generateDebugInfo = generateDebugInfo.getValue();
     compileOptions.lldbDebugInfo = lldbDebugInfo.getValue();

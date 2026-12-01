@@ -1,11 +1,10 @@
-// gpuLaunch (GPU prototype): c = a + b on the GPU, checked against the same kernel run on the CPU.
-// Needs a GPU and its driver, so it is not part of the test suite.
+// gpuLaunch (docs/gpu.md): c = a + b on the GPU, checked against the same kernel run on the CPU.
+// Needs a GPU and its driver, so it is not part of the test suite (test/gpu/CMakeLists.txt compiles kernels only).
 //
-//   NVIDIA:  tslang --emit=exe gpu_add_arrays.ts -o gpu_add_arrays.exe   (or tslang --emit=jit gpu_add_arrays.ts)
-//   AMD:     set TSLANG_GPU_ARCH=gfx1100 (the GPU's own gfx name) and make ld.lld reachable (TSLANG_LLD,
-//            next to tslang, the HIP SDK's bin, or PATH), then the same command; it runs through HIP
-//   Intel:   set TSLANG_GPU_ARCH=intel; it runs through Level Zero (needs a GPU with fp64 for number[],
-//            see gpu_add_ints.ts otherwise)
+//   tslang --emit=exe gpu_add_arrays.ts -o gpu_add_arrays.exe     (or tslang --emit=jit gpu_add_arrays.ts)
+// compiles it for every GPU there is a backend for and runs it on the one the machine has; TSLANG_GPU_VERBOSE=1
+// says which. --gpu-arch=sm_75|gfx1100|intel|... narrows it. An Intel GPU needs fp64 for number[] (see
+// gpu_add_ints.ts otherwise).
 
 @kernel
 function add(i: int, a: number[], b: number[], c: number[]) {

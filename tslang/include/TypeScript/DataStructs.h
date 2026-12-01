@@ -71,6 +71,10 @@ struct CompileOptions
     bool appendGCtorsToMethod;
     bool strictNullChecks;
     bool enableFastMath;
+    // --gpu-arch: what gpuLaunch's kernels are compiled for (sm_*, gfx*, intel/spirv), each into the program
+    // with the runtime picking the one a driver on the machine runs (tslang/gpu.cpp); empty = every GPU this
+    // tslang can compile for, by default (TSLANG_GPU_ARCH when it is set)
+    std::vector<std::string> gpuArchs;
     // --sanitize=address: the program is instrumented with AddressSanitizer and linked with its runtime
     // (transform.cpp, exe.cpp); Linux executables only
     bool sanitizeAddress = false;

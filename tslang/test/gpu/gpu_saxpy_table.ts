@@ -1,6 +1,5 @@
 // gpuLaunch with a kernel that loops over a table passed as an argument (a program variable the kernel
-// read directly would be refused: the GPU does not share it). Not in ctest: CI has no GPU.
-// NVIDIA: run as is. AMD: build with TSLANG_GPU_ARCH=<gfx...> (and ld.lld reachable, see tslang/gpu.cpp).
+// read directly would be refused: the GPU does not share it). Not in ctest: CI has no GPU. See docs/gpu.md.
 @kernel
 function saxpy(i: int, x: number[], scale: number[], y: number[]) {
     let acc = 0.0;
