@@ -257,6 +257,9 @@
 // and their copies on the exception path - first empties them without a release (UnwindReleasePass), so they
 // are left to their owners.
 #define OWN_BORROWED_OBJECT_FIELDS_ATTR_NAME "__own_borrowed_object_fields"
+// -mm=own, an object literal its own (a boxed literal, released) whose arrows' `.captured` box borrows (spec 67): the
+// position of `.captured` in the literal, then the fields of the box that borrow - emptied before each end of the literal
+#define OWN_BORROWED_CAPTURE_FIELDS_ATTR_NAME "__own_borrowed_capture_fields"
 #define RETURN_VARIABLE_NAME ".return"
 #define CAPTURED_NAME ".captured"
 #define LABEL_ATTR_NAME "label"

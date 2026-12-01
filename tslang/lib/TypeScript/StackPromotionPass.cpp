@@ -144,6 +144,21 @@ class StackPromotionPass : public mlir::PassWrapper<StackPromotionPass, mlir::Op
     {
         if (auto newOp = dyn_cast<mlir_ts::NewOp>(op))
         {
+            // -mm=own: not an object literal whose arrows capture (a `.captured` box): its release gives the box back,
+            // which a stack copy's would not (a reference field is none of what the copy's contents release)
+            if (compileOptions.memoryModel == MemoryModelOwn)
+            {
+                auto valueRefType = dyn_cast<mlir_ts::ValueRefType>(newOp.getType());
+                auto tupleType = valueRefType ? dyn_cast<mlir_ts::TupleType>(valueRefType.getElementType()) : mlir_ts::TupleType();
+                if (tupleType && llvm::any_of(tupleType.getFields(), [](mlir_ts::FieldInfo field) {
+                        auto name = mlir::dyn_cast_or_null<mlir::StringAttr>(field.id);
+                        return name && name.getValue() == CAPTURED_NAME;
+                    }))
+                {
+                    return false;
+                }
+            }
+
             return !(newOp.getStackAlloc().has_value() && newOp.getStackAlloc().value());
         }
 

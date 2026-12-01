@@ -5601,9 +5601,18 @@ namespace mlirgen
         // first retain and release another holder made (`takeAny(user)`, a box of it; TSLANG 169). (Under own the box
         // is given back by nothing yet: owned here, inference refused the programs that hand it on - a call keeping
         // it, an interface view of it - as a second reference.)
-        if (compileOptions.isRefCounted())
+        // (under own as a `new C()` is: marked, no count to take. A literal whose arrows' `.captured` box borrows,
+        // spec 67, has that box emptied before its end: OWN_BORROWED_CAPTURE_FIELDS_ATTR_NAME)
+        // (nor one a global's initializer makes, which the global holds for the program's life)
+        auto *parentOp = builder.getInsertionBlock()->getParentOp();
+        auto inGlobal = isa<mlir_ts::GlobalOp>(parentOp) || parentOp->getParentOfType<mlir_ts::GlobalOp>();
+        if (compileOptions.isRefCounted() || (compileOptions.tracksOwnership() && !inGlobal))
         {
-            builder.create<mlir_ts::RetainOp>(location, objValue);
+            if (compileOptions.isRefCounted())
+            {
+                builder.create<mlir_ts::RetainOp>(location, objValue);
+            }
+
             objValue->setAttr(OWNED_RESULT_ATTR_NAME, builder.getUnitAttr());
         }
 
