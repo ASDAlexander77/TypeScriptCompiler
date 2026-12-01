@@ -16707,10 +16707,24 @@ class MLIRGenImpl
                 dataType = TypeData::Array;
             }
 
-            if (dataType == TypeData::Tuple 
-                && (recevierContext.receiverTupleType == mlir::Type()) 
-                && !isa<mlir_ts::UnionType>(accumulatedArrayElementType))
+            // (and arrays of different element types: `[[...t], [3]]` is an `(number[] | s32[])[]`, USER RULING 2026-12-01 -
+            // it was the tuple `[number[], s32[]]`)
+            auto unionOfArrays = [&]() {
+                auto unionType = dyn_cast_or_null<mlir_ts::UnionType>(accumulatedArrayElementType);
+                return unionType && llvm::all_of(unionType.getTypes(), [](mlir::Type member) {
+                    return isa<mlir_ts::ArrayType>(member);
+                });
+            };
+            if (dataType == TypeData::Tuple
+                && (recevierContext.receiverTupleType == mlir::Type())
+                && (!isa<mlir_ts::UnionType>(accumulatedArrayElementType) || unionOfArrays()))
             {
+                // (a union element is no constant data: each element is made and cast where the literal is)
+                if (isa<mlir_ts::UnionType>(accumulatedArrayElementType))
+                {
+                    isConst = false;
+                }
+
                 // seems we can convert tuple into array, for example [1.0, 2, 3] -> [1.0, 2.0, 3.0]
                 dataType = TypeData::Array;
                 applyCast = true;
@@ -17622,6 +17636,69 @@ class MLIRGenImpl
                 auto elementValue = *element;
                 EXIT_IF_FAILED_OR_NO_VALUE(elementValue)
                 auto value = V(elementValue);
+                if (value.getType() == resultType)
+                {
+                    return value;
+                }
+
+                return cast(location, resultType, value, genContext);
+            };
+
+            if (memberIndex + 1 == members.size())
+            {
+                return asMember();
+            }
+
+            auto holds = builder.create<mlir_ts::IsTypeTagOfOp>(location, getBooleanType(), tag,
+                                                                mlir::TypeAttr::get(members[memberIndex]));
+            auto ifOp = builder.create<mlir_ts::IfOp>(location, mlir::TypeRange{resultType}, holds, true);
+
+            builder.setInsertionPointToStart(&ifOp.getThenRegion().front());
+            auto thenValue = asMember();
+            EXIT_IF_FAILED_OR_NO_VALUE(thenValue)
+            builder.create<mlir_ts::ResultOp>(location, mlir::ValueRange{V(thenValue)});
+
+            builder.setInsertionPointToStart(&ifOp.getElseRegion().front());
+            auto elseValue = elementOf(memberIndex + 1);
+            EXIT_IF_FAILED_OR_NO_VALUE(elseValue)
+            builder.create<mlir_ts::ResultOp>(location, mlir::ValueRange{V(elseValue)});
+
+            builder.setInsertionPointAfter(ifOp);
+            return V(ifOp.getResults().front());
+        };
+
+        return elementOf(0);
+    }
+
+    // `x[i]` of a union of arrays (`(number[] | s32[])[]`'s element, USER RULING 2026-12-01): the element of the array
+    // the value holds, told by the union's tag, of the union of the members' element types. A value, not a place. No
+    // value when a member is no array.
+    std::optional<ValueOrLogicalResult> mlirGenUnionOfArraysElementAt(mlir::Location location, mlir::Value unionValue,
+                                                                      mlir_ts::UnionType unionType, mlir::Value index,
+                                                                      const GenContext &genContext)
+    {
+        auto members = unionType.getTypes();
+        SmallVector<mlir::Type> elementTypes;
+        for (auto member : members)
+        {
+            auto arrayType = dyn_cast<mlir_ts::ArrayType>(member);
+            if (!arrayType)
+            {
+                return std::nullopt;
+            }
+
+            elementTypes.push_back(arrayType.getElementType());
+        }
+
+        auto resultType = mth.getUnionTypeWithMerge(location, elementTypes);
+        auto tag = builder.create<mlir_ts::GetTypeInfoFromUnionOp>(location, getStringType(), unionValue);
+
+        std::function<ValueOrLogicalResult(size_t)> elementOf = [&](size_t memberIndex) -> ValueOrLogicalResult {
+            auto asMember = [&]() -> ValueOrLogicalResult {
+                auto memberValue = builder.create<mlir_ts::GetValueFromUnionOp>(location, members[memberIndex], unionValue);
+                auto element = mlirGenElementAccess(location, memberValue, index, false, genContext);
+                EXIT_IF_FAILED_OR_NO_VALUE(element)
+                auto value = V(element);
                 if (value.getType() == resultType)
                 {
                     return value;

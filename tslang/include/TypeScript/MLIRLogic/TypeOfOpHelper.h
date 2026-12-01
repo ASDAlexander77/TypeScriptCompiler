@@ -158,6 +158,13 @@ class TypeOfOpHelper
         {
             layoutText(type, os);
         }
+        // an array by its element type: the members of a union of arrays (`(string[] | s32[])[]`'s element) are told
+        // apart by it (IsTypeTagOfOp); all were 0, and `d[0][1]` read an s32[] as a string[]
+        else if (auto arrayType = dyn_cast<mlir_ts::ArrayType>(type))
+        {
+            os << "array ";
+            arrayType.getElementType().print(os);
+        }
         else
         {
             return 0;

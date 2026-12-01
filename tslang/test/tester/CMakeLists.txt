@@ -4184,6 +4184,7 @@ set(TSLANG_CORPUS
     00union_ops.ts
     00union_to_any.ts
     00union_literal_to_any.ts
+    00array_literal_of_arrays_union.ts
     00union_type.ts
     00using_nested_scopes.ts
     00using_dispose_throws.ts
