@@ -165,6 +165,15 @@ class TypeOfOpHelper
             os << "array ";
             arrayType.getElementType().print(os);
         }
+        // a primitive by its type: a union of primitives and object shapes (`number | { a: number }`, the element of
+        // `[3, { a: 4 }]`) is told apart member by member by its tag (IsTypeTagOfOp), the shapes by their layout
+        else if (isa<mlir_ts::NumberType, mlir::IntegerType, mlir::FloatType, mlir::IndexType, mlir_ts::StringType,
+                     mlir_ts::CharType, mlir_ts::BooleanType, mlir_ts::BigIntType, mlir_ts::SymbolType, mlir_ts::NullType,
+                     mlir_ts::UndefinedType>(type))
+        {
+            os << "primitive ";
+            type.print(os);
+        }
         else
         {
             return 0;

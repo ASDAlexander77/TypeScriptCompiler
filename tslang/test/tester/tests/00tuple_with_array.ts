@@ -1,5 +1,5 @@
 function main() {
-    const trees = [
+    const trees: [number, string, number[]][] = [
         [1, "redwood", [1]],
         [2, "bay", [1, 2]],
         [3, "cedar", [1, 2, 3]],

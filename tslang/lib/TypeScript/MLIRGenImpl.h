@@ -4031,6 +4031,16 @@ class MLIRGenImpl
         return std::make_tuple(type, mlir::Value(), typeProvided);
     }
 
+    // the array pattern a declaration takes its initializer apart by, when the initializer is an array literal written
+    // there (`const [a, b] = [1, "a"]`): the literal is a tuple (GenContext::destructuringPattern)
+    Node destructuringPatternOf(Node name, Expression initializer)
+    {
+        return name == SyntaxKind::ArrayBindingPattern && initializer &&
+                       stripParentheses(initializer) == SyntaxKind::ArrayLiteralExpression
+                   ? name
+                   : Node();
+    }
+
     template <typename ItemTy>
     std::tuple<mlir::Type, bool, bool> evaluateTypeAndInit(ItemTy item, const GenContext &genContext)
     {
@@ -4048,7 +4058,9 @@ class MLIRGenImpl
         if (auto initializer = item->initializer)
         {
             hasInit = true;
-            auto initType = evaluate(initializer, genContext);
+            GenContext patternGenContext(genContext);
+            patternGenContext.destructuringPattern = destructuringPatternOf(item->name, initializer);
+            auto initType = evaluate(initializer, patternGenContext);
             // only when no type is written: one written but not resolved yet (`ps: P[] = []` with
             // class P declared further down) is left unresolved, so it is retried once P is known,
             // not typed by its initializer (`any[]` for `[]`) for good
@@ -4117,6 +4129,7 @@ class MLIRGenImpl
                 LLVM_DEBUG(dbgs() << "\n!! variable receiverType " << type << "\n");
             }
 
+            genContextWithTypeReceiver.destructuringPattern = destructuringPatternOf(item->name, initializer);
             auto result = mlirGen(initializer, genContextWithTypeReceiver);
             if (result.failed())
             {
@@ -9062,6 +9075,76 @@ class MLIRGenImpl
         return holds;
     }
 
+    // Whether every member of a tagged union is told apart by its tag alone (ts.IsTypeTagOf): an object shape or an
+    // array by its layout, an interface by its name, a primitive by its type - and no two members alike. (Classes are
+    // told by `instanceof`, functions not at all.)
+    bool isUnionToldApartByTag(mlir::Location location, mlir_ts::UnionType unionType)
+    {
+        mlir::Type baseType;
+        if (!mth.isUnionTypeNeedsTag(location, unionType, baseType))
+        {
+            return false;
+        }
+
+        llvm::SmallDenseSet<uint32_t> ids;
+        for (auto member : unionType.getTypes())
+        {
+            auto id = TypeOfOpHelper::layoutIdOf(TypeOfOpHelper::typeOfBaseType(member));
+            if (!id || !ids.insert(id).second)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    // `ofMember` of the member a tagged union holds, each member tested for in turn by its tag (isUnionToldApartByTag)
+    ValueOrLogicalResult mlirGenOfUnionMember(mlir::Location location, mlir::Type resultType, mlir::Value unionValue,
+        std::function<ValueOrLogicalResult(mlir::Value)> ofMember, const GenContext &genContext)
+    {
+        auto members = mlir::cast<mlir_ts::UnionType>(unionValue.getType()).getTypes();
+        auto tag = builder.create<mlir_ts::GetTypeInfoFromUnionOp>(location, getStringType(), unionValue);
+
+        std::function<ValueOrLogicalResult(size_t)> ofIndex = [&](size_t index) -> ValueOrLogicalResult {
+            auto asMember = [&]() -> ValueOrLogicalResult {
+                auto memberValue = builder.create<mlir_ts::GetValueFromUnionOp>(location, members[index], unionValue);
+                auto result = ofMember(memberValue);
+                EXIT_IF_FAILED_OR_NO_VALUE(result)
+                if (V(result).getType() != resultType)
+                {
+                    return cast(location, resultType, V(result), genContext);
+                }
+
+                return result;
+            };
+
+            if (index + 1 == members.size())
+            {
+                return asMember();
+            }
+
+            auto holds = builder.create<mlir_ts::IsTypeTagOfOp>(location, getBooleanType(), tag,
+                                                                mlir::TypeAttr::get(members[index]));
+            auto ifOp = builder.create<mlir_ts::IfOp>(location, mlir::TypeRange{resultType}, holds, true);
+
+            builder.setInsertionPointToStart(&ifOp.getThenRegion().front());
+            auto thenValue = asMember();
+            EXIT_IF_FAILED_OR_NO_VALUE(thenValue)
+            builder.create<mlir_ts::ResultOp>(location, mlir::ValueRange{V(thenValue)});
+
+            builder.setInsertionPointToStart(&ifOp.getElseRegion().front());
+            auto elseValue = ofIndex(index + 1);
+            EXIT_IF_FAILED_OR_NO_VALUE(elseValue)
+            builder.create<mlir_ts::ResultOp>(location, mlir::ValueRange{V(elseValue)});
+
+            builder.setInsertionPointAfter(ifOp);
+            return V(ifOp.getResults().front());
+        };
+
+        return ofIndex(0);
+    }
+
     ValueOrLogicalResult mlirGenPrivateNameIn(BinaryExpression binaryExpressionAST, const GenContext &genContext)
     {
         auto location = loc(binaryExpressionAST);
@@ -11063,7 +11146,11 @@ class MLIRGenImpl
     ValueOrLogicalResult mlirGenSaveLogicArray(mlir::Location location, ArrayLiteralExpression arrayLiteralExpression,
                                                Expression rightExpression, const GenContext &genContext)
     {
-        auto result = mlirGen(rightExpression, genContext);
+        // (an array literal on the right is a tuple, taken apart by the pattern: `[a, s] = [1, "x"]`)
+        GenContext rightGenContext(genContext);
+        rightGenContext.destructuringPattern =
+            stripParentheses(rightExpression) == SyntaxKind::ArrayLiteralExpression ? Node(arrayLiteralExpression) : Node();
+        auto result = mlirGen(rightExpression, rightGenContext);
         EXIT_IF_FAILED_OR_NO_VALUE(result)
         return mlirGenSaveLogicArray(location, arrayLiteralExpression, V(result), genContext);
     }
@@ -16658,6 +16745,8 @@ class MLIRGenImpl
         {
             dataType = TypeData::Array;
             arrayElementType = arrayType.getElementType();
+            // (an array of tuples of type parameters, `[K, V][]`: its literal elements are tuples)
+            elementsAsTuples = isReceiverGenericType && isa<mlir_ts::TupleType>(arrayElementType);
             if (!isReceiverGenericType)
                 accumulatedArrayElementType = 
                     arrayElementType;
@@ -16676,6 +16765,8 @@ class MLIRGenImpl
         {
             dataType = TypeData::Tuple;
             arrayElementType = tupleType;
+            // a tuple is asked for (a generic one too, `[K, V]`): elements of different types stay one
+            destructured = true;
         }
 
         void setReceiverTuple(mlir_ts::TupleType tupleType)
@@ -16707,17 +16798,13 @@ class MLIRGenImpl
                 dataType = TypeData::Array;
             }
 
-            // (and arrays of different element types: `[[...t], [3]]` is an `(number[] | s32[])[]`, USER RULING 2026-12-01 -
-            // it was the tuple `[number[], s32[]]`)
-            auto unionOfArrays = [&]() {
-                auto unionType = dyn_cast_or_null<mlir_ts::UnionType>(accumulatedArrayElementType);
-                return unionType && llvm::all_of(unionType.getTypes(), [](mlir::Type member) {
-                    return isa<mlir_ts::ArrayType>(member);
-                });
-            };
+            // (and elements of different types: an array of their union, as tsc types it - `[1, "a"]` is an
+            // `(s32 | string)[]`, `[[...t], [3]]` an `(number[] | s32[])[]`, USER RULING 2026-12-01; they were tuples)
+            // (unless the literal is taken apart by a pattern, `const [a, b] = [1, "a"]`: a tuple, `a` an s32 and `b` a
+            // string, as tsc types it)
             if (dataType == TypeData::Tuple
                 && (recevierContext.receiverTupleType == mlir::Type())
-                && (!isa<mlir_ts::UnionType>(accumulatedArrayElementType) || unionOfArrays()))
+                && !(destructured && isa<mlir_ts::UnionType>(accumulatedArrayElementType)))
             {
                 // (a union element is no constant data: each element is made and cast where the literal is)
                 if (isa<mlir_ts::UnionType>(accumulatedArrayElementType))
@@ -16765,6 +16852,10 @@ class MLIRGenImpl
         bool notAllItemsTheSameType;
         // an element `[]` was skipped by accumulateArrayItemType
         bool emptyArrayItems;
+        // taken apart by an array pattern (GenContext::destructuringPattern): elements of different types stay a tuple
+        bool destructured = false;
+        // an array of tuples is asked for (`[K, V][]`): each element written as an array literal is a tuple
+        bool elementsAsTuples = false;
     };
 
     struct ArrayElement
@@ -17033,6 +17124,14 @@ class MLIRGenImpl
         GenContext noReceiverGenContext(genContext);
         noReceiverGenContext.clearReceiverTypes();
         noReceiverGenContext.inspectArguments = false;
+        // (a pattern applies to a literal written there only, not to what an expression makes inside: `[f([1, "a"])]`)
+        auto literalElement = stripParentheses(item) == SyntaxKind::ArrayLiteralExpression;
+        if (!literalElement)
+        {
+            noReceiverGenContext.destructuringPattern = Node();
+        }
+
+        noReceiverGenContext.arrayLiteralAsTuple = literalElement && arrayInfo.elementsAsTuples;
         recevierContext.setReceiverTo(noReceiverGenContext);
 
         auto result = mlirGen(item, noReceiverGenContext);
@@ -17216,9 +17315,62 @@ class MLIRGenImpl
             arrayInfo.setReceiver(receiverType, mth.isGenericType(receiverType));
         }
 
+        // taken apart by an array pattern (`const [a, b] = [1, "a"]`, `[x, y] = [y, x]`): a tuple of its elements' own types,
+        // as tsc types it; each element given the pattern it is taken apart by (GenContext::destructuringPattern)
+        auto pattern = genContext.destructuringPattern;
+        auto patternElements = [&]() -> std::vector<Node> {
+            std::vector<Node> elements;
+            if (pattern == SyntaxKind::ArrayBindingPattern)
+            {
+                for (auto element : pattern.as<ArrayBindingPattern>()->elements)
+                {
+                    elements.push_back(element == SyntaxKind::BindingElement ? Node(element.as<BindingElement>()->name) : Node());
+                }
+            }
+            else if (pattern == SyntaxKind::ArrayLiteralExpression)
+            {
+                for (auto element : pattern.as<ArrayLiteralExpression>()->elements)
+                {
+                    elements.push_back(element);
+                }
+            }
+
+            return elements;
+        }();
+        // a generic call's argument has no receiver, but the parameter's type (receiverFuncType) still says a tuple is
+        // asked for (`new Pairs([["one", 1]])` of `constructor(entries: [K, V][])`)
+        if (!genContext.receiverType && genContext.receiverFuncType)
+        {
+            auto shape = mth.stripOptionalType(genContext.receiverFuncType);
+            if (isa<mlir_ts::TupleType>(shape))
+            {
+                arrayInfo.destructured = true;
+            }
+            else if (auto arrayShape = dyn_cast<mlir_ts::ArrayType>(shape); arrayShape && isa<mlir_ts::TupleType>(arrayShape.getElementType()))
+            {
+                arrayInfo.elementsAsTuples = true;
+            }
+        }
+
+        arrayInfo.destructured = arrayInfo.destructured || genContext.arrayLiteralAsTuple ||
+                                 pattern == SyntaxKind::ArrayBindingPattern || pattern == SyntaxKind::ArrayLiteralExpression;
+
+        size_t index = 0;
         for (auto &item : arrayElements)
         {
-            if (mlir::failed(processArrayElementForValues(item, values, arrayInfo, genContext)))
+            GenContext elementGenContext(genContext);
+            elementGenContext.destructuringPattern = Node();
+            if (index < patternElements.size() && patternElements[index])
+            {
+                auto elementPattern = patternElements[index];
+                if (elementPattern == SyntaxKind::ArrayBindingPattern || elementPattern == SyntaxKind::ArrayLiteralExpression)
+                {
+                    elementGenContext.destructuringPattern = elementPattern;
+                }
+            }
+
+            index++;
+            if (mlir::failed(processArrayElementForValues(item, values, arrayInfo, elementGenContext)))
             {
                 return mlir::failure();
             }

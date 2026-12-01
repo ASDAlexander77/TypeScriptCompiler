@@ -36,7 +36,7 @@ function main() {
     new B().bar();
     assert(calls == 3);
 
-    var tuple = [1, "hello"];
+    var tuple: [number, string] = [1, "hello"];
     var [x, y, z] = tuple;
     assert(x == 1 && y == "hello" && z === undefined);
     print("done.");

@@ -41,35 +41,35 @@ function main() {
         const c = i % 2 == 0;
         const d: N | null = i % 3 == 0 ? mk(7) : null;
 
-        const a = c ? [mk(i), "x"][0] : null;
+        const a = c ? (<[N, string]>[mk(i), "x"])[0] : null;
         if (a) {
             total += a.x + a.s.length;
         }
 
-        const b = c ? [mk(i), "x"][0].s : null;
+        const b = c ? (<[N, string]>[mk(i), "x"])[0].s : null;
         if (b) {
             total += b.length;
         }
 
-        const e = c ? ([mk(i), "x"][0] as N) : null;
+        const e = c ? ((<[N, string]>[mk(i), "x"])[0] as N) : null;
         if (e) {
             total += e.x + e.s.length;
         }
 
-        const f = c ? [mk(i), ms(i)][1] : null;
+        const f = c ? (<[N, string]>[mk(i), ms(i)])[1] : null;
         if (f) {
             total += f.length;
         }
 
-        const g = d ?? [mk(i), "x"][0];
+        const g = d ?? (<[N, string]>[mk(i), "x"])[0];
         total += g.x + g.s.length;
 
-        const h = c ? [mk(i), "x"][0]?.s : null;
+        const h = c ? (<[N, string]>[mk(i), "x"])[0]?.s : null;
         if (h) {
             total += h.length;
         }
 
-        total += take(c ? [mk(i), "x"][0] : null);
+        total += take(c ? (<[N, string]>[mk(i), "x"])[0] : null);
 
         churn();
     }

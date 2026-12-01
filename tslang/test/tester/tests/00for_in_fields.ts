@@ -21,7 +21,7 @@ function main() {
     assert(keysOf({ x: 1, s: "a" }) == "x=1;s=a;", "each field with its own type, in a generic");
 
     // a tuple's fields have no names: their keys are their positions, and `t["1"]` and `"1" in t` find them
-    const tuple = [1, "a"];
+    const tuple: [number, string] = [1, "a"];
     assert(keysOf(tuple) == "0=1;1=a;", "a tuple's positions");
     assert(tuple["1"] == "a", "a position as a string");
     assert("0" in tuple && "1" in tuple && !("2" in tuple), "a position is in a tuple");

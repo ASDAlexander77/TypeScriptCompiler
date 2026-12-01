@@ -21,7 +21,7 @@ function main() {
         print(element);
     }
 
-    const trees = [
+    const trees: [int, string][] = [
         [1, "redwood"],
         [2, "bay"],
         [3, "cedar"],

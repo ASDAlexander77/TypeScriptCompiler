@@ -12,12 +12,12 @@ function churn() {
 }
 
 function tupleField(i: number) {
-    const o = { t: [i, [i]], n: i };
+    const o: { t: [number, number[]]; n: number } = { t: [i, [i]], n: i };
     churn();
     return o.t[1].length == 1 && o.t[1][0] == i;
 }
 
-function returned(i: number) {
+function returned(i: number): { t: [number, number[]]; c: C } {
     return { t: [i, [i, i]], c: new C() };
 }
 
