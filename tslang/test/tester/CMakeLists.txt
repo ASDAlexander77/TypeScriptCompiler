@@ -7530,7 +7530,8 @@ set(union_let_error_cases
     "read|read\\.ts:3:11: error: variable 'v' is used before being assigned"
     "one_branch|one_branch\\.ts:4:18: error: variable 'v' is used before being assigned"
     "loop_body|loop_body\\.ts:4:5: error: variable 'v' is used before being assigned"
-    "short_circuit|short_circuit\\.ts:4:11: error: variable 'v' is used before being assigned")
+    "short_circuit|short_circuit\\.ts:4:11: error: variable 'v' is used before being assigned"
+    "generator|generator\\.ts:4:18: error: variable 'v' is used before being assigned")
 foreach(union_let_error_mm gc rc own)
     foreach(union_let_error_case ${union_let_error_cases})
         string(FIND "${union_let_error_case}" "|" union_let_error_sep)

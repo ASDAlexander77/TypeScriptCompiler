@@ -3105,8 +3105,9 @@ class MLIRGenImpl
         // Not a catch clause's variable, which the landing pad writes. -mm=own too (USER RULING 2026-11-28): `let x: C;`
         // then `x = t` was "'x' owns nothing"; it is an owning local of a value it is given, counted where own's
         // analysis can't prove the move or the borrow (OwnershipInferencePass::countUninitializedLets). Under own only a
-        // `let` statement's, of a class (genContext.declaringLetWithoutValue): a local the compiler makes, a closure, a
-        // union or an array keep owning nothing, as programs own accepted were decided; nor one in a catch or finally
+        // `let` statement's, of a class (genContext.declaringLetWithoutValue): a local the compiler makes, a closure or
+        // an array keep owning nothing, as programs own accepted were decided (a union starts at its type's default,
+        // above, and owns that way); nor one in a catch or finally
         // clause, which owns nothing there (takeOwnershipOfLocal) and keeps own's error for that.
         if (!variableDeclarationInfo.initial
             && (compileOptions.memoryModel == MemoryModelRC ||

@@ -38,10 +38,46 @@ function cases(k: number): string {
     return typeof v === "string" ? v : "";
 }
 
+function exhaustive(k: "a" | "b"): string {
+    let v: number[] | string;
+    switch (k) {
+        case "a": v = "A"; break;
+        case "b": v = "B"; break;
+    }
+
+    // (tsc: every value has its case)
+    return typeof v === "string" ? v : "";
+}
+
+function nonNull(c: boolean): number {
+    let v: number[] | string;
+    if (c) { v = [1]; }
+    // (`v!` says it is assigned; here it is)
+    return c ? len(v!) : 0;
+}
+
+function* generated(n: number) {
+    let v: number[] | string;
+    if (n > 0) { v = "gen"; } else { v = [n]; }
+    yield len(v);
+}
+
+class M {
+    m(c: boolean): number {
+        let v: number[] | string;
+        if (c) { v = "mm"; } else { return 0; }
+        return len(v);
+    }
+}
+
 function main() {
     assert(both(true) == 2 && both(false) == 3, "both branches");
     assert(early(true) == 2 && early(false) == 0, "return before");
     assert(caught() == "t", "try and catch");
     assert(cases(0) == "zero" && cases(1) == "other", "switch with default");
+    assert(exhaustive("a") == "A" && exhaustive("b") == "B", "exhaustive switch");
+    assert(nonNull(true) == 1 && nonNull(false) == 0, "non-null");
+    for (const x of generated(2)) { assert(x == 3, "generator"); }
+    assert(new M().m(true) == 2 && new M().m(false) == 0, "method");
     print("done.");
 }

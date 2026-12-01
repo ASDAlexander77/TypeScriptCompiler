@@ -230,6 +230,14 @@ namespace mlirgen
             case SyntaxKind::JsxAttribute:
                 expression(node.as<JsxAttribute>()->initializer);
                 return;
+            case SyntaxKind::NonNullExpression:
+                // (`v!` says it is assigned: tsc reports none)
+                if (isName(node.as<NonNullExpression>()->expression))
+                {
+                    return;
+                }
+
+                break;
             default:
                 break;
             }
@@ -381,9 +389,10 @@ namespace mlirgen
                     statements(clause->statements);
                 }
 
-                // none of the cases may run; with a default, one does, but which one breaks before assigning is
-                // not followed: taken as assigned
-                assigned = afterExpression || hasDefault;
+                // with a default one case runs, but which one breaks before assigning is not followed; without one,
+                // the cases may cover every value (tsc's exhaustive switch over a union of literals), which types
+                // tell, not this walk: taken as assigned when a case assigns it, else as before the switch
+                assigned = afterExpression || hasDefault || mentions(switchStatement->caseBlock);
                 return;
             }
             case SyntaxKind::TryStatement: {
