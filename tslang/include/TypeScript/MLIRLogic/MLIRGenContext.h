@@ -227,9 +227,12 @@ struct GenContext
     // a catch clause's variable is being declared: the landing pad writes it, not an initializer, so it
     // starts with nothing in it (MLIRGenImpl::adjustLocalVariableType)
     bool declaringCatchVariable = false;
-    // -mm=own: a `let x: C;` statement is being declared, written with a type and no value: it starts empty and owns
-    // what it is given, as under rc (MLIRGenImpl::adjustLocalVariableType; USER RULING 2026-11-28)
+    // a `let x: C;` statement is being declared, written with a type and no value: under -mm=own one of a class or a
+    // string starts empty and owns what it is given, as under rc (USER RULING 2026-11-28), and one of a union that owns
+    // heap memory starts at its type's default in every model (MLIRGenImpl::adjustLocalVariableType)
     bool declaringLetWithoutValue = false;
+    // ...and a `for (x of xs)` or `for (x in o)` after it gives it its values (MLIRGenImpl::noteUnassignedLetReads)
+    bool letAssignedByLoopHead = false;
     // a function's prologue is destructuring a parameter (`function f([a = mk(1)]: N[])`): no scope owns anything yet
     // (ownedVars is null), and -mm=own's slot for a pattern default that makes a new value is the frame's, given back
     // at the function's exit (MLIRGenImpl::ownPatternDefaultSlot, mlirGenFunctionBody)

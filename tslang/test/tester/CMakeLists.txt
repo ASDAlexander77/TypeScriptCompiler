@@ -2879,6 +2879,19 @@ foreach(anynull_mm gc rc none own)
     tslang_add_test(NAME test-jit-00any_null_is_undefined-${anynull_mm} COMMAND test-runner -jit -mm=${anynull_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00any_null_is_undefined.ts")
     tslang_add_test(NAME test-compile-00any_null_is_undefined-${anynull_mm} COMMAND test-runner -mm=${anynull_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00any_null_is_undefined.ts")
 endforeach()
+# `let v: number[] | string;` without a value: read only once definitely assigned (strict), and without strict null
+# checks it starts as its type's default ("", 0, an empty array)
+foreach(unionlet_mm gc rc none own)
+    foreach(unionlet_test 00union_let_definite_assignment 00union_let_default)
+        tslang_add_test(NAME test-jit-${unionlet_test}-${unionlet_mm} COMMAND test-runner -jit -mm=${unionlet_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${unionlet_test}.ts")
+        tslang_add_test(NAME test-compile-${unionlet_test}-${unionlet_mm} COMMAND test-runner -mm=${unionlet_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${unionlet_test}.ts")
+    endforeach()
+endforeach()
+# ...and read in a closure (-mm=own refuses the capture, as it does a class's)
+foreach(unionlet_mm gc rc none)
+    tslang_add_test(NAME test-jit-00union_let_closure-${unionlet_mm} COMMAND test-runner -jit -mm=${unionlet_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00union_let_closure.ts")
+    tslang_add_test(NAME test-compile-00union_let_closure-${unionlet_mm} COMMAND test-runner -mm=${unionlet_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00union_let_closure.ts")
+endforeach()
 # TSLANG 152, -mm=own: a store past the end through a parameter's alias stops with a check, not a write past the block
 add_test(NAME test-jit-own-grow-past-end-check
          COMMAND $<TARGET_FILE:tslang> --emit=jit --no-default-lib -mm=own
@@ -7508,6 +7521,28 @@ foreach(readonly_error_mm gc own)
                          -o "${CMAKE_CURRENT_BINARY_DIR}/readonly-errors-${readonly_error_name}-${readonly_error_mm}.obj")
         set_tests_properties(test-compile-readonly-errors-${readonly_error_name}-${readonly_error_mm}
                              PROPERTIES PASS_REGULAR_EXPRESSION "${readonly_error_message}"
+                                        FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed")
+    endforeach()
+endforeach()
+# union-let-errors/ reads a `let v: number[] | string;` before it is definitely assigned: with strict null checks (the
+# default) TypeScript's TS2454, on the read. Plain add_test: these compile nothing.
+set(union_let_error_cases
+    "read|read\\.ts:3:11: error: variable 'v' is used before being assigned"
+    "one_branch|one_branch\\.ts:4:18: error: variable 'v' is used before being assigned"
+    "loop_body|loop_body\\.ts:4:5: error: variable 'v' is used before being assigned"
+    "short_circuit|short_circuit\\.ts:4:11: error: variable 'v' is used before being assigned")
+foreach(union_let_error_mm gc rc own)
+    foreach(union_let_error_case ${union_let_error_cases})
+        string(FIND "${union_let_error_case}" "|" union_let_error_sep)
+        string(SUBSTRING "${union_let_error_case}" 0 ${union_let_error_sep} union_let_error_name)
+        math(EXPR union_let_error_sep "${union_let_error_sep} + 1")
+        string(SUBSTRING "${union_let_error_case}" ${union_let_error_sep} -1 union_let_error_message)
+        add_test(NAME test-compile-union-let-errors-${union_let_error_name}-${union_let_error_mm}
+                 COMMAND $<TARGET_FILE:tslang> --emit=obj --no-default-lib -mm=${union_let_error_mm}
+                         "${PROJECT_SOURCE_DIR}/test/tester/union-let-errors/${union_let_error_name}.ts"
+                         -o "${CMAKE_CURRENT_BINARY_DIR}/union-let-errors-${union_let_error_name}-${union_let_error_mm}.obj")
+        set_tests_properties(test-compile-union-let-errors-${union_let_error_name}-${union_let_error_mm}
+                             PROPERTIES PASS_REGULAR_EXPRESSION "${union_let_error_message}"
                                         FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed")
     endforeach()
 endforeach()

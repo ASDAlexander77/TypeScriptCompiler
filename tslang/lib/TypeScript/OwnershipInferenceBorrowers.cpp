@@ -519,7 +519,7 @@ namespace own_inference
         }
 
         auto slot = storeOp ? storeOp.getReference().getDefiningOp<mlir_ts::VariableOp>() : mlir_ts::VariableOp();
-        if (retainOp && slot && slot.getInitializer() && slot.getInitializer().getDefiningOp<mlir_ts::DefaultOp>() &&
+        if (retainOp && slot && isUninitializedLet(slot) &&
             isOwningVariable(slot))
         {
             mergeShareRetains.insert(retainOp);
@@ -641,7 +641,7 @@ namespace own_inference
             varOp = storeOp.getReference().getDefiningOp<mlir_ts::VariableOp>();
         }
 
-        if (varOp && varOp.getInitializer() && varOp.getInitializer().getDefiningOp<mlir_ts::DefaultOp>())
+        if (varOp && isUninitializedLet(varOp))
         {
             uninitializedLets.insert(varOp);
         }
