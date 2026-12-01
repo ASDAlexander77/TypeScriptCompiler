@@ -15,7 +15,8 @@
 //                   compatible, so sm_75 runs on Turing and newer); __tslang_cuda_launch
 //   AMD (gfx*):     amdgcn -> an object linked by ld.lld into a code object for exactly that GPU (gfx1100, ...);
 //                   __tslang_hip_launch. ld.lld is TSLANG_LLD, or found next to tslang, in the HIP SDK
-//                   (HIP_PATH) or on PATH.
+//                   (HIP_PATH) or on PATH; failing that, the wasm-ld next to tslang (the same lld, run with
+//                   `-flavor gnu`), which tslang's release package has.
 // TSLANG_GPU_DUMP writes the device code (the PTX, or the code object) to the file it names.
 //
 // The device code is what the kernel's own LLVM IR is: an array is its { data, length, capacity } header, which
@@ -173,11 +174,18 @@ void moveToAmdAddressSpaces(llvm::Module &device)
 }
 
 // ld.lld, which links AMD's object into a loadable code object
-std::optional<std::string> findLld()
+struct Lld
+{
+    std::string path;
+    // another name of the same lld (wasm-ld, which tslang's package has for wasm): `-flavor gnu` makes it ld.lld
+    bool needsGnuFlavor;
+};
+
+std::optional<Lld> findLld()
 {
     if (auto fromEnv = llvm::sys::Process::GetEnv("TSLANG_LLD"); fromEnv && !fromEnv->empty())
     {
-        return *fromEnv;
+        return Lld{*fromEnv, !llvm::sys::path::stem(*fromEnv).starts_with("ld.lld")};
     }
 
     llvm::SmallVector<std::string> dirs;
@@ -197,12 +205,26 @@ std::optional<std::string> findLld()
     llvm::SmallVector<llvm::StringRef> dirRefs(dirs.begin(), dirs.end());
     if (auto found = llvm::sys::findProgramByName("ld.lld", dirRefs))
     {
-        return *found;
+        return Lld{*found, false};
     }
 
     if (auto found = llvm::sys::findProgramByName("ld.lld"))
     {
-        return *found;
+        return Lld{*found, false};
+    }
+
+    // the wasm-ld tslang's package has next to tslang (or on PATH): the same lld
+    for (auto name : {"wasm-ld", "lld"})
+    {
+        if (auto found = llvm::sys::findProgramByName(name, dirRefs))
+        {
+            return Lld{*found, true};
+        }
+
+        if (auto found = llvm::sys::findProgramByName(name))
+        {
+            return Lld{*found, true};
+        }
     }
 
     return std::nullopt;
@@ -213,8 +235,8 @@ llvm::Expected<std::string> linkCodeObject(llvm::StringRef object)
     auto lld = findLld();
     if (!lld)
     {
-        return makeError("AMD GPU code needs ld.lld: set TSLANG_LLD, or put it next to tslang or on PATH "
-                         "(the HIP SDK has one)");
+        return makeError("AMD GPU code needs lld: set TSLANG_LLD, or put ld.lld (or wasm-ld) next to tslang or "
+                         "on PATH (the HIP SDK has one)");
     }
 
     llvm::SmallString<128> objectPath;
@@ -242,11 +264,18 @@ llvm::Expected<std::string> linkCodeObject(llvm::StringRef object)
         out << object;
     }
 
-    llvm::SmallVector<llvm::StringRef> args{*lld, "-shared", "--no-undefined", "-o", codeObjectPath, objectPath};
-    std::string message;
-    if (auto rc = llvm::sys::ExecuteAndWait(*lld, args, std::nullopt, {}, 0, 0, &message); rc != 0)
+    // `-flavor` has to come first
+    llvm::SmallVector<llvm::StringRef> args{lld->path};
+    if (lld->needsGnuFlavor)
     {
-        return makeError("ld.lld (" + *lld + ") could not link the AMD code object" +
+        args.append({"-flavor", "gnu"});
+    }
+
+    args.append({"-shared", "--no-undefined", "-o", codeObjectPath, objectPath});
+    std::string message;
+    if (auto rc = llvm::sys::ExecuteAndWait(lld->path, args, std::nullopt, {}, 0, 0, &message); rc != 0)
+    {
+        return makeError("lld (" + lld->path + ") could not link the AMD code object" +
                          (message.empty() ? "" : ": " + message));
     }
 
