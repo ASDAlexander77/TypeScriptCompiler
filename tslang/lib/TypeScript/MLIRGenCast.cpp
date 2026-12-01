@@ -6675,6 +6675,14 @@ namespace mlirgen
                         {
                             writeClassTests();
                         }
+                        else if (isa<mlir_ts::ArrayType, mlir_ts::ConstArrayType>(type) && pair.getKey() != "array"
+                                 && pair.getKey() != "null" && pair.getKey() != "undefined" && pair.getKey() != "object")
+                        {
+                            // a primitive is no array: the element of `["a", [1, 2]]`, a `(string | number[])[]`,
+                            // spread into `(name: string, values: number[])` is cast to number[] holding the array
+                            // (`return t` there was the compile error "cast from 'string' to array type")
+                            ss << S("throw \"Can't cast from union type\";\n");
+                        }
                         else
                         {
                             ss << S("return t;\n");

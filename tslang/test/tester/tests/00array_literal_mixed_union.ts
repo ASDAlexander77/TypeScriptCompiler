@@ -8,6 +8,16 @@ function takesPair(p: Pair) {
     return p[0].length + p[1];
 }
 
+class Named {
+    constructor(public name: string, public values: number[]) {}
+}
+
+// (as Reflect.construct: the arguments, a `(string | number[])[]`, spread into the constructor - each element cast
+// to its parameter by what it holds)
+function construct<C, A>(target: C, argumentsList: A) {
+    return new target(...argumentsList);
+}
+
 function main() {
     for (let i = 0; i < 3; i++) {
         // an array: it grows, and takes either member
@@ -38,6 +48,9 @@ function main() {
         pairs.push(["c" + i, i]);
         assert(pairs[0][0] == "c" + i && pairs[0][1] == i, "pushed into an array of tuples");
     }
+
+    const named = construct(Named, ["a", [1, 2]]);
+    assert(named.name == "a" && named.values.length == 2 && named.values[1] == 2, "spread into a constructor");
 
     print("done.");
 }
