@@ -926,9 +926,30 @@ namespace mlirgen
             || isa<mlir_ts::TupleType>(typeRef)
             || isa<mlir_ts::ConstArrayType>(typeRef)
             || isa<mlir_ts::ConstTupleType>(typeRef);
+        // a union of arrays (the element of `[["a", 1], ["b", big()]]`, an `((string | s32)[] | (string | s64)[])[]`) is
+        // read by index, each element by the array its tag says it holds: its iterator is the first member's, which
+        // read the other arrays' elements with the first one's layout (undefined, or garbage, on wasm32)
+        auto isUnionOfArrays = [&]() {
+            auto unionType = dyn_cast<mlir_ts::UnionType>(typeRef);
+            return unionType && llvm::all_of(unionType.getTypes(), [](mlir::Type member) {
+                return isa<mlir_ts::ArrayType, mlir_ts::ConstArrayType>(member);
+            });
+        }();
         if (!isArrayOrTuple)
         {
-            if (auto iteratorType = evaluateProperty(location, init, SYMBOL_ITERATOR, genContext))
+            if (isUnionOfArrays && isArrayLike(location, init, genContext))
+            {
+                auto lengthValue = mlirGenPropertyAccessExpression(location, init, LENGTH_FIELD_NAME, false, genContext);
+                EXIT_IF_FAILED_OR_NO_VALUE(lengthValue)
+                arrayLikeLengthValue = V(lengthValue);
+                CAST(arrayLikeLengthValue, location, builder.getIndexType(), arrayLikeLengthValue, genContext);
+                if (auto elementType = evaluateElementAccess(location, init, false, genContext))
+                {
+                    isSourceArrayLike = true;
+                    arrayLikeElementType = elementType;
+                }
+            }
+            else if (auto iteratorType = evaluateProperty(location, init, SYMBOL_ITERATOR, genContext))
             {
                 if (auto iteratorResult = mlirGenCallThisMethod(location, init, SYMBOL_ITERATOR, undefined, undefined, genContext))
                 {
