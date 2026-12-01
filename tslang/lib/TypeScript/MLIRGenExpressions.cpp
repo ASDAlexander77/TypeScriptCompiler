@@ -2803,6 +2803,31 @@ namespace mlirgen
             }
         }
 
+        // a call of a @gpu function launches it (docs/gpu.md): `f(n, ...args)` is `gpuLaunch(f, n, ...args)`, and
+        // `f([w, h], ...args)` a grid. Inside a kernel (on the GPU already) it is a plain call.
+        if (!gpuLaunchedFunctions.empty() && callExpr == SyntaxKind::Identifier && callExpression->arguments.size() >= 1
+            && !(genContext.funcOp && genContext.funcOp->hasAttr("tslang.gpu_kernel")))
+        {
+            auto calleeName = MLIRHelper::getName(callExpr.as<Identifier>());
+            {
+                if (gpuLaunchedFunctions.count(calleeName))
+                {
+                    NodeFactory nf(NodeFactoryFlags::None);
+                    NodeArray<Expression> launchArguments;
+                    launchArguments.push_back(callExpr);
+                    for (auto argument : callExpression->arguments)
+                    {
+                        launchArguments.push_back(argument);
+                    }
+
+                    auto launch = nf.createCallExpression(nf.createIdentifier(S("gpuLaunch")), undefined, launchArguments);
+                    launch->pos = callExpression->pos;
+                    launch->_end = callExpression->_end;
+                    return mlirGen(launch.as<CallExpression>(), genContext);
+                }
+            }
+        }
+
         // `gpuLaunch(kernel, [w, h], ...args)` and `[w, h, d]`: the kernel runs on a grid, taking its x and y (and z)
         // first (docs/gpu.md). The extents are written out, as an array literal, so that how many there are is
         // known here: they go to mlirGenGpuLaunch as operands of their own.

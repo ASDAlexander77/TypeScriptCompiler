@@ -82,6 +82,26 @@ functions a kernel calls are added to it.
 - `gpumath/generate.cmake` remakes the IR (`gpumath.ll`, which is checked in) with LLVM's clang after a change
   to the library.
 
+## Launching by calling: `@gpu`
+
+A function marked `@gpu` instead of `@kernel` is a kernel that a call launches: `add(n, a, b, c)` is
+`gpuLaunch(add, n, a, b, c)`, and `blur([w, h], ...)` a launch on a grid.
+
+```ts
+@gpu
+function add(i: int, a: number[], b: number[], c: number[]) {
+    c[i] = a[i] + b[i];
+}
+
+add(n, a, b, c);   // on the GPU, n threads
+```
+
+- Inside a kernel, a call of a `@gpu` function is a plain call: a helper the kernel runs itself.
+- Outside kernels a `@gpu` function cannot be called on the CPU (every call is a launch); a `@kernel` one can,
+  `add(i, a, b, cpu)` running it once for one `i`, which is how a test compares the GPU with the CPU.
+- `gpuLaunch` and `gpuReduce` take a `@gpu` function as they take a `@kernel` one.
+- It is a function of the program's own file, by its name (a top-level `function`).
+
 ## Grids: images, matrices, volumes
 
 `gpuLaunch(kernel, [w, h], ...args)` runs `kernel(x, y, ...args)` for every `x` from `0` to `w - 1` and `y` from
@@ -337,7 +357,7 @@ far as their compiled code goes (the AMD code object's kernel table, the SPIR-V 
 been run on its GPU yet. The test suite compiles a kernel for every GPU there is a backend for, and checks the
 errors (`tslang/test/gpu`). Running ones, which need a GPU: `tslang/test/gpu/gpu_add_arrays.ts`,
 `gpu_saxpy_table.ts`, `gpu_add_ints.ts`, `gpu_math.ts`, `gpu_copy_back.ts`, `gpu_batch.ts`, `gpu_float.ts`,
-`gpu_atomics.ts`, `gpu_reduce.ts`, `gpu_batch_temporaries.ts`, `gpu_math_library.ts`, `gpu_shared.ts`, `gpu_grid.ts`.
+`gpu_atomics.ts`, `gpu_reduce.ts`, `gpu_batch_temporaries.ts`, `gpu_math_library.ts`, `gpu_shared.ts`, `gpu_grid.ts`, `gpu_call.ts`.
 
 ## Not yet
 

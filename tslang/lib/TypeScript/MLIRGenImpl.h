@@ -5088,6 +5088,12 @@ class MLIRGenImpl
                 addAttr("tslang.gpu_kernel", mlir::UnitAttr::get(builder.getContext()));
             }
 
+            // a GPU kernel that a call launches: `f(n, ...args)` is `gpuLaunch(f, n, ...args)` (mlirGen(CallExpression))
+            if (name == "gpu")
+            {
+                addAttr("tslang.gpu_kernel", mlir::UnitAttr::get(builder.getContext()));
+            }
+
             if (name == "varargs")
             {
                 addAttr("func.varargs", mlir::BoolAttr::get(builder.getContext(), true));
@@ -24576,6 +24582,9 @@ class MLIRGenImpl
     llvm::DenseMap<const void *, Expression> arrayIsArrayRewrites;
     // the arrows a call is made of where they are written (GenContext::immediatelyCalledIn)
     llvm::SmallPtrSet<const void *, 8> immediatelyCalledArrows;
+    // the program's @gpu functions, by name: a call of one is a launch (mlirGen(CallExpression)). Found in the source
+    // before anything is generated (mlirGenSourceFile), as a call may come before the function it calls.
+    std::set<std::string> gpuLaunchedFunctions;
     // names the locals that hold `arguments` with a rest parameter apart (mlirGenArguments)
     int argumentsLocals = 0;
 

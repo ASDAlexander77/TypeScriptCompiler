@@ -40,6 +40,12 @@ if ("NVPTX" IN_LIST LLVM_TARGETS_TO_BUILD)
     set_tests_properties(test-gpu-compile-grid-nvidia PROPERTIES
                          PASS_REGULAR_EXPRESSION "\\.entry __gpu_place_3d\\(.*\\.entry __gpu_scale_2d\\(.*\\[5 x i32\\] \\[i32 0, i32 0, i32 4, i32 65540, i32 0\\]"
                          FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}" TIMEOUT 120)
+    # a call of a @gpu function is a launch, a grid's too, before the function is defined as well
+    add_test(NAME test-gpu-compile-call
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib --gpu-arch=sm_75 "${gpu_compile_dir}/call.ts" -o -)
+    set_tests_properties(test-gpu-compile-call PROPERTIES
+                         PASS_REGULAR_EXPRESSION "\\.entry __gpu_fill\\(.*\\.entry __gpu_place_2d\\(|\\.entry __gpu_place_2d\\(.*\\.entry __gpu_fill\\("
+                         FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}" TIMEOUT 120)
     # the Math library's float functions in a float kernel: no 64-bit floats
     add_test(NAME test-gpu-compile-math-float
              COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib --gpu-arch=sm_75 "${gpu_compile_dir}/math_float.ts" -o -)
