@@ -16739,6 +16739,8 @@ class MLIRGenImpl
         mlir::Value value;
         bool isSpread;
         bool isVariableSizeOfSpreadElement;
+        // a spread of an array literal written there (`[...[1, 2]]`): a new array, which nothing else holds
+        bool spreadOfLiteral = false;
     };
 
     mlir::LogicalResult accumulateArrayItemType(mlir::Location location, mlir::Type type, struct ArrayInfo &arrayInfo,
@@ -17035,9 +17037,21 @@ class MLIRGenImpl
 
         if (item == SyntaxKind::SpreadElement)
         {
+            auto firstAdded = values.size();
             if (mlir::failed(processArrayValuesSpreadElement(location, itemValue, values, arrayInfo, genContext)))
             {
                 return mlir::failure();
+            }
+
+            auto spreadExpression = item.as<SpreadElement>()->expression;
+            while (spreadExpression == SyntaxKind::ParenthesizedExpression)
+            {
+                spreadExpression = spreadExpression.as<ParenthesizedExpression>()->expression;
+            }
+
+            for (auto index = firstAdded; index < values.size(); index++)
+            {
+                values[index].spreadOfLiteral = spreadExpression == SyntaxKind::ArrayLiteralExpression;
             }
         }
         else
@@ -17696,7 +17710,12 @@ class MLIRGenImpl
             if (val.isVariableSizeOfSpreadElement)
             {
                 mlirGenAppendArrayByEachElement(location, varArray, val.value, genContext);
-                markCopiedOutArrayOwned(location, val.value);
+                // (only a literal written there: a name's array - `[...xs]` of a `const xs = [1, 2]`, folded to
+                // the literal's value - is its own)
+                if (val.spreadOfLiteral)
+                {
+                    markCopiedOutArrayOwned(location, val.value);
+                }
             }
             else
             {

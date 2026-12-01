@@ -2385,9 +2385,16 @@ namespace mlirgen
             GenContext itemsGenContext(genContext);
             itemsGenContext.clearReceiverTypes();
             itemsGenContext.receiverType = arrayType;
+            // (what the items' literal is made of here: `[...xs]` of one spread may be `xs` itself - a `const` of an
+            // array literal folded to its value - which is not new, and must not be given back after the copy)
+            auto *itemsBlock = builder.getInsertionBlock();
+            auto itemsAt = builder.getInsertionPoint();
+            mlir::Operation *beforeItems = itemsAt == itemsBlock->begin() ? nullptr : &*std::prev(itemsAt);
             auto itemsResult = mlirGen(nf.createArrayLiteralExpression(itemArguments), itemsGenContext);
             EXIT_IF_FAILED_OR_NO_VALUE(itemsResult)
             auto items = V(itemsResult);
+            auto *itemsOp = items.getDefiningOp();
+            auto itemsMadeHere = itemsOp && itemsOp->getBlock() == itemsBlock && (!beforeItems || beforeItems->isBeforeInBlock(itemsOp));
             if (items.getType() != arrayType)
             {
                 CAST(items, location, arrayType, items, genContext);
@@ -2502,7 +2509,10 @@ namespace mlirgen
                 }
             }
 
-            markCopiedOutArrayOwned(location, items);
+            if (itemsMadeHere)
+            {
+                markCopiedOutArrayOwned(location, items);
+            }
 
             // splice gives back what it removed; push and unshift the new length
             if (removed)
