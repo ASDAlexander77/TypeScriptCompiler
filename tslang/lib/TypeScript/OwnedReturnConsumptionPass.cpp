@@ -1308,6 +1308,16 @@ class OwnedReturnConsumptionPass
                 return;
             }
 
+            // (a spread literal's array another read of its slot already gives back - the one made after it is copied
+            // out, MLIRGenImpl::markCopiedOutArrayOwned (`b.unshift(...xs)`): held here too, it was freed twice)
+            if (auto loadOp = mlir::dyn_cast<mlir_ts::LoadOp>(op);
+                loadOp && llvm::any_of(loadOp.getReference().getUsers(), [&](mlir::Operation *user) {
+                    return user != op && mlir::isa<mlir_ts::LoadOp>(user) && user->hasAttr(OWNED_RESULT_ATTR_NAME);
+                }))
+            {
+                return;
+            }
+
             // (a spread literal's slot owns what was pushed into it: own takes or copies each value pushed)
             if (own && mlir::isa<mlir_ts::CreateArrayOp>(op) && !ownsWhatItHolds(mth, op, /*givenToCall=*/false))
             {
