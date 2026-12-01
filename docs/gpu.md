@@ -53,6 +53,51 @@ across launches (below).
   On Intel it is undefined.
 - `gpuLaunch` and `gpuBatch` need the default memory model (`-mm=gc`).
 
+## Combining what the threads find: `Atomics`
+
+Threads that write the same element would overwrite each other. `Atomics.add(a, i, v)` and the rest, given a
+plain array, change the element in one step that no other thread can come between:
+
+```ts
+@kernel
+function stats(i: int, values: number[], sums: number[], histogram: int[]) {
+    const v = values[i];
+    Atomics.add(sums, 0, v);      // the sum
+    Atomics.max(sums, 1, v);      // the largest
+    Atomics.add(histogram, Math.floor(v / 10), 1);
+}
+```
+
+| | Arrays | Returns |
+| --- | --- | --- |
+| `Atomics.add(a, i, v)`, `sub` | any | the value the element had before |
+| `Atomics.max(a, i, v)`, `min` | any | the value before |
+| `Atomics.and(a, i, v)`, `or`, `xor` | integers | the value before |
+| `Atomics.exchange(a, i, v)` | any | the value before |
+| `Atomics.compareExchange(a, i, expected, v)` | integers | the value before; `v` is written only if that was `expected` |
+| `Atomics.load(a, i)`, `Atomics.store(a, i, v)` | any | the element; the value stored |
+
+"Any" is `number[]`, `float[]` and the integer arrays (`int[]`, `u32[]`, `s64[]`, ...). An integer array's
+`max` and `min` follow its signedness.
+
+- These are JavaScript's `Atomics`, but on plain arrays: JavaScript's take only integer typed arrays
+  (`Int32Array`), and have no `max` or `min`. They are the compiler's own, there without the default library, and
+  work on the CPU too, so the kernel's CPU run (`stats(i, ...)`) gives the same results. Given a typed array,
+  `Atomics` is still the default library's.
+- The index is not checked: it has to be one of the array's.
+- Float sums are added in whatever order the threads get there, so with fractions the last bits can differ
+  between runs, and from the CPU's sum.
+- On the GPU they are relaxed and GPU-wide, as CUDA's `atomicAdd` is: each thread sees each atomic change whole,
+  but in no particular order with its other writes. On the CPU they are JavaScript's (sequentially consistent),
+  which on a GPU would put a fence across the whole system around each one.
+- An array changed by `Atomics` is copied back after the launch, as any array the kernel writes.
+- Intel: a float `add`, `sub`, `max` or `min` is a compare-and-swap loop, which needs no SPIR-V extension. A
+  64-bit atomic (on `number[]` or `s64[]`) needs the GPU to have 64-bit atomics, which OpenCL leaves optional;
+  32-bit ones (`float[]`, `int[]`) run everywhere.
+- Every thread adding into one element waits its turn there. On the RTX 5080, a million threads adding into one
+  sum take about 1.2 ms (`number` or `float` alike), where a kernel copying the same million numbers takes
+  0.03 ms. Many elements (a histogram's bins) contend less.
+
 ## Which GPU
 
 The program carries its kernels compiled for several GPUs, and when it first launches one it uses the first
@@ -164,10 +209,11 @@ The NVIDIA path runs on an RTX 5080, as executables and under the JIT. The AMD a
 far as their compiled code goes (the AMD code object's kernel table, the SPIR-V by `spirv-val`): neither has
 been run on its GPU yet. The test suite compiles a kernel for every GPU there is a backend for, and checks the
 errors (`tslang/test/gpu`). Running ones, which need a GPU: `tslang/test/gpu/gpu_add_arrays.ts`,
-`gpu_saxpy_table.ts`, `gpu_add_ints.ts`, `gpu_math.ts`, `gpu_copy_back.ts`, `gpu_batch.ts`, `gpu_float.ts`.
+`gpu_saxpy_table.ts`, `gpu_add_ints.ts`, `gpu_math.ts`, `gpu_copy_back.ts`, `gpu_batch.ts`, `gpu_float.ts`,
+`gpu_atomics.ts`.
 
 ## Not yet
 
 - `Math.sin`, `Math.exp`, `Math.pow` and the like, and `Math.min`/`Math.max`, inside a kernel.
-- 2D and 3D launches, shared memory, barriers, atomics.
+- 2D and 3D launches, shared memory, barriers.
 - Typed arrays (`Float32Array`) as arguments: `float[]` is the 32-bit array a kernel takes.

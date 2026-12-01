@@ -61,6 +61,7 @@
 #include "llvm/TargetParser/Triple.h"
 #include "llvm/Transforms/IPO/GlobalDCE.h"
 #include "llvm/Transforms/Utils/Cloning.h"
+#include "llvm/Transforms/Utils/LowerAtomic.h"
 
 #include <functional>
 #include <map>
@@ -370,6 +371,98 @@ class GenericPointerTypes : public llvm::ValueMapTypeRemapper
     llvm::LLVMContext &context;
     llvm::DenseMap<llvm::Type *, llvm::Type *> remapped;
 };
+
+// A kernel's atomics (Atomics.add(a, i, v) and the rest) are relaxed and the GPU's own, as CUDA's atomicAdd is: what
+// one thread's atomic does to an element is seen whole by the others, in no particular order with its other memory
+// operations, and the CPU is not looking while the kernel runs. JavaScript's are sequentially consistent, which on a
+// GPU is a fence across the whole system around each one, several times slower; on the CPU they stay that.
+void relaxAtomics(llvm::Module &device, llvm::StringRef scope)
+{
+    auto scopeId = device.getContext().getOrInsertSyncScopeID(scope);
+    auto relax = [](llvm::AtomicOrdering ordering) {
+        return ordering == llvm::AtomicOrdering::NotAtomic || ordering == llvm::AtomicOrdering::Unordered
+                   ? ordering
+                   : llvm::AtomicOrdering::Monotonic;
+    };
+    for (auto &function : device)
+    {
+        for (auto &instruction : llvm::instructions(function))
+        {
+            if (auto rmw = llvm::dyn_cast<llvm::AtomicRMWInst>(&instruction))
+            {
+                rmw->setOrdering(relax(rmw->getOrdering()));
+                rmw->setSyncScopeID(scopeId);
+            }
+            else if (auto exchange = llvm::dyn_cast<llvm::AtomicCmpXchgInst>(&instruction))
+            {
+                exchange->setSuccessOrdering(relax(exchange->getSuccessOrdering()));
+                exchange->setFailureOrdering(relax(exchange->getFailureOrdering()));
+                exchange->setSyncScopeID(scopeId);
+            }
+            else if (auto load = llvm::dyn_cast<llvm::LoadInst>(&instruction); load && load->isAtomic())
+            {
+                load->setOrdering(relax(load->getOrdering()));
+                load->setSyncScopeID(scopeId);
+            }
+            else if (auto store = llvm::dyn_cast<llvm::StoreInst>(&instruction); store && store->isAtomic())
+            {
+                store->setOrdering(relax(store->getOrdering()));
+                store->setSyncScopeID(scopeId);
+            }
+        }
+    }
+}
+
+// SPIR-V's float atomics need an extension (SPV_EXT_shader_atomic_float_add, ..._min_max) not every GPU has, and LLVM's
+// backend stops the compiler on one it is not given. Each float atomicrmw becomes the loop any GPU runs: read the
+// element, work out the new value, and write it with an integer cmpxchg if the element is still what was read.
+void expandFloatAtomics(llvm::Module &device)
+{
+    llvm::SmallVector<llvm::AtomicRMWInst *> floatAtomics;
+    for (auto &function : device)
+    {
+        for (auto &instruction : llvm::instructions(function))
+        {
+            if (auto rmw = llvm::dyn_cast<llvm::AtomicRMWInst>(&instruction); rmw && rmw->isFloatingPointOperation())
+            {
+                floatAtomics.push_back(rmw);
+            }
+        }
+    }
+
+    for (auto rmw : floatAtomics)
+    {
+        auto type = rmw->getType();
+        auto bitsType = llvm::IntegerType::get(device.getContext(), type->getPrimitiveSizeInBits());
+        auto pointer = rmw->getPointerOperand();
+        auto ordering = rmw->getOrdering();
+
+        auto before = rmw->getParent();
+        auto after = before->splitBasicBlock(rmw, "atomic.done");
+        auto loop = llvm::BasicBlock::Create(device.getContext(), "atomic.loop", before->getParent(), after);
+
+        llvm::IRBuilder<> builder(before->getTerminator());
+        auto first = builder.CreateAlignedLoad(type, pointer, rmw->getAlign(), "atomic.first");
+        builder.CreateBr(loop);
+        before->getTerminator()->eraseFromParent();
+
+        builder.SetInsertPoint(loop);
+        auto loaded = builder.CreatePHI(type, 2, "atomic.loaded");
+        loaded->addIncoming(first, before);
+        auto updated = llvm::buildAtomicRMWValue(rmw->getOperation(), builder, loaded, rmw->getValOperand());
+        auto pair = builder.CreateAtomicCmpXchg(pointer, builder.CreateBitCast(loaded, bitsType),
+                                                builder.CreateBitCast(updated, bitsType), rmw->getAlign(), ordering,
+                                                llvm::AtomicCmpXchgInst::getStrongestFailureOrdering(ordering),
+                                                rmw->getSyncScopeID());
+        auto seen = builder.CreateBitCast(builder.CreateExtractValue(pair, 0), type, "atomic.seen");
+        loaded->addIncoming(seen, loop);
+        builder.CreateCondBr(builder.CreateExtractValue(pair, 1), after, loop);
+
+        // the value the element had before, as atomicrmw gives it
+        rmw->replaceAllUsesWith(loaded);
+        rmw->eraseFromParent();
+    }
+}
 
 std::unique_ptr<llvm::Module> toGenericPointers(llvm::Module &source)
 {
@@ -983,6 +1076,7 @@ llvm::Expected<std::string> compileForTarget(const llvm::Module &prepared, const
 
     device->setTargetTriple(triple);
     device->setDataLayout(machine->createDataLayout());
+    relaxAtomics(*device, target.amd() ? "agent" : "device");
     if (target.amd())
     {
         moveToAmdAddressSpaces(*device);
@@ -993,6 +1087,7 @@ llvm::Expected<std::string> compileForTarget(const llvm::Module &prepared, const
     }
     else if (target.intel())
     {
+        expandFloatAtomics(*device);
         device = toGenericPointers(*device);
     }
 

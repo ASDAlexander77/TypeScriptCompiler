@@ -2803,6 +2803,24 @@ namespace mlirgen
             }
         }
 
+        // `Atomics.add(a, i, v)` and the rest on a plain array (`number[]`, `float[]`, `int[]`, ...), not a TypedArray:
+        // one atomic instruction on the element (docs/gpu.md), so that a @kernel can combine what its threads find. It is
+        // the compiler's, not the default library's (whose Atomics takes TypedArrays), so that it is there without one, and
+        // the element's type picks the instruction: `fadd` for floats, `add` for integers. min and max are not JavaScript's.
+        if (callExpr == SyntaxKind::PropertyAccessExpression
+            && callExpr.as<PropertyAccessExpression>()->expression == SyntaxKind::Identifier
+            && MLIRHelper::getName(callExpr.as<PropertyAccessExpression>()->expression.as<Identifier>()) == "Atomics"
+            && callExpression->arguments.size() >= 1
+            && llvm::none_of(callExpression->arguments, [](auto arg) { return arg == SyntaxKind::SpreadElement; }))
+        {
+            auto result = mlirGenAtomicsOnArray(location, callExpression,
+                MLIRHelper::getName(callExpr.as<PropertyAccessExpression>()->name), genContext);
+            if (result.failed() || result.value)
+            {
+                return result;
+            }
+        }
+
         // `Array.from(x, f)` is `Array.from(x).map(f)`: map's parameters give f's their types (the default library's
         // from takes one argument, and an arrow given to it untyped was "can't find type by name: TGenParam_x").
         // `Array.from({ length: n })` is n elements, each undefined: an object of a length and no iterator is no

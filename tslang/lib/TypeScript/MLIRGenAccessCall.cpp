@@ -2530,6 +2530,128 @@ namespace mlirgen
         return mlir::success();
     }
 
+    // `Atomics.<op>(array, index, ...)` on a plain array (see mlirGen(CallExpression)): one sequentially consistent
+    // atomic instruction on `array[index]`, which returns the value the element had before, as JavaScript's Atomics do
+    // (store returns the value stored). The index is not checked: it must be one of the array's. Success with no value
+    // when this is not such a call, a TypedArray's say, which the default library's Atomics takes.
+    ValueOrLogicalResult MLIRGenImpl::mlirGenAtomicsOnArray(mlir::Location location, CallExpression callExpression,
+                                                            StringRef op, const GenContext &genContext)
+    {
+        // LLVM's atomicrmw op codes for an element that is a signed integer, an unsigned one and a float; -1: none
+        struct AtomicsOperation
+        {
+            const char *name;
+            size_t arguments;
+            int signedCode;
+            int unsignedCode;
+            int floatCode;
+        };
+        static const AtomicsOperation operations[] = {
+            {"add", 3, 1, 1, 11},     {"sub", 3, 2, 2, 12},      {"and", 3, 3, 3, -1},  {"or", 3, 5, 5, -1},
+            {"xor", 3, 6, 6, -1},     {"exchange", 3, 0, 0, 0},  {"max", 3, 7, 9, 13},  {"min", 3, 8, 10, 14},
+            {"compareExchange", 4, -1, -1, -1}, {"load", 2, -1, -1, -1}, {"store", 3, -1, -1, -1}};
+        auto operation = llvm::find_if(operations, [&](const AtomicsOperation &o) { return op == o.name; });
+        if (operation == std::end(operations))
+        {
+            return mlir::success();
+        }
+
+        auto arguments = callExpression->arguments;
+        auto firstType = evaluate(arguments.front(), genContext);
+        auto arrayType = firstType ? dyn_cast<mlir_ts::ArrayType>(mth.wideStorageType(mth.stripLiteralType(firstType)))
+                                   : mlir_ts::ArrayType();
+        if (!arrayType)
+        {
+            return mlir::success();
+        }
+
+        auto elementType = arrayType.getElementType();
+        auto isFloat = isa<mlir_ts::NumberType>(elementType) || isa<mlir::FloatType>(elementType);
+        auto integerType = dyn_cast<mlir::IntegerType>(elementType);
+        if (!isFloat && !integerType)
+        {
+            emitError(location) << "Atomics." << op << " on an array takes an array of numbers or of integers, not of '"
+                                << to_print(elementType) << "'";
+            return mlir::failure();
+        }
+
+        if (arguments.size() != operation->arguments)
+        {
+            emitError(location) << "Atomics." << op << " takes " << operation->arguments << " arguments: "
+                                << (operation->arguments == 2   ? "(array, index)"
+                                    : operation->arguments == 3 ? "(array, index, value)"
+                                                                : "(array, index, expectedValue, replacementValue)");
+            return mlir::failure();
+        }
+
+        auto isRmw = operation->signedCode >= 0;
+        if (isFloat && ((isRmw && operation->floatCode < 0) || op == "compareExchange"))
+        {
+            emitError(location) << "Atomics." << op << " takes an array of integers, not of '" << to_print(elementType)
+                                << "'";
+            return mlir::failure();
+        }
+
+        // the element itself
+        NodeFactory nf(NodeFactoryFlags::None);
+        NodeArray<Expression> referenceArguments;
+        referenceArguments.push_back(nf.createElementAccessExpression(arguments[0], arguments[1]));
+        auto referenceCall = nf.createCallExpression(nf.createIdentifier(S("ReferenceOf")), undefined, referenceArguments);
+        referenceCall->pos = callExpression->pos;
+        referenceCall->_end = callExpression->_end;
+        auto reference = mlirGen(referenceCall.as<Expression>(), genContext);
+        EXIT_IF_FAILED_OR_NO_VALUE(reference)
+
+        SmallVector<mlir::Value, 4> values;
+        for (size_t argument = 2; argument < arguments.size(); argument++)
+        {
+            auto value = mlirGen(arguments[argument], genContext);
+            EXIT_IF_FAILED_OR_NO_VALUE(value)
+            values.push_back(V(value));
+        }
+
+        auto constant = [&](int value) -> mlir::Value {
+            return builder.create<mlir_ts::ConstantOp>(location, builder.getI32Type(), builder.getI32IntegerAttr(value));
+        };
+        const int seqCst = 7;
+        auto castFn = [this](mlir::Location location, mlir::Type type, mlir::Value value, const GenContext &genContext,
+                             bool disableStrictNullCheck) {
+            return cast(location, type, value, genContext, disableStrictNullCheck);
+        };
+
+        MLIRCustomMethods cm(builder, location, compileOptions);
+        if (isRmw)
+        {
+            auto code = isFloat ? operation->floatCode : integerType.isUnsigned() ? operation->unsignedCode : operation->signedCode;
+            return cm.callMethod("atomicrmw", {}, {constant(code), V(reference), values[0], constant(seqCst)}, castFn, genContext);
+        }
+
+        if (op == "load")
+        {
+            return cm.callMethod("atomicload", {}, {V(reference), constant(seqCst)}, castFn, genContext);
+        }
+
+        if (op == "store")
+        {
+            auto stored = cast(location, elementType, values[0], genContext);
+            EXIT_IF_FAILED_OR_NO_VALUE(stored)
+            auto result = cm.callMethod("atomicstore", {}, {V(reference), V(stored), constant(seqCst)}, castFn, genContext);
+            if (result.failed())
+            {
+                return mlir::failure();
+            }
+
+            return stored;
+        }
+
+        // compareExchange: the value that was there; the replacement is written only when that was the expected one
+        auto exchanged = cm.callMethod("cmpxchg", {}, {V(reference), values[0], values[1], constant(seqCst), constant(seqCst)},
+                                       castFn, genContext);
+        EXIT_IF_FAILED_OR_NO_VALUE(exchanged)
+        return V(builder.create<mlir_ts::ExtractPropertyOp>(location, elementType, V(exchanged),
+                                                            builder.getDenseI64ArrayAttr({0})));
+    }
+
     // `a.push(...xs)`, `a.unshift(...xs)`, `a.splice(start, count, ...xs)`. The builtins take one
     // operand per item, and a spread, whose length is known only at run time, has none to give:
     // it reached ArrayPush as the array itself and failed to verify. Every item argument, spread

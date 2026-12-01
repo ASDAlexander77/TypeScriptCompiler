@@ -1120,9 +1120,11 @@ tslang_add_test(NAME test-compile-no-main COMMAND test-runner "${PROJECT_SOURCE_
 tslang_add_test(NAME test-compile-parser COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/parser.ts")
 tslang_add_test(NAME test-compile-internals COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/internals.ts")
 tslang_add_test(NAME test-compile-00-atomic-builtins COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00atomic_builtins.ts")
+tslang_add_test(NAME test-compile-00-atomics-on-arrays COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00atomics_on_arrays.ts")
 tslang_add_test(NAME test-compile-00-generic-literal-inference COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00generic_literal_inference.ts")
 tslang_add_test(NAME test-compile-00-new-alias-and-ctor-overloads COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00new_alias_and_ctor_overloads.ts")
 tslang_add_test(NAME test-compile-own-00-atomic-builtins COMMAND test-runner -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00atomic_builtins.ts")
+tslang_add_test(NAME test-compile-own-00-atomics-on-arrays COMMAND test-runner -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00atomics_on_arrays.ts")
 tslang_add_test(NAME test-compile-own-00-generic-literal-inference COMMAND test-runner -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00generic_literal_inference.ts")
 tslang_add_test(NAME test-compile-own-00-new-alias-and-ctor-overloads COMMAND test-runner -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00new_alias_and_ctor_overloads.ts")
 tslang_add_test(NAME test-compile-00-own-throw-param-await-borrow COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00own_throw_param_await_borrow.ts")
@@ -2176,9 +2178,11 @@ tslang_add_test(NAME test-jit-no-main COMMAND test-runner -jit "${PROJECT_SOURCE
 tslang_add_test(NAME test-jit-parser COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/parser.ts")
 tslang_add_test(NAME test-jit-internals COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/internals.ts")
 tslang_add_test(NAME test-jit-00-atomic-builtins COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00atomic_builtins.ts")
+tslang_add_test(NAME test-jit-00-atomics-on-arrays COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00atomics_on_arrays.ts")
 tslang_add_test(NAME test-jit-00-generic-literal-inference COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00generic_literal_inference.ts")
 tslang_add_test(NAME test-jit-00-new-alias-and-ctor-overloads COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00new_alias_and_ctor_overloads.ts")
 tslang_add_test(NAME test-jit-own-00-atomic-builtins COMMAND test-runner -jit -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00atomic_builtins.ts")
+tslang_add_test(NAME test-jit-own-00-atomics-on-arrays COMMAND test-runner -jit -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00atomics_on_arrays.ts")
 tslang_add_test(NAME test-jit-own-00-generic-literal-inference COMMAND test-runner -jit -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00generic_literal_inference.ts")
 tslang_add_test(NAME test-jit-own-00-new-alias-and-ctor-overloads COMMAND test-runner -jit -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00new_alias_and_ctor_overloads.ts")
 tslang_add_test(NAME test-jit-00-own-throw-param-await-borrow COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00own_throw_param_await_borrow.ts")
@@ -3652,6 +3656,7 @@ set(TSLANG_CORPUS
     00any_plus_any.ts
     00in_union_of_classes.ts
     00atomic_builtins.ts
+    00atomics_on_arrays.ts
     00generic_literal_inference.ts
     00new_alias_and_ctor_overloads.ts
     00own_throw_param_await_borrow.ts

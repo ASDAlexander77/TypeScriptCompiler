@@ -123,6 +123,35 @@ if (gpu_any_backend)
         set_tests_properties(test-gpu-compile-batch PROPERTIES ENVIRONMENT "TSLANG_LLD=${TSLANG_GPU_LLD}")
     endif()
 
+    # Atomics on arrays compile for every GPU (on Intel's, a float add is a cmpxchg loop); an array written by
+    # them goes back to the CPU (not 0x10000), the one only read does not
+    add_test(NAME test-gpu-compile-atomics
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/atomics.ts" -o -)
+    set_tests_properties(test-gpu-compile-atomics PROPERTIES
+                         PASS_REGULAR_EXPRESSION "\\.gpu\\.kinds = private constant \\[4 x i32\\] \\[i32 65544, i32 4, i32 4, i32 4\\]"
+                         FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}" TIMEOUT 120)
+    set(gpu_atomics_environment "")
+    if (TSLANG_GPU_LLD AND gpu_lld_result EQUAL 0)
+        list(APPEND gpu_atomics_environment "TSLANG_LLD=${TSLANG_GPU_LLD}")
+    endif()
+    if (TSLANG_SPIRV_VAL)
+        # and Intel's is valid SPIR-V, 32-bit atomics needing no extension
+        list(APPEND gpu_atomics_environment "TSLANG_GPU_DUMP=${CMAKE_CURRENT_BINARY_DIR}/atomics")
+        set_tests_properties(test-gpu-compile-atomics PROPERTIES FIXTURES_SETUP gpu-intel-atomics)
+        add_test(NAME test-gpu-spirv-val-atomics
+                 COMMAND "${TSLANG_SPIRV_VAL}" --target-env opencl2.2 "${CMAKE_CURRENT_BINARY_DIR}/atomics.intel")
+        set_tests_properties(test-gpu-spirv-val-atomics PROPERTIES FIXTURES_REQUIRED gpu-intel-atomics TIMEOUT 60)
+    endif()
+    if (gpu_atomics_environment)
+        set_tests_properties(test-gpu-compile-atomics PROPERTIES ENVIRONMENT "${gpu_atomics_environment}")
+    endif()
+
+    add_test(NAME test-gpu-error-atomics-float-and
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/atomics_float_and.ts" -o -)
+    set_tests_properties(test-gpu-error-atomics-float-and PROPERTIES
+                         PASS_REGULAR_EXPRESSION "Atomics\\.and takes an array of integers, not of 'number'"
+                         FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed" TIMEOUT 120)
+
     add_test(NAME test-gpu-error-batch-own
              COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib -mm=own "${gpu_compile_dir}/batch_empty.ts" -o -)
     set_tests_properties(test-gpu-error-batch-own PROPERTIES
