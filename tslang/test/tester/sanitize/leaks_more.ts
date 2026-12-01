@@ -89,6 +89,22 @@ function unionLater(n: number): number {
     return 0;
 }
 
+// a literal array of strings spread into a push, an unshift or a splice (-mm=own: it and the array the call is given were given back by nothing)
+function spreadStrings(i: number) {
+    const ss: string[] = ["z"];
+    ss.push(...["a" + i], "b");
+    ss.unshift(...["c" + i]);
+    ss.splice(1, 0, ...["d" + i, "e"]);
+    return ss.length;
+}
+
+// an array spread over a fixed parameter and a rest one (-mm=own: the rest array was given back by nothing)
+function firstIsNumber(a: any, ...rest: any[]) { return typeof a == "number" ? 1 : 0; }
+function spreadOverRest(i: number) { let n: number[] = [i]; return firstIsNumber(...n); }
+
+// a number given to a string field of a `const` (-mm=own: the text was given back by nothing)
+function numberName(i: number) { const o: { name: string } = { name: i }; const c: { name: string } = { name: 1 }; return o.name + c.name; }
+
 function main() {
     for (let i = 0; i < 4; i++) {
         assert(literalMethod(i) == i + 1, "literal with a method");
@@ -112,6 +128,9 @@ function main() {
         assert(numberField() == "3", "number field");
         assert(keepLater(i) == "v" + i + "!", "let given later");
         assert(unionLater(i) == 3, "union let given later");
+        assert(spreadStrings(i) == 6, "strings spread into a push");
+        assert(spreadOverRest(i) == 1, "spread over a rest parameter");
+        assert(numberName(i) == i + "1", "number in a string field");
     }
 
     print("done.");

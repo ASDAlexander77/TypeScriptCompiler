@@ -405,6 +405,11 @@ class OwnedReturnConsumptionPass
 
         consumeConditionalResults(mth, module);
 
+        // ...and once the conditionals' results are settled: a rest array of the elements a spread gives it
+        // (`withRest(...n)` of `withRest(a: any, ...args: any[])`, each `n.length > i ? n[i] : undefined`) holds
+        // what they carry only once they do, and under own it was given back by nothing
+        ownNewArrayArguments(mth, module);
+
         claimGlobalInitializers(mth, module);
 
         holdReadOnlyNewArrays(mth, module);

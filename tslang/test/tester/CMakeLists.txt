@@ -4183,6 +4183,7 @@ set(TSLANG_CORPUS
     00union_null_in_pointer.ts
     00union_ops.ts
     00union_to_any.ts
+    00union_literal_to_any.ts
     00union_type.ts
     00using_nested_scopes.ts
     00using_dispose_throws.ts

@@ -2570,10 +2570,21 @@ class MLIRGenImpl
                         continue;
                     }
 
+                    // (seen through the casts that only retype it: one that makes a block of a value that owns none - a
+                    // number given to a string field, `const o: { name: string } = { name: i }` - is a new value, and
+                    // folded, nothing gave it back under -mm=own. Not a constant's: `"a"` cast to a string is immortal)
                     auto stored = storeOp.getValue();
+                    auto converted = false;
                     while (auto castOp = stored.getDefiningOp<mlir_ts::CastOp>())
                     {
+                        converted = converted || !mth.ownsHeapMemory(location, castOp.getIn().getType());
                         stored = castOp.getIn();
+                    }
+
+                    auto constantOp = stored.getDefiningOp<mlir_ts::ConstantOp>();
+                    if (converted && !(constantOp && isa<mlir::StringAttr>(constantOp.getValue())))
+                    {
+                        return true;
                     }
 
                     auto *producer = stored.getDefiningOp();
@@ -17663,7 +17674,9 @@ class MLIRGenImpl
             return;
         }
 
-        if (!compileOptions.isRefCounted() && mth.ownsHeapMemory(location, arrayType.getElementType()))
+        // (strings are the exception: what is copied out of the array is a copy of each, `ss.push(...["a" + i])`)
+        if (!compileOptions.isRefCounted() && mth.ownsHeapMemory(location, arrayType.getElementType()) &&
+            !isa<mlir_ts::StringType>(arrayType.getElementType()))
         {
             return;
         }
