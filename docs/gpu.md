@@ -26,7 +26,8 @@ across launches (below).
 
 ## A kernel
 
-- It is a function marked `@kernel`. It returns nothing, and its first parameter is the thread's index (`int`).
+- It is a function marked `@kernel`, whose first parameter is the thread's index (`int`). It returns nothing,
+  or, for `gpuReduce`, the number to add up.
 - Its other parameters are arrays of numbers (`number[]`, `float[]`, `int[]`) or plain numbers (`number`,
   `float`, `int`).
 - It can do what a function on numbers and arrays does: arithmetic, branches, loops, locals, other functions of
@@ -51,7 +52,7 @@ across launches (below).
 
 - A write past an array's end, which would grow it on the CPU, stops the kernel with a trap on NVIDIA and AMD.
   On Intel it is undefined.
-- `gpuLaunch` and `gpuBatch` need the default memory model (`-mm=gc`).
+- `gpuLaunch`, `gpuReduce` and `gpuBatch` need the default memory model (`-mm=gc`).
 
 ## Combining what the threads find: `Atomics`
 
@@ -96,7 +97,34 @@ function stats(i: int, values: number[], sums: number[], histogram: int[]) {
   32-bit ones (`float[]`, `int[]`) run everywhere.
 - Every thread adding into one element waits its turn there. On the RTX 5080, a million threads adding into one
   sum take about 1.2 ms (`number` or `float` alike), where a kernel copying the same million numbers takes
-  0.03 ms. Many elements (a histogram's bins) contend less.
+  0.03 ms. Many elements (a histogram's bins) contend less; for one sum, `gpuReduce` is the fast way.
+
+## Adding up: `gpuReduce`
+
+`gpuReduce(kernel, n, ...args)` returns the sum of `kernel(i, ...args)` for every `i` from `0` to `n - 1`, added
+up on the GPU. The kernel returns the number to add: a `number`, a `float` or an integer, which is also the
+sum's type.
+
+```ts
+@kernel
+function product(i: int, a: number[], b: number[]): number {
+    return a[i] * b[i];
+}
+
+const dot = gpuReduce(product, n, a, b);
+```
+
+- It runs at most 65536 threads: each adds up every 65536th index on its own, then adds its sum, atomically,
+  into one of 256 sums, which the CPU adds up. On the RTX 5080, adding up a million numbers takes 0.02 ms on the
+  GPU (and 0.1 ms to bring the 256 sums back), where a million threads adding into one sum take 1.2 ms.
+- Floats are added in no particular order, so with fractions the last bits can differ between runs and from a
+  sum on the CPU. An integer sum wraps as its type does (`int` at 2^31).
+- On Intel, a sum of `number`s or of 64-bit integers needs the GPU's 64-bit atomics (as `Atomics` on those
+  arrays does); a `float` or `int` sum runs everywhere.
+- The kernel can write arrays too, as a `gpuLaunch` one does; the arrays come back the same way. A kernel that
+  returns a value can be given to `gpuLaunch` as well, which drops what it returns.
+- Inside `gpuBatch`, the arrays stay on the GPU as for `gpuLaunch`, and each `gpuReduce` returns its sum at
+  once: a loop can stop when a sum says it is done.
 
 ## Which GPU
 
@@ -210,7 +238,7 @@ far as their compiled code goes (the AMD code object's kernel table, the SPIR-V 
 been run on its GPU yet. The test suite compiles a kernel for every GPU there is a backend for, and checks the
 errors (`tslang/test/gpu`). Running ones, which need a GPU: `tslang/test/gpu/gpu_add_arrays.ts`,
 `gpu_saxpy_table.ts`, `gpu_add_ints.ts`, `gpu_math.ts`, `gpu_copy_back.ts`, `gpu_batch.ts`, `gpu_float.ts`,
-`gpu_atomics.ts`.
+`gpu_atomics.ts`, `gpu_reduce.ts`.
 
 ## Not yet
 

@@ -20,7 +20,8 @@
 //   kinds[k] > 0   a tslang array (pointer to its { ptr data, i64 length, i64 capacity } header) whose elements
 //                  are (kinds[k] & 0xffff) bytes: its data is copied to the device, a device header made for it,
 //                  and the data copied back after the kernel ran, unless GPU_ARRAY_READ_ONLY (0x10000) says the
-//                  kernel never writes it
+//                  kernel never writes it; GPU_ARRAY_PER_LAUNCH (0x20000): copied in and back at this launch even
+//                  inside gpuBatch (gpuReduce's sums, on the caller's stack: another call's would have its address)
 //   kinds[k] == 0  an i32 scalar
 //   kinds[k] == -1 an f64 scalar (its bits)
 //   kinds[k] == -2 an i64 scalar
@@ -759,6 +760,8 @@ typedef struct
 #define GPU_ARRAY_ELEMENT_SIZE(kind) ((kind) & 0xffff)
 // the kernel never writes the elements: they are not copied back
 #define GPU_ARRAY_READ_ONLY 0x10000
+// never kept on the GPU by gpuBatch
+#define GPU_ARRAY_PER_LAUNCH 0x20000
 
 // TSLANG_GPU_PROFILE=1: what each launch spent its time on
 static int gpuProfile(void)
@@ -950,7 +953,7 @@ TSLANG_GPU_EXPORT void __tslang_gpu_run(const TsGpuImage *images, int32_t imageC
     for (int k = 0; k < argc; k++)
     {
         slots[k] = argv[k];
-        if (kinds[k] > 0 && gpuBatchDepth > 0 && argv[k])
+        if (kinds[k] > 0 && gpuBatchDepth > 0 && argv[k] && !(kinds[k] & GPU_ARRAY_PER_LAUNCH))
         {
             GpuResident *kept = gpuResidentFor(driver, (TsArray *)(intptr_t)argv[k],
                                                (size_t)GPU_ARRAY_ELEMENT_SIZE(kinds[k]), &bytesIn);

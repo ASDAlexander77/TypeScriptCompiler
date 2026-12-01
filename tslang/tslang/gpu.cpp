@@ -10,6 +10,9 @@
 //   2. the program gets a table of those images, { kind, arch, code, size } each, and each stub call becomes a
 //      call of the runtime's __tslang_gpu_run(images, count, entry, n, argc, kinds, args)
 //      (lib/TypeScriptAsyncRuntime/GpuRuntime.c), which uses the first image a driver on the machine loads
+// `gpuReduce(kernel, n, ...args)` is the stub `__tslang_gpu_reduce|<kernel>|<kinds>`, returning the sum: the kernel
+// gets a second entry, `__gpu_reduce_<kernel>(i32 threads, sums, i32 n, args...)`, each of at most reduceThreads
+// threads adding up its share of the indices and that into one of reduceSums sums, which the call then adds up.
 // The kernel stays an ordinary function of the program as well, so `kernel(i, ...)` still runs on the CPU.
 // The same happens for --emit=jit (getTransformer runs here first for every path); there the runtime is
 // tslang's own copy (jit.cpp), and the JIT cache keys its objects on the GPUs.
@@ -61,6 +64,7 @@
 #include "llvm/TargetParser/Triple.h"
 #include "llvm/Transforms/IPO/GlobalDCE.h"
 #include "llvm/Transforms/Utils/Cloning.h"
+#include "llvm/Transforms/Utils/Local.h"
 #include "llvm/Transforms/Utils/LowerAtomic.h"
 
 #include <functional>
@@ -68,6 +72,7 @@
 #include <set>
 
 #define STUB_PREFIX "__tslang_gpu_launch|"
+#define REDUCE_STUB_PREFIX "__tslang_gpu_reduce|"
 #define KERNEL_ATTR "tslang.gpu_kernel"
 
 namespace
@@ -78,7 +83,17 @@ struct LaunchStub
     llvm::Function *stub;
     std::string kernelName;
     llvm::SmallVector<int32_t> kinds;
+    // gpuReduce's: the sum of what the kernel returns
+    bool reduce = false;
 };
+
+// gpuReduce: at most this many threads, each adding up every reduceThreads-th index into a sum of its own, which
+// it adds, atomically, into one of reduceSums sums the CPU then adds up. Few enough threads that the atomics are
+// few, enough to fill a large GPU; several sums, so that those few do not queue on one element.
+constexpr int32_t reduceThreads = 65536;
+constexpr int32_t reduceSums = 256;
+// GpuRuntime.c's GPU_ARRAY_PER_LAUNCH: the sums, on the caller's stack, are not kept on the GPU by gpuBatch
+constexpr int32_t arrayPerLaunch = 0x20000;
 
 // a GPU the kernels are compiled for
 struct GpuTarget
@@ -205,6 +220,11 @@ std::string entryName(llvm::StringRef kernelName)
     }
 
     return name;
+}
+
+std::string reduceEntryName(llvm::StringRef kernelName)
+{
+    return "__gpu_reduce_" + entryName(kernelName).substr(sizeof("__gpu_") - 1);
 }
 
 llvm::Error makeError(const llvm::Twine &message)
@@ -1051,7 +1071,7 @@ llvm::Expected<std::unique_ptr<llvm::Module>> prepareDeviceModule(llvm::Module &
 
 // the prepared device module compiled for one GPU
 llvm::Expected<std::string> compileForTarget(const llvm::Module &prepared, const std::set<std::string> &kernelNames,
-                                             const GpuTarget &target)
+                                             const std::set<std::string> &reduceKernelNames, const GpuTarget &target)
 {
     auto device = llvm::CloneModule(prepared);
     auto &context = device->getContext();
@@ -1091,26 +1111,8 @@ llvm::Expected<std::string> compileForTarget(const llvm::Module &prepared, const
         device = toGenericPointers(*device);
     }
 
-    // per kernel, its entry: if (i < n) kernel(i, args...). On SPIR-V an array comes in as a pointer to the GPU's
-    // memory (1), which an OpenCL kernel's pointer parameter has to be, and the kernel sees it as a generic one.
-    for (auto &kernelName : kernelNames)
-    {
-        auto kernel = device->getFunction(kernelName);
-        llvm::SmallVector<llvm::Type *> params{i32};
-        for (auto &arg : llvm::drop_begin(kernel->args()))
-        {
-            auto type = arg.getType();
-            if (target.intel() && type->isPointerTy())
-            {
-                type = llvm::PointerType::get(context, GenericPointerTypes::globalSpace);
-            }
-
-            params.push_back(type);
-        }
-
-        auto entryType = llvm::FunctionType::get(llvm::Type::getVoidTy(context), params, false);
-        auto entry = llvm::Function::Create(entryType, llvm::GlobalValue::ExternalLinkage, entryName(kernelName),
-                                            *device);
+    // a kernel's entry is the GPU's kind of function
+    auto makeEntry = [&](llvm::Function *entry) {
         switch (target.kind)
         {
         case GpuTarget::Amd:
@@ -1125,6 +1127,41 @@ llvm::Expected<std::string> compileForTarget(const llvm::Module &prepared, const
             entry->setCallingConv(llvm::CallingConv::PTX_Kernel);
             break;
         }
+    };
+
+    // On SPIR-V an array comes in as a pointer to the GPU's memory (1), which an OpenCL kernel's pointer parameter
+    // has to be, and the kernel sees it as a generic one
+    auto entryParamType = [&](llvm::Type *type) -> llvm::Type * {
+        return target.intel() && type->isPointerTy() ? llvm::PointerType::get(context, GenericPointerTypes::globalSpace)
+                                                     : type;
+    };
+    auto kernelArgs = [&](llvm::IRBuilder<> &builder, llvm::Function *kernel, llvm::Value *index,
+                          llvm::iterator_range<llvm::Function::arg_iterator> entryArgs) {
+        llvm::SmallVector<llvm::Value *> callArgs{builder.CreateZExtOrTrunc(index, kernel->getArg(0)->getType())};
+        for (auto [arg, param] : llvm::zip(entryArgs, llvm::drop_begin(kernel->args())))
+        {
+            callArgs.push_back(arg.getType() == param.getType()
+                                   ? static_cast<llvm::Value *>(&arg)
+                                   : builder.CreateAddrSpaceCast(&arg, param.getType()));
+        }
+
+        return callArgs;
+    };
+
+    // per kernel gpuLaunch runs, its entry: if (i < n) kernel(i, args...)
+    for (auto &kernelName : kernelNames)
+    {
+        auto kernel = device->getFunction(kernelName);
+        llvm::SmallVector<llvm::Type *> params{i32};
+        for (auto &arg : llvm::drop_begin(kernel->args()))
+        {
+            params.push_back(entryParamType(arg.getType()));
+        }
+
+        auto entryType = llvm::FunctionType::get(llvm::Type::getVoidTy(context), params, false);
+        auto entry = llvm::Function::Create(entryType, llvm::GlobalValue::ExternalLinkage, entryName(kernelName),
+                                            *device);
+        makeEntry(entry);
 
         auto entryBlock = llvm::BasicBlock::Create(context, "entry", entry);
         auto runBlock = llvm::BasicBlock::Create(context, "run", entry);
@@ -1134,23 +1171,92 @@ llvm::Expected<std::string> compileForTarget(const llvm::Module &prepared, const
         builder.CreateCondBr(builder.CreateICmpSLT(index, entry->getArg(0)), runBlock, doneBlock);
 
         builder.SetInsertPoint(runBlock);
-        llvm::SmallVector<llvm::Value *> callArgs{builder.CreateZExtOrTrunc(index, kernel->getArg(0)->getType())};
-        for (auto [arg, param] : llvm::zip(llvm::drop_begin(entry->args()), llvm::drop_begin(kernel->args())))
-        {
-            callArgs.push_back(arg.getType() == param.getType()
-                                   ? static_cast<llvm::Value *>(&arg)
-                                   : builder.CreateAddrSpaceCast(&arg, param.getType()));
-        }
-
-        auto call = builder.CreateCall(kernel, callArgs);
+        auto call = builder.CreateCall(kernel, kernelArgs(builder, kernel, index, llvm::drop_begin(entry->args())));
         call->setCallingConv(kernel->getCallingConv());
         builder.CreateBr(doneBlock);
 
         builder.SetInsertPoint(doneBlock);
         builder.CreateRetVoid();
+    }
 
-        // the kernel itself is the entry's to inline now
-        kernel->setLinkage(llvm::GlobalValue::InternalLinkage);
+    // per kernel gpuReduce adds up, its entry: (i32 threads, sums, i32 n, args...). Thread t adds up kernel(i, args...)
+    // for i = t, t + threads, ... below n, in a sum of its own, and adds that into sums[t % reduceSums], atomically
+    // (relaxed, the GPU's own: the CPU reads the sums once the kernel is done)
+    for (auto &kernelName : reduceKernelNames)
+    {
+        auto kernel = device->getFunction(kernelName);
+        auto valueType = kernel->getReturnType();
+        auto headerType = entryParamType(llvm::PointerType::get(context, 0));
+        llvm::SmallVector<llvm::Type *> params{i32, headerType, i32};
+        for (auto &arg : llvm::drop_begin(kernel->args()))
+        {
+            params.push_back(entryParamType(arg.getType()));
+        }
+
+        auto entryType = llvm::FunctionType::get(llvm::Type::getVoidTy(context), params, false);
+        auto entry = llvm::Function::Create(entryType, llvm::GlobalValue::ExternalLinkage,
+                                            reduceEntryName(kernelName), *device);
+        makeEntry(entry);
+
+        auto entryBlock = llvm::BasicBlock::Create(context, "entry", entry);
+        auto loopBlock = llvm::BasicBlock::Create(context, "loop", entry);
+        auto bodyBlock = llvm::BasicBlock::Create(context, "body", entry);
+        auto addBlock = llvm::BasicBlock::Create(context, "add", entry);
+        auto doneBlock = llvm::BasicBlock::Create(context, "done", entry);
+        llvm::IRBuilder<> builder(entryBlock);
+        auto i64 = builder.getInt64Ty();
+        auto threads = entry->getArg(0);
+        auto count = builder.CreateSExt(entry->getArg(2), i64, "n");
+        auto thread = threadIndex(builder, target);
+        // an i64 index, so that i + threads does not wrap for an n near 2^31
+        auto first = builder.CreateSExt(thread, i64);
+        builder.CreateCondBr(builder.CreateICmpSLT(thread, threads), loopBlock, doneBlock);
+
+        builder.SetInsertPoint(loopBlock);
+        auto index = builder.CreatePHI(i64, 2, "i");
+        auto sum = builder.CreatePHI(valueType, 2, "sum");
+        index->addIncoming(first, entryBlock);
+        sum->addIncoming(llvm::Constant::getNullValue(valueType), entryBlock);
+        builder.CreateCondBr(builder.CreateICmpSLT(index, count), bodyBlock, addBlock);
+
+        builder.SetInsertPoint(bodyBlock);
+        auto call = builder.CreateCall(kernel, kernelArgs(builder, kernel, index, llvm::drop_begin(entry->args(), 3)));
+        call->setCallingConv(kernel->getCallingConv());
+        auto added = valueType->isFloatingPointTy() ? builder.CreateFAdd(sum, call) : builder.CreateAdd(sum, call);
+        index->addIncoming(builder.CreateAdd(index, builder.CreateSExt(threads, i64)), bodyBlock);
+        sum->addIncoming(added, bodyBlock);
+        builder.CreateBr(loopBlock);
+
+        // the sums are an array: { data, length, capacity }, data first
+        builder.SetInsertPoint(addBlock);
+        auto dataType = target.intel() ? llvm::PointerType::get(context, GenericPointerTypes::genericSpace)
+                                       : llvm::PointerType::get(context, 0);
+        auto data = builder.CreateAlignedLoad(dataType, entry->getArg(1), llvm::Align(8), "sums");
+        auto slot = builder.CreateGEP(valueType, data, builder.CreateURem(thread, builder.getInt32(reduceSums)));
+        auto scope = context.getOrInsertSyncScopeID(target.amd() ? "agent" : "device");
+        builder.CreateAtomicRMW(valueType->isFloatingPointTy() ? llvm::AtomicRMWInst::FAdd : llvm::AtomicRMWInst::Add,
+                                slot, sum, llvm::MaybeAlign(), llvm::AtomicOrdering::Monotonic, scope);
+        builder.CreateBr(doneBlock);
+
+        builder.SetInsertPoint(doneBlock);
+        builder.CreateRetVoid();
+    }
+
+    // the kernels themselves are the entries' to inline now
+    for (auto &kernelName : kernelNames)
+    {
+        device->getFunction(kernelName)->setLinkage(llvm::GlobalValue::InternalLinkage);
+    }
+
+    for (auto &kernelName : reduceKernelNames)
+    {
+        device->getFunction(kernelName)->setLinkage(llvm::GlobalValue::InternalLinkage);
+    }
+
+    // on SPIR-V, the reduce entries' float atomics as well
+    if (target.intel() && !reduceKernelNames.empty())
+    {
+        expandFloatAtomics(*device);
     }
 
     std::string verifyErrors;
@@ -1225,13 +1331,15 @@ llvm::Error outlineGpuKernels(llvm::Module &module, const std::vector<std::strin
     for (auto &function : module)
     {
         auto name = function.getName();
-        if (!function.isDeclaration() || !name.starts_with(STUB_PREFIX))
+        auto reduce = name.starts_with(REDUCE_STUB_PREFIX);
+        if (!function.isDeclaration() || !(reduce || name.starts_with(STUB_PREFIX)))
         {
             continue;
         }
 
-        auto [kernelName, kindsText] = name.drop_front(sizeof(STUB_PREFIX) - 1).rsplit('|');
-        LaunchStub stub{&function, kernelName.str(), {}};
+        auto [kernelName, kindsText] =
+            name.drop_front(reduce ? sizeof(REDUCE_STUB_PREFIX) - 1 : sizeof(STUB_PREFIX) - 1).rsplit('|');
+        LaunchStub stub{&function, kernelName.str(), {}, reduce};
         llvm::SmallVector<llvm::StringRef> kinds;
         kindsText.split(kinds, ',', -1, false);
         for (auto kind : kinds)
@@ -1281,10 +1389,14 @@ llvm::Error outlineGpuKernels(llvm::Module &module, const std::vector<std::strin
         return llvm::Error::success();
     }
 
+    // every kernel; those gpuLaunch runs; those gpuReduce adds up (a kernel can be both)
     std::set<std::string> kernelNames;
+    std::set<std::string> launchKernelNames;
+    std::set<std::string> reduceKernelNames;
     for (auto &stub : stubs)
     {
         kernelNames.insert(stub.kernelName);
+        (stub.reduce ? reduceKernelNames : launchKernelNames).insert(stub.kernelName);
     }
 
     // the GPUs: as named (each one an error if it cannot be compiled for), or the defaults (each one left out
@@ -1347,7 +1459,7 @@ llvm::Error outlineGpuKernels(llvm::Module &module, const std::vector<std::strin
     std::vector<Image> images;
     for (auto &target : targets)
     {
-        auto code = compileForTarget(**prepared, kernelNames, target);
+        auto code = compileForTarget(**prepared, launchKernelNames, reduceKernelNames, target);
         if (!code)
         {
             if (explicitTargets)
@@ -1404,11 +1516,23 @@ llvm::Error outlineGpuKernels(llvm::Module &module, const std::vector<std::strin
 
     for (auto &stub : stubs)
     {
-        auto entryConstant = llvm::ConstantDataArray::getString(context, entryName(stub.kernelName), true);
+        auto entryConstant = llvm::ConstantDataArray::getString(
+            context, stub.reduce ? reduceEntryName(stub.kernelName) : entryName(stub.kernelName), true);
         auto entryGlobal = new llvm::GlobalVariable(module, entryConstant->getType(), true,
                                                     llvm::GlobalValue::PrivateLinkage, entryConstant, ".gpu.entry");
         auto argc = stub.kinds.size();
-        auto kindsConstant = llvm::ConstantDataArray::get(context, llvm::ArrayRef<int32_t>(stub.kinds));
+        // gpuReduce's entry takes the sums (an array the runtime copies in and back at the call) and n first
+        auto valueType = stub.stub->getReturnType();
+        llvm::SmallVector<int32_t> kinds;
+        if (stub.reduce)
+        {
+            kinds.push_back((int32_t)(valueType->getPrimitiveSizeInBits() / 8) | arrayPerLaunch);
+            kinds.push_back(0);
+        }
+
+        kinds.append(stub.kinds.begin(), stub.kinds.end());
+        auto launchArgc = kinds.size();
+        auto kindsConstant = llvm::ConstantDataArray::get(context, llvm::ArrayRef<int32_t>(kinds));
         auto kindsGlobal = new llvm::GlobalVariable(module, kindsConstant->getType(), true,
                                                     llvm::GlobalValue::PrivateLinkage, kindsConstant, ".gpu.kinds");
 
@@ -1421,13 +1545,43 @@ llvm::Error outlineGpuKernels(llvm::Module &module, const std::vector<std::strin
                 return makeError("the launch of '" + stub.kernelName + "' is not a direct call");
             }
 
+            // inside a try it is an invoke; the runtime throws nothing (it stops the program)
+            if (auto invoke = llvm::dyn_cast<llvm::InvokeInst>(call))
+            {
+                call = llvm::changeToCall(invoke);
+            }
+
             // the arguments, one int64 each, in a slot of the calling function's frame
             auto caller = call->getFunction();
             llvm::IRBuilder<> entryBuilder(&*caller->getEntryBlock().getFirstInsertionPt());
-            auto argvType = llvm::ArrayType::get(i64, std::max<size_t>(argc, 1));
+            auto argvType = llvm::ArrayType::get(i64, std::max<size_t>(launchArgc, 1));
             auto argv = entryBuilder.CreateAlloca(argvType, nullptr, ".gpu.argv");
 
             llvm::IRBuilder<> builder(call);
+            auto count = builder.CreateSExtOrTrunc(call->getArgOperand(1), i32);
+            size_t first = 0;
+            llvm::Value *sums = nullptr;
+            if (stub.reduce)
+            {
+                // the sums, zeroed, and an array header for them; then n
+                auto sumsType = llvm::ArrayType::get(valueType, reduceSums);
+                sums = entryBuilder.CreateAlloca(sumsType, nullptr, ".gpu.sums");
+                auto headerType = llvm::StructType::get(context, {ptr, i64, i64});
+                auto header = entryBuilder.CreateAlloca(headerType, nullptr, ".gpu.sums.header");
+                builder.CreateMemSet(sums, builder.getInt8(0), module.getDataLayout().getTypeAllocSize(sumsType),
+                                     llvm::MaybeAlign(8));
+                builder.CreateStore(sums, builder.CreateStructGEP(headerType, header, 0));
+                builder.CreateStore(llvm::ConstantInt::get(i64, reduceSums),
+                                    builder.CreateStructGEP(headerType, header, 1));
+                builder.CreateStore(llvm::ConstantInt::get(i64, reduceSums),
+                                    builder.CreateStructGEP(headerType, header, 2));
+                builder.CreateStore(builder.CreatePtrToInt(header, i64),
+                                    builder.CreateConstInBoundsGEP2_32(argvType, argv, 0, 0));
+                builder.CreateStore(builder.CreateSExt(count, i64),
+                                    builder.CreateConstInBoundsGEP2_32(argvType, argv, 0, 1));
+                first = 2;
+            }
+
             for (size_t k = 0; k < argc; k++)
             {
                 auto arg = call->getArgOperand(k + 2);
@@ -1443,12 +1597,49 @@ llvm::Error outlineGpuKernels(llvm::Module &module, const std::vector<std::strin
                 else
                     return makeError("an argument of '" + stub.kernelName + "' is not a number or an array");
 
-                builder.CreateStore(slot, builder.CreateConstInBoundsGEP2_32(argvType, argv, 0, k));
+                builder.CreateStore(slot, builder.CreateConstInBoundsGEP2_32(argvType, argv, 0, first + k));
             }
 
-            auto count = builder.CreateSExtOrTrunc(call->getArgOperand(1), i32);
-            builder.CreateCall(launch, {imagesGlobal, imageCount, entryGlobal, count, llvm::ConstantInt::get(i32, argc),
-                                        kindsGlobal, argv});
+            // gpuReduce: at most reduceThreads threads, and at least one, so that an empty sum is 0
+            llvm::Value *threads = count;
+            if (stub.reduce)
+            {
+                auto most = llvm::ConstantInt::get(i32, reduceThreads);
+                auto one = llvm::ConstantInt::get(i32, 1);
+                threads = builder.CreateSelect(builder.CreateICmpSLT(count, one), one,
+                                               builder.CreateSelect(builder.CreateICmpSGT(count, most), most, count));
+            }
+
+            builder.CreateCall(launch, {imagesGlobal, imageCount, entryGlobal, threads,
+                                        llvm::ConstantInt::get(i32, launchArgc), kindsGlobal, argv});
+            if (!stub.reduce)
+            {
+                call->eraseFromParent();
+                continue;
+            }
+
+            // the sum of the sums: a loop between the launch and what follows it
+            auto before = call->getParent();
+            auto after = before->splitBasicBlock(call, "gpu.reduce.done");
+            auto loop = llvm::BasicBlock::Create(context, "gpu.reduce.sum", caller, after);
+            before->getTerminator()->eraseFromParent();
+            llvm::IRBuilder<>(before).CreateBr(loop);
+
+            llvm::IRBuilder<> loopBuilder(loop);
+            auto k = loopBuilder.CreatePHI(i32, 2, "k");
+            auto total = loopBuilder.CreatePHI(valueType, 2, "total");
+            k->addIncoming(llvm::ConstantInt::get(i32, 0), before);
+            total->addIncoming(llvm::Constant::getNullValue(valueType), before);
+            auto element = loopBuilder.CreateLoad(valueType, loopBuilder.CreateGEP(valueType, sums, k));
+            auto added = valueType->isFloatingPointTy() ? loopBuilder.CreateFAdd(total, element)
+                                                        : loopBuilder.CreateAdd(total, element);
+            auto next = loopBuilder.CreateAdd(k, llvm::ConstantInt::get(i32, 1));
+            k->addIncoming(next, loop);
+            total->addIncoming(added, loop);
+            loopBuilder.CreateCondBr(loopBuilder.CreateICmpSLT(next, llvm::ConstantInt::get(i32, reduceSums)), loop,
+                                     after);
+
+            call->replaceAllUsesWith(added);
             call->eraseFromParent();
         }
 

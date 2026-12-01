@@ -2275,9 +2275,9 @@ namespace mlirgen
             return mlirGenArrayReduce(location, operands, genContext);
         }
 
-        if (functionName == "gpuLaunch")
+        if (functionName == "gpuLaunch" || functionName == "gpuReduce")
         {
-            return mlirGenGpuLaunch(location, operands, genContext);
+            return mlirGenGpuLaunch(location, operands, functionName == "gpuReduce", genContext);
         }
 
         if (functionName == "gpuBatch")
@@ -2327,18 +2327,24 @@ namespace mlirgen
     // a call of the runtime's launcher, after it compiled the kernel for the GPU (PTX, or an AMD code object). The kinds, one per
     // argument, are what the runtime needs to know to copy it: an array's element size, or 0 (i32), -1 (f64),
     // -2 (i64) for a scalar.
+    //
+    // `gpuReduce(kernel, n, ...args)`: the sum of `kernel(i, ...args)` for i in [0, n), a kernel that returns a number
+    // (`number`, `float` or an integer) adding it up on the GPU. The stub is `__tslang_gpu_reduce|<kernel>|<kinds>`,
+    // returning the sum; gpu.cpp gives the kernel a second entry for it.
     ValueOrLogicalResult MLIRGenImpl::mlirGenGpuLaunch(mlir::Location location, SmallVector<mlir::Value, 4> &operands,
+                                                       bool reduce,
                                                        const GenContext &genContext)
     {
+        auto builtin = reduce ? "gpuReduce" : "gpuLaunch";
         if (compileOptions.tracksOwnership())
         {
-            emitError(location, "gpuLaunch is supported under the default memory model (-mm=gc) only");
+            emitError(location) << builtin << " is supported under the default memory model (-mm=gc) only";
             return mlir::failure();
         }
 
         if (operands.size() < 2)
         {
-            emitError(location, "gpuLaunch(kernel, n, ...args) needs a kernel and a thread count");
+            emitError(location) << builtin << "(kernel, n, ...args) needs a kernel and " << (reduce ? "a count" : "a thread count");
             return mlir::failure();
         }
 
@@ -2346,7 +2352,7 @@ namespace mlirgen
         auto kernelType = dyn_cast<mlir_ts::FunctionType>(operands[0].getType());
         if (!symbolRefOp || !kernelType)
         {
-            emitError(location, "gpuLaunch's first argument must name a @kernel function");
+            emitError(location) << builtin << "'s first argument must name a @kernel function";
             return mlir::failure();
         }
 
@@ -2361,17 +2367,30 @@ namespace mlirgen
         }
 
         auto inputs = kernelType.getInputs();
-        if (kernelType.getNumResults() > 0 || inputs.empty() ||
-            !isa<mlir::IntegerType>(inputs[0]))
+        if (inputs.empty() || !isa<mlir::IntegerType>(inputs[0]))
         {
-            emitError(location, "a @kernel function returns nothing and takes the thread's index (int) first");
+            emitError(location, "a @kernel function takes the thread's index (int) first");
             return mlir::failure();
+        }
+
+        // gpuReduce's kernel returns the number to add up (gpuLaunch drops what one returns)
+        mlir::Type resultType;
+        if (reduce)
+        {
+            resultType = kernelType.getNumResults() == 1 ? kernelType.getResult(0) : mlir::Type();
+            if (!resultType || !(isa<mlir_ts::NumberType>(resultType) || isa<mlir::FloatType>(resultType)
+                                 || isa<mlir::IntegerType>(resultType)))
+            {
+                emitError(location, "gpuReduce adds up what its kernel returns: '")
+                    << kernelName << "' has to return a number (number, float or an integer)";
+                return mlir::failure();
+            }
         }
 
         if (operands.size() - 2 != inputs.size() - 1)
         {
-            emitError(location, "gpuLaunch passes ") << operands.size() - 2 << " arguments to '" << kernelName
-                                                     << "', which takes " << inputs.size() - 1;
+            emitError(location) << builtin << " passes " << operands.size() - 2 << " arguments to '" << kernelName
+                                << "', which takes " << inputs.size() - 1;
             return mlir::failure();
         }
 
@@ -2424,13 +2443,20 @@ namespace mlirgen
             callOperands.push_back(V(arg));
         }
 
-        auto stubName = (llvm::Twine("__tslang_gpu_launch|") + kernelName + "|" + kinds).str();
+        auto stubName =
+            (llvm::Twine(reduce ? "__tslang_gpu_reduce|" : "__tslang_gpu_launch|") + kernelName + "|" + kinds).str();
         auto stubOp = theModule.lookupSymbol<mlir_ts::FuncOp>(stubName);
         if (!stubOp)
         {
             SmallVector<mlir::Type> stubInputs{kernelType};
             stubInputs.append(inputs.begin(), inputs.end());
-            auto stubType = mlir_ts::FunctionType::get(builder.getContext(), stubInputs, {}, false);
+            SmallVector<mlir::Type> stubResults;
+            if (resultType)
+            {
+                stubResults.push_back(resultType);
+            }
+
+            auto stubType = mlir_ts::FunctionType::get(builder.getContext(), stubInputs, stubResults, false);
             mlir::OpBuilder::InsertionGuard guard(builder);
             builder.setInsertionPointToStart(theModule.getBody());
             stubOp = mlir_ts::FuncOp::create(stripMetadata(location), stubName, stubType);
@@ -2438,7 +2464,12 @@ namespace mlirgen
             pushFunction(stubOp);
         }
 
-        builder.create<mlir_ts::CallOp>(location, stubOp, callOperands);
+        auto callOp = builder.create<mlir_ts::CallOp>(location, stubOp, callOperands);
+        if (reduce)
+        {
+            return V(callOp.getResult(0));
+        }
+
         return mlir::success();
     }
 

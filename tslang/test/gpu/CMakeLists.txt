@@ -152,6 +152,33 @@ if (gpu_any_backend)
                          PASS_REGULAR_EXPRESSION "Atomics\\.and takes an array of integers, not of 'number'"
                          FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed" TIMEOUT 120)
 
+    # gpuReduce: its own entry, the sums first (never kept by gpuBatch: 0x20000), then n, then the kernel's arrays
+    add_test(NAME test-gpu-compile-reduce
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/reduce.ts" -o -)
+    set_tests_properties(test-gpu-compile-reduce PROPERTIES
+                         PASS_REGULAR_EXPRESSION "\\.gpu\\.kinds = private constant \\[3 x i32\\] \\[i32 131076, i32 0, i32 65540\\]"
+                         FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}" TIMEOUT 120)
+    set(gpu_reduce_environment "")
+    if (TSLANG_GPU_LLD AND gpu_lld_result EQUAL 0)
+        list(APPEND gpu_reduce_environment "TSLANG_LLD=${TSLANG_GPU_LLD}")
+    endif()
+    if (TSLANG_SPIRV_VAL)
+        list(APPEND gpu_reduce_environment "TSLANG_GPU_DUMP=${CMAKE_CURRENT_BINARY_DIR}/reduce")
+        set_tests_properties(test-gpu-compile-reduce PROPERTIES FIXTURES_SETUP gpu-intel-reduce)
+        add_test(NAME test-gpu-spirv-val-reduce
+                 COMMAND "${TSLANG_SPIRV_VAL}" --target-env opencl2.2 "${CMAKE_CURRENT_BINARY_DIR}/reduce.intel")
+        set_tests_properties(test-gpu-spirv-val-reduce PROPERTIES FIXTURES_REQUIRED gpu-intel-reduce TIMEOUT 60)
+    endif()
+    if (gpu_reduce_environment)
+        set_tests_properties(test-gpu-compile-reduce PROPERTIES ENVIRONMENT "${gpu_reduce_environment}")
+    endif()
+
+    add_test(NAME test-gpu-error-reduce-void
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/reduce_void.ts" -o -)
+    set_tests_properties(test-gpu-error-reduce-void PROPERTIES
+                         PASS_REGULAR_EXPRESSION "gpuReduce adds up what its kernel returns: 'k' has to return a number"
+                         FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed" TIMEOUT 120)
+
     add_test(NAME test-gpu-error-batch-own
              COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib -mm=own "${gpu_compile_dir}/batch_empty.ts" -o -)
     set_tests_properties(test-gpu-error-batch-own PROPERTIES
