@@ -103,6 +103,19 @@ across launches, and a `GpuArray` lives there for as long as the program keeps i
   nothing instead, silently (below). A kernel called on the CPU does not grow the array either: the write stops
   the program (`a kernel called on the CPU wrote past the end of an array`). `tslang/test/gpu/faults/` has a
   program for each way.
+- A read past an array's end (or below 0) gives 0 on the GPU, and stops the program the same way:
+
+  ```
+  tslang gpu: the kernel 'k' read past the end of an array: element 4 of 4 (GPU thread 3)
+  ```
+
+  A neighbour's element at the last index (`a[i + 1]`), a field of an element, a typed array's view past its own
+  length: each is a read of no element of the array, which on a GPU reads its memory past the array, whatever is
+  there, or stops the driver. `a[i] += v` past the end is said as its read, the first thing it does. The CPU does
+  not check a read past the end (the same kernel called there reads what is in the memory), and in a kernel that
+  waits at `gpuBarrier` such a read gives 0, silently, as its threads past `n` read their tiles (below). The
+  check costs nothing measurable on NVIDIA; on Intel's integrated GPU a matrix * vector kernel, two reads and a
+  multiply each step, takes 1.65 times as long.
 - `gpuLaunch`, `gpuReduce` and `gpuBatch` need the default memory model (`-mm=gc`).
 
 ## The GPU's `Math` library

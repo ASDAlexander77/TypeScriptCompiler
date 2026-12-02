@@ -56,6 +56,7 @@
 #include "llvm/MC/TargetRegistry.h"
 #include "llvm/Support/CommandLine.h"
 #include "llvm/Analysis/ValueTracking.h"
+#include "llvm/IR/MDBuilder.h"
 #include "llvm/Passes/PassBuilder.h"
 #include "llvm/Support/Error.h"
 #include "llvm/Support/FileSystem.h"
@@ -148,10 +149,15 @@ constexpr int32_t gpuBlockThreads = 256;
 // the lanes of an Intel kernel's subgroup (a warp), pinned so that every kernel has the same
 #define INTEL_SUBGROUP_SIZE 16
 #define ACTIVE_ATTR "tslang.gpu_active"
-// a kernel's first write past an array's end (recordKernelFaults), which GpuRuntime.c reads after the kernel ran:
+// a kernel's first write or read past an array's end (recordKernelFaults), which GpuRuntime.c reads after it ran:
 // { i32 flag, i32 thread, i64 index, i64 length }; the thread (its x) is the GPU's to say
 #define FAULT_GLOBAL "__tslang_gpu_fault"
 #define FAULT_RECORD_FUNCTION "__tslang_gpu_fault_record"
+// the record's flag: what the fault was (GpuRuntime.c's GPU_FAULT_WRITE and GPU_FAULT_READ)
+#define FAULT_WRITE 1
+#define FAULT_READ 2
+// the zeroes a read past an array's end reads instead (recordKernelFaults): an element of at most this many bytes
+#define ZERO_SLOT_BYTES 64
 #define FAULT_THREAD_STUB "__tslang_gpu_fault_thread"
 // What a warp's threads share (MLIRGenImpl::mlirGenGpuWarpBuiltin; docs/gpu.md): its lanes run together, and a
 // kernel that uses these runs like a barrier kernel, on every thread of its blocks (reachesBarrier), so that no
@@ -1715,7 +1721,8 @@ llvm::Value *stripIndexCasts(llvm::Value *value)
 // kernels that do not wait at a barrier (whose guard drops such writes: guardBarrierKernels), and what they call,
 // each write of an array's element (a store, an Atomics; a field of a tuple element too) is made only inside the
 // array: past its end it is not made, and the first such write is recorded in FAULT_GLOBAL, which the runtime
-// reads after the kernel and stops the program with (GpuRuntime.c's gpuFaultReport). The compiler's own check
+// reads after the kernel and stops the program with (GpuRuntime.c's gpuFaultReport). A read of an element is
+// guarded the same way: past the end it gives 0 and is recorded (FAULT_READ; the CPU does not check one). The compiler's own check
 // before such a write (the CPU's grow, or in a @kernel __tslang_gpu_past_end) goes when the write it is for is
 // guarded here; one whose write is not recognized stays a trap, so that no write past the end is made unseen.
 void recordKernelFaults(llvm::Module &device, const std::set<std::string> &kernelNames)
@@ -1752,7 +1759,7 @@ void recordKernelFaults(llvm::Module &device, const std::set<std::string> &kerne
     auto record = device.getFunction(FAULT_RECORD_FUNCTION);
     if (!record)
     {
-        record = llvm::Function::Create(llvm::FunctionType::get(llvm::Type::getVoidTy(context), {i64, i64}, false),
+        record = llvm::Function::Create(llvm::FunctionType::get(llvm::Type::getVoidTy(context), {i64, i64, i32}, false),
                                         llvm::GlobalValue::InternalLinkage, FAULT_RECORD_FUNCTION, device);
         record->addFnAttr(llvm::Attribute::Cold);
         record->addFnAttr(llvm::Attribute::NoInline);
@@ -1761,7 +1768,7 @@ void recordKernelFaults(llvm::Module &device, const std::set<std::string> &kerne
         auto done = llvm::BasicBlock::Create(context, "done", record);
         llvm::IRBuilder<> builder(entry);
         auto exchange = builder.CreateAtomicCmpXchg(builder.CreateStructGEP(faultType, fault, 0), builder.getInt32(0),
-                                                    builder.getInt32(1), llvm::MaybeAlign(4),
+                                                    record->getArg(2), llvm::MaybeAlign(4),
                                                     llvm::AtomicOrdering::Monotonic, llvm::AtomicOrdering::Monotonic);
         builder.CreateCondBr(builder.CreateExtractValue(exchange, 1), write, done);
         builder.SetInsertPoint(write);
@@ -1774,6 +1781,18 @@ void recordKernelFaults(llvm::Module &device, const std::set<std::string> &kerne
         builder.CreateRetVoid();
     }
 
+    // the record writes FAULT_GLOBAL only, never an array's header: said as an alias scope of its own, so that a
+    // header's data and length are still read once before a loop, not at each access (to LLVM the record's call in
+    // the loop could write anything)
+    llvm::MDBuilder metadata(context);
+    auto faultScope = metadata.createAnonymousAliasScope(metadata.createAnonymousAliasScopeDomain("tslang.gpu.fault"));
+    auto faultScopes = llvm::MDNode::get(context, {faultScope});
+    llvm::GlobalVariable *zeroSlot = device.getGlobalVariable("__tslang_gpu_zeroes", true);
+    auto notFault = [&](llvm::Instruction *access) {
+        access->setMetadata(llvm::LLVMContext::MD_noalias,
+                            llvm::MDNode::concatenate(access->getMetadata(llvm::LLVMContext::MD_noalias), faultScopes));
+    };
+
     for (auto function : reachedFrom(kernels))
     {
         if (function == record || function->getName().starts_with(".array_grow."))
@@ -1782,12 +1801,17 @@ void recordKernelFaults(llvm::Module &device, const std::set<std::string> &kerne
         }
 
         llvm::SmallVector<llvm::Instruction *> writes;
+        llvm::SmallVector<llvm::LoadInst *> reads;
         llvm::SmallVector<llvm::CallInst *> checks;
         for (auto &instruction : llvm::instructions(*function))
         {
             if (llvm::isa<llvm::StoreInst, llvm::AtomicRMWInst, llvm::AtomicCmpXchgInst>(&instruction))
             {
                 writes.push_back(&instruction);
+            }
+            else if (auto load = llvm::dyn_cast<llvm::LoadInst>(&instruction))
+            {
+                reads.push_back(load);
             }
             else if (auto call = llvm::dyn_cast<llvm::CallInst>(&instruction))
             {
@@ -1801,8 +1825,11 @@ void recordKernelFaults(llvm::Module &device, const std::set<std::string> &kerne
 
         // the indices whose writes are guarded
         llvm::SmallPtrSet<llvm::Value *, 8> guarded;
-        for (auto access : writes)
+        llvm::SmallVector<llvm::Instruction *> accesses(writes.begin(), writes.end());
+        accesses.append(reads.begin(), reads.end());
+        for (auto access : accesses)
         {
+            auto isRead = llvm::isa<llvm::LoadInst>(access);
             auto pointer = llvm::getLoadStorePointerOperand(access);
             if (!pointer)
             {
@@ -1820,26 +1847,62 @@ void recordKernelFaults(llvm::Module &device, const std::set<std::string> &kerne
             auto [header, data, element] = *matched;
             llvm::IRBuilder<> builder(access);
             auto length = builder.CreateLoad(i64, builder.CreateStructGEP(headerType, header, 1), "gpu.length");
+            notFault(length);
+            if (data)
+            {
+                notFault(data);
+            }
             auto index = builder.CreateSExtOrTrunc(*element->idx_begin(), i64);
             // unsigned: a negative index is past the end too
             auto inside = builder.CreateICmpULT(index, length, "gpu.inside");
+            if (isRead && device.getDataLayout().getTypeStoreSize(access->getType()) <= ZERO_SLOT_BYTES)
+            {
+                // a read is made always, of the element or past the end of zeroes, and only the record is
+                // branched to: the data's load, used on the way the loop always goes, is then made once before
+                // the loop (in a branch around the read it was made at each one: a matrix * vector kernel ran 1.6
+                // times as long on NVIDIA, 2.1 times on Intel)
+                if (!zeroSlot)
+                {
+                    auto slotType = llvm::ArrayType::get(llvm::Type::getInt8Ty(context), ZERO_SLOT_BYTES);
+                    zeroSlot = new llvm::GlobalVariable(device, slotType, true, llvm::GlobalValue::InternalLinkage,
+                                                        llvm::ConstantAggregateZero::get(slotType), "__tslang_gpu_zeroes");
+                    zeroSlot->setAlignment(llvm::Align(16));
+                }
+
+                auto read = llvm::cast<llvm::LoadInst>(access);
+                read->setOperand(read->getPointerOperandIndex(),
+                                 builder.CreateSelect(inside, pointer, zeroSlot, "gpu.read.from"));
+                auto recordTerminator =
+                    llvm::SplitBlockAndInsertIfThen(builder.CreateNot(inside), std::next(read->getIterator()), false);
+                llvm::IRBuilder<> faultBuilder(recordTerminator);
+                faultBuilder.CreateCall(record, {index, length, faultBuilder.getInt32(FAULT_READ)})
+                    ->setMetadata(llvm::LLVMContext::MD_alias_scope, faultScopes);
+                continue;
+            }
+
             llvm::Instruction *thenTerminator = nullptr;
             llvm::Instruction *elseTerminator = nullptr;
             llvm::SplitBlockAndInsertIfThenElse(inside, access->getIterator(), &thenTerminator, &elseTerminator);
             auto tail = access->getParent();
             access->moveBefore(thenTerminator->getIterator());
             llvm::IRBuilder<> faultBuilder(elseTerminator);
-            faultBuilder.CreateCall(record, {index, length});
+            auto recorded =
+                faultBuilder.CreateCall(record, {index, length, builder.getInt32(isRead ? FAULT_READ : FAULT_WRITE)});
+            recorded->setMetadata(llvm::LLVMContext::MD_alias_scope, faultScopes);
             if (!access->getType()->isVoidTy())
             {
-                // what the skipped Atomics gives: 0
-                auto phi = llvm::PHINode::Create(access->getType(), 2, "gpu.written", tail->begin());
+                // what the skipped read or Atomics gives: 0
+                auto phi = llvm::PHINode::Create(access->getType(), 2, isRead ? "gpu.read" : "gpu.written",
+                                                 tail->begin());
                 access->replaceAllUsesWith(phi);
                 phi->addIncoming(access, thenTerminator->getParent());
                 phi->addIncoming(llvm::Constant::getNullValue(access->getType()), elseTerminator->getParent());
             }
 
-            guarded.insert(stripIndexCasts(*element->idx_begin()));
+            if (!isRead)
+            {
+                guarded.insert(stripIndexCasts(*element->idx_begin()));
+            }
         }
 
         // the compiler's check before a write: `br (index >= length), check, write`
