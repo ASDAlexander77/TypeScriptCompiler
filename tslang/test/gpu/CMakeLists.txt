@@ -456,6 +456,36 @@ if (gpu_any_backend)
                              FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed" TIMEOUT 120)
     endif()
 
+    # a kernel's writes past an array's end are recorded, not trapped: every way of writing an element is guarded
+    # (6 calls of the record, no trap left), and the record is the module's own for the runtime to find; for every
+    # GPU, Intel's SPIR-V valid
+    set(gpu_faults_pass "call void @__tslang_gpu_run")
+    if ("NVPTX" IN_LIST LLVM_TARGETS_TO_BUILD)
+        # (CMake's expressions have no {6})
+        set(gpu_faults_call ".*call\\.uni __tslang_gpu_fault_record")
+        set(gpu_faults_pass "\\.visible \\.global \\.align 8 \\.b8 __tslang_gpu_fault\\[24\\]${gpu_faults_call}${gpu_faults_call}${gpu_faults_call}${gpu_faults_call}${gpu_faults_call}${gpu_faults_call}")
+    endif()
+    add_test(NAME test-gpu-compile-faults
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/faults.ts" -o -)
+    set_tests_properties(test-gpu-compile-faults PROPERTIES
+                         PASS_REGULAR_EXPRESSION "${gpu_faults_pass}"
+                         FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}|LLVM ERROR|trap;"
+                         TIMEOUT 120)
+    set(gpu_faults_environment "")
+    if (TSLANG_GPU_LLD AND gpu_lld_result EQUAL 0)
+        list(APPEND gpu_faults_environment "TSLANG_LLD=${TSLANG_GPU_LLD}")
+    endif()
+    if (TSLANG_SPIRV_VAL)
+        list(APPEND gpu_faults_environment "TSLANG_GPU_DUMP=${CMAKE_CURRENT_BINARY_DIR}/faults")
+        set_tests_properties(test-gpu-compile-faults PROPERTIES FIXTURES_SETUP gpu-intel-faults)
+        add_test(NAME test-gpu-spirv-val-faults
+                 COMMAND "${TSLANG_SPIRV_VAL}" --target-env opencl2.2 "${CMAKE_CURRENT_BINARY_DIR}/faults.intel")
+        set_tests_properties(test-gpu-spirv-val-faults PROPERTIES FIXTURES_REQUIRED gpu-intel-faults TIMEOUT 60)
+    endif()
+    if (gpu_faults_environment)
+        set_tests_properties(test-gpu-compile-faults PROPERTIES ENVIRONMENT "${gpu_faults_environment}")
+    endif()
+
     # arrays of tuples and object types: each element's bytes as LLVM lays them out (Mixed 32 with its padding,
     # [number, int] 16 and only read, 0x10000), for every GPU; Intel's SPIR-V valid
     add_test(NAME test-gpu-compile-structs

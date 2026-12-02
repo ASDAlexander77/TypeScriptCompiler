@@ -145,6 +145,11 @@ constexpr int32_t gpuBlockThreads = 256;
 // barrier kernel's mark, whose last parameter is whether the thread runs for an index below n
 #define IS_SHARED_STUB "__tslang_gpu_is_shared"
 #define ACTIVE_ATTR "tslang.gpu_active"
+// a kernel's first write past an array's end (recordKernelFaults), which GpuRuntime.c reads after the kernel ran:
+// { i32 flag, i32 thread, i64 index, i64 length }; the thread (its x) is the GPU's to say
+#define FAULT_GLOBAL "__tslang_gpu_fault"
+#define FAULT_RECORD_FUNCTION "__tslang_gpu_fault_record"
+#define FAULT_THREAD_STUB "__tslang_gpu_fault_thread"
 // What a warp's threads share (MLIRGenImpl::mlirGenGpuWarpBuiltin; docs/gpu.md): its lanes run together, and a
 // kernel that uses these runs like a barrier kernel, on every thread of its blocks (reachesBarrier), so that no
 // lane of a warp is left out by the `i < n` check. gpuShuffle's stubs are
@@ -204,7 +209,8 @@ bool isBlockBuiltin(llvm::StringRef name)
 {
     auto stub = blockBuiltinOf(name).first;
     return stub == THREAD_INDEX_STUB || stub == BLOCK_INDEX_STUB || stub == BLOCK_SIZE_STUB || name == BARRIER_STUB ||
-           name.starts_with(SHARED_STUB_PREFIX) || name == IS_SHARED_STUB || name.starts_with(WARP_STUB_PREFIX);
+           name.starts_with(SHARED_STUB_PREFIX) || name == IS_SHARED_STUB || name.starts_with(WARP_STUB_PREFIX) ||
+           name == FAULT_THREAD_STUB;
 }
 
 BlockShape kernelBlock(const llvm::Function *kernel)
@@ -1361,6 +1367,60 @@ std::set<llvm::Function *> reachedFrom(llvm::ArrayRef<llvm::Function *> roots)
     return reached;
 }
 
+// an array's { data, length, capacity } header, as LowerToLLVM makes it
+bool isArrayHeader(llvm::Type *type)
+{
+    auto structType = llvm::dyn_cast<llvm::StructType>(type);
+    return structType && structType->getNumElements() == 3 && structType->getElementType(0)->isPointerTy() &&
+           structType->getElementType(1)->isIntegerTy(64) && structType->getElementType(2)->isIntegerTy(64);
+}
+
+// An element of an array (or a field of one) that `pointer` points at, as LowerToLLVM makes the access: `gep T,
+// data, index`, data loaded from the header's first field (`load (gep { ptr, i64, i64 }, header, 0, 0)`), and a
+// tuple element's field `gep S, element, 0, field` (fields of fields too). The header, the data and the element.
+struct ElementAccess
+{
+    llvm::Value *header;
+    llvm::LoadInst *data;
+    llvm::GetElementPtrInst *element;
+};
+
+std::optional<ElementAccess> matchElementAccess(llvm::Value *pointer)
+{
+    while (auto field = llvm::dyn_cast<llvm::GetElementPtrInst>(pointer))
+    {
+        auto first = field->getNumIndices() >= 2 ? llvm::dyn_cast<llvm::ConstantInt>(*field->idx_begin()) : nullptr;
+        if (!first || !first->isZero() || !field->getSourceElementType()->isStructTy() ||
+            isArrayHeader(field->getSourceElementType()))
+        {
+            break;
+        }
+
+        pointer = field->getPointerOperand();
+    }
+
+    auto element = llvm::dyn_cast<llvm::GetElementPtrInst>(pointer);
+    if (!element || element->getNumIndices() != 1)
+    {
+        return std::nullopt;
+    }
+
+    auto data = llvm::dyn_cast<llvm::LoadInst>(element->getPointerOperand());
+    if (!data || !data->getType()->isPointerTy())
+    {
+        return std::nullopt;
+    }
+
+    auto dataField = llvm::dyn_cast<llvm::GetElementPtrInst>(data->getPointerOperand());
+    if (!dataField || !isArrayHeader(dataField->getSourceElementType()) || dataField->getNumIndices() != 2 ||
+        !dataField->hasAllZeroIndices())
+    {
+        return std::nullopt;
+    }
+
+    return ElementAccess{dataField->getPointerOperand(), data, element};
+}
+
 // A kernel that waits at gpuBarrier runs on every thread of its blocks, the last block's past n too (a barrier is
 // reached by all of a block's threads, or it waits for ever). So that it need not check i < n itself, its array
 // accesses are guarded, in it and in what it calls (docs/gpu.md):
@@ -1497,12 +1557,6 @@ void guardBarrierKernels(llvm::Module &device, const std::set<std::string> &kern
         }
     }
 
-    auto isHeader = [&](llvm::Type *type) {
-        auto structType = llvm::dyn_cast<llvm::StructType>(type);
-        return structType && structType->getNumElements() == 3 && structType->getElementType(0)->isPointerTy() &&
-               structType->getElementType(1)->isIntegerTy(64) && structType->getElementType(2)->isIntegerTy(64);
-    };
-
     for (auto [original, function] : guarded)
     {
         auto active = function->getArg(function->arg_size() - 1);
@@ -1539,41 +1593,13 @@ void guardBarrierKernels(llvm::Module &device, const std::set<std::string> &kern
                               : llvm::cast<llvm::AtomicCmpXchgInst>(access)->getPointerOperand();
             }
 
-            // a field of a tuple element (`ps[i].x`): gep S, element, 0, field (fields of fields too)
-            while (auto field = llvm::dyn_cast<llvm::GetElementPtrInst>(pointer))
-            {
-                auto first = field->getNumIndices() >= 2 ? llvm::dyn_cast<llvm::ConstantInt>(*field->idx_begin())
-                                                          : nullptr;
-                if (!first || !first->isZero() || !field->getSourceElementType()->isStructTy() ||
-                    isHeader(field->getSourceElementType()))
-                {
-                    break;
-                }
-
-                pointer = field->getPointerOperand();
-            }
-
-            // gep T, data, index; data = load (gep { ptr, i64, i64 }, header, 0, 0)
-            auto element = llvm::dyn_cast<llvm::GetElementPtrInst>(pointer);
-            if (!element || element->getNumIndices() != 1)
+            auto matched = matchElementAccess(pointer);
+            if (!matched)
             {
                 continue;
             }
 
-            auto data = llvm::dyn_cast<llvm::LoadInst>(element->getPointerOperand());
-            if (!data || !data->getType()->isPointerTy())
-            {
-                continue;
-            }
-
-            auto dataField = llvm::dyn_cast<llvm::GetElementPtrInst>(data->getPointerOperand());
-            if (!dataField || !isHeader(dataField->getSourceElementType()) || dataField->getNumIndices() != 2 ||
-                !dataField->hasAllZeroIndices())
-            {
-                continue;
-            }
-
-            auto header = dataField->getPointerOperand();
+            auto [header, data, element] = *matched;
             auto writes = !llvm::isa<llvm::LoadInst>(access);
 
             llvm::IRBuilder<> builder(access);
@@ -1602,6 +1628,174 @@ void guardBarrierKernels(llvm::Module &device, const std::set<std::string> &kern
     }
 }
 
+// an index as it was before it was widened or narrowed for a comparison or an address
+llvm::Value *stripIndexCasts(llvm::Value *value)
+{
+    while (llvm::isa<llvm::SExtInst, llvm::ZExtInst, llvm::TruncInst>(value))
+    {
+        value = llvm::cast<llvm::Instruction>(value)->getOperand(0);
+    }
+
+    return value;
+}
+
+// A write past an array's end grows the array on the CPU; a GPU cannot (its memory is not the heap). In the
+// kernels that do not wait at a barrier (whose guard drops such writes: guardBarrierKernels), and what they call,
+// each write of an array's element (a store, an Atomics; a field of a tuple element too) is made only inside the
+// array: past its end it is not made, and the first such write is recorded in FAULT_GLOBAL, which the runtime
+// reads after the kernel and stops the program with (GpuRuntime.c's gpuFaultReport). The compiler's own check
+// before such a write (the CPU's grow, or in a @kernel __tslang_gpu_past_end) goes when the write it is for is
+// guarded here; one whose write is not recognized stays a trap, so that no write past the end is made unseen.
+void recordKernelFaults(llvm::Module &device, const std::set<std::string> &kernelNames)
+{
+    llvm::SmallVector<llvm::Function *> kernels;
+    for (auto &kernelName : kernelNames)
+    {
+        if (auto kernel = device.getFunction(kernelName); kernel && !kernel->hasFnAttribute(ACTIVE_ATTR))
+        {
+            kernels.push_back(kernel);
+        }
+    }
+
+    if (kernels.empty())
+    {
+        return;
+    }
+
+    auto &context = device.getContext();
+    auto i32 = llvm::Type::getInt32Ty(context);
+    auto i64 = llvm::Type::getInt64Ty(context);
+    auto ptr = llvm::PointerType::get(context, 0);
+    auto headerType = llvm::StructType::get(context, {ptr, i64, i64});
+    auto faultType = llvm::StructType::get(context, {i32, i32, i64, i64});
+    auto fault = device.getGlobalVariable(FAULT_GLOBAL);
+    if (!fault)
+    {
+        fault = new llvm::GlobalVariable(device, faultType, false, llvm::GlobalValue::ExternalLinkage,
+                                         llvm::ConstantAggregateZero::get(faultType), FAULT_GLOBAL);
+        fault->setAlignment(llvm::Align(8));
+    }
+
+    // the record: the first fault's thread, index and length (the flag taken by one thread only)
+    auto record = device.getFunction(FAULT_RECORD_FUNCTION);
+    if (!record)
+    {
+        record = llvm::Function::Create(llvm::FunctionType::get(llvm::Type::getVoidTy(context), {i64, i64}, false),
+                                        llvm::GlobalValue::InternalLinkage, FAULT_RECORD_FUNCTION, device);
+        record->addFnAttr(llvm::Attribute::Cold);
+        record->addFnAttr(llvm::Attribute::NoInline);
+        auto entry = llvm::BasicBlock::Create(context, "entry", record);
+        auto write = llvm::BasicBlock::Create(context, "write", record);
+        auto done = llvm::BasicBlock::Create(context, "done", record);
+        llvm::IRBuilder<> builder(entry);
+        auto exchange = builder.CreateAtomicCmpXchg(builder.CreateStructGEP(faultType, fault, 0), builder.getInt32(0),
+                                                    builder.getInt32(1), llvm::MaybeAlign(4),
+                                                    llvm::AtomicOrdering::Monotonic, llvm::AtomicOrdering::Monotonic);
+        builder.CreateCondBr(builder.CreateExtractValue(exchange, 1), write, done);
+        builder.SetInsertPoint(write);
+        auto thread = builder.CreateCall(device.getOrInsertFunction(FAULT_THREAD_STUB, llvm::FunctionType::get(i32, false)));
+        builder.CreateStore(thread, builder.CreateStructGEP(faultType, fault, 1));
+        builder.CreateStore(record->getArg(0), builder.CreateStructGEP(faultType, fault, 2));
+        builder.CreateStore(record->getArg(1), builder.CreateStructGEP(faultType, fault, 3));
+        builder.CreateBr(done);
+        builder.SetInsertPoint(done);
+        builder.CreateRetVoid();
+    }
+
+    for (auto function : reachedFrom(kernels))
+    {
+        if (function == record || function->getName().starts_with(".array_grow."))
+        {
+            continue;
+        }
+
+        llvm::SmallVector<llvm::Instruction *> writes;
+        llvm::SmallVector<llvm::CallInst *> checks;
+        for (auto &instruction : llvm::instructions(*function))
+        {
+            if (llvm::isa<llvm::StoreInst, llvm::AtomicRMWInst, llvm::AtomicCmpXchgInst>(&instruction))
+            {
+                writes.push_back(&instruction);
+            }
+            else if (auto call = llvm::dyn_cast<llvm::CallInst>(&instruction))
+            {
+                if (auto callee = call->getCalledFunction();
+                    callee && (callee->getName().starts_with(".array_grow.") || callee->getName() == "__tslang_gpu_past_end"))
+                {
+                    checks.push_back(call);
+                }
+            }
+        }
+
+        // the indices whose writes are guarded
+        llvm::SmallPtrSet<llvm::Value *, 8> guarded;
+        for (auto access : writes)
+        {
+            auto pointer = llvm::getLoadStorePointerOperand(access);
+            if (!pointer)
+            {
+                pointer = llvm::isa<llvm::AtomicRMWInst>(access)
+                              ? llvm::cast<llvm::AtomicRMWInst>(access)->getPointerOperand()
+                              : llvm::cast<llvm::AtomicCmpXchgInst>(access)->getPointerOperand();
+            }
+
+            auto matched = matchElementAccess(pointer);
+            if (!matched)
+            {
+                continue;
+            }
+
+            auto [header, data, element] = *matched;
+            llvm::IRBuilder<> builder(access);
+            auto length = builder.CreateLoad(i64, builder.CreateStructGEP(headerType, header, 1), "gpu.length");
+            auto index = builder.CreateSExtOrTrunc(*element->idx_begin(), i64);
+            // unsigned: a negative index is past the end too
+            auto inside = builder.CreateICmpULT(index, length, "gpu.inside");
+            llvm::Instruction *thenTerminator = nullptr;
+            llvm::Instruction *elseTerminator = nullptr;
+            llvm::SplitBlockAndInsertIfThenElse(inside, access->getIterator(), &thenTerminator, &elseTerminator);
+            auto tail = access->getParent();
+            access->moveBefore(thenTerminator->getIterator());
+            llvm::IRBuilder<> faultBuilder(elseTerminator);
+            faultBuilder.CreateCall(record, {index, length});
+            if (!access->getType()->isVoidTy())
+            {
+                // what the skipped Atomics gives: 0
+                auto phi = llvm::PHINode::Create(access->getType(), 2, "gpu.written", tail->begin());
+                access->replaceAllUsesWith(phi);
+                phi->addIncoming(access, thenTerminator->getParent());
+                phi->addIncoming(llvm::Constant::getNullValue(access->getType()), elseTerminator->getParent());
+            }
+
+            guarded.insert(stripIndexCasts(*element->idx_begin()));
+        }
+
+        // the compiler's check before a write: `br (index >= length), check, write`
+        for (auto call : checks)
+        {
+            auto covered = false;
+            if (auto before = call->getParent()->getSinglePredecessor())
+            {
+                if (auto branch = llvm::dyn_cast<llvm::CondBrInst>(before->getTerminator()))
+                {
+                    if (auto compare = llvm::dyn_cast<llvm::ICmpInst>(branch->getCondition()))
+                    {
+                        covered = guarded.count(stripIndexCasts(compare->getOperand(0))) > 0;
+                    }
+                }
+            }
+
+            if (!covered)
+            {
+                llvm::IRBuilder<> builder(call);
+                builder.CreateIntrinsic(llvm::Intrinsic::trap, {});
+            }
+
+            call->eraseFromParent();
+        }
+    }
+}
+
 // the device module, whatever the GPU: the kernels and what they reach, or an error for what cannot run on one
 llvm::Expected<std::unique_ptr<llvm::Module>> prepareDeviceModule(llvm::Module &hostModule,
                                                                   const std::set<std::string> &kernelNames)
@@ -1622,7 +1816,11 @@ llvm::Expected<std::unique_ptr<llvm::Module>> prepareDeviceModule(llvm::Module &
     // a kernel that waits at gpuBarrier: its array accesses guarded, as it runs past n
     guardBarrierKernels(*device, kernelNames);
 
-    // a write past an array's end grows it on the CPU (the heap): on the GPU it traps
+    // the other kernels: a write past an array's end is not made, and recorded for the runtime to report
+    recordKernelFaults(*device, kernelNames);
+
+    // a write past an array's end that is left (not recognized above) grows it on the CPU (the heap): on the GPU
+    // it traps
     llvm::SmallVector<llvm::CallInst *> growCalls;
     for (auto &function : *device)
     {
@@ -1694,7 +1892,8 @@ llvm::Expected<std::unique_ptr<llvm::Module>> prepareDeviceModule(llvm::Module &
 
     for (auto &global : device->globals())
     {
-        if (!global.isDeclaration())
+        // the fault record stays the module's own, for the runtime to find by name
+        if (!global.isDeclaration() && global.getName() != FAULT_GLOBAL)
         {
             global.setLinkage(llvm::GlobalValue::InternalLinkage);
         }
@@ -1747,7 +1946,7 @@ llvm::Expected<std::unique_ptr<llvm::Module>> prepareDeviceModule(llvm::Module &
         // a variable of the program is set when it runs (its initializer is the startup code's, which the GPU
         // does not run): on the GPU it would stay as it was compiled, and reading it as the program sees it
         // would be wrong, silently. Only constants (literal text, tables) go to the GPU.
-        if (!global.isConstant() && !global.use_empty())
+        if (!global.isConstant() && !global.use_empty() && global.getName() != FAULT_GLOBAL)
         {
             return makeError("a kernel reads the program's variable '" + global.getName() +
                              "', which the GPU does not share: pass it to the kernel as an argument");
@@ -1980,6 +2179,13 @@ llvm::Error lowerBlockBuiltins(llvm::Module &device, const GpuTarget &target, un
                     builder.CreateIntrinsic(llvm::Intrinsic::nvvm_barrier_cta_sync_all, {builder.getInt32(0)});
                 }
             }
+            else if (name == FAULT_THREAD_STUB)
+            {
+                // the thread's x among all the launch's threads
+                result = builder.CreateAdd(builder.CreateMul(blockValue(builder, target, BlockValue::Block, 0),
+                                                             blockValue(builder, target, BlockValue::Size, 0)),
+                                           blockValue(builder, target, BlockValue::Thread, 0));
+            }
             else if (name == WARP_LANE_STUB)
             {
                 result = warpLane(builder, target);
@@ -2152,6 +2358,11 @@ llvm::Expected<std::string> compileForTarget(const llvm::Module &prepared,
     if (target.amd())
     {
         moveToAmdAddressSpaces(*device);
+        // the fault record, as HIP's own device variables are: protected, found by name (hipModuleGetGlobal)
+        if (auto fault = device->getGlobalVariable(FAULT_GLOBAL))
+        {
+            fault->setVisibility(llvm::GlobalValue::ProtectedVisibility);
+        }
         // code object v5 (ROCm 5.0 and newer load it), not LLVM's newer default v6, which older ROCm refuses; a
         // family's (gfx11-generic) needs v6
         device->addModuleFlag(llvm::Module::Error, "amdhsa_code_object_version",
