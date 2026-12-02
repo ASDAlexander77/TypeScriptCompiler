@@ -551,7 +551,8 @@ their results are needed:
 - the end of the program.
 
 On the RTX 5080 a launch that does not wait costs about 7.5 µs, against 14 µs for one that does, whatever the
-kernel's size: for small kernels, launches are what the time goes on.
+kernel's size: for small kernels, launches are what the time goes on. On Intel's integrated GPU of a Core Ultra 9
+285K, 2000 small launches take 13 ms that way, against 63 ms waiting after each.
 
 A kernel that fails (an array index past the end, say) is reported where the program next waits, not at its own
 launch, and at the end of the program if nothing waits before it:
@@ -561,8 +562,7 @@ tslang gpu (cuda): running a kernel failed (719 unspecified launch failure)
 ```
 
 `TSLANG_GPU_SYNC=1` waits after every launch, so the error comes from the launch that caused it, and so does
-`TSLANG_GPU_PROFILE=1`, which times each kernel. On Intel's GPUs every launch waits for now (Level Zero's
-synchronous command list).
+`TSLANG_GPU_PROFILE=1`, which times each kernel.
 
 ## Numbers on the GPU
 
