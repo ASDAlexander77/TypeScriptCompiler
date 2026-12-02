@@ -1683,7 +1683,6 @@ llvm::Expected<std::unique_ptr<llvm::Module>> prepareDeviceModule(llvm::Module &
 void lowerBlockBuiltins(llvm::Module &device, const GpuTarget &target)
 {
     auto &context = device.getContext();
-    auto i32 = llvm::Type::getInt32Ty(context);
     auto i64 = llvm::Type::getInt64Ty(context);
 
     // gpuBlockSize() is a constant in a function the kernels that reach it have blocks of one size for (it is
@@ -1784,9 +1783,9 @@ void lowerBlockBuiltins(llvm::Module &device, const GpuTarget &target)
                 }
                 else
                 {
-                    result = builder.CreateIntrinsic(target.amd() ? llvm::Intrinsic::amdgcn_is_shared
-                                                                   : llvm::Intrinsic::nvvm_isspacep_shared,
-                                                     {pointer});
+                    llvm::Intrinsic::ID isShared = target.amd() ? (llvm::Intrinsic::ID)llvm::Intrinsic::amdgcn_is_shared
+                                                                : (llvm::Intrinsic::ID)llvm::Intrinsic::nvvm_isspacep_shared;
+                    result = builder.CreateIntrinsic(isShared, {pointer});
                 }
             }
             else
