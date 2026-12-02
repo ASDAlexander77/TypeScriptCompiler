@@ -2622,7 +2622,8 @@ namespace mlirgen
                 if (!size)
                 {
                     emitError(location, "a class object given to a @kernel has fields of numbers, booleans, tuples "
-                                        "and object types of them, arrays of those, or other such objects: ")
+                                        "and object types of them, arrays of those, or other such objects (or arrays "
+                                        "of them): ")
                         << to_print(objectType) << " has another";
                     return mlir::failure();
                 }
@@ -3642,10 +3643,16 @@ namespace mlirgen
             }
             else if (auto fieldArray = dyn_cast<mlir_ts::ArrayType>(field.type))
             {
-                // an array of numbers, or of tuples and object types of them: a pointer to its header
+                // an array of numbers, or of tuples and object types of them: a pointer to its header; an array of
+                // class objects (`bodies: Body[]`) is one too, of pointers, its size 0xffff (GpuRuntime.c's
+                // GPU_FIELD_OBJECTS)
                 int elementAlign = 0;
-                auto elementSize = gpuElementSize(fieldArray.getElementType(), &elementAlign);
-                fieldSize = elementSize > 0 && elementSize < 0x10000 ? 8 : 0;
+                int elementSize = 0;
+                if (auto elementClass = gpuFieldClass(fieldArray.getElementType()))
+                    elementSize = gpuObjectSize(elementClass, nullptr, checking, arrayFields, nullptr) ? 0xffff : 0;
+                else
+                    elementSize = gpuElementSize(fieldArray.getElementType(), &elementAlign);
+                fieldSize = elementSize > 0 && elementSize <= 0xffff ? 8 : 0;
                 fieldAlign = 8;
                 fieldArrays.push_back({0, elementSize});
             }

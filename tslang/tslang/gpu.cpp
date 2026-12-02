@@ -2381,6 +2381,7 @@ void devirtualizeCalls(llvm::Module &device, llvm::Module &host, const std::set<
             for (auto [offset, elementSize] : arrays->second)
             {
                 auto field = llvm::find(offsets, offset);
+                // (0xffff: an array of class objects)
                 if (field == offsets.end() || elementSize == 0 || elementSize > 0xffff)
                 {
                     llvm::report_fatal_error(llvm::Twine("tslang gpu: the array field at ") + llvm::Twine(offset) +

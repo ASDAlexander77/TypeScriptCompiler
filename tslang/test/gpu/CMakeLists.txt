@@ -637,11 +637,12 @@ if (gpu_any_backend)
     endif()
 
     # fields that are arrays: their offsets in the class's table with their elements' sizes in the top 16 bits (8 << 16
-    # | 16, 4 << 16 | 24), a base class's as the subclass's too; Intel's SPIR-V valid
+    # | 16, 4 << 16 | 24), a base class's as the subclass's too, an array of objects 0xffff (-65528 at 8); Intel's
+    # SPIR-V valid
     add_test(NAME test-gpu-compile-class-arrays
              COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/class_arrays.ts" -o -)
     set_tests_properties(test-gpu-compile-class-arrays PROPERTIES
-                         PASS_REGULAR_EXPRESSION "\\[2 x i32\\] \\[i32 524304, i32 262168\\].*\\[1 x i32\\] \\[i32 524296\\].*\\{ ptr @Mesh\\.\\.vtbl, i64 32, ptr @\\.gpu\\.pointers, i64 2 \\}"
+                         PASS_REGULAR_EXPRESSION "\\[2 x i32\\] \\[i32 524304, i32 262168\\].*\\[1 x i32\\] \\[i32 524296\\].*\\[1 x i32\\] \\[i32 -65528\\].*\\{ ptr @Mesh\\.\\.vtbl, i64 32, ptr @\\.gpu\\.pointers, i64 2 \\}"
                          FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}|LLVM ERROR"
                          TIMEOUT 120)
     set(gpu_arrays_environment "")
