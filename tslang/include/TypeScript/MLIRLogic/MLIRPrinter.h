@@ -499,6 +499,11 @@ class MLIRPrinter
                 printType(out, t.getElementType());
                 out << ">";
             })
+            .template Case<mlir_ts::GpuArrayType>([&](auto t) {
+                out << "GpuArray<";
+                printType(out, t.getElementType());
+                out << ">";
+            })
             .template Case<mlir_ts::SharedType>([&](auto t) {
                 out << "Shared<";
                 printType(out, t.getElementType());

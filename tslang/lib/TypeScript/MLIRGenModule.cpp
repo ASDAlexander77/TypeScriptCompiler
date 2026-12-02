@@ -1272,6 +1272,21 @@ namespace mlirgen
         declSymbolsInProgress.insert(std::string(SHARED_LIB_DECLARATIONS_2UNDERSCORE "_") + programSuffix);
         declSymbolsInProgress.insert(std::string(SHARED_LIB_DECLARATIONS_2UNDERSCORE "_generic_") + programSuffix);
 
+        // the @gpu functions, whose calls are launches: known before any call of one is generated
+        for (auto statement : module->statements)
+        {
+            if (statement == SyntaxKind::FunctionDeclaration && statement.as<FunctionDeclaration>()->name)
+            {
+                auto functionDeclaration = statement.as<FunctionDeclaration>();
+                iterateDecorators(functionDeclaration, GenContext(), [&](StringRef name, SmallVector<StringRef>) {
+                    if (name == "gpu")
+                    {
+                        gpuLaunchedFunctions.insert(MLIRHelper::getName(functionDeclaration->name));
+                    }
+                });
+            }
+        }
+
         stage = Stages::Discovering;
         auto storeDebugInfo = compileOptions.generateDebugInfo;
         compileOptions.generateDebugInfo = false;

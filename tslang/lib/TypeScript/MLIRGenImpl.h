@@ -5101,6 +5101,12 @@ class MLIRGenImpl
                 addAttr("tslang.gpu_kernel", mlir::UnitAttr::get(builder.getContext()));
             }
 
+            // a GPU kernel that a call launches: `f(n, ...args)` is `gpuLaunch(f, n, ...args)` (mlirGen(CallExpression))
+            if (name == "gpu")
+            {
+                addAttr("tslang.gpu_kernel", mlir::UnitAttr::get(builder.getContext()));
+            }
+
             if (name == "varargs")
             {
                 addAttr("func.varargs", mlir::BoolAttr::get(builder.getContext(), true));
@@ -14727,10 +14733,21 @@ class MLIRGenImpl
                                             const GenContext &genContext);
 
     ValueOrLogicalResult mlirGenGpuLaunch(mlir::Location location, SmallVector<mlir::Value, 4> &operands, bool reduce,
-                                          const GenContext &genContext);
+                                          const GenContext &genContext, unsigned dimensions = 1);
 
     ValueOrLogicalResult mlirGenGpuBatch(mlir::Location location, SmallVector<mlir::Value, 4> &operands,
                                          const GenContext &genContext);
+
+    ValueOrLogicalResult mlirGenGpuArray(mlir::Location location, StringRef functionName,
+                                         NodeArray<TypeNode> typeArguments, SmallVector<mlir::Value, 4> &operands,
+                                         const GenContext &genContext);
+
+    ValueOrLogicalResult mlirGenGpuBlockBuiltin(mlir::Location location, StringRef functionName,
+                                                NodeArray<TypeNode> typeArguments, SmallVector<mlir::Value, 4> &operands,
+                                                const GenContext &genContext);
+
+    ValueOrLogicalResult mlirGenMathMinMaxHypot(mlir::Location location, CallExpression callExpression, StringRef name,
+                                                const GenContext &genContext);
 
     ValueOrLogicalResult mlirGenAtomicsOnArray(mlir::Location location, CallExpression callExpression, StringRef op,
                                                const GenContext &genContext);
@@ -24724,6 +24741,9 @@ class MLIRGenImpl
     llvm::DenseMap<const void *, Expression> arrayIsArrayRewrites;
     // the arrows a call is made of where they are written (GenContext::immediatelyCalledIn)
     llvm::SmallPtrSet<const void *, 8> immediatelyCalledArrows;
+    // the program's @gpu functions, by name: a call of one is a launch (mlirGen(CallExpression)). Found in the source
+    // before anything is generated (mlirGenSourceFile), as a call may come before the function it calls.
+    std::set<std::string> gpuLaunchedFunctions;
     // names the locals that hold `arguments` with a rest parameter apart (mlirGenArguments)
     int argumentsLocals = 0;
 

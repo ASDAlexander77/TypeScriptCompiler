@@ -2803,6 +2803,90 @@ namespace mlirgen
             }
         }
 
+        // a call of a @gpu function launches it (docs/gpu.md): `f(n, ...args)` is `gpuLaunch(f, n, ...args)`, and
+        // `f([w, h], ...args)` a grid. Inside a kernel (on the GPU already) it is a plain call.
+        if (!gpuLaunchedFunctions.empty() && callExpr == SyntaxKind::Identifier && callExpression->arguments.size() >= 1
+            && !(genContext.funcOp && genContext.funcOp->hasAttr("tslang.gpu_kernel")))
+        {
+            auto calleeName = MLIRHelper::getName(callExpr.as<Identifier>());
+            {
+                if (gpuLaunchedFunctions.count(calleeName))
+                {
+                    NodeFactory nf(NodeFactoryFlags::None);
+                    NodeArray<Expression> launchArguments;
+                    launchArguments.push_back(callExpr);
+                    for (auto argument : callExpression->arguments)
+                    {
+                        launchArguments.push_back(argument);
+                    }
+
+                    auto launch = nf.createCallExpression(nf.createIdentifier(S("gpuLaunch")), undefined, launchArguments);
+                    launch->pos = callExpression->pos;
+                    launch->_end = callExpression->_end;
+                    return mlirGen(launch.as<CallExpression>(), genContext);
+                }
+            }
+        }
+
+        // `gpuLaunch(kernel, [w, h], ...args)` and `[w, h, d]`: the kernel runs on a grid, taking its x and y (and z)
+        // first (docs/gpu.md). The extents are written out, as an array literal, so that how many there are is
+        // known here: they go to mlirGenGpuLaunch as operands of their own.
+        if (callExpr == SyntaxKind::Identifier && MLIRHelper::getName(callExpr.as<Identifier>()) == "gpuLaunch"
+            && callExpression->arguments.size() >= 2 && callExpression->arguments[1] == SyntaxKind::ArrayLiteralExpression)
+        {
+            auto extents = callExpression->arguments[1].as<ArrayLiteralExpression>()->elements;
+            if (extents.size() < 2 || extents.size() > 3
+                || llvm::any_of(extents, [](auto element) { return element == SyntaxKind::SpreadElement; }))
+            {
+                emitError(location, "gpuLaunch(kernel, [w, h], ...args) or [w, h, d]: a grid has 2 or 3 extents");
+                return mlir::failure();
+            }
+
+            SmallVector<mlir::Value, 4> operands;
+            auto pushOperand = [&](Expression expression) -> mlir::LogicalResult {
+                auto value = mlirGen(expression, genContext);
+                EXIT_IF_FAILED_OR_NO_VALUE(value)
+                operands.push_back(V(value));
+                return mlir::success();
+            };
+
+            if (mlir::failed(pushOperand(callExpression->arguments[0])))
+                return mlir::failure();
+            for (auto extent : extents)
+                if (mlir::failed(pushOperand(extent)))
+                    return mlir::failure();
+            for (size_t argument = 2; argument < callExpression->arguments.size(); argument++)
+            {
+                if (callExpression->arguments[argument] == SyntaxKind::SpreadElement)
+                {
+                    emitError(location, "gpuLaunch's arguments are written out, not spread");
+                    return mlir::failure();
+                }
+
+                if (mlir::failed(pushOperand(callExpression->arguments[argument])))
+                    return mlir::failure();
+            }
+
+            return mlirGenGpuLaunch(location, operands, false, genContext, (unsigned)extents.size());
+        }
+
+        // `Math.min(a, b)`, `Math.max(a, b, c)`, `Math.hypot(x, y)` of numbers: compiled as they are, not as a call with
+        // an array of the arguments (mlirGenMathMinMaxHypot)
+        if (callExpr == SyntaxKind::PropertyAccessExpression
+            && callExpr.as<PropertyAccessExpression>()->expression == SyntaxKind::Identifier
+            && MLIRHelper::getName(callExpr.as<PropertyAccessExpression>()->expression.as<Identifier>()) == "Math")
+        {
+            auto name = MLIRHelper::getName(callExpr.as<PropertyAccessExpression>()->name);
+            if (name == "min" || name == "max" || name == "hypot")
+            {
+                auto result = mlirGenMathMinMaxHypot(location, callExpression, name, genContext);
+                if (result.failed() || result.value)
+                {
+                    return result;
+                }
+            }
+        }
+
         // `Atomics.add(a, i, v)` and the rest on a plain array (`number[]`, `float[]`, `int[]`, ...), not a TypedArray:
         // one atomic instruction on the element (docs/gpu.md), so that a @kernel can combine what its threads find. It is
         // the compiler's, not the default library's (whose Atomics takes TypedArrays), so that it is there without one, and

@@ -120,6 +120,22 @@ def TypeScript_WeakRef : TypeScript_Type<"WeakRef"> {
   ];
 }
 
+// GpuArray<T> (docs/gpu.md): an array that lives on the GPU, made by gpuArray() and given to gpuLaunch in place
+// of a T[]. The pointer to the runtime's record of it (GpuRuntime.c); the CPU cannot read its elements.
+def TypeScript_GpuArray : TypeScript_Type<"GpuArray"> {
+  let mnemonic = "gpu_array";
+
+  let parameters = (ins "Type":$elementType);
+
+  let assemblyFormat = "`<` params `>`";
+
+  let builders = [
+    TypeBuilderWithInferredContext<(ins "Type":$elementType), [{
+      return Base::get(elementType.getContext(), elementType);
+    }]>
+  ];
+}
+
 // Shared<T> (own spec 23): a counted handle to a block whose payload is one T.
 def TypeScript_Shared : TypeScript_Type<"Shared"> {
   let mnemonic = "shared";

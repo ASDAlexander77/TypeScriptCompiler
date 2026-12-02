@@ -22,7 +22,7 @@ The kernel stays an ordinary function too: `add(0, a, b, c)` runs it on the CPU.
 
 It works for executables (`--emit=exe`) and under the JIT (`--emit=jit`), on NVIDIA, AMD and Intel GPUs. No GPU
 SDK is needed to compile or to run: the program loads the GPU's driver itself. `gpuBatch` keeps arrays on the GPU
-across launches (below).
+across launches, and a `GpuArray` lives there for as long as the program keeps it (below).
 
 ## A kernel
 
@@ -38,10 +38,15 @@ across launches (below).
     gives `-0` for `-0.5`);
   - `Math.sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `sinh`, `cosh`, `tanh`, `asinh`, `acosh`,
     `atanh`, `exp`, `expm1`, `log`, `log2`, `log10`, `log1p`, `pow` and `cbrt`, from tslang's own GPU math
-    library (below).
+    library (below);
+  - `Math.min`, `Math.max` and `Math.hypot` of two or three numbers, compiled as they are (everywhere, not only
+    in kernels: the default library's take an array of their arguments, made on the heap for each call). Their
+    results are JavaScript's: a NaN makes `min` and `max` NaN, `-0` is below `0`, and `hypot` does not overflow
+    (`Math.hypot(1e200, 1e200)` is `1.414213562373095e200`) and is `Infinity` if an argument is, NaN or not.
+    `min` and `max` of `float`s stay floats.
 - It cannot call what does not run on a GPU: printing, anything that allocates (a string, an object, a new
-  array, `push`), the library's other functions (`Math.random`, and `Math.min`/`Math.max`/`Math.hypot`, whose
-  arguments are an array). The compiler says which call it is:
+  array, `push`), the library's other functions (`Math.random`, and `Math.min`/`Math.max`/`Math.hypot` of more
+  than three arguments or of a spread, whose arguments are an array). The compiler says which call it is:
 
   ```
   error: gpuLaunch: a kernel calls 'Math.random' (from 'k'), which does not run on the GPU
@@ -81,6 +86,93 @@ functions a kernel calls are added to it.
 - Large arguments of `sin`, `cos` and `tan` are reduced exactly, as on the CPU, at some cost in speed.
 - `gpumath/generate.cmake` remakes the IR (`gpumath.ll`, which is checked in) with LLVM's clang after a change
   to the library.
+
+## Launching by calling: `@gpu`
+
+A function marked `@gpu` instead of `@kernel` is a kernel that a call launches: `add(n, a, b, c)` is
+`gpuLaunch(add, n, a, b, c)`, and `blur([w, h], ...)` a launch on a grid.
+
+```ts
+@gpu
+function add(i: int, a: number[], b: number[], c: number[]) {
+    c[i] = a[i] + b[i];
+}
+
+add(n, a, b, c);   // on the GPU, n threads
+```
+
+- Inside a kernel, a call of a `@gpu` function is a plain call: a helper the kernel runs itself.
+- Outside kernels a `@gpu` function cannot be called on the CPU (every call is a launch); a `@kernel` one can,
+  `add(i, a, b, cpu)` running it once for one `i`, which is how a test compares the GPU with the CPU.
+- `gpuLaunch` and `gpuReduce` take a `@gpu` function as they take a `@kernel` one.
+- It is a function of the program's own file, by its name (a top-level `function`).
+
+## Grids: images, matrices, volumes
+
+`gpuLaunch(kernel, [w, h], ...args)` runs `kernel(x, y, ...args)` for every `x` from `0` to `w - 1` and `y` from
+`0` to `h - 1`; `[w, h, d]` runs `kernel(x, y, z, ...args)`. The kernel takes its `x` and `y` (and `z`) first, as
+`int`s:
+
+```ts
+@kernel
+function invert(x: int, y: int, image: float[], out: float[], w: int) {
+    out[y * w + x] = 255 - image[y * w + x];
+}
+
+gpuLaunch(invert, [width, height], image, out, width);
+```
+
+- The extents are written out as an array literal (`[w, h]`), each any `int` expression. A grid with an extent of
+  0 or less runs nothing.
+- It is one launch of `w * h` (`* d`) threads, `x` the fastest: a block's 256 threads are 256 consecutive `x`
+  (across rows when `w` is smaller), and `gpuThreadIndex()`, `gpuBlockIndex()` are those of that flat launch.
+  `w * h * d` is at most 2^31 - 1.
+- Arrays are passed as they are (an image is a flat array, row by row): the kernel works out where `(x, y)` is.
+- A kernel on a grid that calls `gpuBarrier()` runs past the grid's end too, as a flat one does: it checks
+  `y < h` (and `x < w`) itself.
+- `gpuReduce` takes a count, not a grid.
+
+## Threads that work together: blocks, shared memory, barriers
+
+The GPU runs a kernel's threads in blocks of 256 (on every GPU here). The threads of a block can share a small,
+fast array and wait for each other, which a kernel uses to work on a tile of its data together: a block's sum, a
+tile of a matrix product, a stencil.
+
+- `gpuThreadIndex()`: the thread's place in its block, 0 to 255.
+- `gpuBlockIndex()`: the block's place among the blocks; the thread's `i` is `gpuBlockIndex() * 256 +
+  gpuThreadIndex()`.
+- `gpuBlockSize()`: 256.
+- `gpuShared<T>(n)`: an array of `n` numbers (`number`, `float`, `int`, ...) that the threads of a block share, one
+  for each block. `n` is a constant, of 48 KB at most. It starts with whatever was there: write before reading.
+  Each `gpuShared` in the source is an array of its own.
+- `gpuBarrier()`: each thread of the block waits there until all of them have reached it; what they wrote before
+  it (to the shared array or to the GPU's arrays) is seen by all of them after it, as CUDA's `__syncthreads`.
+
+```ts
+// each block adds up its 256 values: sums[block]
+@kernel
+function blockSums(i: int, a: number[], sums: number[], n: int) {
+    const tile = gpuShared<number>(256);
+    const t = gpuThreadIndex();
+    tile[t] = i < n ? a[i] : 0;
+    gpuBarrier();
+    for (let s = 128; s > 0; s = s >> 1) {
+        if (t < s) tile[t] = tile[t] + tile[t + s];
+        gpuBarrier();
+    }
+    if (t == 0) sums[gpuBlockIndex()] = tile[0];
+}
+```
+
+- A barrier has to be reached by every thread of the block, or the block waits for ever. So a kernel that calls
+  `gpuBarrier()` (or a function that does) runs on every thread of every block, the last block's threads past
+  `n` too: it checks `i < n` itself, as above, and pass it `n` to do that. Keep a barrier out of an `if` that
+  only some threads take.
+- `gpuReduce` does not take such a kernel (its threads do not all reach the barrier); `gpuLaunch` it.
+- Such a kernel is not for the CPU: there is no block there, and calling it stops the program (`gpuShared() is
+  for a kernel gpuLaunch runs on the GPU, and was called on the CPU`). `gpuBlockSize()` is 256 on the CPU too.
+- On the RTX 5080, `tslang/test/gpu/gpu_shared.ts` runs a block sum and a 16 x 16 tiled matrix product many
+  times; without the barrier between the halving steps, nearly every block's sum comes out wrong.
 
 ## Combining what the threads find: `Atomics`
 
@@ -240,6 +332,38 @@ without it.
 - A `gpuBatch` inside another one is part of it: the arrays come back when the outermost one ends.
 - With `TSLANG_GPU_PROFILE=1`, the end of a batch prints what it copied back.
 
+## Arrays that live on the GPU: `GpuArray`
+
+`gpuBatch` keeps arrays on the GPU for one function. A `GpuArray<T>` stays there for as long as the program
+keeps it: made once, it is given to any number of launches anywhere in the program, and none of them copies it.
+
+```ts
+const pos = gpuArray(start);          // GpuArray<number>: start copied to the GPU, once
+const vel = gpuArray<number>(n);      // n zeros, made on the GPU
+for (let step = 0; step < 1000; step++) {
+    gpuLaunch(move, n, pos, vel);     // the kernel takes number[]s: no copy in or out
+}
+gpuRead(pos, start);                  // the GPU's elements, copied into start
+gpuFree(pos);
+gpuFree(vel);
+```
+
+- `gpuArray(a)` copies an array of numbers (`number`, `float`, `int`, ...) to the GPU; `gpuArray<T>(n)` makes
+  `n` zeros there (`number`s when no `T` is given).
+- `gpuLaunch`, a grid, `gpuReduce` and an `@gpu` call take a `GpuArray<T>` where the kernel has a `T[]`; a
+  launch can mix them with ordinary arrays, which are copied as before (inside `gpuBatch` too).
+- `gpuRead(d, a)` copies the GPU's elements into `a`, `gpuWrite(d, a)` copies `a`'s to the GPU; `a` is a `T[]`
+  of the same length.
+- `gpuFree(d)` gives the GPU's memory back. A `GpuArray` is not collected: one the program stops using without
+  `gpuFree` holds its memory until the program ends. Using one after `gpuFree` stops the program, saying so.
+- The CPU cannot read a `GpuArray`'s elements (`d[0]` is an error): `gpuRead` them. So the CPU never sees an old
+  copy, which is the one thing to watch for inside `gpuBatch`.
+- `GpuArray<number>` is a type like any other: a variable, a class's field, a parameter, a closure's capture.
+- It is made on the GPU the program's kernels run on (the first launch's choice, made now if no launch came
+  first), so a program that launches no kernel cannot make one. It needs `-mm=gc`, like `gpuLaunch`.
+- With `TSLANG_GPU_PROFILE=1`, `gpuArray`, `gpuRead` and `gpuWrite` print what they copied, and a launch with
+  `GpuArray`s only shows `in 0.0 MB` and `out 0.0 MB`.
+
 ## Numbers on the GPU
 
 `number` is a 64-bit float. Most NVIDIA cards run those at a fraction of their 32-bit speed, and most Intel
@@ -264,15 +388,15 @@ Arithmetic on `number`s brings 64-bit floats back: `Math.sqrt(v) + 1` is a `numb
 
 ## What has been run
 
-The NVIDIA path runs on an RTX 5080, as executables and under the JIT. The AMD and Intel ones are checked as
+The NVIDIA path runs on an RTX 5080, as executables and under the JIT, on Windows and on Linux (Ubuntu under WSL2,
+whose CUDA driver is the Windows one's: every running test below passes there too). The AMD and Intel ones are checked as
 far as their compiled code goes (the AMD code object's kernel table, the SPIR-V by `spirv-val`): neither has
 been run on its GPU yet. The test suite compiles a kernel for every GPU there is a backend for, and checks the
 errors (`tslang/test/gpu`). Running ones, which need a GPU: `tslang/test/gpu/gpu_add_arrays.ts`,
 `gpu_saxpy_table.ts`, `gpu_add_ints.ts`, `gpu_math.ts`, `gpu_copy_back.ts`, `gpu_batch.ts`, `gpu_float.ts`,
-`gpu_atomics.ts`, `gpu_reduce.ts`, `gpu_batch_temporaries.ts`, `gpu_math_library.ts`.
+`gpu_atomics.ts`, `gpu_reduce.ts`, `gpu_batch_temporaries.ts`, `gpu_math_library.ts`, `gpu_shared.ts`, `gpu_grid.ts`, `gpu_call.ts`, `gpu_min_max.ts`, `gpu_array.ts`.
 
 ## Not yet
 
-- `Math.min`, `Math.max` and `Math.hypot` inside a kernel (their arguments come as an array).
-- 2D and 3D launches, shared memory, barriers.
+- A block size other than 256; a 2D or 3D block shape.
 - Typed arrays (`Float32Array`) as arguments: `float[]` is the 32-bit array a kernel takes.

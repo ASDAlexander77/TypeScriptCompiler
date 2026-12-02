@@ -2,6 +2,8 @@
 
 #include "MLIRGenImpl.h"
 
+#include "llvm/Support/xxhash.h"
+
 namespace typescript
 {
 namespace mlirgen
@@ -2285,6 +2287,18 @@ namespace mlirgen
             return mlirGenGpuBatch(location, operands, genContext);
         }
 
+        if (functionName == "gpuArray" || functionName == "gpuRead" || functionName == "gpuWrite" ||
+            functionName == "gpuFree")
+        {
+            return mlirGenGpuArray(location, functionName, typeArguments, operands, genContext);
+        }
+
+        if (functionName == "gpuThreadIndex" || functionName == "gpuBlockIndex" || functionName == "gpuBlockSize" ||
+            functionName == "gpuBarrier" || functionName == "gpuShared")
+        {
+            return mlirGenGpuBlockBuiltin(location, functionName, typeArguments, operands, genContext);
+        }
+
         // `print(x)` prints x as console.log does (`[ 1, 'a' ]`), not as String() makes it
         if (functionName == "print")
         {
@@ -2331,9 +2345,13 @@ namespace mlirgen
     // `gpuReduce(kernel, n, ...args)`: the sum of `kernel(i, ...args)` for i in [0, n), a kernel that returns a number
     // (`number`, `float` or an integer) adding it up on the GPU. The stub is `__tslang_gpu_reduce|<kernel>|<kinds>`,
     // returning the sum; gpu.cpp gives the kernel a second entry for it.
+    //
+    // `gpuLaunch(kernel, [w, h], ...args)` and `[w, h, d]` (mlirGen(CallExpression) gives the extents as operands
+    // after the kernel, `dimensions` of them): `kernel(x, y, ...args)` (and z) for every x < w, y < h, as a flat
+    // launch of w * h threads whose entry works out x and y. The stub is `__tslang_gpu_launch2|...` (and 3).
     ValueOrLogicalResult MLIRGenImpl::mlirGenGpuLaunch(mlir::Location location, SmallVector<mlir::Value, 4> &operands,
                                                        bool reduce,
-                                                       const GenContext &genContext)
+                                                       const GenContext &genContext, unsigned dimensions)
     {
         auto builtin = reduce ? "gpuReduce" : "gpuLaunch";
         if (compileOptions.tracksOwnership())
@@ -2342,9 +2360,15 @@ namespace mlirgen
             return mlir::failure();
         }
 
-        if (operands.size() < 2)
+        if (operands.size() < 1 + dimensions)
         {
             emitError(location) << builtin << "(kernel, n, ...args) needs a kernel and " << (reduce ? "a count" : "a thread count");
+            return mlir::failure();
+        }
+
+        if (reduce && dimensions > 1)
+        {
+            emitError(location, "gpuReduce takes a count, not a grid: gpuReduce(kernel, n, ...args)");
             return mlir::failure();
         }
 
@@ -2367,9 +2391,14 @@ namespace mlirgen
         }
 
         auto inputs = kernelType.getInputs();
-        if (inputs.empty() || !isa<mlir::IntegerType>(inputs[0]))
+        if (inputs.size() < dimensions ||
+            llvm::any_of(inputs.take_front(dimensions), [](mlir::Type type) { return !isa<mlir::IntegerType>(type); }))
         {
-            emitError(location, "a @kernel function takes the thread's index (int) first");
+            if (dimensions == 1)
+                emitError(location, "a @kernel function takes the thread's index (int) first");
+            else
+                emitError(location, "a @kernel launched on a grid of ")
+                    << dimensions << " takes its " << (dimensions == 2 ? "x and y" : "x, y and z") << " (ints) first";
             return mlir::failure();
         }
 
@@ -2395,10 +2424,10 @@ namespace mlirgen
             }
         }
 
-        if (operands.size() - 2 != inputs.size() - 1)
+        if (operands.size() - 1 - dimensions != inputs.size() - dimensions)
         {
-            emitError(location) << builtin << " passes " << operands.size() - 2 << " arguments to '" << kernelName
-                                << "', which takes " << inputs.size() - 1;
+            emitError(location) << builtin << " passes " << operands.size() - 1 - dimensions << " arguments to '"
+                                << kernelName << "', which takes " << inputs.size() - dimensions;
             return mlir::failure();
         }
 
@@ -2416,11 +2445,47 @@ namespace mlirgen
         // the kernel itself first: it keeps the kernel in the module (under the JIT a program's functions are
         // private, and one inlined into its callers would otherwise be dropped), and it is how gpu.cpp finds it
         SmallVector<mlir::Value> callOperands{operands[0]};
-        auto count = cast(location, inputs[0], operands[1], genContext);
-        EXIT_IF_FAILED_OR_NO_VALUE(count)
-        callOperands.push_back(V(count));
-        for (auto [index, type] : llvm::enumerate(inputs.drop_front()))
+        for (unsigned dimension = 0; dimension < dimensions; dimension++)
         {
+            auto count = cast(location, inputs[dimension], operands[1 + dimension], genContext);
+            EXIT_IF_FAILED_OR_NO_VALUE(count)
+            callOperands.push_back(V(count));
+        }
+
+        // the stub takes what is given: a GpuArray<T> where the kernel has a T[]
+        SmallVector<mlir::Type> stubInputs{kernelType};
+        stubInputs.append(inputs.begin(), inputs.begin() + dimensions);
+        for (auto [index, type] : llvm::enumerate(inputs.drop_front(dimensions)))
+        {
+            auto operand = operands[index + 1 + dimensions];
+            // `GpuArray<T> | undefined` (a global set later): the runtime stops at an undefined one
+            if (auto optionalType = dyn_cast<mlir_ts::OptionalType>(operand.getType());
+                optionalType && isa<mlir_ts::GpuArrayType>(optionalType.getElementType()))
+            {
+                auto unwrapped = cast(location, optionalType.getElementType(), operand, genContext);
+                EXIT_IF_FAILED_OR_NO_VALUE(unwrapped)
+                operand = V(unwrapped);
+            }
+
+            if (auto gpuArrayType = dyn_cast<mlir_ts::GpuArrayType>(operand.getType()))
+            {
+                auto arrayType = dyn_cast<mlir_ts::ArrayType>(type);
+                if (!arrayType || arrayType.getElementType() != gpuArrayType.getElementType())
+                {
+                    emitError(location, "'") << kernelName << "' takes '" << to_print(type) << "' where a '"
+                                             << to_print(gpuArrayType) << "' is given";
+                    return mlir::failure();
+                }
+
+                // GpuRuntime.c's GPU_ARRAY_DEVICE: the GPU's own array, neither copied in nor back
+                if (!kinds.empty())
+                    kinds += ",";
+                kinds += std::to_string(byteSize(arrayType.getElementType()) | 0x40000);
+                callOperands.push_back(operand);
+                stubInputs.push_back(gpuArrayType);
+                continue;
+            }
+
             int kind;
             if (auto arrayType = dyn_cast<mlir_ts::ArrayType>(type))
             {
@@ -2446,18 +2511,19 @@ namespace mlirgen
                 kinds += ",";
             kinds += std::to_string(kind);
 
-            auto arg = cast(location, type, operands[index + 2], genContext);
+            auto arg = cast(location, type, operand, genContext);
             EXIT_IF_FAILED_OR_NO_VALUE(arg)
             callOperands.push_back(V(arg));
+            stubInputs.push_back(type);
         }
 
-        auto stubName =
-            (llvm::Twine(reduce ? "__tslang_gpu_reduce|" : "__tslang_gpu_launch|") + kernelName + "|" + kinds).str();
+        auto stubPrefix = reduce ? std::string("__tslang_gpu_reduce|")
+                          : dimensions == 1 ? std::string("__tslang_gpu_launch|")
+                                            : "__tslang_gpu_launch" + std::to_string(dimensions) + "|";
+        auto stubName = (llvm::Twine(stubPrefix) + kernelName + "|" + kinds).str();
         auto stubOp = theModule.lookupSymbol<mlir_ts::FuncOp>(stubName);
         if (!stubOp)
         {
-            SmallVector<mlir::Type> stubInputs{kernelType};
-            stubInputs.append(inputs.begin(), inputs.end());
             SmallVector<mlir::Type> stubResults;
             if (resultType)
             {
@@ -2567,6 +2633,473 @@ namespace mlirgen
 
         builder.setInsertionPointAfter(tryOp);
         return mlir::success();
+    }
+
+    // Arrays that live on the GPU (docs/gpu.md), for as long as the program keeps them:
+    //   gpuArray(a)       a GpuArray<T> holding a copy of a (a T[]), made on the GPU the program's kernels run on
+    //   gpuArray<T>(n)    one of n zeros (T is number when not given)
+    //   gpuRead(d, a)     the GPU's elements copied into a (of the same length)
+    //   gpuWrite(d, a)    a's elements copied to the GPU
+    //   gpuFree(d)        the GPU's memory given back; d is not to be used after
+    // gpuLaunch takes a GpuArray<T> where the kernel has a T[] (mlirGenGpuLaunch), with no copy either way. Each is
+    // a call of a declared stub named `__tslang_gpu_array_<what>|<element size>|<element type>` (a stub per element
+    // type, as each takes its own types), which tslang/gpu.cpp makes a call of the runtime's (GpuRuntime.c):
+    // gpuArray's with the table of the program's kernels, which says which GPU.
+    ValueOrLogicalResult MLIRGenImpl::mlirGenGpuArray(mlir::Location location, StringRef functionName,
+                                                      NodeArray<TypeNode> typeArguments,
+                                                      SmallVector<mlir::Value, 4> &operands,
+                                                      const GenContext &genContext)
+    {
+        if (compileOptions.tracksOwnership())
+        {
+            emitError(location) << functionName << " is supported under the default memory model (-mm=gc) only";
+            return mlir::failure();
+        }
+
+        if (genContext.funcOp && genContext.funcOp->hasAttr("tslang.gpu_kernel"))
+        {
+            emitError(location) << functionName << " is for the CPU's code: a kernel is given the GpuArray as an array";
+            return mlir::failure();
+        }
+
+        auto elementSizeOf = [](mlir::Type elementType) {
+            if (isa<mlir_ts::NumberType>(elementType))
+                return 8u;
+            if (auto floatType = dyn_cast<mlir::FloatType>(elementType))
+                return floatType.getWidth() / 8;
+            if (auto integerType = dyn_cast<mlir::IntegerType>(elementType))
+                return integerType.getWidth() / 8;
+            return 0u;
+        };
+
+        auto stub = [&](StringRef what, mlir::Type elementType, ArrayRef<mlir::Type> inputs,
+                        mlir::Type result) -> mlir_ts::FuncOp {
+            std::string typeName;
+            llvm::raw_string_ostream typeStream(typeName);
+            elementType.print(typeStream);
+            auto name = (llvm::Twine("__tslang_gpu_array_") + what + "|" + llvm::Twine(elementSizeOf(elementType)) +
+                         "|" + typeName)
+                            .str();
+            auto funcOp = theModule.lookupSymbol<mlir_ts::FuncOp>(name);
+            if (!funcOp)
+            {
+                SmallVector<mlir::Type> results;
+                if (result)
+                {
+                    results.push_back(result);
+                }
+
+                auto funcType = mlir_ts::FunctionType::get(builder.getContext(), inputs, results, false);
+                mlir::OpBuilder::InsertionGuard guard(builder);
+                builder.setInsertionPointToStart(theModule.getBody());
+                funcOp = mlir_ts::FuncOp::create(stripMetadata(location), name, funcType);
+                funcOp.setPrivate();
+                pushFunction(funcOp);
+            }
+
+            return funcOp;
+        };
+
+        auto elementCheck = [&](mlir::Type elementType) {
+            auto size = elementSizeOf(elementType);
+            if (size != 1 && size != 2 && size != 4 && size != 8)
+            {
+                emitError(location, "a GpuArray's elements are numbers (number, float, int, ...), not '")
+                    << to_print(elementType) << "'";
+                return false;
+            }
+
+            return true;
+        };
+
+        if (functionName == "gpuArray")
+        {
+            const char *usage = "gpuArray(array) copies an array of numbers to the GPU, gpuArray<T>(n) makes n zeros there";
+            if (operands.size() != 1 || typeArguments.size() > 1)
+            {
+                emitError(location, usage);
+                return mlir::failure();
+            }
+
+            auto operand = operands[0];
+            mlir::Type givenElementType;
+            if (auto arrayType = dyn_cast<mlir_ts::ArrayType>(mth.stripLiteralType(operand.getType())))
+                givenElementType = arrayType.getElementType();
+            // an array literal: as `const a = [1, 2]` has it
+            else if (isa<mlir_ts::ConstArrayType>(operand.getType()))
+                if (auto widenedType = dyn_cast<mlir_ts::ArrayType>(mth.wideStorageType(operand.getType())))
+                    givenElementType = widenedType.getElementType();
+            if (givenElementType)
+            {
+                auto elementType = givenElementType;
+                if (!typeArguments.empty())
+                {
+                    auto typeArgument = getType(typeArguments.front(), genContext);
+                    if (!typeArgument)
+                    {
+                        return mlir::failure();
+                    }
+
+                    // gpuArray<float>([1, 2]): the literal's numbers as floats
+                    if (typeArgument != elementType)
+                    {
+                        auto converted = cast(location, mlir_ts::ArrayType::get(typeArgument), operand, genContext);
+                        EXIT_IF_FAILED_OR_NO_VALUE(converted)
+                        operand = V(converted);
+                        elementType = typeArgument;
+                    }
+                }
+
+                if (!elementCheck(elementType))
+                {
+                    return mlir::failure();
+                }
+
+                auto resultType = mlir_ts::GpuArrayType::get(elementType);
+                auto arrayOperandType = mlir_ts::ArrayType::get(elementType);
+                if (operand.getType() != arrayOperandType)
+                {
+                    auto converted = cast(location, arrayOperandType, operand, genContext);
+                    EXIT_IF_FAILED_OR_NO_VALUE(converted)
+                    operand = V(converted);
+                }
+
+                auto callOp = builder.create<mlir_ts::CallOp>(
+                    location, stub("from", elementType, {arrayOperandType}, resultType), mlir::ValueRange{operand});
+                return V(callOp.getResult(0));
+            }
+
+            auto operandType = mth.wideStorageType(mth.stripLiteralType(operand.getType()));
+            if (!(isa<mlir_ts::NumberType>(operandType) || isa<mlir::IntegerType>(operandType)))
+            {
+                emitError(location, usage);
+                return mlir::failure();
+            }
+
+            mlir::Type elementType = getNumberType();
+            if (!typeArguments.empty())
+            {
+                elementType = getType(typeArguments.front(), genContext);
+                if (!elementType)
+                {
+                    return mlir::failure();
+                }
+            }
+
+            if (!elementCheck(elementType))
+            {
+                return mlir::failure();
+            }
+
+            auto i64Type = builder.getIntegerType(64, true);
+            auto count = cast(location, i64Type, operand, genContext);
+            EXIT_IF_FAILED_OR_NO_VALUE(count)
+            auto resultType = mlir_ts::GpuArrayType::get(elementType);
+            auto callOp = builder.create<mlir_ts::CallOp>(location, stub("zeros", elementType, {i64Type}, resultType),
+                                                          mlir::ValueRange{V(count)});
+            return V(callOp.getResult(0));
+        }
+
+        // gpuRead(d, a), gpuWrite(d, a), gpuFree(d)
+        auto isFree = functionName == "gpuFree";
+        auto argumentCount = isFree ? 1u : 2u;
+        if (operands.size() != argumentCount || !typeArguments.empty())
+        {
+            emitError(location) << functionName << (isFree ? "(gpuArray) takes the GpuArray to free"
+                                                           : "(gpuArray, array) takes a GpuArray and an array of its elements");
+            return mlir::failure();
+        }
+
+        if (auto optionalType = dyn_cast<mlir_ts::OptionalType>(operands[0].getType());
+            optionalType && isa<mlir_ts::GpuArrayType>(optionalType.getElementType()))
+        {
+            auto unwrapped = cast(location, optionalType.getElementType(), operands[0], genContext);
+            EXIT_IF_FAILED_OR_NO_VALUE(unwrapped)
+            operands[0] = V(unwrapped);
+        }
+
+        auto gpuArrayType = dyn_cast<mlir_ts::GpuArrayType>(operands[0].getType());
+        if (!gpuArrayType)
+        {
+            emitError(location) << functionName << " takes a GpuArray (made by gpuArray) first, not '"
+                                << to_print(operands[0].getType()) << "'";
+            return mlir::failure();
+        }
+
+        auto elementType = gpuArrayType.getElementType();
+        if (isFree)
+        {
+            builder.create<mlir_ts::CallOp>(location, stub("free", elementType, {gpuArrayType}, mlir::Type()),
+                                            mlir::ValueRange{operands[0]});
+            return mlir::success();
+        }
+
+        auto arrayType = mlir_ts::ArrayType::get(elementType);
+        auto operandArrayType = dyn_cast<mlir_ts::ArrayType>(mth.stripLiteralType(operands[1].getType()));
+        if (!operandArrayType || operandArrayType.getElementType() != elementType)
+        {
+            emitError(location) << functionName << " copies between a '" << to_print(gpuArrayType) << "' and a '"
+                                << to_print(arrayType) << "', not a '" << to_print(operands[1].getType()) << "'";
+            return mlir::failure();
+        }
+
+        auto array = operands[1];
+        if (array.getType() != arrayType)
+        {
+            auto converted = cast(location, arrayType, array, genContext);
+            EXIT_IF_FAILED_OR_NO_VALUE(converted)
+            array = V(converted);
+        }
+
+        builder.create<mlir_ts::CallOp>(
+            location, stub(functionName == "gpuRead" ? "read" : "write", elementType, {gpuArrayType, arrayType}, mlir::Type()),
+            mlir::ValueRange{operands[0], array});
+        return mlir::success();
+    }
+
+    // What a kernel's threads share within their block (docs/gpu.md): gpuThreadIndex() (the thread's place in its
+    // block), gpuBlockIndex(), gpuBlockSize(), gpuBarrier() (every thread of the block waits there for the others) and
+    // gpuShared<T>(n) (an array of n in the block's shared memory, one per block). Each is a call of a declared stub,
+    // which tslang/gpu.cpp makes the GPU's own in a kernel and, in the program's CPU code, a stop: there is no block
+    // on the CPU. gpuShared's stub is `__tslang_gpu_shared|<place>|<element size>|<n>`: the place in the source, so
+    // that each gpuShared call is an array of its own, and a call the JIT's inliner copies is still one.
+    ValueOrLogicalResult MLIRGenImpl::mlirGenGpuBlockBuiltin(mlir::Location location, StringRef functionName,
+                                                             NodeArray<TypeNode> typeArguments,
+                                                             SmallVector<mlir::Value, 4> &operands,
+                                                             const GenContext &genContext)
+    {
+        auto stub = [&](StringRef name, mlir::Type result) {
+            auto funcOp = theModule.lookupSymbol<mlir_ts::FuncOp>(name);
+            if (!funcOp)
+            {
+                SmallVector<mlir::Type> results;
+                if (result)
+                {
+                    results.push_back(result);
+                }
+
+                auto funcType = mlir_ts::FunctionType::get(builder.getContext(), {}, results, false);
+                mlir::OpBuilder::InsertionGuard guard(builder);
+                builder.setInsertionPointToStart(theModule.getBody());
+                funcOp = mlir_ts::FuncOp::create(stripMetadata(location), name, funcType);
+                funcOp.setPrivate();
+                pushFunction(funcOp);
+            }
+
+            return funcOp;
+        };
+
+        if (functionName == "gpuShared")
+        {
+            if (compileOptions.tracksOwnership())
+            {
+                emitError(location, "gpuShared is supported under the default memory model (-mm=gc) only");
+                return mlir::failure();
+            }
+
+            const char *usage = "gpuShared<T>(n) takes the element type and a constant count: gpuShared<number>(256)";
+            if (typeArguments.size() != 1 || operands.size() != 1)
+            {
+                emitError(location, usage);
+                return mlir::failure();
+            }
+
+            auto elementType = getType(typeArguments.front(), genContext);
+            if (!elementType)
+            {
+                return mlir::failure();
+            }
+
+            int elementSize = 0;
+            if (isa<mlir_ts::NumberType>(elementType))
+                elementSize = 8;
+            else if (auto floatType = dyn_cast<mlir::FloatType>(elementType))
+                elementSize = floatType.getWidth() / 8;
+            else if (auto integerType = dyn_cast<mlir::IntegerType>(elementType))
+                elementSize = integerType.getWidth() / 8;
+            if (elementSize != 2 && elementSize != 4 && elementSize != 8)
+            {
+                emitError(location, "gpuShared's elements are numbers (number, float, int, ...), not '")
+                    << to_print(elementType) << "'";
+                return mlir::failure();
+            }
+
+            // the count: a constant, as the GPU's shared memory is laid out when the kernel is compiled
+            std::optional<int64_t> count;
+            mlir::Attribute countAttr;
+            if (auto constantOp = operands[0].getDefiningOp<mlir_ts::ConstantOp>())
+                countAttr = constantOp.getValue();
+            else if (auto literalType = dyn_cast<mlir_ts::LiteralType>(operands[0].getType()))
+                countAttr = literalType.getValue();
+            if (auto integerAttr = dyn_cast_or_null<mlir::IntegerAttr>(countAttr))
+                count = integerAttr.getValue().getSExtValue();
+            else if (auto floatAttr = dyn_cast_or_null<mlir::FloatAttr>(countAttr);
+                     floatAttr && floatAttr.getValueAsDouble() == (double)(int64_t)floatAttr.getValueAsDouble())
+                count = (int64_t)floatAttr.getValueAsDouble();
+            // 48 KB: a block's shared memory on NVIDIA's GPUs (without asking for more), and within AMD's and Intel's
+            if (!count || *count <= 0 || *count * elementSize > 48 * 1024)
+            {
+                emitError(location, usage) << ", of 48 KB at most";
+                return mlir::failure();
+            }
+
+            std::string place;
+            llvm::raw_string_ostream placeStream(place);
+            location.print(placeStream);
+            auto name = (llvm::Twine("__tslang_gpu_shared|") + llvm::utohexstr(llvm::xxh3_64bits(place)) + "|" +
+                         llvm::Twine(elementSize) + "|" + llvm::Twine(*count))
+                            .str();
+            auto callOp = builder.create<mlir_ts::CallOp>(location, stub(name, mlir_ts::ArrayType::get(elementType)),
+                                                          mlir::ValueRange{});
+            return V(callOp.getResult(0));
+        }
+
+        if (!operands.empty())
+        {
+            emitError(location) << functionName << "() takes no arguments";
+            return mlir::failure();
+        }
+
+        if (functionName == "gpuBarrier")
+        {
+            builder.create<mlir_ts::CallOp>(location, stub("__tslang_gpu_barrier", mlir::Type()), mlir::ValueRange{});
+            return mlir::success();
+        }
+
+        auto name = functionName == "gpuThreadIndex"  ? "__tslang_gpu_thread_index"
+                    : functionName == "gpuBlockIndex" ? "__tslang_gpu_block_index"
+                                                      : "__tslang_gpu_block_size";
+        auto callOp = builder.create<mlir_ts::CallOp>(location, stub(name, builder.getIntegerType(32, true)),
+                                                      mlir::ValueRange{});
+        return V(callOp.getResult(0));
+    }
+
+    // Math.min, Math.max and Math.hypot of two or three numbers (number, an integer, float), compiled as they are:
+    // the default library's take their arguments as an array, made on the heap for each call, which a GPU kernel
+    // cannot make (docs/gpu.md), and which is slow on the CPU too. Their results are JavaScript's: a NaN makes min
+    // and max NaN, -0 is below +0; hypot is +Infinity if any argument is infinite, else NaN for a NaN, and is scaled
+    // where squares would overflow or underflow. Floats are compared as floats (exactly: the result is one of
+    // them), so a float kernel stays in floats. Success with no value when the call is not one of these.
+    static const char *MATH_MIN_MAX_HELPERS_SOURCE =
+        "function __math_min2<TMathMin>(__a: number, __b: number): number {\n"
+        "    if (__a != __a) return __a;\n"
+        "    if (__b != __b) return __b;\n"
+        "    if (__a < __b) return __a;\n"
+        "    if (__b < __a) return __b;\n"
+        "    // equal: of 0 and -0, -0 (-0 + -0 is -0, and -(-a + -b) gives -0 if either is)\n"
+        "    if (__a == 0) return -(-__a + -__b);\n"
+        "    return __a;\n"
+        "}\n"
+        "function __math_max2<TMathMax>(__a: number, __b: number): number {\n"
+        "    if (__a != __a) return __a;\n"
+        "    if (__b != __b) return __b;\n"
+        "    if (__a > __b) return __a;\n"
+        "    if (__b > __a) return __b;\n"
+        "    if (__a == 0) return __a + __b;\n"
+        "    return __a;\n"
+        "}\n"
+        "function __math_min2f<TMathMinF>(__a: float, __b: float): float {\n"
+        "    if (__a != __a) return __a;\n"
+        "    if (__b != __b) return __b;\n"
+        "    if (__a < __b) return __a;\n"
+        "    if (__b < __a) return __b;\n"
+        "    if (__a == 0) return -(-__a + -__b);\n"
+        "    return __a;\n"
+        "}\n"
+        "function __math_max2f<TMathMaxF>(__a: float, __b: float): float {\n"
+        "    if (__a != __a) return __a;\n"
+        "    if (__b != __b) return __b;\n"
+        "    if (__a > __b) return __a;\n"
+        "    if (__b > __a) return __b;\n"
+        "    if (__a == 0) return __a + __b;\n"
+        "    return __a;\n"
+        "}\n"
+        "function __math_hypot3<TMathHypot>(__x: number, __y: number, __z: number): number {\n"
+        "    const __ax = __x < 0.0 ? -__x : __x;\n"
+        "    const __ay = __y < 0.0 ? -__y : __y;\n"
+        "    const __az = __z < 0.0 ? -__z : __z;\n"
+        "    const __inf = 1.0 / 0.0;\n"
+        "    if (__ax == __inf || __ay == __inf || __az == __inf) return __inf;\n"
+        "    if (__ax != __ax || __ay != __ay || __az != __az) return __ax + __ay + __az;\n"
+        "    let __m = __ax > __ay ? __ax : __ay;\n"
+        "    if (__az > __m) __m = __az;\n"
+        "    if (__m == 0.0) return 0.0;\n"
+        "    // squares that neither overflow nor lose all their digits: summed as they are\n"
+        "    if (__m < 1e150 && __m > 1e-150) return call_intrinsic<number>(\"llvm.sqrt\", __ax * __ax + __ay * __ay + __az * __az);\n"
+        "    const __p = __ax / __m;\n"
+        "    const __q = __ay / __m;\n"
+        "    const __r = __az / __m;\n"
+        "    return __m * call_intrinsic<number>(\"llvm.sqrt\", __p * __p + __q * __q + __r * __r);\n"
+        "}\n";
+
+    ValueOrLogicalResult MLIRGenImpl::mlirGenMathMinMaxHypot(mlir::Location location, CallExpression callExpression,
+                                                             StringRef name, const GenContext &genContext)
+    {
+        auto arguments = callExpression->arguments;
+        if (arguments.size() < 2 || arguments.size() > 3 ||
+            llvm::any_of(arguments, [](auto argument) { return argument == SyntaxKind::SpreadElement; }))
+        {
+            return mlir::success();
+        }
+
+        // numbers only: anything else goes to the library, which makes it a number as JavaScript does
+        auto allFloats = true;
+        for (auto argument : arguments)
+        {
+            auto type = evaluate(argument, genContext);
+            type = type ? mth.wideStorageType(mth.stripLiteralType(type)) : type;
+            if (!type || !(isa<mlir_ts::NumberType>(type) || isa<mlir::IntegerType>(type) || isa<mlir::FloatType>(type)))
+            {
+                return mlir::success();
+            }
+
+            auto floatType = dyn_cast<mlir::FloatType>(type);
+            allFloats = allFloats && floatType && floatType.getWidth() == 32;
+        }
+
+        SmallVector<mlir::Value, 4> values;
+        for (auto argument : arguments)
+        {
+            auto value = mlirGen(argument, genContext);
+            EXIT_IF_FAILED_OR_NO_VALUE(value)
+            values.push_back(V(value));
+        }
+
+        auto numberType = getNumberType();
+        auto call = [&](StringRef helper, ArrayRef<mlir::Value> operands) -> ValueOrLogicalResult {
+            auto funcRef = ensureSourceHelper(location, helper, MATH_MIN_MAX_HELPERS_SOURCE, genContext);
+            if (!funcRef)
+            {
+                return mlir::failure();
+            }
+
+            SmallVector<mlir::Value, 4> callOperands(operands.begin(), operands.end());
+            return mlirGenCallExpression(location, funcRef, {}, callOperands, genContext);
+        };
+
+        if (name == "hypot")
+        {
+            SmallVector<mlir::Value, 4> operands(values.begin(), values.end());
+            if (operands.size() == 2)
+            {
+                operands.push_back(builder.create<mlir_ts::ConstantOp>(location, numberType, builder.getF64FloatAttr(0.0)));
+            }
+
+            return call("math_hypot3", operands);
+        }
+
+        // min/max of three: of the first two, then of that and the third
+        auto helper = (name == "min" ? std::string("math_min2") : std::string("math_max2")) + (allFloats ? "f" : "");
+        auto result = call(helper, {values[0], values[1]});
+        EXIT_IF_FAILED_OR_NO_VALUE(result)
+        if (values.size() == 3)
+        {
+            result = call(helper, {V(result), values[2]});
+            EXIT_IF_FAILED_OR_NO_VALUE(result)
+        }
+
+        // a number, as JavaScript's is (a float min is exact as a float)
+        return allFloats ? cast(location, numberType, V(result), genContext) : result;
     }
 
     // `Atomics.<op>(array, index, ...)` on a plain array (see mlirGen(CallExpression)): one sequentially consistent
