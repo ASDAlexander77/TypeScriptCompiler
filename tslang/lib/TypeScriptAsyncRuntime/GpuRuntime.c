@@ -1053,12 +1053,28 @@ TSLANG_GPU_EXPORT void __tslang_gpu_batch_end(void)
 //
 // gpuArray(a) / gpuArray<T>(n) make one (tslang/gpu.cpp passes the table of the program's kernels, which says which
 // GPU), gpuLaunch takes it where the kernel has an array and passes the GPU's header with no copy, gpuRead and
-// gpuWrite copy between it and an array of the CPU's, gpuFree gives its memory back. The record is the runtime's
-// (malloc's, holding nothing of the collector's); gpuFree keeps the record, marked freed, so that a use after it
-// is told apart from a bad pointer and stops the program with a message.
+// gpuWrite copy between it and an array of the CPU's, gpuFree gives its memory back.
+//
+// What the program holds is a handle in the collector's memory (GC_malloc_atomic: the collector does not look
+// inside it), pointing at the runtime's record (malloc's). The record's `link` is the handle, registered with the
+// collector as a disappearing link: the collector clears it when it finds the program no longer holds the handle.
+// gpuArraySweep, at the next gpuArray, gives the GPU memory of those records back, and an allocation the GPU has
+// no room for runs the collector first and tries again: so a GpuArray the program forgot to gpuFree does not keep
+// its GPU memory until the program ends. gpuFree gives the GPU memory back at once and keeps the record, marked
+// freed, until the handle goes, so that a use after it is told apart from a bad pointer and stops the program
+// with a message. The collector's functions come from the program (tslang/gpu.cpp): this runtime is not linked
+// with the collector.
 typedef struct
 {
-    uint32_t magic;
+    void *(*alloc)(size_t);                          // GC_malloc_atomic
+    int (*link)(void **link, const void *object);    // GC_general_register_disappearing_link
+    void (*collect)(void);                           // GC_gcollect
+} GpuCollector;
+
+typedef struct GpuArray
+{
+    void *link;               // the program's handle; the collector clears it when the handle is gone
+    struct GpuArray *next;    // every record, for gpuArraySweep
     int freed;
     GpuDriver *driver;
     GpuPtr data;
@@ -1067,16 +1083,31 @@ typedef struct
     size_t elementSize;
 } GpuArray;
 
+typedef struct
+{
+    uint32_t magic;
+    GpuArray *array;
+} GpuArrayHandle;
+
 #define GPU_ARRAY_MAGIC 0x47505541u // "GPUA"
 
-static GpuArray *gpuArrayCheck(GpuArray *array, const char *what)
+static GpuArray *gpuArrays;
+// bytes of GPU memory the GpuArrays not freed hold, and how many of them were made since the collector last ran
+static size_t gpuArrayBytes;
+static size_t gpuArrayBytesSinceCollect;
+static size_t gpuArrayBytesAfterCollect;
+#define GPU_ARRAY_COLLECT_MIN ((size_t)256 << 20)
+
+static GpuArray *gpuArrayCheck(void *given, const char *what)
 {
-    if (!array || array->magic != GPU_ARRAY_MAGIC)
+    GpuArrayHandle *handle = (GpuArrayHandle *)given;
+    if (!handle || handle->magic != GPU_ARRAY_MAGIC)
     {
         fprintf(stderr, "tslang gpu: %s was given a GpuArray that gpuArray() did not make (%s)\n", what,
-                array ? "not one" : "null");
+                handle ? "not one" : "null");
         exit(1);
     }
+    GpuArray *array = handle->array;
     if (array->freed)
     {
         fprintf(stderr, "tslang gpu: %s was given a GpuArray after gpuFree()\n", what);
@@ -1087,9 +1118,93 @@ static GpuArray *gpuArrayCheck(GpuArray *array, const char *what)
     return array;
 }
 
-TSLANG_GPU_EXPORT void *__tslang_gpu_array_new(const TsGpuImage *images, int32_t imageCount, const TsArray *from,
-                                               int64_t length, int32_t elementSize)
+static void gpuArrayRelease(GpuArray *array)
 {
+    GpuDriver *driver = array->driver;
+    if (driver->makeCurrent)
+        GPU(driver, driver->makeCurrent(), "making the GPU current");
+    if (array->data)
+        driver->free(array->data);
+    if (array->header)
+        driver->free(array->header);
+    array->data = array->header = 0;
+    gpuArrayBytes -= (size_t)array->length * array->elementSize;
+}
+
+// the GPU memory of the GpuArrays the program no longer holds, given back; the number of bytes
+static size_t gpuArraySweep(void)
+{
+    size_t bytes = 0;
+    int waited = 0;
+    for (GpuArray **at = &gpuArrays; *at;)
+    {
+        GpuArray *array = *at;
+        if (*(void *volatile *)&array->link)
+        {
+            at = &array->next;
+            continue;
+        }
+        if (!array->freed)
+        {
+            // a launch still running may have been given it
+            if (!waited)
+            {
+                gpuWait();
+                waited = 1;
+            }
+            bytes += (size_t)array->length * array->elementSize;
+            gpuArrayRelease(array);
+        }
+        *at = array->next;
+        free(array);
+    }
+    if (bytes && gpuProfile())
+        fprintf(stderr, "tslang gpu: GpuArrays the program no longer holds: %.1f MB given back\n", bytes / 1e6);
+    return bytes;
+}
+
+// the collector run, and the GPU memory of the GpuArrays it finds gone given back; the number of bytes
+static size_t gpuArrayCollect(const GpuCollector *collector)
+{
+    collector->collect();
+    size_t bytes = gpuArraySweep();
+    gpuArrayBytesSinceCollect = 0;
+    gpuArrayBytesAfterCollect = gpuArrayBytes;
+    return bytes;
+}
+
+// device memory for a GpuArray; when the GPU has no room, the collector runs and the GpuArrays it finds gone give
+// theirs back first
+static void gpuArrayAlloc(GpuDriver *driver, const GpuCollector *collector, GpuPtr *memory, size_t bytes)
+{
+    GpuResult r = driver->alloc(memory, bytes);
+    if (r != 0 && collector)
+    {
+        if (gpuArrayCollect(collector) > 0)
+        {
+            if (driver->makeCurrent)
+                GPU(driver, driver->makeCurrent(), "making the GPU current");
+            r = driver->alloc(memory, bytes);
+        }
+    }
+    if (r != 0)
+        gpuFail(driver, "allocating device memory", r);
+}
+
+TSLANG_GPU_EXPORT void *__tslang_gpu_array_new(const TsGpuImage *images, int32_t imageCount, const TsArray *from,
+                                               int64_t length, int32_t elementSize, const GpuCollector *collector)
+{
+    // The collector runs on the CPU's allocations, and a GpuArray is a few bytes of them: so it is run here too,
+    // when the GpuArrays made since it last ran hold as much GPU memory as the ones before (or 256 MB). A GPU
+    // that runs out of memory would not always say so: Windows moves device memory out to the CPU's instead.
+    size_t wanted = (size_t)(from ? from->length : length) * (size_t)elementSize;
+    if (collector && gpuArrayBytesSinceCollect + wanted >=
+                         (gpuArrayBytesAfterCollect > GPU_ARRAY_COLLECT_MIN ? gpuArrayBytesAfterCollect
+                                                                            : GPU_ARRAY_COLLECT_MIN))
+        gpuArrayCollect(collector);
+    else
+        gpuArraySweep();
+
     void *module = NULL;
     GpuDriver *driver = gpuChoose(images, imageCount, &module);
     if (driver->makeCurrent)
@@ -1104,12 +1219,16 @@ TSLANG_GPU_EXPORT void *__tslang_gpu_array_new(const TsGpuImage *images, int32_t
     }
 
     GpuArray *array = (GpuArray *)calloc(1, sizeof(GpuArray));
-    if (!array)
+    GpuArrayHandle *handle =
+        (GpuArrayHandle *)(collector ? collector->alloc(sizeof(GpuArrayHandle)) : calloc(1, sizeof(GpuArrayHandle)));
+    if (!array || !handle)
     {
         fprintf(stderr, "tslang gpu: out of memory\n");
         exit(1);
     }
-    array->magic = GPU_ARRAY_MAGIC;
+    handle->magic = GPU_ARRAY_MAGIC;
+    handle->array = array;
+    array->link = handle;
     array->driver = driver;
     array->length = length;
     array->elementSize = (size_t)elementSize;
@@ -1119,7 +1238,9 @@ TSLANG_GPU_EXPORT void *__tslang_gpu_array_new(const TsGpuImage *images, int32_t
     size_t bytes = (size_t)length * (size_t)elementSize;
     if (length > 0)
     {
-        GPU(driver, driver->alloc(&array->data, bytes), "allocating device memory");
+        gpuArrayAlloc(driver, collector, &array->data, bytes);
+        gpuArrayBytes += bytes;
+        gpuArrayBytesSinceCollect += bytes;
         const void *source = from ? from->data : NULL;
         void *zeros = NULL;
         if (!source)
@@ -1137,20 +1258,31 @@ TSLANG_GPU_EXPORT void *__tslang_gpu_array_new(const TsGpuImage *images, int32_t
         device.data = (void *)(uintptr_t)array->data;
         device.length = device.capacity = length;
     }
-    GPU(driver, driver->alloc(&array->header, sizeof(TsArray)), "allocating device memory");
+    gpuArrayAlloc(driver, collector, &array->header, sizeof(TsArray));
     GPU(driver, driver->toDevice(array->header, &device, sizeof(TsArray)), "copying to the device");
     if (gpuProfile())
         fprintf(stderr, "tslang gpu: gpuArray of %lld: in %.3f ms (%.1f MB)\n", (long long)length, gpuNow() - start,
                 (from ? bytes : 0) / 1e6);
-    return array;
+
+    // kept until the program no longer holds the handle (with no collector, until the program ends)
+    if (collector)
+        collector->link(&array->link, handle);
+    array->next = gpuArrays;
+    gpuArrays = array;
+    return handle;
 }
 
-static void gpuArrayCopy(GpuArray *array, TsArray *host, int32_t elementSize, int toHost)
+TSLANG_GPU_EXPORT int64_t __tslang_gpu_array_length(void *handle)
+{
+    return gpuArrayCheck(handle, "GpuArray.length")->length;
+}
+
+static void gpuArrayCopy(void *handle, TsArray *host, int32_t elementSize, int toHost)
 {
     const char *what = toHost ? "gpuRead" : "gpuWrite";
     // the launches before it finish first: their results are what gpuRead reads, and what gpuWrite replaces
     gpuWait();
-    gpuArrayCheck(array, what);
+    GpuArray *array = gpuArrayCheck(handle, what);
     if (!host)
     {
         fprintf(stderr, "tslang gpu: %s was given no array\n", what);
@@ -1177,25 +1309,21 @@ static void gpuArrayCopy(GpuArray *array, TsArray *host, int32_t elementSize, in
                 gpuNow() - start, bytes / 1e6);
 }
 
-TSLANG_GPU_EXPORT void __tslang_gpu_array_read(GpuArray *array, TsArray *host, int32_t elementSize)
+TSLANG_GPU_EXPORT void __tslang_gpu_array_read(void *handle, TsArray *host, int32_t elementSize)
 {
-    gpuArrayCopy(array, host, elementSize, 1);
+    gpuArrayCopy(handle, host, elementSize, 1);
 }
 
-TSLANG_GPU_EXPORT void __tslang_gpu_array_write(GpuArray *array, TsArray *host, int32_t elementSize)
+TSLANG_GPU_EXPORT void __tslang_gpu_array_write(void *handle, TsArray *host, int32_t elementSize)
 {
-    gpuArrayCopy(array, host, elementSize, 0);
+    gpuArrayCopy(handle, host, elementSize, 0);
 }
 
-TSLANG_GPU_EXPORT void __tslang_gpu_array_free(GpuArray *array)
+TSLANG_GPU_EXPORT void __tslang_gpu_array_free(void *handle)
 {
     gpuWait();
-    gpuArrayCheck(array, "gpuFree");
-    GpuDriver *driver = array->driver;
-    if (array->data)
-        driver->free(array->data);
-    driver->free(array->header);
-    array->data = array->header = 0;
+    GpuArray *array = gpuArrayCheck(handle, "gpuFree");
+    gpuArrayRelease(array);
     array->freed = 1;
 }
 
@@ -1267,7 +1395,7 @@ TSLANG_GPU_EXPORT void __tslang_gpu_run(const TsGpuImage *images, int32_t imageC
         if (kinds[k] > 0 && (kinds[k] & GPU_ARRAY_DEVICE))
         {
             // a GpuArray: the GPU's own header, as it is (made on this GPU)
-            GpuArray *array = gpuArrayCheck((GpuArray *)(intptr_t)argv[k], kernelName);
+            GpuArray *array = gpuArrayCheck((void *)(intptr_t)argv[k], kernelName);
             if (array->driver != driver)
             {
                 fprintf(stderr, "tslang gpu: %s was given a GpuArray made on another GPU (%s, the kernel runs on %s)\n",

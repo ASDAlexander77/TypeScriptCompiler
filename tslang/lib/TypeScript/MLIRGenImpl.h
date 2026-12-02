@@ -14742,6 +14742,11 @@ class MLIRGenImpl
                                          NodeArray<TypeNode> typeArguments, SmallVector<mlir::Value, 4> &operands,
                                          const GenContext &genContext);
 
+    mlir_ts::FuncOp gpuArrayStub(mlir::Location location, StringRef what, mlir::Type elementType,
+                                 ArrayRef<mlir::Type> inputs, mlir::Type result);
+
+    mlir::Value mlirGenGpuArrayLength(mlir::Location location, mlir::Value gpuArray);
+
     ValueOrLogicalResult mlirGenGpuBlockBuiltin(mlir::Location location, StringRef functionName,
                                                 NodeArray<TypeNode> typeArguments, SmallVector<mlir::Value, 4> &operands,
                                                 const GenContext &genContext);

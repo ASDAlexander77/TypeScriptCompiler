@@ -424,7 +424,16 @@ namespace mlirgen
                         location, mlir_ts::RefType::get(elementType), objectValue);
                     return builder.create<mlir_ts::LoadOp>(location, elementType, valueRef);
                 })
-                .Case<mlir_ts::ObjectType>([&](auto objectType) { 
+                // `d.length` of a GpuArray (its elements are the GPU's, read by gpuRead or a kernel)
+                .Case<mlir_ts::GpuArrayType>([&](auto) -> mlir::Value {
+                    if (name != LENGTH_FIELD_NAME)
+                    {
+                        return mlir::Value();
+                    }
+
+                    return mlirGenGpuArrayLength(location, objectValue);
+                })
+                .Case<mlir_ts::ObjectType>([&](auto objectType) {
                     if (auto value = cl.Object(objectType))
                     {
                         return value;
@@ -2639,12 +2648,63 @@ namespace mlirgen
     //   gpuArray(a)       a GpuArray<T> holding a copy of a (a T[]), made on the GPU the program's kernels run on
     //   gpuArray<T>(n)    one of n zeros (T is number when not given)
     //   gpuRead(d, a)     the GPU's elements copied into a (of the same length)
+    //   gpuRead(d)        the same into a new array, which it gives back
     //   gpuWrite(d, a)    a's elements copied to the GPU
     //   gpuFree(d)        the GPU's memory given back; d is not to be used after
-    // gpuLaunch takes a GpuArray<T> where the kernel has a T[] (mlirGenGpuLaunch), with no copy either way. Each is
-    // a call of a declared stub named `__tslang_gpu_array_<what>|<element size>|<element type>` (a stub per element
-    // type, as each takes its own types), which tslang/gpu.cpp makes a call of the runtime's (GpuRuntime.c):
-    // gpuArray's with the table of the program's kernels, which says which GPU.
+    //   d.length          its number of elements (mlirGenGpuArrayLength)
+    // A GpuArray the program no longer holds has its GPU memory given back when the collector finds it gone
+    // (GpuRuntime.c), so gpuFree only says when. gpuLaunch takes a GpuArray<T> where the kernel has a T[]
+    // (mlirGenGpuLaunch), with no copy either way. Each is a call of a declared stub named
+    // `__tslang_gpu_array_<what>|<element size>|<element type>` (a stub per element type, as each takes its own
+    // types), which tslang/gpu.cpp makes a call of the runtime's: gpuArray's with the table of the program's kernels,
+    // which says which GPU.
+    mlir_ts::FuncOp MLIRGenImpl::gpuArrayStub(mlir::Location location, StringRef what, mlir::Type elementType,
+                                              ArrayRef<mlir::Type> inputs, mlir::Type result)
+    {
+        auto elementSize = 0u;
+        if (isa<mlir_ts::NumberType>(elementType))
+            elementSize = 8;
+        else if (auto floatType = dyn_cast<mlir::FloatType>(elementType))
+            elementSize = floatType.getWidth() / 8;
+        else if (auto integerType = dyn_cast<mlir::IntegerType>(elementType))
+            elementSize = integerType.getWidth() / 8;
+
+        std::string typeName;
+        llvm::raw_string_ostream typeStream(typeName);
+        elementType.print(typeStream);
+        auto name =
+            (llvm::Twine("__tslang_gpu_array_") + what + "|" + llvm::Twine(elementSize) + "|" + typeName).str();
+        auto funcOp = theModule.lookupSymbol<mlir_ts::FuncOp>(name);
+        if (!funcOp)
+        {
+            SmallVector<mlir::Type> results;
+            if (result)
+            {
+                results.push_back(result);
+            }
+
+            auto funcType = mlir_ts::FunctionType::get(builder.getContext(), inputs, results, false);
+            mlir::OpBuilder::InsertionGuard guard(builder);
+            builder.setInsertionPointToStart(theModule.getBody());
+            funcOp = mlir_ts::FuncOp::create(stripMetadata(location), name, funcType);
+            funcOp.setPrivate();
+            pushFunction(funcOp);
+        }
+
+        return funcOp;
+    }
+
+    // d.length of a GpuArray: the runtime's record has it (it is read there, not on the GPU)
+    mlir::Value MLIRGenImpl::mlirGenGpuArrayLength(mlir::Location location, mlir::Value gpuArray)
+    {
+        auto gpuArrayType = mlir::cast<mlir_ts::GpuArrayType>(gpuArray.getType());
+        auto callOp = builder.create<mlir_ts::CallOp>(
+            location,
+            gpuArrayStub(location, "length", gpuArrayType.getElementType(), {gpuArrayType}, builder.getIndexType()),
+            mlir::ValueRange{gpuArray});
+        return callOp.getResult(0);
+    }
+
     ValueOrLogicalResult MLIRGenImpl::mlirGenGpuArray(mlir::Location location, StringRef functionName,
                                                       NodeArray<TypeNode> typeArguments,
                                                       SmallVector<mlir::Value, 4> &operands,
@@ -2672,32 +2732,8 @@ namespace mlirgen
             return 0u;
         };
 
-        auto stub = [&](StringRef what, mlir::Type elementType, ArrayRef<mlir::Type> inputs,
-                        mlir::Type result) -> mlir_ts::FuncOp {
-            std::string typeName;
-            llvm::raw_string_ostream typeStream(typeName);
-            elementType.print(typeStream);
-            auto name = (llvm::Twine("__tslang_gpu_array_") + what + "|" + llvm::Twine(elementSizeOf(elementType)) +
-                         "|" + typeName)
-                            .str();
-            auto funcOp = theModule.lookupSymbol<mlir_ts::FuncOp>(name);
-            if (!funcOp)
-            {
-                SmallVector<mlir::Type> results;
-                if (result)
-                {
-                    results.push_back(result);
-                }
-
-                auto funcType = mlir_ts::FunctionType::get(builder.getContext(), inputs, results, false);
-                mlir::OpBuilder::InsertionGuard guard(builder);
-                builder.setInsertionPointToStart(theModule.getBody());
-                funcOp = mlir_ts::FuncOp::create(stripMetadata(location), name, funcType);
-                funcOp.setPrivate();
-                pushFunction(funcOp);
-            }
-
-            return funcOp;
+        auto stub = [&](StringRef what, mlir::Type elementType, ArrayRef<mlir::Type> inputs, mlir::Type result) {
+            return gpuArrayStub(location, what, elementType, inputs, result);
         };
 
         auto elementCheck = [&](mlir::Type elementType) {
@@ -2800,13 +2836,18 @@ namespace mlirgen
             return V(callOp.getResult(0));
         }
 
-        // gpuRead(d, a), gpuWrite(d, a), gpuFree(d)
+        // gpuRead(d, a), gpuRead(d), gpuWrite(d, a), gpuFree(d)
         auto isFree = functionName == "gpuFree";
-        auto argumentCount = isFree ? 1u : 2u;
+        auto readsNew = functionName == "gpuRead" && operands.size() == 1;
+        auto argumentCount = isFree || readsNew ? 1u : 2u;
         if (operands.size() != argumentCount || !typeArguments.empty())
         {
-            emitError(location) << functionName << (isFree ? "(gpuArray) takes the GpuArray to free"
-                                                           : "(gpuArray, array) takes a GpuArray and an array of its elements");
+            emitError(location) << functionName
+                                << (isFree                          ? "(gpuArray) takes the GpuArray to free"
+                                    : functionName == "gpuRead" ? "(gpuArray[, array]) takes a GpuArray, and the "
+                                                                    "array of its elements to read into"
+                                                                  : "(gpuArray, array) takes a GpuArray and an array "
+                                                                    "of its elements");
             return mlir::failure();
         }
 
@@ -2835,6 +2876,17 @@ namespace mlirgen
         }
 
         auto arrayType = mlir_ts::ArrayType::get(elementType);
+        if (readsNew)
+        {
+            // an array of d.length, which the read fills
+            auto length = mlirGenGpuArrayLength(location, operands[0]);
+            auto newArray = builder.create<mlir_ts::NewArrayOp>(location, arrayType, length);
+            builder.create<mlir_ts::CallOp>(
+                location, stub("read", elementType, {gpuArrayType, arrayType}, mlir::Type()),
+                mlir::ValueRange{operands[0], newArray});
+            return V(newArray);
+        }
+
         auto operandArrayType = dyn_cast<mlir_ts::ArrayType>(mth.stripLiteralType(operands[1].getType()));
         if (!operandArrayType || operandArrayType.getElementType() != elementType)
         {

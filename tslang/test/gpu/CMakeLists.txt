@@ -331,8 +331,8 @@ if (gpu_any_backend)
     add_test(NAME test-gpu-compile-array
              COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/array.ts" -o -)
     set_tests_properties(test-gpu-compile-array PROPERTIES
-                         PASS_REGULAR_EXPRESSION "call ptr @__tslang_gpu_array_new\\(ptr @\\.gpu\\.images.*call void @__tslang_gpu_array_free"
-                         FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}|LLVM ERROR|__tslang_gpu_array_from"
+                         PASS_REGULAR_EXPRESSION "call ptr @__tslang_gpu_array_new\\(ptr @\\.gpu\\.images[^\n]*@\\.gpu\\.collector\\).*call i64 @__tslang_gpu_array_length.*call void @__tslang_gpu_array_free"
+                         FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}|LLVM ERROR|@\"__tslang_gpu_array_"
                          TIMEOUT 120)
     set(gpu_array_environment "")
     if (TSLANG_GPU_LLD AND gpu_lld_result EQUAL 0)

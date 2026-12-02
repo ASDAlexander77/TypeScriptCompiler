@@ -1915,10 +1915,16 @@ static void passCollectorToBatches(llvm::Module &module)
 // gpuArray, gpuRead, gpuWrite and gpuFree (mlirGenGpuArray) call stubs named
 // `__tslang_gpu_array_<what>|<element size>|<element type>`, one per element type; each becomes a call of the
 // runtime's (GpuRuntime.c):
-//   from(array) and zeros(n)  __tslang_gpu_array_new(images, count, array or null, n, element size): the table of
-//                             the program's kernels says which GPU, so a program with none has no GpuArray either
+//   from(array) and zeros(n)  __tslang_gpu_array_new(images, count, array or null, n, element size, collector): the
+//                             table of the program's kernels says which GPU, so a program with none has no GpuArray
+//                             either; collector is the collector's functions the runtime keeps the GpuArray with
 //   read(d, array)            __tslang_gpu_array_read(d, array, element size), and write the same
 //   free(d)                   __tslang_gpu_array_free(d)
+//   length(d)                 __tslang_gpu_array_length(d)
+// The collector's functions (GC_malloc_atomic, GC_general_register_disappearing_link, GC_gcollect) are a constant
+// table `.gpu.collector`: the runtime is not linked with the collector (see passCollectorToBatches). The GpuArray
+// the program holds is the collector's, so the runtime learns when the program no longer holds one and gives its
+// GPU memory back (GpuRuntime.c). GpuArray is -mm=gc only, so the program has the collector.
 static llvm::Error lowerGpuArrayStubs(llvm::Module &module, llvm::Constant *images, llvm::Constant *imageCount)
 {
     auto &context = module.getContext();
@@ -1926,6 +1932,27 @@ static llvm::Error lowerGpuArrayStubs(llvm::Module &module, llvm::Constant *imag
     auto i64 = llvm::Type::getInt64Ty(context);
     auto ptr = llvm::PointerType::getUnqual(context);
     auto voidType = llvm::Type::getVoidTy(context);
+
+    llvm::GlobalVariable *collector = nullptr;
+    auto collectorTable = [&]() -> llvm::Constant * {
+        if (collector)
+        {
+            return collector;
+        }
+
+        auto sizeType = module.getDataLayout().getIntPtrType(context);
+        auto alloc = module.getOrInsertFunction("GC_malloc_atomic", llvm::FunctionType::get(ptr, {sizeType}, false));
+        auto link = module.getOrInsertFunction("GC_general_register_disappearing_link",
+                                               llvm::FunctionType::get(i32, {ptr, ptr}, false));
+        auto collect = module.getOrInsertFunction("GC_gcollect", llvm::FunctionType::get(voidType, {}, false));
+        auto tableType = llvm::ArrayType::get(ptr, 3);
+        auto table = llvm::ConstantArray::get(
+            tableType, {llvm::cast<llvm::Constant>(alloc.getCallee()), llvm::cast<llvm::Constant>(link.getCallee()),
+                        llvm::cast<llvm::Constant>(collect.getCallee())});
+        collector = new llvm::GlobalVariable(module, tableType, true, llvm::GlobalValue::PrivateLinkage, table,
+                                             ".gpu.collector");
+        return collector;
+    };
 
     std::vector<llvm::Function *> arrayStubs;
     for (auto &function : module)
@@ -1956,7 +1983,10 @@ static llvm::Error lowerGpuArrayStubs(llvm::Module &module, llvm::Constant *imag
         llvm::FunctionCallee runtime;
         if (made)
             runtime = module.getOrInsertFunction("__tslang_gpu_array_new",
-                                                 llvm::FunctionType::get(ptr, {ptr, i32, ptr, i64, i32}, false));
+                                                 llvm::FunctionType::get(ptr, {ptr, i32, ptr, i64, i32, ptr}, false));
+        else if (what == "length")
+            runtime = module.getOrInsertFunction("__tslang_gpu_array_length",
+                                                 llvm::FunctionType::get(i64, {ptr}, false));
         else if (what == "read" || what == "write")
             runtime = module.getOrInsertFunction(("__tslang_gpu_array_" + what).str(),
                                                  llvm::FunctionType::get(voidType, {ptr, ptr, i32}, false));
@@ -1984,11 +2014,12 @@ static llvm::Error lowerGpuArrayStubs(llvm::Module &module, llvm::Constant *imag
             auto size = llvm::ConstantInt::get(i32, elementSize);
             llvm::SmallVector<llvm::Value *> args;
             if (what == "from")
-                args = {images, imageCount, call->getArgOperand(0), llvm::ConstantInt::get(i64, 0), size};
+                args = {images, imageCount, call->getArgOperand(0), llvm::ConstantInt::get(i64, 0), size,
+                        collectorTable()};
             else if (what == "zeros")
                 args = {images, imageCount, llvm::ConstantPointerNull::get(ptr),
-                        builder.CreateSExtOrTrunc(call->getArgOperand(0), i64), size};
-            else if (what == "free")
+                        builder.CreateSExtOrTrunc(call->getArgOperand(0), i64), size, collectorTable()};
+            else if (what == "free" || what == "length")
                 args = {call->getArgOperand(0)};
             else
                 args = {call->getArgOperand(0), call->getArgOperand(1), size};
@@ -1997,7 +2028,11 @@ static llvm::Error lowerGpuArrayStubs(llvm::Module &module, llvm::Constant *imag
             replacement->setDebugLoc(call->getDebugLoc());
             if (!call->getType()->isVoidTy())
             {
-                call->replaceAllUsesWith(replacement);
+                llvm::Value *result = replacement;
+                // the length is the call's index type
+                if (result->getType() != call->getType() && call->getType()->isIntegerTy())
+                    result = builder.CreateSExtOrTrunc(result, call->getType());
+                call->replaceAllUsesWith(result);
             }
 
             call->eraseFromParent();
