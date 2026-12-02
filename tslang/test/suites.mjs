@@ -40,6 +40,9 @@ export const makeSuites = (defaultLibRepo) => ({
         dir: path.join(repo, "tslang/test/tester/tests"),
         files: testerFiles,
         compileArgs: ["--no-default-lib"],
+        // a test that ctest does not run under own says so on its first line, as the default library's do
+        marker: (source, leg) =>
+            source.split(/\r?\n/, 1)[0].startsWith("// not own") && leg.mm === "own" ? "marked '// not own'" : null,
         passed: (run) => run.code === 0 && (run.stdout + run.stderr).includes("done.") ? null
             : run.code !== 0 ? `exit code ${run.code}` : "no 'done.' msg.",
     },
