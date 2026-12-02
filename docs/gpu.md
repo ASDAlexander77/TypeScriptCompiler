@@ -353,16 +353,23 @@ gpuFree(vel);
 - `gpuLaunch`, a grid, `gpuReduce` and an `@gpu` call take a `GpuArray<T>` where the kernel has a `T[]`; a
   launch can mix them with ordinary arrays, which are copied as before (inside `gpuBatch` too).
 - `gpuRead(d, a)` copies the GPU's elements into `a`, `gpuWrite(d, a)` copies `a`'s to the GPU; `a` is a `T[]`
-  of the same length.
-- `gpuFree(d)` gives the GPU's memory back. A `GpuArray` is not collected: one the program stops using without
-  `gpuFree` holds its memory until the program ends. Using one after `gpuFree` stops the program, saying so.
+  of the same length. `gpuRead(d)` copies them into a new `T[]`, which it gives back. `d.length` is the number of
+  elements.
+- `gpuFree(d)` gives the GPU's memory back at once. A `GpuArray` the program no longer holds is collected as
+  well: the collector finds it gone, and the next `gpuArray` gives its GPU memory back. The collector runs then
+  too when the `GpuArray`s made since it last ran hold as much GPU memory as the ones before them (256 MB at
+  least), and when the GPU has no room for a new one, so a loop that makes one each time round without `gpuFree`
+  does not run out (`tslang/test/gpu/gpu_array_collect.ts`: 64 of 256 MB, on a 16 GB GPU). `gpuFree` is still the
+  way to give memory back at a moment of the program's choosing. Using one after `gpuFree` stops the program,
+  saying so.
 - The CPU cannot read a `GpuArray`'s elements (`d[0]` is an error): `gpuRead` them. So the CPU never sees an old
   copy, which is the one thing to watch for inside `gpuBatch`.
 - `GpuArray<number>` is a type like any other: a variable, a class's field, a parameter, a closure's capture.
 - It is made on the GPU the program's kernels run on (the first launch's choice, made now if no launch came
   first), so a program that launches no kernel cannot make one. It needs `-mm=gc`, like `gpuLaunch`.
-- With `TSLANG_GPU_PROFILE=1`, `gpuArray`, `gpuRead` and `gpuWrite` print what they copied, and a launch with
-  `GpuArray`s only shows `in 0.0 MB` and `out 0.0 MB`.
+- With `TSLANG_GPU_PROFILE=1`, `gpuArray`, `gpuRead` and `gpuWrite` print what they copied, a launch with
+  `GpuArray`s only shows `in 0.0 MB` and `out 0.0 MB`, and the GPU memory of collected ones is said when it is
+  given back.
 
 ## Launches that do not wait
 
@@ -422,7 +429,7 @@ far as their compiled code goes (the AMD code object's kernel table, the SPIR-V 
 been run on its GPU yet. The test suite compiles a kernel for every GPU there is a backend for, and checks the
 errors (`tslang/test/gpu`). Running ones, which need a GPU: `tslang/test/gpu/gpu_add_arrays.ts`,
 `gpu_saxpy_table.ts`, `gpu_add_ints.ts`, `gpu_math.ts`, `gpu_copy_back.ts`, `gpu_batch.ts`, `gpu_float.ts`,
-`gpu_atomics.ts`, `gpu_reduce.ts`, `gpu_batch_temporaries.ts`, `gpu_math_library.ts`, `gpu_shared.ts`, `gpu_grid.ts`, `gpu_call.ts`, `gpu_min_max.ts`, `gpu_array.ts`, `gpu_async.ts`.
+`gpu_atomics.ts`, `gpu_reduce.ts`, `gpu_batch_temporaries.ts`, `gpu_math_library.ts`, `gpu_shared.ts`, `gpu_grid.ts`, `gpu_call.ts`, `gpu_min_max.ts`, `gpu_array.ts`, `gpu_array_collect.ts`, `gpu_async.ts`.
 
 ## Not yet
 
