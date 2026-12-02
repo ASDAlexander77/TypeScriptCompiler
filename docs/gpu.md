@@ -284,7 +284,8 @@ The GPU runs a block's threads in warps, groups whose lanes run each step togeth
 values directly, without shared memory or a barrier: a warp's sum, a vote, a prefix sum.
 
 - `gpuWarpSize()`: the warp's lanes. 32 on NVIDIA's GPUs and on AMD's from gfx10 on (RDNA; 64 on the ones before,
-  as gfx906); on Intel's the driver picks 8, 16 or 32 for each kernel. Use it rather than a number.
+  as gfx906); 16 on Intel's (each kernel's subgroup is pinned at 16, which every Intel GPU has, so
+  that all of a program's kernels have the same). Use it rather than a number.
 - `gpuLaneIndex()`: the thread's lane, 0 to `gpuWarpSize() - 1`. In a block of one dimension the warps are the
   block's threads in order: lane `gpuThreadIndex() % gpuWarpSize()`.
 - `gpuShuffle(v, lane)`: `v` of the warp's lane `lane` (modulo the warp's size). `gpuShuffleDown(v, d)`: of the lane
@@ -575,9 +576,10 @@ Arithmetic on `number`s brings 64-bit floats back: `Math.sqrt(v) + 1` is a `numb
 ## What has been run
 
 The NVIDIA path runs on an RTX 5080, as executables and under the JIT, on Windows and on Linux (Ubuntu under WSL2,
-whose CUDA driver is the Windows one's: the running tests below pass there too). The AMD and Intel ones are checked as
-far as their compiled code goes (the AMD code object's kernel table, the SPIR-V by `spirv-val`): neither has
-been run on its GPU yet. The test suite compiles a kernel for every GPU there is a backend for, and checks the
+whose CUDA driver is the Windows one's: the running tests below pass there too). The Intel path runs on a Core Ultra
+9 285K's integrated GPU (Intel Graphics, Level Zero on Windows): the running tests below and `tslang/test/gpu/faults` pass there,
+as executables and under the JIT. The AMD one is checked as far as its compiled code goes (the code object's kernel
+table): it has not been run on an AMD GPU yet. The test suite compiles a kernel for every GPU there is a backend for, and checks the
 errors (`tslang/test/gpu`). Running ones, which need a GPU: `tslang/test/gpu/gpu_add_arrays.ts`,
 `gpu_saxpy_table.ts`, `gpu_add_ints.ts`, `gpu_math.ts`, `gpu_copy_back.ts`, `gpu_batch.ts`, `gpu_float.ts`,
 `gpu_atomics.ts`, `gpu_reduce.ts`, `gpu_batch_temporaries.ts`, `gpu_math_library.ts`, `gpu_shared.ts`, `gpu_grid.ts`, `gpu_call.ts`, `gpu_min_max.ts`, `gpu_array.ts`, `gpu_array_collect.ts`, `gpu_async.ts`, `gpu_barrier_guard.ts`, `gpu_blocks.ts`, `gpu_typed_arrays.ts`, `gpu_warp.ts`, `gpu_scan.ts`, `gpu_structs.ts`, `gpu_batch_views.ts`,
