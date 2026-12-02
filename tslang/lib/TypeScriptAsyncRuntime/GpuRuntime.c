@@ -913,9 +913,11 @@ typedef struct
 {
     const void *vtable;
     int64_t bytes;
-    const uint32_t *pointers;
+    const uint32_t *pointers; // a field's offset; for an array (`verts: number[]`), its element's size in the top 16 bits
     int64_t pointerCount;
 } GpuVtable;
+#define GPU_FIELD_OFFSET(entry) ((entry) & 0xffffu)
+#define GPU_FIELD_ARRAY(entry) ((entry) >> 16)
 static const GpuVtable *gpuVtablesNext;
 static int32_t gpuVtablesNextCount;
 
@@ -1700,7 +1702,36 @@ typedef struct
     size_t bytes;  // of its fields the launch uses (a subclass's object listed as its base's has more)
     size_t offset; // in the block
     const GpuVtable *cls; // its class, whose pointer fields are followed (NULL: none)
+    size_t elementSize;   // an array a field holds (`host` its header): its element's size; 0 for an object
 } GpuObject;
+
+// An array a field of an object holds (`verts: number[]`) goes to the GPU with the objects, in their block: its
+// header (the GPU's, pointing at the elements after it) and its elements, GPU_FIELD_ARRAY_HEADER bytes in. The
+// field points at that header there, and after the kernel the elements come back into the array (the kernel does
+// not change its length). An array that is also an argument of the launch is that one copy too.
+#define GPU_FIELD_ARRAY_HEADER 32
+
+static void gpuFieldArrayIn(char *copy, GpuPtr device, TsArray *host, size_t elementSize)
+{
+    TsArray header = {(void *)(uintptr_t)(device + GPU_FIELD_ARRAY_HEADER), host->length, host->length};
+    memcpy(copy, &header, sizeof(header));
+    if (host->length > 0)
+        memcpy(copy + GPU_FIELD_ARRAY_HEADER, host->data, (size_t)host->length * elementSize);
+}
+
+static void gpuFieldArrayOut(const char *copy, TsArray *host, size_t bytes, size_t elementSize)
+{
+    int64_t length = (int64_t)((bytes - GPU_FIELD_ARRAY_HEADER) / elementSize);
+    if (host->length != length)
+    {
+        fprintf(stderr, "tslang gpu: an array a field of an object holds was resized by the CPU while the GPU had it "
+                        "(length %lld, now %lld): inside gpuBatch, leave the objects given to gpuLaunch to the GPU\n",
+                (long long)length, (long long)host->length);
+        exit(1);
+    }
+    if (length > 0)
+        memcpy(host->data, copy + GPU_FIELD_ARRAY_HEADER, (size_t)length * elementSize);
+}
 
 typedef struct
 {
@@ -1739,7 +1770,7 @@ static void gpuLinksToDevice(char *copy, const GpuVtable *cls, GpuDeviceOf devic
 {
     for (int64_t i = 0; cls && i < cls->pointerCount; i++)
     {
-        char **field = (char **)(copy + cls->pointers[i]);
+        char **field = (char **)(copy + GPU_FIELD_OFFSET(cls->pointers[i]));
         GpuPtr device = *field ? deviceOf(*field, context) : 0;
         if (device)
             memcpy(field, &device, sizeof(device));
@@ -1750,12 +1781,13 @@ static void gpuLinksToHost(char *copy, const char *host, const GpuVtable *cls, G
 {
     for (int64_t i = 0; cls && i < cls->pointerCount; i++)
     {
+        size_t offset = GPU_FIELD_OFFSET(cls->pointers[i]);
         GpuPtr device;
-        memcpy(&device, copy + cls->pointers[i], sizeof(device));
+        memcpy(&device, copy + offset, sizeof(device));
         char *object = device ? hostOf(device, context) : NULL;
         if (device && !object)
-            memcpy(&object, host + cls->pointers[i], sizeof(object));
-        memcpy(copy + cls->pointers[i], &object, sizeof(object));
+            memcpy(&object, host + offset, sizeof(object));
+        memcpy(copy + offset, &object, sizeof(object));
     }
 }
 
@@ -1775,6 +1807,7 @@ typedef struct
     GpuPtr device; // its copy
     int block;     // in gpuKeptBlocks
     const GpuVtable *cls;
+    size_t elementSize; // an array a field holds (GpuObject's)
 } GpuKeptObject;
 
 typedef struct
@@ -1868,7 +1901,16 @@ static GpuPtr gpuKeptDeviceOf(char *host, void *context)
     if (low < keep->count && keep->objects[low].host == host && keep->objects[low].offset != (size_t)-1)
         return keep->block + keep->objects[low].offset;
     GpuKeptObject *kept = gpuKeptFind(host);
-    return kept ? kept->device : 0;
+    if (kept)
+        return kept->device;
+    // an array a field holds that the batch keeps as an argument (gpuResident): that copy, which may be written
+    for (int i = 0; i < gpuResidentCount; i++)
+        if (gpuResident[i].host == (TsArray *)host)
+        {
+            gpuResident[i].written = 1;
+            return gpuResident[i].header;
+        }
+    return 0;
 }
 
 // the objects (sorted, each once) the batch keeps: those it has not yet go to the GPU in one block
@@ -1921,14 +1963,21 @@ static void gpuKeepObjects(GpuDriver *driver, GpuObject *objects, size_t count, 
     {
         if (objects[i].offset == (size_t)-1)
             continue;
-        memcpy(staging + objects[i].offset, objects[i].host, objects[i].bytes);
-        gpuLinksToDevice(staging + objects[i].offset, objects[i].cls, gpuKeptDeviceOf, &keep);
+        if (objects[i].elementSize)
+            gpuFieldArrayIn(staging + objects[i].offset, block->block + objects[i].offset,
+                            (TsArray *)objects[i].host, objects[i].elementSize);
+        else
+        {
+            memcpy(staging + objects[i].offset, objects[i].host, objects[i].bytes);
+            gpuLinksToDevice(staging + objects[i].offset, objects[i].cls, gpuKeptDeviceOf, &keep);
+        }
         GpuKeptObject *kept = &gpuKept[added++];
         kept->host = objects[i].host;
         kept->bytes = objects[i].bytes;
         kept->device = block->block + objects[i].offset;
         kept->block = gpuKeptBlockCount;
         kept->cls = objects[i].cls;
+        kept->elementSize = objects[i].elementSize;
     }
     GPU(driver, driver->toDevice(block->block, staging, total), "copying to the device");
     free(staging);
@@ -2057,6 +2106,11 @@ static size_t gpuKeptObjectsRelease(int *objectCount)
             if (gpuKept[i].block == b)
             {
                 char *copy = staging + (gpuKept[i].device - block->block);
+                if (gpuKept[i].elementSize)
+                {
+                    gpuFieldArrayOut(copy, (TsArray *)gpuKept[i].host, gpuKept[i].bytes, gpuKept[i].elementSize);
+                    continue;
+                }
                 gpuLinksToHost(copy, gpuKept[i].host, gpuKept[i].cls, gpuKeptHostOf, byDevice);
                 memcpy(gpuKept[i].host, copy, gpuKept[i].bytes);
             }
@@ -2134,6 +2188,7 @@ static void gpuObjectsIn(GpuDriver *driver, GpuObjects *set, int32_t argc, const
             const GpuVtable *cls = bytes >= sizeof(void *) ? gpuVtableOf(vtables, vtableCount, object) : NULL;
             objects[found].host = object;
             objects[found].cls = cls;
+            objects[found].elementSize = 0;
             objects[found++].bytes = cls && (size_t)cls->bytes > bytes ? (size_t)cls->bytes : bytes;
             continue;
         }
@@ -2146,6 +2201,7 @@ static void gpuObjectsIn(GpuDriver *driver, GpuObjects *set, int32_t argc, const
             const GpuVtable *cls = bytes >= sizeof(void *) ? gpuVtableOf(vtables, vtableCount, object) : NULL;
             objects[found].host = object;
             objects[found].cls = cls;
+            objects[found].elementSize = 0;
             objects[found++].bytes = cls && (size_t)cls->bytes > bytes ? (size_t)cls->bytes : bytes;
         }
     }
@@ -2191,10 +2247,20 @@ static void gpuObjectsIn(GpuDriver *driver, GpuObjects *set, int32_t argc, const
             for (int64_t f = 0; cls && f < cls->pointerCount; f++)
             {
                 char *linked;
-                memcpy(&linked, objects[i].host + cls->pointers[f], sizeof(linked));
-                const GpuVtable *linkedClass = gpuVtableOf(vtables, vtableCount, linked);
-                if (!linkedClass || (gpuBatchDepth > 0 && gpuKeptFind(linked)))
+                memcpy(&linked, objects[i].host + GPU_FIELD_OFFSET(cls->pointers[f]), sizeof(linked));
+                size_t elementSize = GPU_FIELD_ARRAY(cls->pointers[f]);
+                const GpuVtable *linkedClass = elementSize ? NULL : gpuVtableOf(vtables, vtableCount, linked);
+                if ((elementSize ? !linked : !linkedClass) || (gpuBatchDepth > 0 && gpuKeptFind(linked)))
                     continue;
+                // an array the batch keeps as an argument already: that copy (gpuKeptDeviceOf)
+                if (elementSize && gpuBatchDepth > 0)
+                {
+                    int resident = 0;
+                    for (int r = 0; r < gpuResidentCount && !resident; r++)
+                        resident = gpuResident[r].host == (TsArray *)linked;
+                    if (resident)
+                        continue;
+                }
                 size_t slot = GPU_SEEN_SLOT(linked);
                 while (seen[slot] && seen[slot] != linked)
                     slot = (slot + 1) & (seenCapacity - 1);
@@ -2208,7 +2274,10 @@ static void gpuObjectsIn(GpuDriver *driver, GpuObjects *set, int32_t argc, const
                 }
                 objects[unique].host = linked;
                 objects[unique].cls = linkedClass;
-                objects[unique++].bytes = (size_t)linkedClass->bytes;
+                objects[unique].elementSize = elementSize;
+                objects[unique++].bytes =
+                    elementSize ? GPU_FIELD_ARRAY_HEADER + (size_t)((TsArray *)linked)->length * elementSize
+                                : (size_t)linkedClass->bytes;
                 // grown past half: again, twice as big
                 if (unique * 2 > seenCapacity)
                 {
@@ -2260,6 +2329,12 @@ static void gpuObjectsIn(GpuDriver *driver, GpuObjects *set, int32_t argc, const
     GPU(driver, driver->alloc(&set->block, total), "allocating device memory");
     for (size_t i = 0; i < unique; i++)
     {
+        if (objects[i].elementSize)
+        {
+            gpuFieldArrayIn(set->staging + objects[i].offset, set->block + objects[i].offset,
+                            (TsArray *)objects[i].host, objects[i].elementSize);
+            continue;
+        }
         memcpy(set->staging + objects[i].offset, objects[i].host, objects[i].bytes);
         gpuLinksToDevice(set->staging + objects[i].offset, objects[i].cls, gpuLaunchDeviceOf, set);
     }
@@ -2322,6 +2397,28 @@ static char *gpuLaunchHostOf(GpuPtr device, void *context)
     return low < set->count && set->objects[low].offset == offset ? set->objects[low].host : NULL;
 }
 
+// the copy of an array a field of the launch's objects holds (0: none holds it)
+static GpuPtr gpuFieldArrayOnDevice(const GpuObjects *set, char *host)
+{
+    if (set->kept)
+    {
+        GpuKeptObject *kept = gpuKeptFind(host);
+        return kept && kept->elementSize ? kept->device : 0;
+    }
+    size_t low = 0, high = set->count;
+    while (low < high)
+    {
+        size_t middle = (low + high) / 2;
+        if (set->objects[middle].host < host)
+            low = middle + 1;
+        else
+            high = middle;
+    }
+    return low < set->count && set->objects[low].host == host && set->objects[low].elementSize
+               ? set->block + set->objects[low].offset
+               : 0;
+}
+
 // the fields back into the objects, after the kernel ran
 static void gpuObjectsOut(GpuDriver *driver, GpuObjects *set, size_t *bytesOut)
 {
@@ -2331,6 +2428,12 @@ static void gpuObjectsOut(GpuDriver *driver, GpuObjects *set, size_t *bytesOut)
         for (size_t i = 0; i < set->count; i++)
         {
             char *copy = set->staging + set->objects[i].offset;
+            if (set->objects[i].elementSize)
+            {
+                gpuFieldArrayOut(copy, (TsArray *)set->objects[i].host, set->objects[i].bytes,
+                                 set->objects[i].elementSize);
+                continue;
+            }
             gpuLinksToHost(copy, set->objects[i].host, set->objects[i].cls, gpuLaunchHostOf, set);
             memcpy(set->objects[i].host, copy, set->objects[i].bytes);
         }
@@ -2468,6 +2571,13 @@ TSLANG_GPU_EXPORT void __tslang_gpu_run(const TsGpuImage *images, int32_t imageC
             GPU(driver, driver->alloc(&headers[k], sizeof(TsArray)), "allocating device memory");
             GPU(driver, driver->toDevice(headers[k], &device, sizeof(TsArray)), "copying to the device");
             slots[k] = (int64_t)headers[k];
+        }
+        else if (kinds[k] > 0 && hasObjects && argv[k] && !(kinds[k] & GPU_ARRAY_VIEW) &&
+                 gpuFieldArrayOnDevice(&objects, (char *)(intptr_t)argv[k]))
+        {
+            // an array a field of the launch's objects holds as well: that copy, which comes back with them
+            slots[k] = (int64_t)gpuFieldArrayOnDevice(&objects, (char *)(intptr_t)argv[k]);
+            resident[k] = 1;
         }
         else if (kinds[k] > 0 && (kinds[k] & GPU_ARRAY_DEVICE))
         {

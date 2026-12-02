@@ -2533,6 +2533,9 @@ namespace mlirgen
         auto byteSize = [&](mlir::Type type) -> int { return gpuElementSize(type); };
 
         std::string kinds;
+        // the array fields of the objects' classes (gpuObjectSize), after the kinds in the stub's name
+        std::string classArrayFields;
+        auto hasObjectArguments = false;
         // the kernel itself first: it keeps the kernel in the module (under the JIT a program's functions are
         // private, and one inlined into its callers would otherwise be dropped), and it is how gpu.cpp finds it
         SmallVector<mlir::Value> callOperands{operands[0]};
@@ -2614,11 +2617,12 @@ namespace mlirgen
                 objectType = gpuFieldClass(arrayType.getElementType());
             if (objectType)
             {
-                auto size = gpuObjectSize(objectType);
+                auto size = gpuObjectSize(objectType, nullptr, &classArrayFields);
+                hasObjectArguments = true;
                 if (!size)
                 {
-                    emitError(location, "a class object given to a @kernel has fields of numbers, booleans, or tuples "
-                                        "and object types of them: ")
+                    emitError(location, "a class object given to a @kernel has fields of numbers, booleans, tuples "
+                                        "and object types of them, arrays of those, or other such objects: ")
                         << to_print(objectType) << " has another";
                     return mlir::failure();
                 }
@@ -2670,7 +2674,22 @@ namespace mlirgen
         auto stubPrefix = reduce ? std::string("__tslang_gpu_reduce|")
                           : dimensions == 1 ? std::string("__tslang_gpu_launch|")
                                             : "__tslang_gpu_launch" + std::to_string(dimensions) + "|";
-        auto stubName = (llvm::Twine(stubPrefix) + kernelName + "|" + kinds).str();
+        if (hasObjectArguments)
+        {
+            // every class's, as an object of a subclass may be where its base class is (a Derived in a Base[]), with
+            // arrays of its own: each class once
+            for (auto &classInfo : moduleClasses)
+                if (classInfo && classInfo->classType)
+                    gpuObjectSize(classInfo->classType, nullptr, &classArrayFields);
+            SmallVector<StringRef> classParts;
+            StringRef(classArrayFields).split(classParts, ';', -1, false);
+            std::set<std::string> uniqueParts(classParts.begin(), classParts.end());
+            classArrayFields.clear();
+            for (auto &part : uniqueParts)
+                classArrayFields += ";" + part;
+        }
+
+        auto stubName = (llvm::Twine(stubPrefix) + kernelName + "|" + kinds + classArrayFields).str();
         auto stubOp = theModule.lookupSymbol<mlir_ts::FuncOp>(stubName);
         if (!stubOp)
         {
@@ -3571,48 +3590,73 @@ namespace mlirgen
 
     // The bytes of a class object's fields as LLVM lays them out (LowerToLLVM's ClassStorageType: its vtable's pointer
     // first, a base class's fields as a struct of their own): 0 when one is not a number, a boolean, a tuple or
-    // object type of them, or another class's object whose fields are such (a pointer the runtime follows: the
-    // objects it reaches go to the GPU too); a string or an array is the CPU's pointer
-    int MLIRGenImpl::gpuObjectSize(mlir::Type type, int *alignment)
+    // object type of them, an array of those, or another class's object whose fields are such (a pointer the runtime
+    // follows: the objects it reaches go to the GPU too); a string is the CPU's pointer.
+    //
+    // An array field (`verts: number[]`) is a pointer to its header, which the runtime copies to the GPU with the
+    // object, its elements too: `arrayFields` gets each class's (by its LLVM name) as `;<class>=<offset>:<element
+    // size>/...`, which the launch's stub carries to tslang/gpu.cpp (its class table, `.gpu.pointers`).
+    int MLIRGenImpl::gpuObjectSize(mlir::Type type, int *alignment, std::string *arrayFields)
     {
         SmallVector<mlir::Type> checking;
-        return gpuObjectSize(type, alignment, checking);
+        return gpuObjectSize(type, alignment, checking, arrayFields, nullptr);
     }
 
-    int MLIRGenImpl::gpuObjectSize(mlir::Type type, int *alignment, SmallVector<mlir::Type> &checking)
+    // (`own`: a base class's fields, whose arrays are the subclass's, at their offsets in the base)
+    int MLIRGenImpl::gpuObjectSize(mlir::Type type, int *alignment, SmallVector<mlir::Type> &checking,
+                                   std::string *arrayFields, SmallVector<std::pair<int, int>> *own)
     {
-        // a class being checked (a field of its own class, `next: Node`): its fields are seen to already
-        if (llvm::is_contained(checking, type))
-            return 8;
-        checking.push_back(type);
         if (auto classType = dyn_cast<mlir_ts::ClassType>(type))
+        {
+            // a class being checked (a field of its own class, `next: Node`), or checked: its fields are seen to
+            // already
+            if (llvm::is_contained(checking, type))
+                return 8;
+            checking.push_back(type);
             type = classType.getStorageType();
+        }
         auto storageType = dyn_cast<mlir_ts::ClassStorageType>(type);
         if (!storageType)
             return 0;
 
         int size = 0;
         int align = 1;
+        SmallVector<std::pair<int, int>> mine;
+        auto arrays = own ? own : &mine;
         auto vtableId = MLIRHelper::TupleFieldName(VTABLE_NAME, builder.getContext());
         for (auto field : storageType.getFields())
         {
             int fieldAlign = 0;
             int fieldSize = 0;
+            // arrays in the field, at their offsets in it
+            SmallVector<std::pair<int, int>> fieldArrays;
             if (isa<mlir_ts::OpaqueType>(field.type) && field.id == vtableId)
                 fieldSize = fieldAlign = 8;
             else if (isa<mlir_ts::ClassStorageType>(field.type))
-                fieldSize = gpuObjectSize(field.type, &fieldAlign, checking);
+                fieldSize = gpuObjectSize(field.type, &fieldAlign, checking, arrayFields, &fieldArrays);
             else if (auto fieldClass = gpuFieldClass(field.type))
             {
                 // another object: a pointer, its class's fields as these
-                fieldSize = gpuObjectSize(fieldClass, nullptr, checking) ? 8 : 0;
+                fieldSize = gpuObjectSize(fieldClass, nullptr, checking, arrayFields, nullptr) ? 8 : 0;
                 fieldAlign = 8;
+            }
+            else if (auto fieldArray = dyn_cast<mlir_ts::ArrayType>(field.type))
+            {
+                // an array of numbers, or of tuples and object types of them: a pointer to its header
+                int elementAlign = 0;
+                auto elementSize = gpuElementSize(fieldArray.getElementType(), &elementAlign);
+                fieldSize = elementSize > 0 && elementSize < 0x10000 ? 8 : 0;
+                fieldAlign = 8;
+                fieldArrays.push_back({0, elementSize});
             }
             else
                 fieldSize = gpuElementSize(field.type, &fieldAlign);
             if (!fieldSize)
                 return 0;
-            size = (size + fieldAlign - 1) / fieldAlign * fieldAlign + fieldSize;
+            auto at = (size + fieldAlign - 1) / fieldAlign * fieldAlign;
+            for (auto [offset, elementSize] : fieldArrays)
+                arrays->push_back({at + offset, elementSize});
+            size = at + fieldSize;
             align = std::max(align, fieldAlign);
         }
 
@@ -3621,7 +3665,21 @@ namespace mlirgen
         size = (size + align - 1) / align * align;
         if (alignment)
             *alignment = align;
-        return size < 0x10000 ? size : 0;
+        if (size >= 0x10000)
+            return 0;
+        if (!own && arrayFields && !mine.empty())
+        {
+            *arrayFields += ";";
+            *arrayFields += storageType.getName().getValue();
+            *arrayFields += "=";
+            for (auto [index, entry] : llvm::enumerate(mine))
+            {
+                if (index)
+                    *arrayFields += "/";
+                *arrayFields += std::to_string(entry.first) + ":" + std::to_string(entry.second);
+            }
+        }
+        return size;
     }
 
     // a field's class when it holds another class's object (`next: Node`, `next: Node | null`)

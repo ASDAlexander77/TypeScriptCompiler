@@ -48,9 +48,18 @@ across launches, and a `GpuArray` lives there for as long as the program keeps i
   (`p: Particle | null`, `ps: (Particle | null)[]`) is taken as well: a null stays null, and the kernel checks it
   as on the CPU (`p ? p.x : 0`).
   - Their fields are numbers, integers, floats, booleans, and tuples and object types of them, as above, and other
-    class objects whose fields are such (`next: Node`, `next: Node | null`). A string or an array is a pointer into
-    the CPU's memory: `a class object given to a @kernel has fields of numbers, booleans, or tuples and object
-    types of them`.
+    class objects whose fields are such (`next: Node`, `next: Node | null`), and arrays of numbers, tuples and
+    object types (`verts: number[]`, `points: [number, number][]`). A string, or an array of class objects, is a
+    pointer into the CPU's memory: `a class object given to a @kernel has fields of numbers, booleans, tuples and
+    object types of them, arrays of those, or other such objects`.
+  - An array a field holds goes to the GPU with its object, its elements in the same copy as the objects, and its
+    elements come back into the same array after the kernel: `m.verts[i] = m.verts[i] * m.scale` works as on the
+    CPU. An array two objects hold is one copy, as on the CPU, and so is an array that is a field and also an
+    argument of the launch (`gpuLaunch(k, n, m, m.verts)`). A subclass's own arrays go too (a `Bag` with `items`
+    in a `Holder[]`). A kernel does not change an array's length (`push` is an error in a kernel, as for any
+    array), and inside `gpuBatch` the arrays stay on the GPU with their objects: the CPU is not to resize them
+    there (the end of the batch stops the program if it did). `tslang/test/gpu/gpu_fields.ts` checks these against
+    the same calls on the CPU.
   - A field that holds another object is followed: the objects the arguments reach through their fields go to the
     GPU too, each once (a ring of them, or two objects pointing at one, included), and the fields there point at
     the GPU's copies, so a kernel reads `a.next.value` as on the CPU. A kernel may change which object a field
@@ -712,4 +721,4 @@ errors (`tslang/test/gpu`). Running ones, which need a GPU: `tslang/test/gpu/gpu
 `gpu_saxpy_table.ts`, `gpu_add_ints.ts`, `gpu_math.ts`, `gpu_copy_back.ts`, `gpu_batch.ts`, `gpu_float.ts`,
 `gpu_atomics.ts`, `gpu_reduce.ts`, `gpu_batch_temporaries.ts`, `gpu_math_library.ts`, `gpu_shared.ts`, `gpu_grid.ts`, `gpu_call.ts`, `gpu_min_max.ts`, `gpu_array.ts`, `gpu_array_collect.ts`, `gpu_async.ts`, `gpu_barrier_guard.ts`, `gpu_blocks.ts`, `gpu_typed_arrays.ts`, `gpu_warp.ts`, `gpu_scan.ts`, `gpu_structs.ts`, `gpu_batch_views.ts`,
 `gpu_clamped_half.ts`, `gpu_classes.ts`, `gpu_print.ts`, `gpu_virtual.ts`,
-`gpu_batch_objects.ts`, `gpu_links.ts`, `gpu_small.ts`.
+`gpu_batch_objects.ts`, `gpu_links.ts`, `gpu_small.ts`, `gpu_fields.ts`.

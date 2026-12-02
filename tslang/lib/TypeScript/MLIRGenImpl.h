@@ -14880,8 +14880,9 @@ class MLIRGenImpl
                                                 const GenContext &genContext);
 
     int gpuElementSize(mlir::Type type, int *alignment = nullptr);
-    int gpuObjectSize(mlir::Type type, int *alignment = nullptr);
-    int gpuObjectSize(mlir::Type type, int *alignment, SmallVector<mlir::Type> &checking);
+    int gpuObjectSize(mlir::Type type, int *alignment = nullptr, std::string *arrayFields = nullptr);
+    int gpuObjectSize(mlir::Type type, int *alignment, SmallVector<mlir::Type> &checking, std::string *arrayFields,
+                      SmallVector<std::pair<int, int>> *own);
     mlir::Type gpuFieldClass(mlir::Type type);
     ValueOrLogicalResult mlirGenGpuSync(mlir::Location location, StringRef functionName,
                                         SmallVector<mlir::Value, 4> &operands, const GenContext &genContext);

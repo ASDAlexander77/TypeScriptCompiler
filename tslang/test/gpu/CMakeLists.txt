@@ -636,6 +636,30 @@ if (gpu_any_backend)
         set_tests_properties(test-gpu-compile-class-links PROPERTIES ENVIRONMENT "${gpu_links_environment}")
     endif()
 
+    # fields that are arrays: their offsets in the class's table with their elements' sizes in the top 16 bits (8 << 16
+    # | 16, 4 << 16 | 24), a base class's as the subclass's too; Intel's SPIR-V valid
+    add_test(NAME test-gpu-compile-class-arrays
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/class_arrays.ts" -o -)
+    set_tests_properties(test-gpu-compile-class-arrays PROPERTIES
+                         PASS_REGULAR_EXPRESSION "\\[2 x i32\\] \\[i32 524304, i32 262168\\].*\\[1 x i32\\] \\[i32 524296\\].*\\{ ptr @Mesh\\.\\.vtbl, i64 32, ptr @\\.gpu\\.pointers, i64 2 \\}"
+                         FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}|LLVM ERROR"
+                         TIMEOUT 120)
+    set(gpu_arrays_environment "")
+    if (TSLANG_GPU_LLD AND gpu_lld_result EQUAL 0)
+        list(APPEND gpu_arrays_environment "TSLANG_LLD=${TSLANG_GPU_LLD}")
+    endif()
+    if (TSLANG_SPIRV_VAL)
+        list(APPEND gpu_arrays_environment "TSLANG_GPU_DUMP=${CMAKE_CURRENT_BINARY_DIR}/class_arrays")
+        set_tests_properties(test-gpu-compile-class-arrays PROPERTIES FIXTURES_SETUP gpu-intel-class-arrays)
+        add_test(NAME test-gpu-spirv-val-class-arrays
+                 COMMAND "${TSLANG_SPIRV_VAL}" --target-env opencl2.2 "${CMAKE_CURRENT_BINARY_DIR}/class_arrays.intel")
+        set_tests_properties(test-gpu-spirv-val-class-arrays PROPERTIES FIXTURES_REQUIRED gpu-intel-class-arrays
+                             TIMEOUT 60)
+    endif()
+    if (gpu_arrays_environment)
+        set_tests_properties(test-gpu-compile-class-arrays PROPERTIES ENVIRONMENT "${gpu_arrays_environment}")
+    endif()
+
     # gpuLocal<T>(n): the thread's own array, allocas of the function (on the CPU too); a class object that may be
     # null as an argument (0x200000, an object of 16 bytes); Intel's SPIR-V valid; and its size limit
     add_test(NAME test-gpu-compile-local

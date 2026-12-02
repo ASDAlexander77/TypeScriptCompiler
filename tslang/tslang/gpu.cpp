@@ -2169,7 +2169,15 @@ static std::string classNameOf(llvm::Type *type)
 // VTABLES_HOST, the host's, is each class's { vtable, bytes of its objects }, those of VTABLES_GLOBAL first, given to
 // the runtime before a launch of class objects (__tslang_gpu_vtables_to): an object is copied to the GPU as its own
 // class has it (a Square in a Shape[] has its side, which its own methods read).
-void devirtualizeCalls(llvm::Module &device, llvm::Module &host, const std::set<std::string> &kernelNames)
+//
+// A class's fields that are arrays (`verts: number[]`, MLIRGenImpl's gpuObjectSize: `arrayFields`, by the class's
+// LLVM name, each field's offset and its element's size) are among its pointer fields: their entries in
+// `.gpu.pointers` have the element's size in their top 16 bits (an object's has 0), and the runtime copies such an
+// array to the GPU with its object.
+using GpuArrayFields = std::map<std::string, std::map<uint32_t, uint32_t>>;
+
+void devirtualizeCalls(llvm::Module &device, llvm::Module &host, const std::set<std::string> &kernelNames,
+                       const GpuArrayFields &arrayFields)
 {
     auto &layout = device.getDataLayout();
     struct Site
@@ -2365,6 +2373,23 @@ void devirtualizeCalls(llvm::Module &device, llvm::Module &host, const std::set<
 
         llvm::SmallVector<uint32_t> offsets;
         pointerOffsets(storage, 0, offsets);
+        // (a field past 64 KB is not followed: no class a kernel takes is that big)
+        llvm::erase_if(offsets, [](uint32_t offset) { return offset > 0xffff; });
+        auto arrays = arrayFields.find(storage->getName().str());
+        if (arrays != arrayFields.end())
+        {
+            for (auto [offset, elementSize] : arrays->second)
+            {
+                auto field = llvm::find(offsets, offset);
+                if (field == offsets.end() || elementSize == 0 || elementSize > 0xffff)
+                {
+                    llvm::report_fatal_error(llvm::Twine("tslang gpu: the array field at ") + llvm::Twine(offset) +
+                                             " of '" + storage->getName() + "' is not one of its pointers");
+                }
+
+                *field |= elementSize << 16;
+            }
+        }
         llvm::Constant *offsetsGlobal = llvm::ConstantPointerNull::get(ptr);
         if (!offsets.empty())
         {
@@ -2470,7 +2495,8 @@ void devirtualizeCalls(llvm::Module &device, llvm::Module &host, const std::set<
 }
 
 llvm::Expected<std::unique_ptr<llvm::Module>> prepareDeviceModule(llvm::Module &hostModule,
-                                                                  const std::set<std::string> &kernelNames)
+                                                                  const std::set<std::string> &kernelNames,
+                                                                  const GpuArrayFields &arrayFields)
 {
     auto device = llvm::CloneModule(hostModule);
 
@@ -2486,7 +2512,7 @@ llvm::Expected<std::unique_ptr<llvm::Module>> prepareDeviceModule(llvm::Module &
     llvm::StripDebugInfo(*device);
 
     // a method a subclass overrides: called as the object's class has it, the class chosen by the object's vtable
-    devirtualizeCalls(*device, hostModule, kernelNames);
+    devirtualizeCalls(*device, hostModule, kernelNames, arrayFields);
 
     // a kernel that waits at gpuBarrier: its array accesses guarded, as it runs past n
     guardBarrierKernels(*device, kernelNames);
@@ -3939,6 +3965,7 @@ llvm::Error outlineGpuKernels(llvm::Module &module, const std::vector<std::strin
     lowerLocalArrays(module);
 
     std::vector<LaunchStub> stubs;
+    GpuArrayFields arrayFields;
     for (auto &function : module)
     {
         auto name = function.getName();
@@ -3961,7 +3988,30 @@ llvm::Error outlineGpuKernels(llvm::Module &module, const std::vector<std::strin
             continue;
         }
 
-        auto [kernelName, kindsText] = name.drop_front(prefixLength).rsplit('|');
+        auto [kernelName, kindsAndClasses] = name.drop_front(prefixLength).rsplit('|');
+        // after the kinds, the array fields of the classes the launch's objects have: `;<class>=<offset>:<element
+        // size>/...`
+        llvm::SmallVector<llvm::StringRef> classes;
+        kindsAndClasses.split(classes, ';', -1, false);
+        auto kindsText = classes.empty() ? llvm::StringRef() : classes.front();
+        for (auto classText : llvm::drop_begin(classes))
+        {
+            auto [className, fieldsText] = classText.rsplit('=');
+            llvm::SmallVector<llvm::StringRef> fields;
+            fieldsText.split(fields, '/', -1, false);
+            for (auto field : fields)
+            {
+                auto [offsetText, sizeText] = field.split(':');
+                uint32_t offset = 0, elementSize = 0;
+                if (offsetText.getAsInteger(10, offset) || sizeText.getAsInteger(10, elementSize))
+                {
+                    return makeError("bad launch stub " + name);
+                }
+
+                arrayFields[className.str()][offset] = elementSize;
+            }
+        }
+
         LaunchStub stub{&function, kernelName.str(), {}, reduce, dimensions};
         llvm::SmallVector<llvm::StringRef> kinds;
         kindsText.split(kinds, ',', -1, false);
@@ -4083,7 +4133,7 @@ llvm::Error outlineGpuKernels(llvm::Module &module, const std::vector<std::strin
         return makeError("this tslang is built without any of LLVM's GPU backends (NVPTX, AMDGPU, SPIRV)");
     }
 
-    auto prepared = prepareDeviceModule(module, kernelNames);
+    auto prepared = prepareDeviceModule(module, kernelNames, arrayFields);
     if (!prepared)
     {
         return prepared.takeError();
