@@ -14880,6 +14880,7 @@ class MLIRGenImpl
                                                 const GenContext &genContext);
 
     int gpuElementSize(mlir::Type type, int *alignment = nullptr);
+    int gpuObjectSize(mlir::Type type, int *alignment = nullptr);
 
     ValueOrLogicalResult mlirGenGpuWarpBuiltin(mlir::Location location, StringRef functionName,
                                                SmallVector<mlir::Value, 4> &operands, const GenContext &genContext);

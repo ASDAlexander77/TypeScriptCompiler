@@ -2588,8 +2588,36 @@ namespace mlirgen
                 continue;
             }
 
+            // a class object, or an array of them: GpuRuntime.c's GPU_OBJECT and GPU_OBJECTS, each object copied to
+            // the GPU once and its fields back after the kernel (`(kind & 0xffff)` bytes of them, its vtable's
+            // pointer the first)
+            auto objectType = dyn_cast<mlir_ts::ClassType>(type);
+            auto arrayType = dyn_cast<mlir_ts::ArrayType>(type);
+            if (!objectType && arrayType)
+                objectType = dyn_cast<mlir_ts::ClassType>(arrayType.getElementType());
+            if (objectType)
+            {
+                auto size = gpuObjectSize(objectType);
+                if (!size)
+                {
+                    emitError(location, "a class object given to a @kernel has fields of numbers, booleans, or tuples "
+                                        "and object types of them: ")
+                        << to_print(objectType) << " has another";
+                    return mlir::failure();
+                }
+
+                if (!kinds.empty())
+                    kinds += ",";
+                kinds += std::to_string(size | (arrayType ? 0x100000 : 0x200000));
+                auto arg = cast(location, type, operand, genContext);
+                EXIT_IF_FAILED_OR_NO_VALUE(arg)
+                callOperands.push_back(V(arg));
+                stubInputs.push_back(type);
+                continue;
+            }
+
             int kind;
-            if (auto arrayType = dyn_cast<mlir_ts::ArrayType>(type))
+            if (arrayType)
             {
                 kind = byteSize(arrayType.getElementType());
             }
@@ -3343,6 +3371,44 @@ namespace mlirgen
         if (alignment)
             *alignment = align;
         // GpuRuntime.c's kinds keep an element's size in 16 bits
+        return size < 0x10000 ? size : 0;
+    }
+
+    // The bytes of a class object's fields as LLVM lays them out (LowerToLLVM's ClassStorageType: its vtable's pointer
+    // first, a base class's fields as a struct of their own): 0 when one is not a number, a boolean, or a tuple or
+    // object type of them (a string, an array, another object: the CPU's pointers)
+    int MLIRGenImpl::gpuObjectSize(mlir::Type type, int *alignment)
+    {
+        if (auto classType = dyn_cast<mlir_ts::ClassType>(type))
+            type = classType.getStorageType();
+        auto storageType = dyn_cast<mlir_ts::ClassStorageType>(type);
+        if (!storageType)
+            return 0;
+
+        int size = 0;
+        int align = 1;
+        auto vtableId = MLIRHelper::TupleFieldName(VTABLE_NAME, builder.getContext());
+        for (auto field : storageType.getFields())
+        {
+            int fieldAlign = 0;
+            int fieldSize = 0;
+            if (isa<mlir_ts::OpaqueType>(field.type) && field.id == vtableId)
+                fieldSize = fieldAlign = 8;
+            else if (isa<mlir_ts::ClassStorageType>(field.type))
+                fieldSize = gpuObjectSize(field.type, &fieldAlign);
+            else
+                fieldSize = gpuElementSize(field.type, &fieldAlign);
+            if (!fieldSize)
+                return 0;
+            size = (size + fieldAlign - 1) / fieldAlign * fieldAlign + fieldSize;
+            align = std::max(align, fieldAlign);
+        }
+
+        if (!size)
+            return 0;
+        size = (size + align - 1) / align * align;
+        if (alignment)
+            *alignment = align;
         return size < 0x10000 ? size : 0;
     }
 

@@ -36,9 +36,29 @@ across launches, and a `GpuArray` lives there for as long as the program keeps i
   are numbers, integers, floats, booleans and such tuples. A launch, `gpuReduce`, `gpuBatch` and a `GpuArray`
   take them as they take arrays of numbers. A field that is a string, an array or a class's object is a pointer
   into the CPU's memory, so such an element is an error (`a @kernel parameter is a number, or an array of
-  numbers or of tuples and object types of numbers`). A class's objects are not taken either: an array of them
-  is of pointers. `tslang/test/gpu/gpu_structs.ts` steps 10000 particles on the GPU and on the CPU alike, and
-  checks fields of every size with the padding between them.
+  numbers or of tuples and object types of numbers`). `tslang/test/gpu/gpu_structs.ts` steps 10000 particles on
+  the GPU and on the CPU alike, and checks fields of every size with the padding between them.
+- A class's object (`s: Settings`), or an array of them (`ps: Particle[]`), is taken too. The kernel's code is as
+  on the CPU: `ps[i].x = ...`, `s.dt`, a base class's fields, and calls of the class's methods (`ps[i].step(dt)`).
+  A launch copies each object to the GPU once, however often the arguments name it (an array that lists one
+  object twice, and another argument naming it again, give the kernel one object, as the CPU has), points the
+  array's elements at the copies, and after the kernel copies the fields back into the same objects: no new
+  objects are made, and the program's other references to them see what the kernel wrote.
+  Inside `gpuBatch` the objects are copied in and back at each launch.
+  - Their fields are numbers, integers, floats, booleans, and tuples and object types of them, as above. A string,
+    an array or another class's object is a pointer into the CPU's memory: `a class object given to a @kernel has
+    fields of numbers, booleans, or tuples and object types of them`.
+  - A method that a subclass overrides is called through the object's vtable, which is the CPU's, as is a function
+    value's code, so a kernel that calls one is an error (`'k' calls a method a subclass overrides, or a function
+    value`). Methods no subclass overrides are called directly, and work. An array of the base class may hold
+    a subclass's objects: the kernel sees their base class's fields.
+  - The array's elements are the GPU's pointers to its copies, which do not come back: a kernel changes the
+    objects' fields, and a store into the array itself (`ps[0] = ps[1]`) is an error. `instanceof` in a kernel
+    reads the class's run-time type, the CPU's, and is an error too.
+  - Each launch copies every object in and back (all of an array's, not only those the kernel touched), so for
+    data the GPU works on launch after launch an array of an object type (above) or a `GpuArray` is cheaper.
+  - `tslang/test/gpu/gpu_classes.ts` steps 1000 particles through a method, a base class's field and a tuple
+    field, and checks that an object named twice is one object.
 - A typed array (`Float32Array`, `Float64Array`, `Int8Array` to `Int32Array`, `Uint8Array` to `Uint32Array`,
   `BigInt64Array`, `BigUint64Array`) is given where the kernel takes it, `a: Float32Array`, or takes the array of
   its elements, `a: float[]` (a `Float64Array` for a `number[]` too). In the kernel it is that array: `a[i]`,
@@ -583,4 +603,4 @@ table): it has not been run on an AMD GPU yet. The test suite compiles a kernel 
 errors (`tslang/test/gpu`). Running ones, which need a GPU: `tslang/test/gpu/gpu_add_arrays.ts`,
 `gpu_saxpy_table.ts`, `gpu_add_ints.ts`, `gpu_math.ts`, `gpu_copy_back.ts`, `gpu_batch.ts`, `gpu_float.ts`,
 `gpu_atomics.ts`, `gpu_reduce.ts`, `gpu_batch_temporaries.ts`, `gpu_math_library.ts`, `gpu_shared.ts`, `gpu_grid.ts`, `gpu_call.ts`, `gpu_min_max.ts`, `gpu_array.ts`, `gpu_array_collect.ts`, `gpu_async.ts`, `gpu_barrier_guard.ts`, `gpu_blocks.ts`, `gpu_typed_arrays.ts`, `gpu_warp.ts`, `gpu_scan.ts`, `gpu_structs.ts`, `gpu_batch_views.ts`,
-`gpu_clamped_half.ts`.
+`gpu_clamped_half.ts`, `gpu_classes.ts`.

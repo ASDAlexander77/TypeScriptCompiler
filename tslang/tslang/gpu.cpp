@@ -3465,6 +3465,32 @@ llvm::Error outlineGpuKernels(llvm::Module &module, const std::vector<std::strin
         }
     }
 
+    // a call through a pointer: a method a subclass overrides (through the object's vtable, which is the CPU's), or a
+    // function value (the CPU's code): neither is on the GPU
+    for (auto &kernelName : kernelNames)
+    {
+        auto kernel = (*prepared)->getFunction(kernelName);
+        if (!kernel)
+        {
+            continue;
+        }
+
+        for (auto function : reachedFrom({kernel}))
+        {
+            for (auto &instruction : llvm::instructions(*function))
+            {
+                auto call = llvm::dyn_cast<llvm::CallBase>(&instruction);
+                if (call && call->isIndirectCall())
+                {
+                    return makeError("'" + kernelName +
+                                     "' calls a method a subclass overrides, or a function value: a kernel calls "
+                                     "functions and methods no subclass overrides (the CPU's vtables and code are "
+                                     "not on the GPU)");
+                }
+            }
+        }
+    }
+
     // an array the kernel never writes is not copied back from the GPU (GpuRuntime.c's GPU_ARRAY_READ_ONLY)
     auto readOnly = findReadOnlyArrays(**prepared, kernelNames);
     for (auto &stub : stubs)
@@ -3474,9 +3500,19 @@ llvm::Error outlineGpuKernels(llvm::Module &module, const std::vector<std::strin
         auto skip = stub.dimensions - 1;
         for (size_t k = 0; k < stub.kinds.size() && k + skip < arrays.size(); k++)
         {
-            if (stub.kinds[k] > 0 && arrays[k + skip])
+            // (a class object's fields, and an array of them, always come back: GpuRuntime.c's GPU_OBJECT(S))
+            if (stub.kinds[k] > 0 && !(stub.kinds[k] & 0x300000) && arrays[k + skip])
             {
                 stub.kinds[k] |= 0x10000;
+            }
+
+            // an array of class objects holds the GPU's pointers to its copies, which do not come back: the kernel
+            // changes the objects' fields, not which objects the array holds
+            if (stub.kinds[k] > 0 && (stub.kinds[k] & 0x100000) && !arrays[k + skip])
+            {
+                return makeError("'" + stub.kernelName +
+                                 "' stores into an array of class objects (`a[i] = ...`): a kernel changes the "
+                                 "objects' fields (`a[i].x = ...`), not which objects the array holds");
             }
         }
     }
