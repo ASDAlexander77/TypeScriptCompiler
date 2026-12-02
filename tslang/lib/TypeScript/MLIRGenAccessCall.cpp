@@ -2343,6 +2343,14 @@ namespace mlirgen
             return mlirGenGpuBlockBuiltin(location, functionName, typeArguments, operands, genContext);
         }
 
+        if (functionName == "gpuLaneIndex" || functionName == "gpuWarpSize" || functionName == "gpuShuffle" ||
+            functionName == "gpuShuffleDown" || functionName == "gpuShuffleUp" || functionName == "gpuShuffleXor" ||
+            functionName == "gpuBallot" ||
+            functionName == "gpuAll" || functionName == "gpuAny")
+        {
+            return mlirGenGpuWarpBuiltin(location, functionName, operands, genContext);
+        }
+
         // `print(x)` prints x as console.log does (`[ 1, 'a' ]`), not as String() makes it
         if (functionName == "print")
         {
@@ -3243,6 +3251,102 @@ namespace mlirgen
         auto callOp = builder.create<mlir_ts::CallOp>(location, stub(name, builder.getIntegerType(32, true)),
                                                       mlir::ValueRange{});
         return V(callOp.getResult(0));
+    }
+
+    // What a warp's threads share (docs/gpu.md): the GPU runs a block's threads in warps (NVIDIA's 32, AMD's
+    // wavefronts, Intel's sub-groups), whose lanes run together and can see each other's values. gpuLaneIndex() (the
+    // thread's lane), gpuWarpSize(), gpuShuffle(v, lane) (v of the warp's lane `lane`), gpuShuffleDown(v, d) (of the
+    // lane d above, a thread's own past the warp's end), gpuShuffleUp(v, d) (of the lane d below, a thread's own
+    // below lane 0), gpuShuffleXor(v, m) (of lane ^ m), gpuBallot(p) (an int, a
+    // bit per lane p is true for), gpuAll(p) and gpuAny(p). Each is a call of a declared stub,
+    // `__tslang_gpu_warp_<what>`, as gpuBarrier's (tslang/gpu.cpp lowers them per GPU); a shuffle's is
+    // `__tslang_gpu_warp_shuffle.<idx|down|xor>.<the value's type>`, so that each type has a stub of its own.
+    ValueOrLogicalResult MLIRGenImpl::mlirGenGpuWarpBuiltin(mlir::Location location, StringRef functionName,
+                                                            SmallVector<mlir::Value, 4> &operands,
+                                                            const GenContext &genContext)
+    {
+        auto call = [&](StringRef name, mlir::Type result, mlir::ValueRange args) -> ValueOrLogicalResult {
+            auto funcOp = theModule.lookupSymbol<mlir_ts::FuncOp>(name);
+            if (!funcOp)
+            {
+                SmallVector<mlir::Type> inputs;
+                for (auto arg : args)
+                {
+                    inputs.push_back(arg.getType());
+                }
+
+                auto funcType = mlir_ts::FunctionType::get(builder.getContext(), inputs, {result}, false);
+                mlir::OpBuilder::InsertionGuard guard(builder);
+                builder.setInsertionPointToStart(theModule.getBody());
+                funcOp = mlir_ts::FuncOp::create(stripMetadata(location), name, funcType);
+                funcOp.setPrivate();
+                pushFunction(funcOp);
+            }
+
+            auto callOp = builder.create<mlir_ts::CallOp>(location, funcOp, args);
+            return V(callOp.getResult(0));
+        };
+
+        auto intType = builder.getIntegerType(32, true);
+        if (functionName == "gpuLaneIndex" || functionName == "gpuWarpSize")
+        {
+            if (!operands.empty())
+            {
+                emitError(location) << functionName << "() takes no arguments";
+                return mlir::failure();
+            }
+
+            return call(functionName == "gpuLaneIndex" ? "__tslang_gpu_warp_lane" : "__tslang_gpu_warp_size", intType,
+                        {});
+        }
+
+        if (functionName == "gpuBallot" || functionName == "gpuAll" || functionName == "gpuAny")
+        {
+            if (operands.size() != 1)
+            {
+                emitError(location) << functionName << "(p) takes one argument, whether it is true for the thread";
+                return mlir::failure();
+            }
+
+            CAST_A(predicate, location, getBooleanType(), operands[0], genContext);
+            auto name = functionName == "gpuBallot" ? "__tslang_gpu_warp_ballot"
+                        : functionName == "gpuAll"  ? "__tslang_gpu_warp_all"
+                                                    : "__tslang_gpu_warp_any";
+            mlir::Type result = functionName == "gpuBallot" ? mlir::Type(intType) : mlir::Type(getBooleanType());
+            return call(name, result, {predicate});
+        }
+
+        // gpuShuffle(v, lane), gpuShuffleDown(v, delta), gpuShuffleXor(v, mask): v a number of 4 or 8 bytes
+        if (operands.size() != 2)
+        {
+            emitError(location) << functionName << "(v, "
+                                << (functionName == "gpuShuffle" ? "lane" : functionName == "gpuShuffleXor" ? "mask" : "delta")
+                                << ") takes the value and an int";
+            return mlir::failure();
+        }
+
+        auto valueType = mth.wideStorageType(mth.stripLiteralType(operands[0].getType()));
+        std::string typeName;
+        if (isa<mlir_ts::NumberType>(valueType))
+            typeName = "number";
+        else if (auto floatType = dyn_cast<mlir::FloatType>(valueType); floatType && (floatType.getWidth() == 32 || floatType.getWidth() == 64))
+            typeName = "f" + std::to_string(floatType.getWidth());
+        else if (auto integerType = dyn_cast<mlir::IntegerType>(valueType); integerType && (integerType.getWidth() == 32 || integerType.getWidth() == 64))
+            typeName = (integerType.isUnsigned() ? "u" : integerType.isSigned() ? "s" : "i") + std::to_string(integerType.getWidth());
+        if (typeName.empty())
+        {
+            emitError(location) << functionName << "'s value is a number of 4 or 8 bytes (number, float, int, ...), not '"
+                                << to_print(operands[0].getType()) << "'";
+            return mlir::failure();
+        }
+
+        CAST_A(value, location, valueType, operands[0], genContext);
+        CAST_A(lane, location, intType, operands[1], genContext);
+        auto mode = functionName == "gpuShuffle"       ? "idx"
+                    : functionName == "gpuShuffleDown" ? "down"
+                    : functionName == "gpuShuffleUp"   ? "up"
+                                                       : "xor";
+        return call((llvm::Twine("__tslang_gpu_warp_shuffle.") + mode + "." + typeName).str(), valueType, {value, lane});
     }
 
     // Math.min, Math.max and Math.hypot of two or three numbers (number, an integer, float), compiled as they are:

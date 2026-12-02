@@ -52,7 +52,9 @@
 #include "llvm/IR/Module.h"
 #include "llvm/IR/Verifier.h"
 #include "llvm/Linker/Linker.h"
+#include "llvm/MC/MCSubtargetInfo.h"
 #include "llvm/MC/TargetRegistry.h"
+#include "llvm/Support/CommandLine.h"
 #include "llvm/Passes/PassBuilder.h"
 #include "llvm/Support/Error.h"
 #include "llvm/Support/FileSystem.h"
@@ -75,6 +77,7 @@
 
 #include <functional>
 #include <map>
+#include <mutex>
 #include <set>
 
 // gpumathIr: the GPU's Math library as LLVM IR text, NUL-terminated (gpumath/, embedded by gpumath/embed.cmake)
@@ -142,6 +145,41 @@ constexpr int32_t gpuBlockThreads = 256;
 // barrier kernel's mark, whose last parameter is whether the thread runs for an index below n
 #define IS_SHARED_STUB "__tslang_gpu_is_shared"
 #define ACTIVE_ATTR "tslang.gpu_active"
+// What a warp's threads share (MLIRGenImpl::mlirGenGpuWarpBuiltin; docs/gpu.md): its lanes run together, and a
+// kernel that uses these runs like a barrier kernel, on every thread of its blocks (reachesBarrier), so that no
+// lane of a warp is left out by the `i < n` check. gpuShuffle's stubs are
+// `__tslang_gpu_warp_shuffle.<idx|down|xor>.<type>`, the value's type only to keep each stub's own signature.
+#define WARP_STUB_PREFIX "__tslang_gpu_warp_"
+#define WARP_LANE_STUB "__tslang_gpu_warp_lane"
+#define WARP_SIZE_STUB "__tslang_gpu_warp_size"
+#define WARP_BALLOT_STUB "__tslang_gpu_warp_ballot"
+#define WARP_ALL_STUB "__tslang_gpu_warp_all"
+#define WARP_ANY_STUB "__tslang_gpu_warp_any"
+#define WARP_SHUFFLE_PREFIX "__tslang_gpu_warp_shuffle."
+
+// a warp builtin's name in the program, for messages
+std::string warpBuiltinWhat(llvm::StringRef name)
+{
+    if (name == WARP_LANE_STUB)
+        return "gpuLaneIndex()";
+    if (name == WARP_SIZE_STUB)
+        return "gpuWarpSize()";
+    if (name == WARP_BALLOT_STUB)
+        return "gpuBallot()";
+    if (name == WARP_ALL_STUB)
+        return "gpuAll()";
+    if (name == WARP_ANY_STUB)
+        return "gpuAny()";
+    if (name.starts_with(WARP_SHUFFLE_PREFIX "down"))
+        return "gpuShuffleDown()";
+    if (name.starts_with(WARP_SHUFFLE_PREFIX "up"))
+        return "gpuShuffleUp()";
+    if (name.starts_with(WARP_SHUFFLE_PREFIX "xor"))
+        return "gpuShuffleXor()";
+    if (name.starts_with(WARP_SHUFFLE_PREFIX))
+        return "gpuShuffle()";
+    return "";
+}
 
 // gpuThreadIndex(d), gpuBlockIndex(d), gpuBlockSize(d): the stub of x is THREAD_INDEX_STUB (and the others), of y
 // `<stub>|1`, of z `<stub>|2`. The stub without the dimension, and the dimension.
@@ -166,7 +204,7 @@ bool isBlockBuiltin(llvm::StringRef name)
 {
     auto stub = blockBuiltinOf(name).first;
     return stub == THREAD_INDEX_STUB || stub == BLOCK_INDEX_STUB || stub == BLOCK_SIZE_STUB || name == BARRIER_STUB ||
-           name.starts_with(SHARED_STUB_PREFIX) || name == IS_SHARED_STUB;
+           name.starts_with(SHARED_STUB_PREFIX) || name == IS_SHARED_STUB || name.starts_with(WARP_STUB_PREFIX);
 }
 
 BlockShape kernelBlock(const llvm::Function *kernel)
@@ -191,7 +229,8 @@ BlockShape kernelBlock(const llvm::Function *kernel)
     return shape;
 }
 
-// whether a function waits at gpuBarrier, itself or through what it calls
+// whether a function waits at gpuBarrier or uses a warp's builtins, itself or through what it calls: either needs
+// every thread of its block (a barrier kernel)
 bool reachesBarrier(llvm::Function *function)
 {
     llvm::SmallVector<llvm::Function *> work{function};
@@ -204,7 +243,7 @@ bool reachesBarrier(llvm::Function *function)
             continue;
         }
 
-        if (current->getName() == BARRIER_STUB)
+        if (current->getName() == BARRIER_STUB || current->getName().starts_with(WARP_STUB_PREFIX))
         {
             return true;
         }
@@ -1417,6 +1456,33 @@ void guardBarrierKernels(llvm::Module &device, const std::set<std::string> &kern
         }
     }
 
+    // a warp's vote counts the threads that run for an index below n only: a thread past n is in no ballot, is
+    // no gpuAny's true, and no gpuAll's false
+    for (auto [function, clone] : guarded)
+    {
+        auto active = clone->getArg(clone->arg_size() - 1);
+        for (auto &instruction : llvm::instructions(*clone))
+        {
+            auto call = llvm::dyn_cast<llvm::CallInst>(&instruction);
+            auto callee = call ? call->getCalledFunction() : nullptr;
+            if (!callee || call->arg_size() != 1)
+            {
+                continue;
+            }
+
+            auto name = callee->getName();
+            llvm::IRBuilder<> builder(call);
+            if (name == WARP_BALLOT_STUB || name == WARP_ANY_STUB)
+            {
+                call->setArgOperand(0, builder.CreateAnd(call->getArgOperand(0), active));
+            }
+            else if (name == WARP_ALL_STUB)
+            {
+                call->setArgOperand(0, builder.CreateOr(call->getArgOperand(0), builder.CreateNot(active)));
+            }
+        }
+    }
+
     // the barrier kernels are their clones now, under their names
     for (auto kernel : barrierKernels)
     {
@@ -1677,10 +1743,138 @@ llvm::Expected<std::unique_ptr<llvm::Module>> prepareDeviceModule(llvm::Module &
     return std::move(device);
 }
 
+// An OpenCL sub-group function of Intel's GPUs: convergent, so that nothing moves it to where fewer of the
+// sub-group's work items reach it
+llvm::Value *subGroupCall(llvm::IRBuilder<> &builder, llvm::StringRef name, llvm::Type *result,
+                          llvm::ArrayRef<llvm::Value *> args)
+{
+    auto call = llvm::cast<llvm::CallInst>(openClCall(builder, name, result, args));
+    call->getCalledFunction()->addFnAttr(llvm::Attribute::Convergent);
+    call->addFnAttr(llvm::Attribute::Convergent);
+    return call;
+}
+
+// the thread's lane in its warp (an i32)
+llvm::Value *warpLane(llvm::IRBuilder<> &builder, const GpuTarget &target)
+{
+    if (target.intel())
+    {
+        return subGroupCall(builder, "_Z22get_sub_group_local_idv", builder.getInt32Ty(), {});
+    }
+
+    if (target.amd())
+    {
+        // HIP's __lane_id(): the lanes below this one, of all of them
+        auto all = builder.getInt32(-1);
+        auto low = builder.CreateIntrinsic(llvm::Intrinsic::amdgcn_mbcnt_lo, {all, builder.getInt32(0)});
+        return builder.CreateIntrinsic(llvm::Intrinsic::amdgcn_mbcnt_hi, {all, low});
+    }
+
+    return builder.CreateIntrinsic(llvm::Intrinsic::nvvm_read_ptx_sreg_laneid, {});
+}
+
+// the warp's size (an i32): NVIDIA's 32, AMD's wavefront (32 on the GPUs from gfx10 on, 64 before), Intel's
+// sub-group, which its driver picks per kernel (8, 16 or 32; the block's last can be smaller)
+llvm::Value *warpSize(llvm::IRBuilder<> &builder, const GpuTarget &target, unsigned waveSize)
+{
+    if (target.intel())
+    {
+        return subGroupCall(builder, "_Z18get_sub_group_sizev", builder.getInt32Ty(), {});
+    }
+
+    return builder.getInt32(target.amd() ? waveSize : 32);
+}
+
+// the 32 bits of `value` of the warp's lane `source` (an i32 below the warp's size)
+llvm::Value *shuffle32(llvm::IRBuilder<> &builder, const GpuTarget &target, llvm::Value *value, llvm::Value *source)
+{
+    if (target.intel())
+    {
+        // SPV_INTEL_subgroups' OpSubgroupShuffleINTEL
+        return subGroupCall(builder, "_Z23intel_sub_group_shufflejj", builder.getInt32Ty(), {value, source});
+    }
+
+    if (target.amd())
+    {
+        // the lanes' values by address, 4 bytes a lane
+        return builder.CreateIntrinsic(llvm::Intrinsic::amdgcn_ds_bpermute,
+                                       {builder.CreateShl(source, 2), value});
+    }
+
+    // of the lanes that run here, as CUDA's __shfl_sync(__activemask(), ...)
+    auto mask = builder.CreateIntrinsic(llvm::Intrinsic::nvvm_activemask, {});
+    return builder.CreateIntrinsic(llvm::Intrinsic::nvvm_shfl_sync_idx_i32,
+                                   {mask, value, source, builder.getInt32(0x1f)});
+}
+
+// a number (4 or 8 bytes: an int, float, number, a 64-bit integer) of the warp's lane `source`
+llvm::Value *shuffleValue(llvm::IRBuilder<> &builder, const GpuTarget &target, llvm::Value *value, llvm::Value *source)
+{
+    auto type = value->getType();
+    auto bits = type->getPrimitiveSizeInBits().getFixedValue();
+    auto i32 = builder.getInt32Ty();
+    if (bits == 32)
+    {
+        return builder.CreateBitCast(shuffle32(builder, target, builder.CreateBitCast(value, i32), source), type);
+    }
+
+    // 64 bits: each half
+    auto i64 = builder.getInt64Ty();
+    auto whole = builder.CreateBitCast(value, i64);
+    auto low = shuffle32(builder, target, builder.CreateTrunc(whole, i32), source);
+    auto high = shuffle32(builder, target, builder.CreateTrunc(builder.CreateLShr(whole, 32), i32), source);
+    auto joined = builder.CreateOr(builder.CreateZExt(low, i64), builder.CreateShl(builder.CreateZExt(high, i64), 32));
+    return builder.CreateBitCast(joined, type);
+}
+
+// the lanes for which `predicate` is true, a bit each (lane 0 the lowest), of the warp's lanes that run here
+llvm::Value *warpBallot(llvm::IRBuilder<> &builder, const GpuTarget &target, llvm::Value *predicate, unsigned waveSize)
+{
+    if (target.intel())
+    {
+        // the sub-group's sum of each work item's own bit (SPIR-V 1.2 has no ballot without an extension)
+        auto bit = builder.CreateShl(builder.CreateZExt(predicate, builder.getInt32Ty()), warpLane(builder, target));
+        return subGroupCall(builder, "_Z20sub_group_reduce_addj", builder.getInt32Ty(), {bit});
+    }
+
+    if (target.amd())
+    {
+        auto waveType = builder.getIntNTy(waveSize);
+        return builder.CreateIntrinsic(llvm::Intrinsic::amdgcn_ballot, {waveType}, {predicate});
+    }
+
+    auto mask = builder.CreateIntrinsic(llvm::Intrinsic::nvvm_activemask, {});
+    return builder.CreateIntrinsic(llvm::Intrinsic::nvvm_vote_ballot_sync, {mask, predicate});
+}
+
+// whether `predicate` is true for all (or any) of the warp's lanes that run here
+llvm::Value *warpVote(llvm::IRBuilder<> &builder, const GpuTarget &target, llvm::Value *predicate, bool all,
+                      unsigned waveSize)
+{
+    if (target.intel())
+    {
+        auto vote = subGroupCall(builder, all ? "_Z13sub_group_alli" : "_Z13sub_group_anyi", builder.getInt32Ty(),
+                                 {builder.CreateZExt(predicate, builder.getInt32Ty())});
+        return builder.CreateIsNotNull(vote);
+    }
+
+    if (target.amd())
+    {
+        auto ballot = warpBallot(builder, target, predicate, waveSize);
+        // all: the lanes it is true for are the lanes that run here (exec, the ballot of true)
+        return all ? builder.CreateICmpEQ(ballot, warpBallot(builder, target, builder.getTrue(), waveSize))
+                   : builder.CreateIsNotNull(ballot);
+    }
+
+    auto mask = builder.CreateIntrinsic(llvm::Intrinsic::nvvm_activemask, {});
+    return builder.CreateIntrinsic(all ? llvm::Intrinsic::nvvm_vote_all_sync : llvm::Intrinsic::nvvm_vote_any_sync,
+                                   {mask, predicate});
+}
+
 // The block's builtins as the GPU has them: its thread and block ids, its barrier, and for each gpuShared stub an
 // array in the block's shared memory (address space 3 on every GPU here), whose header is a local of the function
 // that asks for it. After the address-space work, so that what is made here stays where it is put.
-void lowerBlockBuiltins(llvm::Module &device, const GpuTarget &target)
+llvm::Error lowerBlockBuiltins(llvm::Module &device, const GpuTarget &target, unsigned waveSize)
 {
     auto &context = device.getContext();
     auto i64 = llvm::Type::getInt64Ty(context);
@@ -1772,6 +1966,52 @@ void lowerBlockBuiltins(llvm::Module &device, const GpuTarget &target)
                     builder.CreateIntrinsic(llvm::Intrinsic::nvvm_barrier_cta_sync_all, {builder.getInt32(0)});
                 }
             }
+            else if (name == WARP_LANE_STUB)
+            {
+                result = warpLane(builder, target);
+            }
+            else if (name == WARP_SIZE_STUB)
+            {
+                result = warpSize(builder, target, waveSize);
+            }
+            else if (name == WARP_BALLOT_STUB)
+            {
+                if (target.amd() && waveSize > 32)
+                {
+                    return makeError("gpuBallot() is a mask of 32 lanes, and " + target.arch +
+                                     "'s wavefronts have 64 (an AMD GPU from gfx10 on has 32)");
+                }
+
+                result = warpBallot(builder, target, call->getArgOperand(0), waveSize);
+            }
+            else if (name == WARP_ALL_STUB || name == WARP_ANY_STUB)
+            {
+                result = warpVote(builder, target, call->getArgOperand(0), name == WARP_ALL_STUB, waveSize);
+            }
+            else if (name.starts_with(WARP_SHUFFLE_PREFIX))
+            {
+                // the lane to read: gpuShuffle(v, lane) the lane modulo the warp's size, as CUDA's __shfl_sync;
+                // gpuShuffleDown(v, d) lane + d, gpuShuffleUp(v, d) lane - d and gpuShuffleXor(v, m) lane ^ m, a
+                // thread's own beyond the warp (lane - d below 0 is a large unsigned, so beyond it too)
+                auto value = call->getArgOperand(0);
+                auto argument = builder.CreateZExtOrTrunc(call->getArgOperand(1), builder.getInt32Ty());
+                auto size = warpSize(builder, target, waveSize);
+                llvm::Value *source;
+                if (name.starts_with(WARP_SHUFFLE_PREFIX "idx"))
+                {
+                    source = builder.CreateURem(argument, size);
+                }
+                else
+                {
+                    auto lane = warpLane(builder, target);
+                    auto wanted = name.starts_with(WARP_SHUFFLE_PREFIX "down") ? builder.CreateAdd(lane, argument)
+                                  : name.starts_with(WARP_SHUFFLE_PREFIX "up") ? builder.CreateSub(lane, argument)
+                                                                               : builder.CreateXor(lane, argument);
+                    source = builder.CreateSelect(builder.CreateICmpULT(wanted, size), wanted, lane);
+                }
+
+                result = shuffleValue(builder, target, value, source);
+            }
             else if (name == IS_SHARED_STUB)
             {
                 auto pointer = call->getArgOperand(0);
@@ -1824,7 +2064,9 @@ void lowerBlockBuiltins(llvm::Module &device, const GpuTarget &target)
 
             if (result && !call->getType()->isVoidTy())
             {
-                call->replaceAllUsesWith(builder.CreateZExtOrTrunc(result, call->getType()));
+                call->replaceAllUsesWith(result->getType() == call->getType()
+                                             ? result
+                                             : builder.CreateZExtOrTrunc(result, call->getType()));
             }
 
             call->eraseFromParent();
@@ -1832,6 +2074,8 @@ void lowerBlockBuiltins(llvm::Module &device, const GpuTarget &target)
 
         stub->eraseFromParent();
     }
+
+    return llvm::Error::success();
 }
 
 // the prepared device module compiled for one GPU
@@ -1862,6 +2106,20 @@ llvm::Expected<std::string> compileForTarget(const llvm::Module &prepared,
     }
 
     llvm::TargetOptions options;
+    if (target.intel())
+    {
+        // gpuShuffle's OpSubgroupShuffleINTEL is SPV_INTEL_subgroups' (Level Zero's drivers have it): the backend
+        // takes the extensions it may use from its option only, `-spirv-ext`, so it is given that
+        static std::once_flag extensionsSet;
+        std::call_once(extensionsSet, [] {
+            auto &registered = llvm::cl::getRegisteredOptions();
+            if (auto found = registered.find("spirv-ext"); found != registered.end())
+            {
+                found->second->addOccurrence(0, "spirv-ext", "+SPV_INTEL_subgroups");
+            }
+        });
+    }
+
     // Intel: the IR is optimized (O3, below) and the driver compiles the SPIR-V for its GPU; the backend's own
     // optimizations moved blocks before the blocks that dominate them, which SPIR-V does not allow (the Math
     // library's loops), so it runs without them
@@ -1911,7 +2169,17 @@ llvm::Expected<std::string> compileForTarget(const llvm::Module &prepared,
         device = toGenericPointers(*device);
     }
 
-    lowerBlockBuiltins(*device, target);
+    // AMD's wavefront: 32 lanes on the GPUs from gfx10 on (LLVM's default there), 64 before
+    unsigned waveSize = 32;
+    if (target.amd() && machine->getMCSubtargetInfo().checkFeatures("+wavefrontsize64"))
+    {
+        waveSize = 64;
+    }
+
+    if (auto error = lowerBlockBuiltins(*device, target, waveSize))
+    {
+        return std::move(error);
+    }
 
     // a kernel's entry is the GPU's kind of function
     auto makeEntry = [&](llvm::Function *entry, unsigned threads) {
@@ -2264,7 +2532,7 @@ static llvm::Error refuseBlockBuiltinsOnCpu(llvm::Module &module)
                                : name == BLOCK_INDEX_STUB  ? "gpuBlockIndex()"
                                : name == BARRIER_STUB      ? "gpuBarrier()"
                                : name.starts_with(SHARED_STUB_PREFIX) ? "gpuShared()"
-                                                                      : "";
+                                                                      : warpBuiltinWhat(name);
             reached[function] = what;
             return what;
         }
@@ -2355,11 +2623,12 @@ static void stopBlockBuiltinsOnCpu(llvm::Module &module)
     for (auto stub : stubs)
     {
         auto [name, dimension] = blockBuiltinOf(stub->getName());
-        auto what = name == THREAD_INDEX_STUB    ? "gpuThreadIndex()"
-                    : name == BLOCK_INDEX_STUB  ? "gpuBlockIndex()"
-                    : name == BARRIER_STUB      ? "gpuBarrier()"
-                    : name == BLOCK_SIZE_STUB   ? "gpuBlockSize()"
-                                                : "gpuShared()";
+        std::string what = name == THREAD_INDEX_STUB    ? "gpuThreadIndex()"
+                           : name == BLOCK_INDEX_STUB  ? "gpuBlockIndex()"
+                           : name == BARRIER_STUB      ? "gpuBarrier()"
+                           : name == BLOCK_SIZE_STUB   ? "gpuBlockSize()"
+                           : name.starts_with(SHARED_STUB_PREFIX) ? "gpuShared()"
+                                                                  : warpBuiltinWhat(name);
         for (auto user : llvm::make_early_inc_range(stub->users()))
         {
             auto call = llvm::dyn_cast<llvm::CallBase>(user);
@@ -2796,7 +3065,40 @@ llvm::Error outlineGpuKernels(llvm::Module &module, const std::vector<std::strin
         if (reachesBarrier((*prepared)->getFunction(kernelName)))
         {
             return makeError("gpuReduce cannot add up '" + kernelName +
-                             "': it waits at gpuBarrier, which every thread of a block has to reach (gpuLaunch it)");
+                             "': it waits at gpuBarrier or uses a warp's builtins (gpuShuffle, gpuBallot, ...), "
+                             "which every thread of a block has to reach (gpuLaunch it)");
+        }
+    }
+
+    // a kernel that uses a warp's builtins has blocks of whole warps: of a block of 100, the last warp would be 4
+    // threads, which a GPU runs as a warp of 32 with 28 lanes missing
+    for (auto &[kernelName, dimensionsLaunched] : launchKernels)
+    {
+        auto kernel = (*prepared)->getFunction(kernelName);
+        if (!kernel)
+        {
+            continue;
+        }
+
+        auto threads = kernelBlock(kernel).threads();
+        if (threads % 32 == 0)
+        {
+            continue;
+        }
+
+        for (auto function : reachedFrom({kernel}))
+        {
+            for (auto &instruction : llvm::instructions(*function))
+            {
+                auto call = llvm::dyn_cast<llvm::CallBase>(&instruction);
+                auto callee = call ? call->getCalledFunction() : nullptr;
+                if (callee && callee->getName().starts_with(WARP_STUB_PREFIX))
+                {
+                    return makeError("'" + kernelName + "' uses " + warpBuiltinWhat(callee->getName()) +
+                                     ", so its block is of whole warps, a multiple of 32 threads: not " +
+                                     llvm::Twine(threads));
+                }
+            }
         }
     }
 
