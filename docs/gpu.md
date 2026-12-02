@@ -47,8 +47,17 @@ across launches, and a `GpuArray` lives there for as long as the program keeps i
   100 elements and changes no others. A call of the kernel on the CPU, `k(i, a)`, works on the same elements
   (and a write past them stops the program, as above, rather than reach the elements around a subarray).
   Each launch copies it, but inside `gpuBatch` it stays on the GPU between launches (below), as does a
-  `GpuArray`; `Uint8ClampedArray` and `Float16Array` are not taken. `tslang/test/gpu/gpu_typed_arrays.ts` and
-  `gpu_batch_views.ts` run them.
+  `GpuArray`. `tslang/test/gpu/gpu_typed_arrays.ts` and `gpu_batch_views.ts` run them.
+- A `Uint8ClampedArray` and a `Float16Array` are taken too, and keep JavaScript's rules in the kernel:
+  - A `Uint8ClampedArray` (`px: Uint8ClampedArray`) is a `u8[]` there whose writes are clamped as JavaScript's
+    are: into 0..255, rounded half to even, NaN 0. That is every write to `px[i]`: `=`, `+=` and the rest, `++`
+    and `--` (`px[i]++` is the element before). `Atomics` on one is an error, as in JavaScript. A function the
+    kernel hands `px` to sees a `u8[]`, whose writes wrap.
+  - A `Float16Array` (`h: Float16Array`) is an `f16[]` there: a read is the binary16's value, a write rounds to
+    the nearest binary16 (ties to even; too large is Infinity). Arithmetic with an integer stays in `f16`
+    (`h[i] * 2`), with a `number` is in `number`. Intel's GPUs need half floats for it (Xe GPUs have them).
+  - `tslang/test/gpu/gpu_clamped_half.ts` runs each kernel on the GPU and on the CPU, whose typed arrays are the
+    default library's, and checks that they agree (ties, the ends, NaN, `++` at 255, overflow to Infinity).
 - It can do what a function on numbers and arrays does: arithmetic, branches, loops, locals, other functions of
   the program that do the same.
 - Of `Math`, it can use:
@@ -571,8 +580,5 @@ far as their compiled code goes (the AMD code object's kernel table, the SPIR-V 
 been run on its GPU yet. The test suite compiles a kernel for every GPU there is a backend for, and checks the
 errors (`tslang/test/gpu`). Running ones, which need a GPU: `tslang/test/gpu/gpu_add_arrays.ts`,
 `gpu_saxpy_table.ts`, `gpu_add_ints.ts`, `gpu_math.ts`, `gpu_copy_back.ts`, `gpu_batch.ts`, `gpu_float.ts`,
-`gpu_atomics.ts`, `gpu_reduce.ts`, `gpu_batch_temporaries.ts`, `gpu_math_library.ts`, `gpu_shared.ts`, `gpu_grid.ts`, `gpu_call.ts`, `gpu_min_max.ts`, `gpu_array.ts`, `gpu_array_collect.ts`, `gpu_async.ts`, `gpu_barrier_guard.ts`, `gpu_blocks.ts`, `gpu_typed_arrays.ts`, `gpu_warp.ts`, `gpu_scan.ts`, `gpu_structs.ts`.
-
-## Not yet
-
-- `Uint8ClampedArray` and `Float16Array` as kernel arguments.
+`gpu_atomics.ts`, `gpu_reduce.ts`, `gpu_batch_temporaries.ts`, `gpu_math_library.ts`, `gpu_shared.ts`, `gpu_grid.ts`, `gpu_call.ts`, `gpu_min_max.ts`, `gpu_array.ts`, `gpu_array_collect.ts`, `gpu_async.ts`, `gpu_barrier_guard.ts`, `gpu_blocks.ts`, `gpu_typed_arrays.ts`, `gpu_warp.ts`, `gpu_scan.ts`, `gpu_structs.ts`, `gpu_batch_views.ts`,
+`gpu_clamped_half.ts`.

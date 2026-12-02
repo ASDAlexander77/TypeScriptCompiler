@@ -296,6 +296,13 @@ namespace mlirgen
                     typedElement && (MLIRHelper::hasDecorator(parametersContextAST, "kernel") ||
                                      MLIRHelper::hasDecorator(parametersContextAST, "gpu")))
                 {
+                    // a Uint8ClampedArray is a u8[] there whose writes are clamped (mlirGenClampedWrite)
+                    if (isClampedTypedArray(type))
+                    {
+                        gpuClampedParams[MLIRHelper::getName(parametersContextAST->name, stringAllocator).str()]
+                            .insert(namePtr.str());
+                    }
+
                     type = mlir_ts::ArrayType::get(typedElement);
                 }
             }

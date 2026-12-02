@@ -28,5 +28,15 @@ function main() {
     assert(1 / back(toHalf(-0)) == -Infinity, "-0 stays -0");
     assert(isNaN(back(toHalf(NaN))), "NaN");
     assert(back32(toHalf32(<f32>3.25)) == <f32>3.25, "through f32");
+
+    // an f16 with an integer is an f16 (as a float with one is a float): it was an integer, 0.3 * 2 was 0
+    const h = toHalf(0.3);
+    const two = 2;
+    assert(back(h * 2) == back(toHalf(0.6000976562)), "f16 * 2");
+    assert(back(h * two) == back(h * 2), "f16 * an int");
+    assert(back(2 * h) == back(h * 2), "2 * f16");
+    assert(back(h + 1) == back(toHalf(1.3)), "f16 + 1");
+    assert(back(h - 1) == back(toHalf(-0.7)), "f16 - 1");
+    assert(h < 1 && h > 0, "f16 compared with ints");
     print("done.");
 }

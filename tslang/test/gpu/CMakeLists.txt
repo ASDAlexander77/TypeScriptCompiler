@@ -456,6 +456,34 @@ if (gpu_any_backend)
                              FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed" TIMEOUT 120)
     endif()
 
+    # Uint8ClampedArray (1 | 0x80000, its writes clamped) and Float16Array (2 | 0x80000, an f16[]) as kernel
+    # arguments, for every GPU; Intel's SPIR-V valid; Atomics on a Uint8ClampedArray is an error
+    add_test(NAME test-gpu-compile-clamped-half
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/clamped_half.ts" -o -)
+    set_tests_properties(test-gpu-compile-clamped-half PROPERTIES
+                         PASS_REGULAR_EXPRESSION "\\[2 x i32\\] \\[i32 524289, i32 -1\\].*\\[1 x i32\\] \\[i32 524290\\]"
+                         FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}|LLVM ERROR"
+                         TIMEOUT 120)
+    set(gpu_clamped_environment "")
+    if (TSLANG_GPU_LLD AND gpu_lld_result EQUAL 0)
+        list(APPEND gpu_clamped_environment "TSLANG_LLD=${TSLANG_GPU_LLD}")
+    endif()
+    if (TSLANG_SPIRV_VAL)
+        list(APPEND gpu_clamped_environment "TSLANG_GPU_DUMP=${CMAKE_CURRENT_BINARY_DIR}/clamped_half")
+        set_tests_properties(test-gpu-compile-clamped-half PROPERTIES FIXTURES_SETUP gpu-intel-clamped-half)
+        add_test(NAME test-gpu-spirv-val-clamped-half
+                 COMMAND "${TSLANG_SPIRV_VAL}" --target-env opencl2.2 "${CMAKE_CURRENT_BINARY_DIR}/clamped_half.intel")
+        set_tests_properties(test-gpu-spirv-val-clamped-half PROPERTIES FIXTURES_REQUIRED gpu-intel-clamped-half TIMEOUT 60)
+    endif()
+    if (gpu_clamped_environment)
+        set_tests_properties(test-gpu-compile-clamped-half PROPERTIES ENVIRONMENT "${gpu_clamped_environment}")
+    endif()
+    add_test(NAME test-gpu-error-clamped-atomics
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/clamped_atomics.ts" -o -)
+    set_tests_properties(test-gpu-error-clamped-atomics PROPERTIES
+                         PASS_REGULAR_EXPRESSION "Atomics\\.add does not take a Uint8ClampedArray"
+                         FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed" TIMEOUT 120)
+
     # a kernel's writes past an array's end are recorded, not trapped: every way of writing an element is guarded
     # (6 calls of the record, no trap left), and the record is the module's own for the runtime to find; for every
     # GPU, Intel's SPIR-V valid

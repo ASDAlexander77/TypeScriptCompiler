@@ -12102,9 +12102,11 @@ class MLIRGenImpl
             // ladder, `u64 * 2` found only the literal's s32 and multiplied in 32 bits.
             // A bigint is a 64-bit integer, and the rung above the others of its width: missing from the
             // ladder, `n * 1000000000` found only the literal's s32 and multiplied in 32 bits.
+            // A float is above the integers of its width and narrower, as `float` is above s32: `f16 * 2` stays an
+            // f16 (below s32 it was an s32 multiply, 0.3 * 2 was 0 - a Float16Array's element in a kernel).
             getNumberType(), builder.getF64Type(), getBigIntType(), builder.getI64Type(), SInt(64), UInt(64), builder.getIndexType(),
-            builder.getF32Type(), SInt(32), builder.getI32Type(), UInt(32),
-            builder.getF16Type(), SInt(16), builder.getI16Type(), UInt(16),
+            builder.getF32Type(), builder.getF16Type(), SInt(32), builder.getI32Type(), UInt(32),
+            SInt(16), builder.getI16Type(), UInt(16),
             SInt(8), builder.getI8Type(), UInt(8)
         };
     }
@@ -14856,6 +14858,19 @@ class MLIRGenImpl
     mlir::Value mlirGenGpuArrayLength(mlir::Location location, mlir::Value gpuArray);
 
     mlir::Type typedArrayElementType(mlir::Type type);
+
+    mlir_ts::ClassType convertingTypedArrayInner(mlir::Type type);
+
+    bool isClampedTypedArray(mlir::Type type);
+
+    // per @kernel (its name), its Uint8ClampedArray parameters: a write to one of their elements is clamped
+    // (mlirGenClampedWrite)
+    std::map<std::string, std::set<std::string>> gpuClampedParams;
+
+    ValueOrLogicalResult mlirGenClampedWrite(BinaryExpression binaryExpressionAST, const GenContext &genContext);
+
+    ValueOrLogicalResult mlirGenClampedStep(Expression operand, SyntaxKind opCode, bool prefix, Node at,
+                                            const GenContext &genContext);
 
     ValueOrLogicalResult mlirGenTypedArrayView(mlir::Location location, mlir::Value typedArray,
                                                const GenContext &genContext, mlir::Type asElementType = mlir::Type());
