@@ -152,10 +152,31 @@ if (gpu_any_backend)
     if (TSLANG_GPU_LLD AND gpu_lld_result EQUAL 0)
         set_tests_properties(test-gpu-compile-math PROPERTIES ENVIRONMENT "TSLANG_LLD=${TSLANG_GPU_LLD}")
     endif()
-    add_test(NAME test-gpu-error-math-random
+    # Math.random in a kernel: the launch's seed slot (kind -3) after the arguments, for a launch and a gpuReduce of
+    # a kernel of no arguments; Intel's SPIR-V valid; through a function that calls itself refused
+    add_test(NAME test-gpu-compile-math-random
              COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/math_random.ts" -o -)
-    set_tests_properties(test-gpu-error-math-random PROPERTIES
-                         PASS_REGULAR_EXPRESSION "a kernel calls 'Math\\.random' \\(from 'k'\\), which does not run on the GPU"
+    set_tests_properties(test-gpu-compile-math-random PROPERTIES
+                         PASS_REGULAR_EXPRESSION "@\\.gpu\\.kinds = private constant \\[3 x i32\\] \\[i32 65544, i32 8, i32 -3\\].*@\\.gpu\\.kinds\\.[0-9]+ = private constant \\[3 x i32\\] \\[i32 131076, i32 0, i32 -3\\]"
+                         FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}|LLVM ERROR" TIMEOUT 120)
+    set(gpu_random_environment "")
+    if (TSLANG_GPU_LLD AND gpu_lld_result EQUAL 0)
+        list(APPEND gpu_random_environment "TSLANG_LLD=${TSLANG_GPU_LLD}")
+    endif()
+    if (TSLANG_SPIRV_VAL)
+        list(APPEND gpu_random_environment "TSLANG_GPU_DUMP=${CMAKE_CURRENT_BINARY_DIR}/math_random")
+        set_tests_properties(test-gpu-compile-math-random PROPERTIES FIXTURES_SETUP gpu-intel-math-random)
+        add_test(NAME test-gpu-spirv-val-math-random
+                 COMMAND "${TSLANG_SPIRV_VAL}" --target-env opencl2.2 "${CMAKE_CURRENT_BINARY_DIR}/math_random.intel")
+        set_tests_properties(test-gpu-spirv-val-math-random PROPERTIES FIXTURES_REQUIRED gpu-intel-math-random TIMEOUT 60)
+    endif()
+    if (gpu_random_environment)
+        set_tests_properties(test-gpu-compile-math-random PROPERTIES ENVIRONMENT "${gpu_random_environment}")
+    endif()
+    add_test(NAME test-gpu-error-math-random-recursive
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/math_random_recursive.ts" -o -)
+    set_tests_properties(test-gpu-error-math-random-recursive PROPERTIES
+                         PASS_REGULAR_EXPRESSION "Math\\.random is called in a kernel through a function that calls itself \\('walk'\\)"
                          FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed" TIMEOUT 120)
 
     # the GPU's Math library (tslang/gpumath): every function of it, linked into a kernel, compiles for every GPU;

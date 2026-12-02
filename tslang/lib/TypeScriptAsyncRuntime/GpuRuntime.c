@@ -30,6 +30,7 @@
 //   kinds[k] == 0  an i32 scalar
 //   kinds[k] == -1 an f64 scalar (its bits)
 //   kinds[k] == -2 an i64 scalar
+//   kinds[k] == -3 the launch's seed for Math.random (GPU_ARG_SEED), last: the runtime fills it, argv[k] unused
 // The kernel itself is `kernelName(i32 n, args...)`, run on n threads (one per index), in blocks of 256 or of the
 // kernel's own shape (the launch's `shape`).
 
@@ -2445,6 +2446,28 @@ static char *gpuLaunchHostOf(GpuPtr device, void *context)
     return low < set->count && set->objects[low].offset == offset ? set->objects[low].host : NULL;
 }
 
+// Math.random() in a kernel (tslang/gpu.cpp's lowerRandom): the launch's seed, its kernel's last argument; each
+// launch has another, from a counter started by the clock and an address of the program's
+#define GPU_ARG_SEED (-3)
+
+#if defined(_MSC_VER)
+#define GPU_THREAD_LOCAL __declspec(thread)
+#else
+#define GPU_THREAD_LOCAL __thread
+#endif
+
+// a counter per thread (seeded from its own address too), so launches from two threads never share a seed
+static uint64_t gpuNextSeed(void)
+{
+    static GPU_THREAD_LOCAL uint64_t counter;
+    if (!counter)
+        counter = (uint64_t)(gpuNow() * 1e6) ^ ((uint64_t)(uintptr_t)&counter << 16) ^ 0x2545F4914F6CDD1Dull;
+    uint64_t z = (counter += 0x9E3779B97F4A7C15ull);
+    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
+    z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
+    return z ^ (z >> 31);
+}
+
 // the copy of an array a field of the launch's objects holds (0: none holds it)
 static GpuPtr gpuFieldArrayOnDevice(const GpuObjects *set, char *host)
 {
@@ -2587,7 +2610,9 @@ TSLANG_GPU_EXPORT void __tslang_gpu_run(const TsGpuImage *images, int32_t imageC
     for (int k = 0; k < argc; k++)
     {
         slots[k] = argv[k];
-        if (kinds[k] > 0 && (kinds[k] & GPU_OBJECT))
+        if (kinds[k] == GPU_ARG_SEED)
+            slots[k] = (int64_t)gpuNextSeed();
+        else if (kinds[k] > 0 && (kinds[k] & GPU_OBJECT))
         {
             slots[k] = (int64_t)gpuObjectOnDevice(&objects, (char *)(intptr_t)argv[k]);
             resident[k] = objects.kept;

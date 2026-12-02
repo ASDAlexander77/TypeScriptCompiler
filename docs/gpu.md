@@ -126,11 +126,12 @@ across launches, and a `GpuArray` lives there for as long as the program keeps i
     (`Math.hypot(1e200, 1e200)` is `1.414213562373095e200`) and is `Infinity` if an argument is, NaN or not.
     `min` and `max` of `float`s stay floats.
 - It can `print` numbers, integers, floats, booleans and literal text (below).
-- It cannot call what does not run on a GPU: anything that allocates (a string, an object, a new array, `push`), the library's other functions (`Math.random`, and `Math.min`/`Math.max`/`Math.hypot` of more
-  than three arguments or of a spread, whose arguments are an array). The compiler says which call it is:
+- It cannot call what does not run on a GPU: anything that allocates (a string, an object, a new array, `push`), the library's other functions (`Date.now`, and `Math.min`/`Math.max`/`Math.hypot` of more
+  than three arguments or of a spread, whose arguments are an array). `Math.random` does run on the GPU
+  ([below](#random-numbers-mathrandom)). The compiler says which call it is:
 
   ```
-  error: gpuLaunch: a kernel calls 'Math.random' (from 'k'), which does not run on the GPU
+  error: gpuLaunch: a kernel calls 'Date.now' (from 'k'), which does not run on the GPU
   ```
 
 - It cannot read a variable of the program: it is set when the program starts, which the GPU never sees. Pass
@@ -231,6 +232,37 @@ functions a kernel calls are added to it.
 - Large arguments of `sin`, `cos` and `tan` are reduced exactly, as on the CPU, at some cost in speed.
 - `gpumath/generate.cmake` remakes the IR (`gpumath.ll`, which is checked in) with LLVM's clang after a change
   to the library.
+
+### Random numbers: `Math.random`
+
+A kernel, or a function it calls, can call `Math.random()`. Each GPU thread has numbers of its own, and each launch
+another set:
+
+```ts
+@kernel
+function inside(i: int): int {
+    const x = Math.random();
+    const y = Math.random();
+    return x * x + y * y < 1 ? 1 : 0;
+}
+
+const pi = (4 * gpuReduce(inside, 1000000)) / 1000000;
+```
+
+- **How:** the run time gives each launch a seed of 64 bits (`gpuLaunch`, `gpuReduce`, `gpuMin`, `gpuMax`, in
+  `gpuBatch` and async launches too). A thread mixes it with its block and thread numbers, and each call steps a
+  SplitMix64 generator: 53 random bits, a number in [0, 1), as the CPU's. That is enough for simulation and Monte Carlo
+  work. It is not for cryptography, and neither is the CPU's.
+- **Not repeatable:** two runs of a program differ, as on the CPU. The kernel called on the CPU uses the CPU's
+  `Math.random`.
+- The functions on the way from the kernel to `Math.random` are inlined into the kernel's entry. So none of them
+  may call itself:
+
+  ```
+  error: Math.random is called in a kernel through a function that calls itself ('walk'): ...
+  ```
+- `tslang/test/gpu/gpu_random.ts` checks a million numbers for range, mean and variance, launches and grid rows
+  apart, a helper function, pi through `gpuReduce`, and `gpuBatch`.
 
 ## Launching by calling: `@gpu`
 
@@ -747,4 +779,4 @@ errors (`tslang/test/gpu`). Running ones, which need a GPU: `tslang/test/gpu/gpu
 `gpu_saxpy_table.ts`, `gpu_add_ints.ts`, `gpu_math.ts`, `gpu_copy_back.ts`, `gpu_batch.ts`, `gpu_float.ts`,
 `gpu_atomics.ts`, `gpu_reduce.ts`, `gpu_batch_temporaries.ts`, `gpu_math_library.ts`, `gpu_shared.ts`, `gpu_grid.ts`, `gpu_call.ts`, `gpu_min_max.ts`, `gpu_array.ts`, `gpu_array_collect.ts`, `gpu_async.ts`, `gpu_barrier_guard.ts`, `gpu_blocks.ts`, `gpu_typed_arrays.ts`, `gpu_warp.ts`, `gpu_scan.ts`, `gpu_structs.ts`, `gpu_batch_views.ts`,
 `gpu_clamped_half.ts`, `gpu_classes.ts`, `gpu_print.ts`, `gpu_virtual.ts`,
-`gpu_batch_objects.ts`, `gpu_links.ts`, `gpu_small.ts`, `gpu_fields.ts`, `gpu_object_fields.ts`, `gpu_extremes.ts`.
+`gpu_batch_objects.ts`, `gpu_links.ts`, `gpu_small.ts`, `gpu_fields.ts`, `gpu_object_fields.ts`, `gpu_extremes.ts`, `gpu_random.ts`.
