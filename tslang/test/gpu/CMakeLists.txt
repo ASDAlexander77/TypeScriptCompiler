@@ -413,6 +413,13 @@ if (gpu_any_backend)
                          PASS_REGULAR_EXPRESSION "\\[i32 131076,.*call void @__tslang_gpu_run.*call void @scale\\(i32 0, ptr %\\.gpu\\.view"
                          FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}|LLVM ERROR|@\"__tslang_gpu_view"
                          TIMEOUT 120)
+    # a kernel called on the CPU does not grow an array: past a typed array's view it stops the program (no GPU:
+    # nothing is launched)
+    add_test(NAME test-gpu-typed-array-past-end
+             COMMAND $<TARGET_FILE:tslang> --emit=jit --no-default-lib "${gpu_compile_dir}/typed_array_past_end.ts")
+    set_tests_properties(test-gpu-typed-array-past-end PROPERTIES
+                         PASS_REGULAR_EXPRESSION "inside: data\\[2\\] = 99.*a kernel called on the CPU wrote past the end of an array"
+                         FAIL_REGULAR_EXPRESSION "not reached|Stack dump|Assertion failed" TIMEOUT 120)
     add_test(NAME test-gpu-error-typed-array-element
              COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/typed_array_element.ts" -o -)
     set_tests_properties(test-gpu-error-typed-array-element PROPERTIES

@@ -35,7 +35,8 @@ across launches, and a `GpuArray` lives there for as long as the program keeps i
   its elements, `a: float[]` (a `Float64Array` for a `number[]` too). In the kernel it is that array: `a[i]`,
   `a.length`. A launch (`gpuLaunch`, `gpuReduce`, an `@gpu` call) copies the typed array's own elements to the
   GPU and back into it, and a subarray's are only its slice: `gpuLaunch(k, 100, big.subarray(100, 200))` sees
-  100 elements and changes no others. A call of the kernel on the CPU, `k(i, a)`, works on the same elements.
+  100 elements and changes no others. A call of the kernel on the CPU, `k(i, a)`, works on the same elements
+  (and a write past them stops the program, as above, rather than reach the elements around a subarray).
   Each launch copies it, inside `gpuBatch` too (a `GpuArray` stays on the GPU); `Uint8ClampedArray` and
   `Float16Array` are not taken. `tslang/test/gpu/gpu_typed_arrays.ts` runs them.
 - It can do what a function on numbers and arrays does: arithmetic, branches, loops, locals, other functions of
@@ -68,7 +69,9 @@ across launches, and a `GpuArray` lives there for as long as the program keeps i
   ```
 
 - A write past an array's end, which would grow it on the CPU, stops the kernel with a trap on NVIDIA and AMD.
-  On Intel it is undefined.
+  On Intel it is undefined. In a kernel that waits at `gpuBarrier` it does nothing instead (below). A kernel
+  called on the CPU does not grow the array either: the write stops the program (`a kernel called on the CPU
+  wrote past the end of an array`).
 - `gpuLaunch`, `gpuReduce` and `gpuBatch` need the default memory model (`-mm=gc`).
 
 ## The GPU's `Math` library
@@ -494,7 +497,8 @@ Arithmetic on `number`s brings 64-bit floats back: `Math.sqrt(v) + 1` is a `numb
 ## What has been run
 
 The NVIDIA path runs on an RTX 5080, as executables and under the JIT, on Windows and on Linux (Ubuntu under WSL2,
-whose CUDA driver is the Windows one's: every running test below passes there too). The AMD and Intel ones are checked as
+whose CUDA driver is the Windows one's: the running tests below up to `gpu_call.ts` pass there too; those after it
+have been run on Windows only so far). The AMD and Intel ones are checked as
 far as their compiled code goes (the AMD code object's kernel table, the SPIR-V by `spirv-val`): neither has
 been run on its GPU yet. The test suite compiles a kernel for every GPU there is a backend for, and checks the
 errors (`tslang/test/gpu`). Running ones, which need a GPU: `tslang/test/gpu/gpu_add_arrays.ts`,

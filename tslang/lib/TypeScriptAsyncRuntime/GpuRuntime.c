@@ -1024,6 +1024,16 @@ TSLANG_GPU_EXPORT void __tslang_gpu_cpu_only(const char *what)
     exit(1);
 }
 
+// a kernel called on the CPU wrote past an array's end, which a kernel does not grow (on the GPU it traps); the
+// array may be a typed array's view, elements of another's store (MLIRGenImpl's mlirGenGrowArrayForWrite)
+TSLANG_GPU_EXPORT void __tslang_gpu_past_end(void)
+{
+    fflush(stdout);
+    fprintf(stderr, "tslang gpu: a kernel called on the CPU wrote past the end of an array, which a kernel does not "
+                    "grow (on the GPU that is a trap)\n");
+    exit(1);
+}
+
 TSLANG_GPU_EXPORT void __tslang_gpu_batch_end(void)
 {
     if (gpuBatchDepth <= 0 || --gpuBatchDepth > 0)
@@ -1326,6 +1336,9 @@ TSLANG_GPU_EXPORT void __tslang_gpu_array_free(void *handle)
 {
     gpuWait();
     GpuArray *array = gpuArrayCheck(handle, "gpuFree");
+    // given back already: it is no reason for the collector to run (a loop that makes and frees one each time)
+    size_t bytes = (size_t)array->length * array->elementSize;
+    gpuArrayBytesSinceCollect -= bytes < gpuArrayBytesSinceCollect ? bytes : gpuArrayBytesSinceCollect;
     gpuArrayRelease(array);
     array->freed = 1;
 }
@@ -1338,7 +1351,8 @@ TSLANG_GPU_EXPORT void __tslang_gpu_run(const TsGpuImage *images, int32_t imageC
     if (n <= 0)
         return;
     unsigned block[3] = {256, 1, 1};
-    unsigned grid[3] = {(unsigned)((n + 255) / 256), 1, 1};
+    // unsigned: n + 255 is past INT32_MAX for an n near it
+    unsigned grid[3] = {((uint32_t)n + 255u) / 256u, 1, 1};
     if (shape)
     {
         for (int d = 0; d < 3; d++)

@@ -48,6 +48,27 @@ function viaHelper(i: int, out: number[], doubled: number[]) {
     doubled[i] = t < 255 ? tile[t + 1] : -1;
 }
 
+// the other ways to write: `+=` (a read and a write), Atomics.store and Atomics.compareExchange
+@kernel
+function otherWrites(i: int, added: number[], stored: int[], exchanged: int[]) {
+    const tile = gpuShared<int>(256);
+    tile[gpuThreadIndex()] = 1;
+    gpuBarrier();
+    added[i] += tile[gpuThreadIndex()];
+    Atomics.store(stored, i, 5);
+    Atomics.compareExchange(exchanged, i, -7, 9);
+}
+
+// the whole of a block's shared memory, 48 KB: the guard takes none of it
+@kernel
+function wholeShared(i: int, out: number[]) {
+    const tile = gpuShared<number>(6144);
+    const t = gpuThreadIndex();
+    for (let k = t; k < 6144; k += 256) tile[k] = k;
+    gpuBarrier();
+    out[i] = tile[6143 - t];
+}
+
 // on a grid: the threads past w * h write nothing
 @kernel
 function gridFill(x: int, y: int, w: int, out: number[]) {
@@ -102,6 +123,28 @@ function main() {
     }
     for (let i = n; i < n + 300; i++) if (viaOut[i] != -7 || doubled[i] != -7) wrong++;
     print("helper wrong =", wrong);
+    assert(wrong == 0);
+
+    const added = filled(n + 300, n);
+    const stored: int[] = [];
+    const exchanged: int[] = [];
+    for (let i = 0; i < n + 300; i++) { stored.push(-7); exchanged.push(-7); }
+    gpuLaunch(otherWrites, n, added, stored, exchanged);
+    wrong = 0;
+    for (let i = 0; i < n + 300; i++) {
+        const inside = i < n;
+        if (added[i] != (inside ? i + 1 : -7)) wrong++;
+        if (stored[i] != (inside ? 5 : -7)) wrong++;
+        if (exchanged[i] != (inside ? 9 : -7)) wrong++;
+    }
+    print("other writes wrong =", wrong);
+    assert(wrong == 0);
+
+    const whole = filled(n + 300, n);
+    gpuLaunch(wholeShared, n, whole);
+    wrong = 0;
+    for (let i = 0; i < n + 300; i++) if (whole[i] != (i < n ? 6143 - (i % 256) : -7)) wrong++;
+    print("48 KB of shared memory: wrong =", wrong);
     assert(wrong == 0);
 
     // a 30 x 30 grid is 900 threads, in 4 blocks of 256

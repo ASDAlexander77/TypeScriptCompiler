@@ -2837,9 +2837,9 @@ namespace mlirgen
             NodeFactory nf(NodeFactoryFlags::None);
             NodeArray<Expression> arguments;
             auto changed = false;
-            // the kernel's own parameter, where it is generated already: the T[] the view is seen as (a Float64Array
-            // for a number[])
-            auto kernelOp = theModule.lookupSymbol<mlir_ts::FuncOp>(MLIRHelper::getName(callExpr.as<Identifier>()));
+            // the kernel's parameter, as its declaration says (it may come after this call): the T[] the view is seen
+            // as (a Float64Array for a number[])
+            auto kernelDeclaration = gpuKernelFunctions[MLIRHelper::getName(callExpr.as<Identifier>())];
             for (auto [index, argument] : llvm::enumerate(callExpression->arguments))
             {
                 if (argument != SyntaxKind::SpreadElement && typedArrayElementType(evaluate(argument, genContext)))
@@ -2847,13 +2847,15 @@ namespace mlirgen
                     auto value = mlirGen(argument, genContext);
                     EXIT_IF_FAILED_OR_NO_VALUE(value)
                     mlir::Type asElementType;
-                    if (kernelOp && index < kernelOp.getFunctionType().getNumInputs())
+                    if (kernelDeclaration && index < kernelDeclaration->parameters.size() &&
+                        kernelDeclaration->parameters[index]->type)
                     {
-                        if (auto paramType = dyn_cast<mlir_ts::ArrayType>(kernelOp.getFunctionType().getInput(index));
-                            paramType && isa<mlir_ts::NumberType>(paramType.getElementType()) &&
+                        auto paramType = getType(kernelDeclaration->parameters[index]->type, genContext);
+                        if (auto arrayType = dyn_cast_or_null<mlir_ts::ArrayType>(paramType);
+                            arrayType && isa<mlir_ts::NumberType>(arrayType.getElementType()) &&
                             typedArrayElementType(V(value).getType()).isF64())
                         {
-                            asElementType = paramType.getElementType();
+                            asElementType = arrayType.getElementType();
                         }
                     }
 

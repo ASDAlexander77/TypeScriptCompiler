@@ -23899,6 +23899,38 @@ class MLIRGenImpl
         auto index32 = elementRefOp.getIndex();
         auto i32Type = builder.getI32Type();
 
+        // A kernel's code (as the CPU runs it, called there) does not grow an array, as the GPU's cannot (it traps
+        // there): past the end it stops the program (GpuRuntime.c's __tslang_gpu_past_end, which tslang/gpu.cpp
+        // makes the GPU's trap). So the view of a typed array a kernel is given (mlirGenTypedArrayView), elements of
+        // the typed array's store, is never reallocated as if it were an array's own block.
+        if (genContext.funcOp && genContext.funcOp->hasAttr("tslang.gpu_kernel"))
+        {
+            // unsigned: a negative index is outside too
+            auto u32Type = builder.getIntegerType(32, false);
+            auto length = builder.create<mlir_ts::LengthOfOp>(location, builder.getIndexType(), array);
+            auto length32 = builder.create<mlir_ts::CastOp>(location, u32Type, length);
+            auto indexU32 = builder.create<mlir_ts::CastOp>(location, u32Type, index32);
+            auto pastEnd = builder.create<mlir_ts::LogicalBinaryOp>(
+                location, getBooleanType(), builder.getI32IntegerAttr((int)SyntaxKind::GreaterThanEqualsToken), indexU32,
+                length32);
+            auto ifOp = builder.create<mlir_ts::IfOp>(location, pastEnd, false);
+            mlir::OpBuilder::InsertionGuard guard(builder);
+            builder.setInsertionPointToStart(&ifOp.getThenRegion().front());
+            auto stop = theModule.lookupSymbol<mlir_ts::FuncOp>("__tslang_gpu_past_end");
+            if (!stop)
+            {
+                mlir::OpBuilder::InsertionGuard moduleGuard(builder);
+                builder.setInsertionPointToStart(theModule.getBody());
+                stop = mlir_ts::FuncOp::create(stripMetadata(location), "__tslang_gpu_past_end",
+                                               mlir_ts::FunctionType::get(builder.getContext(), {}, {}, false));
+                stop.setPrivate();
+                pushFunction(stop);
+            }
+
+            builder.create<mlir_ts::CallOp>(location, stop, mlir::ValueRange{});
+            return held;
+        }
+
         // Under -mm=own in place, unconditionally, marked as only growing - its lowering keeps the longer of the two
         // lengths, and a negative index grows nothing. Its passes took a call given the array's slot for one that may
         // keep the slot's value (a parameter's: "'src' is a parameter, kept here") or drop the elements a borrow
@@ -24862,8 +24894,9 @@ class MLIRGenImpl
     // the program's @gpu functions, by name: a call of one is a launch (mlirGen(CallExpression)). Found in the source
     // before anything is generated (mlirGenSourceFile), as a call may come before the function it calls.
     std::set<std::string> gpuLaunchedFunctions;
-    // and its @kernel functions: a call of one on the CPU gives a typed array its view (mlirGen(CallExpression))
-    std::set<std::string> gpuKernelFunctions;
+    // and its @kernel functions: a call of one on the CPU gives a typed array its view (mlirGen(CallExpression)),
+    // as the T[] its declaration says (a kernel may come after the call)
+    std::map<std::string, FunctionDeclaration> gpuKernelFunctions;
     // the views made for those calls, each a local of its own
     unsigned gpuViewCount = 0;
     // names the locals that hold `arguments` with a rest parameter apart (mlirGenArguments)
