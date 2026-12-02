@@ -2543,8 +2543,8 @@ namespace mlirgen
             }
 
             // a typed array (Float32Array, ...) where the kernel has a T[] (or the typed array, which a kernel has as
-            // a T[]): its view, copied in and back for this launch alone (GPU_ARRAY_PER_LAUNCH: gpuBatch does not
-            // keep it, as each launch's view is a header of its own)
+            // a T[]): its view, a header of this launch's own (GpuRuntime.c's GPU_ARRAY_VIEW: gpuBatch keeps it by
+            // its elements, not by the header)
             if (auto typedElement = typedArrayElementType(operand.getType()))
             {
                 // (a Float64Array's f64 is a number[]'s number)
@@ -2563,7 +2563,7 @@ namespace mlirgen
                 EXIT_IF_FAILED_OR_NO_VALUE(view)
                 if (!kinds.empty())
                     kinds += ",";
-                kinds += std::to_string(byteSize(typedElement) | 0x20000);
+                kinds += std::to_string(byteSize(typedElement) | 0x80000);
                 callOperands.push_back(V(view));
                 stubInputs.push_back(arrayType);
                 continue;

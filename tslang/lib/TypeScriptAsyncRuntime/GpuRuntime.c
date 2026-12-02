@@ -892,6 +892,9 @@ typedef struct
 #define GPU_ARRAY_PER_LAUNCH 0x20000
 // a GpuArray (below): the argument is the runtime's record of an array that lives on the GPU
 #define GPU_ARRAY_DEVICE 0x40000
+// a typed array's view (MLIRGenImpl's mlirGenTypedArrayView): a header made for this launch, so gpuBatch keeps it by
+// its elements, not by the header
+#define GPU_ARRAY_VIEW 0x80000
 
 // TSLANG_GPU_PROFILE=1: what each launch spent its time on
 static int gpuProfile(void)
@@ -1016,8 +1019,9 @@ static void gpuLaunched(GpuDriver *driver, const char *entry)
 
 typedef struct
 {
-    TsArray *host;         // the array as the program has it
-    void *hostData;        // its storage and length when copied in
+    TsArray *host;         // the array as the program has it (NULL for a typed array's view: GPU_ARRAY_VIEW)
+    void *hostData;        // its storage and length when copied in (a view's: its first element, which keeps the
+                           // typed array's store alive, as the collector takes a pointer into an object for it)
     int64_t length;
     size_t elementSize;
     GpuDriver *driver;
@@ -1040,6 +1044,9 @@ static GpuTableFree gpuResidentFree;
 
 static void gpuResidentCheck(GpuResident *resident)
 {
+    // a typed array's elements do not move, nor does its length change
+    if (!resident->host)
+        return;
     if (resident->host->data != resident->hostData || resident->host->length != resident->length)
     {
         fprintf(stderr, "tslang gpu: an array the GPU holds in gpuBatch was resized by the CPU (length %lld, now "
@@ -1068,23 +1075,54 @@ static size_t gpuResidentRelease(GpuResident *resident)
     return bytes;
 }
 
-// the GPU's copy of the array, made (and copied in) on its first launch in the batch
-static GpuResident *gpuResidentFor(GpuDriver *driver, TsArray *array, size_t elementSize, size_t *bytesIn)
+// whether a resident's elements and `count` bytes at `data` share any
+static int gpuResidentOverlaps(const GpuResident *resident, const void *data, size_t count)
 {
+    const char *start = (const char *)resident->hostData;
+    const char *end = start + (size_t)resident->length * resident->elementSize;
+    return start < (const char *)data + count && (const char *)data < end;
+}
+
+// the GPU's copy of the array, made (and copied in) on its first launch in the batch. A typed array's view
+// (`view`: its header is the launch's own, made for it) is the same one when its elements are: the same first
+// element, length and element size. One whose elements overlap another's that the GPU holds (subarrays of one
+// buffer that overlap) is not kept beside it, as the two copies would part: the GPU's finishes, that one goes
+// back to the CPU, and this one is copied in from there.
+static GpuResident *gpuResidentFor(GpuDriver *driver, TsArray *array, size_t elementSize, int view, size_t *bytesIn)
+{
+    size_t viewBytes = (size_t)array->length * elementSize;
     for (int i = 0; i < gpuResidentCount; i++)
     {
         GpuResident *resident = &gpuResident[i];
-        if (resident->host != array)
-            continue;
-        gpuResidentCheck(resident);
-        if (resident->driver == driver && resident->elementSize == elementSize)
+        int same;
+        if (view)
+        {
+            if (resident->host || !gpuResidentOverlaps(resident, array->data, viewBytes ? viewBytes : 1))
+                continue;
+            same = resident->hostData == array->data && resident->length == array->length;
+        }
+        else
+        {
+            if (resident->host != array)
+                continue;
+            gpuResidentCheck(resident);
+            same = 1;
+        }
+        if (same && resident->driver == driver && resident->elementSize == elementSize)
             return resident;
-        // handed to another GPU (a kernel of another program's table), or seen as other elements: start over
+        // handed to another GPU (a kernel of another program's table), seen as other elements, or a view that
+        // overlaps this one: start over
         gpuWait();
         gpuResidentRelease(resident);
         gpuResident[i] = gpuResident[--gpuResidentCount];
         // the slot left holds no array the collector should keep
         memset(&gpuResident[gpuResidentCount], 0, sizeof(GpuResident));
+        // a view may overlap more than one: look again from the start (this slot now holds another)
+        if (view)
+        {
+            i = -1;
+            continue;
+        }
         break;
     }
 
@@ -1111,7 +1149,7 @@ static GpuResident *gpuResidentFor(GpuDriver *driver, TsArray *array, size_t ele
 
     GpuResident *resident = &gpuResident[gpuResidentCount++];
     memset(resident, 0, sizeof(*resident));
-    resident->host = array;
+    resident->host = view ? NULL : array;
     resident->hostData = array->data;
     resident->length = array->length;
     resident->elementSize = elementSize;
@@ -1153,13 +1191,14 @@ TSLANG_GPU_EXPORT void __tslang_gpu_cpu_only(const char *what)
     exit(1);
 }
 
-// a kernel called on the CPU wrote past an array's end, which a kernel does not grow (on the GPU it traps); the
-// array may be a typed array's view, elements of another's store (MLIRGenImpl's mlirGenGrowArrayForWrite)
+// a kernel called on the CPU wrote past an array's end, which a kernel does not grow (on the GPU the write is not
+// made, and reported: gpuFaultReport); the array may be a typed array's view, elements of another's store
+// (MLIRGenImpl's mlirGenGrowArrayForWrite)
 TSLANG_GPU_EXPORT void __tslang_gpu_past_end(void)
 {
     fflush(stdout);
     fprintf(stderr, "tslang gpu: a kernel called on the CPU wrote past the end of an array, which a kernel does not "
-                    "grow (on the GPU that is a trap)\n");
+                    "grow\n");
     exit(1);
 }
 
@@ -1565,10 +1604,12 @@ TSLANG_GPU_EXPORT void __tslang_gpu_run(const TsGpuImage *images, int32_t imageC
             slots[k] = (int64_t)array->header;
             resident[k] = 1;
         }
-        else if (kinds[k] > 0 && gpuBatchDepth > 0 && argv[k] && !(kinds[k] & GPU_ARRAY_PER_LAUNCH))
+        else if (kinds[k] > 0 && gpuBatchDepth > 0 && argv[k] && !(kinds[k] & GPU_ARRAY_PER_LAUNCH) &&
+                 !((kinds[k] & GPU_ARRAY_VIEW) && ((TsArray *)(intptr_t)argv[k])->length == 0))
         {
             GpuResident *kept = gpuResidentFor(driver, (TsArray *)(intptr_t)argv[k],
-                                               (size_t)GPU_ARRAY_ELEMENT_SIZE(kinds[k]), &bytesIn);
+                                               (size_t)GPU_ARRAY_ELEMENT_SIZE(kinds[k]),
+                                               (kinds[k] & GPU_ARRAY_VIEW) != 0, &bytesIn);
             if (!(kinds[k] & GPU_ARRAY_READ_ONLY))
                 kept->written = 1;
             slots[k] = (int64_t)kept->header;
