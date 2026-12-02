@@ -2351,6 +2351,17 @@ namespace mlirgen
             return mlirGenGpuWarpBuiltin(location, functionName, operands, genContext);
         }
 
+        // `print(...)` in a kernel: a call of a function of its own that prints, which the GPU records and the CPU
+        // replays after the kernel (mlirGenGpuPrint). In a program with kernels, any function's print of numbers,
+        // booleans and literal text is made so, as a kernel may call the function (on the CPU it prints the same)
+        if (functionName == "print" && genContext.funcOp &&
+            (genContext.funcOp->hasAttr("tslang.gpu_kernel") ||
+             ((!gpuKernelFunctions.empty() || !gpuLaunchedFunctions.empty()) &&
+              llvm::all_of(operands, [&](mlir::Value operand) { return gpuPrintable(operand); }))))
+        {
+            return mlirGenGpuPrint(location, operands, genContext);
+        }
+
         // `print(x)` prints x as console.log does (`[ 1, 'a' ]`), not as String() makes it
         if (functionName == "print")
         {
@@ -3372,6 +3383,111 @@ namespace mlirgen
             *alignment = align;
         // GpuRuntime.c's kinds keep an element's size in 16 bits
         return size < 0x10000 ? size : 0;
+    }
+
+    // `print(...)` in a kernel (docs/gpu.md): a call of `.gpu.print.<n>`, a function of its own (marked
+    // tslang.gpu_print, never inlined) that prints what it is given and the literals as the call has them. On the CPU
+    // (a kernel called there) it prints. On the GPU tslang/gpu.cpp makes the call a record of its arguments in the
+    // device's print buffer, which the runtime (GpuRuntime.c) reads after the kernel and replays through the same
+    // function, so the GPU's lines are the CPU's to the digit. What the GPU has to give: numbers, integers, floats
+    // and booleans; a string is the CPU's, so only literal text.
+    mlir::LogicalResult MLIRGenImpl::mlirGenGpuPrint(mlir::Location location, ArrayRef<mlir::Value> operands,
+                                                     const GenContext &genContext)
+    {
+        SmallVector<mlir::Value> passed;
+        SmallVector<mlir::Type> inputs;
+        for (auto operand : operands)
+        {
+            if (operand.getDefiningOp<mlir_ts::ConstantOp>())
+            {
+                continue;
+            }
+
+            auto type = operand.getType();
+            if (!gpuPrintable(operand))
+            {
+                emitError(location, "print in a kernel prints numbers, booleans and literal text (`print(\"x =\", x)`, "
+                                    "not a string made in the kernel): '")
+                    << to_print(type) << "' is the CPU's";
+                return mlir::failure();
+            }
+
+            passed.push_back(operand);
+            inputs.push_back(type);
+        }
+
+        auto name = ".gpu.print." + std::to_string(gpuPrintCount++);
+        auto funcType = mlir_ts::FunctionType::get(builder.getContext(), inputs, {}, false);
+        mlir_ts::FuncOp funcOp;
+        {
+            mlir::OpBuilder::InsertionGuard guard(builder);
+            builder.setInsertionPointToStart(theModule.getBody());
+            auto noLocation = stripMetadata(location);
+            funcOp = mlir_ts::FuncOp::create(noLocation, name, funcType);
+            funcOp.setPrivate();
+            funcOp->setAttr("internal_linkage", builder.getUnitAttr());
+            funcOp->setAttr("tslang.gpu_print", builder.getUnitAttr());
+            funcOp->setAttr("noinline", builder.getUnitAttr());
+
+            auto &entryBlock = *funcOp.addEntryBlock();
+            builder.setInsertionPointToStart(&entryBlock);
+            builder.create<mlir_ts::EntryOp>(noLocation, mlir::Type());
+
+            GenContext printContext(genContext);
+            printContext.funcOp = funcOp;
+            SmallVector<mlir::Value> values;
+            unsigned index = 0;
+            for (auto operand : operands)
+            {
+                mlir::Value value;
+                if (auto constantOp = operand.getDefiningOp<mlir_ts::ConstantOp>())
+                {
+                    value = builder.clone(*constantOp)->getResult(0);
+                }
+                else
+                {
+                    auto argument = entryBlock.getArgument(index);
+                    auto paramOp = builder.create<mlir_ts::ParamOp>(
+                        noLocation, mlir_ts::RefType::get(argument.getType()), argument, builder.getBoolAttr(false),
+                        builder.getIndexAttr(index + 1));
+                    value = builder.create<mlir_ts::LoadOp>(noLocation, argument.getType(), paramOp);
+                    index++;
+                }
+
+                if (!isa<mlir_ts::StringType>(value.getType()))
+                {
+                    auto inspected = mlirGenInspectString(noLocation, value, false, printContext);
+                    if (inspected.failed_or_no_value())
+                    {
+                        funcOp.erase();
+                        return mlir::failure();
+                    }
+                    value = V(inspected);
+                }
+
+                values.push_back(value);
+            }
+
+            builder.create<mlir_ts::PrintOp>(noLocation, values);
+            builder.create<mlir_ts::ExitOp>(noLocation, mlir::Value());
+            pushFunction(funcOp);
+        }
+
+        builder.create<mlir_ts::CallOp>(location, funcOp, passed);
+        return mlir::success();
+    }
+
+    // what a GPU can give print: a literal, a number, an integer, a float or a boolean
+    bool MLIRGenImpl::gpuPrintable(mlir::Value operand)
+    {
+        if (operand.getDefiningOp<mlir_ts::ConstantOp>())
+        {
+            return true;
+        }
+
+        auto type = operand.getType();
+        return isa<mlir_ts::NumberType, mlir_ts::BooleanType, mlir::IntegerType, mlir::FloatType>(type) &&
+               gpuElementSize(type);
     }
 
     // The bytes of a class object's fields as LLVM lays them out (LowerToLLVM's ClassStorageType: its vtable's pointer

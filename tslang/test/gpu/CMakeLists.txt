@@ -117,12 +117,13 @@ if (gpu_any_backend)
     endif()
 
     # what cannot run on a GPU is refused, with the reason
-    set(gpu_error_names calls-print not-kernel reads-variable)
-    set(gpu_error_files calls_print not_kernel reads_variable)
+    set(gpu_error_names calls-cpu not-kernel reads-variable print-string)
+    set(gpu_error_files calls_cpu not_kernel reads_variable print_string)
     set(gpu_error_patterns
         "a kernel calls '[^']+' \\(from 'k'\\), which does not run on the GPU"
         "'k' is not a @kernel function"
-        "a kernel reads the program's variable 'scale', which the GPU does not share")
+        "a kernel reads the program's variable 'scale', which the GPU does not share"
+        "print in a kernel prints numbers, booleans and literal text")
     foreach(gpu_error_name gpu_error_file gpu_error_pattern IN ZIP_LISTS gpu_error_names gpu_error_files gpu_error_patterns)
         add_test(NAME test-gpu-error-${gpu_error_name}
                  COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/${gpu_error_file}.ts" -o -)
@@ -541,6 +542,29 @@ if (gpu_any_backend)
     set_tests_properties(test-gpu-error-struct-element PROPERTIES
                          PASS_REGULAR_EXPRESSION "a @kernel parameter is a number, or an array of numbers or of tuples and object types of numbers"
                          FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed" TIMEOUT 120)
+
+    # print in a kernel: the device's record buffer, and each launch gives the runtime the host's replay first (both
+    # kernels print: the barrier kernel, and the one through its helper); Intel's SPIR-V valid
+    add_test(NAME test-gpu-compile-print
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/print.ts" -o -)
+    set_tests_properties(test-gpu-compile-print PROPERTIES
+                         PASS_REGULAR_EXPRESSION "__tslang_gpu_print\\[2097160\\].*call void @__tslang_gpu_print_to\\(ptr @__tslang_gpu_print_replay\\).*call void @__tslang_gpu_run.*call void @__tslang_gpu_print_to\\(ptr @__tslang_gpu_print_replay\\).*call void @__tslang_gpu_run"
+                         FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}|LLVM ERROR"
+                         TIMEOUT 120)
+    set(gpu_print_environment "")
+    if (TSLANG_GPU_LLD AND gpu_lld_result EQUAL 0)
+        list(APPEND gpu_print_environment "TSLANG_LLD=${TSLANG_GPU_LLD}")
+    endif()
+    if (TSLANG_SPIRV_VAL)
+        list(APPEND gpu_print_environment "TSLANG_GPU_DUMP=${CMAKE_CURRENT_BINARY_DIR}/print")
+        set_tests_properties(test-gpu-compile-print PROPERTIES FIXTURES_SETUP gpu-intel-print)
+        add_test(NAME test-gpu-spirv-val-print
+                 COMMAND "${TSLANG_SPIRV_VAL}" --target-env opencl2.2 "${CMAKE_CURRENT_BINARY_DIR}/print.intel")
+        set_tests_properties(test-gpu-spirv-val-print PROPERTIES FIXTURES_REQUIRED gpu-intel-print TIMEOUT 60)
+    endif()
+    if (gpu_print_environment)
+        set_tests_properties(test-gpu-compile-print PROPERTIES ENVIRONMENT "${gpu_print_environment}")
+    endif()
 
     # class objects: an array of them (48 | 0x100000) and one (16 | 0x200000), for every GPU, neither marked only
     # read; Intel's SPIR-V valid

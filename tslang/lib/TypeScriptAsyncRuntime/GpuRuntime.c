@@ -816,6 +816,80 @@ static int gpuFaultReport(GpuDriver *driver, const char *entry)
     return 0;
 }
 
+// print in a kernel (tslang/gpu.cpp's recordPrints): the module's buffer of records, { i32 cursor, i32 dropped,
+// i64 words[] }, each record { site + 1, its arguments, a word each }, replayed after the kernel through the
+// program's function for it (__tslang_gpu_print_to, given before the launch), so that the lines are the CPU's own
+#define GPU_PRINT_GLOBAL "__tslang_gpu_print"
+typedef int32_t (*GpuPrintReplay)(int64_t site, const int64_t *words);
+static GpuPrintReplay gpuPrintNext;
+
+TSLANG_GPU_EXPORT void __tslang_gpu_print_to(void *replay)
+{
+    gpuPrintNext = (GpuPrintReplay)replay;
+}
+
+static void gpuPrintReplay(GpuDriver *driver, void *module, GpuPrintReplay replay, const char *entry)
+{
+    static struct
+    {
+        void *module;
+        GpuPtr buffer;
+        size_t bytes;
+    } buffers[16];
+    static int bufferCount;
+    GpuPtr buffer = 0;
+    size_t bytes = 0;
+    for (int i = 0; i < bufferCount && !buffer; i++)
+        if (buffers[i].module == module)
+        {
+            buffer = buffers[i].buffer;
+            bytes = buffers[i].bytes;
+        }
+    if (!buffer)
+    {
+        if (!driver->getGlobal || driver->getGlobal(module, GPU_PRINT_GLOBAL, &buffer, &bytes) != 0 || !buffer ||
+            bytes < 16)
+            return;
+        if (bufferCount < 16)
+        {
+            buffers[bufferCount].module = module;
+            buffers[bufferCount].buffer = buffer;
+            buffers[bufferCount++].bytes = bytes;
+        }
+    }
+
+    int32_t header[2];
+    GPU(driver, driver->toHost(header, buffer, sizeof(header)), "reading the kernel's prints");
+    if (!header[0] && !header[1])
+        return;
+    size_t capacity = (bytes - sizeof(header)) / sizeof(int64_t);
+    size_t used = (uint32_t)header[0] < capacity ? (size_t)(uint32_t)header[0] : capacity;
+    int64_t *words = (int64_t *)malloc((used ? used : 1) * sizeof(int64_t));
+    if (used)
+        GPU(driver, driver->toHost(words, buffer + sizeof(header), used * sizeof(int64_t)),
+            "reading the kernel's prints");
+    for (size_t at = 0; at < used;)
+    {
+        // 0: the record that did not fit, and none after it
+        int32_t taken = words[at] ? replay(words[at], words + at + 1) : -1;
+        if (taken < 0)
+            break;
+        at += 1 + (size_t)taken;
+    }
+    free(words);
+    fflush(stdout);
+    if (header[1])
+    {
+        char name[256];
+        gpuKernelName(entry ? entry : "?", name, sizeof(name));
+        fprintf(stderr, "tslang gpu: %d prints of the kernel '%s' did not fit in its print buffer\n", header[1], name);
+        fflush(stderr);
+    }
+
+    int32_t zero[2] = {0, 0};
+    GPU(driver, driver->toDevice(buffer, zero, sizeof(zero)), "clearing the kernel's prints");
+}
+
 static GpuDriver *gpuChoose(const TsGpuImage *images, int32_t imageCount, void **module)
 {
     for (int i = 0; i < gpuChosenCount; i++)
@@ -1668,6 +1742,9 @@ static void gpuObjectsOut(GpuDriver *driver, GpuObjects *set, size_t *bytesOut)
 TSLANG_GPU_EXPORT void __tslang_gpu_run(const TsGpuImage *images, int32_t imageCount, const char *kernelName, int32_t n,
                                         int32_t argc, const int32_t *kinds, const int64_t *argv, const int32_t *shape)
 {
+    // the kernel prints: it is waited for, and its prints replayed (taken here, so that no other launch has it)
+    GpuPrintReplay printReplay = gpuPrintNext;
+    gpuPrintNext = NULL;
     if (n <= 0)
         return;
     unsigned block[3] = {256, 1, 1};
@@ -1830,9 +1907,12 @@ TSLANG_GPU_EXPORT void __tslang_gpu_run(const TsGpuImage *images, int32_t imageC
     int copied = 0;
     for (int k = 0; k < argc; k++)
         copied |= kinds[k] > 0 && !resident[k];
-    if (copied || gpuSyncEachLaunch())
+    if (copied || printReplay || gpuSyncEachLaunch())
     {
         GPU(driver, driver->synchronize(), "running the kernel");
+        // what it printed, before a fault it had
+        if (printReplay)
+            gpuPrintReplay(driver, module, printReplay, kernelName);
         // the kernels queued before it ran too: a fault is this one's, or one of theirs
         int queued = gpuPending == driver && gpuQueuedCount > 0;
         if (queued)

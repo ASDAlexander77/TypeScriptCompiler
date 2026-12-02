@@ -161,6 +161,14 @@ constexpr int32_t gpuBlockThreads = 256;
 // what a read past the end of an array of class objects gives instead of an object (skippedRead): an object's
 // bytes are at most 0xffff (GpuRuntime.c's GPU_OBJECT(S) kinds)
 #define DUMMY_OBJECT "__tslang_gpu_dummy_object"
+// print in a kernel (recordPrints): MLIRGenImpl::mlirGenGpuPrint's functions, each a print site; the GPU's records
+// of their calls, { i32 cursor, i32 dropped, [PRINT_WORDS x i64] }, which GpuRuntime.c reads after the kernel and
+// replays through PRINT_REPLAY (made in the host module); __tslang_gpu_print_to(replay) before a launch whose kernel
+// prints
+#define PRINT_ATTR "tslang.gpu_print"
+#define PRINT_GLOBAL "__tslang_gpu_print"
+#define PRINT_WORDS (1 << 18)
+#define PRINT_REPLAY "__tslang_gpu_print_replay"
 #define DUMMY_OBJECT_BYTES 0x10000
 #define FAULT_THREAD_STUB "__tslang_gpu_fault_thread"
 // What a warp's threads share (MLIRGenImpl::mlirGenGpuWarpBuiltin; docs/gpu.md): its lanes run together, and a
@@ -1568,7 +1576,8 @@ void guardBarrierKernels(llvm::Module &device, const std::set<std::string> &kern
     std::map<llvm::Function *, llvm::Function *> guarded;
     for (auto function : reachedFrom(barrierKernels))
     {
-        if (function->getName().starts_with(".array_grow."))
+        // (a print site's call is a record, made by an active thread only: recordPrints)
+        if (function->getName().starts_with(".array_grow.") || function->hasFnAttribute(PRINT_ATTR))
         {
             continue;
         }
@@ -1971,6 +1980,143 @@ void recordKernelFaults(llvm::Module &device, const std::set<std::string> &kerne
 }
 
 // the device module, whatever the GPU: the kernels and what they reach, or an error for what cannot run on one
+// a module's print sites, `.gpu.print.<n>` (the host's and the device's alike), each with the number a record says
+// it by: n + 1 (a record of 0 is none: GpuRuntime.c stops there)
+std::vector<std::pair<llvm::Function *, uint64_t>> printSites(llvm::Module &module)
+{
+    std::vector<std::pair<llvm::Function *, uint64_t>> sites;
+    for (auto &function : module)
+    {
+        uint64_t number = 0;
+        auto name = function.getName();
+        if (function.hasFnAttribute(PRINT_ATTR) && name.consume_front(".gpu.print.") &&
+            !name.getAsInteger(10, number))
+        {
+            sites.push_back({&function, number + 1});
+        }
+    }
+
+    return sites;
+}
+
+// print in a kernel: each call of a print site becomes a record in PRINT_GLOBAL, { site + 1, its arguments }, a
+// word each (an argument's bytes at the start of its word), at a place the thread takes with an atomic add. A
+// record that does not fit is counted as dropped, and the one that runs past the end ends the records with a 0.
+// A thread of a barrier kernel past n (guardBarrierKernels' `active` false) prints nothing.
+void recordPrints(llvm::Module &device)
+{
+    auto sites = printSites(device);
+    if (sites.empty())
+    {
+        return;
+    }
+
+    auto &context = device.getContext();
+    auto i32 = llvm::Type::getInt32Ty(context);
+    auto i64 = llvm::Type::getInt64Ty(context);
+    auto bufferType = llvm::StructType::get(context, {i32, i32, llvm::ArrayType::get(i64, PRINT_WORDS)});
+    auto buffer = new llvm::GlobalVariable(device, bufferType, false, llvm::GlobalValue::ExternalLinkage,
+                                           llvm::ConstantAggregateZero::get(bufferType), PRINT_GLOBAL);
+    buffer->setAlignment(llvm::Align(8));
+
+    for (auto [site, number] : sites)
+    {
+        for (auto user : llvm::make_early_inc_range(site->users()))
+        {
+            auto call = llvm::dyn_cast<llvm::CallInst>(user);
+            if (!call || call->getCalledFunction() != site)
+            {
+                continue;
+            }
+
+            auto caller = call->getFunction();
+            llvm::IRBuilder<> builder(call);
+            llvm::Instruction *at = call;
+            if (caller->getName().ends_with(".gpu.guarded") || caller->hasFnAttribute(ACTIVE_ATTR))
+            {
+                at = llvm::SplitBlockAndInsertIfThen(caller->getArg(caller->arg_size() - 1), call->getIterator(),
+                                                     false);
+                builder.SetInsertPoint(at);
+            }
+
+            auto words = (uint32_t)(1 + call->arg_size());
+            auto start = builder.CreateAtomicRMW(llvm::AtomicRMWInst::Add, builder.CreateStructGEP(bufferType, buffer, 0),
+                                                 builder.getInt32(words), llvm::MaybeAlign(4),
+                                                 llvm::AtomicOrdering::Monotonic);
+            auto end = builder.CreateAdd(start, builder.getInt32(words));
+            auto fits = builder.CreateICmpULE(end, builder.getInt32(PRINT_WORDS));
+            llvm::Instruction *fitsTerminator = nullptr;
+            llvm::Instruction *dropTerminator = nullptr;
+            llvm::SplitBlockAndInsertIfThenElse(fits, at->getIterator(), &fitsTerminator, &dropTerminator);
+
+            auto word = [&](llvm::IRBuilder<> &b, llvm::Value *offset) {
+                return b.CreateInBoundsGEP(bufferType, buffer,
+                                           {b.getInt32(0), b.getInt32(2), b.CreateZExt(offset, i64)});
+            };
+
+            llvm::IRBuilder<> fitsBuilder(fitsTerminator);
+            fitsBuilder.CreateStore(llvm::ConstantInt::get(i64, number), word(fitsBuilder, start));
+            for (unsigned arg = 0; arg < call->arg_size(); arg++)
+            {
+                fitsBuilder.CreateStore(call->getArgOperand(arg),
+                                        word(fitsBuilder, fitsBuilder.CreateAdd(start, fitsBuilder.getInt32(1 + arg))));
+            }
+
+            llvm::IRBuilder<> dropBuilder(dropTerminator);
+            dropBuilder.CreateAtomicRMW(llvm::AtomicRMWInst::Add, dropBuilder.CreateStructGEP(bufferType, buffer, 1),
+                                        dropBuilder.getInt32(1), llvm::MaybeAlign(4), llvm::AtomicOrdering::Monotonic);
+            // the record that runs past the end: a 0 where it starts ends the records
+            auto straddles = dropBuilder.CreateICmpULT(start, dropBuilder.getInt32(PRINT_WORDS));
+            auto endTerminator = llvm::SplitBlockAndInsertIfThen(straddles, dropTerminator->getIterator(), false);
+            llvm::IRBuilder<> endBuilder(endTerminator);
+            endBuilder.CreateStore(llvm::ConstantInt::get(i64, 0), word(endBuilder, start));
+
+            call->eraseFromParent();
+        }
+    }
+}
+
+// The host's side of print in a kernel: PRINT_REPLAY(site, words) calls the site's function with the arguments its
+// record has, and gives the words they took (-1 for a site that is none)
+llvm::Function *makePrintReplay(llvm::Module &module)
+{
+    auto sites = printSites(module);
+    if (sites.empty())
+    {
+        return nullptr;
+    }
+
+    auto &context = module.getContext();
+    auto i32 = llvm::Type::getInt32Ty(context);
+    auto i64 = llvm::Type::getInt64Ty(context);
+    auto ptr = llvm::PointerType::getUnqual(context);
+    auto replay = llvm::Function::Create(llvm::FunctionType::get(i32, {i64, ptr}, false),
+                                         llvm::GlobalValue::InternalLinkage, PRINT_REPLAY, module);
+    auto entry = llvm::BasicBlock::Create(context, "entry", replay);
+    auto none = llvm::BasicBlock::Create(context, "none", replay);
+    llvm::IRBuilder<> builder(entry);
+    auto choose = builder.CreateSwitch(replay->getArg(0), none, sites.size());
+    builder.SetInsertPoint(none);
+    builder.CreateRet(builder.getInt32(-1));
+    for (auto [site, number] : sites)
+    {
+        auto block = llvm::BasicBlock::Create(context, "site", replay);
+        choose->addCase(llvm::ConstantInt::get(i64, number), block);
+        llvm::IRBuilder<> siteBuilder(block);
+        llvm::SmallVector<llvm::Value *> args;
+        for (auto [arg, type] : llvm::enumerate(site->getFunctionType()->params()))
+        {
+            args.push_back(siteBuilder.CreateLoad(
+                type, siteBuilder.CreateConstInBoundsGEP1_32(i64, replay->getArg(1), (unsigned)arg)));
+        }
+
+        siteBuilder.CreateCall(site, args);
+        siteBuilder.CreateRet(siteBuilder.getInt32((int32_t)args.size()));
+    }
+
+    return replay;
+}
+
 llvm::Expected<std::unique_ptr<llvm::Module>> prepareDeviceModule(llvm::Module &hostModule,
                                                                   const std::set<std::string> &kernelNames)
 {
@@ -1992,6 +2138,9 @@ llvm::Expected<std::unique_ptr<llvm::Module>> prepareDeviceModule(llvm::Module &
 
     // the other kernels: a write past an array's end is not made, and recorded for the runtime to report
     recordKernelFaults(*device, kernelNames);
+
+    // print in a kernel: records for the runtime to replay on the CPU
+    recordPrints(*device);
 
     // a write past an array's end that is left (not recognized above) grows it on the CPU (the heap): on the GPU
     // it traps
@@ -2067,7 +2216,7 @@ llvm::Expected<std::unique_ptr<llvm::Module>> prepareDeviceModule(llvm::Module &
     for (auto &global : device->globals())
     {
         // the fault record stays the module's own, for the runtime to find by name
-        if (!global.isDeclaration() && global.getName() != FAULT_GLOBAL)
+        if (!global.isDeclaration() && global.getName() != FAULT_GLOBAL && global.getName() != PRINT_GLOBAL)
         {
             global.setLinkage(llvm::GlobalValue::InternalLinkage);
         }
@@ -2122,7 +2271,7 @@ llvm::Expected<std::unique_ptr<llvm::Module>> prepareDeviceModule(llvm::Module &
         // would be wrong, silently. Only constants (literal text, tables) go to the GPU (and the GPU's own: the fault
         // record, the dummy object of skippedRead).
         if (!global.isConstant() && !global.use_empty() && global.getName() != FAULT_GLOBAL &&
-            global.getName() != DUMMY_OBJECT)
+            global.getName() != DUMMY_OBJECT && global.getName() != PRINT_GLOBAL)
         {
             return makeError("a kernel reads the program's variable '" + global.getName() +
                              "', which the GPU does not share: pass it to the kernel as an argument");
@@ -3689,8 +3838,31 @@ llvm::Error outlineGpuKernels(llvm::Module &module, const std::vector<std::strin
         return error;
     }
 
+    // print in a kernel: the runtime replays the GPU's records through this, given before a launch
+    auto printReplay = makePrintReplay(module);
+    auto printTo = printReplay ? module.getOrInsertFunction("__tslang_gpu_print_to",
+                                                            llvm::FunctionType::get(llvm::Type::getVoidTy(context),
+                                                                                    {ptr}, false))
+                               : llvm::FunctionCallee();
+
     for (auto &stub : stubs)
     {
+        // whether the kernel prints, there or in what it calls
+        llvm::Value *stubPrints = nullptr;
+        if (printReplay)
+        {
+            auto prints = false;
+            if (auto kernel = module.getFunction(stub.kernelName))
+            {
+                for (auto function : reachedFrom({kernel}))
+                {
+                    prints |= function->hasFnAttribute(PRINT_ATTR);
+                }
+            }
+
+            stubPrints = prints ? (llvm::Value *)printReplay : llvm::ConstantPointerNull::get(ptr);
+        }
+
         auto entryConstant = llvm::ConstantDataArray::getString(
             context, stub.reduce ? reduceEntryName(stub.kernelName) : launchEntryName(stub.kernelName, stub.dimensions),
             true);
@@ -3847,6 +4019,11 @@ llvm::Error outlineGpuKernels(llvm::Module &module, const std::vector<std::strin
                 }
 
                 shape = shapeAlloca;
+            }
+
+            if (stubPrints)
+            {
+                builder.CreateCall(printTo, {stubPrints});
             }
 
             builder.CreateCall(launch, {imagesGlobal, imageCount, entryGlobal, threads,
