@@ -9422,5 +9422,18 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
                          "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
                          -P "${CMAKE_CURRENT_SOURCE_DIR}/sanitize-address.cmake")
         set_tests_properties(test-compile-${sanitize_model}-sanitize-address-leaks-more PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
+        # the same with debug info (`--di`): its read of each local is no use that keeps a temporary alive (-mm=own: the
+        # literal a union spread copies, `[...[1, "s" + i]]`, was given back by nothing in every debug build)
+        add_test(NAME test-compile-${sanitize_model}-sanitize-address-leaks-more-di
+                 COMMAND ${CMAKE_COMMAND}
+                         "-DTSLANG=$<TARGET_FILE:tslang>"
+                         "-DSOURCE=${PROJECT_SOURCE_DIR}/test/tester/sanitize/leaks_more.ts"
+                         "-DMODEL=${sanitize_model}"
+                         "-DFLAGS=--di"
+                         "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/sanitize-address-leaks-more-di-${sanitize_model}"
+                         "-DGC_LIB=${TEST_GC_LIBDIR}"
+                         "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
+                         -P "${CMAKE_CURRENT_SOURCE_DIR}/sanitize-address.cmake")
+        set_tests_properties(test-compile-${sanitize_model}-sanitize-address-leaks-more-di PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
     endforeach()
 endif()

@@ -149,6 +149,20 @@ function destructuredLiteral(i: number) {
     return n + s.length + x + y.length;
 }
 
+// a literal of a number and a string spread into another array, and an element of `string | s32` kept where
+// `string | number` is (-mm=own: the spread literal was given back by nothing under --di; the element's cast handed
+// back a borrow own refused to store)
+function countMixed(a: (number | string)[]) { return a.length; }
+function unionSpread(i: number) {
+    let n = 0;
+    [...[1, 2, "u" + i]].forEach((x) => { n++; });
+    const ys: (number | string)[] = [];
+    ys.push(...[i, "y" + i]);
+    const xs = ["a" + i, i];
+    let u: string | number = xs[0];
+    return n + ys.length + countMixed([...[1, "h" + i]]) + (typeof u == "string" ? 1 : 0);
+}
+
 function main() {
     for (let i = 0; i < 4; i++) {
         assert(literalMethod(i) == i + 1, "literal with a method");
@@ -180,6 +194,7 @@ function main() {
         assert(builtinOnNewArray(i) == 12, "array builtin on a new array");
         assert(objectLiteralsToCall(i) == 2, "object literals given to a call");
         assert(destructuredLiteral(i) == i + 6, "array literal taken apart");
+        assert(unionSpread(i) == 8, "union spread");
     }
 
     print("done.");

@@ -1,6 +1,7 @@
 # --sanitize=address (Linux): builds SOURCE with the flag under MODEL and runs it. EXPECT (a regular expression)
 # is what AddressSanitizer must report on stderr - a bug planted in the program; without EXPECT the program must
-# run clean: exit 0, "done." and no report.
+# run clean: exit 0, "done." and no report. FLAGS (optional) are more options for the compiler (`--di`: debug info
+# adds a read of each local, ts.DebugVariable, which the ownership code has to see past).
 
 cmake_minimum_required(VERSION 3.17.3)
 
@@ -20,7 +21,7 @@ file(REMOVE_RECURSE "${WORK_DIR}")
 file(MAKE_DIRECTORY "${WORK_DIR}")
 
 execute_process(
-    COMMAND "${TSLANG}" --emit=exe --sanitize=address -mm=${MODEL} --no-default-lib
+    COMMAND "${TSLANG}" --emit=exe --sanitize=address -mm=${MODEL} --no-default-lib ${FLAGS}
             "--tslang-lib-path=${TSLANG_LIB}" "--gc-lib-path=${GC_LIB}" "${SOURCE}" -o=program
     WORKING_DIRECTORY "${WORK_DIR}"
     OUTPUT_VARIABLE out

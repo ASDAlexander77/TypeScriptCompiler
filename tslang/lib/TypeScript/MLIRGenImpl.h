@@ -17929,9 +17929,22 @@ class MLIRGenImpl
             return;
         }
 
-        // (strings are the exception: what is copied out of the array is a copy of each, `ss.push(...["a" + i])`)
-        if (!compileOptions.isRefCounted() && mth.ownsHeapMemory(location, arrayType.getElementType()) &&
-            !isa<mlir_ts::StringType>(arrayType.getElementType()))
+        // (strings are the exception: what is copied out of the array is a copy of each, `ss.push(...["a" + i])`; so is
+        // a union whose only members on the heap are strings, `[...[1, 2, "Hello"]]`: it was owned only while nothing
+        // else read the literal, and --di's ts.DebugVariable of it was such a read - every debug build leaked it)
+        auto isText = [&](mlir::Type type) {
+            if (auto literalType = dyn_cast<mlir_ts::LiteralType>(type))
+            {
+                type = literalType.getElementType();
+            }
+
+            return isa<mlir_ts::StringType>(type) || !mth.ownsHeapMemory(location, type);
+        };
+        auto elementType = arrayType.getElementType();
+        auto unionType = dyn_cast<mlir_ts::UnionType>(elementType);
+        auto copiedAsText =
+            isa<mlir_ts::StringType>(elementType) || (unionType && llvm::all_of(unionType.getTypes(), isText));
+        if (!compileOptions.isRefCounted() && mth.ownsHeapMemory(location, elementType) && !copiedAsText)
         {
             return;
         }
