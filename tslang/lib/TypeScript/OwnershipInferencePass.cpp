@@ -1567,7 +1567,6 @@ namespace own_inference
                     {
                         callCopies.push_back({loadOp, call});
                     }
-
                     reportGivenNotOwned(call, arg);
                 }
             }
@@ -1732,8 +1731,36 @@ namespace own_inference
                     continue;
                 }
 
+                // (the result of a call that lends it, `b.s = id(xs[0])`, is copied where the call made it: a store into a
+                // field gives back what the field held first, which may be what the result borrows)
+                if (isCall(read))
+                {
+                    builder.setInsertionPointAfter(read);
+                }
+
                 auto copy = builder.create<mlir_ts::StringCopyOp>(storeOp->getLoc(), value.getType(), value);
                 storeOp.getValueMutable().assign(copy);
+                continue;
+            }
+
+            // ...an array a push or an unshift fills: it keeps the copy, as a place does
+            if (mlir::isa<mlir_ts::ArrayPushOp, mlir_ts::ArrayUnshiftOp>(call) && !isHandle(value) && !counted)
+            {
+                mlir::OpBuilder builder(call);
+                if (isCall(read))
+                {
+                    builder.setInsertionPointAfter(read);
+                }
+
+                auto copy = builder.create<mlir_ts::StringCopyOp>(call->getLoc(), value.getType(), value);
+                for (auto &operand : call->getOpOperands())
+                {
+                    if (operand.get() == value)
+                    {
+                        operand.set(copy);
+                    }
+                }
+
                 continue;
             }
 

@@ -163,6 +163,31 @@ function unionSpread(i: number) {
     return n + ys.length + countMixed([...[1, "h" + i]]) + (typeof u == "string" ? 1 : 0);
 }
 
+// the result of a function that hands back a borrow of what it is given, kept (-mm=own refused it: "a value that
+// borrows the result of 'id' cannot be stored"); each keeper takes a copy
+class Holder { s: string = ""; }
+function lend(s: string) { return s; }
+function firstOf(a: string[]) { return a[0]; }
+function lendMixed(s: string | number) { return s; }
+function keptLentResults(i: number) {
+    const xs = ["l" + i, "m"];
+    const ys: string[] = [];
+    ys.push(lend(xs[0]));
+    ys.push(firstOf(xs));
+    ys.push(lend(lend(xs[1])));
+    const k = lend(xs[1]);
+    ys.unshift(k);
+    let u = lend(xs[0]);
+    u = u + "!";
+    const h = new Holder();
+    h.s = lend(xs[0]);
+    h.s = firstOf(xs);
+    const mixed = ["n" + i, i];
+    const ms: (string | number)[] = [];
+    ms.push(lendMixed(mixed[0]));
+    return ys.length + u.length + h.s.length + ms.length;
+}
+
 function main() {
     for (let i = 0; i < 4; i++) {
         assert(literalMethod(i) == i + 1, "literal with a method");
@@ -195,6 +220,7 @@ function main() {
         assert(objectLiteralsToCall(i) == 2, "object literals given to a call");
         assert(destructuredLiteral(i) == i + 6, "array literal taken apart");
         assert(unionSpread(i) == 8, "union spread");
+        assert(keptLentResults(i) == 10, "kept lent results");
     }
 
     print("done.");
