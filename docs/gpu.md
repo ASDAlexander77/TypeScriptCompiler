@@ -489,7 +489,7 @@ function stats(i: int, values: number[], sums: number[], histogram: int[]) {
   sum take about 1.2 ms (`number` or `float` alike), where a kernel copying the same million numbers takes
   0.03 ms. Many elements (a histogram's bins) contend less; for one sum, `gpuReduce` is the fast way.
 
-## Adding up: `gpuReduce`
+## Adding up: `gpuReduce`, `gpuMin`, `gpuMax`
 
 `gpuReduce(kernel, n, ...args)` returns the sum of `kernel(i, ...args)` for every `i` from `0` to `n - 1`, added
 up on the GPU. The kernel returns the number to add: a `number`, a `float` or a 32- or 64-bit integer, which
@@ -515,6 +515,26 @@ const dot = gpuReduce(product, n, a, b);
   returns a value can be given to `gpuLaunch` as well, which drops what it returns.
 - Inside `gpuBatch`, the arrays stay on the GPU as for `gpuLaunch`, and each `gpuReduce` returns its sum at
   once: a loop can stop when a sum says it is done.
+
+`gpuMin(kernel, n, ...args)` and `gpuMax(kernel, n, ...args)` are the least and the greatest of what the kernel
+returns, as `Math.min` and `Math.max` take them: a NaN gives NaN, `-0` is less than `0`, and of no indices
+(`n` of 0) they are `Infinity` and `-Infinity` (an integer's greatest and least value for an `int` kernel).
+
+```ts
+@kernel
+function distance(i: int, xs: number[], ys: number[]): number {
+    return Math.sqrt(xs[i] * xs[i] + ys[i] * ys[i]);
+}
+
+const nearest = gpuMin(distance, n, xs, ys);
+```
+
+- They run as `gpuReduce` does (the same threads, the same 256 slots), each thread putting its value into its slot
+  with a compare-and-swap loop, as no GPU has an atomic least of floats.
+- The kernel returns a `number`, a `float` or a 32- or 64-bit integer; on Intel a `number` or a 64-bit integer
+  needs the GPU's 64-bit atomics, as for `gpuReduce`.
+- `tslang/test/gpu/gpu_extremes.ts` checks a million numbers, floats and ints against the CPU, a NaN, `-0`, none,
+  and `gpuBatch`.
 
 ## Which GPU
 
@@ -727,4 +747,4 @@ errors (`tslang/test/gpu`). Running ones, which need a GPU: `tslang/test/gpu/gpu
 `gpu_saxpy_table.ts`, `gpu_add_ints.ts`, `gpu_math.ts`, `gpu_copy_back.ts`, `gpu_batch.ts`, `gpu_float.ts`,
 `gpu_atomics.ts`, `gpu_reduce.ts`, `gpu_batch_temporaries.ts`, `gpu_math_library.ts`, `gpu_shared.ts`, `gpu_grid.ts`, `gpu_call.ts`, `gpu_min_max.ts`, `gpu_array.ts`, `gpu_array_collect.ts`, `gpu_async.ts`, `gpu_barrier_guard.ts`, `gpu_blocks.ts`, `gpu_typed_arrays.ts`, `gpu_warp.ts`, `gpu_scan.ts`, `gpu_structs.ts`, `gpu_batch_views.ts`,
 `gpu_clamped_half.ts`, `gpu_classes.ts`, `gpu_print.ts`, `gpu_virtual.ts`,
-`gpu_batch_objects.ts`, `gpu_links.ts`, `gpu_small.ts`, `gpu_fields.ts`, `gpu_object_fields.ts`.
+`gpu_batch_objects.ts`, `gpu_links.ts`, `gpu_small.ts`, `gpu_fields.ts`, `gpu_object_fields.ts`, `gpu_extremes.ts`.

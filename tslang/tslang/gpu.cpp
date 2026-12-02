@@ -116,8 +116,9 @@ struct LaunchStub
     llvm::Function *stub;
     std::string kernelName;
     llvm::SmallVector<int32_t> kinds;
-    // gpuReduce's: the sum of what the kernel returns
+    // gpuReduce's: the sum of what the kernel returns; gpuMin's and gpuMax's the least or the greatest (reduceOp)
     bool reduce = false;
+    int reduceOp = 0;
     // gpuLaunch(kernel, [w, h], ...) and [w, h, d]: 2 and 3, the kernel taking x, y (and z) first
     unsigned dimensions = 1;
     // the kernel's block
@@ -428,9 +429,64 @@ std::string launchEntryName(llvm::StringRef kernelName, unsigned dimensions)
     return dimensions == 1 ? entryName(kernelName) : entryName(kernelName) + "_" + std::to_string(dimensions) + "d";
 }
 
-std::string reduceEntryName(llvm::StringRef kernelName)
+// gpuReduce's sum, gpuMin's least, gpuMax's greatest
+enum ReduceOp
 {
-    return "__gpu_reduce_" + entryName(kernelName).substr(sizeof("__gpu_") - 1);
+    reduceSum = 0,
+    reduceMin = 1,
+    reduceMax = 2
+};
+
+std::string reduceEntryName(llvm::StringRef kernelName, int op = reduceSum)
+{
+    return (op == reduceMin ? "__gpu_reduce_min_" : op == reduceMax ? "__gpu_reduce_max_" : "__gpu_reduce_") +
+           entryName(kernelName).substr(sizeof("__gpu_") - 1);
+}
+
+// a reduction's value of no indices: 0, or for the least Infinity (an integer's greatest), for the greatest
+// -Infinity (its least), as Math.min() and Math.max() are
+llvm::Constant *reduceIdentity(llvm::Type *type, int op)
+{
+    if (op == reduceSum)
+    {
+        return llvm::Constant::getNullValue(type);
+    }
+
+    if (type->isFloatingPointTy())
+    {
+        return llvm::ConstantFP::getInfinity(type, op == reduceMax);
+    }
+
+    auto bits = type->getIntegerBitWidth();
+    return llvm::ConstantInt::get(type, op == reduceMin ? llvm::APInt::getSignedMaxValue(bits)
+                                                        : llvm::APInt::getSignedMinValue(bits));
+}
+
+// two values of a reduction as one: their sum, or the least or the greatest as Math.min and Math.max take it (a NaN
+// is the result, and -0 is less than 0)
+llvm::Value *reduceCombine(llvm::IRBuilder<> &builder, int op, llvm::Value *a, llvm::Value *b)
+{
+    auto type = a->getType();
+    if (op == reduceSum)
+    {
+        return type->isFloatingPointTy() ? builder.CreateFAdd(a, b) : builder.CreateAdd(a, b);
+    }
+
+    if (!type->isFloatingPointTy())
+    {
+        auto aFirst = op == reduceMin ? builder.CreateICmpSLT(a, b) : builder.CreateICmpSGT(a, b);
+        return builder.CreateSelect(aFirst, a, b);
+    }
+
+    auto bitsType = builder.getIntNTy(type->getPrimitiveSizeInBits());
+    auto aBits = builder.CreateBitCast(a, bitsType);
+    auto bBits = builder.CreateBitCast(b, bitsType);
+    // equal: 0 and -0 differ only in the sign, which the least has and the greatest has not
+    auto equal = builder.CreateBitCast(op == reduceMin ? builder.CreateOr(aBits, bBits) : builder.CreateAnd(aBits, bBits),
+                                       type);
+    auto aFirst = op == reduceMin ? builder.CreateFCmpOLT(a, b) : builder.CreateFCmpOGT(a, b);
+    auto picked = builder.CreateSelect(aFirst, a, builder.CreateSelect(builder.CreateFCmpOEQ(a, b), equal, b));
+    return builder.CreateSelect(builder.CreateFCmpUNO(a, a), a, builder.CreateSelect(builder.CreateFCmpUNO(b, b), b, picked));
 }
 
 llvm::Error makeError(const llvm::Twine &message)
@@ -3010,7 +3066,8 @@ llvm::Error lowerBlockBuiltins(llvm::Module &device, const GpuTarget &target, un
 // the prepared device module compiled for one GPU
 llvm::Expected<std::string> compileForTarget(const llvm::Module &prepared,
                                              const std::map<std::string, std::set<unsigned>> &launchKernels,
-                                             const std::set<std::string> &reduceKernelNames, const GpuTarget &target)
+                                             const std::set<std::pair<std::string, int>> &reduceKernels,
+                                             const GpuTarget &target)
 {
     auto device = llvm::CloneModule(prepared);
     // the kernels that wait at gpuBarrier, found while the barrier is still a call
@@ -3271,8 +3328,10 @@ llvm::Expected<std::string> compileForTarget(const llvm::Module &prepared,
 
     // per kernel gpuReduce adds up, its entry: (i32 threads, sums, i32 n, args...). Thread t adds up kernel(i, args...)
     // for i = t, t + threads, ... below n, in a sum of its own, and adds that into sums[t % reduceSums], atomically
-    // (relaxed, the GPU's own: the CPU reads the sums once the kernel is done)
-    for (auto &kernelName : reduceKernelNames)
+    // (relaxed, the GPU's own: the CPU reads the sums once the kernel is done). gpuMin's and gpuMax's the same, the
+    // least or the greatest instead of a sum, put into its slot with a cmpxchg loop (a float's least is no atomic
+    // every GPU has).
+    for (auto &[kernelName, op] : reduceKernels)
     {
         auto kernel = device->getFunction(kernelName);
         auto valueType = kernel->getReturnType();
@@ -3285,7 +3344,7 @@ llvm::Expected<std::string> compileForTarget(const llvm::Module &prepared,
 
         auto entryType = llvm::FunctionType::get(llvm::Type::getVoidTy(context), params, false);
         auto entry = llvm::Function::Create(entryType, llvm::GlobalValue::ExternalLinkage,
-                                            reduceEntryName(kernelName), *device);
+                                            reduceEntryName(kernelName, op), *device);
         makeEntry(entry, gpuBlockThreads);
 
         auto entryBlock = llvm::BasicBlock::Create(context, "entry", entry);
@@ -3306,13 +3365,13 @@ llvm::Expected<std::string> compileForTarget(const llvm::Module &prepared,
         auto index = builder.CreatePHI(i64, 2, "i");
         auto sum = builder.CreatePHI(valueType, 2, "sum");
         index->addIncoming(first, entryBlock);
-        sum->addIncoming(llvm::Constant::getNullValue(valueType), entryBlock);
+        sum->addIncoming(reduceIdentity(valueType, op), entryBlock);
         builder.CreateCondBr(builder.CreateICmpSLT(index, count), bodyBlock, addBlock);
 
         builder.SetInsertPoint(bodyBlock);
         auto call = builder.CreateCall(kernel, kernelArgs(builder, kernel, {index}, llvm::drop_begin(entry->args(), 3)));
         call->setCallingConv(kernel->getCallingConv());
-        auto added = valueType->isFloatingPointTy() ? builder.CreateFAdd(sum, call) : builder.CreateAdd(sum, call);
+        auto added = reduceCombine(builder, op, sum, call);
         index->addIncoming(builder.CreateAdd(index, builder.CreateSExt(threads, i64)), bodyBlock);
         sum->addIncoming(added, bodyBlock);
         builder.CreateBr(loopBlock);
@@ -3324,9 +3383,35 @@ llvm::Expected<std::string> compileForTarget(const llvm::Module &prepared,
         auto data = builder.CreateAlignedLoad(dataType, entry->getArg(1), llvm::Align(8), "sums");
         auto slot = builder.CreateGEP(valueType, data, builder.CreateURem(thread, builder.getInt32(reduceSums)));
         auto scope = context.getOrInsertSyncScopeID(target.amd() ? "agent" : "device");
-        builder.CreateAtomicRMW(valueType->isFloatingPointTy() ? llvm::AtomicRMWInst::FAdd : llvm::AtomicRMWInst::Add,
-                                slot, sum, llvm::MaybeAlign(), llvm::AtomicOrdering::Monotonic, scope);
-        builder.CreateBr(doneBlock);
+        if (op == reduceSum)
+        {
+            builder.CreateAtomicRMW(valueType->isFloatingPointTy() ? llvm::AtomicRMWInst::FAdd
+                                                                   : llvm::AtomicRMWInst::Add,
+                                    slot, sum, llvm::MaybeAlign(), llvm::AtomicOrdering::Monotonic, scope);
+            builder.CreateBr(doneBlock);
+        }
+        else
+        {
+            // read the slot; while the thread's value changes it, write it if the slot is still what was read
+            auto bitsType = builder.getIntNTy(valueType->getPrimitiveSizeInBits());
+            auto align = llvm::Align(valueType->getPrimitiveSizeInBits() / 8);
+            auto first = builder.CreateAlignedLoad(valueType, slot, align, "slot");
+            auto casBlock = llvm::BasicBlock::Create(context, "cas", entry, doneBlock);
+            auto writeBlock = llvm::BasicBlock::Create(context, "write", entry, doneBlock);
+            builder.CreateBr(casBlock);
+            builder.SetInsertPoint(casBlock);
+            auto seen = builder.CreatePHI(valueType, 2, "seen");
+            seen->addIncoming(first, addBlock);
+            auto wanted = reduceCombine(builder, op, seen, sum);
+            auto seenBits = builder.CreateBitCast(seen, bitsType);
+            auto wantedBits = builder.CreateBitCast(wanted, bitsType);
+            builder.CreateCondBr(builder.CreateICmpEQ(seenBits, wantedBits), doneBlock, writeBlock);
+            builder.SetInsertPoint(writeBlock);
+            auto pair = builder.CreateAtomicCmpXchg(slot, seenBits, wantedBits, align, llvm::AtomicOrdering::Monotonic,
+                                                    llvm::AtomicOrdering::Monotonic, scope);
+            seen->addIncoming(builder.CreateBitCast(builder.CreateExtractValue(pair, 0), valueType), writeBlock);
+            builder.CreateCondBr(builder.CreateExtractValue(pair, 1), doneBlock, casBlock);
+        }
 
         builder.SetInsertPoint(doneBlock);
         builder.CreateRetVoid();
@@ -3338,13 +3423,13 @@ llvm::Expected<std::string> compileForTarget(const llvm::Module &prepared,
         device->getFunction(kernelName)->setLinkage(llvm::GlobalValue::InternalLinkage);
     }
 
-    for (auto &kernelName : reduceKernelNames)
+    for (auto &[kernelName, op] : reduceKernels)
     {
         device->getFunction(kernelName)->setLinkage(llvm::GlobalValue::InternalLinkage);
     }
 
     // on SPIR-V, the reduce entries' float atomics as well
-    if (target.intel() && !reduceKernelNames.empty())
+    if (target.intel() && !reduceKernels.empty())
     {
         expandFloatAtomics(*device);
     }
@@ -3971,9 +4056,18 @@ llvm::Error outlineGpuKernels(llvm::Module &module, const std::vector<std::strin
     {
         auto name = function.getName();
         auto reduce = name.starts_with(REDUCE_STUB_PREFIX);
+        // gpuMin's and gpuMax's: __tslang_gpu_reduce_min| and _max|
+        int reduceOp = reduceSum;
+        if (name.starts_with("__tslang_gpu_reduce_min|") || name.starts_with("__tslang_gpu_reduce_max|"))
+        {
+            reduce = true;
+            reduceOp = name.starts_with("__tslang_gpu_reduce_min|") ? reduceMin : reduceMax;
+        }
         // __tslang_gpu_launch|, and on a grid __tslang_gpu_launch2| and __tslang_gpu_launch3|
         unsigned dimensions = 1;
-        size_t prefixLength = reduce ? sizeof(REDUCE_STUB_PREFIX) - 1 : sizeof(STUB_PREFIX) - 1;
+        size_t prefixLength = !reduce                ? sizeof(STUB_PREFIX) - 1
+                              : reduceOp == reduceSum ? sizeof(REDUCE_STUB_PREFIX) - 1
+                                                      : sizeof("__tslang_gpu_reduce_min|") - 1;
         if (name.starts_with("__tslang_gpu_launch2|") || name.starts_with("__tslang_gpu_launch3|"))
         {
             dimensions = name[sizeof("__tslang_gpu_launch") - 1] - '0';
@@ -4013,7 +4107,7 @@ llvm::Error outlineGpuKernels(llvm::Module &module, const std::vector<std::strin
             }
         }
 
-        LaunchStub stub{&function, kernelName.str(), {}, reduce, dimensions};
+        LaunchStub stub{&function, kernelName.str(), {}, reduce, reduceOp, dimensions};
         llvm::SmallVector<llvm::StringRef> kinds;
         kindsText.split(kinds, ',', -1, false);
         for (auto kind : kinds)
@@ -4093,12 +4187,12 @@ llvm::Error outlineGpuKernels(llvm::Module &module, const std::vector<std::strin
     // every kernel; those gpuLaunch runs, with how many dimensions; those gpuReduce adds up (a kernel can be both)
     std::set<std::string> kernelNames;
     std::map<std::string, std::set<unsigned>> launchKernels;
-    std::set<std::string> reduceKernelNames;
+    std::set<std::pair<std::string, int>> reduceKernels;
     for (auto &stub : stubs)
     {
         kernelNames.insert(stub.kernelName);
         if (stub.reduce)
-            reduceKernelNames.insert(stub.kernelName);
+            reduceKernels.insert({stub.kernelName, stub.reduceOp});
         else
             launchKernels[stub.kernelName].insert(stub.dimensions);
     }
@@ -4144,11 +4238,14 @@ llvm::Error outlineGpuKernels(llvm::Module &module, const std::vector<std::strin
     stopBlockBuiltinsOnCpu(module);
 
     // gpuReduce's threads each add up a different number of indices, so they do not all reach a barrier
-    for (auto &kernelName : reduceKernelNames)
+    for (auto &[kernelName, op] : reduceKernels)
     {
         if (reachesBarrier((*prepared)->getFunction(kernelName)))
         {
-            return makeError("gpuReduce cannot add up '" + kernelName +
+            return makeError(std::string(op == reduceSum ? "gpuReduce cannot add up '"
+                                         : op == reduceMin ? "gpuMin cannot take the least of '"
+                                                           : "gpuMax cannot take the greatest of '") +
+                             kernelName +
                              "': it waits at gpuBarrier or uses a warp's builtins (gpuShuffle, gpuBallot, ...), "
                              "which every thread of a block has to reach (gpuLaunch it)");
         }
@@ -4247,7 +4344,7 @@ llvm::Error outlineGpuKernels(llvm::Module &module, const std::vector<std::strin
     std::vector<Image> images;
     for (auto &target : targets)
     {
-        auto code = compileForTarget(**prepared, launchKernels, reduceKernelNames, target);
+        auto code = compileForTarget(**prepared, launchKernels, reduceKernels, target);
         if (!code)
         {
             if (explicitTargets)
@@ -4340,7 +4437,8 @@ llvm::Error outlineGpuKernels(llvm::Module &module, const std::vector<std::strin
         }
 
         auto entryConstant = llvm::ConstantDataArray::getString(
-            context, stub.reduce ? reduceEntryName(stub.kernelName) : launchEntryName(stub.kernelName, stub.dimensions),
+            context,
+            stub.reduce ? reduceEntryName(stub.kernelName, stub.reduceOp) : launchEntryName(stub.kernelName, stub.dimensions),
             true);
         auto entryGlobal = new llvm::GlobalVariable(module, entryConstant->getType(), true,
                                                     llvm::GlobalValue::PrivateLinkage, entryConstant, ".gpu.entry");
@@ -4421,8 +4519,14 @@ llvm::Error outlineGpuKernels(llvm::Module &module, const std::vector<std::strin
                 sums = sumsAlloca;
                 auto headerType = llvm::StructType::get(context, {ptr, i64, i64});
                 auto header = entryBuilder.CreateAlloca(headerType, nullptr, ".gpu.sums.header");
-                builder.CreateMemSet(sums, builder.getInt8(0), module.getDataLayout().getTypeAllocSize(sumsType),
-                                     sumsAlloca->getAlign());
+                if (stub.reduceOp == reduceSum)
+                    builder.CreateMemSet(sums, builder.getInt8(0), module.getDataLayout().getTypeAllocSize(sumsType),
+                                         sumsAlloca->getAlign());
+                else
+                    builder.CreateStore(
+                        llvm::ConstantArray::get(sumsType, llvm::SmallVector<llvm::Constant *>(
+                                                               reduceSums, reduceIdentity(valueType, stub.reduceOp))),
+                        sums);
                 builder.CreateStore(sums, builder.CreateStructGEP(headerType, header, 0));
                 builder.CreateStore(llvm::ConstantInt::get(i64, reduceSums),
                                     builder.CreateStructGEP(headerType, header, 1));
@@ -4526,10 +4630,9 @@ llvm::Error outlineGpuKernels(llvm::Module &module, const std::vector<std::strin
             auto k = loopBuilder.CreatePHI(i32, 2, "k");
             auto total = loopBuilder.CreatePHI(valueType, 2, "total");
             k->addIncoming(llvm::ConstantInt::get(i32, 0), before);
-            total->addIncoming(llvm::Constant::getNullValue(valueType), before);
+            total->addIncoming(reduceIdentity(valueType, stub.reduceOp), before);
             auto element = loopBuilder.CreateLoad(valueType, loopBuilder.CreateGEP(valueType, sums, k));
-            auto added = valueType->isFloatingPointTy() ? loopBuilder.CreateFAdd(total, element)
-                                                        : loopBuilder.CreateAdd(total, element);
+            auto added = reduceCombine(loopBuilder, stub.reduceOp, total, element);
             auto next = loopBuilder.CreateAdd(k, llvm::ConstantInt::get(i32, 1));
             k->addIncoming(next, loop);
             total->addIncoming(added, loop);

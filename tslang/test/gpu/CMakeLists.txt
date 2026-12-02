@@ -247,6 +247,32 @@ if (gpu_any_backend)
                          PASS_REGULAR_EXPRESSION "gpuReduce adds up what its kernel returns: 'k' has to return a number"
                          FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed" TIMEOUT 120)
 
+    # gpuMin and gpuMax: an entry each, for a number, a float and an int; Intel's SPIR-V valid; bytes refused
+    add_test(NAME test-gpu-compile-extremes
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/extremes.ts" -o -)
+    set_tests_properties(test-gpu-compile-extremes PROPERTIES
+                         PASS_REGULAR_EXPRESSION "c\"__gpu_reduce_min_k\\\\00\".*c\"__gpu_reduce_max_k\\\\00\".*c\"__gpu_reduce_min_f\\\\00\".*c\"__gpu_reduce_max_n\\\\00\""
+                         FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}|LLVM ERROR" TIMEOUT 120)
+    set(gpu_extremes_environment "")
+    if (TSLANG_GPU_LLD AND gpu_lld_result EQUAL 0)
+        list(APPEND gpu_extremes_environment "TSLANG_LLD=${TSLANG_GPU_LLD}")
+    endif()
+    if (TSLANG_SPIRV_VAL)
+        list(APPEND gpu_extremes_environment "TSLANG_GPU_DUMP=${CMAKE_CURRENT_BINARY_DIR}/extremes")
+        set_tests_properties(test-gpu-compile-extremes PROPERTIES FIXTURES_SETUP gpu-intel-extremes)
+        add_test(NAME test-gpu-spirv-val-extremes
+                 COMMAND "${TSLANG_SPIRV_VAL}" --target-env opencl2.2 "${CMAKE_CURRENT_BINARY_DIR}/extremes.intel")
+        set_tests_properties(test-gpu-spirv-val-extremes PROPERTIES FIXTURES_REQUIRED gpu-intel-extremes TIMEOUT 60)
+    endif()
+    if (gpu_extremes_environment)
+        set_tests_properties(test-gpu-compile-extremes PROPERTIES ENVIRONMENT "${gpu_extremes_environment}")
+    endif()
+    add_test(NAME test-gpu-error-extremes-u8
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/extremes_u8.ts" -o -)
+    set_tests_properties(test-gpu-error-extremes-u8 PROPERTIES
+                         PASS_REGULAR_EXPRESSION "gpuMin takes 32- and 64-bit numbers: 'k' returns an integer of 8 bits"
+                         FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed" TIMEOUT 120)
+
     add_test(NAME test-gpu-error-reduce-u8
              COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/reduce_u8.ts" -o -)
     set_tests_properties(test-gpu-error-reduce-u8 PROPERTIES

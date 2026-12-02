@@ -2321,9 +2321,10 @@ namespace mlirgen
             return result;
         }
 
-        if (functionName == "gpuLaunch" || functionName == "gpuReduce")
+        if (functionName == "gpuLaunch" || functionName == "gpuReduce" || functionName == "gpuMin" ||
+            functionName == "gpuMax")
         {
-            return mlirGenGpuLaunch(location, operands, functionName == "gpuReduce", genContext);
+            return mlirGenGpuLaunch(location, operands, functionName != "gpuLaunch", genContext, 1, functionName);
         }
 
         if (functionName == "gpuBatch")
@@ -2412,16 +2413,22 @@ namespace mlirgen
     //
     // `gpuReduce(kernel, n, ...args)`: the sum of `kernel(i, ...args)` for i in [0, n), a kernel that returns a number
     // (`number`, `float` or an integer) adding it up on the GPU. The stub is `__tslang_gpu_reduce|<kernel>|<kinds>`,
-    // returning the sum; gpu.cpp gives the kernel a second entry for it.
+    // returning the sum; gpu.cpp gives the kernel a second entry for it. `gpuMin` and `gpuMax` (`reduceBuiltin`) are
+    // the least and the greatest of them, as Math.min and Math.max have them (a NaN gives NaN; of none, Infinity and
+    // -Infinity), their stubs `__tslang_gpu_reduce_min|` and `__tslang_gpu_reduce_max|`.
     //
     // `gpuLaunch(kernel, [w, h], ...args)` and `[w, h, d]` (mlirGen(CallExpression) gives the extents as operands
     // after the kernel, `dimensions` of them): `kernel(x, y, ...args)` (and z) for every x < w, y < h, as a flat
     // launch of w * h threads whose entry works out x and y. The stub is `__tslang_gpu_launch2|...` (and 3).
     ValueOrLogicalResult MLIRGenImpl::mlirGenGpuLaunch(mlir::Location location, SmallVector<mlir::Value, 4> &operands,
                                                        bool reduce,
-                                                       const GenContext &genContext, unsigned dimensions)
+                                                       const GenContext &genContext, unsigned dimensions,
+                                                       StringRef reduceBuiltin)
     {
-        auto builtin = reduce ? "gpuReduce" : "gpuLaunch";
+        auto builtin = reduce ? reduceBuiltin.str() : std::string("gpuLaunch");
+        auto sum = reduceBuiltin == "gpuReduce";
+        // what the reduction does, for its errors
+        auto reduces = sum ? "adds up" : reduceBuiltin == "gpuMin" ? "takes the least of" : "takes the greatest of";
         if (compileOptions.tracksOwnership())
         {
             emitError(location) << builtin << " is supported under the default memory model (-mm=gc) only";
@@ -2436,7 +2443,7 @@ namespace mlirgen
 
         if (reduce && dimensions > 1)
         {
-            emitError(location, "gpuReduce takes a count, not a grid: gpuReduce(kernel, n, ...args)");
+            emitError(location) << builtin << " takes a count, not a grid: " << builtin << "(kernel, n, ...args)";
             return mlir::failure();
         }
 
@@ -2473,7 +2480,7 @@ namespace mlirgen
                 auto blockDimensions = (unsigned)block.getValue().count(',') + 1;
                 if (reduce)
                 {
-                    emitError(location, "gpuReduce runs '")
+                    emitError(location) << builtin << " runs '"
                         << kernelName << "' in blocks of its own: give it no { block } (gpuLaunch takes one)";
                     return mlir::failure();
                 }
@@ -2509,7 +2516,7 @@ namespace mlirgen
             if (!resultType || !(isa<mlir_ts::NumberType>(resultType) || isa<mlir::FloatType>(resultType)
                                  || isa<mlir::IntegerType>(resultType)))
             {
-                emitError(location, "gpuReduce adds up what its kernel returns: '")
+                emitError(location) << builtin << " " << reduces << " what its kernel returns: '"
                     << kernelName << "' has to return a number (number, float or an integer)";
                 return mlir::failure();
             }
@@ -2517,7 +2524,7 @@ namespace mlirgen
             // a sum of bytes wraps at 256, and a GPU's atomics on them are not everywhere (Intel's SPIR-V)
             if (auto integerType = dyn_cast<mlir::IntegerType>(resultType); integerType && integerType.getWidth() < 32)
             {
-                emitError(location, "gpuReduce adds up 32- and 64-bit numbers: '")
+                emitError(location) << builtin << (sum ? " adds up" : " takes") << " 32- and 64-bit numbers: '"
                     << kernelName << "' returns an integer of " << integerType.getWidth() << " bits (return an int)";
                 return mlir::failure();
             }
@@ -2672,7 +2679,9 @@ namespace mlirgen
             stubInputs.push_back(type);
         }
 
-        auto stubPrefix = reduce ? std::string("__tslang_gpu_reduce|")
+        auto stubPrefix = reduce ? std::string(sum ? "__tslang_gpu_reduce|"
+                                               : reduceBuiltin == "gpuMin" ? "__tslang_gpu_reduce_min|"
+                                                                            : "__tslang_gpu_reduce_max|")
                           : dimensions == 1 ? std::string("__tslang_gpu_launch|")
                                             : "__tslang_gpu_launch" + std::to_string(dimensions) + "|";
         if (hasObjectArguments)
