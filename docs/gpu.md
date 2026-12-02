@@ -48,10 +48,14 @@ across launches, and a `GpuArray` lives there for as long as the program keeps i
   - Their fields are numbers, integers, floats, booleans, and tuples and object types of them, as above. A string,
     an array or another class's object is a pointer into the CPU's memory: `a class object given to a @kernel has
     fields of numbers, booleans, or tuples and object types of them`.
-  - A method that a subclass overrides is called through the object's vtable, which is the CPU's, as is a function
-    value's code, so a kernel that calls one is an error (`'k' calls a method a subclass overrides, or a function
-    value`). Methods no subclass overrides are called directly, and work. An array of the base class may hold
-    a subclass's objects: the kernel sees their base class's fields.
+  - A method that a subclass overrides (`shapes[i].area()`, and `this.area()` in a method) is called as on the CPU:
+    each object's own, chosen by its class. On the CPU the call goes through the object's vtable, the CPU's; in
+    the kernel it becomes a call of each method the object's class and its subclasses have there, the one taken
+    picked by comparing the object's vtable with theirs (the runtime gives the GPU their addresses). A subclass that
+    overrides nothing calls its base class's.
+  - An array of the base class may hold a subclass's objects, and each is copied whole, as its own class has it:
+    a `Square` in a `Shape[]` has its `side`, which its own `area()` reads.
+  - A function value's code is the CPU's, so a kernel that calls one is an error (`'k' calls a function value`).
   - The array's elements are the GPU's pointers to its copies, which do not come back: a kernel changes the
     objects' fields, and a store into the array itself (`ps[0] = ps[1]`) is an error. `instanceof` in a kernel
     reads the class's run-time type, the CPU's, and is an error too.
@@ -61,7 +65,8 @@ across launches, and a `GpuArray` lives there for as long as the program keeps i
   - Each launch copies every object in and back (all of an array's, not only those the kernel touched), so for
     data the GPU works on launch after launch an array of an object type (above) or a `GpuArray` is cheaper.
   - `tslang/test/gpu/gpu_classes.ts` steps 1000 particles through a method, a base class's field and a tuple
-    field, and checks that an object named twice is one object.
+    field, and checks that an object named twice is one object. `gpu_virtual.ts` calls methods five classes
+    override, or not, from a `Shape[]` and from one object given as its base class.
 - A typed array (`Float32Array`, `Float64Array`, `Int8Array` to `Int32Array`, `Uint8Array` to `Uint32Array`,
   `BigInt64Array`, `BigUint64Array`) is given where the kernel takes it, `a: Float32Array`, or takes the array of
   its elements, `a: float[]` (a `Float64Array` for a `number[]` too). In the kernel it is that array: `a[i]`,
@@ -656,4 +661,4 @@ table): it has not been run on an AMD GPU yet. The test suite compiles a kernel 
 errors (`tslang/test/gpu`). Running ones, which need a GPU: `tslang/test/gpu/gpu_add_arrays.ts`,
 `gpu_saxpy_table.ts`, `gpu_add_ints.ts`, `gpu_math.ts`, `gpu_copy_back.ts`, `gpu_batch.ts`, `gpu_float.ts`,
 `gpu_atomics.ts`, `gpu_reduce.ts`, `gpu_batch_temporaries.ts`, `gpu_math_library.ts`, `gpu_shared.ts`, `gpu_grid.ts`, `gpu_call.ts`, `gpu_min_max.ts`, `gpu_array.ts`, `gpu_array_collect.ts`, `gpu_async.ts`, `gpu_barrier_guard.ts`, `gpu_blocks.ts`, `gpu_typed_arrays.ts`, `gpu_warp.ts`, `gpu_scan.ts`, `gpu_structs.ts`, `gpu_batch_views.ts`,
-`gpu_clamped_half.ts`, `gpu_classes.ts`, `gpu_print.ts`.
+`gpu_clamped_half.ts`, `gpu_classes.ts`, `gpu_print.ts`, `gpu_virtual.ts`.

@@ -588,13 +588,31 @@ if (gpu_any_backend)
     if (gpu_classes_environment)
         set_tests_properties(test-gpu-compile-classes PROPERTIES ENVIRONMENT "${gpu_classes_environment}")
     endif()
-    # a method a subclass overrides is called through the CPU's vtable; a store into the array would not come back;
-    # a string field is the CPU's pointer
-    add_test(NAME test-gpu-error-class-virtual
+    # a method a subclass overrides: called as the object's class has it, the runtime given the classes' vtables and
+    # sizes before the launch, and the GPU's table of them; Intel's SPIR-V valid
+    add_test(NAME test-gpu-compile-class-virtual
              COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/class_virtual.ts" -o -)
-    set_tests_properties(test-gpu-error-class-virtual PROPERTIES
-                         PASS_REGULAR_EXPRESSION "'areas' calls a method a subclass overrides, or a function value"
-                         FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed|LLVM ERROR" TIMEOUT 120)
+    set_tests_properties(test-gpu-compile-class-virtual PROPERTIES
+                         PASS_REGULAR_EXPRESSION "@\\.gpu\\.vtables = private constant \\[2 x \\{ ptr, i64 \\}\\] \\[\\{ ptr, i64 \\} \\{ ptr @Shape\\.\\.vtbl, i64 16 \\}, \\{ ptr, i64 \\} \\{ ptr @Square\\.\\.vtbl, i64 16 \\}\\].*__tslang_gpu_vtables\\[16\\].*call void @__tslang_gpu_vtables_to\\(ptr @\\.gpu\\.vtables, i32 2\\)"
+                         FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}|LLVM ERROR"
+                         TIMEOUT 120)
+    set(gpu_virtual_environment "")
+    if (TSLANG_GPU_LLD AND gpu_lld_result EQUAL 0)
+        list(APPEND gpu_virtual_environment "TSLANG_LLD=${TSLANG_GPU_LLD}")
+    endif()
+    if (TSLANG_SPIRV_VAL)
+        list(APPEND gpu_virtual_environment "TSLANG_GPU_DUMP=${CMAKE_CURRENT_BINARY_DIR}/class_virtual")
+        set_tests_properties(test-gpu-compile-class-virtual PROPERTIES FIXTURES_SETUP gpu-intel-class-virtual)
+        add_test(NAME test-gpu-spirv-val-class-virtual
+                 COMMAND "${TSLANG_SPIRV_VAL}" --target-env opencl2.2 "${CMAKE_CURRENT_BINARY_DIR}/class_virtual.intel")
+        set_tests_properties(test-gpu-spirv-val-class-virtual PROPERTIES FIXTURES_REQUIRED gpu-intel-class-virtual
+                             TIMEOUT 60)
+    endif()
+    if (gpu_virtual_environment)
+        set_tests_properties(test-gpu-compile-class-virtual PROPERTIES ENVIRONMENT "${gpu_virtual_environment}")
+    endif()
+
+    # a store into the array would not come back; a string field is the CPU's pointer
     add_test(NAME test-gpu-error-class-store
              COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/class_store.ts" -o -)
     set_tests_properties(test-gpu-error-class-store PROPERTIES

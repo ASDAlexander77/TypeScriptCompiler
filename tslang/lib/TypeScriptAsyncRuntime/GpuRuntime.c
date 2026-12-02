@@ -890,6 +890,56 @@ static void gpuPrintReplay(GpuDriver *driver, void *module, GpuPrintReplay repla
     GPU(driver, driver->toDevice(buffer, zero, sizeof(zero)), "clearing the kernel's prints");
 }
 
+// The program's classes, for a launch of class objects (tslang/gpu.cpp's devirtualizeCalls; given by
+// __tslang_gpu_vtables_to before it): each class's vtable, the first field of its objects, and its objects' bytes, so
+// that an object is copied whole, as its own class has it (a Square in a Shape[] has its side). The first of them
+// are the module's table, int64 each, that a method a subclass overrides is chosen by: written once per module.
+#define GPU_VTABLES_GLOBAL "__tslang_gpu_vtables"
+typedef struct
+{
+    const void *vtable;
+    int64_t bytes;
+} GpuVtable;
+static const GpuVtable *gpuVtablesNext;
+static int32_t gpuVtablesNextCount;
+
+TSLANG_GPU_EXPORT void __tslang_gpu_vtables_to(const void *vtables, int32_t count)
+{
+    gpuVtablesNext = (const GpuVtable *)vtables;
+    gpuVtablesNextCount = count;
+}
+
+// an object's own bytes (0 for one of no class of them)
+static size_t gpuVtableBytes(const GpuVtable *vtables, int32_t count, const char *object)
+{
+    const void *vtable = *(const void *const *)object;
+    for (int32_t i = 0; i < count; i++)
+        if (vtables[i].vtable == vtable)
+            return (size_t)vtables[i].bytes;
+    return 0;
+}
+
+static void gpuVtablesWrite(GpuDriver *driver, void *module, const GpuVtable *vtables, int32_t count)
+{
+    static void *written[16];
+    static int writtenCount;
+    for (int i = 0; i < writtenCount; i++)
+        if (written[i] == module)
+            return;
+    GpuPtr table = 0;
+    size_t bytes = 0;
+    if (!driver->getGlobal || driver->getGlobal(module, GPU_VTABLES_GLOBAL, &table, &bytes) != 0 || !table)
+        return;
+    int64_t *addresses = (int64_t *)malloc((count ? count : 1) * sizeof(int64_t));
+    for (int32_t i = 0; i < count; i++)
+        addresses[i] = (int64_t)(intptr_t)vtables[i].vtable;
+    size_t size = (size_t)count * sizeof(int64_t);
+    GPU(driver, driver->toDevice(table, addresses, size < bytes ? size : bytes), "copying the classes' vtables");
+    free(addresses);
+    if (writtenCount < 16)
+        written[writtenCount++] = module;
+}
+
 static GpuDriver *gpuChoose(const TsGpuImage *images, int32_t imageCount, void **module)
 {
     for (int i = 0; i < gpuChosenCount; i++)
@@ -1634,7 +1684,8 @@ static int gpuHasObjects(int32_t argc, const int32_t *kinds)
 }
 
 // the objects the arguments name, each once, copied to the GPU
-static void gpuObjectsIn(GpuDriver *driver, GpuObjects *set, int32_t argc, const int32_t *kinds, const int64_t *argv)
+static void gpuObjectsIn(GpuDriver *driver, GpuObjects *set, int32_t argc, const int32_t *kinds, const int64_t *argv,
+                         const GpuVtable *vtables, int32_t vtableCount)
 {
     size_t count = 0;
     for (int k = 0; k < argc; k++)
@@ -1656,8 +1707,10 @@ static void gpuObjectsIn(GpuDriver *driver, GpuObjects *set, int32_t argc, const
         size_t bytes = (size_t)GPU_ARRAY_ELEMENT_SIZE(kinds[k]);
         if (kinds[k] & GPU_OBJECT)
         {
-            objects[found].host = (char *)(intptr_t)argv[k];
-            objects[found++].bytes = bytes;
+            char *object = (char *)(intptr_t)argv[k];
+            size_t own = vtables && bytes >= sizeof(void *) ? gpuVtableBytes(vtables, vtableCount, object) : 0;
+            objects[found].host = object;
+            objects[found++].bytes = own > bytes ? own : bytes;
             continue;
         }
         TsArray *array = (TsArray *)(intptr_t)argv[k];
@@ -1666,8 +1719,9 @@ static void gpuObjectsIn(GpuDriver *driver, GpuObjects *set, int32_t argc, const
             char *object = ((char **)array->data)[i];
             if (!object)
                 continue; // null stays null
+            size_t own = vtables && bytes >= sizeof(void *) ? gpuVtableBytes(vtables, vtableCount, object) : 0;
             objects[found].host = object;
-            objects[found++].bytes = bytes;
+            objects[found++].bytes = own > bytes ? own : bytes;
         }
     }
 
@@ -1745,6 +1799,9 @@ TSLANG_GPU_EXPORT void __tslang_gpu_run(const TsGpuImage *images, int32_t imageC
     // the kernel prints: it is waited for, and its prints replayed (taken here, so that no other launch has it)
     GpuPrintReplay printReplay = gpuPrintNext;
     gpuPrintNext = NULL;
+    const GpuVtable *vtables = gpuVtablesNext;
+    int32_t vtableCount = gpuVtablesNextCount;
+    gpuVtablesNext = NULL;
     if (n <= 0)
         return;
     unsigned block[3] = {256, 1, 1};
@@ -1768,6 +1825,8 @@ TSLANG_GPU_EXPORT void __tslang_gpu_run(const TsGpuImage *images, int32_t imageC
     GpuDriver *driver = gpuChoose(images, imageCount, &module);
     if (driver->makeCurrent)
         GPU(driver, driver->makeCurrent(), "making the GPU current");
+    if (vtables)
+        gpuVtablesWrite(driver, module, vtables, vtableCount);
 
     // the kernel, found once per (module, entry): the entry's name is the program's constant, so its address is
     // the key
@@ -1821,7 +1880,7 @@ TSLANG_GPU_EXPORT void __tslang_gpu_run(const TsGpuImage *images, int32_t imageC
     int hasObjects = gpuHasObjects(argc, kinds);
     if (hasObjects)
     {
-        gpuObjectsIn(driver, &objects, argc, kinds, argv);
+        gpuObjectsIn(driver, &objects, argc, kinds, argv, vtables, vtableCount);
         bytesIn += objects.bytes;
     }
     for (int k = 0; k < argc; k++)
