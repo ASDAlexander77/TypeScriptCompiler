@@ -405,6 +405,20 @@ if (gpu_any_backend)
                              FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed" TIMEOUT 120)
     endforeach()
 
+    # typed arrays: a launch gives a kernel the typed array's view, copied for that launch alone (4 | 0x20000, a
+    # float's), and a call on the CPU gives it the view too; a typed array of other elements is an error
+    add_test(NAME test-gpu-compile-typed-arrays
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/typed_arrays.ts" -o -)
+    set_tests_properties(test-gpu-compile-typed-arrays PROPERTIES
+                         PASS_REGULAR_EXPRESSION "\\[i32 131076,.*call void @__tslang_gpu_run.*call void @scale\\(i32 0, ptr %\\.gpu\\.view"
+                         FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}|LLVM ERROR|@\"__tslang_gpu_view"
+                         TIMEOUT 120)
+    add_test(NAME test-gpu-error-typed-array-element
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/typed_array_element.ts" -o -)
+    set_tests_properties(test-gpu-error-typed-array-element PROPERTIES
+                         PASS_REGULAR_EXPRESSION "'k' takes 'number\\[\\]' where a 'TypedArray<f32>' is given"
+                         FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed" TIMEOUT 120)
+
     add_test(NAME test-gpu-error-shared-reduce
              COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/shared_reduce.ts" -o -)
     set_tests_properties(test-gpu-error-shared-reduce PROPERTIES

@@ -14855,6 +14855,11 @@ class MLIRGenImpl
 
     mlir::Value mlirGenGpuArrayLength(mlir::Location location, mlir::Value gpuArray);
 
+    mlir::Type typedArrayElementType(mlir::Type type);
+
+    ValueOrLogicalResult mlirGenTypedArrayView(mlir::Location location, mlir::Value typedArray,
+                                               const GenContext &genContext, mlir::Type asElementType = mlir::Type());
+
     ValueOrLogicalResult mlirGenGpuBlockBuiltin(mlir::Location location, StringRef functionName,
                                                 NodeArray<TypeNode> typeArguments, SmallVector<mlir::Value, 4> &operands,
                                                 const GenContext &genContext);
@@ -24857,6 +24862,10 @@ class MLIRGenImpl
     // the program's @gpu functions, by name: a call of one is a launch (mlirGen(CallExpression)). Found in the source
     // before anything is generated (mlirGenSourceFile), as a call may come before the function it calls.
     std::set<std::string> gpuLaunchedFunctions;
+    // and its @kernel functions: a call of one on the CPU gives a typed array its view (mlirGen(CallExpression))
+    std::set<std::string> gpuKernelFunctions;
+    // the views made for those calls, each a local of its own
+    unsigned gpuViewCount = 0;
     // names the locals that hold `arguments` with a rest parameter apart (mlirGenArguments)
     int argumentsLocals = 0;
 

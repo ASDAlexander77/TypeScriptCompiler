@@ -2828,6 +2828,57 @@ namespace mlirgen
             }
         }
 
+        // a @kernel called on the CPU takes a typed array (Float32Array, ...) as a kernel does, as a T[]: its view
+        // (mlirGenTypedArrayView), a local the call is given instead (docs/gpu.md)
+        if (!gpuKernelFunctions.empty() && callExpr == SyntaxKind::Identifier &&
+            gpuKernelFunctions.count(MLIRHelper::getName(callExpr.as<Identifier>())) &&
+            !(genContext.funcOp && genContext.funcOp->hasAttr("tslang.gpu_kernel")))
+        {
+            NodeFactory nf(NodeFactoryFlags::None);
+            NodeArray<Expression> arguments;
+            auto changed = false;
+            // the kernel's own parameter, where it is generated already: the T[] the view is seen as (a Float64Array
+            // for a number[])
+            auto kernelOp = theModule.lookupSymbol<mlir_ts::FuncOp>(MLIRHelper::getName(callExpr.as<Identifier>()));
+            for (auto [index, argument] : llvm::enumerate(callExpression->arguments))
+            {
+                if (argument != SyntaxKind::SpreadElement && typedArrayElementType(evaluate(argument, genContext)))
+                {
+                    auto value = mlirGen(argument, genContext);
+                    EXIT_IF_FAILED_OR_NO_VALUE(value)
+                    mlir::Type asElementType;
+                    if (kernelOp && index < kernelOp.getFunctionType().getNumInputs())
+                    {
+                        if (auto paramType = dyn_cast<mlir_ts::ArrayType>(kernelOp.getFunctionType().getInput(index));
+                            paramType && isa<mlir_ts::NumberType>(paramType.getElementType()) &&
+                            typedArrayElementType(V(value).getType()).isF64())
+                        {
+                            asElementType = paramType.getElementType();
+                        }
+                    }
+
+                    auto view = mlirGenTypedArrayView(location, V(value), genContext, asElementType);
+                    EXIT_IF_FAILED_OR_NO_VALUE(view)
+                    auto name = ".gpu_view" + std::to_string(gpuViewCount++);
+                    auto viewDecl = std::make_shared<VariableDeclarationDOM>(name, V(view).getType(), location);
+                    DECLARE(viewDecl, V(view));
+                    arguments.push_back(nf.createIdentifier(stows(name)));
+                    changed = true;
+                    continue;
+                }
+
+                arguments.push_back(argument);
+            }
+
+            if (changed)
+            {
+                auto newCall = nf.createCallExpression(callExpr, callExpression->typeArguments, arguments);
+                newCall->pos = callExpression->pos;
+                newCall->_end = callExpression->_end;
+                return mlirGen(newCall, genContext);
+            }
+        }
+
         // `gpuLaunch(kernel, [w, h], ...args)` and `[w, h, d]`: the kernel runs on a grid, taking its x and y (and z)
         // first (docs/gpu.md). The extents are written out, as an array literal, so that how many there are is
         // known here: they go to mlirGenGpuLaunch as operands of their own.

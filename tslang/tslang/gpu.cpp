@@ -2567,9 +2567,58 @@ static llvm::Error lowerGpuArrayStubs(llvm::Module &module, llvm::Constant *imag
     return llvm::Error::success();
 }
 
+// A typed array's view (MLIRGenImpl::mlirGenTypedArrayView): each call of a stub `__tslang_gpu_view|<T>(data,
+// length)` becomes an array header { data, length, length } in the calling function's frame, which the call's
+// value is: a T[] of the typed array's own elements, for the launch or kernel call it was made for
+static void lowerTypedArrayViews(llvm::Module &module)
+{
+    auto &context = module.getContext();
+    auto i64 = llvm::Type::getInt64Ty(context);
+    llvm::SmallVector<llvm::Function *> stubs;
+    for (auto &function : module)
+    {
+        if (function.isDeclaration() && function.getName().starts_with("__tslang_gpu_view|"))
+        {
+            stubs.push_back(&function);
+        }
+    }
+
+    for (auto stub : stubs)
+    {
+        for (auto user : llvm::make_early_inc_range(stub->users()))
+        {
+            auto call = llvm::dyn_cast<llvm::CallBase>(user);
+            if (!call || call->getCalledOperand() != stub)
+            {
+                continue;
+            }
+
+            if (auto invoke = llvm::dyn_cast<llvm::InvokeInst>(call))
+            {
+                call = llvm::changeToCall(invoke);
+            }
+
+            auto data = call->getArgOperand(0);
+            auto headerType = llvm::StructType::get(context, {data->getType(), i64, i64});
+            llvm::IRBuilder<> entryBuilder(&*call->getFunction()->getEntryBlock().getFirstInsertionPt());
+            auto header = entryBuilder.CreateAlloca(headerType, nullptr, ".gpu.view");
+            llvm::IRBuilder<> builder(call);
+            auto length = builder.CreateSExtOrTrunc(call->getArgOperand(1), i64);
+            builder.CreateStore(data, builder.CreateStructGEP(headerType, header, 0));
+            builder.CreateStore(length, builder.CreateStructGEP(headerType, header, 1));
+            builder.CreateStore(length, builder.CreateStructGEP(headerType, header, 2));
+            call->replaceAllUsesWith(header);
+            call->eraseFromParent();
+        }
+
+        stub->eraseFromParent();
+    }
+}
+
 llvm::Error outlineGpuKernels(llvm::Module &module, const std::vector<std::string> &gpuArchs)
 {
     passCollectorToBatches(module);
+    lowerTypedArrayViews(module);
 
     std::vector<LaunchStub> stubs;
     for (auto &function : module)

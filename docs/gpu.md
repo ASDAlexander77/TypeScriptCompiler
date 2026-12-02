@@ -28,8 +28,16 @@ across launches, and a `GpuArray` lives there for as long as the program keeps i
 
 - It is a function marked `@kernel`, whose first parameter is the thread's index (`int`). It returns nothing,
   or, for `gpuReduce`, the number to add up.
-- Its other parameters are arrays of numbers (`number[]`, `float[]`, `int[]`) or plain numbers (`number`,
-  `float`, `int`).
+- Its other parameters are arrays of numbers (`number[]`, `float[]`, `int[]`), typed arrays (below) or plain
+  numbers (`number`, `float`, `int`).
+- A typed array (`Float32Array`, `Float64Array`, `Int8Array` to `Int32Array`, `Uint8Array` to `Uint32Array`,
+  `BigInt64Array`, `BigUint64Array`) is given where the kernel takes it, `a: Float32Array`, or takes the array of
+  its elements, `a: float[]` (a `Float64Array` for a `number[]` too). In the kernel it is that array: `a[i]`,
+  `a.length`. A launch (`gpuLaunch`, `gpuReduce`, an `@gpu` call) copies the typed array's own elements to the
+  GPU and back into it, and a subarray's are only its slice: `gpuLaunch(k, 100, big.subarray(100, 200))` sees
+  100 elements and changes no others. A call of the kernel on the CPU, `k(i, a)`, works on the same elements.
+  Each launch copies it, inside `gpuBatch` too (a `GpuArray` stays on the GPU); `Uint8ClampedArray` and
+  `Float16Array` are not taken. `tslang/test/gpu/gpu_typed_arrays.ts` runs them.
 - It can do what a function on numbers and arrays does: arithmetic, branches, loops, locals, other functions of
   the program that do the same.
 - Of `Math`, it can use:
@@ -491,9 +499,9 @@ far as their compiled code goes (the AMD code object's kernel table, the SPIR-V 
 been run on its GPU yet. The test suite compiles a kernel for every GPU there is a backend for, and checks the
 errors (`tslang/test/gpu`). Running ones, which need a GPU: `tslang/test/gpu/gpu_add_arrays.ts`,
 `gpu_saxpy_table.ts`, `gpu_add_ints.ts`, `gpu_math.ts`, `gpu_copy_back.ts`, `gpu_batch.ts`, `gpu_float.ts`,
-`gpu_atomics.ts`, `gpu_reduce.ts`, `gpu_batch_temporaries.ts`, `gpu_math_library.ts`, `gpu_shared.ts`, `gpu_grid.ts`, `gpu_call.ts`, `gpu_min_max.ts`, `gpu_array.ts`, `gpu_array_collect.ts`, `gpu_async.ts`, `gpu_barrier_guard.ts`, `gpu_blocks.ts`.
+`gpu_atomics.ts`, `gpu_reduce.ts`, `gpu_batch_temporaries.ts`, `gpu_math_library.ts`, `gpu_shared.ts`, `gpu_grid.ts`, `gpu_call.ts`, `gpu_min_max.ts`, `gpu_array.ts`, `gpu_array_collect.ts`, `gpu_async.ts`, `gpu_barrier_guard.ts`, `gpu_blocks.ts`, `gpu_typed_arrays.ts`.
 
 ## Not yet
 
-- A block size other than 256; a 2D or 3D block shape.
-- Typed arrays (`Float32Array`) as arguments: `float[]` is the 32-bit array a kernel takes.
+- `gpuBatch` keeping a typed array on the GPU between launches (each launch copies it: use a `GpuArray`).
+- `Uint8ClampedArray` and `Float16Array` as kernel arguments.

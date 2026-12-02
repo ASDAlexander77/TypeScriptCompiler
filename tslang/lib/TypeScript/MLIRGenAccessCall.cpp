@@ -2507,6 +2507,33 @@ namespace mlirgen
                 operand = V(unwrapped);
             }
 
+            // a typed array (Float32Array, ...) where the kernel has a T[] (or the typed array, which a kernel has as
+            // a T[]): its view, copied in and back for this launch alone (GPU_ARRAY_PER_LAUNCH: gpuBatch does not
+            // keep it, as each launch's view is a header of its own)
+            if (auto typedElement = typedArrayElementType(operand.getType()))
+            {
+                // (a Float64Array's f64 is a number[]'s number)
+                auto arrayType = dyn_cast<mlir_ts::ArrayType>(type);
+                auto sameElements = arrayType && (arrayType.getElementType() == typedElement ||
+                                                  (isa<mlir_ts::NumberType>(arrayType.getElementType()) &&
+                                                   typedElement.isF64()));
+                if (!sameElements)
+                {
+                    emitError(location, "'") << kernelName << "' takes '" << to_print(type) << "' where a '"
+                                             << to_print(operand.getType()) << "' is given";
+                    return mlir::failure();
+                }
+
+                auto view = mlirGenTypedArrayView(location, operand, genContext, arrayType.getElementType());
+                EXIT_IF_FAILED_OR_NO_VALUE(view)
+                if (!kinds.empty())
+                    kinds += ",";
+                kinds += std::to_string(byteSize(typedElement) | 0x20000);
+                callOperands.push_back(V(view));
+                stubInputs.push_back(arrayType);
+                continue;
+            }
+
             if (auto gpuArrayType = dyn_cast<mlir_ts::GpuArrayType>(operand.getType()))
             {
                 auto arrayType = dyn_cast<mlir_ts::ArrayType>(type);
@@ -2734,6 +2761,104 @@ namespace mlirgen
             gpuArrayStub(location, "length", gpuArrayType.getElementType(), {gpuArrayType}, builder.getIndexType()),
             mlir::ValueRange{gpuArray});
         return callOp.getResult(0);
+    }
+
+    // A typed array (Float32Array and the rest: the default library's TypedArray<T>, a view of `count` elements
+    // from `first` of a shared T[] store): its T, or none for another type
+    mlir::Type MLIRGenImpl::typedArrayElementType(mlir::Type type)
+    {
+        auto classType = dyn_cast_or_null<mlir_ts::ClassType>(type);
+        if (!classType || !classType.getName().getValue().starts_with("TypedArray<"))
+        {
+            return mlir::Type();
+        }
+
+        auto storageType = dyn_cast<mlir_ts::ClassStorageType>(classType.getStorageType());
+        if (!storageType)
+        {
+            return mlir::Type();
+        }
+
+        for (auto field : storageType.getFields())
+        {
+            if (auto id = dyn_cast<mlir::StringAttr>(field.id); id && id.getValue() == "store")
+            {
+                if (auto sharedType = dyn_cast<mlir_ts::SharedType>(field.type))
+                {
+                    if (auto arrayType = dyn_cast<mlir_ts::ArrayType>(sharedType.getElementType()))
+                    {
+                        return arrayType.getElementType();
+                    }
+                }
+            }
+        }
+
+        return mlir::Type();
+    }
+
+    // A kernel takes a typed array as a T[] (docs/gpu.md): its view, an array header { data, length, capacity }
+    // whose data is the typed array's first element in its store and whose length is its count, so that a kernel
+    // reads and writes the typed array's own elements (a subarray's too). The header is the caller's: a call of the
+    // stub `__tslang_gpu_view|<T>(&store[first], count)`, which tslang/gpu.cpp makes a local of the calling
+    // function. It is for the call it is made for (a launch, a kernel's call on the CPU), not to be kept.
+    // asElementType: the T[] it is seen as, the same in memory (a Float64Array's f64 as a number[]'s number).
+    ValueOrLogicalResult MLIRGenImpl::mlirGenTypedArrayView(mlir::Location location, mlir::Value typedArray,
+                                                            const GenContext &genContext, mlir::Type asElementType)
+    {
+        auto classType = mlir::cast<mlir_ts::ClassType>(typedArray.getType());
+        auto elementType = typedArrayElementType(classType);
+        auto arrayType = mlir_ts::ArrayType::get(elementType);
+        auto viewType = mlir_ts::ArrayType::get(asElementType ? asElementType : elementType);
+
+        // its private fields, as the class itself reads them
+        GenContext classContext(genContext);
+        classContext.thisClassType = classType;
+        auto store = mlirGenPropertyAccessExpression(location, typedArray, "store", classContext);
+        EXIT_IF_FAILED_OR_NO_VALUE(store)
+        auto elements = mlirGenPropertyAccessExpression(location, V(store), "value", classContext);
+        EXIT_IF_FAILED_OR_NO_VALUE(elements)
+        auto first = mlirGenPropertyAccessExpression(location, typedArray, "first", classContext);
+        EXIT_IF_FAILED_OR_NO_VALUE(first)
+        auto count = mlirGenPropertyAccessExpression(location, typedArray, "count", classContext);
+        EXIT_IF_FAILED_OR_NO_VALUE(count)
+
+        auto storeArray = V(elements);
+        if (storeArray.getType() != arrayType)
+        {
+            auto converted = cast(location, arrayType, storeArray, genContext);
+            EXIT_IF_FAILED_OR_NO_VALUE(converted)
+            storeArray = V(converted);
+        }
+
+        // the first element's place: its address only (an empty view's is past the end, and not read)
+        auto firstIndex = cast(location, builder.getI32Type(), V(first), genContext);
+        EXIT_IF_FAILED_OR_NO_VALUE(firstIndex)
+        auto data = builder.create<mlir_ts::ElementRefOp>(location, mlir_ts::RefType::get(elementType), storeArray,
+                                                          V(firstIndex));
+        auto i64Type = builder.getIntegerType(64, true);
+        auto length = cast(location, i64Type, V(count), genContext);
+        EXIT_IF_FAILED_OR_NO_VALUE(length)
+
+        std::string typeName;
+        llvm::raw_string_ostream typeStream(typeName);
+        elementType.print(typeStream);
+        typeStream << "|";
+        viewType.getElementType().print(typeStream);
+        auto name = "__tslang_gpu_view|" + typeName;
+        auto funcOp = theModule.lookupSymbol<mlir_ts::FuncOp>(name);
+        if (!funcOp)
+        {
+            auto funcType = mlir_ts::FunctionType::get(
+                builder.getContext(), {mlir_ts::RefType::get(elementType), i64Type}, {viewType}, false);
+            mlir::OpBuilder::InsertionGuard guard(builder);
+            builder.setInsertionPointToStart(theModule.getBody());
+            funcOp = mlir_ts::FuncOp::create(stripMetadata(location), name, funcType);
+            funcOp.setPrivate();
+            pushFunction(funcOp);
+        }
+
+        auto callOp = builder.create<mlir_ts::CallOp>(location, funcOp, mlir::ValueRange{data, V(length)});
+        return V(callOp.getResult(0));
     }
 
     ValueOrLogicalResult MLIRGenImpl::mlirGenGpuArray(mlir::Location location, StringRef functionName,
