@@ -1224,6 +1224,9 @@ class OwnershipInferencePass
     // The outermost of the calls, each handing back a borrow of one argument, that lead from `read` to an
     // operand of `taker` (`ys.push(id(xs[0]))`), or null.
     mlir::Operation *outerBorrowingCallOf(mlir::Operation *taker, mlir::Value read);
+    // What `value` is a borrow of through calls that each hand back a borrow of one argument (`id(id(x))`: x),
+    // or its root.
+    mlir::Value lentRootOf(mlir::Value value);
     // Is `storeOp` an `await`'s store of its value, from the function the async lowering outlined
     // its region into, through the reference to the caller's local the code after the await reads?
     bool isAwaitResultStore(mlir_ts::StoreOp storeOp);
