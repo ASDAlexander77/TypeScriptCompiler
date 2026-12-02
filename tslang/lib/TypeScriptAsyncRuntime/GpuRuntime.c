@@ -717,21 +717,24 @@ static void gpuAppend(char *text, size_t size, const char *line)
         snprintf(text + used, size - used, "  %s\n", line);
 }
 
-// ---- a kernel's fault: a write past an array's end
+// ---- a kernel's fault: a write or a read past an array's end
 //
-// On the GPU such a write is not made (there is no growing an array there): the kernel records the first one in
-// its module's global `__tslang_gpu_fault` (tslang/gpu.cpp's recordKernelFaults) and goes on. After the kernel has
-// run, wherever the runtime waits for it, the record is read, and a fault stops the program, as the same write
-// past the end does in a kernel called on the CPU.
+// On the GPU such a write is not made (there is no growing an array there) and such a read gives 0: the kernel
+// records the first one in its module's global `__tslang_gpu_fault` (tslang/gpu.cpp's recordKernelFaults) and goes
+// on. After the kernel has run, wherever the runtime waits for it, the record is read, and a fault stops the
+// program, as the same write past the end does in a kernel called on the CPU. A read past the end, which the CPU
+// does not check, is an error on the GPU too: it reads no array's element.
 typedef struct
 {
-    int32_t flag;   // 1: a fault is recorded
+    int32_t flag;   // a fault is recorded: GPU_FAULT_WRITE or GPU_FAULT_READ
     int32_t thread; // the GPU thread that made it (its x)
-    int64_t index;  // the element written
+    int64_t index;  // the element written or read
     int64_t length; // the array's length
 } GpuFault;
 
 #define GPU_FAULT_GLOBAL "__tslang_gpu_fault"
+#define GPU_FAULT_WRITE 1
+#define GPU_FAULT_READ 2
 
 static struct
 {
@@ -799,8 +802,9 @@ static int gpuFaultReport(GpuDriver *driver, const char *entry)
 
         // what the program printed comes first
         fflush(stdout);
-        fprintf(stderr, "tslang gpu: %s wrote past the end of an array: element %lld of %lld (GPU thread %d)\n",
-                which, (long long)fault.index, (long long)fault.length, fault.thread);
+        fprintf(stderr, "tslang gpu: %s %s past the end of an array: element %lld of %lld (GPU thread %d)\n",
+                which, fault.flag == GPU_FAULT_READ ? "read" : "wrote", (long long)fault.index,
+                (long long)fault.length, fault.thread);
         fflush(stderr);
         return 1;
     }
