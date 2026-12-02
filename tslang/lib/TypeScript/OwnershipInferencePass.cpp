@@ -1300,8 +1300,10 @@ namespace own_inference
 
         for (auto read : ops.placeReads)
         {
-            // a counted read keeps rc's ops: nothing to decide
-            if (!dryRun && read->getNumResults() == 1 && countedValues.contains(countedUnitOf(read->getResult(0))))
+            // a counted read keeps rc's ops: nothing to decide (nor the result of a call lending a counted one back)
+            if (!dryRun && read->getNumResults() == 1 &&
+                (countedValues.contains(countedUnitOf(read->getResult(0))) ||
+                 (isCall(read) && countedValues.contains(countedUnitOf(lentRootOf(read->getResult(0)))))))
             {
                 continue;
             }
@@ -1711,6 +1713,17 @@ namespace own_inference
             // error
             auto counted = countedValues.contains(countedUnitOf(value)) &&
                            llvm::any_of(call->getOperands(), [&](mlir::Value operand) { return rootOf(operand) == value; });
+            // (the result of calls lending a counted read back, `ys.push(id(xs[0]))`: the keeper's count is the read's,
+            // marked counted here - the facts that say the result is a lent one are gone by markCountedRetains)
+            auto lentCounted = !counted && isCall(read) && countedValues.contains(countedUnitOf(lentRootOf(value))) &&
+                               llvm::is_contained(call->getOperands(), value);
+            counted = counted || lentCounted;
+            auto markLent = [&](mlir::Operation *retain) {
+                if (lentCounted)
+                {
+                    retain->setAttr(OWN_COUNTED_ATTR_NAME, mlir::UnitAttr::get(&getContext()));
+                }
+            };
             if (!counted && !llvm::is_contained(call->getOperands(), value))
             {
                 continue;
@@ -1725,17 +1738,17 @@ namespace own_inference
             if (auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(call))
             {
                 mlir::OpBuilder builder(storeOp);
-                if (isHandle(value) || counted)
-                {
-                    builder.create<mlir_ts::RetainOp>(storeOp->getLoc(), value);
-                    continue;
-                }
-
-                // (the result of a call that lends it, `b.s = id(xs[0])`, is copied where the call made it: a store into a
-                // field gives back what the field held first, which may be what the result borrows)
+                // (the result of a call that lends it, `b.s = id(xs[0])`, is copied or counted where the call made it: a
+                // store into a field gives back what the field held first, which may be what the result borrows)
                 if (isCall(read))
                 {
                     builder.setInsertionPointAfter(read);
+                }
+
+                if (isHandle(value) || counted)
+                {
+                    markLent(builder.create<mlir_ts::RetainOp>(storeOp->getLoc(), value));
+                    continue;
                 }
 
                 auto copy = builder.create<mlir_ts::StringCopyOp>(storeOp->getLoc(), value.getType(), value);
@@ -1743,8 +1756,21 @@ namespace own_inference
                 continue;
             }
 
-            // ...an array a push or an unshift fills: it keeps the copy, as a place does
-            if (mlir::isa<mlir_ts::ArrayPushOp, mlir_ts::ArrayUnshiftOp>(call) && !isHandle(value) && !counted)
+            // ...an array a push or an unshift fills: it keeps the copy, as a place does, or the count of a counted
+            // value (an object a call lent, `ys.push(id(xs[0]))` with --own-fallback=count) - made where the call made it
+            if (mlir::isa<mlir_ts::ArrayPushOp, mlir_ts::ArrayUnshiftOp>(call) && (isHandle(value) || counted))
+            {
+                mlir::OpBuilder builder(call);
+                if (isCall(read))
+                {
+                    builder.setInsertionPointAfter(read);
+                }
+
+                markLent(builder.create<mlir_ts::RetainOp>(call->getLoc(), value));
+                continue;
+            }
+
+            if (mlir::isa<mlir_ts::ArrayPushOp, mlir_ts::ArrayUnshiftOp>(call))
             {
                 mlir::OpBuilder builder(call);
                 if (isCall(read))
@@ -1775,7 +1801,7 @@ namespace own_inference
             // the same
             if (isHandle(value) || counted)
             {
-                builder.create<mlir_ts::RetainOp>(call->getLoc(), value);
+                markLent(builder.create<mlir_ts::RetainOp>(call->getLoc(), value));
                 if (!kept)
                 {
                     builder.setInsertionPointAfter(call);
@@ -2087,6 +2113,31 @@ namespace own_inference
         return unit && countedValues.contains(unit);
     }
 
+    mlir::Value OwnershipInferencePass::lentRootOf(mlir::Value value)
+    {
+        // through each call that hands back a borrow of one argument, to what the first of them was given
+        auto current = rootOf(value);
+        for (auto depth = 0; depth < 8; ++depth)
+        {
+            auto *lender = current.getDefiningOp();
+            if (!lender || !isCall(lender) || lender->getNumResults() != 1 || isRecordResult(lender))
+            {
+                break;
+            }
+
+            auto borrows = resultBorrowsAll(lender);
+            auto args = callArgs(lender);
+            if (borrows.size() != 1 || borrows.front() < 0 || static_cast<size_t>(borrows.front()) >= args.size())
+            {
+                break;
+            }
+
+            current = rootOf(args[borrows.front()]);
+        }
+
+        return current;
+    }
+
     bool OwnershipInferencePass::countable(mlir::Value unit)
     {
         auto *def = unit ? unit.getDefiningOp() : nullptr;
@@ -2168,9 +2219,13 @@ namespace own_inference
             for (auto *op = read->getNextNode(); op && op != last->getNextNode(); op = op->getNextNode())
             {
                 auto *previous = op->getPrevNode();
+                // (a call that drops nothing and hands the read back, `id(xs[0])`, frees nothing of it: it is the
+                // read, counted with it - lentRootOf)
+                auto lendsIt = isCall(op) && op->hasAttr(OWN_NO_DROPS_ATTR_NAME) && op->getNumResults() == 1 &&
+                               lentRootOf(op->getResult(0)) == root;
                 auto retainedBefore = (mlir::isa<mlir_ts::ReleaseSlotOp>(op) && previous &&
                                        mlir::isa<mlir_ts::RetainOp>(previous) && rootOf(previous->getOperand(0)) == root) ||
-                                      (lentTo.contains(op) && op == last);
+                                      (lentTo.contains(op) && op == last) || lendsIt;
                 if ((dropping.contains(op) || isCall(op)) && !retainedBefore)
                 {
                     return false;
@@ -2803,6 +2858,21 @@ namespace own_inference
             if (!isCopyableValueAt(call, read->getResult(0).getType()) && !isHandle(read->getResult(0)))
             {
                 refused.insert(countedUnitOf(read->getResult(0)));
+                // ...and, for the result of calls that lend what they are given (`ys.push(id(xs[0]))`), what they lend:
+                // the object read out of the array is the one counted, as when it is kept straight
+                for (auto *lender = read; lender && isCall(lender) && lender->getNumResults() == 1;)
+                {
+                    auto borrows = resultBorrowsAll(lender);
+                    auto args = callArgs(lender);
+                    if (borrows.size() != 1 || borrows.front() < 0 || static_cast<size_t>(borrows.front()) >= args.size())
+                    {
+                        break;
+                    }
+
+                    auto lent = rootOf(args[borrows.front()]);
+                    refused.insert(countedUnitOf(lent));
+                    lender = lent.getDefiningOp();
+                }
             }
         }
 
@@ -2843,7 +2913,13 @@ namespace own_inference
             // counted with its group, or not at all: when a report is about one of the group;
             // warned once, with that report
             llvm::SetVector<mlir::Value> group;
-            if (!countedGroup(unit, group))
+            auto okGroup = countedGroup(unit, group);
+            if (getenv("OWNDBG"))
+            {
+                llvm::errs() << "DBGCNT unit=" << unit << " group=" << okGroup << " size=" << group.size()
+                             << " report=" << llvm::any_of(group, [&](mlir::Value m) { return reportOf.count(m) > 0; }) << "\n";
+            }
+            if (!okGroup)
             {
                 continue;
             }

@@ -1768,7 +1768,39 @@ namespace own_inference
                         !varOp.getCaptured().value_or(false) && isCopyableValueAt(kept, value.getType()));
             };
 
-            if (borrowingCall && copiedInto(borrowingCall->getResult(0)))
+            // (with --own-fallback=count, one that cannot be copied - an object - is counted instead, as the same
+            // object kept straight out of the array is: the keeper takes a count of its own)
+            // (one call, given the read itself: a call between - `id(id(xs[1]))` - is released as rc's convention has
+            // it, a reference own's callee never gave it, and the counted read keeps that release)
+            auto countedInto = [&](mlir::Value value) {
+                auto *lender = value.getDefiningOp();
+                auto givenTheRead = false;
+                if (lender && isCall(lender) && mlir::isa<mlir_ts::LoadOp>(read) && placeReadOf(result) == read)
+                {
+                    auto lenderArgs = callArgs(lender);
+                    auto borrows = resultBorrowsAll(lender);
+                    givenTheRead = borrows.size() == 1 && borrows.front() >= 0 &&
+                                   static_cast<size_t>(borrows.front()) < lenderArgs.size() &&
+                                   rootOf(lenderArgs[borrows.front()]) == result;
+                }
+
+                if (!countsFallback || !givenTheRead || isCopyableValueAt(kept, value.getType()) || isHandle(value) ||
+                    mlir::isa<mlir_ts::InvokeOp>(kept) ||
+                    llvm::any_of(value.getUsers(), [](mlir::Operation *user) { return mlir::isa<mlir_ts::RetainOp>(user); }))
+                {
+                    return false;
+                }
+
+                // (a `let` given it is counted with its group, or not: countedGroup - not here)
+                auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(kept);
+                return llvm::count(kept->getOperands(), value) == 1 &&
+                       (mlir::isa<mlir_ts::ArrayPushOp, mlir_ts::ArrayUnshiftOp>(kept) || isCall(kept) ||
+                        (storeOp && storeOp.getValue() == value && isPlace(storeOp.getReference())));
+            };
+
+            // (once: the read and the call it is lent to both reach the keeper)
+            if (borrowingCall && (copiedInto(borrowingCall->getResult(0)) || countedInto(borrowingCall->getResult(0))) &&
+                !llvm::is_contained(callCopies, std::make_pair(borrowingCall, kept)))
             {
                 callCopies.push_back({borrowingCall, kept});
             }
