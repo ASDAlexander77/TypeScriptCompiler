@@ -348,7 +348,7 @@ static GpuDriver *hipInitDriver(void)
 #define ZE_STRUCTURE_TYPE_KERNEL_DESC 0x1d
 #define ZE_INIT_FLAG_GPU_ONLY 1
 #define ZE_DEVICE_TYPE_GPU 1
-#define ZE_COMMAND_QUEUE_MODE_SYNCHRONOUS 1
+#define ZE_COMMAND_QUEUE_MODE_ASYNCHRONOUS 2
 #define ZE_MODULE_FORMAT_IL_SPIRV 0
 #define ZE_KERNEL_INDIRECT_ACCESS_FLAG_DEVICE 2
 
@@ -433,6 +433,7 @@ static struct
     GpuResult (*zeKernelSetArgumentValue)(void *, uint32_t, size_t, const void *);
     GpuResult (*zeKernelSetIndirectAccess)(void *, uint32_t);
     GpuResult (*zeCommandListAppendLaunchKernel)(void *, void *, const ze_group_count_t *, void *, uint32_t, void **);
+    GpuResult (*zeCommandListAppendBarrier)(void *, void *, uint32_t, void **);
     GpuResult (*zeDriverGetLastErrorDescription)(void *, const char **); // since 1.6; may be missing
     GpuResult (*zeModuleGetGlobalPointer)(void *, const char *, size_t *, void **);
     void *driver;
@@ -494,7 +495,13 @@ static GpuResult levelZeroAlloc(GpuPtr *ptr, size_t bytes)
     *ptr = (GpuPtr)(uintptr_t)p;
     return r;
 }
-static GpuResult levelZeroFree(GpuPtr ptr) { return ze.zeMemFree(ze.context, (void *)(uintptr_t)ptr); }
+// zeMemFree does not wait for a kernel still on the memory (cuMemFree and hipFree do): a GpuArray collected
+// after a launch that was not waited for is freed only after it
+static GpuResult levelZeroFree(GpuPtr ptr)
+{
+    GpuResult r = ze.zeCommandListHostSynchronize(ze.list, UINT64_MAX);
+    return r != 0 ? r : ze.zeMemFree(ze.context, (void *)(uintptr_t)ptr);
+}
 static GpuResult levelZeroCopy(void *dst, const void *src, size_t bytes)
 {
     GpuResult r = ze.zeCommandListAppendMemoryCopy(ze.list, dst, src, bytes, NULL, 0, NULL);
@@ -521,6 +528,10 @@ static GpuResult levelZeroLaunch(void *fn, const unsigned *grid, const unsigned 
     ze_group_count_t groups = {grid[0], grid[1], grid[2]};
     if (r == 0)
         r = ze.zeCommandListAppendLaunchKernel(ze.list, fn, &groups, NULL, 0, NULL);
+    // the list runs its commands in any order unless told: what comes after the kernel (another kernel on its
+    // arrays, a copy back) waits for it, as on a CUDA or HIP stream
+    if (r == 0)
+        r = ze.zeCommandListAppendBarrier(ze.list, NULL, 0, NULL);
     return r;
 }
 static GpuResult levelZeroSynchronize(void) { return ze.zeCommandListHostSynchronize(ze.list, UINT64_MAX); }
@@ -569,6 +580,7 @@ static GpuDriver *levelZeroInit(void)
     GPU_SYM(driver, lib, ze.zeKernelSetArgumentValue, "zeKernelSetArgumentValue");
     GPU_SYM(driver, lib, ze.zeKernelSetIndirectAccess, "zeKernelSetIndirectAccess");
     GPU_SYM(driver, lib, ze.zeCommandListAppendLaunchKernel, "zeCommandListAppendLaunchKernel");
+    GPU_SYM(driver, lib, ze.zeCommandListAppendBarrier, "zeCommandListAppendBarrier");
     *(void **)&ze.zeDriverGetLastErrorDescription = gpuSym(lib, "zeDriverGetLastErrorDescription");
     if ((*(void **)&ze.zeModuleGetGlobalPointer = gpuSym(lib, "zeModuleGetGlobalPointer")))
         driver->getGlobal = levelZeroGetGlobal;
@@ -616,7 +628,7 @@ static GpuDriver *levelZeroInit(void)
     if (r != 0)
         return gpuUnusable(driver, "zeContextCreate failed", r);
     ze_command_queue_desc_t queueDesc = {ZE_STRUCTURE_TYPE_COMMAND_QUEUE_DESC, NULL, 0, 0, 0,
-                                         ZE_COMMAND_QUEUE_MODE_SYNCHRONOUS, 0};
+                                         ZE_COMMAND_QUEUE_MODE_ASYNCHRONOUS, 0};
     if ((r = ze.zeCommandListCreateImmediate(ze.context, ze.device, &queueDesc, &ze.list)) != 0)
         return gpuUnusable(driver, "zeCommandListCreateImmediate failed", r);
     driver->ready = 1;
