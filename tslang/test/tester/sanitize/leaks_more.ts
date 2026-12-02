@@ -188,6 +188,21 @@ function keptLentResults(i: number) {
     return ys.length + u.length + h.s.length + ms.length;
 }
 
+// an array literal of a runtime array and an all-literal one (`[["a" + i, "b"], ["c", "d"]]`): the literal one was
+// stored as the constant's data, not as an array, and read past it; elements of `[k, 301349860000]` and `[k, 0]`,
+// arrays of `string | s64` and `string | s32`, taken apart in a loop (own refused the widening cast's result)
+type Num = TypeOf<1>;
+function arraysOfArrays(i: number) {
+    const data = [["a" + i, "b"], ["c", "d"]];
+    let n = 0;
+    for (const [k, v] of data) n += k.length + v.length;
+    const mixed = [["x" + i, 301349860000], ["y", 2]];
+    for (const [k, v] of mixed) n += k.length;
+    let boxed = new Num();
+    delete boxed;
+    return n;
+}
+
 function main() {
     for (let i = 0; i < 4; i++) {
         assert(literalMethod(i) == i + 1, "literal with a method");
@@ -221,6 +236,7 @@ function main() {
         assert(destructuredLiteral(i) == i + 6, "array literal taken apart");
         assert(unionSpread(i) == 8, "union spread");
         assert(keptLentResults(i) == 10, "kept lent results");
+        assert(arraysOfArrays(i) == 6 + 2 * ("" + i).length, "arrays of arrays");
     }
 
     print("done.");

@@ -5584,7 +5584,14 @@ struct DeleteOpLowering : public TsLlvmPattern<mlir_ts::DeleteOp>
         if (tsLlvmContext->compileOptions.tracksOwnership())
         {
             OwnershipRoutineLogic orl(deleteOp, rewriter, getTypeConverter(), tsLlvmContext->compileOptions);
-            orl.emitReleaseValue(deleteOp.getReference().getType(), transformed.getReference());
+            if (auto valueRefType = dyn_cast<mlir_ts::ValueRefType>(deleteOp.getReference().getType()))
+            {
+                orl.emitReleaseValueRef(valueRefType, transformed.getReference());
+            }
+            else
+            {
+                orl.emitReleaseValue(deleteOp.getReference().getType(), transformed.getReference());
+            }
 
             rewriter.eraseOp(deleteOp);
             return mlir::success();

@@ -3055,6 +3055,11 @@ foreach(failed_field_mm gc own)
                          PASS_REGULAR_EXPRESSION "a computed property name must be a constant"
                          FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed")
 endforeach()
+# an array literal of a runtime array and a constant one; arrays of string | s64 and string | s32 taken apart
+foreach(aoa_mm gc rc none own)
+    tslang_add_test(NAME test-jit-00-array-of-arrays-const-element-${aoa_mm} COMMAND test-runner -jit -mm=${aoa_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00array_of_arrays_const_element.ts")
+    tslang_add_test(NAME test-compile-00-array-of-arrays-const-element-${aoa_mm} COMMAND test-runner -mm=${aoa_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00array_of_arrays_const_element.ts")
+endforeach()
 # TSLANG_ISSUES 31, 33: a const Shared<T> in several closures; a callback's result stored in a field
 foreach(issues_mm gc rc none own)
     tslang_add_test(NAME test-jit-00-tslang-issues-31-33-${issues_mm} COMMAND test-runner -jit -mm=${issues_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00tslang_issues_31_33.ts")

@@ -18032,7 +18032,11 @@ class MLIRGenImpl
         for (auto val : values)
         {
             auto arrayValue = val.value;
-            if (arrayInfo.applyCast)
+            // also an element whose own type only widens to the element type: `["c", "d"]` beside `["a" + i, "b"]`
+            // is a const_array<string, 2>, which widens to the string[] the other is (so the types matched), but
+            // stored as it is it was the constant's data, not an array: reading it read past the global
+            if (arrayInfo.applyCast || (arrayValue.getType() != arrayInfo.arrayElementType &&
+                                        !isa<mlir_ts::LiteralType>(arrayValue.getType())))
             {
                 CAST(arrayValue, location, arrayInfo.arrayElementType, val.value, genContext)
             }

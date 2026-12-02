@@ -413,6 +413,32 @@ class OwnershipRoutineLogic
         emitIfLastReference(boxValue, [&]() { emitFreeBlock(boxValue); });
     }
 
+    // `delete` of a box `new` made of a value type (`new (TypeOf<1>)()`, a value_ref<T>): a block with a header
+    // but no release routine of its own, so a release of it did nothing and the block leaked. Nothing counts
+    // references to it (its count stays 0, as made), so `delete` frees it outright, as without counting:
+    // what it holds is released and the block freed. A null box is skipped.
+    void emitReleaseValueRef(mlir_ts::ValueRefType valueRefType, mlir::Value payloadPtr)
+    {
+        TypeHelper th(rewriter);
+        auto loc = op->getLoc();
+
+        auto *currentBlock = rewriter.getInsertionBlock();
+        auto *continuationBlock = rewriter.splitBlock(currentBlock, rewriter.getInsertionPoint());
+        auto *freeBlock = rewriter.createBlock(continuationBlock);
+
+        rewriter.setInsertionPointToEnd(currentBlock);
+        auto null = rewriter.create<LLVM::ZeroOp>(loc, th.getPtrType());
+        auto notNull = rewriter.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::ne, payloadPtr, null);
+        rewriter.create<LLVM::CondBrOp>(loc, notNull, freeBlock, continuationBlock);
+
+        rewriter.setInsertionPointToEnd(freeBlock);
+        releaseSlot(valueRefType.getElementType(), payloadPtr);
+        emitFreeBlock(payloadPtr);
+        rewriter.create<LLVM::BrOp>(loc, ValueRange{}, continuationBlock);
+
+        rewriter.setInsertionPointToStart(continuationBlock);
+    }
+
     // What destroying a block of `storageType` at `payloadPtr` releases, without freeing the block:
     // a promoted object's fields when its frame is done with it (ts.ReleaseContents). Each field
     // given back is nulled, so that the block never holds a reference it no longer owns: a second

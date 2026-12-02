@@ -6564,7 +6564,31 @@ namespace mlirgen
                 // number)[]`): the call of `__cast` hands back what it is given, a borrow of it, which own refused to
                 // store ("a value that borrows an element cannot be stored"); cast in place, a string read out of the
                 // union is copied where it is kept, as any string read is
+                // (...or a wider number of its own: `string | s32` to `string | s64`, the element of `["c", 0]` read
+                // out of `[["a", 301349860000], ["c", 0]]`, an array of `(string | s32)[] | (string | s64)[]`)
                 auto targetUnion = dyn_cast<mlir_ts::UnionType>(type);
+                auto numberWidensInto = [](mlir::Type member, mlir::Type targetMember) {
+                    if (isa<mlir_ts::NumberType>(targetMember))
+                    {
+                        return isa<mlir::IntegerType, mlir::FloatType, mlir_ts::NumberType>(member);
+                    }
+
+                    auto memberInt = dyn_cast<mlir::IntegerType>(member);
+                    if (auto targetInt = dyn_cast<mlir::IntegerType>(targetMember))
+                    {
+                        return memberInt && memberInt.getSignedness() == targetInt.getSignedness() &&
+                               memberInt.getWidth() <= targetInt.getWidth();
+                    }
+
+                    if (auto targetFloat = dyn_cast<mlir::FloatType>(targetMember))
+                    {
+                        return (memberInt && memberInt.getWidth() < targetFloat.getWidth()) ||
+                               (isa<mlir::FloatType>(member) &&
+                                mlir::cast<mlir::FloatType>(member).getWidth() <= targetFloat.getWidth());
+                    }
+
+                    return false;
+                };
                 auto widensIntoTarget = compileOptions.memoryModel == MemoryModelOwn && targetUnion &&
                     llvm::all_of(unionType.getTypes(), [&](mlir::Type member) {
                         if (auto literalType = dyn_cast<mlir_ts::LiteralType>(member))
@@ -6572,9 +6596,8 @@ namespace mlirgen
                             member = literalType.getElementType();
                         }
 
-                        auto isNumber = isa<mlir::IntegerType, mlir::FloatType, mlir_ts::NumberType>(member);
                         return llvm::any_of(targetUnion.getTypes(), [&](mlir::Type targetMember) {
-                            return targetMember == member || (isNumber && isa<mlir_ts::NumberType>(targetMember));
+                            return targetMember == member || numberWidensInto(member, targetMember);
                         });
                     });
                 if ((hasUnsupportedType || widensIntoTarget) && isUnionToldApartByTag(location, unionType))
