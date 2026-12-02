@@ -14864,6 +14864,11 @@ class MLIRGenImpl
                                                 NodeArray<TypeNode> typeArguments, SmallVector<mlir::Value, 4> &operands,
                                                 const GenContext &genContext);
 
+    int gpuElementSize(mlir::Type type, int *alignment = nullptr);
+
+    ValueOrLogicalResult mlirGenGpuWarpBuiltin(mlir::Location location, StringRef functionName,
+                                               SmallVector<mlir::Value, 4> &operands, const GenContext &genContext);
+
     ValueOrLogicalResult mlirGenMathMinMaxHypot(mlir::Location location, CallExpression callExpression, StringRef name,
                                                 const GenContext &genContext);
 

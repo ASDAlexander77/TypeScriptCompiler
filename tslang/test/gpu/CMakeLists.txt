@@ -405,6 +405,85 @@ if (gpu_any_backend)
                              FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed" TIMEOUT 120)
     endforeach()
 
+    # a warp's builtins, for every GPU this tslang has a backend for: NVIDIA's shuffles and votes, Intel's SPIR-V
+    # (SPV_INTEL_subgroups) valid, AMD's linked when an ld.lld is there
+    set(gpu_warp_pass "call void @__tslang_gpu_run")
+    if ("NVPTX" IN_LIST LLVM_TARGETS_TO_BUILD)
+        set(gpu_warp_pass "shfl\\.sync\\.idx\\.b32.*vote\\.sync\\.ballot\\.b32")
+    endif()
+    add_test(NAME test-gpu-compile-warp
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/warp.ts" -o -)
+    set_tests_properties(test-gpu-compile-warp PROPERTIES
+                         PASS_REGULAR_EXPRESSION "${gpu_warp_pass}"
+                         FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}|LLVM ERROR"
+                         TIMEOUT 120)
+    set(gpu_warp_environment "")
+    if (TSLANG_GPU_LLD AND gpu_lld_result EQUAL 0)
+        list(APPEND gpu_warp_environment "TSLANG_LLD=${TSLANG_GPU_LLD}")
+    endif()
+    if (TSLANG_SPIRV_VAL)
+        list(APPEND gpu_warp_environment "TSLANG_GPU_DUMP=${CMAKE_CURRENT_BINARY_DIR}/warp")
+        set_tests_properties(test-gpu-compile-warp PROPERTIES FIXTURES_SETUP gpu-intel-warp)
+        add_test(NAME test-gpu-spirv-val-warp
+                 COMMAND "${TSLANG_SPIRV_VAL}" --target-env opencl2.2 "${CMAKE_CURRENT_BINARY_DIR}/warp.intel")
+        set_tests_properties(test-gpu-spirv-val-warp PROPERTIES FIXTURES_REQUIRED gpu-intel-warp TIMEOUT 60)
+    endif()
+    if (gpu_warp_environment)
+        set_tests_properties(test-gpu-compile-warp PROPERTIES ENVIRONMENT "${gpu_warp_environment}")
+    endif()
+    foreach(gpu_warp_error
+            "warp_block|'k' uses gpuShuffleDown\\(\\), so its block is of whole warps, a multiple of 32 threads: not 100"
+            "warp_reduce|gpuReduce cannot add up 'k': it waits at gpuBarrier or uses a warp's builtins"
+            "warp_cpu_call|'main' calls 'k' on the CPU, which uses gpuBallot\\(\\)"
+            "warp_value|gpuShuffle's value is a number of 4 or 8 bytes")
+        string(FIND "${gpu_warp_error}" "|" gpu_warp_sep)
+        string(SUBSTRING "${gpu_warp_error}" 0 ${gpu_warp_sep} gpu_warp_name)
+        math(EXPR gpu_warp_sep "${gpu_warp_sep} + 1")
+        string(SUBSTRING "${gpu_warp_error}" ${gpu_warp_sep} -1 gpu_warp_message)
+        string(REPLACE "_" "-" gpu_warp_test "${gpu_warp_name}")
+        add_test(NAME test-gpu-error-${gpu_warp_test}
+                 COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/${gpu_warp_name}.ts" -o -)
+        set_tests_properties(test-gpu-error-${gpu_warp_test} PROPERTIES
+                             PASS_REGULAR_EXPRESSION "${gpu_warp_message}"
+                             FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed" TIMEOUT 120)
+    endforeach()
+    # AMD's GPUs before gfx10 have wavefronts of 64, more lanes than gpuBallot's int has bits
+    if ("AMDGPU" IN_LIST LLVM_TARGETS_TO_BUILD)
+        add_test(NAME test-gpu-error-warp-ballot-wave64
+                 COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib --gpu-arch=gfx906 "${gpu_compile_dir}/warp.ts" -o -)
+        set_tests_properties(test-gpu-error-warp-ballot-wave64 PROPERTIES
+                             PASS_REGULAR_EXPRESSION "gpuBallot\\(\\) is a mask of 32 lanes, and gfx906's wavefronts have 64"
+                             FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed" TIMEOUT 120)
+    endif()
+
+    # arrays of tuples and object types: each element's bytes as LLVM lays them out (Mixed 32 with its padding,
+    # [number, int] 16 and only read, 0x10000), for every GPU; Intel's SPIR-V valid
+    add_test(NAME test-gpu-compile-structs
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/structs.ts" -o -)
+    set_tests_properties(test-gpu-compile-structs PROPERTIES
+                         PASS_REGULAR_EXPRESSION "\\[2 x i32\\] \\[i32 32, i32 65552\\].*\\[1 x i32\\] \\[i32 24\\]|\\[1 x i32\\] \\[i32 24\\].*\\[2 x i32\\] \\[i32 32, i32 65552\\]"
+                         FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}|LLVM ERROR"
+                         TIMEOUT 120)
+    set(gpu_structs_environment "")
+    if (TSLANG_GPU_LLD AND gpu_lld_result EQUAL 0)
+        list(APPEND gpu_structs_environment "TSLANG_LLD=${TSLANG_GPU_LLD}")
+    endif()
+    if (TSLANG_SPIRV_VAL)
+        list(APPEND gpu_structs_environment "TSLANG_GPU_DUMP=${CMAKE_CURRENT_BINARY_DIR}/structs")
+        set_tests_properties(test-gpu-compile-structs PROPERTIES FIXTURES_SETUP gpu-intel-structs)
+        add_test(NAME test-gpu-spirv-val-structs
+                 COMMAND "${TSLANG_SPIRV_VAL}" --target-env opencl2.2 "${CMAKE_CURRENT_BINARY_DIR}/structs.intel")
+        set_tests_properties(test-gpu-spirv-val-structs PROPERTIES FIXTURES_REQUIRED gpu-intel-structs TIMEOUT 60)
+    endif()
+    if (gpu_structs_environment)
+        set_tests_properties(test-gpu-compile-structs PROPERTIES ENVIRONMENT "${gpu_structs_environment}")
+    endif()
+    add_test(NAME test-gpu-error-struct-element
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/struct_element.ts" -o -)
+    set_tests_properties(test-gpu-error-struct-element PROPERTIES
+                         PASS_REGULAR_EXPRESSION "a @kernel parameter is a number, or an array of numbers or of tuples and object types of numbers"
+                         FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed" TIMEOUT 120)
+
     # typed arrays: a launch gives a kernel the typed array's view, copied for that launch alone (4 | 0x20000, a
     # float's), and a call on the CPU gives it the view too; a typed array of other elements is an error
     add_test(NAME test-gpu-compile-typed-arrays
