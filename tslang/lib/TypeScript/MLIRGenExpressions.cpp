@@ -785,11 +785,22 @@ namespace mlirgen
                                   mlir_ts::BoundIndirectAccessorOp, mlir_ts::BoundIndirectIndexAccessorOp>(defOp);
     }
 
+    static bool isClampedElement(Expression target, const std::map<std::string, std::set<std::string>> &clamped,
+                                 const GenContext &genContext);
+
     ValueOrLogicalResult MLIRGenImpl::mlirGen(PrefixUnaryExpression prefixUnaryExpressionAST, const GenContext &genContext)
     {
         auto location = loc(prefixUnaryExpressionAST);
 
         auto opCode = prefixUnaryExpressionAST->_operator;
+
+        // `++a[i]` on a kernel's Uint8ClampedArray: `a[i] += 1`, clamped
+        if ((opCode == SyntaxKind::PlusPlusToken || opCode == SyntaxKind::MinusMinusToken) &&
+            isClampedElement(prefixUnaryExpressionAST->operand, gpuClampedParams, genContext))
+        {
+            return mlirGenClampedStep(prefixUnaryExpressionAST->operand, opCode, true, prefixUnaryExpressionAST,
+                                      genContext);
+        }
 
         auto expression = prefixUnaryExpressionAST->operand;
         auto result = mlirGen(expression, genContext);
@@ -884,6 +895,14 @@ namespace mlirgen
         auto location = loc(postfixUnaryExpressionAST);
 
         auto opCode = postfixUnaryExpressionAST->_operator;
+
+        // `a[i]++` on a kernel's Uint8ClampedArray: `a[i] += 1`, clamped, its value the element before
+        if ((opCode == SyntaxKind::PlusPlusToken || opCode == SyntaxKind::MinusMinusToken) &&
+            isClampedElement(postfixUnaryExpressionAST->operand, gpuClampedParams, genContext))
+        {
+            return mlirGenClampedStep(postfixUnaryExpressionAST->operand, opCode, false, postfixUnaryExpressionAST,
+                                      genContext);
+        }
 
         auto expression = postfixUnaryExpressionAST->operand;
         auto result = mlirGen(expression, genContext);
@@ -1211,11 +1230,125 @@ namespace mlirgen
         return ifOp.getResult(0);
     }
 
+    // JavaScript's ToUint8Clamp, a Uint8ClampedArray's write: into 0..255, rounded half to even, NaN 0. Generic (as
+    // the Math helpers), so that it is made where it is used: a function made while a kernel was only looked at
+    // (evaluate) is not kept, though its name would be
+    static const char *U8_CLAMP_HELPER_SOURCE =
+        "function __u8_clamp<TU8Clamp = int>(__v: number): number {\n"
+        "    if (!(__v > 0)) return 0;\n"
+        "    if (__v >= 255) return 255;\n"
+        "    const __f = call_intrinsic<number>(\"llvm.floor\", __v);\n"
+        "    const __h = __f + 0.5;\n"
+        "    if (__v > __h) return __f + 1;\n"
+        "    if (__v < __h) return __f;\n"
+        "    return call_intrinsic<number>(\"llvm.floor\", __f * 0.5) * 2 == __f ? __f : __f + 1;\n"
+        "}\n";
+
+    // whether `target` is an element of the current @kernel's Uint8ClampedArray parameter (`a[i]`)
+    static bool isClampedElement(Expression target, const std::map<std::string, std::set<std::string>> &clamped,
+                                 const GenContext &genContext)
+    {
+        if (clamped.empty() || !genContext.funcOp || target != SyntaxKind::ElementAccessExpression)
+        {
+            return false;
+        }
+
+        auto base = target.as<ElementAccessExpression>()->expression;
+        if (base != SyntaxKind::Identifier)
+        {
+            return false;
+        }
+
+        auto funcOp = genContext.funcOp;
+        auto found = clamped.find(funcOp.getName().str());
+        return found != clamped.end() && found->second.count(MLIRHelper::getName(base.as<Identifier>())) > 0;
+    }
+
+    // A write to an element of a kernel's Uint8ClampedArray (a u8[] there) is clamped, as JavaScript's: `a[i] = v`
+    // is `a[i] = .u8_clamp(v)`, `a[i] += v` is `a[i] = .u8_clamp(a[i] + v)` (docs/gpu.md). The write itself is
+    // then as any element's, its checks included.
+    ValueOrLogicalResult MLIRGenImpl::mlirGenClampedWrite(BinaryExpression binaryExpressionAST,
+                                                          const GenContext &genContext)
+    {
+        auto location = loc(binaryExpressionAST);
+        if (!ensureSourceHelper(location, "u8_clamp", U8_CLAMP_HELPER_SOURCE, genContext))
+        {
+            return mlir::failure();
+        }
+
+        auto opCode = (SyntaxKind)binaryExpressionAST->operatorToken;
+        MLIRLogicHelper::isNeededToSaveData(opCode);
+        NodeFactory nf(NodeFactoryFlags::None);
+        Expression value = binaryExpressionAST->right;
+        if (opCode != SyntaxKind::EqualsToken)
+        {
+            value = nf.createBinaryExpression(binaryExpressionAST->left, nf.createToken(opCode), value);
+            value->pos = binaryExpressionAST->pos;
+            value->_end = binaryExpressionAST->_end;
+        }
+
+        NodeArray<Expression> arguments;
+        arguments.push_back(value);
+        auto clamp = nf.createCallExpression(nf.createIdentifier(S(".u8_clamp")), undefined, arguments);
+        clamp->pos = binaryExpressionAST->pos;
+        clamp->_end = binaryExpressionAST->_end;
+        auto assignment =
+            nf.createBinaryExpression(binaryExpressionAST->left, nf.createToken(SyntaxKind::EqualsToken), clamp);
+        assignment->pos = binaryExpressionAST->pos;
+        assignment->_end = binaryExpressionAST->_end;
+        return mlirGen(assignment.as<BinaryExpression>(), genContext);
+    }
+
+    // `++a[i]`, `a[i]--` and the rest on a kernel's Uint8ClampedArray: `a[i] += 1` (or -= 1), clamped; the value is
+    // the element after (prefix) or before (postfix)
+    ValueOrLogicalResult MLIRGenImpl::mlirGenClampedStep(Expression operand, SyntaxKind opCode, bool prefix, Node at,
+                                                         const GenContext &genContext)
+    {
+        mlir::Value before;
+        if (!prefix)
+        {
+            auto read = mlirGen(operand, genContext);
+            EXIT_IF_FAILED_OR_NO_VALUE(read)
+            before = V(read);
+        }
+
+        NodeFactory nf(NodeFactoryFlags::None);
+        auto step = nf.createBinaryExpression(
+            operand,
+            nf.createToken(opCode == SyntaxKind::PlusPlusToken ? SyntaxKind::PlusEqualsToken : SyntaxKind::MinusEqualsToken),
+            nf.createNumericLiteral(S("1")));
+        step->pos = at->pos;
+        step->_end = at->_end;
+        auto written = mlirGen(step.as<BinaryExpression>(), genContext);
+        EXIT_IF_FAILED(written)
+        if (prefix)
+        {
+            return mlirGen(operand, genContext);
+        }
+
+        return before;
+    }
+
     ValueOrLogicalResult MLIRGenImpl::mlirGen(BinaryExpression binaryExpressionAST, const GenContext &genContext)
     {
         auto location = loc(binaryExpressionAST);
 
         auto opCode = (SyntaxKind)binaryExpressionAST->operatorToken;
+
+        // a write to a kernel's Uint8ClampedArray: clamped (once: the rewritten write's value is the clamp's call)
+        if (isClampedElement(binaryExpressionAST->left, gpuClampedParams, genContext))
+        {
+            auto right = binaryExpressionAST->right;
+            auto isClampCall = opCode == SyntaxKind::EqualsToken && right == SyntaxKind::CallExpression &&
+                               right.as<CallExpression>()->expression == SyntaxKind::Identifier &&
+                               MLIRHelper::getName(right.as<CallExpression>()->expression.as<Identifier>()) == ".u8_clamp";
+            // `=`, or a compound one (`+=`: isNeededToSaveData says, for those only)
+            auto assigns = opCode;
+            if (!isClampCall && (opCode == SyntaxKind::EqualsToken || MLIRLogicHelper::isNeededToSaveData(assigns)))
+            {
+                return mlirGenClampedWrite(binaryExpressionAST, genContext);
+            }
+        }
 
         auto saveResult = MLIRLogicHelper::isNeededToSaveData(opCode);
 

@@ -2795,10 +2795,68 @@ namespace mlirgen
         return callOp.getResult(0);
     }
 
+    // A field of a class's storage by name
+    static mlir::Type classFieldType(mlir_ts::ClassType classType, StringRef name)
+    {
+        auto storageType = dyn_cast<mlir_ts::ClassStorageType>(classType.getStorageType());
+        if (!storageType)
+        {
+            return mlir::Type();
+        }
+
+        for (auto field : storageType.getFields())
+        {
+            if (auto id = dyn_cast<mlir::StringAttr>(field.id); id && id.getValue() == name)
+            {
+                return field.type;
+            }
+        }
+
+        return mlir::Type();
+    }
+
+    // The two typed arrays whose element is not a C type, the default library's ConvertingTypedArray<S> around a
+    // TypedArray<S>: Uint8ClampedArray (S u8), Float16Array (S u16, a binary16's bits). Its inner TypedArray, or
+    // none for another type.
+    mlir_ts::ClassType MLIRGenImpl::convertingTypedArrayInner(mlir::Type type)
+    {
+        auto classType = dyn_cast_or_null<mlir_ts::ClassType>(type);
+        if (!classType || !classType.getName().getValue().starts_with("ConvertingTypedArray<"))
+        {
+            return mlir_ts::ClassType();
+        }
+
+        return dyn_cast_or_null<mlir_ts::ClassType>(classFieldType(classType, "elements"));
+    }
+
+    // whether a typed array is a Uint8ClampedArray: a kernel's writes to it are clamped (docs/gpu.md)
+    bool MLIRGenImpl::isClampedTypedArray(mlir::Type type)
+    {
+        auto inner = convertingTypedArrayInner(type);
+        auto element = inner ? typedArrayElementType(inner) : mlir::Type();
+        auto integerType = dyn_cast_or_null<mlir::IntegerType>(element);
+        return integerType && integerType.getWidth() == 8;
+    }
+
     // A typed array (Float32Array and the rest: the default library's TypedArray<T>, a view of `count` elements
-    // from `first` of a shared T[] store): its T, or none for another type
+    // from `first` of a shared T[] store): its T, or none for another type. A kernel's element of the two
+    // converting ones: a Uint8ClampedArray's u8, a Float16Array's f16 (its u16 store is a binary16's bits).
     mlir::Type MLIRGenImpl::typedArrayElementType(mlir::Type type)
     {
+        if (auto inner = convertingTypedArrayInner(type))
+        {
+            auto element = typedArrayElementType(inner);
+            if (auto integerType = dyn_cast_or_null<mlir::IntegerType>(element))
+            {
+                if (integerType.getWidth() == 16)
+                    return builder.getF16Type();
+                if (integerType.getWidth() == 8)
+                    return element;
+            }
+
+            return mlir::Type();
+        }
+
         auto classType = dyn_cast_or_null<mlir_ts::ClassType>(type);
         if (!classType || !classType.getName().getValue().starts_with("TypedArray<"))
         {
@@ -2837,6 +2895,18 @@ namespace mlirgen
     ValueOrLogicalResult MLIRGenImpl::mlirGenTypedArrayView(mlir::Location location, mlir::Value typedArray,
                                                             const GenContext &genContext, mlir::Type asElementType)
     {
+        // a Uint8ClampedArray or Float16Array: the view of the TypedArray inside it, seen as its kernel element
+        // (a Float16Array's u16 store as f16)
+        if (auto inner = convertingTypedArrayInner(typedArray.getType()))
+        {
+            GenContext classContext(genContext);
+            classContext.thisClassType = mlir::cast<mlir_ts::ClassType>(typedArray.getType());
+            auto elements = mlirGenPropertyAccessExpression(location, typedArray, "elements", classContext);
+            EXIT_IF_FAILED_OR_NO_VALUE(elements)
+            return mlirGenTypedArrayView(location, V(elements), genContext,
+                                         asElementType ? asElementType : typedArrayElementType(typedArray.getType()));
+        }
+
         auto classType = mlir::cast<mlir_ts::ClassType>(typedArray.getType());
         auto elementType = typedArrayElementType(classType);
         auto arrayType = mlir_ts::ArrayType::get(elementType);
@@ -3527,6 +3597,21 @@ namespace mlirgen
         }
 
         auto arguments = callExpression->arguments;
+
+        // a kernel's Uint8ClampedArray (a u8[] there): JavaScript's Atomics do not take one
+        if (!arguments.empty() && arguments.front() == SyntaxKind::Identifier && genContext.funcOp)
+        {
+            auto funcOp = genContext.funcOp;
+            auto found = gpuClampedParams.find(funcOp.getName().str());
+            if (found != gpuClampedParams.end() &&
+                found->second.count(MLIRHelper::getName(arguments.front().as<Identifier>())))
+            {
+                emitError(location) << "Atomics." << op << " does not take a Uint8ClampedArray (JavaScript's does not "
+                                    "either): use a Uint8Array";
+                return mlir::failure();
+            }
+        }
+
         auto firstType = evaluate(arguments.front(), genContext);
         auto arrayType = firstType ? dyn_cast<mlir_ts::ArrayType>(mth.wideStorageType(mth.stripLiteralType(firstType)))
                                    : mlir_ts::ArrayType();

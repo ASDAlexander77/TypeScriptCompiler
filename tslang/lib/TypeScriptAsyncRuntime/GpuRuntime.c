@@ -448,8 +448,9 @@ static struct
 
 static void *levelZeroLoadModule(const void *code, size_t size, char *log, size_t logSize, GpuResult *result)
 {
+    // a float's sqrt and division correctly rounded, as on the CPU and the other GPUs (OpenCL allows 3 ulps)
     ze_module_desc_t desc = {ZE_STRUCTURE_TYPE_MODULE_DESC, NULL, ZE_MODULE_FORMAT_IL_SPIRV, size,
-                             (const uint8_t *)code, "", NULL};
+                             (const uint8_t *)code, "-cl-fp32-correctly-rounded-divide-sqrt", NULL};
     void *module = NULL;
     void *buildLog = NULL;
     *result = ze.zeModuleCreate(ze.context, ze.device, &desc, &module, &buildLog);

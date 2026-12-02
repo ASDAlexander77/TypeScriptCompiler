@@ -55,6 +55,7 @@
 #include "llvm/MC/MCSubtargetInfo.h"
 #include "llvm/MC/TargetRegistry.h"
 #include "llvm/Support/CommandLine.h"
+#include "llvm/Analysis/ValueTracking.h"
 #include "llvm/Passes/PassBuilder.h"
 #include "llvm/Support/Error.h"
 #include "llvm/Support/FileSystem.h"
@@ -144,6 +145,8 @@ constexpr int32_t gpuBlockThreads = 256;
 // the device module's own (guardBarrierKernels): whether a pointer is into the block's shared memory; and a
 // barrier kernel's mark, whose last parameter is whether the thread runs for an index below n
 #define IS_SHARED_STUB "__tslang_gpu_is_shared"
+// the lanes of an Intel kernel's subgroup (a warp), pinned so that every kernel has the same
+#define INTEL_SUBGROUP_SIZE 16
 #define ACTIVE_ATTR "tslang.gpu_active"
 // a kernel's first write past an array's end (recordKernelFaults), which GpuRuntime.c reads after the kernel ran:
 // { i32 flag, i32 thread, i64 index, i64 length }; the thread (its x) is the GPU's to say
@@ -990,7 +993,12 @@ void inlineMathFunctions(llvm::Module &device)
         {"Math.sqrt", unary(llvm::Intrinsic::sqrt)},
         {"Math.abs", unary(llvm::Intrinsic::fabs)},
         {"Math.floor", unary(llvm::Intrinsic::floor)},
-        {"Math.ceil", unary(llvm::Intrinsic::ceil)},
+        // -0 for a v in (-1, -0], which Intel's ceil gives as 0: v's sign is ceil(v)'s for every v
+        {"Math.ceil",
+         [](llvm::IRBuilder<> &builder, llvm::Value *v) -> llvm::Value * {
+             return builder.CreateBinaryIntrinsic(llvm::Intrinsic::copysign,
+                                                  builder.CreateUnaryIntrinsic(llvm::Intrinsic::ceil, v), v);
+         }},
         {"Math.trunc", unary(llvm::Intrinsic::trunc)},
         // halves up: floor(v), plus one when what it dropped is .5 or more; -0 for a v in [-0.5, -0]
         {"Math.round",
@@ -1365,6 +1373,70 @@ std::set<llvm::Function *> reachedFrom(llvm::ArrayRef<llvm::Function *> roots)
     }
 
     return reached;
+}
+
+// the work-group (shared) arrays that the kernels which reach `function` use, there or in what they call
+std::vector<llvm::GlobalVariable *> sharedArraysReaching(llvm::Module &device, llvm::Function *function)
+{
+    std::set<llvm::GlobalVariable *> found;
+    for (auto &entry : device)
+    {
+        if (entry.isDeclaration() || entry.getCallingConv() != llvm::CallingConv::SPIR_KERNEL)
+        {
+            continue;
+        }
+
+        auto reached = reachedFrom({&entry});
+        if (!reached.count(function))
+        {
+            continue;
+        }
+
+        llvm::SmallVector<llvm::Value *> work;
+        llvm::SmallPtrSet<llvm::Value *, 32> seen;
+        for (auto reachedFunction : reached)
+        {
+            for (auto &instruction : llvm::instructions(*reachedFunction))
+            {
+                for (auto &operand : instruction.operands())
+                {
+                    if (llvm::isa<llvm::Constant>(operand))
+                    {
+                        work.push_back(operand);
+                    }
+                }
+            }
+        }
+
+        while (!work.empty())
+        {
+            auto value = work.pop_back_val();
+            if (!seen.insert(value).second)
+            {
+                continue;
+            }
+
+            if (auto global = llvm::dyn_cast<llvm::GlobalVariable>(value))
+            {
+                if (global->getAddressSpace() == 3)
+                {
+                    found.insert(global);
+                }
+            }
+            else if (auto constant = llvm::dyn_cast<llvm::ConstantExpr>(value))
+            {
+                for (auto &operand : constant->operands())
+                {
+                    work.push_back(operand);
+                }
+            }
+        }
+    }
+
+    // in the order of their names, so that the code is the same from one compile to the next
+    std::vector<llvm::GlobalVariable *> arrays(found.begin(), found.end());
+    llvm::sort(arrays, [](auto left, auto right) { return left->getName() < right->getName(); });
+    return arrays;
 }
 
 // an array's { data, length, capacity } header, as LowerToLLVM makes it
@@ -2417,6 +2489,11 @@ llvm::Expected<std::string> compileForTarget(const llvm::Module &prepared,
             break;
         case GpuTarget::Intel:
             entry->setCallingConv(llvm::CallingConv::SPIR_KERNEL);
+            // the driver picks a subgroup (warp) of 8, 16 or 32 per kernel, so one kernel's gpuWarpSize() could
+            // be another's half (an int kernel 32, a number one 16): each is 16, which every Intel GPU has
+            entry->setMetadata("intel_reqd_sub_group_size",
+                               llvm::MDNode::get(context, {llvm::ConstantAsMetadata::get(
+                                                              llvm::ConstantInt::get(i32, INTEL_SUBGROUP_SIZE))}));
             break;
         default:
             entry->setCallingConv(llvm::CallingConv::PTX_Kernel);
@@ -2642,6 +2719,18 @@ llvm::Expected<std::string> compileForTarget(const llvm::Module &prepared,
         return makeError("the device module is not valid: " + verifyErrors);
     }
 
+    // every function convergent, as clang has a CUDA or OpenCL one: a barrier (and what calls one) is not copied
+    // into branches that a block's threads take apart, as O3's loop unswitching and jump threading did with
+    // OpenCL's barrier, a plain function to them; a subgroup of Intel's then waits at one copy for its lanes at the
+    // other for ever (NVIDIA's bar.sync counts its threads, whichever copy, so it ran there)
+    for (auto &function : *device)
+    {
+        if (!function.isIntrinsic())
+        {
+            function.addFnAttr(llvm::Attribute::Convergent);
+        }
+    }
+
     // O3: the kernel inlined into its entry, its locals in registers
     {
         llvm::LoopAnalysisManager lam;
@@ -2661,6 +2750,55 @@ llvm::Expected<std::string> compileForTarget(const llvm::Module &prepared,
     // function has them: reverse post-order is such an order (the Math library's loops were not)
     if (target.intel())
     {
+        // OpenCL's to_local(p) of a pointer the optimizer has followed to its object is known here: the Intel driver
+        // has no to_local for a pointer to an array, which is what the backend types a shared array's pointer as
+        // (the GPU did not load the module), so it is not asked
+        if (auto toLocal = device->getFunction("_Z8to_localPv"))
+        {
+            auto i64 = llvm::Type::getInt64Ty(context);
+            for (auto user : llvm::make_early_inc_range(toLocal->users()))
+            {
+                auto call = llvm::dyn_cast<llvm::CallInst>(user);
+                if (!call || call->getCalledFunction() != toLocal)
+                {
+                    continue;
+                }
+
+                auto pointer = call->getArgOperand(0);
+                auto object = llvm::getUnderlyingObject(pointer, 0);
+                auto space = llvm::cast<llvm::PointerType>(object->getType())->getAddressSpace();
+                auto resultType = llvm::cast<llvm::PointerType>(call->getType());
+                auto local = llvm::ConstantExpr::getIntToPtr(llvm::ConstantInt::get(i64, 1), resultType);
+                auto notLocal = llvm::ConstantPointerNull::get(resultType);
+                llvm::Value *result;
+                if (space != 4)
+                {
+                    result = space == 3 ? (llvm::Constant *)local : notLocal;
+                }
+                else
+                {
+                    // known only on the GPU: whether it is in one of the shared arrays of the kernels that reach
+                    // the function (theirs already, so no kernel has more of the work-group's memory)
+                    llvm::IRBuilder<> builder(call);
+                    auto address = builder.CreatePtrToInt(pointer, i64);
+                    llvm::Value *inside = builder.getFalse();
+                    for (auto shared : sharedArraysReaching(*device, call->getFunction()))
+                    {
+                        auto first = builder.CreatePtrToInt(builder.CreateAddrSpaceCast(shared, pointer->getType()), i64);
+                        auto size = device->getDataLayout().getTypeAllocSize(shared->getValueType());
+                        auto end = builder.CreateAdd(first, llvm::ConstantInt::get(i64, size));
+                        inside = builder.CreateOr(inside, builder.CreateAnd(builder.CreateICmpUGE(address, first),
+                                                                            builder.CreateICmpULT(address, end)));
+                    }
+
+                    result = builder.CreateSelect(inside, local, notLocal);
+                }
+
+                call->replaceAllUsesWith(result);
+                call->eraseFromParent();
+            }
+        }
+
         for (auto &function : *device)
         {
             if (function.isDeclaration())
