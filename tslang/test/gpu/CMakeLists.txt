@@ -514,12 +514,13 @@ if (gpu_any_backend)
                          PASS_REGULAR_EXPRESSION "a @kernel parameter is a number, or an array of numbers or of tuples and object types of numbers"
                          FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed" TIMEOUT 120)
 
-    # typed arrays: a launch gives a kernel the typed array's view, copied for that launch alone (4 | 0x20000, a
-    # float's), and a call on the CPU gives it the view too; a typed array of other elements is an error
+    # typed arrays: a launch gives a kernel the typed array's view, a header of its own that gpuBatch keeps by its
+    # elements (4 | 0x80000, a float's), and a call on the CPU gives it the view too; a typed array of other
+    # elements is an error
     add_test(NAME test-gpu-compile-typed-arrays
              COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/typed_arrays.ts" -o -)
     set_tests_properties(test-gpu-compile-typed-arrays PROPERTIES
-                         PASS_REGULAR_EXPRESSION "\\[i32 131076,.*call void @__tslang_gpu_run.*call void @scale\\(i32 0, ptr %\\.gpu\\.view"
+                         PASS_REGULAR_EXPRESSION "\\[i32 524292,.*call void @__tslang_gpu_run.*call void @scale\\(i32 0, ptr %\\.gpu\\.view"
                          FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}|LLVM ERROR|@\"__tslang_gpu_view"
                          TIMEOUT 120)
     # a kernel called on the CPU does not grow an array: past a typed array's view it stops the program (no GPU:

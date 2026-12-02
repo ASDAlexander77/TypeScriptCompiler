@@ -46,8 +46,9 @@ across launches, and a `GpuArray` lives there for as long as the program keeps i
   GPU and back into it, and a subarray's are only its slice: `gpuLaunch(k, 100, big.subarray(100, 200))` sees
   100 elements and changes no others. A call of the kernel on the CPU, `k(i, a)`, works on the same elements
   (and a write past them stops the program, as above, rather than reach the elements around a subarray).
-  Each launch copies it, inside `gpuBatch` too (a `GpuArray` stays on the GPU); `Uint8ClampedArray` and
-  `Float16Array` are not taken. `tslang/test/gpu/gpu_typed_arrays.ts` runs them.
+  Each launch copies it, but inside `gpuBatch` it stays on the GPU between launches (below), as does a
+  `GpuArray`; `Uint8ClampedArray` and `Float16Array` are not taken. `tslang/test/gpu/gpu_typed_arrays.ts` and
+  `gpu_batch_views.ts` run them.
 - It can do what a function on numbers and arrays does: arithmetic, branches, loops, locals, other functions of
   the program that do the same.
 - Of `Math`, it can use:
@@ -462,6 +463,13 @@ without it.
 
 - An array a launch gives the GPU stays alive until the batch ends, even one the program has stopped using
   (an array made for one step of a loop): the batch's list of them is the collector's to see.
+- A typed array stays on the GPU in the batch too, by its elements: `x`, or `big.subarray(100, 200)` given to
+  each launch, is the same array on the GPU every time (a new subarray of the same elements included). Two
+  subarrays of one buffer whose elements do not overlap are two arrays there. One whose elements overlap
+  another's that the GPU holds (`big.subarray(0, 100)`, then `big.subarray(50, 150)`) is not kept beside it, as
+  the two copies would part: the first comes back to the CPU (the GPU finishes with it first), and the second
+  is copied in from there, so it sees what the kernels wrote to the first. Launches that go back and forth
+  between such subarrays copy each time.
 - An exception out of `fn` ends the batch as well: the arrays come back before it goes on.
 - A `gpuBatch` inside another one is part of it: the arrays come back when the outermost one ends.
 - With `TSLANG_GPU_PROFILE=1`, the end of a batch prints what it copied back.
@@ -567,5 +575,4 @@ errors (`tslang/test/gpu`). Running ones, which need a GPU: `tslang/test/gpu/gpu
 
 ## Not yet
 
-- `gpuBatch` keeping a typed array on the GPU between launches (each launch copies it: use a `GpuArray`).
 - `Uint8ClampedArray` and `Float16Array` as kernel arguments.

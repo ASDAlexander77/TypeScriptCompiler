@@ -111,7 +111,7 @@ function main() {
     addIndex(0, middle, ints);
     assert(y[5] == 61 && big[100] == 100 && ints[0] == 100 * 2 + 100);
 
-    // inside gpuBatch: copied for each launch, as typed arrays are not kept
+    // inside gpuBatch: kept on the GPU between the launches (gpu_batch_views.ts has more)
     gpuBatch(() => {
         for (let k = 0; k < 3; k++) gpuLaunch(saxpy, n, x, y, 1);
     });
