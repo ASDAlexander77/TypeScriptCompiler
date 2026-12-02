@@ -1283,6 +1283,11 @@ namespace mlirgen
                     {
                         gpuLaunchedFunctions.insert(MLIRHelper::getName(functionDeclaration->name));
                     }
+
+                    if (name == "kernel")
+                    {
+                        gpuKernelFunctions[MLIRHelper::getName(functionDeclaration->name)] = functionDeclaration;
+                    }
                 });
             }
         }

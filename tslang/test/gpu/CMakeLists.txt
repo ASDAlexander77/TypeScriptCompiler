@@ -331,8 +331,8 @@ if (gpu_any_backend)
     add_test(NAME test-gpu-compile-array
              COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/array.ts" -o -)
     set_tests_properties(test-gpu-compile-array PROPERTIES
-                         PASS_REGULAR_EXPRESSION "call ptr @__tslang_gpu_array_new\\(ptr @\\.gpu\\.images.*call void @__tslang_gpu_array_free"
-                         FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}|LLVM ERROR|__tslang_gpu_array_from"
+                         PASS_REGULAR_EXPRESSION "call ptr @__tslang_gpu_array_new\\(ptr @\\.gpu\\.images[^\n]*@\\.gpu\\.collector\\).*call i64 @__tslang_gpu_array_length.*call void @__tslang_gpu_array_free"
+                         FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}|LLVM ERROR|@\"__tslang_gpu_array_"
                          TIMEOUT 120)
     set(gpu_array_environment "")
     if (TSLANG_GPU_LLD AND gpu_lld_result EQUAL 0)
@@ -366,6 +366,66 @@ if (gpu_any_backend)
                              FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed" TIMEOUT 120)
     endforeach()
 
+    # a kernel's own block (@kernel({ block: ... })): a launch passes it to the runtime; Intel's SPIR-V of a tiled
+    # kernel is valid; and its errors
+    add_test(NAME test-gpu-compile-blocks
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/blocks.ts" -o -)
+    set_tests_properties(test-gpu-compile-blocks PROPERTIES
+                         PASS_REGULAR_EXPRESSION "call void @__tslang_gpu_run\\([^\n]*ptr %\\.gpu\\.shape\\).*call void @__tslang_gpu_run\\([^\n]*ptr %\\.gpu\\.shape.*call void @__tslang_gpu_run\\([^\n]*ptr %\\.gpu\\.shape"
+                         FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}|LLVM ERROR"
+                         TIMEOUT 120)
+    set(gpu_blocks_environment "")
+    if (TSLANG_GPU_LLD AND gpu_lld_result EQUAL 0)
+        list(APPEND gpu_blocks_environment "TSLANG_LLD=${TSLANG_GPU_LLD}")
+    endif()
+    if (TSLANG_SPIRV_VAL)
+        list(APPEND gpu_blocks_environment "TSLANG_GPU_DUMP=${CMAKE_CURRENT_BINARY_DIR}/blocks")
+        set_tests_properties(test-gpu-compile-blocks PROPERTIES FIXTURES_SETUP gpu-intel-blocks)
+        add_test(NAME test-gpu-spirv-val-blocks
+                 COMMAND "${TSLANG_SPIRV_VAL}" --target-env opencl2.2 "${CMAKE_CURRENT_BINARY_DIR}/blocks.intel")
+        set_tests_properties(test-gpu-spirv-val-blocks PROPERTIES FIXTURES_REQUIRED gpu-intel-blocks TIMEOUT 60)
+    endif()
+    if (gpu_blocks_environment)
+        set_tests_properties(test-gpu-compile-blocks PROPERTIES ENVIRONMENT "${gpu_blocks_environment}")
+    endif()
+    foreach(gpu_block_error
+            "block_rank|'k' has a block of 2 dimensions \\(\\[16,16\\]\\), which tiles a grid of 2"
+            "block_reduce|gpuReduce runs 'k' in blocks of its own"
+            "block_size|'k' has a block that is not one"
+            "block_dimension|gpuThreadIndex\\(d\\) takes the block's dimension, a constant")
+        string(FIND "${gpu_block_error}" "|" gpu_block_sep)
+        string(SUBSTRING "${gpu_block_error}" 0 ${gpu_block_sep} gpu_block_name)
+        math(EXPR gpu_block_sep "${gpu_block_sep} + 1")
+        string(SUBSTRING "${gpu_block_error}" ${gpu_block_sep} -1 gpu_block_message)
+        string(REPLACE "_" "-" gpu_block_test "${gpu_block_name}")
+        add_test(NAME test-gpu-error-${gpu_block_test}
+                 COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/${gpu_block_name}.ts" -o -)
+        set_tests_properties(test-gpu-error-${gpu_block_test} PROPERTIES
+                             PASS_REGULAR_EXPRESSION "${gpu_block_message}"
+                             FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed" TIMEOUT 120)
+    endforeach()
+
+    # typed arrays: a launch gives a kernel the typed array's view, copied for that launch alone (4 | 0x20000, a
+    # float's), and a call on the CPU gives it the view too; a typed array of other elements is an error
+    add_test(NAME test-gpu-compile-typed-arrays
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/typed_arrays.ts" -o -)
+    set_tests_properties(test-gpu-compile-typed-arrays PROPERTIES
+                         PASS_REGULAR_EXPRESSION "\\[i32 131076,.*call void @__tslang_gpu_run.*call void @scale\\(i32 0, ptr %\\.gpu\\.view"
+                         FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}|LLVM ERROR|@\"__tslang_gpu_view"
+                         TIMEOUT 120)
+    # a kernel called on the CPU does not grow an array: past a typed array's view it stops the program (no GPU:
+    # nothing is launched)
+    add_test(NAME test-gpu-typed-array-past-end
+             COMMAND $<TARGET_FILE:tslang> --emit=jit --no-default-lib "${gpu_compile_dir}/typed_array_past_end.ts")
+    set_tests_properties(test-gpu-typed-array-past-end PROPERTIES
+                         PASS_REGULAR_EXPRESSION "inside: data\\[2\\] = 99.*a kernel called on the CPU wrote past the end of an array"
+                         FAIL_REGULAR_EXPRESSION "not reached|Stack dump|Assertion failed" TIMEOUT 120)
+    add_test(NAME test-gpu-error-typed-array-element
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/typed_array_element.ts" -o -)
+    set_tests_properties(test-gpu-error-typed-array-element PROPERTIES
+                         PASS_REGULAR_EXPRESSION "'k' takes 'number\\[\\]' where a 'TypedArray<f32>' is given"
+                         FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed" TIMEOUT 120)
+
     add_test(NAME test-gpu-error-shared-reduce
              COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/shared_reduce.ts" -o -)
     set_tests_properties(test-gpu-error-shared-reduce PROPERTIES
@@ -376,8 +436,13 @@ if (gpu_any_backend)
     set_tests_properties(test-gpu-error-shared-count PROPERTIES
                          PASS_REGULAR_EXPRESSION "gpuShared<T>\\(n\\) takes the element type and a constant count"
                          FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed" TIMEOUT 120)
-    # called on the CPU, where there is no block, such a kernel stops the program, saying why (no GPU needed: it is
-    # never launched)
+    # called on the CPU, where there is no block, such a kernel is an error; called through a function value, it
+    # stops the program, saying why (no GPU needed: it is never launched)
+    add_test(NAME test-gpu-error-shared-cpu-call
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/shared_cpu_call.ts" -o -)
+    set_tests_properties(test-gpu-error-shared-cpu-call PROPERTIES
+                         PASS_REGULAR_EXPRESSION "'main' calls 'k' on the CPU, which uses gpuShared\\(\\): that is a GPU block's"
+                         FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed" TIMEOUT 120)
     add_test(NAME test-gpu-shared-on-cpu
              COMMAND $<TARGET_FILE:tslang> --emit=jit --no-default-lib "${gpu_compile_dir}/shared_on_cpu.ts")
     set_tests_properties(test-gpu-shared-on-cpu PROPERTIES

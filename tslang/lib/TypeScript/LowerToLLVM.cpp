@@ -3023,7 +3023,8 @@ struct FuncOpLowering : public TsLlvmPattern<mlir_ts::FuncOp>
 
             auto addAttr =
                 std::find(skipAttrs.begin(), skipAttrs.end(), name) == skipAttrs.end();
-            if (addAttr && name == DLL_NAME)
+            // (a GPU kernel's block, "x,y,z", which tslang/gpu.cpp reads)
+            if (addAttr && (name == DLL_NAME || name == "tslang.gpu_block"))
                 funcAttrs.push_back(ArrayAttr::get(rewriter.getContext(), {name, attr.getValue()}));
             else if (addAttr)
                 funcAttrs.push_back(name);

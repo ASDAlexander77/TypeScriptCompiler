@@ -5069,6 +5069,114 @@ class MLIRGenImpl
         return false;
     }
 
+    // `@kernel({ block: 128 })`, `@kernel({ block: [16, 16] })`, `[x, y, z]` (and @gpu's): the threads of the
+    // kernel's blocks (docs/gpu.md), as "x" or "x,y" or "x,y,z", each a constant above 0, 1024 of them at most,
+    // z 64 at most. "" for a kernel that says none (blocks of 256), "?" for one that is not a block: an error where
+    // it is launched (mlirGenGpuLaunch; tslang/gpu.cpp), as what is said here of a function's attributes is not
+    std::string gpuKernelBlock(mlir::Location location, Node node)
+    {
+        for (auto decorator : node->modifiers)
+        {
+            if (decorator != SyntaxKind::Decorator)
+            {
+                continue;
+            }
+
+            auto expr = decorator.as<Decorator>()->expression;
+            if (expr != SyntaxKind::CallExpression)
+            {
+                continue;
+            }
+
+            auto callExpression = expr.as<CallExpression>();
+            if (callExpression->expression != SyntaxKind::Identifier)
+            {
+                continue;
+            }
+
+            auto decoratorName = MLIRHelper::getName(callExpression->expression.as<Node>());
+            if (decoratorName != "kernel" && decoratorName != "gpu")
+            {
+                continue;
+            }
+
+            auto usage = [&]() { return std::string("?"); };
+
+            if (callExpression->arguments.size() != 1 ||
+                callExpression->arguments[0] != SyntaxKind::ObjectLiteralExpression)
+            {
+                return usage();
+            }
+
+            SmallVector<int64_t, 3> sizes;
+            auto object = callExpression->arguments[0].as<ObjectLiteralExpression>();
+            for (auto property : object->properties)
+            {
+                if (property != SyntaxKind::PropertyAssignment ||
+                    MLIRHelper::getName(property.as<PropertyAssignment>()->name) != "block" || !sizes.empty())
+                {
+                    return usage();
+                }
+
+                auto addSize = [&](Node size) {
+                    int64_t value = 0;
+                    if (size != SyntaxKind::NumericLiteral ||
+                        StringRef(convertWideToUTF8(size.as<NumericLiteral>()->text)).getAsInteger(10, value) ||
+                        value < 1)
+                    {
+                        return false;
+                    }
+
+                    sizes.push_back(value);
+                    return true;
+                };
+
+                auto initializer = property.as<PropertyAssignment>()->initializer;
+                if (initializer == SyntaxKind::ArrayLiteralExpression)
+                {
+                    auto elements = initializer.as<ArrayLiteralExpression>()->elements;
+                    if (elements.size() < 1 || elements.size() > 3)
+                    {
+                        return usage();
+                    }
+
+                    for (auto element : elements)
+                    {
+                        if (!addSize(element))
+                        {
+                            return usage();
+                        }
+                    }
+                }
+                else if (!addSize(initializer))
+                {
+                    return usage();
+                }
+            }
+
+            int64_t threads = 1;
+            for (auto size : sizes)
+            {
+                threads *= size;
+            }
+
+            if (sizes.empty() || threads > 1024 || (sizes.size() == 3 && sizes[2] > 64))
+            {
+                return usage();
+            }
+
+            std::string block;
+            for (auto [index, size] : llvm::enumerate(sizes))
+            {
+                block += (index ? "," : "") + std::to_string(size);
+            }
+
+            return block;
+        }
+
+        return "";
+    }
+
     bool processFunctionAttributes(mlir::Location location, StringRef fullName,
         FunctionLikeDeclarationBase functionLikeDeclarationBaseAST, SmallVector<mlir::NamedAttribute> &attrs, const GenContext &genContext,
         bool suppressExport = false)
@@ -5095,16 +5203,16 @@ class MLIRGenImpl
                 addAttr(name, mlir::UnitAttr::get(builder.getContext()));
             }
 
-            // a GPU kernel (prototype): `gpuLaunch(kernel, n, ...args)` runs it on n GPU threads (tslang/gpu.cpp)
-            if (name == "kernel")
+            // a GPU kernel (prototype): `gpuLaunch(kernel, n, ...args)` runs it on n GPU threads (tslang/gpu.cpp);
+            // and one that a call launches: `f(n, ...args)` is `gpuLaunch(f, n, ...args)` (mlirGen(CallExpression))
+            if (name == "kernel" || name == "gpu")
             {
                 addAttr("tslang.gpu_kernel", mlir::UnitAttr::get(builder.getContext()));
-            }
-
-            // a GPU kernel that a call launches: `f(n, ...args)` is `gpuLaunch(f, n, ...args)` (mlirGen(CallExpression))
-            if (name == "gpu")
-            {
-                addAttr("tslang.gpu_kernel", mlir::UnitAttr::get(builder.getContext()));
+                // `@kernel({ block: [16, 16] })`: its block's shape
+                if (auto block = gpuKernelBlock(location, functionLikeDeclarationBaseAST); !block.empty())
+                {
+                    addAttr("tslang.gpu_block", mlir::StringAttr::get(builder.getContext(), block));
+                }
             }
 
             if (name == "varargs")
@@ -14742,6 +14850,16 @@ class MLIRGenImpl
                                          NodeArray<TypeNode> typeArguments, SmallVector<mlir::Value, 4> &operands,
                                          const GenContext &genContext);
 
+    mlir_ts::FuncOp gpuArrayStub(mlir::Location location, StringRef what, mlir::Type elementType,
+                                 ArrayRef<mlir::Type> inputs, mlir::Type result);
+
+    mlir::Value mlirGenGpuArrayLength(mlir::Location location, mlir::Value gpuArray);
+
+    mlir::Type typedArrayElementType(mlir::Type type);
+
+    ValueOrLogicalResult mlirGenTypedArrayView(mlir::Location location, mlir::Value typedArray,
+                                               const GenContext &genContext, mlir::Type asElementType = mlir::Type());
+
     ValueOrLogicalResult mlirGenGpuBlockBuiltin(mlir::Location location, StringRef functionName,
                                                 NodeArray<TypeNode> typeArguments, SmallVector<mlir::Value, 4> &operands,
                                                 const GenContext &genContext);
@@ -23794,6 +23912,38 @@ class MLIRGenImpl
         auto index32 = elementRefOp.getIndex();
         auto i32Type = builder.getI32Type();
 
+        // A kernel's code (as the CPU runs it, called there) does not grow an array, as the GPU's cannot (it traps
+        // there): past the end it stops the program (GpuRuntime.c's __tslang_gpu_past_end, which tslang/gpu.cpp
+        // makes the GPU's trap). So the view of a typed array a kernel is given (mlirGenTypedArrayView), elements of
+        // the typed array's store, is never reallocated as if it were an array's own block.
+        if (genContext.funcOp && genContext.funcOp->hasAttr("tslang.gpu_kernel"))
+        {
+            // unsigned: a negative index is outside too
+            auto u32Type = builder.getIntegerType(32, false);
+            auto length = builder.create<mlir_ts::LengthOfOp>(location, builder.getIndexType(), array);
+            auto length32 = builder.create<mlir_ts::CastOp>(location, u32Type, length);
+            auto indexU32 = builder.create<mlir_ts::CastOp>(location, u32Type, index32);
+            auto pastEnd = builder.create<mlir_ts::LogicalBinaryOp>(
+                location, getBooleanType(), builder.getI32IntegerAttr((int)SyntaxKind::GreaterThanEqualsToken), indexU32,
+                length32);
+            auto ifOp = builder.create<mlir_ts::IfOp>(location, pastEnd, false);
+            mlir::OpBuilder::InsertionGuard guard(builder);
+            builder.setInsertionPointToStart(&ifOp.getThenRegion().front());
+            auto stop = theModule.lookupSymbol<mlir_ts::FuncOp>("__tslang_gpu_past_end");
+            if (!stop)
+            {
+                mlir::OpBuilder::InsertionGuard moduleGuard(builder);
+                builder.setInsertionPointToStart(theModule.getBody());
+                stop = mlir_ts::FuncOp::create(stripMetadata(location), "__tslang_gpu_past_end",
+                                               mlir_ts::FunctionType::get(builder.getContext(), {}, {}, false));
+                stop.setPrivate();
+                pushFunction(stop);
+            }
+
+            builder.create<mlir_ts::CallOp>(location, stop, mlir::ValueRange{});
+            return held;
+        }
+
         // Under -mm=own in place, unconditionally, marked as only growing - its lowering keeps the longer of the two
         // lengths, and a negative index grows nothing. Its passes took a call given the array's slot for one that may
         // keep the slot's value (a parameter's: "'src' is a parameter, kept here") or drop the elements a borrow
@@ -24757,6 +24907,11 @@ class MLIRGenImpl
     // the program's @gpu functions, by name: a call of one is a launch (mlirGen(CallExpression)). Found in the source
     // before anything is generated (mlirGenSourceFile), as a call may come before the function it calls.
     std::set<std::string> gpuLaunchedFunctions;
+    // and its @kernel functions: a call of one on the CPU gives a typed array its view (mlirGen(CallExpression)),
+    // as the T[] its declaration says (a kernel may come after the call)
+    std::map<std::string, FunctionDeclaration> gpuKernelFunctions;
+    // the views made for those calls, each a local of its own
+    unsigned gpuViewCount = 0;
     // names the locals that hold `arguments` with a rest parameter apart (mlirGenArguments)
     int argumentsLocals = 0;
 

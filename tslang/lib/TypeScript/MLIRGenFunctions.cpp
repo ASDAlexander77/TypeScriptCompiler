@@ -289,6 +289,15 @@ namespace mlirgen
                                                           hybridFuncType.getResults(), hybridFuncType.isVarArg());
                     }
                 }
+
+                // a GPU kernel's typed array (`a: Float32Array`) is an array of its elements there (docs/gpu.md):
+                // a launch, and a call on the CPU, give it the typed array's view (mlirGenTypedArrayView)
+                if (auto typedElement = typedArrayElementType(type);
+                    typedElement && (MLIRHelper::hasDecorator(parametersContextAST, "kernel") ||
+                                     MLIRHelper::hasDecorator(parametersContextAST, "gpu")))
+                {
+                    type = mlir_ts::ArrayType::get(typedElement);
+                }
             }
 
             // special case, setup 'this' and type provided

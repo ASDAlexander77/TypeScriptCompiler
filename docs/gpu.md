@@ -28,8 +28,17 @@ across launches, and a `GpuArray` lives there for as long as the program keeps i
 
 - It is a function marked `@kernel`, whose first parameter is the thread's index (`int`). It returns nothing,
   or, for `gpuReduce`, the number to add up.
-- Its other parameters are arrays of numbers (`number[]`, `float[]`, `int[]`) or plain numbers (`number`,
-  `float`, `int`).
+- Its other parameters are arrays of numbers (`number[]`, `float[]`, `int[]`), typed arrays (below) or plain
+  numbers (`number`, `float`, `int`).
+- A typed array (`Float32Array`, `Float64Array`, `Int8Array` to `Int32Array`, `Uint8Array` to `Uint32Array`,
+  `BigInt64Array`, `BigUint64Array`) is given where the kernel takes it, `a: Float32Array`, or takes the array of
+  its elements, `a: float[]` (a `Float64Array` for a `number[]` too). In the kernel it is that array: `a[i]`,
+  `a.length`. A launch (`gpuLaunch`, `gpuReduce`, an `@gpu` call) copies the typed array's own elements to the
+  GPU and back into it, and a subarray's are only its slice: `gpuLaunch(k, 100, big.subarray(100, 200))` sees
+  100 elements and changes no others. A call of the kernel on the CPU, `k(i, a)`, works on the same elements
+  (and a write past them stops the program, as above, rather than reach the elements around a subarray).
+  Each launch copies it, inside `gpuBatch` too (a `GpuArray` stays on the GPU); `Uint8ClampedArray` and
+  `Float16Array` are not taken. `tslang/test/gpu/gpu_typed_arrays.ts` runs them.
 - It can do what a function on numbers and arrays does: arithmetic, branches, loops, locals, other functions of
   the program that do the same.
 - Of `Math`, it can use:
@@ -60,7 +69,9 @@ across launches, and a `GpuArray` lives there for as long as the program keeps i
   ```
 
 - A write past an array's end, which would grow it on the CPU, stops the kernel with a trap on NVIDIA and AMD.
-  On Intel it is undefined.
+  On Intel it is undefined. In a kernel that waits at `gpuBarrier` it does nothing instead (below). A kernel
+  called on the CPU does not grow the array either: the write stops the program (`a kernel called on the CPU
+  wrote past the end of an array`).
 - `gpuLaunch`, `gpuReduce` and `gpuBatch` need the default memory model (`-mm=gc`).
 
 ## The GPU's `Math` library
@@ -126,22 +137,25 @@ gpuLaunch(invert, [width, height], image, out, width);
   0 or less runs nothing.
 - It is one launch of `w * h` (`* d`) threads, `x` the fastest: a block's 256 threads are 256 consecutive `x`
   (across rows when `w` is smaller), and `gpuThreadIndex()`, `gpuBlockIndex()` are those of that flat launch.
-  `w * h * d` is at most 2^31 - 1.
+  `w * h * d` is at most 2^31 - 1. A kernel with a block of 2 (3) dimensions has tiles of the grid instead
+  (below).
 - Arrays are passed as they are (an image is a flat array, row by row): the kernel works out where `(x, y)` is.
-- A kernel on a grid that calls `gpuBarrier()` runs past the grid's end too, as a flat one does: it checks
-  `y < h` (and `x < w`) itself.
+- A kernel on a grid that calls `gpuBarrier()` runs past the grid's end too, as a flat one does, and its array
+  accesses are guarded as a flat one's are (below): the threads past the grid's end write nothing.
 - `gpuReduce` takes a count, not a grid.
 
 ## Threads that work together: blocks, shared memory, barriers
 
-The GPU runs a kernel's threads in blocks of 256 (on every GPU here). The threads of a block can share a small,
-fast array and wait for each other, which a kernel uses to work on a tile of its data together: a block's sum, a
-tile of a matrix product, a stencil.
+The GPU runs a kernel's threads in blocks, of 256 unless the kernel says (below). The threads of a block can share
+a small, fast array and wait for each other, which a kernel uses to work on a tile of its data together: a
+block's sum, a tile of a matrix product, a stencil.
 
 - `gpuThreadIndex()`: the thread's place in its block, 0 to 255.
 - `gpuBlockIndex()`: the block's place among the blocks; the thread's `i` is `gpuBlockIndex() * 256 +
   gpuThreadIndex()`.
 - `gpuBlockSize()`: 256.
+- Each takes a dimension of the block, a constant: `gpuThreadIndex(1)` is the thread's `y` in a block of 2 or 3
+  dimensions (below), `(2)` its `z`; `(0)` is the same as none, `x`.
 - `gpuShared<T>(n)`: an array of `n` numbers (`number`, `float`, `int`, ...) that the threads of a block share, one
   for each block. `n` is a constant, of 48 KB at most. It starts with whatever was there: write before reading.
   Each `gpuShared` in the source is an array of its own.
@@ -151,10 +165,10 @@ tile of a matrix product, a stencil.
 ```ts
 // each block adds up its 256 values: sums[block]
 @kernel
-function blockSums(i: int, a: number[], sums: number[], n: int) {
+function blockSums(i: int, a: number[], sums: number[]) {
     const tile = gpuShared<number>(256);
     const t = gpuThreadIndex();
-    tile[t] = i < n ? a[i] : 0;
+    tile[t] = a[i];             // past a's end (the last block's threads past n): 0
     gpuBarrier();
     for (let s = 128; s > 0; s = s >> 1) {
         if (t < s) tile[t] = tile[t] + tile[t + s];
@@ -166,13 +180,72 @@ function blockSums(i: int, a: number[], sums: number[], n: int) {
 
 - A barrier has to be reached by every thread of the block, or the block waits for ever. So a kernel that calls
   `gpuBarrier()` (or a function that does) runs on every thread of every block, the last block's threads past
-  `n` too: it checks `i < n` itself, as above, and pass it `n` to do that. Keep a barrier out of an `if` that
-  only some threads take.
+  `n` too, and its array accesses (its own and those of the functions it calls) are guarded instead, so that it
+  need not check `i < n`:
+  - reading an element past an array's end (or below 0) gives 0;
+  - writing one past the end (an `Atomics` too) does nothing;
+  - a thread past `n` writes nothing to the GPU's arrays (the kernel's arguments, `GpuArray`s), so an array
+    longer than `n` keeps its elements past `n`. Its writes to the block's `gpuShared` arrays are made: its part
+    of a tile is the block's, as `tile[t] = a[i]` above. And it reads as any thread does: an element that is
+    there (`a[i]` of an `a` longer than `n`, a neighbour's) is read, not 0.
+
+  Keep a barrier out of an `if` that only some threads take. The guard is a comparison per array access, in
+  these kernels only.
 - `gpuReduce` does not take such a kernel (its threads do not all reach the barrier); `gpuLaunch` it.
-- Such a kernel is not for the CPU: there is no block there, and calling it stops the program (`gpuShared() is
-  for a kernel gpuLaunch runs on the GPU, and was called on the CPU`). `gpuBlockSize()` is 256 on the CPU too.
+- Such a kernel is not for the CPU: there is no block there. A call of it (or of a function that uses
+  `gpuBarrier`, `gpuShared`, `gpuThreadIndex` or `gpuBlockIndex`) in the program's CPU code is an error: `'main'
+  calls 'blockSums' on the CPU, which uses gpuShared(): that is a GPU block's, and the CPU has no block`. A call
+  through a function value is not seen until it runs, and then stops the program (`gpuShared() is for a kernel
+  gpuLaunch runs on the GPU, and was called on the CPU`). `gpuBlockSize()` is the kernel's block size on the CPU
+  too (256 unless it says).
+- `tslang/test/gpu/gpu_barrier_guard.ts` launches such kernels on 1000 threads, with arrays longer than that
+  filled with -7 past it: the -7s stay, the sums and the neighbours' reads are right.
 - On the RTX 5080, `tslang/test/gpu/gpu_shared.ts` runs a block sum and a 16 x 16 tiled matrix product many
   times; without the barrier between the halving steps, nearly every block's sum comes out wrong.
+
+### A kernel's own block
+
+`@kernel({ block: 128 })` runs the kernel in blocks of 128 threads; `@kernel({ block: [16, 16] })` in blocks of
+16 x 16, which tile a grid of 2 dimensions (and `[x, y, z]` one of 3). A tiled matrix product, each block working
+out a 16 x 16 tile of `c` from tiles of `a` and `b` in its shared memory:
+
+```ts
+@kernel({ block: [16, 16] })
+function matmul(col: int, row: int, a: number[], b: number[], c: number[], m: int, k: int, p: int) {
+    const tileA = gpuShared<number>(256);
+    const tileB = gpuShared<number>(256);
+    const tx = gpuThreadIndex(0);
+    const ty = gpuThreadIndex(1);
+    let sum: number = 0;
+    for (let base = 0; base < k; base += 16) {
+        tileA[ty * 16 + tx] = row < m && base + tx < k ? a[row * k + base + tx] : 0;
+        tileB[ty * 16 + tx] = base + ty < k && col < p ? b[(base + ty) * p + col] : 0;
+        gpuBarrier();
+        for (let j = 0; j < 16; j++) sum += tileA[ty * 16 + j] * tileB[j * 16 + tx];
+        gpuBarrier();
+    }
+    c[row * p + col] = sum;    // the threads past the grid's edge write nothing (above)
+}
+
+gpuLaunch(matmul, [p, m], a, b, c, m, k, p);
+```
+
+- The sizes are constants (numbers written out), each at least 1, at most 1024 threads in all and 64 in `z`
+  (every GPU here has those). `@gpu` takes the same.
+- A block of one dimension is for any launch: `n` threads (`gpuLaunch(k, n, ...)`, an `@gpu` call) or a grid,
+  flat as blocks of 256 are. A block of 2 dimensions tiles a grid of 2, `gpuLaunch(k, [w, h], ...)`: its `x`
+  and `y` are `gpuBlockIndex(0) * 16 + gpuThreadIndex(0)` and the same in 1, and the launch has as many blocks
+  as cover `w` and `h`. Launching it any other way is an error (`'matmul' has a block of 2 dimensions
+  ([16,16]), which tiles a grid of 2`), as is a block that is not one.
+- `gpuBlockSize(d)` is the block's size in `d`: a constant, or, in a function kernels of different blocks share,
+  what the GPU says.
+- A kernel on a tiled grid runs only for the `(x, y)` inside the grid, unless it waits at `gpuBarrier`: then its
+  threads past the grid's edge run too, and write nothing to the GPU's arrays (above), as `c[row * p + col]`.
+  Their reads, as `a[row * k + base + tx]` past the edge, are of elements that are there, so the kernel checks
+  `row < m` itself where a value past the edge would be wrong.
+- `gpuReduce` runs its kernel in blocks of its own: one with a `{ block }` is an error.
+- `tslang/test/gpu/gpu_blocks.ts` checks a block sum in blocks of 128, a 70 x 90 tiled matrix product (not a
+  multiple of 16), a 4 x 4 x 4 block, and blocks of 64 and 512 sharing a function, against the CPU.
 
 ## Combining what the threads find: `Atomics`
 
@@ -353,16 +426,51 @@ gpuFree(vel);
 - `gpuLaunch`, a grid, `gpuReduce` and an `@gpu` call take a `GpuArray<T>` where the kernel has a `T[]`; a
   launch can mix them with ordinary arrays, which are copied as before (inside `gpuBatch` too).
 - `gpuRead(d, a)` copies the GPU's elements into `a`, `gpuWrite(d, a)` copies `a`'s to the GPU; `a` is a `T[]`
-  of the same length.
-- `gpuFree(d)` gives the GPU's memory back. A `GpuArray` is not collected: one the program stops using without
-  `gpuFree` holds its memory until the program ends. Using one after `gpuFree` stops the program, saying so.
+  of the same length. `gpuRead(d)` copies them into a new `T[]`, which it gives back. `d.length` is the number of
+  elements.
+- `gpuFree(d)` gives the GPU's memory back at once. A `GpuArray` the program no longer holds is collected as
+  well: the collector finds it gone, and the next `gpuArray` gives its GPU memory back. The collector runs then
+  too when the `GpuArray`s made since it last ran hold as much GPU memory as the ones before them (256 MB at
+  least), and when the GPU has no room for a new one, so a loop that makes one each time round without `gpuFree`
+  does not run out (`tslang/test/gpu/gpu_array_collect.ts`: 64 of 256 MB, on a 16 GB GPU). `gpuFree` is still the
+  way to give memory back at a moment of the program's choosing. Using one after `gpuFree` stops the program,
+  saying so.
 - The CPU cannot read a `GpuArray`'s elements (`d[0]` is an error): `gpuRead` them. So the CPU never sees an old
   copy, which is the one thing to watch for inside `gpuBatch`.
 - `GpuArray<number>` is a type like any other: a variable, a class's field, a parameter, a closure's capture.
 - It is made on the GPU the program's kernels run on (the first launch's choice, made now if no launch came
   first), so a program that launches no kernel cannot make one. It needs `-mm=gc`, like `gpuLaunch`.
-- With `TSLANG_GPU_PROFILE=1`, `gpuArray`, `gpuRead` and `gpuWrite` print what they copied, and a launch with
-  `GpuArray`s only shows `in 0.0 MB` and `out 0.0 MB`.
+- With `TSLANG_GPU_PROFILE=1`, `gpuArray`, `gpuRead` and `gpuWrite` print what they copied, a launch with
+  `GpuArray`s only shows `in 0.0 MB` and `out 0.0 MB`, and the GPU memory of collected ones is said when it is
+  given back.
+
+## Launches that do not wait
+
+A launch whose arrays all stay on the GPU (`GpuArray`s, and arrays inside `gpuBatch`) has nothing to copy back,
+so it returns as soon as the GPU has the kernel: the program goes on while the GPU runs it, and the next launch
+queues behind it. The launches of a program run in the order it made them. The program waits for them where
+their results are needed:
+
+- a launch with an ordinary array (it copies the array in and back, so it waits for its own kernel, and the
+  ones before it);
+- `gpuReduce` (it returns the sum);
+- `gpuRead`, `gpuWrite` and `gpuFree`;
+- the end of a `gpuBatch`;
+- the end of the program.
+
+On the RTX 5080 a launch that does not wait costs about 7.5 µs, against 14 µs for one that does, whatever the
+kernel's size: for small kernels, launches are what the time goes on.
+
+A kernel that fails (an array index past the end, say) is reported where the program next waits, not at its own
+launch, and at the end of the program if nothing waits before it:
+
+```
+tslang gpu (cuda): running a kernel failed (719 unspecified launch failure)
+```
+
+`TSLANG_GPU_SYNC=1` waits after every launch, so the error comes from the launch that caused it, and so does
+`TSLANG_GPU_PROFILE=1`, which times each kernel. On Intel's GPUs every launch waits for now (Level Zero's
+synchronous command list).
 
 ## Numbers on the GPU
 
@@ -389,14 +497,15 @@ Arithmetic on `number`s brings 64-bit floats back: `Math.sqrt(v) + 1` is a `numb
 ## What has been run
 
 The NVIDIA path runs on an RTX 5080, as executables and under the JIT, on Windows and on Linux (Ubuntu under WSL2,
-whose CUDA driver is the Windows one's: every running test below passes there too). The AMD and Intel ones are checked as
+whose CUDA driver is the Windows one's: the running tests below up to `gpu_call.ts` pass there too; those after it
+have been run on Windows only so far). The AMD and Intel ones are checked as
 far as their compiled code goes (the AMD code object's kernel table, the SPIR-V by `spirv-val`): neither has
 been run on its GPU yet. The test suite compiles a kernel for every GPU there is a backend for, and checks the
 errors (`tslang/test/gpu`). Running ones, which need a GPU: `tslang/test/gpu/gpu_add_arrays.ts`,
 `gpu_saxpy_table.ts`, `gpu_add_ints.ts`, `gpu_math.ts`, `gpu_copy_back.ts`, `gpu_batch.ts`, `gpu_float.ts`,
-`gpu_atomics.ts`, `gpu_reduce.ts`, `gpu_batch_temporaries.ts`, `gpu_math_library.ts`, `gpu_shared.ts`, `gpu_grid.ts`, `gpu_call.ts`, `gpu_min_max.ts`, `gpu_array.ts`.
+`gpu_atomics.ts`, `gpu_reduce.ts`, `gpu_batch_temporaries.ts`, `gpu_math_library.ts`, `gpu_shared.ts`, `gpu_grid.ts`, `gpu_call.ts`, `gpu_min_max.ts`, `gpu_array.ts`, `gpu_array_collect.ts`, `gpu_async.ts`, `gpu_barrier_guard.ts`, `gpu_blocks.ts`, `gpu_typed_arrays.ts`.
 
 ## Not yet
 
-- A block size other than 256; a 2D or 3D block shape.
-- Typed arrays (`Float32Array`) as arguments: `float[]` is the 32-bit array a kernel takes.
+- `gpuBatch` keeping a typed array on the GPU between launches (each launch copies it: use a `GpuArray`).
+- `Uint8ClampedArray` and `Float16Array` as kernel arguments.

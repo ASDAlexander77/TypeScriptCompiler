@@ -1,5 +1,6 @@
-// GpuArray (docs/gpu.md): made, launched with (gpuLaunch, a grid, gpuReduce, an @gpu call, in gpuBatch), read,
-// written and freed. Compiled only (test/gpu/CMakeLists.txt): each becomes a call of the runtime's.
+// GpuArray (docs/gpu.md): made, launched with (gpuLaunch, a grid, gpuReduce, an @gpu call, in gpuBatch), read (into
+// an array, and into a new one), its length, written and freed. Compiled only (test/gpu/CMakeLists.txt): each
+// becomes a call of the runtime's.
 
 @kernel
 function step(i: int, src: number[], dst: number[]) {
@@ -37,6 +38,8 @@ function main() {
         addTo(4, d, e);
     });
     gpuRead(e, a);
+    const all = gpuRead(e);
+    print(all.length, e.length);
     gpuWrite(d, a);
     gpuFree(d);
     gpuFree(e);
