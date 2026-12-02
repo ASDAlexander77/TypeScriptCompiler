@@ -1351,6 +1351,8 @@ TSLANG_GPU_EXPORT void __tslang_gpu_past_end(void)
     exit(1);
 }
 
+static size_t gpuKeptObjectsRelease(int *objectCount);
+
 TSLANG_GPU_EXPORT void __tslang_gpu_batch_end(void)
 {
     if (gpuBatchDepth <= 0 || --gpuBatchDepth > 0)
@@ -1374,9 +1376,13 @@ TSLANG_GPU_EXPORT void __tslang_gpu_batch_end(void)
         memset(gpuResident, 0, (size_t)gpuResidentCount * sizeof(GpuResident));
     gpuResidentCount = 0;
 
-    if (gpuProfile() && count > 0)
-        fprintf(stderr, "tslang gpu: gpuBatch end: %d arrays, out %.3f ms (%.1f MB)\n", count, gpuNow() - start,
-                bytesOut / 1e6);
+    // the class objects the batch kept: their fields back into them
+    int objectCount = 0;
+    bytesOut += gpuKeptObjectsRelease(&objectCount);
+
+    if (gpuProfile() && (count > 0 || objectCount > 0))
+        fprintf(stderr, "tslang gpu: gpuBatch end: %d arrays, %d objects, out %.3f ms (%.1f MB)\n", count,
+                objectCount, gpuNow() - start, bytesOut / 1e6);
 }
 
 // ---- GpuArray: arrays that live on the GPU for as long as the program keeps them
@@ -1678,6 +1684,7 @@ typedef struct
     char *staging; // the block on the CPU
     size_t bytes;
     GpuPtr block;
+    int kept; // in a batch: the objects are the batch's (gpuKept), copied back at its end
 } GpuObjects;
 
 static int gpuObjectCompare(const void *a, const void *b)
@@ -1695,14 +1702,295 @@ static int gpuHasObjects(int32_t argc, const int32_t *kinds)
     return 0;
 }
 
+// ---- gpuBatch: class objects that stay on the GPU between launches
+//
+// Inside gpuBatch an object a launch hands the GPU is copied in on its first launch and stays: the next launch
+// that names it (in an array of them, or alone) has the same copy, and the outermost end of the batch copies the
+// fields back into each object. As with arrays, the CPU is not to change their fields inside the batch: the GPU's
+// copy is what comes back. An array of objects is kept too, as the GPU's pointers to the copies; the CPU may change
+// it (a launch sees that its pointers are not those it was kept with, and makes it again), as the GPU only reads it.
+// The tables are the collector's memory (gpuTableAlloc), so that the objects stay alive until the batch ends.
+
+typedef struct
+{
+    char *host;    // the object
+    size_t bytes;  // copied
+    GpuPtr device; // its copy
+    int block;     // in gpuKeptBlocks
+} GpuKeptObject;
+
+typedef struct
+{
+    GpuDriver *driver;
+    GpuPtr block;
+    size_t bytes;
+} GpuKeptBlock;
+
+typedef struct
+{
+    TsArray *host;
+    char **pointers; // the array's pointers when it was kept (malloc's), to see that it is still as it was
+    int64_t length;
+    GpuDriver *driver;
+    GpuPtr data;
+    GpuPtr header;
+} GpuKeptArray;
+
+static GpuKeptObject *gpuKept; // sorted by host
+static size_t gpuKeptCount;
+static size_t gpuKeptCapacity;
+static GpuTableFree gpuKeptFree;
+static GpuKeptBlock *gpuKeptBlocks;
+static int gpuKeptBlockCount;
+static GpuKeptArray *gpuKeptArrays;
+static int gpuKeptArrayCount;
+static int gpuKeptArrayCapacity;
+static GpuTableFree gpuKeptArraysFree;
+
+// a table the collector sees (its allocator's, from the program), grown to `capacity` entries
+static void *gpuTableGrow(void *table, size_t usedBytes, size_t bytes, GpuTableFree *release)
+{
+    void *grown = gpuTableAlloc ? gpuTableAlloc(bytes) : malloc(bytes);
+    if (!grown)
+    {
+        fprintf(stderr, "tslang gpu: out of memory\n");
+        exit(1);
+    }
+    memset(grown, 0, bytes);
+    if (table)
+    {
+        memcpy(grown, table, usedBytes);
+        (*release)(table);
+    }
+    *release = gpuTableAlloc ? gpuTableFree : free;
+    return grown;
+}
+
+static int gpuKeptCompare(const void *a, const void *b)
+{
+    const GpuKeptObject *x = (const GpuKeptObject *)a;
+    const GpuKeptObject *y = (const GpuKeptObject *)b;
+    return x->host < y->host ? -1 : x->host > y->host ? 1 : 0;
+}
+
+static GpuKeptObject *gpuKeptFind(const char *host)
+{
+    size_t low = 0, high = gpuKeptCount;
+    while (low < high)
+    {
+        size_t middle = (low + high) / 2;
+        if (gpuKept[middle].host < host)
+            low = middle + 1;
+        else
+            high = middle;
+    }
+    return low < gpuKeptCount && gpuKept[low].host == host ? &gpuKept[low] : NULL;
+}
+
+// the objects (sorted, each once) the batch keeps: those it has not yet go to the GPU in one block
+static void gpuKeepObjects(GpuDriver *driver, const GpuObject *objects, size_t count, size_t *bytesIn)
+{
+    size_t total = 0;
+    size_t fresh = 0;
+    for (size_t i = 0; i < count; i++)
+    {
+        GpuKeptObject *kept = gpuKeptFind(objects[i].host);
+        if (kept)
+        {
+            if (gpuKeptBlocks[kept->block].driver != driver || kept->bytes < objects[i].bytes)
+            {
+                fprintf(stderr, "tslang gpu: an object the GPU holds in gpuBatch was given to a kernel %s: give "
+                                "each object to the kernels of one GPU, as its own class\n",
+                        gpuKeptBlocks[kept->block].driver != driver ? "of another GPU" : "as a bigger class");
+                exit(1);
+            }
+            continue;
+        }
+        fresh++;
+        total += (objects[i].bytes + 15) & ~(size_t)15;
+    }
+    if (!fresh)
+        return;
+
+    if (gpuKeptCount + fresh > gpuKeptCapacity)
+    {
+        size_t capacity = gpuKeptCapacity ? gpuKeptCapacity : 64;
+        while (capacity < gpuKeptCount + fresh)
+            capacity *= 2;
+        gpuKept = (GpuKeptObject *)gpuTableGrow(gpuKept, gpuKeptCount * sizeof(GpuKeptObject),
+                                                capacity * sizeof(GpuKeptObject), &gpuKeptFree);
+        gpuKeptCapacity = capacity;
+    }
+
+    gpuKeptBlocks = (GpuKeptBlock *)realloc(gpuKeptBlocks, (size_t)(gpuKeptBlockCount + 1) * sizeof(GpuKeptBlock));
+    GpuKeptBlock *block = &gpuKeptBlocks[gpuKeptBlockCount];
+    block->driver = driver;
+    block->bytes = total;
+    GPU(driver, driver->alloc(&block->block, total), "allocating device memory");
+
+    char *staging = (char *)malloc(total);
+    size_t offset = 0;
+    size_t added = gpuKeptCount;
+    for (size_t i = 0; i < count; i++)
+    {
+        if (gpuKeptFind(objects[i].host))
+            continue;
+        memcpy(staging + offset, objects[i].host, objects[i].bytes);
+        GpuKeptObject *kept = &gpuKept[added++];
+        kept->host = objects[i].host;
+        kept->bytes = objects[i].bytes;
+        kept->device = block->block + offset;
+        kept->block = gpuKeptBlockCount;
+        offset += (objects[i].bytes + 15) & ~(size_t)15;
+    }
+    GPU(driver, driver->toDevice(block->block, staging, total), "copying to the device");
+    free(staging);
+    *bytesIn += total;
+    gpuKeptBlockCount++;
+    gpuKeptCount = added;
+    qsort(gpuKept, gpuKeptCount, sizeof(GpuKeptObject), gpuKeptCompare);
+}
+
+// the array of objects the batch keeps, if the CPU has not changed it since (its objects are all kept then)
+static GpuKeptArray *gpuKeptArrayCurrent(GpuDriver *driver, TsArray *array)
+{
+    size_t bytes = (size_t)array->length * sizeof(char *);
+    for (int i = 0; i < gpuKeptArrayCount; i++)
+    {
+        GpuKeptArray *kept = &gpuKeptArrays[i];
+        if (kept->host == array)
+            return kept->driver == driver && kept->length == array->length &&
+                           (!bytes || !memcmp(kept->pointers, array->data, bytes))
+                       ? kept
+                       : NULL;
+    }
+    return NULL;
+}
+
+// an array of objects the batch keeps, as the GPU's pointers to their copies: its header
+static GpuPtr gpuKeptArrayFor(GpuDriver *driver, TsArray *array, size_t *bytesIn)
+{
+    size_t bytes = (size_t)array->length * sizeof(char *);
+    GpuKeptArray *current = gpuKeptArrayCurrent(driver, array);
+    if (current)
+        return current->header;
+    for (int i = 0; i < gpuKeptArrayCount; i++)
+    {
+        GpuKeptArray *kept = &gpuKeptArrays[i];
+        if (kept->host != array)
+            continue;
+        // the CPU changed it: made again
+        gpuWait();
+        if (kept->data)
+            kept->driver->free(kept->data);
+        kept->driver->free(kept->header);
+        free(kept->pointers);
+        gpuKeptArrays[i] = gpuKeptArrays[--gpuKeptArrayCount];
+        memset(&gpuKeptArrays[gpuKeptArrayCount], 0, sizeof(GpuKeptArray));
+        break;
+    }
+
+    if (gpuKeptArrayCount == gpuKeptArrayCapacity)
+    {
+        int capacity = gpuKeptArrayCapacity ? gpuKeptArrayCapacity * 2 : 16;
+        gpuKeptArrays = (GpuKeptArray *)gpuTableGrow(gpuKeptArrays, (size_t)gpuKeptArrayCount * sizeof(GpuKeptArray),
+                                                     (size_t)capacity * sizeof(GpuKeptArray), &gpuKeptArraysFree);
+        gpuKeptArrayCapacity = capacity;
+    }
+
+    GpuKeptArray *kept = &gpuKeptArrays[gpuKeptArrayCount++];
+    memset(kept, 0, sizeof(*kept));
+    kept->host = array;
+    kept->length = array->length;
+    kept->driver = driver;
+    TsArray device = {0, 0, 0};
+    if (bytes)
+    {
+        kept->pointers = (char **)malloc(bytes);
+        memcpy(kept->pointers, array->data, bytes);
+        GpuPtr *pointers = (GpuPtr *)malloc(bytes);
+        for (int64_t i = 0; i < array->length; i++)
+        {
+            GpuKeptObject *object = kept->pointers[i] ? gpuKeptFind(kept->pointers[i]) : NULL;
+            pointers[i] = object ? object->device : 0;
+        }
+        GPU(driver, driver->alloc(&kept->data, bytes), "allocating device memory");
+        GPU(driver, driver->toDevice(kept->data, pointers, bytes), "copying to the device");
+        free(pointers);
+        *bytesIn += bytes;
+        device.data = (void *)(uintptr_t)kept->data;
+        device.length = device.capacity = array->length;
+    }
+    GPU(driver, driver->alloc(&kept->header, sizeof(TsArray)), "allocating device memory");
+    GPU(driver, driver->toDevice(kept->header, &device, sizeof(TsArray)), "copying to the device");
+    return kept->header;
+}
+
+// at the end of the batch: the fields back into the objects, a block at a time, and the GPU's memory freed
+static size_t gpuKeptObjectsRelease(int *objectCount)
+{
+    size_t bytesOut = 0;
+    *objectCount = (int)gpuKeptCount;
+    for (int b = 0; b < gpuKeptBlockCount; b++)
+    {
+        GpuKeptBlock *block = &gpuKeptBlocks[b];
+        GpuDriver *driver = block->driver;
+        if (driver->makeCurrent)
+            GPU(driver, driver->makeCurrent(), "making the GPU current");
+        char *staging = (char *)malloc(block->bytes);
+        GPU(driver, driver->toHost(staging, block->block, block->bytes), "copying from the device");
+        for (size_t i = 0; i < gpuKeptCount; i++)
+            if (gpuKept[i].block == b)
+                memcpy(gpuKept[i].host, staging + (gpuKept[i].device - block->block), gpuKept[i].bytes);
+        free(staging);
+        bytesOut += block->bytes;
+        driver->free(block->block);
+    }
+    for (int i = 0; i < gpuKeptArrayCount; i++)
+    {
+        GpuKeptArray *kept = &gpuKeptArrays[i];
+        if (kept->driver->makeCurrent)
+            GPU(kept->driver, kept->driver->makeCurrent(), "making the GPU current");
+        if (kept->data)
+            kept->driver->free(kept->data);
+        kept->driver->free(kept->header);
+        free(kept->pointers);
+    }
+    // the objects are the collector's again
+    if (gpuKept)
+        memset(gpuKept, 0, gpuKeptCount * sizeof(GpuKeptObject));
+    if (gpuKeptArrays)
+        memset(gpuKeptArrays, 0, (size_t)gpuKeptArrayCount * sizeof(GpuKeptArray));
+    gpuKeptCount = 0;
+    gpuKeptArrayCount = 0;
+    free(gpuKeptBlocks);
+    gpuKeptBlocks = NULL;
+    gpuKeptBlockCount = 0;
+    return bytesOut;
+}
+
 // the objects the arguments name, each once, copied to the GPU
 static void gpuObjectsIn(GpuDriver *driver, GpuObjects *set, int32_t argc, const int32_t *kinds, const int64_t *argv,
                          const GpuVtable *vtables, int32_t vtableCount)
 {
+    // in a batch, an argument whose objects it holds already, unchanged, adds none (an array of a million objects
+    // is not gone through again each launch)
+    char coveredStack[16] = {0};
+    char *covered = argc > 16 ? (char *)calloc((size_t)argc, 1) : coveredStack;
+    for (int k = 0; k < argc && gpuBatchDepth > 0; k++)
+    {
+        if (kinds[k] <= 0 || !argv[k])
+            continue;
+        if (kinds[k] & GPU_OBJECT)
+            covered[k] = gpuKeptFind((char *)(intptr_t)argv[k]) != NULL;
+        else if (kinds[k] & GPU_OBJECTS)
+            covered[k] = gpuKeptArrayCurrent(driver, (TsArray *)(intptr_t)argv[k]) != NULL;
+    }
+
     size_t count = 0;
     for (int k = 0; k < argc; k++)
     {
-        if (kinds[k] <= 0 || !argv[k])
+        if (kinds[k] <= 0 || !argv[k] || covered[k])
             continue;
         if (kinds[k] & GPU_OBJECT)
             count++;
@@ -1714,7 +2002,7 @@ static void gpuObjectsIn(GpuDriver *driver, GpuObjects *set, int32_t argc, const
     size_t found = 0;
     for (int k = 0; k < argc; k++)
     {
-        if (kinds[k] <= 0 || !argv[k] || !(kinds[k] & (GPU_OBJECT | GPU_OBJECTS)))
+        if (kinds[k] <= 0 || !argv[k] || !(kinds[k] & (GPU_OBJECT | GPU_OBJECTS)) || covered[k])
             continue;
         size_t bytes = (size_t)GPU_ARRAY_ELEMENT_SIZE(kinds[k]);
         if (kinds[k] & GPU_OBJECT)
@@ -1736,6 +2024,9 @@ static void gpuObjectsIn(GpuDriver *driver, GpuObjects *set, int32_t argc, const
             objects[found++].bytes = own > bytes ? own : bytes;
         }
     }
+
+    if (covered != coveredStack)
+        free(covered);
 
     // each object once, with the most bytes asked of it; 16-byte aligned in the block
     qsort(objects, found, sizeof(GpuObject), gpuObjectCompare);
@@ -1762,6 +2053,14 @@ static void gpuObjectsIn(GpuDriver *driver, GpuObjects *set, int32_t argc, const
     set->bytes = total;
     set->staging = NULL;
     set->block = 0;
+    set->kept = gpuBatchDepth > 0;
+    if (set->kept)
+    {
+        size_t bytesIn = 0;
+        gpuKeepObjects(driver, objects, unique, &bytesIn);
+        set->bytes = bytesIn;
+        return;
+    }
     if (!total)
         return;
     set->staging = (char *)malloc(total);
@@ -1776,6 +2075,11 @@ static GpuPtr gpuObjectOnDevice(const GpuObjects *set, char *host)
 {
     if (!host)
         return 0;
+    if (set->kept)
+    {
+        GpuKeptObject *kept = gpuKeptFind(host);
+        return kept ? kept->device : 0;
+    }
     size_t low = 0, high = set->count;
     while (low < high)
     {
@@ -1791,7 +2095,7 @@ static GpuPtr gpuObjectOnDevice(const GpuObjects *set, char *host)
 // the fields back into the objects, after the kernel ran
 static void gpuObjectsOut(GpuDriver *driver, GpuObjects *set, size_t *bytesOut)
 {
-    if (set->bytes)
+    if (set->bytes && !set->kept)
     {
         GPU(driver, driver->toHost(set->staging, set->block, set->bytes), "copying from the device");
         for (size_t i = 0; i < set->count; i++)
@@ -1901,6 +2205,13 @@ TSLANG_GPU_EXPORT void __tslang_gpu_run(const TsGpuImage *images, int32_t imageC
         if (kinds[k] > 0 && (kinds[k] & GPU_OBJECT))
         {
             slots[k] = (int64_t)gpuObjectOnDevice(&objects, (char *)(intptr_t)argv[k]);
+            resident[k] = objects.kept;
+        }
+        else if (kinds[k] > 0 && (kinds[k] & GPU_OBJECTS) && objects.kept && argv[k])
+        {
+            // in a batch: the array the batch keeps
+            slots[k] = (int64_t)gpuKeptArrayFor(driver, (TsArray *)(intptr_t)argv[k], &bytesIn);
+            resident[k] = 1;
         }
         else if (kinds[k] > 0 && (kinds[k] & GPU_OBJECTS))
         {

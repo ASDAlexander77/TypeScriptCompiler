@@ -44,7 +44,7 @@ across launches, and a `GpuArray` lives there for as long as the program keeps i
   object twice, and another argument naming it again, give the kernel one object, as the CPU has), points the
   array's elements at the copies, and after the kernel copies the fields back into the same objects: no new
   objects are made, and the program's other references to them see what the kernel wrote.
-  Inside `gpuBatch` the objects are copied in and back at each launch.
+  Inside `gpuBatch` they stay on the GPU between launches, as arrays do (below).
   - Their fields are numbers, integers, floats, booleans, and tuples and object types of them, as above. A string,
     an array or another class's object is a pointer into the CPU's memory: `a class object given to a @kernel has
     fields of numbers, booleans, or tuples and object types of them`.
@@ -62,8 +62,8 @@ across launches, and a `GpuArray` lives there for as long as the program keeps i
   - Past the end of an array of them a kernel's read (`ps[n].x`, `ps[n].x = 1` too, which reads `ps[n]` first) is
     reported and stops the program as any other (below); until the kernel ends it works on a zeroed object of
     the GPU's own, not on a null that would fault the GPU before the runtime could say what happened.
-  - Each launch copies every object in and back (all of an array's, not only those the kernel touched), so for
-    data the GPU works on launch after launch an array of an object type (above) or a `GpuArray` is cheaper.
+  - Outside `gpuBatch` each launch copies every object in and back (all of an array's, not only those the kernel
+    touched): a step over a million objects costs about 170 ms that way, and about 3 ms inside `gpuBatch`.
   - `tslang/test/gpu/gpu_classes.ts` steps 1000 particles through a method, a base class's field and a tuple
     field, and checks that an object named twice is one object. `gpu_virtual.ts` calls methods five classes
     override, or not, from a `Shape[]` and from one object given as its base class.
@@ -560,6 +560,15 @@ without it.
   between such subarrays copy each time.
 - An exception out of `fn` ends the batch as well: the arrays come back before it goes on.
 - A `gpuBatch` inside another one is part of it: the arrays come back when the outermost one ends.
+- Class objects stay on the GPU in the batch too: each is copied in at the first launch that names it (in an
+  array of them, or alone), the next launches use that copy (another array that lists it included), and when the
+  batch ends the fields come back into each object. As with arrays, leave their fields to the GPU inside the
+  batch. An array of them may change (`bodies[0] = other`, `push`): it is only the GPU's list of pointers to the
+  copies, which a launch makes again when the array is not as it was (an array it holds unchanged costs a
+  comparison of its pointers, not a pass over the objects). Each object goes to the GPU as one class: given to
+  a kernel of another GPU in the same batch, or as a bigger class than at first, it stops the program.
+  `tslang/test/gpu/gpu_batch_objects.ts` steps 1000 bodies of two classes, half of them first, and changes the
+  array between launches.
 - With `TSLANG_GPU_PROFILE=1`, the end of a batch prints what it copied back.
 
 ## Arrays that live on the GPU: `GpuArray`
@@ -661,4 +670,5 @@ table): it has not been run on an AMD GPU yet. The test suite compiles a kernel 
 errors (`tslang/test/gpu`). Running ones, which need a GPU: `tslang/test/gpu/gpu_add_arrays.ts`,
 `gpu_saxpy_table.ts`, `gpu_add_ints.ts`, `gpu_math.ts`, `gpu_copy_back.ts`, `gpu_batch.ts`, `gpu_float.ts`,
 `gpu_atomics.ts`, `gpu_reduce.ts`, `gpu_batch_temporaries.ts`, `gpu_math_library.ts`, `gpu_shared.ts`, `gpu_grid.ts`, `gpu_call.ts`, `gpu_min_max.ts`, `gpu_array.ts`, `gpu_array_collect.ts`, `gpu_async.ts`, `gpu_barrier_guard.ts`, `gpu_blocks.ts`, `gpu_typed_arrays.ts`, `gpu_warp.ts`, `gpu_scan.ts`, `gpu_structs.ts`, `gpu_batch_views.ts`,
-`gpu_clamped_half.ts`, `gpu_classes.ts`, `gpu_print.ts`, `gpu_virtual.ts`.
+`gpu_clamped_half.ts`, `gpu_classes.ts`, `gpu_print.ts`, `gpu_virtual.ts`,
+`gpu_batch_objects.ts`.
