@@ -117,12 +117,13 @@ if (gpu_any_backend)
     endif()
 
     # what cannot run on a GPU is refused, with the reason
-    set(gpu_error_names calls-print not-kernel reads-variable)
-    set(gpu_error_files calls_print not_kernel reads_variable)
+    set(gpu_error_names calls-cpu not-kernel reads-variable print-string)
+    set(gpu_error_files calls_cpu not_kernel reads_variable print_string)
     set(gpu_error_patterns
         "a kernel calls '[^']+' \\(from 'k'\\), which does not run on the GPU"
         "'k' is not a @kernel function"
-        "a kernel reads the program's variable 'scale', which the GPU does not share")
+        "a kernel reads the program's variable 'scale', which the GPU does not share"
+        "print in a kernel prints numbers, booleans and literal text")
     foreach(gpu_error_name gpu_error_file gpu_error_pattern IN ZIP_LISTS gpu_error_names gpu_error_files gpu_error_patterns)
         add_test(NAME test-gpu-error-${gpu_error_name}
                  COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/${gpu_error_file}.ts" -o -)
@@ -540,6 +541,87 @@ if (gpu_any_backend)
              COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/struct_element.ts" -o -)
     set_tests_properties(test-gpu-error-struct-element PROPERTIES
                          PASS_REGULAR_EXPRESSION "a @kernel parameter is a number, or an array of numbers or of tuples and object types of numbers"
+                         FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed" TIMEOUT 120)
+
+    # print in a kernel: the device's record buffer, and each launch gives the runtime the host's replay first (both
+    # kernels print: the barrier kernel, and the one through its helper); Intel's SPIR-V valid
+    add_test(NAME test-gpu-compile-print
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/print.ts" -o -)
+    set_tests_properties(test-gpu-compile-print PROPERTIES
+                         PASS_REGULAR_EXPRESSION "__tslang_gpu_print\\[2097160\\].*call void @__tslang_gpu_print_to\\(ptr @__tslang_gpu_print_replay\\).*call void @__tslang_gpu_run.*call void @__tslang_gpu_print_to\\(ptr @__tslang_gpu_print_replay\\).*call void @__tslang_gpu_run"
+                         FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}|LLVM ERROR"
+                         TIMEOUT 120)
+    set(gpu_print_environment "")
+    if (TSLANG_GPU_LLD AND gpu_lld_result EQUAL 0)
+        list(APPEND gpu_print_environment "TSLANG_LLD=${TSLANG_GPU_LLD}")
+    endif()
+    if (TSLANG_SPIRV_VAL)
+        list(APPEND gpu_print_environment "TSLANG_GPU_DUMP=${CMAKE_CURRENT_BINARY_DIR}/print")
+        set_tests_properties(test-gpu-compile-print PROPERTIES FIXTURES_SETUP gpu-intel-print)
+        add_test(NAME test-gpu-spirv-val-print
+                 COMMAND "${TSLANG_SPIRV_VAL}" --target-env opencl2.2 "${CMAKE_CURRENT_BINARY_DIR}/print.intel")
+        set_tests_properties(test-gpu-spirv-val-print PROPERTIES FIXTURES_REQUIRED gpu-intel-print TIMEOUT 60)
+    endif()
+    if (gpu_print_environment)
+        set_tests_properties(test-gpu-compile-print PROPERTIES ENVIRONMENT "${gpu_print_environment}")
+    endif()
+
+    # class objects: an array of them (48 | 0x100000) and one (16 | 0x200000), for every GPU, neither marked only
+    # read; Intel's SPIR-V valid
+    add_test(NAME test-gpu-compile-classes
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/classes.ts" -o -)
+    set_tests_properties(test-gpu-compile-classes PROPERTIES
+                         PASS_REGULAR_EXPRESSION "\\[3 x i32\\] \\[i32 1048624, i32 -1, i32 2097168\\]"
+                         FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}|LLVM ERROR"
+                         TIMEOUT 120)
+    set(gpu_classes_environment "")
+    if (TSLANG_GPU_LLD AND gpu_lld_result EQUAL 0)
+        list(APPEND gpu_classes_environment "TSLANG_LLD=${TSLANG_GPU_LLD}")
+    endif()
+    if (TSLANG_SPIRV_VAL)
+        list(APPEND gpu_classes_environment "TSLANG_GPU_DUMP=${CMAKE_CURRENT_BINARY_DIR}/classes")
+        set_tests_properties(test-gpu-compile-classes PROPERTIES FIXTURES_SETUP gpu-intel-classes)
+        add_test(NAME test-gpu-spirv-val-classes
+                 COMMAND "${TSLANG_SPIRV_VAL}" --target-env opencl2.2 "${CMAKE_CURRENT_BINARY_DIR}/classes.intel")
+        set_tests_properties(test-gpu-spirv-val-classes PROPERTIES FIXTURES_REQUIRED gpu-intel-classes TIMEOUT 60)
+    endif()
+    if (gpu_classes_environment)
+        set_tests_properties(test-gpu-compile-classes PROPERTIES ENVIRONMENT "${gpu_classes_environment}")
+    endif()
+    # a method a subclass overrides: called as the object's class has it, the runtime given the classes' vtables and
+    # sizes before the launch, and the GPU's table of them; Intel's SPIR-V valid
+    add_test(NAME test-gpu-compile-class-virtual
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/class_virtual.ts" -o -)
+    set_tests_properties(test-gpu-compile-class-virtual PROPERTIES
+                         PASS_REGULAR_EXPRESSION "@\\.gpu\\.vtables = private constant \\[2 x \\{ ptr, i64 \\}\\] \\[\\{ ptr, i64 \\} \\{ ptr @Shape\\.\\.vtbl, i64 16 \\}, \\{ ptr, i64 \\} \\{ ptr @Square\\.\\.vtbl, i64 16 \\}\\].*__tslang_gpu_vtables\\[16\\].*call void @__tslang_gpu_vtables_to\\(ptr @\\.gpu\\.vtables, i32 2\\)"
+                         FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}|LLVM ERROR"
+                         TIMEOUT 120)
+    set(gpu_virtual_environment "")
+    if (TSLANG_GPU_LLD AND gpu_lld_result EQUAL 0)
+        list(APPEND gpu_virtual_environment "TSLANG_LLD=${TSLANG_GPU_LLD}")
+    endif()
+    if (TSLANG_SPIRV_VAL)
+        list(APPEND gpu_virtual_environment "TSLANG_GPU_DUMP=${CMAKE_CURRENT_BINARY_DIR}/class_virtual")
+        set_tests_properties(test-gpu-compile-class-virtual PROPERTIES FIXTURES_SETUP gpu-intel-class-virtual)
+        add_test(NAME test-gpu-spirv-val-class-virtual
+                 COMMAND "${TSLANG_SPIRV_VAL}" --target-env opencl2.2 "${CMAKE_CURRENT_BINARY_DIR}/class_virtual.intel")
+        set_tests_properties(test-gpu-spirv-val-class-virtual PROPERTIES FIXTURES_REQUIRED gpu-intel-class-virtual
+                             TIMEOUT 60)
+    endif()
+    if (gpu_virtual_environment)
+        set_tests_properties(test-gpu-compile-class-virtual PROPERTIES ENVIRONMENT "${gpu_virtual_environment}")
+    endif()
+
+    # a store into the array would not come back; a string field is the CPU's pointer
+    add_test(NAME test-gpu-error-class-store
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/class_store.ts" -o -)
+    set_tests_properties(test-gpu-error-class-store PROPERTIES
+                         PASS_REGULAR_EXPRESSION "'k' stores into an array of class objects"
+                         FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed|LLVM ERROR" TIMEOUT 120)
+    add_test(NAME test-gpu-error-class-field
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/class_field.ts" -o -)
+    set_tests_properties(test-gpu-error-class-field PROPERTIES
+                         PASS_REGULAR_EXPRESSION "a class object given to a @kernel has fields of numbers.*Named has another"
                          FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed" TIMEOUT 120)
 
     # typed arrays: a launch gives a kernel the typed array's view, a header of its own that gpuBatch keeps by its

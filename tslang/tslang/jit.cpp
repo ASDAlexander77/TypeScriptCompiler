@@ -115,6 +115,8 @@ extern "C" void __tslang_gpu_array_write(void *array, void *host, int32_t elemen
 extern "C" void __tslang_gpu_array_free(void *array);
 extern "C" int64_t __tslang_gpu_array_length(void *array);
 extern "C" void __tslang_gpu_past_end(void);
+extern "C" void __tslang_gpu_print_to(void *replay);
+extern "C" void __tslang_gpu_vtables_to(const void *vtables, int32_t count);
 
 using MlirRunnerInitFn = void (*)(llvm::StringMap<void *> &);
 using MlirRunnerDestroyFn = void (*)();
@@ -1324,6 +1326,10 @@ static std::unique_ptr<llvm::orc::LLJIT> createJit(llvm::orc::JITTargetMachineBu
             llvm::orc::ExecutorAddr::fromPtr(&__tslang_gpu_array_length), llvm::JITSymbolFlags::Exported};
         dynamicLibrarySymbols[interner("__tslang_gpu_past_end")] = {
             llvm::orc::ExecutorAddr::fromPtr(&__tslang_gpu_past_end), llvm::JITSymbolFlags::Exported};
+        dynamicLibrarySymbols[interner("__tslang_gpu_print_to")] = {
+            llvm::orc::ExecutorAddr::fromPtr(&__tslang_gpu_print_to), llvm::JITSymbolFlags::Exported};
+        dynamicLibrarySymbols[interner("__tslang_gpu_vtables_to")] = {
+            llvm::orc::ExecutorAddr::fromPtr(&__tslang_gpu_vtables_to), llvm::JITSymbolFlags::Exported};
         if (auto err = jit->getMainJITDylib().define(llvm::orc::absoluteSymbols(std::move(dynamicLibrarySymbols))))
         {
             llvm::WithColor::error(llvm::errs(), "tslang") << "failed to define the shared library loader, error: " << err << "\n";

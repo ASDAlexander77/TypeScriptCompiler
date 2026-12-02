@@ -6,7 +6,8 @@ write is not made, such a read gives 0, and the program stops after the kernel w
     tslang gpu: the kernel 'k' wrote past the end of an array: element <index> of <length> (GPU thread <x>)
     tslang gpu: the kernel 'k' read past the end of an array: element <index> of <length> (GPU thread <x>)
 
-The `read*.ts` ones read; `add_assign.ts` (`a[i] += v`) is said as its read, which comes first.
+The `read*.ts` ones read; `add_assign.ts` (`a[i] += v`) is said as its read, which comes first, as is
+`class_write.ts`'s field of a class object past the end of an array of them (the element's read).
 
 Each prints `before` first, and never `after`. They need a GPU and its driver, so they are not part of the test
 suite; run each under the JIT and as an executable:

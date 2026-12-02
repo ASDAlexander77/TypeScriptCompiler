@@ -158,6 +158,23 @@ constexpr int32_t gpuBlockThreads = 256;
 #define FAULT_READ 2
 // the zeroes a read past an array's end reads instead (recordKernelFaults): an element of at most this many bytes
 #define ZERO_SLOT_BYTES 64
+// what a read past the end of an array of class objects gives instead of an object (skippedRead): an object's
+// bytes are at most 0xffff (GpuRuntime.c's GPU_OBJECT(S) kinds)
+#define DUMMY_OBJECT "__tslang_gpu_dummy_object"
+// print in a kernel (recordPrints): MLIRGenImpl::mlirGenGpuPrint's functions, each a print site; the GPU's records
+// of their calls, { i32 cursor, i32 dropped, [PRINT_WORDS x i64] }, which GpuRuntime.c reads after the kernel and
+// replays through PRINT_REPLAY (made in the host module); __tslang_gpu_print_to(replay) before a launch whose kernel
+// prints
+#define PRINT_ATTR "tslang.gpu_print"
+#define PRINT_GLOBAL "__tslang_gpu_print"
+#define PRINT_WORDS (1 << 18)
+#define PRINT_REPLAY "__tslang_gpu_print_replay"
+#define DUMMY_OBJECT_BYTES 0x10000
+// a method a subclass overrides, called in a kernel (devirtualizeCalls): the CPU's addresses of the vtables its
+// calls choose by, [N x i64] in the device module, which GpuRuntime.c writes from VTABLES_HOST, the host's [N x ptr]
+// (given by __tslang_gpu_vtables_to before a launch)
+#define VTABLES_GLOBAL "__tslang_gpu_vtables"
+#define VTABLES_HOST ".gpu.vtables"
 #define FAULT_THREAD_STUB "__tslang_gpu_fault_thread"
 // What a warp's threads share (MLIRGenImpl::mlirGenGpuWarpBuiltin; docs/gpu.md): its lanes run together, and a
 // kernel that uses these runs like a barrier kernel, on every thread of its blocks (reachesBarrier), so that no
@@ -1514,6 +1531,29 @@ std::optional<ElementAccess> matchElementAccess(llvm::Value *pointer)
 // were stay for the other kernels. Whether the array is in shared memory (IS_SHARED_STUB) is asked of the pointer
 // on the GPU, as a function may be given either, lowered per GPU (lowerBlockBuiltins). The writes past an array's
 // end that grow it on the CPU are dropped here, not trapped (prepareDeviceModule).
+// What a read the guards skip (or move past the end) gives: 0, and for an element of an array of class objects (a
+// pointer), a zeroed object of the GPU's own rather than null, so that the kernel's use of its fields after it
+// reads and writes there instead of faulting the GPU before the runtime can say what happened. Many threads may
+// write it at once: what it then holds is never read back.
+llvm::Value *skippedRead(llvm::Module &device, llvm::Type *type)
+{
+    if (!type->isPointerTy())
+    {
+        return llvm::Constant::getNullValue(type);
+    }
+
+    auto dummy = device.getGlobalVariable(DUMMY_OBJECT, true);
+    if (!dummy)
+    {
+        auto dummyType = llvm::ArrayType::get(llvm::Type::getInt8Ty(device.getContext()), DUMMY_OBJECT_BYTES);
+        dummy = new llvm::GlobalVariable(device, dummyType, false, llvm::GlobalValue::InternalLinkage,
+                                         llvm::ConstantAggregateZero::get(dummyType), DUMMY_OBJECT);
+        dummy->setAlignment(llvm::Align(16));
+    }
+
+    return llvm::ConstantExpr::getPointerBitCastOrAddrSpaceCast(dummy, type);
+}
+
 void guardBarrierKernels(llvm::Module &device, const std::set<std::string> &kernelNames)
 {
     llvm::SmallVector<llvm::Function *> barrierKernels;
@@ -1541,7 +1581,8 @@ void guardBarrierKernels(llvm::Module &device, const std::set<std::string> &kern
     std::map<llvm::Function *, llvm::Function *> guarded;
     for (auto function : reachedFrom(barrierKernels))
     {
-        if (function->getName().starts_with(".array_grow."))
+        // (a print site's call is a record, made by an active thread only: recordPrints)
+        if (function->getName().starts_with(".array_grow.") || function->hasFnAttribute(PRINT_ATTR))
         {
             continue;
         }
@@ -1700,7 +1741,7 @@ void guardBarrierKernels(llvm::Module &device, const std::set<std::string> &kern
                 auto phi = llvm::PHINode::Create(access->getType(), 2, "gpu.guarded", tail->begin());
                 access->replaceAllUsesWith(phi);
                 phi->addIncoming(access, thenTerminator->getParent());
-                phi->addIncoming(llvm::Constant::getNullValue(access->getType()), builder.GetInsertBlock());
+                phi->addIncoming(skippedRead(device, access->getType()), builder.GetInsertBlock());
             }
         }
     }
@@ -1872,8 +1913,18 @@ void recordKernelFaults(llvm::Module &device, const std::set<std::string> &kerne
                 auto read = llvm::cast<llvm::LoadInst>(access);
                 read->setOperand(read->getPointerOperandIndex(),
                                  builder.CreateSelect(inside, pointer, zeroSlot, "gpu.read.from"));
+                auto after = read->getIterator();
+                if (read->getType()->isPointerTy())
+                {
+                    // an object's pointer: past the end, the dummy object rather than the zeroes' null
+                    llvm::IRBuilder<> objectBuilder(read->getNextNode());
+                    auto object = objectBuilder.CreateSelect(inside, read, skippedRead(device, read->getType()),
+                                                             "gpu.read.object");
+                    read->replaceUsesWithIf(object, [&](llvm::Use &use) { return use.getUser() != object; });
+                    after = llvm::cast<llvm::Instruction>(object)->getIterator();
+                }
                 auto recordTerminator =
-                    llvm::SplitBlockAndInsertIfThen(builder.CreateNot(inside), std::next(read->getIterator()), false);
+                    llvm::SplitBlockAndInsertIfThen(builder.CreateNot(inside), std::next(after), false);
                 llvm::IRBuilder<> faultBuilder(recordTerminator);
                 faultBuilder.CreateCall(record, {index, length, faultBuilder.getInt32(FAULT_READ)})
                     ->setMetadata(llvm::LLVMContext::MD_alias_scope, faultScopes);
@@ -1896,7 +1947,9 @@ void recordKernelFaults(llvm::Module &device, const std::set<std::string> &kerne
                                                  tail->begin());
                 access->replaceAllUsesWith(phi);
                 phi->addIncoming(access, thenTerminator->getParent());
-                phi->addIncoming(llvm::Constant::getNullValue(access->getType()), elseTerminator->getParent());
+                phi->addIncoming(isRead ? skippedRead(device, access->getType())
+                                        : llvm::Constant::getNullValue(access->getType()),
+                                 elseTerminator->getParent());
             }
 
             if (!isRead)
@@ -1932,6 +1985,450 @@ void recordKernelFaults(llvm::Module &device, const std::set<std::string> &kerne
 }
 
 // the device module, whatever the GPU: the kernels and what they reach, or an error for what cannot run on one
+// a module's print sites, `.gpu.print.<n>` (the host's and the device's alike), each with the number a record says
+// it by: n + 1 (a record of 0 is none: GpuRuntime.c stops there)
+std::vector<std::pair<llvm::Function *, uint64_t>> printSites(llvm::Module &module)
+{
+    std::vector<std::pair<llvm::Function *, uint64_t>> sites;
+    for (auto &function : module)
+    {
+        uint64_t number = 0;
+        auto name = function.getName();
+        if (function.hasFnAttribute(PRINT_ATTR) && name.consume_front(".gpu.print.") &&
+            !name.getAsInteger(10, number))
+        {
+            sites.push_back({&function, number + 1});
+        }
+    }
+
+    return sites;
+}
+
+// print in a kernel: each call of a print site becomes a record in PRINT_GLOBAL, { site + 1, its arguments }, a
+// word each (an argument's bytes at the start of its word), at a place the thread takes with an atomic add. A
+// record that does not fit is counted as dropped, and the one that runs past the end ends the records with a 0.
+// A thread of a barrier kernel past n (guardBarrierKernels' `active` false) prints nothing.
+void recordPrints(llvm::Module &device)
+{
+    auto sites = printSites(device);
+    if (sites.empty())
+    {
+        return;
+    }
+
+    auto &context = device.getContext();
+    auto i32 = llvm::Type::getInt32Ty(context);
+    auto i64 = llvm::Type::getInt64Ty(context);
+    auto bufferType = llvm::StructType::get(context, {i32, i32, llvm::ArrayType::get(i64, PRINT_WORDS)});
+    auto buffer = new llvm::GlobalVariable(device, bufferType, false, llvm::GlobalValue::ExternalLinkage,
+                                           llvm::ConstantAggregateZero::get(bufferType), PRINT_GLOBAL);
+    buffer->setAlignment(llvm::Align(8));
+
+    for (auto [site, number] : sites)
+    {
+        for (auto user : llvm::make_early_inc_range(site->users()))
+        {
+            auto call = llvm::dyn_cast<llvm::CallInst>(user);
+            if (!call || call->getCalledFunction() != site)
+            {
+                continue;
+            }
+
+            auto caller = call->getFunction();
+            llvm::IRBuilder<> builder(call);
+            llvm::Instruction *at = call;
+            if (caller->getName().ends_with(".gpu.guarded") || caller->hasFnAttribute(ACTIVE_ATTR))
+            {
+                at = llvm::SplitBlockAndInsertIfThen(caller->getArg(caller->arg_size() - 1), call->getIterator(),
+                                                     false);
+                builder.SetInsertPoint(at);
+            }
+
+            auto words = (uint32_t)(1 + call->arg_size());
+            auto start = builder.CreateAtomicRMW(llvm::AtomicRMWInst::Add, builder.CreateStructGEP(bufferType, buffer, 0),
+                                                 builder.getInt32(words), llvm::MaybeAlign(4),
+                                                 llvm::AtomicOrdering::Monotonic);
+            auto end = builder.CreateAdd(start, builder.getInt32(words));
+            auto fits = builder.CreateICmpULE(end, builder.getInt32(PRINT_WORDS));
+            llvm::Instruction *fitsTerminator = nullptr;
+            llvm::Instruction *dropTerminator = nullptr;
+            llvm::SplitBlockAndInsertIfThenElse(fits, at->getIterator(), &fitsTerminator, &dropTerminator);
+
+            auto word = [&](llvm::IRBuilder<> &b, llvm::Value *offset) {
+                return b.CreateInBoundsGEP(bufferType, buffer,
+                                           {b.getInt32(0), b.getInt32(2), b.CreateZExt(offset, i64)});
+            };
+
+            llvm::IRBuilder<> fitsBuilder(fitsTerminator);
+            fitsBuilder.CreateStore(llvm::ConstantInt::get(i64, number), word(fitsBuilder, start));
+            for (unsigned arg = 0; arg < call->arg_size(); arg++)
+            {
+                fitsBuilder.CreateStore(call->getArgOperand(arg),
+                                        word(fitsBuilder, fitsBuilder.CreateAdd(start, fitsBuilder.getInt32(1 + arg))));
+            }
+
+            llvm::IRBuilder<> dropBuilder(dropTerminator);
+            dropBuilder.CreateAtomicRMW(llvm::AtomicRMWInst::Add, dropBuilder.CreateStructGEP(bufferType, buffer, 1),
+                                        dropBuilder.getInt32(1), llvm::MaybeAlign(4), llvm::AtomicOrdering::Monotonic);
+            // the record that runs past the end: a 0 where it starts ends the records
+            auto straddles = dropBuilder.CreateICmpULT(start, dropBuilder.getInt32(PRINT_WORDS));
+            auto endTerminator = llvm::SplitBlockAndInsertIfThen(straddles, dropTerminator->getIterator(), false);
+            llvm::IRBuilder<> endBuilder(endTerminator);
+            endBuilder.CreateStore(llvm::ConstantInt::get(i64, 0), word(endBuilder, start));
+
+            call->eraseFromParent();
+        }
+    }
+}
+
+// The host's side of print in a kernel: PRINT_REPLAY(site, words) calls the site's function with the arguments its
+// record has, and gives the words they took (-1 for a site that is none)
+llvm::Function *makePrintReplay(llvm::Module &module)
+{
+    auto sites = printSites(module);
+    if (sites.empty())
+    {
+        return nullptr;
+    }
+
+    auto &context = module.getContext();
+    auto i32 = llvm::Type::getInt32Ty(context);
+    auto i64 = llvm::Type::getInt64Ty(context);
+    auto ptr = llvm::PointerType::getUnqual(context);
+    auto replay = llvm::Function::Create(llvm::FunctionType::get(i32, {i64, ptr}, false),
+                                         llvm::GlobalValue::InternalLinkage, PRINT_REPLAY, module);
+    auto entry = llvm::BasicBlock::Create(context, "entry", replay);
+    auto none = llvm::BasicBlock::Create(context, "none", replay);
+    llvm::IRBuilder<> builder(entry);
+    auto choose = builder.CreateSwitch(replay->getArg(0), none, sites.size());
+    builder.SetInsertPoint(none);
+    builder.CreateRet(builder.getInt32(-1));
+    for (auto [site, number] : sites)
+    {
+        auto block = llvm::BasicBlock::Create(context, "site", replay);
+        choose->addCase(llvm::ConstantInt::get(i64, number), block);
+        llvm::IRBuilder<> siteBuilder(block);
+        llvm::SmallVector<llvm::Value *> args;
+        for (auto [arg, type] : llvm::enumerate(site->getFunctionType()->params()))
+        {
+            args.push_back(siteBuilder.CreateLoad(
+                type, siteBuilder.CreateConstInBoundsGEP1_32(i64, replay->getArg(1), (unsigned)arg)));
+        }
+
+        siteBuilder.CreateCall(site, args);
+        siteBuilder.CreateRet(siteBuilder.getInt32((int32_t)args.size()));
+    }
+
+    return replay;
+}
+
+// a value as it was put into an aggregate: the method MLIRGen takes from a vtable goes through a { fn, this, ... }
+// before it is called
+static llvm::Value *throughAggregates(llvm::Value *value)
+{
+    while (auto extract = llvm::dyn_cast<llvm::ExtractValueInst>(value))
+    {
+        auto inserted = llvm::FindInsertedValue(extract->getAggregateOperand(), extract->getIndices());
+        if (!inserted)
+        {
+            break;
+        }
+
+        value = inserted;
+    }
+
+    return value->stripPointerCasts();
+}
+
+// a class's name in LLVM's (an identified struct, "Shape" or, made again, "Shape.1")
+static std::string classNameOf(llvm::Type *type)
+{
+    auto structType = llvm::dyn_cast<llvm::StructType>(type);
+    if (!structType || !structType->hasName())
+    {
+        return "";
+    }
+
+    auto name = structType->getName();
+    auto dot = name.rfind('.');
+    if (dot != llvm::StringRef::npos && dot + 1 < name.size() &&
+        llvm::all_of(name.substr(dot + 1), [](char c) { return llvm::isDigit(c); }))
+    {
+        name = name.substr(0, dot);
+    }
+
+    return name.str();
+}
+
+// A method a subclass overrides, called in a kernel: MLIRGen calls it through the object's vtable, which is the
+// CPU's (its address the CPU's, its methods the CPU's code). Each such call becomes a call of each method the object
+// may have there (its class's and its subclasses'), chosen by the object's vtable: VTABLES_GLOBAL holds the CPU's
+// addresses of the vtables, which the runtime writes into the module. An object no class of them has (the zeroed one
+// of a read past the end) calls none, and the call's value is 0.
+//
+// VTABLES_HOST, the host's, is each class's { vtable, bytes of its objects }, those of VTABLES_GLOBAL first, given to
+// the runtime before a launch of class objects (__tslang_gpu_vtables_to): an object is copied to the GPU as its own
+// class has it (a Square in a Shape[] has its side, which its own methods read).
+void devirtualizeCalls(llvm::Module &device, llvm::Module &host, const std::set<std::string> &kernelNames)
+{
+    auto &layout = device.getDataLayout();
+    struct Site
+    {
+        llvm::CallInst *call;
+        llvm::Value *vtable;
+        // the methods, each with the vtables that have it
+        llvm::SmallVector<std::pair<llvm::Function *, llvm::SmallVector<llvm::GlobalVariable *>>> methods;
+    };
+
+    // a call through the object's vtable, and the methods it may call
+    auto siteOf = [&](llvm::CallInst *call) -> std::optional<Site> {
+        // fn = load (vtable + slot), vtable = load (the object's first field)
+        auto method = llvm::dyn_cast<llvm::LoadInst>(throughAggregates(call->getCalledOperand()));
+        if (!method)
+        {
+            return std::nullopt;
+        }
+
+        llvm::APInt offset(layout.getIndexTypeSizeInBits(method->getPointerOperandType()), 0);
+        auto vtable = llvm::dyn_cast<llvm::LoadInst>(
+            method->getPointerOperand()->stripAndAccumulateConstantOffsets(layout, offset, true));
+        if (!vtable)
+        {
+            return std::nullopt;
+        }
+
+        // the object's class: the struct nearest the object, of those its first field is taken through
+        llvm::GlobalValue *rtti = nullptr;
+        for (auto pointer = vtable->getPointerOperand(); auto gep = llvm::dyn_cast<llvm::GEPOperator>(pointer);
+             pointer = gep->getPointerOperand())
+        {
+            auto name = classNameOf(gep->getSourceElementType());
+            if (auto classRtti = name.empty() ? nullptr : device.getNamedValue(name + "..rtti"))
+            {
+                rtti = classRtti;
+            }
+        }
+
+        if (!rtti)
+        {
+            return std::nullopt;
+        }
+
+        // the vtables of the class and its subclasses: those that have its rtti
+        Site site{call, vtable, {}};
+        for (auto &global : device.globals())
+        {
+            auto initializer =
+                global.hasInitializer() ? llvm::dyn_cast<llvm::ConstantStruct>(global.getInitializer()) : nullptr;
+            if (!initializer || !global.getName().ends_with("..vtbl") ||
+                !llvm::is_contained(initializer->operands(), rtti))
+            {
+                continue;
+            }
+
+            auto structLayout = layout.getStructLayout(initializer->getType());
+            if (offset.getZExtValue() >= structLayout->getSizeInBytes())
+            {
+                continue;
+            }
+
+            auto index = structLayout->getElementContainingOffset(offset.getZExtValue());
+            auto callee = llvm::dyn_cast<llvm::Function>(initializer->getOperand(index)->stripPointerCasts());
+            if (structLayout->getElementOffset(index) != offset.getZExtValue() || !callee ||
+                callee->getFunctionType() != call->getFunctionType())
+            {
+                continue;
+            }
+
+            auto found = llvm::find_if(site.methods, [&](auto &entry) { return entry.first == callee; });
+            if (found == site.methods.end())
+            {
+                site.methods.push_back({callee, {&global}});
+            }
+            else
+            {
+                found->second.push_back(&global);
+            }
+        }
+
+        if (site.methods.empty())
+        {
+            return std::nullopt;
+        }
+
+        return site;
+    };
+
+    // the calls the kernels reach, and through them the methods they may call
+    std::vector<Site> sites;
+    std::set<llvm::Function *> seen;
+    std::vector<llvm::Function *> work;
+    for (auto &kernelName : kernelNames)
+    {
+        if (auto kernel = device.getFunction(kernelName))
+        {
+            work.push_back(kernel);
+        }
+    }
+
+    while (!work.empty())
+    {
+        auto function = work.back();
+        work.pop_back();
+        if (function->isDeclaration() || !seen.insert(function).second)
+        {
+            continue;
+        }
+
+        for (auto &instruction : llvm::instructions(*function))
+        {
+            auto call = llvm::dyn_cast<llvm::CallInst>(&instruction);
+            if (!call)
+            {
+                continue;
+            }
+
+            if (auto callee = call->getCalledFunction())
+            {
+                work.push_back(callee);
+            }
+            else if (auto site = siteOf(call))
+            {
+                for (auto &[method, methodVtables] : site->methods)
+                {
+                    work.push_back(method);
+                }
+
+                sites.push_back(std::move(*site));
+            }
+        }
+    }
+
+    // the vtables' places in the table, as the host's table has them first
+    std::vector<llvm::GlobalVariable *> vtables;
+    for (auto &site : sites)
+    {
+        for (auto &[method, methodVtables] : site.methods)
+        {
+            for (auto vtable : methodVtables)
+            {
+                if (!llvm::is_contained(vtables, vtable))
+                {
+                    vtables.push_back(vtable);
+                }
+            }
+        }
+    }
+
+    auto &context = device.getContext();
+    auto i64 = llvm::Type::getInt64Ty(context);
+    auto ptr = llvm::PointerType::get(context, 0);
+
+    // the host's: these, then every other class's
+    llvm::SmallVector<llvm::Constant *> hostEntries;
+    std::set<std::string> listed;
+    auto entryType = llvm::StructType::get(context, {ptr, i64});
+    auto addEntry = [&](llvm::StringRef vtableName) {
+        auto hostVtable = host.getNamedGlobal(vtableName);
+        auto storage = llvm::StructType::getTypeByName(context, vtableName.drop_back(strlen("..vtbl")));
+        if (!hostVtable || !storage || !storage->isSized() || !listed.insert(vtableName.str()).second)
+        {
+            return false;
+        }
+
+        hostEntries.push_back(llvm::ConstantStruct::get(
+            entryType, {hostVtable, llvm::ConstantInt::get(i64, host.getDataLayout().getTypeAllocSize(storage))}));
+        return true;
+    };
+
+    for (auto vtable : vtables)
+    {
+        if (!addEntry(vtable->getName()))
+        {
+            // a vtable of the GPU's the CPU's table has not: its place is kept, and matches no object
+            hostEntries.push_back(llvm::ConstantStruct::get(
+                entryType, {llvm::ConstantPointerNull::get(ptr), llvm::ConstantInt::get(i64, 0)}));
+        }
+    }
+
+    for (auto &global : host.globals())
+    {
+        if (global.getName().ends_with("..vtbl"))
+        {
+            addEntry(global.getName());
+        }
+    }
+
+    if (!hostEntries.empty())
+    {
+        auto hostTableType = llvm::ArrayType::get(entryType, hostEntries.size());
+        new llvm::GlobalVariable(host, hostTableType, true, llvm::GlobalValue::PrivateLinkage,
+                                 llvm::ConstantArray::get(hostTableType, hostEntries), VTABLES_HOST);
+    }
+
+    if (sites.empty())
+    {
+        return;
+    }
+
+    auto tableType = llvm::ArrayType::get(i64, vtables.size());
+    auto table = new llvm::GlobalVariable(device, tableType, false, llvm::GlobalValue::ExternalLinkage,
+                                          llvm::ConstantAggregateZero::get(tableType), VTABLES_GLOBAL);
+    table->setAlignment(llvm::Align(8));
+
+    for (auto &site : sites)
+    {
+        auto call = site.call;
+        auto before = call->getParent();
+        auto after = before->splitBasicBlock(call, "virtual.done");
+        before->getTerminator()->eraseFromParent();
+
+        llvm::IRBuilder<> builder(before);
+        auto key = builder.CreatePtrToInt(site.vtable, i64);
+        llvm::SmallVector<llvm::Value *> args(call->args());
+        llvm::SmallVector<std::pair<llvm::Value *, llvm::BasicBlock *>> results;
+        for (auto &[method, methodVtables] : site.methods)
+        {
+            llvm::Value *matches = builder.getFalse();
+            for (auto vtable : methodVtables)
+            {
+                auto place = builder.CreateConstInBoundsGEP2_32(
+                    tableType, table, 0, (unsigned)(llvm::find(vtables, vtable) - vtables.begin()));
+                matches = builder.CreateOr(matches, builder.CreateICmpEQ(key, builder.CreateLoad(i64, place)));
+            }
+
+            auto callBlock = llvm::BasicBlock::Create(context, "virtual." + method->getName(), before->getParent(),
+                                                      after);
+            auto next = llvm::BasicBlock::Create(context, "virtual.next", before->getParent(), after);
+            builder.CreateCondBr(matches, callBlock, next);
+
+            llvm::IRBuilder<> callBuilder(callBlock);
+            auto direct = callBuilder.CreateCall(method, args);
+            direct->setCallingConv(method->getCallingConv());
+            callBuilder.CreateBr(after);
+            results.push_back({direct, callBlock});
+            builder.SetInsertPoint(next);
+        }
+
+        // no class of them: 0
+        builder.CreateBr(after);
+        if (!call->getType()->isVoidTy())
+        {
+            llvm::IRBuilder<> afterBuilder(&after->front());
+            auto phi = afterBuilder.CreatePHI(call->getType(), results.size() + 1);
+            for (auto [value, block] : results)
+            {
+                phi->addIncoming(value, block);
+            }
+
+            phi->addIncoming(llvm::Constant::getNullValue(call->getType()), builder.GetInsertBlock());
+            call->replaceAllUsesWith(phi);
+        }
+
+        call->eraseFromParent();
+    }
+}
+
 llvm::Expected<std::unique_ptr<llvm::Module>> prepareDeviceModule(llvm::Module &hostModule,
                                                                   const std::set<std::string> &kernelNames)
 {
@@ -1948,11 +2445,17 @@ llvm::Expected<std::unique_ptr<llvm::Module>> prepareDeviceModule(llvm::Module &
 
     llvm::StripDebugInfo(*device);
 
+    // a method a subclass overrides: called as the object's class has it, the class chosen by the object's vtable
+    devirtualizeCalls(*device, hostModule, kernelNames);
+
     // a kernel that waits at gpuBarrier: its array accesses guarded, as it runs past n
     guardBarrierKernels(*device, kernelNames);
 
     // the other kernels: a write past an array's end is not made, and recorded for the runtime to report
     recordKernelFaults(*device, kernelNames);
+
+    // print in a kernel: records for the runtime to replay on the CPU
+    recordPrints(*device);
 
     // a write past an array's end that is left (not recognized above) grows it on the CPU (the heap): on the GPU
     // it traps
@@ -2028,7 +2531,8 @@ llvm::Expected<std::unique_ptr<llvm::Module>> prepareDeviceModule(llvm::Module &
     for (auto &global : device->globals())
     {
         // the fault record stays the module's own, for the runtime to find by name
-        if (!global.isDeclaration() && global.getName() != FAULT_GLOBAL)
+        if (!global.isDeclaration() && global.getName() != FAULT_GLOBAL && global.getName() != PRINT_GLOBAL &&
+            global.getName() != VTABLES_GLOBAL)
         {
             global.setLinkage(llvm::GlobalValue::InternalLinkage);
         }
@@ -2080,8 +2584,11 @@ llvm::Expected<std::unique_ptr<llvm::Module>> prepareDeviceModule(llvm::Module &
 
         // a variable of the program is set when it runs (its initializer is the startup code's, which the GPU
         // does not run): on the GPU it would stay as it was compiled, and reading it as the program sees it
-        // would be wrong, silently. Only constants (literal text, tables) go to the GPU.
-        if (!global.isConstant() && !global.use_empty() && global.getName() != FAULT_GLOBAL)
+        // would be wrong, silently. Only constants (literal text, tables) go to the GPU (and the GPU's own: the fault
+        // record, the dummy object of skippedRead).
+        if (!global.isConstant() && !global.use_empty() && global.getName() != FAULT_GLOBAL &&
+            global.getName() != DUMMY_OBJECT && global.getName() != PRINT_GLOBAL &&
+            global.getName() != VTABLES_GLOBAL)
         {
             return makeError("a kernel reads the program's variable '" + global.getName() +
                              "', which the GPU does not share: pass it to the kernel as an argument");
@@ -3528,6 +4035,32 @@ llvm::Error outlineGpuKernels(llvm::Module &module, const std::vector<std::strin
         }
     }
 
+    // a call through a pointer that is left (a class's method is called as devirtualizeCalls made it): a function
+    // value, the CPU's code
+    for (auto &kernelName : kernelNames)
+    {
+        auto kernel = (*prepared)->getFunction(kernelName);
+        if (!kernel)
+        {
+            continue;
+        }
+
+        for (auto function : reachedFrom({kernel}))
+        {
+            for (auto &instruction : llvm::instructions(*function))
+            {
+                auto call = llvm::dyn_cast<llvm::CallBase>(&instruction);
+                if (call && call->isIndirectCall())
+                {
+                    return makeError("'" + kernelName +
+                                     "' calls a function value (or a method of an interface): a kernel calls "
+                                     "functions, and methods of classes (the CPU's function values are its own code, "
+                                     "not on the GPU)");
+                }
+            }
+        }
+    }
+
     // an array the kernel never writes is not copied back from the GPU (GpuRuntime.c's GPU_ARRAY_READ_ONLY)
     auto readOnly = findReadOnlyArrays(**prepared, kernelNames);
     for (auto &stub : stubs)
@@ -3537,9 +4070,19 @@ llvm::Error outlineGpuKernels(llvm::Module &module, const std::vector<std::strin
         auto skip = stub.dimensions - 1;
         for (size_t k = 0; k < stub.kinds.size() && k + skip < arrays.size(); k++)
         {
-            if (stub.kinds[k] > 0 && arrays[k + skip])
+            // (a class object's fields, and an array of them, always come back: GpuRuntime.c's GPU_OBJECT(S))
+            if (stub.kinds[k] > 0 && !(stub.kinds[k] & 0x300000) && arrays[k + skip])
             {
                 stub.kinds[k] |= 0x10000;
+            }
+
+            // an array of class objects holds the GPU's pointers to its copies, which do not come back: the kernel
+            // changes the objects' fields, not which objects the array holds
+            if (stub.kinds[k] > 0 && (stub.kinds[k] & 0x100000) && !arrays[k + skip])
+            {
+                return makeError("'" + stub.kernelName +
+                                 "' stores into an array of class objects (`a[i] = ...`): a kernel changes the "
+                                 "objects' fields (`a[i].x = ...`), not which objects the array holds");
             }
         }
     }
@@ -3612,8 +4155,39 @@ llvm::Error outlineGpuKernels(llvm::Module &module, const std::vector<std::strin
         return error;
     }
 
+    // print in a kernel: the runtime replays the GPU's records through this, given before a launch
+    auto printReplay = makePrintReplay(module);
+    auto printTo = printReplay ? module.getOrInsertFunction("__tslang_gpu_print_to",
+                                                            llvm::FunctionType::get(llvm::Type::getVoidTy(context),
+                                                                                    {ptr}, false))
+                               : llvm::FunctionCallee();
+
+    // a method a subclass overrides, called in a kernel: the runtime is given the CPU's vtables it chooses by
+    auto vtablesHost = module.getNamedGlobal(VTABLES_HOST);
+    uint64_t vtablesCount = vtablesHost ? llvm::cast<llvm::ArrayType>(vtablesHost->getValueType())->getNumElements() : 0;
+    auto vtablesTo = vtablesHost ? module.getOrInsertFunction("__tslang_gpu_vtables_to",
+                                                              llvm::FunctionType::get(llvm::Type::getVoidTy(context),
+                                                                                      {ptr, i32}, false))
+                                 : llvm::FunctionCallee();
+
     for (auto &stub : stubs)
     {
+        // whether the kernel prints, there or in what it calls
+        llvm::Value *stubPrints = nullptr;
+        if (printReplay)
+        {
+            auto prints = false;
+            if (auto kernel = module.getFunction(stub.kernelName))
+            {
+                for (auto function : reachedFrom({kernel}))
+                {
+                    prints |= function->hasFnAttribute(PRINT_ATTR);
+                }
+            }
+
+            stubPrints = prints ? (llvm::Value *)printReplay : llvm::ConstantPointerNull::get(ptr);
+        }
+
         auto entryConstant = llvm::ConstantDataArray::getString(
             context, stub.reduce ? reduceEntryName(stub.kernelName) : launchEntryName(stub.kernelName, stub.dimensions),
             true);
@@ -3770,6 +4344,16 @@ llvm::Error outlineGpuKernels(llvm::Module &module, const std::vector<std::strin
                 }
 
                 shape = shapeAlloca;
+            }
+
+            if (stubPrints)
+            {
+                builder.CreateCall(printTo, {stubPrints});
+            }
+
+            if (vtablesHost && llvm::any_of(stub.kinds, [](int32_t kind) { return kind > 0 && (kind & 0x300000); }))
+            {
+                builder.CreateCall(vtablesTo, {vtablesHost, llvm::ConstantInt::get(i32, vtablesCount)});
             }
 
             builder.CreateCall(launch, {imagesGlobal, imageCount, entryGlobal, threads,

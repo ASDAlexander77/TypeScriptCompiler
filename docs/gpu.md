@@ -36,9 +36,37 @@ across launches, and a `GpuArray` lives there for as long as the program keeps i
   are numbers, integers, floats, booleans and such tuples. A launch, `gpuReduce`, `gpuBatch` and a `GpuArray`
   take them as they take arrays of numbers. A field that is a string, an array or a class's object is a pointer
   into the CPU's memory, so such an element is an error (`a @kernel parameter is a number, or an array of
-  numbers or of tuples and object types of numbers`). A class's objects are not taken either: an array of them
-  is of pointers. `tslang/test/gpu/gpu_structs.ts` steps 10000 particles on the GPU and on the CPU alike, and
-  checks fields of every size with the padding between them.
+  numbers or of tuples and object types of numbers`). `tslang/test/gpu/gpu_structs.ts` steps 10000 particles on
+  the GPU and on the CPU alike, and checks fields of every size with the padding between them.
+- A class's object (`s: Settings`), or an array of them (`ps: Particle[]`), is taken too. The kernel's code is as
+  on the CPU: `ps[i].x = ...`, `s.dt`, a base class's fields, and calls of the class's methods (`ps[i].step(dt)`).
+  A launch copies each object to the GPU once, however often the arguments name it (an array that lists one
+  object twice, and another argument naming it again, give the kernel one object, as the CPU has), points the
+  array's elements at the copies, and after the kernel copies the fields back into the same objects: no new
+  objects are made, and the program's other references to them see what the kernel wrote.
+  Inside `gpuBatch` the objects are copied in and back at each launch.
+  - Their fields are numbers, integers, floats, booleans, and tuples and object types of them, as above. A string,
+    an array or another class's object is a pointer into the CPU's memory: `a class object given to a @kernel has
+    fields of numbers, booleans, or tuples and object types of them`.
+  - A method that a subclass overrides (`shapes[i].area()`, and `this.area()` in a method) is called as on the CPU:
+    each object's own, chosen by its class. On the CPU the call goes through the object's vtable, the CPU's; in
+    the kernel it becomes a call of each method the object's class and its subclasses have there, the one taken
+    picked by comparing the object's vtable with theirs (the runtime gives the GPU their addresses). A subclass that
+    overrides nothing calls its base class's.
+  - An array of the base class may hold a subclass's objects, and each is copied whole, as its own class has it:
+    a `Square` in a `Shape[]` has its `side`, which its own `area()` reads.
+  - A function value's code is the CPU's, so a kernel that calls one is an error (`'k' calls a function value`).
+  - The array's elements are the GPU's pointers to its copies, which do not come back: a kernel changes the
+    objects' fields, and a store into the array itself (`ps[0] = ps[1]`) is an error. `instanceof` in a kernel
+    reads the class's run-time type, the CPU's, and is an error too.
+  - Past the end of an array of them a kernel's read (`ps[n].x`, `ps[n].x = 1` too, which reads `ps[n]` first) is
+    reported and stops the program as any other (below); until the kernel ends it works on a zeroed object of
+    the GPU's own, not on a null that would fault the GPU before the runtime could say what happened.
+  - Each launch copies every object in and back (all of an array's, not only those the kernel touched), so for
+    data the GPU works on launch after launch an array of an object type (above) or a `GpuArray` is cheaper.
+  - `tslang/test/gpu/gpu_classes.ts` steps 1000 particles through a method, a base class's field and a tuple
+    field, and checks that an object named twice is one object. `gpu_virtual.ts` calls methods five classes
+    override, or not, from a `Shape[]` and from one object given as its base class.
 - A typed array (`Float32Array`, `Float64Array`, `Int8Array` to `Int32Array`, `Uint8Array` to `Uint32Array`,
   `BigInt64Array`, `BigUint64Array`) is given where the kernel takes it, `a: Float32Array`, or takes the array of
   its elements, `a: float[]` (a `Float64Array` for a `number[]` too). In the kernel it is that array: `a[i]`,
@@ -72,8 +100,8 @@ across launches, and a `GpuArray` lives there for as long as the program keeps i
     results are JavaScript's: a NaN makes `min` and `max` NaN, `-0` is below `0`, and `hypot` does not overflow
     (`Math.hypot(1e200, 1e200)` is `1.414213562373095e200`) and is `Infinity` if an argument is, NaN or not.
     `min` and `max` of `float`s stay floats.
-- It cannot call what does not run on a GPU: printing, anything that allocates (a string, an object, a new
-  array, `push`), the library's other functions (`Math.random`, and `Math.min`/`Math.max`/`Math.hypot` of more
+- It can `print` numbers, integers, floats, booleans and literal text (below).
+- It cannot call what does not run on a GPU: anything that allocates (a string, an object, a new array, `push`), the library's other functions (`Math.random`, and `Math.min`/`Math.max`/`Math.hypot` of more
   than three arguments or of a spread, whose arguments are an array). The compiler says which call it is:
 
   ```
@@ -117,6 +145,43 @@ across launches, and a `GpuArray` lives there for as long as the program keeps i
   check costs nothing measurable on NVIDIA; on Intel's integrated GPU a matrix * vector kernel, two reads and a
   multiply each step, takes 1.65 times as long.
 - `gpuLaunch`, `gpuReduce` and `gpuBatch` need the default memory model (`-mm=gc`).
+
+## Printing from a kernel
+
+`print` works in a kernel, and in the functions it calls, as on the CPU:
+
+```ts
+@kernel
+function step(i: int, xs: number[], dt: number) {
+    if (xs[i] < 0) {
+        print("thread", i, "x =", xs[i], "dt", dt);
+    }
+    xs[i] = xs[i] + dt;
+}
+```
+
+- What it prints: numbers, integers, floats and booleans, and literal text and other constants (`[1, 2]`). A
+  string made in the kernel is the CPU's (`print(i > 0 ? "yes" : "no")` is an error: `print in a kernel prints
+  numbers, booleans and literal text`); print the parts instead, `print("x =", x)`. A template string is a string
+  made there too.
+- The lines are the CPU's to the digit: the GPU records each print's values, and after the kernel the CPU prints
+  them through the same code a kernel called on the CPU would run (`0.1 + 0.2` is `0.30000000000000004`, a float
+  `0.30000001192092896`, `-0`, `NaN`).
+- They come after the kernel, before anything the program prints next, and before a fault the kernel had. Each
+  line is whole, but the threads' lines are in the order the threads reached their prints, which differs from run
+  to run, as threads do: to follow one thread, print from it alone (`if (i == 42) print(...)`).
+- A launch whose kernel prints waits for it (as a launch of arrays copied back does), so the kernel's prints are
+  its own; a kernel that does not print, in the same program, is launched as before.
+- The record buffer holds 2 MB (a print takes 8 bytes for each value and 8 more): a kernel that prints more has
+  the rest dropped, and says how many (`tslang gpu: 47572 prints of the kernel 'flood' did not fit in its print
+  buffer`). A million threads each printing is not what it is for.
+- In a kernel that waits at `gpuBarrier`, the threads past `n` (which run so that their block reaches the
+  barrier whole) print nothing.
+- In a program with kernels, any function's print of such values is made so, since a kernel may call the
+  function; on the CPU it prints the same. A print of other values (a string, an object) in a function the kernel
+  calls is still the CPU's: `a kernel calls '...' (from 'helper'), which does
+  not run on the GPU`.
+- `tslang/test/gpu/gpu_print.ts` prints from a kernel, a helper, a barrier kernel, `gpuReduce` and a grid.
 
 ## The GPU's `Math` library
 
@@ -596,4 +661,4 @@ table): it has not been run on an AMD GPU yet. The test suite compiles a kernel 
 errors (`tslang/test/gpu`). Running ones, which need a GPU: `tslang/test/gpu/gpu_add_arrays.ts`,
 `gpu_saxpy_table.ts`, `gpu_add_ints.ts`, `gpu_math.ts`, `gpu_copy_back.ts`, `gpu_batch.ts`, `gpu_float.ts`,
 `gpu_atomics.ts`, `gpu_reduce.ts`, `gpu_batch_temporaries.ts`, `gpu_math_library.ts`, `gpu_shared.ts`, `gpu_grid.ts`, `gpu_call.ts`, `gpu_min_max.ts`, `gpu_array.ts`, `gpu_array_collect.ts`, `gpu_async.ts`, `gpu_barrier_guard.ts`, `gpu_blocks.ts`, `gpu_typed_arrays.ts`, `gpu_warp.ts`, `gpu_scan.ts`, `gpu_structs.ts`, `gpu_batch_views.ts`,
-`gpu_clamped_half.ts`.
+`gpu_clamped_half.ts`, `gpu_classes.ts`, `gpu_print.ts`, `gpu_virtual.ts`.

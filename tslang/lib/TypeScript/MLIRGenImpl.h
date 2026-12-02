@@ -14880,6 +14880,12 @@ class MLIRGenImpl
                                                 const GenContext &genContext);
 
     int gpuElementSize(mlir::Type type, int *alignment = nullptr);
+    int gpuObjectSize(mlir::Type type, int *alignment = nullptr);
+    bool gpuPrintable(mlir::Value operand);
+    mlir::LogicalResult mlirGenGpuPrint(mlir::Location location, ArrayRef<mlir::Value> operands,
+                                        const GenContext &genContext);
+    // `.gpu.print.<n>`: print in a kernel (mlirGenGpuPrint)
+    int gpuPrintCount = 0;
 
     ValueOrLogicalResult mlirGenGpuWarpBuiltin(mlir::Location location, StringRef functionName,
                                                SmallVector<mlir::Value, 4> &operands, const GenContext &genContext);
