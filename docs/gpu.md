@@ -364,6 +364,34 @@ gpuFree(vel);
 - With `TSLANG_GPU_PROFILE=1`, `gpuArray`, `gpuRead` and `gpuWrite` print what they copied, and a launch with
   `GpuArray`s only shows `in 0.0 MB` and `out 0.0 MB`.
 
+## Launches that do not wait
+
+A launch whose arrays all stay on the GPU (`GpuArray`s, and arrays inside `gpuBatch`) has nothing to copy back,
+so it returns as soon as the GPU has the kernel: the program goes on while the GPU runs it, and the next launch
+queues behind it. The launches of a program run in the order it made them. The program waits for them where
+their results are needed:
+
+- a launch with an ordinary array (it copies the array in and back, so it waits for its own kernel, and the
+  ones before it);
+- `gpuReduce` (it returns the sum);
+- `gpuRead`, `gpuWrite` and `gpuFree`;
+- the end of a `gpuBatch`;
+- the end of the program.
+
+On the RTX 5080 a launch that does not wait costs about 7.5 µs, against 14 µs for one that does, whatever the
+kernel's size: for small kernels, launches are what the time goes on.
+
+A kernel that fails (an array index past the end, say) is reported where the program next waits, not at its own
+launch, and at the end of the program if nothing waits before it:
+
+```
+tslang gpu (cuda): running a kernel failed (719 unspecified launch failure)
+```
+
+`TSLANG_GPU_SYNC=1` waits after every launch, so the error comes from the launch that caused it, and so does
+`TSLANG_GPU_PROFILE=1`, which times each kernel. On Intel's GPUs every launch waits for now (Level Zero's
+synchronous command list).
+
 ## Numbers on the GPU
 
 `number` is a 64-bit float. Most NVIDIA cards run those at a fraction of their 32-bit speed, and most Intel
@@ -394,7 +422,7 @@ far as their compiled code goes (the AMD code object's kernel table, the SPIR-V 
 been run on its GPU yet. The test suite compiles a kernel for every GPU there is a backend for, and checks the
 errors (`tslang/test/gpu`). Running ones, which need a GPU: `tslang/test/gpu/gpu_add_arrays.ts`,
 `gpu_saxpy_table.ts`, `gpu_add_ints.ts`, `gpu_math.ts`, `gpu_copy_back.ts`, `gpu_batch.ts`, `gpu_float.ts`,
-`gpu_atomics.ts`, `gpu_reduce.ts`, `gpu_batch_temporaries.ts`, `gpu_math_library.ts`, `gpu_shared.ts`, `gpu_grid.ts`, `gpu_call.ts`, `gpu_min_max.ts`, `gpu_array.ts`.
+`gpu_atomics.ts`, `gpu_reduce.ts`, `gpu_batch_temporaries.ts`, `gpu_math_library.ts`, `gpu_shared.ts`, `gpu_grid.ts`, `gpu_call.ts`, `gpu_min_max.ts`, `gpu_array.ts`, `gpu_async.ts`.
 
 ## Not yet
 

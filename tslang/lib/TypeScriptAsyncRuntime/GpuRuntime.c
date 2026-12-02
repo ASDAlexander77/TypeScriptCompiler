@@ -791,6 +791,82 @@ static double gpuNow(void)
 #endif
 }
 
+// ---- launches the GPU may still be running
+//
+// A launch whose arrays all stay on the GPU (GpuArrays, and arrays inside gpuBatch) has nothing to copy back or
+// free, so it returns as soon as the GPU has the kernel: the CPU goes on while the GPU runs it, and the next
+// launch queues behind it (one queue per GPU, run in order). The runtime waits for them (gpuWait) before anything
+// that reads, writes or frees the GPU's memory from the CPU: a launch that copies arrays, gpuRead, gpuWrite,
+// gpuFree, the end of a gpuBatch, and the end of the program, where an error a kernel ran into is still reported.
+// TSLANG_GPU_SYNC=1 waits after every launch (a kernel's error then comes from its own launch), and so does
+// TSLANG_GPU_PROFILE=1, which times each kernel.
+static GpuDriver *gpuPending;
+
+static int gpuSyncEachLaunch(void)
+{
+    static int sync = -1;
+    if (sync < 0)
+        sync = getenv("TSLANG_GPU_SYNC") != NULL || gpuProfile();
+    return sync;
+}
+
+static void gpuWait(void)
+{
+    GpuDriver *driver = gpuPending;
+    if (!driver)
+        return;
+    gpuPending = NULL;
+    if (driver->makeCurrent)
+        GPU(driver, driver->makeCurrent(), "making the GPU current");
+    GPU(driver, driver->synchronize(), "running a kernel (an earlier launch's: TSLANG_GPU_SYNC=1 says which)");
+}
+
+// At the program's end: the launches still running finish, and an error of theirs is reported. 0, or 1 when a
+// kernel failed (said on stderr). An executable runs it at exit (atexit, below); the JIT calls it when the
+// program's main returns, as it ends its process with no exit handlers run (tslang/jit.cpp).
+TSLANG_GPU_EXPORT int __tslang_gpu_finish(void)
+{
+    GpuDriver *driver = gpuPending;
+    if (!driver)
+        return 0;
+    gpuPending = NULL;
+    GpuResult r = driver->makeCurrent ? driver->makeCurrent() : 0;
+    if (r == 0)
+        r = driver->synchronize();
+    if (r == 0)
+        return 0;
+    // what the program printed comes first
+    fflush(stdout);
+    const char *text = driver->errorText ? driver->errorText(r) : "";
+    fprintf(stderr, "tslang gpu (%s): running a kernel failed (%d %s)\n", driver->name, r, text ? text : "");
+    fflush(stderr);
+    return 1;
+}
+
+// (no exit() from inside exit's handlers)
+static void gpuWaitAtExit(void)
+{
+    if (__tslang_gpu_finish() != 0)
+    {
+        fflush(NULL);
+        _Exit(1);
+    }
+}
+
+static void gpuLaunched(GpuDriver *driver)
+{
+    static int atExit;
+    if (!atExit)
+    {
+        atExit = 1;
+        atexit(gpuWaitAtExit);
+    }
+    // launches on another GPU than the pending ones': those are waited for first (one pending GPU at a time)
+    if (gpuPending && gpuPending != driver)
+        gpuWait();
+    gpuPending = driver;
+}
+
 // ---- gpuBatch: arrays that stay on the GPU between launches
 //
 // Inside gpuBatch(fn) (the compiler brackets fn with __tslang_gpu_batch_begin/end, the end on an exception's way
@@ -872,6 +948,7 @@ static GpuResident *gpuResidentFor(GpuDriver *driver, TsArray *array, size_t ele
         if (resident->driver == driver && resident->elementSize == elementSize)
             return resident;
         // handed to another GPU (a kernel of another program's table), or seen as other elements: start over
+        gpuWait();
         gpuResidentRelease(resident);
         gpuResident[i] = gpuResident[--gpuResidentCount];
         // the slot left holds no array the collector should keep
@@ -948,6 +1025,9 @@ TSLANG_GPU_EXPORT void __tslang_gpu_batch_end(void)
 {
     if (gpuBatchDepth <= 0 || --gpuBatchDepth > 0)
         return;
+
+    // the launches of the batch finish before their arrays come back
+    gpuWait();
 
     double start = gpuProfile() ? gpuNow() : 0;
     size_t bytesOut = 0;
@@ -1068,6 +1148,8 @@ TSLANG_GPU_EXPORT void *__tslang_gpu_array_new(const TsGpuImage *images, int32_t
 static void gpuArrayCopy(GpuArray *array, TsArray *host, int32_t elementSize, int toHost)
 {
     const char *what = toHost ? "gpuRead" : "gpuWrite";
+    // the launches before it finish first: their results are what gpuRead reads, and what gpuWrite replaces
+    gpuWait();
     gpuArrayCheck(array, what);
     if (!host)
     {
@@ -1107,6 +1189,7 @@ TSLANG_GPU_EXPORT void __tslang_gpu_array_write(GpuArray *array, TsArray *host, 
 
 TSLANG_GPU_EXPORT void __tslang_gpu_array_free(GpuArray *array)
 {
+    gpuWait();
     gpuArrayCheck(array, "gpuFree");
     GpuDriver *driver = array->driver;
     if (array->data)
@@ -1130,18 +1213,48 @@ TSLANG_GPU_EXPORT void __tslang_gpu_run(const TsGpuImage *images, int32_t imageC
     if (driver->makeCurrent)
         GPU(driver, driver->makeCurrent(), "making the GPU current");
 
-    void *fn;
-    GPU(driver, driver->getFunction(&fn, module, kernelName), "finding the kernel");
+    // the kernel, found once per (module, entry): the entry's name is the program's constant, so its address is
+    // the key
+    static struct
+    {
+        void *module;
+        const char *name;
+        void *fn;
+    } found[64];
+    static int foundCount;
+    void *fn = NULL;
+    for (int i = 0; i < foundCount && !fn; i++)
+        if (found[i].module == module && found[i].name == kernelName)
+            fn = found[i].fn;
+    if (!fn)
+    {
+        GPU(driver, driver->getFunction(&fn, module, kernelName), "finding the kernel");
+        if (foundCount < 64)
+        {
+            found[foundCount].module = module;
+            found[foundCount].name = kernelName;
+            found[foundCount++].fn = fn;
+        }
+    }
     double chosen = profile ? gpuNow() : 0;
 
     // kernel params: n, then one per argument (a device header pointer for an array)
-    int64_t *slots = (int64_t *)calloc((size_t)argc + 1, sizeof(int64_t));
-    void **params = (void **)calloc((size_t)argc + 1, sizeof(void *));
-    GpuPtr *data = (GpuPtr *)calloc((size_t)argc + 1, sizeof(GpuPtr));
-    GpuPtr *headers = (GpuPtr *)calloc((size_t)argc + 1, sizeof(GpuPtr));
-    size_t *sizes = (size_t *)calloc((size_t)argc + 1, sizeof(size_t));
+    // (on the stack for up to 15 arguments: a launch is a few microseconds, and these were a good part of it)
+    enum { GPU_STACK_ARGS = 16 };
+    int64_t slotsStack[GPU_STACK_ARGS] = {0};
+    void *paramsStack[GPU_STACK_ARGS] = {0};
+    GpuPtr dataStack[GPU_STACK_ARGS] = {0};
+    GpuPtr headersStack[GPU_STACK_ARGS] = {0};
+    size_t sizesStack[GPU_STACK_ARGS] = {0};
+    char residentStack[GPU_STACK_ARGS] = {0};
+    int onHeap = argc + 1 > GPU_STACK_ARGS;
+    int64_t *slots = onHeap ? (int64_t *)calloc((size_t)argc + 1, sizeof(int64_t)) : slotsStack;
+    void **params = onHeap ? (void **)calloc((size_t)argc + 1, sizeof(void *)) : paramsStack;
+    GpuPtr *data = onHeap ? (GpuPtr *)calloc((size_t)argc + 1, sizeof(GpuPtr)) : dataStack;
+    GpuPtr *headers = onHeap ? (GpuPtr *)calloc((size_t)argc + 1, sizeof(GpuPtr)) : headersStack;
+    size_t *sizes = onHeap ? (size_t *)calloc((size_t)argc + 1, sizeof(size_t)) : sizesStack;
     // in a batch, the GPU's copies the batch keeps (not freed here)
-    char *resident = (char *)calloc((size_t)argc + 1, 1);
+    char *resident = onHeap ? (char *)calloc((size_t)argc + 1, 1) : residentStack;
     size_t bytesIn = 0;
     size_t bytesOut = 0;
 
@@ -1200,7 +1313,21 @@ TSLANG_GPU_EXPORT void __tslang_gpu_run(const TsGpuImage *images, int32_t imageC
     unsigned block = 256;
     unsigned grid = (unsigned)((n + block - 1) / block);
     GPU(driver, driver->launch(fn, grid, block, argc + 1, params, sizes), "launching the kernel");
-    GPU(driver, driver->synchronize(), "running the kernel");
+    // arrays copied for this launch alone (to copy back, or to free) wait for the kernel; a launch whose arrays all
+    // stay on the GPU returns while it runs (gpuWait above)
+    int copied = 0;
+    for (int k = 0; k < argc; k++)
+        copied |= kinds[k] > 0 && !resident[k];
+    if (copied || gpuSyncEachLaunch())
+    {
+        GPU(driver, driver->synchronize(), "running the kernel");
+        if (gpuPending == driver)
+            gpuPending = NULL;
+    }
+    else
+    {
+        gpuLaunched(driver);
+    }
     double ran = profile ? gpuNow() : 0;
 
     for (int k = 0; k < argc; k++)
@@ -1230,10 +1357,13 @@ TSLANG_GPU_EXPORT void __tslang_gpu_run(const TsGpuImage *images, int32_t imageC
                 bytesOut / 1e6);
     }
 
-    free(slots);
-    free(params);
-    free(data);
-    free(headers);
-    free(sizes);
-    free(resident);
+    if (onHeap)
+    {
+        free(slots);
+        free(params);
+        free(data);
+        free(headers);
+        free(sizes);
+        free(resident);
+    }
 }

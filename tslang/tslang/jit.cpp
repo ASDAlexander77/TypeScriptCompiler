@@ -107,6 +107,7 @@ extern "C" void __tslang_gpu_run(const void *images, int32_t imageCount, const c
 extern "C" void __tslang_gpu_batch_begin(void *(*alloc)(size_t), void (*release)(void *));
 extern "C" void __tslang_gpu_batch_end(void);
 extern "C" void __tslang_gpu_cpu_only(const char *what);
+extern "C" int __tslang_gpu_finish(void);
 extern "C" void *__tslang_gpu_array_new(const void *images, int32_t imageCount, const void *from, int64_t length,
                                         int32_t elementSize);
 extern "C" void __tslang_gpu_array_read(void *array, void *host, int32_t elementSize);
@@ -1454,6 +1455,13 @@ static int runProgram(ProgramSymbolLookup lookup, llvm::ArrayRef<std::string> in
     if (flushProgram)
     {
         flushProgram();
+    }
+
+    // gpuLaunch's launches still running finish, and a kernel's error is reported (GpuRuntime.c): the process
+    // ends below with no exit handlers run
+    if (__tslang_gpu_finish() != 0 && exitCode == 0)
+    {
+        exitCode = 1;
     }
 
     if (!finished)
