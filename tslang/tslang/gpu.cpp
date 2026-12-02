@@ -3873,10 +3873,70 @@ static void lowerTypedArrayViews(llvm::Module &module)
     }
 }
 
+// gpuLocal<T>(n) (MLIRGenImpl's mlirGenGpuBlockBuiltin), a call of `__tslang_gpu_local|<element size>|<n>`: an
+// array of the thread's own, on its stack, in a kernel and on the CPU alike. Its elements and its header are the
+// calling function's (allocas in its entry block), zeroed each time the call is reached, as a new array would be;
+// it lives as long as that call of the function does.
+static void lowerLocalArrays(llvm::Module &module)
+{
+    auto &context = module.getContext();
+    auto i64 = llvm::Type::getInt64Ty(context);
+    auto ptr = llvm::PointerType::get(context, 0);
+    auto headerType = llvm::StructType::get(context, {ptr, i64, i64});
+    for (auto &function : llvm::make_early_inc_range(module))
+    {
+        llvm::SmallVector<llvm::StringRef, 3> parts;
+        function.getName().split(parts, '|');
+        unsigned elementSize = 0;
+        uint64_t count = 0;
+        if (!function.isDeclaration() || parts.size() != 3 || parts[0] != "__tslang_gpu_local" ||
+            parts[1].getAsInteger(10, elementSize) || parts[2].getAsInteger(10, count))
+        {
+            continue;
+        }
+
+        auto storageType = llvm::ArrayType::get(llvm::IntegerType::get(context, elementSize * 8), count);
+        auto bytes = module.getDataLayout().getTypeAllocSize(storageType);
+        for (auto user : llvm::make_early_inc_range(function.users()))
+        {
+            auto call = llvm::dyn_cast<llvm::CallBase>(user);
+            if (!call || call->getCalledOperand() != &function)
+            {
+                continue;
+            }
+
+            if (auto invoke = llvm::dyn_cast<llvm::InvokeInst>(call))
+            {
+                call = llvm::changeToCall(invoke);
+            }
+
+            auto caller = call->getFunction();
+            llvm::IRBuilder<> entry(&*caller->getEntryBlock().getFirstInsertionPt());
+            auto storage = entry.CreateAlloca(storageType, nullptr, ".gpu.local");
+            storage->setAlignment(llvm::Align(8));
+            auto header = entry.CreateAlloca(headerType, nullptr, ".gpu.local.header");
+
+            llvm::IRBuilder<> builder(call);
+            builder.CreateMemSet(storage, builder.getInt8(0), bytes, llvm::Align(8));
+            builder.CreateStore(storage, builder.CreateStructGEP(headerType, header, 0));
+            builder.CreateStore(llvm::ConstantInt::get(i64, count), builder.CreateStructGEP(headerType, header, 1));
+            builder.CreateStore(llvm::ConstantInt::get(i64, count), builder.CreateStructGEP(headerType, header, 2));
+            call->replaceAllUsesWith(header);
+            call->eraseFromParent();
+        }
+
+        if (function.use_empty())
+        {
+            function.eraseFromParent();
+        }
+    }
+}
+
 llvm::Error outlineGpuKernels(llvm::Module &module, const std::vector<std::string> &gpuArchs)
 {
     passCollectorToBatches(module);
     lowerTypedArrayViews(module);
+    lowerLocalArrays(module);
 
     std::vector<LaunchStub> stubs;
     for (auto &function : module)

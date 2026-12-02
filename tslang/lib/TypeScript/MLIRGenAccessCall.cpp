@@ -2331,6 +2331,11 @@ namespace mlirgen
             return mlirGenGpuBatch(location, operands, genContext);
         }
 
+        if (functionName == "gpuSync" || functionName == "gpuTime")
+        {
+            return mlirGenGpuSync(location, functionName, operands, genContext);
+        }
+
         if (functionName == "gpuArray" || functionName == "gpuRead" || functionName == "gpuWrite" ||
             functionName == "gpuFree")
         {
@@ -2338,7 +2343,7 @@ namespace mlirgen
         }
 
         if (functionName == "gpuThreadIndex" || functionName == "gpuBlockIndex" || functionName == "gpuBlockSize" ||
-            functionName == "gpuBarrier" || functionName == "gpuShared")
+            functionName == "gpuBarrier" || functionName == "gpuShared" || functionName == "gpuLocal")
         {
             return mlirGenGpuBlockBuiltin(location, functionName, typeArguments, operands, genContext);
         }
@@ -2602,10 +2607,11 @@ namespace mlirgen
             // a class object, or an array of them: GpuRuntime.c's GPU_OBJECT and GPU_OBJECTS, each object copied to
             // the GPU once and its fields back after the kernel (`(kind & 0xffff)` bytes of them, its vtable's
             // pointer the first)
-            auto objectType = dyn_cast<mlir_ts::ClassType>(type);
+            // (`p: Particle | null` and `(Particle | null)[]` too: null stays null)
+            auto objectType = gpuFieldClass(type);
             auto arrayType = dyn_cast<mlir_ts::ArrayType>(type);
             if (!objectType && arrayType)
-                objectType = dyn_cast<mlir_ts::ClassType>(arrayType.getElementType());
+                objectType = gpuFieldClass(arrayType.getElementType());
             if (objectType)
             {
                 auto size = gpuObjectSize(objectType);
@@ -2689,6 +2695,64 @@ namespace mlirgen
         }
 
         return mlir::success();
+    }
+
+    // gpuSync(): waits for the kernels still running (a launch whose arrays stay on the GPU returns while its kernel
+    // runs), and stops the program on a fault one had, as the next copy back would. gpuTime(fn): the milliseconds fn
+    // takes, the GPU's work it starts included: what ran before is waited for first, and fn's kernels at its end.
+    ValueOrLogicalResult MLIRGenImpl::mlirGenGpuSync(mlir::Location location, StringRef functionName,
+                                                     SmallVector<mlir::Value, 4> &operands,
+                                                     const GenContext &genContext)
+    {
+        auto runtimeFunction = [&](StringRef name, mlir::Type result) {
+            auto funcOp = theModule.lookupSymbol<mlir_ts::FuncOp>(name);
+            if (!funcOp)
+            {
+                SmallVector<mlir::Type> results;
+                if (result)
+                    results.push_back(result);
+                auto funcType = mlir_ts::FunctionType::get(builder.getContext(), {}, results, false);
+                mlir::OpBuilder::InsertionGuard guard(builder);
+                builder.setInsertionPointToStart(theModule.getBody());
+                funcOp = mlir_ts::FuncOp::create(stripMetadata(location), name, funcType);
+                funcOp.setPrivate();
+                pushFunction(funcOp);
+            }
+
+            return funcOp;
+        };
+
+        auto sync = runtimeFunction("__tslang_gpu_sync", mlir::Type());
+        if (functionName == "gpuSync")
+        {
+            if (!operands.empty())
+            {
+                emitError(location, "gpuSync() takes no arguments");
+                return mlir::failure();
+            }
+
+            builder.create<mlir_ts::CallOp>(location, sync, mlir::ValueRange{});
+            return mlir::success();
+        }
+
+        if (operands.size() != 1)
+        {
+            emitError(location, "gpuTime(fn) takes the function to time: gpuTime(() => gpuLaunch(k, n, a))");
+            return mlir::failure();
+        }
+
+        auto numberType = getNumberType();
+        auto clock = runtimeFunction("__tslang_gpu_clock", numberType);
+        builder.create<mlir_ts::CallOp>(location, sync, mlir::ValueRange{});
+        auto start = builder.create<mlir_ts::CallOp>(location, clock, mlir::ValueRange{});
+        SmallVector<mlir::Value, 4> noOperands;
+        auto result = mlirGenCall(location, operands[0], noOperands, genContext);
+        EXIT_IF_FAILED(result)
+        builder.create<mlir_ts::CallOp>(location, sync, mlir::ValueRange{});
+        auto end = builder.create<mlir_ts::CallOp>(location, clock, mlir::ValueRange{});
+        return V(builder.create<mlir_ts::ArithmeticBinaryOp>(
+            location, numberType, builder.getI32IntegerAttr((int)SyntaxKind::MinusToken), end.getResult(0),
+            start.getResult(0)));
     }
 
     // `gpuBatch(fn)`: runs fn, and the arrays its gpuLaunch calls hand the GPU stay there until it returns (the
@@ -3228,15 +3292,19 @@ namespace mlirgen
             return funcOp;
         };
 
-        if (functionName == "gpuShared")
+        // gpuLocal<T>(n): an array of n of the thread's own, on its stack (in a kernel, and as well on the CPU), its
+        // stub `__tslang_gpu_local|<element size>|<n>` (tslang/gpu.cpp's lowerLocalArrays)
+        auto local = functionName == "gpuLocal";
+        if (functionName == "gpuShared" || local)
         {
             if (compileOptions.tracksOwnership())
             {
-                emitError(location, "gpuShared is supported under the default memory model (-mm=gc) only");
+                emitError(location) << functionName << " is supported under the default memory model (-mm=gc) only";
                 return mlir::failure();
             }
 
-            const char *usage = "gpuShared<T>(n) takes the element type and a constant count: gpuShared<number>(256)";
+            const char *usage = local ? "gpuLocal<T>(n) takes the element type and a constant count: gpuLocal<number>(16)"
+                                      : "gpuShared<T>(n) takes the element type and a constant count: gpuShared<number>(256)";
             if (typeArguments.size() != 1 || operands.size() != 1)
             {
                 emitError(location, usage);
@@ -3258,8 +3326,8 @@ namespace mlirgen
                 elementSize = integerType.getWidth() / 8;
             if (elementSize != 2 && elementSize != 4 && elementSize != 8)
             {
-                emitError(location, "gpuShared's elements are numbers (number, float, int, ...), not '")
-                    << to_print(elementType) << "'";
+                emitError(location) << functionName << "'s elements are numbers (number, float, int, ...), not '"
+                                     << to_print(elementType) << "'";
                 return mlir::failure();
             }
 
@@ -3275,11 +3343,22 @@ namespace mlirgen
             else if (auto floatAttr = dyn_cast_or_null<mlir::FloatAttr>(countAttr);
                      floatAttr && floatAttr.getValueAsDouble() == (double)(int64_t)floatAttr.getValueAsDouble())
                 count = (int64_t)floatAttr.getValueAsDouble();
-            // 48 KB: a block's shared memory on NVIDIA's GPUs (without asking for more), and within AMD's and Intel's
-            if (!count || *count <= 0 || *count * elementSize > 48 * 1024)
+            // 48 KB: a block's shared memory on NVIDIA's GPUs (without asking for more), and within AMD's and Intel's;
+            // a thread's own, 16 KB (its stack: more spills a GPU's threads to slow memory, or runs out)
+            auto most = local ? 16 * 1024 : 48 * 1024;
+            if (!count || *count <= 0 || *count * elementSize > most)
             {
-                emitError(location, usage) << ", of 48 KB at most";
+                emitError(location, usage) << ", of " << most / 1024 << " KB at most";
                 return mlir::failure();
+            }
+
+            if (local)
+            {
+                auto name =
+                    (llvm::Twine("__tslang_gpu_local|") + llvm::Twine(elementSize) + "|" + llvm::Twine(*count)).str();
+                auto callOp = builder.create<mlir_ts::CallOp>(
+                    location, stub(name, mlir_ts::ArrayType::get(elementType)), mlir::ValueRange{});
+                return V(callOp.getResult(0));
             }
 
             std::string place;

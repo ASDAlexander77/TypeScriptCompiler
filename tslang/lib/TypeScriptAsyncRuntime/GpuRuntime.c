@@ -1141,6 +1141,24 @@ static void gpuWaitAtExit(void)
     }
 }
 
+// gpuSync(): the kernels still running finish, and a fault one had stops the program (MLIRGenImpl's mlirGenGpuSync)
+TSLANG_GPU_EXPORT void __tslang_gpu_sync(void)
+{
+    if (__tslang_gpu_finish() != 0)
+    {
+        fflush(NULL);
+        exit(1);
+    }
+}
+
+static double gpuNow(void);
+
+// gpuTime(fn)'s clock: milliseconds, steady
+TSLANG_GPU_EXPORT double __tslang_gpu_clock(void)
+{
+    return gpuNow();
+}
+
 static void gpuLaunched(GpuDriver *driver, const char *entry)
 {
     static int atExit;

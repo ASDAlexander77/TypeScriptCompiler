@@ -44,7 +44,9 @@ across launches, and a `GpuArray` lives there for as long as the program keeps i
   object twice, and another argument naming it again, give the kernel one object, as the CPU has), points the
   array's elements at the copies, and after the kernel copies the fields back into the same objects: no new
   objects are made, and the program's other references to them see what the kernel wrote.
-  Inside `gpuBatch` they stay on the GPU between launches, as arrays do (below).
+  Inside `gpuBatch` they stay on the GPU between launches, as arrays do (below). An object that may be null
+  (`p: Particle | null`, `ps: (Particle | null)[]`) is taken as well: a null stays null, and the kernel checks it
+  as on the CPU (`p ? p.x : 0`).
   - Their fields are numbers, integers, floats, booleans, and tuples and object types of them, as above, and other
     class objects whose fields are such (`next: Node`, `next: Node | null`). A string or an array is a pointer into
     the CPU's memory: `a class object given to a @kernel has fields of numbers, booleans, or tuples and object
@@ -364,6 +366,27 @@ gpuLaunch(matmul, [p, m], a, b, c, m, k, p);
 - `tslang/test/gpu/gpu_blocks.ts` checks a block sum in blocks of 128, a 70 x 90 tiled matrix product (not a
   multiple of 16), a 4 x 4 x 4 block, and blocks of 64 and 512 sharing a function, against the CPU.
 
+### A thread's own array: `gpuLocal`
+
+`gpuLocal<T>(n)` is an array of `n` numbers of the thread's own, on its stack: no other thread sees it, and it
+costs no allocation. Its elements start at 0 each time the call is reached,
+and it lasts as long as that call of its function. `n` is a constant, of 16 KB at most (a GPU thread's stack is
+small: more spills to slow memory or runs out). It works on the CPU as well, so a kernel that uses it can be
+called there too, and is not limited to a block.
+
+```ts
+@kernel
+function median(i: int, values: number[], out: number[]) {
+    const own = gpuLocal<number>(8);
+    for (let j = 0; j < 8; j++) {
+        // insertion sort of the thread's 8 numbers into own
+    }
+    out[i] = (own[3] + own[4]) / 2;
+}
+```
+
+`tslang/test/gpu/gpu_small.ts` checks it against the same calls on the CPU.
+
 ## Threads that run together: warps
 
 The GPU runs a block's threads in warps, groups whose lanes run each step together and can read each other's
@@ -632,7 +655,15 @@ their results are needed:
 - `gpuReduce` (it returns the sum);
 - `gpuRead`, `gpuWrite` and `gpuFree`;
 - the end of a `gpuBatch`;
+- `gpuSync()`, which waits for the kernels still running, and stops the program on a fault one of them had;
 - the end of the program.
+
+`gpuTime(fn)` gives the milliseconds `fn` takes, the GPU's work it starts included: it waits for what ran before
+it, runs `fn`, and waits for `fn`'s kernels, so the time is theirs and not only their launches':
+
+```ts
+const ms = gpuTime(() => gpuBatch(() => { for (let s = 0; s < 100; s++) gpuLaunch(step, n, bodies); }));
+```
 
 On the RTX 5080 a launch that does not wait costs about 7.5 µs, against 14 µs for one that does, whatever the
 kernel's size: for small kernels, launches are what the time goes on. On Intel's integrated GPU of a Core Ultra 9
@@ -681,4 +712,4 @@ errors (`tslang/test/gpu`). Running ones, which need a GPU: `tslang/test/gpu/gpu
 `gpu_saxpy_table.ts`, `gpu_add_ints.ts`, `gpu_math.ts`, `gpu_copy_back.ts`, `gpu_batch.ts`, `gpu_float.ts`,
 `gpu_atomics.ts`, `gpu_reduce.ts`, `gpu_batch_temporaries.ts`, `gpu_math_library.ts`, `gpu_shared.ts`, `gpu_grid.ts`, `gpu_call.ts`, `gpu_min_max.ts`, `gpu_array.ts`, `gpu_array_collect.ts`, `gpu_async.ts`, `gpu_barrier_guard.ts`, `gpu_blocks.ts`, `gpu_typed_arrays.ts`, `gpu_warp.ts`, `gpu_scan.ts`, `gpu_structs.ts`, `gpu_batch_views.ts`,
 `gpu_clamped_half.ts`, `gpu_classes.ts`, `gpu_print.ts`, `gpu_virtual.ts`,
-`gpu_batch_objects.ts`, `gpu_links.ts`.
+`gpu_batch_objects.ts`, `gpu_links.ts`, `gpu_small.ts`.

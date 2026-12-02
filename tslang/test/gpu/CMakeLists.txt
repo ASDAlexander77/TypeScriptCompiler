@@ -636,6 +636,34 @@ if (gpu_any_backend)
         set_tests_properties(test-gpu-compile-class-links PROPERTIES ENVIRONMENT "${gpu_links_environment}")
     endif()
 
+    # gpuLocal<T>(n): the thread's own array, allocas of the function (on the CPU too); a class object that may be
+    # null as an argument (0x200000, an object of 16 bytes); Intel's SPIR-V valid; and its size limit
+    add_test(NAME test-gpu-compile-local
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/local.ts" -o -)
+    set_tests_properties(test-gpu-compile-local PROPERTIES
+                         PASS_REGULAR_EXPRESSION "@\\.gpu\\.kinds = private constant \\[2 x i32\\] \\[i32 2097168, i32 8\\].*%\\.gpu\\.local = alloca \\[8 x i64\\]"
+                         FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}|LLVM ERROR"
+                         TIMEOUT 120)
+    set(gpu_local_environment "")
+    if (TSLANG_GPU_LLD AND gpu_lld_result EQUAL 0)
+        list(APPEND gpu_local_environment "TSLANG_LLD=${TSLANG_GPU_LLD}")
+    endif()
+    if (TSLANG_SPIRV_VAL)
+        list(APPEND gpu_local_environment "TSLANG_GPU_DUMP=${CMAKE_CURRENT_BINARY_DIR}/local")
+        set_tests_properties(test-gpu-compile-local PROPERTIES FIXTURES_SETUP gpu-intel-local)
+        add_test(NAME test-gpu-spirv-val-local
+                 COMMAND "${TSLANG_SPIRV_VAL}" --target-env opencl2.2 "${CMAKE_CURRENT_BINARY_DIR}/local.intel")
+        set_tests_properties(test-gpu-spirv-val-local PROPERTIES FIXTURES_REQUIRED gpu-intel-local TIMEOUT 60)
+    endif()
+    if (gpu_local_environment)
+        set_tests_properties(test-gpu-compile-local PROPERTIES ENVIRONMENT "${gpu_local_environment}")
+    endif()
+    add_test(NAME test-gpu-error-local-size
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/local_size.ts" -o -)
+    set_tests_properties(test-gpu-error-local-size PROPERTIES
+                         PASS_REGULAR_EXPRESSION "gpuLocal<T>\\(n\\) takes the element type and a constant count: gpuLocal<number>\\(16\\), of 16 KB at most"
+                         FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed" TIMEOUT 120)
+
     # a store into the array would not come back; a string field is the CPU's pointer
     add_test(NAME test-gpu-error-class-store
              COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/class_store.ts" -o -)
