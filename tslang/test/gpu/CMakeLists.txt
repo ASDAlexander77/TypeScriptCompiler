@@ -326,6 +326,46 @@ if (gpu_any_backend)
                          PASS_REGULAR_EXPRESSION "a @kernel launched on a grid of 2 takes its x and y \\(ints\\) first"
                          FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed" TIMEOUT 120)
 
+    # GpuArray: made, given to every kind of launch, read, written and freed, each a call of the runtime's; Intel's
+    # SPIR-V of the kernels is valid; and its errors
+    add_test(NAME test-gpu-compile-array
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/array.ts" -o -)
+    set_tests_properties(test-gpu-compile-array PROPERTIES
+                         PASS_REGULAR_EXPRESSION "call ptr @__tslang_gpu_array_new\\(ptr @\\.gpu\\.images.*call void @__tslang_gpu_array_free"
+                         FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}|LLVM ERROR|__tslang_gpu_array_from"
+                         TIMEOUT 120)
+    set(gpu_array_environment "")
+    if (TSLANG_GPU_LLD AND gpu_lld_result EQUAL 0)
+        list(APPEND gpu_array_environment "TSLANG_LLD=${TSLANG_GPU_LLD}")
+    endif()
+    if (TSLANG_SPIRV_VAL)
+        list(APPEND gpu_array_environment "TSLANG_GPU_DUMP=${CMAKE_CURRENT_BINARY_DIR}/array")
+        set_tests_properties(test-gpu-compile-array PROPERTIES FIXTURES_SETUP gpu-intel-array)
+        add_test(NAME test-gpu-spirv-val-array
+                 COMMAND "${TSLANG_SPIRV_VAL}" --target-env opencl2.2 "${CMAKE_CURRENT_BINARY_DIR}/array.intel")
+        set_tests_properties(test-gpu-spirv-val-array PROPERTIES FIXTURES_REQUIRED gpu-intel-array TIMEOUT 60)
+    endif()
+    if (gpu_array_environment)
+        set_tests_properties(test-gpu-compile-array PROPERTIES ENVIRONMENT "${gpu_array_environment}")
+    endif()
+    foreach(gpu_array_error
+            "array_index|access expression is not applicable to GpuArray<number>"
+            "array_element|'k' takes 'number\\[\\]' where a 'GpuArray<f32>' is given"
+            "array_cpu_call|a 'GpuArray<number>' lives on the GPU and can't be given for 'number\\[\\]'"
+            "array_no_launch|gpuArray makes an array on the GPU the program's kernels run on, and this program launches none"
+            "array_in_kernel|gpuArray is for the CPU's code")
+        string(FIND "${gpu_array_error}" "|" gpu_array_sep)
+        string(SUBSTRING "${gpu_array_error}" 0 ${gpu_array_sep} gpu_array_name)
+        math(EXPR gpu_array_sep "${gpu_array_sep} + 1")
+        string(SUBSTRING "${gpu_array_error}" ${gpu_array_sep} -1 gpu_array_message)
+        string(REPLACE "_" "-" gpu_array_test "${gpu_array_name}")
+        add_test(NAME test-gpu-error-${gpu_array_test}
+                 COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/${gpu_array_name}.ts" -o -)
+        set_tests_properties(test-gpu-error-${gpu_array_test} PROPERTIES
+                             PASS_REGULAR_EXPRESSION "${gpu_array_message}"
+                             FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed" TIMEOUT 120)
+    endforeach()
+
     add_test(NAME test-gpu-error-shared-reduce
              COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/shared_reduce.ts" -o -)
     set_tests_properties(test-gpu-error-shared-reduce PROPERTIES

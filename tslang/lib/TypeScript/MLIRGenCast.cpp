@@ -1430,6 +1430,23 @@ namespace mlirgen
         LLVM_DEBUG(llvm::dbgs() << "\n!! cast " << valueType << "\n -> " << type
                                 << "\n";);
 
+        // a GpuArray (docs/gpu.md) is the GPU's: it is no array of the CPU's, nor anything else but a GpuArray of
+        // its own elements (an optional of one, or a union with one, keeps it as it is)
+        if (isa<mlir_ts::GpuArrayType>(valueType) && !isa<mlir_ts::OptionalType>(type) && !isa<mlir_ts::UnionType>(type))
+        {
+            emitError(location) << "a '" << to_print(valueType) << "' lives on the GPU and can't be given for '"
+                                << to_print(type) << "': gpuLaunch a kernel with it, or gpuRead it into an array";
+            return mlir::failure();
+        }
+
+        if (isa<mlir_ts::GpuArrayType>(type) &&
+            !isa<mlir_ts::NullType, mlir_ts::UndefinedType, mlir_ts::OptionalType, mlir_ts::UnionType>(valueType))
+        {
+            emitError(location) << "a '" << to_print(valueType) << "' can't be given for '" << to_print(type)
+                                << "': gpuArray(...) makes one";
+            return mlir::failure();
+        }
+
         // a constructor type (`new (...args: any[]) => A`) has no run-time value: a class given to one was a
         // bare class reference with nothing to lower to ("failed to legalize operation 'ts.ClassRef'")
         if (isa<mlir_ts::ConstructFunctionType>(type))

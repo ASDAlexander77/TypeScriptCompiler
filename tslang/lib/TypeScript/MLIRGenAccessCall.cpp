@@ -2287,6 +2287,12 @@ namespace mlirgen
             return mlirGenGpuBatch(location, operands, genContext);
         }
 
+        if (functionName == "gpuArray" || functionName == "gpuRead" || functionName == "gpuWrite" ||
+            functionName == "gpuFree")
+        {
+            return mlirGenGpuArray(location, functionName, typeArguments, operands, genContext);
+        }
+
         if (functionName == "gpuThreadIndex" || functionName == "gpuBlockIndex" || functionName == "gpuBlockSize" ||
             functionName == "gpuBarrier" || functionName == "gpuShared")
         {
@@ -2446,8 +2452,40 @@ namespace mlirgen
             callOperands.push_back(V(count));
         }
 
+        // the stub takes what is given: a GpuArray<T> where the kernel has a T[]
+        SmallVector<mlir::Type> stubInputs{kernelType};
+        stubInputs.append(inputs.begin(), inputs.begin() + dimensions);
         for (auto [index, type] : llvm::enumerate(inputs.drop_front(dimensions)))
         {
+            auto operand = operands[index + 1 + dimensions];
+            // `GpuArray<T> | undefined` (a global set later): the runtime stops at an undefined one
+            if (auto optionalType = dyn_cast<mlir_ts::OptionalType>(operand.getType());
+                optionalType && isa<mlir_ts::GpuArrayType>(optionalType.getElementType()))
+            {
+                auto unwrapped = cast(location, optionalType.getElementType(), operand, genContext);
+                EXIT_IF_FAILED_OR_NO_VALUE(unwrapped)
+                operand = V(unwrapped);
+            }
+
+            if (auto gpuArrayType = dyn_cast<mlir_ts::GpuArrayType>(operand.getType()))
+            {
+                auto arrayType = dyn_cast<mlir_ts::ArrayType>(type);
+                if (!arrayType || arrayType.getElementType() != gpuArrayType.getElementType())
+                {
+                    emitError(location, "'") << kernelName << "' takes '" << to_print(type) << "' where a '"
+                                             << to_print(gpuArrayType) << "' is given";
+                    return mlir::failure();
+                }
+
+                // GpuRuntime.c's GPU_ARRAY_DEVICE: the GPU's own array, neither copied in nor back
+                if (!kinds.empty())
+                    kinds += ",";
+                kinds += std::to_string(byteSize(arrayType.getElementType()) | 0x40000);
+                callOperands.push_back(operand);
+                stubInputs.push_back(gpuArrayType);
+                continue;
+            }
+
             int kind;
             if (auto arrayType = dyn_cast<mlir_ts::ArrayType>(type))
             {
@@ -2473,9 +2511,10 @@ namespace mlirgen
                 kinds += ",";
             kinds += std::to_string(kind);
 
-            auto arg = cast(location, type, operands[index + 1 + dimensions], genContext);
+            auto arg = cast(location, type, operand, genContext);
             EXIT_IF_FAILED_OR_NO_VALUE(arg)
             callOperands.push_back(V(arg));
+            stubInputs.push_back(type);
         }
 
         auto stubPrefix = reduce ? std::string("__tslang_gpu_reduce|")
@@ -2485,8 +2524,6 @@ namespace mlirgen
         auto stubOp = theModule.lookupSymbol<mlir_ts::FuncOp>(stubName);
         if (!stubOp)
         {
-            SmallVector<mlir::Type> stubInputs{kernelType};
-            stubInputs.append(inputs.begin(), inputs.end());
             SmallVector<mlir::Type> stubResults;
             if (resultType)
             {
@@ -2595,6 +2632,228 @@ namespace mlirgen
         builder.create<mlir_ts::ResultOp>(location);
 
         builder.setInsertionPointAfter(tryOp);
+        return mlir::success();
+    }
+
+    // Arrays that live on the GPU (docs/gpu.md), for as long as the program keeps them:
+    //   gpuArray(a)       a GpuArray<T> holding a copy of a (a T[]), made on the GPU the program's kernels run on
+    //   gpuArray<T>(n)    one of n zeros (T is number when not given)
+    //   gpuRead(d, a)     the GPU's elements copied into a (of the same length)
+    //   gpuWrite(d, a)    a's elements copied to the GPU
+    //   gpuFree(d)        the GPU's memory given back; d is not to be used after
+    // gpuLaunch takes a GpuArray<T> where the kernel has a T[] (mlirGenGpuLaunch), with no copy either way. Each is
+    // a call of a declared stub named `__tslang_gpu_array_<what>|<element size>|<element type>` (a stub per element
+    // type, as each takes its own types), which tslang/gpu.cpp makes a call of the runtime's (GpuRuntime.c):
+    // gpuArray's with the table of the program's kernels, which says which GPU.
+    ValueOrLogicalResult MLIRGenImpl::mlirGenGpuArray(mlir::Location location, StringRef functionName,
+                                                      NodeArray<TypeNode> typeArguments,
+                                                      SmallVector<mlir::Value, 4> &operands,
+                                                      const GenContext &genContext)
+    {
+        if (compileOptions.tracksOwnership())
+        {
+            emitError(location) << functionName << " is supported under the default memory model (-mm=gc) only";
+            return mlir::failure();
+        }
+
+        if (genContext.funcOp && genContext.funcOp->hasAttr("tslang.gpu_kernel"))
+        {
+            emitError(location) << functionName << " is for the CPU's code: a kernel is given the GpuArray as an array";
+            return mlir::failure();
+        }
+
+        auto elementSizeOf = [](mlir::Type elementType) {
+            if (isa<mlir_ts::NumberType>(elementType))
+                return 8u;
+            if (auto floatType = dyn_cast<mlir::FloatType>(elementType))
+                return floatType.getWidth() / 8;
+            if (auto integerType = dyn_cast<mlir::IntegerType>(elementType))
+                return integerType.getWidth() / 8;
+            return 0u;
+        };
+
+        auto stub = [&](StringRef what, mlir::Type elementType, ArrayRef<mlir::Type> inputs,
+                        mlir::Type result) -> mlir_ts::FuncOp {
+            std::string typeName;
+            llvm::raw_string_ostream typeStream(typeName);
+            elementType.print(typeStream);
+            auto name = (llvm::Twine("__tslang_gpu_array_") + what + "|" + llvm::Twine(elementSizeOf(elementType)) +
+                         "|" + typeName)
+                            .str();
+            auto funcOp = theModule.lookupSymbol<mlir_ts::FuncOp>(name);
+            if (!funcOp)
+            {
+                SmallVector<mlir::Type> results;
+                if (result)
+                {
+                    results.push_back(result);
+                }
+
+                auto funcType = mlir_ts::FunctionType::get(builder.getContext(), inputs, results, false);
+                mlir::OpBuilder::InsertionGuard guard(builder);
+                builder.setInsertionPointToStart(theModule.getBody());
+                funcOp = mlir_ts::FuncOp::create(stripMetadata(location), name, funcType);
+                funcOp.setPrivate();
+                pushFunction(funcOp);
+            }
+
+            return funcOp;
+        };
+
+        auto elementCheck = [&](mlir::Type elementType) {
+            auto size = elementSizeOf(elementType);
+            if (size != 1 && size != 2 && size != 4 && size != 8)
+            {
+                emitError(location, "a GpuArray's elements are numbers (number, float, int, ...), not '")
+                    << to_print(elementType) << "'";
+                return false;
+            }
+
+            return true;
+        };
+
+        if (functionName == "gpuArray")
+        {
+            const char *usage = "gpuArray(array) copies an array of numbers to the GPU, gpuArray<T>(n) makes n zeros there";
+            if (operands.size() != 1 || typeArguments.size() > 1)
+            {
+                emitError(location, usage);
+                return mlir::failure();
+            }
+
+            auto operand = operands[0];
+            mlir::Type givenElementType;
+            if (auto arrayType = dyn_cast<mlir_ts::ArrayType>(mth.stripLiteralType(operand.getType())))
+                givenElementType = arrayType.getElementType();
+            // an array literal: as `const a = [1, 2]` has it
+            else if (isa<mlir_ts::ConstArrayType>(operand.getType()))
+                if (auto widenedType = dyn_cast<mlir_ts::ArrayType>(mth.wideStorageType(operand.getType())))
+                    givenElementType = widenedType.getElementType();
+            if (givenElementType)
+            {
+                auto elementType = givenElementType;
+                if (!typeArguments.empty())
+                {
+                    auto typeArgument = getType(typeArguments.front(), genContext);
+                    if (!typeArgument)
+                    {
+                        return mlir::failure();
+                    }
+
+                    // gpuArray<float>([1, 2]): the literal's numbers as floats
+                    if (typeArgument != elementType)
+                    {
+                        auto converted = cast(location, mlir_ts::ArrayType::get(typeArgument), operand, genContext);
+                        EXIT_IF_FAILED_OR_NO_VALUE(converted)
+                        operand = V(converted);
+                        elementType = typeArgument;
+                    }
+                }
+
+                if (!elementCheck(elementType))
+                {
+                    return mlir::failure();
+                }
+
+                auto resultType = mlir_ts::GpuArrayType::get(elementType);
+                auto arrayOperandType = mlir_ts::ArrayType::get(elementType);
+                if (operand.getType() != arrayOperandType)
+                {
+                    auto converted = cast(location, arrayOperandType, operand, genContext);
+                    EXIT_IF_FAILED_OR_NO_VALUE(converted)
+                    operand = V(converted);
+                }
+
+                auto callOp = builder.create<mlir_ts::CallOp>(
+                    location, stub("from", elementType, {arrayOperandType}, resultType), mlir::ValueRange{operand});
+                return V(callOp.getResult(0));
+            }
+
+            auto operandType = mth.wideStorageType(mth.stripLiteralType(operand.getType()));
+            if (!(isa<mlir_ts::NumberType>(operandType) || isa<mlir::IntegerType>(operandType)))
+            {
+                emitError(location, usage);
+                return mlir::failure();
+            }
+
+            mlir::Type elementType = getNumberType();
+            if (!typeArguments.empty())
+            {
+                elementType = getType(typeArguments.front(), genContext);
+                if (!elementType)
+                {
+                    return mlir::failure();
+                }
+            }
+
+            if (!elementCheck(elementType))
+            {
+                return mlir::failure();
+            }
+
+            auto i64Type = builder.getIntegerType(64, true);
+            auto count = cast(location, i64Type, operand, genContext);
+            EXIT_IF_FAILED_OR_NO_VALUE(count)
+            auto resultType = mlir_ts::GpuArrayType::get(elementType);
+            auto callOp = builder.create<mlir_ts::CallOp>(location, stub("zeros", elementType, {i64Type}, resultType),
+                                                          mlir::ValueRange{V(count)});
+            return V(callOp.getResult(0));
+        }
+
+        // gpuRead(d, a), gpuWrite(d, a), gpuFree(d)
+        auto isFree = functionName == "gpuFree";
+        auto argumentCount = isFree ? 1u : 2u;
+        if (operands.size() != argumentCount || !typeArguments.empty())
+        {
+            emitError(location) << functionName << (isFree ? "(gpuArray) takes the GpuArray to free"
+                                                           : "(gpuArray, array) takes a GpuArray and an array of its elements");
+            return mlir::failure();
+        }
+
+        if (auto optionalType = dyn_cast<mlir_ts::OptionalType>(operands[0].getType());
+            optionalType && isa<mlir_ts::GpuArrayType>(optionalType.getElementType()))
+        {
+            auto unwrapped = cast(location, optionalType.getElementType(), operands[0], genContext);
+            EXIT_IF_FAILED_OR_NO_VALUE(unwrapped)
+            operands[0] = V(unwrapped);
+        }
+
+        auto gpuArrayType = dyn_cast<mlir_ts::GpuArrayType>(operands[0].getType());
+        if (!gpuArrayType)
+        {
+            emitError(location) << functionName << " takes a GpuArray (made by gpuArray) first, not '"
+                                << to_print(operands[0].getType()) << "'";
+            return mlir::failure();
+        }
+
+        auto elementType = gpuArrayType.getElementType();
+        if (isFree)
+        {
+            builder.create<mlir_ts::CallOp>(location, stub("free", elementType, {gpuArrayType}, mlir::Type()),
+                                            mlir::ValueRange{operands[0]});
+            return mlir::success();
+        }
+
+        auto arrayType = mlir_ts::ArrayType::get(elementType);
+        auto operandArrayType = dyn_cast<mlir_ts::ArrayType>(mth.stripLiteralType(operands[1].getType()));
+        if (!operandArrayType || operandArrayType.getElementType() != elementType)
+        {
+            emitError(location) << functionName << " copies between a '" << to_print(gpuArrayType) << "' and a '"
+                                << to_print(arrayType) << "', not a '" << to_print(operands[1].getType()) << "'";
+            return mlir::failure();
+        }
+
+        auto array = operands[1];
+        if (array.getType() != arrayType)
+        {
+            auto converted = cast(location, arrayType, array, genContext);
+            EXIT_IF_FAILED_OR_NO_VALUE(converted)
+            array = V(converted);
+        }
+
+        builder.create<mlir_ts::CallOp>(
+            location, stub(functionName == "gpuRead" ? "read" : "write", elementType, {gpuArrayType, arrayType}, mlir::Type()),
+            mlir::ValueRange{operands[0], array});
         return mlir::success();
     }
 

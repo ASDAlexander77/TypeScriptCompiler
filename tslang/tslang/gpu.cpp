@@ -1912,6 +1912,103 @@ static void passCollectorToBatches(llvm::Module &module)
     }
 }
 
+// gpuArray, gpuRead, gpuWrite and gpuFree (mlirGenGpuArray) call stubs named
+// `__tslang_gpu_array_<what>|<element size>|<element type>`, one per element type; each becomes a call of the
+// runtime's (GpuRuntime.c):
+//   from(array) and zeros(n)  __tslang_gpu_array_new(images, count, array or null, n, element size): the table of
+//                             the program's kernels says which GPU, so a program with none has no GpuArray either
+//   read(d, array)            __tslang_gpu_array_read(d, array, element size), and write the same
+//   free(d)                   __tslang_gpu_array_free(d)
+static llvm::Error lowerGpuArrayStubs(llvm::Module &module, llvm::Constant *images, llvm::Constant *imageCount)
+{
+    auto &context = module.getContext();
+    auto i32 = llvm::Type::getInt32Ty(context);
+    auto i64 = llvm::Type::getInt64Ty(context);
+    auto ptr = llvm::PointerType::getUnqual(context);
+    auto voidType = llvm::Type::getVoidTy(context);
+
+    std::vector<llvm::Function *> arrayStubs;
+    for (auto &function : module)
+    {
+        if (function.isDeclaration() && function.getName().starts_with("__tslang_gpu_array_") &&
+            function.getName().contains('|'))
+        {
+            arrayStubs.push_back(&function);
+        }
+    }
+
+    for (auto stub : arrayStubs)
+    {
+        auto [what, rest] = stub->getName().drop_front(sizeof("__tslang_gpu_array_") - 1).split('|');
+        int32_t elementSize = 0;
+        if (rest.split('|').first.getAsInteger(10, elementSize))
+        {
+            return makeError("bad GpuArray stub " + stub->getName());
+        }
+
+        auto made = what == "from" || what == "zeros";
+        if (made && !images && !stub->use_empty())
+        {
+            return makeError("gpuArray makes an array on the GPU the program's kernels run on, and this program "
+                             "launches none (gpuLaunch or gpuReduce a @kernel)");
+        }
+
+        llvm::FunctionCallee runtime;
+        if (made)
+            runtime = module.getOrInsertFunction("__tslang_gpu_array_new",
+                                                 llvm::FunctionType::get(ptr, {ptr, i32, ptr, i64, i32}, false));
+        else if (what == "read" || what == "write")
+            runtime = module.getOrInsertFunction(("__tslang_gpu_array_" + what).str(),
+                                                 llvm::FunctionType::get(voidType, {ptr, ptr, i32}, false));
+        else if (what == "free")
+            runtime = module.getOrInsertFunction("__tslang_gpu_array_free",
+                                                 llvm::FunctionType::get(voidType, {ptr}, false));
+        else
+            return makeError("bad GpuArray stub " + stub->getName());
+
+        for (auto user : llvm::make_early_inc_range(stub->users()))
+        {
+            auto call = llvm::dyn_cast<llvm::CallBase>(user);
+            if (!call || call->getCalledOperand() != stub)
+            {
+                return makeError("a GpuArray stub is used other than called: " + stub->getName());
+            }
+
+            // inside a try it is an invoke; the runtime throws nothing (it stops the program)
+            if (auto invoke = llvm::dyn_cast<llvm::InvokeInst>(call))
+            {
+                call = llvm::changeToCall(invoke);
+            }
+
+            llvm::IRBuilder<> builder(call);
+            auto size = llvm::ConstantInt::get(i32, elementSize);
+            llvm::SmallVector<llvm::Value *> args;
+            if (what == "from")
+                args = {images, imageCount, call->getArgOperand(0), llvm::ConstantInt::get(i64, 0), size};
+            else if (what == "zeros")
+                args = {images, imageCount, llvm::ConstantPointerNull::get(ptr),
+                        builder.CreateSExtOrTrunc(call->getArgOperand(0), i64), size};
+            else if (what == "free")
+                args = {call->getArgOperand(0)};
+            else
+                args = {call->getArgOperand(0), call->getArgOperand(1), size};
+
+            auto replacement = builder.CreateCall(runtime, args);
+            replacement->setDebugLoc(call->getDebugLoc());
+            if (!call->getType()->isVoidTy())
+            {
+                call->replaceAllUsesWith(replacement);
+            }
+
+            call->eraseFromParent();
+        }
+
+        stub->eraseFromParent();
+    }
+
+    return llvm::Error::success();
+}
+
 llvm::Error outlineGpuKernels(llvm::Module &module, const std::vector<std::string> &gpuArchs)
 {
     passCollectorToBatches(module);
@@ -1988,7 +2085,7 @@ llvm::Error outlineGpuKernels(llvm::Module &module, const std::vector<std::strin
     if (stubs.empty())
     {
         stopBlockBuiltinsOnCpu(module);
-        return llvm::Error::success();
+        return lowerGpuArrayStubs(module, nullptr, nullptr);
     }
 
     // every kernel; those gpuLaunch runs, with how many dimensions; those gpuReduce adds up (a kernel can be both)
@@ -2133,6 +2230,10 @@ llvm::Error outlineGpuKernels(llvm::Module &module, const std::vector<std::strin
     auto imagesGlobal = new llvm::GlobalVariable(module, imagesType, true, llvm::GlobalValue::PrivateLinkage,
                                                  llvm::ConstantArray::get(imagesType, imageConstants), ".gpu.images");
     auto imageCount = llvm::ConstantInt::get(i32, imageConstants.size());
+    if (auto error = lowerGpuArrayStubs(module, imagesGlobal, imageCount))
+    {
+        return error;
+    }
 
     for (auto &stub : stubs)
     {

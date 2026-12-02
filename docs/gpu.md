@@ -22,7 +22,7 @@ The kernel stays an ordinary function too: `add(0, a, b, c)` runs it on the CPU.
 
 It works for executables (`--emit=exe`) and under the JIT (`--emit=jit`), on NVIDIA, AMD and Intel GPUs. No GPU
 SDK is needed to compile or to run: the program loads the GPU's driver itself. `gpuBatch` keeps arrays on the GPU
-across launches (below).
+across launches, and a `GpuArray` lives there for as long as the program keeps it (below).
 
 ## A kernel
 
@@ -332,6 +332,38 @@ without it.
 - A `gpuBatch` inside another one is part of it: the arrays come back when the outermost one ends.
 - With `TSLANG_GPU_PROFILE=1`, the end of a batch prints what it copied back.
 
+## Arrays that live on the GPU: `GpuArray`
+
+`gpuBatch` keeps arrays on the GPU for one function. A `GpuArray<T>` stays there for as long as the program
+keeps it: made once, it is given to any number of launches anywhere in the program, and none of them copies it.
+
+```ts
+const pos = gpuArray(start);          // GpuArray<number>: start copied to the GPU, once
+const vel = gpuArray<number>(n);      // n zeros, made on the GPU
+for (let step = 0; step < 1000; step++) {
+    gpuLaunch(move, n, pos, vel);     // the kernel takes number[]s: no copy in or out
+}
+gpuRead(pos, start);                  // the GPU's elements, copied into start
+gpuFree(pos);
+gpuFree(vel);
+```
+
+- `gpuArray(a)` copies an array of numbers (`number`, `float`, `int`, ...) to the GPU; `gpuArray<T>(n)` makes
+  `n` zeros there (`number`s when no `T` is given).
+- `gpuLaunch`, a grid, `gpuReduce` and an `@gpu` call take a `GpuArray<T>` where the kernel has a `T[]`; a
+  launch can mix them with ordinary arrays, which are copied as before (inside `gpuBatch` too).
+- `gpuRead(d, a)` copies the GPU's elements into `a`, `gpuWrite(d, a)` copies `a`'s to the GPU; `a` is a `T[]`
+  of the same length.
+- `gpuFree(d)` gives the GPU's memory back. A `GpuArray` is not collected: one the program stops using without
+  `gpuFree` holds its memory until the program ends. Using one after `gpuFree` stops the program, saying so.
+- The CPU cannot read a `GpuArray`'s elements (`d[0]` is an error): `gpuRead` them. So the CPU never sees an old
+  copy, which is the one thing to watch for inside `gpuBatch`.
+- `GpuArray<number>` is a type like any other: a variable, a class's field, a parameter, a closure's capture.
+- It is made on the GPU the program's kernels run on (the first launch's choice, made now if no launch came
+  first), so a program that launches no kernel cannot make one. It needs `-mm=gc`, like `gpuLaunch`.
+- With `TSLANG_GPU_PROFILE=1`, `gpuArray`, `gpuRead` and `gpuWrite` print what they copied, and a launch with
+  `GpuArray`s only shows `in 0.0 MB` and `out 0.0 MB`.
+
 ## Numbers on the GPU
 
 `number` is a 64-bit float. Most NVIDIA cards run those at a fraction of their 32-bit speed, and most Intel
@@ -362,7 +394,7 @@ far as their compiled code goes (the AMD code object's kernel table, the SPIR-V 
 been run on its GPU yet. The test suite compiles a kernel for every GPU there is a backend for, and checks the
 errors (`tslang/test/gpu`). Running ones, which need a GPU: `tslang/test/gpu/gpu_add_arrays.ts`,
 `gpu_saxpy_table.ts`, `gpu_add_ints.ts`, `gpu_math.ts`, `gpu_copy_back.ts`, `gpu_batch.ts`, `gpu_float.ts`,
-`gpu_atomics.ts`, `gpu_reduce.ts`, `gpu_batch_temporaries.ts`, `gpu_math_library.ts`, `gpu_shared.ts`, `gpu_grid.ts`, `gpu_call.ts`, `gpu_min_max.ts`.
+`gpu_atomics.ts`, `gpu_reduce.ts`, `gpu_batch_temporaries.ts`, `gpu_math_library.ts`, `gpu_shared.ts`, `gpu_grid.ts`, `gpu_call.ts`, `gpu_min_max.ts`, `gpu_array.ts`.
 
 ## Not yet
 

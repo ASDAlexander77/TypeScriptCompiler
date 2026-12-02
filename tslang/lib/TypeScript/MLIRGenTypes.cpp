@@ -1046,6 +1046,7 @@ namespace mlirgen
             {"BoxedObject", true }, // an object held by reference, see MLIRPrinter::printBoxedObjectTypes
             {"Shared", true }, // a counted handle, own spec 23
             {"WeakRef", true }, // a reference that does not own, own spec 84
+            {"GpuArray", true }, // an array on the GPU, docs/gpu.md
             {"CVarArgs", true }, // a C variadic function type, see getCVarArgsType
             {"Readonly", true },
             {"Partial", true },
@@ -1141,6 +1142,7 @@ namespace mlirgen
             {"BoxedObject", true }, // an object held by reference, see MLIRPrinter::printBoxedObjectTypes
             {"Shared", true }, // a counted handle, own spec 23
             {"WeakRef", true }, // a reference that does not own, own spec 84
+            {"GpuArray", true }, // an array on the GPU, docs/gpu.md
             {"CVarArgs", true }, // a C variadic function type, see getCVarArgsType
             {"ThisType", true },
             {"Promise", true }, // an async function returns its value, see getEmbeddedTypeWithParam
@@ -1296,7 +1298,7 @@ namespace mlirgen
     {
         enum class EmbeddedType
         {
-            None, TypeOf, Reference, BoxedObject, Shared, WeakRef, CVarArgs, FirstTypeArgument, NonNullable, Array, ReadonlyArray, ReturnType,
+            None, TypeOf, Reference, BoxedObject, Shared, WeakRef, GpuArray, CVarArgs, FirstTypeArgument, NonNullable, Array, ReadonlyArray, ReturnType,
             Parameters, ThisParameterType, OmitThisParameter, Uppercase, Lowercase, Capitalize, Uncapitalize
         };
 
@@ -1306,6 +1308,7 @@ namespace mlirgen
             .Case("BoxedObject", EmbeddedType::BoxedObject)
             .Case("Shared", EmbeddedType::Shared)
             .Case("WeakRef", EmbeddedType::WeakRef)
+            .Case("GpuArray", EmbeddedType::GpuArray)
             .Case("CVarArgs", EmbeddedType::CVarArgs)
             .Cases({"Readonly", "Partial", "Required", "ThisType"}, EmbeddedType::FirstTypeArgument)
             // an async function runs to completion and returns its value (an `await` waits for
@@ -1349,6 +1352,8 @@ namespace mlirgen
                 return mlir_ts::SharedType::get(type);
             case EmbeddedType::WeakRef:
                 return mlir_ts::WeakRefType::get(type);
+            case EmbeddedType::GpuArray:
+                return mlir_ts::GpuArrayType::get(type);
             case EmbeddedType::CVarArgs:
                 return getCVarArgsType(type);
             case EmbeddedType::FirstTypeArgument:
@@ -1407,7 +1412,7 @@ namespace mlirgen
     {
         enum class EmbeddedType
         {
-            None, TypeOf, Reference, BoxedObject, Shared, WeakRef, CVarArgs, ThisType, Array
+            None, TypeOf, Reference, BoxedObject, Shared, WeakRef, GpuArray, CVarArgs, ThisType, Array
         };
 
         auto kind = llvm::StringSwitch<EmbeddedType>(name)
@@ -1416,6 +1421,7 @@ namespace mlirgen
             .Case("BoxedObject", EmbeddedType::BoxedObject)
             .Case("Shared", EmbeddedType::Shared)
             .Case("WeakRef", EmbeddedType::WeakRef)
+            .Case("GpuArray", EmbeddedType::GpuArray)
             .Case("CVarArgs", EmbeddedType::CVarArgs)
             .Case("ThisType", EmbeddedType::ThisType)
             // a promise of T is T, see getEmbeddedTypeWithParamBuiltins
@@ -1444,6 +1450,8 @@ namespace mlirgen
                 return type ? mlir_ts::SharedType::get(type) : mlir::Type();
             case EmbeddedType::WeakRef:
                 return type ? mlir_ts::WeakRefType::get(type) : mlir::Type();
+            case EmbeddedType::GpuArray:
+                return type ? mlir_ts::GpuArrayType::get(type) : mlir::Type();
             case EmbeddedType::CVarArgs:
                 return type ? getCVarArgsType(type) : mlir::Type();
             case EmbeddedType::ThisType:
