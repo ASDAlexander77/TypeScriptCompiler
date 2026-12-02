@@ -128,8 +128,8 @@ gpuLaunch(invert, [width, height], image, out, width);
   (across rows when `w` is smaller), and `gpuThreadIndex()`, `gpuBlockIndex()` are those of that flat launch.
   `w * h * d` is at most 2^31 - 1.
 - Arrays are passed as they are (an image is a flat array, row by row): the kernel works out where `(x, y)` is.
-- A kernel on a grid that calls `gpuBarrier()` runs past the grid's end too, as a flat one does: it checks
-  `y < h` (and `x < w`) itself.
+- A kernel on a grid that calls `gpuBarrier()` runs past the grid's end too, as a flat one does, and its array
+  accesses are guarded as a flat one's are (below): the threads past the grid's end write nothing.
 - `gpuReduce` takes a count, not a grid.
 
 ## Threads that work together: blocks, shared memory, barriers
@@ -151,10 +151,10 @@ tile of a matrix product, a stencil.
 ```ts
 // each block adds up its 256 values: sums[block]
 @kernel
-function blockSums(i: int, a: number[], sums: number[], n: int) {
+function blockSums(i: int, a: number[], sums: number[]) {
     const tile = gpuShared<number>(256);
     const t = gpuThreadIndex();
-    tile[t] = i < n ? a[i] : 0;
+    tile[t] = a[i];             // past a's end (the last block's threads past n): 0
     gpuBarrier();
     for (let s = 128; s > 0; s = s >> 1) {
         if (t < s) tile[t] = tile[t] + tile[t + s];
@@ -166,11 +166,25 @@ function blockSums(i: int, a: number[], sums: number[], n: int) {
 
 - A barrier has to be reached by every thread of the block, or the block waits for ever. So a kernel that calls
   `gpuBarrier()` (or a function that does) runs on every thread of every block, the last block's threads past
-  `n` too: it checks `i < n` itself, as above, and pass it `n` to do that. Keep a barrier out of an `if` that
-  only some threads take.
+  `n` too, and its array accesses (its own and those of the functions it calls) are guarded instead, so that it
+  need not check `i < n`:
+  - reading an element past an array's end (or below 0) gives 0;
+  - writing one past the end (an `Atomics` too) does nothing;
+  - a thread past `n` writes nothing to the GPU's arrays (the kernel's arguments, `GpuArray`s), so an array
+    longer than `n` keeps its elements past `n`. Its writes to the block's `gpuShared` arrays are made: its part
+    of a tile is the block's, as `tile[t] = a[i]` above. And it reads as any thread does: an element that is
+    there (`a[i]` of an `a` longer than `n`, a neighbour's) is read, not 0.
+
+  Keep a barrier out of an `if` that only some threads take. The guard is a comparison per array access, in
+  these kernels only.
 - `gpuReduce` does not take such a kernel (its threads do not all reach the barrier); `gpuLaunch` it.
-- Such a kernel is not for the CPU: there is no block there, and calling it stops the program (`gpuShared() is
-  for a kernel gpuLaunch runs on the GPU, and was called on the CPU`). `gpuBlockSize()` is 256 on the CPU too.
+- Such a kernel is not for the CPU: there is no block there. A call of it (or of a function that uses
+  `gpuBarrier`, `gpuShared`, `gpuThreadIndex` or `gpuBlockIndex`) in the program's CPU code is an error: `'main'
+  calls 'blockSums' on the CPU, which uses gpuShared(): that is a GPU block's, and the CPU has no block`. A call
+  through a function value is not seen until it runs, and then stops the program (`gpuShared() is for a kernel
+  gpuLaunch runs on the GPU, and was called on the CPU`). `gpuBlockSize()` is 256 on the CPU too.
+- `tslang/test/gpu/gpu_barrier_guard.ts` launches such kernels on 1000 threads, with arrays longer than that
+  filled with -7 past it: the -7s stay, the sums and the neighbours' reads are right.
 - On the RTX 5080, `tslang/test/gpu/gpu_shared.ts` runs a block sum and a 16 x 16 tiled matrix product many
   times; without the barrier between the halving steps, nearly every block's sum comes out wrong.
 
@@ -429,7 +443,7 @@ far as their compiled code goes (the AMD code object's kernel table, the SPIR-V 
 been run on its GPU yet. The test suite compiles a kernel for every GPU there is a backend for, and checks the
 errors (`tslang/test/gpu`). Running ones, which need a GPU: `tslang/test/gpu/gpu_add_arrays.ts`,
 `gpu_saxpy_table.ts`, `gpu_add_ints.ts`, `gpu_math.ts`, `gpu_copy_back.ts`, `gpu_batch.ts`, `gpu_float.ts`,
-`gpu_atomics.ts`, `gpu_reduce.ts`, `gpu_batch_temporaries.ts`, `gpu_math_library.ts`, `gpu_shared.ts`, `gpu_grid.ts`, `gpu_call.ts`, `gpu_min_max.ts`, `gpu_array.ts`, `gpu_array_collect.ts`, `gpu_async.ts`.
+`gpu_atomics.ts`, `gpu_reduce.ts`, `gpu_batch_temporaries.ts`, `gpu_math_library.ts`, `gpu_shared.ts`, `gpu_grid.ts`, `gpu_call.ts`, `gpu_min_max.ts`, `gpu_array.ts`, `gpu_array_collect.ts`, `gpu_async.ts`, `gpu_barrier_guard.ts`.
 
 ## Not yet
 

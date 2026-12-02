@@ -376,8 +376,13 @@ if (gpu_any_backend)
     set_tests_properties(test-gpu-error-shared-count PROPERTIES
                          PASS_REGULAR_EXPRESSION "gpuShared<T>\\(n\\) takes the element type and a constant count"
                          FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed" TIMEOUT 120)
-    # called on the CPU, where there is no block, such a kernel stops the program, saying why (no GPU needed: it is
-    # never launched)
+    # called on the CPU, where there is no block, such a kernel is an error; called through a function value, it
+    # stops the program, saying why (no GPU needed: it is never launched)
+    add_test(NAME test-gpu-error-shared-cpu-call
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/shared_cpu_call.ts" -o -)
+    set_tests_properties(test-gpu-error-shared-cpu-call PROPERTIES
+                         PASS_REGULAR_EXPRESSION "'main' calls 'k' on the CPU, which uses gpuShared\\(\\): that is a GPU block's"
+                         FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed" TIMEOUT 120)
     add_test(NAME test-gpu-shared-on-cpu
              COMMAND $<TARGET_FILE:tslang> --emit=jit --no-default-lib "${gpu_compile_dir}/shared_on_cpu.ts")
     set_tests_properties(test-gpu-shared-on-cpu PROPERTIES
