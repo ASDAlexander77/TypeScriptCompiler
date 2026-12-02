@@ -92,6 +92,9 @@ typedef struct
     GpuResult (*synchronize)(void);
     const char *(*errorText)(GpuResult result);
     GpuResult (*makeCurrent)(void); // before a launch from this thread (CUDA's context); may be NULL
+    // where a module's global variable is on the GPU, and its bytes; NULL when the driver has no such entry point
+    // (then a kernel's faults are not reported by name: gpuFaultWatch)
+    GpuResult (*getGlobal)(void *module, const char *name, GpuPtr *ptr, size_t *bytes);
 } GpuDriver;
 
 static void gpuFail(GpuDriver *driver, const char *what, GpuResult r)
@@ -160,6 +163,7 @@ static struct
                                 void **, void **);
     GpuResult (*cuCtxSynchronize)(void);
     GpuResult (*cuGetErrorString)(GpuResult, const char **);
+    GpuResult (*cuModuleGetGlobal)(GpuPtr *, size_t *, void *, const char *);
     void *ctx;
 } cu;
 
@@ -194,9 +198,13 @@ static const char *cudaErrorText(GpuResult r)
     return text;
 }
 static GpuResult cudaMakeCurrent(void) { return cu.cuCtxSetCurrent(cu.ctx); }
+static GpuResult cudaGetGlobal(void *module, const char *name, GpuPtr *ptr, size_t *bytes)
+{
+    return cu.cuModuleGetGlobal(ptr, bytes, module, name);
+}
 
 static GpuDriver cudaDriver = {"cuda", 0, "", cudaLoadModule, cudaGetFunction, cudaAlloc, cudaFree, cudaToDevice,
-                               cudaToHost, cudaLaunch, cudaSynchronize, cudaErrorText, cudaMakeCurrent};
+                               cudaToHost, cudaLaunch, cudaSynchronize, cudaErrorText, cudaMakeCurrent, NULL};
 
 static GpuDriver *cudaInit(void)
 {
@@ -217,6 +225,9 @@ static GpuDriver *cudaInit(void)
     GPU_SYM(driver, lib, cu.cuLaunchKernel, "cuLaunchKernel");
     GPU_SYM(driver, lib, cu.cuCtxSynchronize, "cuCtxSynchronize");
     GPU_SYM(driver, lib, cu.cuGetErrorString, "cuGetErrorString");
+    // optional: without it the driver still runs kernels, only not reporting their faults by name
+    if ((*(void **)&cu.cuModuleGetGlobal = gpuSym(lib, "cuModuleGetGlobal_v2")))
+        driver->getGlobal = cudaGetGlobal;
     int dev;
     GpuResult r = cu.cuInit(0);
     if (r != 0)
@@ -247,6 +258,7 @@ static struct
                                        void *, void **, void **);
     GpuResult (*hipDeviceSynchronize)(void);
     const char *(*hipGetErrorString)(GpuResult);
+    GpuResult (*hipModuleGetGlobal)(void **, size_t *, void *, const char *);
 } hip;
 
 static void *hipLoadModule(const void *code, size_t size, char *log, size_t logSize, GpuResult *result)
@@ -286,9 +298,16 @@ static GpuResult hipLaunch(void *fn, const unsigned *grid, const unsigned *block
 static GpuResult hipSynchronize(void) { return hip.hipDeviceSynchronize(); }
 static const char *hipErrorText(GpuResult r) { return hip.hipGetErrorString ? hip.hipGetErrorString(r) : ""; }
 static GpuResult hipMakeCurrent(void) { return hip.hipSetDevice(0); }
+static GpuResult hipGetGlobal(void *module, const char *name, GpuPtr *ptr, size_t *bytes)
+{
+    void *p = NULL;
+    GpuResult r = hip.hipModuleGetGlobal(&p, bytes, module, name);
+    *ptr = (GpuPtr)(uintptr_t)p;
+    return r;
+}
 
 static GpuDriver hipDriver = {"hip", 0, "", hipLoadModule, hipGetFunction, hipAlloc, hipFreeBuffer, hipToDevice,
-                              hipToHost, hipLaunch, hipSynchronize, hipErrorText, hipMakeCurrent};
+                              hipToHost, hipLaunch, hipSynchronize, hipErrorText, hipMakeCurrent, NULL};
 
 static GpuDriver *hipInitDriver(void)
 {
@@ -307,6 +326,8 @@ static GpuDriver *hipInitDriver(void)
     GPU_SYM(driver, lib, hip.hipModuleLaunchKernel, "hipModuleLaunchKernel");
     GPU_SYM(driver, lib, hip.hipDeviceSynchronize, "hipDeviceSynchronize");
     GPU_SYM(driver, lib, hip.hipGetErrorString, "hipGetErrorString");
+    if ((*(void **)&hip.hipModuleGetGlobal = gpuSym(lib, "hipModuleGetGlobal")))
+        driver->getGlobal = hipGetGlobal;
     GpuResult r = hip.hipInit(0);
     if (r != 0)
         return gpuUnusable(driver, "hipInit failed: no AMD GPU", r);
@@ -413,6 +434,7 @@ static struct
     GpuResult (*zeKernelSetIndirectAccess)(void *, uint32_t);
     GpuResult (*zeCommandListAppendLaunchKernel)(void *, void *, const ze_group_count_t *, void *, uint32_t, void **);
     GpuResult (*zeDriverGetLastErrorDescription)(void *, const char **); // since 1.6; may be missing
+    GpuResult (*zeModuleGetGlobalPointer)(void *, const char *, size_t *, void **);
     void *driver;
     void *device;
     void *context;
@@ -510,9 +532,17 @@ static const char *levelZeroErrorText(GpuResult r)
     return text;
 }
 
+static GpuResult levelZeroGetGlobal(void *module, const char *name, GpuPtr *ptr, size_t *bytes)
+{
+    void *p = NULL;
+    GpuResult r = ze.zeModuleGetGlobalPointer(module, name, bytes, &p);
+    *ptr = (GpuPtr)(uintptr_t)p;
+    return r;
+}
+
 static GpuDriver levelZeroDriver = {"level zero", 0, "", levelZeroLoadModule, levelZeroGetFunction,
                                     levelZeroAlloc, levelZeroFree, levelZeroToDevice, levelZeroToHost,
-                                    levelZeroLaunch, levelZeroSynchronize, levelZeroErrorText, NULL};
+                                    levelZeroLaunch, levelZeroSynchronize, levelZeroErrorText, NULL, NULL};
 
 static GpuDriver *levelZeroInit(void)
 {
@@ -539,6 +569,8 @@ static GpuDriver *levelZeroInit(void)
     GPU_SYM(driver, lib, ze.zeKernelSetIndirectAccess, "zeKernelSetIndirectAccess");
     GPU_SYM(driver, lib, ze.zeCommandListAppendLaunchKernel, "zeCommandListAppendLaunchKernel");
     *(void **)&ze.zeDriverGetLastErrorDescription = gpuSym(lib, "zeDriverGetLastErrorDescription");
+    if ((*(void **)&ze.zeModuleGetGlobalPointer = gpuSym(lib, "zeModuleGetGlobalPointer")))
+        driver->getGlobal = levelZeroGetGlobal;
 
     // GPU drivers only (not the NPU's), and of their devices the first GPU
     if (ze.zeInit(ZE_INIT_FLAG_GPU_ONLY) == 0)
@@ -684,6 +716,97 @@ static void gpuAppend(char *text, size_t size, const char *line)
         snprintf(text + used, size - used, "  %s\n", line);
 }
 
+// ---- a kernel's fault: a write past an array's end
+//
+// On the GPU such a write is not made (there is no growing an array there): the kernel records the first one in
+// its module's global `__tslang_gpu_fault` (tslang/gpu.cpp's recordKernelFaults) and goes on. After the kernel has
+// run, wherever the runtime waits for it, the record is read, and a fault stops the program, as the same write
+// past the end does in a kernel called on the CPU.
+typedef struct
+{
+    int32_t flag;   // 1: a fault is recorded
+    int32_t thread; // the GPU thread that made it (its x)
+    int64_t index;  // the element written
+    int64_t length; // the array's length
+} GpuFault;
+
+#define GPU_FAULT_GLOBAL "__tslang_gpu_fault"
+
+static struct
+{
+    GpuDriver *driver;
+    GpuPtr record;
+} gpuFaults[16];
+static int gpuFaultCount;
+
+// a kernel queued without waiting for it (gpuLaunched): the last one's name, and how many since the last wait
+static const char *gpuQueuedKernel;
+static int gpuQueuedCount;
+
+static void gpuFaultWatch(GpuDriver *driver, void *module)
+{
+    GpuPtr record = 0;
+    size_t bytes = 0;
+    if (!driver->getGlobal || gpuFaultCount >= 16 ||
+        driver->getGlobal(module, GPU_FAULT_GLOBAL, &record, &bytes) != 0 || !record || bytes < sizeof(GpuFault))
+        return;
+    gpuFaults[gpuFaultCount].driver = driver;
+    gpuFaults[gpuFaultCount++].record = record;
+}
+
+// the program's name of a kernel's entry: __gpu_k, __gpu_k_2d, __gpu_reduce_k are k's
+static void gpuKernelName(const char *entry, char *name, size_t size)
+{
+    const char *start = entry;
+    if (strncmp(start, "__gpu_reduce_", 13) == 0)
+        start += 13;
+    else if (strncmp(start, "__gpu_", 6) == 0)
+        start += 6;
+    size_t length = strlen(start);
+    if (length > 3 && start[length - 3] == '_' && (start[length - 2] == '2' || start[length - 2] == '3') &&
+        start[length - 1] == 'd')
+        length -= 3;
+    snprintf(name, size, "%.*s", (int)length, start);
+}
+
+// After `driver` has run its kernels: 1 when one of them recorded a fault, said on stderr. `entry` is the kernel
+// waited for, or NULL for those queued since the last wait.
+static int gpuFaultReport(GpuDriver *driver, const char *entry)
+{
+    for (int i = 0; i < gpuFaultCount; i++)
+    {
+        GpuFault fault;
+        if (gpuFaults[i].driver != driver || driver->toHost(&fault, gpuFaults[i].record, sizeof(fault)) != 0 ||
+            !fault.flag)
+            continue;
+
+        char name[256];
+        char which[512];
+        if (!entry && gpuQueuedCount == 1)
+            entry = gpuQueuedKernel;
+        if (entry)
+        {
+            gpuKernelName(entry, name, sizeof(name));
+            snprintf(which, sizeof(which), "the kernel '%s'", name);
+        }
+        else
+        {
+            gpuKernelName(gpuQueuedKernel ? gpuQueuedKernel : "?", name, sizeof(name));
+            snprintf(which, sizeof(which),
+                     "a kernel launched since the last wait (the last was '%s'; TSLANG_GPU_SYNC=1 says which)", name);
+        }
+
+        // what the program printed comes first
+        fflush(stdout);
+        fprintf(stderr, "tslang gpu: %s wrote past the end of an array: element %lld of %lld (GPU thread %d)\n",
+                which, (long long)fault.index, (long long)fault.length, fault.thread);
+        fflush(stderr);
+        return 1;
+    }
+
+    return 0;
+}
+
 static GpuDriver *gpuChoose(const TsGpuImage *images, int32_t imageCount, void **module)
 {
     for (int i = 0; i < gpuChosenCount; i++)
@@ -728,6 +851,7 @@ static GpuDriver *gpuChoose(const TsGpuImage *images, int32_t imageCount, void *
                 if (getenv("TSLANG_GPU_VERBOSE"))
                     fprintf(stderr, "tslang gpu: running the kernels through %s (%s)\n", driver->name,
                             images[i].arch);
+                gpuFaultWatch(driver, loaded);
                 if (gpuChosenCount < 16)
                 {
                     gpuChosen[gpuChosenCount].images = images;
@@ -822,6 +946,9 @@ static void gpuWait(void)
     if (driver->makeCurrent)
         GPU(driver, driver->makeCurrent(), "making the GPU current");
     GPU(driver, driver->synchronize(), "running a kernel (an earlier launch's: TSLANG_GPU_SYNC=1 says which)");
+    if (gpuFaultReport(driver, NULL))
+        exit(1);
+    gpuQueuedCount = 0;
 }
 
 // At the program's end: the launches still running finish, and an error of theirs is reported. 0, or 1 when a
@@ -837,7 +964,7 @@ TSLANG_GPU_EXPORT int __tslang_gpu_finish(void)
     if (r == 0)
         r = driver->synchronize();
     if (r == 0)
-        return 0;
+        return gpuFaultReport(driver, NULL);
     // what the program printed comes first
     fflush(stdout);
     const char *text = driver->errorText ? driver->errorText(r) : "";
@@ -856,7 +983,7 @@ static void gpuWaitAtExit(void)
     }
 }
 
-static void gpuLaunched(GpuDriver *driver)
+static void gpuLaunched(GpuDriver *driver, const char *entry)
 {
     static int atExit;
     if (!atExit)
@@ -868,6 +995,8 @@ static void gpuLaunched(GpuDriver *driver)
     if (gpuPending && gpuPending != driver)
         gpuWait();
     gpuPending = driver;
+    gpuQueuedKernel = entry;
+    gpuQueuedCount++;
 }
 
 // ---- gpuBatch: arrays that stay on the GPU between launches
@@ -1478,12 +1607,24 @@ TSLANG_GPU_EXPORT void __tslang_gpu_run(const TsGpuImage *images, int32_t imageC
     if (copied || gpuSyncEachLaunch())
     {
         GPU(driver, driver->synchronize(), "running the kernel");
+        // the kernels queued before it ran too: a fault is this one's, or one of theirs
+        int queued = gpuPending == driver && gpuQueuedCount > 0;
+        if (queued)
+        {
+            gpuQueuedKernel = kernelName;
+            gpuQueuedCount++;
+        }
+        if (gpuFaultReport(driver, queued ? NULL : kernelName))
+            exit(1);
         if (gpuPending == driver)
+        {
             gpuPending = NULL;
+            gpuQueuedCount = 0;
+        }
     }
     else
     {
-        gpuLaunched(driver);
+        gpuLaunched(driver, kernelName);
     }
     double ran = profile ? gpuNow() : 0;
 

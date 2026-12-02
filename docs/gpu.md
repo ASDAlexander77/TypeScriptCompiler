@@ -77,10 +77,22 @@ across launches, and a `GpuArray` lives there for as long as the program keeps i
   error: gpuLaunch: a kernel reads the program's variable 'scale', which the GPU does not share: pass it to the kernel as an argument
   ```
 
-- A write past an array's end, which would grow it on the CPU, stops the kernel with a trap on NVIDIA and AMD.
-  On Intel it is undefined. In a kernel that waits at `gpuBarrier` it does nothing instead (below). A kernel
-  called on the CPU does not grow the array either: the write stops the program (`a kernel called on the CPU
-  wrote past the end of an array`).
+- A write past an array's end (or below 0), which would grow the array on the CPU, is not made on the GPU: the
+  kernel records the first one and goes on, and after it has run the program stops, saying where:
+
+  ```
+  tslang gpu: the kernel 'k' wrote past the end of an array: element 1000 of 1000 (GPU thread 995)
+  ```
+
+  with exit code 1. That is every way of writing an element: `a[i] = v`, `a[i] += v`, an `Atomics`, a field of a
+  tuple element (`ps[i].y = v`), a whole element, in the kernel or in a function it calls, on any GPU. The
+  thread is its `x` among the launch's threads (`i` for `gpuLaunch(k, n, ...)`). A launch that does not wait for
+  its kernel (its arrays are all `GpuArray`s, or inside `gpuBatch`) reports it where the runtime next waits:
+  `gpuRead`, `gpuWrite`, `gpuFree`, the batch's end, or the program's end. The check is the one the CPU makes
+  before such a write anyway, a comparison per write. In a kernel that waits at `gpuBarrier` such a write does
+  nothing instead, silently (below). A kernel called on the CPU does not grow the array either: the write stops
+  the program (`a kernel called on the CPU wrote past the end of an array`). `tslang/test/gpu/faults/` has a
+  program for each way.
 - `gpuLaunch`, `gpuReduce` and `gpuBatch` need the default memory model (`-mm=gc`).
 
 ## The GPU's `Math` library
