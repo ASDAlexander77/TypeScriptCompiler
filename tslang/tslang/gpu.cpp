@@ -158,6 +158,10 @@ constexpr int32_t gpuBlockThreads = 256;
 #define FAULT_READ 2
 // the zeroes a read past an array's end reads instead (recordKernelFaults): an element of at most this many bytes
 #define ZERO_SLOT_BYTES 64
+// what a read past the end of an array of class objects gives instead of an object (skippedRead): an object's
+// bytes are at most 0xffff (GpuRuntime.c's GPU_OBJECT(S) kinds)
+#define DUMMY_OBJECT "__tslang_gpu_dummy_object"
+#define DUMMY_OBJECT_BYTES 0x10000
 #define FAULT_THREAD_STUB "__tslang_gpu_fault_thread"
 // What a warp's threads share (MLIRGenImpl::mlirGenGpuWarpBuiltin; docs/gpu.md): its lanes run together, and a
 // kernel that uses these runs like a barrier kernel, on every thread of its blocks (reachesBarrier), so that no
@@ -1514,6 +1518,29 @@ std::optional<ElementAccess> matchElementAccess(llvm::Value *pointer)
 // were stay for the other kernels. Whether the array is in shared memory (IS_SHARED_STUB) is asked of the pointer
 // on the GPU, as a function may be given either, lowered per GPU (lowerBlockBuiltins). The writes past an array's
 // end that grow it on the CPU are dropped here, not trapped (prepareDeviceModule).
+// What a read the guards skip (or move past the end) gives: 0, and for an element of an array of class objects (a
+// pointer), a zeroed object of the GPU's own rather than null, so that the kernel's use of its fields after it
+// reads and writes there instead of faulting the GPU before the runtime can say what happened. Many threads may
+// write it at once: what it then holds is never read back.
+llvm::Value *skippedRead(llvm::Module &device, llvm::Type *type)
+{
+    if (!type->isPointerTy())
+    {
+        return llvm::Constant::getNullValue(type);
+    }
+
+    auto dummy = device.getGlobalVariable(DUMMY_OBJECT, true);
+    if (!dummy)
+    {
+        auto dummyType = llvm::ArrayType::get(llvm::Type::getInt8Ty(device.getContext()), DUMMY_OBJECT_BYTES);
+        dummy = new llvm::GlobalVariable(device, dummyType, false, llvm::GlobalValue::InternalLinkage,
+                                         llvm::ConstantAggregateZero::get(dummyType), DUMMY_OBJECT);
+        dummy->setAlignment(llvm::Align(16));
+    }
+
+    return llvm::ConstantExpr::getPointerBitCastOrAddrSpaceCast(dummy, type);
+}
+
 void guardBarrierKernels(llvm::Module &device, const std::set<std::string> &kernelNames)
 {
     llvm::SmallVector<llvm::Function *> barrierKernels;
@@ -1700,7 +1727,7 @@ void guardBarrierKernels(llvm::Module &device, const std::set<std::string> &kern
                 auto phi = llvm::PHINode::Create(access->getType(), 2, "gpu.guarded", tail->begin());
                 access->replaceAllUsesWith(phi);
                 phi->addIncoming(access, thenTerminator->getParent());
-                phi->addIncoming(llvm::Constant::getNullValue(access->getType()), builder.GetInsertBlock());
+                phi->addIncoming(skippedRead(device, access->getType()), builder.GetInsertBlock());
             }
         }
     }
@@ -1872,8 +1899,18 @@ void recordKernelFaults(llvm::Module &device, const std::set<std::string> &kerne
                 auto read = llvm::cast<llvm::LoadInst>(access);
                 read->setOperand(read->getPointerOperandIndex(),
                                  builder.CreateSelect(inside, pointer, zeroSlot, "gpu.read.from"));
+                auto after = read->getIterator();
+                if (read->getType()->isPointerTy())
+                {
+                    // an object's pointer: past the end, the dummy object rather than the zeroes' null
+                    llvm::IRBuilder<> objectBuilder(read->getNextNode());
+                    auto object = objectBuilder.CreateSelect(inside, read, skippedRead(device, read->getType()),
+                                                             "gpu.read.object");
+                    read->replaceUsesWithIf(object, [&](llvm::Use &use) { return use.getUser() != object; });
+                    after = llvm::cast<llvm::Instruction>(object)->getIterator();
+                }
                 auto recordTerminator =
-                    llvm::SplitBlockAndInsertIfThen(builder.CreateNot(inside), std::next(read->getIterator()), false);
+                    llvm::SplitBlockAndInsertIfThen(builder.CreateNot(inside), std::next(after), false);
                 llvm::IRBuilder<> faultBuilder(recordTerminator);
                 faultBuilder.CreateCall(record, {index, length, faultBuilder.getInt32(FAULT_READ)})
                     ->setMetadata(llvm::LLVMContext::MD_alias_scope, faultScopes);
@@ -1896,7 +1933,9 @@ void recordKernelFaults(llvm::Module &device, const std::set<std::string> &kerne
                                                  tail->begin());
                 access->replaceAllUsesWith(phi);
                 phi->addIncoming(access, thenTerminator->getParent());
-                phi->addIncoming(llvm::Constant::getNullValue(access->getType()), elseTerminator->getParent());
+                phi->addIncoming(isRead ? skippedRead(device, access->getType())
+                                        : llvm::Constant::getNullValue(access->getType()),
+                                 elseTerminator->getParent());
             }
 
             if (!isRead)
@@ -2080,8 +2119,10 @@ llvm::Expected<std::unique_ptr<llvm::Module>> prepareDeviceModule(llvm::Module &
 
         // a variable of the program is set when it runs (its initializer is the startup code's, which the GPU
         // does not run): on the GPU it would stay as it was compiled, and reading it as the program sees it
-        // would be wrong, silently. Only constants (literal text, tables) go to the GPU.
-        if (!global.isConstant() && !global.use_empty() && global.getName() != FAULT_GLOBAL)
+        // would be wrong, silently. Only constants (literal text, tables) go to the GPU (and the GPU's own: the fault
+        // record, the dummy object of skippedRead).
+        if (!global.isConstant() && !global.use_empty() && global.getName() != FAULT_GLOBAL &&
+            global.getName() != DUMMY_OBJECT)
         {
             return makeError("a kernel reads the program's variable '" + global.getName() +
                              "', which the GPU does not share: pass it to the kernel as an argument");

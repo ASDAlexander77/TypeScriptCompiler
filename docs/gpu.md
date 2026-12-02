@@ -55,6 +55,9 @@ across launches, and a `GpuArray` lives there for as long as the program keeps i
   - The array's elements are the GPU's pointers to its copies, which do not come back: a kernel changes the
     objects' fields, and a store into the array itself (`ps[0] = ps[1]`) is an error. `instanceof` in a kernel
     reads the class's run-time type, the CPU's, and is an error too.
+  - Past the end of an array of them a kernel's read (`ps[n].x`, `ps[n].x = 1` too, which reads `ps[n]` first) is
+    reported and stops the program as any other (below); until the kernel ends it works on a zeroed object of
+    the GPU's own, not on a null that would fault the GPU before the runtime could say what happened.
   - Each launch copies every object in and back (all of an array's, not only those the kernel touched), so for
     data the GPU works on launch after launch an array of an object type (above) or a `GpuArray` is cheaper.
   - `tslang/test/gpu/gpu_classes.ts` steps 1000 particles through a method, a base class's field and a tuple
