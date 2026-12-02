@@ -26,7 +26,8 @@
 //   kinds[k] == 0  an i32 scalar
 //   kinds[k] == -1 an f64 scalar (its bits)
 //   kinds[k] == -2 an i64 scalar
-// The kernel itself is `kernelName(i32 n, args...)`, run on n threads (one per index), in blocks of 256.
+// The kernel itself is `kernelName(i32 n, args...)`, run on n threads (one per index), in blocks of 256 or of the
+// kernel's own shape (the launch's `shape`).
 
 #include <stdint.h>
 #include <stdio.h>
@@ -87,7 +88,7 @@ typedef struct
     GpuResult (*toDevice)(GpuPtr dst, const void *src, size_t bytes);
     GpuResult (*toHost)(void *dst, GpuPtr src, size_t bytes);
     // params[k] points at argument k, which is sizes[k] bytes (CUDA and HIP read the sizes from the kernel)
-    GpuResult (*launch)(void *fn, unsigned grid, unsigned block, int count, void **params, const size_t *sizes);
+    GpuResult (*launch)(void *fn, const unsigned *grid, const unsigned *block, int count, void **params, const size_t *sizes);
     GpuResult (*synchronize)(void);
     const char *(*errorText)(GpuResult result);
     GpuResult (*makeCurrent)(void); // before a launch from this thread (CUDA's context); may be NULL
@@ -177,11 +178,12 @@ static GpuResult cudaAlloc(GpuPtr *ptr, size_t bytes) { return cu.cuMemAlloc(ptr
 static GpuResult cudaFree(GpuPtr ptr) { return cu.cuMemFree(ptr); }
 static GpuResult cudaToDevice(GpuPtr dst, const void *src, size_t bytes) { return cu.cuMemcpyHtoD(dst, src, bytes); }
 static GpuResult cudaToHost(void *dst, GpuPtr src, size_t bytes) { return cu.cuMemcpyDtoH(dst, src, bytes); }
-static GpuResult cudaLaunch(void *fn, unsigned grid, unsigned block, int count, void **params, const size_t *sizes)
+static GpuResult cudaLaunch(void *fn, const unsigned *grid, const unsigned *block, int count, void **params,
+                             const size_t *sizes)
 {
     (void)count;
     (void)sizes;
-    return cu.cuLaunchKernel(fn, grid, 1, 1, block, 1, 1, 0, NULL, params, NULL);
+    return cu.cuLaunchKernel(fn, grid[0], grid[1], grid[2], block[0], block[1], block[2], 0, NULL, params, NULL);
 }
 static GpuResult cudaSynchronize(void) { return cu.cuCtxSynchronize(); }
 static const char *cudaErrorText(GpuResult r)
@@ -274,11 +276,12 @@ static GpuResult hipToHost(void *dst, GpuPtr src, size_t bytes)
 {
     return hip.hipMemcpyDtoH(dst, (void *)(uintptr_t)src, bytes);
 }
-static GpuResult hipLaunch(void *fn, unsigned grid, unsigned block, int count, void **params, const size_t *sizes)
+static GpuResult hipLaunch(void *fn, const unsigned *grid, const unsigned *block, int count, void **params,
+                            const size_t *sizes)
 {
     (void)count;
     (void)sizes;
-    return hip.hipModuleLaunchKernel(fn, grid, 1, 1, block, 1, 1, 0, NULL, params, NULL);
+    return hip.hipModuleLaunchKernel(fn, grid[0], grid[1], grid[2], block[0], block[1], block[2], 0, NULL, params, NULL);
 }
 static GpuResult hipSynchronize(void) { return hip.hipDeviceSynchronize(); }
 static const char *hipErrorText(GpuResult r) { return hip.hipGetErrorString ? hip.hipGetErrorString(r) : ""; }
@@ -482,17 +485,17 @@ static GpuResult levelZeroToHost(void *dst, GpuPtr src, size_t bytes)
 {
     return levelZeroCopy(dst, (const void *)(uintptr_t)src, bytes);
 }
-static GpuResult levelZeroLaunch(void *fn, unsigned grid, unsigned block, int count, void **params,
+static GpuResult levelZeroLaunch(void *fn, const unsigned *grid, const unsigned *block, int count, void **params,
                                  const size_t *sizes)
 {
-    GpuResult r = ze.zeKernelSetGroupSize(fn, block, 1, 1);
+    GpuResult r = ze.zeKernelSetGroupSize(fn, block[0], block[1], block[2]);
     // an array's data is reached through its header, not passed itself: the driver has to keep every device
     // allocation where the kernel can reach it
     if (r == 0)
         r = ze.zeKernelSetIndirectAccess(fn, ZE_KERNEL_INDIRECT_ACCESS_FLAG_DEVICE);
     for (int k = 0; r == 0 && k < count; k++)
         r = ze.zeKernelSetArgumentValue(fn, (uint32_t)k, sizes[k], params[k]);
-    ze_group_count_t groups = {grid, 1, 1};
+    ze_group_count_t groups = {grid[0], grid[1], grid[2]};
     if (r == 0)
         r = ze.zeCommandListAppendLaunchKernel(ze.list, fn, &groups, NULL, 0, NULL);
     return r;
@@ -1327,11 +1330,25 @@ TSLANG_GPU_EXPORT void __tslang_gpu_array_free(void *handle)
     array->freed = 1;
 }
 
+// shape: a kernel's own block, { block x, y, z, blocks in x, y, z } (tslang/gpu.cpp works out the blocks that
+// cover its grid); null for blocks of 256, as many as cover n
 TSLANG_GPU_EXPORT void __tslang_gpu_run(const TsGpuImage *images, int32_t imageCount, const char *kernelName, int32_t n,
-                                        int32_t argc, const int32_t *kinds, const int64_t *argv)
+                                        int32_t argc, const int32_t *kinds, const int64_t *argv, const int32_t *shape)
 {
     if (n <= 0)
         return;
+    unsigned block[3] = {256, 1, 1};
+    unsigned grid[3] = {(unsigned)((n + 255) / 256), 1, 1};
+    if (shape)
+    {
+        for (int d = 0; d < 3; d++)
+        {
+            if (shape[d] <= 0 || shape[3 + d] <= 0)
+                return;
+            block[d] = (unsigned)shape[d];
+            grid[d] = (unsigned)shape[3 + d];
+        }
+    }
 
     int profile = gpuProfile();
     double start = profile ? gpuNow() : 0;
@@ -1438,8 +1455,6 @@ TSLANG_GPU_EXPORT void __tslang_gpu_run(const TsGpuImage *images, int32_t imageC
     }
     double copiedIn = profile ? gpuNow() : 0;
 
-    unsigned block = 256;
-    unsigned grid = (unsigned)((n + block - 1) / block);
     GPU(driver, driver->launch(fn, grid, block, argc + 1, params, sizes), "launching the kernel");
     // arrays copied for this launch alone (to copy back, or to free) wait for the kernel; a launch whose arrays all
     // stay on the GPU returns while it runs (gpuWait above)

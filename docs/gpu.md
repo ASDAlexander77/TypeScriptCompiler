@@ -126,7 +126,8 @@ gpuLaunch(invert, [width, height], image, out, width);
   0 or less runs nothing.
 - It is one launch of `w * h` (`* d`) threads, `x` the fastest: a block's 256 threads are 256 consecutive `x`
   (across rows when `w` is smaller), and `gpuThreadIndex()`, `gpuBlockIndex()` are those of that flat launch.
-  `w * h * d` is at most 2^31 - 1.
+  `w * h * d` is at most 2^31 - 1. A kernel with a block of 2 (3) dimensions has tiles of the grid instead
+  (below).
 - Arrays are passed as they are (an image is a flat array, row by row): the kernel works out where `(x, y)` is.
 - A kernel on a grid that calls `gpuBarrier()` runs past the grid's end too, as a flat one does, and its array
   accesses are guarded as a flat one's are (below): the threads past the grid's end write nothing.
@@ -134,14 +135,16 @@ gpuLaunch(invert, [width, height], image, out, width);
 
 ## Threads that work together: blocks, shared memory, barriers
 
-The GPU runs a kernel's threads in blocks of 256 (on every GPU here). The threads of a block can share a small,
-fast array and wait for each other, which a kernel uses to work on a tile of its data together: a block's sum, a
-tile of a matrix product, a stencil.
+The GPU runs a kernel's threads in blocks, of 256 unless the kernel says (below). The threads of a block can share
+a small, fast array and wait for each other, which a kernel uses to work on a tile of its data together: a
+block's sum, a tile of a matrix product, a stencil.
 
 - `gpuThreadIndex()`: the thread's place in its block, 0 to 255.
 - `gpuBlockIndex()`: the block's place among the blocks; the thread's `i` is `gpuBlockIndex() * 256 +
   gpuThreadIndex()`.
 - `gpuBlockSize()`: 256.
+- Each takes a dimension of the block, a constant: `gpuThreadIndex(1)` is the thread's `y` in a block of 2 or 3
+  dimensions (below), `(2)` its `z`; `(0)` is the same as none, `x`.
 - `gpuShared<T>(n)`: an array of `n` numbers (`number`, `float`, `int`, ...) that the threads of a block share, one
   for each block. `n` is a constant, of 48 KB at most. It starts with whatever was there: write before reading.
   Each `gpuShared` in the source is an array of its own.
@@ -182,11 +185,56 @@ function blockSums(i: int, a: number[], sums: number[]) {
   `gpuBarrier`, `gpuShared`, `gpuThreadIndex` or `gpuBlockIndex`) in the program's CPU code is an error: `'main'
   calls 'blockSums' on the CPU, which uses gpuShared(): that is a GPU block's, and the CPU has no block`. A call
   through a function value is not seen until it runs, and then stops the program (`gpuShared() is for a kernel
-  gpuLaunch runs on the GPU, and was called on the CPU`). `gpuBlockSize()` is 256 on the CPU too.
+  gpuLaunch runs on the GPU, and was called on the CPU`). `gpuBlockSize()` is the kernel's block size on the CPU
+  too (256 unless it says).
 - `tslang/test/gpu/gpu_barrier_guard.ts` launches such kernels on 1000 threads, with arrays longer than that
   filled with -7 past it: the -7s stay, the sums and the neighbours' reads are right.
 - On the RTX 5080, `tslang/test/gpu/gpu_shared.ts` runs a block sum and a 16 x 16 tiled matrix product many
   times; without the barrier between the halving steps, nearly every block's sum comes out wrong.
+
+### A kernel's own block
+
+`@kernel({ block: 128 })` runs the kernel in blocks of 128 threads; `@kernel({ block: [16, 16] })` in blocks of
+16 x 16, which tile a grid of 2 dimensions (and `[x, y, z]` one of 3). A tiled matrix product, each block working
+out a 16 x 16 tile of `c` from tiles of `a` and `b` in its shared memory:
+
+```ts
+@kernel({ block: [16, 16] })
+function matmul(col: int, row: int, a: number[], b: number[], c: number[], m: int, k: int, p: int) {
+    const tileA = gpuShared<number>(256);
+    const tileB = gpuShared<number>(256);
+    const tx = gpuThreadIndex(0);
+    const ty = gpuThreadIndex(1);
+    let sum: number = 0;
+    for (let base = 0; base < k; base += 16) {
+        tileA[ty * 16 + tx] = row < m && base + tx < k ? a[row * k + base + tx] : 0;
+        tileB[ty * 16 + tx] = base + ty < k && col < p ? b[(base + ty) * p + col] : 0;
+        gpuBarrier();
+        for (let j = 0; j < 16; j++) sum += tileA[ty * 16 + j] * tileB[j * 16 + tx];
+        gpuBarrier();
+    }
+    c[row * p + col] = sum;    // the threads past the grid's edge write nothing (above)
+}
+
+gpuLaunch(matmul, [p, m], a, b, c, m, k, p);
+```
+
+- The sizes are constants (numbers written out), each at least 1, at most 1024 threads in all and 64 in `z`
+  (every GPU here has those). `@gpu` takes the same.
+- A block of one dimension is for any launch: `n` threads (`gpuLaunch(k, n, ...)`, an `@gpu` call) or a grid,
+  flat as blocks of 256 are. A block of 2 dimensions tiles a grid of 2, `gpuLaunch(k, [w, h], ...)`: its `x`
+  and `y` are `gpuBlockIndex(0) * 16 + gpuThreadIndex(0)` and the same in 1, and the launch has as many blocks
+  as cover `w` and `h`. Launching it any other way is an error (`'matmul' has a block of 2 dimensions
+  ([16,16]), which tiles a grid of 2`), as is a block that is not one.
+- `gpuBlockSize(d)` is the block's size in `d`: a constant, or, in a function kernels of different blocks share,
+  what the GPU says.
+- A kernel on a tiled grid runs only for the `(x, y)` inside the grid, unless it waits at `gpuBarrier`: then its
+  threads past the grid's edge run too, and write nothing to the GPU's arrays (above), as `c[row * p + col]`.
+  Their reads, as `a[row * k + base + tx]` past the edge, are of elements that are there, so the kernel checks
+  `row < m` itself where a value past the edge would be wrong.
+- `gpuReduce` runs its kernel in blocks of its own: one with a `{ block }` is an error.
+- `tslang/test/gpu/gpu_blocks.ts` checks a block sum in blocks of 128, a 70 x 90 tiled matrix product (not a
+  multiple of 16), a 4 x 4 x 4 block, and blocks of 64 and 512 sharing a function, against the CPU.
 
 ## Combining what the threads find: `Atomics`
 
@@ -443,7 +491,7 @@ far as their compiled code goes (the AMD code object's kernel table, the SPIR-V 
 been run on its GPU yet. The test suite compiles a kernel for every GPU there is a backend for, and checks the
 errors (`tslang/test/gpu`). Running ones, which need a GPU: `tslang/test/gpu/gpu_add_arrays.ts`,
 `gpu_saxpy_table.ts`, `gpu_add_ints.ts`, `gpu_math.ts`, `gpu_copy_back.ts`, `gpu_batch.ts`, `gpu_float.ts`,
-`gpu_atomics.ts`, `gpu_reduce.ts`, `gpu_batch_temporaries.ts`, `gpu_math_library.ts`, `gpu_shared.ts`, `gpu_grid.ts`, `gpu_call.ts`, `gpu_min_max.ts`, `gpu_array.ts`, `gpu_array_collect.ts`, `gpu_async.ts`, `gpu_barrier_guard.ts`.
+`gpu_atomics.ts`, `gpu_reduce.ts`, `gpu_batch_temporaries.ts`, `gpu_math_library.ts`, `gpu_shared.ts`, `gpu_grid.ts`, `gpu_call.ts`, `gpu_min_max.ts`, `gpu_array.ts`, `gpu_array_collect.ts`, `gpu_async.ts`, `gpu_barrier_guard.ts`, `gpu_blocks.ts`.
 
 ## Not yet
 

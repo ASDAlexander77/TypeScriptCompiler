@@ -5069,6 +5069,114 @@ class MLIRGenImpl
         return false;
     }
 
+    // `@kernel({ block: 128 })`, `@kernel({ block: [16, 16] })`, `[x, y, z]` (and @gpu's): the threads of the
+    // kernel's blocks (docs/gpu.md), as "x" or "x,y" or "x,y,z", each a constant above 0, 1024 of them at most,
+    // z 64 at most. "" for a kernel that says none (blocks of 256), "?" for one that is not a block: an error where
+    // it is launched (mlirGenGpuLaunch; tslang/gpu.cpp), as what is said here of a function's attributes is not
+    std::string gpuKernelBlock(mlir::Location location, Node node)
+    {
+        for (auto decorator : node->modifiers)
+        {
+            if (decorator != SyntaxKind::Decorator)
+            {
+                continue;
+            }
+
+            auto expr = decorator.as<Decorator>()->expression;
+            if (expr != SyntaxKind::CallExpression)
+            {
+                continue;
+            }
+
+            auto callExpression = expr.as<CallExpression>();
+            if (callExpression->expression != SyntaxKind::Identifier)
+            {
+                continue;
+            }
+
+            auto decoratorName = MLIRHelper::getName(callExpression->expression.as<Node>());
+            if (decoratorName != "kernel" && decoratorName != "gpu")
+            {
+                continue;
+            }
+
+            auto usage = [&]() { return std::string("?"); };
+
+            if (callExpression->arguments.size() != 1 ||
+                callExpression->arguments[0] != SyntaxKind::ObjectLiteralExpression)
+            {
+                return usage();
+            }
+
+            SmallVector<int64_t, 3> sizes;
+            auto object = callExpression->arguments[0].as<ObjectLiteralExpression>();
+            for (auto property : object->properties)
+            {
+                if (property != SyntaxKind::PropertyAssignment ||
+                    MLIRHelper::getName(property.as<PropertyAssignment>()->name) != "block" || !sizes.empty())
+                {
+                    return usage();
+                }
+
+                auto addSize = [&](Node size) {
+                    int64_t value = 0;
+                    if (size != SyntaxKind::NumericLiteral ||
+                        StringRef(convertWideToUTF8(size.as<NumericLiteral>()->text)).getAsInteger(10, value) ||
+                        value < 1)
+                    {
+                        return false;
+                    }
+
+                    sizes.push_back(value);
+                    return true;
+                };
+
+                auto initializer = property.as<PropertyAssignment>()->initializer;
+                if (initializer == SyntaxKind::ArrayLiteralExpression)
+                {
+                    auto elements = initializer.as<ArrayLiteralExpression>()->elements;
+                    if (elements.size() < 1 || elements.size() > 3)
+                    {
+                        return usage();
+                    }
+
+                    for (auto element : elements)
+                    {
+                        if (!addSize(element))
+                        {
+                            return usage();
+                        }
+                    }
+                }
+                else if (!addSize(initializer))
+                {
+                    return usage();
+                }
+            }
+
+            int64_t threads = 1;
+            for (auto size : sizes)
+            {
+                threads *= size;
+            }
+
+            if (sizes.empty() || threads > 1024 || (sizes.size() == 3 && sizes[2] > 64))
+            {
+                return usage();
+            }
+
+            std::string block;
+            for (auto [index, size] : llvm::enumerate(sizes))
+            {
+                block += (index ? "," : "") + std::to_string(size);
+            }
+
+            return block;
+        }
+
+        return "";
+    }
+
     bool processFunctionAttributes(mlir::Location location, StringRef fullName,
         FunctionLikeDeclarationBase functionLikeDeclarationBaseAST, SmallVector<mlir::NamedAttribute> &attrs, const GenContext &genContext,
         bool suppressExport = false)
@@ -5095,16 +5203,16 @@ class MLIRGenImpl
                 addAttr(name, mlir::UnitAttr::get(builder.getContext()));
             }
 
-            // a GPU kernel (prototype): `gpuLaunch(kernel, n, ...args)` runs it on n GPU threads (tslang/gpu.cpp)
-            if (name == "kernel")
+            // a GPU kernel (prototype): `gpuLaunch(kernel, n, ...args)` runs it on n GPU threads (tslang/gpu.cpp);
+            // and one that a call launches: `f(n, ...args)` is `gpuLaunch(f, n, ...args)` (mlirGen(CallExpression))
+            if (name == "kernel" || name == "gpu")
             {
                 addAttr("tslang.gpu_kernel", mlir::UnitAttr::get(builder.getContext()));
-            }
-
-            // a GPU kernel that a call launches: `f(n, ...args)` is `gpuLaunch(f, n, ...args)` (mlirGen(CallExpression))
-            if (name == "gpu")
-            {
-                addAttr("tslang.gpu_kernel", mlir::UnitAttr::get(builder.getContext()));
+                // `@kernel({ block: [16, 16] })`: its block's shape
+                if (auto block = gpuKernelBlock(location, functionLikeDeclarationBaseAST); !block.empty())
+                {
+                    addAttr("tslang.gpu_block", mlir::StringAttr::get(builder.getContext(), block));
+                }
             }
 
             if (name == "varargs")

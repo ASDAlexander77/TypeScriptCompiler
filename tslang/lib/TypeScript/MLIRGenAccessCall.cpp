@@ -2397,6 +2397,37 @@ namespace mlirgen
                 emitError(location, "'") << kernelName << "' is not a @kernel function";
                 return mlir::failure();
             }
+
+            // a block of 2 or 3 dimensions tiles a grid of as many (a block of one is any launch's); gpuReduce's
+            // blocks are its own (tslang/gpu.cpp checks the same for a kernel not generated yet)
+            if (auto block = kernelOp->getAttrOfType<mlir::StringAttr>("tslang.gpu_block"))
+            {
+                if (block.getValue() == "?")
+                {
+                    emitError(location, "'") << kernelName
+                                             << "' has a block that is not one: @kernel({ block: n }), { block: [x, "
+                                                "y] } or { block: [x, y, z] }, constants, 1024 threads at most (z 64 "
+                                                "at most)";
+                    return mlir::failure();
+                }
+
+                auto blockDimensions = (unsigned)block.getValue().count(',') + 1;
+                if (reduce)
+                {
+                    emitError(location, "gpuReduce runs '")
+                        << kernelName << "' in blocks of its own: give it no { block } (gpuLaunch takes one)";
+                    return mlir::failure();
+                }
+
+                if (blockDimensions > 1 && blockDimensions != dimensions)
+                {
+                    emitError(location, "'") << kernelName << "' has a block of " << blockDimensions
+                                             << " dimensions ([" << block.getValue() << "]), which tiles a grid of "
+                                             << blockDimensions << ": gpuLaunch(" << kernelName
+                                             << (blockDimensions == 2 ? ", [w, h], ...)" : ", [w, h, d], ...)");
+                    return mlir::failure();
+                }
+            }
         }
 
         auto inputs = kernelType.getInputs();
@@ -3006,21 +3037,49 @@ namespace mlirgen
             return V(callOp.getResult(0));
         }
 
-        if (!operands.empty())
-        {
-            emitError(location) << functionName << "() takes no arguments";
-            return mlir::failure();
-        }
-
         if (functionName == "gpuBarrier")
         {
+            if (!operands.empty())
+            {
+                emitError(location) << functionName << "() takes no arguments";
+                return mlir::failure();
+            }
+
             builder.create<mlir_ts::CallOp>(location, stub("__tslang_gpu_barrier", mlir::Type()), mlir::ValueRange{});
             return mlir::success();
         }
 
-        auto name = functionName == "gpuThreadIndex"  ? "__tslang_gpu_thread_index"
-                    : functionName == "gpuBlockIndex" ? "__tslang_gpu_block_index"
-                                                      : "__tslang_gpu_block_size";
+        // gpuThreadIndex(d), gpuBlockIndex(d), gpuBlockSize(d): in the block's dimension d (0 x, 1 y, 2 z, a
+        // constant), x when not given; the stub of y is `<name>|1`, of z `<name>|2`
+        int64_t dimension = 0;
+        if (!operands.empty())
+        {
+            mlir::Attribute dimensionAttr;
+            if (auto constantOp = operands[0].getDefiningOp<mlir_ts::ConstantOp>())
+                dimensionAttr = constantOp.getValue();
+            else if (auto literalType = dyn_cast<mlir_ts::LiteralType>(operands[0].getType()))
+                dimensionAttr = literalType.getValue();
+            auto integerAttr = dyn_cast_or_null<mlir::IntegerAttr>(dimensionAttr);
+            auto floatAttr = dyn_cast_or_null<mlir::FloatAttr>(dimensionAttr);
+            if (integerAttr)
+                dimension = integerAttr.getValue().getSExtValue();
+            else if (floatAttr)
+                dimension = (int64_t)floatAttr.getValueAsDouble();
+            if (operands.size() != 1 || (!integerAttr && !floatAttr) || dimension < 0 || dimension > 2)
+            {
+                emitError(location) << functionName << "(d) takes the block's dimension, a constant: 0 (x), 1 (y) or 2 (z)";
+                return mlir::failure();
+            }
+        }
+
+        std::string name = functionName == "gpuThreadIndex"  ? "__tslang_gpu_thread_index"
+                           : functionName == "gpuBlockIndex" ? "__tslang_gpu_block_index"
+                                                             : "__tslang_gpu_block_size";
+        if (dimension > 0)
+        {
+            name += "|" + std::to_string(dimension);
+        }
+
         auto callOp = builder.create<mlir_ts::CallOp>(location, stub(name, builder.getIntegerType(32, true)),
                                                       mlir::ValueRange{});
         return V(callOp.getResult(0));
