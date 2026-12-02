@@ -1442,6 +1442,39 @@ namespace own_inference
         return llvm::none_of(value.getUsers(), [](mlir::Operation *user) { return mlir::isa<mlir_ts::RetainOp>(user); });
     }
 
+    mlir::Operation *OwnershipInferencePass::outerBorrowingCallOf(mlir::Operation *taker, mlir::Value read)
+    {
+        // an operand of the taker made by a call whose result is a borrow of one argument, that of another such
+        // call, ... down to the read: the outermost of those calls
+        for (auto operand : taker->getOperands())
+        {
+            mlir::Operation *outer = nullptr;
+            auto *producer = operand.getDefiningOp();
+            for (auto depth = 0; depth < 8 && producer && producer->getNumResults() == 1 && isCall(producer) &&
+                                 !isRecordResult(producer);
+                 ++depth)
+            {
+                auto borrows = resultBorrowsAll(producer);
+                auto args = callArgs(producer);
+                if (borrows.size() != 1 || borrows.front() < 0 || static_cast<size_t>(borrows.front()) >= args.size())
+                {
+                    break;
+                }
+
+                outer = outer ? outer : producer;
+                auto argument = args[borrows.front()];
+                if (argument == read || rootOf(argument) == read)
+                {
+                    return outer;
+                }
+
+                producer = argument.getDefiningOp();
+            }
+        }
+
+        return nullptr;
+    }
+
     bool OwnershipInferencePass::checkPlaceRead(mlir::Operation *read, llvm::SetVector<mlir::Operation *> &toErase)
     {
         auto loadOp = mlir::dyn_cast<mlir_ts::LoadOp>(read);
@@ -1705,8 +1738,42 @@ namespace own_inference
                 adapterCaptures.insert(read);
             }
 
+            // ...the same string handed back by calls that return a borrow of what they are given, on its way there
+            // (`ys.push(id(xs[0]))`, `o.s = id(xs[0])` of `id(s) { return s; }`): the outermost call's result is
+            // what is copied. It was refused ("a value that borrows the result of 'id' cannot be stored")
+            // (or the read is such a call itself, `ys.push(first(xs))`; a push or an unshift keeps what it is given as a
+            // call that keeps it does, and a `let` that owns what it holds as a place does - when no retain is there to
+            // become the copy, copyForRetain's)
+            auto *borrowingCall = dryRun && kept ? outerBorrowingCallOf(kept, result) : nullptr;
+            if (!borrowingCall && dryRun && kept && isCall(read) && !resultBorrowsAll(read).empty())
+            {
+                borrowingCall = read;
+            }
+
+            auto copiedInto = [&](mlir::Value value) {
+                if (llvm::any_of(value.getUsers(), [](mlir::Operation *user) { return mlir::isa<mlir_ts::RetainOp>(user); }))
+                {
+                    return false;
+                }
+
+                if ((mlir::isa<mlir_ts::ArrayPushOp, mlir_ts::ArrayUnshiftOp>(kept) || isCall(kept)) && copiesInto(kept, value))
+                {
+                    return true;
+                }
+
+                auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(kept);
+                auto varOp = storeOp ? storeOp.getReference().getDefiningOp<mlir_ts::VariableOp>() : mlir_ts::VariableOp();
+                return storesCopyOf(kept, value) ||
+                       (varOp && storeOp.getValue() == value && varOp->hasAttr(OWNED_LOCAL_ATTR_NAME) &&
+                        !varOp.getCaptured().value_or(false) && isCopyableValueAt(kept, value.getType()));
+            };
+
+            if (borrowingCall && copiedInto(borrowingCall->getResult(0)))
+            {
+                callCopies.push_back({borrowingCall, kept});
+            }
             // a string given to a call that keeps it: the call takes a copy (spec 22)
-            if (dryRun && kept && isCall(kept) && copiesInto(kept, result))
+            else if (dryRun && kept && isCall(kept) && copiesInto(kept, result))
             {
                 callCopies.push_back({read, kept});
             }

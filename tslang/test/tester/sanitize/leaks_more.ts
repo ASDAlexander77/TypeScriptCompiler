@@ -123,6 +123,71 @@ class Square2 extends Named2 {
 }
 function getterOfAbstract(i: number) { const s = new Square2(); s.name = "sq" + i; return s.name.length; }
 
+// a spread copy or a new array literal an array builtin runs on in place (rc and own: the array was given back by
+// nothing; under rc giving it back after its last read freed it before the loop ran)
+function builtinOnNewArray(i: number) {
+    const xs = ["a" + i, "b"];
+    let n = 0;
+    [...xs].forEach((x) => { n += x.length; });
+    ["p" + i, "q"].forEach((x) => { n += x.length; });
+    if ([...xs].some((x) => x == "b")) n++;
+    if (["e" + i].every((x) => x.length == 2)) n++;
+    return n + [...xs, "c"].reduce((a, x) => a + x.length, 0);
+}
+
+// object literals of data in an array literal given to a call (-mm=own: the literal was given back by nothing, and
+// with it the text in its objects)
+function countNamed(a: { s: string }[]) { return a.length; }
+function objectLiteralsToCall(i: number) { return countNamed([{ s: "x" + i }, { s: "z" }]); }
+
+// an array literal taken apart by a declaration or an assignment (-mm=own: the new text moved into the literal was
+// given back by nothing)
+function destructuredLiteral(i: number) {
+    const [n, s] = [i, "d" + i];
+    let x = 0, y = "";
+    [x, y] = [2, "z" + i];
+    return n + s.length + x + y.length;
+}
+
+// a literal of a number and a string spread into another array, and an element of `string | s32` kept where
+// `string | number` is (-mm=own: the spread literal was given back by nothing under --di; the element's cast handed
+// back a borrow own refused to store)
+function countMixed(a: (number | string)[]) { return a.length; }
+function unionSpread(i: number) {
+    let n = 0;
+    [...[1, 2, "u" + i]].forEach((x) => { n++; });
+    const ys: (number | string)[] = [];
+    ys.push(...[i, "y" + i]);
+    const xs = ["a" + i, i];
+    let u: string | number = xs[0];
+    return n + ys.length + countMixed([...[1, "h" + i]]) + (typeof u == "string" ? 1 : 0);
+}
+
+// the result of a function that hands back a borrow of what it is given, kept (-mm=own refused it: "a value that
+// borrows the result of 'id' cannot be stored"); each keeper takes a copy
+class Holder { s: string = ""; }
+function lend(s: string) { return s; }
+function firstOf(a: string[]) { return a[0]; }
+function lendMixed(s: string | number) { return s; }
+function keptLentResults(i: number) {
+    const xs = ["l" + i, "m"];
+    const ys: string[] = [];
+    ys.push(lend(xs[0]));
+    ys.push(firstOf(xs));
+    ys.push(lend(lend(xs[1])));
+    const k = lend(xs[1]);
+    ys.unshift(k);
+    let u = lend(xs[0]);
+    u = u + "!";
+    const h = new Holder();
+    h.s = lend(xs[0]);
+    h.s = firstOf(xs);
+    const mixed = ["n" + i, i];
+    const ms: (string | number)[] = [];
+    ms.push(lendMixed(mixed[0]));
+    return ys.length + u.length + h.s.length + ms.length;
+}
+
 function main() {
     for (let i = 0; i < 4; i++) {
         assert(literalMethod(i) == i + 1, "literal with a method");
@@ -151,6 +216,11 @@ function main() {
         assert(numberName(i) == i + "1", "number in a string field");
         assert(anyToNullableFunction(i) == i + 1, "any cast back to a function or null");
         assert(getterOfAbstract(i) == 3, "getter of an abstract member");
+        assert(builtinOnNewArray(i) == 12, "array builtin on a new array");
+        assert(objectLiteralsToCall(i) == 2, "object literals given to a call");
+        assert(destructuredLiteral(i) == i + 6, "array literal taken apart");
+        assert(unionSpread(i) == 8, "union spread");
+        assert(keptLentResults(i) == 10, "kept lent results");
     }
 
     print("done.");

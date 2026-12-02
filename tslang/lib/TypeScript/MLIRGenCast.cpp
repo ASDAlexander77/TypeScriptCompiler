@@ -6559,7 +6559,25 @@ namespace mlirgen
 
                 // a union of primitives and object shapes (`number | { a: number }`, the element of `[3, { a: 4 }]`): no
                 // `typeof` tells the shapes, but the tag does - each member is tested for and cast as it is
-                if (hasUnsupportedType && isUnionToldApartByTag(location, unionType))
+                // ...and, under -mm=own, a union each of whose members is one of the target union's, or a number it holds
+                // as `number` (`string | s32` to `string | number`, an element of `[i, "y" + i]` given to a `(string |
+                // number)[]`): the call of `__cast` hands back what it is given, a borrow of it, which own refused to
+                // store ("a value that borrows an element cannot be stored"); cast in place, a string read out of the
+                // union is copied where it is kept, as any string read is
+                auto targetUnion = dyn_cast<mlir_ts::UnionType>(type);
+                auto widensIntoTarget = compileOptions.memoryModel == MemoryModelOwn && targetUnion &&
+                    llvm::all_of(unionType.getTypes(), [&](mlir::Type member) {
+                        if (auto literalType = dyn_cast<mlir_ts::LiteralType>(member))
+                        {
+                            member = literalType.getElementType();
+                        }
+
+                        auto isNumber = isa<mlir::IntegerType, mlir::FloatType, mlir_ts::NumberType>(member);
+                        return llvm::any_of(targetUnion.getTypes(), [&](mlir::Type targetMember) {
+                            return targetMember == member || (isNumber && isa<mlir_ts::NumberType>(targetMember));
+                        });
+                    });
+                if ((hasUnsupportedType || widensIntoTarget) && isUnionToldApartByTag(location, unionType))
                 {
                     return mlirGenOfUnionMember(location, type, value, [&](mlir::Value memberValue) -> ValueOrLogicalResult {
                         return cast(location, type, memberValue, genContext);

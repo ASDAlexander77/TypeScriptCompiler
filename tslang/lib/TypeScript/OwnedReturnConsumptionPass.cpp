@@ -479,11 +479,19 @@ class OwnedReturnConsumptionPass
     // that owns memory is given a new value no one else keeps (`"a" + i`) or a string constant, so the tuple is a
     // new value moved in as `[mk(i)]` is, and goes with the literal. Before, the literal looked as if it borrowed the
     // tuple, was given back by nothing, and each call leaked it and what its fields held.
-    static bool isInPlaceTupleLiteral(MLIRTypeHelper &mth, mlir_ts::CreateArrayOp arrayOp, mlir::Value element)
+    static bool isInPlaceTupleLiteral(MLIRTypeHelper &mth, mlir_ts::CreateArrayOp arrayOp, mlir::Value element,
+                                      bool givenToCall = false)
     {
-        // (a tuple's fields have no names; an object literal's do, and is a record of its own: classifyRecords)
+        // (a tuple's fields have no names; an object literal's do, and is a record of its own: classifyRecords. In a
+        // literal given straight to a call, one of data alone - `print([{ s: "x" + i }])`, `len([{ s: "x" + i }])` - is a
+        // tuple literal as `[["x" + i]]` is: before, the literal looked as if it borrowed it, was given back by nothing,
+        // and each call leaked the retain it took of what its fields held. Not a literal read where it is made,
+        // `c ? [{ v: "s" + i }][0].v : null`, whose field read borrows the record)
         auto tupleType = mlir::dyn_cast<mlir_ts::TupleType>(element.getType());
-        if (!tupleType || llvm::any_of(tupleType.getFields(), [](mlir_ts::FieldInfo field) { return !!field.id; }) ||
+        if (!tupleType || llvm::any_of(tupleType.getFields(), [&](mlir_ts::FieldInfo field) {
+                return field.id && (!givenToCall || mth.isAnyFunctionType(field.type) ||
+                                    mlir::isa<mlir_ts::ClassType>(field.type));
+            }) ||
             llvm::count(arrayOp->getOperands(), element) != 1)
         {
             return false;
@@ -512,6 +520,13 @@ class OwnedReturnConsumptionPass
             }
 
             if (auto castOp = mlir::dyn_cast<mlir_ts::CastOp>(storedOp); castOp && castOp.getIn().getDefiningOp<mlir_ts::ConstantOp>())
+            {
+                return true;
+            }
+
+            // (a field of a constant tuple: `{ s: "z" }` made a tuple out of its constant)
+            if (auto extractOp = mlir::dyn_cast<mlir_ts::ExtractPropertyOp>(storedOp);
+                extractOp && extractOp->getOperand(0).getDefiningOp<mlir_ts::ConstantOp>())
             {
                 return true;
             }
@@ -629,7 +644,8 @@ class OwnedReturnConsumptionPass
 
             onlyNoValues = false;
 
-            if (isMovedIn(arrayOp, element) || isNestedLiteral(mth, arrayOp, element) || isInPlaceTupleLiteral(mth, arrayOp, element))
+            if (isMovedIn(arrayOp, element) || isNestedLiteral(mth, arrayOp, element) ||
+                isInPlaceTupleLiteral(mth, arrayOp, element, givenToCall))
             {
                 anyNew = true;
                 continue;
