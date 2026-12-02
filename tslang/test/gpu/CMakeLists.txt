@@ -456,6 +456,34 @@ if (gpu_any_backend)
                              FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed" TIMEOUT 120)
     endif()
 
+    # arrays of tuples and object types: each element's bytes as LLVM lays them out (Mixed 32 with its padding,
+    # [number, int] 16 and only read, 0x10000), for every GPU; Intel's SPIR-V valid
+    add_test(NAME test-gpu-compile-structs
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/structs.ts" -o -)
+    set_tests_properties(test-gpu-compile-structs PROPERTIES
+                         PASS_REGULAR_EXPRESSION "\\[2 x i32\\] \\[i32 32, i32 65552\\].*\\[1 x i32\\] \\[i32 24\\]|\\[1 x i32\\] \\[i32 24\\].*\\[2 x i32\\] \\[i32 32, i32 65552\\]"
+                         FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}|LLVM ERROR"
+                         TIMEOUT 120)
+    set(gpu_structs_environment "")
+    if (TSLANG_GPU_LLD AND gpu_lld_result EQUAL 0)
+        list(APPEND gpu_structs_environment "TSLANG_LLD=${TSLANG_GPU_LLD}")
+    endif()
+    if (TSLANG_SPIRV_VAL)
+        list(APPEND gpu_structs_environment "TSLANG_GPU_DUMP=${CMAKE_CURRENT_BINARY_DIR}/structs")
+        set_tests_properties(test-gpu-compile-structs PROPERTIES FIXTURES_SETUP gpu-intel-structs)
+        add_test(NAME test-gpu-spirv-val-structs
+                 COMMAND "${TSLANG_SPIRV_VAL}" --target-env opencl2.2 "${CMAKE_CURRENT_BINARY_DIR}/structs.intel")
+        set_tests_properties(test-gpu-spirv-val-structs PROPERTIES FIXTURES_REQUIRED gpu-intel-structs TIMEOUT 60)
+    endif()
+    if (gpu_structs_environment)
+        set_tests_properties(test-gpu-compile-structs PROPERTIES ENVIRONMENT "${gpu_structs_environment}")
+    endif()
+    add_test(NAME test-gpu-error-struct-element
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/struct_element.ts" -o -)
+    set_tests_properties(test-gpu-error-struct-element PROPERTIES
+                         PASS_REGULAR_EXPRESSION "a @kernel parameter is a number, or an array of numbers or of tuples and object types of numbers"
+                         FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed" TIMEOUT 120)
+
     # typed arrays: a launch gives a kernel the typed array's view, copied for that launch alone (4 | 0x20000, a
     # float's), and a call on the CPU gives it the view too; a typed array of other elements is an error
     add_test(NAME test-gpu-compile-typed-arrays

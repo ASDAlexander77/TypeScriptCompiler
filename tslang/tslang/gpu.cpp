@@ -1539,6 +1539,20 @@ void guardBarrierKernels(llvm::Module &device, const std::set<std::string> &kern
                               : llvm::cast<llvm::AtomicCmpXchgInst>(access)->getPointerOperand();
             }
 
+            // a field of a tuple element (`ps[i].x`): gep S, element, 0, field (fields of fields too)
+            while (auto field = llvm::dyn_cast<llvm::GetElementPtrInst>(pointer))
+            {
+                auto first = field->getNumIndices() >= 2 ? llvm::dyn_cast<llvm::ConstantInt>(*field->idx_begin())
+                                                          : nullptr;
+                if (!first || !first->isZero() || !field->getSourceElementType()->isStructTy() ||
+                    isHeader(field->getSourceElementType()))
+                {
+                    break;
+                }
+
+                pointer = field->getPointerOperand();
+            }
+
             // gep T, data, index; data = load (gep { ptr, i64, i64 }, header, 0, 0)
             auto element = llvm::dyn_cast<llvm::GetElementPtrInst>(pointer);
             if (!element || element->getNumIndices() != 1)

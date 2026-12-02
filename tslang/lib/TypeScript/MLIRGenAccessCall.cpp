@@ -2514,15 +2514,7 @@ namespace mlirgen
             return mlir::failure();
         }
 
-        auto byteSize = [&](mlir::Type type) -> int {
-            if (isa<mlir_ts::NumberType>(type))
-                return 8;
-            if (auto intType = dyn_cast<mlir::IntegerType>(type))
-                return intType.getWidth() / 8;
-            if (auto floatType = dyn_cast<mlir::FloatType>(type))
-                return floatType.getWidth() / 8;
-            return 0;
-        };
+        auto byteSize = [&](mlir::Type type) -> int { return gpuElementSize(type); };
 
         std::string kinds;
         // the kernel itself first: it keeps the kernel in the module (under the JIT a program's functions are
@@ -2613,7 +2605,9 @@ namespace mlirgen
 
             if (kind == 1 || (isa<mlir_ts::ArrayType>(type) && kind == 0))
             {
-                emitError(location, "a @kernel parameter is an array of numbers or a number: ") << type;
+                emitError(location, "a @kernel parameter is a number, or an array of numbers or of tuples and object "
+                                    "types of numbers: ")
+                    << type;
                 return mlir::failure();
             }
 
@@ -2762,13 +2756,7 @@ namespace mlirgen
     mlir_ts::FuncOp MLIRGenImpl::gpuArrayStub(mlir::Location location, StringRef what, mlir::Type elementType,
                                               ArrayRef<mlir::Type> inputs, mlir::Type result)
     {
-        auto elementSize = 0u;
-        if (isa<mlir_ts::NumberType>(elementType))
-            elementSize = 8;
-        else if (auto floatType = dyn_cast<mlir::FloatType>(elementType))
-            elementSize = floatType.getWidth() / 8;
-        else if (auto integerType = dyn_cast<mlir::IntegerType>(elementType))
-            elementSize = integerType.getWidth() / 8;
+        auto elementSize = gpuElementSize(elementType);
 
         std::string typeName;
         llvm::raw_string_ostream typeStream(typeName);
@@ -2921,25 +2909,15 @@ namespace mlirgen
             return mlir::failure();
         }
 
-        auto elementSizeOf = [](mlir::Type elementType) {
-            if (isa<mlir_ts::NumberType>(elementType))
-                return 8u;
-            if (auto floatType = dyn_cast<mlir::FloatType>(elementType))
-                return floatType.getWidth() / 8;
-            if (auto integerType = dyn_cast<mlir::IntegerType>(elementType))
-                return integerType.getWidth() / 8;
-            return 0u;
-        };
-
         auto stub = [&](StringRef what, mlir::Type elementType, ArrayRef<mlir::Type> inputs, mlir::Type result) {
             return gpuArrayStub(location, what, elementType, inputs, result);
         };
 
         auto elementCheck = [&](mlir::Type elementType) {
-            auto size = elementSizeOf(elementType);
-            if (size != 1 && size != 2 && size != 4 && size != 8)
+            if (!gpuElementSize(elementType))
             {
-                emitError(location, "a GpuArray's elements are numbers (number, float, int, ...), not '")
+                emitError(location, "a GpuArray's elements are numbers (number, float, int, ...) or tuples and "
+                                    "object types of those, not '")
                     << to_print(elementType) << "'";
                 return false;
             }
@@ -3251,6 +3229,50 @@ namespace mlirgen
         auto callOp = builder.create<mlir_ts::CallOp>(location, stub(name, builder.getIntegerType(32, true)),
                                                       mlir::ValueRange{});
         return V(callOp.getResult(0));
+    }
+
+    // The bytes of a value a kernel's array holds, as LLVM lays it out on the CPU and on every GPU alike (all are
+    // 64-bit, each type aligned to its size): a number, an integer, a float, and a tuple or object literal type
+    // (`[number, int]`, `{ x: number, y: number }`, held by value) of those and of booleans (a byte), its fields in
+    // order, each at its alignment, the whole a multiple of its largest. 0 for anything else (a string, an array,
+    // a class: a pointer, which is the CPU's).
+    int MLIRGenImpl::gpuElementSize(mlir::Type type, int *alignment)
+    {
+        int size = 0;
+        int align = 0;
+        if (isa<mlir_ts::NumberType>(type))
+            size = align = 8;
+        else if (isa<mlir_ts::BooleanType>(type))
+            size = align = 1;
+        else if (auto intType = dyn_cast<mlir::IntegerType>(type);
+                 intType && (intType.getWidth() == 8 || intType.getWidth() == 16 || intType.getWidth() == 32 ||
+                             intType.getWidth() == 64))
+            size = align = intType.getWidth() / 8;
+        else if (auto floatType = dyn_cast<mlir::FloatType>(type);
+                 floatType && (floatType.getWidth() == 16 || floatType.getWidth() == 32 || floatType.getWidth() == 64))
+            size = align = floatType.getWidth() / 8;
+        else if (auto tupleType = dyn_cast<mlir_ts::TupleType>(type))
+        {
+            align = 1;
+            for (auto field : tupleType.getFields())
+            {
+                int fieldAlign = 0;
+                auto fieldSize = gpuElementSize(field.type, &fieldAlign);
+                if (!fieldSize)
+                    return 0;
+                size = (size + fieldAlign - 1) / fieldAlign * fieldAlign + fieldSize;
+                align = std::max(align, fieldAlign);
+            }
+
+            if (!size)
+                return 0;
+            size = (size + align - 1) / align * align;
+        }
+
+        if (alignment)
+            *alignment = align;
+        // GpuRuntime.c's kinds keep an element's size in 16 bits
+        return size < 0x10000 ? size : 0;
     }
 
     // What a warp's threads share (docs/gpu.md): the GPU runs a block's threads in warps (NVIDIA's 32, AMD's
