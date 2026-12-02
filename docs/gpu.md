@@ -28,8 +28,17 @@ across launches, and a `GpuArray` lives there for as long as the program keeps i
 
 - It is a function marked `@kernel`, whose first parameter is the thread's index (`int`). It returns nothing,
   or, for `gpuReduce`, the number to add up.
-- Its other parameters are arrays of numbers (`number[]`, `float[]`, `int[]`), typed arrays (below) or plain
-  numbers (`number`, `float`, `int`).
+- Its other parameters are arrays of numbers (`number[]`, `float[]`, `int[]`, `boolean[]`), arrays of tuples and
+  object types of numbers (below), typed arrays (below) or plain numbers (`number`, `float`, `int`).
+- An array of a tuple or an object type, `[number, int][]` or `{ x: number, y: number }[]`, holds its elements by
+  value, one after another, and the GPU has them so too: a kernel reads and writes their fields (`ps[i].x`,
+  `ts[i][0]`), a nested object's (`bodies[i].pos.x`), or a whole element (`ps[i] = { x: 0, y: 1 }`). Their fields
+  are numbers, integers, floats, booleans and such tuples. A launch, `gpuReduce`, `gpuBatch` and a `GpuArray`
+  take them as they take arrays of numbers. A field that is a string, an array or a class's object is a pointer
+  into the CPU's memory, so such an element is an error (`a @kernel parameter is a number, or an array of
+  numbers or of tuples and object types of numbers`). A class's objects are not taken either: an array of them
+  is of pointers. `tslang/test/gpu/gpu_structs.ts` steps 10000 particles on the GPU and on the CPU alike, and
+  checks fields of every size with the padding between them.
 - A typed array (`Float32Array`, `Float64Array`, `Int8Array` to `Int32Array`, `Uint8Array` to `Uint32Array`,
   `BigInt64Array`, `BigUint64Array`) is given where the kernel takes it, `a: Float32Array`, or takes the array of
   its elements, `a: float[]` (a `Float64Array` for a `number[]` too). In the kernel it is that array: `a[i]`,
@@ -542,7 +551,7 @@ far as their compiled code goes (the AMD code object's kernel table, the SPIR-V 
 been run on its GPU yet. The test suite compiles a kernel for every GPU there is a backend for, and checks the
 errors (`tslang/test/gpu`). Running ones, which need a GPU: `tslang/test/gpu/gpu_add_arrays.ts`,
 `gpu_saxpy_table.ts`, `gpu_add_ints.ts`, `gpu_math.ts`, `gpu_copy_back.ts`, `gpu_batch.ts`, `gpu_float.ts`,
-`gpu_atomics.ts`, `gpu_reduce.ts`, `gpu_batch_temporaries.ts`, `gpu_math_library.ts`, `gpu_shared.ts`, `gpu_grid.ts`, `gpu_call.ts`, `gpu_min_max.ts`, `gpu_array.ts`, `gpu_array_collect.ts`, `gpu_async.ts`, `gpu_barrier_guard.ts`, `gpu_blocks.ts`, `gpu_typed_arrays.ts`, `gpu_warp.ts`, `gpu_scan.ts`.
+`gpu_atomics.ts`, `gpu_reduce.ts`, `gpu_batch_temporaries.ts`, `gpu_math_library.ts`, `gpu_shared.ts`, `gpu_grid.ts`, `gpu_call.ts`, `gpu_min_max.ts`, `gpu_array.ts`, `gpu_array_collect.ts`, `gpu_async.ts`, `gpu_barrier_guard.ts`, `gpu_blocks.ts`, `gpu_typed_arrays.ts`, `gpu_warp.ts`, `gpu_scan.ts`, `gpu_structs.ts`.
 
 ## Not yet
 

@@ -2603,7 +2603,8 @@ namespace mlirgen
                 kind = size == 4 ? 0 : size == 8 && !isa<mlir::FloatType>(type) ? -2 : 1;
             }
 
-            if (kind == 1 || (isa<mlir_ts::ArrayType>(type) && kind == 0))
+            // a scalar that is none of those is 1; an array's kind is its element's size (1 for a byte's)
+            if (isa<mlir_ts::ArrayType>(type) ? kind == 0 : kind == 1)
             {
                 emitError(location, "a @kernel parameter is a number, or an array of numbers or of tuples and object "
                                     "types of numbers: ")

@@ -61,6 +61,13 @@ function shifted(i: int, ps: Particle[]) {
     ps[i].y = t < 255 ? tile[t + 1] : -1;
 }
 
+// arrays of 1-byte elements: booleans and bytes
+@kernel
+function flags(i: int, b: boolean[], bytes: byte[]) {
+    b[i] = !b[i];
+    bytes[i] = bytes[i] + 2;
+}
+
 function particles(count: int): Particle[] {
     const ps: Particle[] = [];
     for (let i = 0; i < count; i++) ps.push({ x: i, y: 100, vx: 1, vy: 0 });
@@ -134,6 +141,15 @@ function main() {
         if (many[i].y != expected) wrong++;
     }
     print("barrier: many[999].y =", many[999].y, "wrong =", wrong);
+    assert(wrong == 0);
+
+    const b: boolean[] = [];
+    const bytes: byte[] = [];
+    for (let i = 0; i < 1000; i++) { b.push(i % 3 == 0); bytes.push(i % 100); }
+    gpuLaunch(flags, 1000, b, bytes);
+    wrong = 0;
+    for (let i = 0; i < 1000; i++) if (b[i] != (i % 3 != 0) || bytes[i] != i % 100 + 2) wrong++;
+    print("booleans and bytes: wrong =", wrong);
     assert(wrong == 0);
 
     print("structs: ok");
