@@ -45,9 +45,16 @@ across launches, and a `GpuArray` lives there for as long as the program keeps i
   array's elements at the copies, and after the kernel copies the fields back into the same objects: no new
   objects are made, and the program's other references to them see what the kernel wrote.
   Inside `gpuBatch` they stay on the GPU between launches, as arrays do (below).
-  - Their fields are numbers, integers, floats, booleans, and tuples and object types of them, as above. A string,
-    an array or another class's object is a pointer into the CPU's memory: `a class object given to a @kernel has
-    fields of numbers, booleans, or tuples and object types of them`.
+  - Their fields are numbers, integers, floats, booleans, and tuples and object types of them, as above, and other
+    class objects whose fields are such (`next: Node`, `next: Node | null`). A string or an array is a pointer into
+    the CPU's memory: `a class object given to a @kernel has fields of numbers, booleans, or tuples and object
+    types of them`.
+  - A field that holds another object is followed: the objects the arguments reach through their fields go to the
+    GPU too, each once (a ring of them, or two objects pointing at one, included), and the fields there point at
+    the GPU's copies, so a kernel reads `a.next.value` as on the CPU. A kernel may change which object a field
+    holds (`a.next = b`, `a.next = null`, `b` an object the launch has): when the objects come back, the field
+    holds the CPU's object (`b` itself), not the GPU's address. A subclass's object is followed by its own class's
+    fields. Every object a launch reaches is copied in and back, so a long chain costs as many objects.
   - A method that a subclass overrides (`shapes[i].area()`, and `this.area()` in a method) is called as on the CPU:
     each object's own, chosen by its class. On the CPU the call goes through the object's vtable, the CPU's; in
     the kernel it becomes a call of each method the object's class and its subclasses have there, the one taken
@@ -66,7 +73,8 @@ across launches, and a `GpuArray` lives there for as long as the program keeps i
     touched): a step over a million objects costs about 170 ms that way, and about 3 ms inside `gpuBatch`.
   - `tslang/test/gpu/gpu_classes.ts` steps 1000 particles through a method, a base class's field and a tuple
     field, and checks that an object named twice is one object. `gpu_virtual.ts` calls methods five classes
-    override, or not, from a `Shape[]` and from one object given as its base class.
+    override, or not, from a `Shape[]` and from one object given as its base class. `gpu_links.ts` walks chains
+    of objects only their first is given of, changes their links in a kernel, and follows a ring.
 - A typed array (`Float32Array`, `Float64Array`, `Int8Array` to `Int32Array`, `Uint8Array` to `Uint32Array`,
   `BigInt64Array`, `BigUint64Array`) is given where the kernel takes it, `a: Float32Array`, or takes the array of
   its elements, `a: float[]` (a `Float64Array` for a `number[]` too). In the kernel it is that array: `a[i]`,
@@ -565,7 +573,9 @@ without it.
   batch ends the fields come back into each object. As with arrays, leave their fields to the GPU inside the
   batch. An array of them may change (`bodies[0] = other`, `push`): it is only the GPU's list of pointers to the
   copies, which a launch makes again when the array is not as it was (an array it holds unchanged costs a
-  comparison of its pointers, not a pass over the objects). Each object goes to the GPU as one class: given to
+  comparison of its pointers, not a pass over the objects). The objects their fields reach are kept too; a link
+  the CPU adds inside the batch to an object the GPU does not hold is not followed, so leave the links to the GPU
+  as well. Each object goes to the GPU as one class: given to
   a kernel of another GPU in the same batch, or as a bigger class than at first, it stops the program.
   `tslang/test/gpu/gpu_batch_objects.ts` steps 1000 bodies of two classes, half of them first, and changes the
   array between launches.
@@ -671,4 +681,4 @@ errors (`tslang/test/gpu`). Running ones, which need a GPU: `tslang/test/gpu/gpu
 `gpu_saxpy_table.ts`, `gpu_add_ints.ts`, `gpu_math.ts`, `gpu_copy_back.ts`, `gpu_batch.ts`, `gpu_float.ts`,
 `gpu_atomics.ts`, `gpu_reduce.ts`, `gpu_batch_temporaries.ts`, `gpu_math_library.ts`, `gpu_shared.ts`, `gpu_grid.ts`, `gpu_call.ts`, `gpu_min_max.ts`, `gpu_array.ts`, `gpu_array_collect.ts`, `gpu_async.ts`, `gpu_barrier_guard.ts`, `gpu_blocks.ts`, `gpu_typed_arrays.ts`, `gpu_warp.ts`, `gpu_scan.ts`, `gpu_structs.ts`, `gpu_batch_views.ts`,
 `gpu_clamped_half.ts`, `gpu_classes.ts`, `gpu_print.ts`, `gpu_virtual.ts`,
-`gpu_batch_objects.ts`.
+`gpu_batch_objects.ts`, `gpu_links.ts`.

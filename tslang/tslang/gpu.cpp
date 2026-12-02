@@ -2324,10 +2324,37 @@ void devirtualizeCalls(llvm::Module &device, llvm::Module &host, const std::set<
     auto i64 = llvm::Type::getInt64Ty(context);
     auto ptr = llvm::PointerType::get(context, 0);
 
-    // the host's: these, then every other class's
+    // the host's: these, then every other class's, each { vtable, bytes, its pointer fields' offsets, how many }
+    // (a field of another object, which the runtime follows: the vtable's pointer, at 0, is not one)
     llvm::SmallVector<llvm::Constant *> hostEntries;
     std::set<std::string> listed;
-    auto entryType = llvm::StructType::get(context, {ptr, i64});
+    auto entryType = llvm::StructType::get(context, {ptr, i64, ptr, i64});
+    std::function<void(llvm::Type *, uint64_t, llvm::SmallVectorImpl<uint32_t> &)> pointerOffsets =
+        [&](llvm::Type *type, uint64_t at, llvm::SmallVectorImpl<uint32_t> &offsets) {
+            if (type->isPointerTy())
+            {
+                if (at)
+                {
+                    offsets.push_back((uint32_t)at);
+                }
+            }
+            else if (auto structType = llvm::dyn_cast<llvm::StructType>(type))
+            {
+                auto structLayout = host.getDataLayout().getStructLayout(structType);
+                for (unsigned i = 0; i < structType->getNumElements(); i++)
+                {
+                    pointerOffsets(structType->getElementType(i), at + structLayout->getElementOffset(i), offsets);
+                }
+            }
+            else if (auto arrayType = llvm::dyn_cast<llvm::ArrayType>(type))
+            {
+                auto elementBytes = host.getDataLayout().getTypeAllocSize(arrayType->getElementType());
+                for (uint64_t i = 0; i < arrayType->getNumElements(); i++)
+                {
+                    pointerOffsets(arrayType->getElementType(), at + i * elementBytes, offsets);
+                }
+            }
+        };
     auto addEntry = [&](llvm::StringRef vtableName) {
         auto hostVtable = host.getNamedGlobal(vtableName);
         auto storage = llvm::StructType::getTypeByName(context, vtableName.drop_back(strlen("..vtbl")));
@@ -2336,8 +2363,20 @@ void devirtualizeCalls(llvm::Module &device, llvm::Module &host, const std::set<
             return false;
         }
 
+        llvm::SmallVector<uint32_t> offsets;
+        pointerOffsets(storage, 0, offsets);
+        llvm::Constant *offsetsGlobal = llvm::ConstantPointerNull::get(ptr);
+        if (!offsets.empty())
+        {
+            auto offsetsConstant = llvm::ConstantDataArray::get(context, llvm::ArrayRef<uint32_t>(offsets));
+            offsetsGlobal = new llvm::GlobalVariable(host, offsetsConstant->getType(), true,
+                                                     llvm::GlobalValue::PrivateLinkage, offsetsConstant,
+                                                     ".gpu.pointers");
+        }
+
         hostEntries.push_back(llvm::ConstantStruct::get(
-            entryType, {hostVtable, llvm::ConstantInt::get(i64, host.getDataLayout().getTypeAllocSize(storage))}));
+            entryType, {hostVtable, llvm::ConstantInt::get(i64, host.getDataLayout().getTypeAllocSize(storage)),
+                        offsetsGlobal, llvm::ConstantInt::get(i64, offsets.size())}));
         return true;
     };
 
@@ -2347,7 +2386,8 @@ void devirtualizeCalls(llvm::Module &device, llvm::Module &host, const std::set<
         {
             // a vtable of the GPU's the CPU's table has not: its place is kept, and matches no object
             hostEntries.push_back(llvm::ConstantStruct::get(
-                entryType, {llvm::ConstantPointerNull::get(ptr), llvm::ConstantInt::get(i64, 0)}));
+                entryType, {llvm::ConstantPointerNull::get(ptr), llvm::ConstantInt::get(i64, 0),
+                            llvm::ConstantPointerNull::get(ptr), llvm::ConstantInt::get(i64, 0)}));
         }
     }
 

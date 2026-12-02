@@ -14881,6 +14881,8 @@ class MLIRGenImpl
 
     int gpuElementSize(mlir::Type type, int *alignment = nullptr);
     int gpuObjectSize(mlir::Type type, int *alignment = nullptr);
+    int gpuObjectSize(mlir::Type type, int *alignment, SmallVector<mlir::Type> &checking);
+    mlir::Type gpuFieldClass(mlir::Type type);
     bool gpuPrintable(mlir::Value operand);
     mlir::LogicalResult mlirGenGpuPrint(mlir::Location location, ArrayRef<mlir::Value> operands,
                                         const GenContext &genContext);

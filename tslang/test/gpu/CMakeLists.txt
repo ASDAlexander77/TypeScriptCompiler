@@ -593,7 +593,7 @@ if (gpu_any_backend)
     add_test(NAME test-gpu-compile-class-virtual
              COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/class_virtual.ts" -o -)
     set_tests_properties(test-gpu-compile-class-virtual PROPERTIES
-                         PASS_REGULAR_EXPRESSION "@\\.gpu\\.vtables = private constant \\[2 x \\{ ptr, i64 \\}\\] \\[\\{ ptr, i64 \\} \\{ ptr @Shape\\.\\.vtbl, i64 16 \\}, \\{ ptr, i64 \\} \\{ ptr @Square\\.\\.vtbl, i64 16 \\}\\].*__tslang_gpu_vtables\\[16\\].*call void @__tslang_gpu_vtables_to\\(ptr @\\.gpu\\.vtables, i32 2\\)"
+                         PASS_REGULAR_EXPRESSION "@\\.gpu\\.vtables = private constant \\[2 x \\{ ptr, i64, ptr, i64 \\}\\] \\[\\{ ptr, i64, ptr, i64 \\} \\{ ptr @Shape\\.\\.vtbl, i64 16, ptr null, i64 0 \\}, \\{ ptr, i64, ptr, i64 \\} \\{ ptr @Square\\.\\.vtbl, i64 16, ptr null, i64 0 \\}\\].*__tslang_gpu_vtables\\[16\\].*call void @__tslang_gpu_vtables_to\\(ptr @\\.gpu\\.vtables, i32 2\\)"
                          FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}|LLVM ERROR"
                          TIMEOUT 120)
     set(gpu_virtual_environment "")
@@ -610,6 +610,30 @@ if (gpu_any_backend)
     endif()
     if (gpu_virtual_environment)
         set_tests_properties(test-gpu-compile-class-virtual PROPERTIES ENVIRONMENT "${gpu_virtual_environment}")
+    endif()
+
+    # a field that holds another object: its offset in the class's table, for the runtime to follow; Intel's SPIR-V
+    # valid
+    add_test(NAME test-gpu-compile-class-links
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/class_links.ts" -o -)
+    set_tests_properties(test-gpu-compile-class-links PROPERTIES
+                         PASS_REGULAR_EXPRESSION "@\\.gpu\\.pointers = private constant \\[1 x i32\\] \\[i32 16\\].*\\{ ptr @Node\\.\\.vtbl, i64 24, ptr @\\.gpu\\.pointers, i64 1 \\}"
+                         FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}|LLVM ERROR"
+                         TIMEOUT 120)
+    set(gpu_links_environment "")
+    if (TSLANG_GPU_LLD AND gpu_lld_result EQUAL 0)
+        list(APPEND gpu_links_environment "TSLANG_LLD=${TSLANG_GPU_LLD}")
+    endif()
+    if (TSLANG_SPIRV_VAL)
+        list(APPEND gpu_links_environment "TSLANG_GPU_DUMP=${CMAKE_CURRENT_BINARY_DIR}/class_links")
+        set_tests_properties(test-gpu-compile-class-links PROPERTIES FIXTURES_SETUP gpu-intel-class-links)
+        add_test(NAME test-gpu-spirv-val-class-links
+                 COMMAND "${TSLANG_SPIRV_VAL}" --target-env opencl2.2 "${CMAKE_CURRENT_BINARY_DIR}/class_links.intel")
+        set_tests_properties(test-gpu-spirv-val-class-links PROPERTIES FIXTURES_REQUIRED gpu-intel-class-links
+                             TIMEOUT 60)
+    endif()
+    if (gpu_links_environment)
+        set_tests_properties(test-gpu-compile-class-links PROPERTIES ENVIRONMENT "${gpu_links_environment}")
     endif()
 
     # a store into the array would not come back; a string field is the CPU's pointer

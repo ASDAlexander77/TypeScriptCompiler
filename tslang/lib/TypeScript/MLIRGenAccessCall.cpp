@@ -3491,10 +3491,21 @@ namespace mlirgen
     }
 
     // The bytes of a class object's fields as LLVM lays them out (LowerToLLVM's ClassStorageType: its vtable's pointer
-    // first, a base class's fields as a struct of their own): 0 when one is not a number, a boolean, or a tuple or
-    // object type of them (a string, an array, another object: the CPU's pointers)
+    // first, a base class's fields as a struct of their own): 0 when one is not a number, a boolean, a tuple or
+    // object type of them, or another class's object whose fields are such (a pointer the runtime follows: the
+    // objects it reaches go to the GPU too); a string or an array is the CPU's pointer
     int MLIRGenImpl::gpuObjectSize(mlir::Type type, int *alignment)
     {
+        SmallVector<mlir::Type> checking;
+        return gpuObjectSize(type, alignment, checking);
+    }
+
+    int MLIRGenImpl::gpuObjectSize(mlir::Type type, int *alignment, SmallVector<mlir::Type> &checking)
+    {
+        // a class being checked (a field of its own class, `next: Node`): its fields are seen to already
+        if (llvm::is_contained(checking, type))
+            return 8;
+        checking.push_back(type);
         if (auto classType = dyn_cast<mlir_ts::ClassType>(type))
             type = classType.getStorageType();
         auto storageType = dyn_cast<mlir_ts::ClassStorageType>(type);
@@ -3511,7 +3522,13 @@ namespace mlirgen
             if (isa<mlir_ts::OpaqueType>(field.type) && field.id == vtableId)
                 fieldSize = fieldAlign = 8;
             else if (isa<mlir_ts::ClassStorageType>(field.type))
-                fieldSize = gpuObjectSize(field.type, &fieldAlign);
+                fieldSize = gpuObjectSize(field.type, &fieldAlign, checking);
+            else if (auto fieldClass = gpuFieldClass(field.type))
+            {
+                // another object: a pointer, its class's fields as these
+                fieldSize = gpuObjectSize(fieldClass, nullptr, checking) ? 8 : 0;
+                fieldAlign = 8;
+            }
             else
                 fieldSize = gpuElementSize(field.type, &fieldAlign);
             if (!fieldSize)
@@ -3526,6 +3543,27 @@ namespace mlirgen
         if (alignment)
             *alignment = align;
         return size < 0x10000 ? size : 0;
+    }
+
+    // a field's class when it holds another class's object (`next: Node`, `next: Node | null`)
+    mlir::Type MLIRGenImpl::gpuFieldClass(mlir::Type type)
+    {
+        if (auto optionalType = dyn_cast<mlir_ts::OptionalType>(type))
+            type = optionalType.getElementType();
+        if (auto unionType = dyn_cast<mlir_ts::UnionType>(type))
+        {
+            mlir::Type found;
+            for (auto part : unionType.getTypes())
+            {
+                if (isa<mlir_ts::NullType, mlir_ts::UndefinedType>(part))
+                    continue;
+                if (found || !isa<mlir_ts::ClassType>(part))
+                    return {};
+                found = part;
+            }
+            type = found ? found : type;
+        }
+        return isa_and_nonnull<mlir_ts::ClassType>(type) ? type : mlir::Type();
     }
 
     // What a warp's threads share (docs/gpu.md): the GPU runs a block's threads in warps (NVIDIA's 32, AMD's
