@@ -1,12 +1,25 @@
 # JSX
 
-A `.tsx` file can use JSX. An element is a call of a function you name, the *JSX factory*, as tsc
-compiles it for `"jsx": "react"` (the classic runtime). There is no DOM and no React: the factory is
-yours, and what an element produces is whatever it returns: an HTML string, a tree of your own nodes,
-widgets of a native UI library.
+A `.tsx` file can use JSX. An element is a call of a function, the *JSX factory*, as tsc compiles it
+for `"jsx": "react"` (the classic runtime). There is no DOM and no React. With nothing named, the factory
+is `h`, and the default library has one: an element is a `JsxElement` that prints as HTML.
 
 ```tsx
-/** @jsx h */
+function Item(props: { name: string }) {
+    return <li class="item">{props.name}</li>;
+}
+
+function main() {
+    const names = ["one", "two & three"];
+    print(<ul id="list">{names.map(n => <Item name={n} />)}</ul>);
+    // <ul id="list"><li class="item">one</li><li class="item">two &amp; three</li></ul>
+}
+```
+
+Or the factory is yours, and what an element produces is whatever it returns: an HTML string, a tree of
+your own nodes, widgets of a native UI library. A program's own `h` takes the place of the library's:
+
+```tsx
 function h(tag: string, props: { id: string } | null, ...children: string[]): string {
     let s = "";
     for (const c of children) {
@@ -58,10 +71,29 @@ The factory and the fragment's tag are, first found first:
 | A comment at the top of the file | `/** @jsx h */` | `/** @jsxFrag Fragment */` |
 | The command line | `--jsx-factory=h` | `--jsx-fragment-factory=Fragment` |
 | `tsconfig.json`, `compilerOptions` | `"jsxFactory": "h"` | `"jsxFragmentFactory": "Fragment"` |
-| Otherwise | `React.createElement` | `React.Fragment` |
+| Otherwise | `h` | `Fragment` |
 
-A name may be dotted (`UI.h`). When the factory's first name is not declared where an element is,
-the error says so and lists these ways to name it.
+tsc's default is `React.createElement` and `React.Fragment`: name them to use them. A name may be dotted
+(`UI.h`). When the factory's first name is not declared where an element is, the error says so.
+
+`h` and `Fragment` are the program's own where it declares them (wherever in the file), else the default
+library's. So `--jsx-factory=h` with no `h` declared is the library's too.
+
+## The default library's `h`
+
+An element is a `JsxElement`: its `tag`, its attributes as written (`props`, `null` when there are none)
+and its `children`. `print(e)`, `String(e)` and `` `${e}` `` give it as HTML:
+
+- Text and attribute values are escaped (`&`, `<`, `>`, and `"` in a value). An attribute that is `true` is
+  its name alone (`<input disabled>`); `false`, `null` and `undefined` leave it out. `className` and
+  `htmlFor` are written `class` and `for`.
+- The children are flattened (an array, as `{items.map(...)}` gives, is its items), and `null`,
+  `undefined` and booleans are left out, as React does (`{shown && <b />}`).
+- `br`, `hr`, `img`, `input`, `meta`, `link` and HTML's other void elements have no end tag.
+- A tag that is a function is a component, called with what its parameters take: none, the attributes,
+  or the attributes and the children (`function Card(props: { title: string }, children: any[])`). Its
+  element is the component's; anything else it returns (a string, a number) becomes a fragment of it.
+- `<>...</>` is a fragment: its children alone, with no tag around them.
 
 `--jsx` (`"jsx"` in `tsconfig.json`) takes tsc's values: `react`, `preserve` and `react-native` are
 all the factory call above. `react-jsx` and `react-jsxdev`, the automatic runtime that imports
@@ -70,7 +102,8 @@ all the factory call above. `react-jsx` and `react-jsxdev`, the automatic runtim
 
 ## Memory models
 
-Under `gc`, `rc` and `none` an element is an ordinary call. A factory that takes its props as `any` and
+Under `gc`, `rc` and `none` an element is an ordinary call. Under `-mm=own` the default library's `h` is
+refused, an error at the element (its element keeps its children): declare a typed factory of your own. A factory that takes its props as `any` and
 reads their keys works there. Under `-mm=own` it does not, because own refuses the keys of an `any`.
 A typed factory (props of one shape, children of one type, as above) compiles under every model,
 `-mm=own` included; what it keeps of its arguments follows own's rules for any call.

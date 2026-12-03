@@ -1,29 +1,27 @@
-// JSX with no `@jsx` comment and no option: the factory is React.createElement and a fragment's tag
-// React.Fragment, as tsc's "jsx": "react" has them. Here `React` is a namespace of the program's own
-// whose factory renders HTML text: children are strings.
+// JSX with no `@jsx` comment and no option: the factory is `h` and a fragment's tag `Fragment` (tsc's are
+// React.createElement and React.Fragment). Here they are the program's own, which take the place of the
+// default library's: a factory that renders HTML text, children are strings.
 // JSX inside an async function (an `await` in it), a generator (a `yield` around it) and a generic.
-namespace React {
-    export const Fragment = "";
+const Fragment = "";
 
-    export function createElement(tag: string, props: any, ...children: string[]): string {
-        let s = "";
-        for (const c of children) {
-            s += c;
-        }
-
-        if (tag == Fragment) {
-            return s;
-        }
-
-        let attrs = "";
-        if (props != null) {
-            for (const k in props) {
-                attrs += " " + k + "=\"" + (props[k] as string) + "\"";
-            }
-        }
-
-        return "<" + tag + attrs + ">" + s + "</" + tag + ">";
+function h(tag: string, props: any, ...children: string[]): string {
+    let s = "";
+    for (const c of children) {
+        s += c;
     }
+
+    if (tag == Fragment) {
+        return s;
+    }
+
+    let attrs = "";
+    if (props != null) {
+        for (const k in props) {
+            attrs += " " + k + "=\"" + (props[k] as string) + "\"";
+        }
+    }
+
+    return "<" + tag + attrs + ">" + s + "</" + tag + ">";
 }
 
 async function load(name: string) {

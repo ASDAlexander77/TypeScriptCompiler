@@ -4842,6 +4842,29 @@ foreach(array_from_mm gc own)
     endforeach()
 endforeach()
 
+# JSX with no factory named, against the real default library: elements are calls of the library's `h`
+# (__jsx_h), components, fragments and the HTML an element prints. Skipped when that model's default library
+# has not been built. (-mm=own refuses the library's factory: 00jsx_typed_factory.tsx is own's.)
+foreach(jsx_default_mm gc rc)
+    foreach(jsx_default_mode jit compile)
+        add_test(NAME test-${jsx_default_mode}-${jsx_default_mm}-defaultlib-jsx-default-factory
+                 COMMAND ${CMAKE_COMMAND}
+                         "-DMODE=${jsx_default_mode}"
+                         "-DMM=${jsx_default_mm}"
+                         "-DTSLANG=$<TARGET_FILE:tslang>"
+                         "-DTSLANG_BIN=${CMAKE_BINARY_DIR}/bin"
+                         "-DTEST=${CMAKE_CURRENT_SOURCE_DIR}/defaultlib/jsx_default_factory.tsx"
+                         "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/jsx-default-factory-${jsx_default_mm}-${jsx_default_mode}"
+                         "-DGC_LIB=${TEST_GC_LIBDIR}"
+                         "-DLLVM_LIB=${defaultlib_collector_llvm_lib}"
+                         "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
+                         "-DOPT=${defaultlib_collector_opt}"
+                         "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build;${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
+                         -P "${CMAKE_CURRENT_SOURCE_DIR}/own-defaultlib-facts.cmake")
+        set_tests_properties(test-${jsx_default_mode}-${jsx_default_mm}-defaultlib-jsx-default-factory PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
+    endforeach()
+endforeach()
+
 # An Error's `stack` under the JIT (-mm=own, the driver's), against the real default library: named by tslang (jit.cpp
 # __tslang_stack_text), found by the library's DLL. Skipped when no default library has been built.
 add_test(NAME test-jit-own-defaultlib-error-stack-names
@@ -5269,9 +5292,10 @@ endforeach()
 # Each file in crash-errors/ is one of them; the test passes when the compiler reports the error.
 set(crash_error_cases
     "jsx_mismatched_closing_tag.tsx|jsx_mismatched_closing_tag\\.tsx:1:16: error: Expected corresponding JSX closing tag for 'div'"
-    # an element is a call of the JSX factory (React.createElement by default), which these files do not declare
-    "jsx_no_children.tsx|jsx_no_children\\.tsx:1:9: error: the JSX factory 'React' can't be found"
-    "jsx_namespaced_tag.tsx|jsx_namespaced_tag\\.tsx:1:9: error: the JSX factory 'React' can't be found"
+    # an element is a call of the JSX factory (`h` by default, the default library's where the program has none),
+    # which these files do not declare and --no-default-lib leaves out
+    "jsx_no_children.tsx|jsx_no_children\\.tsx:1:9: error: the JSX factory 'h' can't be found"
+    "jsx_namespaced_tag.tsx|jsx_namespaced_tag\\.tsx:1:9: error: the JSX factory 'h' can't be found"
     "jsx_automatic_runtime.tsx|jsx_automatic_runtime\\.tsx:2:11: error: the automatic JSX runtime .* is not supported"
     "jsx_bad_factory_name.tsx|jsx_bad_factory_name\\.tsx:2:11: error: the JSX factory 'h\\.\\.x' is not a name or a dotted name"
     # a file's `export default <expression>` is an exported constant (export-default.cmake); one in a `declare module` block is not

@@ -4,12 +4,13 @@
 // TypeScript's transformers/jsx.ts, ported from its Go port jsxtransforms/jsx.go):
 //
 //   <div id="a" {...p} on={f}>hi {name}<Item n={1}/></div>
-//     => React.createElement("div", { id: "a", ...p, on: f }, "hi ", name, React.createElement(Item, { n: 1 }))
+//     => h("div", { id: "a", ...p, on: f }, "hi ", name, h(Item, { n: 1 }))
 //   <>a</>
-//     => React.createElement(React.Fragment, null, "a")
+//     => h(Fragment, null, "a")
 //
-// - The factory is the file's `/** @jsx h */` comment, else --jsx-factory ("jsxFactory" in tsconfig.json),
-//   else React.createElement; a fragment's tag likewise `@jsxFrag`, --jsx-fragment-factory, React.Fragment.
+// - The factory is the file's `/** @jsx f */` comment, else --jsx-factory ("jsxFactory" in tsconfig.json),
+//   else the default library's `h`; a fragment's tag likewise `@jsxFrag`, --jsx-fragment-factory, `Fragment`.
+//   (tsc's default is React.createElement / React.Fragment.)
 // - A tag that is a lowercase name or has a `-` is a string ("div"), `a:b` is "a:b"; any other name or a
 //   dotted name is the value it names (a component).
 // - No attributes: null. An attribute with no value is `true`; a string's entities (&amp;) are decoded.
@@ -383,41 +384,60 @@ namespace
     {
         auto key = static_cast<void *>(jsxAST.instance.get());
         auto found = jsxLowered.find(key);
-        Expression lowered;
-        if (found != jsxLowered.end())
-        {
-            lowered = found->second.second;
-        }
-        else
+        if (found == jsxLowered.end())
         {
             auto failed = false;
-            lowered = lowerJsx(jsxAST, genContext, failed);
-            if (failed || !lowered)
+            std::vector<std::pair<Identifier, string>> libraryNames;
+            auto call = lowerJsx(jsxAST, genContext, failed, libraryNames);
+            if (failed || !call)
             {
                 return mlir::failure();
             }
 
-            jsxLowered[key] = {jsxAST, lowered};
+            found = jsxLowered.insert({key, JsxLowered{jsxAST, call, std::move(libraryNames)}}).first;
         }
 
-        // the factory's first name is to be found where the element is: a clear error when it is not, as
-        // `React` not declared is the first thing a program written for React meets
+        auto lowered = found->second.call;
+        auto location = loc(jsxAST);
+
+        // `h` and `Fragment`: the program's own where it declares them, else the default library's (user ruling:
+        // the library's `h` is the default factory; under its own name it would take the place of a program's `h`).
+        // Asked again on each pass, as a program's `h` may be declared after the element
+        auto usesLibrary = false;
+        for (auto &[identifier, libraryName] : found->second.libraryNames)
+        {
+            auto name = libraryName == S("__jsx_h") ? string(S("h")) : string(S("Fragment"));
+            identifier->escapedText = name;
+            if (!resolveIdentifier(location, wstos(name), genContext) && resolveIdentifier(location, wstos(libraryName), genContext))
+            {
+                identifier->escapedText = libraryName;
+                usesLibrary = true;
+            }
+        }
+
+        if (usesLibrary && compileOptions.memoryModel == MemoryModelOwn)
+        {
+            emitError(location) << "JSX with the default library's factory is not supported under -mm=own (an element keeps "
+                                   "its children): declare a typed factory of your own, `function h(...)`";
+            return mlir::failure();
+        }
+
+        // the factory's first name is to be found where the element is: a clear error when it is not (`React`
+        // named as the factory and not declared, or `h` without the default library)
         auto callee = lowered.as<CallExpression>()->expression;
         while ((SyntaxKind)callee == SyntaxKind::PropertyAccessExpression)
         {
             callee = callee.as<PropertyAccessExpression>()->expression;
         }
 
-        auto location = loc(jsxAST);
         if ((SyntaxKind)callee == SyntaxKind::Identifier)
         {
             auto rootName = MLIRHelper::getName(callee.as<Identifier>());
             if (!resolveIdentifier(location, rootName, genContext))
             {
                 emitError(location) << "the JSX factory '" << rootName
-                                    << "' can't be found: declare it, or name the factory with a `/** @jsx h */` comment, "
-                                       "\"jsxFactory\" in tsconfig.json or --jsx-factory (a fragment: `@jsxFrag`, "
-                                       "\"jsxFragmentFactory\", --jsx-fragment-factory)";
+                                    << "' can't be found: declare it, or name another with `/** @jsx name */`, "
+                                       "\"jsxFactory\" or --jsx-factory";
                 return mlir::failure();
             }
         }
@@ -425,7 +445,8 @@ namespace
         return mlirGen(lowered, genContext);
     }
 
-    Expression MLIRGenImpl::lowerJsx(Node jsxNode, const GenContext &genContext, bool &failed)
+    Expression MLIRGenImpl::lowerJsx(Node jsxNode, const GenContext &genContext, bool &failed,
+                                     std::vector<std::pair<Identifier, string>> &libraryNames)
     {
         NodeFactory nf(NodeFactoryFlags::None);
 
@@ -435,7 +456,7 @@ namespace
             return made;
         };
 
-        // the factory (`React.createElement`) and the fragment's tag (`React.Fragment`) of this file
+        // the factory (`h`) and the fragment's tag (`Fragment`) of this file
         auto mode = compileOptions.jsxMode;
         auto automatic = mode == "react-jsx" || mode == "react-jsxdev";
         if (auto runtime = jsxPragma(sourceFile, S("jsxruntime")))
@@ -451,13 +472,15 @@ namespace
             return undefined;
         }
 
-        auto factoryName = !compileOptions.jsxFactory.empty() ? stows(compileOptions.jsxFactory) : string(S("React.createElement"));
+        // the default library's `h` and `Fragment` unless the file names others (user ruling: not tsc's
+        // React.createElement and React.Fragment, so a .tsx file runs as it is)
+        auto factoryName = !compileOptions.jsxFactory.empty() ? stows(compileOptions.jsxFactory) : string(S("h"));
         if (auto pragma = jsxPragma(sourceFile, S("jsx")))
         {
             factoryName = *pragma;
         }
 
-        auto fragmentName = !compileOptions.jsxFragmentFactory.empty() ? stows(compileOptions.jsxFragmentFactory) : string(S("React.Fragment"));
+        auto fragmentName = !compileOptions.jsxFragmentFactory.empty() ? stows(compileOptions.jsxFragmentFactory) : string(S("Fragment"));
         if (auto pragma = jsxPragma(sourceFile, S("jsxfrag")))
         {
             fragmentName = *pragma;
@@ -479,6 +502,12 @@ namespace
                 }
 
                 auto identifier = at(nf.createIdentifier(part), source);
+                // `h` and `Fragment` alone may be the default library's (mlirGenJsx)
+                if (!expression && dot == string::npos && (part == S("h") || part == S("Fragment")))
+                {
+                    libraryNames.push_back({identifier.as<Identifier>(), part == S("h") ? string(S("__jsx_h")) : string(S("__jsx_Fragment"))});
+                }
+
                 expression = expression ? at(nf.createPropertyAccessExpression(expression, identifier), source) : identifier;
                 if (dot == string::npos)
                 {

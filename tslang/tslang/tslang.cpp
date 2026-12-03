@@ -235,8 +235,8 @@ cl::opt<bool> strictNullChecks("strict-null-checks", cl::desc("Strict Null Check
 
 // JSX (.tsx): an element is a call of the factory, as tsc's "jsx": "react" emits it (docs/jsx.md)
 cl::opt<std::string> jsxMode("jsx", cl::desc("How JSX is compiled, as tsc's \"jsx\" option: react (the default), preserve and react-native are a call of the --jsx-factory; react-jsx and react-jsxdev (the automatic runtime) are not supported"), cl::init(""), cl::cat(TypeScriptCompilerCategory));
-cl::opt<std::string> jsxFactory("jsx-factory", cl::desc("The function a JSX element calls, as tsc's \"jsxFactory\": a name or a dotted name (default React.createElement). A file's /** @jsx name */ comment wins"), cl::init(""), cl::cat(TypeScriptCompilerCategory));
-cl::opt<std::string> jsxFragmentFactory("jsx-fragment-factory", cl::desc("What a JSX fragment <>...</> passes as its tag, as tsc's \"jsxFragmentFactory\" (default React.Fragment). A file's /** @jsxFrag name */ comment wins"), cl::init(""), cl::cat(TypeScriptCompilerCategory));
+cl::opt<std::string> jsxFactory("jsx-factory", cl::desc("The function a JSX element calls, as tsc's \"jsxFactory\": a name or a dotted name (default h, the default library's). A file's /** @jsx name */ comment wins"), cl::init(""), cl::cat(TypeScriptCompilerCategory));
+cl::opt<std::string> jsxFragmentFactory("jsx-fragment-factory", cl::desc("What a JSX fragment <>...</> passes as its tag, as tsc's \"jsxFragmentFactory\" (default Fragment, the default library's). A file's /** @jsxFrag name */ comment wins"), cl::init(""), cl::cat(TypeScriptCompilerCategory));
 
 cl::opt<std::string> sanitize("sanitize", cl::desc("Build the executable with a sanitizer: 'address' (AddressSanitizer: use after free, double free, "
                                                    "out-of-bounds reads and writes of the heap, the stack and globals). Linux executables (--emit=exe) only; "

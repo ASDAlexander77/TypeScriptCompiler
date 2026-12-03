@@ -131,7 +131,28 @@ function main() {
 check("<section><h1>home</h1></section>" "${WORK_DIR}" --emit=jit --no-default-lib app.ts)
 check("<section><h1>home</h1></section>" "${WORK_DIR}" --emit=jit --no-default-lib --jit-cache=false app.ts)
 
+# --- nothing named: the factory is `h` and the fragment's tag `Fragment`, here the program's own -------
+file(WRITE "${WORK_DIR}/default.tsx" "${factory}" [=[
+const Fragment = "frag";
+
+function main() {
+    print(<p id="a">x</p>);
+    print(<>y</>);
+}
+]=])
+check("<p id=a>x</p>\n<frag>y</frag>" "${WORK_DIR}" --emit=jit --no-default-lib default.tsx)
+
 # --- the errors ----------------------------------------------------------------------------------
-fails("the JSX factory 'React' can't be found" "${WORK_DIR}" --emit=jit --no-default-lib plain.tsx)
+# a factory named and not declared; `h` too, with the default library (which has one) left out: one error,
+# and no "failed statement" after it
+file(WRITE "${WORK_DIR}/bare.tsx" [=[
+const e = <div />;
+]=])
+fails("the JSX factory 'React' can't be found" "${WORK_DIR}" --emit=jit --no-default-lib --jsx-factory=React.createElement plain.tsx)
+fails("the JSX factory 'h' can't be found" "${WORK_DIR}" --emit=jit --no-default-lib bare.tsx)
+string(FIND "${err}" "failed statement" at)
+if(NOT at EQUAL -1)
+    message(FATAL_ERROR "a \"failed statement\" error after the factory's:\n${err}")
+endif()
 fails("the automatic JSX runtime" "${WORK_DIR}" --emit=jit --no-default-lib --jsx=react-jsx --jsx-factory=h plain.tsx)
 fails("the JSX factory 'h.' is not a name or a dotted name" "${WORK_DIR}" --emit=jit --no-default-lib --jsx-factory=h. plain.tsx)

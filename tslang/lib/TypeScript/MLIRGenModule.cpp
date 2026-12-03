@@ -33,6 +33,19 @@ namespace typescript
 namespace mlirgen
 {
 
+    // the errors said so far: a statement that failed with one of its own needs no "failed statement" after it
+    static size_t errorCount(const mlir::SmallVector<std::unique_ptr<mlir::Diagnostic>> *messages)
+    {
+        if (!messages)
+        {
+            return 0;
+        }
+
+        return llvm::count_if(*messages, [](const std::unique_ptr<mlir::Diagnostic> &diag) {
+            return diag->getSeverity() == mlir::DiagnosticSeverity::Error;
+        });
+    }
+
     mlir::LogicalResult MLIRGenImpl::report(SourceFile module, const std::vector<SourceFile> &includeFiles)
     {
         // output diag info
@@ -1931,10 +1944,14 @@ namespace mlirgen
                 // with C not an A: the next try inserted through that dangling position). Where it was before
                 // the statement is still good.
                 auto insertionPointBefore = builder.saveInsertionPoint();
+                auto errorsBefore = errorCount(genContext.postponedMessages);
                 if (failed(mlirGen(statement, genContext)))
                 {
                     builder.restoreInsertionPoint(insertionPointBefore);
-                    emitError(loc(statement), "failed statement");
+                    if (errorCount(genContext.postponedMessages) == errorsBefore)
+                    {
+                        emitError(loc(statement), "failed statement");
+                    }
 
                     notResolved++;
                     if (noErrorLocation)
@@ -2208,9 +2225,14 @@ namespace mlirgen
                             isVariableStatement
                             && (statement.as<VariableStatement>()->declarationList->flags & NodeFlags::Const) == NodeFlags::Const;
                         statementGenContext.rootStatementWasConst = wasConst;
+                        auto errorsBefore = errorCount(statementGenContext.postponedMessages);
                         if (failed(mlirGen(statement, statementGenContext)))
                         {
-                            emitError(loc(statement), "failed statement");
+                            if (errorCount(statementGenContext.postponedMessages) == errorsBefore)
+                            {
+                                emitError(loc(statement), "failed statement");
+                            }
+
                             return mlir::failure();
                         }
                     }
