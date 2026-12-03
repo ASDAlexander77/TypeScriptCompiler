@@ -1995,6 +1995,28 @@ static void gpuBatchEnd(const char *what)
     }
 }
 
+// An array the GPU holds in a batch (gpuBatch, launches in a row) is the CPU's again: the launches finish, what they
+// wrote comes back and the GPU's copy goes, so the CPU may read it and change its length; the next launch copies it
+// in again. gpuFilter's own code calls it on the arrays it reads and sizes on the CPU (MLIRGenImpl's
+// mlirGenGpuCallbackBuiltin). An array the GPU does not hold is left as it is.
+TSLANG_GPU_EXPORT void __tslang_gpu_array_back(TsArray *array)
+{
+    for (int i = 0; i < gpuResidentCount; i++)
+    {
+        if (gpuResident[i].host != array)
+            continue;
+        gpuWait();
+        GpuDriver *driver = gpuResident[i].driver;
+        if (driver->makeCurrent)
+            GPU(driver, driver->makeCurrent(), "making the GPU current");
+        gpuResidentRelease(&gpuResident[i]);
+        gpuResident[i] = gpuResident[--gpuResidentCount];
+        // the slot left holds no array the collector should keep
+        memset(&gpuResident[gpuResidentCount], 0, sizeof(GpuResident));
+        return;
+    }
+}
+
 // ---- GpuArray: arrays that live on the GPU for as long as the program keeps them
 //
 // gpuArray(a) / gpuArray<T>(n) make one (tslang/gpu.cpp passes the table of the program's kernels, which says which

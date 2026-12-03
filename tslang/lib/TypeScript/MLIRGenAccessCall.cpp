@@ -2333,7 +2333,7 @@ namespace mlirgen
         }
 
         if (functionName == "gpuSync" || functionName == "gpuTime" || functionName == "gpuSeed" ||
-            functionName == "gpuScan" || functionName == "gpuSort")
+            functionName == "gpuScan" || functionName == "gpuSort" || functionName == ".gpuBack")
         {
             return mlirGenGpuSync(location, functionName, operands, genContext);
         }
@@ -3058,6 +3058,7 @@ namespace mlirgen
                             "        if (__keep[__i] == __before) return;\n" +
                             places + "        __result[__before] = " + value +
                             ";\n    }, __n);\n    });\n"
+                            "    __gpuBack(__keep);\n    __gpuBack(__result);\n"
                             "    __result.length = __keep[__n - 1];\n} else {\n    __result.length = 0;\n}\n";
                 }
 
@@ -3112,6 +3113,10 @@ if (__n > 0) {
             if (__keep[__i] != __before) __result[__before] = __src[__i];
         }, __n);
     });
+    // in a batch of the caller's (gpuBatch, or launches in a row), whose end is not this one's: __keep and
+    // __result are the CPU's again before it reads and sizes them
+    __gpuBack(__keep);
+    __gpuBack(__result);
     __result.length = __keep[__n - 1];
 } else {
     __result.length = 0;
@@ -3233,6 +3238,8 @@ gpuBatch(() => {
         if (__len <= 1) break;
     }
 });
+// in a batch of the caller's, whose end is not this one's: the folded value is the CPU's again before it reads it
+__gpuBack(__from);
 const __result = __from[0];
 )");
             source.replace(source.find("ARGUMENTS"), 9, argumentsSource);
@@ -3344,7 +3351,11 @@ if (__n > 1) {
     PERMUTE
 }
 )");
-        std::string permute = "const __copy: __T[] = [];\n    __copy.length = __n;\n"
+        // in a batch of the caller's, whose end is not this one's: the order, and the elements (which the caller's
+        // launches may have written on the GPU), are the CPU's again before it reads and moves them; the next launch
+        // copies them in again
+        std::string permute = "__gpuBack(__order);\n    __gpuBack(__a);\n"
+                              "    const __copy: __T[] = [];\n    __copy.length = __n;\n"
                               "    for (let __i: int = 0; __i < __n; __i++) __copy[__i] = __a[__i];\n"
                               "    for (let __i: int = 0; __i < __n; __i++) __a[__i] = __copy[__order[__i]];";
         std::vector<std::pair<std::string, mlir::Type>> types{{"T", elementType}};
@@ -3358,7 +3369,7 @@ if (__n > 1) {
             }
 
             types.push_back({"V", valuesType});
-            permute += "\n    const __valuesCopy: __V[] = [];\n    __valuesCopy.length = __n;\n"
+            permute += "\n    __gpuBack(__values);\n    const __valuesCopy: __V[] = [];\n    __valuesCopy.length = __n;\n"
                        "    for (let __i: int = 0; __i < __n; __i++) __valuesCopy[__i] = __values[__i];\n"
                        "    for (let __i: int = 0; __i < __n; __i++) __values[__i] = __valuesCopy[__order[__i]];";
         }
@@ -3986,6 +3997,31 @@ function __gpu_sort_T(__a: T[]) {
             }
 
             builder.create<mlir_ts::CallOp>(location, funcOp, mlir::ValueRange{V(seed)});
+            return mlir::success();
+        }
+
+        // .gpuBack(a) (`__gpuBack` in a snippet), gpuFilter's own (mlirGenGpuCallbackBuiltin): an array a batch the
+        // call is in keeps on the GPU is the CPU's again, so the CPU may read it and change its length (GpuRuntime.c's
+        // __tslang_gpu_array_back)
+        if (functionName == ".gpuBack")
+        {
+            auto arrayType = operands.size() == 1 ? dyn_cast<mlir_ts::ArrayType>(operands[0].getType())
+                                                  : mlir_ts::ArrayType();
+            if (operands.size() != 1)
+            {
+                emitError(location, ".gpuBack(a) takes an array");
+                return mlir::failure();
+            }
+
+            // (the snippets give it their T[] arrays; anything else has nothing to come back)
+            if (!arrayType)
+            {
+                return mlir::success();
+            }
+
+            builder.create<mlir_ts::CallOp>(
+                location, gpuArrayStub(location, "back", arrayType.getElementType(), {arrayType}, mlir::Type()),
+                mlir::ValueRange{operands[0]});
             return mlir::success();
         }
 

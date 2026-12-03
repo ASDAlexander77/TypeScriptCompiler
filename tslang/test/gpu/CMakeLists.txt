@@ -367,6 +367,13 @@ if (gpu_any_backend)
                          PASS_REGULAR_EXPRESSION "define void @\\.gpu_arrow_.*define void @\\.gpu_arrow_.*call void @\\.gpu_scan_s32"
                          FAIL_REGULAR_EXPRESSION "define void @\\.gpu_arrow_.*define void @\\.gpu_arrow_.*define void @\\.gpu_arrow_|${gpu_fail_pattern}|LLVM ERROR|${gpu_not_compiled}"
                          TIMEOUT 120)
+    # gpuFilter inside gpuBatch: its arrays come back from the batch before the CPU sizes the result
+    add_test(NAME test-gpu-compile-batch-filter
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/batch_filter.ts" -o -)
+    set_tests_properties(test-gpu-compile-batch-filter PROPERTIES
+                         PASS_REGULAR_EXPRESSION "call void @__tslang_gpu_batch_begin.*call void @__tslang_gpu_array_back\\(.*call void @__tslang_gpu_array_back\\("
+                         FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}|LLVM ERROR|${gpu_not_compiled}"
+                         TIMEOUT 120)
     # a function a kernel calls makes an array of a constant length; one that makes a string is refused, saying why
     add_test(NAME test-gpu-compile-helper-array
              COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/helper_array.ts" -o -)

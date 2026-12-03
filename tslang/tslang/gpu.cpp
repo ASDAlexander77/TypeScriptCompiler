@@ -5839,6 +5839,8 @@ static void passCollectorToBatches(llvm::Module &module)
 //   read(d, array)            __tslang_gpu_array_read(d, array, element size), and write the same
 //   free(d)                   __tslang_gpu_array_free(d)
 //   length(d)                 __tslang_gpu_array_length(d)
+//   back(array)               __tslang_gpu_array_back(array): an array a batch keeps on the GPU is the CPU's again
+//                             (gpuFilter's own code, before it reads and sizes its arrays on the CPU)
 // The collector's functions (GC_malloc_atomic, GC_general_register_disappearing_link, GC_gcollect) are a constant
 // table `.gpu.collector`: the runtime is not linked with the collector (see passCollectorToBatches). The GpuArray
 // the program holds is the collector's, so the runtime learns when the program no longer holds one and gives its
@@ -5908,8 +5910,8 @@ static llvm::Error lowerGpuArrayStubs(llvm::Module &module, llvm::Constant *imag
         else if (what == "read" || what == "write")
             runtime = module.getOrInsertFunction(("__tslang_gpu_array_" + what).str(),
                                                  llvm::FunctionType::get(voidType, {ptr, ptr, i32}, false));
-        else if (what == "free")
-            runtime = module.getOrInsertFunction("__tslang_gpu_array_free",
+        else if (what == "free" || what == "back")
+            runtime = module.getOrInsertFunction(("__tslang_gpu_array_" + what).str(),
                                                  llvm::FunctionType::get(voidType, {ptr}, false));
         else
             return makeError("bad GpuArray stub " + stub->getName());
@@ -5937,7 +5939,7 @@ static llvm::Error lowerGpuArrayStubs(llvm::Module &module, llvm::Constant *imag
             else if (what == "zeros")
                 args = {images, imageCount, llvm::ConstantPointerNull::get(ptr),
                         builder.CreateSExtOrTrunc(call->getArgOperand(0), i64), size, collectorTable()};
-            else if (what == "free" || what == "length")
+            else if (what == "free" || what == "length" || what == "back")
                 args = {call->getArgOperand(0)};
             else
                 args = {call->getArgOperand(0), call->getArgOperand(1), size};
