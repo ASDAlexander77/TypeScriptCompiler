@@ -2971,6 +2971,48 @@ llvm::Error lowerKernelObjects(llvm::Module &device, const std::set<std::string>
                         if (store->getValueOperand() == value)
                         {
                             site.storedBy.push_back(store);
+
+                            // kept in an object MLIRGen put on the stack (an alloca): what is read back from that
+                            // field is the object too (`h.n = new Node(); nodes[i].next = h.n`). A field reached by
+                            // an index known only when it runs matches any read of a pointer from the object
+                            auto &layout = device.getDataLayout();
+                            int64_t storeOffset = 0;
+                            auto storeBase = llvm::GetPointerBaseWithConstantOffset(store->getPointerOperand(),
+                                                                                     storeOffset, layout);
+                            auto stackObject =
+                                llvm::dyn_cast<llvm::AllocaInst>(llvm::getUnderlyingObject(store->getPointerOperand()));
+                            if (stackObject)
+                            {
+                                auto exact = storeBase == stackObject;
+                                llvm::SmallVector<llvm::Value *> addresses{stackObject};
+                                llvm::SmallPtrSet<llvm::Value *, 8> seenAddresses{stackObject};
+                                while (!addresses.empty())
+                                {
+                                    auto address = addresses.pop_back_val();
+                                    for (auto addressUser : address->users())
+                                    {
+                                        if (llvm::isa<llvm::GetElementPtrInst, llvm::CastInst, llvm::SelectInst,
+                                                      llvm::PHINode>(addressUser))
+                                        {
+                                            if (seenAddresses.insert(addressUser).second)
+                                            {
+                                                addresses.push_back(addressUser);
+                                            }
+                                        }
+                                        else if (auto read = llvm::dyn_cast<llvm::LoadInst>(addressUser);
+                                                 read && read->getType()->isPointerTy())
+                                        {
+                                            int64_t readOffset = 0;
+                                            auto readBase = llvm::GetPointerBaseWithConstantOffset(
+                                                read->getPointerOperand(), readOffset, layout);
+                                            if (!exact || readBase != stackObject || readOffset == storeOffset)
+                                            {
+                                                follow(read);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
 
                         continue;

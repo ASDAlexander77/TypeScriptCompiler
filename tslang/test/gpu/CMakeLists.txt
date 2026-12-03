@@ -295,6 +295,11 @@ if (gpu_any_backend)
     set_tests_properties(test-gpu-error-objects-escape PROPERTIES
                          PASS_REGULAR_EXPRESSION "the kernel 'k' stores an object it made where the thread does not keep it"
                          FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed" TIMEOUT 120)
+    add_test(NAME test-gpu-error-objects-escape-holder
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/objects_escape_holder.ts" -o -)
+    set_tests_properties(test-gpu-error-objects-escape-holder PROPERTIES
+                         PASS_REGULAR_EXPRESSION "the kernel 'k' stores an object it made where the thread does not keep it"
+                         FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed" TIMEOUT 120)
     add_test(NAME test-gpu-error-objects-chain
              COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/objects_chain.ts" -o -)
     set_tests_properties(test-gpu-error-objects-chain PROPERTIES
