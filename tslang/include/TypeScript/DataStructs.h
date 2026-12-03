@@ -78,8 +78,8 @@ struct CompileOptions
     // --sanitize=address: the program is instrumented with AddressSanitizer and linked with its runtime
     // (transform.cpp, exe.cpp); Linux executables only
     bool sanitizeAddress = false;
-    // JSX (.tsx), as tsc's "jsx", "jsxFactory" and "jsxFragmentFactory": empty = the default (react;
-    // React.createElement; React.Fragment). A file's @jsx / @jsxFrag / @jsxRuntime comment wins (MLIRGenJsx.cpp).
+    // JSX (.tsx), as tsc's "jsx", "jsxFactory" and "jsxFragmentFactory": empty = the default (react; the
+    // default library's h; Fragment). A file's @jsx / @jsxFrag / @jsxRuntime comment wins (MLIRGenJsx.cpp).
     std::string jsxMode;
     std::string jsxFactory;
     std::string jsxFragmentFactory;

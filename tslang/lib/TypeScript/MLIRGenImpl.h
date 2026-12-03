@@ -2071,7 +2071,8 @@ class MLIRGenImpl
 
     // JSX (.tsx): an element, a self-closing element or a fragment is a call of the JSX factory (MLIRGenJsx.cpp)
     ValueOrLogicalResult mlirGenJsx(Expression jsxAST, const GenContext &genContext);
-    Expression lowerJsx(Node jsxNode, const GenContext &genContext, bool &failed);
+    Expression lowerJsx(Node jsxNode, const GenContext &genContext, bool &failed,
+                        std::vector<std::pair<Identifier, string>> &libraryNames);
 
     // inferType helpers; return true when the template kind matched and inference was handled
 
@@ -25118,7 +25119,15 @@ class MLIRGenImpl
     // a JSX node's call of the factory, made once: every pass (discovery, dummy runs, the real one) generates
     // the same nodes, and the JSX node is held beside it so that its address is not reused for another while
     // it is a key (made anew each time, a cache keyed by a node's address could match a freed one)
-    std::map<void *, std::pair<Node, Expression>> jsxLowered;
+    struct JsxLowered
+    {
+        Node node;
+        Expression call;
+        // the names `h` and `Fragment` it calls, with the default library's for them (`__jsx_h`): each pass
+        // names the program's own where it declares one, else the library's
+        std::vector<std::pair<Identifier, string>> libraryNames;
+    };
+    std::map<void *, JsxLowered> jsxLowered;
 
     // of a `let v: T;` declared without a value (keyed by its node, held beside it): the reads of `v` before it is
     // definitely assigned (noteUnassignedLetReads), and whether a `for (v of xs)` or `for (v in o)` gives it its values
