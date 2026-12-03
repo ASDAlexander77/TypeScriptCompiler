@@ -2377,6 +2377,46 @@ void devirtualizeCalls(llvm::Module &device, llvm::Module &host, const std::set<
         llvm::SmallVector<std::pair<llvm::Function *, llvm::SmallVector<llvm::GlobalVariable *>>> methods;
     };
 
+    // the classes the kernels make objects of: the vtables their code writes (into the objects)
+    std::set<llvm::GlobalVariable *> madeVtables;
+    {
+        llvm::SmallVector<llvm::Function *> kernels;
+        for (auto &kernelName : kernelNames)
+        {
+            if (auto kernel = device.getFunction(kernelName))
+            {
+                kernels.push_back(kernel);
+            }
+        }
+
+        auto reached = reachedFrom(kernels);
+        for (auto &global : device.globals())
+        {
+            if (!global.getName().ends_with("..vtbl"))
+            {
+                continue;
+            }
+
+            llvm::SmallVector<llvm::User *> users(global.users());
+            while (!users.empty())
+            {
+                auto user = users.pop_back_val();
+                if (auto instruction = llvm::dyn_cast<llvm::Instruction>(user))
+                {
+                    if (reached.count(instruction->getFunction()))
+                    {
+                        madeVtables.insert(&global);
+                        break;
+                    }
+                }
+                else if (llvm::isa<llvm::ConstantExpr>(user))
+                {
+                    users.append(user->user_begin(), user->user_end());
+                }
+            }
+        }
+    }
+
     // a call through the object's vtable, and the methods it may call
     auto siteOf = [&](llvm::CallInst *call) -> std::optional<Site> {
         // fn = load (vtable + slot), vtable = load (the object's first field)
@@ -2406,19 +2446,16 @@ void devirtualizeCalls(llvm::Module &device, llvm::Module &host, const std::set<
             }
         }
 
-        if (!rtti)
-        {
-            return std::nullopt;
-        }
-
-        // the vtables of the class and its subclasses: those that have its rtti
+        // the vtables of the class and its subclasses: those that have its rtti. An object whose class is not in
+        // sight (its vtable read from the pointer, as `instanceof` does of what a function made): its `.instanceOf`,
+        // which every class's vtable has in its place, of the classes the kernels make
         Site site{call, vtable, {}};
         for (auto &global : device.globals())
         {
             auto initializer =
                 global.hasInitializer() ? llvm::dyn_cast<llvm::ConstantStruct>(global.getInitializer()) : nullptr;
             if (!initializer || !global.getName().ends_with("..vtbl") ||
-                !llvm::is_contained(initializer->operands(), rtti))
+                (rtti ? !llvm::is_contained(initializer->operands(), rtti) : !madeVtables.count(&global)))
             {
                 continue;
             }
@@ -2432,7 +2469,8 @@ void devirtualizeCalls(llvm::Module &device, llvm::Module &host, const std::set<
             auto index = structLayout->getElementContainingOffset(offset.getZExtValue());
             auto callee = llvm::dyn_cast<llvm::Function>(initializer->getOperand(index)->stripPointerCasts());
             if (structLayout->getElementOffset(index) != offset.getZExtValue() || !callee ||
-                callee->getFunctionType() != call->getFunctionType())
+                callee->getFunctionType() != call->getFunctionType() ||
+                (!rtti && !callee->getName().ends_with("..instanceOf")))
             {
                 continue;
             }
@@ -3181,8 +3219,10 @@ llvm::Error lowerKernelObjects(llvm::Module &device, const std::set<std::string>
         }
 
         auto bytes = llvm::ArrayType::get(llvm::Type::getInt8Ty(context), largest);
-        llvm::IRBuilder<> entryBuilder(&*kernel->getEntryBlock().getFirstInsertionPt());
+        // a builder of its own each time: the entry's first instruction may be an object's call, erased below
         auto slotFor = [&](const llvm::Twine &name) {
+            auto &entry = kernel->getEntryBlock();
+            llvm::IRBuilder<> entryBuilder(&entry, entry.getFirstInsertionPt());
             auto slot = entryBuilder.CreateAlloca(bytes, nullptr, name);
             slot->setAlignment(llvm::Align(16));
             return slot;
@@ -3256,6 +3296,42 @@ llvm::Error lowerKernelObjects(llvm::Module &device, const std::set<std::string>
     }
 
     return llvm::Error::success();
+}
+
+// C's strcmp in the device module: bytes compared as unsigned, up to the first that differs or the end of both
+void defineDeviceStrcmp(llvm::Function &function)
+{
+    auto &context = function.getContext();
+    function.setLinkage(llvm::GlobalValue::InternalLinkage);
+    auto entry = llvm::BasicBlock::Create(context, "entry", &function);
+    auto loop = llvm::BasicBlock::Create(context, "loop", &function);
+    auto next = llvm::BasicBlock::Create(context, "next", &function);
+    auto done = llvm::BasicBlock::Create(context, "done", &function);
+    auto left = function.getArg(0);
+    auto right = function.getArg(1);
+    auto i8 = llvm::Type::getInt8Ty(context);
+    auto i64 = llvm::Type::getInt64Ty(context);
+
+    llvm::IRBuilder<> builder(entry);
+    builder.CreateBr(loop);
+
+    builder.SetInsertPoint(loop);
+    auto index = builder.CreatePHI(i64, 2);
+    index->addIncoming(builder.getInt64(0), entry);
+    auto leftByte = builder.CreateLoad(i8, builder.CreateGEP(i8, left, index));
+    auto rightByte = builder.CreateLoad(i8, builder.CreateGEP(i8, right, index));
+    auto differ = builder.CreateICmpNE(leftByte, rightByte);
+    auto end = builder.CreateICmpEQ(leftByte, builder.getInt8(0));
+    builder.CreateCondBr(builder.CreateOr(differ, end), done, next);
+
+    builder.SetInsertPoint(next);
+    index->addIncoming(builder.CreateAdd(index, builder.getInt64(1)), next);
+    builder.CreateBr(loop);
+
+    builder.SetInsertPoint(done);
+    auto result = builder.CreateSub(builder.CreateZExt(leftByte, function.getReturnType()),
+                                    builder.CreateZExt(rightByte, function.getReturnType()));
+    builder.CreateRet(result);
 }
 
 llvm::Expected<std::unique_ptr<llvm::Module>> prepareDeviceModule(llvm::Module &hostModule,
@@ -3389,8 +3465,35 @@ llvm::Expected<std::unique_ptr<llvm::Module>> prepareDeviceModule(llvm::Module &
         return std::move(error);
     }
 
+    // what nothing uses goes, and with it what only it reached (a union of objects' type descriptors, whose release
+    // functions are the CPU heap's)
+    for (auto &function : *device)
+    {
+        for (auto changed = !function.isDeclaration(); changed;)
+        {
+            changed = false;
+            for (auto &instruction : llvm::make_early_inc_range(llvm::instructions(function)))
+            {
+                if (llvm::isInstructionTriviallyDead(&instruction))
+                {
+                    instruction.eraseFromParent();
+                    changed = true;
+                }
+            }
+        }
+    }
+
     llvm::ModuleAnalysisManager objectsDceAnalyses;
     llvm::GlobalDCEPass().run(*device, objectsDceAnalyses);
+
+    // strcmp: a class's `.instanceOf` compares names with it (`s instanceof Square`), and `==` of strings (print's
+    // literal text, `"a" == s`). The strings a kernel has are the module's constants, which the GPU has too: the
+    // GPU's own, a loop over bytes
+    if (auto strcmpFunction = device->getFunction("strcmp");
+        strcmpFunction && strcmpFunction->isDeclaration() && !strcmpFunction->use_empty())
+    {
+        defineDeviceStrcmp(*strcmpFunction);
+    }
 
     // the kernel subset: what is left to call is the GPU's own (llvm.* intrinsics, the block's builtins), or it is
     // refused
@@ -3419,6 +3522,12 @@ llvm::Expected<std::unique_ptr<llvm::Module>> prepareDeviceModule(llvm::Module &
         if (global.isDeclaration() && !global.use_empty())
         {
             return makeError("a kernel reads '" + global.getName() + "', which is not on the GPU");
+        }
+
+        // a class's name (`.instanceOf` compares it): set when compiling, never written, a constant
+        if (global.getName().ends_with("..rtti") && global.hasInitializer())
+        {
+            global.setConstant(true);
         }
 
         // a variable of the program is set when it runs (its initializer is the startup code's, which the GPU

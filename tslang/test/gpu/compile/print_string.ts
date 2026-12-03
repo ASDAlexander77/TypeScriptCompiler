@@ -1,7 +1,7 @@
-// print in a kernel prints numbers, booleans and literal text: a string made in the kernel is the CPU's
+// print in a kernel prints numbers, booleans and literal text: a string made in the kernel (a template string) is the CPU's
 @kernel
 function k(i: int, a: number[]) {
-    print(i > 0 ? "yes" : "no");
+    print(`thread ${i}`);
 }
 
 function main() {

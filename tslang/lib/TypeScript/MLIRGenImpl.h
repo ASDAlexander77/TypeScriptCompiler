@@ -14889,6 +14889,7 @@ class MLIRGenImpl
     mlir::Type gpuFieldClass(mlir::Type type);
     ValueOrLogicalResult mlirGenGpuSync(mlir::Location location, StringRef functionName,
                                         SmallVector<mlir::Value, 4> &operands, const GenContext &genContext);
+    SmallVector<mlir::StringAttr> gpuPrintTexts(mlir::Type type);
     bool gpuPrintable(mlir::Value operand);
     mlir::LogicalResult mlirGenGpuPrint(mlir::Location location, ArrayRef<mlir::Value> operands,
                                         const GenContext &genContext);

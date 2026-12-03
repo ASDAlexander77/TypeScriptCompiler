@@ -290,6 +290,35 @@ if (gpu_any_backend)
     if (gpu_objects_environment)
         set_tests_properties(test-gpu-compile-objects PROPERTIES ENVIRONMENT "${gpu_objects_environment}")
     endif()
+    add_test(NAME test-gpu-compile-small-gaps
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/small_gaps.ts" -o -)
+    set_tests_properties(test-gpu-compile-small-gaps PROPERTIES
+                         PASS_REGULAR_EXPRESSION "c\"__gpu_k\\\\00\""
+                         FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}|LLVM ERROR" TIMEOUT 120)
+    set(gpu_small_gaps_environment "")
+    if (TSLANG_GPU_LLD AND gpu_lld_result EQUAL 0)
+        list(APPEND gpu_small_gaps_environment "TSLANG_LLD=${TSLANG_GPU_LLD}")
+    endif()
+    if (TSLANG_SPIRV_VAL)
+        list(APPEND gpu_small_gaps_environment "TSLANG_GPU_DUMP=${CMAKE_CURRENT_BINARY_DIR}/small_gaps")
+        set_tests_properties(test-gpu-compile-small-gaps PROPERTIES FIXTURES_SETUP gpu-intel-small-gaps)
+        add_test(NAME test-gpu-spirv-val-small-gaps
+                 COMMAND "${TSLANG_SPIRV_VAL}" --target-env opencl2.2 "${CMAKE_CURRENT_BINARY_DIR}/small_gaps.intel")
+        set_tests_properties(test-gpu-spirv-val-small-gaps PROPERTIES FIXTURES_REQUIRED gpu-intel-small-gaps TIMEOUT 60)
+    endif()
+    if (gpu_small_gaps_environment)
+        set_tests_properties(test-gpu-compile-small-gaps PROPERTIES ENVIRONMENT "${gpu_small_gaps_environment}")
+    endif()
+    add_test(NAME test-gpu-error-typed-array
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/small_gaps_typed_array.ts" -o -)
+    set_tests_properties(test-gpu-error-typed-array PROPERTIES
+                         PASS_REGULAR_EXPRESSION "a kernel cannot make a typed array"
+                         FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed" TIMEOUT 120)
+    add_test(NAME test-gpu-error-array-length
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/small_gaps_array_length.ts" -o -)
+    set_tests_properties(test-gpu-error-array-length PROPERTIES
+                         PASS_REGULAR_EXPRESSION "a kernel makes an array of a constant length"
+                         FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed" TIMEOUT 120)
     add_test(NAME test-gpu-error-objects-escape
              COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/objects_escape.ts" -o -)
     set_tests_properties(test-gpu-error-objects-escape PROPERTIES

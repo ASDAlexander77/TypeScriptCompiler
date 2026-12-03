@@ -81,8 +81,10 @@ across launches, and a `GpuArray` lives there for as long as the program keeps i
     a `Square` in a `Shape[]` has its `side`, which its own `area()` reads.
   - A function value's code is the CPU's, so a kernel that calls one is an error (`'k' calls a function value`).
   - The array's elements are the GPU's pointers to its copies, which do not come back: a kernel changes the
-    objects' fields, and a store into the array itself (`ps[0] = ps[1]`) is an error. `instanceof` in a kernel
-    reads the class's run-time type, the CPU's, and is an error too.
+    objects' fields, and a store into the array itself (`ps[0] = ps[1]`) is an error.
+  - `instanceof` works in a kernel, of these objects and of those the kernel makes (`p instanceof Square`, a
+    subclass's object is its base class's too), and so does `==` of strings of literal texts
+    (`state == "busy"`): the GPU compares the class's name, which it has, as the CPU does.
   - Past the end of an array of them a kernel's read (`ps[n].x`, `ps[n].x = 1` too, which reads `ps[n]` first) is
     reported and stops the program as any other (below); until the kernel ends it works on a zeroed object of
     the GPU's own, not on a null that would fault the GPU before the runtime could say what happened.
@@ -129,6 +131,12 @@ across launches, and a `GpuArray` lives there for as long as the program keeps i
 - It can `print` numbers, integers, floats, booleans and literal text (below).
 - It can make class objects that its thread keeps to itself, `new Vec3(x, y, z)`, there or in the methods and
   functions it calls ([below](#objects-a-kernel-makes)).
+- It can make arrays of a length known when compiling, of numbers, integers, floats or booleans, which its thread
+  keeps on its stack: `[0, 0, 0, 0]`, `new Array<number>(16)` (zeros, as on the CPU; booleans `false`),
+  `new Array<int>(4).fill(1)`, as a scratch buffer, a window to sort per thread, or a small histogram. At most 4096
+  bytes, as for objects. `new Array(n)` of a length known only when it runs is an error (`a kernel makes an array
+  of a constant length`), and so is a typed array (`new Float32Array(8)`: `a kernel cannot make a typed array`;
+  `new Array<float>(8)` instead).
 - It cannot call what does not run on a GPU: what needs the CPU's heap (a string, an array of a length known only
   when it runs, `push`), or the library's other functions (`Date.now`). `Math.random` does run on the GPU
   ([below](#random-numbers-mathrandom)). The compiler says which call it is:
@@ -286,9 +294,10 @@ function step(i: int, xs: number[], dt: number) {
 ```
 
 - What it prints: numbers, integers, floats and booleans, and literal text and other constants (`[1, 2]`). A
-  string made in the kernel is the CPU's (`print(i > 0 ? "yes" : "no")` is an error: `print in a kernel prints
-  numbers, booleans and literal text`); print the parts instead, `print("x =", x)`. A template string is a string
-  made there too.
+  string that is one of literal texts known when compiling prints too: `print(i > 0 ? "yes" : "no")`, a variable of
+  a union of literals (`let state: "idle" | "busy"`); the GPU records which of them it is. A string made in the
+  kernel is the CPU's (`` print(`thread ${i}`) `` is an error: `print in a kernel prints numbers, booleans and literal
+  text`); print the parts instead, `print("thread", i)`. A `string` variable is one too, whatever it holds.
 - The lines are the CPU's to the digit: the GPU records each print's values, and after the kernel the CPU prints
   them through the same code a kernel called on the CPU would run (`0.1 + 0.2` is `0.30000000000000004`, a float
   `0.30000001192092896`, `-0`, `NaN`).
@@ -917,4 +926,4 @@ errors (`tslang/test/gpu`). Running ones, which need a GPU: `tslang/test/gpu/gpu
 `gpu_saxpy_table.ts`, `gpu_add_ints.ts`, `gpu_math.ts`, `gpu_copy_back.ts`, `gpu_batch.ts`, `gpu_float.ts`,
 `gpu_atomics.ts`, `gpu_reduce.ts`, `gpu_batch_temporaries.ts`, `gpu_math_library.ts`, `gpu_shared.ts`, `gpu_grid.ts`, `gpu_call.ts`, `gpu_min_max.ts`, `gpu_array.ts`, `gpu_array_collect.ts`, `gpu_async.ts`, `gpu_barrier_guard.ts`, `gpu_blocks.ts`, `gpu_typed_arrays.ts`, `gpu_warp.ts`, `gpu_scan.ts`, `gpu_structs.ts`, `gpu_batch_views.ts`,
 `gpu_clamped_half.ts`, `gpu_classes.ts`, `gpu_print.ts`, `gpu_virtual.ts`,
-`gpu_batch_objects.ts`, `gpu_links.ts`, `gpu_small.ts`, `gpu_fields.ts`, `gpu_object_fields.ts`, `gpu_extremes.ts`, `gpu_random.ts`, `gpu_seed.ts`, `gpu_variables.ts`, `gpu_scan_sort.ts`, `gpu_reduce_repeatable.ts`, `gpu_arrows.ts`, `gpu_objects.ts`.
+`gpu_batch_objects.ts`, `gpu_links.ts`, `gpu_small.ts`, `gpu_fields.ts`, `gpu_object_fields.ts`, `gpu_extremes.ts`, `gpu_random.ts`, `gpu_seed.ts`, `gpu_variables.ts`, `gpu_scan_sort.ts`, `gpu_reduce_repeatable.ts`, `gpu_arrows.ts`, `gpu_objects.ts`, `gpu_small_gaps.ts`.
