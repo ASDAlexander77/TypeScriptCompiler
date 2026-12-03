@@ -12,7 +12,8 @@
 //      (lib/TypeScriptAsyncRuntime/GpuRuntime.c), which uses the first image a driver on the machine loads
 // `gpuReduce(kernel, n, ...args)` is the stub `__tslang_gpu_reduce|<kernel>|<kinds>`, returning the sum: the kernel
 // gets a second entry, `__gpu_reduce_<kernel>(i32 threads, sums, i32 n, args...)`, each of at most reduceThreads
-// threads adding up its share of the indices and that into one of reduceSums sums, which the call then adds up.
+// threads adding up its share of the indices, each block's threads their sums into one of reduceSums sums (in
+// shared memory, always in the same pairs: no atomics, so a sum is the same on every run), which the call adds up.
 // The kernel stays an ordinary function of the program as well, so `kernel(i, ...)` still runs on the CPU.
 // The same happens for --emit=jit (getTransformer runs here first for every path); there the runtime is
 // tslang's own copy (jit.cpp), and the JIT cache keys its objects on the GPUs.
@@ -37,6 +38,9 @@
 // A kernel that calls anything not in the program (the GC, the C library) is refused here, by name.
 
 #include "llvm/ADT/PostOrderIterator.h"
+#include "llvm/Analysis/LoopInfo.h"
+#include "llvm/IR/Dominators.h"
+#include "llvm/Transforms/Scalar/SROA.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/AsmParser/Parser.h"
 #include "llvm/ADT/SmallString.h"
@@ -125,9 +129,9 @@ struct LaunchStub
     BlockShape block;
 };
 
-// gpuReduce: at most this many threads, each adding up every reduceThreads-th index into a sum of its own, which
-// it adds, atomically, into one of reduceSums sums the CPU then adds up. Few enough threads that the atomics are
-// few, enough to fill a large GPU; several sums, so that those few do not queue on one element.
+// gpuReduce: at most this many threads, each adding up every reduceThreads-th index into a sum of its own; a block
+// of gpuBlockThreads adds those up into one of reduceSums sums (one per block: reduceThreads / gpuBlockThreads of
+// them) the CPU then adds up. Enough threads to fill a large GPU, few enough sums that bringing them back is cheap.
 constexpr int32_t reduceThreads = 65536;
 constexpr int32_t reduceSums = 256;
 // GpuRuntime.c's GPU_ARRAY_PER_LAUNCH: the sums, on the caller's stack, are not kept on the GPU by gpuBatch
@@ -136,6 +140,8 @@ constexpr int32_t arrayPerLaunch = 0x20000;
 // the threads of a block: GpuRuntime.c's __tslang_gpu_run launches blocks of this many, on every GPU, unless the
 // kernel has a block of its own (`@kernel({ block: ... })`, BlockShape); gpuReduce's always
 constexpr int32_t gpuBlockThreads = 256;
+// a reduce's blocks each have a sum of their own
+static_assert(reduceThreads / gpuBlockThreads <= reduceSums);
 
 // What a kernel's threads share within their block (MLIRGenImpl::mlirGenGpuBlockBuiltin): declared stubs, which a
 // kernel gets as the GPU's own (lowerBlockBuiltins) and the program's CPU code as a stop (stopBlockBuiltinsOnCpu)
@@ -2615,15 +2621,49 @@ void devirtualizeCalls(llvm::Module &device, llvm::Module &host, const std::set<
                                  llvm::ConstantArray::get(hostTableType, hostEntries), VTABLES_HOST);
     }
 
+    llvm::GlobalVariable *table = nullptr;
+    llvm::ArrayType *tableType = nullptr;
+    if (!sites.empty())
+    {
+        tableType = llvm::ArrayType::get(i64, vtables.size());
+        table = new llvm::GlobalVariable(device, tableType, false, llvm::GlobalValue::ExternalLinkage,
+                                         llvm::ConstantAggregateZero::get(tableType), VTABLES_GLOBAL);
+        table->setAlignment(llvm::Align(8));
+    }
+
+    // an object a kernel makes (lowerKernelObjects) gets its class's vtable as the CPU has it, the address the
+    // calls above compare with (the GPU's own copy of the vtable would match none); a class no call above chooses
+    // by gets none (nothing on the GPU reads it)
+    for (auto function : seen)
+    {
+        for (auto &instruction : llvm::make_early_inc_range(llvm::instructions(*function)))
+        {
+            auto store = llvm::dyn_cast<llvm::StoreInst>(&instruction);
+            auto vtable = store ? llvm::dyn_cast<llvm::GlobalVariable>(store->getValueOperand()->stripPointerCasts())
+                                : nullptr;
+            if (!vtable || !vtable->getName().ends_with("..vtbl"))
+            {
+                continue;
+            }
+
+            auto found = llvm::find(vtables, vtable);
+            llvm::Value *hostVtable = llvm::ConstantPointerNull::get(llvm::cast<llvm::PointerType>(vtable->getType()));
+            if (table && found != vtables.end())
+            {
+                llvm::IRBuilder<> builder(store);
+                auto slot = builder.CreateConstInBoundsGEP2_64(tableType, table, 0, found - vtables.begin());
+                hostVtable = builder.CreateIntToPtr(builder.CreateAlignedLoad(i64, slot, llvm::Align(8)),
+                                                    store->getValueOperand()->getType());
+            }
+
+            store->setOperand(0, hostVtable);
+        }
+    }
+
     if (sites.empty())
     {
         return;
     }
-
-    auto tableType = llvm::ArrayType::get(i64, vtables.size());
-    auto table = new llvm::GlobalVariable(device, tableType, false, llvm::GlobalValue::ExternalLinkage,
-                                          llvm::ConstantAggregateZero::get(tableType), VTABLES_GLOBAL);
-    table->setAlignment(llvm::Align(8));
 
     for (auto &site : sites)
     {
@@ -2676,6 +2716,546 @@ void devirtualizeCalls(llvm::Module &device, llvm::Module &host, const std::set<
 
         call->eraseFromParent();
     }
+}
+
+// `new Vec3(x, y, z)` in a kernel, and what a kernel's functions make so (an array literal of a known length too):
+// GC_malloc has no GPU. An object a thread makes and keeps to itself lives on the thread's stack instead, where the
+// GPU's optimizer turns its fields into registers. Each kernel that makes objects gets the functions it calls
+// inlined (those that make objects, and those it hands one to), then each GC_malloc of a known size becomes a slot
+// of the kernel's own (an alloca), zeroed where the GC_malloc was, as GC_malloc's memory is. Refused, each with an
+// error, is what would let an object outlive its slot or its thread:
+// - storing it into memory that is not another object the thread made (an array the launch gave the kernel, an
+//   object's field the CPU has), passing it to a function that is not inlined (one that calls itself), returning it;
+// - in a loop, keeping it in an object made outside the loop's pass, or a loop's object holding another for the
+//   next pass (a chain).
+// An object made in a loop that a variable keeps for the loop's next pass (`v = v.add(w)`) is copied, at the end of
+// the pass, into a slot of the variable's own, so the next pass's object does not overwrite it.
+llvm::Error lowerKernelObjects(llvm::Module &device, const std::set<std::string> &kernelNames)
+{
+    auto &context = device.getContext();
+    auto isMake = [](llvm::Function *function) {
+        return function && function->isDeclaration() &&
+               (function->getName() == "GC_malloc" || function->getName() == "GC_malloc_atomic");
+    };
+    auto makeCalls = [&](llvm::Function &function) {
+        llvm::SmallVector<llvm::CallInst *> calls;
+        for (auto &instruction : llvm::instructions(function))
+        {
+            if (auto call = llvm::dyn_cast<llvm::CallInst>(&instruction); call && isMake(call->getCalledFunction()))
+            {
+                calls.push_back(call);
+            }
+        }
+        return calls;
+    };
+
+    // the functions that make objects, and those that call them, on up to the kernels
+    std::set<llvm::Function *> makers;
+    for (auto &function : device)
+    {
+        if (!function.isDeclaration() && !makeCalls(function).empty())
+        {
+            makers.insert(&function);
+        }
+    }
+
+    if (makers.empty())
+    {
+        return llvm::Error::success();
+    }
+
+    for (auto changed = true; changed;)
+    {
+        changed = false;
+        for (auto &function : device)
+        {
+            if (function.isDeclaration() || makers.count(&function))
+            {
+                continue;
+            }
+
+            for (auto &instruction : llvm::instructions(function))
+            {
+                auto call = llvm::dyn_cast<llvm::CallInst>(&instruction);
+                if (call && call->getCalledFunction() && makers.count(call->getCalledFunction()))
+                {
+                    makers.insert(&function);
+                    changed = true;
+                    break;
+                }
+            }
+        }
+    }
+
+    std::map<llvm::Function *, bool> callsItself;
+    auto isRecursive = [&](llvm::Function *function) {
+        auto found = callsItself.find(function);
+        if (found == callsItself.end())
+        {
+            // (reachedFrom has its roots: whether what the function calls reaches it again)
+            llvm::SmallVector<llvm::Function *> callees;
+            for (auto &instruction : llvm::instructions(*function))
+                if (auto call = llvm::dyn_cast<llvm::CallBase>(&instruction))
+                    if (auto callee = call->getCalledFunction())
+                        callees.push_back(callee);
+            found = callsItself.insert({function, reachedFrom(callees).count(function) > 0}).first;
+        }
+        return found->second;
+    };
+
+    llvm::LoopAnalysisManager lam;
+    llvm::FunctionAnalysisManager fam;
+    llvm::CGSCCAnalysisManager cgam;
+    llvm::ModuleAnalysisManager mam;
+    llvm::PassBuilder passBuilder;
+    passBuilder.registerModuleAnalyses(mam);
+    passBuilder.registerCGSCCAnalyses(cgam);
+    passBuilder.registerFunctionAnalyses(fam);
+    passBuilder.registerLoopAnalyses(lam);
+    passBuilder.crossRegisterProxies(lam, fam, cgam, mam);
+
+    // kernels whose objects go where the GPU cannot follow (a function it does not have)
+    std::set<llvm::Function *> leftAlone;
+    for (auto &kernelName : kernelNames)
+    {
+        auto kernel = device.getFunction(kernelName);
+        if (!kernel || kernel->isDeclaration() || !makers.count(kernel))
+        {
+            continue;
+        }
+
+        // every call of the kernel's inlined but of a function that calls itself (one that makes objects is refused)
+        for (auto depth = 0;; depth++)
+        {
+            llvm::SmallVector<llvm::CallInst *> calls;
+            for (auto &instruction : llvm::instructions(*kernel))
+            {
+                auto call = llvm::dyn_cast<llvm::CallInst>(&instruction);
+                auto callee = call ? call->getCalledFunction() : nullptr;
+                if (!callee || callee->isDeclaration() || callee == kernel)
+                {
+                    continue;
+                }
+
+                if (isRecursive(callee))
+                {
+                    if (makers.count(callee))
+                    {
+                        return makeError("the kernel '" + kernelName + "' makes an object in a function that calls "
+                                         "itself ('" + callee->getName() + "'): a kernel's objects are made in its "
+                                         "functions inlined");
+                    }
+
+                    continue;
+                }
+
+                calls.push_back(call);
+            }
+
+            if (calls.empty())
+            {
+                break;
+            }
+
+            if (depth == 64)
+            {
+                return makeError("the kernel '" + kernelName + "' makes objects through more than 64 calls");
+            }
+
+            for (auto call : calls)
+            {
+                llvm::InlineFunctionInfo info;
+                auto inlined = llvm::InlineFunction(*call, info);
+                if (!inlined.isSuccess())
+                {
+                    return makeError(llvm::Twine("the kernel '") + kernelName +
+                                     "' makes objects in a function that cannot be inlined (" +
+                                     inlined.getFailureReason() + ")");
+                }
+            }
+        }
+
+        // its variables in registers, so that what holds an object is a value (a phi in a loop)
+        llvm::FunctionPassManager passes;
+        passes.addPass(llvm::SROAPass(llvm::SROAOptions::ModifyCFG));
+        passes.run(*kernel, fam);
+        fam.clear();
+
+        auto sites = makeCalls(*kernel);
+        if (sites.empty())
+        {
+            continue;
+        }
+
+        llvm::DominatorTree dominators(*kernel);
+        llvm::LoopInfo loops(dominators);
+        auto fail = [&](const llvm::Twine &what) {
+            return makeError("the kernel '" + kernelName + "' " + what);
+        };
+
+        // each object's values: the pointer, and what is taken from it (a field's address, a select or a phi of it)
+        struct Site
+        {
+            llvm::CallInst *call;
+            uint64_t size;
+            llvm::SmallPtrSet<llvm::Value *, 16> values;
+            llvm::SmallVector<llvm::StoreInst *> storedBy;
+        };
+
+        std::vector<Site> objects;
+        uint64_t largest = 0;
+        auto unsupported = false;
+        for (auto call : sites)
+        {
+            auto size = llvm::dyn_cast<llvm::ConstantInt>(call->getArgOperand(0));
+            if (!size)
+            {
+                return fail("makes an array of a length known only when it runs, which a GPU thread cannot (make it "
+                            "before the launch, or use gpuLocal<T>(n))");
+            }
+
+            if (size->getZExtValue() > 4096)
+            {
+                return fail("makes an object of " + llvm::Twine(size->getZExtValue()) +
+                            " bytes, more than a GPU thread keeps on its stack (4096)");
+            }
+
+            Site site{call, size->getZExtValue(), {}, {}};
+            largest = std::max(largest, site.size);
+            llvm::SmallVector<llvm::Value *> work{call};
+            site.values.insert(call);
+            while (!work.empty())
+            {
+                auto value = work.pop_back_val();
+                for (auto user : value->users())
+                {
+                    auto instruction = llvm::dyn_cast<llvm::Instruction>(user);
+                    if (!instruction)
+                    {
+                        continue;
+                    }
+
+                    auto follow = [&](llvm::Value *derived) {
+                        if (site.values.insert(derived).second)
+                        {
+                            work.push_back(derived);
+                        }
+                    };
+
+                    if (llvm::isa<llvm::GetElementPtrInst>(instruction) || llvm::isa<llvm::CastInst>(instruction) ||
+                        llvm::isa<llvm::SelectInst>(instruction) || llvm::isa<llvm::PHINode>(instruction) ||
+                        llvm::isa<llvm::FreezeInst>(instruction) || llvm::isa<llvm::InsertValueInst>(instruction) ||
+                        llvm::isa<llvm::ExtractValueInst>(instruction))
+                    {
+                        if (!llvm::isa<llvm::PtrToIntInst>(instruction))
+                        {
+                            follow(instruction);
+                        }
+
+                        continue;
+                    }
+
+                    if (auto load = llvm::dyn_cast<llvm::LoadInst>(instruction))
+                    {
+                        // a field holding another object: where that goes is checked too
+                        if (load->getType()->isPointerTy() && load->getPointerOperand() == value)
+                        {
+                            follow(load);
+                        }
+
+                        continue;
+                    }
+
+                    if (auto store = llvm::dyn_cast<llvm::StoreInst>(instruction))
+                    {
+                        if (store->getValueOperand() == value)
+                        {
+                            site.storedBy.push_back(store);
+
+                            // kept in an object MLIRGen put on the stack (an alloca): what is read back from that
+                            // field is the object too (`h.n = new Node(); nodes[i].next = h.n`). A field reached by
+                            // an index known only when it runs matches any read of a pointer from the object
+                            auto &layout = device.getDataLayout();
+                            int64_t storeOffset = 0;
+                            auto storeBase = llvm::GetPointerBaseWithConstantOffset(store->getPointerOperand(),
+                                                                                     storeOffset, layout);
+                            auto stackObject =
+                                llvm::dyn_cast<llvm::AllocaInst>(llvm::getUnderlyingObject(store->getPointerOperand()));
+                            if (stackObject)
+                            {
+                                auto exact = storeBase == stackObject;
+                                llvm::SmallVector<llvm::Value *> addresses{stackObject};
+                                llvm::SmallPtrSet<llvm::Value *, 8> seenAddresses{stackObject};
+                                while (!addresses.empty())
+                                {
+                                    auto address = addresses.pop_back_val();
+                                    for (auto addressUser : address->users())
+                                    {
+                                        if (llvm::isa<llvm::GetElementPtrInst, llvm::CastInst, llvm::SelectInst,
+                                                      llvm::PHINode>(addressUser))
+                                        {
+                                            if (seenAddresses.insert(addressUser).second)
+                                            {
+                                                addresses.push_back(addressUser);
+                                            }
+                                        }
+                                        else if (auto read = llvm::dyn_cast<llvm::LoadInst>(addressUser);
+                                                 read && read->getType()->isPointerTy())
+                                        {
+                                            int64_t readOffset = 0;
+                                            auto readBase = llvm::GetPointerBaseWithConstantOffset(
+                                                read->getPointerOperand(), readOffset, layout);
+                                            if (!exact || readBase != stackObject || readOffset == storeOffset)
+                                            {
+                                                follow(read);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        continue;
+                    }
+
+                    if (llvm::isa<llvm::ICmpInst>(instruction) || llvm::isa<llvm::AtomicRMWInst>(instruction) ||
+                        llvm::isa<llvm::AtomicCmpXchgInst>(instruction))
+                    {
+                        continue;
+                    }
+
+                    if (auto intrinsic = llvm::dyn_cast<llvm::IntrinsicInst>(instruction))
+                    {
+                        auto id = intrinsic->getIntrinsicID();
+                        if (id == llvm::Intrinsic::memcpy || id == llvm::Intrinsic::memmove ||
+                            id == llvm::Intrinsic::memset || id == llvm::Intrinsic::assume ||
+                            intrinsic->isLifetimeStartOrEnd())
+                        {
+                            continue;
+                        }
+                    }
+
+                    if (auto call = llvm::dyn_cast<llvm::CallInst>(instruction))
+                    {
+                        auto callee = call->getCalledFunction();
+                        // a function the GPU does not have (a string's sprintf): left for the check of those, which
+                        // names it
+                        if (callee && callee->isDeclaration())
+                        {
+                            unsupported = true;
+                            break;
+                        }
+
+                        return fail("hands an object it made to '" + (callee ? callee->getName() : "a function value") +
+                                    "', which is not inlined (a function that calls itself): it would not know the "
+                                    "object is the thread's own");
+                    }
+
+                    if (llvm::isa<llvm::ReturnInst>(instruction))
+                    {
+                        return fail("returns an object it made, which lives only while the thread runs");
+                    }
+
+                    return fail(llvm::Twine("uses an object it made as the GPU cannot (") + instruction->getOpcodeName() +
+                                ")");
+                }
+
+                if (unsupported)
+                {
+                    break;
+                }
+            }
+
+            if (unsupported)
+            {
+                break;
+            }
+
+            objects.push_back(std::move(site));
+        }
+
+        if (unsupported)
+        {
+            leftAlone.insert(kernel);
+            continue;
+        }
+
+        auto siteOf = [&](llvm::Value *value) -> Site * {
+            for (auto &object : objects)
+            {
+                if (object.values.count(value))
+                {
+                    return &object;
+                }
+            }
+            return nullptr;
+        };
+
+        // where each object is stored: into another object the thread made (its field), or refused. The other may
+        // be one MLIRGen put on the stack already (an object that does not escape the function it is made in, as
+        // `new Ray(new Vec3(...), ...)`'s Ray): made where its header is first written (the alloca itself)
+        std::set<Site *> holders;
+        auto stackObjectLoop = [&](llvm::AllocaInst *alloca) -> llvm::Loop * {
+            for (auto user : alloca->users())
+            {
+                if (auto store = llvm::dyn_cast<llvm::StoreInst>(user); store && store->getPointerOperand() == alloca)
+                {
+                    return loops.getLoopFor(store->getParent());
+                }
+            }
+
+            return nullptr;
+        };
+
+        for (auto &object : objects)
+        {
+            auto loop = loops.getLoopFor(object.call->getParent());
+            for (auto store : object.storedBy)
+            {
+                auto target = llvm::getUnderlyingObject(store->getPointerOperand());
+                auto holder = siteOf(target);
+                auto stackObject = llvm::dyn_cast<llvm::AllocaInst>(target);
+                if (!holder && !stackObject)
+                {
+                    return fail("stores an object it made where the thread does not keep it (an array or an object "
+                                "the launch gave it): the object lives only while the thread runs; copy its fields "
+                                "instead");
+                }
+
+                if (loop &&
+                    (holder ? loops.getLoopFor(holder->call->getParent()) : stackObjectLoop(stackObject)) != loop)
+                {
+                    return fail("keeps an object it made in a loop in an object made outside the loop's pass: each "
+                                "pass's object would be the same; make both in the loop, or copy its fields");
+                }
+
+                if (holder)
+                {
+                    holders.insert(holder);
+                }
+            }
+        }
+
+        // a loop's variable that keeps an object made in the loop for its next pass: a phi in the loop's header,
+        // taking it from inside the loop. Each such phi gets a slot of its own, which the pass's object is copied
+        // into at the end of the pass (through a slot of the edge's, as the phis take their values at once)
+        struct Carried
+        {
+            llvm::PHINode *phi;
+            unsigned incoming;
+        };
+
+        std::map<llvm::BasicBlock *, std::vector<Carried>> carriedFrom;
+        for (auto &object : objects)
+        {
+            for (auto value : object.values)
+            {
+                auto phi = llvm::dyn_cast<llvm::PHINode>(value);
+                auto loop = phi ? loops.getLoopFor(phi->getParent()) : nullptr;
+                if (!loop || loop->getHeader() != phi->getParent() || !loop->contains(object.call->getParent()))
+                {
+                    continue;
+                }
+
+                if (!object.storedBy.empty() || holders.count(&object))
+                {
+                    return fail("keeps objects it made in a loop, one holding another, for the loop's next pass (a "
+                                "chain): a GPU thread's objects each have one slot");
+                }
+
+                for (unsigned incoming = 0; incoming < phi->getNumIncomingValues(); incoming++)
+                {
+                    auto from = phi->getIncomingBlock(incoming);
+                    if (loop->contains(from) && siteOf(phi->getIncomingValue(incoming)))
+                    {
+                        auto &carried = carriedFrom[from];
+                        if (llvm::none_of(carried, [&](Carried &entry) {
+                                return entry.phi == phi && entry.incoming == incoming;
+                            }))
+                        {
+                            carried.push_back({phi, incoming});
+                        }
+                    }
+                }
+            }
+        }
+
+        auto bytes = llvm::ArrayType::get(llvm::Type::getInt8Ty(context), largest);
+        llvm::IRBuilder<> entryBuilder(&*kernel->getEntryBlock().getFirstInsertionPt());
+        auto slotFor = [&](const llvm::Twine &name) {
+            auto slot = entryBuilder.CreateAlloca(bytes, nullptr, name);
+            slot->setAlignment(llvm::Align(16));
+            return slot;
+        };
+
+        std::map<llvm::PHINode *, llvm::AllocaInst *> phiSlots;
+        for (auto &[from, carried] : carriedFrom)
+        {
+            for (auto &entry : carried)
+            {
+                for (auto &other : carried)
+                {
+                    if (&other != &entry && other.phi != entry.phi &&
+                        other.phi->getIncomingValue(other.incoming) == entry.phi->getIncomingValue(entry.incoming))
+                    {
+                        return fail("keeps one object it made in a loop in two variables for the loop's next pass: "
+                                    "each variable's object would be a copy of its own");
+                    }
+                }
+            }
+
+            llvm::IRBuilder<> builder(from->getTerminator());
+            std::vector<llvm::AllocaInst *> edgeSlots;
+            for (auto &entry : carried)
+            {
+                auto edgeSlot = slotFor(".gpu.object.pass");
+                builder.CreateMemCpy(edgeSlot, llvm::Align(16), entry.phi->getIncomingValue(entry.incoming),
+                                     llvm::MaybeAlign(), largest);
+                edgeSlots.push_back(edgeSlot);
+            }
+
+            for (auto [index, entry] : llvm::enumerate(carried))
+            {
+                auto &phiSlot = phiSlots[entry.phi];
+                if (!phiSlot)
+                {
+                    phiSlot = slotFor(".gpu.object.kept");
+                }
+
+                builder.CreateMemCpy(phiSlot, llvm::Align(16), edgeSlots[index], llvm::Align(16), largest);
+                entry.phi->setIncomingValue(entry.incoming, phiSlot);
+            }
+        }
+
+        // each object's slot, zeroed where it is made
+        for (auto &object : objects)
+        {
+            auto slot = slotFor(".gpu.object");
+            llvm::IRBuilder<> builder(object.call);
+            builder.CreateMemSet(slot, builder.getInt8(0), object.size, llvm::Align(16));
+            object.call->replaceAllUsesWith(slot);
+            object.call->eraseFromParent();
+        }
+    }
+
+    // what no kernel calls (a class's `..new`, which its vtable holds): it does not run on the GPU
+    for (auto &function : device)
+    {
+        if (leftAlone.count(&function))
+        {
+            continue;
+        }
+
+        for (auto call : makeCalls(function))
+        {
+            llvm::IRBuilder<> builder(call);
+            builder.CreateIntrinsic(llvm::Intrinsic::trap, {});
+            call->replaceAllUsesWith(llvm::ConstantPointerNull::get(llvm::cast<llvm::PointerType>(call->getType())));
+            call->eraseFromParent();
+        }
+    }
+
+    return llvm::Error::success();
 }
 
 llvm::Expected<std::unique_ptr<llvm::Module>> prepareDeviceModule(llvm::Module &hostModule,
@@ -2802,6 +3382,15 @@ llvm::Expected<std::unique_ptr<llvm::Module>> prepareDeviceModule(llvm::Module &
 
     llvm::ModuleAnalysisManager dceAnalyses;
     llvm::GlobalDCEPass().run(*device, dceAnalyses);
+
+    // objects a kernel makes: on its threads' stacks
+    if (auto error = lowerKernelObjects(*device, kernelNames))
+    {
+        return std::move(error);
+    }
+
+    llvm::ModuleAnalysisManager objectsDceAnalyses;
+    llvm::GlobalDCEPass().run(*device, objectsDceAnalyses);
 
     // the kernel subset: what is left to call is the GPU's own (llvm.* intrinsics, the block's builtins), or it is
     // refused
@@ -2991,6 +3580,30 @@ llvm::Value *warpVote(llvm::IRBuilder<> &builder, const GpuTarget &target, llvm:
 // The block's builtins as the GPU has them: its thread and block ids, its barrier, and for each gpuShared stub an
 // array in the block's shared memory (address space 3 on every GPU here), whose header is a local of the function
 // that asks for it. After the address-space work, so that what is made here stays where it is put.
+// every thread of the block waits here, and what each wrote before (to shared memory or the GPU's) is seen by all
+// of them after: CUDA's __syncthreads
+void blockBarrier(llvm::IRBuilder<> &builder, const GpuTarget &target)
+{
+    auto &context = builder.getContext();
+    if (target.intel())
+    {
+        // barrier(CLK_LOCAL_MEM_FENCE | CLK_GLOBAL_MEM_FENCE)
+        openClCall(builder, "_Z7barrierj", llvm::Type::getVoidTy(context), {builder.getInt32(3)});
+    }
+    else if (target.amd())
+    {
+        // as HIP's __syncthreads: the workgroup's memory fenced around the barrier
+        auto workgroup = context.getOrInsertSyncScopeID("workgroup");
+        builder.CreateFence(llvm::AtomicOrdering::Release, workgroup);
+        builder.CreateIntrinsic(llvm::Intrinsic::amdgcn_s_barrier, {});
+        builder.CreateFence(llvm::AtomicOrdering::Acquire, workgroup);
+    }
+    else
+    {
+        builder.CreateIntrinsic(llvm::Intrinsic::nvvm_barrier_cta_sync_all, {builder.getInt32(0)});
+    }
+}
+
 llvm::Error lowerBlockBuiltins(llvm::Module &device, const GpuTarget &target, unsigned waveSize)
 {
     auto &context = device.getContext();
@@ -3063,25 +3676,7 @@ llvm::Error lowerBlockBuiltins(llvm::Module &device, const GpuTarget &target, un
             }
             else if (name == BARRIER_STUB)
             {
-                // every thread of the block waits here, and what each wrote before (to shared memory or the
-                // GPU's) is seen by all of them after: CUDA's __syncthreads
-                if (target.intel())
-                {
-                    // barrier(CLK_LOCAL_MEM_FENCE | CLK_GLOBAL_MEM_FENCE)
-                    openClCall(builder, "_Z7barrierj", llvm::Type::getVoidTy(context), {builder.getInt32(3)});
-                }
-                else if (target.amd())
-                {
-                    // as HIP's __syncthreads: the workgroup's memory fenced around the barrier
-                    auto workgroup = context.getOrInsertSyncScopeID("workgroup");
-                    builder.CreateFence(llvm::AtomicOrdering::Release, workgroup);
-                    builder.CreateIntrinsic(llvm::Intrinsic::amdgcn_s_barrier, {});
-                    builder.CreateFence(llvm::AtomicOrdering::Acquire, workgroup);
-                }
-                else
-                {
-                    builder.CreateIntrinsic(llvm::Intrinsic::nvvm_barrier_cta_sync_all, {builder.getInt32(0)});
-                }
+                blockBarrier(builder, target);
             }
             else if (name == FAULT_THREAD_STUB)
             {
@@ -3798,10 +4393,11 @@ llvm::Expected<std::string> compileForTarget(const llvm::Module &prepared,
     }
 
     // per kernel gpuReduce adds up, its entry: (i32 threads, sums, i32 n, args...). Thread t adds up kernel(i, args...)
-    // for i = t, t + threads, ... below n, in a sum of its own, and adds that into sums[t % reduceSums], atomically
-    // (relaxed, the GPU's own: the CPU reads the sums once the kernel is done). gpuMin's and gpuMax's the same, the
-    // least or the greatest instead of a sum, put into its slot with a cmpxchg loop (a float's least is no atomic
-    // every GPU has).
+    // for i = t, t + threads, ... below n, in a sum of its own; a block's 256 sums are then added up in shared memory,
+    // always in the same pairs (a tree: slot l and l + 128, then l and l + 64, ...), and the block's thread 0 writes
+    // the block's sum to sums[block] (at most reduceSums blocks), which the CPU adds up in order. No atomics: the same
+    // n and arguments give the same sum, to the last bit, on every run (as the threads and the pairs do not change).
+    // gpuMin's and gpuMax's the same, the least or the greatest instead of a sum.
     for (auto &[kernelName, op] : reduceKernels)
     {
         auto kernel = device->getFunction(kernelName);
@@ -3836,25 +4432,35 @@ llvm::Expected<std::string> compileForTarget(const llvm::Module &prepared,
         }
         makeEntry(entry, gpuBlockThreads);
 
+        // the block's sums, in shared memory
+        auto tileType = llvm::ArrayType::get(valueType, gpuBlockThreads);
+        auto tile = new llvm::GlobalVariable(*device, tileType, false, llvm::GlobalValue::InternalLinkage,
+                                             llvm::UndefValue::get(tileType), entry->getName() + ".tile", nullptr,
+                                             llvm::GlobalValue::NotThreadLocal, 3);
+        tile->setAlignment(llvm::Align(8));
+
         auto entryBlock = llvm::BasicBlock::Create(context, "entry", entry);
         auto loopBlock = llvm::BasicBlock::Create(context, "loop", entry);
         auto bodyBlock = llvm::BasicBlock::Create(context, "body", entry);
         auto addBlock = llvm::BasicBlock::Create(context, "add", entry);
-        auto doneBlock = llvm::BasicBlock::Create(context, "done", entry);
         llvm::IRBuilder<> builder(entryBlock);
         auto i64 = builder.getInt64Ty();
         auto threads = entry->getArg(0);
         auto count = builder.CreateSExt(entry->getArg(2), i64, "n");
         auto thread = threadIndex(builder, target);
+        auto local = blockValue(builder, target, BlockValue::Thread, 0);
+        auto block = blockValue(builder, target, BlockValue::Block, 0);
         // an i64 index, so that i + threads does not wrap for an n near 2^31
         auto first = builder.CreateSExt(thread, i64);
-        builder.CreateCondBr(builder.CreateICmpSLT(thread, threads), loopBlock, doneBlock);
+        auto identity = reduceIdentity(valueType, op);
+        // a thread past the threads adds nothing, but takes its place in the block's tree
+        builder.CreateCondBr(builder.CreateICmpSLT(thread, threads), loopBlock, addBlock);
 
         builder.SetInsertPoint(loopBlock);
         auto index = builder.CreatePHI(i64, 2, "i");
         auto sum = builder.CreatePHI(valueType, 2, "sum");
         index->addIncoming(first, entryBlock);
-        sum->addIncoming(reduceIdentity(valueType, op), entryBlock);
+        sum->addIncoming(identity, entryBlock);
         builder.CreateCondBr(builder.CreateICmpSLT(index, count), bodyBlock, addBlock);
 
         builder.SetInsertPoint(bodyBlock);
@@ -3870,42 +4476,42 @@ llvm::Expected<std::string> compileForTarget(const llvm::Module &prepared,
         sum->addIncoming(added, bodyBlock);
         builder.CreateBr(loopBlock);
 
-        // the sums are an array: { data, length, capacity }, data first
         builder.SetInsertPoint(addBlock);
+        auto mine = builder.CreatePHI(valueType, 2, "mine");
+        mine->addIncoming(identity, entryBlock);
+        mine->addIncoming(sum, loopBlock);
+        auto slotOf = [&](llvm::Value *at) {
+            return builder.CreateInBoundsGEP(tileType, tile, {builder.getInt32(0), at});
+        };
+        auto align = llvm::Align(valueType->getPrimitiveSizeInBits() / 8);
+        builder.CreateAlignedStore(mine, slotOf(local), align);
+        blockBarrier(builder, target);
+        for (int32_t half = gpuBlockThreads / 2; half > 0; half /= 2)
+        {
+            auto pairBlock = llvm::BasicBlock::Create(context, "pair", entry);
+            auto nextBlock = llvm::BasicBlock::Create(context, "paired", entry);
+            builder.CreateCondBr(builder.CreateICmpULT(local, builder.getInt32(half)), pairBlock, nextBlock);
+            builder.SetInsertPoint(pairBlock);
+            auto mineSlot = slotOf(local);
+            auto left = builder.CreateAlignedLoad(valueType, mineSlot, align);
+            auto right = builder.CreateAlignedLoad(valueType, slotOf(builder.CreateAdd(local, builder.getInt32(half))), align);
+            builder.CreateAlignedStore(reduceCombine(builder, op, left, right), mineSlot, align);
+            builder.CreateBr(nextBlock);
+            builder.SetInsertPoint(nextBlock);
+            blockBarrier(builder, target);
+        }
+
+        // the sums are an array: { data, length, capacity }, data first
+        auto writeBlock = llvm::BasicBlock::Create(context, "write", entry);
+        auto doneBlock = llvm::BasicBlock::Create(context, "done", entry);
+        builder.CreateCondBr(builder.CreateICmpEQ(local, builder.getInt32(0)), writeBlock, doneBlock);
+        builder.SetInsertPoint(writeBlock);
         auto dataType = target.intel() ? llvm::PointerType::get(context, GenericPointerTypes::genericSpace)
                                        : llvm::PointerType::get(context, 0);
         auto data = builder.CreateAlignedLoad(dataType, entry->getArg(1), llvm::Align(8), "sums");
-        auto slot = builder.CreateGEP(valueType, data, builder.CreateURem(thread, builder.getInt32(reduceSums)));
-        auto scope = context.getOrInsertSyncScopeID(target.amd() ? "agent" : "device");
-        if (op == reduceSum)
-        {
-            builder.CreateAtomicRMW(valueType->isFloatingPointTy() ? llvm::AtomicRMWInst::FAdd
-                                                                   : llvm::AtomicRMWInst::Add,
-                                    slot, sum, llvm::MaybeAlign(), llvm::AtomicOrdering::Monotonic, scope);
-            builder.CreateBr(doneBlock);
-        }
-        else
-        {
-            // read the slot; while the thread's value changes it, write it if the slot is still what was read
-            auto bitsType = builder.getIntNTy(valueType->getPrimitiveSizeInBits());
-            auto align = llvm::Align(valueType->getPrimitiveSizeInBits() / 8);
-            auto first = builder.CreateAlignedLoad(valueType, slot, align, "slot");
-            auto casBlock = llvm::BasicBlock::Create(context, "cas", entry, doneBlock);
-            auto writeBlock = llvm::BasicBlock::Create(context, "write", entry, doneBlock);
-            builder.CreateBr(casBlock);
-            builder.SetInsertPoint(casBlock);
-            auto seen = builder.CreatePHI(valueType, 2, "seen");
-            seen->addIncoming(first, addBlock);
-            auto wanted = reduceCombine(builder, op, seen, sum);
-            auto seenBits = builder.CreateBitCast(seen, bitsType);
-            auto wantedBits = builder.CreateBitCast(wanted, bitsType);
-            builder.CreateCondBr(builder.CreateICmpEQ(seenBits, wantedBits), doneBlock, writeBlock);
-            builder.SetInsertPoint(writeBlock);
-            auto pair = builder.CreateAtomicCmpXchg(slot, seenBits, wantedBits, align, llvm::AtomicOrdering::Monotonic,
-                                                    llvm::AtomicOrdering::Monotonic, scope);
-            seen->addIncoming(builder.CreateBitCast(builder.CreateExtractValue(pair, 0), valueType), writeBlock);
-            builder.CreateCondBr(builder.CreateExtractValue(pair, 1), doneBlock, casBlock);
-        }
+        auto blockSum = builder.CreateAlignedLoad(valueType, slotOf(builder.getInt32(0)), align);
+        builder.CreateAlignedStore(blockSum, builder.CreateGEP(valueType, data, block), align);
+        builder.CreateBr(doneBlock);
 
         builder.SetInsertPoint(doneBlock);
         builder.CreateRetVoid();
@@ -3925,12 +4531,6 @@ llvm::Expected<std::string> compileForTarget(const llvm::Module &prepared,
     if (auto error = lowerHidden(*device, hiddenEntries, randomCalls, target))
     {
         return std::move(error);
-    }
-
-    // on SPIR-V, the reduce entries' float atomics as well
-    if (target.intel() && !reduceKernels.empty())
-    {
-        expandFloatAtomics(*device);
     }
 
     std::string verifyErrors;
@@ -5146,7 +5746,9 @@ llvm::Error outlineGpuKernels(llvm::Module &module, const std::vector<std::strin
                 builder.CreateCall(printTo, {stubPrints});
             }
 
-            if (vtablesHost && llvm::any_of(stub.kinds, [](int32_t kind) { return kind > 0 && (kind & 0x300000); }))
+            // every launch's, not only those of class objects: an object a kernel makes has its class's vtable from
+            // the module's table too (lowerKernelObjects), which the runtime writes once per module
+            if (vtablesHost)
             {
                 builder.CreateCall(vtablesTo, {vtablesHost, llvm::ConstantInt::get(i32, vtablesCount)});
             }

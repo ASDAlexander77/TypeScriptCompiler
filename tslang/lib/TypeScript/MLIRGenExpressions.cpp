@@ -2830,6 +2830,17 @@ namespace mlirgen
 
         auto callExpr = callExpression->expression.as<Expression>();
 
+        // `gpuLaunch((i: int) => { ... }, n)` (gpuReduce, gpuMin, gpuMax too): the arrow is a kernel of its own, its
+        // captured variables passed to it (mlirGenGpuArrowLaunch)
+        if (callExpr == SyntaxKind::Identifier && callExpression->arguments.size() >= 1 &&
+            (callExpression->arguments[0] == SyntaxKind::ArrowFunction ||
+             callExpression->arguments[0] == SyntaxKind::FunctionExpression) &&
+            llvm::is_contained({"gpuLaunch", "gpuReduce", "gpuMin", "gpuMax"},
+                               MLIRHelper::getName(callExpr.as<Identifier>())))
+        {
+            return mlirGenGpuArrowLaunch(location, callExpression, genContext);
+        }
+
         // `.inspect(x)`, in the helpers mlirGenInspectString makes (`__inspect` there): x as console.log prints
         // it inside an array or an object
         if (callExpr == SyntaxKind::Identifier && callExpression->arguments.size() == 1

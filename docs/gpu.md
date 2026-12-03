@@ -127,8 +127,10 @@ across launches, and a `GpuArray` lives there for as long as the program keeps i
     not overflow (`Math.hypot(1e200, 1e200)` is `1.414213562373095e200`), rounds once for any number of
     arguments, and is `Infinity` if an argument is, NaN or not. `min` and `max` of `float`s stay floats.
 - It can `print` numbers, integers, floats, booleans and literal text (below).
-- It cannot call what does not run on a GPU: anything that allocates (a string, an object, a new array, `push`),
-  or the library's other functions (`Date.now`). `Math.random` does run on the GPU
+- It can make class objects that its thread keeps to itself, `new Vec3(x, y, z)`, there or in the methods and
+  functions it calls ([below](#objects-a-kernel-makes)).
+- It cannot call what does not run on a GPU: what needs the CPU's heap (a string, an array of a length known only
+  when it runs, `push`), or the library's other functions (`Date.now`). `Math.random` does run on the GPU
   ([below](#random-numbers-mathrandom)). The compiler says which call it is:
 
   ```
@@ -197,6 +199,77 @@ across launches, and a `GpuArray` lives there for as long as the program keeps i
   check costs nothing measurable on NVIDIA; on Intel's integrated GPU a matrix * vector kernel, two reads and a
   multiply each step, takes 1.65 times as long.
 - `gpuLaunch`, `gpuReduce` and `gpuBatch` need the default memory model (`-mm=gc`).
+
+## A kernel written where it is launched: an arrow
+
+`gpuLaunch`, `gpuReduce`, `gpuMin` and `gpuMax` take an arrow function (or a function expression) as their kernel,
+and it uses the variables around it as any arrow does:
+
+```ts
+function saxpy(n: int, scale: number, a: number[], b: number[], c: number[]) {
+    gpuLaunch((i: int) => {
+        c[i] = a[i] * scale + b[i];
+    }, n);
+}
+
+const dot = gpuReduce((i: int) => a[i] * b[i], n);
+gpuLaunch((x: int, y: int) => { image[y * w + x] = shade(x, y); }, [w, h]);
+```
+
+- The compiler makes the arrow a `@kernel` function of its own, whose parameters after the arrow's are the
+  variables it uses of the function it is written in, and passes those to the launch. So a variable goes to the GPU
+  as an argument of the same type would: a number, an `int`, a `float` or a `boolean` as its value at the launch
+  (a loop's variable is the value of that pass), an array copied there and back (kept there inside `gpuBatch`), a
+  typed array as its elements, a `GpuArray` as itself, class objects with their fields.
+- The index is an `int` when it has no type (`(i) => ...`). An arrow may take arguments of its own after it, given
+  to the launch as for a named kernel (`gpuLaunch((i: int, b: number[]) => ..., n, b)`); those have a type.
+- The kernel cannot change a variable it uses, as the GPU does not share it: `total += a[i]` is an error (`gpuLaunch's
+  kernel writes 'total', a variable of the function it is written in`): return it from a `gpuReduce` arrow, or
+  write it to an array. Elements of an array it uses are written as usual (`c[i] = ...`).
+- It calls the program's functions, as any kernel does, but not one held by a variable of the function it is in
+  (`const twice = (x) => ...`), which the CPU's code is: that is an error. `this` is an error too: give the kernel
+  what it needs of the object.
+- The program's own variables (the module's) are read as any kernel reads them (above).
+- `tslang/test/gpu/gpu_arrows.ts` launches arrows that use each kind of variable, in a loop, on a grid, inside
+  `gpuBatch`, and through `gpuReduce`, `gpuMin` and `gpuMax`.
+
+## Objects a kernel makes
+
+A kernel, and what it calls, can make class objects, as vector math does:
+
+```ts
+class Vec3 {
+    constructor(public x: number, public y: number, public z: number) {}
+    add(o: Vec3): Vec3 { return new Vec3(this.x + o.x, this.y + o.y, this.z + o.z); }
+    dot(o: Vec3): number { return this.x * o.x + this.y * o.y + this.z * o.z; }
+}
+
+@kernel
+function shade(i: int, out: number[]) {
+    let sum = new Vec3(0, 0, 0);
+    for (let k = 0; k < 8; k++) {
+        sum = sum.add(new Vec3(k, i, 1));
+    }
+    out[i] = sum.dot(new Vec3(1, 1, 1));
+}
+```
+
+- An object a thread makes lives on the thread's stack, not the heap (a GPU has no garbage collector): the kernel
+  gets the functions it calls that make or take objects inlined, and each `new` a slot of its own, zeroed as a new
+  object is. The GPU's optimizer then keeps their fields in registers, so a `Vec3` costs what three numbers do.
+- Objects can hold each other (`new Ray(new Vec3(...), new Vec3(...))`), be passed to and returned from the
+  kernel's functions, and have methods a subclass overrides, which are chosen by the object's class as for an
+  object the launch gives the kernel.
+- A loop's variable that keeps an object the loop made for its next pass (`sum = sum.add(v)`) has a slot of its own
+  that the object is copied into at the end of the pass, so that the next pass's `new` does not overwrite it. The
+  variable then holds a copy: two variables holding one such object are an error, as are objects made in a loop
+  that hold each other across its passes (a chain, `head = new Node(head)`).
+- The object lives only while the thread runs, so it may not go where the thread does not keep it: into an array
+  or an object the launch gave the kernel (`nodes[i].next = new Node()` is an error: copy its fields instead), or
+  to a function that calls itself. Objects made in a function that calls itself are an error too, as are objects
+  of more than 4096 bytes.
+- `tslang/test/gpu/gpu_objects.ts` runs rays, accumulators, swaps across a loop's passes, objects of a subclass
+  chosen per thread, and an arrow kernel making them, against the same code on the CPU.
 
 ## Printing from a kernel
 
@@ -282,9 +355,8 @@ const pi = (4 * gpuReduce(inside, 1000000)) / 1000000;
 - **Repeatable with `gpuSeed(s)`:** without it two runs of a program differ, as on the CPU. After `gpuSeed(42)` the
   launches get the same seeds each run, so the kernels give the same numbers: an index's numbers depend only on the
   seed and the index, not on the kernel's block shape, whether a launch or `gpuReduce` runs it, nor the GPU (an
-  NVIDIA and an Intel GPU give the same). A seed counts for the launches the thread that set it makes. A sum of numbers
-  through `gpuReduce` can still differ in its last bits from run to run: the GPU adds its threads' sums in whatever
-  order they finish.
+  NVIDIA and an Intel GPU give the same). A seed counts for the launches the thread that set it makes. A sum of them
+  through `gpuReduce` is the same each run too ([below](#adding-up-gpureduce-gpumin-gpumax)).
 
   ```ts
   gpuSeed(42);
@@ -573,13 +645,14 @@ function product(i: int, a: number[], b: number[]): number {
 const dot = gpuReduce(product, n, a, b);
 ```
 
-- It runs at most 65536 threads: each adds up every 65536th index on its own, then adds its sum, atomically,
-  into one of 256 sums, which the CPU adds up. On the RTX 5080, adding up a million numbers takes 0.02 ms on the
-  GPU (and 0.1 ms to bring the 256 sums back), where a million threads adding into one sum take 1.2 ms.
-- Floats are added in no particular order, so with fractions the last bits can differ between runs and from a
-  sum on the CPU. An integer sum wraps as its type does (`int` at 2^31).
-- On Intel, a sum of `number`s or of 64-bit integers needs the GPU's 64-bit atomics (as `Atomics` on those
-  arrays does); a `float` or `int` sum runs everywhere.
+- It runs at most 65536 threads: each adds up every 65536th index on its own; each block of 256 threads then adds
+  up its threads' sums in shared memory, in pairs (thread 0's and 128's, then 0's and 64's, ...), into one of
+  256 sums, which the CPU adds up in order.
+- **The same every run:** no atomics, and the same pairs each time, so the same `n` and arguments give the same
+  sum, to the last bit, on every run (and with `gpuSeed`, a sum of `Math.random`s too). With fractions it can
+  still differ in its last bits from a loop on the CPU, which adds in another order. An integer sum wraps as its
+  type does (`int` at 2^31).
+- It runs on every GPU, a sum of `number`s or 64-bit integers on Intel too (it needs no 64-bit atomics).
 - The kernel can write arrays too, as a `gpuLaunch` one does; the arrays come back the same way. A kernel that
   returns a value can be given to `gpuLaunch` as well, which drops what it returns.
 - Inside `gpuBatch`, the arrays stay on the GPU as for `gpuLaunch`, and each `gpuReduce` returns its sum at
@@ -598,10 +671,8 @@ function distance(i: int, xs: number[], ys: number[]): number {
 const nearest = gpuMin(distance, n, xs, ys);
 ```
 
-- They run as `gpuReduce` does (the same threads, the same 256 slots), each thread putting its value into its slot
-  with a compare-and-swap loop, as no GPU has an atomic least of floats.
-- The kernel returns a `number`, a `float` or a 32- or 64-bit integer; on Intel a `number` or a 64-bit integer
-  needs the GPU's 64-bit atomics, as for `gpuReduce`.
+- They run as `gpuReduce` does (the same threads, the same pairs in shared memory, the same 256 slots).
+- The kernel returns a `number`, a `float` or a 32- or 64-bit integer.
 - `tslang/test/gpu/gpu_extremes.ts` checks a million numbers, floats and ints against the CPU, a NaN, `-0`, none,
   and `gpuBatch`.
 
@@ -622,8 +693,8 @@ gpuSort(values);          // ascending
   `GpuArray`, is an error: `gpuScan(a) takes an array of numbers, floats or 32-bit integers`.
 - `gpuScan` adds up each block of 256 elements in shared memory, scans the blocks' totals the same way (on the
   GPU too, for any length), and adds each block's preceding total to its elements. A sum of `number`s or
-  `float`s is added in a different order from a loop's, so it can differ from it in the last bits, as
-  `gpuReduce`'s does; integers are exact (and wrap as `int` does).
+  `float`s is added in a different order from a loop's, so it can differ from it in the last bits (it is the
+  same each run, as `gpuReduce`'s is); integers are exact (and wrap as `int` does).
 - `gpuSort` is a bitonic sort of a copy padded to a power of two, copied back. As `Array.prototype.sort` with
   `(x, y) => x - y` would, but total: NaNs go last and `-0` before `0`. It is not stable, which for numbers
   cannot be seen.
@@ -846,4 +917,4 @@ errors (`tslang/test/gpu`). Running ones, which need a GPU: `tslang/test/gpu/gpu
 `gpu_saxpy_table.ts`, `gpu_add_ints.ts`, `gpu_math.ts`, `gpu_copy_back.ts`, `gpu_batch.ts`, `gpu_float.ts`,
 `gpu_atomics.ts`, `gpu_reduce.ts`, `gpu_batch_temporaries.ts`, `gpu_math_library.ts`, `gpu_shared.ts`, `gpu_grid.ts`, `gpu_call.ts`, `gpu_min_max.ts`, `gpu_array.ts`, `gpu_array_collect.ts`, `gpu_async.ts`, `gpu_barrier_guard.ts`, `gpu_blocks.ts`, `gpu_typed_arrays.ts`, `gpu_warp.ts`, `gpu_scan.ts`, `gpu_structs.ts`, `gpu_batch_views.ts`,
 `gpu_clamped_half.ts`, `gpu_classes.ts`, `gpu_print.ts`, `gpu_virtual.ts`,
-`gpu_batch_objects.ts`, `gpu_links.ts`, `gpu_small.ts`, `gpu_fields.ts`, `gpu_object_fields.ts`, `gpu_extremes.ts`, `gpu_random.ts`, `gpu_seed.ts`, `gpu_variables.ts`, `gpu_scan_sort.ts`.
+`gpu_batch_objects.ts`, `gpu_links.ts`, `gpu_small.ts`, `gpu_fields.ts`, `gpu_object_fields.ts`, `gpu_extremes.ts`, `gpu_random.ts`, `gpu_seed.ts`, `gpu_variables.ts`, `gpu_scan_sort.ts`, `gpu_reduce_repeatable.ts`, `gpu_arrows.ts`, `gpu_objects.ts`.

@@ -14842,6 +14842,8 @@ class MLIRGenImpl
     ValueOrLogicalResult mlirGenArrayReduce(mlir::Location location, SmallVector<mlir::Value, 4> &operands,
                                             const GenContext &genContext);
 
+    ValueOrLogicalResult mlirGenGpuArrowLaunch(mlir::Location location, CallExpression callExpression,
+                                               const GenContext &genContext);
     ValueOrLogicalResult mlirGenGpuLaunch(mlir::Location location, SmallVector<mlir::Value, 4> &operands, bool reduce,
                                           const GenContext &genContext, unsigned dimensions = 1,
                                           StringRef reduceBuiltin = "gpuReduce");
