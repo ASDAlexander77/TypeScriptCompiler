@@ -4865,6 +4865,29 @@ foreach(jsx_default_mm gc rc)
     endforeach()
 endforeach()
 
+# A function of the program named as one of the default library (its generic `sleep`, `__is_any`, `__moveAll`, its
+# declared `__jsx_Fragment`) is the program's own, while the library's code calls the library's. Skipped when that
+# model's default library has not been built.
+foreach(shadow_mm gc rc)
+    foreach(shadow_mode jit compile)
+        add_test(NAME test-${shadow_mode}-${shadow_mm}-defaultlib-program-shadows-library
+                 COMMAND ${CMAKE_COMMAND}
+                         "-DMODE=${shadow_mode}"
+                         "-DMM=${shadow_mm}"
+                         "-DTSLANG=$<TARGET_FILE:tslang>"
+                         "-DTSLANG_BIN=${CMAKE_BINARY_DIR}/bin"
+                         "-DTEST=${CMAKE_CURRENT_SOURCE_DIR}/defaultlib/program_shadows_library.ts"
+                         "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/program-shadows-library-${shadow_mm}-${shadow_mode}"
+                         "-DGC_LIB=${TEST_GC_LIBDIR}"
+                         "-DLLVM_LIB=${defaultlib_collector_llvm_lib}"
+                         "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
+                         "-DOPT=${defaultlib_collector_opt}"
+                         "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build;${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
+                         -P "${CMAKE_CURRENT_SOURCE_DIR}/own-defaultlib-facts.cmake")
+        set_tests_properties(test-${shadow_mode}-${shadow_mm}-defaultlib-program-shadows-library PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
+    endforeach()
+endforeach()
+
 # An Error's `stack` under the JIT (-mm=own, the driver's), against the real default library: named by tslang (jit.cpp
 # __tslang_stack_text), found by the library's DLL. Skipped when no default library has been built.
 add_test(NAME test-jit-own-defaultlib-error-stack-names

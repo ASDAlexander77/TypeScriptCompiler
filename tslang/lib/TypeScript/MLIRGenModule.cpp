@@ -1022,6 +1022,19 @@ namespace mlirgen
             includeFile->resolvedPath = convertUTF8toWide(includeFilePath);
             lowerDefaultExports(includeFile, includeFilePath);
 
+            // the library's functions, known before any code is: a function of the program by one of their names
+            // is one of its own (getNameOfFunction)
+            if (fromDefaultLib)
+            {
+                for (auto statement : includeFile->statements)
+                {
+                    if (statement == SyntaxKind::FunctionDeclaration && statement.as<FunctionDeclaration>()->name)
+                    {
+                        libraryFunctionNames.insert(MLIRHelper::getName(statement.as<FunctionDeclaration>()->name));
+                    }
+                }
+            }
+
             // the directory of the file opened, which is where its own references are
             auto includeFileDir = sys::path::parent_path(actualFilePath).str();
             for (auto &refFile : includeFile->referencedFiles)

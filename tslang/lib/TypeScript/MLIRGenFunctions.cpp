@@ -783,21 +783,25 @@ namespace mlirgen
             }
         }
 
-        auto fullName = concatFullNamespaceName(name);
-
-        // a function of the program named as a function the default library declares (`function log(n) {}` beside the
-        // library's `declare function log(x: number): number`, the C function): "redefinition of symbol named 'log'". It
-        // is a symbol of its own, and the program's `log` is it (registerFunctionOp)
+        // a function of the program named as a function of the default library (`function log(n) {}` beside the
+        // library's `declare function log(x: number): number`, the C function; `function sleep(ms: number): string`
+        // beside its generic `sleep<T>`) is a function of its own, `.u.log`: the program's code calls it by its name,
+        // and the library's code the library's (resolveIdentifierInNamespace). Under the library's name it was
+        // "redefinition of symbol named 'log'", or took the library function's type, or a call of it called the
+        // library's. (A generic one's instances are `.u.sleep<s32>`, apart from the library's `sleep<s32>`.)
         if (signatureDeclarationBaseAST == SyntaxKind::FunctionDeclaration
-            && signatureDeclarationBaseAST.as<FunctionDeclaration>()->body)
+            && signatureDeclarationBaseAST.as<FunctionDeclaration>()->body
+            && !libraryFunctionNames.empty() && !isGeneratingDefaultLib())
         {
-            if (auto existing = theModule.lookupSymbol<mlir_ts::FuncOp>(fullName);
-                existing && existing.isDeclaration() && isLocationInDefaultLib(existing.getLoc()))
+            auto baseName = MLIRHelper::getName(signatureDeclarationBaseAST->name);
+            if (!baseName.empty() && libraryFunctionNames.contains(concatFullNamespaceName(baseName)))
             {
-                fullName = concatFullNamespaceName(".u." + name);
-                functionsShadowingDeclarations.insert(fullName);
+                shadowedLibraryFunctionNames.insert(baseName);
+                name = ".u." + name;
             }
         }
+
+        auto fullName = concatFullNamespaceName(name);
 
         // a named function expression held by a variable of its name (`namespace N { export let f = function f() {} }`,
         // `example.isFoo = function isFoo() {}`): the variable is the symbol `N.f` already ("redefinition of symbol
@@ -2180,7 +2184,6 @@ namespace mlirgen
         // discovered again with another return type (a return value that could not be made the first time:
         // functionsWithUnresolvedReturn): a call of it reads the type it has now
         if (functionsWithUnresolvedReturnRediscovered.erase(funcProto->getName())
-            || functionsShadowingDeclarations.contains(funcProto->getName())
             // (or one known by its declared type before its body was discovered, mlirGenFunctionPrototype)
             || preRegisteredFunctions.erase(name))
         {
