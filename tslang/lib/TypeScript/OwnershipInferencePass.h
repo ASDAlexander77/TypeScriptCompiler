@@ -341,6 +341,12 @@ class OwnershipInferencePass
     void markCountedRetains();
     // One warning per counted value, its recorded error and notes as notes.
     void warnCounted();
+    // an object moved into a place in itself (--own-fallback=count): its warning, given only when the function
+    // is built, as warnCounted's are; emptied once given
+    llvm::SmallVector<mlir::Location> cycleWarnings;
+    void warnCycles();
+    // with the flag: the function fails after its real run (an error nobody counted), so none of its counts is said
+    bool functionFails = false;
 
     // `op->setAttr(name, unit)`, undone after the dry run when the op did not have it
     void setAttrTracked(mlir::Operation *op, llvm::StringRef name);

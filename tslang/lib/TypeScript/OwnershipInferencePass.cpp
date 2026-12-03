@@ -22,6 +22,10 @@ namespace own_inference
             return;
         }
 
+        // the pass runs on one function after another: nothing said or decided about the last one carries over
+        cycleWarnings.clear();
+        functionFails = false;
+
         // a move that closes an ownership cycle (OWN_CYCLE_MOVE_ATTR_NAME: an object stored into itself, or
         // into what it keeps) is an error under plain own, there, whatever the checks below would say
         // (USER RULING 11-30); --own-fallback=count counts it and warns
@@ -44,17 +48,32 @@ namespace own_inference
         else
         {
             // an object moved into a place in itself: nothing below sees a second owner to count, so the
-            // warning a counted cycle gets is given here
+            // warning a counted cycle gets is found here - and given only if the function is built (a "counts this
+            // object here" beside an error that stays read as if the program were built)
             getFunction()->walk([&](mlir::Operation *op) {
                 if (auto kept = op->getAttrOfType<mlir::LocationAttr>(OWN_CYCLE_MOVE_ATTR_NAME); kept && kept == op->getLoc())
                 {
-                    mlir::emitWarning(op->getLoc(), "-mm=own counts this object here (--own-fallback=count); a cycle through "
-                                                    "it is never freed");
+                    cycleWarnings.push_back(op->getLoc());
                 }
             });
         }
 
         runOnFunction();
+
+        if (countsFallback && !functionFails)
+        {
+            warnCycles();
+        }
+    }
+
+    void OwnershipInferencePass::warnCycles()
+    {
+        for (auto loc : cycleWarnings)
+        {
+            mlir::emitWarning(loc, "-mm=own counts this object here (--own-fallback=count); a cycle through it is never freed");
+        }
+
+        cycleWarnings.clear();
     }
 
     mlir::FunctionOpInterface OwnershipInferencePass::getFunction()
@@ -510,6 +529,7 @@ namespace own_inference
         // program were built, counting)
         if (uncountedErrors > 0 || (failureSignalled && countedErrors.empty()))
         {
+            functionFails = true;
             PassWrapper::signalPassFailure();
             return;
         }
@@ -3311,6 +3331,9 @@ namespace own_inference
 
     void OwnershipInferencePass::warnCounted()
     {
+        // first, in the order they were before
+        warnCycles();
+
         for (auto unit : countedOrder)
         {
             // the dry run's error, then each the real run raised there in its place (not one already said)
