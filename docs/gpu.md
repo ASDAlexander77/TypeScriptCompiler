@@ -120,14 +120,15 @@ across launches, and a `GpuArray` lives there for as long as the program keeps i
   - `Math.sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `sinh`, `cosh`, `tanh`, `asinh`, `acosh`,
     `atanh`, `exp`, `expm1`, `log`, `log2`, `log10`, `log1p`, `pow` and `cbrt`, from tslang's own GPU math
     library (below);
-  - `Math.min`, `Math.max` and `Math.hypot` of two or three numbers, compiled as they are (everywhere, not only
-    in kernels: the default library's take an array of their arguments, made on the heap for each call). Their
-    results are JavaScript's: a NaN makes `min` and `max` NaN, `-0` is below `0`, and `hypot` does not overflow
-    (`Math.hypot(1e200, 1e200)` is `1.414213562373095e200`) and is `Infinity` if an argument is, NaN or not.
-    `min` and `max` of `float`s stay floats.
+  - `Math.min`, `Math.max` and `Math.hypot` of any number of arguments, or of a spread `number[]`
+    (`Math.max(...a)`), compiled as they are (everywhere, not only in kernels: the default library's take an
+    array of their arguments, made on the heap for each call). Their results are JavaScript's: a NaN makes `min`
+    and `max` NaN, `-0` is below `0`, of no arguments they are `Infinity`, `-Infinity` and `0`, and `hypot` does
+    not overflow (`Math.hypot(1e200, 1e200)` is `1.414213562373095e200`), rounds once for any number of
+    arguments, and is `Infinity` if an argument is, NaN or not. `min` and `max` of `float`s stay floats.
 - It can `print` numbers, integers, floats, booleans and literal text (below).
-- It cannot call what does not run on a GPU: anything that allocates (a string, an object, a new array, `push`), the library's other functions (`Date.now`, and `Math.min`/`Math.max`/`Math.hypot` of more
-  than three arguments or of a spread, whose arguments are an array). `Math.random` does run on the GPU
+- It cannot call what does not run on a GPU: anything that allocates (a string, an object, a new array, `push`),
+  or the library's other functions (`Date.now`). `Math.random` does run on the GPU
   ([below](#random-numbers-mathrandom)). The compiler says which call it is:
 
   ```
@@ -604,6 +605,32 @@ const nearest = gpuMin(distance, n, xs, ys);
 - `tslang/test/gpu/gpu_extremes.ts` checks a million numbers, floats and ints against the CPU, a NaN, `-0`, none,
   and `gpuBatch`.
 
+## Prefix sums and sorting: `gpuScan`, `gpuSort`
+
+`gpuScan(a)` makes each element of an array the sum of those up to it, itself included (an inclusive prefix sum),
+and `gpuSort(a)` sorts it ascending; both on the GPU, in place, with no kernel to write.
+
+```ts
+const counts: int[] = ...;
+gpuScan(counts);          // counts[i] is now counts[0] + ... + counts[i]
+
+const values: number[] = ...;
+gpuSort(values);          // ascending
+```
+
+- The array is a `T[]` of `number`, `float` or a 32-bit integer (`int`, `s32`, `u32`). Anything else, or a
+  `GpuArray`, is an error: `gpuScan(a) takes an array of numbers, floats or 32-bit integers`.
+- `gpuScan` adds up each block of 256 elements in shared memory, scans the blocks' totals the same way (on the
+  GPU too, for any length), and adds each block's preceding total to its elements. A sum of `number`s or
+  `float`s is added in a different order from a loop's, so it can differ from it in the last bits, as
+  `gpuReduce`'s does; integers are exact (and wrap as `int` does).
+- `gpuSort` is a bitonic sort of a copy padded to a power of two, copied back. As `Array.prototype.sort` with
+  `(x, y) => x - y` would, but total: NaNs go last and `-0` before `0`. It is not stable, which for numbers
+  cannot be seen.
+- Both work inside `gpuBatch`: the array stays on the GPU, as for `gpuLaunch`.
+- `tslang/test/gpu/gpu_scan_sort.ts` checks scans and sorts of a million numbers, floats and ints against the
+  CPU, lengths of 0, 1, 256 and 257, NaN, `-0` and infinities, and a sort inside `gpuBatch`.
+
 ## Which GPU
 
 The program carries its kernels compiled for several GPUs, and when it first launches one it uses the first
@@ -628,6 +655,10 @@ lld).
 When the program runs:
 
 - `TSLANG_GPU=hip,cuda` tries those drivers, in that order, instead (`cuda`, `hip`, `level-zero`).
+- Each driver uses its first GPU. `TSLANG_GPU=cuda:1` uses the driver's GPU 1 (counted from 0) instead; with a
+  list (`cuda:1,level-zero`), a driver that has no such GPU is passed over for the next one.
+- `TSLANG_GPU_LIST=1` prints the GPUs each driver it tries finds, with those numbers:
+  `tslang gpu: cuda:0 NVIDIA GeForce RTX 5080`.
 - `TSLANG_GPU_VERBOSE=1` prints the one chosen: `tslang gpu: running the kernels through cuda (sm_75)`.
 - With no GPU to run them, it says why for each one and stops:
 
@@ -815,4 +846,4 @@ errors (`tslang/test/gpu`). Running ones, which need a GPU: `tslang/test/gpu/gpu
 `gpu_saxpy_table.ts`, `gpu_add_ints.ts`, `gpu_math.ts`, `gpu_copy_back.ts`, `gpu_batch.ts`, `gpu_float.ts`,
 `gpu_atomics.ts`, `gpu_reduce.ts`, `gpu_batch_temporaries.ts`, `gpu_math_library.ts`, `gpu_shared.ts`, `gpu_grid.ts`, `gpu_call.ts`, `gpu_min_max.ts`, `gpu_array.ts`, `gpu_array_collect.ts`, `gpu_async.ts`, `gpu_barrier_guard.ts`, `gpu_blocks.ts`, `gpu_typed_arrays.ts`, `gpu_warp.ts`, `gpu_scan.ts`, `gpu_structs.ts`, `gpu_batch_views.ts`,
 `gpu_clamped_half.ts`, `gpu_classes.ts`, `gpu_print.ts`, `gpu_virtual.ts`,
-`gpu_batch_objects.ts`, `gpu_links.ts`, `gpu_small.ts`, `gpu_fields.ts`, `gpu_object_fields.ts`, `gpu_extremes.ts`, `gpu_random.ts`, `gpu_seed.ts`, `gpu_variables.ts`.
+`gpu_batch_objects.ts`, `gpu_links.ts`, `gpu_small.ts`, `gpu_fields.ts`, `gpu_object_fields.ts`, `gpu_extremes.ts`, `gpu_random.ts`, `gpu_seed.ts`, `gpu_variables.ts`, `gpu_scan_sort.ts`.

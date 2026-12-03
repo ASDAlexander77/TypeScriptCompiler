@@ -205,6 +205,33 @@ if (gpu_any_backend)
                          PASS_REGULAR_EXPRESSION "a kernel reads the program's variable through a function that calls itself \\('walk'\\)"
                          FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed" TIMEOUT 120)
 
+    # gpuScan and gpuSort: their kernels for numbers, floats and ints; Math.min/max/hypot of five and of a spread in a
+    # kernel; Intel's SPIR-V valid; strings refused
+    add_test(NAME test-gpu-compile-scan-sort
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/scan_sort.ts" -o -)
+    set_tests_properties(test-gpu-compile-scan-sort PROPERTIES
+                         PASS_REGULAR_EXPRESSION "c\"__gpu__gpu_scan_blocks_number\\\\00\".*c\"__gpu__gpu_sort_step_number\\\\00\".*c\"__gpu__gpu_scan_blocks_float\\\\00\".*c\"__gpu__gpu_sort_step_float\\\\00\".*c\"__gpu__gpu_scan_blocks_s32\\\\00\".*c\"__gpu__gpu_sort_step_s32\\\\00\""
+                         FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}|LLVM ERROR" TIMEOUT 120)
+    set(gpu_scan_sort_environment "")
+    if (TSLANG_GPU_LLD AND gpu_lld_result EQUAL 0)
+        list(APPEND gpu_scan_sort_environment "TSLANG_LLD=${TSLANG_GPU_LLD}")
+    endif()
+    if (TSLANG_SPIRV_VAL)
+        list(APPEND gpu_scan_sort_environment "TSLANG_GPU_DUMP=${CMAKE_CURRENT_BINARY_DIR}/scan_sort")
+        set_tests_properties(test-gpu-compile-scan-sort PROPERTIES FIXTURES_SETUP gpu-intel-scan-sort)
+        add_test(NAME test-gpu-spirv-val-scan-sort
+                 COMMAND "${TSLANG_SPIRV_VAL}" --target-env opencl2.2 "${CMAKE_CURRENT_BINARY_DIR}/scan_sort.intel")
+        set_tests_properties(test-gpu-spirv-val-scan-sort PROPERTIES FIXTURES_REQUIRED gpu-intel-scan-sort TIMEOUT 60)
+    endif()
+    if (gpu_scan_sort_environment)
+        set_tests_properties(test-gpu-compile-scan-sort PROPERTIES ENVIRONMENT "${gpu_scan_sort_environment}")
+    endif()
+    add_test(NAME test-gpu-error-scan-sort-strings
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/scan_sort_strings.ts" -o -)
+    set_tests_properties(test-gpu-error-scan-sort-strings PROPERTIES
+                         PASS_REGULAR_EXPRESSION "gpuSort\\(a\\) takes an array of numbers, floats or 32-bit integers"
+                         FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed" TIMEOUT 120)
+
     add_test(NAME test-gpu-error-math-random-recursive
              COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/math_random_recursive.ts" -o -)
     set_tests_properties(test-gpu-error-math-random-recursive PROPERTIES
