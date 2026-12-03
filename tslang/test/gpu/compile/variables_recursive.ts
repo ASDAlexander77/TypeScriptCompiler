@@ -1,5 +1,5 @@
-// The program's variable read through a function that calls itself: refused, as its calls are inlined into the
-// kernel's entry
+// The program's variable read through a function that calls itself: its copies inlined into the kernel, 16 calls
+// deep (a variable's reads go to the kernel's entry through the functions inlined)
 let step = 2;
 
 function walk(n: int): number {

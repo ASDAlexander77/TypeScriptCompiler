@@ -41,6 +41,8 @@
 #include "llvm/Analysis/LoopInfo.h"
 #include "llvm/IR/Dominators.h"
 #include "llvm/Transforms/Scalar/SROA.h"
+#include "llvm/Transforms/Scalar/InstSimplifyPass.h"
+#include "llvm/Transforms/Scalar/SimplifyCFG.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/AsmParser/Parser.h"
 #include "llvm/ADT/SmallString.h"
@@ -165,6 +167,13 @@ static_assert(reduceThreads / gpuBlockThreads <= reduceSums);
 // the record's flag: what the fault was (GpuRuntime.c's GPU_FAULT_WRITE and GPU_FAULT_READ)
 #define FAULT_WRITE 1
 #define FAULT_READ 2
+// a call of a function that calls itself deeper than RECURSION_DEPTH (unrollKernelRecursion): GpuRuntime.c's
+// GPU_FAULT_DEEP, the record's index the depth; made as a call of RECURSION_STUB, which recordKernelFaults records
+#define FAULT_DEEP 3
+#define RECURSION_STUB "__tslang_gpu_too_deep"
+#define RECURSION_DEPTH 16
+// the instructions a kernel's inlined copies may come to (an error past it)
+#define RECURSION_BUDGET 200000
 // the zeroes a read past an array's end reads instead (recordKernelFaults): an element of at most this many bytes
 #define ZERO_SLOT_BYTES 64
 // what a read past the end of an array of class objects gives instead of an object (skippedRead): an object's
@@ -2333,6 +2342,21 @@ void recordKernelFaults(llvm::Module &device, const std::set<std::string> &kerne
         builder.CreateRetVoid();
     }
 
+    // a call deeper than the copies of a function that calls itself (unrollKernelRecursion)
+    if (auto tooDeep = device.getFunction(RECURSION_STUB))
+    {
+        for (auto user : llvm::make_early_inc_range(tooDeep->users()))
+        {
+            if (auto call = llvm::dyn_cast<llvm::CallInst>(user))
+            {
+                llvm::IRBuilder<> builder(call);
+                builder.CreateCall(record, {builder.getInt64(RECURSION_DEPTH), builder.getInt64(0),
+                                            builder.getInt32(FAULT_DEEP)});
+                call->eraseFromParent();
+            }
+        }
+    }
+
     // the record writes FAULT_GLOBAL only, never an array's header: said as an alias scope of its own, so that a
     // header's data and length are still read once before a loop, not at each access (to LLVM the record's call in
     // the loop could write anything)
@@ -3891,6 +3915,238 @@ void defineDeviceStrcmp(llvm::Function &function)
     builder.CreateRet(result);
 }
 
+// A function that calls itself (or a cycle of functions that call each other), called by a kernel, that makes
+// objects, calls Math.random or reads the program's variables: what those need goes through the functions the
+// kernel calls inlined (lowerKernelObjects, lowerHidden), and a call of itself cannot be. So in each such kernel the
+// calls on the way to the cycle, and the cycle's own, are inlined, up to RECURSION_DEPTH of the cycle's calls deep,
+// what each copy is given folded as it is inlined: a depth the function counts in an argument from a constant
+// (`depth >= maxDepth ? ... : traceRay(..., depth + 1)`) ends the copies by itself. A call left deeper than that is
+// RECURSION_STUB: reached, it records a fault (FAULT_DEEP), which stops the program after the kernel, and gives
+// zeroes (an object of the GPU's own for an object, skippedRead). Copies past RECURSION_BUDGET instructions are an
+// error. Other recursion (of numbers alone) is left to the GPU's own calls.
+llvm::Error unrollKernelRecursion(llvm::Module &device, const std::set<std::string> &kernelNames)
+{
+    auto calleeOf = [](llvm::CallBase *call) {
+        return llvm::dyn_cast<llvm::Function>(call->getCalledOperand()->stripPointerCasts());
+    };
+
+    // what must be inlined: made objects, Math.random, the program's variables
+    auto needsInlining = [&](llvm::Function &function) {
+        for (auto &instruction : llvm::instructions(function))
+        {
+            if (auto call = llvm::dyn_cast<llvm::CallBase>(&instruction))
+            {
+                auto callee = calleeOf(call);
+                if (callee && callee->isDeclaration() &&
+                    (callee->getName() == "GC_malloc" || callee->getName() == "GC_malloc_atomic" ||
+                     callee->getName() == RANDOM_FUNCTION))
+                {
+                    return true;
+                }
+            }
+
+            // (a variable the CPU writes too: the host's functions are still here, so isKernelVariable cannot say)
+            if (auto load = llvm::dyn_cast<llvm::LoadInst>(&instruction))
+            {
+                if (auto global = llvm::dyn_cast<llvm::GlobalVariable>(load->getPointerOperand()->stripPointerCasts());
+                    global && !global->isConstant() && !global->isDeclaration() &&
+                    isKernelVariableName(global->getName()))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    };
+
+    std::map<llvm::Function *, bool> recursive;
+    auto isRecursive = [&](llvm::Function *function) {
+        auto found = recursive.find(function);
+        if (found == recursive.end())
+        {
+            llvm::SmallVector<llvm::Function *> callees;
+            for (auto &instruction : llvm::instructions(*function))
+                if (auto call = llvm::dyn_cast<llvm::CallBase>(&instruction))
+                    if (auto callee = calleeOf(call))
+                        callees.push_back(callee);
+            found = recursive.insert({function, reachedFrom(callees).count(function) > 0}).first;
+        }
+
+        return found->second;
+    };
+
+    // the cycles to inline: recursive functions that reach what needs it
+    std::set<llvm::Function *> cycles;
+    for (auto &function : device)
+    {
+        if (function.isDeclaration() || !isRecursive(&function))
+        {
+            continue;
+        }
+
+        for (auto reached : reachedFrom({&function}))
+        {
+            if (needsInlining(*reached))
+            {
+                cycles.insert(&function);
+                break;
+            }
+        }
+    }
+
+    if (cycles.empty())
+    {
+        return llvm::Error::success();
+    }
+
+    std::map<llvm::Function *, bool> leads;
+    auto leadsToCycle = [&](llvm::Function *function) {
+        auto found = leads.find(function);
+        if (found == leads.end())
+        {
+            auto reached = reachedFrom({function});
+            found = leads
+                        .insert({function, llvm::any_of(cycles, [&](llvm::Function *cycle) {
+                                     return reached.count(cycle) > 0;
+                                 })})
+                        .first;
+        }
+
+        return found->second;
+    };
+
+    llvm::LoopAnalysisManager lam;
+    llvm::FunctionAnalysisManager fam;
+    llvm::CGSCCAnalysisManager cgam;
+    llvm::ModuleAnalysisManager mam;
+    llvm::PassBuilder passBuilder;
+    passBuilder.registerModuleAnalyses(mam);
+    passBuilder.registerCGSCCAnalyses(cgam);
+    passBuilder.registerFunctionAnalyses(fam);
+    passBuilder.registerLoopAnalyses(lam);
+    passBuilder.crossRegisterProxies(lam, fam, cgam, mam);
+
+    auto &context = device.getContext();
+    // a call's depth: how many calls of each function of a cycle are inlined on the way to it, as the call's
+    // metadata, { function, count } pairs (a cycle of three, traceRay -> shade -> getReflectionColor, is as deep as
+    // traceRay's calls)
+    using Depths = std::map<llvm::Function *, unsigned>;
+    auto depthKind = context.getMDKindID("tslang.gpu.depth");
+    auto depthsOf = [&](llvm::CallBase *call) {
+        Depths depths;
+        if (auto node = call->getMetadata(depthKind))
+        {
+            for (unsigned operand = 0; operand + 1 < node->getNumOperands(); operand += 2)
+            {
+                depths[llvm::mdconst::extract<llvm::Function>(node->getOperand(operand))] =
+                    (unsigned)llvm::mdconst::extract<llvm::ConstantInt>(node->getOperand(operand + 1))->getZExtValue();
+            }
+        }
+
+        return depths;
+    };
+
+    auto setDepths = [&](llvm::CallBase *call, const Depths &depths) {
+        llvm::SmallVector<llvm::Metadata *> operands;
+        for (auto &[function, count] : depths)
+        {
+            operands.push_back(llvm::ConstantAsMetadata::get(function));
+            operands.push_back(
+                llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(llvm::Type::getInt32Ty(context), count)));
+        }
+
+        call->setMetadata(depthKind, llvm::MDNode::get(context, operands));
+    };
+
+    auto tooDeep = device.getOrInsertFunction(RECURSION_STUB, llvm::FunctionType::get(llvm::Type::getVoidTy(context), false));
+    for (auto &kernelName : kernelNames)
+    {
+        auto kernel = device.getFunction(kernelName);
+        if (!kernel || kernel->isDeclaration() || !leadsToCycle(kernel))
+        {
+            continue;
+        }
+
+        for (;;)
+        {
+            llvm::SmallVector<llvm::CallInst *> calls;
+            for (auto &instruction : llvm::instructions(*kernel))
+            {
+                auto call = llvm::dyn_cast<llvm::CallInst>(&instruction);
+                auto callee = call ? calleeOf(call) : nullptr;
+                if (callee && !callee->isDeclaration() && callee != kernel && leadsToCycle(callee))
+                {
+                    calls.push_back(call);
+                }
+            }
+
+            if (calls.empty())
+            {
+                break;
+            }
+
+            for (auto call : calls)
+            {
+                auto callee = calleeOf(call);
+                auto inCycle = isRecursive(callee);
+                auto depths = depthsOf(call);
+                if (inCycle && ++depths[callee] > RECURSION_DEPTH)
+                {
+                    llvm::IRBuilder<> builder(call);
+                    builder.CreateCall(tooDeep);
+                    if (!call->getType()->isVoidTy())
+                    {
+                        call->replaceAllUsesWith(skippedRead(device, call->getType()));
+                    }
+
+                    call->eraseFromParent();
+                    continue;
+                }
+
+                llvm::InlineFunctionInfo info;
+                auto inlined = llvm::InlineFunction(*call, info);
+                if (!inlined.isSuccess())
+                {
+                    return makeError(llvm::Twine("the kernel '") + kernelName + "' calls '" + callee->getName() +
+                                     "', which calls itself, and the call cannot be inlined (" +
+                                     inlined.getFailureReason() + ")");
+                }
+
+                for (auto site : info.InlinedCallSites)
+                {
+                    setDepths(site, depths);
+                }
+            }
+
+            // each copy's arguments folded: the branches its depth does not take go, with their calls
+            // (its variables in registers first: the arguments go through the copy's slots)
+            llvm::FunctionPassManager passes;
+            passes.addPass(llvm::SROAPass(llvm::SROAOptions::ModifyCFG));
+            passes.addPass(llvm::InstSimplifyPass());
+            passes.addPass(llvm::SimplifyCFGPass());
+            passes.run(*kernel, fam);
+            fam.clear();
+
+            if (kernel->getInstructionCount() > RECURSION_BUDGET)
+            {
+                return makeError("the kernel '" + kernelName + "' calls a function that calls itself (on the way to "
+                                 "objects it makes, Math.random or the program's variables), whose copies, inlined "
+                                 "up to " + llvm::Twine(RECURSION_DEPTH) + " calls deep, are more than " +
+                                 llvm::Twine(RECURSION_BUDGET) + " instructions: count its depth in an argument "
+                                 "from a constant, so that the copies end by themselves, or write it as a loop");
+            }
+        }
+
+        for (auto &instruction : llvm::instructions(*kernel))
+        {
+            instruction.setMetadata(depthKind, nullptr);
+        }
+    }
+
+    return llvm::Error::success();
+}
+
 llvm::Expected<std::unique_ptr<llvm::Module>> prepareDeviceModule(llvm::Module &hostModule,
                                                                   const std::set<std::string> &kernelNames,
                                                                   const GpuArrayFields &arrayFields)
@@ -3911,11 +4167,32 @@ llvm::Expected<std::unique_ptr<llvm::Module>> prepareDeviceModule(llvm::Module &
     // a method a subclass overrides: called as the object's class has it, the class chosen by the object's vtable
     devirtualizeCalls(*device, hostModule, kernelNames, arrayFields);
 
+    // a function that calls itself and makes objects (calls Math.random, reads the program's variables): its copies
+    // inlined, a depth deep
+    if (auto error = unrollKernelRecursion(*device, kernelNames))
+    {
+        return std::move(error);
+    }
+
     // a kernel that waits at gpuBarrier: its array accesses guarded, as it runs past n
     guardBarrierKernels(*device, kernelNames);
 
     // the other kernels: a write past an array's end is not made, and recorded for the runtime to report
     recordKernelFaults(*device, kernelNames);
+    if (auto tooDeep = device->getFunction(RECURSION_STUB))
+    {
+        // a kernel the faults are not recorded for (one that waits at gpuBarrier): the copies' end could not say so
+        if (!tooDeep->use_empty())
+        {
+            auto kernel = llvm::cast<llvm::Instruction>(*tooDeep->user_begin())->getFunction()->getName();
+            return makeError("the kernel '" + kernel + "' waits at gpuBarrier and calls a function that calls itself "
+                             "(on the way to objects it makes, Math.random or the program's variables) to a depth "
+                             "its arguments do not count from a constant: such a kernel's copies of it must end by "
+                             "themselves");
+        }
+
+        tooDeep->eraseFromParent();
+    }
 
     // print in a kernel: records for the runtime to replay on the CPU
     recordPrints(*device);
