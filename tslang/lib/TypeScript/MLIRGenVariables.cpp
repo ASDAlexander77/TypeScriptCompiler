@@ -3696,6 +3696,17 @@ namespace mlirgen
 
     mlir::Value MLIRGenImpl::resolveIdentifierInNamespace(mlir::Location location, StringRef name, const GenContext &genContext)
     {
+        // a function of the program named as one of the default library is `.u.<name>` (getNameOfFunction): the
+        // program's code calls it, the library's code (a generic of it instantiated here) still the library's
+        if (!shadowedLibraryFunctionNames.empty() && shadowedLibraryFunctionNames.contains(name) && !isGeneratingDefaultLib())
+        {
+            auto programName = (".u." + name).str();
+            if (getGenericFunctionMap().count(programName) || getFunctionMap().count(programName))
+            {
+                return resolveIdentifierInNamespace(location, programName, genContext);
+            }
+        }
+
         if (getGenericFunctionMap().count(name))
         {
             auto genericFunctionInfo = getGenericFunctionMap().lookup(name);

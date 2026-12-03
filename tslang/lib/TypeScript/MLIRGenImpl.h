@@ -24759,9 +24759,20 @@ class MLIRGenImpl
         return !file.empty() && !libDir.empty() && StringRef(normalize(file)).starts_with(normalize(libDir.str().str()));
     }
 
-    // functions of the program named as a function the default library declares, under a symbol of their own
-    // (getNameOfFunction): the program's name is theirs (registerFunctionOp)
-    llvm::StringSet<> functionsShadowingDeclarations;
+    // the functions the default library declares or defines at its top level, generic ones too (loadIncludeFile):
+    // a function of the program by one of these names is `.u.<name>` (getNameOfFunction)
+    llvm::StringSet<> libraryFunctionNames;
+    // ...and the names the program's functions have taken so: the program's code calls its own by them
+    // (resolveIdentifierInNamespace)
+    llvm::StringSet<> shadowedLibraryFunctionNames;
+
+    // whether the code being generated is the default library's: one of its files, or a generic of it being
+    // instantiated (SourceFileScope)
+    bool isGeneratingDefaultLib()
+    {
+        return sourceFile && !defaultLibFiles.empty()
+            && defaultLibFiles.contains(convertWideToUTF8(sourceFile->resolvedPath));
+    }
 
     // functions of the module's top level entered in the function map by their declared type before their body was
     // discovered (mlirGenFunctionPrototype): registerFunctionOp puts in the entry of the function it makes
