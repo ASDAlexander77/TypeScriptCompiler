@@ -36,6 +36,35 @@ TSLANG=<path to tslang> bash tslang/benchmarks/raytrace/bench.sh
 - Rust: `opt-level=3`, `lto="fat"`, `codegen-units=1`, `panic="abort"`
 - C++: `clang++ -std=c++20 -O3`, and `cl /std:c++20 /O2 /EHsc /MT`
 
+## Results 2026-12-03: on the GPU (Windows)
+
+`rtbench_gpu.ts` renders the same scene with a thread per pixel (docs/gpu.md, "A ray tracer on the GPU"):
+classes with overridden methods for the things and surfaces, `Vec3` objects made in the kernel, an arrow kernel,
+the reflections a loop. It runs the same pixel function on the CPU, times both, and checks that every pixel
+agrees; both give the checksum 38837369. Build it with the default library (it uses `Math`):
+`tslang --emit=exe --opt --opt_level=3 rtbench_gpu.ts -o rtbench_gpu.exe`.
+
+Windows 11, RTX 5080 and an integrated Intel GPU; the GPU times are the best of 5 launches (with copies), the
+CPU ones whole-process medians of 7 runs.
+
+| Build | 512x512 | 2048x2048 |
+|---|---|---|
+| tslang `rtbench_gpu.ts`, RTX 5080 (CUDA) | 1.9 ms | 17 ms |
+| tslang `rtbench_gpu.ts`, Intel integrated (Level Zero) | 74 ms | 1040 ms |
+| tslang `rtbench_gpu.ts`'s pixel function on the CPU (gc) | 256 ms | |
+| tslang `rtbench_static.ts` gc | 41 ms | |
+| tslang `rtbench.ts` gc | 55 ms | |
+| Rust static (`static_dispatch.rs`) | 41 ms | |
+| Rust idiomatic | 62 ms | |
+
+- The two kinds of time differ: a GPU time is a render inside a running program (launch, copies and kernel), a
+  CPU one a whole process, start included. Even so, the RTX 5080's render of 512x512 is far below any CPU
+  build's, and it renders 2048x2048 (16 times the pixels) in 17 ms. The first launch takes 100 to 250 ms more: the
+  driver starts and compiles the kernel.
+- The CPU run of the GPU version is slow because each `Vec3` is a heap object there (the kernel keeps them on its
+  own stack); it is there to check the pixels, not to race.
+- The Intel GPU computes `number`s (64-bit) slowly; with `float`s it would be the GPU to use for this.
+
 ## Results 2026-11-11: static dispatch (Linux)
 
 Release, Ubuntu 24.04 x64, a 4-core cloud VM (Xeon 2.3 GHz); main 864dab4, built against the

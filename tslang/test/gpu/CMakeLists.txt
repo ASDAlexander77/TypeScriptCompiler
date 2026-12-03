@@ -136,7 +136,7 @@ if (gpu_any_backend)
     add_test(NAME test-gpu-read-only-arrays
              COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/kernel.ts" -o -)
     set_tests_properties(test-gpu-read-only-arrays PROPERTIES
-                         PASS_REGULAR_EXPRESSION "\\.gpu\\.kinds = private constant \\[3 x i32\\] \\[i32 65540, i32 65540, i32 4\\]"
+                         PASS_REGULAR_EXPRESSION "\\.gpu\\.kinds = private constant \\[3 x i32\\] \\[i32 65540, i32 65540, i32 4194308\\]"
                          FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}" TIMEOUT 120)
     if (TSLANG_GPU_LLD AND gpu_lld_result EQUAL 0)
         set_tests_properties(test-gpu-read-only-arrays PROPERTIES ENVIRONMENT "TSLANG_LLD=${TSLANG_GPU_LLD}")
@@ -157,7 +157,7 @@ if (gpu_any_backend)
     add_test(NAME test-gpu-compile-math-random
              COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/math_random.ts" -o -)
     set_tests_properties(test-gpu-compile-math-random PROPERTIES
-                         PASS_REGULAR_EXPRESSION "@\\.gpu\\.kinds = private constant \\[3 x i32\\] \\[i32 65544, i32 8, i32 -3\\].*@\\.gpu\\.kinds\\.[0-9]+ = private constant \\[3 x i32\\] \\[i32 131076, i32 0, i32 -3\\].*call void @__tslang_gpu_seed\\(i64 42\\)"
+                         PASS_REGULAR_EXPRESSION "@\\.gpu\\.kinds = private constant \\[3 x i32\\] \\[i32 65544, i32 4194312, i32 -3\\].*@\\.gpu\\.kinds\\.[0-9]+ = private constant \\[3 x i32\\] \\[i32 131076, i32 0, i32 -3\\].*call void @__tslang_gpu_seed\\(i64 42\\)"
                          FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}|LLVM ERROR" TIMEOUT 120)
     set(gpu_random_environment "")
     if (TSLANG_GPU_LLD AND gpu_lld_result EQUAL 0)
@@ -178,7 +178,7 @@ if (gpu_any_backend)
     add_test(NAME test-gpu-compile-variables
              COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/variables.ts" -o -)
     set_tests_properties(test-gpu-compile-variables PROPERTIES
-                         PASS_REGULAR_EXPRESSION "@\\.gpu\\.kinds = private constant \\[7 x i32\\] \\[i32 8, i32 -2, i32 0, i32 0, i32 0, i32 -1, i32 -3\\]"
+                         PASS_REGULAR_EXPRESSION "@\\.gpu\\.kinds = private constant \\[7 x i32\\] \\[i32 4194312, i32 -2, i32 0, i32 0, i32 0, i32 -1, i32 -3\\]"
                          FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}|LLVM ERROR" TIMEOUT 120)
     set(gpu_variables_environment "")
     if (TSLANG_GPU_LLD AND gpu_lld_result EQUAL 0)
@@ -328,6 +328,16 @@ if (gpu_any_backend)
     if (gpu_callbacks_environment)
         set_tests_properties(test-gpu-compile-callbacks PROPERTIES ENVIRONMENT "${gpu_callbacks_environment}")
     endif()
+    add_test(NAME test-gpu-compile-write-only
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/write_only.ts" -o -)
+    set_tests_properties(test-gpu-compile-write-only PROPERTIES
+                         PASS_REGULAR_EXPRESSION "\\[i32 65544, i32 4194312\\]"
+                         FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}|LLVM ERROR" TIMEOUT 120)
+    add_test(NAME test-gpu-compile-write-only-not
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/write_only_not.ts" -o -)
+    set_tests_properties(test-gpu-compile-write-only-not PROPERTIES
+                         PASS_REGULAR_EXPRESSION "\\[i32 65544, i32 8\\].*\\[4 x i32\\] \\[i32 0, i32 0, i32 0, i32 8\\]"
+                         FAIL_REGULAR_EXPRESSION "4194312|${gpu_fail_pattern}|LLVM ERROR" TIMEOUT 120)
     add_test(NAME test-gpu-error-callbacks-filter
              COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/callbacks_filter.ts" -o -)
     set_tests_properties(test-gpu-error-callbacks-filter PROPERTIES

@@ -1523,10 +1523,228 @@ bool mayWriteElements(llvm::Argument *header)
     return false;
 }
 
-// per kernel, per argument after the index: true if the kernel never writes that array's elements, which then
-// need not come back from the GPU
-std::map<std::string, std::vector<bool>> findReadOnlyArrays(const llvm::Module &prepared,
-                                                            const std::set<std::string> &kernelNames)
+// `value` as the kernel's index times a number of bytes (`i`, `sext i`, `i * 8`, `i << 3`): that number, or 0
+uint64_t indexScale(llvm::Value *value, llvm::Argument *index)
+{
+    uint64_t scale = 1;
+    while (true)
+    {
+        if (value == index)
+        {
+            return scale;
+        }
+
+        auto instruction = llvm::dyn_cast<llvm::Instruction>(value);
+        if (!instruction)
+        {
+            return 0;
+        }
+
+        if (llvm::isa<llvm::SExtInst, llvm::ZExtInst>(instruction))
+        {
+            value = instruction->getOperand(0);
+            continue;
+        }
+
+        auto constant = llvm::dyn_cast_or_null<llvm::ConstantInt>(
+            instruction->getNumOperands() == 2 ? instruction->getOperand(1) : nullptr);
+        if (!constant || constant->getZExtValue() > 0xffff)
+        {
+            return 0;
+        }
+
+        if (instruction->getOpcode() == llvm::Instruction::Mul)
+        {
+            scale *= constant->getZExtValue();
+        }
+        else if (instruction->getOpcode() == llvm::Instruction::Shl)
+        {
+            scale <<= constant->getZExtValue();
+        }
+        else
+        {
+            return 0;
+        }
+
+        value = instruction->getOperand(0);
+    }
+}
+
+// Whether a kernel writes the element of its own index (`a[i] = ...`, i the kernel's first parameter) of the array
+// its parameter `header` points at on every way through it, and reads none of its elements: the size of the
+// elements it writes so (all its stores into the array being those), or 0. A launch of at least as many threads
+// as the array has elements then writes every one of them, and the array need not be copied to the GPU first.
+uint64_t writesEveryElement(llvm::Argument *header)
+{
+    auto kernel = header->getParent();
+    auto index = kernel->getArg(0);
+    auto &layout = kernel->getParent()->getDataLayout();
+    enum Level
+    {
+        Header,
+        Elements
+    };
+    llvm::SmallVector<std::pair<llvm::Value *, Level>> work{{header, Header}};
+    llvm::SmallPtrSet<llvm::Value *, 16> seen;
+    llvm::SmallPtrSet<llvm::BasicBlock *, 8> writing;
+    uint64_t written = 0;
+    while (!work.empty())
+    {
+        auto [value, level] = work.pop_back_val();
+        if (!seen.insert(value).second)
+        {
+            continue;
+        }
+
+        for (auto user : value->users())
+        {
+            if (llvm::isa<llvm::BitCastInst, llvm::AddrSpaceCastInst, llvm::FreezeInst>(user))
+            {
+                work.push_back({user, level});
+            }
+            else if (llvm::isa<llvm::PHINode, llvm::SelectInst>(user))
+            {
+                // (the empty array put for a null one: a constant)
+                auto merged = llvm::cast<llvm::Instruction>(user);
+                for (auto &operand : merged->operands())
+                {
+                    if (operand.get() != value && !llvm::isa<llvm::Constant>(operand.get()) &&
+                        !(llvm::isa<llvm::SelectInst>(merged) && operand.getOperandNo() == 0))
+                    {
+                        return 0;
+                    }
+                }
+
+                work.push_back({user, level});
+            }
+            else if (llvm::isa<llvm::ICmpInst>(user))
+            {
+            }
+            else if (auto load = llvm::dyn_cast<llvm::LoadInst>(user))
+            {
+                // the header's fields: the data pointer leads to the elements, the length is only read; an element
+                // read is a read
+                if (level != Header)
+                {
+                    return 0;
+                }
+
+                if (load->getType()->isPointerTy())
+                {
+                    work.push_back({load, Elements});
+                }
+            }
+            else if (auto gep = llvm::dyn_cast<llvm::GetElementPtrInst>(user))
+            {
+                if (level == Header)
+                {
+                    // a field of the header: its length, its capacity
+                    if (!gep->hasAllConstantIndices())
+                    {
+                        return 0;
+                    }
+
+                    work.push_back({gep, Header});
+                    continue;
+                }
+
+                // the element of the kernel's index, written whole and nothing else done with it
+                if (gep->getPointerOperand() != value || gep->getNumIndices() != 1)
+                {
+                    return 0;
+                }
+
+                auto scale = indexScale(gep->getOperand(1), index) *
+                             layout.getTypeAllocSize(gep->getSourceElementType()).getFixedValue();
+                if (scale == 0 || (written && scale != written))
+                {
+                    return 0;
+                }
+
+                for (auto elementUser : gep->users())
+                {
+                    auto store = llvm::dyn_cast<llvm::StoreInst>(elementUser);
+                    if (!store || store->getPointerOperand() != gep || store->getValueOperand() == gep ||
+                        layout.getTypeStoreSize(store->getValueOperand()->getType()).getFixedValue() != scale)
+                    {
+                        return 0;
+                    }
+
+                    writing.insert(store->getParent());
+                }
+
+                written = scale;
+            }
+            else
+            {
+                return 0;
+            }
+        }
+    }
+
+    if (!written)
+    {
+        return 0;
+    }
+
+    // every way from the kernel's start to a return passes a block that writes it, or one that records a fault (an
+    // index past the end: the program stops, the array is not used)
+    auto faults = [](llvm::BasicBlock *block) {
+        for (auto &instruction : *block)
+        {
+            auto call = llvm::dyn_cast<llvm::CallBase>(&instruction);
+            auto callee = call ? call->getCalledFunction() : nullptr;
+            if (callee && callee->getName() == FAULT_RECORD_FUNCTION)
+            {
+                return true;
+            }
+
+            // the call inlined: the fault taken (the first thread's) in the fault record
+            auto taken = llvm::dyn_cast<llvm::AtomicCmpXchgInst>(&instruction);
+            auto record = taken ? llvm::dyn_cast<llvm::GlobalVariable>(taken->getPointerOperand()) : nullptr;
+            if (record && record->getName() == FAULT_GLOBAL)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    };
+    llvm::SmallVector<llvm::BasicBlock *> blocks{&kernel->getEntryBlock()};
+    llvm::SmallPtrSet<llvm::BasicBlock *, 32> visited;
+    while (!blocks.empty())
+    {
+        auto block = blocks.pop_back_val();
+        if (!visited.insert(block).second || writing.count(block) || faults(block))
+        {
+            continue;
+        }
+
+        if (llvm::isa<llvm::ReturnInst>(block->getTerminator()))
+        {
+            return 0;
+        }
+
+        for (auto successor : llvm::successors(block))
+        {
+            blocks.push_back(successor);
+        }
+    }
+
+    return written;
+}
+
+struct ArrayUse
+{
+    // the kernel never writes its elements: they need not come back from the GPU
+    bool readOnly = false;
+    // writesEveryElement's
+    uint64_t writesEvery = 0;
+};
+
+// per kernel, per argument after the index: what the kernel does with that array's elements
+std::map<std::string, std::vector<ArrayUse>> findArrayUses(const llvm::Module &prepared,
+                                                           const std::set<std::string> &kernelNames)
 {
     // optimized, so the arguments are followed through the code as it ends up and not through the locals it
     // starts with; the kernels are external here, so they keep their parameters
@@ -1545,18 +1763,25 @@ std::map<std::string, std::vector<bool>> findReadOnlyArrays(const llvm::Module &
         passBuilder.buildPerModuleDefaultPipeline(llvm::OptimizationLevel::O2).run(*module, mam);
     }
 
-    std::map<std::string, std::vector<bool>> readOnly;
+    std::map<std::string, std::vector<ArrayUse>> uses;
     for (auto &kernelName : kernelNames)
     {
         auto kernel = module->getFunction(kernelName);
-        auto &arrays = readOnly[kernelName];
+        auto &arrays = uses[kernelName];
         for (auto &arg : llvm::drop_begin(kernel->args()))
         {
-            arrays.push_back(arg.getType()->isPointerTy() && !mayWriteElements(&arg));
+            ArrayUse use;
+            if (arg.getType()->isPointerTy())
+            {
+                use.readOnly = !mayWriteElements(&arg);
+                use.writesEvery = use.readOnly ? 0 : writesEveryElement(&arg);
+            }
+
+            arrays.push_back(use);
         }
     }
 
-    return readOnly;
+    return uses;
 }
 
 // the functions defined in the module that `roots` call, themselves and on through what they call
@@ -5524,23 +5749,31 @@ llvm::Error outlineGpuKernels(llvm::Module &module, const std::vector<std::strin
     }
 
     // an array the kernel never writes is not copied back from the GPU (GpuRuntime.c's GPU_ARRAY_READ_ONLY)
-    auto readOnly = findReadOnlyArrays(**prepared, kernelNames);
+    // and one it writes at its index everywhere, reading none, is not copied to it (GPU_ARRAY_WRITES_ALL)
+    auto uses = findArrayUses(**prepared, kernelNames);
     for (auto &stub : stubs)
     {
         // per argument after the kernel's first, which on a grid are its other indices too
-        auto &arrays = readOnly[stub.kernelName];
+        auto &arrays = uses[stub.kernelName];
         auto skip = stub.dimensions - 1;
         for (size_t k = 0; k < stub.kinds.size() && k + skip < arrays.size(); k++)
         {
             // (a class object's fields, and an array of them, always come back: GpuRuntime.c's GPU_OBJECT(S))
-            if (stub.kinds[k] > 0 && !(stub.kinds[k] & 0x300000) && arrays[k + skip])
+            if (stub.kinds[k] > 0 && !(stub.kinds[k] & 0x300000) && arrays[k + skip].readOnly)
             {
                 stub.kinds[k] |= 0x10000;
             }
 
+            // (a launch of one index per thread: not gpuReduce's, whose threads take many, nor a grid's)
+            if (stub.kinds[k] > 0 && !(stub.kinds[k] & 0x340000) && !stub.reduce && stub.dimensions == 1 &&
+                arrays[k].writesEvery == (uint64_t)(stub.kinds[k] & 0xffff))
+            {
+                stub.kinds[k] |= 0x400000;
+            }
+
             // an array of class objects holds the GPU's pointers to its copies, which do not come back: the kernel
             // changes the objects' fields, not which objects the array holds
-            if (stub.kinds[k] > 0 && (stub.kinds[k] & 0x100000) && !arrays[k + skip])
+            if (stub.kinds[k] > 0 && (stub.kinds[k] & 0x100000) && !arrays[k + skip].readOnly)
             {
                 return makeError("'" + stub.kernelName +
                                  "' stores into an array of class objects (`a[i] = ...`): a kernel changes the "
