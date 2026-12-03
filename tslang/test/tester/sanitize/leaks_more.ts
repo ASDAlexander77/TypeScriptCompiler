@@ -203,6 +203,8 @@ function arraysOfArrays(i: number) {
     // -mm=own: `delete` of a `const` box was dropped, and the box its debug variable kept alive (--di) leaked
     const boxedConst = new Num();
     delete boxedConst;
+    // ...and one nothing reads or deletes: with --di its debug variable alone kept the allocation (rc, own, none)
+    const boxedUnread = new Num();
     return n;
 }
 

@@ -10753,6 +10753,29 @@ void TypeScriptToLLVMLoweringPass::runOnOperation()
         return;
     }
 
+    // A box of a number (`const i = new (TypeOf<1>)()`) nothing reads but its debug variable (--di): without debug
+    // info nothing uses it and it is never made; with it, the debug variable alone kept the allocation, and under rc,
+    // own and none, where nothing frees a value box but `delete`, it leaked once per run of the code. It is dropped
+    // with its debug variable, as it is without debug info.
+    SmallVector<mlir_ts::NewOp> debugOnlyBoxes;
+    m.walk([&](mlir_ts::NewOp newOp) {
+        if (isa<mlir_ts::ValueRefType>(newOp.getType()) && !newOp->use_empty() &&
+            llvm::all_of(newOp->getUsers(), [](Operation *user) { return isa<mlir_ts::DebugVariableOp>(user); }))
+        {
+            debugOnlyBoxes.push_back(newOp);
+        }
+    });
+
+    for (auto newOp : debugOnlyBoxes)
+    {
+        for (auto *user : llvm::make_early_inc_range(newOp->getUsers()))
+        {
+            user->erase();
+        }
+
+        newOp->erase();
+    }
+
     // @dllname on a global: unlike a function, an LLVM global carries no string attribute
     // ExportFixPass could rename it by, so rename the symbol and its uses here instead
     SmallVector<mlir_ts::GlobalOp> renamedGlobals;
