@@ -5,6 +5,8 @@
 set(gpu_compile_dir "${CMAKE_CURRENT_SOURCE_DIR}/compile")
 # a compile that reports an error has failed whatever else it prints
 set(gpu_fail_pattern "error:|Stack dump|Assertion failed")
+# a kernel not compiled for a GPU, other than for want of lld (AMD's, which a machine without the HIP SDK lacks)
+set(gpu_not_compiled "are not compiled for [^:]*: ([^g]|gpuLaunch: [^A])")
 
 function(tslang_add_gpu_compile_test name arch pattern)
     add_test(NAME test-gpu-compile-${name}
@@ -343,11 +345,11 @@ if (gpu_any_backend)
     add_test(NAME test-gpu-compile-helper-array
              COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/helper_array.ts" -o -)
     set_tests_properties(test-gpu-compile-helper-array PROPERTIES PASS_REGULAR_EXPRESSION "call void @__tslang_gpu_run"
-                         FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}|LLVM ERROR|are not compiled for" TIMEOUT 120)
+                         FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}|LLVM ERROR|${gpu_not_compiled}" TIMEOUT 120)
     add_test(NAME test-gpu-compile-helper-array-arrow
              COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/helper_array_arrow.ts" -o -)
     set_tests_properties(test-gpu-compile-helper-array-arrow PROPERTIES PASS_REGULAR_EXPRESSION "call void @__tslang_gpu_run"
-                         FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}|LLVM ERROR|are not compiled for" TIMEOUT 120)
+                         FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}|LLVM ERROR|${gpu_not_compiled}" TIMEOUT 120)
     add_test(NAME test-gpu-error-calls-heap
              COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/calls_heap.ts" -o -)
     set_tests_properties(test-gpu-error-calls-heap PROPERTIES
