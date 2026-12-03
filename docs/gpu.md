@@ -282,9 +282,8 @@ const pi = (4 * gpuReduce(inside, 1000000)) / 1000000;
 - **Repeatable with `gpuSeed(s)`:** without it two runs of a program differ, as on the CPU. After `gpuSeed(42)` the
   launches get the same seeds each run, so the kernels give the same numbers: an index's numbers depend only on the
   seed and the index, not on the kernel's block shape, whether a launch or `gpuReduce` runs it, nor the GPU (an
-  NVIDIA and an Intel GPU give the same). A seed counts for the launches the thread that set it makes. A sum of numbers
-  through `gpuReduce` can still differ in its last bits from run to run: the GPU adds its threads' sums in whatever
-  order they finish.
+  NVIDIA and an Intel GPU give the same). A seed counts for the launches the thread that set it makes. A sum of them
+  through `gpuReduce` is the same each run too ([below](#adding-up-gpureduce-gpumin-gpumax)).
 
   ```ts
   gpuSeed(42);
@@ -573,13 +572,14 @@ function product(i: int, a: number[], b: number[]): number {
 const dot = gpuReduce(product, n, a, b);
 ```
 
-- It runs at most 65536 threads: each adds up every 65536th index on its own, then adds its sum, atomically,
-  into one of 256 sums, which the CPU adds up. On the RTX 5080, adding up a million numbers takes 0.02 ms on the
-  GPU (and 0.1 ms to bring the 256 sums back), where a million threads adding into one sum take 1.2 ms.
-- Floats are added in no particular order, so with fractions the last bits can differ between runs and from a
-  sum on the CPU. An integer sum wraps as its type does (`int` at 2^31).
-- On Intel, a sum of `number`s or of 64-bit integers needs the GPU's 64-bit atomics (as `Atomics` on those
-  arrays does); a `float` or `int` sum runs everywhere.
+- It runs at most 65536 threads: each adds up every 65536th index on its own; each block of 256 threads then adds
+  up its threads' sums in shared memory, in pairs (thread 0's and 128's, then 0's and 64's, ...), into one of
+  256 sums, which the CPU adds up in order.
+- **The same every run:** no atomics, and the same pairs each time, so the same `n` and arguments give the same
+  sum, to the last bit, on every run (and with `gpuSeed`, a sum of `Math.random`s too). With fractions it can
+  still differ in its last bits from a loop on the CPU, which adds in another order. An integer sum wraps as its
+  type does (`int` at 2^31).
+- It runs on every GPU, a sum of `number`s or 64-bit integers on Intel too (it needs no 64-bit atomics).
 - The kernel can write arrays too, as a `gpuLaunch` one does; the arrays come back the same way. A kernel that
   returns a value can be given to `gpuLaunch` as well, which drops what it returns.
 - Inside `gpuBatch`, the arrays stay on the GPU as for `gpuLaunch`, and each `gpuReduce` returns its sum at
@@ -598,10 +598,8 @@ function distance(i: int, xs: number[], ys: number[]): number {
 const nearest = gpuMin(distance, n, xs, ys);
 ```
 
-- They run as `gpuReduce` does (the same threads, the same 256 slots), each thread putting its value into its slot
-  with a compare-and-swap loop, as no GPU has an atomic least of floats.
-- The kernel returns a `number`, a `float` or a 32- or 64-bit integer; on Intel a `number` or a 64-bit integer
-  needs the GPU's 64-bit atomics, as for `gpuReduce`.
+- They run as `gpuReduce` does (the same threads, the same pairs in shared memory, the same 256 slots).
+- The kernel returns a `number`, a `float` or a 32- or 64-bit integer.
 - `tslang/test/gpu/gpu_extremes.ts` checks a million numbers, floats and ints against the CPU, a NaN, `-0`, none,
   and `gpuBatch`.
 
@@ -622,8 +620,8 @@ gpuSort(values);          // ascending
   `GpuArray`, is an error: `gpuScan(a) takes an array of numbers, floats or 32-bit integers`.
 - `gpuScan` adds up each block of 256 elements in shared memory, scans the blocks' totals the same way (on the
   GPU too, for any length), and adds each block's preceding total to its elements. A sum of `number`s or
-  `float`s is added in a different order from a loop's, so it can differ from it in the last bits, as
-  `gpuReduce`'s does; integers are exact (and wrap as `int` does).
+  `float`s is added in a different order from a loop's, so it can differ from it in the last bits (it is the
+  same each run, as `gpuReduce`'s is); integers are exact (and wrap as `int` does).
 - `gpuSort` is a bitonic sort of a copy padded to a power of two, copied back. As `Array.prototype.sort` with
   `(x, y) => x - y` would, but total: NaNs go last and `-0` before `0`. It is not stable, which for numbers
   cannot be seen.
@@ -846,4 +844,4 @@ errors (`tslang/test/gpu`). Running ones, which need a GPU: `tslang/test/gpu/gpu
 `gpu_saxpy_table.ts`, `gpu_add_ints.ts`, `gpu_math.ts`, `gpu_copy_back.ts`, `gpu_batch.ts`, `gpu_float.ts`,
 `gpu_atomics.ts`, `gpu_reduce.ts`, `gpu_batch_temporaries.ts`, `gpu_math_library.ts`, `gpu_shared.ts`, `gpu_grid.ts`, `gpu_call.ts`, `gpu_min_max.ts`, `gpu_array.ts`, `gpu_array_collect.ts`, `gpu_async.ts`, `gpu_barrier_guard.ts`, `gpu_blocks.ts`, `gpu_typed_arrays.ts`, `gpu_warp.ts`, `gpu_scan.ts`, `gpu_structs.ts`, `gpu_batch_views.ts`,
 `gpu_clamped_half.ts`, `gpu_classes.ts`, `gpu_print.ts`, `gpu_virtual.ts`,
-`gpu_batch_objects.ts`, `gpu_links.ts`, `gpu_small.ts`, `gpu_fields.ts`, `gpu_object_fields.ts`, `gpu_extremes.ts`, `gpu_random.ts`, `gpu_seed.ts`, `gpu_variables.ts`, `gpu_scan_sort.ts`.
+`gpu_batch_objects.ts`, `gpu_links.ts`, `gpu_small.ts`, `gpu_fields.ts`, `gpu_object_fields.ts`, `gpu_extremes.ts`, `gpu_random.ts`, `gpu_seed.ts`, `gpu_variables.ts`, `gpu_scan_sort.ts`, `gpu_reduce_repeatable.ts`.

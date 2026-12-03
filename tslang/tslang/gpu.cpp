@@ -12,7 +12,8 @@
 //      (lib/TypeScriptAsyncRuntime/GpuRuntime.c), which uses the first image a driver on the machine loads
 // `gpuReduce(kernel, n, ...args)` is the stub `__tslang_gpu_reduce|<kernel>|<kinds>`, returning the sum: the kernel
 // gets a second entry, `__gpu_reduce_<kernel>(i32 threads, sums, i32 n, args...)`, each of at most reduceThreads
-// threads adding up its share of the indices and that into one of reduceSums sums, which the call then adds up.
+// threads adding up its share of the indices, each block's threads their sums into one of reduceSums sums (in
+// shared memory, always in the same pairs: no atomics, so a sum is the same on every run), which the call adds up.
 // The kernel stays an ordinary function of the program as well, so `kernel(i, ...)` still runs on the CPU.
 // The same happens for --emit=jit (getTransformer runs here first for every path); there the runtime is
 // tslang's own copy (jit.cpp), and the JIT cache keys its objects on the GPUs.
@@ -125,9 +126,9 @@ struct LaunchStub
     BlockShape block;
 };
 
-// gpuReduce: at most this many threads, each adding up every reduceThreads-th index into a sum of its own, which
-// it adds, atomically, into one of reduceSums sums the CPU then adds up. Few enough threads that the atomics are
-// few, enough to fill a large GPU; several sums, so that those few do not queue on one element.
+// gpuReduce: at most this many threads, each adding up every reduceThreads-th index into a sum of its own; a block
+// of gpuBlockThreads adds those up into one of reduceSums sums (one per block: reduceThreads / gpuBlockThreads of
+// them) the CPU then adds up. Enough threads to fill a large GPU, few enough sums that bringing them back is cheap.
 constexpr int32_t reduceThreads = 65536;
 constexpr int32_t reduceSums = 256;
 // GpuRuntime.c's GPU_ARRAY_PER_LAUNCH: the sums, on the caller's stack, are not kept on the GPU by gpuBatch
@@ -136,6 +137,8 @@ constexpr int32_t arrayPerLaunch = 0x20000;
 // the threads of a block: GpuRuntime.c's __tslang_gpu_run launches blocks of this many, on every GPU, unless the
 // kernel has a block of its own (`@kernel({ block: ... })`, BlockShape); gpuReduce's always
 constexpr int32_t gpuBlockThreads = 256;
+// a reduce's blocks each have a sum of their own
+static_assert(reduceThreads / gpuBlockThreads <= reduceSums);
 
 // What a kernel's threads share within their block (MLIRGenImpl::mlirGenGpuBlockBuiltin): declared stubs, which a
 // kernel gets as the GPU's own (lowerBlockBuiltins) and the program's CPU code as a stop (stopBlockBuiltinsOnCpu)
@@ -2991,6 +2994,30 @@ llvm::Value *warpVote(llvm::IRBuilder<> &builder, const GpuTarget &target, llvm:
 // The block's builtins as the GPU has them: its thread and block ids, its barrier, and for each gpuShared stub an
 // array in the block's shared memory (address space 3 on every GPU here), whose header is a local of the function
 // that asks for it. After the address-space work, so that what is made here stays where it is put.
+// every thread of the block waits here, and what each wrote before (to shared memory or the GPU's) is seen by all
+// of them after: CUDA's __syncthreads
+void blockBarrier(llvm::IRBuilder<> &builder, const GpuTarget &target)
+{
+    auto &context = builder.getContext();
+    if (target.intel())
+    {
+        // barrier(CLK_LOCAL_MEM_FENCE | CLK_GLOBAL_MEM_FENCE)
+        openClCall(builder, "_Z7barrierj", llvm::Type::getVoidTy(context), {builder.getInt32(3)});
+    }
+    else if (target.amd())
+    {
+        // as HIP's __syncthreads: the workgroup's memory fenced around the barrier
+        auto workgroup = context.getOrInsertSyncScopeID("workgroup");
+        builder.CreateFence(llvm::AtomicOrdering::Release, workgroup);
+        builder.CreateIntrinsic(llvm::Intrinsic::amdgcn_s_barrier, {});
+        builder.CreateFence(llvm::AtomicOrdering::Acquire, workgroup);
+    }
+    else
+    {
+        builder.CreateIntrinsic(llvm::Intrinsic::nvvm_barrier_cta_sync_all, {builder.getInt32(0)});
+    }
+}
+
 llvm::Error lowerBlockBuiltins(llvm::Module &device, const GpuTarget &target, unsigned waveSize)
 {
     auto &context = device.getContext();
@@ -3063,25 +3090,7 @@ llvm::Error lowerBlockBuiltins(llvm::Module &device, const GpuTarget &target, un
             }
             else if (name == BARRIER_STUB)
             {
-                // every thread of the block waits here, and what each wrote before (to shared memory or the
-                // GPU's) is seen by all of them after: CUDA's __syncthreads
-                if (target.intel())
-                {
-                    // barrier(CLK_LOCAL_MEM_FENCE | CLK_GLOBAL_MEM_FENCE)
-                    openClCall(builder, "_Z7barrierj", llvm::Type::getVoidTy(context), {builder.getInt32(3)});
-                }
-                else if (target.amd())
-                {
-                    // as HIP's __syncthreads: the workgroup's memory fenced around the barrier
-                    auto workgroup = context.getOrInsertSyncScopeID("workgroup");
-                    builder.CreateFence(llvm::AtomicOrdering::Release, workgroup);
-                    builder.CreateIntrinsic(llvm::Intrinsic::amdgcn_s_barrier, {});
-                    builder.CreateFence(llvm::AtomicOrdering::Acquire, workgroup);
-                }
-                else
-                {
-                    builder.CreateIntrinsic(llvm::Intrinsic::nvvm_barrier_cta_sync_all, {builder.getInt32(0)});
-                }
+                blockBarrier(builder, target);
             }
             else if (name == FAULT_THREAD_STUB)
             {
@@ -3798,10 +3807,11 @@ llvm::Expected<std::string> compileForTarget(const llvm::Module &prepared,
     }
 
     // per kernel gpuReduce adds up, its entry: (i32 threads, sums, i32 n, args...). Thread t adds up kernel(i, args...)
-    // for i = t, t + threads, ... below n, in a sum of its own, and adds that into sums[t % reduceSums], atomically
-    // (relaxed, the GPU's own: the CPU reads the sums once the kernel is done). gpuMin's and gpuMax's the same, the
-    // least or the greatest instead of a sum, put into its slot with a cmpxchg loop (a float's least is no atomic
-    // every GPU has).
+    // for i = t, t + threads, ... below n, in a sum of its own; a block's 256 sums are then added up in shared memory,
+    // always in the same pairs (a tree: slot l and l + 128, then l and l + 64, ...), and the block's thread 0 writes
+    // the block's sum to sums[block] (at most reduceSums blocks), which the CPU adds up in order. No atomics: the same
+    // n and arguments give the same sum, to the last bit, on every run (as the threads and the pairs do not change).
+    // gpuMin's and gpuMax's the same, the least or the greatest instead of a sum.
     for (auto &[kernelName, op] : reduceKernels)
     {
         auto kernel = device->getFunction(kernelName);
@@ -3836,25 +3846,35 @@ llvm::Expected<std::string> compileForTarget(const llvm::Module &prepared,
         }
         makeEntry(entry, gpuBlockThreads);
 
+        // the block's sums, in shared memory
+        auto tileType = llvm::ArrayType::get(valueType, gpuBlockThreads);
+        auto tile = new llvm::GlobalVariable(*device, tileType, false, llvm::GlobalValue::InternalLinkage,
+                                             llvm::UndefValue::get(tileType), entry->getName() + ".tile", nullptr,
+                                             llvm::GlobalValue::NotThreadLocal, 3);
+        tile->setAlignment(llvm::Align(8));
+
         auto entryBlock = llvm::BasicBlock::Create(context, "entry", entry);
         auto loopBlock = llvm::BasicBlock::Create(context, "loop", entry);
         auto bodyBlock = llvm::BasicBlock::Create(context, "body", entry);
         auto addBlock = llvm::BasicBlock::Create(context, "add", entry);
-        auto doneBlock = llvm::BasicBlock::Create(context, "done", entry);
         llvm::IRBuilder<> builder(entryBlock);
         auto i64 = builder.getInt64Ty();
         auto threads = entry->getArg(0);
         auto count = builder.CreateSExt(entry->getArg(2), i64, "n");
         auto thread = threadIndex(builder, target);
+        auto local = blockValue(builder, target, BlockValue::Thread, 0);
+        auto block = blockValue(builder, target, BlockValue::Block, 0);
         // an i64 index, so that i + threads does not wrap for an n near 2^31
         auto first = builder.CreateSExt(thread, i64);
-        builder.CreateCondBr(builder.CreateICmpSLT(thread, threads), loopBlock, doneBlock);
+        auto identity = reduceIdentity(valueType, op);
+        // a thread past the threads adds nothing, but takes its place in the block's tree
+        builder.CreateCondBr(builder.CreateICmpSLT(thread, threads), loopBlock, addBlock);
 
         builder.SetInsertPoint(loopBlock);
         auto index = builder.CreatePHI(i64, 2, "i");
         auto sum = builder.CreatePHI(valueType, 2, "sum");
         index->addIncoming(first, entryBlock);
-        sum->addIncoming(reduceIdentity(valueType, op), entryBlock);
+        sum->addIncoming(identity, entryBlock);
         builder.CreateCondBr(builder.CreateICmpSLT(index, count), bodyBlock, addBlock);
 
         builder.SetInsertPoint(bodyBlock);
@@ -3870,42 +3890,42 @@ llvm::Expected<std::string> compileForTarget(const llvm::Module &prepared,
         sum->addIncoming(added, bodyBlock);
         builder.CreateBr(loopBlock);
 
-        // the sums are an array: { data, length, capacity }, data first
         builder.SetInsertPoint(addBlock);
+        auto mine = builder.CreatePHI(valueType, 2, "mine");
+        mine->addIncoming(identity, entryBlock);
+        mine->addIncoming(sum, loopBlock);
+        auto slotOf = [&](llvm::Value *at) {
+            return builder.CreateInBoundsGEP(tileType, tile, {builder.getInt32(0), at});
+        };
+        auto align = llvm::Align(valueType->getPrimitiveSizeInBits() / 8);
+        builder.CreateAlignedStore(mine, slotOf(local), align);
+        blockBarrier(builder, target);
+        for (int32_t half = gpuBlockThreads / 2; half > 0; half /= 2)
+        {
+            auto pairBlock = llvm::BasicBlock::Create(context, "pair", entry);
+            auto nextBlock = llvm::BasicBlock::Create(context, "paired", entry);
+            builder.CreateCondBr(builder.CreateICmpULT(local, builder.getInt32(half)), pairBlock, nextBlock);
+            builder.SetInsertPoint(pairBlock);
+            auto mineSlot = slotOf(local);
+            auto left = builder.CreateAlignedLoad(valueType, mineSlot, align);
+            auto right = builder.CreateAlignedLoad(valueType, slotOf(builder.CreateAdd(local, builder.getInt32(half))), align);
+            builder.CreateAlignedStore(reduceCombine(builder, op, left, right), mineSlot, align);
+            builder.CreateBr(nextBlock);
+            builder.SetInsertPoint(nextBlock);
+            blockBarrier(builder, target);
+        }
+
+        // the sums are an array: { data, length, capacity }, data first
+        auto writeBlock = llvm::BasicBlock::Create(context, "write", entry);
+        auto doneBlock = llvm::BasicBlock::Create(context, "done", entry);
+        builder.CreateCondBr(builder.CreateICmpEQ(local, builder.getInt32(0)), writeBlock, doneBlock);
+        builder.SetInsertPoint(writeBlock);
         auto dataType = target.intel() ? llvm::PointerType::get(context, GenericPointerTypes::genericSpace)
                                        : llvm::PointerType::get(context, 0);
         auto data = builder.CreateAlignedLoad(dataType, entry->getArg(1), llvm::Align(8), "sums");
-        auto slot = builder.CreateGEP(valueType, data, builder.CreateURem(thread, builder.getInt32(reduceSums)));
-        auto scope = context.getOrInsertSyncScopeID(target.amd() ? "agent" : "device");
-        if (op == reduceSum)
-        {
-            builder.CreateAtomicRMW(valueType->isFloatingPointTy() ? llvm::AtomicRMWInst::FAdd
-                                                                   : llvm::AtomicRMWInst::Add,
-                                    slot, sum, llvm::MaybeAlign(), llvm::AtomicOrdering::Monotonic, scope);
-            builder.CreateBr(doneBlock);
-        }
-        else
-        {
-            // read the slot; while the thread's value changes it, write it if the slot is still what was read
-            auto bitsType = builder.getIntNTy(valueType->getPrimitiveSizeInBits());
-            auto align = llvm::Align(valueType->getPrimitiveSizeInBits() / 8);
-            auto first = builder.CreateAlignedLoad(valueType, slot, align, "slot");
-            auto casBlock = llvm::BasicBlock::Create(context, "cas", entry, doneBlock);
-            auto writeBlock = llvm::BasicBlock::Create(context, "write", entry, doneBlock);
-            builder.CreateBr(casBlock);
-            builder.SetInsertPoint(casBlock);
-            auto seen = builder.CreatePHI(valueType, 2, "seen");
-            seen->addIncoming(first, addBlock);
-            auto wanted = reduceCombine(builder, op, seen, sum);
-            auto seenBits = builder.CreateBitCast(seen, bitsType);
-            auto wantedBits = builder.CreateBitCast(wanted, bitsType);
-            builder.CreateCondBr(builder.CreateICmpEQ(seenBits, wantedBits), doneBlock, writeBlock);
-            builder.SetInsertPoint(writeBlock);
-            auto pair = builder.CreateAtomicCmpXchg(slot, seenBits, wantedBits, align, llvm::AtomicOrdering::Monotonic,
-                                                    llvm::AtomicOrdering::Monotonic, scope);
-            seen->addIncoming(builder.CreateBitCast(builder.CreateExtractValue(pair, 0), valueType), writeBlock);
-            builder.CreateCondBr(builder.CreateExtractValue(pair, 1), doneBlock, casBlock);
-        }
+        auto blockSum = builder.CreateAlignedLoad(valueType, slotOf(builder.getInt32(0)), align);
+        builder.CreateAlignedStore(blockSum, builder.CreateGEP(valueType, data, block), align);
+        builder.CreateBr(doneBlock);
 
         builder.SetInsertPoint(doneBlock);
         builder.CreateRetVoid();
@@ -3925,12 +3945,6 @@ llvm::Expected<std::string> compileForTarget(const llvm::Module &prepared,
     if (auto error = lowerHidden(*device, hiddenEntries, randomCalls, target))
     {
         return std::move(error);
-    }
-
-    // on SPIR-V, the reduce entries' float atomics as well
-    if (target.intel() && !reduceKernels.empty())
-    {
-        expandFloatAtomics(*device);
     }
 
     std::string verifyErrors;
