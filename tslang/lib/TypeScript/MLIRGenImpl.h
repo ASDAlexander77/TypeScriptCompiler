@@ -14842,6 +14842,14 @@ class MLIRGenImpl
     ValueOrLogicalResult mlirGenArrayReduce(mlir::Location location, SmallVector<mlir::Value, 4> &operands,
                                             const GenContext &genContext);
 
+    ValueOrLogicalResult mlirGenGpuSnippet(mlir::Location location, CallExpression callExpression,
+                                           const std::string &source, ArrayRef<Expression> holes,
+                                           ArrayRef<std::pair<std::string, mlir::Type>> types,
+                                           const GenContext &genContext);
+    ValueOrLogicalResult mlirGenGpuCallbackBuiltin(mlir::Location location, CallExpression callExpression,
+                                                   StringRef builtin, const GenContext &genContext);
+    ValueOrLogicalResult mlirGenGpuKernelWithCallbacks(mlir::Location location, CallExpression callExpression,
+                                                       FunctionDeclaration kernel, const GenContext &genContext);
     ValueOrLogicalResult mlirGenGpuArrowLaunch(mlir::Location location, CallExpression callExpression,
                                                const GenContext &genContext);
     ValueOrLogicalResult mlirGenGpuLaunch(mlir::Location location, SmallVector<mlir::Value, 4> &operands, bool reduce,
@@ -14895,6 +14903,11 @@ class MLIRGenImpl
                                         const GenContext &genContext);
     // `.gpu.print.<n>`: print in a kernel (mlirGenGpuPrint)
     int gpuPrintCount = 0;
+    // what a kernel made from an arrow of a snippet (mlirGenGpuSnippet) adds to its name: the call's place, since
+    // the snippet's arrows are at the same places of every call's
+    std::string gpuArrowNameSuffix;
+    // the snippets' parsed sources, which their nodes are of
+    std::vector<ts::SourceFile> gpuSnippetSources;
 
     ValueOrLogicalResult mlirGenGpuWarpBuiltin(mlir::Location location, StringRef functionName,
                                                SmallVector<mlir::Value, 4> &operands, const GenContext &genContext);

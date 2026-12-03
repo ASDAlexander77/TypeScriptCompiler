@@ -309,6 +309,40 @@ if (gpu_any_backend)
     if (gpu_small_gaps_environment)
         set_tests_properties(test-gpu-compile-small-gaps PROPERTIES ENVIRONMENT "${gpu_small_gaps_environment}")
     endif()
+    add_test(NAME test-gpu-compile-callbacks
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/callbacks.ts" -o -)
+    set_tests_properties(test-gpu-compile-callbacks PROPERTIES
+                         PASS_REGULAR_EXPRESSION "c\"__gpu__gpu_arrow_[0-9_]+\\\\00\""
+                         FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}|LLVM ERROR" TIMEOUT 120)
+    set(gpu_callbacks_environment "")
+    if (TSLANG_GPU_LLD AND gpu_lld_result EQUAL 0)
+        list(APPEND gpu_callbacks_environment "TSLANG_LLD=${TSLANG_GPU_LLD}")
+    endif()
+    if (TSLANG_SPIRV_VAL)
+        list(APPEND gpu_callbacks_environment "TSLANG_GPU_DUMP=${CMAKE_CURRENT_BINARY_DIR}/callbacks")
+        set_tests_properties(test-gpu-compile-callbacks PROPERTIES FIXTURES_SETUP gpu-intel-callbacks)
+        add_test(NAME test-gpu-spirv-val-callbacks
+                 COMMAND "${TSLANG_SPIRV_VAL}" --target-env opencl2.2 "${CMAKE_CURRENT_BINARY_DIR}/callbacks.intel")
+        set_tests_properties(test-gpu-spirv-val-callbacks PROPERTIES FIXTURES_REQUIRED gpu-intel-callbacks TIMEOUT 60)
+    endif()
+    if (gpu_callbacks_environment)
+        set_tests_properties(test-gpu-compile-callbacks PROPERTIES ENVIRONMENT "${gpu_callbacks_environment}")
+    endif()
+    add_test(NAME test-gpu-error-callbacks-filter
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/callbacks_filter.ts" -o -)
+    set_tests_properties(test-gpu-error-callbacks-filter PROPERTIES
+                         PASS_REGULAR_EXPRESSION "gpuFilter's function says which elements to keep: it returns a boolean"
+                         FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed" TIMEOUT 120)
+    add_test(NAME test-gpu-error-callbacks-fold
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/callbacks_fold.ts" -o -)
+    set_tests_properties(test-gpu-error-callbacks-fold PROPERTIES
+                         PASS_REGULAR_EXPRESSION "gpuFold's kernel returns a number, an integer, a float, a boolean"
+                         FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed" TIMEOUT 120)
+    add_test(NAME test-gpu-error-callbacks-sort-keys
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/callbacks_sort_keys.ts" -o -)
+    set_tests_properties(test-gpu-error-callbacks-sort-keys PROPERTIES
+                         PASS_REGULAR_EXPRESSION "gpuSort\\(keys, values\\) sorts keys of numbers, floats or integers by their order"
+                         FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed" TIMEOUT 120)
     add_test(NAME test-gpu-error-typed-array
              COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/small_gaps_typed_array.ts" -o -)
     set_tests_properties(test-gpu-error-typed-array PROPERTIES
