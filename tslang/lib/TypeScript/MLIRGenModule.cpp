@@ -1292,6 +1292,15 @@ namespace mlirgen
             }
         }
 
+        static const char *gpuLaunchers[] = {"gpuLaunch", "gpuReduce", "gpuMap",  "gpuFilter",
+                                             "gpuFold",   "gpuSort",   "gpuScan", "gpuMin", "gpuMax"};
+        for (auto launcher : gpuLaunchers)
+        {
+            gpuProgram = gpuProgram || module->text.find(convertUTF8toWide(launcher)) != string::npos;
+        }
+
+        gpuProgram = gpuProgram || !gpuKernelFunctions.empty() || !gpuLaunchedFunctions.empty();
+
         stage = Stages::Discovering;
         auto storeDebugInfo = compileOptions.generateDebugInfo;
         compileOptions.generateDebugInfo = false;

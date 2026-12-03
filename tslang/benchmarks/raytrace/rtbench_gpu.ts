@@ -3,7 +3,8 @@
 // (Sphere and Plane, Shiny and Checkerboard), each pixel's vectors and colors are Vec3 objects the kernel makes, and
 // the reflections are a loop (a GPU kernel does not recurse), the colors added back to front as the recursion adds
 // them. The same function renders a pixel on the CPU, so the program times both and checks that they agree; the
-// scene and the checksum at 512x512 (38837369) are rtbench.ts's. It renders 2048x2048 on the GPU too.
+// scene and the checksum at 512x512 (38837369) are rtbench.ts's. It renders 2048x2048 on the GPU too, and writes
+// the GPU's 512x512 picture to rtbench_gpu.ppm.
 //
 //   tslang --emit=exe --opt --opt_level=3 rtbench_gpu.ts -o rtbench_gpu.exe
 
@@ -214,7 +215,30 @@ function pixel(i: int, size: int, things: Thing[], lights: Light[], camera: Came
         b = naturalB[k] + b;
     }
 
-    return Math.floor(legalize(r) * 255) + Math.floor(legalize(g) * 255) + Math.floor(legalize(b) * 255);
+    // its color, packed: red * 65536 + green * 256 + blue
+    return Math.floor(legalize(r) * 255) * 65536 + Math.floor(legalize(g) * 255) * 256 + Math.floor(legalize(b) * 255);
+}
+
+// a packed color's red + green + blue: rtbench.ts's checksum adds those up
+function channels(color: number): number {
+    const red = Math.floor(color / 65536);
+    const green = Math.floor(color / 256) % 256;
+    return red + green + color % 256;
+}
+
+// the picture as a binary PPM (P6), which most image viewers open
+function writePpm(path: string, size: int, pixels: number[]) {
+    const header = "P6\n" + size + " " + size + "\n255\n";
+    const bytes = new Uint8Array(header.length + pixels.length * 3);
+    for (let i = 0; i < header.length; i++) bytes[i] = header.charCodeAt(i);
+    for (let i = 0; i < pixels.length; i++) {
+        const color = pixels[i];
+        const at = header.length + i * 3;
+        bytes[at] = Math.floor(color / 65536);
+        bytes[at + 1] = Math.floor(color / 256) % 256;
+        bytes[at + 2] = color % 256;
+    }
+    fs.writeFileSync(path, bytes);
 }
 
 // the picture on the GPU: its pixels, timed (the best of 5 launches; the first also starts the driver and has it
@@ -268,18 +292,20 @@ function main() {
     let gpuSum: number = 0;
     let differ = 0;
     for (let i = 0; i < n; i++) {
-        cpuSum += onCpu[i];
-        gpuSum += onGpu[i];
+        cpuSum += channels(onCpu[i]);
+        gpuSum += channels(onGpu[i]);
         if (onCpu[i] != onGpu[i]) differ++;
     }
 
     print("512x512: cpu " + cpuMs + " ms, gpu " + times[1] + " ms (first launch " + times[0] + " ms)");
     print("checksum cpu " + cpuSum + ", gpu " + gpuSum + ", pixels that differ " + differ);
+    writePpm("rtbench_gpu.ppm", size, onGpu);
+    print("the GPU's picture: rtbench_gpu.ppm");
 
     // and a picture large enough to keep the GPU busy
     const large: number[] = [];
     const largeTimes = renderOnGpu(2048, things, lights, camera, large);
     let largeSum: number = 0;
-    for (let i = 0; i < large.length; i++) largeSum += large[i];
+    for (let i = 0; i < large.length; i++) largeSum += channels(large[i]);
     print("2048x2048: gpu " + largeTimes[1] + " ms, checksum " + largeSum);
 }

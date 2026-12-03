@@ -2363,7 +2363,7 @@ namespace mlirgen
         // booleans and literal text is made so, as a kernel may call the function (on the CPU it prints the same)
         if (functionName == "print" && genContext.funcOp &&
             (genContext.funcOp->hasAttr("tslang.gpu_kernel") ||
-             ((!gpuKernelFunctions.empty() || !gpuLaunchedFunctions.empty()) &&
+             (gpuProgram &&
               llvm::all_of(operands, [&](mlir::Value operand) { return gpuPrintable(operand); }))))
         {
             return mlirGenGpuPrint(location, operands, genContext);

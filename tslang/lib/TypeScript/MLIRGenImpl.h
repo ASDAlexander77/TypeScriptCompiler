@@ -24962,6 +24962,9 @@ class MLIRGenImpl
     // and its @kernel functions: a call of one on the CPU gives a typed array its view (mlirGen(CallExpression)),
     // as the T[] its declaration says (a kernel may come after the call)
     std::map<std::string, FunctionDeclaration> gpuKernelFunctions;
+    // the program launches kernels (an arrow's, gpuMap's...) or has some: a function it has may run on the GPU, so
+    // its `new Array<T>(N)` is an array literal's zeros and its print the GPU's (found in the source's text first)
+    bool gpuProgram = false;
     // the views made for those calls, each a local of its own
     unsigned gpuViewCount = 0;
     // names the locals that hold `arguments` with a rest parameter apart (mlirGenArguments)

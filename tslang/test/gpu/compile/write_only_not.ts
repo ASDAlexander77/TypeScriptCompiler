@@ -34,9 +34,15 @@ function looped(i: int, a: number[], out: number[]) {
     }
 }
 
+// a grid's index the other way round, and one whose width is not a parameter
 @kernel
-function grid(x: int, y: int, w: int, out: number[]) {
-    out[y * w + x] = x + y;
+function columns(x: int, y: int, w: int, out: number[]) {
+    out[x * w + y] = x + y;
+}
+
+@kernel
+function fixed(x: int, y: int, out: number[]) {
+    out[y * 3 + x] = x + y;
 }
 
 function main() {
@@ -47,5 +53,6 @@ function main() {
     gpuLaunch(accumulate, 3, a, out);
     gpuLaunch(early, 3, a, out);
     gpuLaunch(looped, 3, a, out);
-    gpuLaunch(grid, [3, 1], 3, out);
+    gpuLaunch(columns, [3, 1], 3, out);
+    gpuLaunch(fixed, [3, 1], out);
 }

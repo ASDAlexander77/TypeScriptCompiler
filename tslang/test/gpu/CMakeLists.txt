@@ -5,6 +5,8 @@
 set(gpu_compile_dir "${CMAKE_CURRENT_SOURCE_DIR}/compile")
 # a compile that reports an error has failed whatever else it prints
 set(gpu_fail_pattern "error:|Stack dump|Assertion failed")
+# a kernel not compiled for a GPU, other than for want of lld (AMD's, which a machine without the HIP SDK lacks)
+set(gpu_not_compiled "are not compiled for [^:]*: ([^g]|gpuLaunch: [^A])")
 
 function(tslang_add_gpu_compile_test name arch pattern)
     add_test(NAME test-gpu-compile-${name}
@@ -34,11 +36,12 @@ if ("NVPTX" IN_LIST LLVM_TARGETS_TO_BUILD)
                          PASS_REGULAR_EXPRESSION "\\.shared \\.align 8 \\.b8 __gpu_shared_[0-9A-F]+\\[2048\\].*barrier\\.sync"
                          FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}" TIMEOUT 120)
     # kernels on 2D and 3D grids: an entry each, the extents passed first, and an array only read still not
-    # copied back (b, 0x10000 over 4)
+    # copied back (b, 0x10000 over 4), and one written at y * w + x not copied in when w is the grid's width (a:
+    # 0x400000 | 0x800000, w's argv slot 4 + 1 in bits 24-30)
     add_test(NAME test-gpu-compile-grid-nvidia
              COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib --gpu-arch=sm_75 "${gpu_compile_dir}/grid.ts" -o -)
     set_tests_properties(test-gpu-compile-grid-nvidia PROPERTIES
-                         PASS_REGULAR_EXPRESSION "\\.entry __gpu_place_3d\\(.*\\.entry __gpu_scale_2d\\(.*\\[5 x i32\\] \\[i32 0, i32 0, i32 4, i32 65540, i32 0\\]"
+                         PASS_REGULAR_EXPRESSION "\\.entry __gpu_place_3d\\(.*\\.entry __gpu_scale_2d\\(.*\\[5 x i32\\] \\[i32 0, i32 0, i32 96468996, i32 65540, i32 0\\]"
                          FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}" TIMEOUT 120)
     # a call of a @gpu function is a launch, a grid's too, before the function is defined as well
     add_test(NAME test-gpu-compile-call
@@ -331,13 +334,27 @@ if (gpu_any_backend)
     add_test(NAME test-gpu-compile-write-only
              COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/write_only.ts" -o -)
     set_tests_properties(test-gpu-compile-write-only PROPERTIES
-                         PASS_REGULAR_EXPRESSION "\\[i32 65544, i32 4194312\\]"
+                         PASS_REGULAR_EXPRESSION "\\[i32 65544, i32 4194312\\].*\\[i32 131080, i32 0, i32 65544, i32 37748744\\].*\\[i32 0, i32 0, i32 0, i32 62914568\\]"
                          FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}|LLVM ERROR" TIMEOUT 120)
     add_test(NAME test-gpu-compile-write-only-not
              COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/write_only_not.ts" -o -)
     set_tests_properties(test-gpu-compile-write-only-not PROPERTIES
-                         PASS_REGULAR_EXPRESSION "\\[i32 65544, i32 8\\].*\\[4 x i32\\] \\[i32 0, i32 0, i32 0, i32 8\\]"
-                         FAIL_REGULAR_EXPRESSION "4194312|${gpu_fail_pattern}|LLVM ERROR" TIMEOUT 120)
+                         PASS_REGULAR_EXPRESSION "\\[i32 65544, i32 8\\].*\\[4 x i32\\] \\[i32 0, i32 0, i32 0, i32 8\\].*\\[3 x i32\\] \\[i32 0, i32 0, i32 8\\]"
+                         FAIL_REGULAR_EXPRESSION "4194312|37748744|62914568|${gpu_fail_pattern}|LLVM ERROR" TIMEOUT 120)
+    # a function a kernel calls makes an array of a constant length; one that makes a string is refused, saying why
+    add_test(NAME test-gpu-compile-helper-array
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/helper_array.ts" -o -)
+    set_tests_properties(test-gpu-compile-helper-array PROPERTIES PASS_REGULAR_EXPRESSION "call void @__tslang_gpu_run"
+                         FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}|LLVM ERROR|${gpu_not_compiled}" TIMEOUT 120)
+    add_test(NAME test-gpu-compile-helper-array-arrow
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/helper_array_arrow.ts" -o -)
+    set_tests_properties(test-gpu-compile-helper-array-arrow PROPERTIES PASS_REGULAR_EXPRESSION "call void @__tslang_gpu_run"
+                         FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}|LLVM ERROR|${gpu_not_compiled}" TIMEOUT 120)
+    add_test(NAME test-gpu-error-calls-heap
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/calls_heap.ts" -o -)
+    set_tests_properties(test-gpu-error-calls-heap PROPERTIES
+                         PASS_REGULAR_EXPRESSION "a kernel calls 'GC_malloc[a-z_]*' \\(from 'k'\\), which does not run on the GPU; it makes something on the CPU's heap"
+                         FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed" TIMEOUT 120)
     add_test(NAME test-gpu-error-callbacks-filter
              COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/callbacks_filter.ts" -o -)
     set_tests_properties(test-gpu-error-callbacks-filter PROPERTIES

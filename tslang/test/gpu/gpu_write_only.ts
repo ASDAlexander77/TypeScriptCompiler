@@ -195,6 +195,24 @@ function main() {
     for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (out[y * w + x] != x + y) bad++;
     check("grid " + bad, bad == 0);
 
+    // copied in after all: a grid of fewer rows than the array has, one whose width is not the kernel's w, and
+    // gpuReduce over fewer indices; the elements past those keep theirs
+    for (let i = 0; i < n; i++) out[i] = 7;
+    gpuLaunch(grid, [w, h / 2], w, out);
+    bad = 0;
+    for (let i = 0; i < n; i++) if (out[i] != (i < w * (h / 2) ? (i % w) + Math.floor(i / w) : 7)) bad++;
+    check("grid of fewer rows " + bad, bad == 0);
+    for (let i = 0; i < n; i++) out[i] = 7;
+    gpuLaunch(grid, [w / 2, h], w, out);
+    bad = 0;
+    for (let i = 0; i < n; i++) if (out[i] != (i % w < w / 2 ? (i % w) + Math.floor(i / w) : 7)) bad++;
+    check("grid narrower than its w " + bad, bad == 0);
+    for (let i = 0; i < n; i++) out[i] = 7;
+    gpuReduce(store, n / 2, a, out);
+    bad = 0;
+    for (let i = 0; i < n; i++) if (out[i] != (i < n / 2 ? a[i] * 2 : 7)) bad++;
+    check("gpuReduce over half " + bad, bad == 0);
+
     // gpuMap's new array is written whole too
     const mapped = gpuMap(a, (x) => x + 1);
     bad = 0;

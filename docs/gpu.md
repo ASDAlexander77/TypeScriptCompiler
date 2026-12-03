@@ -136,15 +136,25 @@ across launches, and a `GpuArray` lives there for as long as the program keeps i
   `new Array<int>(4).fill(1)`, as a scratch buffer, a window to sort per thread, or a small histogram. At most 4096
   bytes, as for objects. `new Array(n)` of a length known only when it runs is an error (`a kernel makes an array
   of a constant length`), and so is a typed array (`new Float32Array(8)`: `a kernel cannot make a typed array`;
-  `new Array<float>(8)` instead). `new Array<T>(N)` is for the kernel itself: a function it calls, which the CPU
-  can call too, makes its array with a literal (`[0, 0, 0, 0]`).
+  `new Array<float>(8)` instead). A function the kernel calls makes them the same way (`new Array<number>(4)`, of
+  an element type written out), from a `@kernel`, an arrow kernel or `gpuMap`'s function, and the CPU calls it as
+  it is too: in a program that launches kernels, `new Array<T>(N)` of a constant `N` is those zeros everywhere.
 - It cannot call what does not run on a GPU: what needs the CPU's heap (a string, an array of a length known only
-  when it runs, `push`), or the library's other functions (`Date.now`). `Math.random` does run on the GPU
-  ([below](#random-numbers-mathrandom)). The compiler says which call it is:
+  when it runs, `push`), what can throw (a length checked when it runs, an index of `any`), or the library's other
+  functions (`Date.now`). `Math.random` does run on the GPU ([below](#random-numbers-mathrandom)). The compiler
+  says which call it is, the way from the kernel to it, and the likely reason:
 
   ```
   error: gpuLaunch: a kernel calls 'Date.now' (from 'k'), which does not run on the GPU
+  error: gpuLaunch: a kernel calls 'GC_malloc_atomic' (from 'k'), which does not run on the GPU; it makes something
+         on the CPU's heap (a string, an array of a length known only when it runs): ...
+  error: gpuLaunch: a kernel calls 'strtoll' (from '.any_keys_...'), which does not run on the GPU; the way there:
+         k -> (throw RangeError); it can throw a RangeError (an array's length checked when it runs,
+         `new Array<number>(n)`), and the GPU throws nothing: make an array of a constant length (...)
   ```
+
+  A function the kernel calls is usually inlined into it by then, so the way there names the kernel and what the
+  compiler made (a throw), not each of your functions.
 
 - It can read the program's variables that hold a number, an integer, a float or a boolean (a top-level `let` or
   `const`), itself or in a function it calls. Each launch takes their values as they are when it is made, as it
@@ -812,9 +822,13 @@ arrays a kernel only reads (directly or through the functions it calls), and tho
 An array the kernel only writes is not copied in either, when the compiler can see that it writes every element:
 the kernel writes the element of its own index (`out[i] = ...`) on every way through it (each branch of an `if`,
 say) and reads none of the array's elements, and the launch has a thread for each element (`n` at least the
-array's length). The kernels of `gpuMap` and of a ray tracer's pixels are such. An array written only on some
-ways (`if (x > 0) out[i] = x;`), at another index (`out[i + 1]`), or read too (`out[i] += x`), or a launch of
-fewer threads than it has elements, is copied in, so the elements the kernel leaves keep their values. Inside
+array's length). The kernels of `gpuMap` and of a ray tracer's pixels are such, and `gpuReduce`'s too (its
+threads take every index below its count). On a grid of two dimensions the index is the grid's own, `y * w + x`
+(`out[y * w + x] = ...`, w one of the kernel's `int` parameters): when the launch passes the grid's width as `w`
+and the grid has at least as many cells as the array has elements, it is not copied in either. An array written
+only on some ways (`if (x > 0) out[i] = x;`), at another index (`out[i + 1]`, `out[x * w + y]`), or read too
+(`out[i] += x`), or a launch of fewer threads than it has elements (a grid narrower than its `w`), is copied in,
+so the elements the kernel leaves keep their values. Inside
 `gpuBatch` the same holds for its first launch, which copies it in, unless the launch is given the array (or
 another view of its storage) twice: the batch keeps one copy of it, which the kernel would read too.
 
@@ -851,7 +865,8 @@ pixel: the things and their surfaces are classes whose methods the subclasses ov
 `Shiny` and `Checkerboard`), each pixel's vectors and colors are `Vec3` objects the kernel makes, and the kernel
 is an arrow that uses the program's scene. A kernel does not recurse (SPIR-V has no recursion), so the
 reflections are a loop, their colors added back to front as the recursion adds them. The same function renders a
-pixel on the CPU, and both give rtbench.ts's checksum to the pixel (38837369 at 512x512).
+pixel on the CPU, and both give rtbench.ts's checksum to the pixel (38837369 at 512x512). It writes the GPU's
+512x512 picture to `rtbench_gpu.ppm` (a binary PPM, which most image viewers open) in the folder it runs in.
 
 | 512x512 (2048x2048) | time |
 |---|---|
@@ -1023,4 +1038,4 @@ errors (`tslang/test/gpu`). Running ones, which need a GPU: `tslang/test/gpu/gpu
 `gpu_saxpy_table.ts`, `gpu_add_ints.ts`, `gpu_math.ts`, `gpu_copy_back.ts`, `gpu_batch.ts`, `gpu_float.ts`,
 `gpu_atomics.ts`, `gpu_reduce.ts`, `gpu_batch_temporaries.ts`, `gpu_math_library.ts`, `gpu_shared.ts`, `gpu_grid.ts`, `gpu_call.ts`, `gpu_min_max.ts`, `gpu_array.ts`, `gpu_array_collect.ts`, `gpu_async.ts`, `gpu_barrier_guard.ts`, `gpu_blocks.ts`, `gpu_typed_arrays.ts`, `gpu_warp.ts`, `gpu_scan.ts`, `gpu_structs.ts`, `gpu_batch_views.ts`,
 `gpu_clamped_half.ts`, `gpu_classes.ts`, `gpu_print.ts`, `gpu_virtual.ts`,
-`gpu_batch_objects.ts`, `gpu_links.ts`, `gpu_small.ts`, `gpu_fields.ts`, `gpu_object_fields.ts`, `gpu_extremes.ts`, `gpu_random.ts`, `gpu_seed.ts`, `gpu_variables.ts`, `gpu_scan_sort.ts`, `gpu_reduce_repeatable.ts`, `gpu_arrows.ts`, `gpu_objects.ts`, `gpu_small_gaps.ts`, `gpu_callbacks.ts`, `gpu_write_only.ts`, and `tslang/benchmarks/raytrace/rtbench_gpu.ts`.
+`gpu_batch_objects.ts`, `gpu_links.ts`, `gpu_small.ts`, `gpu_fields.ts`, `gpu_object_fields.ts`, `gpu_extremes.ts`, `gpu_random.ts`, `gpu_seed.ts`, `gpu_variables.ts`, `gpu_scan_sort.ts`, `gpu_reduce_repeatable.ts`, `gpu_arrows.ts`, `gpu_objects.ts`, `gpu_small_gaps.ts`, `gpu_callbacks.ts`, `gpu_write_only.ts`, `gpu_helper_arrays.ts`, and `tslang/benchmarks/raytrace/rtbench_gpu.ts`.
