@@ -2332,7 +2332,7 @@ namespace mlirgen
             return mlirGenGpuBatch(location, operands, genContext);
         }
 
-        if (functionName == "gpuSync" || functionName == "gpuTime")
+        if (functionName == "gpuSync" || functionName == "gpuTime" || functionName == "gpuSeed")
         {
             return mlirGenGpuSync(location, functionName, operands, genContext);
         }
@@ -2750,6 +2750,35 @@ namespace mlirgen
 
             return funcOp;
         };
+
+        // gpuSeed(s): the launches after it take their Math.random seeds from s on, so a program's kernels give the
+        // same numbers each run (on GPUs of the same block size)
+        if (functionName == "gpuSeed")
+        {
+            if (operands.size() != 1)
+            {
+                emitError(location, "gpuSeed(s) takes the seed, a number: gpuSeed(42)");
+                return mlir::failure();
+            }
+
+            auto i64Type = builder.getIntegerType(64, true);
+            auto seed = cast(location, i64Type, operands[0], genContext);
+            EXIT_IF_FAILED_OR_NO_VALUE(seed)
+            auto name = "__tslang_gpu_seed";
+            auto funcOp = theModule.lookupSymbol<mlir_ts::FuncOp>(name);
+            if (!funcOp)
+            {
+                auto funcType = mlir_ts::FunctionType::get(builder.getContext(), {i64Type}, {}, false);
+                mlir::OpBuilder::InsertionGuard guard(builder);
+                builder.setInsertionPointToStart(theModule.getBody());
+                funcOp = mlir_ts::FuncOp::create(stripMetadata(location), name, funcType);
+                funcOp.setPrivate();
+                pushFunction(funcOp);
+            }
+
+            builder.create<mlir_ts::CallOp>(location, funcOp, mlir::ValueRange{V(seed)});
+            return mlir::success();
+        }
 
         auto sync = runtimeFunction("__tslang_gpu_sync", mlir::Type());
         if (functionName == "gpuSync")

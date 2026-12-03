@@ -2456,16 +2456,30 @@ static char *gpuLaunchHostOf(GpuPtr device, void *context)
 #define GPU_THREAD_LOCAL __thread
 #endif
 
-// a counter per thread (seeded from its own address too), so launches from two threads never share a seed
+// a counter per thread (seeded from the clock and its own address), so launches from two threads never share a
+// seed; gpuSeed(s) sets it, and the launches after it get the same seeds each run
+static GPU_THREAD_LOCAL uint64_t gpuSeedCounter;
+static GPU_THREAD_LOCAL int gpuSeedSet;
+
 static uint64_t gpuNextSeed(void)
 {
-    static GPU_THREAD_LOCAL uint64_t counter;
-    if (!counter)
-        counter = (uint64_t)(gpuNow() * 1e6) ^ ((uint64_t)(uintptr_t)&counter << 16) ^ 0x2545F4914F6CDD1Dull;
-    uint64_t z = (counter += 0x9E3779B97F4A7C15ull);
+    if (!gpuSeedSet)
+    {
+        gpuSeedCounter =
+            (uint64_t)(gpuNow() * 1e6) ^ ((uint64_t)(uintptr_t)&gpuSeedCounter << 16) ^ 0x2545F4914F6CDD1Dull;
+        gpuSeedSet = 1;
+    }
+    uint64_t z = (gpuSeedCounter += 0x9E3779B97F4A7C15ull);
     z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
     z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
     return z ^ (z >> 31);
+}
+
+// gpuSeed(s) (MLIRGenImpl's mlirGenGpuSync): the seeds of this thread's launches from here on
+TSLANG_GPU_EXPORT void __tslang_gpu_seed(int64_t seed)
+{
+    gpuSeedCounter = (uint64_t)seed;
+    gpuSeedSet = 1;
 }
 
 // the copy of an array a field of the launch's objects holds (0: none holds it)

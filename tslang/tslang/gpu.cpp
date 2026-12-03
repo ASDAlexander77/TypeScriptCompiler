@@ -3111,10 +3111,19 @@ static llvm::Value *splitMix(llvm::IRBuilder<> &builder, llvm::Value *z)
     return builder.CreateXor(z, builder.CreateLShr(z, 31));
 }
 
+// a kernel's call in an entry that reaches Math.random, and the kernel's indices there (i, or x, y[, z])
+struct RandomCall
+{
+    llvm::CallInst *call;
+    llvm::SmallVector<llvm::Value *, 3> indices;
+};
+
 // Math.random() in the kernels (RANDOM_FUNCTION above): the functions on the way to it inlined into each entry that
-// reaches it, and each call there a step of the thread's state, which the entry starts from its seed (its last
-// argument) and the thread's place
-llvm::Error lowerRandom(llvm::Module &device, llvm::ArrayRef<llvm::Function *> entries, const GpuTarget &target)
+// reaches it, and each call there a step of the state, which each call of the kernel starts from the launch's seed
+// (the entry's last argument) and the kernel's indices: index i's numbers are the same whatever the block shape,
+// the threads of a reduce, or the GPU
+llvm::Error lowerRandom(llvm::Module &device, llvm::ArrayRef<llvm::Function *> entries,
+                        llvm::ArrayRef<RandomCall> kernelCalls, const GpuTarget &target)
 {
     auto random = device.getFunction(RANDOM_FUNCTION);
     if (!random || entries.empty())
@@ -3123,8 +3132,41 @@ llvm::Error lowerRandom(llvm::Module &device, llvm::ArrayRef<llvm::Function *> e
     }
 
     constexpr uint64_t golden = 0x9E3779B97F4A7C15ull;
+    auto i64 = llvm::Type::getInt64Ty(device.getContext());
+    // each entry's state, set before each call of the kernel: all of them before any is inlined (below), which
+    // erases the calls
+    llvm::DenseMap<llvm::Function *, llvm::AllocaInst *> states;
     for (auto entry : entries)
     {
+        llvm::IRBuilder<> builder(&*entry->getEntryBlock().getFirstInsertionPt());
+        states[entry] = builder.CreateAlloca(i64, nullptr, "random.state");
+    }
+
+    for (auto &kernelCall : kernelCalls)
+    {
+        auto entry = kernelCall.call->getFunction();
+        auto state = states.lookup(entry);
+        if (!state)
+        {
+            continue;
+        }
+
+        llvm::IRBuilder<> builder(kernelCall.call);
+        llvm::Value *mixed = entry->getArg(entry->arg_size() - 1);
+        for (auto index : kernelCall.indices)
+        {
+            auto place = builder.CreateZExtOrTrunc(index, i64);
+            mixed = splitMix(builder, builder.CreateAdd(builder.CreateXor(mixed, place), builder.getInt64(golden)));
+        }
+
+        builder.CreateStore(mixed, state);
+    }
+
+    for (auto entry : entries)
+    {
+        auto state = states[entry];
+        llvm::IRBuilder<> builder(entry->getContext());
+
         // the calls on the way, inlined until Math.random is called by the entry itself
         for (int depth = 0;; depth++)
         {
@@ -3166,20 +3208,6 @@ llvm::Error lowerRandom(llvm::Module &device, llvm::ArrayRef<llvm::Function *> e
             }
         }
 
-        // the thread's state: the launch's seed, mixed with its block's x, y, z and its own
-        auto i64 = llvm::Type::getInt64Ty(device.getContext());
-        llvm::IRBuilder<> builder(&*entry->getEntryBlock().getFirstInsertionPt());
-        auto state = builder.CreateAlloca(i64, nullptr, "random.state");
-        llvm::Value *mixed = entry->getArg(entry->arg_size() - 1);
-        for (unsigned dimension = 0; dimension < 3; dimension++)
-        {
-            for (auto what : {BlockValue::Block, BlockValue::Thread})
-            {
-                auto value = builder.CreateZExt(blockValue(builder, target, what, dimension), i64);
-                mixed = splitMix(builder, builder.CreateAdd(builder.CreateXor(mixed, value), builder.getInt64(golden)));
-            }
-        }
-        builder.CreateStore(mixed, state);
 
         llvm::SmallVector<llvm::CallBase *> calls;
         for (auto &instruction : llvm::instructions(*entry))
@@ -3251,6 +3279,7 @@ llvm::Expected<std::string> compileForTarget(const llvm::Module &prepared,
     auto i32 = llvm::Type::getInt32Ty(context);
     // the entries of the kernels that call Math.random, which take the launch's seed last
     llvm::SmallVector<llvm::Function *> randomEntries;
+    llvm::SmallVector<RandomCall> randomCalls;
 
     llvm::Triple triple(target.triple());
     std::string error;
@@ -3500,6 +3529,10 @@ llvm::Expected<std::string> compileForTarget(const llvm::Module &prepared,
 
         auto call = builder.CreateCall(kernel, args);
         call->setCallingConv(kernel->getCallingConv());
+        if (random)
+        {
+            randomCalls.push_back({call, llvm::SmallVector<llvm::Value *, 3>(indices.begin(), indices.end())});
+        }
         builder.CreateBr(doneBlock);
 
         builder.SetInsertPoint(doneBlock);
@@ -3562,6 +3595,10 @@ llvm::Expected<std::string> compileForTarget(const llvm::Module &prepared,
         auto call = builder.CreateCall(
             kernel, kernelArgs(builder, kernel, {index}, llvm::drop_end(llvm::drop_begin(entry->args(), 3), random ? 1 : 0)));
         call->setCallingConv(kernel->getCallingConv());
+        if (random)
+        {
+            randomCalls.push_back({call, {index}});
+        }
         auto added = reduceCombine(builder, op, sum, call);
         index->addIncoming(builder.CreateAdd(index, builder.CreateSExt(threads, i64)), bodyBlock);
         sum->addIncoming(added, bodyBlock);
@@ -3619,7 +3656,7 @@ llvm::Expected<std::string> compileForTarget(const llvm::Module &prepared,
         device->getFunction(kernelName)->setLinkage(llvm::GlobalValue::InternalLinkage);
     }
 
-    if (auto error = lowerRandom(*device, randomEntries, target))
+    if (auto error = lowerRandom(*device, randomEntries, randomCalls, target))
     {
         return std::move(error);
     }

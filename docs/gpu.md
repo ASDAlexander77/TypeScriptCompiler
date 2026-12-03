@@ -250,11 +250,21 @@ const pi = (4 * gpuReduce(inside, 1000000)) / 1000000;
 ```
 
 - **How:** the run time gives each launch a seed of 64 bits (`gpuLaunch`, `gpuReduce`, `gpuMin`, `gpuMax`, in
-  `gpuBatch` and async launches too). A thread mixes it with its block and thread numbers, and each call steps a
-  SplitMix64 generator: 53 random bits, a number in [0, 1), as the CPU's. That is enough for simulation and Monte Carlo
-  work. It is not for cryptography, and neither is the CPU's.
-- **Not repeatable:** two runs of a program differ, as on the CPU. The kernel called on the CPU uses the CPU's
-  `Math.random`.
+  `gpuBatch` and async launches too). Each run of the kernel mixes it with its index (`i`, or `x`, `y`, `z` on a
+  grid), and each call steps a SplitMix64 generator: 53 random bits, a number in [0, 1), as the CPU's. That is enough
+  for simulation and Monte Carlo work. It is not for cryptography, and neither is the CPU's.
+- **Repeatable with `gpuSeed(s)`:** without it two runs of a program differ, as on the CPU. After `gpuSeed(42)` the
+  launches get the same seeds each run, so the kernels give the same numbers: an index's numbers depend only on the
+  seed and the index, not on the kernel's block shape, whether a launch or `gpuReduce` runs it, nor the GPU (an
+  NVIDIA and an Intel GPU give the same). A seed counts for the launches the thread that set it makes. A sum of numbers
+  through `gpuReduce` can still differ in its last bits from run to run: the GPU adds its threads' sums in whatever
+  order they finish.
+
+  ```ts
+  gpuSeed(42);
+  gpuLaunch(simulate, n, particles);   // the same each run
+  ```
+- The kernel called on the CPU uses the CPU's `Math.random`, which `gpuSeed` does not change.
 - The functions on the way from the kernel to `Math.random` are inlined into the kernel's entry. So none of them
   may call itself:
 
@@ -262,7 +272,8 @@ const pi = (4 * gpuReduce(inside, 1000000)) / 1000000;
   error: Math.random is called in a kernel through a function that calls itself ('walk'): ...
   ```
 - `tslang/test/gpu/gpu_random.ts` checks a million numbers for range, mean and variance, launches and grid rows
-  apart, a helper function, pi through `gpuReduce`, and `gpuBatch`.
+  apart, a helper function, pi through `gpuReduce`, and `gpuBatch`; `gpu_seed.ts` that `gpuSeed` repeats them, in
+  launches, reduces, grids and other block shapes.
 
 ## Launching by calling: `@gpu`
 
@@ -779,4 +790,4 @@ errors (`tslang/test/gpu`). Running ones, which need a GPU: `tslang/test/gpu/gpu
 `gpu_saxpy_table.ts`, `gpu_add_ints.ts`, `gpu_math.ts`, `gpu_copy_back.ts`, `gpu_batch.ts`, `gpu_float.ts`,
 `gpu_atomics.ts`, `gpu_reduce.ts`, `gpu_batch_temporaries.ts`, `gpu_math_library.ts`, `gpu_shared.ts`, `gpu_grid.ts`, `gpu_call.ts`, `gpu_min_max.ts`, `gpu_array.ts`, `gpu_array_collect.ts`, `gpu_async.ts`, `gpu_barrier_guard.ts`, `gpu_blocks.ts`, `gpu_typed_arrays.ts`, `gpu_warp.ts`, `gpu_scan.ts`, `gpu_structs.ts`, `gpu_batch_views.ts`,
 `gpu_clamped_half.ts`, `gpu_classes.ts`, `gpu_print.ts`, `gpu_virtual.ts`,
-`gpu_batch_objects.ts`, `gpu_links.ts`, `gpu_small.ts`, `gpu_fields.ts`, `gpu_object_fields.ts`, `gpu_extremes.ts`, `gpu_random.ts`.
+`gpu_batch_objects.ts`, `gpu_links.ts`, `gpu_small.ts`, `gpu_fields.ts`, `gpu_object_fields.ts`, `gpu_extremes.ts`, `gpu_random.ts`, `gpu_seed.ts`.

@@ -153,11 +153,11 @@ if (gpu_any_backend)
         set_tests_properties(test-gpu-compile-math PROPERTIES ENVIRONMENT "TSLANG_LLD=${TSLANG_GPU_LLD}")
     endif()
     # Math.random in a kernel: the launch's seed slot (kind -3) after the arguments, for a launch and a gpuReduce of
-    # a kernel of no arguments; Intel's SPIR-V valid; through a function that calls itself refused
+    # a kernel of no arguments; gpuSeed; Intel's SPIR-V valid; through a function that calls itself refused
     add_test(NAME test-gpu-compile-math-random
              COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/math_random.ts" -o -)
     set_tests_properties(test-gpu-compile-math-random PROPERTIES
-                         PASS_REGULAR_EXPRESSION "@\\.gpu\\.kinds = private constant \\[3 x i32\\] \\[i32 65544, i32 8, i32 -3\\].*@\\.gpu\\.kinds\\.[0-9]+ = private constant \\[3 x i32\\] \\[i32 131076, i32 0, i32 -3\\]"
+                         PASS_REGULAR_EXPRESSION "@\\.gpu\\.kinds = private constant \\[3 x i32\\] \\[i32 65544, i32 8, i32 -3\\].*@\\.gpu\\.kinds\\.[0-9]+ = private constant \\[3 x i32\\] \\[i32 131076, i32 0, i32 -3\\].*call void @__tslang_gpu_seed\\(i64 42\\)"
                          FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}|LLVM ERROR" TIMEOUT 120)
     set(gpu_random_environment "")
     if (TSLANG_GPU_LLD AND gpu_lld_result EQUAL 0)
