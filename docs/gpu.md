@@ -832,6 +832,22 @@ so the elements the kernel leaves keep their values. Inside
 `gpuBatch` the same holds for its first launch, which copies it in, unless the launch is given the array (or
 another view of its storage) twice: the batch keeps one copy of it, which the kernel would read too.
 
+The copies themselves cost less than the bytes alone suggest:
+
+- **The GPU's memory is kept for the next launch.** Allocating GPU memory, writing it for the first time and
+  freeing it cost more than the copy into it (on an RTX 5080, 1.2 ms for 16 MB where the copy alone is 0.6). So a
+  launch's memory is not freed when it is done, but kept, up to 512 MB, for the next launch that needs as much.
+  A `GpuArray`'s memory is its own and not kept this way, and an allocation the GPU has no room for gives the kept
+  memory back first. `TSLANG_GPU_CACHE=0` frees it at once, as before.
+- **Large copies go through page-locked memory** on NVIDIA. A copy between the GPU and an array of 4 MB
+  or more goes in pieces through two page-locked buffers, the CPU filling or emptying one while the GPU copies the
+  other. On the RTX 5080, a 16 MB copy back takes 1.1 ms instead of 1.5, and a 128 MB one runs at 17 GB/s instead
+  of 13 in either direction. The arrays themselves stay where the program has them: page-locking their own
+  memory would be twice as fast again, but locking it for each launch costs more than the copy, and the collector
+  owns it. `TSLANG_GPU_STAGE=0` turns this off. AMD's HIP copies faster on its own (on an RX 7900 XTX, a copy
+  back through page-locked buffers took 37 ms where HIP's own took 28), and Intel's integrated GPUs share the
+  CPU's memory: both copy as before.
+
 `TSLANG_GPU_PROFILE=1` prints where each launch's time goes. Adding two arrays of a million numbers on an RTX
 5080:
 
@@ -846,9 +862,9 @@ launches (the end of a `gpuBatch`, `gpuArray`, `gpuRead`, `gpuWrite`); `TSLANG_G
 ```
 tslang gpu: profile, in ms (MB copied)
   kernel                           launches      start                   in       kernel                  out
-  gpu_arrow_8935_9030                    10      0.070          5.276 (0.0)       71.468       19.311 (178.3)
-  gpu_arrow_8704_8791                     2    241.733          1.281 (0.0)       16.840         3.912 (35.7)
-  total                                        241.804          6.556 (0.0)       88.308       23.224 (213.9)
+  gpu_arrow_10215_10312                  10      0.056          0.779 (0.0)       73.696       12.235 (178.3)
+  gpu_arrow_9977_10066                    2    216.423          1.820 (0.0)       17.224         4.058 (35.7)
+  total                                        216.480          2.599 (0.0)       90.921       16.293 (213.9)
 ```
 
 `start` is finding the GPU and the kernel (the first launch also starts the driver and has it compile the
@@ -872,7 +888,7 @@ pixel on the CPU, and both give rtbench.ts's checksum to the pixel (38837369 at 
 |---|---|
 | tslang, the same code on the CPU (gc) | 256 ms |
 | tslang `rtbench_static.ts` / Rust `static_dispatch.rs`, whole process | 41 ms / 41 ms |
-| RTX 5080 | 1.9 ms (17 ms) |
+| RTX 5080 | 1.4 ms (16 ms) |
 | Intel integrated GPU ("Intel(R) Graphics") | 74 ms (1040 ms) |
 
 Integrated Intel GPUs run 64-bit floating point slowly or not in hardware at all, and `number`s are 64-bit: a
@@ -927,6 +943,38 @@ without it.
   `tslang/test/gpu/gpu_batch_objects.ts` steps 1000 bodies of two classes, half of them first, and changes the
   array between launches.
 - With `TSLANG_GPU_PROFILE=1`, the end of a batch prints what it copied back.
+- A launch's array that is new to the batch is copied in while the kernel launched before it still runs (on
+  NVIDIA, for arrays of 4 MB or more): 8 launches of a 4 ms kernel, each on 16 MB arrays of its own, take
+  43 ms on the RTX 5080 instead of 54.
+
+## Launches in a row
+
+Launches with nothing between them that reads or writes the program's memory are a `gpuBatch` without the
+asking: their arrays stay on the GPU from the first to the last, each copied in once and back once.
+
+```ts
+for (let step = 0; step < 100; step++) {
+    gpuLaunch(diffuse, a.length, a, b);
+    const t = a;
+    a = b;
+    b = t;
+}
+print(a[5]);   // the arrays came back before this
+```
+
+On the RTX 5080, with a million numbers, the loop copies 8 MB in and 16 MB back in all, not 100 times as much.
+The compiler sees which launches are in a row: a loop whose body and condition hold only launches and the work of
+local variables (counting, swapping arrays between variables, an array's `length`), or launches one after
+another. What ends a row before it:
+
+- reading or writing an element of an array (`a[0]`, `if (a[0] > eps)`, `while (err[0] > 0.01)`),
+- calling a function, printing, or making an object or array,
+- anything that could throw.
+
+The CPU then sees the arrays as the launches left them, as it does without the row. Unlike `gpuBatch`, each launch
+in a row still waits for its kernel, so a kernel's fault is reported by its name and stops the program before the
+next launch. `TSLANG_GPU_ROWS=0` copies at every launch, as before. With `TSLANG_GPU_PROFILE=1`, the end of a row
+prints what it copied back, as `launches in a row end`.
 
 ## Arrays that live on the GPU: `GpuArray`
 
@@ -1038,4 +1086,4 @@ errors (`tslang/test/gpu`). Running ones, which need a GPU: `tslang/test/gpu/gpu
 `gpu_saxpy_table.ts`, `gpu_add_ints.ts`, `gpu_math.ts`, `gpu_copy_back.ts`, `gpu_batch.ts`, `gpu_float.ts`,
 `gpu_atomics.ts`, `gpu_reduce.ts`, `gpu_batch_temporaries.ts`, `gpu_math_library.ts`, `gpu_shared.ts`, `gpu_grid.ts`, `gpu_call.ts`, `gpu_min_max.ts`, `gpu_array.ts`, `gpu_array_collect.ts`, `gpu_async.ts`, `gpu_barrier_guard.ts`, `gpu_blocks.ts`, `gpu_typed_arrays.ts`, `gpu_warp.ts`, `gpu_scan.ts`, `gpu_structs.ts`, `gpu_batch_views.ts`,
 `gpu_clamped_half.ts`, `gpu_classes.ts`, `gpu_print.ts`, `gpu_virtual.ts`,
-`gpu_batch_objects.ts`, `gpu_links.ts`, `gpu_small.ts`, `gpu_fields.ts`, `gpu_object_fields.ts`, `gpu_extremes.ts`, `gpu_random.ts`, `gpu_seed.ts`, `gpu_variables.ts`, `gpu_scan_sort.ts`, `gpu_reduce_repeatable.ts`, `gpu_arrows.ts`, `gpu_objects.ts`, `gpu_small_gaps.ts`, `gpu_callbacks.ts`, `gpu_write_only.ts`, `gpu_helper_arrays.ts`, and `tslang/benchmarks/raytrace/rtbench_gpu.ts`.
+`gpu_batch_objects.ts`, `gpu_links.ts`, `gpu_small.ts`, `gpu_fields.ts`, `gpu_object_fields.ts`, `gpu_extremes.ts`, `gpu_random.ts`, `gpu_seed.ts`, `gpu_variables.ts`, `gpu_scan_sort.ts`, `gpu_reduce_repeatable.ts`, `gpu_arrows.ts`, `gpu_objects.ts`, `gpu_small_gaps.ts`, `gpu_callbacks.ts`, `gpu_write_only.ts`, `gpu_helper_arrays.ts`, `gpu_rows.ts`, `gpu_copies.ts`, and `tslang/benchmarks/raytrace/rtbench_gpu.ts`.

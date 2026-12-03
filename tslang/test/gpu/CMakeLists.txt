@@ -341,6 +341,18 @@ if (gpu_any_backend)
     set_tests_properties(test-gpu-compile-write-only-not PROPERTIES
                          PASS_REGULAR_EXPRESSION "\\[i32 65544, i32 8\\].*\\[4 x i32\\] \\[i32 0, i32 0, i32 0, i32 8\\].*\\[3 x i32\\] \\[i32 0, i32 0, i32 8\\]"
                          FAIL_REGULAR_EXPRESSION "4194312|37748744|62914568|${gpu_fail_pattern}|LLVM ERROR" TIMEOUT 120)
+    # launches with nothing between them that reads or writes the program's memory keep their arrays on the GPU
+    # (a loop of them, and ones one after another); a read, write, call or print between them ends the row
+    add_test(NAME test-gpu-compile-rows
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/rows.ts" -o -)
+    set_tests_properties(test-gpu-compile-rows PROPERTIES
+                         PASS_REGULAR_EXPRESSION "define void @swapping.*call void @__tslang_gpu_launches_begin\\(ptr @GC_malloc_uncollectable, ptr @GC_free\\).*call void @__tslang_gpu_run.*call void @__tslang_gpu_launches_end\\(\\).*define void @inRow.*call void @__tslang_gpu_launches_begin.*call void @__tslang_gpu_run.*call void @__tslang_gpu_run.*call void @__tslang_gpu_run.*call void @__tslang_gpu_launches_end\\(\\).*define double @thenRead.*call void @__tslang_gpu_launches_begin.*call void @__tslang_gpu_run.*call void @__tslang_gpu_launches_end\\(\\)"
+                         FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}|LLVM ERROR" TIMEOUT 120)
+    add_test(NAME test-gpu-compile-rows-not
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/rows_not.ts" -o -)
+    set_tests_properties(test-gpu-compile-rows-not PROPERTIES PASS_REGULAR_EXPRESSION "call void @__tslang_gpu_run"
+                         FAIL_REGULAR_EXPRESSION "call void @__tslang_gpu_launches_begin|${gpu_fail_pattern}|LLVM ERROR"
+                         TIMEOUT 120)
     # a function a kernel calls makes an array of a constant length; one that makes a string is refused, saying why
     add_test(NAME test-gpu-compile-helper-array
              COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/helper_array.ts" -o -)
