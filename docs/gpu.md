@@ -711,6 +711,58 @@ gpuSort(values);          // ascending
 - `tslang/test/gpu/gpu_scan_sort.ts` checks scans and sorts of a million numbers, floats and ints against the
   CPU, lengths of 0, 1, 256 and 257, NaN, `-0` and infinities, and a sort inside `gpuBatch`.
 
+## Callbacks: `gpuMap`, `gpuFilter`, `gpuFold`, sorting by a compare
+
+These take a function: an arrow written in the call (it can use the program's variables, as an arrow kernel
+does) or the name of a function of the program's. The GPU calls it as its own function: it is compiled into the
+kernel, not called through a pointer.
+
+```ts
+const scaled = gpuMap(xs, (x) => x * scale);                 // a new array: f(x), or f(x, i) with the index
+const big = gpuFilter(xs, (x) => x > limit);                 // the elements kept, in their order
+const box = gpuFold((i: int): Box => ({ x0: xs[i], y0: ys[i], x1: xs[i], y1: ys[i] }), n,
+                    (p: Box, q: Box): Box => ({ x0: Math.min(p.x0, q.x0), ... }));
+gpuSort(xs, (x, y) => y - x);                                // descending
+gpuSort(keys, values);                                       // values move with their keys
+gpuSort(bodies, (p, q) => p.x - q.x);                        // objects by a field
+```
+
+- `gpuMap(a, f)` makes a new array of what `f` returns: anything a kernel can write to an array (a number, a
+  boolean, an object of numbers, ...).
+- `gpuFilter(a, p)` keeps the elements `p` returns `true` for, in their order. It marks those to keep, scans the
+  marks (as `gpuScan`) for their places and puts each at its place. `p` returns a `boolean`, or it is an error.
+- `gpuFold(kernel, n, combine, ...args)` folds what `kernel(i, ...args)` returns for each `i` from `0` to `n - 1`
+  with `combine(a, b)`, a value of any type `gpuMap` returns (a box, a pair, a sum). It keeps the order of the
+  indices: at most 65536 threads each fold a run of indices in order, then pairs side by side are combined, the
+  earlier one first. So `combine` need only be associative, not commutative: affine maps compose, and the
+  result is the same each run. The kernel is an arrow of the index (`(i: int) => ...`, using the variables it
+  needs) or a `@kernel` function given its arguments. Of no indices (`n` of 0) there is no value: a `TypeError`.
+- `gpuSort(a, compare)` sorts as `Array.prototype.sort(compare)` does (negative for `x` first): descending, or
+  objects by a field. `gpuSort(keys, values)` sorts the keys (numbers, floats or integers, in `gpuSort(a)`'s
+  order: NaNs last, `-0` before `0`) and puts each value where its key goes; `gpuSort(keys, values, compare)`
+  sorts keys of any type by `compare`. `values` has as many elements as `keys`, or it is a `RangeError`. These
+  sorts are stable: equal keys keep their order. The GPU sorts the order of the indices (a bitonic sort, ties by
+  the index); the CPU then puts the elements in that order.
+- All of these are supported under the default memory model (`-mm=gc`).
+
+A `@kernel` function can take a function as a parameter. Give `gpuLaunch`, `gpuReduce`, `gpuMin` or `gpuMax` an
+arrow or a function's name for it, and the call gets a kernel of its own with that function compiled in:
+
+```ts
+@kernel
+function apply(i: int, a: number[], out: number[], f: (x: number) => number) {
+    out[i] = f(a[i]);
+}
+
+gpuLaunch(apply, n, xs, out, (x) => x + k);
+gpuLaunch(apply, n, xs, out, square);
+```
+
+`tslang/test/gpu/gpu_callbacks.ts` checks all of these against the CPU on a million elements: maps with captured
+variables, the index, a function, booleans and objects; filters; folds of sums, bounding boxes, affine maps in
+order and none; sorts descending, of keys and values (stable, with NaN and `-0`), of objects by a field; and
+kernels given an arrow and a function.
+
 ## Which GPU
 
 The program carries its kernels compiled for several GPUs, and when it first launches one it uses the first
@@ -926,4 +978,4 @@ errors (`tslang/test/gpu`). Running ones, which need a GPU: `tslang/test/gpu/gpu
 `gpu_saxpy_table.ts`, `gpu_add_ints.ts`, `gpu_math.ts`, `gpu_copy_back.ts`, `gpu_batch.ts`, `gpu_float.ts`,
 `gpu_atomics.ts`, `gpu_reduce.ts`, `gpu_batch_temporaries.ts`, `gpu_math_library.ts`, `gpu_shared.ts`, `gpu_grid.ts`, `gpu_call.ts`, `gpu_min_max.ts`, `gpu_array.ts`, `gpu_array_collect.ts`, `gpu_async.ts`, `gpu_barrier_guard.ts`, `gpu_blocks.ts`, `gpu_typed_arrays.ts`, `gpu_warp.ts`, `gpu_scan.ts`, `gpu_structs.ts`, `gpu_batch_views.ts`,
 `gpu_clamped_half.ts`, `gpu_classes.ts`, `gpu_print.ts`, `gpu_virtual.ts`,
-`gpu_batch_objects.ts`, `gpu_links.ts`, `gpu_small.ts`, `gpu_fields.ts`, `gpu_object_fields.ts`, `gpu_extremes.ts`, `gpu_random.ts`, `gpu_seed.ts`, `gpu_variables.ts`, `gpu_scan_sort.ts`, `gpu_reduce_repeatable.ts`, `gpu_arrows.ts`, `gpu_objects.ts`, `gpu_small_gaps.ts`.
+`gpu_batch_objects.ts`, `gpu_links.ts`, `gpu_small.ts`, `gpu_fields.ts`, `gpu_object_fields.ts`, `gpu_extremes.ts`, `gpu_random.ts`, `gpu_seed.ts`, `gpu_variables.ts`, `gpu_scan_sort.ts`, `gpu_reduce_repeatable.ts`, `gpu_arrows.ts`, `gpu_objects.ts`, `gpu_small_gaps.ts`, `gpu_callbacks.ts`.

@@ -2556,7 +2556,8 @@ namespace mlirgen
         }
 
         NodeFactory nf(NodeFactoryFlags::None);
-        auto kernelName = ".gpu_arrow_" + std::to_string(arrow->pos) + "_" + std::to_string(arrow->_end);
+        auto kernelName = ".gpu_arrow_" + std::to_string(arrow->pos) + "_" + std::to_string(arrow->_end) +
+                          gpuArrowNameSuffix;
         GenContext kernelGenContext{};
         NodeArray<ParameterDeclaration> parameters;
         // a captured boolean goes to the GPU as an int (a kernel's parameters are numbers), the kernel's first
@@ -2591,6 +2592,23 @@ namespace mlirgen
             if (auto optionalType = dyn_cast<mlir_ts::OptionalType>(type);
                 optionalType && isa<mlir_ts::GpuArrayType>(optionalType.getElementType()))
                 type = optionalType.getElementType();
+            // a literal's type, or a union of literals of one type (`let m = n < 64 ? n : 64`): that type
+            type = mth.stripLiteralType(type);
+            if (auto unionType = dyn_cast<mlir_ts::UnionType>(type))
+            {
+                mlir::Type common;
+                for (auto member : unionType.getTypes())
+                {
+                    auto literalType = dyn_cast<mlir_ts::LiteralType>(member);
+                    auto memberType = literalType ? literalType.getElementType() : mlir::Type();
+                    common = !memberType || (common && common != memberType) ? mlir::Type() : memberType;
+                    if (!common)
+                        break;
+                }
+
+                if (common)
+                    type = common;
+            }
 
             if (isa<mlir_ts::FunctionType>(type) || isa<mlir_ts::HybridFunctionType>(type) ||
                 isa<mlir_ts::BoundFunctionType>(type))
@@ -2674,6 +2692,582 @@ namespace mlirgen
         launch->pos = callExpression->pos;
         launch->_end = callExpression->_end;
         return mlirGen(launch.as<CallExpression>(), genContext);
+    }
+
+    // A snippet of TypeScript made where a call is (gpuMap and the rest, mlirGenGpuCallbackBuiltin): its statements,
+    // in a scope of their own, at the call. `__x` is the snippet's own name (`.x`, as a helper's is); a variable
+    // initialized with `__holeK` gets the call's K-th hole instead (an expression of the program's: an array, a
+    // callback, which keeps its own place in the source); `__Name` as a type is `types`' Name. Its arrows' kernels
+    // add the call's place to their names (gpuArrowNameSuffix). Gives the value of `__result`, when it has one.
+    ValueOrLogicalResult MLIRGenImpl::mlirGenGpuSnippet(mlir::Location location, CallExpression callExpression,
+                                                        const std::string &source, ArrayRef<Expression> holes,
+                                                        ArrayRef<std::pair<std::string, mlir::Type>> types,
+                                                        const GenContext &genContext)
+    {
+        // without the default library there is no TypeError or RangeError: the message is thrown
+        auto text = source;
+        for (auto errorClass : {"TypeError", "RangeError"})
+        {
+            if (getClassInfoByFullName(errorClass))
+            {
+                continue;
+            }
+
+            auto newError = std::string("new ") + errorClass + "(";
+            for (auto at = text.find(newError); at != std::string::npos; at = text.find(newError, at))
+            {
+                text.replace(at, newError.size(), "(");
+            }
+        }
+
+        Parser parser;
+        auto module = parser.parseSourceFile(S("gpu_snippet.ts"), stows(text), ScriptTarget::Latest);
+        gpuSnippetSources.push_back(module);
+
+        auto failedHole = false;
+        ts::VisitorAST snippetNames([&](ts::Node node) {
+            if (node == SyntaxKind::Identifier)
+            {
+                // `__x` is escaped by the parser as `___x`
+                auto identifier = node.as<Identifier>();
+                if (identifier->escapedText.size() > 3 && identifier->escapedText.substr(0, 3) == S("___"))
+                {
+                    identifier->escapedText = S(".") + identifier->escapedText.substr(3);
+                }
+            }
+        });
+        snippetNames.visit(module);
+
+        ts::VisitorAST snippetHoles([&](ts::Node node) {
+            if (node != SyntaxKind::VariableDeclaration)
+            {
+                return;
+            }
+
+            auto declaration = node.as<VariableDeclaration>();
+            if (declaration->initializer != SyntaxKind::Identifier)
+            {
+                return;
+            }
+
+            auto name = MLIRHelper::getName(declaration->initializer.as<Identifier>());
+            if (StringRef(name).starts_with(".hole"))
+            {
+                auto index = std::stoul(name.substr(5));
+                if (index >= holes.size())
+                {
+                    failedHole = true;
+                    return;
+                }
+
+                declaration->initializer = holes[index];
+            }
+        });
+        snippetHoles.visit(module);
+        if (failedHole)
+        {
+            emitError(location, "gpu snippet: a hole the call does not have");
+            return mlir::failure();
+        }
+
+        GenContext snippetGenContext(genContext);
+        for (auto &[name, type] : types)
+        {
+            snippetGenContext.typeAliasMap.insert({"." + name, type});
+        }
+
+        MLIRLocationGuard snippetLocation(overwriteLoc);
+        overwriteLoc = location;
+        MLIRValueGuard<std::string> nameGuard(gpuArrowNameSuffix);
+        gpuArrowNameSuffix =
+            "_" + std::to_string(callExpression->pos) + "_" + std::to_string(callExpression->_end);
+
+        SymbolTableScopeT snippetScope(symbolTable);
+        for (auto statement : module->statements)
+        {
+            if (mlir::failed(mlirGen(statement, snippetGenContext)))
+            {
+                return mlir::failure();
+            }
+        }
+
+        if (!symbolTable.lookup(".result").first && !symbolTable.lookup(".result").second)
+        {
+            return mlir::success();
+        }
+
+        NodeFactory nf(NodeFactoryFlags::None);
+        return mlirGen(nf.createIdentifier(S(".result")).as<Expression>(), snippetGenContext);
+    }
+
+    // gpuMap(a, f), gpuFilter(a, p), gpuFold(kernel, n, combine, ...args), gpuSort(a, compare) and gpuSort(keys,
+    // values[, compare]) (docs/gpu.md): snippets (mlirGenGpuSnippet) of arrow kernels (mlirGenGpuArrowLaunch) that
+    // have the callbacks as their own constants, so that a kernel calls them as it calls its own functions.
+    ValueOrLogicalResult MLIRGenImpl::mlirGenGpuCallbackBuiltin(mlir::Location location, CallExpression callExpression,
+                                                                StringRef builtin, const GenContext &genContext)
+    {
+        NodeFactory nf(NodeFactoryFlags::None);
+        auto &arguments = callExpression->arguments;
+        if (compileOptions.tracksOwnership())
+        {
+            emitError(location) << builtin << " is supported under the default memory model (-mm=gc) only";
+            return mlir::failure();
+        }
+
+        auto isCallback = [&](Expression expression) {
+            return expression == SyntaxKind::ArrowFunction || expression == SyntaxKind::FunctionExpression ||
+                   expression == SyntaxKind::Identifier;
+        };
+
+        // the parameters a callback takes: an arrow's, or a function's (by its type)
+        auto parameterCount = [&](Expression callback) -> int {
+            if (callback == SyntaxKind::ArrowFunction || callback == SyntaxKind::FunctionExpression)
+            {
+                return (int)callback.as<FunctionLikeDeclarationBase>()->parameters.size();
+            }
+
+            auto type = evaluate(callback, genContext);
+            if (auto functionType = dyn_cast_or_null<mlir_ts::FunctionType>(type))
+            {
+                return (int)functionType.getInputs().size();
+            }
+
+            return -1;
+        };
+
+        // an array of the program's: the type of its elements
+        auto elementTypeOf = [&](Expression array) -> mlir::Type {
+            auto type = evaluate(array, genContext);
+            if (auto arrayType = dyn_cast_or_null<mlir_ts::ArrayType>(type))
+            {
+                return arrayType.getElementType();
+            }
+
+            if (auto constArrayType = dyn_cast_or_null<mlir_ts::ConstArrayType>(type))
+            {
+                return mth.wideStorageType(mth.stripLiteralType(constArrayType.getElementType()));
+            }
+
+            return mlir::Type();
+        };
+
+        auto call = [&](Expression callee, NodeArray<Expression> callArguments) {
+            return nf.createCallExpression(callee, undefined, callArguments).as<Expression>();
+        };
+
+        if (builtin == "gpuMap" || builtin == "gpuFilter")
+        {
+            auto usage = builtin == "gpuMap" ? "gpuMap(a, f) takes an array and the function to make each element of "
+                                               "the new one from, f(x) or f(x, i)"
+                                             : "gpuFilter(a, p) takes an array and the function that says which "
+                                               "elements to keep, p(x) or p(x, i)";
+            if (arguments.size() != 2 || !isCallback(arguments[1]))
+            {
+                emitError(location, usage);
+                return mlir::failure();
+            }
+
+            auto elementType = elementTypeOf(arguments[0]);
+            auto count = parameterCount(arguments[1]);
+            if (!elementType || count < 1 || count > 2)
+            {
+                emitError(location, usage);
+                return mlir::failure();
+            }
+
+            // f(a[0]) (and 0): what the new array holds
+            NodeArray<Expression> probeArguments;
+            probeArguments.push_back(nf.createElementAccessExpression(arguments[0], nf.createNumericLiteral(S("0"))));
+            if (count == 2)
+            {
+                probeArguments.push_back(nf.createNumericLiteral(S("0")));
+            }
+
+            auto resultType = evaluate(call(nf.createParenthesizedExpression(arguments[1]), probeArguments), genContext);
+            if (!resultType)
+            {
+                emitError(location, usage);
+                return mlir::failure();
+            }
+
+            resultType = mth.wideStorageType(mth.stripLiteralType(resultType));
+            auto args = count == 2 ? std::string("__src[__i], __i") : std::string("__src[__i]");
+            if (builtin == "gpuMap")
+            {
+                auto source = R"(
+const __src = __hole0;
+const __n: int = __src.length;
+const __result: __R[] = [];
+__result.length = __n;
+if (__n > 0) {
+    gpuLaunch((__i: int) => {
+        const __f = __hole1;
+        __result[__i] = __f(ARGS);
+    }, __n);
+}
+)";
+                auto text = std::string(source);
+                text.replace(text.find("ARGS"), 4, args);
+                return mlirGenGpuSnippet(location, callExpression, text, {arguments[0], arguments[1]},
+                                         {{"R", resultType}}, genContext);
+            }
+
+            if (!isa<mlir_ts::BooleanType>(resultType))
+            {
+                emitError(location) << "gpuFilter's function says which elements to keep: it returns a boolean, not '"
+                                    << to_print(resultType) << "'";
+                return mlir::failure();
+            }
+
+            // which to keep (1), their places (a scan of those), and each kept one at its place
+            auto source = R"(
+const __src = __hole0;
+const __n: int = __src.length;
+const __keep: int[] = [];
+__keep.length = __n;
+const __result: __T[] = [];
+__result.length = __n;
+if (__n > 0) {
+    gpuBatch(() => {
+        gpuLaunch((__i: int) => {
+            const __p = __hole1;
+            __keep[__i] = __p(ARGS) ? 1 : 0;
+        }, __n);
+        gpuScan(__keep);
+        gpuLaunch((__i: int) => {
+            const __before: int = __i > 0 ? __keep[__i - 1] : 0;
+            if (__keep[__i] != __before) __result[__before] = __src[__i];
+        }, __n);
+    });
+    __result.length = __keep[__n - 1];
+} else {
+    __result.length = 0;
+}
+)";
+            auto text = std::string(source);
+            text.replace(text.find("ARGS"), 4, args);
+            return mlirGenGpuSnippet(location, callExpression, text, {arguments[0], arguments[1]},
+                                     {{"T", elementType}}, genContext);
+        }
+
+        if (builtin == "gpuFold")
+        {
+            auto usage = "gpuFold(kernel, n, combine, ...args) takes a kernel that returns a value for each index, "
+                         "their count, and the function that combines two of them, combine(a, b)";
+            if (arguments.size() < 3 || !isCallback(arguments[0]) || !isCallback(arguments[2]) ||
+                parameterCount(arguments[2]) != 2)
+            {
+                emitError(location, usage);
+                return mlir::failure();
+            }
+
+            // the kernel as a function of the index: an arrow's own, or a @kernel function's with the arguments,
+            // which are the program's (each a variable of the snippet's, made on the CPU)
+            NodeArray<Statement> argumentStatements;
+            std::vector<Expression> holes{arguments[1], undefined, arguments[2]};
+            std::string argumentsSource;
+            Expression kernel = arguments[0];
+            if (arguments[0] == SyntaxKind::Identifier)
+            {
+                NodeArray<Expression> kernelArguments;
+                auto index = nf.createIdentifier(S(".j"));
+                kernelArguments.push_back(index);
+                for (size_t argument = 3; argument < arguments.size(); argument++)
+                {
+                    auto name = ".arg" + std::to_string(argument - 3);
+                    argumentsSource += "const __arg" + std::to_string(argument - 3) + " = __hole" +
+                                       std::to_string(holes.size()) + ";\n";
+                    holes.push_back(arguments[argument]);
+                    kernelArguments.push_back(nf.createIdentifier(stows(name)));
+                }
+
+                NodeArray<ParameterDeclaration> parameters;
+                parameters.push_back(nf.createParameterDeclaration(undefined, undefined, index, undefined,
+                                                                   nf.createTypeReferenceNode(nf.createIdentifier(S("int")))));
+                kernel = nf.createArrowFunction(undefined, undefined, parameters, undefined,
+                                                nf.createToken(SyntaxKind::EqualsGreaterThanToken),
+                                                call(arguments[0], kernelArguments));
+            }
+            else if (arguments.size() > 3)
+            {
+                emitError(location, "gpuFold's arrow kernel takes no arguments: it uses the variables it needs");
+                return mlir::failure();
+            }
+
+            holes[1] = kernel;
+            NodeArray<Expression> probeArguments;
+            probeArguments.push_back(nf.createNumericLiteral(S("0")));
+            auto resultType = evaluate(call(nf.createParenthesizedExpression(kernel), probeArguments), genContext);
+            if (!resultType)
+            {
+                emitError(location, usage);
+                return mlir::failure();
+            }
+
+            resultType = mth.wideStorageType(mth.stripLiteralType(resultType));
+            if (!gpuElementSize(resultType))
+            {
+                emitError(location) << "gpuFold's kernel returns a number, an integer, a float, a boolean, or a tuple "
+                                       "or object type of those, not '"
+                                    << to_print(resultType) << "'";
+                return mlir::failure();
+            }
+
+            // each of at most 65536 threads folds a run of indices in order, then pairs side by side are combined,
+            // a launch for each level, the earlier one of each pair first: the order of the indices is kept, and
+            // the pairs are the same each run
+            auto source = std::string(R"(
+const __n: int = __hole0;
+ARGUMENTS
+if (__n <= 0) throw new TypeError("gpuFold of no indices has no value: n is 0");
+const __most: int = 65536;
+const __runs: int = __n < __most ? __n : __most;
+const __run: int = Math.ceil(__n / __runs);
+const __threads: int = Math.ceil(__n / __run);
+let __from: __R[] = [];
+__from.length = __threads;
+let __to: __R[] = [];
+__to.length = (__threads + 1) >> 1;
+let __len: int = __threads;
+let __phase: int = 0;
+gpuBatch(() => {
+    while (true) {
+        const __count: int = __phase == 0 ? __threads : (__len + 1) >> 1;
+        const __pairs: int = __len;
+        const __first = __phase == 0;
+        const __in = __from;
+        const __out = __to;
+        gpuLaunch((__t: int) => {
+            const __k = __hole1;
+            const __c = __hole2;
+            if (__first) {
+                const __start: int = __t * __run;
+                const __end: int = __start + __run < __n ? __start + __run : __n;
+                let __acc = __k(__start);
+                for (let __j: int = __start + 1; __j < __end; __j++) __acc = __c(__acc, __k(__j));
+                __in[__t] = __acc;
+            } else {
+                __out[__t] = 2 * __t + 1 < __pairs ? __c(__in[2 * __t], __in[2 * __t + 1]) : __in[2 * __t];
+            }
+        }, __count);
+        if (__phase == 0) {
+            __phase = 1;
+        } else {
+            __from = __out;
+            __to = __in;
+            __len = __count;
+        }
+        if (__len <= 1) break;
+    }
+});
+const __result = __from[0];
+)");
+            source.replace(source.find("ARGUMENTS"), 9, argumentsSource);
+            return mlirGenGpuSnippet(location, callExpression, source, holes, {{"R", resultType}}, genContext);
+        }
+
+        // gpuSort(a, compare), gpuSort(keys, values), gpuSort(keys, values, compare): the order of the indices is
+        // sorted on the GPU (a bitonic network of all-ascending steps: a pair past the end is not compared, as if
+        // it held what sorts last), the ties by their index, so the sort is stable; the CPU then puts the elements
+        // in that order
+        auto usage = "gpuSort(a, compare) takes an array and compare(x, y), negative for x first (as Array's sort); "
+                     "gpuSort(keys, values) sorts keys and moves values with them";
+        auto withValues = arguments.size() >= 2 && !(arguments[1] == SyntaxKind::ArrowFunction ||
+                                                     arguments[1] == SyntaxKind::FunctionExpression);
+        auto compareAt = withValues ? 2 : 1;
+        if (arguments.size() < 2 || arguments.size() > 3 || (!withValues && arguments.size() != 2) ||
+            ((int)arguments.size() > compareAt && parameterCount(arguments[compareAt]) != 2))
+        {
+            emitError(location, usage);
+            return mlir::failure();
+        }
+
+        auto elementType = elementTypeOf(arguments[0]);
+        if (!elementType)
+        {
+            emitError(location, usage);
+            return mlir::failure();
+        }
+
+        std::vector<Expression> holes{arguments[0]};
+        std::string compareSource;
+        if ((int)arguments.size() > compareAt)
+        {
+            holes.push_back(arguments[compareAt]);
+            compareSource = "const __compare = __hole1;\n            const __c: number = __compare(__y, __x);\n"
+                            "            const __swap = __c < 0 || (__c == 0 && __iy < __ix);";
+        }
+        else
+        {
+            // keys' own order, as gpuSort(a)'s: NaN last, -0 before 0
+            holes.push_back(arguments[0]);
+            auto isFloat = isa<mlir_ts::NumberType>(elementType) || isa<mlir::FloatType>(elementType);
+            if (!isFloat && !isa<mlir::IntegerType>(elementType))
+            {
+                emitError(location) << "gpuSort(keys, values) sorts keys of numbers, floats or integers by their "
+                                       "order, not '"
+                                    << to_print(elementType) << "': give it compare(x, y) too";
+                return mlir::failure();
+            }
+
+            compareSource = isFloat ? "const __before = __x != __x ? false : __y != __y ? true : __x < __y ? true : "
+                                      "__x == 0 && __y == 0 ? 1 / __x < 0 && 1 / __y > 0 : false;\n"
+                                      "            const __after = __y != __y ? false : __x != __x ? true : __y < __x "
+                                      "? true : __x == 0 && __y == 0 ? 1 / __y < 0 && 1 / __x > 0 : false;\n"
+                                      "            const __swap = __after || (!__before && __iy < __ix);"
+                                    : "const __swap = __y < __x || (__y == __x && __iy < __ix);";
+        }
+
+        std::string valuesSource;
+        if (withValues)
+        {
+            holes.push_back(arguments[1]);
+            valuesSource = R"(
+const __values = __hole2;
+if (__values.length != __n) throw new RangeError("gpuSort(keys, values): values has not as many elements as keys");
+)";
+        }
+
+        auto source = std::string(R"(
+const __a = __hole0;
+const __n: int = __a.length;
+VALUES
+if (__n > 1) {
+    const __order: int[] = [];
+    __order.length = __n;
+    for (let __i: int = 0; __i < __n; __i++) __order[__i] = __i;
+    let __size: int = 1;
+    let __levels: int = 0;
+    while (__size < __n) {
+        __size = __size * 2;
+        __levels++;
+    }
+    gpuBatch(() => {
+        for (let __k: int = 2; __k <= __size; __k = __k * 2) {
+            for (let __j: int = __k >> 1; __j > 0; __j = __j >> 1) {
+                const __flip = __j == __k >> 1;
+                const __width: int = __j;
+                const __block: int = __k;
+                gpuLaunch((__t: int) => {
+                    const __low: int = __t % __width;
+                    const __start: int = (__t - __low) * 2;
+                    const __at: int = __start + __low;
+                    const __with: int = __flip ? __start + __block - 1 - __low : __at + __width;
+                    if (__with < __n) {
+                        const __ix: int = __order[__at];
+                        const __iy: int = __order[__with];
+                        const __x = __a[__ix];
+                        const __y = __a[__iy];
+                        COMPARE
+                        if (__swap) {
+                            __order[__at] = __iy;
+                            __order[__with] = __ix;
+                        }
+                    }
+                }, __size >> 1);
+            }
+        }
+    });
+    PERMUTE
+}
+)");
+        std::string permute = "const __copy: __T[] = [];\n    __copy.length = __n;\n"
+                              "    for (let __i: int = 0; __i < __n; __i++) __copy[__i] = __a[__i];\n"
+                              "    for (let __i: int = 0; __i < __n; __i++) __a[__i] = __copy[__order[__i]];";
+        std::vector<std::pair<std::string, mlir::Type>> types{{"T", elementType}};
+        if (withValues)
+        {
+            auto valuesType = elementTypeOf(arguments[1]);
+            if (!valuesType)
+            {
+                emitError(location, usage);
+                return mlir::failure();
+            }
+
+            types.push_back({"V", valuesType});
+            permute += "\n    const __valuesCopy: __V[] = [];\n    __valuesCopy.length = __n;\n"
+                       "    for (let __i: int = 0; __i < __n; __i++) __valuesCopy[__i] = __values[__i];\n"
+                       "    for (let __i: int = 0; __i < __n; __i++) __values[__i] = __valuesCopy[__order[__i]];";
+        }
+
+        source.replace(source.find("VALUES"), 6, valuesSource);
+        source.replace(source.find("COMPARE"), 7, compareSource);
+        source.replace(source.find("PERMUTE"), 7, permute);
+        return mlirGenGpuSnippet(location, callExpression, source, holes, types, genContext);
+    }
+
+    // A @kernel function given a callback for a parameter of a function type (`gpuLaunch(apply, n, a, (x) => x * 2)`
+    // for `apply(i: int, a: number[], f: (x: number) => number)`): a kernel of its own for the call, an arrow
+    // (mlirGenGpuArrowLaunch) whose parameters are the kernel's but those, which are its constants, the callbacks
+    // given: the GPU calls them as its own functions
+    ValueOrLogicalResult MLIRGenImpl::mlirGenGpuKernelWithCallbacks(mlir::Location location,
+                                                                    CallExpression callExpression,
+                                                                    FunctionDeclaration kernel,
+                                                                    const GenContext &genContext)
+    {
+        NodeFactory nf(NodeFactoryFlags::None);
+        auto &arguments = callExpression->arguments;
+        size_t indexCount = 1;
+        if (arguments.size() >= 2 && arguments[1] == SyntaxKind::ArrayLiteralExpression)
+        {
+            indexCount = arguments[1].as<ArrayLiteralExpression>()->elements.size();
+        }
+
+        NodeArray<ParameterDeclaration> parameters;
+        NodeArray<Statement> statements;
+        NodeArray<Expression> launchArguments;
+        launchArguments.push_back(undefined);
+        launchArguments.push_back(arguments[1]);
+        for (auto [index, parameter] : llvm::enumerate(kernel->parameters))
+        {
+            if (index < indexCount)
+            {
+                parameters.push_back(parameter);
+                continue;
+            }
+
+            auto argumentIndex = index - indexCount + 2;
+            if (argumentIndex >= arguments.size())
+            {
+                break;
+            }
+
+            if (parameter->type == SyntaxKind::FunctionType)
+            {
+                NodeArray<VariableDeclaration> declarations;
+                // (no type written: one makes the callback a value of that type, a closure, which the GPU would call
+                // through a pointer; as it is, it is the kernel's own function)
+                declarations.push_back(nf.createVariableDeclaration(parameter->name, undefined, undefined,
+                                                                    arguments[argumentIndex]));
+                statements.push_back(nf.createVariableStatement(
+                    undefined, nf.createVariableDeclarationList(declarations, NodeFlags::Const)));
+                continue;
+            }
+
+            parameters.push_back(parameter);
+            launchArguments.push_back(arguments[argumentIndex]);
+        }
+
+        for (auto statement : kernel->body.as<ts::Block>()->statements)
+        {
+            statements.push_back(statement);
+        }
+
+        auto arrow = nf.createArrowFunction(undefined, undefined, parameters, kernel->type,
+                                            nf.createToken(SyntaxKind::EqualsGreaterThanToken),
+                                            nf.createBlock(statements, true));
+        arrow->pos = callExpression->pos;
+        arrow->_end = callExpression->_end;
+        launchArguments[0] = arrow;
+        auto launch = nf.createCallExpression(callExpression->expression, undefined, launchArguments);
+        launch->pos = callExpression->pos;
+        launch->_end = callExpression->_end;
+
+        // the kernel's own functions (an arrow in it) are named for the call too: they are made again here
+        MLIRValueGuard<std::string> copyGuard(MLIRHelper::anonymousNameCopy);
+        MLIRHelper::anonymousNameCopy +=
+            ".gpu_with_" + std::to_string(callExpression->pos) + "_" + std::to_string(callExpression->_end);
+        return mlirGenGpuArrowLaunch(location, launch.as<CallExpression>(), genContext);
     }
 
     // `gpuLaunch(kernel, n, ...args)` (GPU prototype): runs `kernel(i, ...args)` for i in [0, n) on the GPU. The

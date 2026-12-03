@@ -2830,6 +2830,32 @@ namespace mlirgen
 
         auto callExpr = callExpression->expression.as<Expression>();
 
+        // gpuMap, gpuFilter, gpuFold, and gpuSort with a compare or values: snippets of arrow kernels that have the
+        // callbacks as their own (mlirGenGpuCallbackBuiltin)
+        if (callExpr == SyntaxKind::Identifier)
+        {
+            auto calleeName = MLIRHelper::getName(callExpr.as<Identifier>());
+            if (calleeName == "gpuMap" || calleeName == "gpuFilter" || calleeName == "gpuFold" ||
+                (calleeName == "gpuSort" && callExpression->arguments.size() >= 2))
+            {
+                return mlirGenGpuCallbackBuiltin(location, callExpression, calleeName, genContext);
+            }
+
+            // a @kernel function given a callback for a parameter of a function type: a kernel of its own for the
+            // call (mlirGenGpuKernelWithCallbacks)
+            if (llvm::is_contained({"gpuLaunch", "gpuReduce", "gpuMin", "gpuMax"}, calleeName) &&
+                callExpression->arguments.size() >= 3 && callExpression->arguments[0] == SyntaxKind::Identifier)
+            {
+                auto found = gpuKernelFunctions.find(MLIRHelper::getName(callExpression->arguments[0].as<Identifier>()));
+                if (found != gpuKernelFunctions.end() && found->second->body &&
+                    llvm::any_of(found->second->parameters,
+                                 [](ParameterDeclaration parameter) { return parameter->type == SyntaxKind::FunctionType; }))
+                {
+                    return mlirGenGpuKernelWithCallbacks(location, callExpression, found->second, genContext);
+                }
+            }
+        }
+
         // `gpuLaunch((i: int) => { ... }, n)` (gpuReduce, gpuMin, gpuMax too): the arrow is a kernel of its own, its
         // captured variables passed to it (mlirGenGpuArrowLaunch)
         if (callExpr == SyntaxKind::Identifier && callExpression->arguments.size() >= 1 &&
