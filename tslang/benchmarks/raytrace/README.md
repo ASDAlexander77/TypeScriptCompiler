@@ -41,7 +41,8 @@ TSLANG=<path to tslang> bash tslang/benchmarks/raytrace/bench.sh
 `rtbench_gpu.ts` renders the same scene with a thread per pixel (docs/gpu.md, "A ray tracer on the GPU"):
 classes with overridden methods for the things and surfaces, `Vec3` objects made in the kernel, an arrow kernel,
 the reflections a loop. It runs the same pixel function on the CPU, times both, and checks that every pixel
-agrees; both give the checksum 38837369. Build it with the default library (it uses `Math`):
+agrees; both give the checksum 38837369. It writes the GPU's picture to `rtbench_gpu.ppm` in the folder it runs
+in. Build it with the default library (it uses `Math` and `fs`):
 `tslang --emit=exe --opt --opt_level=3 rtbench_gpu.ts -o rtbench_gpu.exe`.
 
 Windows 11, RTX 5080 and an integrated Intel GPU; the GPU times are the best of 5 launches (with copies), the

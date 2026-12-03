@@ -1570,14 +1570,89 @@ uint64_t indexScale(llvm::Value *value, llvm::Argument *index)
     }
 }
 
-// Whether a kernel writes the element of its own index (`a[i] = ...`, i the kernel's first parameter) of the array
-// its parameter `header` points at on every way through it, and reads none of its elements: the size of the
-// elements it writes so (all its stores into the array being those), or 0. A launch of at least as many threads
-// as the array has elements then writes every one of them, and the array need not be copied to the GPU first.
-uint64_t writesEveryElement(llvm::Argument *header)
+// a value with its sign or zero extensions taken off
+static llvm::Value *withoutExtension(llvm::Value *value)
+{
+    while (llvm::isa<llvm::SExtInst, llvm::ZExtInst>(value))
+    {
+        value = llvm::cast<llvm::Instruction>(value)->getOperand(0);
+    }
+
+    return value;
+}
+
+// `value` as a grid's element index times a number of bytes (`(y * w + x) * 8`, x and y the kernel's first two
+// parameters, w an integer one of the others): that number, and w; or 0
+uint64_t gridIndexScale(llvm::Value *value, llvm::Function *kernel, llvm::Argument *&width)
+{
+    uint64_t scale = 1;
+    while (true)
+    {
+        value = withoutExtension(value);
+        auto instruction = llvm::dyn_cast<llvm::BinaryOperator>(value);
+        auto constant = instruction ? llvm::dyn_cast<llvm::ConstantInt>(instruction->getOperand(1)) : nullptr;
+        if (!constant || constant->getZExtValue() > 0xffff)
+        {
+            break;
+        }
+
+        if (instruction->getOpcode() == llvm::Instruction::Mul)
+        {
+            scale *= constant->getZExtValue();
+        }
+        else if (instruction->getOpcode() == llvm::Instruction::Shl)
+        {
+            scale <<= constant->getZExtValue();
+        }
+        else
+        {
+            break;
+        }
+
+        value = instruction->getOperand(0);
+    }
+
+    auto add = llvm::dyn_cast<llvm::BinaryOperator>(value);
+    if (!add || add->getOpcode() != llvm::Instruction::Add)
+    {
+        return 0;
+    }
+
+    auto x = kernel->getArg(0);
+    auto y = kernel->getArg(1);
+    for (unsigned side = 0; side < 2; side++)
+    {
+        auto product = llvm::dyn_cast<llvm::BinaryOperator>(withoutExtension(add->getOperand(1 - side)));
+        if (withoutExtension(add->getOperand(side)) != x || !product || product->getOpcode() != llvm::Instruction::Mul)
+        {
+            continue;
+        }
+
+        for (unsigned factor = 0; factor < 2; factor++)
+        {
+            auto w = llvm::dyn_cast<llvm::Argument>(withoutExtension(product->getOperand(1 - factor)));
+            if (withoutExtension(product->getOperand(factor)) == y && w && w->getArgNo() > 1 &&
+                w->getType()->isIntegerTy())
+            {
+                width = w;
+                return scale;
+            }
+        }
+    }
+
+    return 0;
+}
+
+// Whether a kernel writes the element of its own index (`a[i] = ...`, i the kernel's first parameter; on a grid of
+// two dimensions `a[y * w + x] = ...`, `width` then w) of the array its parameter `header` points at on every way
+// through it, and reads none of its elements: the size of the elements it writes so (all its stores into the array
+// being those), or 0. A launch of at least as many threads as the array has elements then writes every one of them
+// (on a grid, one whose width is w), and the array need not be copied to the GPU first.
+uint64_t writesEveryElement(llvm::Argument *header, bool grid, llvm::Argument *&width)
 {
     auto kernel = header->getParent();
     auto index = kernel->getArg(0);
+    width = nullptr;
     auto &layout = kernel->getParent()->getDataLayout();
     enum Level
     {
@@ -1654,8 +1729,16 @@ uint64_t writesEveryElement(llvm::Argument *header)
                     return 0;
                 }
 
-                auto scale = indexScale(gep->getOperand(1), index) *
+                llvm::Argument *gepWidth = nullptr;
+                auto scale = (grid ? gridIndexScale(gep->getOperand(1), kernel, gepWidth)
+                                   : indexScale(gep->getOperand(1), index)) *
                              layout.getTypeAllocSize(gep->getSourceElementType()).getFixedValue();
+                if (grid && (scale == 0 || (width && gepWidth != width)))
+                {
+                    return 0;
+                }
+
+                width = gepWidth;
                 if (scale == 0 || (written && scale != written))
                 {
                     return 0;
@@ -1738,8 +1821,10 @@ struct ArrayUse
 {
     // the kernel never writes its elements: they need not come back from the GPU
     bool readOnly = false;
-    // writesEveryElement's
+    // writesEveryElement's, as a kernel of one index and as one of a grid of two (with the width parameter's number)
     uint64_t writesEvery = 0;
+    uint64_t gridWritesEvery = 0;
+    unsigned gridWidth = 0;
 };
 
 // per kernel, per argument after the index: what the kernel does with that array's elements
@@ -1774,7 +1859,17 @@ std::map<std::string, std::vector<ArrayUse>> findArrayUses(const llvm::Module &p
             if (arg.getType()->isPointerTy())
             {
                 use.readOnly = !mayWriteElements(&arg);
-                use.writesEvery = use.readOnly ? 0 : writesEveryElement(&arg);
+                llvm::Argument *width = nullptr;
+                use.writesEvery = use.readOnly ? 0 : writesEveryElement(&arg, false, width);
+                if (!use.readOnly && kernel->arg_size() > 2 && kernel->getArg(1)->getType()->isIntegerTy())
+                {
+                    use.gridWritesEvery = writesEveryElement(&arg, true, width);
+                    use.gridWidth = use.gridWritesEvery && width ? width->getArgNo() : 0;
+                    if (!use.gridWidth)
+                    {
+                        use.gridWritesEvery = 0;
+                    }
+                }
             }
 
             arrays.push_back(use);
@@ -2981,6 +3076,219 @@ void devirtualizeCalls(llvm::Module &device, llvm::Module &host, const std::set<
     }
 }
 
+// the module's llvm.lifetime.start/end calls, gone
+static void eraseLifetimeMarkers(llvm::Module &module)
+{
+    for (auto &function : module)
+    {
+        for (auto &instruction : llvm::make_early_inc_range(llvm::instructions(function)))
+        {
+            if (auto intrinsic = llvm::dyn_cast<llvm::IntrinsicInst>(&instruction);
+                intrinsic && intrinsic->isLifetimeStartOrEnd())
+            {
+                intrinsic->eraseFromParent();
+            }
+        }
+    }
+}
+
+// a function's name as the program wrote it: no type arguments, no compiler prefix
+static std::string sourceName(llvm::StringRef name)
+{
+    auto text = name.str();
+    if (auto angle = text.find('<'); angle != std::string::npos)
+    {
+        text.resize(angle);
+    }
+
+    while (!text.empty() && (text.front() == '.' || text.front() == '_'))
+    {
+        text.erase(text.begin());
+    }
+
+    if (auto underscore = text.find_last_of('_');
+        underscore != std::string::npos && underscore + 1 < text.size() &&
+        text.find_first_not_of("0123456789", underscore + 1) == std::string::npos)
+    {
+        text.resize(underscore); // a compiler-made name's number (`any_keys_1774...`)
+    }
+
+    return text;
+}
+
+// why a call the GPU does not have is there, from the names on the way to it: a check that throws (an index of `any`,
+// a length out of range), a key looked up at run time, something made on the CPU's heap
+static std::string unsupportedReason(llvm::ArrayRef<llvm::Function *> path, llvm::Function &callee)
+{
+    auto has = [&](llvm::StringRef part) {
+        if (callee.getName().contains(part))
+        {
+            return true;
+        }
+
+        for (auto function : path)
+        {
+            if (function->getName().contains(part))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    };
+
+    // an exception's class brings its table of keys along, so these come first
+    if (has("RangeError"))
+    {
+        return "it can throw a RangeError (an array's length checked when it runs, `new Array<number>(n)`), and the GPU "
+               "throws nothing: make an array of a constant length (`new Array<number>(16)`)";
+    }
+
+    if (has("TypeError"))
+    {
+        return "it can throw a TypeError (a value whose type is checked when it runs: an index that is a `number`, "
+               "not an `int`, or one of `any`), and the GPU throws nothing: convert an index with `const k: int = ...` "
+               "first, and give the kernel's code typed values";
+    }
+
+    if (has("Error") || has("throw") || has("Throw"))
+    {
+        return "it can throw an exception, and the GPU throws nothing";
+    }
+
+    if (has("any_keys") || has("dictionary") || has("Dictionary"))
+    {
+        return "it looks up a key when it runs (a field of `any` or of a dictionary): give the kernel's code typed "
+               "values";
+    }
+
+    if (has("GC_malloc") || has("malloc") || has("ts_alloc") || has("concat") || has("String"))
+    {
+        return "it makes something on the CPU's heap (a string, an array of a length known only when it runs): a "
+               "kernel makes arrays of a constant length and objects it keeps to itself";
+    }
+
+    return "";
+}
+
+// the error for a call the GPU does not have: which kernel reaches it, the way there, and why it is likely there
+static std::string describeUnsupportedCall(llvm::Module &device, llvm::Function &callee,
+                                           const std::set<std::string> &kernelNames)
+{
+    std::string from;
+    for (auto user : callee.users())
+    {
+        if (auto inst = llvm::dyn_cast<llvm::Instruction>(user))
+        {
+            from = inst->getFunction()->getName().str();
+            break;
+        }
+    }
+
+    // the functions that use a value: through constants and globals too (a class's table of functions)
+    auto usersOf = [](llvm::Value *value) {
+        std::vector<llvm::Function *> functions;
+        std::set<llvm::Value *> seen;
+        std::vector<llvm::Value *> work{value};
+        while (!work.empty())
+        {
+            auto current = work.back();
+            work.pop_back();
+            for (auto user : current->users())
+            {
+                if (!seen.insert(user).second)
+                {
+                    continue;
+                }
+
+                if (auto inst = llvm::dyn_cast<llvm::Instruction>(user))
+                {
+                    functions.push_back(inst->getFunction());
+                }
+                else if (llvm::isa<llvm::Constant>(user))
+                {
+                    work.push_back(user); // a constant expression, a table, a global holding it
+                }
+            }
+        }
+
+        return functions;
+    };
+
+    // the shortest way back from it to a kernel
+    std::vector<llvm::Function *> path;
+    std::map<llvm::Function *, llvm::Function *> towardCallee;
+    std::vector<llvm::Function *> queue;
+    for (auto function : usersOf(&callee))
+    {
+        if (!towardCallee.count(function))
+        {
+            towardCallee[function] = nullptr;
+            queue.push_back(function);
+        }
+    }
+
+    for (size_t next = 0; next < queue.size(); next++)
+    {
+        auto function = queue[next];
+        if (kernelNames.count(function->getName().str()))
+        {
+            for (auto step = function; step; step = towardCallee[step])
+            {
+                path.push_back(step);
+            }
+
+            from = path.back()->getName().str();
+            break;
+        }
+
+        for (auto caller : usersOf(function))
+        {
+            if (!towardCallee.count(caller))
+            {
+                towardCallee[caller] = function;
+                queue.push_back(caller);
+            }
+        }
+    }
+
+    std::string message = "a kernel calls '" + callee.getName().str() + "' (from '" + from +
+                          "'), which does not run on the GPU";
+    if (path.size() > 1)
+    {
+        message += "; the way there:";
+        std::string last;
+        for (auto function : path)
+        {
+            // the compiler's own functions show as what they are for
+            auto raw = function->getName();
+            auto name = raw.contains("RangeError")  ? std::string("(throw RangeError)")
+                        : raw.contains("TypeError") ? std::string("(throw TypeError)")
+                        : raw.starts_with(".") || raw.starts_with("eh.") || raw.contains("@@")
+                            ? std::string()
+                            : sourceName(raw);
+            if (name.empty())
+            {
+                continue;
+            }
+
+            if (name != last)
+            {
+                message += (last.empty() ? " " : " -> ") + name;
+                last = name;
+            }
+        }
+    }
+
+    auto reason = unsupportedReason(path, callee);
+    if (!reason.empty())
+    {
+        message += "; " + reason;
+    }
+
+    return message;
+}
+
 // `new Vec3(x, y, z)` in a kernel, and what a kernel's functions make so (an array literal of a known length too):
 // GC_malloc has no GPU. An object a thread makes and keeps to itself lives on the thread's stack instead, where the
 // GPU's optimizer turns its fields into registers. Each kernel that makes objects gets the functions it calls
@@ -3620,17 +3928,7 @@ llvm::Expected<std::unique_ptr<llvm::Module>> prepareDeviceModule(llvm::Module &
 
     // no lifetime markers: they have to be on an alloca itself, and on AMD (whose stack is address space 5) and
     // Intel (generic pointers) a local moves and is seen through a cast (the Math library's arrays have them)
-    for (auto &function : *device)
-    {
-        for (auto &instruction : llvm::make_early_inc_range(llvm::instructions(function)))
-        {
-            if (auto intrinsic = llvm::dyn_cast<llvm::IntrinsicInst>(&instruction);
-                intrinsic && intrinsic->isLifetimeStartOrEnd())
-            {
-                intrinsic->eraseFromParent();
-            }
-        }
-    }
+    eraseLifetimeMarkers(*device);
 
     for (auto &kernelName : kernelNames)
     {
@@ -3727,18 +4025,7 @@ llvm::Expected<std::unique_ptr<llvm::Module>> prepareDeviceModule(llvm::Module &
         if (function.isDeclaration() && !function.isIntrinsic() && !function.use_empty() &&
             !isBlockBuiltin(function.getName()) && function.getName() != RANDOM_FUNCTION)
         {
-            std::string users;
-            for (auto user : function.users())
-            {
-                if (auto inst = llvm::dyn_cast<llvm::Instruction>(user))
-                {
-                    users = inst->getFunction()->getName().str();
-                    break;
-                }
-            }
-
-            return makeError("a kernel calls '" + function.getName() + "' (from '" + users +
-                             "'), which does not run on the GPU");
+            return makeError(describeUnsupportedCall(*device, function, kernelNames));
         }
     }
 
@@ -4867,6 +5154,10 @@ llvm::Expected<std::string> compileForTarget(const llvm::Module &prepared,
         return std::move(error);
     }
 
+    // (and the ones inlining the kernels into their entries added back: a function a kernel calls that makes an
+    // array, `new Array<number>(4)`)
+    eraseLifetimeMarkers(*device);
+
     std::string verifyErrors;
     llvm::raw_string_ostream verifyStream(verifyErrors);
     if (llvm::verifyModule(*device, &verifyStream))
@@ -5764,11 +6055,23 @@ llvm::Error outlineGpuKernels(llvm::Module &module, const std::vector<std::strin
                 stub.kinds[k] |= 0x10000;
             }
 
-            // (a launch of one index per thread: not gpuReduce's, whose threads take many, nor a grid's)
-            if (stub.kinds[k] > 0 && !(stub.kinds[k] & 0x340000) && !stub.reduce && stub.dimensions == 1 &&
-                arrays[k].writesEvery == (uint64_t)(stub.kinds[k] & 0xffff))
+            // a launch of one index per thread covers its n; gpuReduce's threads take every index below its n too,
+            // which the runtime finds in argv[1] (the count's slot, + 1, in bits 24-30); a grid of two dimensions
+            // covers w * h, when the kernel's width parameter (its argv slot, + 1, there, with 0x800000) is the
+            // grid's width, argv[0]
+            auto elementSize = (uint64_t)(stub.kinds[k] & 0xffff);
+            if (stub.kinds[k] > 0 && !(stub.kinds[k] & 0x340000))
             {
-                stub.kinds[k] |= 0x400000;
+                if (stub.dimensions == 1 && arrays[k].writesEvery == elementSize)
+                {
+                    stub.kinds[k] |= stub.reduce ? 0x400000 | (2 << 24) : 0x400000;
+                }
+                else if (stub.dimensions == 2 && !stub.reduce && arrays[k + skip].gridWritesEvery == elementSize &&
+                         arrays[k + skip].gridWidth + 1 < 128)
+                {
+                    // the kernel's parameter n is argv[n] on a grid: its extents take the slots of its indices
+                    stub.kinds[k] |= 0x400000 | 0x800000 | (int32_t)((arrays[k + skip].gridWidth + 1) << 24);
+                }
             }
 
             // an array of class objects holds the GPU's pointers to its copies, which do not come back: the kernel

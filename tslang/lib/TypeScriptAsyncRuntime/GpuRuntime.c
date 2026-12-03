@@ -24,7 +24,9 @@
 //                  inside gpuBatch (gpuReduce's sums, on the caller's stack: another call's would have its address);
 //                  GPU_ARRAY_DEVICE (0x40000): a GpuArray, the runtime's record of an array on the GPU (see GpuArray)
 //                  GPU_ARRAY_WRITES_ALL (0x400000): the kernel writes every element it has a thread for and reads
-//                  none, so with a thread for each it is not copied to the GPU
+//                  none, so with a thread for each it is not copied to the GPU; bits 24-30, when set, are an
+//                  argv slot + 1: gpuReduce's count (the indices its threads cover), or with GPU_ARRAY_WRITES_GRID
+//                  (0x800000) the kernel's width parameter, which must be the grid's width (argv[0])
 //                  GPU_OBJECT (0x200000): a class object (a pointer to its fields, (kinds[k] & 0xffff) bytes);
 //                  GPU_OBJECTS (0x100000): an array of them (its data the objects' pointers). Each object is copied
 //                  to the GPU once however often the arguments name it, the arrays' pointers point at the copies,
@@ -1142,6 +1144,10 @@ typedef struct
 // writesEveryElement): a launch of as many threads as it has elements, or more, writes them all, so it is not
 // copied to the GPU first
 #define GPU_ARRAY_WRITES_ALL 0x400000
+// with it: the index is `y * w + x` on a grid of two dimensions, w the argument in GPU_ARRAY_WRITES_SLOT
+#define GPU_ARRAY_WRITES_GRID 0x800000
+// with it: an argv slot (gpuReduce's count, a grid's width parameter), or -1
+#define GPU_ARRAY_WRITES_SLOT(kind) ((int)(((kind) >> 24) & 0x7f) - 1)
 
 // TSLANG_GPU_PROFILE=1: a line for each launch and copy, and at the program's end what each kernel spent its time
 // on, added up (gpuProfileSummary); TSLANG_GPU_PROFILE=summary, or TSLANG_GPU_VERBOSE=2: only the end's
@@ -2706,7 +2712,22 @@ static GPU_THREAD_LOCAL int gpuSeedSet;
 static int gpuOverwrites(int32_t n, int32_t argc, const int32_t *kinds, const int64_t *argv, int k)
 {
     const TsArray *array = (const TsArray *)(intptr_t)argv[k];
-    if (!(kinds[k] & GPU_ARRAY_WRITES_ALL) || !array || (int64_t)n < array->length)
+    if (!(kinds[k] & GPU_ARRAY_WRITES_ALL) || !array)
+        return 0;
+    // the indices the launch covers: its n; gpuReduce's count (its threads take many each); a grid's w * h when the
+    // kernel's width parameter is the grid's width
+    int64_t covered = n;
+    int slot = GPU_ARRAY_WRITES_SLOT(kinds[k]);
+    if (slot >= argc)
+        return 0;
+    if (slot >= 0 && (kinds[k] & GPU_ARRAY_WRITES_GRID))
+    {
+        if (argv[slot] != argv[0])
+            return 0;
+    }
+    else if (slot >= 0)
+        covered = argv[slot];
+    if (covered < array->length)
         return 0;
     const char *from = (const char *)array->data;
     const char *to = from + (size_t)array->length * (size_t)GPU_ARRAY_ELEMENT_SIZE(kinds[k]);

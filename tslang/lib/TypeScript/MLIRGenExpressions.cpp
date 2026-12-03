@@ -4200,8 +4200,10 @@ namespace mlirgen
         if (typeExpression == SyntaxKind::Identifier && MLIRHelper::getName(typeExpression.as<Identifier>()) == "Array" &&
             newExpression->arguments.size() == 1 && newExpression->typeArguments.size() <= 1 && genContext.funcOp &&
             (inKernel ||
-             ((!gpuKernelFunctions.empty() || !gpuLaunchedFunctions.empty()) && genContext.receiverType &&
-              isa<mlir_ts::ArrayType>(genContext.receiverType))))
+             // a function a kernel may call: the same zeros, so the GPU can run it too
+             ((!gpuKernelFunctions.empty() || !gpuLaunchedFunctions.empty()) &&
+              (newExpression->typeArguments.size() == 1 ||
+               (genContext.receiverType && isa<mlir_ts::ArrayType>(genContext.receiverType))))))
         {
             mlir::Type elementType;
             if (newExpression->typeArguments.size() == 1)
