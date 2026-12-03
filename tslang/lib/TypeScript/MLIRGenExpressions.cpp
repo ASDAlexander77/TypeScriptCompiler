@@ -4161,6 +4161,102 @@ namespace mlirgen
             return mlirGenNewWeakRef(location, newExpression, genContext);
         }
 
+        // `new Array(16)` in a kernel, or for an array variable in a program with kernels (`const buf: number[] =
+        // new Array(16)`): an array literal of 16 zeros (falses), as the default library's array is, which a kernel
+        // makes on its thread's stack (tslang/gpu.cpp, lowerKernelObjects). The library's, of a length known when
+        // it runs, the GPU cannot make: a length known only then stays the library's (an error in a kernel)
+        // (the kernel known by its name too: a pass may compile the body in a function of its own, without the
+        // kernel's attributes)
+        auto currentFunction = genContext.funcOp;
+        auto inKernel = currentFunction && (currentFunction->hasAttr("tslang.gpu_kernel") ||
+                                            gpuKernelFunctions.count(currentFunction.getName().str()) ||
+                                            currentFunction.getName().starts_with(".gpu_arrow_"));
+        if (typeExpression == SyntaxKind::Identifier && MLIRHelper::getName(typeExpression.as<Identifier>()) == "Array" &&
+            newExpression->arguments.size() == 1 && newExpression->typeArguments.size() <= 1 && genContext.funcOp &&
+            (inKernel ||
+             ((!gpuKernelFunctions.empty() || !gpuLaunchedFunctions.empty()) && genContext.receiverType &&
+              isa<mlir_ts::ArrayType>(genContext.receiverType))))
+        {
+            mlir::Type elementType;
+            if (newExpression->typeArguments.size() == 1)
+            {
+                elementType = getType(newExpression->typeArguments.front(), genContext);
+            }
+            else if (auto receiverArray = dyn_cast_or_null<mlir_ts::ArrayType>(genContext.receiverType))
+            {
+                elementType = receiverArray.getElementType();
+            }
+            else
+            {
+                elementType = getNumberType();
+            }
+
+            auto lengthArgument = newExpression->arguments.front();
+            int64_t length = -1;
+            if (lengthArgument == SyntaxKind::NumericLiteral)
+            {
+                auto text = convertWideToUTF8(lengthArgument.as<NumericLiteral>()->text);
+                char *end = nullptr;
+                auto parsed = std::strtoll(text.c_str(), &end, 10);
+                if (end && *end == 0)
+                {
+                    length = parsed;
+                }
+            }
+
+            auto isBoolean = elementType && isa<mlir_ts::BooleanType>(elementType);
+            auto isNumeric = elementType && (isa<mlir_ts::NumberType, mlir::IntegerType, mlir::FloatType>(elementType));
+            if (length >= 0 && length <= 4096 && (isBoolean || isNumeric))
+            {
+                NodeFactory nf(NodeFactoryFlags::None);
+                NodeArray<Expression> zeros;
+                for (int64_t index = 0; index < length; index++)
+                {
+                    zeros.push_back(isBoolean ? nf.createToken(SyntaxKind::FalseKeyword).as<Expression>()
+                                              : nf.createNumericLiteral(S("0")).as<Expression>());
+                }
+
+                auto arrayType = mlir_ts::ArrayType::get(elementType);
+                GenContext zerosGenContext(genContext);
+                zerosGenContext.clearReceiverTypes();
+                zerosGenContext.receiverType = arrayType;
+                auto zerosResult = mlirGen(nf.createArrayLiteralExpression(zeros), zerosGenContext);
+                EXIT_IF_FAILED_OR_NO_VALUE(zerosResult)
+                auto zerosValue = V(zerosResult);
+                if (zerosValue.getType() != arrayType)
+                {
+                    CAST(zerosValue, location, arrayType, zerosValue, genContext);
+                }
+
+                return zerosValue;
+            }
+
+            if (inKernel)
+            {
+                emitError(location, "a kernel makes an array of a constant length (`new Array<number>(16)`, at most "
+                                    "4096) of numbers, integers, floats or booleans: one of a length known only "
+                                    "when it runs, or of other elements, needs the CPU's heap");
+                return mlir::failure();
+            }
+        }
+
+        // a typed array in a kernel: the default library's, made on the CPU's heap
+        if (typeExpression == SyntaxKind::Identifier && inKernel)
+        {
+            auto name = MLIRHelper::getName(typeExpression.as<Identifier>());
+            static const std::set<std::string> typedArrays = {
+                "Int8Array",   "Uint8Array",   "Uint8ClampedArray", "Int16Array",    "Uint16Array",
+                "Int32Array",  "Uint32Array",  "Float16Array",      "Float32Array",  "Float64Array",
+                "BigInt64Array", "BigUint64Array"};
+            if (typedArrays.count(name))
+            {
+                emitError(location, "a kernel cannot make a typed array ('") << name
+                    << "' is made on the CPU's heap): make an array of a constant length, `new Array<float>(16)`, or "
+                       "pass the typed array to the kernel";
+                return mlir::failure();
+            }
+        }
+
         auto deferDefaults = newExpression->typeArguments.size() == 0 &&
                              (newExpression->arguments.size() > 0 || genContext.receiverType);
         auto savedErrorMessagesCount = genContext.postponedMessages ? genContext.postponedMessages->size() : 0;

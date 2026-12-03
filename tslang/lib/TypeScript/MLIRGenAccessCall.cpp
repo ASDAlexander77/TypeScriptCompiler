@@ -3969,16 +3969,53 @@ function __gpu_sort_T(__a: T[]) {
     // (a kernel called there) it prints. On the GPU tslang/gpu.cpp makes the call a record of its arguments in the
     // device's print buffer, which the runtime (GpuRuntime.c) reads after the kernel and replays through the same
     // function, so the GPU's lines are the CPU's to the digit. What the GPU has to give: numbers, integers, floats
-    // and booleans; a string is the CPU's, so only literal text.
+    // and booleans; a string is the CPU's, so only literal text. A string of a literal type, or of a union of literals
+    // (`i > 0 ? "yes" : "no"`), is one of texts known when compiling: the GPU gives which (its index), and the
+    // function prints that text.
     mlir::LogicalResult MLIRGenImpl::mlirGenGpuPrint(mlir::Location location, ArrayRef<mlir::Value> operands,
                                                      const GenContext &genContext)
     {
+        auto indexType = getNumberType();
         SmallVector<mlir::Value> passed;
         SmallVector<mlir::Type> inputs;
+        SmallVector<SmallVector<mlir::StringAttr>> textsOf;
         for (auto operand : operands)
         {
-            if (operand.getDefiningOp<mlir_ts::ConstantOp>())
+            textsOf.push_back(operand.getDefiningOp<mlir_ts::ConstantOp>() ? SmallVector<mlir::StringAttr>()
+                                                                             : gpuPrintTexts(operand.getType()));
+            if (operand.getDefiningOp<mlir_ts::ConstantOp>() || textsOf.back().size() == 1)
             {
+                continue;
+            }
+
+            if (textsOf.back().size() > 1)
+            {
+                // which of its texts the string is: the first that is equal, the last if none before it is
+                CAST_A(text, location, getStringType(), operand, genContext);
+                auto &texts = textsOf.back();
+                std::function<mlir::Value(size_t)> which = [&](size_t index) -> mlir::Value {
+                    auto indexValue = builder.create<mlir_ts::ConstantOp>(location, indexType,
+                                                                          builder.getF64FloatAttr(index));
+                    if (index + 1 == texts.size())
+                    {
+                        return indexValue;
+                    }
+
+                    mlir::Value textValue = builder.create<mlir_ts::ConstantOp>(location, getStringType(), texts[index]);
+                    auto same = builder.create<mlir_ts::LogicalBinaryOp>(
+                        location, getBooleanType(), builder.getI32IntegerAttr((int)SyntaxKind::EqualsEqualsToken), text,
+                        textValue);
+                    auto ifOp = builder.create<mlir_ts::IfOp>(location, mlir::TypeRange{indexType}, same, true);
+                    builder.setInsertionPointToStart(&ifOp.getThenRegion().front());
+                    builder.create<mlir_ts::ResultOp>(location, mlir::ValueRange{indexValue});
+                    builder.setInsertionPointToStart(&ifOp.getElseRegion().front());
+                    builder.create<mlir_ts::ResultOp>(location, mlir::ValueRange{which(index + 1)});
+                    builder.setInsertionPointAfter(ifOp);
+                    return ifOp.getResults().front();
+                };
+
+                passed.push_back(which(0));
+                inputs.push_back(indexType);
                 continue;
             }
 
@@ -4016,12 +4053,50 @@ function __gpu_sort_T(__a: T[]) {
             printContext.funcOp = funcOp;
             SmallVector<mlir::Value> values;
             unsigned index = 0;
-            for (auto operand : operands)
+            for (auto [operandIndex, operand] : llvm::enumerate(operands))
             {
                 mlir::Value value;
+                auto &texts = textsOf[operandIndex];
                 if (auto constantOp = operand.getDefiningOp<mlir_ts::ConstantOp>())
                 {
                     value = builder.clone(*constantOp)->getResult(0);
+                }
+                else if (texts.size() == 1)
+                {
+                    value = builder.create<mlir_ts::ConstantOp>(noLocation, getStringType(), texts.front());
+                }
+                else if (texts.size() > 1)
+                {
+                    // the text the GPU's index names
+                    auto argument = entryBlock.getArgument(index);
+                    auto paramOp = builder.create<mlir_ts::ParamOp>(
+                        noLocation, mlir_ts::RefType::get(argument.getType()), argument, builder.getBoolAttr(false),
+                        builder.getIndexAttr(index + 1));
+                    mlir::Value which = builder.create<mlir_ts::LoadOp>(noLocation, argument.getType(), paramOp);
+                    index++;
+                    std::function<mlir::Value(size_t)> textAt = [&](size_t at) -> mlir::Value {
+                        mlir::Value textValue =
+                            builder.create<mlir_ts::ConstantOp>(noLocation, getStringType(), texts[at]);
+                        if (at + 1 == texts.size())
+                        {
+                            return textValue;
+                        }
+
+                        mlir::Value atValue = builder.create<mlir_ts::ConstantOp>(
+                            noLocation, indexType, builder.getF64FloatAttr(at));
+                        auto same = builder.create<mlir_ts::LogicalBinaryOp>(
+                            noLocation, getBooleanType(), builder.getI32IntegerAttr((int)SyntaxKind::EqualsEqualsToken),
+                            which, atValue);
+                        auto ifOp =
+                            builder.create<mlir_ts::IfOp>(noLocation, mlir::TypeRange{getStringType()}, same, true);
+                        builder.setInsertionPointToStart(&ifOp.getThenRegion().front());
+                        builder.create<mlir_ts::ResultOp>(noLocation, mlir::ValueRange{textValue});
+                        builder.setInsertionPointToStart(&ifOp.getElseRegion().front());
+                        builder.create<mlir_ts::ResultOp>(noLocation, mlir::ValueRange{textAt(at + 1)});
+                        builder.setInsertionPointAfter(ifOp);
+                        return ifOp.getResults().front();
+                    };
+                    value = textAt(0);
                 }
                 else
                 {
@@ -4056,10 +4131,49 @@ function __gpu_sort_T(__a: T[]) {
         return mlir::success();
     }
 
-    // what a GPU can give print: a literal, a number, an integer, a float or a boolean
+    // The texts a string of a literal type, or of a union of string literals, is one of (in the union's order); none
+    // for any other type
+    SmallVector<mlir::StringAttr> MLIRGenImpl::gpuPrintTexts(mlir::Type type)
+    {
+        SmallVector<mlir::StringAttr> texts;
+        auto add = [&](mlir::Type member) {
+            auto literalType = dyn_cast<mlir_ts::LiteralType>(member);
+            auto text = literalType ? dyn_cast<mlir::StringAttr>(literalType.getValue()) : mlir::StringAttr();
+            if (!text)
+            {
+                return false;
+            }
+
+            if (!llvm::is_contained(texts, text))
+            {
+                texts.push_back(text);
+            }
+
+            return true;
+        };
+
+        if (auto unionType = dyn_cast<mlir_ts::UnionType>(type))
+        {
+            for (auto member : unionType.getTypes())
+            {
+                if (!add(member))
+                {
+                    return {};
+                }
+            }
+        }
+        else if (!add(type))
+        {
+            return {};
+        }
+
+        return texts;
+    }
+
+    // what a GPU can give print: a literal, a number, an integer, a float, a boolean, or a string of literal texts
     bool MLIRGenImpl::gpuPrintable(mlir::Value operand)
     {
-        if (operand.getDefiningOp<mlir_ts::ConstantOp>())
+        if (operand.getDefiningOp<mlir_ts::ConstantOp>() || !gpuPrintTexts(operand.getType()).empty())
         {
             return true;
         }
