@@ -4201,7 +4201,7 @@ namespace mlirgen
             newExpression->arguments.size() == 1 && newExpression->typeArguments.size() <= 1 && genContext.funcOp &&
             (inKernel ||
              // a function a kernel may call: the same zeros, so the GPU can run it too
-             ((!gpuKernelFunctions.empty() || !gpuLaunchedFunctions.empty()) &&
+             (gpuProgram &&
               (newExpression->typeArguments.size() == 1 ||
                (genContext.receiverType && isa<mlir_ts::ArrayType>(genContext.receiverType))))))
         {

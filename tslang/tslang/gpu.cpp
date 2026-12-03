@@ -3116,10 +3116,19 @@ static std::string sourceName(llvm::StringRef name)
     return text;
 }
 
+// a function the compiler made, not one the program has: `.any_keys_...`, an exception's `eh.` copy, a C++ name
+static bool isCompilerMade(llvm::StringRef name)
+{
+    return (name.starts_with(".") && !name.starts_with(".gpu_arrow_")) || name.starts_with("eh.") ||
+           name.contains("@@") || name.contains("<!ts.");
+}
+
 // why a call the GPU does not have is there, from the names on the way to it: a check that throws (an index of `any`,
 // a length out of range), a key looked up at run time, something made on the CPU's heap
 static std::string unsupportedReason(llvm::ArrayRef<llvm::Function *> path, llvm::Function &callee)
 {
+    // in the callee's name or a compiler-made function's on the way (not the program's own: a kernel named
+    // `computeError` throws nothing)
     auto has = [&](llvm::StringRef part) {
         if (callee.getName().contains(part))
         {
@@ -3128,7 +3137,7 @@ static std::string unsupportedReason(llvm::ArrayRef<llvm::Function *> path, llvm
 
         for (auto function : path)
         {
-            if (function->getName().contains(part))
+            if (isCompilerMade(function->getName()) && function->getName().contains(part))
             {
                 return true;
             }
@@ -3146,9 +3155,8 @@ static std::string unsupportedReason(llvm::ArrayRef<llvm::Function *> path, llvm
 
     if (has("TypeError"))
     {
-        return "it can throw a TypeError (a value whose type is checked when it runs: an index that is a `number`, "
-               "not an `int`, or one of `any`), and the GPU throws nothing: convert an index with `const k: int = ...` "
-               "first, and give the kernel's code typed values";
+        return "it can throw a TypeError (a value whose type is checked when it runs, one of `any` say), and the GPU "
+               "throws nothing: give the kernel's code typed values";
     }
 
     if (has("Error") || has("throw") || has("Throw"))
@@ -3262,11 +3270,25 @@ static std::string describeUnsupportedCall(llvm::Module &device, llvm::Function 
         {
             // the compiler's own functions show as what they are for
             auto raw = function->getName();
-            auto name = raw.contains("RangeError")  ? std::string("(throw RangeError)")
-                        : raw.contains("TypeError") ? std::string("(throw TypeError)")
-                        : raw.starts_with(".") || raw.starts_with("eh.") || raw.contains("@@")
-                            ? std::string()
-                            : sourceName(raw);
+            auto compilerMade = isCompilerMade(raw);
+            std::string name;
+            if (raw.starts_with(".gpu_arrow_"))
+            {
+                // `.gpu_arrow_<start>_<end>`: where the arrow is in the source
+                name = "the arrow kernel at " + raw.drop_front(sizeof(".gpu_arrow_") - 1).split('_').first.str();
+            }
+            else if (compilerMade && raw.contains("RangeError"))
+            {
+                name = "(throw RangeError)";
+            }
+            else if (compilerMade && raw.contains("TypeError"))
+            {
+                name = "(throw TypeError)";
+            }
+            else if (!compilerMade)
+            {
+                name = sourceName(raw);
+            }
             if (name.empty())
             {
                 continue;

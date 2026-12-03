@@ -137,8 +137,8 @@ across launches, and a `GpuArray` lives there for as long as the program keeps i
   bytes, as for objects. `new Array(n)` of a length known only when it runs is an error (`a kernel makes an array
   of a constant length`), and so is a typed array (`new Float32Array(8)`: `a kernel cannot make a typed array`;
   `new Array<float>(8)` instead). A function the kernel calls makes them the same way (`new Array<number>(4)`, of
-  an element type written out), and the CPU calls it as it is too: in a program with kernels, `new Array<T>(N)` of
-  a constant `N` is those zeros everywhere.
+  an element type written out), from a `@kernel`, an arrow kernel or `gpuMap`'s function, and the CPU calls it as
+  it is too: in a program that launches kernels, `new Array<T>(N)` of a constant `N` is those zeros everywhere.
 - It cannot call what does not run on a GPU: what needs the CPU's heap (a string, an array of a length known only
   when it runs, `push`), what can throw (a length checked when it runs, an index of `any`), or the library's other
   functions (`Date.now`). `Math.random` does run on the GPU ([below](#random-numbers-mathrandom)). The compiler

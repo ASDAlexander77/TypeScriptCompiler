@@ -344,6 +344,10 @@ if (gpu_any_backend)
              COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/helper_array.ts" -o -)
     set_tests_properties(test-gpu-compile-helper-array PROPERTIES PASS_REGULAR_EXPRESSION "call void @__tslang_gpu_run"
                          FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}|LLVM ERROR|are not compiled for" TIMEOUT 120)
+    add_test(NAME test-gpu-compile-helper-array-arrow
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/helper_array_arrow.ts" -o -)
+    set_tests_properties(test-gpu-compile-helper-array-arrow PROPERTIES PASS_REGULAR_EXPRESSION "call void @__tslang_gpu_run"
+                         FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}|LLVM ERROR|are not compiled for" TIMEOUT 120)
     add_test(NAME test-gpu-error-calls-heap
              COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/calls_heap.ts" -o -)
     set_tests_properties(test-gpu-error-calls-heap PROPERTIES

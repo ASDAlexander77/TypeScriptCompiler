@@ -58,5 +58,16 @@ function main() {
     for (let i = 0; i < n; i++) {
         if (out[i] != powers(a[i]) || digits[i] != histogram(i) || bits[i] != flags(i)) bad++;
     }
+
+    // from an arrow kernel and gpuMap's function too
+    const arrowOut: number[] = [];
+    arrowOut.length = n;
+    gpuLaunch((i: int) => {
+        arrowOut[i] = powers(a[i]) + flags(i);
+    }, n);
+    const mapped = gpuMap(a, (x) => powers(x) * 2);
+    for (let i = 0; i < n; i++) {
+        if (arrowOut[i] != powers(a[i]) + flags(i) || mapped[i] != powers(a[i]) * 2) bad++;
+    }
     print(bad == 0 ? "helper arrays: ok" : "helper arrays: wrong " + bad);
 }
