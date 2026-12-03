@@ -4728,9 +4728,22 @@ namespace mlirgen
         if (compileOptions.memoryModel == MemoryModelOwn)
         {
             // a discovery run marks no value as carrying a reference, so it cannot tell whose the value is
-            // ...and a value that owns no block (`new` of a number) has no owner to end: own frees it no more than
-            // reference counting does
-            if (genContext.dummyRun || !mth.ownsHeapMemory(location, place.getType()) || producesOwnedReferenceAtLastUse(place))
+            if (genContext.dummyRun)
+            {
+                return mlir::success();
+            }
+
+            // `new` of a number (`new (TypeOf<1>)()`) is a box nothing counts and nothing releases at a scope end:
+            // `delete` frees it outright, as under rc. Left to the end of its block it was never freed: a `const`
+            // kept alive by its debug variable (--di) leaked one box per call.
+            if (isa<mlir_ts::ValueRefType>(place.getType()))
+            {
+                builder.create<mlir_ts::DeleteOp>(location, place);
+                return mlir::success();
+            }
+
+            // ...and any other value that owns no block has no owner to end
+            if (!mth.ownsHeapMemory(location, place.getType()) || producesOwnedReferenceAtLastUse(place))
             {
                 return mlir::success();
             }

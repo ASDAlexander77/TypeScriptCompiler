@@ -200,6 +200,11 @@ function arraysOfArrays(i: number) {
     for (const [k, v] of mixed) n += k.length;
     let boxed = new Num();
     delete boxed;
+    // -mm=own: `delete` of a `const` box was dropped, and the box its debug variable kept alive (--di) leaked
+    const boxedConst = new Num();
+    delete boxedConst;
+    // ...and one nothing reads or deletes: with --di its debug variable alone kept the allocation (rc, own, none)
+    const boxedUnread = new Num();
     return n;
 }
 

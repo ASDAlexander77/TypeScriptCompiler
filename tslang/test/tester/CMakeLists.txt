@@ -7126,7 +7126,7 @@ foreach(fallback_test own/own_fallback_result_borrow_stays_error own/own_err_sha
                       own/own_err_param_kept_exported own/own_fallback_view_stays_error
                       own/own_fallback_borrowed_element_stays_error own/own_fallback_take_from_result_union_stays_error
                       own/own_fallback_take_through_id_stays_error own/own_fallback_value_closure_stays_error
-                      own/own_fallback_lent_chain_stays_error)
+                      own/own_fallback_lent_chain_stays_error own/own_fallback_cycle_beside_error)
     get_filename_component(fallback_name "${fallback_test}" NAME)
     add_test(NAME test-own-fallback-ir-${fallback_name}
              COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang> -DMODE=EXPECT_ERROR
