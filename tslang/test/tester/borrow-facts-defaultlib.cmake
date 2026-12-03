@@ -1,5 +1,5 @@
 # Borrow facts from the real default library (docs/superpowers/specs/2026-10-18-borrow-facts-across-modules-design.md):
-# `Math.max(a, b, c, d)` builds its rest array at the call, and the default library lists that parameter
+# `String.fromCharCode(a, b, c, d)` builds its rest array at the call, and the default library lists that parameter
 # as only read, so the array goes on the stack - read from the static library an exe links, and from
 # the DLL the JIT loads. A JIT cache entry depends on that DLL.
 #
@@ -56,7 +56,7 @@ function(run dir what out_var)
 endfunction()
 
 set(source "${SOURCE_DIR}/facts_defaultlib.ts")
-set(promoted "facts_defaultlib[.]ts:5:21: remark: stack-promotion: stack")
+set(promoted "facts_defaultlib[.]ts:5:32: remark: stack-promotion: stack")
 set(checked 0)
 
 foreach(mm gc rc own none)
@@ -89,8 +89,8 @@ foreach(mm gc rc own none)
         "${source}" -o use.exe)
 
     execute_process(COMMAND "${TSLANG}" --print-borrow-facts=${static_lib} OUTPUT_VARIABLE static_facts)
-    if(NOT static_facts MATCHES "\nMath[.]max 0\n")
-        message(STATUS "-mm=${mm}: the default library publishes no facts for Math.max (built before borrow facts)")
+    if(NOT static_facts MATCHES "\nString[.]fromCharCode 0\n")
+        message(STATUS "-mm=${mm}: the default library publishes no facts for String.fromCharCode (built before borrow facts)")
         continue()
     endif()
 
@@ -106,15 +106,15 @@ foreach(mm gc rc own none)
         message(FATAL_ERROR "-mm=${mm} --emit=exe: expected '${promoted}'\n${decided}")
     endif()
     run("${dir}" "-mm=${mm} run" out "${dir}/use.exe")
-    if(NOT out MATCHES "^6\n")
-        message(FATAL_ERROR "-mm=${mm} run: expected 6\n${out}")
+    if(NOT out MATCHES "^ABCD\n")
+        message(FATAL_ERROR "-mm=${mm} run: expected ABCD\n${out}")
     endif()
 
     # the JIT reads the DLL it loads; its cache entry depends on it
     run("${dir}" "-mm=${mm} --emit=jit" decided
         "${TSLANG}" --emit=jit ${common} "--jit-cache-dir=${dir}/cache" "${source}")
-    if(NOT decided MATCHES "${promoted}" OR NOT decided MATCHES "(^|\n)6\n")
-        message(FATAL_ERROR "-mm=${mm} --emit=jit: expected '${promoted}' and 6\n${decided}")
+    if(NOT decided MATCHES "${promoted}" OR NOT decided MATCHES "(^|\n)ABCD\n")
+        message(FATAL_ERROR "-mm=${mm} --emit=jit: expected '${promoted}' and ABCD\n${decided}")
     endif()
     file(GLOB manifests "${dir}/cache/*.deps")
     if(manifests STREQUAL "")

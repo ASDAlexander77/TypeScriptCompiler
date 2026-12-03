@@ -1,10 +1,10 @@
-// Borrow facts from the default library: Math.max's rest array is built here and only read there.
-// See borrow-facts-defaultlib.cmake. (Four arguments: two or three are compiled in place, with no array.)
+// Borrow facts from the default library: String.fromCharCode's rest array is built here and only read there.
+// See borrow-facts-defaultlib.cmake. (Math.max was the call here until it was compiled inline, with no array.)
 
-function biggest(n: number) {
-    return Math.max(n, n * 2, n - 1, 0);
+function word(n: number) {
+    return String.fromCharCode(n, n + 1, n + 2, n + 3);
 }
 
 function main() {
-    print(biggest(3));
+    print(word(65));
 }
