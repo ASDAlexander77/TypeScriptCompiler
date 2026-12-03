@@ -269,6 +269,43 @@ if (gpu_any_backend)
                          PASS_REGULAR_EXPRESSION "gpuLaunch's kernel takes 'b' with no type"
                          FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed" TIMEOUT 120)
 
+    # objects a kernel makes: on its threads' stacks; Intel's SPIR-V valid; one stored where the thread does not keep
+    # it, a loop's chain of them, and ones made in a function that calls itself refused
+    add_test(NAME test-gpu-compile-objects
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/objects.ts" -o -)
+    set_tests_properties(test-gpu-compile-objects PROPERTIES
+                         PASS_REGULAR_EXPRESSION "c\"__gpu_k\\\\00\""
+                         FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}|LLVM ERROR" TIMEOUT 120)
+    set(gpu_objects_environment "")
+    if (TSLANG_GPU_LLD AND gpu_lld_result EQUAL 0)
+        list(APPEND gpu_objects_environment "TSLANG_LLD=${TSLANG_GPU_LLD}")
+    endif()
+    if (TSLANG_SPIRV_VAL)
+        list(APPEND gpu_objects_environment "TSLANG_GPU_DUMP=${CMAKE_CURRENT_BINARY_DIR}/objects")
+        set_tests_properties(test-gpu-compile-objects PROPERTIES FIXTURES_SETUP gpu-intel-objects)
+        add_test(NAME test-gpu-spirv-val-objects
+                 COMMAND "${TSLANG_SPIRV_VAL}" --target-env opencl2.2 "${CMAKE_CURRENT_BINARY_DIR}/objects.intel")
+        set_tests_properties(test-gpu-spirv-val-objects PROPERTIES FIXTURES_REQUIRED gpu-intel-objects TIMEOUT 60)
+    endif()
+    if (gpu_objects_environment)
+        set_tests_properties(test-gpu-compile-objects PROPERTIES ENVIRONMENT "${gpu_objects_environment}")
+    endif()
+    add_test(NAME test-gpu-error-objects-escape
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/objects_escape.ts" -o -)
+    set_tests_properties(test-gpu-error-objects-escape PROPERTIES
+                         PASS_REGULAR_EXPRESSION "the kernel 'k' stores an object it made where the thread does not keep it"
+                         FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed" TIMEOUT 120)
+    add_test(NAME test-gpu-error-objects-chain
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/objects_chain.ts" -o -)
+    set_tests_properties(test-gpu-error-objects-chain PROPERTIES
+                         PASS_REGULAR_EXPRESSION "the kernel 'k' keeps objects it made in a loop, one holding another"
+                         FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed" TIMEOUT 120)
+    add_test(NAME test-gpu-error-objects-recursive
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/objects_recursive.ts" -o -)
+    set_tests_properties(test-gpu-error-objects-recursive PROPERTIES
+                         PASS_REGULAR_EXPRESSION "the kernel 'k' makes an object in a function that calls itself \\('deep'\\)"
+                         FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed" TIMEOUT 120)
+
     add_test(NAME test-gpu-error-math-random-recursive
              COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/math_random_recursive.ts" -o -)
     set_tests_properties(test-gpu-error-math-random-recursive PROPERTIES

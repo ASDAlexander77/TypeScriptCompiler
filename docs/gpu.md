@@ -127,8 +127,10 @@ across launches, and a `GpuArray` lives there for as long as the program keeps i
     not overflow (`Math.hypot(1e200, 1e200)` is `1.414213562373095e200`), rounds once for any number of
     arguments, and is `Infinity` if an argument is, NaN or not. `min` and `max` of `float`s stay floats.
 - It can `print` numbers, integers, floats, booleans and literal text (below).
-- It cannot call what does not run on a GPU: anything that allocates (a string, an object, a new array, `push`),
-  or the library's other functions (`Date.now`). `Math.random` does run on the GPU
+- It can make class objects that its thread keeps to itself, `new Vec3(x, y, z)`, there or in the methods and
+  functions it calls ([below](#objects-a-kernel-makes)).
+- It cannot call what does not run on a GPU: what needs the CPU's heap (a string, an array of a length known only
+  when it runs, `push`), or the library's other functions (`Date.now`). `Math.random` does run on the GPU
   ([below](#random-numbers-mathrandom)). The compiler says which call it is:
 
   ```
@@ -230,6 +232,44 @@ gpuLaunch((x: int, y: int) => { image[y * w + x] = shade(x, y); }, [w, h]);
 - The program's own variables (the module's) are read as any kernel reads them (above).
 - `tslang/test/gpu/gpu_arrows.ts` launches arrows that use each kind of variable, in a loop, on a grid, inside
   `gpuBatch`, and through `gpuReduce`, `gpuMin` and `gpuMax`.
+
+## Objects a kernel makes
+
+A kernel, and what it calls, can make class objects, as vector math does:
+
+```ts
+class Vec3 {
+    constructor(public x: number, public y: number, public z: number) {}
+    add(o: Vec3): Vec3 { return new Vec3(this.x + o.x, this.y + o.y, this.z + o.z); }
+    dot(o: Vec3): number { return this.x * o.x + this.y * o.y + this.z * o.z; }
+}
+
+@kernel
+function shade(i: int, out: number[]) {
+    let sum = new Vec3(0, 0, 0);
+    for (let k = 0; k < 8; k++) {
+        sum = sum.add(new Vec3(k, i, 1));
+    }
+    out[i] = sum.dot(new Vec3(1, 1, 1));
+}
+```
+
+- An object a thread makes lives on the thread's stack, not the heap (a GPU has no garbage collector): the kernel
+  gets the functions it calls that make or take objects inlined, and each `new` a slot of its own, zeroed as a new
+  object is. The GPU's optimizer then keeps their fields in registers, so a `Vec3` costs what three numbers do.
+- Objects can hold each other (`new Ray(new Vec3(...), new Vec3(...))`), be passed to and returned from the
+  kernel's functions, and have methods a subclass overrides, which are chosen by the object's class as for an
+  object the launch gives the kernel.
+- A loop's variable that keeps an object the loop made for its next pass (`sum = sum.add(v)`) has a slot of its own
+  that the object is copied into at the end of the pass, so that the next pass's `new` does not overwrite it. The
+  variable then holds a copy: two variables holding one such object are an error, as are objects made in a loop
+  that hold each other across its passes (a chain, `head = new Node(head)`).
+- The object lives only while the thread runs, so it may not go where the thread does not keep it: into an array
+  or an object the launch gave the kernel (`nodes[i].next = new Node()` is an error: copy its fields instead), or
+  to a function that calls itself. Objects made in a function that calls itself are an error too, as are objects
+  of more than 4096 bytes.
+- `tslang/test/gpu/gpu_objects.ts` runs rays, accumulators, swaps across a loop's passes, objects of a subclass
+  chosen per thread, and an arrow kernel making them, against the same code on the CPU.
 
 ## Printing from a kernel
 
@@ -877,4 +917,4 @@ errors (`tslang/test/gpu`). Running ones, which need a GPU: `tslang/test/gpu/gpu
 `gpu_saxpy_table.ts`, `gpu_add_ints.ts`, `gpu_math.ts`, `gpu_copy_back.ts`, `gpu_batch.ts`, `gpu_float.ts`,
 `gpu_atomics.ts`, `gpu_reduce.ts`, `gpu_batch_temporaries.ts`, `gpu_math_library.ts`, `gpu_shared.ts`, `gpu_grid.ts`, `gpu_call.ts`, `gpu_min_max.ts`, `gpu_array.ts`, `gpu_array_collect.ts`, `gpu_async.ts`, `gpu_barrier_guard.ts`, `gpu_blocks.ts`, `gpu_typed_arrays.ts`, `gpu_warp.ts`, `gpu_scan.ts`, `gpu_structs.ts`, `gpu_batch_views.ts`,
 `gpu_clamped_half.ts`, `gpu_classes.ts`, `gpu_print.ts`, `gpu_virtual.ts`,
-`gpu_batch_objects.ts`, `gpu_links.ts`, `gpu_small.ts`, `gpu_fields.ts`, `gpu_object_fields.ts`, `gpu_extremes.ts`, `gpu_random.ts`, `gpu_seed.ts`, `gpu_variables.ts`, `gpu_scan_sort.ts`, `gpu_reduce_repeatable.ts`, `gpu_arrows.ts`.
+`gpu_batch_objects.ts`, `gpu_links.ts`, `gpu_small.ts`, `gpu_fields.ts`, `gpu_object_fields.ts`, `gpu_extremes.ts`, `gpu_random.ts`, `gpu_seed.ts`, `gpu_variables.ts`, `gpu_scan_sort.ts`, `gpu_reduce_repeatable.ts`, `gpu_arrows.ts`, `gpu_objects.ts`.
