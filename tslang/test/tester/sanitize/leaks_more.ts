@@ -200,6 +200,9 @@ function arraysOfArrays(i: number) {
     for (const [k, v] of mixed) n += k.length;
     let boxed = new Num();
     delete boxed;
+    // -mm=own: `delete` of a `const` box was dropped, and the box its debug variable kept alive (--di) leaked
+    const boxedConst = new Num();
+    delete boxedConst;
     return n;
 }
 

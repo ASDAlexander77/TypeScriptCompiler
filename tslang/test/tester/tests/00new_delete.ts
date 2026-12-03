@@ -5,6 +5,11 @@ function test_int() {
     delete i;
 }
 
+function test_const_int() {
+    const i = new Type1();
+    delete i;
+}
+
 function test_array() {
     let a: number[] = [];
     a.length = 10;
@@ -20,6 +25,7 @@ function test_array() {
 
 function main() {
     test_int();
+    test_const_int();
     test_array();
     print("done.");
 }

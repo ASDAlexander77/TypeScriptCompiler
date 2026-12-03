@@ -1190,9 +1190,11 @@ namespace own_inference
                     signalPassFailure();
                 }
             }
-            else if (mlir::isa<mlir_ts::DeleteOp>(op))
+            else if (auto deleteOp = mlir::dyn_cast<mlir_ts::DeleteOp>(op))
             {
-                if (reporting())
+                // MLIRGen makes one only for a box of a number (`new (TypeOf<1>)()`): nothing counts it, and
+                // the delete frees it outright, as under rc
+                if (!mlir::isa<mlir_ts::ValueRefType>(deleteOp.getReference().getType()) && reporting())
                 {
                     op->emitError("'delete' is not supported by -mm=own yet");
                     signalPassFailure();
