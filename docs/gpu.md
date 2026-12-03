@@ -134,12 +134,37 @@ across launches, and a `GpuArray` lives there for as long as the program keeps i
   error: gpuLaunch: a kernel calls 'Date.now' (from 'k'), which does not run on the GPU
   ```
 
-- It cannot read a variable of the program: it is set when the program starts, which the GPU never sees. Pass
-  it as an argument instead:
+- It can read the program's variables that hold a number, an integer, a float or a boolean (a top-level `let` or
+  `const`), itself or in a function it calls. Each launch takes their values as they are when it is made, as it
+  takes its arguments:
+
+  ```ts
+  let scale = 2.5;
+
+  @kernel
+  function k(i: int, a: number[]) {
+      a[i] = a[i] * scale;
+  }
+
+  gpuLaunch(k, n, a);    // scale 2.5
+  scale = 3;
+  gpuLaunch(k, n, a);    // scale 3, even if the first launch is still running
+  ```
+
+  The GPU does not share the program's memory, so the values go with the launch, as hidden arguments after the
+  kernel's own, and the functions on the way from the kernel to the reads are inlined into it. So:
+  - A kernel cannot write such a variable (the write would not reach the program): it returns the value
+    (`gpuReduce`, `gpuMin`, `gpuMax`) or writes it to an array.
+  - Other variables (an array, an object, a string) are not sent: pass them as arguments.
+  - None of the functions on the way may call itself.
 
   ```
-  error: gpuLaunch: a kernel reads the program's variable 'scale', which the GPU does not share: pass it to the kernel as an argument
+  error: gpuLaunch: a kernel writes the program's variable 'total', which the GPU does not share: return it, or write it to an array
+  error: gpuLaunch: a kernel reads the program's variable 'scale', which the GPU does not share: a number, an integer, a float or a boolean goes to the GPU with each launch, other values have to be passed to the kernel as arguments
   ```
+
+  `tslang/test/gpu/gpu_variables.ts` checks each kind, values changed between launches that do not wait, helpers
+  and methods, reduces, grids, blocks, barriers, and the kernel called on the CPU.
 
 - A write past an array's end (or below 0), which would grow the array on the CPU, is not made on the GPU: the
   kernel records the first one and goes on, and after it has run the program stops, saying where:
@@ -790,4 +815,4 @@ errors (`tslang/test/gpu`). Running ones, which need a GPU: `tslang/test/gpu/gpu
 `gpu_saxpy_table.ts`, `gpu_add_ints.ts`, `gpu_math.ts`, `gpu_copy_back.ts`, `gpu_batch.ts`, `gpu_float.ts`,
 `gpu_atomics.ts`, `gpu_reduce.ts`, `gpu_batch_temporaries.ts`, `gpu_math_library.ts`, `gpu_shared.ts`, `gpu_grid.ts`, `gpu_call.ts`, `gpu_min_max.ts`, `gpu_array.ts`, `gpu_array_collect.ts`, `gpu_async.ts`, `gpu_barrier_guard.ts`, `gpu_blocks.ts`, `gpu_typed_arrays.ts`, `gpu_warp.ts`, `gpu_scan.ts`, `gpu_structs.ts`, `gpu_batch_views.ts`,
 `gpu_clamped_half.ts`, `gpu_classes.ts`, `gpu_print.ts`, `gpu_virtual.ts`,
-`gpu_batch_objects.ts`, `gpu_links.ts`, `gpu_small.ts`, `gpu_fields.ts`, `gpu_object_fields.ts`, `gpu_extremes.ts`, `gpu_random.ts`, `gpu_seed.ts`.
+`gpu_batch_objects.ts`, `gpu_links.ts`, `gpu_small.ts`, `gpu_fields.ts`, `gpu_object_fields.ts`, `gpu_extremes.ts`, `gpu_random.ts`, `gpu_seed.ts`, `gpu_variables.ts`.

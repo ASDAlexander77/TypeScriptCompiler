@@ -173,6 +173,38 @@ if (gpu_any_backend)
     if (gpu_random_environment)
         set_tests_properties(test-gpu-compile-math-random PROPERTIES ENVIRONMENT "${gpu_random_environment}")
     endif()
+    # the program's variables a kernel reads: each launch's values after the arguments, by name, before the seed;
+    # Intel's SPIR-V valid; a write and a read through a function that calls itself refused
+    add_test(NAME test-gpu-compile-variables
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/variables.ts" -o -)
+    set_tests_properties(test-gpu-compile-variables PROPERTIES
+                         PASS_REGULAR_EXPRESSION "@\\.gpu\\.kinds = private constant \\[7 x i32\\] \\[i32 8, i32 -2, i32 0, i32 0, i32 0, i32 -1, i32 -3\\]"
+                         FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}|LLVM ERROR" TIMEOUT 120)
+    set(gpu_variables_environment "")
+    if (TSLANG_GPU_LLD AND gpu_lld_result EQUAL 0)
+        list(APPEND gpu_variables_environment "TSLANG_LLD=${TSLANG_GPU_LLD}")
+    endif()
+    if (TSLANG_SPIRV_VAL)
+        list(APPEND gpu_variables_environment "TSLANG_GPU_DUMP=${CMAKE_CURRENT_BINARY_DIR}/variables")
+        set_tests_properties(test-gpu-compile-variables PROPERTIES FIXTURES_SETUP gpu-intel-variables)
+        add_test(NAME test-gpu-spirv-val-variables
+                 COMMAND "${TSLANG_SPIRV_VAL}" --target-env opencl2.2 "${CMAKE_CURRENT_BINARY_DIR}/variables.intel")
+        set_tests_properties(test-gpu-spirv-val-variables PROPERTIES FIXTURES_REQUIRED gpu-intel-variables TIMEOUT 60)
+    endif()
+    if (gpu_variables_environment)
+        set_tests_properties(test-gpu-compile-variables PROPERTIES ENVIRONMENT "${gpu_variables_environment}")
+    endif()
+    add_test(NAME test-gpu-error-variables-write
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/variables_write.ts" -o -)
+    set_tests_properties(test-gpu-error-variables-write PROPERTIES
+                         PASS_REGULAR_EXPRESSION "a kernel writes the program's variable 'total', which the GPU does not share"
+                         FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed" TIMEOUT 120)
+    add_test(NAME test-gpu-error-variables-recursive
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/variables_recursive.ts" -o -)
+    set_tests_properties(test-gpu-error-variables-recursive PROPERTIES
+                         PASS_REGULAR_EXPRESSION "a kernel reads the program's variable through a function that calls itself \\('walk'\\)"
+                         FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed" TIMEOUT 120)
+
     add_test(NAME test-gpu-error-math-random-recursive
              COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/math_random_recursive.ts" -o -)
     set_tests_properties(test-gpu-error-math-random-recursive PROPERTIES
