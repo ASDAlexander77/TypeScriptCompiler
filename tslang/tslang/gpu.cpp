@@ -77,6 +77,8 @@
 #include "llvm/TargetParser/Triple.h"
 #include "llvm/Transforms/IPO/GlobalDCE.h"
 #include "llvm/Transforms/Utils/BasicBlockUtils.h"
+#include "llvm/Transforms/Utils/LoopSimplify.h"
+#include "llvm/Transforms/Utils/LoopUtils.h"
 #include "llvm/Transforms/Utils/Cloning.h"
 #include "llvm/Transforms/Utils/Local.h"
 #include "llvm/Transforms/Utils/LowerAtomic.h"
@@ -5790,6 +5792,406 @@ static void lowerLocalArrays(llvm::Module &module)
     }
 }
 
+// Launches in a row (docs/gpu.md): gpuLaunch calls one after another, or a loop of them, with nothing between that
+// reads or writes the program's memory, keep their arrays on the GPU from the first to the last, as in a gpuBatch:
+// each is copied in once and back once, not at every launch. That nothing in between does is proved here on the
+// launches as the program has them (__tslang_gpu_run calls): between them only locals (allocas the program reads
+// and writes only through loads and stores, the launches' own argument tables) and arrays' lengths (a header's
+// second and third fields, which no kernel changes) are read, only locals written, and nothing else called. A
+// read of an element, a call of a function (print, a closure, an allocation), an exception's way, all end the row
+// before them. The row is bracketed by __tslang_gpu_launches_begin/end (GpuRuntime.c), before the first launch
+// and after the last one (a loop's: in its preheader, and at each of its exits); unlike gpuBatch's, each launch in
+// it still waits for its kernel, so that a kernel's fault is reported by its name and stops the program before
+// the next launch, as without the row.
+
+// a local the program only loads and stores (or hands a launch as its argument table, or a function that only
+// loads and stores through it: the helper that grows an array a variable holds, given the variable): not an
+// array's elements, which a launch would have reached through the array's header
+static bool onlyLoadedAndStored(llvm::Value *pointer, llvm::Function *run, int callDepth)
+{
+    llvm::SmallVector<llvm::Value *, 8> work{pointer};
+    llvm::SmallPtrSet<llvm::Value *, 8> seen;
+    while (!work.empty())
+    {
+        auto value = work.pop_back_val();
+        if (!seen.insert(value).second)
+        {
+            continue;
+        }
+
+        for (auto &use : value->uses())
+        {
+            auto user = use.getUser();
+            if (auto load = llvm::dyn_cast<llvm::LoadInst>(user))
+            {
+                if (load->isVolatile() || load->isAtomic())
+                {
+                    return false;
+                }
+
+                continue;
+            }
+
+            if (auto store = llvm::dyn_cast<llvm::StoreInst>(user))
+            {
+                // its address stored somewhere: reached some other way too
+                if (store->getValueOperand() == value || store->isVolatile() || store->isAtomic())
+                {
+                    return false;
+                }
+
+                continue;
+            }
+
+            if (auto gep = llvm::dyn_cast<llvm::GetElementPtrInst>(user))
+            {
+                work.push_back(gep);
+                continue;
+            }
+
+            if (auto call = llvm::dyn_cast<llvm::CallBase>(user))
+            {
+                auto callee = call->getCalledFunction();
+                if (callee == run && call->isArgOperand(&use))
+                {
+                    continue;
+                }
+
+                if (auto intrinsic = llvm::dyn_cast<llvm::IntrinsicInst>(call))
+                {
+                    if (intrinsic->isLifetimeStartOrEnd() || llvm::isa<llvm::DbgInfoIntrinsic>(intrinsic))
+                    {
+                        continue;
+                    }
+                }
+                else if (callDepth > 0 && callee && !callee->isDeclaration() && !callee->isVarArg() &&
+                         call->isArgOperand(&use) &&
+                         onlyLoadedAndStored(callee->getArg(call->getArgOperandNo(&use)), run, callDepth - 1))
+                {
+                    continue;
+                }
+            }
+
+            return false;
+        }
+    }
+
+    return true;
+}
+
+static bool isPlainLocal(llvm::AllocaInst *alloca, llvm::Function *run)
+{
+    return onlyLoadedAndStored(alloca, run, 1);
+}
+
+struct LaunchRowCheck
+{
+    llvm::Function *run;
+    llvm::DenseMap<llvm::AllocaInst *, bool> plain;
+
+    bool local(llvm::Value *pointer)
+    {
+        auto alloca = llvm::dyn_cast<llvm::AllocaInst>(llvm::getUnderlyingObject(pointer));
+        if (!alloca)
+        {
+            return false;
+        }
+
+        auto found = plain.find(alloca);
+        if (found != plain.end())
+        {
+            return found->second;
+        }
+
+        auto isPlain = isPlainLocal(alloca, run);
+        plain[alloca] = isPlain;
+        return isPlain;
+    }
+
+    // an array as a local, a parameter or a constant holds it (the empty array), or chosen from those
+    bool heldArray(llvm::Value *value, int depth)
+    {
+        value = value->stripPointerCasts();
+        if (llvm::isa<llvm::Argument>(value) || llvm::isa<llvm::GlobalVariable>(value))
+        {
+            return true;
+        }
+
+        if (auto load = llvm::dyn_cast<llvm::LoadInst>(value))
+        {
+            return local(load->getPointerOperand());
+        }
+
+        if (depth <= 0)
+        {
+            return false;
+        }
+
+        if (auto select = llvm::dyn_cast<llvm::SelectInst>(value))
+        {
+            return heldArray(select->getTrueValue(), depth - 1) && heldArray(select->getFalseValue(), depth - 1);
+        }
+
+        if (auto phi = llvm::dyn_cast<llvm::PHINode>(value))
+        {
+            for (auto &incoming : phi->incoming_values())
+            {
+                if (!heldArray(incoming, depth - 1))
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        return false;
+    }
+
+    // whether `inst` may be between the launches of a row (or is one of them)
+    bool allows(llvm::Instruction &inst)
+    {
+        if (inst.isEHPad())
+        {
+            return false;
+        }
+
+        if (auto call = llvm::dyn_cast<llvm::CallBase>(&inst))
+        {
+            // an invoke has an exception's way out of the row
+            if (!llvm::isa<llvm::CallInst>(call))
+            {
+                return false;
+            }
+
+            auto callee = call->getCalledFunction();
+            if (!callee)
+            {
+                return false;
+            }
+
+            if (callee == run)
+            {
+                return true;
+            }
+
+            // what a launch hands the runtime before it (the kernel's prints, the classes' tables)
+            auto name = callee->getName();
+            if (name == "__tslang_gpu_print_to" || name == "__tslang_gpu_vtables_to")
+            {
+                return true;
+            }
+
+            if (auto intrinsic = llvm::dyn_cast<llvm::IntrinsicInst>(call))
+            {
+                return intrinsic->isLifetimeStartOrEnd() || llvm::isa<llvm::DbgInfoIntrinsic>(intrinsic) ||
+                       intrinsic->getIntrinsicID() == llvm::Intrinsic::assume;
+            }
+
+            return false;
+        }
+
+        if (auto load = llvm::dyn_cast<llvm::LoadInst>(&inst))
+        {
+            if (load->isVolatile() || load->isAtomic())
+            {
+                return false;
+            }
+
+            if (local(load->getPointerOperand()))
+            {
+                return true;
+            }
+
+            // an array's length or capacity: of an array a local, a parameter or a constant holds (an element of
+            // the same layout, a tuple's, is reached through its array's data, and is not one)
+            if (auto gep = llvm::dyn_cast<llvm::GEPOperator>(load->getPointerOperand()))
+            {
+                if (isArrayHeader(gep->getSourceElementType()) && gep->getNumIndices() == 2 &&
+                    heldArray(gep->getPointerOperand(), 4))
+                {
+                    auto first = llvm::dyn_cast<llvm::ConstantInt>(gep->getOperand(1));
+                    auto field = llvm::dyn_cast<llvm::ConstantInt>(gep->getOperand(2));
+                    return first && first->isZero() && field &&
+                           (field->getZExtValue() == 1 || field->getZExtValue() == 2);
+                }
+            }
+
+            return false;
+        }
+
+        if (auto store = llvm::dyn_cast<llvm::StoreInst>(&inst))
+        {
+            return !store->isVolatile() && !store->isAtomic() && local(store->getPointerOperand());
+        }
+
+        return !inst.mayReadOrWriteMemory() && !inst.mayThrow();
+    }
+
+    bool isLaunch(llvm::Instruction &inst)
+    {
+        auto call = llvm::dyn_cast<llvm::CallInst>(&inst);
+        return call && call->getCalledFunction() == run;
+    }
+};
+
+static void rowsOfLoop(llvm::Loop *loop, LaunchRowCheck &check, llvm::SmallVectorImpl<llvm::Loop *> &rows)
+{
+    bool launches = false;
+    bool allowed = true;
+    for (auto block : loop->blocks())
+    {
+        for (auto &inst : *block)
+        {
+            launches |= check.isLaunch(inst);
+            allowed = allowed && check.allows(inst);
+        }
+    }
+
+    if (launches && allowed)
+    {
+        rows.push_back(loop);
+        return;
+    }
+
+    for (auto inner : loop->getSubLoops())
+    {
+        rowsOfLoop(inner, check, rows);
+    }
+}
+
+static void keepLaunchRowsOnGpu(llvm::Module &module)
+{
+    auto run = module.getFunction("__tslang_gpu_run");
+    if (!run)
+    {
+        return;
+    }
+
+    auto &context = module.getContext();
+    auto ptr = llvm::PointerType::getUnqual(context);
+    auto voidType = llvm::Type::getVoidTy(context);
+    // -mm=gc only, as gpuBatch: the runtime's table of the arrays is the collector's to see
+    // (passCollectorToBatches)
+    if (!module.getFunction("GC_init"))
+    {
+        return;
+    }
+
+    auto sizeType = module.getDataLayout().getIntPtrType(context);
+    llvm::Value *alloc =
+        module.getOrInsertFunction("GC_malloc_uncollectable", llvm::FunctionType::get(ptr, {sizeType}, false))
+            .getCallee();
+    llvm::Value *release =
+        module.getOrInsertFunction("GC_free", llvm::FunctionType::get(voidType, {ptr}, false)).getCallee();
+
+    auto begin = module.getOrInsertFunction("__tslang_gpu_launches_begin",
+                                            llvm::FunctionType::get(voidType, {ptr, ptr}, false));
+    auto end = module.getOrInsertFunction("__tslang_gpu_launches_end", llvm::FunctionType::get(voidType, {}, false));
+
+    llvm::SmallPtrSet<llvm::Function *, 8> callers;
+    for (auto user : run->users())
+    {
+        if (auto call = llvm::dyn_cast<llvm::CallInst>(user))
+        {
+            callers.insert(call->getFunction());
+        }
+    }
+
+    for (auto function : callers)
+    {
+        LaunchRowCheck check;
+        check.run = run;
+        llvm::DominatorTree dominators(*function);
+        llvm::LoopInfo loops(dominators);
+
+        // loops of launches
+        llvm::SmallVector<llvm::Loop *, 4> rows;
+        for (auto loop : loops)
+        {
+            rowsOfLoop(loop, check, rows);
+        }
+
+        llvm::SmallPtrSet<llvm::BasicBlock *, 16> inRows;
+        for (auto loop : rows)
+        {
+            for (auto block : loop->blocks())
+            {
+                inRows.insert(block);
+            }
+
+            auto preheader = llvm::InsertPreheaderForLoop(loop, &dominators, &loops, nullptr, false);
+            if (preheader)
+            {
+                llvm::formDedicatedExitBlocks(loop, &dominators, &loops, nullptr, false);
+            }
+
+            if (!preheader || !loop->hasDedicatedExits())
+            {
+                continue;
+            }
+
+            llvm::SmallVector<llvm::BasicBlock *, 4> exits;
+            loop->getUniqueExitBlocks(exits);
+            llvm::CallInst::Create(begin, {alloc, release}, "", preheader->getTerminator()->getIterator());
+            for (auto exit : exits)
+            {
+                llvm::CallInst::Create(end, {}, "", exit->getFirstInsertionPt());
+            }
+        }
+
+        // launches one after another in a block: from the first to the last of each row of two or more
+        for (auto &block : *function)
+        {
+            if (inRows.contains(&block))
+            {
+                continue;
+            }
+
+            llvm::Instruction *first = nullptr;
+            llvm::Instruction *last = nullptr;
+            int count = 0;
+            llvm::SmallVector<std::pair<llvm::Instruction *, llvm::Instruction *>, 2> found;
+            for (auto &inst : block)
+            {
+                if (check.isLaunch(inst))
+                {
+                    if (!first)
+                    {
+                        first = &inst;
+                    }
+
+                    last = &inst;
+                    count++;
+                    continue;
+                }
+
+                if (first && !check.allows(inst))
+                {
+                    if (count >= 2)
+                    {
+                        found.push_back({first, last});
+                    }
+
+                    first = last = nullptr;
+                    count = 0;
+                }
+            }
+
+            if (count >= 2)
+            {
+                found.push_back({first, last});
+            }
+
+            for (auto [from, to] : found)
+            {
+                llvm::CallInst::Create(begin, {alloc, release}, "", from->getIterator());
+                llvm::CallInst::Create(end, {}, "", std::next(to->getIterator()));
+            }
+        }
+    }
+}
+
 llvm::Error outlineGpuKernels(llvm::Module &module, const std::vector<std::string> &gpuArchs)
 {
     passCollectorToBatches(module);
@@ -6455,5 +6857,6 @@ llvm::Error outlineGpuKernels(llvm::Module &module, const std::vector<std::strin
         stub.stub->eraseFromParent();
     }
 
+    keepLaunchRowsOnGpu(module);
     return llvm::Error::success();
 }

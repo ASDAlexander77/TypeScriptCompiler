@@ -106,6 +106,8 @@ extern "C" void __tslang_gpu_run(const void *images, int32_t imageCount, const c
                                  int32_t argc, const int32_t *kinds, const int64_t *argv, const int32_t *shape);
 extern "C" void __tslang_gpu_batch_begin(void *(*alloc)(size_t), void (*release)(void *));
 extern "C" void __tslang_gpu_batch_end(void);
+extern "C" void __tslang_gpu_launches_begin(void *(*alloc)(size_t), void (*release)(void *));
+extern "C" void __tslang_gpu_launches_end(void);
 extern "C" void __tslang_gpu_cpu_only(const char *what);
 extern "C" int __tslang_gpu_finish(void);
 extern "C" void *__tslang_gpu_array_new(const void *images, int32_t imageCount, const void *from, int64_t length,
@@ -1315,6 +1317,10 @@ static std::unique_ptr<llvm::orc::LLJIT> createJit(llvm::orc::JITTargetMachineBu
             llvm::orc::ExecutorAddr::fromPtr(&__tslang_gpu_batch_begin), llvm::JITSymbolFlags::Exported};
         dynamicLibrarySymbols[interner("__tslang_gpu_batch_end")] = {
             llvm::orc::ExecutorAddr::fromPtr(&__tslang_gpu_batch_end), llvm::JITSymbolFlags::Exported};
+        dynamicLibrarySymbols[interner("__tslang_gpu_launches_begin")] = {
+            llvm::orc::ExecutorAddr::fromPtr(&__tslang_gpu_launches_begin), llvm::JITSymbolFlags::Exported};
+        dynamicLibrarySymbols[interner("__tslang_gpu_launches_end")] = {
+            llvm::orc::ExecutorAddr::fromPtr(&__tslang_gpu_launches_end), llvm::JITSymbolFlags::Exported};
         dynamicLibrarySymbols[interner("__tslang_gpu_cpu_only")] = {
             llvm::orc::ExecutorAddr::fromPtr(&__tslang_gpu_cpu_only), llvm::JITSymbolFlags::Exported};
         dynamicLibrarySymbols[interner("__tslang_gpu_array_new")] = {

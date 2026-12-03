@@ -168,6 +168,104 @@ static int gpuDeviceWanted(int kind)
     return gpuDeviceIndex[kind] < 0 ? 0 : gpuDeviceIndex[kind];
 }
 
+// ---- large copies through page-locked memory (CUDA)
+//
+// A copy from the GPU into the program's own (pageable) memory runs at about 11 GB/s on an RTX 5080, where one
+// into page-locked memory runs at 37: the driver copies through a small buffer of its own. So a large copy goes
+// through two page-locked buffers of GPU_STAGE_CHUNK bytes here: while the GPU copies one piece into one buffer,
+// the CPU copies the piece before it out of the other (about 15 GB/s, 1.4x). Copies to the GPU go the same way,
+// the CPU filling one buffer while the GPU takes the other: a 16 MB array of a program goes in in 1.0 ms, where
+// the driver's own way took 1.1 to 1.5, and a 128 MB one at 17 GB/s instead of 13. Below 4 MB the driver's way
+// is as fast. The memory of the arrays themselves is not page-locked: registering it costs more than the copy,
+// and the collector owns it. Copies from the GPU are queued on the GPU's queue (the default stream), behind the
+// kernels before them. Copies to it go on a queue of their own (a stream that does not wait for the default one),
+// so that one runs while a kernel launched before it still does (in gpuBatch, where launches do not wait for their
+// kernels): that is safe as each goes to memory no kernel still queued uses (a launch's new copies; gpuWrite waits
+// for the kernels first), and the copy is done before the launch that uses it is queued. TSLANG_GPU_STAGE=0 turns
+// this off. Not for HIP: on an RX 7900 XTX its own copies of pageable memory are faster than these (a copy back of
+// 320 MB in all: 28 ms, through these 37).
+#define GPU_STAGE_CHUNK ((size_t)4 << 20)
+#define GPU_STAGE_MIN ((size_t)4 << 20)
+
+typedef struct
+{
+    GpuResult (*hostAlloc)(void **ptr, size_t bytes);
+    GpuResult (*toHostAsync)(void *dst, GpuPtr src, size_t bytes);
+    GpuResult (*toDeviceAsync)(GpuPtr dst, const void *src, size_t bytes);
+    // the copies queued so far (to the device: `in`, on its own queue) finish before mark `slot` does
+    GpuResult (*mark)(int slot, int in);
+    GpuResult (*wait)(int slot, int in); // until mark `slot` is reached
+    char *buffer;                  // 2 * GPU_STAGE_CHUNK
+    int state;                     // 0 = not tried, 1 = ready, -1 = not usable (its functions or memory missing)
+} GpuStaging;
+
+static int gpuStaging(GpuStaging *staging)
+{
+    if (staging->state == 0)
+    {
+        const char *value = getenv("TSLANG_GPU_STAGE");
+        staging->state = -1;
+        if (!(value && value[0] == '0') && staging->hostAlloc &&
+            staging->hostAlloc((void **)&staging->buffer, 2 * GPU_STAGE_CHUNK) == 0 && staging->buffer)
+            staging->state = 1;
+    }
+    return staging->state > 0;
+}
+
+static GpuResult gpuStagedToHost(GpuStaging *staging, void *dst, GpuPtr src, size_t bytes)
+{
+    size_t count = (bytes + GPU_STAGE_CHUNK - 1) / GPU_STAGE_CHUNK;
+    GpuResult r = staging->toHostAsync(staging->buffer, src, bytes < GPU_STAGE_CHUNK ? bytes : GPU_STAGE_CHUNK);
+    if (r == 0)
+        r = staging->mark(0, 0);
+    for (size_t c = 0; r == 0 && c < count; c++)
+    {
+        int slot = (int)(c & 1);
+        size_t offset = c * GPU_STAGE_CHUNK;
+        size_t length = bytes - offset < GPU_STAGE_CHUNK ? bytes - offset : GPU_STAGE_CHUNK;
+        // the next piece into the other buffer, which the CPU emptied in the round before
+        if (c + 1 < count)
+        {
+            size_t next = offset + GPU_STAGE_CHUNK;
+            size_t nextLength = bytes - next < GPU_STAGE_CHUNK ? bytes - next : GPU_STAGE_CHUNK;
+            r = staging->toHostAsync(staging->buffer + (1 - slot) * GPU_STAGE_CHUNK, src + next, nextLength);
+            if (r == 0)
+                r = staging->mark(1 - slot, 0);
+        }
+        if (r == 0)
+            r = staging->wait(slot, 0);
+        if (r == 0)
+            memcpy((char *)dst + offset, staging->buffer + slot * GPU_STAGE_CHUNK, length);
+    }
+    return r;
+}
+
+static GpuResult gpuStagedToDevice(GpuStaging *staging, GpuPtr dst, const void *src, size_t bytes)
+{
+    size_t count = (bytes + GPU_STAGE_CHUNK - 1) / GPU_STAGE_CHUNK;
+    GpuResult r = 0;
+    for (size_t c = 0; r == 0 && c < count; c++)
+    {
+        int slot = (int)(c & 1);
+        size_t offset = c * GPU_STAGE_CHUNK;
+        size_t length = bytes - offset < GPU_STAGE_CHUNK ? bytes - offset : GPU_STAGE_CHUNK;
+        // the buffer's piece from two rounds before is on the GPU
+        if (c >= 2)
+            r = staging->wait(slot, 1);
+        if (r == 0)
+        {
+            memcpy(staging->buffer + slot * GPU_STAGE_CHUNK, (const char *)src + offset, length);
+            r = staging->toDeviceAsync(dst + offset, staging->buffer + slot * GPU_STAGE_CHUNK, length);
+        }
+        if (r == 0)
+            r = staging->mark(slot, 1);
+    }
+    // the program may change its array once this returns
+    for (int slot = 0; r == 0 && slot < 2 && (size_t)slot < count; slot++)
+        r = staging->wait(slot, 1);
+    return r;
+}
+
 // ---- NVIDIA: the CUDA driver API, the primary context of its GPU 0 (or TSLANG_GPU's)
 
 static struct
@@ -189,6 +287,16 @@ static struct
     GpuResult (*cuModuleGetGlobal)(GpuPtr *, size_t *, void *, const char *);
     GpuResult (*cuDeviceGetCount)(int *);
     GpuResult (*cuDeviceGetName)(char *, int, int);
+    // optional: large copies through page-locked memory
+    GpuResult (*cuMemAllocHost)(void **, size_t);
+    GpuResult (*cuMemcpyHtoDAsync)(GpuPtr, const void *, size_t, void *);
+    GpuResult (*cuMemcpyDtoHAsync)(void *, GpuPtr, size_t, void *);
+    GpuResult (*cuEventCreate)(void **, unsigned);
+    GpuResult (*cuEventRecord)(void *, void *);
+    GpuResult (*cuEventSynchronize)(void *);
+    GpuResult (*cuStreamCreate)(void **, unsigned);
+    void *events[4]; // copies from the GPU: 0 and 1; to it: 2 and 3
+    void *copyStream; // copies to the GPU (NULL: the default stream)
     void *ctx;
 } cu;
 
@@ -205,8 +313,27 @@ static void *cudaLoadModule(const void *code, size_t size, char *log, size_t log
 static GpuResult cudaGetFunction(void **fn, void *module, const char *name) { return cu.cuModuleGetFunction(fn, module, name); }
 static GpuResult cudaAlloc(GpuPtr *ptr, size_t bytes) { return cu.cuMemAlloc(ptr, bytes); }
 static GpuResult cudaFree(GpuPtr ptr) { return cu.cuMemFree(ptr); }
-static GpuResult cudaToDevice(GpuPtr dst, const void *src, size_t bytes) { return cu.cuMemcpyHtoD(dst, src, bytes); }
-static GpuResult cudaToHost(void *dst, GpuPtr src, size_t bytes) { return cu.cuMemcpyDtoH(dst, src, bytes); }
+static GpuResult cudaToHostAsync(void *dst, GpuPtr src, size_t bytes) { return cu.cuMemcpyDtoHAsync(dst, src, bytes, NULL); }
+static GpuResult cudaToDeviceAsync(GpuPtr dst, const void *src, size_t bytes)
+{
+    return cu.cuMemcpyHtoDAsync(dst, src, bytes, cu.copyStream);
+}
+static GpuResult cudaMark(int slot, int in) { return cu.cuEventRecord(cu.events[2 * in + slot], in ? cu.copyStream : NULL); }
+static GpuResult cudaWaitMark(int slot, int in) { return cu.cuEventSynchronize(cu.events[2 * in + slot]); }
+// (hostAlloc is set by cudaInit when the driver has all of these)
+static GpuStaging cudaStaging = {NULL, cudaToHostAsync, cudaToDeviceAsync, cudaMark, cudaWaitMark, NULL, 0};
+static GpuResult cudaToDevice(GpuPtr dst, const void *src, size_t bytes)
+{
+    if (bytes >= GPU_STAGE_MIN && gpuStaging(&cudaStaging))
+        return gpuStagedToDevice(&cudaStaging, dst, src, bytes);
+    return cu.cuMemcpyHtoD(dst, src, bytes);
+}
+static GpuResult cudaToHost(void *dst, GpuPtr src, size_t bytes)
+{
+    if (bytes >= GPU_STAGE_MIN && gpuStaging(&cudaStaging))
+        return gpuStagedToHost(&cudaStaging, dst, src, bytes);
+    return cu.cuMemcpyDtoH(dst, src, bytes);
+}
 static GpuResult cudaLaunch(void *fn, const unsigned *grid, const unsigned *block, int count, void **params,
                              const size_t *sizes)
 {
@@ -255,6 +382,13 @@ static GpuDriver *cudaInit(void)
         driver->getGlobal = cudaGetGlobal;
     *(void **)&cu.cuDeviceGetCount = gpuSym(lib, "cuDeviceGetCount");
     *(void **)&cu.cuDeviceGetName = gpuSym(lib, "cuDeviceGetName");
+    *(void **)&cu.cuMemAllocHost = gpuSym(lib, "cuMemAllocHost_v2");
+    *(void **)&cu.cuMemcpyHtoDAsync = gpuSym(lib, "cuMemcpyHtoDAsync_v2");
+    *(void **)&cu.cuMemcpyDtoHAsync = gpuSym(lib, "cuMemcpyDtoHAsync_v2");
+    *(void **)&cu.cuEventCreate = gpuSym(lib, "cuEventCreate");
+    *(void **)&cu.cuEventRecord = gpuSym(lib, "cuEventRecord");
+    *(void **)&cu.cuEventSynchronize = gpuSym(lib, "cuEventSynchronize");
+    *(void **)&cu.cuStreamCreate = gpuSym(lib, "cuStreamCreate");
     int dev;
     GpuResult r = cu.cuInit(0);
     if (r != 0)
@@ -282,6 +416,16 @@ static GpuDriver *cudaInit(void)
         return gpuUnusable(driver, "cuDevicePrimaryCtxRetain failed", r);
     if ((r = cu.cuCtxSetCurrent(cu.ctx)) != 0)
         return gpuUnusable(driver, "cuCtxSetCurrent failed", r);
+    // CU_EVENT_DISABLE_TIMING
+    if (cu.cuMemAllocHost && cu.cuMemcpyHtoDAsync && cu.cuMemcpyDtoHAsync && cu.cuEventCreate && cu.cuEventRecord &&
+        cu.cuEventSynchronize && cu.cuEventCreate(&cu.events[0], 2) == 0 && cu.cuEventCreate(&cu.events[1], 2) == 0 &&
+        cu.cuEventCreate(&cu.events[2], 2) == 0 && cu.cuEventCreate(&cu.events[3], 2) == 0)
+    {
+        cudaStaging.hostAlloc = cu.cuMemAllocHost;
+        // CU_STREAM_NON_BLOCKING; without it, copies to the GPU wait for the kernels before them
+        if (!cu.cuStreamCreate || cu.cuStreamCreate(&cu.copyStream, 1) != 0)
+            cu.copyStream = NULL;
+    }
     driver->ready = 1;
     return driver;
 }
@@ -1399,6 +1543,162 @@ static void gpuLaunched(GpuDriver *driver, const char *entry)
     gpuQueuedCount++;
 }
 
+// ---- device memory a launch is done with, kept for the next
+//
+// Allocating device memory and freeing it again costs more than the copy into it: a launch with a 16 MB array
+// spent 1.2 ms on alloc, copy and free where the copy alone is 0.6 ms (an RTX 5080: new memory is mapped when it
+// is first written). So the memory of a launch's copies (and a batch's, and the class objects') is not freed
+// but kept here, by its size, and the next launch that needs as much takes it. Memory is given to the cache only
+// once the kernels that used it are done, or queued before any later use of it (CUDA's, HIP's and Level Zero's
+// queues run in order), so taking it again is safe. At most GPU_CACHE_BYTES are kept, the oldest freed first;
+// an allocation the GPU has no room for gives the cache's memory back and tries again. A GpuArray's memory is
+// not kept here: the program decides how long it lives. TSLANG_GPU_CACHE=0 turns the cache off.
+#define GPU_CACHE_BYTES ((size_t)512 << 20)
+#define GPU_CACHE_ENTRIES 64
+
+typedef struct
+{
+    GpuDriver *driver;
+    GpuPtr ptr;
+    size_t bytes;
+} GpuBuffer;
+
+// what the cache holds, oldest first
+static GpuBuffer gpuCache[GPU_CACHE_ENTRIES];
+static int gpuCacheCount;
+static size_t gpuCacheBytes;
+// the memory given out, and how much each is (rounded up as allocated)
+static GpuBuffer *gpuLive;
+static int gpuLiveCount;
+static int gpuLiveCapacity;
+
+static int gpuCacheOn(void)
+{
+    static int on = -1;
+    if (on < 0)
+    {
+        const char *value = getenv("TSLANG_GPU_CACHE");
+        on = !(value && value[0] == '0');
+    }
+    return on;
+}
+
+// sizes rounded up so that one launch's memory fits the next one's of about the same size
+static size_t gpuCacheRound(size_t bytes)
+{
+    if (bytes <= 4096)
+        return (bytes + 255) & ~(size_t)255;
+    return (bytes + 65535) & ~(size_t)65535;
+}
+
+static void gpuCacheDrop(int i)
+{
+    GpuBuffer *buffer = &gpuCache[i];
+    if (buffer->driver->makeCurrent)
+        buffer->driver->makeCurrent();
+    buffer->driver->free(buffer->ptr);
+    gpuCacheBytes -= buffer->bytes;
+    memmove(&gpuCache[i], &gpuCache[i + 1], (size_t)(gpuCacheCount - i - 1) * sizeof(GpuBuffer));
+    gpuCacheCount--;
+}
+
+// the cache's memory of a driver, back to it (for an allocation that found no room)
+static int gpuCacheEmpty(GpuDriver *driver)
+{
+    int freed = 0;
+    for (int i = gpuCacheCount - 1; i >= 0; i--)
+        if (gpuCache[i].driver == driver)
+        {
+            gpuCacheDrop(i);
+            freed++;
+        }
+    if (freed && driver->makeCurrent)
+        driver->makeCurrent();
+    return freed;
+}
+
+static GpuResult gpuAlloc(GpuDriver *driver, GpuPtr *ptr, size_t bytes)
+{
+    if (!gpuCacheOn())
+        return driver->alloc(ptr, bytes);
+    size_t rounded = gpuCacheRound(bytes);
+    // the smallest the cache has that fits, and is not much bigger
+    int best = -1;
+    for (int i = 0; i < gpuCacheCount; i++)
+    {
+        GpuBuffer *buffer = &gpuCache[i];
+        if (buffer->driver == driver && buffer->bytes >= rounded && buffer->bytes <= rounded + rounded / 4 &&
+            (best < 0 || buffer->bytes < gpuCache[best].bytes))
+            best = i;
+    }
+    GpuBuffer taken;
+    if (best >= 0)
+    {
+        taken = gpuCache[best];
+        gpuCacheBytes -= taken.bytes;
+        memmove(&gpuCache[best], &gpuCache[best + 1], (size_t)(gpuCacheCount - best - 1) * sizeof(GpuBuffer));
+        gpuCacheCount--;
+    }
+    else
+    {
+        GpuResult r = driver->alloc(&taken.ptr, rounded);
+        if (r != 0 && gpuCacheEmpty(driver))
+            r = driver->alloc(&taken.ptr, rounded);
+        if (r != 0)
+            return r;
+        taken.driver = driver;
+        taken.bytes = rounded;
+    }
+    if (gpuLiveCount == gpuLiveCapacity)
+    {
+        int capacity = gpuLiveCapacity ? gpuLiveCapacity * 2 : 64;
+        GpuBuffer *grown = (GpuBuffer *)realloc(gpuLive, (size_t)capacity * sizeof(GpuBuffer));
+        if (!grown)
+        {
+            fprintf(stderr, "tslang gpu: out of memory\n");
+            exit(1);
+        }
+        gpuLive = grown;
+        gpuLiveCapacity = capacity;
+    }
+    gpuLive[gpuLiveCount++] = taken;
+    *ptr = taken.ptr;
+    return 0;
+}
+
+static void gpuRelease(GpuDriver *driver, GpuPtr ptr)
+{
+    if (!ptr)
+        return;
+    if (!gpuCacheOn())
+    {
+        driver->free(ptr);
+        return;
+    }
+    // the newest are the likeliest
+    int i = gpuLiveCount - 1;
+    while (i >= 0 && gpuLive[i].ptr != ptr)
+        i--;
+    if (i < 0)
+    {
+        driver->free(ptr);
+        return;
+    }
+    GpuBuffer buffer = gpuLive[i];
+    gpuLive[i] = gpuLive[--gpuLiveCount];
+    if (buffer.bytes > GPU_CACHE_BYTES / 4)
+    {
+        driver->free(ptr);
+        return;
+    }
+    while (gpuCacheCount > 0 && (gpuCacheCount == GPU_CACHE_ENTRIES || gpuCacheBytes + buffer.bytes > GPU_CACHE_BYTES))
+        gpuCacheDrop(0);
+    if (gpuCacheCount > 0 && driver->makeCurrent)
+        driver->makeCurrent();
+    gpuCache[gpuCacheCount++] = buffer;
+    gpuCacheBytes += buffer.bytes;
+}
+
 // ---- gpuBatch: arrays that stay on the GPU between launches
 //
 // Inside gpuBatch(fn) (the compiler brackets fn with __tslang_gpu_batch_begin/end, the end on an exception's way
@@ -1466,9 +1766,9 @@ static size_t gpuResidentRelease(GpuResident *resident)
             bytes = (size_t)resident->length * resident->elementSize;
             GPU(driver, driver->toHost(resident->hostData, resident->data, bytes), "copying from the device");
         }
-        driver->free(resident->data);
+        gpuRelease(driver, resident->data);
     }
-    driver->free(resident->header);
+    gpuRelease(driver, resident->header);
     return bytes;
 }
 
@@ -1557,7 +1857,7 @@ static GpuResident *gpuResidentFor(GpuDriver *driver, TsArray *array, size_t ele
     if (array->length > 0)
     {
         size_t bytes = (size_t)array->length * elementSize;
-        GPU(driver, driver->alloc(&resident->data, bytes), "allocating device memory");
+        GPU(driver, gpuAlloc(driver, &resident->data, bytes), "allocating device memory");
         if (!overwritten)
         {
             GPU(driver, driver->toDevice(resident->data, array->data, bytes), "copying to the device");
@@ -1566,7 +1866,7 @@ static GpuResident *gpuResidentFor(GpuDriver *driver, TsArray *array, size_t ele
         device.data = (void *)(uintptr_t)resident->data;
         device.length = device.capacity = array->length;
     }
-    GPU(driver, driver->alloc(&resident->header, sizeof(TsArray)), "allocating device memory");
+    GPU(driver, gpuAlloc(driver, &resident->header, sizeof(TsArray)), "allocating device memory");
     GPU(driver, driver->toDevice(resident->header, &device, sizeof(TsArray)), "copying to the device");
     return resident;
 }
@@ -1606,7 +1906,48 @@ TSLANG_GPU_EXPORT void __tslang_gpu_past_end(void)
 
 static size_t gpuKeptObjectsRelease(int *objectCount);
 
+static void gpuBatchEnd(const char *what);
+
 TSLANG_GPU_EXPORT void __tslang_gpu_batch_end(void)
+{
+    gpuBatchEnd("gpuBatch end");
+}
+
+// Launches in a row (tslang/gpu.cpp's keepLaunchRowsOnGpu): gpuLaunch calls with nothing between them that reads
+// or writes the program's memory are a batch, without the asking: their arrays stay on the GPU from the first to
+// the last. Unlike gpuBatch's, each launch waits for its kernel, so a fault is reported by the kernel's name and
+// stops the program before the next launch, as it does without the row.
+// TSLANG_GPU_ROWS=0: each launch copies its arrays, as before.
+static int gpuLaunchesDepth;
+
+static int gpuRowsOn(void)
+{
+    static int on = -1;
+    if (on < 0)
+    {
+        const char *value = getenv("TSLANG_GPU_ROWS");
+        on = !(value && value[0] == '0');
+    }
+    return on;
+}
+
+TSLANG_GPU_EXPORT void __tslang_gpu_launches_begin(GpuTableAlloc alloc, GpuTableFree release)
+{
+    if (!gpuRowsOn())
+        return;
+    gpuLaunchesDepth++;
+    __tslang_gpu_batch_begin(alloc, release);
+}
+
+TSLANG_GPU_EXPORT void __tslang_gpu_launches_end(void)
+{
+    if (!gpuRowsOn() || gpuLaunchesDepth <= 0)
+        return;
+    gpuLaunchesDepth--;
+    gpuBatchEnd("launches in a row end");
+}
+
+static void gpuBatchEnd(const char *what)
 {
     if (gpuBatchDepth <= 0 || --gpuBatchDepth > 0)
         return;
@@ -1636,9 +1977,11 @@ TSLANG_GPU_EXPORT void __tslang_gpu_batch_end(void)
     if (gpuProfile() && (count > 0 || objectCount > 0))
     {
         double took = gpuNow() - start;
-        gpuProfileAdd("(gpuBatch end)", 0, 0, 0, 0, took, (double)bytesOut);
+        // (the row keeps the name: a constant)
+        gpuProfileAdd(strcmp(what, "gpuBatch end") == 0 ? "(gpuBatch end)" : "(launches in a row end)", 0, 0, 0, 0,
+                      took, (double)bytesOut);
         if (gpuProfileLines())
-            fprintf(stderr, "tslang gpu: gpuBatch end: %d arrays, %d objects, out %.3f ms (%.1f MB)\n", count,
+            fprintf(stderr, "tslang gpu: %s: %d arrays, %d objects, out %.3f ms (%.1f MB)\n", what, count,
                     objectCount, took, bytesOut / 1e6);
     }
 }
@@ -1772,6 +2115,9 @@ static size_t gpuArrayCollect(const GpuCollector *collector)
 static void gpuArrayAlloc(GpuDriver *driver, const GpuCollector *collector, GpuPtr *memory, size_t bytes)
 {
     GpuResult r = driver->alloc(memory, bytes);
+    // the memory the launches left for the next ones first
+    if (r != 0 && gpuCacheEmpty(driver))
+        r = driver->alloc(memory, bytes);
     if (r != 0 && collector)
     {
         if (gpuArrayCollect(collector) > 0)
@@ -2236,7 +2582,7 @@ static void gpuKeepObjects(GpuDriver *driver, GpuObject *objects, size_t count, 
     GpuKeptBlock *block = &gpuKeptBlocks[gpuKeptBlockCount];
     block->driver = driver;
     block->bytes = total;
-    GPU(driver, driver->alloc(&block->block, total), "allocating device memory");
+    GPU(driver, gpuAlloc(driver, &block->block, total), "allocating device memory");
 
     char *staging = (char *)malloc(total);
     GpuKeepContext keep = {objects, count, block->block};
@@ -2300,8 +2646,8 @@ static GpuPtr gpuKeptArrayFor(GpuDriver *driver, TsArray *array, size_t *bytesIn
         // the CPU changed it: made again
         gpuWait();
         if (kept->data)
-            kept->driver->free(kept->data);
-        kept->driver->free(kept->header);
+            gpuRelease(kept->driver, kept->data);
+        gpuRelease(kept->driver, kept->header);
         free(kept->pointers);
         gpuKeptArrays[i] = gpuKeptArrays[--gpuKeptArrayCount];
         memset(&gpuKeptArrays[gpuKeptArrayCount], 0, sizeof(GpuKeptArray));
@@ -2332,14 +2678,14 @@ static GpuPtr gpuKeptArrayFor(GpuDriver *driver, TsArray *array, size_t *bytesIn
             GpuKeptObject *object = kept->pointers[i] ? gpuKeptFind(kept->pointers[i]) : NULL;
             pointers[i] = object ? object->device : 0;
         }
-        GPU(driver, driver->alloc(&kept->data, bytes), "allocating device memory");
+        GPU(driver, gpuAlloc(driver, &kept->data, bytes), "allocating device memory");
         GPU(driver, driver->toDevice(kept->data, pointers, bytes), "copying to the device");
         free(pointers);
         *bytesIn += bytes;
         device.data = (void *)(uintptr_t)kept->data;
         device.length = device.capacity = array->length;
     }
-    GPU(driver, driver->alloc(&kept->header, sizeof(TsArray)), "allocating device memory");
+    GPU(driver, gpuAlloc(driver, &kept->header, sizeof(TsArray)), "allocating device memory");
     GPU(driver, driver->toDevice(kept->header, &device, sizeof(TsArray)), "copying to the device");
     return kept->header;
 }
@@ -2399,7 +2745,7 @@ static size_t gpuKeptObjectsRelease(int *objectCount)
             }
         free(staging);
         bytesOut += block->bytes;
-        driver->free(block->block);
+        gpuRelease(driver, block->block);
     }
     for (int i = 0; i < gpuKeptArrayCount; i++)
     {
@@ -2407,8 +2753,8 @@ static size_t gpuKeptObjectsRelease(int *objectCount)
         if (kept->driver->makeCurrent)
             GPU(kept->driver, kept->driver->makeCurrent(), "making the GPU current");
         if (kept->data)
-            kept->driver->free(kept->data);
-        kept->driver->free(kept->header);
+            gpuRelease(kept->driver, kept->data);
+        gpuRelease(kept->driver, kept->header);
         free(kept->pointers);
     }
     // the objects are the collector's again
@@ -2619,7 +2965,7 @@ static void gpuObjectsIn(GpuDriver *driver, GpuObjects *set, int32_t argc, const
     if (!total)
         return;
     set->staging = (char *)malloc(total);
-    GPU(driver, driver->alloc(&set->block, total), "allocating device memory");
+    GPU(driver, gpuAlloc(driver, &set->block, total), "allocating device memory");
     for (size_t i = 0; i < unique; i++)
     {
         if (objects[i].elementSize)
@@ -2809,7 +3155,7 @@ static void gpuObjectsOut(GpuDriver *driver, GpuObjects *set, size_t *bytesOut)
             memcpy(set->objects[i].host, copy, set->objects[i].bytes);
         }
         *bytesOut += set->bytes;
-        driver->free(set->block);
+        gpuRelease(driver, set->block);
     }
     free(set->staging);
     free(set->objects);
@@ -2896,6 +3242,8 @@ TSLANG_GPU_EXPORT void __tslang_gpu_run(const TsGpuImage *images, int32_t imageC
     char *resident = onHeap ? (char *)calloc((size_t)argc + 1, 1) : residentStack;
     size_t bytesIn = 0;
     size_t bytesOut = 0;
+    // an array (or class object) a row of launches keeps on the GPU
+    int rowKept = 0;
 
     int32_t count = n;
     params[0] = &count;
@@ -2906,6 +3254,7 @@ TSLANG_GPU_EXPORT void __tslang_gpu_run(const TsGpuImage *images, int32_t imageC
     {
         gpuObjectsIn(driver, &objects, argc, kinds, argv, vtables, vtableCount);
         bytesIn += objects.bytes;
+        rowKept = objects.kept;
     }
     for (int k = 0; k < argc; k++)
     {
@@ -2934,14 +3283,14 @@ TSLANG_GPU_EXPORT void __tslang_gpu_run(const TsGpuImage *images, int32_t imageC
                 GpuPtr *pointers = (GpuPtr *)malloc(bytes);
                 for (int64_t i = 0; i < array->length; i++)
                     pointers[i] = gpuObjectOnDevice(&objects, ((char **)array->data)[i]);
-                GPU(driver, driver->alloc(&data[k], bytes), "allocating device memory");
+                GPU(driver, gpuAlloc(driver, &data[k], bytes), "allocating device memory");
                 GPU(driver, driver->toDevice(data[k], pointers, bytes), "copying to the device");
                 free(pointers);
                 bytesIn += bytes;
                 device.data = (void *)(uintptr_t)data[k];
                 device.length = device.capacity = array->length;
             }
-            GPU(driver, driver->alloc(&headers[k], sizeof(TsArray)), "allocating device memory");
+            GPU(driver, gpuAlloc(driver, &headers[k], sizeof(TsArray)), "allocating device memory");
             GPU(driver, driver->toDevice(headers[k], &device, sizeof(TsArray)), "copying to the device");
             slots[k] = (int64_t)headers[k];
         }
@@ -2968,6 +3317,7 @@ TSLANG_GPU_EXPORT void __tslang_gpu_run(const TsGpuImage *images, int32_t imageC
         else if (kinds[k] > 0 && gpuBatchDepth > 0 && argv[k] && !(kinds[k] & GPU_ARRAY_PER_LAUNCH) &&
                  !((kinds[k] & GPU_ARRAY_VIEW) && ((TsArray *)(intptr_t)argv[k])->length == 0))
         {
+            rowKept = 1;
             GpuResident *kept = gpuResidentFor(driver, (TsArray *)(intptr_t)argv[k],
                                                (size_t)GPU_ARRAY_ELEMENT_SIZE(kinds[k]),
                                                (kinds[k] & GPU_ARRAY_VIEW) != 0,
@@ -2984,7 +3334,7 @@ TSLANG_GPU_EXPORT void __tslang_gpu_run(const TsGpuImage *images, int32_t imageC
             if (array && array->length > 0)
             {
                 size_t bytes = (size_t)array->length * (size_t)GPU_ARRAY_ELEMENT_SIZE(kinds[k]);
-                GPU(driver, driver->alloc(&data[k], bytes), "allocating device memory");
+                GPU(driver, gpuAlloc(driver, &data[k], bytes), "allocating device memory");
                 // copied in unless the kernel writes every element (one per thread, and a thread for each)
                 if (!gpuOverwrites(n, argc, kinds, argv, k))
                 {
@@ -2994,7 +3344,7 @@ TSLANG_GPU_EXPORT void __tslang_gpu_run(const TsGpuImage *images, int32_t imageC
                 device.data = (void *)(uintptr_t)data[k];
                 device.length = device.capacity = array->length;
             }
-            GPU(driver, driver->alloc(&headers[k], sizeof(TsArray)), "allocating device memory");
+            GPU(driver, gpuAlloc(driver, &headers[k], sizeof(TsArray)), "allocating device memory");
             GPU(driver, driver->toDevice(headers[k], &device, sizeof(TsArray)), "copying to the device");
             slots[k] = (int64_t)headers[k];
         }
@@ -3010,7 +3360,10 @@ TSLANG_GPU_EXPORT void __tslang_gpu_run(const TsGpuImage *images, int32_t imageC
     int copied = 0;
     for (int k = 0; k < argc; k++)
         copied |= kinds[k] > 0 && !resident[k];
-    if (copied || printReplay || gpuSyncEachLaunch())
+    // a launch in a row (not inside a gpuBatch) waits for its kernel when the row keeps its arrays: its fault is then
+    // reported by its name, as without the row; one of GpuArrays alone does not wait, as without it
+    int rowWaits = rowKept && gpuLaunchesDepth > 0 && gpuBatchDepth == gpuLaunchesDepth;
+    if (copied || printReplay || gpuSyncEachLaunch() || rowWaits)
     {
         GPU(driver, driver->synchronize(), "running the kernel");
         // what it printed, before a fault it had
@@ -3053,9 +3406,9 @@ TSLANG_GPU_EXPORT void __tslang_gpu_run(const TsGpuImage *images, int32_t imageC
                 GPU(driver, driver->toHost(array->data, data[k], bytes), "copying from the device");
                 bytesOut += bytes;
             }
-            driver->free(data[k]);
+            gpuRelease(driver, data[k]);
         }
-        driver->free(headers[k]);
+        gpuRelease(driver, headers[k]);
     }
 
     if (profile)
