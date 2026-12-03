@@ -136,7 +136,8 @@ across launches, and a `GpuArray` lives there for as long as the program keeps i
   `new Array<int>(4).fill(1)`, as a scratch buffer, a window to sort per thread, or a small histogram. At most 4096
   bytes, as for objects. `new Array(n)` of a length known only when it runs is an error (`a kernel makes an array
   of a constant length`), and so is a typed array (`new Float32Array(8)`: `a kernel cannot make a typed array`;
-  `new Array<float>(8)` instead).
+  `new Array<float>(8)` instead). `new Array<T>(N)` is for the kernel itself: a function it calls, which the CPU
+  can call too, makes its array with a literal (`[0, 0, 0, 0]`).
 - It cannot call what does not run on a GPU: what needs the CPU's heap (a string, an array of a length known only
   when it runs, `push`), or the library's other functions (`Date.now`). `Math.random` does run on the GPU
   ([below](#random-numbers-mathrandom)). The compiler says which call it is:
@@ -806,19 +807,60 @@ When the program runs:
 ## What a launch costs
 
 Each launch copies its arrays to the GPU and, of those the kernel may write, back: the compiler sees which
-arrays a kernel only reads (directly or through the functions it calls), and those are not copied back. An
-array the kernel only writes is still copied in, since it may not write every element.
+arrays a kernel only reads (directly or through the functions it calls), and those are not copied back.
+
+An array the kernel only writes is not copied in either, when the compiler can see that it writes every element:
+the kernel writes the element of its own index (`out[i] = ...`) on every way through it (each branch of an `if`,
+say) and reads none of the array's elements, and the launch has a thread for each element (`n` at least the
+array's length). The kernels of `gpuMap` and of a ray tracer's pixels are such. An array written only on some
+ways (`if (x > 0) out[i] = x;`), at another index (`out[i + 1]`), or read too (`out[i] += x`), or a launch of
+fewer threads than it has elements, is copied in, so the elements the kernel leaves keep their values. Inside
+`gpuBatch` the same holds for its first launch, which copies it in.
 
 `TSLANG_GPU_PROFILE=1` prints where each launch's time goes. Adding two arrays of a million numbers on an RTX
 5080:
 
 ```
-tslang gpu: __gpu_add n=1000000: start 0.005 ms, in 2.697 ms (24.0 MB), kernel 0.024 ms, out 1.294 ms (8.0 MB)
+tslang gpu: __gpu_add n=1000000: start 0.007 ms, in 1.542 ms (16.0 MB), kernel 0.242 ms, out 1.097 ms (8.0 MB)
 ```
 
-The first launch also starts the driver and has it compile the kernels (about 100 ms there). As the numbers
-show, a small kernel costs far less than moving its data: the GPU pays off for work that does much more per
-element than this, or for data that stays on it between launches, which is what `gpuBatch` is for.
+At the program's end it adds them up per kernel, those that took the most time first, and the copies outside
+launches (the end of a `gpuBatch`, `gpuArray`, `gpuRead`, `gpuWrite`); `TSLANG_GPU_PROFILE=summary` prints only
+that. `rtbench_gpu.ts` (below) on an RTX 5080:
+
+```
+tslang gpu: profile, in ms (MB copied)
+  kernel                           launches      start                   in       kernel                  out
+  gpu_arrow_8935_9030                    10      0.070          5.276 (0.0)       71.468       19.311 (178.3)
+  gpu_arrow_8704_8791                     2    241.733          1.281 (0.0)       16.840         3.912 (35.7)
+  total                                        241.804          6.556 (0.0)       88.308       23.224 (213.9)
+```
+
+`start` is finding the GPU and the kernel (the first launch also starts the driver and has it compile the
+kernels: 100 to 250 ms there), `in` and `out` the copies and `kernel` the time the GPU ran it (with profiling on,
+each launch is waited for, so a launch that would not wait is timed too). An arrow kernel is named for where it is
+in the source. As the numbers show, a small kernel costs far less than moving its data: the GPU pays off for work
+that does much more per element than adding two numbers, or for data that stays on it between launches, which is
+what `gpuBatch` is for.
+
+## A ray tracer on the GPU
+
+`tslang/benchmarks/raytrace/rtbench_gpu.ts` is the ray tracer of the benchmarks (rtbench.ts) with a thread per
+pixel: the things and their surfaces are classes whose methods the subclasses override (`Sphere` and `Plane`,
+`Shiny` and `Checkerboard`), each pixel's vectors and colors are `Vec3` objects the kernel makes, and the kernel
+is an arrow that uses the program's scene. A kernel does not recurse (SPIR-V has no recursion), so the
+reflections are a loop, their colors added back to front as the recursion adds them. The same function renders a
+pixel on the CPU, and both give rtbench.ts's checksum to the pixel (38837369 at 512x512).
+
+| 512x512 (2048x2048) | time |
+|---|---|
+| tslang, the same code on the CPU (gc) | 256 ms |
+| tslang `rtbench_static.ts` / Rust `static_dispatch.rs`, whole process | 41 ms / 41 ms |
+| RTX 5080 | 1.9 ms (17 ms) |
+| Intel integrated GPU ("Intel(R) Graphics") | 74 ms (1040 ms) |
+
+Integrated Intel GPUs run 64-bit floating point slowly or not in hardware at all, and `number`s are 64-bit: a
+kernel of `float`s is the way to use one for this kind of work.
 
 ## Keeping arrays on the GPU: `gpuBatch`
 
@@ -978,4 +1020,4 @@ errors (`tslang/test/gpu`). Running ones, which need a GPU: `tslang/test/gpu/gpu
 `gpu_saxpy_table.ts`, `gpu_add_ints.ts`, `gpu_math.ts`, `gpu_copy_back.ts`, `gpu_batch.ts`, `gpu_float.ts`,
 `gpu_atomics.ts`, `gpu_reduce.ts`, `gpu_batch_temporaries.ts`, `gpu_math_library.ts`, `gpu_shared.ts`, `gpu_grid.ts`, `gpu_call.ts`, `gpu_min_max.ts`, `gpu_array.ts`, `gpu_array_collect.ts`, `gpu_async.ts`, `gpu_barrier_guard.ts`, `gpu_blocks.ts`, `gpu_typed_arrays.ts`, `gpu_warp.ts`, `gpu_scan.ts`, `gpu_structs.ts`, `gpu_batch_views.ts`,
 `gpu_clamped_half.ts`, `gpu_classes.ts`, `gpu_print.ts`, `gpu_virtual.ts`,
-`gpu_batch_objects.ts`, `gpu_links.ts`, `gpu_small.ts`, `gpu_fields.ts`, `gpu_object_fields.ts`, `gpu_extremes.ts`, `gpu_random.ts`, `gpu_seed.ts`, `gpu_variables.ts`, `gpu_scan_sort.ts`, `gpu_reduce_repeatable.ts`, `gpu_arrows.ts`, `gpu_objects.ts`, `gpu_small_gaps.ts`, `gpu_callbacks.ts`.
+`gpu_batch_objects.ts`, `gpu_links.ts`, `gpu_small.ts`, `gpu_fields.ts`, `gpu_object_fields.ts`, `gpu_extremes.ts`, `gpu_random.ts`, `gpu_seed.ts`, `gpu_variables.ts`, `gpu_scan_sort.ts`, `gpu_reduce_repeatable.ts`, `gpu_arrows.ts`, `gpu_objects.ts`, `gpu_small_gaps.ts`, `gpu_callbacks.ts`, `gpu_write_only.ts`, and `tslang/benchmarks/raytrace/rtbench_gpu.ts`.

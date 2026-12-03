@@ -23,6 +23,8 @@
 //                  kernel never writes it; GPU_ARRAY_PER_LAUNCH (0x20000): copied in and back at this launch even
 //                  inside gpuBatch (gpuReduce's sums, on the caller's stack: another call's would have its address);
 //                  GPU_ARRAY_DEVICE (0x40000): a GpuArray, the runtime's record of an array on the GPU (see GpuArray)
+//                  GPU_ARRAY_WRITES_ALL (0x400000): the kernel writes every element it has a thread for and reads
+//                  none, so with a thread for each it is not copied to the GPU
 //                  GPU_OBJECT (0x200000): a class object (a pointer to its fields, (kinds[k] & 0xffff) bytes);
 //                  GPU_OBJECTS (0x100000): an array of them (its data the objects' pointers). Each object is copied
 //                  to the GPU once however often the arguments name it, the arrays' pointers point at the copies,
@@ -1136,14 +1138,134 @@ typedef struct
 #define GPU_OBJECTS 0x100000
 // a class object (GpuObjects)
 #define GPU_OBJECT 0x200000
+// the kernel writes the element of its index of the array on every way through it and reads none (tslang/gpu.cpp's
+// writesEveryElement): a launch of as many threads as it has elements, or more, writes them all, so it is not
+// copied to the GPU first
+#define GPU_ARRAY_WRITES_ALL 0x400000
 
 // TSLANG_GPU_PROFILE=1: what each launch spent its time on
+// TSLANG_GPU_PROFILE=1: a line for each launch and copy, and at the program's end what each kernel spent its time
+// on, added up (gpuProfileSummary); TSLANG_GPU_PROFILE=summary: only the end's
 static int gpuProfile(void)
 {
     static int profile = -1;
     if (profile < 0)
-        profile = getenv("TSLANG_GPU_PROFILE") != NULL;
+    {
+        const char *value = getenv("TSLANG_GPU_PROFILE");
+        profile = !value || !*value || strcmp(value, "0") == 0 ? 0 : strcmp(value, "summary") == 0 ? 2 : 1;
+    }
     return profile;
+}
+
+// a line for each launch and copy
+static int gpuProfileLines(void)
+{
+    return gpuProfile() == 1;
+}
+
+// per kernel (by its entry's name, the program's constant), and per kind of copy outside launches
+typedef struct
+{
+    const char *name;
+    int launches;
+    double start, in, kernel, out;
+    double bytesIn, bytesOut;
+} GpuProfileRow;
+
+enum { GPU_PROFILE_ROWS = 256 };
+static GpuProfileRow gpuProfileRows[GPU_PROFILE_ROWS];
+static int gpuProfileRowCount;
+static void gpuProfileSummary(void);
+
+static void gpuProfileAdd(const char *name, double start, double in, double bytesIn, double kernel, double out,
+                          double bytesOut)
+{
+    GpuProfileRow *row = NULL;
+    for (int i = 0; i < gpuProfileRowCount && !row; i++)
+        if (gpuProfileRows[i].name == name || strcmp(gpuProfileRows[i].name, name) == 0)
+            row = &gpuProfileRows[i];
+    if (!row)
+    {
+        // (past the table's end: the last row takes the rest)
+        if (gpuProfileRowCount == GPU_PROFILE_ROWS)
+        {
+            row = &gpuProfileRows[GPU_PROFILE_ROWS - 1];
+            row->name = "(others)";
+        }
+        else
+        {
+            static int atExit;
+            if (!atExit)
+            {
+                atExit = 1;
+                atexit(gpuProfileSummary);
+            }
+            row = &gpuProfileRows[gpuProfileRowCount++];
+            memset(row, 0, sizeof(*row));
+            row->name = name;
+        }
+    }
+    row->launches++;
+    row->start += start;
+    row->in += in;
+    row->bytesIn += bytesIn;
+    row->kernel += kernel;
+    row->out += out;
+    row->bytesOut += bytesOut;
+}
+
+static void gpuKernelName(const char *entry, char *name, size_t size);
+
+static double gpuProfileTotal(const GpuProfileRow *row)
+{
+    return row->start + row->in + row->kernel + row->out;
+}
+
+// at the program's end (an executable's exit, the JIT's __tslang_gpu_finish), once: each kernel's launches and the
+// time they took, the most first, and the copies outside launches (gpuBatch's end, GpuArrays)
+static void gpuProfileSummary(void)
+{
+    int count = gpuProfileRowCount;
+    if (count == 0)
+        return;
+    gpuProfileRowCount = 0;
+    int order[GPU_PROFILE_ROWS];
+    for (int i = 0; i < count; i++)
+    {
+        int j = i;
+        for (; j > 0 && gpuProfileTotal(&gpuProfileRows[order[j - 1]]) < gpuProfileTotal(&gpuProfileRows[i]); j--)
+            order[j] = order[j - 1];
+        order[j] = i;
+    }
+
+    fflush(stdout);
+    fprintf(stderr, "tslang gpu: profile, in ms (MB copied)\n");
+    fprintf(stderr, "  %-32s %8s %10s %20s %12s %20s\n", "kernel", "launches", "start", "in", "kernel", "out");
+    GpuProfileRow total = {"total", 0, 0, 0, 0, 0, 0, 0};
+    for (int i = 0; i <= count; i++)
+    {
+        const GpuProfileRow *row = i < count ? &gpuProfileRows[order[i]] : &total;
+        char name[128], launches[16], in[32], out[32];
+        if (row->name[0] == '_')
+            gpuKernelName(row->name, name, sizeof(name));
+        else
+            snprintf(name, sizeof(name), "%s", row->name);
+        // an arrow kernel's: `_gpu_arrow_<where>`
+        const char *shown = name;
+        while (*shown == '_')
+            shown++;
+        snprintf(launches, sizeof(launches), i < count ? "%d" : "", row->launches);
+        snprintf(in, sizeof(in), "%.3f (%.1f)", row->in, row->bytesIn / 1e6);
+        snprintf(out, sizeof(out), "%.3f (%.1f)", row->out, row->bytesOut / 1e6);
+        fprintf(stderr, "  %-32s %8s %10.3f %20s %12.3f %20s\n", shown, launches, row->start, in, row->kernel, out);
+        total.start += row->start;
+        total.in += row->in;
+        total.kernel += row->kernel;
+        total.out += row->out;
+        total.bytesIn += row->bytesIn;
+        total.bytesOut += row->bytesOut;
+    }
+    fflush(stderr);
 }
 
 static double gpuNow(void)
@@ -1198,7 +1320,7 @@ static void gpuWait(void)
 // At the program's end: the launches still running finish, and an error of theirs is reported. 0, or 1 when a
 // kernel failed (said on stderr). An executable runs it at exit (atexit, below); the JIT calls it when the
 // program's main returns, as it ends its process with no exit handlers run (tslang/jit.cpp).
-TSLANG_GPU_EXPORT int __tslang_gpu_finish(void)
+static int gpuFinish(void)
 {
     GpuDriver *driver = gpuPending;
     if (!driver)
@@ -1217,6 +1339,13 @@ TSLANG_GPU_EXPORT int __tslang_gpu_finish(void)
     return 1;
 }
 
+TSLANG_GPU_EXPORT int __tslang_gpu_finish(void)
+{
+    int failed = gpuFinish();
+    gpuProfileSummary();
+    return failed;
+}
+
 // (no exit() from inside exit's handlers)
 static void gpuWaitAtExit(void)
 {
@@ -1230,7 +1359,7 @@ static void gpuWaitAtExit(void)
 // gpuSync(): the kernels still running finish, and a fault one had stops the program (MLIRGenImpl's mlirGenGpuSync)
 TSLANG_GPU_EXPORT void __tslang_gpu_sync(void)
 {
-    if (__tslang_gpu_finish() != 0)
+    if (gpuFinish() != 0)
     {
         fflush(NULL);
         exit(1);
@@ -1346,8 +1475,10 @@ static int gpuResidentOverlaps(const GpuResident *resident, const void *data, si
 // (`view`: its header is the launch's own, made for it) is the same one when its elements are: the same first
 // element, length and element size. One whose elements overlap another's that the GPU holds (subarrays of one
 // buffer that overlap) is not kept beside it, as the two copies would part: the GPU's finishes, that one goes
-// back to the CPU, and this one is copied in from there.
-static GpuResident *gpuResidentFor(GpuDriver *driver, TsArray *array, size_t elementSize, int view, size_t *bytesIn)
+// back to the CPU, and this one is copied in from there. `overwritten`: the launch writes every element of it
+// (GPU_ARRAY_WRITES_ALL), so one new to the GPU is not copied in.
+static GpuResident *gpuResidentFor(GpuDriver *driver, TsArray *array, size_t elementSize, int view, int overwritten,
+                                   size_t *bytesIn)
 {
     size_t viewBytes = (size_t)array->length * elementSize;
     for (int i = 0; i < gpuResidentCount; i++)
@@ -1418,8 +1549,11 @@ static GpuResident *gpuResidentFor(GpuDriver *driver, TsArray *array, size_t ele
     {
         size_t bytes = (size_t)array->length * elementSize;
         GPU(driver, driver->alloc(&resident->data, bytes), "allocating device memory");
-        GPU(driver, driver->toDevice(resident->data, array->data, bytes), "copying to the device");
-        *bytesIn += bytes;
+        if (!overwritten)
+        {
+            GPU(driver, driver->toDevice(resident->data, array->data, bytes), "copying to the device");
+            *bytesIn += bytes;
+        }
         device.data = (void *)(uintptr_t)resident->data;
         device.length = device.capacity = array->length;
     }
@@ -1491,8 +1625,13 @@ TSLANG_GPU_EXPORT void __tslang_gpu_batch_end(void)
     bytesOut += gpuKeptObjectsRelease(&objectCount);
 
     if (gpuProfile() && (count > 0 || objectCount > 0))
-        fprintf(stderr, "tslang gpu: gpuBatch end: %d arrays, %d objects, out %.3f ms (%.1f MB)\n", count,
-                objectCount, gpuNow() - start, bytesOut / 1e6);
+    {
+        double took = gpuNow() - start;
+        gpuProfileAdd("(gpuBatch end)", 0, 0, 0, 0, took, (double)bytesOut);
+        if (gpuProfileLines())
+            fprintf(stderr, "tslang gpu: gpuBatch end: %d arrays, %d objects, out %.3f ms (%.1f MB)\n", count,
+                    objectCount, took, bytesOut / 1e6);
+    }
 }
 
 // ---- GpuArray: arrays that live on the GPU for as long as the program keeps them
@@ -1604,7 +1743,7 @@ static size_t gpuArraySweep(void)
         *at = array->next;
         free(array);
     }
-    if (bytes && gpuProfile())
+    if (bytes && gpuProfileLines())
         fprintf(stderr, "tslang gpu: GpuArrays the program no longer holds: %.1f MB given back\n", bytes / 1e6);
     return bytes;
 }
@@ -1707,8 +1846,13 @@ TSLANG_GPU_EXPORT void *__tslang_gpu_array_new(const TsGpuImage *images, int32_t
     gpuArrayAlloc(driver, collector, &array->header, sizeof(TsArray));
     GPU(driver, driver->toDevice(array->header, &device, sizeof(TsArray)), "copying to the device");
     if (gpuProfile())
-        fprintf(stderr, "tslang gpu: gpuArray of %lld: in %.3f ms (%.1f MB)\n", (long long)length, gpuNow() - start,
-                (from ? bytes : 0) / 1e6);
+    {
+        double took = gpuNow() - start;
+        gpuProfileAdd("(gpuArray)", 0, took, from ? (double)bytes : 0, 0, 0, 0);
+        if (gpuProfileLines())
+            fprintf(stderr, "tslang gpu: gpuArray of %lld: in %.3f ms (%.1f MB)\n", (long long)length, took,
+                    (from ? bytes : 0) / 1e6);
+    }
 
     // kept until the program no longer holds the handle (with no collector, until the program ends)
     if (collector)
@@ -1751,8 +1895,16 @@ static void gpuArrayCopy(void *handle, TsArray *host, int32_t elementSize, int t
     else
         GPU(driver, driver->toDevice(array->data, host->data, bytes), "copying to the device");
     if (gpuProfile())
-        fprintf(stderr, "tslang gpu: %s of %lld: %.3f ms (%.1f MB)\n", what, (long long)array->length,
-                gpuNow() - start, bytes / 1e6);
+    {
+        double took = gpuNow() - start;
+        if (toHost)
+            gpuProfileAdd("(gpuRead)", 0, 0, 0, 0, took, (double)bytes);
+        else
+            gpuProfileAdd("(gpuWrite)", 0, took, (double)bytes, 0, 0, 0);
+        if (gpuProfileLines())
+            fprintf(stderr, "tslang gpu: %s of %lld: %.3f ms (%.1f MB)\n", what, (long long)array->length, took,
+                    bytes / 1e6);
+    }
 }
 
 TSLANG_GPU_EXPORT void __tslang_gpu_array_read(void *handle, TsArray *host, int32_t elementSize)
@@ -2767,7 +2919,10 @@ TSLANG_GPU_EXPORT void __tslang_gpu_run(const TsGpuImage *images, int32_t imageC
         {
             GpuResident *kept = gpuResidentFor(driver, (TsArray *)(intptr_t)argv[k],
                                                (size_t)GPU_ARRAY_ELEMENT_SIZE(kinds[k]),
-                                               (kinds[k] & GPU_ARRAY_VIEW) != 0, &bytesIn);
+                                               (kinds[k] & GPU_ARRAY_VIEW) != 0,
+                                               (kinds[k] & GPU_ARRAY_WRITES_ALL) &&
+                                                   (int64_t)n >= ((TsArray *)(intptr_t)argv[k])->length,
+                                               &bytesIn);
             if (!(kinds[k] & GPU_ARRAY_READ_ONLY))
                 kept->written = 1;
             slots[k] = (int64_t)kept->header;
@@ -2781,9 +2936,12 @@ TSLANG_GPU_EXPORT void __tslang_gpu_run(const TsGpuImage *images, int32_t imageC
             {
                 size_t bytes = (size_t)array->length * (size_t)GPU_ARRAY_ELEMENT_SIZE(kinds[k]);
                 GPU(driver, driver->alloc(&data[k], bytes), "allocating device memory");
-                // copied in even when the kernel only writes it: it may not write every element
-                GPU(driver, driver->toDevice(data[k], array->data, bytes), "copying to the device");
-                bytesIn += bytes;
+                // copied in unless the kernel writes every element (one per thread, and a thread for each)
+                if (!(kinds[k] & GPU_ARRAY_WRITES_ALL) || (int64_t)n < array->length)
+                {
+                    GPU(driver, driver->toDevice(data[k], array->data, bytes), "copying to the device");
+                    bytesIn += bytes;
+                }
                 device.data = (void *)(uintptr_t)data[k];
                 device.length = device.capacity = array->length;
             }
@@ -2854,7 +3012,10 @@ TSLANG_GPU_EXPORT void __tslang_gpu_run(const TsGpuImage *images, int32_t imageC
     if (profile)
     {
         double end = gpuNow();
-        fprintf(stderr,
+        gpuProfileAdd(kernelName, chosen - start, copiedIn - chosen, (double)bytesIn, ran - copiedIn, end - ran,
+                      (double)bytesOut);
+        if (gpuProfileLines())
+            fprintf(stderr,
                 "tslang gpu: %s n=%d: start %.3f ms, in %.3f ms (%.1f MB), kernel %.3f ms, out %.3f ms (%.1f MB)\n",
                 kernelName, n, chosen - start, copiedIn - chosen, bytesIn / 1e6, ran - copiedIn, end - ran,
                 bytesOut / 1e6);
