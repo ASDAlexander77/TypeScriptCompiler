@@ -2321,14 +2321,20 @@ namespace mlirgen
             return result;
         }
 
-        if (functionName == "gpuLaunch" || functionName == "gpuReduce")
+        if (functionName == "gpuLaunch" || functionName == "gpuReduce" || functionName == "gpuMin" ||
+            functionName == "gpuMax")
         {
-            return mlirGenGpuLaunch(location, operands, functionName == "gpuReduce", genContext);
+            return mlirGenGpuLaunch(location, operands, functionName != "gpuLaunch", genContext, 1, functionName);
         }
 
         if (functionName == "gpuBatch")
         {
             return mlirGenGpuBatch(location, operands, genContext);
+        }
+
+        if (functionName == "gpuSync" || functionName == "gpuTime")
+        {
+            return mlirGenGpuSync(location, functionName, operands, genContext);
         }
 
         if (functionName == "gpuArray" || functionName == "gpuRead" || functionName == "gpuWrite" ||
@@ -2338,7 +2344,7 @@ namespace mlirgen
         }
 
         if (functionName == "gpuThreadIndex" || functionName == "gpuBlockIndex" || functionName == "gpuBlockSize" ||
-            functionName == "gpuBarrier" || functionName == "gpuShared")
+            functionName == "gpuBarrier" || functionName == "gpuShared" || functionName == "gpuLocal")
         {
             return mlirGenGpuBlockBuiltin(location, functionName, typeArguments, operands, genContext);
         }
@@ -2407,16 +2413,22 @@ namespace mlirgen
     //
     // `gpuReduce(kernel, n, ...args)`: the sum of `kernel(i, ...args)` for i in [0, n), a kernel that returns a number
     // (`number`, `float` or an integer) adding it up on the GPU. The stub is `__tslang_gpu_reduce|<kernel>|<kinds>`,
-    // returning the sum; gpu.cpp gives the kernel a second entry for it.
+    // returning the sum; gpu.cpp gives the kernel a second entry for it. `gpuMin` and `gpuMax` (`reduceBuiltin`) are
+    // the least and the greatest of them, as Math.min and Math.max have them (a NaN gives NaN; of none, Infinity and
+    // -Infinity), their stubs `__tslang_gpu_reduce_min|` and `__tslang_gpu_reduce_max|`.
     //
     // `gpuLaunch(kernel, [w, h], ...args)` and `[w, h, d]` (mlirGen(CallExpression) gives the extents as operands
     // after the kernel, `dimensions` of them): `kernel(x, y, ...args)` (and z) for every x < w, y < h, as a flat
     // launch of w * h threads whose entry works out x and y. The stub is `__tslang_gpu_launch2|...` (and 3).
     ValueOrLogicalResult MLIRGenImpl::mlirGenGpuLaunch(mlir::Location location, SmallVector<mlir::Value, 4> &operands,
                                                        bool reduce,
-                                                       const GenContext &genContext, unsigned dimensions)
+                                                       const GenContext &genContext, unsigned dimensions,
+                                                       StringRef reduceBuiltin)
     {
-        auto builtin = reduce ? "gpuReduce" : "gpuLaunch";
+        auto builtin = reduce ? reduceBuiltin.str() : std::string("gpuLaunch");
+        auto sum = reduceBuiltin == "gpuReduce";
+        // what the reduction does, for its errors
+        auto reduces = sum ? "adds up" : reduceBuiltin == "gpuMin" ? "takes the least of" : "takes the greatest of";
         if (compileOptions.tracksOwnership())
         {
             emitError(location) << builtin << " is supported under the default memory model (-mm=gc) only";
@@ -2431,7 +2443,7 @@ namespace mlirgen
 
         if (reduce && dimensions > 1)
         {
-            emitError(location, "gpuReduce takes a count, not a grid: gpuReduce(kernel, n, ...args)");
+            emitError(location) << builtin << " takes a count, not a grid: " << builtin << "(kernel, n, ...args)";
             return mlir::failure();
         }
 
@@ -2468,7 +2480,7 @@ namespace mlirgen
                 auto blockDimensions = (unsigned)block.getValue().count(',') + 1;
                 if (reduce)
                 {
-                    emitError(location, "gpuReduce runs '")
+                    emitError(location) << builtin << " runs '"
                         << kernelName << "' in blocks of its own: give it no { block } (gpuLaunch takes one)";
                     return mlir::failure();
                 }
@@ -2504,7 +2516,7 @@ namespace mlirgen
             if (!resultType || !(isa<mlir_ts::NumberType>(resultType) || isa<mlir::FloatType>(resultType)
                                  || isa<mlir::IntegerType>(resultType)))
             {
-                emitError(location, "gpuReduce adds up what its kernel returns: '")
+                emitError(location) << builtin << " " << reduces << " what its kernel returns: '"
                     << kernelName << "' has to return a number (number, float or an integer)";
                 return mlir::failure();
             }
@@ -2512,7 +2524,7 @@ namespace mlirgen
             // a sum of bytes wraps at 256, and a GPU's atomics on them are not everywhere (Intel's SPIR-V)
             if (auto integerType = dyn_cast<mlir::IntegerType>(resultType); integerType && integerType.getWidth() < 32)
             {
-                emitError(location, "gpuReduce adds up 32- and 64-bit numbers: '")
+                emitError(location) << builtin << (sum ? " adds up" : " takes") << " 32- and 64-bit numbers: '"
                     << kernelName << "' returns an integer of " << integerType.getWidth() << " bits (return an int)";
                 return mlir::failure();
             }
@@ -2528,6 +2540,9 @@ namespace mlirgen
         auto byteSize = [&](mlir::Type type) -> int { return gpuElementSize(type); };
 
         std::string kinds;
+        // the array fields of the objects' classes (gpuObjectSize), after the kinds in the stub's name
+        std::string classArrayFields;
+        auto hasObjectArguments = false;
         // the kernel itself first: it keeps the kernel in the module (under the JIT a program's functions are
         // private, and one inlined into its callers would otherwise be dropped), and it is how gpu.cpp finds it
         SmallVector<mlir::Value> callOperands{operands[0]};
@@ -2602,17 +2617,20 @@ namespace mlirgen
             // a class object, or an array of them: GpuRuntime.c's GPU_OBJECT and GPU_OBJECTS, each object copied to
             // the GPU once and its fields back after the kernel (`(kind & 0xffff)` bytes of them, its vtable's
             // pointer the first)
-            auto objectType = dyn_cast<mlir_ts::ClassType>(type);
+            // (`p: Particle | null` and `(Particle | null)[]` too: null stays null)
+            auto objectType = gpuFieldClass(type);
             auto arrayType = dyn_cast<mlir_ts::ArrayType>(type);
             if (!objectType && arrayType)
-                objectType = dyn_cast<mlir_ts::ClassType>(arrayType.getElementType());
+                objectType = gpuFieldClass(arrayType.getElementType());
             if (objectType)
             {
-                auto size = gpuObjectSize(objectType);
+                auto size = gpuObjectSize(objectType, nullptr, &classArrayFields);
+                hasObjectArguments = true;
                 if (!size)
                 {
-                    emitError(location, "a class object given to a @kernel has fields of numbers, booleans, or tuples "
-                                        "and object types of them: ")
+                    emitError(location, "a class object given to a @kernel has fields of numbers, booleans, tuples "
+                                        "and object types of them, arrays of those, or other such objects (or arrays "
+                                        "of them): ")
                         << to_print(objectType) << " has another";
                     return mlir::failure();
                 }
@@ -2661,10 +2679,27 @@ namespace mlirgen
             stubInputs.push_back(type);
         }
 
-        auto stubPrefix = reduce ? std::string("__tslang_gpu_reduce|")
+        auto stubPrefix = reduce ? std::string(sum ? "__tslang_gpu_reduce|"
+                                               : reduceBuiltin == "gpuMin" ? "__tslang_gpu_reduce_min|"
+                                                                            : "__tslang_gpu_reduce_max|")
                           : dimensions == 1 ? std::string("__tslang_gpu_launch|")
                                             : "__tslang_gpu_launch" + std::to_string(dimensions) + "|";
-        auto stubName = (llvm::Twine(stubPrefix) + kernelName + "|" + kinds).str();
+        if (hasObjectArguments)
+        {
+            // every class's, as an object of a subclass may be where its base class is (a Derived in a Base[]), with
+            // arrays of its own: each class once
+            for (auto &classInfo : moduleClasses)
+                if (classInfo && classInfo->classType)
+                    gpuObjectSize(classInfo->classType, nullptr, &classArrayFields);
+            SmallVector<StringRef> classParts;
+            StringRef(classArrayFields).split(classParts, ';', -1, false);
+            std::set<std::string> uniqueParts(classParts.begin(), classParts.end());
+            classArrayFields.clear();
+            for (auto &part : uniqueParts)
+                classArrayFields += ";" + part;
+        }
+
+        auto stubName = (llvm::Twine(stubPrefix) + kernelName + "|" + kinds + classArrayFields).str();
         auto stubOp = theModule.lookupSymbol<mlir_ts::FuncOp>(stubName);
         if (!stubOp)
         {
@@ -2689,6 +2724,64 @@ namespace mlirgen
         }
 
         return mlir::success();
+    }
+
+    // gpuSync(): waits for the kernels still running (a launch whose arrays stay on the GPU returns while its kernel
+    // runs), and stops the program on a fault one had, as the next copy back would. gpuTime(fn): the milliseconds fn
+    // takes, the GPU's work it starts included: what ran before is waited for first, and fn's kernels at its end.
+    ValueOrLogicalResult MLIRGenImpl::mlirGenGpuSync(mlir::Location location, StringRef functionName,
+                                                     SmallVector<mlir::Value, 4> &operands,
+                                                     const GenContext &genContext)
+    {
+        auto runtimeFunction = [&](StringRef name, mlir::Type result) {
+            auto funcOp = theModule.lookupSymbol<mlir_ts::FuncOp>(name);
+            if (!funcOp)
+            {
+                SmallVector<mlir::Type> results;
+                if (result)
+                    results.push_back(result);
+                auto funcType = mlir_ts::FunctionType::get(builder.getContext(), {}, results, false);
+                mlir::OpBuilder::InsertionGuard guard(builder);
+                builder.setInsertionPointToStart(theModule.getBody());
+                funcOp = mlir_ts::FuncOp::create(stripMetadata(location), name, funcType);
+                funcOp.setPrivate();
+                pushFunction(funcOp);
+            }
+
+            return funcOp;
+        };
+
+        auto sync = runtimeFunction("__tslang_gpu_sync", mlir::Type());
+        if (functionName == "gpuSync")
+        {
+            if (!operands.empty())
+            {
+                emitError(location, "gpuSync() takes no arguments");
+                return mlir::failure();
+            }
+
+            builder.create<mlir_ts::CallOp>(location, sync, mlir::ValueRange{});
+            return mlir::success();
+        }
+
+        if (operands.size() != 1)
+        {
+            emitError(location, "gpuTime(fn) takes the function to time: gpuTime(() => gpuLaunch(k, n, a))");
+            return mlir::failure();
+        }
+
+        auto numberType = getNumberType();
+        auto clock = runtimeFunction("__tslang_gpu_clock", numberType);
+        builder.create<mlir_ts::CallOp>(location, sync, mlir::ValueRange{});
+        auto start = builder.create<mlir_ts::CallOp>(location, clock, mlir::ValueRange{});
+        SmallVector<mlir::Value, 4> noOperands;
+        auto result = mlirGenCall(location, operands[0], noOperands, genContext);
+        EXIT_IF_FAILED(result)
+        builder.create<mlir_ts::CallOp>(location, sync, mlir::ValueRange{});
+        auto end = builder.create<mlir_ts::CallOp>(location, clock, mlir::ValueRange{});
+        return V(builder.create<mlir_ts::ArithmeticBinaryOp>(
+            location, numberType, builder.getI32IntegerAttr((int)SyntaxKind::MinusToken), end.getResult(0),
+            start.getResult(0)));
     }
 
     // `gpuBatch(fn)`: runs fn, and the arrays its gpuLaunch calls hand the GPU stay there until it returns (the
@@ -3228,15 +3321,19 @@ namespace mlirgen
             return funcOp;
         };
 
-        if (functionName == "gpuShared")
+        // gpuLocal<T>(n): an array of n of the thread's own, on its stack (in a kernel, and as well on the CPU), its
+        // stub `__tslang_gpu_local|<element size>|<n>` (tslang/gpu.cpp's lowerLocalArrays)
+        auto local = functionName == "gpuLocal";
+        if (functionName == "gpuShared" || local)
         {
             if (compileOptions.tracksOwnership())
             {
-                emitError(location, "gpuShared is supported under the default memory model (-mm=gc) only");
+                emitError(location) << functionName << " is supported under the default memory model (-mm=gc) only";
                 return mlir::failure();
             }
 
-            const char *usage = "gpuShared<T>(n) takes the element type and a constant count: gpuShared<number>(256)";
+            const char *usage = local ? "gpuLocal<T>(n) takes the element type and a constant count: gpuLocal<number>(16)"
+                                      : "gpuShared<T>(n) takes the element type and a constant count: gpuShared<number>(256)";
             if (typeArguments.size() != 1 || operands.size() != 1)
             {
                 emitError(location, usage);
@@ -3258,8 +3355,8 @@ namespace mlirgen
                 elementSize = integerType.getWidth() / 8;
             if (elementSize != 2 && elementSize != 4 && elementSize != 8)
             {
-                emitError(location, "gpuShared's elements are numbers (number, float, int, ...), not '")
-                    << to_print(elementType) << "'";
+                emitError(location) << functionName << "'s elements are numbers (number, float, int, ...), not '"
+                                     << to_print(elementType) << "'";
                 return mlir::failure();
             }
 
@@ -3275,11 +3372,22 @@ namespace mlirgen
             else if (auto floatAttr = dyn_cast_or_null<mlir::FloatAttr>(countAttr);
                      floatAttr && floatAttr.getValueAsDouble() == (double)(int64_t)floatAttr.getValueAsDouble())
                 count = (int64_t)floatAttr.getValueAsDouble();
-            // 48 KB: a block's shared memory on NVIDIA's GPUs (without asking for more), and within AMD's and Intel's
-            if (!count || *count <= 0 || *count * elementSize > 48 * 1024)
+            // 48 KB: a block's shared memory on NVIDIA's GPUs (without asking for more), and within AMD's and Intel's;
+            // a thread's own, 16 KB (its stack: more spills a GPU's threads to slow memory, or runs out)
+            auto most = local ? 16 * 1024 : 48 * 1024;
+            if (!count || *count <= 0 || *count * elementSize > most)
             {
-                emitError(location, usage) << ", of 48 KB at most";
+                emitError(location, usage) << ", of " << most / 1024 << " KB at most";
                 return mlir::failure();
+            }
+
+            if (local)
+            {
+                auto name =
+                    (llvm::Twine("__tslang_gpu_local|") + llvm::Twine(elementSize) + "|" + llvm::Twine(*count)).str();
+                auto callOp = builder.create<mlir_ts::CallOp>(
+                    location, stub(name, mlir_ts::ArrayType::get(elementType)), mlir::ValueRange{});
+                return V(callOp.getResult(0));
             }
 
             std::string place;
@@ -3491,32 +3599,80 @@ namespace mlirgen
     }
 
     // The bytes of a class object's fields as LLVM lays them out (LowerToLLVM's ClassStorageType: its vtable's pointer
-    // first, a base class's fields as a struct of their own): 0 when one is not a number, a boolean, or a tuple or
-    // object type of them (a string, an array, another object: the CPU's pointers)
-    int MLIRGenImpl::gpuObjectSize(mlir::Type type, int *alignment)
+    // first, a base class's fields as a struct of their own): 0 when one is not a number, a boolean, a tuple or
+    // object type of them, an array of those, or another class's object whose fields are such (a pointer the runtime
+    // follows: the objects it reaches go to the GPU too); a string is the CPU's pointer.
+    //
+    // An array field (`verts: number[]`) is a pointer to its header, which the runtime copies to the GPU with the
+    // object, its elements too: `arrayFields` gets each class's (by its LLVM name) as `;<class>=<offset>:<element
+    // size>/...`, which the launch's stub carries to tslang/gpu.cpp (its class table, `.gpu.pointers`).
+    int MLIRGenImpl::gpuObjectSize(mlir::Type type, int *alignment, std::string *arrayFields)
+    {
+        SmallVector<mlir::Type> checking;
+        return gpuObjectSize(type, alignment, checking, arrayFields, nullptr);
+    }
+
+    // (`own`: a base class's fields, whose arrays are the subclass's, at their offsets in the base)
+    int MLIRGenImpl::gpuObjectSize(mlir::Type type, int *alignment, SmallVector<mlir::Type> &checking,
+                                   std::string *arrayFields, SmallVector<std::pair<int, int>> *own)
     {
         if (auto classType = dyn_cast<mlir_ts::ClassType>(type))
+        {
+            // a class being checked (a field of its own class, `next: Node`), or checked: its fields are seen to
+            // already
+            if (llvm::is_contained(checking, type))
+                return 8;
+            checking.push_back(type);
             type = classType.getStorageType();
+        }
         auto storageType = dyn_cast<mlir_ts::ClassStorageType>(type);
         if (!storageType)
             return 0;
 
         int size = 0;
         int align = 1;
+        SmallVector<std::pair<int, int>> mine;
+        auto arrays = own ? own : &mine;
         auto vtableId = MLIRHelper::TupleFieldName(VTABLE_NAME, builder.getContext());
         for (auto field : storageType.getFields())
         {
             int fieldAlign = 0;
             int fieldSize = 0;
+            // arrays in the field, at their offsets in it
+            SmallVector<std::pair<int, int>> fieldArrays;
             if (isa<mlir_ts::OpaqueType>(field.type) && field.id == vtableId)
                 fieldSize = fieldAlign = 8;
             else if (isa<mlir_ts::ClassStorageType>(field.type))
-                fieldSize = gpuObjectSize(field.type, &fieldAlign);
+                fieldSize = gpuObjectSize(field.type, &fieldAlign, checking, arrayFields, &fieldArrays);
+            else if (auto fieldClass = gpuFieldClass(field.type))
+            {
+                // another object: a pointer, its class's fields as these
+                fieldSize = gpuObjectSize(fieldClass, nullptr, checking, arrayFields, nullptr) ? 8 : 0;
+                fieldAlign = 8;
+            }
+            else if (auto fieldArray = dyn_cast<mlir_ts::ArrayType>(field.type))
+            {
+                // an array of numbers, or of tuples and object types of them: a pointer to its header; an array of
+                // class objects (`bodies: Body[]`) is one too, of pointers, its size 0xffff (GpuRuntime.c's
+                // GPU_FIELD_OBJECTS)
+                int elementAlign = 0;
+                int elementSize = 0;
+                if (auto elementClass = gpuFieldClass(fieldArray.getElementType()))
+                    elementSize = gpuObjectSize(elementClass, nullptr, checking, arrayFields, nullptr) ? 0xffff : 0;
+                else
+                    elementSize = gpuElementSize(fieldArray.getElementType(), &elementAlign);
+                fieldSize = elementSize > 0 && elementSize <= 0xffff ? 8 : 0;
+                fieldAlign = 8;
+                fieldArrays.push_back({0, elementSize});
+            }
             else
                 fieldSize = gpuElementSize(field.type, &fieldAlign);
             if (!fieldSize)
                 return 0;
-            size = (size + fieldAlign - 1) / fieldAlign * fieldAlign + fieldSize;
+            auto at = (size + fieldAlign - 1) / fieldAlign * fieldAlign;
+            for (auto [offset, elementSize] : fieldArrays)
+                arrays->push_back({at + offset, elementSize});
+            size = at + fieldSize;
             align = std::max(align, fieldAlign);
         }
 
@@ -3525,7 +3681,42 @@ namespace mlirgen
         size = (size + align - 1) / align * align;
         if (alignment)
             *alignment = align;
-        return size < 0x10000 ? size : 0;
+        if (size >= 0x10000)
+            return 0;
+        if (!own && arrayFields && !mine.empty())
+        {
+            *arrayFields += ";";
+            *arrayFields += storageType.getName().getValue();
+            *arrayFields += "=";
+            for (auto [index, entry] : llvm::enumerate(mine))
+            {
+                if (index)
+                    *arrayFields += "/";
+                *arrayFields += std::to_string(entry.first) + ":" + std::to_string(entry.second);
+            }
+        }
+        return size;
+    }
+
+    // a field's class when it holds another class's object (`next: Node`, `next: Node | null`)
+    mlir::Type MLIRGenImpl::gpuFieldClass(mlir::Type type)
+    {
+        if (auto optionalType = dyn_cast<mlir_ts::OptionalType>(type))
+            type = optionalType.getElementType();
+        if (auto unionType = dyn_cast<mlir_ts::UnionType>(type))
+        {
+            mlir::Type found;
+            for (auto part : unionType.getTypes())
+            {
+                if (isa<mlir_ts::NullType, mlir_ts::UndefinedType>(part))
+                    continue;
+                if (found || !isa<mlir_ts::ClassType>(part))
+                    return {};
+                found = part;
+            }
+            type = found ? found : type;
+        }
+        return isa_and_nonnull<mlir_ts::ClassType>(type) ? type : mlir::Type();
     }
 
     // What a warp's threads share (docs/gpu.md): the GPU runs a block's threads in warps (NVIDIA's 32, AMD's

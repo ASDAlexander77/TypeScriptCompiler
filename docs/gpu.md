@@ -44,10 +44,34 @@ across launches, and a `GpuArray` lives there for as long as the program keeps i
   object twice, and another argument naming it again, give the kernel one object, as the CPU has), points the
   array's elements at the copies, and after the kernel copies the fields back into the same objects: no new
   objects are made, and the program's other references to them see what the kernel wrote.
-  Inside `gpuBatch` the objects are copied in and back at each launch.
-  - Their fields are numbers, integers, floats, booleans, and tuples and object types of them, as above. A string,
-    an array or another class's object is a pointer into the CPU's memory: `a class object given to a @kernel has
-    fields of numbers, booleans, or tuples and object types of them`.
+  Inside `gpuBatch` they stay on the GPU between launches, as arrays do (below). An object that may be null
+  (`p: Particle | null`, `ps: (Particle | null)[]`) is taken as well: a null stays null, and the kernel checks it
+  as on the CPU (`p ? p.x : 0`).
+  - Their fields are numbers, integers, floats, booleans, and tuples and object types of them, as above, and other
+    class objects whose fields are such (`next: Node`, `next: Node | null`), and arrays of numbers, tuples and
+    object types (`verts: number[]`, `points: [number, number][]`) or of such class objects (`bodies: Body[]`). A
+    string is a pointer into the CPU's memory: `a class object given to a @kernel has fields of numbers, booleans,
+    tuples and object types of them, arrays of those, or other such objects (or arrays of them)`.
+  - An array a field holds goes to the GPU with its object, its elements in the same copy as the objects, and its
+    elements come back into the same array after the kernel: `m.verts[i] = m.verts[i] * m.scale` works as on the
+    CPU. An array two objects hold is one copy, as on the CPU, and so is an array that is a field and also an
+    argument of the launch (`gpuLaunch(k, n, m, m.verts)`). A subclass's own arrays go too (a `Bag` with `items`
+    in a `Holder[]`). A kernel does not change an array's length (`push` is an error in a kernel, as for any
+    array), and inside `gpuBatch` the arrays stay on the GPU with their objects: the CPU is not to resize them
+    there (the end of the batch stops the program if it did). `tslang/test/gpu/gpu_fields.ts` checks these against
+    the same calls on the CPU.
+  - An array of class objects a field holds (`w.bodies[i].step(w.dt)`) is the GPU's pointers to the objects'
+    copies, its objects going with the launch as a field's object does (a subclass's too, with its own methods).
+    Unlike an array of objects given as an argument, a kernel may store into it: `w.bodies[0] = w.bodies[1]`,
+    `w.bodies[0] = null` (for a `(Body | null)[]`). After the kernel the array holds the CPU's objects in that
+    order. `tslang/test/gpu/gpu_object_fields.ts` moves a world's bodies, swaps them in a kernel, and keeps them in
+    `gpuBatch`.
+  - A field that holds another object is followed: the objects the arguments reach through their fields go to the
+    GPU too, each once (a ring of them, or two objects pointing at one, included), and the fields there point at
+    the GPU's copies, so a kernel reads `a.next.value` as on the CPU. A kernel may change which object a field
+    holds (`a.next = b`, `a.next = null`, `b` an object the launch has): when the objects come back, the field
+    holds the CPU's object (`b` itself), not the GPU's address. A subclass's object is followed by its own class's
+    fields. Every object a launch reaches is copied in and back, so a long chain costs as many objects.
   - A method that a subclass overrides (`shapes[i].area()`, and `this.area()` in a method) is called as on the CPU:
     each object's own, chosen by its class. On the CPU the call goes through the object's vtable, the CPU's; in
     the kernel it becomes a call of each method the object's class and its subclasses have there, the one taken
@@ -62,11 +86,12 @@ across launches, and a `GpuArray` lives there for as long as the program keeps i
   - Past the end of an array of them a kernel's read (`ps[n].x`, `ps[n].x = 1` too, which reads `ps[n]` first) is
     reported and stops the program as any other (below); until the kernel ends it works on a zeroed object of
     the GPU's own, not on a null that would fault the GPU before the runtime could say what happened.
-  - Each launch copies every object in and back (all of an array's, not only those the kernel touched), so for
-    data the GPU works on launch after launch an array of an object type (above) or a `GpuArray` is cheaper.
+  - Outside `gpuBatch` each launch copies every object in and back (all of an array's, not only those the kernel
+    touched): a step over a million objects costs about 170 ms that way, and about 3 ms inside `gpuBatch`.
   - `tslang/test/gpu/gpu_classes.ts` steps 1000 particles through a method, a base class's field and a tuple
     field, and checks that an object named twice is one object. `gpu_virtual.ts` calls methods five classes
-    override, or not, from a `Shape[]` and from one object given as its base class.
+    override, or not, from a `Shape[]` and from one object given as its base class. `gpu_links.ts` walks chains
+    of objects only their first is given of, changes their links in a kernel, and follows a ring.
 - A typed array (`Float32Array`, `Float64Array`, `Int8Array` to `Int32Array`, `Uint8Array` to `Uint32Array`,
   `BigInt64Array`, `BigUint64Array`) is given where the kernel takes it, `a: Float32Array`, or takes the array of
   its elements, `a: float[]` (a `Float64Array` for a `number[]` too). In the kernel it is that array: `a[i]`,
@@ -101,11 +126,12 @@ across launches, and a `GpuArray` lives there for as long as the program keeps i
     (`Math.hypot(1e200, 1e200)` is `1.414213562373095e200`) and is `Infinity` if an argument is, NaN or not.
     `min` and `max` of `float`s stay floats.
 - It can `print` numbers, integers, floats, booleans and literal text (below).
-- It cannot call what does not run on a GPU: anything that allocates (a string, an object, a new array, `push`), the library's other functions (`Math.random`, and `Math.min`/`Math.max`/`Math.hypot` of more
-  than three arguments or of a spread, whose arguments are an array). The compiler says which call it is:
+- It cannot call what does not run on a GPU: anything that allocates (a string, an object, a new array, `push`), the library's other functions (`Date.now`, and `Math.min`/`Math.max`/`Math.hypot` of more
+  than three arguments or of a spread, whose arguments are an array). `Math.random` does run on the GPU
+  ([below](#random-numbers-mathrandom)). The compiler says which call it is:
 
   ```
-  error: gpuLaunch: a kernel calls 'Math.random' (from 'k'), which does not run on the GPU
+  error: gpuLaunch: a kernel calls 'Date.now' (from 'k'), which does not run on the GPU
   ```
 
 - It cannot read a variable of the program: it is set when the program starts, which the GPU never sees. Pass
@@ -206,6 +232,37 @@ functions a kernel calls are added to it.
 - Large arguments of `sin`, `cos` and `tan` are reduced exactly, as on the CPU, at some cost in speed.
 - `gpumath/generate.cmake` remakes the IR (`gpumath.ll`, which is checked in) with LLVM's clang after a change
   to the library.
+
+### Random numbers: `Math.random`
+
+A kernel, or a function it calls, can call `Math.random()`. Each GPU thread has numbers of its own, and each launch
+another set:
+
+```ts
+@kernel
+function inside(i: int): int {
+    const x = Math.random();
+    const y = Math.random();
+    return x * x + y * y < 1 ? 1 : 0;
+}
+
+const pi = (4 * gpuReduce(inside, 1000000)) / 1000000;
+```
+
+- **How:** the run time gives each launch a seed of 64 bits (`gpuLaunch`, `gpuReduce`, `gpuMin`, `gpuMax`, in
+  `gpuBatch` and async launches too). A thread mixes it with its block and thread numbers, and each call steps a
+  SplitMix64 generator: 53 random bits, a number in [0, 1), as the CPU's. That is enough for simulation and Monte Carlo
+  work. It is not for cryptography, and neither is the CPU's.
+- **Not repeatable:** two runs of a program differ, as on the CPU. The kernel called on the CPU uses the CPU's
+  `Math.random`.
+- The functions on the way from the kernel to `Math.random` are inlined into the kernel's entry. So none of them
+  may call itself:
+
+  ```
+  error: Math.random is called in a kernel through a function that calls itself ('walk'): ...
+  ```
+- `tslang/test/gpu/gpu_random.ts` checks a million numbers for range, mean and variance, launches and grid rows
+  apart, a helper function, pi through `gpuReduce`, and `gpuBatch`.
 
 ## Launching by calling: `@gpu`
 
@@ -356,6 +413,27 @@ gpuLaunch(matmul, [p, m], a, b, c, m, k, p);
 - `tslang/test/gpu/gpu_blocks.ts` checks a block sum in blocks of 128, a 70 x 90 tiled matrix product (not a
   multiple of 16), a 4 x 4 x 4 block, and blocks of 64 and 512 sharing a function, against the CPU.
 
+### A thread's own array: `gpuLocal`
+
+`gpuLocal<T>(n)` is an array of `n` numbers of the thread's own, on its stack: no other thread sees it, and it
+costs no allocation. Its elements start at 0 each time the call is reached,
+and it lasts as long as that call of its function. `n` is a constant, of 16 KB at most (a GPU thread's stack is
+small: more spills to slow memory or runs out). It works on the CPU as well, so a kernel that uses it can be
+called there too, and is not limited to a block.
+
+```ts
+@kernel
+function median(i: int, values: number[], out: number[]) {
+    const own = gpuLocal<number>(8);
+    for (let j = 0; j < 8; j++) {
+        // insertion sort of the thread's 8 numbers into own
+    }
+    out[i] = (own[3] + own[4]) / 2;
+}
+```
+
+`tslang/test/gpu/gpu_small.ts` checks it against the same calls on the CPU.
+
 ## Threads that run together: warps
 
 The GPU runs a block's threads in warps, groups whose lanes run each step together and can read each other's
@@ -443,7 +521,7 @@ function stats(i: int, values: number[], sums: number[], histogram: int[]) {
   sum take about 1.2 ms (`number` or `float` alike), where a kernel copying the same million numbers takes
   0.03 ms. Many elements (a histogram's bins) contend less; for one sum, `gpuReduce` is the fast way.
 
-## Adding up: `gpuReduce`
+## Adding up: `gpuReduce`, `gpuMin`, `gpuMax`
 
 `gpuReduce(kernel, n, ...args)` returns the sum of `kernel(i, ...args)` for every `i` from `0` to `n - 1`, added
 up on the GPU. The kernel returns the number to add: a `number`, a `float` or a 32- or 64-bit integer, which
@@ -469,6 +547,26 @@ const dot = gpuReduce(product, n, a, b);
   returns a value can be given to `gpuLaunch` as well, which drops what it returns.
 - Inside `gpuBatch`, the arrays stay on the GPU as for `gpuLaunch`, and each `gpuReduce` returns its sum at
   once: a loop can stop when a sum says it is done.
+
+`gpuMin(kernel, n, ...args)` and `gpuMax(kernel, n, ...args)` are the least and the greatest of what the kernel
+returns, as `Math.min` and `Math.max` take them: a NaN gives NaN, `-0` is less than `0`, and of no indices
+(`n` of 0) they are `Infinity` and `-Infinity` (an integer's greatest and least value for an `int` kernel).
+
+```ts
+@kernel
+function distance(i: int, xs: number[], ys: number[]): number {
+    return Math.sqrt(xs[i] * xs[i] + ys[i] * ys[i]);
+}
+
+const nearest = gpuMin(distance, n, xs, ys);
+```
+
+- They run as `gpuReduce` does (the same threads, the same 256 slots), each thread putting its value into its slot
+  with a compare-and-swap loop, as no GPU has an atomic least of floats.
+- The kernel returns a `number`, a `float` or a 32- or 64-bit integer; on Intel a `number` or a 64-bit integer
+  needs the GPU's 64-bit atomics, as for `gpuReduce`.
+- `tslang/test/gpu/gpu_extremes.ts` checks a million numbers, floats and ints against the CPU, a NaN, `-0`, none,
+  and `gpuBatch`.
 
 ## Which GPU
 
@@ -560,6 +658,17 @@ without it.
   between such subarrays copy each time.
 - An exception out of `fn` ends the batch as well: the arrays come back before it goes on.
 - A `gpuBatch` inside another one is part of it: the arrays come back when the outermost one ends.
+- Class objects stay on the GPU in the batch too: each is copied in at the first launch that names it (in an
+  array of them, or alone), the next launches use that copy (another array that lists it included), and when the
+  batch ends the fields come back into each object. As with arrays, leave their fields to the GPU inside the
+  batch. An array of them may change (`bodies[0] = other`, `push`): it is only the GPU's list of pointers to the
+  copies, which a launch makes again when the array is not as it was (an array it holds unchanged costs a
+  comparison of its pointers, not a pass over the objects). The objects their fields reach are kept too; a link
+  the CPU adds inside the batch to an object the GPU does not hold is not followed, so leave the links to the GPU
+  as well. Each object goes to the GPU as one class: given to
+  a kernel of another GPU in the same batch, or as a bigger class than at first, it stops the program.
+  `tslang/test/gpu/gpu_batch_objects.ts` steps 1000 bodies of two classes, half of them first, and changes the
+  array between launches.
 - With `TSLANG_GPU_PROFILE=1`, the end of a batch prints what it copied back.
 
 ## Arrays that live on the GPU: `GpuArray`
@@ -613,7 +722,15 @@ their results are needed:
 - `gpuReduce` (it returns the sum);
 - `gpuRead`, `gpuWrite` and `gpuFree`;
 - the end of a `gpuBatch`;
+- `gpuSync()`, which waits for the kernels still running, and stops the program on a fault one of them had;
 - the end of the program.
+
+`gpuTime(fn)` gives the milliseconds `fn` takes, the GPU's work it starts included: it waits for what ran before
+it, runs `fn`, and waits for `fn`'s kernels, so the time is theirs and not only their launches':
+
+```ts
+const ms = gpuTime(() => gpuBatch(() => { for (let s = 0; s < 100; s++) gpuLaunch(step, n, bodies); }));
+```
 
 On the RTX 5080 a launch that does not wait costs about 7.5 µs, against 14 µs for one that does, whatever the
 kernel's size: for small kernels, launches are what the time goes on. On Intel's integrated GPU of a Core Ultra 9
@@ -661,4 +778,5 @@ table): it has not been run on an AMD GPU yet. The test suite compiles a kernel 
 errors (`tslang/test/gpu`). Running ones, which need a GPU: `tslang/test/gpu/gpu_add_arrays.ts`,
 `gpu_saxpy_table.ts`, `gpu_add_ints.ts`, `gpu_math.ts`, `gpu_copy_back.ts`, `gpu_batch.ts`, `gpu_float.ts`,
 `gpu_atomics.ts`, `gpu_reduce.ts`, `gpu_batch_temporaries.ts`, `gpu_math_library.ts`, `gpu_shared.ts`, `gpu_grid.ts`, `gpu_call.ts`, `gpu_min_max.ts`, `gpu_array.ts`, `gpu_array_collect.ts`, `gpu_async.ts`, `gpu_barrier_guard.ts`, `gpu_blocks.ts`, `gpu_typed_arrays.ts`, `gpu_warp.ts`, `gpu_scan.ts`, `gpu_structs.ts`, `gpu_batch_views.ts`,
-`gpu_clamped_half.ts`, `gpu_classes.ts`, `gpu_print.ts`, `gpu_virtual.ts`.
+`gpu_clamped_half.ts`, `gpu_classes.ts`, `gpu_print.ts`, `gpu_virtual.ts`,
+`gpu_batch_objects.ts`, `gpu_links.ts`, `gpu_small.ts`, `gpu_fields.ts`, `gpu_object_fields.ts`, `gpu_extremes.ts`, `gpu_random.ts`.

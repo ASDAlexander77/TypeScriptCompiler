@@ -152,10 +152,31 @@ if (gpu_any_backend)
     if (TSLANG_GPU_LLD AND gpu_lld_result EQUAL 0)
         set_tests_properties(test-gpu-compile-math PROPERTIES ENVIRONMENT "TSLANG_LLD=${TSLANG_GPU_LLD}")
     endif()
-    add_test(NAME test-gpu-error-math-random
+    # Math.random in a kernel: the launch's seed slot (kind -3) after the arguments, for a launch and a gpuReduce of
+    # a kernel of no arguments; Intel's SPIR-V valid; through a function that calls itself refused
+    add_test(NAME test-gpu-compile-math-random
              COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/math_random.ts" -o -)
-    set_tests_properties(test-gpu-error-math-random PROPERTIES
-                         PASS_REGULAR_EXPRESSION "a kernel calls 'Math\\.random' \\(from 'k'\\), which does not run on the GPU"
+    set_tests_properties(test-gpu-compile-math-random PROPERTIES
+                         PASS_REGULAR_EXPRESSION "@\\.gpu\\.kinds = private constant \\[3 x i32\\] \\[i32 65544, i32 8, i32 -3\\].*@\\.gpu\\.kinds\\.[0-9]+ = private constant \\[3 x i32\\] \\[i32 131076, i32 0, i32 -3\\]"
+                         FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}|LLVM ERROR" TIMEOUT 120)
+    set(gpu_random_environment "")
+    if (TSLANG_GPU_LLD AND gpu_lld_result EQUAL 0)
+        list(APPEND gpu_random_environment "TSLANG_LLD=${TSLANG_GPU_LLD}")
+    endif()
+    if (TSLANG_SPIRV_VAL)
+        list(APPEND gpu_random_environment "TSLANG_GPU_DUMP=${CMAKE_CURRENT_BINARY_DIR}/math_random")
+        set_tests_properties(test-gpu-compile-math-random PROPERTIES FIXTURES_SETUP gpu-intel-math-random)
+        add_test(NAME test-gpu-spirv-val-math-random
+                 COMMAND "${TSLANG_SPIRV_VAL}" --target-env opencl2.2 "${CMAKE_CURRENT_BINARY_DIR}/math_random.intel")
+        set_tests_properties(test-gpu-spirv-val-math-random PROPERTIES FIXTURES_REQUIRED gpu-intel-math-random TIMEOUT 60)
+    endif()
+    if (gpu_random_environment)
+        set_tests_properties(test-gpu-compile-math-random PROPERTIES ENVIRONMENT "${gpu_random_environment}")
+    endif()
+    add_test(NAME test-gpu-error-math-random-recursive
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/math_random_recursive.ts" -o -)
+    set_tests_properties(test-gpu-error-math-random-recursive PROPERTIES
+                         PASS_REGULAR_EXPRESSION "Math\\.random is called in a kernel through a function that calls itself \\('walk'\\)"
                          FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed" TIMEOUT 120)
 
     # the GPU's Math library (tslang/gpumath): every function of it, linked into a kernel, compiles for every GPU;
@@ -245,6 +266,32 @@ if (gpu_any_backend)
              COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/reduce_void.ts" -o -)
     set_tests_properties(test-gpu-error-reduce-void PROPERTIES
                          PASS_REGULAR_EXPRESSION "gpuReduce adds up what its kernel returns: 'k' has to return a number"
+                         FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed" TIMEOUT 120)
+
+    # gpuMin and gpuMax: an entry each, for a number, a float and an int; Intel's SPIR-V valid; bytes refused
+    add_test(NAME test-gpu-compile-extremes
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/extremes.ts" -o -)
+    set_tests_properties(test-gpu-compile-extremes PROPERTIES
+                         PASS_REGULAR_EXPRESSION "c\"__gpu_reduce_min_k\\\\00\".*c\"__gpu_reduce_max_k\\\\00\".*c\"__gpu_reduce_min_f\\\\00\".*c\"__gpu_reduce_max_n\\\\00\""
+                         FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}|LLVM ERROR" TIMEOUT 120)
+    set(gpu_extremes_environment "")
+    if (TSLANG_GPU_LLD AND gpu_lld_result EQUAL 0)
+        list(APPEND gpu_extremes_environment "TSLANG_LLD=${TSLANG_GPU_LLD}")
+    endif()
+    if (TSLANG_SPIRV_VAL)
+        list(APPEND gpu_extremes_environment "TSLANG_GPU_DUMP=${CMAKE_CURRENT_BINARY_DIR}/extremes")
+        set_tests_properties(test-gpu-compile-extremes PROPERTIES FIXTURES_SETUP gpu-intel-extremes)
+        add_test(NAME test-gpu-spirv-val-extremes
+                 COMMAND "${TSLANG_SPIRV_VAL}" --target-env opencl2.2 "${CMAKE_CURRENT_BINARY_DIR}/extremes.intel")
+        set_tests_properties(test-gpu-spirv-val-extremes PROPERTIES FIXTURES_REQUIRED gpu-intel-extremes TIMEOUT 60)
+    endif()
+    if (gpu_extremes_environment)
+        set_tests_properties(test-gpu-compile-extremes PROPERTIES ENVIRONMENT "${gpu_extremes_environment}")
+    endif()
+    add_test(NAME test-gpu-error-extremes-u8
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/extremes_u8.ts" -o -)
+    set_tests_properties(test-gpu-error-extremes-u8 PROPERTIES
+                         PASS_REGULAR_EXPRESSION "gpuMin takes 32- and 64-bit numbers: 'k' returns an integer of 8 bits"
                          FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed" TIMEOUT 120)
 
     add_test(NAME test-gpu-error-reduce-u8
@@ -593,7 +640,7 @@ if (gpu_any_backend)
     add_test(NAME test-gpu-compile-class-virtual
              COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/class_virtual.ts" -o -)
     set_tests_properties(test-gpu-compile-class-virtual PROPERTIES
-                         PASS_REGULAR_EXPRESSION "@\\.gpu\\.vtables = private constant \\[2 x \\{ ptr, i64 \\}\\] \\[\\{ ptr, i64 \\} \\{ ptr @Shape\\.\\.vtbl, i64 16 \\}, \\{ ptr, i64 \\} \\{ ptr @Square\\.\\.vtbl, i64 16 \\}\\].*__tslang_gpu_vtables\\[16\\].*call void @__tslang_gpu_vtables_to\\(ptr @\\.gpu\\.vtables, i32 2\\)"
+                         PASS_REGULAR_EXPRESSION "@\\.gpu\\.vtables = private constant \\[2 x \\{ ptr, i64, ptr, i64 \\}\\] \\[\\{ ptr, i64, ptr, i64 \\} \\{ ptr @Shape\\.\\.vtbl, i64 16, ptr null, i64 0 \\}, \\{ ptr, i64, ptr, i64 \\} \\{ ptr @Square\\.\\.vtbl, i64 16, ptr null, i64 0 \\}\\].*__tslang_gpu_vtables\\[16\\].*call void @__tslang_gpu_vtables_to\\(ptr @\\.gpu\\.vtables, i32 2\\)"
                          FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}|LLVM ERROR"
                          TIMEOUT 120)
     set(gpu_virtual_environment "")
@@ -611,6 +658,83 @@ if (gpu_any_backend)
     if (gpu_virtual_environment)
         set_tests_properties(test-gpu-compile-class-virtual PROPERTIES ENVIRONMENT "${gpu_virtual_environment}")
     endif()
+
+    # a field that holds another object: its offset in the class's table, for the runtime to follow; Intel's SPIR-V
+    # valid
+    add_test(NAME test-gpu-compile-class-links
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/class_links.ts" -o -)
+    set_tests_properties(test-gpu-compile-class-links PROPERTIES
+                         PASS_REGULAR_EXPRESSION "@\\.gpu\\.pointers = private constant \\[1 x i32\\] \\[i32 16\\].*\\{ ptr @Node\\.\\.vtbl, i64 24, ptr @\\.gpu\\.pointers, i64 1 \\}"
+                         FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}|LLVM ERROR"
+                         TIMEOUT 120)
+    set(gpu_links_environment "")
+    if (TSLANG_GPU_LLD AND gpu_lld_result EQUAL 0)
+        list(APPEND gpu_links_environment "TSLANG_LLD=${TSLANG_GPU_LLD}")
+    endif()
+    if (TSLANG_SPIRV_VAL)
+        list(APPEND gpu_links_environment "TSLANG_GPU_DUMP=${CMAKE_CURRENT_BINARY_DIR}/class_links")
+        set_tests_properties(test-gpu-compile-class-links PROPERTIES FIXTURES_SETUP gpu-intel-class-links)
+        add_test(NAME test-gpu-spirv-val-class-links
+                 COMMAND "${TSLANG_SPIRV_VAL}" --target-env opencl2.2 "${CMAKE_CURRENT_BINARY_DIR}/class_links.intel")
+        set_tests_properties(test-gpu-spirv-val-class-links PROPERTIES FIXTURES_REQUIRED gpu-intel-class-links
+                             TIMEOUT 60)
+    endif()
+    if (gpu_links_environment)
+        set_tests_properties(test-gpu-compile-class-links PROPERTIES ENVIRONMENT "${gpu_links_environment}")
+    endif()
+
+    # fields that are arrays: their offsets in the class's table with their elements' sizes in the top 16 bits (8 << 16
+    # | 16, 4 << 16 | 24), a base class's as the subclass's too, an array of objects 0xffff (-65528 at 8); Intel's
+    # SPIR-V valid
+    add_test(NAME test-gpu-compile-class-arrays
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/class_arrays.ts" -o -)
+    set_tests_properties(test-gpu-compile-class-arrays PROPERTIES
+                         PASS_REGULAR_EXPRESSION "\\[2 x i32\\] \\[i32 524304, i32 262168\\].*\\[1 x i32\\] \\[i32 524296\\].*\\[1 x i32\\] \\[i32 -65528\\].*\\{ ptr @Mesh\\.\\.vtbl, i64 32, ptr @\\.gpu\\.pointers, i64 2 \\}"
+                         FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}|LLVM ERROR"
+                         TIMEOUT 120)
+    set(gpu_arrays_environment "")
+    if (TSLANG_GPU_LLD AND gpu_lld_result EQUAL 0)
+        list(APPEND gpu_arrays_environment "TSLANG_LLD=${TSLANG_GPU_LLD}")
+    endif()
+    if (TSLANG_SPIRV_VAL)
+        list(APPEND gpu_arrays_environment "TSLANG_GPU_DUMP=${CMAKE_CURRENT_BINARY_DIR}/class_arrays")
+        set_tests_properties(test-gpu-compile-class-arrays PROPERTIES FIXTURES_SETUP gpu-intel-class-arrays)
+        add_test(NAME test-gpu-spirv-val-class-arrays
+                 COMMAND "${TSLANG_SPIRV_VAL}" --target-env opencl2.2 "${CMAKE_CURRENT_BINARY_DIR}/class_arrays.intel")
+        set_tests_properties(test-gpu-spirv-val-class-arrays PROPERTIES FIXTURES_REQUIRED gpu-intel-class-arrays
+                             TIMEOUT 60)
+    endif()
+    if (gpu_arrays_environment)
+        set_tests_properties(test-gpu-compile-class-arrays PROPERTIES ENVIRONMENT "${gpu_arrays_environment}")
+    endif()
+
+    # gpuLocal<T>(n): the thread's own array, allocas of the function (on the CPU too); a class object that may be
+    # null as an argument (0x200000, an object of 16 bytes); Intel's SPIR-V valid; and its size limit
+    add_test(NAME test-gpu-compile-local
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/local.ts" -o -)
+    set_tests_properties(test-gpu-compile-local PROPERTIES
+                         PASS_REGULAR_EXPRESSION "@\\.gpu\\.kinds = private constant \\[2 x i32\\] \\[i32 2097168, i32 8\\].*%\\.gpu\\.local = alloca \\[8 x i64\\]"
+                         FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}|LLVM ERROR"
+                         TIMEOUT 120)
+    set(gpu_local_environment "")
+    if (TSLANG_GPU_LLD AND gpu_lld_result EQUAL 0)
+        list(APPEND gpu_local_environment "TSLANG_LLD=${TSLANG_GPU_LLD}")
+    endif()
+    if (TSLANG_SPIRV_VAL)
+        list(APPEND gpu_local_environment "TSLANG_GPU_DUMP=${CMAKE_CURRENT_BINARY_DIR}/local")
+        set_tests_properties(test-gpu-compile-local PROPERTIES FIXTURES_SETUP gpu-intel-local)
+        add_test(NAME test-gpu-spirv-val-local
+                 COMMAND "${TSLANG_SPIRV_VAL}" --target-env opencl2.2 "${CMAKE_CURRENT_BINARY_DIR}/local.intel")
+        set_tests_properties(test-gpu-spirv-val-local PROPERTIES FIXTURES_REQUIRED gpu-intel-local TIMEOUT 60)
+    endif()
+    if (gpu_local_environment)
+        set_tests_properties(test-gpu-compile-local PROPERTIES ENVIRONMENT "${gpu_local_environment}")
+    endif()
+    add_test(NAME test-gpu-error-local-size
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/local_size.ts" -o -)
+    set_tests_properties(test-gpu-error-local-size PROPERTIES
+                         PASS_REGULAR_EXPRESSION "gpuLocal<T>\\(n\\) takes the element type and a constant count: gpuLocal<number>\\(16\\), of 16 KB at most"
+                         FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed" TIMEOUT 120)
 
     # a store into the array would not come back; a string field is the CPU's pointer
     add_test(NAME test-gpu-error-class-store

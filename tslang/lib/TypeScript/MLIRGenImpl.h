@@ -14843,7 +14843,8 @@ class MLIRGenImpl
                                             const GenContext &genContext);
 
     ValueOrLogicalResult mlirGenGpuLaunch(mlir::Location location, SmallVector<mlir::Value, 4> &operands, bool reduce,
-                                          const GenContext &genContext, unsigned dimensions = 1);
+                                          const GenContext &genContext, unsigned dimensions = 1,
+                                          StringRef reduceBuiltin = "gpuReduce");
 
     ValueOrLogicalResult mlirGenGpuBatch(mlir::Location location, SmallVector<mlir::Value, 4> &operands,
                                          const GenContext &genContext);
@@ -14880,7 +14881,12 @@ class MLIRGenImpl
                                                 const GenContext &genContext);
 
     int gpuElementSize(mlir::Type type, int *alignment = nullptr);
-    int gpuObjectSize(mlir::Type type, int *alignment = nullptr);
+    int gpuObjectSize(mlir::Type type, int *alignment = nullptr, std::string *arrayFields = nullptr);
+    int gpuObjectSize(mlir::Type type, int *alignment, SmallVector<mlir::Type> &checking, std::string *arrayFields,
+                      SmallVector<std::pair<int, int>> *own);
+    mlir::Type gpuFieldClass(mlir::Type type);
+    ValueOrLogicalResult mlirGenGpuSync(mlir::Location location, StringRef functionName,
+                                        SmallVector<mlir::Value, 4> &operands, const GenContext &genContext);
     bool gpuPrintable(mlir::Value operand);
     mlir::LogicalResult mlirGenGpuPrint(mlir::Location location, ArrayRef<mlir::Value> operands,
                                         const GenContext &genContext);
