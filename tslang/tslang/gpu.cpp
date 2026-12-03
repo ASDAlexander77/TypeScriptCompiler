@@ -41,6 +41,8 @@
 #include "llvm/Analysis/LoopInfo.h"
 #include "llvm/IR/Dominators.h"
 #include "llvm/Transforms/Scalar/SROA.h"
+#include "llvm/Transforms/Scalar/InstSimplifyPass.h"
+#include "llvm/Transforms/Scalar/SimplifyCFG.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/AsmParser/Parser.h"
 #include "llvm/ADT/SmallString.h"
@@ -165,6 +167,25 @@ static_assert(reduceThreads / gpuBlockThreads <= reduceSums);
 // the record's flag: what the fault was (GpuRuntime.c's GPU_FAULT_WRITE and GPU_FAULT_READ)
 #define FAULT_WRITE 1
 #define FAULT_READ 2
+// a call of a function that calls itself deeper than RECURSION_DEPTH (unrollKernelRecursion): GpuRuntime.c's
+// GPU_FAULT_DEEP, the record's index the depth; made as a call of RECURSION_STUB, which recordKernelFaults records
+#define FAULT_DEEP 3
+#define RECURSION_STUB "__tslang_gpu_too_deep"
+#define RECURSION_DEPTH 16
+// the instructions a kernel's inlined copies may come to (an error past it)
+#define RECURSION_BUDGET 200000
+// a call of a function that calls itself, made a loop over a stack of its own (stackKernelRecursion), with the stack
+// full: GpuRuntime.c's GPU_FAULT_STACK, the record's index the stack's depth in calls; made as a call of STACK_STUB
+// (given that depth), which recordKernelFaults records
+#define FAULT_STACK 4
+#define STACK_STUB "__tslang_gpu_stack_full"
+// the bytes of such a stack, per GPU thread: its depth in calls is as many of the function's frames as fit
+// (STACK_DEPTH_MIN to STACK_DEPTH_MAX: a frame of more than 1 KB still has 16, past the 16 KB). A GPU keeps a
+// thread's local memory for every thread it can run at once, so the stack's bytes times those (on an RTX 5080,
+// about 130000) are its memory
+#define STACK_BYTES 16384
+#define STACK_DEPTH_MIN 16
+#define STACK_DEPTH_MAX 100000
 // the zeroes a read past an array's end reads instead (recordKernelFaults): an element of at most this many bytes
 #define ZERO_SLOT_BYTES 64
 // what a read past the end of an array of class objects gives instead of an object (skippedRead): an object's
@@ -2333,6 +2354,35 @@ void recordKernelFaults(llvm::Module &device, const std::set<std::string> &kerne
         builder.CreateRetVoid();
     }
 
+    // a call deeper than the copies of a function that calls itself (unrollKernelRecursion)
+    if (auto tooDeep = device.getFunction(RECURSION_STUB))
+    {
+        for (auto user : llvm::make_early_inc_range(tooDeep->users()))
+        {
+            if (auto call = llvm::dyn_cast<llvm::CallInst>(user))
+            {
+                llvm::IRBuilder<> builder(call);
+                builder.CreateCall(record, {builder.getInt64(RECURSION_DEPTH), builder.getInt64(0),
+                                            builder.getInt32(FAULT_DEEP)});
+                call->eraseFromParent();
+            }
+        }
+    }
+
+    // a call with the stack of a function made a loop full (stackKernelRecursion), given the stack's depth
+    if (auto stackFull = device.getFunction(STACK_STUB))
+    {
+        for (auto user : llvm::make_early_inc_range(stackFull->users()))
+        {
+            if (auto call = llvm::dyn_cast<llvm::CallInst>(user))
+            {
+                llvm::IRBuilder<> builder(call);
+                builder.CreateCall(record, {call->getArgOperand(0), builder.getInt64(0), builder.getInt32(FAULT_STACK)});
+                call->eraseFromParent();
+            }
+        }
+    }
+
     // the record writes FAULT_GLOBAL only, never an array's header: said as an alias scope of its own, so that a
     // header's data and length are still read once before a loop, not at each access (to LLVM the record's call in
     // the loop could write anything)
@@ -3891,6 +3941,803 @@ void defineDeviceStrcmp(llvm::Function &function)
     builder.CreateRet(result);
 }
 
+// A function that calls itself (or a cycle of functions that call each other), called by a kernel, that makes
+// objects, calls Math.random or reads the program's variables: what those need goes through the functions the
+// kernel calls inlined (lowerKernelObjects, lowerHidden), and a call of itself cannot be. So in each such kernel the
+// calls on the way to the cycle, and the cycle's own, are inlined, up to RECURSION_DEPTH of the cycle's calls deep,
+// what each copy is given folded as it is inlined: a depth the function counts in an argument from a constant
+// (`depth >= maxDepth ? ... : traceRay(..., depth + 1)`) ends the copies by itself. A call left deeper than that is
+// RECURSION_STUB: reached, it records a fault (FAULT_DEEP), which stops the program after the kernel, and gives
+// zeroes (an object of the GPU's own for an object, skippedRead). Copies past RECURSION_BUDGET instructions are an
+// error. Other recursion (of numbers alone) is left to the GPU's own calls.
+llvm::Error unrollKernelRecursion(llvm::Module &device, const std::set<std::string> &kernelNames)
+{
+    auto calleeOf = [](llvm::CallBase *call) {
+        return llvm::dyn_cast<llvm::Function>(call->getCalledOperand()->stripPointerCasts());
+    };
+
+    // what must be inlined: made objects, Math.random, the program's variables
+    auto needsInlining = [&](llvm::Function &function) {
+        for (auto &instruction : llvm::instructions(function))
+        {
+            if (auto call = llvm::dyn_cast<llvm::CallBase>(&instruction))
+            {
+                auto callee = calleeOf(call);
+                if (callee && callee->isDeclaration() &&
+                    (callee->getName() == "GC_malloc" || callee->getName() == "GC_malloc_atomic" ||
+                     callee->getName() == RANDOM_FUNCTION))
+                {
+                    return true;
+                }
+
+                // a gpuLocal array or a typed array's view, made a slot of the function later: each call's own
+                // only in a copy (stackKernelRecursion's frames are of the slots there are when it runs)
+                if (callee && callee->isDeclaration() &&
+                    (callee->getName().starts_with("__tslang_gpu_local|") ||
+                     callee->getName().starts_with("__tslang_gpu_view|")))
+                {
+                    return true;
+                }
+            }
+
+            // (a variable the CPU writes too: the host's functions are still here, so isKernelVariable cannot say)
+            if (auto load = llvm::dyn_cast<llvm::LoadInst>(&instruction))
+            {
+                if (auto global = llvm::dyn_cast<llvm::GlobalVariable>(load->getPointerOperand()->stripPointerCasts());
+                    global && !global->isConstant() && !global->isDeclaration() &&
+                    isKernelVariableName(global->getName()))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    };
+
+    std::map<llvm::Function *, bool> recursive;
+    auto isRecursive = [&](llvm::Function *function) {
+        auto found = recursive.find(function);
+        if (found == recursive.end())
+        {
+            llvm::SmallVector<llvm::Function *> callees;
+            for (auto &instruction : llvm::instructions(*function))
+                if (auto call = llvm::dyn_cast<llvm::CallBase>(&instruction))
+                    if (auto callee = calleeOf(call))
+                        callees.push_back(callee);
+            found = recursive.insert({function, reachedFrom(callees).count(function) > 0}).first;
+        }
+
+        return found->second;
+    };
+
+    // the cycles to inline: recursive functions that reach what needs it
+    std::set<llvm::Function *> cycles;
+    for (auto &function : device)
+    {
+        if (function.isDeclaration() || !isRecursive(&function))
+        {
+            continue;
+        }
+
+        for (auto reached : reachedFrom({&function}))
+        {
+            // (an array's growing on a write past its end is not made on the GPU: recordKernelFaults records it)
+            if (reached->getName().starts_with(".array_grow."))
+            {
+                continue;
+            }
+
+            if (needsInlining(*reached))
+            {
+                cycles.insert(&function);
+                break;
+            }
+        }
+    }
+
+    if (cycles.empty())
+    {
+        return llvm::Error::success();
+    }
+
+    std::map<llvm::Function *, bool> leads;
+    auto leadsToCycle = [&](llvm::Function *function) {
+        auto found = leads.find(function);
+        if (found == leads.end())
+        {
+            auto reached = reachedFrom({function});
+            found = leads
+                        .insert({function, llvm::any_of(cycles, [&](llvm::Function *cycle) {
+                                     return reached.count(cycle) > 0;
+                                 })})
+                        .first;
+        }
+
+        return found->second;
+    };
+
+    llvm::LoopAnalysisManager lam;
+    llvm::FunctionAnalysisManager fam;
+    llvm::CGSCCAnalysisManager cgam;
+    llvm::ModuleAnalysisManager mam;
+    llvm::PassBuilder passBuilder;
+    passBuilder.registerModuleAnalyses(mam);
+    passBuilder.registerCGSCCAnalyses(cgam);
+    passBuilder.registerFunctionAnalyses(fam);
+    passBuilder.registerLoopAnalyses(lam);
+    passBuilder.crossRegisterProxies(lam, fam, cgam, mam);
+
+    auto &context = device.getContext();
+    // a call's depth: how many calls of each function of a cycle are inlined on the way to it, as the call's
+    // metadata, { function, count } pairs (a cycle of three, traceRay -> shade -> getReflectionColor, is as deep as
+    // traceRay's calls)
+    using Depths = std::map<llvm::Function *, unsigned>;
+    auto depthKind = context.getMDKindID("tslang.gpu.depth");
+    auto depthsOf = [&](llvm::CallBase *call) {
+        Depths depths;
+        if (auto node = call->getMetadata(depthKind))
+        {
+            for (unsigned operand = 0; operand + 1 < node->getNumOperands(); operand += 2)
+            {
+                depths[llvm::mdconst::extract<llvm::Function>(node->getOperand(operand))] =
+                    (unsigned)llvm::mdconst::extract<llvm::ConstantInt>(node->getOperand(operand + 1))->getZExtValue();
+            }
+        }
+
+        return depths;
+    };
+
+    auto setDepths = [&](llvm::CallBase *call, const Depths &depths) {
+        llvm::SmallVector<llvm::Metadata *> operands;
+        for (auto &[function, count] : depths)
+        {
+            operands.push_back(llvm::ConstantAsMetadata::get(function));
+            operands.push_back(
+                llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(llvm::Type::getInt32Ty(context), count)));
+        }
+
+        call->setMetadata(depthKind, llvm::MDNode::get(context, operands));
+    };
+
+    auto tooDeep = device.getOrInsertFunction(RECURSION_STUB, llvm::FunctionType::get(llvm::Type::getVoidTy(context), false));
+    for (auto &kernelName : kernelNames)
+    {
+        auto kernel = device.getFunction(kernelName);
+        if (!kernel || kernel->isDeclaration() || !leadsToCycle(kernel))
+        {
+            continue;
+        }
+
+        for (;;)
+        {
+            llvm::SmallVector<llvm::CallInst *> calls;
+            for (auto &instruction : llvm::instructions(*kernel))
+            {
+                auto call = llvm::dyn_cast<llvm::CallInst>(&instruction);
+                auto callee = call ? calleeOf(call) : nullptr;
+                if (callee && !callee->isDeclaration() && callee != kernel && leadsToCycle(callee))
+                {
+                    calls.push_back(call);
+                }
+            }
+
+            if (calls.empty())
+            {
+                break;
+            }
+
+            for (auto call : calls)
+            {
+                auto callee = calleeOf(call);
+                auto inCycle = isRecursive(callee);
+                auto depths = depthsOf(call);
+                if (inCycle && ++depths[callee] > RECURSION_DEPTH)
+                {
+                    llvm::IRBuilder<> builder(call);
+                    builder.CreateCall(tooDeep);
+                    if (!call->getType()->isVoidTy())
+                    {
+                        call->replaceAllUsesWith(skippedRead(device, call->getType()));
+                    }
+
+                    call->eraseFromParent();
+                    continue;
+                }
+
+                llvm::InlineFunctionInfo info;
+                auto inlined = llvm::InlineFunction(*call, info);
+                if (!inlined.isSuccess())
+                {
+                    return makeError(llvm::Twine("the kernel '") + kernelName + "' calls '" + callee->getName() +
+                                     "', which calls itself, and the call cannot be inlined (" +
+                                     inlined.getFailureReason() + ")");
+                }
+
+                for (auto site : info.InlinedCallSites)
+                {
+                    setDepths(site, depths);
+                }
+            }
+
+            // each copy's arguments folded: the branches its depth does not take go, with their calls
+            // (its variables in registers first: the arguments go through the copy's slots)
+            llvm::FunctionPassManager passes;
+            passes.addPass(llvm::SROAPass(llvm::SROAOptions::ModifyCFG));
+            passes.addPass(llvm::InstSimplifyPass());
+            passes.addPass(llvm::SimplifyCFGPass());
+            passes.run(*kernel, fam);
+            fam.clear();
+
+            if (kernel->getInstructionCount() > RECURSION_BUDGET)
+            {
+                return makeError("the kernel '" + kernelName + "' calls a function that calls itself (on the way to "
+                                 "objects it makes, Math.random or the program's variables), whose copies, inlined "
+                                 "up to " + llvm::Twine(RECURSION_DEPTH) + " calls deep, are more than " +
+                                 llvm::Twine(RECURSION_BUDGET) + " instructions: count its depth in an argument "
+                                 "from a constant, so that the copies end by themselves, or write it as a loop");
+            }
+        }
+
+        for (auto &instruction : llvm::instructions(*kernel))
+        {
+            instruction.setMetadata(depthKind, nullptr);
+        }
+    }
+
+    return llvm::Error::success();
+}
+
+// A function that calls itself, made a loop over a stack of its own: `function` (which calls itself only, directly)
+// is rewritten in place. Its values that live past a block (and its arguments) go to slots (DemoteRegToStack), and
+// its slots are the fields of a frame; the frames are an array, [depth x frame], and `sp` the frame of the call
+// running. A call of itself stores which call it is in the frame, moves to the next frame, stores the arguments
+// there and goes to the start; a return stores the value, and goes back to the frame before, to the place after
+// the call it says (a switch), or, from the first frame, returns. A call with the stack full records a fault
+// (STACK_STUB), which stops the program after the kernel, and gives zeroes. The GPU's own calls (CUDA's stack is
+// 1 KB a thread, about 40 calls) and Intel's code for them (divergent recursion that gives wrong values) are not
+// used. False when the function is not one of the shapes this rewrites (it is left as it is).
+static bool stackRecursion(llvm::Function &function)
+{
+    auto &context = function.getContext();
+    auto &layout = function.getParent()->getDataLayout();
+    auto i32 = llvm::Type::getInt32Ty(context);
+    auto i64 = llvm::Type::getInt64Ty(context);
+
+    if (function.isVarArg() || function.isDeclaration())
+    {
+        return false;
+    }
+
+    llvm::SmallVector<llvm::CallInst *> selfCalls;
+    for (auto &instruction : llvm::instructions(function))
+    {
+        if (llvm::isa<llvm::InvokeInst>(instruction) || llvm::isa<llvm::CallBrInst>(instruction))
+        {
+            return false;
+        }
+
+        if (auto alloca = llvm::dyn_cast<llvm::AllocaInst>(&instruction))
+        {
+            // a slot of a size known here, at the start (its frame's field)
+            if (alloca->getParent() != &function.getEntryBlock() || !alloca->isStaticAlloca())
+            {
+                return false;
+            }
+        }
+
+        if (auto call = llvm::dyn_cast<llvm::CallInst>(&instruction))
+        {
+            if (call->getCalledOperand()->stripPointerCasts() == &function)
+            {
+                if (call->getCalledOperand() != &function || call->isMustTailCall())
+                {
+                    return false;
+                }
+
+                selfCalls.push_back(call);
+            }
+        }
+    }
+
+    if (selfCalls.empty())
+    {
+        return false;
+    }
+
+    // the slots first, so that they stay in the start's block when it is split at a call
+    auto &start = function.getEntryBlock();
+    llvm::SmallVector<llvm::AllocaInst *> startSlots;
+    for (auto &instruction : start)
+        if (auto alloca = llvm::dyn_cast<llvm::AllocaInst>(&instruction))
+            startSlots.push_back(alloca);
+    for (auto alloca : llvm::reverse(startSlots))
+    {
+        alloca->moveBefore(start.getFirstInsertionPt());
+    }
+
+    // the slots' lifetimes go: a slot is a frame's field
+    for (auto &block : function)
+    {
+        for (auto &instruction : llvm::make_early_inc_range(block))
+        {
+            if (auto intrinsic = llvm::dyn_cast<llvm::IntrinsicInst>(&instruction); intrinsic && intrinsic->isLifetimeStartOrEnd())
+            {
+                intrinsic->eraseFromParent();
+            }
+        }
+    }
+
+    // each call of itself in a block of its own, [call, br]: what is computed before it and used after is in
+    // another block, so it goes to a slot below
+    for (auto call : selfCalls)
+    {
+        if (call != &call->getParent()->front())
+        {
+            llvm::SplitBlock(call->getParent(), call);
+        }
+
+        llvm::SplitBlock(call->getParent(), call->getNextNode());
+    }
+
+    // the values that live past their block to slots: the phis first, then the rest
+    llvm::SmallVector<llvm::PHINode *> phis;
+    for (auto &block : function)
+        for (auto &phi : block.phis())
+            phis.push_back(&phi);
+    for (auto phi : phis)
+    {
+        llvm::DemotePHIToStack(phi);
+    }
+
+    llvm::SmallVector<llvm::Instruction *> crossing;
+    for (auto &block : function)
+    {
+        for (auto &instruction : block)
+        {
+            if (!llvm::isa<llvm::AllocaInst>(instruction) && instruction.isUsedOutsideOfBlock(&block))
+            {
+                crossing.push_back(&instruction);
+            }
+        }
+    }
+
+    for (auto instruction : crossing)
+    {
+        llvm::DemoteRegToStack(*instruction);
+    }
+
+    // the arguments to slots too: each use a load of its slot
+    auto oldEntry = &function.getEntryBlock();
+    llvm::SmallVector<llvm::AllocaInst *> argumentSlots;
+    for (auto &argument : function.args())
+    {
+        auto slot = new llvm::AllocaInst(argument.getType(), layout.getAllocaAddrSpace(), argument.getName() + ".slot",
+                                         oldEntry->getFirstInsertionPt());
+        argumentSlots.push_back(slot);
+        for (auto &use : llvm::make_early_inc_range(argument.uses()))
+        {
+            auto user = llvm::cast<llvm::Instruction>(use.getUser());
+            auto load = new llvm::LoadInst(argument.getType(), slot, argument.getName() + ".arg", user->getIterator());
+            use.set(load);
+        }
+    }
+
+    // the frame: the arguments, and each slot that lives across a call of itself (stored on a way to the call, read
+    // on a way from it), then which call of itself it made (the place to go back to). The other slots are the
+    // function's own, left for SROA to make registers of
+    auto reachable = [](llvm::BasicBlock *from, bool forward) {
+        std::set<llvm::BasicBlock *> found;
+        llvm::SmallVector<llvm::BasicBlock *> work{from};
+        while (!work.empty())
+        {
+            auto block = work.pop_back_val();
+            if (!found.insert(block).second)
+                continue;
+            if (forward)
+                for (auto next : llvm::successors(block))
+                    work.push_back(next);
+            else
+                for (auto previous : llvm::predecessors(block))
+                    work.push_back(previous);
+        }
+
+        return found;
+    };
+
+    std::vector<std::pair<std::set<llvm::BasicBlock *>, std::set<llvm::BasicBlock *>>> aroundCalls;
+    for (auto call : selfCalls)
+    {
+        // the call's block is [call, (its value's store), br]: before it, the blocks that reach it; after it, the
+        // blocks it reaches (its own again when a loop comes back to it)
+        auto block = call->getParent();
+        std::set<llvm::BasicBlock *> before;
+        for (auto previous : llvm::predecessors(block))
+        {
+            auto reached = reachable(previous, false);
+            before.insert(reached.begin(), reached.end());
+        }
+
+        std::set<llvm::BasicBlock *> after;
+        for (auto next : llvm::successors(block))
+        {
+            auto reached = reachable(next, true);
+            after.insert(reached.begin(), reached.end());
+        }
+
+        aroundCalls.push_back({std::move(before), std::move(after)});
+    }
+
+    auto livesAcrossCall = [&](llvm::AllocaInst *slot) {
+        for (auto [number, call] : llvm::enumerate(selfCalls))
+        {
+            auto &[before, after] = aroundCalls[number];
+            auto stored = false;
+            auto read = false;
+            for (auto user : slot->users())
+            {
+                auto instruction = llvm::cast<llvm::Instruction>(user);
+                auto block = instruction->getParent();
+                auto isLoad = llvm::isa<llvm::LoadInst>(instruction);
+                auto isStore = llvm::isa<llvm::StoreInst>(instruction) &&
+                               llvm::cast<llvm::StoreInst>(instruction)->getPointerOperand() == slot;
+                // (its address taken: what it holds may change anywhere)
+                if (!isLoad && !isStore)
+                {
+                    return true;
+                }
+
+                // (in the call's own block, a store is its value's, after the call)
+                if (isStore && (before.count(block) || (block == call->getParent() && after.count(block))))
+                    stored = true;
+                if (isLoad && after.count(block))
+                    read = true;
+            }
+
+            if (stored && read)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    };
+
+    llvm::SmallVector<llvm::AllocaInst *> slots;
+    llvm::SmallVector<llvm::AllocaInst *> ownSlots;
+    for (auto &instruction : *oldEntry)
+    {
+        if (auto alloca = llvm::dyn_cast<llvm::AllocaInst>(&instruction))
+        {
+            auto isArgument = llvm::is_contained(argumentSlots, alloca);
+            (isArgument || livesAcrossCall(alloca) ? slots : ownSlots).push_back(alloca);
+        }
+    }
+
+    llvm::SmallVector<llvm::Type *> fields;
+    for (auto slot : slots)
+    {
+        auto count = llvm::cast<llvm::ConstantInt>(slot->getArraySize())->getZExtValue();
+        fields.push_back(count == 1 ? slot->getAllocatedType() : llvm::ArrayType::get(slot->getAllocatedType(), count));
+    }
+
+    auto resumeField = (unsigned)fields.size();
+    fields.push_back(i32);
+    auto frameType = llvm::StructType::create(context, fields, (function.getName() + ".gpu.frame").str());
+    auto frameBytes = layout.getTypeAllocSize(frameType).getFixedValue();
+    auto depth = (uint64_t)STACK_BYTES / (frameBytes ? frameBytes : 1);
+    depth = std::max<uint64_t>(STACK_DEPTH_MIN, std::min<uint64_t>(STACK_DEPTH_MAX, depth));
+    auto stackType = llvm::ArrayType::get(frameType, depth);
+
+    // the new start: the stack, its top, the value a return gives; the arguments into the first frame
+    auto entry = llvm::BasicBlock::Create(context, "stack.entry", &function, oldEntry);
+    llvm::IRBuilder<> builder(entry);
+    auto stack = builder.CreateAlloca(stackType, nullptr, "stack");
+    auto sp = builder.CreateAlloca(i32, nullptr, "stack.sp");
+    auto returnType = function.getReturnType();
+    llvm::AllocaInst *returned = returnType->isVoidTy() ? nullptr : builder.CreateAlloca(returnType, nullptr, "stack.returned");
+    auto field = [&](llvm::IRBuilder<> &at, llvm::Value *frame, unsigned index) {
+        return at.CreateInBoundsGEP(stackType, stack, {at.getInt32(0), frame, at.getInt32(index)});
+    };
+    builder.CreateStore(builder.getInt32(0), sp);
+    for (auto [index, argument] : llvm::enumerate(function.args()))
+    {
+        auto at = (unsigned)(std::find(slots.begin(), slots.end(), argumentSlots[index]) - slots.begin());
+        builder.CreateStore(&argument, field(builder, builder.getInt32(0), at));
+    }
+
+    // every way back in goes through one block, `dispatch`: to the start (state -1) or to the place after call k
+    // (state k), so that the loop has one head (a loop entered at more than one place is irreducible, which the
+    // SPIR-V structurizer and Intel's compiler get wrong)
+    auto state = builder.CreateAlloca(i32, nullptr, "stack.state");
+    builder.CreateStore(builder.getInt32(-1), state);
+    auto dispatch = llvm::BasicBlock::Create(context, "stack.dispatch", &function, oldEntry);
+    auto toOldEntry = builder.CreateBr(dispatch);
+    // (the function's own slots at the start, which the calls do not come back to)
+    for (auto slot : ownSlots)
+    {
+        slot->moveBefore(toOldEntry->getIterator());
+    }
+
+    // each call of itself: the stack full, or its next frame and the start
+    auto tooDeep = function.getParent()->getOrInsertFunction(
+        STACK_STUB, llvm::FunctionType::get(llvm::Type::getVoidTy(context), {i64}, false));
+    llvm::SmallVector<llvm::BasicBlock *> resumes;
+    for (auto [number, call] : llvm::enumerate(selfCalls))
+    {
+        auto callBlock = call->getParent();
+        // after the call: [the value stored to its slot, br]
+        auto resume = llvm::SplitBlock(callBlock, call->getNextNode());
+        resume->setName("stack.resume");
+        resumes.push_back(resume);
+        if (!returnType->isVoidTy())
+        {
+            llvm::IRBuilder<> at(resume, resume->getFirstInsertionPt());
+            call->replaceAllUsesWith(at.CreateLoad(returnType, returned, "stack.value"));
+        }
+
+        auto full = llvm::BasicBlock::Create(context, "stack.full", &function, resume);
+        auto push = llvm::BasicBlock::Create(context, "stack.push", &function, resume);
+        callBlock->getTerminator()->eraseFromParent();
+        llvm::IRBuilder<> at(callBlock);
+        auto top = at.CreateLoad(i32, sp, "stack.top");
+        auto next = at.CreateAdd(top, at.getInt32(1), "stack.next");
+        at.CreateCondBr(at.CreateICmpUGE(next, at.getInt32((uint32_t)depth)), full, push);
+
+        at.SetInsertPoint(full);
+        at.CreateCall(tooDeep, {at.getInt64(depth)});
+        if (returned)
+        {
+            at.CreateStore(skippedRead(*function.getParent(), returnType), returned);
+        }
+
+        at.CreateStore(at.getInt32((uint32_t)number), state);
+        at.CreateBr(dispatch);
+
+        at.SetInsertPoint(push);
+        at.CreateStore(at.getInt32((uint32_t)number), field(at, top, resumeField));
+        at.CreateStore(next, sp);
+        for (auto [index, argument] : llvm::enumerate(call->args()))
+        {
+            auto slot = (unsigned)(std::find(slots.begin(), slots.end(), argumentSlots[index]) - slots.begin());
+            at.CreateStore(argument.get(), field(at, next, slot));
+        }
+
+        at.CreateStore(at.getInt32(-1), state);
+        at.CreateBr(dispatch);
+        call->eraseFromParent();
+    }
+
+    // each return: to the frame before and the place after its call, or, from the first frame, out
+    llvm::SmallVector<llvm::ReturnInst *> returns;
+    for (auto &block : function)
+        if (auto ret = llvm::dyn_cast<llvm::ReturnInst>(block.getTerminator()))
+            returns.push_back(ret);
+
+    auto exit = llvm::BasicBlock::Create(context, "stack.exit", &function);
+    auto pop = llvm::BasicBlock::Create(context, "stack.pop", &function);
+    for (auto ret : returns)
+    {
+        llvm::IRBuilder<> at(ret);
+        if (returned)
+        {
+            at.CreateStore(ret->getReturnValue(), returned);
+        }
+
+        auto top = at.CreateLoad(i32, sp, "stack.top");
+        at.CreateCondBr(at.CreateICmpEQ(top, at.getInt32(0)), exit, pop);
+        ret->eraseFromParent();
+    }
+
+    builder.SetInsertPoint(exit);
+    if (returned)
+        builder.CreateRet(builder.CreateLoad(returnType, returned, "stack.result"));
+    else
+        builder.CreateRetVoid();
+
+    builder.SetInsertPoint(pop);
+    auto top = builder.CreateLoad(i32, sp, "stack.top");
+    auto before = builder.CreateSub(top, builder.getInt32(1), "stack.before");
+    builder.CreateStore(before, sp);
+    auto which = builder.CreateLoad(i32, field(builder, before, resumeField), "stack.call");
+    builder.CreateStore(which, state);
+    builder.CreateBr(dispatch);
+
+    builder.SetInsertPoint(dispatch);
+    auto toResume = builder.CreateSwitch(builder.CreateLoad(i32, state, "stack.go"), oldEntry, resumes.size());
+    for (auto [number, resume] : llvm::enumerate(resumes))
+    {
+        toResume->addCase(builder.getInt32((uint32_t)number), resume);
+    }
+
+    // the slots are the running call's frame's fields: each use the field of the frame on top at that point
+    for (auto [index, slot] : llvm::enumerate(slots))
+    {
+        for (auto &use : llvm::make_early_inc_range(slot->uses()))
+        {
+            auto user = llvm::cast<llvm::Instruction>(use.getUser());
+            llvm::IRBuilder<> at(user);
+            auto frame = at.CreateLoad(i32, sp, "stack.top");
+            use.set(field(at, frame, (unsigned)index));
+        }
+
+        slot->eraseFromParent();
+    }
+
+    return true;
+}
+
+// The functions that call themselves which the kernels call (those that do not make objects, call Math.random or
+// read the program's variables: unrollKernelRecursion inlined those), each a loop over a stack of its own
+// (stackRecursion). A cycle of functions that call each other is one: each of them that is called from outside it
+// gets a copy, the cycle's other functions inlined into it until it calls only itself. A kernel that waits at
+// gpuBarrier keeps the GPU's own calls (its faults are not recorded), as does a cycle that does not come to calling
+// only itself in 8 rounds of inlining.
+llvm::Error stackKernelRecursion(llvm::Module &device, const std::set<std::string> &kernelNames)
+{
+    auto calleeOf = [](llvm::CallBase *call) {
+        return llvm::dyn_cast<llvm::Function>(call->getCalledOperand()->stripPointerCasts());
+    };
+
+    llvm::SmallVector<llvm::Function *> kernels;
+    llvm::SmallVector<llvm::Function *> barrierKernels;
+    for (auto &kernelName : kernelNames)
+    {
+        if (auto kernel = device.getFunction(kernelName); kernel && !kernel->isDeclaration())
+        {
+            (reachesBarrier(kernel) ? barrierKernels : kernels).push_back(kernel);
+        }
+    }
+
+    auto reached = reachedFrom(kernels);
+    auto reachedByBarrier = reachedFrom(barrierKernels);
+    // a function left to the GPU's own calls: said, as those fail deep (CUDA's stack, about 40 calls) or give wrong
+    // values (Intel's, with threads at depths of their own)
+    auto keepsGpuCalls = [](llvm::Function *function, llvm::StringRef why) {
+        llvm::WithColor::warning(llvm::errs(), "tslang")
+            << "'" << function->getName() << "' calls itself and runs on the GPU with the GPU's own calls, as " << why
+            << ": those fail deep (CUDA's stack is about 40 calls) and Intel's give wrong values when the threads go "
+               "to depths of their own (docs/gpu.md, \"Functions that call themselves\")\n";
+    };
+    std::map<llvm::Function *, std::set<llvm::Function *>> reachOf;
+    auto reach = [&](llvm::Function *function) -> const std::set<llvm::Function *> & {
+        auto found = reachOf.find(function);
+        if (found == reachOf.end())
+        {
+            llvm::SmallVector<llvm::Function *> callees;
+            for (auto &instruction : llvm::instructions(*function))
+                if (auto call = llvm::dyn_cast<llvm::CallBase>(&instruction))
+                    if (auto callee = calleeOf(call))
+                        callees.push_back(callee);
+            found = reachOf.insert({function, reachedFrom(callees)}).first;
+        }
+
+        return found->second;
+    };
+
+    // the cycles, each once (those the barrier kernels reach too, to say so)
+    std::set<llvm::Function *> seen;
+    std::vector<std::set<llvm::Function *>> cycles;
+    auto all = reached;
+    all.insert(reachedByBarrier.begin(), reachedByBarrier.end());
+    for (auto function : all)
+    {
+        if (seen.count(function) || !reach(function).count(function))
+        {
+            continue;
+        }
+
+        std::set<llvm::Function *> cycle{function};
+        for (auto other : reach(function))
+        {
+            if (other != function && reach(other).count(function))
+            {
+                cycle.insert(other);
+            }
+        }
+
+        seen.insert(cycle.begin(), cycle.end());
+        if (llvm::none_of(cycle, [&](llvm::Function *member) {
+                return reachedByBarrier.count(member) > 0 || kernelNames.count(member->getName().str()) > 0;
+            }))
+        {
+            cycles.push_back(std::move(cycle));
+        }
+        else
+        {
+            keepsGpuCalls(function, "a kernel that waits at gpuBarrier calls it, or it is a kernel");
+        }
+    }
+
+    for (auto &cycle : cycles)
+    {
+        // the calls into the cycle from outside it, by the function they call
+        std::map<llvm::Function *, llvm::SmallVector<llvm::CallBase *>> entries;
+        for (auto &caller : device)
+        {
+            if (caller.isDeclaration() || cycle.count(&caller))
+            {
+                continue;
+            }
+
+            for (auto &instruction : llvm::instructions(caller))
+            {
+                if (auto call = llvm::dyn_cast<llvm::CallBase>(&instruction))
+                {
+                    if (auto callee = calleeOf(call); callee && cycle.count(callee))
+                    {
+                        entries[callee].push_back(call);
+                    }
+                }
+            }
+        }
+
+        for (auto &[member, calls] : entries)
+        {
+            llvm::ValueToValueMapTy map;
+            auto copy = llvm::CloneFunction(member, map);
+            copy->setName(member->getName() + ".gpu.stack");
+            copy->setLinkage(llvm::GlobalValue::InternalLinkage);
+
+            // the cycle's other functions inlined, until it calls only itself (the cycle's own, here `member`)
+            auto onlyItself = false;
+            for (auto round = 0; round < 8 && !onlyItself; round++)
+            {
+                llvm::SmallVector<llvm::CallBase *> others;
+                for (auto &instruction : llvm::instructions(*copy))
+                    if (auto call = llvm::dyn_cast<llvm::CallBase>(&instruction))
+                        if (auto callee = calleeOf(call); callee && callee != member && cycle.count(callee))
+                            others.push_back(call);
+
+                onlyItself = others.empty();
+                for (auto call : others)
+                {
+                    llvm::InlineFunctionInfo info;
+                    if (!llvm::InlineFunction(*call, info).isSuccess())
+                    {
+                        round = 8;
+                        break;
+                    }
+                }
+            }
+
+            if (!onlyItself)
+            {
+                copy->eraseFromParent();
+                keepsGpuCalls(member, "the functions that call each other with it do not come to one that calls "
+                                      "only itself");
+                continue;
+            }
+
+            for (auto &instruction : llvm::instructions(*copy))
+                if (auto call = llvm::dyn_cast<llvm::CallInst>(&instruction))
+                    if (call->getCalledOperand() == member)
+                        call->setCalledOperand(copy);
+
+            if (!stackRecursion(*copy))
+            {
+                copy->eraseFromParent();
+                keepsGpuCalls(member, "its shape is not one made a loop (a slot of a size known only as it runs, "
+                                      "or a call of itself through a pointer)");
+                continue;
+            }
+
+            for (auto call : calls)
+            {
+                call->setCalledOperand(copy);
+            }
+
+            if (llvm::verifyFunction(*copy, &llvm::errs()))
+            {
+                return makeError("the GPU's loop of '" + member->getName() + "', a function that calls itself, is "
+                                 "not valid (tslang's fault)");
+            }
+        }
+    }
+
+    return llvm::Error::success();
+}
+
 llvm::Expected<std::unique_ptr<llvm::Module>> prepareDeviceModule(llvm::Module &hostModule,
                                                                   const std::set<std::string> &kernelNames,
                                                                   const GpuArrayFields &arrayFields)
@@ -3911,11 +4758,48 @@ llvm::Expected<std::unique_ptr<llvm::Module>> prepareDeviceModule(llvm::Module &
     // a method a subclass overrides: called as the object's class has it, the class chosen by the object's vtable
     devirtualizeCalls(*device, hostModule, kernelNames, arrayFields);
 
+    // a function that calls itself and makes objects (calls Math.random, reads the program's variables): its copies
+    // inlined, a depth deep
+    if (auto error = unrollKernelRecursion(*device, kernelNames))
+    {
+        return std::move(error);
+    }
+
+    // the other functions that call themselves (of numbers): each a loop over a stack of its own
+    // (TSLANG_GPU_STACK=0: the GPU's own calls, as before)
+    if (auto stackOff = llvm::sys::Process::GetEnv("TSLANG_GPU_STACK"); !(stackOff && *stackOff == "0"))
+    {
+        if (auto error = stackKernelRecursion(*device, kernelNames))
+        {
+            return std::move(error);
+        }
+    }
+
     // a kernel that waits at gpuBarrier: its array accesses guarded, as it runs past n
     guardBarrierKernels(*device, kernelNames);
 
     // the other kernels: a write past an array's end is not made, and recorded for the runtime to report
     recordKernelFaults(*device, kernelNames);
+    if (auto tooDeep = device->getFunction(RECURSION_STUB))
+    {
+        // a kernel the faults are not recorded for (one that waits at gpuBarrier): the copies' end could not say so
+        if (!tooDeep->use_empty())
+        {
+            auto kernel = llvm::cast<llvm::Instruction>(*tooDeep->user_begin())->getFunction()->getName();
+            return makeError("the kernel '" + kernel + "' waits at gpuBarrier and calls a function that calls itself "
+                             "(on the way to objects it makes, Math.random or the program's variables) to a depth "
+                             "its arguments do not count from a constant: such a kernel's copies of it must end by "
+                             "themselves");
+        }
+
+        tooDeep->eraseFromParent();
+    }
+
+    // (every call of it is recorded: no kernel that waits at gpuBarrier reaches a loop of stackKernelRecursion)
+    if (auto stackFull = device->getFunction(STACK_STUB); stackFull && stackFull->use_empty())
+    {
+        stackFull->eraseFromParent();
+    }
 
     // print in a kernel: records for the runtime to replay on the CPU
     recordPrints(*device);
@@ -5562,6 +6446,8 @@ static void passCollectorToBatches(llvm::Module &module)
 //   read(d, array)            __tslang_gpu_array_read(d, array, element size), and write the same
 //   free(d)                   __tslang_gpu_array_free(d)
 //   length(d)                 __tslang_gpu_array_length(d)
+//   back(array)               __tslang_gpu_array_back(array): an array a batch keeps on the GPU is the CPU's again
+//                             (gpuFilter's own code, before it reads and sizes its arrays on the CPU)
 // The collector's functions (GC_malloc_atomic, GC_general_register_disappearing_link, GC_gcollect) are a constant
 // table `.gpu.collector`: the runtime is not linked with the collector (see passCollectorToBatches). The GpuArray
 // the program holds is the collector's, so the runtime learns when the program no longer holds one and gives its
@@ -5631,8 +6517,8 @@ static llvm::Error lowerGpuArrayStubs(llvm::Module &module, llvm::Constant *imag
         else if (what == "read" || what == "write")
             runtime = module.getOrInsertFunction(("__tslang_gpu_array_" + what).str(),
                                                  llvm::FunctionType::get(voidType, {ptr, ptr, i32}, false));
-        else if (what == "free")
-            runtime = module.getOrInsertFunction("__tslang_gpu_array_free",
+        else if (what == "free" || what == "back")
+            runtime = module.getOrInsertFunction(("__tslang_gpu_array_" + what).str(),
                                                  llvm::FunctionType::get(voidType, {ptr}, false));
         else
             return makeError("bad GpuArray stub " + stub->getName());
@@ -5660,7 +6546,7 @@ static llvm::Error lowerGpuArrayStubs(llvm::Module &module, llvm::Constant *imag
             else if (what == "zeros")
                 args = {images, imageCount, llvm::ConstantPointerNull::get(ptr),
                         builder.CreateSExtOrTrunc(call->getArgOperand(0), i64), size, collectorTable()};
-            else if (what == "free" || what == "length")
+            else if (what == "free" || what == "length" || what == "back")
                 args = {call->getArgOperand(0)};
             else
                 args = {call->getArgOperand(0), call->getArgOperand(1), size};

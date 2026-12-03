@@ -2333,7 +2333,7 @@ namespace mlirgen
         }
 
         if (functionName == "gpuSync" || functionName == "gpuTime" || functionName == "gpuSeed" ||
-            functionName == "gpuScan" || functionName == "gpuSort")
+            functionName == "gpuScan" || functionName == "gpuSort" || functionName == ".gpuBack")
         {
             return mlirGenGpuSync(location, functionName, operands, genContext);
         }
@@ -2559,6 +2559,15 @@ namespace mlirgen
         auto kernelName = ".gpu_arrow_" + std::to_string(arrow->pos) + "_" + std::to_string(arrow->_end) +
                           gpuArrowNameSuffix;
         GenContext kernelGenContext{};
+        // a snippet's types (mlirGenGpuSnippet's `__Name`), which its arrows name too
+        for (auto &[alias, type] : genContext.typeAliasMap)
+        {
+            if (StringRef(alias).starts_with("."))
+            {
+                kernelGenContext.typeAliasMap.insert({alias, type});
+            }
+        }
+
         NodeArray<ParameterDeclaration> parameters;
         // a captured boolean goes to the GPU as an int (a kernel's parameters are numbers), the kernel's first
         // statements making it a boolean again: `const b = .gpu_bool_b != 0`
@@ -2891,6 +2900,171 @@ namespace mlirgen
             }
 
             resultType = mth.wideStorageType(mth.stripLiteralType(resultType));
+
+            // only its type is wanted (evaluate, as for gpuMap(gpuMap(a, f), g)'s argument): no snippet, whose
+            // variables' releases would outlive the evaluation's code
+            if (genContext.funcOp && genContext.funcOp == tempFuncOp)
+            {
+                if (builtin == "gpuFilter" && !isa<mlir_ts::BooleanType>(resultType))
+                {
+                    return mlir::failure();
+                }
+
+                auto arrayType = mlir_ts::ArrayType::get(builtin == "gpuMap" ? resultType : elementType);
+                return V(builder.create<mlir_ts::UndefOp>(location, arrayType));
+            }
+
+            // a chain written as one expression, gpuMap(gpuFilter(gpuMap(a, f), p), g): its maps are one kernel, or,
+            // with a filter, its two kernels have the maps before the filter and those after it, and the arrays
+            // between are not made. A chain has one filter at most: after one, an index is the place in the
+            // filtered array, which a second filter's marks do not know.
+            struct GpuChainStage
+            {
+                bool filter;
+                Expression callback;
+                int count;
+                // a map's: what it makes; a filter's: what it keeps
+                mlir::Type type;
+            };
+
+            std::vector<GpuChainStage> stages{
+                {builtin == "gpuFilter", arguments[1], count, builtin == "gpuFilter" ? elementType : resultType}};
+            auto filters = builtin == "gpuFilter" ? 1 : 0;
+            Expression chainSource = arguments[0];
+            while (chainSource == SyntaxKind::CallExpression)
+            {
+                auto inner = chainSource.as<CallExpression>();
+                if (inner->expression != SyntaxKind::Identifier)
+                {
+                    break;
+                }
+
+                auto innerName = MLIRHelper::getName(inner->expression.as<Identifier>());
+                auto innerFilter = innerName == "gpuFilter";
+                auto &innerArguments = inner->arguments;
+                if ((innerName != "gpuMap" && !innerFilter) || innerArguments.size() != 2 ||
+                    !isCallback(innerArguments[1]) || (innerFilter && filters > 0))
+                {
+                    break;
+                }
+
+                auto innerElement = elementTypeOf(innerArguments[0]);
+                auto innerCount = parameterCount(innerArguments[1]);
+                if (!innerElement || innerCount < 1 || innerCount > 2)
+                {
+                    break;
+                }
+
+                NodeArray<Expression> innerProbe;
+                innerProbe.push_back(
+                    nf.createElementAccessExpression(innerArguments[0], nf.createNumericLiteral(S("0"))));
+                if (innerCount == 2)
+                {
+                    innerProbe.push_back(nf.createNumericLiteral(S("0")));
+                }
+
+                auto innerResult =
+                    evaluate(call(nf.createParenthesizedExpression(innerArguments[1]), innerProbe), genContext);
+                if (!innerResult)
+                {
+                    break;
+                }
+
+                innerResult = mth.wideStorageType(mth.stripLiteralType(innerResult));
+                if (innerFilter && !isa<mlir_ts::BooleanType>(innerResult))
+                {
+                    // (its own call says so)
+                    break;
+                }
+
+                stages.push_back({innerFilter, innerArguments[1], innerCount, innerFilter ? innerElement : innerResult});
+                filters += innerFilter ? 1 : 0;
+                chainSource = innerArguments[0];
+            }
+
+            if (stages.size() > 1)
+            {
+                std::reverse(stages.begin(), stages.end());
+                std::vector<Expression> holes{chainSource};
+                std::vector<std::pair<std::string, mlir::Type>> types;
+                auto filterAt = -1;
+                for (auto index = 0; index < (int)stages.size(); index++)
+                {
+                    holes.push_back(stages[index].callback);
+                    types.push_back({"T" + std::to_string(index), stages[index].type});
+                    if (stages[index].filter)
+                    {
+                        filterAt = index;
+                    }
+                }
+
+                // the stages from `from` up to `to`, each value of the type its unfused array has
+                auto applied = [&](int from, int to, std::string value, const std::string &index, std::string &code) {
+                    for (auto at = from; at < to; at++)
+                    {
+                        auto number = std::to_string(at);
+                        code += "        const __f" + number + " = __hole" + std::to_string(at + 1) + ";\n";
+                        code += "        const __v" + number + ": __T" + number + " = __f" + number + "(" + value +
+                                (stages[at].count == 2 ? ", " + index : std::string()) + ");\n";
+                        value = "__v" + number;
+                    }
+
+                    return value;
+                };
+
+                auto last = "__T" + std::to_string(stages.size() - 1);
+                std::string text = "const __src = __hole0;\nconst __n: int = __src.length;\n";
+                if (filterAt < 0)
+                {
+                    std::string body;
+                    auto value = applied(0, (int)stages.size(), "__src[__i]", "__i", body);
+                    text += "const __result: " + last + "[] = [];\n__result.length = __n;\nif (__n > 0) {\n"
+                            "    gpuLaunch((__i: int) => {\n" +
+                            body + "        __result[__i] = " + value + ";\n    }, __n);\n}\n";
+                }
+                else
+                {
+                    auto filterNumber = std::to_string(filterAt);
+                    std::string marks;
+                    auto kept = applied(0, filterAt, "__src[__i]", "__i", marks);
+                    marks += "        const __f" + filterNumber + " = __hole" + std::to_string(filterAt + 1) + ";\n";
+                    // the value the filter is given, for the second kernel: the maps before it run once
+                    auto middle = filterAt > 0;
+                    if (middle)
+                    {
+                        marks += "        __mid[__i] = " + kept + ";\n";
+                    }
+
+                    marks += "        __keep[__i] = __f" + filterNumber + "(" + kept +
+                             (stages[filterAt].count == 2 ? ", __i" : "") + ") ? 1 : 0;\n";
+
+                    std::string places;
+                    auto value = applied(filterAt + 1, (int)stages.size(), middle ? "__mid[__i]" : "__src[__i]",
+                                         "__before", places);
+                    text += "const __keep: int[] = [];\n__keep.length = __n;\n";
+                    if (middle)
+                    {
+                        text += "const __mid: __T" + filterNumber + "[] = [];\n__mid.length = __n;\n";
+                    }
+
+                    text += "const __result: " + last + "[] = [];\n__result.length = __n;\nif (__n > 0) {\n"
+                            "    gpuBatch(() => {\n"
+                            "    gpuLaunch((__i: int) => {\n" +
+                            marks +
+                            "    }, __n);\n"
+                            "    gpuScan(__keep);\n"
+                            "    gpuLaunch((__i: int) => {\n"
+                            "        const __before: int = __i > 0 ? __keep[__i - 1] : 0;\n"
+                            "        if (__keep[__i] == __before) return;\n" +
+                            places + "        __result[__before] = " + value +
+                            ";\n    }, __n);\n    });\n"
+                            "    __gpuBack(__keep);\n    __gpuBack(__result);\n"
+                            "    __result.length = __keep[__n - 1];\n} else {\n    __result.length = 0;\n}\n";
+                }
+
+                return mlirGenGpuSnippet(location, callExpression, text, holes, types, genContext);
+            }
+
             auto args = count == 2 ? std::string("__src[__i], __i") : std::string("__src[__i]");
             if (builtin == "gpuMap")
             {
@@ -2939,6 +3113,10 @@ if (__n > 0) {
             if (__keep[__i] != __before) __result[__before] = __src[__i];
         }, __n);
     });
+    // in a batch of the caller's (gpuBatch, or launches in a row), whose end is not this one's: __keep and
+    // __result are the CPU's again before it reads and sizes them
+    __gpuBack(__keep);
+    __gpuBack(__result);
     __result.length = __keep[__n - 1];
 } else {
     __result.length = 0;
@@ -3060,6 +3238,8 @@ gpuBatch(() => {
         if (__len <= 1) break;
     }
 });
+// in a batch of the caller's, whose end is not this one's: the folded value is the CPU's again before it reads it
+__gpuBack(__from);
 const __result = __from[0];
 )");
             source.replace(source.find("ARGUMENTS"), 9, argumentsSource);
@@ -3171,7 +3351,11 @@ if (__n > 1) {
     PERMUTE
 }
 )");
-        std::string permute = "const __copy: __T[] = [];\n    __copy.length = __n;\n"
+        // in a batch of the caller's, whose end is not this one's: the order, and the elements (which the caller's
+        // launches may have written on the GPU), are the CPU's again before it reads and moves them; the next launch
+        // copies them in again
+        std::string permute = "__gpuBack(__order);\n    __gpuBack(__a);\n"
+                              "    const __copy: __T[] = [];\n    __copy.length = __n;\n"
                               "    for (let __i: int = 0; __i < __n; __i++) __copy[__i] = __a[__i];\n"
                               "    for (let __i: int = 0; __i < __n; __i++) __a[__i] = __copy[__order[__i]];";
         std::vector<std::pair<std::string, mlir::Type>> types{{"T", elementType}};
@@ -3185,7 +3369,7 @@ if (__n > 1) {
             }
 
             types.push_back({"V", valuesType});
-            permute += "\n    const __valuesCopy: __V[] = [];\n    __valuesCopy.length = __n;\n"
+            permute += "\n    __gpuBack(__values);\n    const __valuesCopy: __V[] = [];\n    __valuesCopy.length = __n;\n"
                        "    for (let __i: int = 0; __i < __n; __i++) __valuesCopy[__i] = __values[__i];\n"
                        "    for (let __i: int = 0; __i < __n; __i++) __values[__i] = __valuesCopy[__order[__i]];";
         }
@@ -3813,6 +3997,31 @@ function __gpu_sort_T(__a: T[]) {
             }
 
             builder.create<mlir_ts::CallOp>(location, funcOp, mlir::ValueRange{V(seed)});
+            return mlir::success();
+        }
+
+        // .gpuBack(a) (`__gpuBack` in a snippet), gpuFilter's own (mlirGenGpuCallbackBuiltin): an array a batch the
+        // call is in keeps on the GPU is the CPU's again, so the CPU may read it and change its length (GpuRuntime.c's
+        // __tslang_gpu_array_back)
+        if (functionName == ".gpuBack")
+        {
+            auto arrayType = operands.size() == 1 ? dyn_cast<mlir_ts::ArrayType>(operands[0].getType())
+                                                  : mlir_ts::ArrayType();
+            if (operands.size() != 1)
+            {
+                emitError(location, ".gpuBack(a) takes an array");
+                return mlir::failure();
+            }
+
+            // (the snippets give it their T[] arrays; anything else has nothing to come back)
+            if (!arrayType)
+            {
+                return mlir::success();
+            }
+
+            builder.create<mlir_ts::CallOp>(
+                location, gpuArrayStub(location, "back", arrayType.getElementType(), {arrayType}, mlir::Type()),
+                mlir::ValueRange{operands[0]});
             return mlir::success();
         }
 

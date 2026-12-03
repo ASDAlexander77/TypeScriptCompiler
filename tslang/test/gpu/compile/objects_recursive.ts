@@ -1,4 +1,5 @@
-// A kernel that makes objects in a function that calls itself: refused (a kernel's objects are made inlined)
+// A kernel that makes objects in a function that calls itself, as deep as the thread's index says: its copies are
+// inlined, 16 calls deep (a kernel's objects are made in its functions inlined); deeper is a fault
 class Box {
     constructor(public value: number) {}
 }

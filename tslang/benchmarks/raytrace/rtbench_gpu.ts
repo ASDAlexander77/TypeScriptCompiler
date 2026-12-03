@@ -1,8 +1,9 @@
 // The ray tracer of rtbench.ts on the GPU (docs/gpu.md): one thread per pixel, launched as an arrow kernel that
 // uses the program's scene. The things and their surfaces are classes whose methods the subclasses override
 // (Sphere and Plane, Shiny and Checkerboard), each pixel's vectors and colors are Vec3 objects the kernel makes, and
-// the reflections are a loop (a GPU kernel does not recurse), the colors added back to front as the recursion adds
-// them. The same function renders a pixel on the CPU, so the program times both and checks that they agree; the
+// the reflections are rtbench.ts's recursion (traceRay, shade, getReflectionColor), whose copies the GPU's code has
+// inlined as deep as maxDepth. The same function renders a pixel on the CPU, so the program times both and checks
+// that they agree; the
 // scene and the checksum at 512x512 (38837369) are rtbench.ts's. It renders 2048x2048 on the GPU too, and writes
 // the GPU's 512x512 picture to rtbench_gpu.ppm.
 //
@@ -155,68 +156,40 @@ function legalize(d: number) {
     return d > 1 ? 1 : d;
 }
 
-// pixel i of a size x size picture: the sum of its red, green and blue in 0..255
+// the color along a ray: the background (black) where it hits nothing, or the nearest thing's
+function traceRay(start: Vec3, dir: Vec3, things: Thing[], lights: Light[], depth: int): Vec3 {
+    const hit: number[] = [0, 0];
+    nearest(start, dir, things, hit);
+    if (hit[1] === Infinity) {
+        return new Vec3(0.0, 0.0, 0.0);
+    }
+
+    const index: int = hit[0];
+    return shade(things[index], hit[1], start, dir, things, lights, depth);
+}
+
+function shade(thing: Thing, dist: number, start: Vec3, dir: Vec3, things: Thing[], lights: Light[], depth: int): Vec3 {
+    const pos = Vec3.plus(Vec3.times(dist, dir), start);
+    const normal = thing.normal(pos);
+    const reflectDir = Vec3.minus(dir, Vec3.times(2, Vec3.times(Vec3.dot(normal, dir), normal)));
+    const natural = Vec3.plus(new Vec3(0.0, 0.0, 0.0), naturalColor(thing, pos, normal, reflectDir, things, lights));
+    const reflected = (depth >= maxDepth) ? new Vec3(0.5, 0.5, 0.5) : getReflectionColor(thing, pos, reflectDir, things, lights, depth);
+    return Vec3.plus(natural, reflected);
+}
+
+function getReflectionColor(thing: Thing, pos: Vec3, rd: Vec3, things: Thing[], lights: Light[], depth: int): Vec3 {
+    return Vec3.scale(thing.surface.reflect(pos), traceRay(pos, rd, things, lights, depth + 1));
+}
+
+// pixel i of a size x size picture: its color, packed: red * 65536 + green * 256 + blue
 function pixel(i: int, size: int, things: Thing[], lights: Light[], camera: Camera): number {
     const x = i % size;
     const y = (i - x) / size;
     const recenterX = (x - (size / 2.0)) / 2.0 / size;
     const recenterY = -(y - (size / 2.0)) / 2.0 / size;
-    let start = camera.pos;
-    let dir = Vec3.norm(Vec3.plus(camera.forward, Vec3.plus(Vec3.times(recenterX, camera.right), Vec3.times(recenterY, camera.up))));
-
-    // each bounce's own color and how much of the next it reflects; the last one's next is grey, or the
-    // background (black) where a ray hits nothing
-    const naturalR: number[] = [0, 0, 0, 0, 0, 0];
-    const naturalG: number[] = [0, 0, 0, 0, 0, 0];
-    const naturalB: number[] = [0, 0, 0, 0, 0, 0];
-    const reflects: number[] = [0, 0, 0, 0, 0, 0];
-    const hit: number[] = [0, 0];
-    let bounces = 0;
-    let last = 0.0;
-    for (let depth = 0; depth <= maxDepth; depth++) {
-        nearest(start, dir, things, hit);
-        if (hit[1] === Infinity) {
-            break;
-        }
-
-        const index: int = hit[0];
-        const thing = things[index];
-        const pos = Vec3.plus(Vec3.times(hit[1], dir), start);
-        const normal = thing.normal(pos);
-        const reflectDir = Vec3.minus(dir, Vec3.times(2, Vec3.times(Vec3.dot(normal, dir), normal)));
-        const natural = naturalColor(thing, pos, normal, reflectDir, things, lights);
-        // (the background, black, added first as rtbench.ts adds it)
-        naturalR[bounces] = 0.0 + natural.x;
-        naturalG[bounces] = 0.0 + natural.y;
-        naturalB[bounces] = 0.0 + natural.z;
-        reflects[bounces] = thing.surface.reflect(pos);
-        bounces++;
-        if (depth >= maxDepth) {
-            last = 0.5;
-            break;
-        }
-
-        start = pos;
-        dir = reflectDir;
-    }
-
-    // natural + reflect * (the next bounce's color), from the last bounce back
-    let r = last;
-    let g = last;
-    let b = last;
-    for (let k = bounces - 1; k >= 0; k--) {
-        if (k < bounces - 1 || last == 0.0) {
-            r = reflects[k] * r;
-            g = reflects[k] * g;
-            b = reflects[k] * b;
-        }
-        r = naturalR[k] + r;
-        g = naturalG[k] + g;
-        b = naturalB[k] + b;
-    }
-
-    // its color, packed: red * 65536 + green * 256 + blue
-    return Math.floor(legalize(r) * 255) * 65536 + Math.floor(legalize(g) * 255) * 256 + Math.floor(legalize(b) * 255);
+    const dir = Vec3.norm(Vec3.plus(camera.forward, Vec3.plus(Vec3.times(recenterX, camera.right), Vec3.times(recenterY, camera.up))));
+    const color = traceRay(camera.pos, dir, things, lights, 0);
+    return Math.floor(legalize(color.x) * 255) * 65536 + Math.floor(legalize(color.y) * 255) * 256 + Math.floor(legalize(color.z) * 255);
 }
 
 // a packed color's red + green + blue: rtbench.ts's checksum adds those up

@@ -974,7 +974,7 @@ static void gpuAppend(char *text, size_t size, const char *line)
 // does not check, is an error on the GPU too: it reads no array's element.
 typedef struct
 {
-    int32_t flag;   // a fault is recorded: GPU_FAULT_WRITE or GPU_FAULT_READ
+    int32_t flag;   // a fault is recorded: GPU_FAULT_WRITE, GPU_FAULT_READ, _DEEP or _STACK
     int32_t thread; // the GPU thread that made it (its x)
     int64_t index;  // the element written or read
     int64_t length; // the array's length
@@ -983,6 +983,12 @@ typedef struct
 #define GPU_FAULT_GLOBAL "__tslang_gpu_fault"
 #define GPU_FAULT_WRITE 1
 #define GPU_FAULT_READ 2
+// a call of a function that calls itself deeper than the kernel's copies of it (tslang/gpu.cpp's
+// unrollKernelRecursion): the index is the depth
+#define GPU_FAULT_DEEP 3
+// a call of a function that calls itself, made a loop over a stack of its own (tslang/gpu.cpp's
+// stackKernelRecursion), with the stack full; the record's index is the stack's depth in calls
+#define GPU_FAULT_STACK 4
 
 static struct
 {
@@ -1050,9 +1056,20 @@ static int gpuFaultReport(GpuDriver *driver, const char *entry)
 
         // what the program printed comes first
         fflush(stdout);
-        fprintf(stderr, "tslang gpu: %s %s past the end of an array: element %lld of %lld (GPU thread %d)\n",
-                which, fault.flag == GPU_FAULT_READ ? "read" : "wrote", (long long)fault.index,
-                (long long)fault.length, fault.thread);
+        if (fault.flag == GPU_FAULT_STACK)
+            fprintf(stderr,
+                    "tslang gpu: %s called a function that calls itself more than %lld calls deep, as deep as its "
+                    "stack on the GPU goes (GPU thread %d)\n",
+                    which, (long long)fault.index, fault.thread);
+        else if (fault.flag == GPU_FAULT_DEEP)
+            fprintf(stderr,
+                    "tslang gpu: %s called a function that calls itself more than %lld calls deep, as deep as its "
+                    "copies on the GPU go (GPU thread %d)\n",
+                    which, (long long)fault.index, fault.thread);
+        else
+            fprintf(stderr, "tslang gpu: %s %s past the end of an array: element %lld of %lld (GPU thread %d)\n",
+                    which, fault.flag == GPU_FAULT_READ ? "read" : "wrote", (long long)fault.index,
+                    (long long)fault.length, fault.thread);
         fflush(stderr);
         return 1;
     }
@@ -1983,6 +2000,28 @@ static void gpuBatchEnd(const char *what)
         if (gpuProfileLines())
             fprintf(stderr, "tslang gpu: %s: %d arrays, %d objects, out %.3f ms (%.1f MB)\n", what, count,
                     objectCount, took, bytesOut / 1e6);
+    }
+}
+
+// An array the GPU holds in a batch (gpuBatch, launches in a row) is the CPU's again: the launches finish, what they
+// wrote comes back and the GPU's copy goes, so the CPU may read it and change its length; the next launch copies it
+// in again. gpuFilter's own code calls it on the arrays it reads and sizes on the CPU (MLIRGenImpl's
+// mlirGenGpuCallbackBuiltin). An array the GPU does not hold is left as it is.
+TSLANG_GPU_EXPORT void __tslang_gpu_array_back(TsArray *array)
+{
+    for (int i = 0; i < gpuResidentCount; i++)
+    {
+        if (gpuResident[i].host != array)
+            continue;
+        gpuWait();
+        GpuDriver *driver = gpuResident[i].driver;
+        if (driver->makeCurrent)
+            GPU(driver, driver->makeCurrent(), "making the GPU current");
+        gpuResidentRelease(&gpuResident[i]);
+        gpuResident[i] = gpuResident[--gpuResidentCount];
+        // the slot left holds no array the collector should keep
+        memset(&gpuResident[gpuResidentCount], 0, sizeof(GpuResident));
+        return;
     }
 }
 

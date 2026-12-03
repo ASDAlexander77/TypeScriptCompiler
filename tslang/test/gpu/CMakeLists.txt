@@ -202,11 +202,11 @@ if (gpu_any_backend)
     set_tests_properties(test-gpu-error-variables-write PROPERTIES
                          PASS_REGULAR_EXPRESSION "a kernel writes the program's variable 'total', which the GPU does not share"
                          FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed" TIMEOUT 120)
-    add_test(NAME test-gpu-error-variables-recursive
+    # the program's variable read through a function that calls itself: its copies inlined (unrollKernelRecursion)
+    add_test(NAME test-gpu-compile-variables-recursive
              COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/variables_recursive.ts" -o -)
-    set_tests_properties(test-gpu-error-variables-recursive PROPERTIES
-                         PASS_REGULAR_EXPRESSION "a kernel reads the program's variable through a function that calls itself \\('walk'\\)"
-                         FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed" TIMEOUT 120)
+    set_tests_properties(test-gpu-compile-variables-recursive PROPERTIES PASS_REGULAR_EXPRESSION "call void @__tslang_gpu_run"
+                         FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}|LLVM ERROR|${gpu_not_compiled}" TIMEOUT 120)
 
     # gpuScan and gpuSort: their kernels for numbers, floats and ints; Math.min/max/hypot of five and of a spread in a
     # kernel; Intel's SPIR-V valid; strings refused
@@ -353,6 +353,27 @@ if (gpu_any_backend)
     set_tests_properties(test-gpu-compile-rows-not PROPERTIES PASS_REGULAR_EXPRESSION "call void @__tslang_gpu_run"
                          FAIL_REGULAR_EXPRESSION "call void @__tslang_gpu_launches_begin|${gpu_fail_pattern}|LLVM ERROR"
                          TIMEOUT 120)
+    # a chain of gpuMap and gpuFilter written as one expression: its maps one kernel, or with a filter the
+    # filter's two (the maps before it in the first, those after it in the second), and no arrays between
+    add_test(NAME test-gpu-compile-fused
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/fused.ts" -o -)
+    set_tests_properties(test-gpu-compile-fused PROPERTIES
+                         PASS_REGULAR_EXPRESSION "define void @\\.gpu_arrow_.*call void @__tslang_gpu_run"
+                         FAIL_REGULAR_EXPRESSION "define void @\\.gpu_arrow_.*define void @\\.gpu_arrow_|${gpu_fail_pattern}|LLVM ERROR|${gpu_not_compiled}"
+                         TIMEOUT 120)
+    add_test(NAME test-gpu-compile-fused-filter
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/fused_filter.ts" -o -)
+    set_tests_properties(test-gpu-compile-fused-filter PROPERTIES
+                         PASS_REGULAR_EXPRESSION "define void @\\.gpu_arrow_.*define void @\\.gpu_arrow_.*call void @\\.gpu_scan_s32"
+                         FAIL_REGULAR_EXPRESSION "define void @\\.gpu_arrow_.*define void @\\.gpu_arrow_.*define void @\\.gpu_arrow_|${gpu_fail_pattern}|LLVM ERROR|${gpu_not_compiled}"
+                         TIMEOUT 120)
+    # gpuFilter inside gpuBatch: its arrays come back from the batch before the CPU sizes the result
+    add_test(NAME test-gpu-compile-batch-filter
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/batch_filter.ts" -o -)
+    set_tests_properties(test-gpu-compile-batch-filter PROPERTIES
+                         PASS_REGULAR_EXPRESSION "call void @__tslang_gpu_batch_begin.*call void @__tslang_gpu_array_back\\(.*call void @__tslang_gpu_array_back\\("
+                         FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}|LLVM ERROR|${gpu_not_compiled}"
+                         TIMEOUT 120)
     # a function a kernel calls makes an array of a constant length; one that makes a string is refused, saying why
     add_test(NAME test-gpu-compile-helper-array
              COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/helper_array.ts" -o -)
@@ -407,16 +428,25 @@ if (gpu_any_backend)
     set_tests_properties(test-gpu-error-objects-chain PROPERTIES
                          PASS_REGULAR_EXPRESSION "the kernel 'k' keeps objects it made in a loop, one holding another"
                          FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed" TIMEOUT 120)
-    add_test(NAME test-gpu-error-objects-recursive
+    # objects made, and Math.random called, in a function that calls itself: its copies inlined, 16 calls deep
+    # (unrollKernelRecursion); one that calls itself twice at each depth is too many copies
+    add_test(NAME test-gpu-compile-objects-recursive
              COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/objects_recursive.ts" -o -)
-    set_tests_properties(test-gpu-error-objects-recursive PROPERTIES
-                         PASS_REGULAR_EXPRESSION "the kernel 'k' makes an object in a function that calls itself \\('deep'\\)"
-                         FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed" TIMEOUT 120)
-
-    add_test(NAME test-gpu-error-math-random-recursive
+    set_tests_properties(test-gpu-compile-objects-recursive PROPERTIES PASS_REGULAR_EXPRESSION "call void @__tslang_gpu_run"
+                         FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}|LLVM ERROR|${gpu_not_compiled}" TIMEOUT 120)
+    add_test(NAME test-gpu-compile-math-random-recursive
              COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/math_random_recursive.ts" -o -)
-    set_tests_properties(test-gpu-error-math-random-recursive PROPERTIES
-                         PASS_REGULAR_EXPRESSION "Math\\.random is called in a kernel through a function that calls itself \\('walk'\\)"
+    set_tests_properties(test-gpu-compile-math-random-recursive PROPERTIES PASS_REGULAR_EXPRESSION "call void @__tslang_gpu_run"
+                         FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}|LLVM ERROR|${gpu_not_compiled}" TIMEOUT 120)
+    # functions of numbers that call themselves, made loops over stacks of their own on every GPU
+    add_test(NAME test-gpu-compile-recursive-stack
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/recursive_stack.ts" -o -)
+    set_tests_properties(test-gpu-compile-recursive-stack PROPERTIES PASS_REGULAR_EXPRESSION "call void @__tslang_gpu_run"
+                         FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}|LLVM ERROR|${gpu_not_compiled}|not valid" TIMEOUT 120)
+    add_test(NAME test-gpu-error-recursive-budget
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/recursive_budget.ts" -o -)
+    set_tests_properties(test-gpu-error-recursive-budget PROPERTIES
+                         PASS_REGULAR_EXPRESSION "the kernel 'k' calls a function that calls itself .*, whose copies, inlined up to 16 calls deep, are more than 200000 instructions"
                          FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed" TIMEOUT 120)
 
     # the GPU's Math library (tslang/gpumath): every function of it, linked into a kernel, compiles for every GPU;

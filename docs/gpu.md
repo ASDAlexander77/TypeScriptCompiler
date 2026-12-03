@@ -178,7 +178,8 @@ across launches, and a `GpuArray` lives there for as long as the program keeps i
   - A kernel cannot write such a variable (the write would not reach the program): it returns the value
     (`gpuReduce`, `gpuMin`, `gpuMax`) or writes it to an array.
   - Other variables (an array, an object, a string) are not sent: pass them as arguments.
-  - None of the functions on the way may call itself.
+  - A function on the way that calls itself has its copies inlined, as deep as "Functions that call themselves"
+    (below) says.
 
   ```
   error: gpuLaunch: a kernel writes the program's variable 'total', which the GPU does not share: return it, or write it to an array
@@ -284,11 +285,86 @@ function shade(i: int, out: number[]) {
   variable then holds a copy: two variables holding one such object are an error, as are objects made in a loop
   that hold each other across its passes (a chain, `head = new Node(head)`).
 - The object lives only while the thread runs, so it may not go where the thread does not keep it: into an array
-  or an object the launch gave the kernel (`nodes[i].next = new Node()` is an error: copy its fields instead), or
-  to a function that calls itself. Objects made in a function that calls itself are an error too, as are objects
-  of more than 4096 bytes.
+  or an object the launch gave the kernel (`nodes[i].next = new Node()` is an error: copy its fields instead).
+  Objects of more than 4096 bytes are an error too. A function that calls itself and makes objects has its copies
+  inlined (below).
 - `tslang/test/gpu/gpu_objects.ts` runs rays, accumulators, swaps across a loop's passes, objects of a subclass
   chosen per thread, and an arrow kernel making them, against the same code on the CPU.
+
+### Functions that call themselves
+
+A kernel can call a function that calls itself, or functions that call each other.
+
+One of numbers alone (arrays it is given included) is made a loop over a stack of its own: a call of itself
+stores what the function keeps across it in a frame on the stack and goes back to the start; a return goes back to
+the frame before, after its call. Functions that call each other are one such loop (the others inlined into the
+one the kernel calls). The GPU's own calls are not used: CUDA's stack is 1 KB a thread (about 40 calls deep, then
+an illegal memory access), and Intel's driver gives wrong values when a function calls itself and its threads go
+to depths of their own (20 calls deep is enough).
+
+```ts
+function fib(n: int): int {
+    return n < 2 ? n : fib(n - 1) + fib(n - 2);
+}
+```
+
+- The stack is 16 KB a thread, as many frames as fit: a frame is what the function keeps across its call (its
+  arguments, the values it uses after the call) and 4 bytes, so `sumTo(n, scale)` (`n * scale + sumTo(n - 1, scale)`)
+  goes 512 calls deep, a function with eight numbers to keep fewer (and one that keeps more than 1 KB, 16 calls).
+  Each function has a stack of its own. A GPU keeps a thread's local memory for each thread it can run at once, so
+  16 KB is about 2 GB of an RTX 5080's 16 (by that count: a kernel calling four such functions, 2 million threads
+  of it, ran on the RTX 5080 and on Intel's integrated GPU).
+- A thread that goes deeper than its stack has a fault, which stops the program after the kernel:
+
+  ```
+  tslang gpu: the kernel 'k' called a function that calls itself more than 512 calls deep, as deep as its stack on the GPU goes (GPU thread 2)
+  ```
+- It runs about as fast as the GPU's own calls where those work. 65536 threads (best of 8):
+
+  | | `fib(16..19)` | `sumTo(30..37)` |
+  |---|---|---|
+  | RTX 5080, the stack (the GPU's calls) | 14.1 ms (16.2 ms) | 0.25 ms (0.22 ms) |
+  | Radeon RX 7900 XTX, the stack (the GPU's calls) | 11.7 ms (15.1 ms) | 0.52 ms (0.28 ms) |
+  | Intel integrated GPU, the stack | 966 ms | 12.3 ms |
+- A kernel that waits at `gpuBarrier` keeps the GPU's own calls (its faults are not recorded), with a warning that
+  names the function, as does a function this does not make a loop (functions that call each other which do not
+  come to one calling only itself in 8 rounds of inlining). `TSLANG_GPU_STACK=0` keeps them everywhere, for
+  comparing (when the program is compiled: the JIT's cache of a program does not see it).
+- `tslang/test/gpu/gpu_recursion_deep.ts` checks a sum 300 calls deep, Fibonacci, two functions that call each
+  other, a function that keeps eight numbers, one that writes an array as it goes, and one with its call in a loop,
+  each thread at a depth of its own, against the CPU; `tslang/test/gpu/faults/stack_full.ts` goes too deep.
+
+One that makes objects, calls `Math.random` or reads the program's variables goes through the functions inlined
+(above), which a call of itself cannot be. So its calls are inlined into the kernel as copies, up to 16 calls of
+each function deep:
+
+```ts
+function traceRay(start: Vec3, dir: Vec3, things: Thing[], lights: Light[], depth: int): Vec3 {
+    ...
+    const reflected = depth >= maxDepth ? grey : Vec3.scale(reflect, traceRay(pos, rd, things, lights, depth + 1));
+    return Vec3.plus(natural, reflected);
+}
+```
+
+- What each copy is given is folded as it is inlined. A depth counted in an argument from a constant (`0`, then
+  `depth + 1` up to `maxDepth`) ends the copies by themselves: the ray tracer above has 6, as deep as `maxDepth`
+  says, wherever its recursion goes through other functions (`traceRay` -> `shade` -> `getReflectionColor`).
+- A depth the kernel's data decides (`deep(i)`) is copied 16 calls deep. A thread that goes deeper has a fault,
+  which stops the program after the kernel, as a write past an array's end does:
+
+  ```
+  tslang gpu: the kernel 'k' called a function that calls itself more than 16 calls deep, as deep as its copies on the GPU go (GPU thread 2)
+  ```
+- A function that calls itself more than once at each depth (`tree(n - 1)` and `tree(n - 2)`) doubles its copies at
+  each, and copies of more than 200000 instructions are an error: count the depth from a constant, or write the
+  recursion as a loop.
+- The copies are code the GPU's driver compiles when the program first launches the kernel: the ray tracer's 6
+  take it 0.8 s on an RTX 5080 (75 ms as a loop) and 16 s on Intel's integrated GPU (2.3 s). They run as fast as
+  the loop does. With `let maxDepth`, a variable, its depth no longer ends the copies, and its 16 take 2.5 s and
+  53 s (and tslang 11 s to compile): a depth from a constant keeps a large function's copies few.
+- `tslang/test/gpu/gpu_recursion.ts` checks objects made as deep as the thread's index says, two functions that
+  call each other, a depth counted from a constant, `Math.random` and the program's variable through recursion,
+  and numbers alone, against the CPU; `tslang/test/gpu/faults/too_deep.ts` goes too deep.
 
 ## Printing from a kernel
 
@@ -383,12 +459,8 @@ const pi = (4 * gpuReduce(inside, 1000000)) / 1000000;
   gpuLaunch(simulate, n, particles);   // the same each run
   ```
 - The kernel called on the CPU uses the CPU's `Math.random`, which `gpuSeed` does not change.
-- The functions on the way from the kernel to `Math.random` are inlined into the kernel's entry. So none of them
-  may call itself:
-
-  ```
-  error: Math.random is called in a kernel through a function that calls itself ('walk'): ...
-  ```
+- The functions on the way from the kernel to `Math.random` are inlined into the kernel's entry; one that calls
+  itself has its copies inlined ("Functions that call themselves").
 - `tslang/test/gpu/gpu_random.ts` checks a million numbers for range, mean and variance, launches and grid rows
   apart, a helper function, pi through `gpuReduce`, and `gpuBatch`; `gpu_seed.ts` that `gpuSeed` repeats them, in
   launches, reduces, grids and other block shapes.
@@ -742,6 +814,16 @@ gpuSort(bodies, (p, q) => p.x - q.x);                        // objects by a fie
   boolean, an object of numbers, ...).
 - `gpuFilter(a, p)` keeps the elements `p` returns `true` for, in their order. It marks those to keep, scans the
   marks (as `gpuScan`) for their places and puts each at its place. `p` returns a `boolean`, or it is an error.
+- A chain written as one expression is fused: `gpuMap(gpuMap(a, f), g)` is one kernel that gives `g(f(x))`, and
+  the array between is never made or copied. A chain with a `gpuFilter` is the filter's two kernels, the maps
+  before it in the first and those after it in the second, which gets each kept element's place in the new array
+  as its index (`gpuMap(gpuFilter(a, p), (x, i) => ...)`). Each function runs once for each element: a map before
+  the filter keeps its values in an array for the second kernel, so `gpuFilter(gpuMap(a, f), p)` saves a launch and
+  a copy to the GPU, not that array. On 4M numbers, `gpuMap(gpuMap(a, f), g)` takes 8.5 ms against 17 ms as two
+  calls on an RTX 5080 (11 ms against 22 ms on Intel's integrated GPU), and `gpuFilter(gpuMap(a, f), p)` 22 ms
+  against 24 ms (37 ms against 41 ms). A chain has one filter at most (after one, an index is a place in the
+  filtered array, which a second filter's marks do not know): `gpuFilter(gpuFilter(a, p), q)` is two calls. Arrays
+  given names between the calls (`const b = gpuMap(a, f)`) are the program's, and made.
 - `gpuFold(kernel, n, combine, ...args)` folds what `kernel(i, ...args)` returns for each `i` from `0` to `n - 1`
   with `combine(a, b)`, a value of any type `gpuMap` returns (a box, a pair, a sum). It keeps the order of the
   indices: at most 65536 threads each fold a run of indices in order, then pairs side by side are combined, the
@@ -769,6 +851,7 @@ gpuLaunch(apply, n, xs, out, (x) => x + k);
 gpuLaunch(apply, n, xs, out, square);
 ```
 
+`tslang/test/gpu/gpu_fused.ts` checks fused chains against the same calls through named arrays and the CPU.
 `tslang/test/gpu/gpu_callbacks.ts` checks all of these against the CPU on a million elements: maps with captured
 variables, the index, a function, booleans and objects; filters; folds of sums, bounding boxes, affine maps in
 order and none; sorts descending, of keys and values (stable, with NaN and `-0`), of objects by a field; and
@@ -879,8 +962,8 @@ what `gpuBatch` is for.
 `tslang/benchmarks/raytrace/rtbench_gpu.ts` is the ray tracer of the benchmarks (rtbench.ts) with a thread per
 pixel: the things and their surfaces are classes whose methods the subclasses override (`Sphere` and `Plane`,
 `Shiny` and `Checkerboard`), each pixel's vectors and colors are `Vec3` objects the kernel makes, and the kernel
-is an arrow that uses the program's scene. A kernel does not recurse (SPIR-V has no recursion), so the
-reflections are a loop, their colors added back to front as the recursion adds them. The same function renders a
+is an arrow that uses the program's scene. The reflections are rtbench.ts's recursion (`traceRay`, `shade`,
+`getReflectionColor`), inlined as deep as `maxDepth` ("Functions that call themselves"). The same function renders a
 pixel on the CPU, and both give rtbench.ts's checksum to the pixel (38837369 at 512x512). It writes the GPU's
 512x512 picture to `rtbench_gpu.ppm` (a binary PPM, which most image viewers open) in the folder it runs in.
 
@@ -931,6 +1014,10 @@ without it.
   between such subarrays copy each time.
 - An exception out of `fn` ends the batch as well: the arrays come back before it goes on.
 - A `gpuBatch` inside another one is part of it: the arrays come back when the outermost one ends.
+- `gpuFilter`, `gpuFold` and `gpuSort` with a compare (or values) read arrays on the CPU after their own launches
+  (how many the filter kept, the folded value, the sorted order): inside a batch those arrays come back from the
+  GPU first, the array sorted included (the next launch copies it in again). `gpuMap`, `gpuScan` and `gpuSort` of
+  numbers stay on the GPU. `tslang/test/gpu/gpu_batch_callbacks.ts` runs each inside a batch.
 - Class objects stay on the GPU in the batch too: each is copied in at the first launch that names it (in an
   array of them, or alone), the next launches use that copy (another array that lists it included), and when the
   batch ends the fields come back into each object. As with arrays, leave their fields to the GPU inside the
@@ -1086,4 +1173,4 @@ errors (`tslang/test/gpu`). Running ones, which need a GPU: `tslang/test/gpu/gpu
 `gpu_saxpy_table.ts`, `gpu_add_ints.ts`, `gpu_math.ts`, `gpu_copy_back.ts`, `gpu_batch.ts`, `gpu_float.ts`,
 `gpu_atomics.ts`, `gpu_reduce.ts`, `gpu_batch_temporaries.ts`, `gpu_math_library.ts`, `gpu_shared.ts`, `gpu_grid.ts`, `gpu_call.ts`, `gpu_min_max.ts`, `gpu_array.ts`, `gpu_array_collect.ts`, `gpu_async.ts`, `gpu_barrier_guard.ts`, `gpu_blocks.ts`, `gpu_typed_arrays.ts`, `gpu_warp.ts`, `gpu_scan.ts`, `gpu_structs.ts`, `gpu_batch_views.ts`,
 `gpu_clamped_half.ts`, `gpu_classes.ts`, `gpu_print.ts`, `gpu_virtual.ts`,
-`gpu_batch_objects.ts`, `gpu_links.ts`, `gpu_small.ts`, `gpu_fields.ts`, `gpu_object_fields.ts`, `gpu_extremes.ts`, `gpu_random.ts`, `gpu_seed.ts`, `gpu_variables.ts`, `gpu_scan_sort.ts`, `gpu_reduce_repeatable.ts`, `gpu_arrows.ts`, `gpu_objects.ts`, `gpu_small_gaps.ts`, `gpu_callbacks.ts`, `gpu_write_only.ts`, `gpu_helper_arrays.ts`, `gpu_rows.ts`, `gpu_copies.ts`, and `tslang/benchmarks/raytrace/rtbench_gpu.ts`.
+`gpu_batch_objects.ts`, `gpu_links.ts`, `gpu_small.ts`, `gpu_fields.ts`, `gpu_object_fields.ts`, `gpu_extremes.ts`, `gpu_random.ts`, `gpu_seed.ts`, `gpu_variables.ts`, `gpu_scan_sort.ts`, `gpu_reduce_repeatable.ts`, `gpu_arrows.ts`, `gpu_objects.ts`, `gpu_small_gaps.ts`, `gpu_callbacks.ts`, `gpu_write_only.ts`, `gpu_helper_arrays.ts`, `gpu_rows.ts`, `gpu_copies.ts`, `gpu_fused.ts`, `gpu_recursion.ts`, `gpu_recursion_deep.ts`, `gpu_batch_callbacks.ts`, and `tslang/benchmarks/raytrace/rtbench_gpu.ts`.
