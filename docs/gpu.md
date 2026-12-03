@@ -815,7 +815,8 @@ say) and reads none of the array's elements, and the launch has a thread for eac
 array's length). The kernels of `gpuMap` and of a ray tracer's pixels are such. An array written only on some
 ways (`if (x > 0) out[i] = x;`), at another index (`out[i + 1]`), or read too (`out[i] += x`), or a launch of
 fewer threads than it has elements, is copied in, so the elements the kernel leaves keep their values. Inside
-`gpuBatch` the same holds for its first launch, which copies it in.
+`gpuBatch` the same holds for its first launch, which copies it in, unless the launch is given the array (or
+another view of its storage) twice: the batch keeps one copy of it, which the kernel would read too.
 
 `TSLANG_GPU_PROFILE=1` prints where each launch's time goes. Adding two arrays of a million numbers on an RTX
 5080:
@@ -825,8 +826,8 @@ tslang gpu: __gpu_add n=1000000: start 0.007 ms, in 1.542 ms (16.0 MB), kernel 0
 ```
 
 At the program's end it adds them up per kernel, those that took the most time first, and the copies outside
-launches (the end of a `gpuBatch`, `gpuArray`, `gpuRead`, `gpuWrite`); `TSLANG_GPU_PROFILE=summary` prints only
-that. `rtbench_gpu.ts` (below) on an RTX 5080:
+launches (the end of a `gpuBatch`, `gpuArray`, `gpuRead`, `gpuWrite`); `TSLANG_GPU_PROFILE=summary`, or
+`TSLANG_GPU_VERBOSE=2` (which also says which GPU runs the kernels), prints only that. `rtbench_gpu.ts` (below) on an RTX 5080:
 
 ```
 tslang gpu: profile, in ms (MB copied)

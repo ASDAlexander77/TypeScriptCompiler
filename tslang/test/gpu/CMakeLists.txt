@@ -333,6 +333,11 @@ if (gpu_any_backend)
     set_tests_properties(test-gpu-compile-write-only PROPERTIES
                          PASS_REGULAR_EXPRESSION "\\[i32 65544, i32 4194312\\]"
                          FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}|LLVM ERROR" TIMEOUT 120)
+    add_test(NAME test-gpu-compile-write-only-not
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/write_only_not.ts" -o -)
+    set_tests_properties(test-gpu-compile-write-only-not PROPERTIES
+                         PASS_REGULAR_EXPRESSION "\\[i32 65544, i32 8\\].*\\[4 x i32\\] \\[i32 0, i32 0, i32 0, i32 8\\]"
+                         FAIL_REGULAR_EXPRESSION "4194312|${gpu_fail_pattern}|LLVM ERROR" TIMEOUT 120)
     add_test(NAME test-gpu-error-callbacks-filter
              COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/callbacks_filter.ts" -o -)
     set_tests_properties(test-gpu-error-callbacks-filter PROPERTIES

@@ -47,6 +47,38 @@ function pairs(i: int, a: number[], out: int[]) {
     out[i] = i * 3;
 }
 
+// double with the written array first
+@kernel
+function reversed(i: int, out: number[], a: number[]) {
+    out[i] = a[i] * 2;
+}
+
+@kernel
+function early(i: int, a: number[], out: number[]) {
+    if (a[i] < 0) {
+        return;
+    }
+    out[i] = a[i];
+}
+
+@kernel
+function looped(i: int, a: number[], out: number[]) {
+    for (let j = 0; j < a[i]; j++) {
+        out[i] = j;
+    }
+}
+
+@kernel
+function store(i: int, a: number[], out: number[]): number {
+    out[i] = a[i] * 2;
+    return a[i];
+}
+
+@kernel
+function grid(x: int, y: int, w: int, out: number[]) {
+    out[y * w + x] = x + y;
+}
+
 function main() {
     let wrong = 0;
     const check = (what: string, ok: boolean) => {
@@ -116,6 +148,52 @@ function main() {
     bad = 0;
     for (let i = 0; i < n; i++) if (out[i] != a[i] * 3) bad++;
     check("gpuBatch " + bad, bad == 0);
+
+    // in gpuBatch, the same array given twice, written whole and read: one copy on the GPU, so it is copied in
+    for (let i = 0; i < n; i++) out[i] = i;
+    gpuBatch(() => {
+        gpuLaunch(double, n, out, out);
+    });
+    bad = 0;
+    for (let i = 0; i < n; i++) if (out[i] != i * 2) bad++;
+    check("gpuBatch, the array read too " + bad, bad == 0);
+    for (let i = 0; i < n; i++) out[i] = i;
+    gpuBatch(() => {
+        gpuLaunch(reversed, n, out, out);
+    });
+    bad = 0;
+    for (let i = 0; i < n; i++) if (out[i] != i * 2) bad++;
+    check("gpuBatch, the array read too, the other order " + bad, bad == 0);
+
+    // an early return, a loop that may not run: copied in
+    for (let i = 0; i < n; i++) out[i] = 7;
+    gpuLaunch(early, n, a, out);
+    bad = 0;
+    for (let i = 0; i < n; i++) if (out[i] != (a[i] < 0 ? 7 : a[i])) bad++;
+    check("early return " + bad, bad == 0);
+    for (let i = 0; i < n; i++) out[i] = 7;
+    gpuLaunch(looped, n, a, out);
+    bad = 0;
+    for (let i = 0; i < n; i++) if (out[i] != (i % 2 == 0 && i > 0 ? i - 1 : 7)) bad++;
+    check("loop " + bad, bad == 0);
+
+    // gpuReduce's kernel writing an array, of more indices than it has threads; a grid's kernel
+    for (let i = 0; i < n; i++) out[i] = 7;
+    const total = gpuReduce(store, n, a, out);
+    let cpuTotal: number = 0;
+    bad = 0;
+    for (let i = 0; i < n; i++) {
+        cpuTotal += a[i];
+        if (out[i] != a[i] * 2) bad++;
+    }
+    check("gpuReduce writing " + bad + " " + total, bad == 0 && total == cpuTotal);
+    const w = 400;
+    const h = 250;
+    for (let i = 0; i < n; i++) out[i] = 7;
+    gpuLaunch(grid, [w, h], w, out);
+    bad = 0;
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (out[y * w + x] != x + y) bad++;
+    check("grid " + bad, bad == 0);
 
     // gpuMap's new array is written whole too
     const mapped = gpuMap(a, (x) => x + 1);

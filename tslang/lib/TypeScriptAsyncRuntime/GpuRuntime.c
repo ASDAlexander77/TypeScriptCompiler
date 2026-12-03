@@ -1143,16 +1143,19 @@ typedef struct
 // copied to the GPU first
 #define GPU_ARRAY_WRITES_ALL 0x400000
 
-// TSLANG_GPU_PROFILE=1: what each launch spent its time on
 // TSLANG_GPU_PROFILE=1: a line for each launch and copy, and at the program's end what each kernel spent its time
-// on, added up (gpuProfileSummary); TSLANG_GPU_PROFILE=summary: only the end's
+// on, added up (gpuProfileSummary); TSLANG_GPU_PROFILE=summary, or TSLANG_GPU_VERBOSE=2: only the end's
 static int gpuProfile(void)
 {
     static int profile = -1;
     if (profile < 0)
     {
         const char *value = getenv("TSLANG_GPU_PROFILE");
-        profile = !value || !*value || strcmp(value, "0") == 0 ? 0 : strcmp(value, "summary") == 0 ? 2 : 1;
+        const char *verbose = getenv("TSLANG_GPU_VERBOSE");
+        if (value && *value && strcmp(value, "0") != 0)
+            profile = strcmp(value, "summary") == 0 ? 2 : 1;
+        else
+            profile = verbose && atoi(verbose) >= 2 ? 2 : 0;
     }
     return profile;
 }
@@ -2696,6 +2699,33 @@ static char *gpuLaunchHostOf(GpuPtr device, void *context)
 static GPU_THREAD_LOCAL uint64_t gpuSeedCounter;
 static GPU_THREAD_LOCAL int gpuSeedSet;
 
+// Whether the launch writes every element of array argument k (GPU_ARRAY_WRITES_ALL, a thread for each), so that
+// in gpuBatch its first copy need not be copied in: not when another argument of the launch shares its storage,
+// which gpuBatch gives the same copy on the GPU (or a view of it), and which the kernel would read before it is
+// written.
+static int gpuOverwrites(int32_t n, int32_t argc, const int32_t *kinds, const int64_t *argv, int k)
+{
+    const TsArray *array = (const TsArray *)(intptr_t)argv[k];
+    if (!(kinds[k] & GPU_ARRAY_WRITES_ALL) || !array || (int64_t)n < array->length)
+        return 0;
+    const char *from = (const char *)array->data;
+    const char *to = from + (size_t)array->length * (size_t)GPU_ARRAY_ELEMENT_SIZE(kinds[k]);
+    for (int j = 0; j < argc; j++)
+    {
+        if (j == k || kinds[j] <= 0 || (kinds[j] & (GPU_OBJECT | GPU_ARRAY_DEVICE)) || !argv[j])
+            continue;
+        const TsArray *other = (const TsArray *)(intptr_t)argv[j];
+        if (other == array)
+            return 0;
+        size_t elementSize = (kinds[j] & GPU_OBJECTS) ? sizeof(void *) : (size_t)GPU_ARRAY_ELEMENT_SIZE(kinds[j]);
+        const char *otherFrom = (const char *)other->data;
+        const char *otherTo = otherFrom + (size_t)other->length * elementSize;
+        if (otherFrom < to && from < otherTo)
+            return 0;
+    }
+    return 1;
+}
+
 static uint64_t gpuNextSeed(void)
 {
     if (!gpuSeedSet)
@@ -2920,9 +2950,7 @@ TSLANG_GPU_EXPORT void __tslang_gpu_run(const TsGpuImage *images, int32_t imageC
             GpuResident *kept = gpuResidentFor(driver, (TsArray *)(intptr_t)argv[k],
                                                (size_t)GPU_ARRAY_ELEMENT_SIZE(kinds[k]),
                                                (kinds[k] & GPU_ARRAY_VIEW) != 0,
-                                               (kinds[k] & GPU_ARRAY_WRITES_ALL) &&
-                                                   (int64_t)n >= ((TsArray *)(intptr_t)argv[k])->length,
-                                               &bytesIn);
+                                               gpuOverwrites(n, argc, kinds, argv, k), &bytesIn);
             if (!(kinds[k] & GPU_ARRAY_READ_ONLY))
                 kept->written = 1;
             slots[k] = (int64_t)kept->header;
@@ -2937,7 +2965,7 @@ TSLANG_GPU_EXPORT void __tslang_gpu_run(const TsGpuImage *images, int32_t imageC
                 size_t bytes = (size_t)array->length * (size_t)GPU_ARRAY_ELEMENT_SIZE(kinds[k]);
                 GPU(driver, driver->alloc(&data[k], bytes), "allocating device memory");
                 // copied in unless the kernel writes every element (one per thread, and a thread for each)
-                if (!(kinds[k] & GPU_ARRAY_WRITES_ALL) || (int64_t)n < array->length)
+                if (!gpuOverwrites(n, argc, kinds, argv, k))
                 {
                     GPU(driver, driver->toDevice(data[k], array->data, bytes), "copying to the device");
                     bytesIn += bytes;

@@ -57,8 +57,10 @@ CPU ones whole-process medians of 7 runs.
 | Rust static (`static_dispatch.rs`) | 41 ms | |
 | Rust idiomatic | 62 ms | |
 
-- The RTX 5080 renders 512x512 about 20x faster than the Rust port does on the CPU, and 2048x2048 (16 times the
-  pixels) in 17 ms. The first launch takes 100 to 250 ms more: the driver starts and compiles the kernel.
+- The two kinds of time differ: a GPU time is a render inside a running program (launch, copies and kernel), a
+  CPU one a whole process, start included. Even so, the RTX 5080's render of 512x512 is far below any CPU
+  build's, and it renders 2048x2048 (16 times the pixels) in 17 ms. The first launch takes 100 to 250 ms more: the
+  driver starts and compiles the kernel.
 - The CPU run of the GPU version is slow because each `Vec3` is a heap object there (the kernel keeps them on its
   own stack); it is there to check the pixels, not to race.
 - The Intel GPU computes `number`s (64-bit) slowly; with `float`s it would be the GPU to use for this.
