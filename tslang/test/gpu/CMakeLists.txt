@@ -438,6 +438,11 @@ if (gpu_any_backend)
              COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/math_random_recursive.ts" -o -)
     set_tests_properties(test-gpu-compile-math-random-recursive PROPERTIES PASS_REGULAR_EXPRESSION "call void @__tslang_gpu_run"
                          FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}|LLVM ERROR|${gpu_not_compiled}" TIMEOUT 120)
+    # functions of numbers that call themselves, made loops over stacks of their own on every GPU
+    add_test(NAME test-gpu-compile-recursive-stack
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/recursive_stack.ts" -o -)
+    set_tests_properties(test-gpu-compile-recursive-stack PROPERTIES PASS_REGULAR_EXPRESSION "call void @__tslang_gpu_run"
+                         FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}|LLVM ERROR|${gpu_not_compiled}|not valid" TIMEOUT 120)
     add_test(NAME test-gpu-error-recursive-budget
              COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/recursive_budget.ts" -o -)
     set_tests_properties(test-gpu-error-recursive-budget PROPERTIES

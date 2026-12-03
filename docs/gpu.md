@@ -293,12 +293,46 @@ function shade(i: int, out: number[]) {
 
 ### Functions that call themselves
 
-A kernel can call a function that calls itself, or functions that call each other. One of numbers alone is the
-GPU's own call, on a stack of the GPU's that is small: a few calls deep work, and deeper ones fail as the driver
-has it (100 calls deep: an illegal memory access on an RTX 5080, wrong values with no error on Intel's integrated
-GPU), so keep such recursion shallow or write it as a loop. One that makes objects, calls `Math.random` or reads
-the program's variables goes through the functions inlined (above), which a call of itself cannot be. So its calls are inlined
-into the kernel as copies, up to 16 calls of each function deep:
+A kernel can call a function that calls itself, or functions that call each other.
+
+One of numbers alone (arrays it is given included) is made a loop over a stack of its own: a call of itself
+stores what the function keeps across it in a frame on the stack and goes back to the start; a return goes back to
+the frame before, after its call. Functions that call each other are one such loop (the others inlined into the
+one the kernel calls). The GPU's own calls are not used: CUDA's stack is 1 KB a thread (about 40 calls deep, then
+an illegal memory access), and Intel's driver gives wrong values when a function calls itself and its threads go
+to depths of their own (20 calls deep is enough).
+
+```ts
+function fib(n: int): int {
+    return n < 2 ? n : fib(n - 1) + fib(n - 2);
+}
+```
+
+- The stack is 16 KB a thread, as many frames as fit: a frame is what the function keeps across its call (its
+  arguments, the values it uses after the call) and 4 bytes, so `sumTo(n, scale)` (`n * scale + sumTo(n - 1, scale)`)
+  goes 512 calls deep, a function with eight numbers to keep fewer. A GPU keeps a thread's local memory for each
+  thread it can run at once: 16 KB is 2 GB of an RTX 5080's 16.
+- A thread that goes deeper than its stack has a fault, which stops the program after the kernel:
+
+  ```
+  tslang gpu: the kernel 'k' called a function that calls itself more than 512 calls deep, as deep as its stack on the GPU goes (GPU thread 2)
+  ```
+- It runs about as fast as the GPU's own calls where those work. 65536 threads (best of 8):
+
+  | | `fib(16..19)` | `sumTo(30..37)` |
+  |---|---|---|
+  | RTX 5080, the stack (the GPU's calls) | 14.1 ms (16.2 ms) | 0.25 ms (0.22 ms) |
+  | Radeon RX 7900 XTX, the stack (the GPU's calls) | 11.7 ms (15.1 ms) | 0.52 ms (0.28 ms) |
+  | Intel integrated GPU, the stack | 966 ms | 12.3 ms |
+- A kernel that waits at `gpuBarrier` keeps the GPU's own calls (its faults are not recorded), and so does
+  `TSLANG_GPU_STACK=0`, for comparing (when it is compiled: the JIT's cache of a program does not see it).
+- `tslang/test/gpu/gpu_recursion_deep.ts` checks a sum 300 calls deep, Fibonacci, two functions that call each
+  other, a function that keeps eight numbers, one that writes an array as it goes, and one with its call in a loop,
+  each thread at a depth of its own, against the CPU; `tslang/test/gpu/faults/stack_full.ts` goes too deep.
+
+One that makes objects, calls `Math.random` or reads the program's variables goes through the functions inlined
+(above), which a call of itself cannot be. So its calls are inlined into the kernel as copies, up to 16 calls of
+each function deep:
 
 ```ts
 function traceRay(start: Vec3, dir: Vec3, things: Thing[], lights: Light[], depth: int): Vec3 {
@@ -976,6 +1010,10 @@ without it.
   between such subarrays copy each time.
 - An exception out of `fn` ends the batch as well: the arrays come back before it goes on.
 - A `gpuBatch` inside another one is part of it: the arrays come back when the outermost one ends.
+- `gpuFilter`, `gpuFold` and `gpuSort` with a compare (or values) read arrays on the CPU after their own launches
+  (how many the filter kept, the folded value, the sorted order): inside a batch those arrays come back from the
+  GPU first, the array sorted included (the next launch copies it in again). `gpuMap`, `gpuScan` and `gpuSort` of
+  numbers stay on the GPU. `tslang/test/gpu/gpu_batch_callbacks.ts` runs each inside a batch.
 - Class objects stay on the GPU in the batch too: each is copied in at the first launch that names it (in an
   array of them, or alone), the next launches use that copy (another array that lists it included), and when the
   batch ends the fields come back into each object. As with arrays, leave their fields to the GPU inside the
@@ -1131,4 +1169,4 @@ errors (`tslang/test/gpu`). Running ones, which need a GPU: `tslang/test/gpu/gpu
 `gpu_saxpy_table.ts`, `gpu_add_ints.ts`, `gpu_math.ts`, `gpu_copy_back.ts`, `gpu_batch.ts`, `gpu_float.ts`,
 `gpu_atomics.ts`, `gpu_reduce.ts`, `gpu_batch_temporaries.ts`, `gpu_math_library.ts`, `gpu_shared.ts`, `gpu_grid.ts`, `gpu_call.ts`, `gpu_min_max.ts`, `gpu_array.ts`, `gpu_array_collect.ts`, `gpu_async.ts`, `gpu_barrier_guard.ts`, `gpu_blocks.ts`, `gpu_typed_arrays.ts`, `gpu_warp.ts`, `gpu_scan.ts`, `gpu_structs.ts`, `gpu_batch_views.ts`,
 `gpu_clamped_half.ts`, `gpu_classes.ts`, `gpu_print.ts`, `gpu_virtual.ts`,
-`gpu_batch_objects.ts`, `gpu_links.ts`, `gpu_small.ts`, `gpu_fields.ts`, `gpu_object_fields.ts`, `gpu_extremes.ts`, `gpu_random.ts`, `gpu_seed.ts`, `gpu_variables.ts`, `gpu_scan_sort.ts`, `gpu_reduce_repeatable.ts`, `gpu_arrows.ts`, `gpu_objects.ts`, `gpu_small_gaps.ts`, `gpu_callbacks.ts`, `gpu_write_only.ts`, `gpu_helper_arrays.ts`, `gpu_rows.ts`, `gpu_copies.ts`, `gpu_fused.ts`, `gpu_recursion.ts`, and `tslang/benchmarks/raytrace/rtbench_gpu.ts`.
+`gpu_batch_objects.ts`, `gpu_links.ts`, `gpu_small.ts`, `gpu_fields.ts`, `gpu_object_fields.ts`, `gpu_extremes.ts`, `gpu_random.ts`, `gpu_seed.ts`, `gpu_variables.ts`, `gpu_scan_sort.ts`, `gpu_reduce_repeatable.ts`, `gpu_arrows.ts`, `gpu_objects.ts`, `gpu_small_gaps.ts`, `gpu_callbacks.ts`, `gpu_write_only.ts`, `gpu_helper_arrays.ts`, `gpu_rows.ts`, `gpu_copies.ts`, `gpu_fused.ts`, `gpu_recursion.ts`, `gpu_recursion_deep.ts`, `gpu_batch_callbacks.ts`, and `tslang/benchmarks/raytrace/rtbench_gpu.ts`.

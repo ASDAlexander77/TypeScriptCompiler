@@ -974,7 +974,7 @@ static void gpuAppend(char *text, size_t size, const char *line)
 // does not check, is an error on the GPU too: it reads no array's element.
 typedef struct
 {
-    int32_t flag;   // a fault is recorded: GPU_FAULT_WRITE, GPU_FAULT_READ or GPU_FAULT_DEEP
+    int32_t flag;   // a fault is recorded: GPU_FAULT_WRITE, GPU_FAULT_READ, _DEEP or _STACK
     int32_t thread; // the GPU thread that made it (its x)
     int64_t index;  // the element written or read
     int64_t length; // the array's length
@@ -986,6 +986,9 @@ typedef struct
 // a call of a function that calls itself deeper than the kernel's copies of it (tslang/gpu.cpp's
 // unrollKernelRecursion): the index is the depth
 #define GPU_FAULT_DEEP 3
+// a call of a function that calls itself, made a loop over a stack of its own (tslang/gpu.cpp's
+// stackKernelRecursion), with the stack full; the record's index is the stack's depth in calls
+#define GPU_FAULT_STACK 4
 
 static struct
 {
@@ -1053,7 +1056,12 @@ static int gpuFaultReport(GpuDriver *driver, const char *entry)
 
         // what the program printed comes first
         fflush(stdout);
-        if (fault.flag == GPU_FAULT_DEEP)
+        if (fault.flag == GPU_FAULT_STACK)
+            fprintf(stderr,
+                    "tslang gpu: %s called a function that calls itself more than %lld calls deep, as deep as its "
+                    "stack on the GPU goes (GPU thread %d)\n",
+                    which, (long long)fault.index, fault.thread);
+        else if (fault.flag == GPU_FAULT_DEEP)
             fprintf(stderr,
                     "tslang gpu: %s called a function that calls itself more than %lld calls deep, as deep as its "
                     "copies on the GPU go (GPU thread %d)\n",
