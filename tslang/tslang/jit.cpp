@@ -117,6 +117,7 @@ extern "C" int64_t __tslang_gpu_array_length(void *array);
 extern "C" void __tslang_gpu_past_end(void);
 extern "C" void __tslang_gpu_print_to(void *replay);
 extern "C" void __tslang_gpu_sync(void);
+extern "C" void __tslang_gpu_seed(int64_t);
 extern "C" double __tslang_gpu_clock(void);
 extern "C" void __tslang_gpu_vtables_to(const void *vtables, int32_t count);
 
@@ -1330,6 +1331,8 @@ static std::unique_ptr<llvm::orc::LLJIT> createJit(llvm::orc::JITTargetMachineBu
             llvm::orc::ExecutorAddr::fromPtr(&__tslang_gpu_past_end), llvm::JITSymbolFlags::Exported};
         dynamicLibrarySymbols[interner("__tslang_gpu_print_to")] = {
             llvm::orc::ExecutorAddr::fromPtr(&__tslang_gpu_print_to), llvm::JITSymbolFlags::Exported};
+        dynamicLibrarySymbols[interner("__tslang_gpu_seed")] = {
+            llvm::orc::ExecutorAddr::fromPtr(&__tslang_gpu_seed), llvm::JITSymbolFlags::Exported};
         dynamicLibrarySymbols[interner("__tslang_gpu_sync")] = {
             llvm::orc::ExecutorAddr::fromPtr(&__tslang_gpu_sync), llvm::JITSymbolFlags::Exported};
         dynamicLibrarySymbols[interner("__tslang_gpu_clock")] = {

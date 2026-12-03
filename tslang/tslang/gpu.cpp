@@ -266,11 +266,98 @@ BlockShape kernelBlock(const llvm::Function *kernel)
 // every thread of its block (a barrier kernel)
 // Math.random() in a kernel (the program's call of the default library's, `Math.random`): each thread has
 // random numbers of its own. The kernel's entry takes the launch's seed last (an i64, which the runtime gives each
-// launch afresh: GpuRuntime.c's GPU_ARG_SEED), and the thread's state is that seed mixed with the thread's place
-// (its block's and its own x, y and z); each call steps it (SplitMix64) and gives its top 53 bits as a number in
-// [0, 1). The functions on the way from the kernel to the call are inlined into the entry for it (lowerRandom).
+// launch afresh: GpuRuntime.c's GPU_ARG_SEED), and each call of the kernel starts its state from that seed mixed
+// with the kernel's index (i, or x, y, z); each call steps it (SplitMix64) and gives its top 53 bits as a number in
+// [0, 1). The functions on the way from the kernel to the call are inlined into the entry for it (lowerHidden).
 #define RANDOM_FUNCTION "Math.random"
 #define GPU_ARG_SEED (-3)
+
+// a global of the program, not one of the GPU's own (the fault record, the dummy object, prints, the vtables)
+bool isKernelVariableName(llvm::StringRef name)
+{
+    return name != FAULT_GLOBAL && name != DUMMY_OBJECT && name != PRINT_GLOBAL && name != VTABLES_GLOBAL;
+}
+
+// A variable of the program a kernel reads (a number, an integer, a float or a boolean, read whole, never
+// written): its value at the launch is the entry's to take, after the kernel's arguments (before the seed), as a
+// scalar argument is, and its reads become that argument (lowerHidden), since the GPU does not share the
+// program's memory.
+bool isKernelVariable(llvm::GlobalVariable &global)
+{
+    if (global.isConstant() || global.isDeclaration() || global.use_empty() || !isKernelVariableName(global.getName()))
+    {
+        return false;
+    }
+
+    auto type = global.getValueType();
+    if (!(type->isIntegerTy() && type->getIntegerBitWidth() <= 64) && !type->isFloatTy() && !type->isDoubleTy())
+    {
+        return false;
+    }
+
+    for (auto user : global.users())
+    {
+        auto load = llvm::dyn_cast<llvm::LoadInst>(user);
+        if (!load || load->getType() != type || load->isVolatile() || load->isAtomic())
+        {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+std::set<llvm::Function *> reachedFrom(llvm::ArrayRef<llvm::Function *> roots);
+
+// the program's variables a kernel reads, itself or through what it calls, by name (the same on every clone of
+// the module: the host's kinds and each GPU's entry agree)
+std::vector<std::string> kernelVariables(llvm::Function *kernel)
+{
+    std::set<std::string> names;
+    if (kernel)
+    {
+        for (auto function : reachedFrom({kernel}))
+        {
+            for (auto &instruction : llvm::instructions(*function))
+            {
+                if (auto load = llvm::dyn_cast<llvm::LoadInst>(&instruction))
+                {
+                    if (auto global = llvm::dyn_cast<llvm::GlobalVariable>(load->getPointerOperand()))
+                    {
+                        if (isKernelVariable(*global))
+                        {
+                            names.insert(global->getName().str());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    return std::vector<std::string>(names.begin(), names.end());
+}
+
+// how a variable's value goes to the entry: its parameter type, and its kind for the runtime (0 an i32 or a
+// float's bits, -1 an f64, -2 an i64)
+llvm::Type *kernelVariableParamType(llvm::Type *type)
+{
+    if (type->isDoubleTy() || type->isFloatTy())
+    {
+        return type;
+    }
+
+    return type->getIntegerBitWidth() > 32 ? type : llvm::Type::getInt32Ty(type->getContext());
+}
+
+int32_t kernelVariableKind(llvm::Type *type)
+{
+    if (type->isDoubleTy())
+    {
+        return -1;
+    }
+
+    return type->isIntegerTy() && type->getIntegerBitWidth() > 32 ? -2 : 0;
+}
 
 bool reachesRandom(llvm::Function *function)
 {
@@ -2749,12 +2836,24 @@ llvm::Expected<std::unique_ptr<llvm::Module>> prepareDeviceModule(llvm::Module &
         // does not run): on the GPU it would stay as it was compiled, and reading it as the program sees it
         // would be wrong, silently. Only constants (literal text, tables) go to the GPU (and the GPU's own: the fault
         // record, the dummy object of skippedRead).
-        if (!global.isConstant() && !global.use_empty() && global.getName() != FAULT_GLOBAL &&
-            global.getName() != DUMMY_OBJECT && global.getName() != PRINT_GLOBAL &&
-            global.getName() != VTABLES_GLOBAL)
+        // A number, an integer, a float or a boolean that kernels only read is passed to each launch (its value
+        // then: isKernelVariable).
+        if (!global.isConstant() && !global.use_empty() && isKernelVariableName(global.getName()) &&
+            !isKernelVariable(global))
         {
+            for (auto user : global.users())
+            {
+                if (llvm::isa<llvm::StoreInst>(user) || llvm::isa<llvm::AtomicRMWInst>(user) ||
+                    llvm::isa<llvm::AtomicCmpXchgInst>(user))
+                {
+                    return makeError("a kernel writes the program's variable '" + global.getName() +
+                                     "', which the GPU does not share: return it, or write it to an array");
+                }
+            }
+
             return makeError("a kernel reads the program's variable '" + global.getName() +
-                             "', which the GPU does not share: pass it to the kernel as an argument");
+                             "', which the GPU does not share: a number, an integer, a float or a boolean goes to "
+                             "the GPU with each launch, other values have to be passed to the kernel as arguments");
         }
     }
 
@@ -3111,21 +3210,120 @@ static llvm::Value *splitMix(llvm::IRBuilder<> &builder, llvm::Value *z)
     return builder.CreateXor(z, builder.CreateLShr(z, 31));
 }
 
-// Math.random() in the kernels (RANDOM_FUNCTION above): the functions on the way to it inlined into each entry that
-// reaches it, and each call there a step of the thread's state, which the entry starts from its seed (its last
-// argument) and the thread's place
-llvm::Error lowerRandom(llvm::Module &device, llvm::ArrayRef<llvm::Function *> entries, const GpuTarget &target)
+// a kernel's call in an entry that reaches Math.random, and the kernel's indices there (i, or x, y[, z])
+struct RandomCall
 {
-    auto random = device.getFunction(RANDOM_FUNCTION);
-    if (!random || entries.empty())
+    llvm::CallInst *call;
+    llvm::SmallVector<llvm::Value *, 3> indices;
+};
+
+// an entry that takes hidden arguments last: the program's variables its kernel reads, then the launch's seed if
+// it calls Math.random
+struct HiddenEntry
+{
+    llvm::Function *entry;
+    std::vector<std::string> variables;
+    bool random;
+};
+
+// whether a function calls Math.random (random) or reads one of the variables, itself or through what it calls
+bool reachesHidden(llvm::Function *function, bool random, const std::set<llvm::GlobalVariable *> &variables)
+{
+    // (reachedFrom leaves out declarations, which Math.random is)
+    if (random && reachesRandom(function))
+    {
+        return true;
+    }
+
+    for (auto reached : reachedFrom({function}))
+    {
+        if (!variables.empty())
+        {
+            for (auto &instruction : llvm::instructions(*reached))
+            {
+                if (auto load = llvm::dyn_cast<llvm::LoadInst>(&instruction))
+                {
+                    if (auto global =
+                            llvm::dyn_cast<llvm::GlobalVariable>(load->getPointerOperand()->stripPointerCasts());
+                        global && variables.count(global))
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+
+    return false;
+}
+
+// Math.random() in the kernels (RANDOM_FUNCTION above): the functions on the way to it inlined into each entry that
+// reaches it, and each call there a step of the state, which each call of the kernel starts from the launch's seed
+// (the entry's last argument) and the kernel's indices: index i's numbers are the same whatever the block shape,
+// the threads of a reduce, or the GPU
+// The program's variables a kernel reads (isKernelVariable) the same way: the functions on the way inlined, and
+// each read the entry's argument for it.
+llvm::Error lowerHidden(llvm::Module &device, llvm::ArrayRef<HiddenEntry> hiddenEntries,
+                        llvm::ArrayRef<RandomCall> kernelCalls, const GpuTarget &target)
+{
+    if (hiddenEntries.empty())
     {
         return llvm::Error::success();
     }
 
+    auto random = device.getFunction(RANDOM_FUNCTION);
+    llvm::SmallVector<llvm::Function *> entries;
+    for (auto &hidden : hiddenEntries)
+    {
+        if (hidden.random)
+        {
+            entries.push_back(hidden.entry);
+        }
+    }
+
     constexpr uint64_t golden = 0x9E3779B97F4A7C15ull;
+    auto i64 = llvm::Type::getInt64Ty(device.getContext());
+    // each entry's state, set before each call of the kernel: all of them before any is inlined (below), which
+    // erases the calls
+    llvm::DenseMap<llvm::Function *, llvm::AllocaInst *> states;
     for (auto entry : entries)
     {
-        // the calls on the way, inlined until Math.random is called by the entry itself
+        llvm::IRBuilder<> builder(&*entry->getEntryBlock().getFirstInsertionPt());
+        states[entry] = builder.CreateAlloca(i64, nullptr, "random.state");
+    }
+
+    for (auto &kernelCall : kernelCalls)
+    {
+        auto entry = kernelCall.call->getFunction();
+        auto state = states.lookup(entry);
+        if (!state)
+        {
+            continue;
+        }
+
+        llvm::IRBuilder<> builder(kernelCall.call);
+        llvm::Value *mixed = entry->getArg(entry->arg_size() - 1);
+        for (auto index : kernelCall.indices)
+        {
+            auto place = builder.CreateZExtOrTrunc(index, i64);
+            mixed = splitMix(builder, builder.CreateAdd(builder.CreateXor(mixed, place), builder.getInt64(golden)));
+        }
+
+        builder.CreateStore(mixed, state);
+    }
+
+    for (auto &hidden : hiddenEntries)
+    {
+        auto entry = hidden.entry;
+        auto state = states.lookup(entry);
+        llvm::IRBuilder<> builder(entry->getContext());
+        std::set<llvm::GlobalVariable *> variables;
+        for (auto &name : hidden.variables)
+        {
+            variables.insert(device.getNamedGlobal(name));
+        }
+
+        // the calls on the way, inlined until Math.random is called, and the variables read, by the entry itself
         for (int depth = 0;; depth++)
         {
             llvm::SmallVector<llvm::CallBase *> calls;
@@ -3134,7 +3332,8 @@ llvm::Error lowerRandom(llvm::Module &device, llvm::ArrayRef<llvm::Function *> e
                 if (auto call = llvm::dyn_cast<llvm::CallBase>(&instruction))
                 {
                     auto callee = llvm::dyn_cast<llvm::Function>(call->getCalledOperand()->stripPointerCasts());
-                    if (callee && callee != random && !callee->isDeclaration() && reachesRandom(callee))
+                    if (callee && callee != random && !callee->isDeclaration() &&
+                        reachesHidden(callee, hidden.random, variables))
                     {
                         calls.push_back(call);
                     }
@@ -3148,10 +3347,19 @@ llvm::Error lowerRandom(llvm::Module &device, llvm::ArrayRef<llvm::Function *> e
 
             if (depth == 64)
             {
-                return makeError("Math.random is called in a kernel through a function that calls itself ('" +
-                                 calls.front()->getCalledFunction()->getName() +
-                                 "'): a GPU thread's random numbers go through the functions its kernel calls, "
-                                 "inlined");
+                auto name = calls.front()->getCalledFunction()->getName();
+                if (hidden.random && reachesHidden(calls.front()->getCalledFunction(), true, {}))
+                {
+                    return makeError("Math.random is called in a kernel through a function that calls itself ('" +
+                                     name +
+                                     "'): a GPU thread's random numbers go through the functions its kernel calls, "
+                                     "inlined");
+                }
+
+                return makeError("a kernel reads the program's variable through a function that calls itself ('" +
+                                 name +
+                                 "'): the variables a kernel reads go to it through the functions it calls, "
+                                 "inlined; pass the value as an argument instead");
             }
 
             for (auto call : calls)
@@ -3166,20 +3374,44 @@ llvm::Error lowerRandom(llvm::Module &device, llvm::ArrayRef<llvm::Function *> e
             }
         }
 
-        // the thread's state: the launch's seed, mixed with its block's x, y, z and its own
-        auto i64 = llvm::Type::getInt64Ty(device.getContext());
-        llvm::IRBuilder<> builder(&*entry->getEntryBlock().getFirstInsertionPt());
-        auto state = builder.CreateAlloca(i64, nullptr, "random.state");
-        llvm::Value *mixed = entry->getArg(entry->arg_size() - 1);
-        for (unsigned dimension = 0; dimension < 3; dimension++)
+
+        // the variables' reads: the entry's arguments for them, before the seed
+        auto variablesFrom = entry->arg_size() - (hidden.random ? 1 : 0) - hidden.variables.size();
+        llvm::SmallVector<llvm::LoadInst *> reads;
+        for (auto &instruction : llvm::instructions(*entry))
         {
-            for (auto what : {BlockValue::Block, BlockValue::Thread})
+            if (auto load = llvm::dyn_cast<llvm::LoadInst>(&instruction))
             {
-                auto value = builder.CreateZExt(blockValue(builder, target, what, dimension), i64);
-                mixed = splitMix(builder, builder.CreateAdd(builder.CreateXor(mixed, value), builder.getInt64(golden)));
+                if (auto global =
+                        llvm::dyn_cast<llvm::GlobalVariable>(load->getPointerOperand()->stripPointerCasts());
+                    global && variables.count(global))
+                {
+                    reads.push_back(load);
+                }
             }
         }
-        builder.CreateStore(mixed, state);
+
+        for (auto read : reads)
+        {
+            auto global = llvm::cast<llvm::GlobalVariable>(read->getPointerOperand()->stripPointerCasts());
+            auto position = std::find(hidden.variables.begin(), hidden.variables.end(), global->getName().str()) -
+                            hidden.variables.begin();
+            llvm::Value *value = entry->getArg(variablesFrom + position);
+            builder.SetInsertPoint(read);
+            if (value->getType() != read->getType())
+            {
+                // an integer narrower than 32 bits (a boolean too) came as an i32
+                value = builder.CreateTrunc(value, read->getType());
+            }
+
+            read->replaceAllUsesWith(value);
+            read->eraseFromParent();
+        }
+
+        if (!hidden.random)
+        {
+            continue;
+        }
 
         llvm::SmallVector<llvm::CallBase *> calls;
         for (auto &instruction : llvm::instructions(*entry))
@@ -3218,6 +3450,39 @@ llvm::Error lowerRandom(llvm::Module &device, llvm::ArrayRef<llvm::Function *> e
         }
     }
 
+    for (auto &hidden : hiddenEntries)
+    {
+        for (auto &name : hidden.variables)
+        {
+            auto global = device.getNamedGlobal(name);
+            if (!global)
+            {
+                continue;
+            }
+
+            global->removeDeadConstantUsers();
+            for (auto user : global->users())
+            {
+                // through a cast (Intel's generic pointers), to the instruction
+                while (llvm::isa<llvm::ConstantExpr>(user) && !user->use_empty())
+                {
+                    user = *user->user_begin();
+                }
+
+                auto instruction = llvm::dyn_cast<llvm::Instruction>(user);
+                return makeError("a kernel reads the program's variable '" + name +
+                                 "' through a function value or a function that calls itself ('" +
+                                 (instruction ? instruction->getFunction()->getName() : llvm::StringRef("?")) +
+                                 "'): pass the value as an argument instead");
+            }
+        }
+    }
+
+    if (!random)
+    {
+        return llvm::Error::success();
+    }
+
     if (!random->use_empty())
     {
         auto user = llvm::dyn_cast<llvm::Instruction>(*random->user_begin());
@@ -3237,6 +3502,19 @@ llvm::Expected<std::string> compileForTarget(const llvm::Module &prepared,
                                              const GpuTarget &target)
 {
     auto device = llvm::CloneModule(prepared);
+    // the program's variables each kernel reads, found before a GPU's own steps change how they are read (Intel's
+    // through generic pointers): the host's kinds were found the same way, on the prepared module
+    std::map<std::string, std::vector<std::string>> variablesOf;
+    for (auto &[kernelName, dimensionsLaunched] : launchKernels)
+    {
+        variablesOf[kernelName] = kernelVariables(device->getFunction(kernelName));
+    }
+
+    for (auto &[kernelName, op] : reduceKernels)
+    {
+        variablesOf[kernelName] = kernelVariables(device->getFunction(kernelName));
+    }
+
     // the kernels that wait at gpuBarrier, found while the barrier is still a call
     std::set<std::string> barrierKernelNames;
     for (auto &[kernelName, dimensionsLaunched] : launchKernels)
@@ -3250,7 +3528,8 @@ llvm::Expected<std::string> compileForTarget(const llvm::Module &prepared,
     auto &context = device->getContext();
     auto i32 = llvm::Type::getInt32Ty(context);
     // the entries of the kernels that call Math.random, which take the launch's seed last
-    llvm::SmallVector<llvm::Function *> randomEntries;
+    llvm::SmallVector<HiddenEntry> hiddenEntries;
+    llvm::SmallVector<RandomCall> randomCalls;
 
     llvm::Triple triple(target.triple());
     std::string error;
@@ -3413,18 +3692,26 @@ llvm::Expected<std::string> compileForTarget(const llvm::Module &prepared,
             params.push_back(entryParamType(arg.getType()));
         }
 
+        auto variables = variablesOf[kernelName];
+        for (auto &name : variables)
+        {
+            params.push_back(kernelVariableParamType(device->getNamedGlobal(name)->getValueType()));
+        }
+
         auto random = reachesRandom(kernel);
         if (random)
         {
             params.push_back(llvm::Type::getInt64Ty(context));
         }
 
+        auto hiddenCount = variables.size() + (random ? 1 : 0);
+
         auto entryType = llvm::FunctionType::get(llvm::Type::getVoidTy(context), params, false);
         auto entry = llvm::Function::Create(entryType, llvm::GlobalValue::ExternalLinkage,
                                             launchEntryName(kernelName, dimensions), *device);
-        if (random)
+        if (hiddenCount)
         {
-            randomEntries.push_back(entry);
+            hiddenEntries.push_back({entry, variables, random});
         }
         auto shape = kernelBlock(kernel);
         makeEntry(entry, shape.threads());
@@ -3492,7 +3779,7 @@ llvm::Expected<std::string> compileForTarget(const llvm::Module &prepared,
 
         auto args = kernelArgs(builder, kernel, indices,
                                llvm::drop_end(llvm::drop_begin(entry->args(), dimensions == 1 ? 1 : 1 + dimensions),
-                                              random ? 1 : 0));
+                                              hiddenCount));
         if (guardedKernel)
         {
             args.push_back(inside);
@@ -3500,6 +3787,10 @@ llvm::Expected<std::string> compileForTarget(const llvm::Module &prepared,
 
         auto call = builder.CreateCall(kernel, args);
         call->setCallingConv(kernel->getCallingConv());
+        if (random)
+        {
+            randomCalls.push_back({call, llvm::SmallVector<llvm::Value *, 3>(indices.begin(), indices.end())});
+        }
         builder.CreateBr(doneBlock);
 
         builder.SetInsertPoint(doneBlock);
@@ -3522,18 +3813,26 @@ llvm::Expected<std::string> compileForTarget(const llvm::Module &prepared,
             params.push_back(entryParamType(arg.getType()));
         }
 
+        auto variables = variablesOf[kernelName];
+        for (auto &name : variables)
+        {
+            params.push_back(kernelVariableParamType(device->getNamedGlobal(name)->getValueType()));
+        }
+
         auto random = reachesRandom(kernel);
         if (random)
         {
             params.push_back(llvm::Type::getInt64Ty(context));
         }
 
+        auto hiddenCount = variables.size() + (random ? 1 : 0);
+
         auto entryType = llvm::FunctionType::get(llvm::Type::getVoidTy(context), params, false);
         auto entry = llvm::Function::Create(entryType, llvm::GlobalValue::ExternalLinkage,
                                             reduceEntryName(kernelName, op), *device);
-        if (random)
+        if (hiddenCount)
         {
-            randomEntries.push_back(entry);
+            hiddenEntries.push_back({entry, variables, random});
         }
         makeEntry(entry, gpuBlockThreads);
 
@@ -3560,8 +3859,12 @@ llvm::Expected<std::string> compileForTarget(const llvm::Module &prepared,
 
         builder.SetInsertPoint(bodyBlock);
         auto call = builder.CreateCall(
-            kernel, kernelArgs(builder, kernel, {index}, llvm::drop_end(llvm::drop_begin(entry->args(), 3), random ? 1 : 0)));
+            kernel, kernelArgs(builder, kernel, {index}, llvm::drop_end(llvm::drop_begin(entry->args(), 3), hiddenCount)));
         call->setCallingConv(kernel->getCallingConv());
+        if (random)
+        {
+            randomCalls.push_back({call, {index}});
+        }
         auto added = reduceCombine(builder, op, sum, call);
         index->addIncoming(builder.CreateAdd(index, builder.CreateSExt(threads, i64)), bodyBlock);
         sum->addIncoming(added, bodyBlock);
@@ -3619,7 +3922,7 @@ llvm::Expected<std::string> compileForTarget(const llvm::Module &prepared,
         device->getFunction(kernelName)->setLinkage(llvm::GlobalValue::InternalLinkage);
     }
 
-    if (auto error = lowerRandom(*device, randomEntries, target))
+    if (auto error = lowerHidden(*device, hiddenEntries, randomCalls, target))
     {
         return std::move(error);
     }
@@ -4661,6 +4964,19 @@ llvm::Error outlineGpuKernels(llvm::Module &module, const std::vector<std::strin
         }
 
         kinds.append(stub.kinds.begin(), stub.kinds.end());
+        // the program's variables the kernel reads, their values at the launch
+        auto variables = kernelVariables((*prepared)->getFunction(stub.kernelName));
+        for (auto &name : variables)
+        {
+            auto hostVariable = module.getNamedGlobal(name);
+            if (!hostVariable)
+            {
+                return makeError("a kernel reads the program's variable '" + name + "', which the program does not have");
+            }
+
+            kinds.push_back(kernelVariableKind(hostVariable->getValueType()));
+        }
+
         // a kernel that calls Math.random: its launch's seed last, which the runtime gives
         if (reachesRandom((*prepared)->getFunction(stub.kernelName)))
         {
@@ -4762,6 +5078,23 @@ llvm::Error outlineGpuKernels(llvm::Module &module, const std::vector<std::strin
                     return makeError("an argument of '" + stub.kernelName + "' is not a number or an array");
 
                 builder.CreateStore(slot, builder.CreateConstInBoundsGEP2_32(argvType, argv, 0, first + k));
+            }
+
+            for (auto [position, name] : llvm::enumerate(variables))
+            {
+                auto hostVariable = module.getNamedGlobal(name);
+                auto type = hostVariable->getValueType();
+                auto value = builder.CreateLoad(type, hostVariable, name + ".at.launch");
+                llvm::Value *slot;
+                if (type->isDoubleTy())
+                    slot = builder.CreateBitCast(value, i64);
+                else if (type->isFloatTy())
+                    slot = builder.CreateZExt(builder.CreateBitCast(value, i32), i64);
+                else if (type->getIntegerBitWidth() == 1)
+                    slot = builder.CreateZExt(value, i64);
+                else
+                    slot = builder.CreateSExtOrTrunc(value, i64);
+                builder.CreateStore(slot, builder.CreateConstInBoundsGEP2_32(argvType, argv, 0, first + argc + position));
             }
 
             // gpuReduce: at most reduceThreads threads, and at least one, so that an empty sum is 0

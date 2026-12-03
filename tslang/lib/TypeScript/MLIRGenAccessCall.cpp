@@ -2332,7 +2332,8 @@ namespace mlirgen
             return mlirGenGpuBatch(location, operands, genContext);
         }
 
-        if (functionName == "gpuSync" || functionName == "gpuTime")
+        if (functionName == "gpuSync" || functionName == "gpuTime" || functionName == "gpuSeed" ||
+            functionName == "gpuScan" || functionName == "gpuSort")
         {
             return mlirGenGpuSync(location, functionName, operands, genContext);
         }
@@ -2726,6 +2727,117 @@ namespace mlirgen
         return mlir::success();
     }
 
+    // gpuScan(a) and gpuSort(a) for an array of T (number, float or a 32-bit integer): kernels of their own, made
+    // from this source once per T. gpuScan: each block of 256 adds up its elements in shared memory (each the sum
+    // of those up to it), the blocks' totals are scanned the same way (on the GPU too), and each block's elements
+    // get the totals before them. gpuSort: a bitonic sort of a copy padded to a power of two (with what sorts
+    // last), then copied back; ascending, NaN last, -0 before 0. Both in a gpuBatch, so that the array stays on
+    // the GPU between their launches.
+    static std::string gpuScanSortSource(const std::string &type, bool isFloat, const std::string &largest)
+    {
+        std::string source = R"(
+@kernel
+function __gpu_scan_blocks_T(__i: int, __a: T[], __sums: T[], __n: int) {
+    const __tile = gpuShared<T>(256);
+    const __t = gpuThreadIndex();
+    __tile[__t] = __i < __n ? __a[__i] : 0;
+    gpuBarrier();
+    for (let __d = 1; __d < 256; __d = __d * 2) {
+        const __add: T = __t >= __d ? __tile[__t - __d] : 0;
+        gpuBarrier();
+        __tile[__t] = __tile[__t] + __add;
+        gpuBarrier();
+    }
+    if (__i < __n) __a[__i] = __tile[__t];
+    if (__t == 255) __sums[gpuBlockIndex()] = __tile[255];
+}
+@kernel
+function __gpu_scan_offsets_T(__i: int, __a: T[], __sums: T[]) {
+    const __block = __i >> 8;
+    if (__block > 0) __a[__i] = __a[__i] + __sums[__block - 1];
+}
+function __gpu_scan_T(__a: T[]) {
+    const __n = __a.length;
+    if (__n <= 1) return;
+    const __blocks = (__n + 255) >> 8;
+    const __sums: T[] = [];
+    for (let __b = 0; __b < __blocks; __b++) __sums.push(0);
+    gpuBatch(() => {
+        gpuLaunch(__gpu_scan_blocks_T, __blocks * 256, __a, __sums, __n);
+        if (__blocks > 1) {
+            __gpu_scan_T(__sums);
+            gpuLaunch(__gpu_scan_offsets_T, __n, __a, __sums);
+        }
+    });
+}
+function __gpu_before_T(__x: T, __y: T): boolean {
+BEFORE}
+@kernel
+function __gpu_sort_step_T(__i: int, __a: T[], __j: int, __k: int) {
+    const __l = __i ^ __j;
+    if (__l > __i) {
+        const __x = __a[__i];
+        const __y = __a[__l];
+        if ((__i & __k) == 0 ? __gpu_before_T(__y, __x) : __gpu_before_T(__x, __y)) {
+            __a[__i] = __y;
+            __a[__l] = __x;
+        }
+    }
+}
+@kernel
+function __gpu_sort_pad_T(__i: int, __work: T[], __a: T[], __n: int) {
+    if (__i < __n) __work[__i] = __a[__i];
+    else __work[__i] = LARGEST;
+}
+@kernel
+function __gpu_sort_back_T(__i: int, __a: T[], __work: T[]) {
+    __a[__i] = __work[__i];
+}
+function __gpu_sort_T(__a: T[]) {
+    const __n = __a.length;
+    if (__n <= 1) return;
+    let __size = 1;
+    while (__size < __n) __size = __size * 2;
+    // the copy, padded, made and copied back on the GPU: inside a gpuBatch of the program's the CPU's elements
+    // are not the GPU's until it ends
+    const __work: T[] = [];
+    for (let __i = 0; __i < __size; __i++) __work.push(0);
+    gpuBatch(() => {
+        gpuLaunch(__gpu_sort_pad_T, __size, __work, __a, __n);
+        for (let __k = 2; __k <= __size; __k = __k * 2) {
+            for (let __j = __k >> 1; __j > 0; __j = __j >> 1) {
+                gpuLaunch(__gpu_sort_step_T, __size, __work, __j, __k);
+            }
+        }
+        gpuLaunch(__gpu_sort_back_T, __n, __a, __work);
+    });
+}
+)";
+        auto replaceAll = [&](const std::string &from, const std::string &to) {
+            for (size_t at = 0; (at = source.find(from, at)) != std::string::npos; at += to.size())
+            {
+                source.replace(at, from.size(), to);
+            }
+        };
+
+        // NaN last and -0 before 0 for floats; an integer's order is <
+        replaceAll("BEFORE", isFloat ? "    if (__x != __x) return false;\n"
+                                       "    if (__y != __y) return true;\n"
+                                       "    if (__x < __y) return true;\n"
+                                       "    if (__x == 0 && __y == 0) return 1 / __x < 0 && 1 / __y > 0;\n"
+                                       "    return false;\n"
+                                     : "    return __x < __y;\n");
+        replaceAll("LARGEST", largest);
+        replaceAll("_T(", "_" + type + "(");
+        replaceAll("_T,", "_" + type + ",");
+        replaceAll(": T[]", ": " + type + "[]");
+        replaceAll(": T,", ": " + type + ",");
+        replaceAll(": T)", ": " + type + ")");
+        replaceAll(": T =", ": " + type + " =");
+        replaceAll("<T>", "<" + type + ">");
+        return source;
+    }
+
     // gpuSync(): waits for the kernels still running (a launch whose arrays stay on the GPU returns while its kernel
     // runs), and stops the program on a fault one had, as the next copy back would. gpuTime(fn): the milliseconds fn
     // takes, the GPU's work it starts included: what ran before is waited for first, and fn's kernels at its end.
@@ -2750,6 +2862,94 @@ namespace mlirgen
 
             return funcOp;
         };
+
+        // gpuScan(a): each element the sum of those up to it (an inclusive prefix sum), gpuSort(a): ascending; on
+        // the GPU, in place, for an array of numbers, floats or 32-bit integers (gpuScanSortSource)
+        if (functionName == "gpuScan" || functionName == "gpuSort")
+        {
+            auto arrayType = operands.size() == 1 ? dyn_cast<mlir_ts::ArrayType>(operands[0].getType())
+                                                  : mlir_ts::ArrayType();
+            auto elementType = arrayType ? arrayType.getElementType() : mlir::Type();
+            std::string typeName;
+            std::string largest;
+            auto isFloat = false;
+            if (elementType && isa<mlir_ts::NumberType>(elementType))
+            {
+                typeName = "number";
+                largest = "0.0 / 0.0";
+                isFloat = true;
+            }
+            else if (auto floatType = dyn_cast_or_null<mlir::FloatType>(elementType); floatType && floatType.getWidth() == 32)
+            {
+                typeName = "float";
+                largest = "0.0 / 0.0";
+                isFloat = true;
+            }
+            else if (auto integerType = dyn_cast_or_null<mlir::IntegerType>(elementType);
+                     integerType && integerType.getWidth() == 32)
+            {
+                typeName = integerType.isUnsigned() ? "u32" : integerType.isSigned() ? "s32" : "i32";
+                largest = integerType.isUnsigned() ? "4294967295" : "2147483647";
+            }
+
+            if (typeName.empty())
+            {
+                emitError(location, functionName + "(a) takes an array of numbers, floats or 32-bit integers");
+                return mlir::failure();
+            }
+
+            auto helperName = (functionName == "gpuScan" ? "gpu_scan_" : "gpu_sort_") + typeName;
+            // not generic (its kernels are launched by name): made again in each of the module's passes
+            if (!theModule.lookupSymbol<mlir_ts::FuncOp>("." + helperName))
+            {
+                MLIRLocationGuard vgLoc(overwriteLoc);
+                overwriteLoc = location;
+                if (mlir::failed(parsePartialStatements(stows(gpuScanSortSource(typeName, isFloat, largest)))))
+                {
+                    return mlir::failure();
+                }
+            }
+
+            auto funcRef = resolveIdentifier(location, "." + helperName, genContext);
+            if (!funcRef)
+            {
+                return mlir::failure();
+            }
+
+            SmallVector<mlir::Value, 4> callOperands{operands[0]};
+            auto result = mlirGenCallExpression(location, funcRef, {}, callOperands, genContext);
+            EXIT_IF_FAILED(result)
+            return mlir::success();
+        }
+
+        // gpuSeed(s): the launches after it take their Math.random seeds from s on, so a program's kernels give the
+        // same numbers each run (on GPUs of the same block size)
+        if (functionName == "gpuSeed")
+        {
+            if (operands.size() != 1)
+            {
+                emitError(location, "gpuSeed(s) takes the seed, a number: gpuSeed(42)");
+                return mlir::failure();
+            }
+
+            auto i64Type = builder.getIntegerType(64, true);
+            auto seed = cast(location, i64Type, operands[0], genContext);
+            EXIT_IF_FAILED_OR_NO_VALUE(seed)
+            auto name = "__tslang_gpu_seed";
+            auto funcOp = theModule.lookupSymbol<mlir_ts::FuncOp>(name);
+            if (!funcOp)
+            {
+                auto funcType = mlir_ts::FunctionType::get(builder.getContext(), {i64Type}, {}, false);
+                mlir::OpBuilder::InsertionGuard guard(builder);
+                builder.setInsertionPointToStart(theModule.getBody());
+                funcOp = mlir_ts::FuncOp::create(stripMetadata(location), name, funcType);
+                funcOp.setPrivate();
+                pushFunction(funcOp);
+            }
+
+            builder.create<mlir_ts::CallOp>(location, funcOp, mlir::ValueRange{V(seed)});
+            return mlir::success();
+        }
 
         auto sync = runtimeFunction("__tslang_gpu_sync", mlir::Type());
         if (functionName == "gpuSync")
@@ -3815,9 +4015,12 @@ namespace mlirgen
         return call((llvm::Twine("__tslang_gpu_warp_shuffle.") + mode + "." + typeName).str(), valueType, {value, lane});
     }
 
-    // Math.min, Math.max and Math.hypot of two or three numbers (number, an integer, float), compiled as they are:
-    // the default library's take their arguments as an array, made on the heap for each call, which a GPU kernel
-    // cannot make (docs/gpu.md), and which is slow on the CPU too. Their results are JavaScript's: a NaN makes min
+    // Math.min, Math.max and Math.hypot of numbers (number, an integer, float), any number of them, or of a spread
+    // number[] (`Math.max(...a)`), compiled as they are: the default library's take their arguments as an array,
+    // made on the heap for each call, which a GPU kernel cannot make (docs/gpu.md), and which is slow on the CPU
+    // too. More than two min or max arguments are folded pairwise (min(min(a, b), c)); hypot of more than three is a
+    // helper made for that many (mathHypotSource), and of an array one that loops: each sums the squares in one
+    // go, as hypot3 does, rather than squaring a rounded hypot again. Their results are JavaScript's: a NaN makes min
     // and max NaN, -0 is below +0; hypot is +Infinity if any argument is infinite, else NaN for a NaN, and is scaled
     // where squares would overflow or underflow. Floats are compared as floats (exactly: the result is one of
     // them), so a float kernel stays in floats. Success with no value when the call is not one of these.
@@ -3871,16 +4074,114 @@ namespace mlirgen
         "    const __q = __ay / __m;\n"
         "    const __r = __az / __m;\n"
         "    return __m * call_intrinsic<number>(\"llvm.sqrt\", __p * __p + __q * __q + __r * __r);\n"
+        "}\n"
+        "function __math_min_array<TMathMinArray>(__a: number[]): number {\n"
+        "    let __m = 1.0 / 0.0;\n"
+        "    for (let __i = 0; __i < __a.length; __i++) __m = __math_min2(__m, __a[__i]);\n"
+        "    return __m;\n"
+        "}\n"
+        "function __math_max_array<TMathMaxArray>(__a: number[]): number {\n"
+        "    let __m = -1.0 / 0.0;\n"
+        "    for (let __i = 0; __i < __a.length; __i++) __m = __math_max2(__m, __a[__i]);\n"
+        "    return __m;\n"
+        "}\n"
+        "function __math_hypot_array<TMathHypotArray>(__a: number[]): number {\n"
+        "    const __inf = 1.0 / 0.0;\n"
+        "    let __nan = false;\n"
+        "    let __m = 0.0;\n"
+        "    for (let __i = 0; __i < __a.length; __i++) {\n"
+        "        const __v = __a[__i] < 0.0 ? -__a[__i] : __a[__i];\n"
+        "        if (__v == __inf) return __inf;\n"
+        "        if (__v != __v) __nan = true;\n"
+        "        else if (__v > __m) __m = __v;\n"
+        "    }\n"
+        "    if (__nan) return 0.0 / 0.0;\n"
+        "    if (__m == 0.0) return 0.0;\n"
+        "    // squares that neither overflow (however many) nor lose all their digits: summed as they are\n"
+        "    const __direct = __m < 1e150 && __m > 1e-150 && __a.length < 1000;\n"
+        "    let __sum = 0.0;\n"
+        "    for (let __i = 0; __i < __a.length; __i++) {\n"
+        "        const __v = __direct ? __a[__i] : __a[__i] / __m;\n"
+        "        __sum += __v * __v;\n"
+        "    }\n"
+        "    return __direct ? call_intrinsic<number>(\"llvm.sqrt\", __sum) : __m * call_intrinsic<number>(\"llvm.sqrt\", __sum);\n"
         "}\n";
+
+    // Math.hypot of n numbers (more than three), as hypot3 is: Infinity if one is, NaN if one is, the squares summed
+    // in one go (scaled by the largest where they would overflow or underflow)
+    static std::string mathHypotSource(size_t count)
+    {
+        auto list = [&](const char *each, const char *separator) {
+            std::string text;
+            for (size_t i = 0; i < count; i++)
+            {
+                if (i)
+                    text += separator;
+                std::string item = each;
+                for (size_t at; (at = item.find('#')) != std::string::npos;)
+                    item.replace(at, 1, std::to_string(i));
+                text += item;
+            }
+
+            return text;
+        };
+
+        auto n = std::to_string(count);
+        return "function __math_hypot_n" + n + "<TMathHypotN" + n + ">(" + list("__a#: number", ", ") +
+               "): number {\n" + list("    const __b# = __a# < 0.0 ? -__a# : __a#;\n", "") +
+               "    const __inf = 1.0 / 0.0;\n" + "    if (" + list("__b# == __inf", " || ") +
+               ") return __inf;\n" + "    if (" + list("__b# != __b#", " || ") + ") return " +
+               list("__b#", " + ") + ";\n" + "    let __m = __b0;\n" + list("    if (__b# > __m) __m = __b#;\n", "") +
+               "    if (__m == 0.0) return 0.0;\n" +
+               "    if (__m < 1e150 && __m > 1e-150) return call_intrinsic<number>(\"llvm.sqrt\", " +
+               list("__b# * __b#", " + ") + ");\n" + list("    const __c# = __b# / __m;\n", "") +
+               "    return __m * call_intrinsic<number>(\"llvm.sqrt\", " + list("__c# * __c#", " + ") + ");\n}\n";
+    }
 
     ValueOrLogicalResult MLIRGenImpl::mlirGenMathMinMaxHypot(mlir::Location location, CallExpression callExpression,
                                                              StringRef name, const GenContext &genContext)
     {
         auto arguments = callExpression->arguments;
-        if (arguments.size() < 2 || arguments.size() > 3 ||
-            llvm::any_of(arguments, [](auto argument) { return argument == SyntaxKind::SpreadElement; }))
+        auto numberType = getNumberType();
+        auto call = [&](StringRef helper, ArrayRef<mlir::Value> operands) -> ValueOrLogicalResult {
+            auto funcRef = ensureSourceHelper(location, helper, MATH_MIN_MAX_HELPERS_SOURCE, genContext);
+            if (!funcRef)
+            {
+                return mlir::failure();
+            }
+
+            SmallVector<mlir::Value, 4> callOperands(operands.begin(), operands.end());
+            return mlirGenCallExpression(location, funcRef, {}, callOperands, genContext);
+        };
+
+        // of a spread number[] alone: a loop over it
+        if (arguments.size() == 1 && arguments[0] == SyntaxKind::SpreadElement)
+        {
+            auto spread = arguments[0].as<SpreadElement>()->expression;
+            auto arrayType = dyn_cast_or_null<mlir_ts::ArrayType>(evaluate(spread, genContext));
+            if (!arrayType || !isa<mlir_ts::NumberType>(arrayType.getElementType()))
+            {
+                return mlir::success();
+            }
+
+            auto array = mlirGen(spread, genContext);
+            EXIT_IF_FAILED_OR_NO_VALUE(array)
+            return call(name == "min" ? "math_min_array" : name == "max" ? "math_max_array" : "math_hypot_array",
+                        {V(array)});
+        }
+
+        if (llvm::any_of(arguments, [](auto argument) { return argument == SyntaxKind::SpreadElement; }))
         {
             return mlir::success();
+        }
+
+        // of none: Infinity, -Infinity, 0
+        if (arguments.empty())
+        {
+            auto infinity = std::numeric_limits<double>::infinity();
+            return V(builder.create<mlir_ts::ConstantOp>(
+                location, numberType,
+                builder.getF64FloatAttr(name == "min" ? infinity : name == "max" ? -infinity : 0.0)));
         }
 
         // numbers only: anything else goes to the library, which makes it a number as JavaScript does
@@ -3906,22 +4207,30 @@ namespace mlirgen
             values.push_back(V(value));
         }
 
-        auto numberType = getNumberType();
-        auto call = [&](StringRef helper, ArrayRef<mlir::Value> operands) -> ValueOrLogicalResult {
-            auto funcRef = ensureSourceHelper(location, helper, MATH_MIN_MAX_HELPERS_SOURCE, genContext);
-            if (!funcRef)
-            {
-                return mlir::failure();
-            }
-
-            SmallVector<mlir::Value, 4> callOperands(operands.begin(), operands.end());
-            return mlirGenCallExpression(location, funcRef, {}, callOperands, genContext);
-        };
-
         if (name == "hypot")
         {
-            SmallVector<mlir::Value, 4> operands(values.begin(), values.end());
-            if (operands.size() == 2)
+            SmallVector<mlir::Value, 4> operands;
+            for (auto value : values)
+            {
+                operands.push_back(value.getType() == numberType ? value
+                                                                 : V(cast(location, numberType, value, genContext)));
+            }
+
+            if (operands.size() > 3)
+            {
+                auto helperName = "math_hypot_n" + std::to_string(operands.size());
+                auto funcRef =
+                    ensureSourceHelper(location, helperName, mathHypotSource(operands.size()), genContext);
+                if (!funcRef)
+                {
+                    return mlir::failure();
+                }
+
+                return mlirGenCallExpression(location, funcRef, {}, operands, genContext);
+            }
+
+            // fewer than three: padded with 0
+            while (operands.size() < 3)
             {
                 operands.push_back(builder.create<mlir_ts::ConstantOp>(location, numberType, builder.getF64FloatAttr(0.0)));
             }
@@ -3929,13 +4238,19 @@ namespace mlirgen
             return call("math_hypot3", operands);
         }
 
-        // min/max of three: of the first two, then of that and the third
+        // of one: the value, a number (Math.min(x) is +x)
         auto helper = (name == "min" ? std::string("math_min2") : std::string("math_max2")) + (allFloats ? "f" : "");
+        if (values.size() == 1)
+        {
+            return V(cast(location, numberType, values[0], genContext));
+        }
+
+        // min/max of more: of the first two, then of that and the next
         auto result = call(helper, {values[0], values[1]});
         EXIT_IF_FAILED_OR_NO_VALUE(result)
-        if (values.size() == 3)
+        for (size_t i = 2; i < values.size(); i++)
         {
-            result = call(helper, {V(result), values[2]});
+            result = call(helper, {V(result), values[i]});
             EXIT_IF_FAILED_OR_NO_VALUE(result)
         }
 

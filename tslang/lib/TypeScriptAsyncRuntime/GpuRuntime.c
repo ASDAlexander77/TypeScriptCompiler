@@ -150,7 +150,21 @@ static void *gpuLoadFirst(const char **names)
     if (!(*(void **)&(field) = gpuSym((lib), (name))))                                                                \
     return gpuUnusable((driver), "the driver has no " name, 0)
 
-// ---- NVIDIA: the CUDA driver API, the primary context of device 0
+// The GPU each driver opens: TSLANG_GPU's `cuda:1` (the driver's GPU 1, from 0), else -1, its first.
+// TSLANG_GPU_LIST=1 prints the GPUs each driver tried finds, by those numbers.
+static int gpuDeviceIndex[4] = {-1, -1, -1, -1};
+
+static int gpuListDevices(void)
+{
+    return getenv("TSLANG_GPU_LIST") != NULL;
+}
+
+static int gpuDeviceWanted(int kind)
+{
+    return gpuDeviceIndex[kind] < 0 ? 0 : gpuDeviceIndex[kind];
+}
+
+// ---- NVIDIA: the CUDA driver API, the primary context of its GPU 0 (or TSLANG_GPU's)
 
 static struct
 {
@@ -169,6 +183,8 @@ static struct
     GpuResult (*cuCtxSynchronize)(void);
     GpuResult (*cuGetErrorString)(GpuResult, const char **);
     GpuResult (*cuModuleGetGlobal)(GpuPtr *, size_t *, void *, const char *);
+    GpuResult (*cuDeviceGetCount)(int *);
+    GpuResult (*cuDeviceGetName)(char *, int, int);
     void *ctx;
 } cu;
 
@@ -233,11 +249,30 @@ static GpuDriver *cudaInit(void)
     // optional: without it the driver still runs kernels, only not reporting their faults by name
     if ((*(void **)&cu.cuModuleGetGlobal = gpuSym(lib, "cuModuleGetGlobal_v2")))
         driver->getGlobal = cudaGetGlobal;
+    *(void **)&cu.cuDeviceGetCount = gpuSym(lib, "cuDeviceGetCount");
+    *(void **)&cu.cuDeviceGetName = gpuSym(lib, "cuDeviceGetName");
     int dev;
     GpuResult r = cu.cuInit(0);
     if (r != 0)
         return gpuUnusable(driver, "cuInit failed: no NVIDIA GPU", r);
-    if ((r = cu.cuDeviceGet(&dev, 0)) != 0)
+    int count = 0;
+    if (cu.cuDeviceGetCount && cu.cuDeviceGetCount(&count) != 0)
+        count = 0;
+    if (gpuListDevices() && cu.cuDeviceGetName)
+    {
+        for (int i = 0; i < count; i++)
+        {
+            char name[256] = "";
+            int device;
+            if (cu.cuDeviceGet(&device, i) == 0)
+                cu.cuDeviceGetName(name, (int)sizeof(name), device);
+            fprintf(stderr, "tslang gpu: cuda:%d %s\n", i, name);
+        }
+    }
+    int wanted = gpuDeviceWanted(GPU_KIND_CUDA);
+    if (wanted > 0 && wanted >= count)
+        return gpuUnusable(driver, "TSLANG_GPU names an NVIDIA GPU the driver does not find", 0);
+    if ((r = cu.cuDeviceGet(&dev, wanted)) != 0)
         return gpuUnusable(driver, "no NVIDIA GPU", r);
     if ((r = cu.cuDevicePrimaryCtxRetain(&cu.ctx, dev)) != 0)
         return gpuUnusable(driver, "cuDevicePrimaryCtxRetain failed", r);
@@ -247,7 +282,7 @@ static GpuDriver *cudaInit(void)
     return driver;
 }
 
-// ---- AMD: HIP's module API (the driver-API mirror of CUDA's), device 0
+// ---- AMD: HIP's module API (the driver-API mirror of CUDA's), its GPU 0 (or TSLANG_GPU's)
 
 static struct
 {
@@ -264,6 +299,8 @@ static struct
     GpuResult (*hipDeviceSynchronize)(void);
     const char *(*hipGetErrorString)(GpuResult);
     GpuResult (*hipModuleGetGlobal)(void **, size_t *, void *, const char *);
+    GpuResult (*hipGetDeviceCount)(int *);
+    GpuResult (*hipDeviceGetName)(char *, int, int);
 } hip;
 
 static void *hipLoadModule(const void *code, size_t size, char *log, size_t logSize, GpuResult *result)
@@ -333,10 +370,27 @@ static GpuDriver *hipInitDriver(void)
     GPU_SYM(driver, lib, hip.hipGetErrorString, "hipGetErrorString");
     if ((*(void **)&hip.hipModuleGetGlobal = gpuSym(lib, "hipModuleGetGlobal")))
         driver->getGlobal = hipGetGlobal;
+    *(void **)&hip.hipGetDeviceCount = gpuSym(lib, "hipGetDeviceCount");
+    *(void **)&hip.hipDeviceGetName = gpuSym(lib, "hipDeviceGetName");
     GpuResult r = hip.hipInit(0);
     if (r != 0)
         return gpuUnusable(driver, "hipInit failed: no AMD GPU", r);
-    if ((r = hip.hipSetDevice(0)) != 0)
+    int count = 0;
+    if (hip.hipGetDeviceCount && hip.hipGetDeviceCount(&count) != 0)
+        count = 0;
+    if (gpuListDevices() && hip.hipDeviceGetName)
+    {
+        for (int i = 0; i < count; i++)
+        {
+            char name[256] = "";
+            hip.hipDeviceGetName(name, (int)sizeof(name), i);
+            fprintf(stderr, "tslang gpu: hip:%d %s\n", i, name);
+        }
+    }
+    int wanted = gpuDeviceWanted(GPU_KIND_HIP);
+    if (wanted > 0 && wanted >= count)
+        return gpuUnusable(driver, "TSLANG_GPU names an AMD GPU the driver does not find", 0);
+    if ((r = hip.hipSetDevice(wanted)) != 0)
         return gpuUnusable(driver, "no AMD GPU", r);
     driver->ready = 1;
     return driver;
@@ -590,7 +644,11 @@ static GpuDriver *levelZeroInit(void)
     if ((*(void **)&ze.zeModuleGetGlobalPointer = gpuSym(lib, "zeModuleGetGlobalPointer")))
         driver->getGlobal = levelZeroGetGlobal;
 
-    // GPU drivers only (not the NPU's), and of their devices the first GPU
+    // GPU drivers only (not the NPU's), and of their devices the GPUs, numbered across the drivers: the first,
+    // or TSLANG_GPU's
+    void *gpus[16];
+    void *gpuDrivers[16];
+    int gpuCount = 0;
     if (ze.zeInit(ZE_INIT_FLAG_GPU_ONLY) == 0)
     {
         uint32_t driverCount = 0;
@@ -600,7 +658,7 @@ static GpuDriver *levelZeroInit(void)
             driverCount = 16;
         if (driverCount > 0 && ze.zeDriverGet(&driverCount, drivers) == 0)
         {
-            for (uint32_t d = 0; d < driverCount && !ze.device; d++)
+            for (uint32_t d = 0; d < driverCount && gpuCount < 16; d++)
             {
                 uint32_t deviceCount = 0;
                 ze.zeDeviceGet(drivers[d], &deviceCount, NULL);
@@ -609,24 +667,32 @@ static GpuDriver *levelZeroInit(void)
                     deviceCount = 16;
                 if (deviceCount == 0 || ze.zeDeviceGet(drivers[d], &deviceCount, devices) != 0)
                     continue;
-                for (uint32_t i = 0; i < deviceCount; i++)
+                for (uint32_t i = 0; i < deviceCount && gpuCount < 16; i++)
                 {
                     ze_device_properties_head_t properties;
                     memset(&properties, 0, sizeof(properties));
                     properties.stype = ZE_STRUCTURE_TYPE_DEVICE_PROPERTIES;
                     if (ze.zeDeviceGetProperties(devices[i], &properties) == 0 && properties.type == ZE_DEVICE_TYPE_GPU)
                     {
-                        ze.driver = drivers[d];
-                        ze.device = devices[i];
-                        break;
+                        // ze_device_properties_t's name, char[256] at 112 (92 into rest)
+                        if (gpuListDevices())
+                            fprintf(stderr, "tslang gpu: level-zero:%d %.256s\n", gpuCount,
+                                    (const char *)properties.rest + 92);
+                        gpuDrivers[gpuCount] = drivers[d];
+                        gpus[gpuCount++] = devices[i];
                     }
                 }
             }
         }
     }
 
-    if (!ze.device)
+    if (gpuCount == 0)
         return gpuUnusable(driver, "no Intel GPU (Level Zero finds no GPU device)", 0);
+    int wanted = gpuDeviceWanted(GPU_KIND_LEVEL_ZERO);
+    if (wanted >= gpuCount)
+        return gpuUnusable(driver, "TSLANG_GPU names an Intel GPU Level Zero does not find", 0);
+    ze.driver = gpuDrivers[wanted];
+    ze.device = gpus[wanted];
 
     ze_context_desc_t contextDesc = {ZE_STRUCTURE_TYPE_CONTEXT_DESC, NULL, 0};
     GpuResult r = ze.zeContextCreate(ze.driver, &contextDesc, &ze.context);
@@ -689,7 +755,7 @@ static int gpuKindOfName(const char *name, size_t length)
     return 0;
 }
 
-// the drivers to try, in order: TSLANG_GPU's, or CUDA, HIP, Level Zero (a discrete GPU before an integrated one)
+// the drivers to try, in order: TSLANG_GPU's (each with its GPU's number: cuda:1), or CUDA, HIP, Level Zero
 static int gpuDriverOrder(int *order)
 {
     int count = 0;
@@ -700,12 +766,29 @@ static int gpuDriverOrder(int *order)
         {
             const char *end = strchr(names, ',');
             size_t length = end ? (size_t)(end - names) : strlen(names);
-            int kind = gpuKindOfName(names, length);
+            // `cuda:1`: the driver's GPU 1
+            const char *colon = memchr(names, ':', length);
+            size_t nameLength = colon ? (size_t)(colon - names) : length;
+            int kind = gpuKindOfName(names, nameLength);
             if (kind == 0)
             {
                 fprintf(stderr, "tslang gpu: TSLANG_GPU names '%.*s', which is not cuda, hip or level-zero\n",
-                        (int)length, names);
+                        (int)nameLength, names);
                 exit(1);
+            }
+            if (colon)
+            {
+                int index = 0;
+                const char *digit = colon + 1;
+                for (; digit < names + length && *digit >= '0' && *digit <= '9' && index < 1000; digit++)
+                    index = index * 10 + (*digit - '0');
+                if (digit == colon + 1 || digit != names + length)
+                {
+                    fprintf(stderr, "tslang gpu: TSLANG_GPU's '%.*s' does not end in the GPU's number (cuda:1)\n",
+                            (int)length, names);
+                    exit(1);
+                }
+                gpuDeviceIndex[kind] = index;
             }
             order[count++] = kind;
             names = end ? end + 1 : names + length;
@@ -2456,16 +2539,30 @@ static char *gpuLaunchHostOf(GpuPtr device, void *context)
 #define GPU_THREAD_LOCAL __thread
 #endif
 
-// a counter per thread (seeded from its own address too), so launches from two threads never share a seed
+// a counter per thread (seeded from the clock and its own address), so launches from two threads never share a
+// seed; gpuSeed(s) sets it, and the launches after it get the same seeds each run
+static GPU_THREAD_LOCAL uint64_t gpuSeedCounter;
+static GPU_THREAD_LOCAL int gpuSeedSet;
+
 static uint64_t gpuNextSeed(void)
 {
-    static GPU_THREAD_LOCAL uint64_t counter;
-    if (!counter)
-        counter = (uint64_t)(gpuNow() * 1e6) ^ ((uint64_t)(uintptr_t)&counter << 16) ^ 0x2545F4914F6CDD1Dull;
-    uint64_t z = (counter += 0x9E3779B97F4A7C15ull);
+    if (!gpuSeedSet)
+    {
+        gpuSeedCounter =
+            (uint64_t)(gpuNow() * 1e6) ^ ((uint64_t)(uintptr_t)&gpuSeedCounter << 16) ^ 0x2545F4914F6CDD1Dull;
+        gpuSeedSet = 1;
+    }
+    uint64_t z = (gpuSeedCounter += 0x9E3779B97F4A7C15ull);
     z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
     z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
     return z ^ (z >> 31);
+}
+
+// gpuSeed(s) (MLIRGenImpl's mlirGenGpuSync): the seeds of this thread's launches from here on
+TSLANG_GPU_EXPORT void __tslang_gpu_seed(int64_t seed)
+{
+    gpuSeedCounter = (uint64_t)seed;
+    gpuSeedSet = 1;
 }
 
 // the copy of an array a field of the launch's objects holds (0: none holds it)

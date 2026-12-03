@@ -153,11 +153,11 @@ if (gpu_any_backend)
         set_tests_properties(test-gpu-compile-math PROPERTIES ENVIRONMENT "TSLANG_LLD=${TSLANG_GPU_LLD}")
     endif()
     # Math.random in a kernel: the launch's seed slot (kind -3) after the arguments, for a launch and a gpuReduce of
-    # a kernel of no arguments; Intel's SPIR-V valid; through a function that calls itself refused
+    # a kernel of no arguments; gpuSeed; Intel's SPIR-V valid; through a function that calls itself refused
     add_test(NAME test-gpu-compile-math-random
              COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/math_random.ts" -o -)
     set_tests_properties(test-gpu-compile-math-random PROPERTIES
-                         PASS_REGULAR_EXPRESSION "@\\.gpu\\.kinds = private constant \\[3 x i32\\] \\[i32 65544, i32 8, i32 -3\\].*@\\.gpu\\.kinds\\.[0-9]+ = private constant \\[3 x i32\\] \\[i32 131076, i32 0, i32 -3\\]"
+                         PASS_REGULAR_EXPRESSION "@\\.gpu\\.kinds = private constant \\[3 x i32\\] \\[i32 65544, i32 8, i32 -3\\].*@\\.gpu\\.kinds\\.[0-9]+ = private constant \\[3 x i32\\] \\[i32 131076, i32 0, i32 -3\\].*call void @__tslang_gpu_seed\\(i64 42\\)"
                          FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}|LLVM ERROR" TIMEOUT 120)
     set(gpu_random_environment "")
     if (TSLANG_GPU_LLD AND gpu_lld_result EQUAL 0)
@@ -173,6 +173,65 @@ if (gpu_any_backend)
     if (gpu_random_environment)
         set_tests_properties(test-gpu-compile-math-random PROPERTIES ENVIRONMENT "${gpu_random_environment}")
     endif()
+    # the program's variables a kernel reads: each launch's values after the arguments, by name, before the seed;
+    # Intel's SPIR-V valid; a write and a read through a function that calls itself refused
+    add_test(NAME test-gpu-compile-variables
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/variables.ts" -o -)
+    set_tests_properties(test-gpu-compile-variables PROPERTIES
+                         PASS_REGULAR_EXPRESSION "@\\.gpu\\.kinds = private constant \\[7 x i32\\] \\[i32 8, i32 -2, i32 0, i32 0, i32 0, i32 -1, i32 -3\\]"
+                         FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}|LLVM ERROR" TIMEOUT 120)
+    set(gpu_variables_environment "")
+    if (TSLANG_GPU_LLD AND gpu_lld_result EQUAL 0)
+        list(APPEND gpu_variables_environment "TSLANG_LLD=${TSLANG_GPU_LLD}")
+    endif()
+    if (TSLANG_SPIRV_VAL)
+        list(APPEND gpu_variables_environment "TSLANG_GPU_DUMP=${CMAKE_CURRENT_BINARY_DIR}/variables")
+        set_tests_properties(test-gpu-compile-variables PROPERTIES FIXTURES_SETUP gpu-intel-variables)
+        add_test(NAME test-gpu-spirv-val-variables
+                 COMMAND "${TSLANG_SPIRV_VAL}" --target-env opencl2.2 "${CMAKE_CURRENT_BINARY_DIR}/variables.intel")
+        set_tests_properties(test-gpu-spirv-val-variables PROPERTIES FIXTURES_REQUIRED gpu-intel-variables TIMEOUT 60)
+    endif()
+    if (gpu_variables_environment)
+        set_tests_properties(test-gpu-compile-variables PROPERTIES ENVIRONMENT "${gpu_variables_environment}")
+    endif()
+    add_test(NAME test-gpu-error-variables-write
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/variables_write.ts" -o -)
+    set_tests_properties(test-gpu-error-variables-write PROPERTIES
+                         PASS_REGULAR_EXPRESSION "a kernel writes the program's variable 'total', which the GPU does not share"
+                         FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed" TIMEOUT 120)
+    add_test(NAME test-gpu-error-variables-recursive
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/variables_recursive.ts" -o -)
+    set_tests_properties(test-gpu-error-variables-recursive PROPERTIES
+                         PASS_REGULAR_EXPRESSION "a kernel reads the program's variable through a function that calls itself \\('walk'\\)"
+                         FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed" TIMEOUT 120)
+
+    # gpuScan and gpuSort: their kernels for numbers, floats and ints; Math.min/max/hypot of five and of a spread in a
+    # kernel; Intel's SPIR-V valid; strings refused
+    add_test(NAME test-gpu-compile-scan-sort
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/scan_sort.ts" -o -)
+    set_tests_properties(test-gpu-compile-scan-sort PROPERTIES
+                         PASS_REGULAR_EXPRESSION "c\"__gpu__gpu_scan_blocks_number\\\\00\".*c\"__gpu__gpu_sort_step_number\\\\00\".*c\"__gpu__gpu_scan_blocks_float\\\\00\".*c\"__gpu__gpu_sort_step_float\\\\00\".*c\"__gpu__gpu_scan_blocks_s32\\\\00\".*c\"__gpu__gpu_sort_step_s32\\\\00\""
+                         FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}|LLVM ERROR" TIMEOUT 120)
+    set(gpu_scan_sort_environment "")
+    if (TSLANG_GPU_LLD AND gpu_lld_result EQUAL 0)
+        list(APPEND gpu_scan_sort_environment "TSLANG_LLD=${TSLANG_GPU_LLD}")
+    endif()
+    if (TSLANG_SPIRV_VAL)
+        list(APPEND gpu_scan_sort_environment "TSLANG_GPU_DUMP=${CMAKE_CURRENT_BINARY_DIR}/scan_sort")
+        set_tests_properties(test-gpu-compile-scan-sort PROPERTIES FIXTURES_SETUP gpu-intel-scan-sort)
+        add_test(NAME test-gpu-spirv-val-scan-sort
+                 COMMAND "${TSLANG_SPIRV_VAL}" --target-env opencl2.2 "${CMAKE_CURRENT_BINARY_DIR}/scan_sort.intel")
+        set_tests_properties(test-gpu-spirv-val-scan-sort PROPERTIES FIXTURES_REQUIRED gpu-intel-scan-sort TIMEOUT 60)
+    endif()
+    if (gpu_scan_sort_environment)
+        set_tests_properties(test-gpu-compile-scan-sort PROPERTIES ENVIRONMENT "${gpu_scan_sort_environment}")
+    endif()
+    add_test(NAME test-gpu-error-scan-sort-strings
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/scan_sort_strings.ts" -o -)
+    set_tests_properties(test-gpu-error-scan-sort-strings PROPERTIES
+                         PASS_REGULAR_EXPRESSION "gpuSort\\(a\\) takes an array of numbers, floats or 32-bit integers"
+                         FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed" TIMEOUT 120)
+
     add_test(NAME test-gpu-error-math-random-recursive
              COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/math_random_recursive.ts" -o -)
     set_tests_properties(test-gpu-error-math-random-recursive PROPERTIES

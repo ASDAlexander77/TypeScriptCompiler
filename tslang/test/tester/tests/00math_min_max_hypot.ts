@@ -1,6 +1,6 @@
-// Math.min, Math.max and Math.hypot of two or three numbers are compiled as they are, not as a call with an array
-// of the arguments (which a GPU kernel cannot make): JavaScript's results, edge cases included. They need no
-// default library (the suite runs without one).
+// Math.min, Math.max and Math.hypot of any number of arguments (or of a spread number[]) are compiled as they are,
+// not as a call with an array of the arguments (which a GPU kernel cannot make): JavaScript's results, edge cases
+// included. They need no default library (the suite runs without one).
 
 function isNegativeZero(v: number) {
     return v == 0 && 1 / v < 0;
@@ -36,6 +36,21 @@ function main() {
     assert(isNaN(Math.hypot(NaN, 1)), "NaN");
     assert(Math.hypot(-0, -0) == 0 && !isNegativeZero(Math.hypot(-0, -0)), "+0");
     assert(Math.hypot(i, j) == 7.615773105863909, "ints");
+
+    // any number of arguments, and a spread number[] (Node's values)
+    assert(Math.min(5, 2, 8, 1, 9) == 1 && Math.max(5, 2, 8, 1, 9) == 9, "five");
+    assert(isNaN(Math.min(1, NaN, 3, 4)) && isNegativeZero(Math.min(0, 0, -0, 0)), "five: NaN, -0");
+    assert(Math.min() == Infinity && Math.max() == -Infinity && Math.hypot() == 0, "of none");
+    assert(Math.min(i) == 7 && Math.max(j) == -3 && Math.hypot(j) == 3, "of one");
+    assert(Math.hypot(1, 2, 2, 4) == 5 && Math.hypot(3, 4, 12, 84, 0) == 85, "hypot of more");
+    assert(Math.hypot(3, -1, 7, 2) == 7.937253933193772, "hypot of four, one rounding");
+    assert(Math.hypot(1e200, 1e200, 1e200, 1e200) == 2e200, "hypot of four, no overflow");
+    assert(Math.hypot(NaN, 1, 2, Infinity) == Infinity && isNaN(Math.hypot(1, 2, 3, NaN)), "hypot of four: Infinity, NaN");
+    const values: number[] = [3, -1, 7, 2];
+    const none: number[] = [];
+    assert(Math.min(...values) == -1 && Math.max(...values) == 7, "spread");
+    assert(Math.hypot(...values) == 7.937253933193772, "hypot of a spread");
+    assert(Math.min(...none) == Infinity && Math.max(...none) == -Infinity && Math.hypot(...none) == 0, "spread of none");
 
     print("done.");
 }

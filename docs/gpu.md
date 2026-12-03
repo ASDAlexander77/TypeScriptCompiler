@@ -120,26 +120,52 @@ across launches, and a `GpuArray` lives there for as long as the program keeps i
   - `Math.sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `sinh`, `cosh`, `tanh`, `asinh`, `acosh`,
     `atanh`, `exp`, `expm1`, `log`, `log2`, `log10`, `log1p`, `pow` and `cbrt`, from tslang's own GPU math
     library (below);
-  - `Math.min`, `Math.max` and `Math.hypot` of two or three numbers, compiled as they are (everywhere, not only
-    in kernels: the default library's take an array of their arguments, made on the heap for each call). Their
-    results are JavaScript's: a NaN makes `min` and `max` NaN, `-0` is below `0`, and `hypot` does not overflow
-    (`Math.hypot(1e200, 1e200)` is `1.414213562373095e200`) and is `Infinity` if an argument is, NaN or not.
-    `min` and `max` of `float`s stay floats.
+  - `Math.min`, `Math.max` and `Math.hypot` of any number of arguments, or of a spread `number[]`
+    (`Math.max(...a)`), compiled as they are (everywhere, not only in kernels: the default library's take an
+    array of their arguments, made on the heap for each call). Their results are JavaScript's: a NaN makes `min`
+    and `max` NaN, `-0` is below `0`, of no arguments they are `Infinity`, `-Infinity` and `0`, and `hypot` does
+    not overflow (`Math.hypot(1e200, 1e200)` is `1.414213562373095e200`), rounds once for any number of
+    arguments, and is `Infinity` if an argument is, NaN or not. `min` and `max` of `float`s stay floats.
 - It can `print` numbers, integers, floats, booleans and literal text (below).
-- It cannot call what does not run on a GPU: anything that allocates (a string, an object, a new array, `push`), the library's other functions (`Date.now`, and `Math.min`/`Math.max`/`Math.hypot` of more
-  than three arguments or of a spread, whose arguments are an array). `Math.random` does run on the GPU
+- It cannot call what does not run on a GPU: anything that allocates (a string, an object, a new array, `push`),
+  or the library's other functions (`Date.now`). `Math.random` does run on the GPU
   ([below](#random-numbers-mathrandom)). The compiler says which call it is:
 
   ```
   error: gpuLaunch: a kernel calls 'Date.now' (from 'k'), which does not run on the GPU
   ```
 
-- It cannot read a variable of the program: it is set when the program starts, which the GPU never sees. Pass
-  it as an argument instead:
+- It can read the program's variables that hold a number, an integer, a float or a boolean (a top-level `let` or
+  `const`), itself or in a function it calls. Each launch takes their values as they are when it is made, as it
+  takes its arguments:
+
+  ```ts
+  let scale = 2.5;
+
+  @kernel
+  function k(i: int, a: number[]) {
+      a[i] = a[i] * scale;
+  }
+
+  gpuLaunch(k, n, a);    // scale 2.5
+  scale = 3;
+  gpuLaunch(k, n, a);    // scale 3, even if the first launch is still running
+  ```
+
+  The GPU does not share the program's memory, so the values go with the launch, as hidden arguments after the
+  kernel's own, and the functions on the way from the kernel to the reads are inlined into it. So:
+  - A kernel cannot write such a variable (the write would not reach the program): it returns the value
+    (`gpuReduce`, `gpuMin`, `gpuMax`) or writes it to an array.
+  - Other variables (an array, an object, a string) are not sent: pass them as arguments.
+  - None of the functions on the way may call itself.
 
   ```
-  error: gpuLaunch: a kernel reads the program's variable 'scale', which the GPU does not share: pass it to the kernel as an argument
+  error: gpuLaunch: a kernel writes the program's variable 'total', which the GPU does not share: return it, or write it to an array
+  error: gpuLaunch: a kernel reads the program's variable 'scale', which the GPU does not share: a number, an integer, a float or a boolean goes to the GPU with each launch, other values have to be passed to the kernel as arguments
   ```
+
+  `tslang/test/gpu/gpu_variables.ts` checks each kind, values changed between launches that do not wait, helpers
+  and methods, reduces, grids, blocks, barriers, and the kernel called on the CPU.
 
 - A write past an array's end (or below 0), which would grow the array on the CPU, is not made on the GPU: the
   kernel records the first one and goes on, and after it has run the program stops, saying where:
@@ -250,11 +276,21 @@ const pi = (4 * gpuReduce(inside, 1000000)) / 1000000;
 ```
 
 - **How:** the run time gives each launch a seed of 64 bits (`gpuLaunch`, `gpuReduce`, `gpuMin`, `gpuMax`, in
-  `gpuBatch` and async launches too). A thread mixes it with its block and thread numbers, and each call steps a
-  SplitMix64 generator: 53 random bits, a number in [0, 1), as the CPU's. That is enough for simulation and Monte Carlo
-  work. It is not for cryptography, and neither is the CPU's.
-- **Not repeatable:** two runs of a program differ, as on the CPU. The kernel called on the CPU uses the CPU's
-  `Math.random`.
+  `gpuBatch` and async launches too). Each run of the kernel mixes it with its index (`i`, or `x`, `y`, `z` on a
+  grid), and each call steps a SplitMix64 generator: 53 random bits, a number in [0, 1), as the CPU's. That is enough
+  for simulation and Monte Carlo work. It is not for cryptography, and neither is the CPU's.
+- **Repeatable with `gpuSeed(s)`:** without it two runs of a program differ, as on the CPU. After `gpuSeed(42)` the
+  launches get the same seeds each run, so the kernels give the same numbers: an index's numbers depend only on the
+  seed and the index, not on the kernel's block shape, whether a launch or `gpuReduce` runs it, nor the GPU (an
+  NVIDIA and an Intel GPU give the same). A seed counts for the launches the thread that set it makes. A sum of numbers
+  through `gpuReduce` can still differ in its last bits from run to run: the GPU adds its threads' sums in whatever
+  order they finish.
+
+  ```ts
+  gpuSeed(42);
+  gpuLaunch(simulate, n, particles);   // the same each run
+  ```
+- The kernel called on the CPU uses the CPU's `Math.random`, which `gpuSeed` does not change.
 - The functions on the way from the kernel to `Math.random` are inlined into the kernel's entry. So none of them
   may call itself:
 
@@ -262,7 +298,8 @@ const pi = (4 * gpuReduce(inside, 1000000)) / 1000000;
   error: Math.random is called in a kernel through a function that calls itself ('walk'): ...
   ```
 - `tslang/test/gpu/gpu_random.ts` checks a million numbers for range, mean and variance, launches and grid rows
-  apart, a helper function, pi through `gpuReduce`, and `gpuBatch`.
+  apart, a helper function, pi through `gpuReduce`, and `gpuBatch`; `gpu_seed.ts` that `gpuSeed` repeats them, in
+  launches, reduces, grids and other block shapes.
 
 ## Launching by calling: `@gpu`
 
@@ -568,6 +605,32 @@ const nearest = gpuMin(distance, n, xs, ys);
 - `tslang/test/gpu/gpu_extremes.ts` checks a million numbers, floats and ints against the CPU, a NaN, `-0`, none,
   and `gpuBatch`.
 
+## Prefix sums and sorting: `gpuScan`, `gpuSort`
+
+`gpuScan(a)` makes each element of an array the sum of those up to it, itself included (an inclusive prefix sum),
+and `gpuSort(a)` sorts it ascending; both on the GPU, in place, with no kernel to write.
+
+```ts
+const counts: int[] = ...;
+gpuScan(counts);          // counts[i] is now counts[0] + ... + counts[i]
+
+const values: number[] = ...;
+gpuSort(values);          // ascending
+```
+
+- The array is a `T[]` of `number`, `float` or a 32-bit integer (`int`, `s32`, `u32`). Anything else, or a
+  `GpuArray`, is an error: `gpuScan(a) takes an array of numbers, floats or 32-bit integers`.
+- `gpuScan` adds up each block of 256 elements in shared memory, scans the blocks' totals the same way (on the
+  GPU too, for any length), and adds each block's preceding total to its elements. A sum of `number`s or
+  `float`s is added in a different order from a loop's, so it can differ from it in the last bits, as
+  `gpuReduce`'s does; integers are exact (and wrap as `int` does).
+- `gpuSort` is a bitonic sort of a copy padded to a power of two, copied back. As `Array.prototype.sort` with
+  `(x, y) => x - y` would, but total: NaNs go last and `-0` before `0`. It is not stable, which for numbers
+  cannot be seen.
+- Both work inside `gpuBatch`: the array stays on the GPU, as for `gpuLaunch`.
+- `tslang/test/gpu/gpu_scan_sort.ts` checks scans and sorts of a million numbers, floats and ints against the
+  CPU, lengths of 0, 1, 256 and 257, NaN, `-0` and infinities, and a sort inside `gpuBatch`.
+
 ## Which GPU
 
 The program carries its kernels compiled for several GPUs, and when it first launches one it uses the first
@@ -592,6 +655,10 @@ lld).
 When the program runs:
 
 - `TSLANG_GPU=hip,cuda` tries those drivers, in that order, instead (`cuda`, `hip`, `level-zero`).
+- Each driver uses its first GPU. `TSLANG_GPU=cuda:1` uses the driver's GPU 1 (counted from 0) instead; with a
+  list (`cuda:1,level-zero`), a driver that has no such GPU is passed over for the next one.
+- `TSLANG_GPU_LIST=1` prints the GPUs each driver it tries finds, with those numbers:
+  `tslang gpu: cuda:0 NVIDIA GeForce RTX 5080`.
 - `TSLANG_GPU_VERBOSE=1` prints the one chosen: `tslang gpu: running the kernels through cuda (sm_75)`.
 - With no GPU to run them, it says why for each one and stops:
 
@@ -779,4 +846,4 @@ errors (`tslang/test/gpu`). Running ones, which need a GPU: `tslang/test/gpu/gpu
 `gpu_saxpy_table.ts`, `gpu_add_ints.ts`, `gpu_math.ts`, `gpu_copy_back.ts`, `gpu_batch.ts`, `gpu_float.ts`,
 `gpu_atomics.ts`, `gpu_reduce.ts`, `gpu_batch_temporaries.ts`, `gpu_math_library.ts`, `gpu_shared.ts`, `gpu_grid.ts`, `gpu_call.ts`, `gpu_min_max.ts`, `gpu_array.ts`, `gpu_array_collect.ts`, `gpu_async.ts`, `gpu_barrier_guard.ts`, `gpu_blocks.ts`, `gpu_typed_arrays.ts`, `gpu_warp.ts`, `gpu_scan.ts`, `gpu_structs.ts`, `gpu_batch_views.ts`,
 `gpu_clamped_half.ts`, `gpu_classes.ts`, `gpu_print.ts`, `gpu_virtual.ts`,
-`gpu_batch_objects.ts`, `gpu_links.ts`, `gpu_small.ts`, `gpu_fields.ts`, `gpu_object_fields.ts`, `gpu_extremes.ts`, `gpu_random.ts`.
+`gpu_batch_objects.ts`, `gpu_links.ts`, `gpu_small.ts`, `gpu_fields.ts`, `gpu_object_fields.ts`, `gpu_extremes.ts`, `gpu_random.ts`, `gpu_seed.ts`, `gpu_variables.ts`, `gpu_scan_sort.ts`.
