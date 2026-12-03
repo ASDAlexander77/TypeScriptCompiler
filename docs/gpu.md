@@ -310,8 +310,10 @@ function fib(n: int): int {
 
 - The stack is 16 KB a thread, as many frames as fit: a frame is what the function keeps across its call (its
   arguments, the values it uses after the call) and 4 bytes, so `sumTo(n, scale)` (`n * scale + sumTo(n - 1, scale)`)
-  goes 512 calls deep, a function with eight numbers to keep fewer. A GPU keeps a thread's local memory for each
-  thread it can run at once: 16 KB is 2 GB of an RTX 5080's 16.
+  goes 512 calls deep, a function with eight numbers to keep fewer (and one that keeps more than 1 KB, 16 calls).
+  Each function has a stack of its own. A GPU keeps a thread's local memory for each thread it can run at once, so
+  16 KB is about 2 GB of an RTX 5080's 16 (by that count: a kernel calling four such functions, 2 million threads
+  of it, ran on the RTX 5080 and on Intel's integrated GPU).
 - A thread that goes deeper than its stack has a fault, which stops the program after the kernel:
 
   ```
@@ -324,8 +326,10 @@ function fib(n: int): int {
   | RTX 5080, the stack (the GPU's calls) | 14.1 ms (16.2 ms) | 0.25 ms (0.22 ms) |
   | Radeon RX 7900 XTX, the stack (the GPU's calls) | 11.7 ms (15.1 ms) | 0.52 ms (0.28 ms) |
   | Intel integrated GPU, the stack | 966 ms | 12.3 ms |
-- A kernel that waits at `gpuBarrier` keeps the GPU's own calls (its faults are not recorded), and so does
-  `TSLANG_GPU_STACK=0`, for comparing (when it is compiled: the JIT's cache of a program does not see it).
+- A kernel that waits at `gpuBarrier` keeps the GPU's own calls (its faults are not recorded), with a warning that
+  names the function, as does a function this does not make a loop (functions that call each other which do not
+  come to one calling only itself in 8 rounds of inlining). `TSLANG_GPU_STACK=0` keeps them everywhere, for
+  comparing (when the program is compiled: the JIT's cache of a program does not see it).
 - `tslang/test/gpu/gpu_recursion_deep.ts` checks a sum 300 calls deep, Fibonacci, two functions that call each
   other, a function that keeps eight numbers, one that writes an array as it goes, and one with its call in a loop,
   each thread at a depth of its own, against the CPU; `tslang/test/gpu/faults/stack_full.ts` goes too deep.

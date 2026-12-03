@@ -180,10 +180,11 @@ static_assert(reduceThreads / gpuBlockThreads <= reduceSums);
 #define FAULT_STACK 4
 #define STACK_STUB "__tslang_gpu_stack_full"
 // the bytes of such a stack, per GPU thread: its depth in calls is as many of the function's frames as fit
-// (STACK_DEPTH_MIN to STACK_DEPTH_MAX). A GPU keeps a thread's local memory for every thread it can run at once, so
-// the stack's bytes times those (on an RTX 5080, about 130000) are its memory
+// (STACK_DEPTH_MIN to STACK_DEPTH_MAX: a frame of more than 1 KB still has 16, past the 16 KB). A GPU keeps a
+// thread's local memory for every thread it can run at once, so the stack's bytes times those (on an RTX 5080,
+// about 130000) are its memory
 #define STACK_BYTES 16384
-#define STACK_DEPTH_MIN 64
+#define STACK_DEPTH_MIN 16
 #define STACK_DEPTH_MAX 100000
 // the zeroes a read past an array's end reads instead (recordKernelFaults): an element of at most this many bytes
 #define ZERO_SLOT_BYTES 64
@@ -3968,6 +3969,15 @@ llvm::Error unrollKernelRecursion(llvm::Module &device, const std::set<std::stri
                 {
                     return true;
                 }
+
+                // a gpuLocal array or a typed array's view, made a slot of the function later: each call's own
+                // only in a copy (stackKernelRecursion's frames are of the slots there are when it runs)
+                if (callee && callee->isDeclaration() &&
+                    (callee->getName().starts_with("__tslang_gpu_local|") ||
+                     callee->getName().starts_with("__tslang_gpu_view|")))
+                {
+                    return true;
+                }
             }
 
             // (a variable the CPU writes too: the host's functions are still here, so isKernelVariable cannot say)
@@ -4579,13 +4589,16 @@ llvm::Error stackKernelRecursion(llvm::Module &device, const std::set<std::strin
         }
     }
 
-    if (kernels.empty())
-    {
-        return llvm::Error::success();
-    }
-
     auto reached = reachedFrom(kernels);
     auto reachedByBarrier = reachedFrom(barrierKernels);
+    // a function left to the GPU's own calls: said, as those fail deep (CUDA's stack, about 40 calls) or give wrong
+    // values (Intel's, with threads at depths of their own)
+    auto keepsGpuCalls = [](llvm::Function *function, llvm::StringRef why) {
+        llvm::WithColor::warning(llvm::errs(), "tslang")
+            << "'" << function->getName() << "' calls itself and runs on the GPU with the GPU's own calls, as " << why
+            << ": those fail deep (CUDA's stack is about 40 calls) and Intel's give wrong values when the threads go "
+               "to depths of their own (docs/gpu.md, \"Functions that call themselves\")\n";
+    };
     std::map<llvm::Function *, std::set<llvm::Function *>> reachOf;
     auto reach = [&](llvm::Function *function) -> const std::set<llvm::Function *> & {
         auto found = reachOf.find(function);
@@ -4602,10 +4615,12 @@ llvm::Error stackKernelRecursion(llvm::Module &device, const std::set<std::strin
         return found->second;
     };
 
-    // the cycles, each once
+    // the cycles, each once (those the barrier kernels reach too, to say so)
     std::set<llvm::Function *> seen;
     std::vector<std::set<llvm::Function *>> cycles;
-    for (auto function : reached)
+    auto all = reached;
+    all.insert(reachedByBarrier.begin(), reachedByBarrier.end());
+    for (auto function : all)
     {
         if (seen.count(function) || !reach(function).count(function))
         {
@@ -4627,6 +4642,10 @@ llvm::Error stackKernelRecursion(llvm::Module &device, const std::set<std::strin
             }))
         {
             cycles.push_back(std::move(cycle));
+        }
+        else
+        {
+            keepsGpuCalls(function, "a kernel that waits at gpuBarrier calls it, or it is a kernel");
         }
     }
 
@@ -4685,6 +4704,8 @@ llvm::Error stackKernelRecursion(llvm::Module &device, const std::set<std::strin
             if (!onlyItself)
             {
                 copy->eraseFromParent();
+                keepsGpuCalls(member, "the functions that call each other with it do not come to one that calls "
+                                      "only itself");
                 continue;
             }
 
@@ -4696,6 +4717,8 @@ llvm::Error stackKernelRecursion(llvm::Module &device, const std::set<std::strin
             if (!stackRecursion(*copy))
             {
                 copy->eraseFromParent();
+                keepsGpuCalls(member, "its shape is not one made a loop (a slot of a size known only as it runs, "
+                                      "or a call of itself through a pointer)");
                 continue;
             }
 
