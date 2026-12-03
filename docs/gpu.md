@@ -198,6 +198,39 @@ across launches, and a `GpuArray` lives there for as long as the program keeps i
   multiply each step, takes 1.65 times as long.
 - `gpuLaunch`, `gpuReduce` and `gpuBatch` need the default memory model (`-mm=gc`).
 
+## A kernel written where it is launched: an arrow
+
+`gpuLaunch`, `gpuReduce`, `gpuMin` and `gpuMax` take an arrow function (or a function expression) as their kernel,
+and it uses the variables around it as any arrow does:
+
+```ts
+function saxpy(n: int, scale: number, a: number[], b: number[], c: number[]) {
+    gpuLaunch((i: int) => {
+        c[i] = a[i] * scale + b[i];
+    }, n);
+}
+
+const dot = gpuReduce((i: int) => a[i] * b[i], n);
+gpuLaunch((x: int, y: int) => { image[y * w + x] = shade(x, y); }, [w, h]);
+```
+
+- The compiler makes the arrow a `@kernel` function of its own, whose parameters after the arrow's are the
+  variables it uses of the function it is written in, and passes those to the launch. So a variable goes to the GPU
+  as an argument of the same type would: a number, an `int`, a `float` or a `boolean` as its value at the launch
+  (a loop's variable is the value of that pass), an array copied there and back (kept there inside `gpuBatch`), a
+  typed array as its elements, a `GpuArray` as itself, class objects with their fields.
+- The index is an `int` when it has no type (`(i) => ...`). An arrow may take arguments of its own after it, given
+  to the launch as for a named kernel (`gpuLaunch((i: int, b: number[]) => ..., n, b)`); those have a type.
+- The kernel cannot change a variable it uses, as the GPU does not share it: `total += a[i]` is an error (`gpuLaunch's
+  kernel writes 'total', a variable of the function it is written in`): return it from a `gpuReduce` arrow, or
+  write it to an array. Elements of an array it uses are written as usual (`c[i] = ...`).
+- It calls the program's functions, as any kernel does, but not one held by a variable of the function it is in
+  (`const twice = (x) => ...`), which the CPU's code is: that is an error. `this` is an error too: give the kernel
+  what it needs of the object.
+- The program's own variables (the module's) are read as any kernel reads them (above).
+- `tslang/test/gpu/gpu_arrows.ts` launches arrows that use each kind of variable, in a loop, on a grid, inside
+  `gpuBatch`, and through `gpuReduce`, `gpuMin` and `gpuMax`.
+
 ## Printing from a kernel
 
 `print` works in a kernel, and in the functions it calls, as on the CPU:
@@ -844,4 +877,4 @@ errors (`tslang/test/gpu`). Running ones, which need a GPU: `tslang/test/gpu/gpu
 `gpu_saxpy_table.ts`, `gpu_add_ints.ts`, `gpu_math.ts`, `gpu_copy_back.ts`, `gpu_batch.ts`, `gpu_float.ts`,
 `gpu_atomics.ts`, `gpu_reduce.ts`, `gpu_batch_temporaries.ts`, `gpu_math_library.ts`, `gpu_shared.ts`, `gpu_grid.ts`, `gpu_call.ts`, `gpu_min_max.ts`, `gpu_array.ts`, `gpu_array_collect.ts`, `gpu_async.ts`, `gpu_barrier_guard.ts`, `gpu_blocks.ts`, `gpu_typed_arrays.ts`, `gpu_warp.ts`, `gpu_scan.ts`, `gpu_structs.ts`, `gpu_batch_views.ts`,
 `gpu_clamped_half.ts`, `gpu_classes.ts`, `gpu_print.ts`, `gpu_virtual.ts`,
-`gpu_batch_objects.ts`, `gpu_links.ts`, `gpu_small.ts`, `gpu_fields.ts`, `gpu_object_fields.ts`, `gpu_extremes.ts`, `gpu_random.ts`, `gpu_seed.ts`, `gpu_variables.ts`, `gpu_scan_sort.ts`, `gpu_reduce_repeatable.ts`.
+`gpu_batch_objects.ts`, `gpu_links.ts`, `gpu_small.ts`, `gpu_fields.ts`, `gpu_object_fields.ts`, `gpu_extremes.ts`, `gpu_random.ts`, `gpu_seed.ts`, `gpu_variables.ts`, `gpu_scan_sort.ts`, `gpu_reduce_repeatable.ts`, `gpu_arrows.ts`.

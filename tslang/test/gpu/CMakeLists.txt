@@ -232,6 +232,43 @@ if (gpu_any_backend)
                          PASS_REGULAR_EXPRESSION "gpuSort\\(a\\) takes an array of numbers, floats or 32-bit integers"
                          FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed" TIMEOUT 120)
 
+    # arrow functions as kernels: their captures, a grid's, gpuReduce's and gpuMin's; Intel's SPIR-V valid; writes to a
+    # capture, local functions and untyped arguments refused
+    add_test(NAME test-gpu-compile-arrows
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/arrows.ts" -o -)
+    set_tests_properties(test-gpu-compile-arrows PROPERTIES
+                         PASS_REGULAR_EXPRESSION "c\"__gpu__gpu_arrow_[0-9_]+_2d\\\\00\".*c\"__gpu_reduce__gpu_arrow_[0-9_]+\\\\00\".*c\"__gpu_reduce_min__gpu_arrow_[0-9_]+\\\\00\""
+                         FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}|LLVM ERROR" TIMEOUT 120)
+    set(gpu_arrows_environment "")
+    if (TSLANG_GPU_LLD AND gpu_lld_result EQUAL 0)
+        list(APPEND gpu_arrows_environment "TSLANG_LLD=${TSLANG_GPU_LLD}")
+    endif()
+    if (TSLANG_SPIRV_VAL)
+        list(APPEND gpu_arrows_environment "TSLANG_GPU_DUMP=${CMAKE_CURRENT_BINARY_DIR}/arrows")
+        set_tests_properties(test-gpu-compile-arrows PROPERTIES FIXTURES_SETUP gpu-intel-arrows)
+        add_test(NAME test-gpu-spirv-val-arrows
+                 COMMAND "${TSLANG_SPIRV_VAL}" --target-env opencl2.2 "${CMAKE_CURRENT_BINARY_DIR}/arrows.intel")
+        set_tests_properties(test-gpu-spirv-val-arrows PROPERTIES FIXTURES_REQUIRED gpu-intel-arrows TIMEOUT 60)
+    endif()
+    if (gpu_arrows_environment)
+        set_tests_properties(test-gpu-compile-arrows PROPERTIES ENVIRONMENT "${gpu_arrows_environment}")
+    endif()
+    add_test(NAME test-gpu-error-arrows-write
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/arrows_write.ts" -o -)
+    set_tests_properties(test-gpu-error-arrows-write PROPERTIES
+                         PASS_REGULAR_EXPRESSION "gpuLaunch's kernel writes 'total', a variable of the function it is written in"
+                         FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed" TIMEOUT 120)
+    add_test(NAME test-gpu-error-arrows-function
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/arrows_function.ts" -o -)
+    set_tests_properties(test-gpu-error-arrows-function PROPERTIES
+                         PASS_REGULAR_EXPRESSION "gpuLaunch's kernel calls 'twice', a function of the function it is written in"
+                         FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed" TIMEOUT 120)
+    add_test(NAME test-gpu-error-arrows-untyped
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/arrows_untyped.ts" -o -)
+    set_tests_properties(test-gpu-error-arrows-untyped PROPERTIES
+                         PASS_REGULAR_EXPRESSION "gpuLaunch's kernel takes 'b' with no type"
+                         FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed" TIMEOUT 120)
+
     add_test(NAME test-gpu-error-math-random-recursive
              COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/math_random_recursive.ts" -o -)
     set_tests_properties(test-gpu-error-math-random-recursive PROPERTIES

@@ -2405,6 +2405,277 @@ namespace mlirgen
             genContext);
     }
 
+    // `gpuLaunch((i: int) => { c[i] = a[i] * scale + b[i]; }, n)`, and gpuReduce's, gpuMin's and gpuMax's, and a grid's
+    // `(x: int, y: int) => ...`: the arrow is made a @kernel function of its own, `.gpu_arrow_<where>`, whose
+    // parameters after the arrow's own are the variables it uses of the function it is written in (its captures),
+    // each with the variable's type (through a type alias of the kernel's GenContext, so that any type can be
+    // written). The call is then `gpuLaunch(.gpu_arrow_<where>, n, ...args, ...captures)`: a number goes to the GPU
+    // as its value at the launch, an array is copied there and back as one given to gpuLaunch is (a typed array or a
+    // GpuArray as such). A write to a captured variable is an error, as the GPU does not share it; the program's
+    // own (module) variables are read as a kernel reads them.
+    ValueOrLogicalResult MLIRGenImpl::mlirGenGpuArrowLaunch(mlir::Location location, CallExpression callExpression,
+                                                            const GenContext &genContext)
+    {
+        auto builtin = MLIRHelper::getName(callExpression->expression.as<Identifier>());
+        auto arrow = callExpression->arguments[0].as<FunctionLikeDeclarationBase>();
+        if (arrow->asteriskToken)
+        {
+            emitError(location) << builtin << "'s kernel is not a generator";
+            return mlir::failure();
+        }
+
+        if (callExpression->arguments.size() < 2)
+        {
+            emitError(location) << builtin << "(kernel, n, ...args) needs a kernel and a count";
+            return mlir::failure();
+        }
+
+        // the arrow's indices: i, or a grid's x, y (and z)
+        size_t indexCount = 1;
+        if (builtin == "gpuLaunch" && callExpression->arguments[1] == SyntaxKind::ArrayLiteralExpression)
+        {
+            indexCount = callExpression->arguments[1].as<ArrayLiteralExpression>()->elements.size();
+        }
+
+        // the names the arrow declares (its parameters, its variables, its functions'), which are not captures
+        std::set<std::string> declared;
+        std::function<void(Node)> declaredIn = [&](Node node) {
+            if (!node)
+                return;
+            if (node == SyntaxKind::Parameter || node == SyntaxKind::VariableDeclaration ||
+                node == SyntaxKind::FunctionDeclaration || node == SyntaxKind::BindingElement)
+            {
+                auto name = node == SyntaxKind::Parameter ? node.as<ParameterDeclaration>()->name.as<Node>()
+                            : node == SyntaxKind::VariableDeclaration ? node.as<VariableDeclaration>()->name.as<Node>()
+                            : node == SyntaxKind::BindingElement ? node.as<BindingElement>()->name.as<Node>()
+                                                                 : node.as<FunctionDeclaration>()->name.as<Node>();
+                if (name == SyntaxKind::Identifier)
+                    declared.insert(MLIRHelper::getName(name.as<Identifier>()));
+            }
+
+            ts::FuncT<> visitNode = [&](Node child) -> Node {
+                declaredIn(child);
+                return undefined;
+            };
+            ts::ArrayFuncT<> visitArray = [&](NodeArray<Node> children) -> Node {
+                for (auto child : children)
+                    declaredIn(child);
+                return undefined;
+            };
+            ts::forEachChild(node, visitNode, visitArray);
+        };
+        declaredIn(arrow);
+
+        // the variables of the function it is in that it uses, in the order it first does; those it writes
+        std::vector<std::string> captures;
+        std::set<std::string> written;
+        auto usesThis = false;
+        auto isCapture = [&](Node node) -> std::string {
+            if (node != SyntaxKind::Identifier)
+                return {};
+            auto name = MLIRHelper::getName(node.as<Identifier>());
+            if (declared.count(name) || !symbolTable.lookup(name).first)
+                return {};
+            return name;
+        };
+
+        std::function<void(Node)> usedIn = [&](Node node) {
+            if (!node)
+                return;
+            if (node == SyntaxKind::ThisKeyword)
+                usesThis = true;
+            if (auto name = isCapture(node); !name.empty())
+            {
+                if (!llvm::is_contained(captures, name))
+                    captures.push_back(name);
+                return;
+            }
+
+            // `a.length`: the name after the dot is no variable; `{ x: v }` neither is x
+            if (node == SyntaxKind::PropertyAccessExpression)
+            {
+                usedIn(node.as<PropertyAccessExpression>()->expression);
+                return;
+            }
+
+            if (node == SyntaxKind::PropertyAssignment)
+            {
+                auto assignment = node.as<PropertyAssignment>();
+                if (assignment->name == SyntaxKind::ComputedPropertyName)
+                    usedIn(assignment->name);
+                usedIn(assignment->initializer);
+                return;
+            }
+
+            if (node == SyntaxKind::BinaryExpression)
+            {
+                auto binary = node.as<BinaryExpression>();
+                if (ts::isAssignmentOperator(binary->operatorToken))
+                    if (auto name = isCapture(binary->left); !name.empty())
+                        written.insert(name);
+            }
+
+            if (node == SyntaxKind::PrefixUnaryExpression || node == SyntaxKind::PostfixUnaryExpression)
+            {
+                auto op = node == SyntaxKind::PrefixUnaryExpression ? node.as<PrefixUnaryExpression>()->_operator
+                                                                    : node.as<PostfixUnaryExpression>()->_operator;
+                auto operand = node == SyntaxKind::PrefixUnaryExpression
+                                   ? node.as<PrefixUnaryExpression>()->operand.as<Node>()
+                                   : node.as<PostfixUnaryExpression>()->operand.as<Node>();
+                if (op == SyntaxKind::PlusPlusToken || op == SyntaxKind::MinusMinusToken)
+                    if (auto name = isCapture(operand); !name.empty())
+                        written.insert(name);
+            }
+
+            ts::FuncT<> visitNode = [&](Node child) -> Node {
+                usedIn(child);
+                return undefined;
+            };
+            ts::ArrayFuncT<> visitArray = [&](NodeArray<Node> children) -> Node {
+                for (auto child : children)
+                    usedIn(child);
+                return undefined;
+            };
+            ts::forEachChild(node, visitNode, visitArray);
+        };
+        usedIn(arrow->body);
+
+        if (usesThis)
+        {
+            emitError(location) << builtin << "'s kernel uses 'this', which the GPU does not have: give the kernel what "
+                                              "it needs of the object";
+            return mlir::failure();
+        }
+
+        if (!written.empty())
+        {
+            emitError(location) << builtin << "'s kernel writes '" << *written.begin()
+                                << "', a variable of the function it is written in, which the GPU does not share: "
+                                   "return it (gpuReduce), or write it to an array";
+            return mlir::failure();
+        }
+
+        NodeFactory nf(NodeFactoryFlags::None);
+        auto kernelName = ".gpu_arrow_" + std::to_string(arrow->pos) + "_" + std::to_string(arrow->_end);
+        GenContext kernelGenContext{};
+        NodeArray<ParameterDeclaration> parameters;
+        // a captured boolean goes to the GPU as an int (a kernel's parameters are numbers), the kernel's first
+        // statements making it a boolean again: `const b = .gpu_bool_b != 0`
+        NodeArray<Statement> prologue;
+        for (auto [index, parameter] : llvm::enumerate(arrow->parameters))
+        {
+            if (parameter->type)
+            {
+                parameters.push_back(parameter);
+                continue;
+            }
+
+            // the index's an int; another's type is written
+            if (index >= indexCount)
+            {
+                emitError(location) << builtin << "'s kernel takes '" << MLIRHelper::getName(parameter->name)
+                                    << "' with no type: write it (a: number[])";
+                return mlir::failure();
+            }
+
+            parameters.push_back(nf.createParameterDeclaration(undefined, undefined, parameter->name, undefined,
+                                                               nf.createTypeReferenceNode(nf.createIdentifier(S("int")))));
+        }
+
+        for (auto &name : captures)
+        {
+            auto variable = symbolTable.lookup(name);
+            auto type = mth.wideStorageType(variable.second ? variable.second->getType() : variable.first.getType());
+            if (auto refType = dyn_cast<mlir_ts::RefType>(type))
+                type = refType.getElementType();
+            if (auto optionalType = dyn_cast<mlir_ts::OptionalType>(type);
+                optionalType && isa<mlir_ts::GpuArrayType>(optionalType.getElementType()))
+                type = optionalType.getElementType();
+
+            if (isa<mlir_ts::FunctionType>(type) || isa<mlir_ts::HybridFunctionType>(type) ||
+                isa<mlir_ts::BoundFunctionType>(type))
+            {
+                emitError(location) << builtin << "'s kernel calls '" << name
+                                    << "', a function of the function it is written in: make it a function of the "
+                                       "program's (the GPU runs those)";
+                return mlir::failure();
+            }
+
+            // a kernel has a T[] where a typed array or a GpuArray<T> is given
+            if (auto element = typedArrayElementType(type))
+                type = mlir_ts::ArrayType::get(element.isF64() ? mlir::Type(getNumberType()) : element);
+            else if (auto gpuArrayType = dyn_cast<mlir_ts::GpuArrayType>(type))
+                type = mlir_ts::ArrayType::get(gpuArrayType.getElementType());
+
+            if (isa<mlir_ts::BooleanType>(type))
+            {
+                auto intName = ".gpu_bool_" + name;
+                parameters.push_back(nf.createParameterDeclaration(
+                    undefined, undefined, nf.createIdentifier(stows(intName)), undefined,
+                    nf.createTypeReferenceNode(nf.createIdentifier(S("int")))));
+                NodeArray<VariableDeclaration> declarations;
+                declarations.push_back(nf.createVariableDeclaration(
+                    nf.createIdentifier(stows(name)), undefined, undefined,
+                    nf.createBinaryExpression(nf.createIdentifier(stows(intName)),
+                                              nf.createToken(SyntaxKind::ExclamationEqualsToken),
+                                              nf.createNumericLiteral(S("0")))));
+                prologue.push_back(nf.createVariableStatement(
+                    undefined, nf.createVariableDeclarationList(declarations, NodeFlags::Const)));
+                continue;
+            }
+
+            auto alias = kernelName + "." + name;
+            kernelGenContext.typeAliasMap.insert({alias, type});
+            parameters.push_back(nf.createParameterDeclaration(
+                undefined, undefined, nf.createIdentifier(stows(name)), undefined,
+                nf.createTypeReferenceNode(nf.createIdentifier(stows(alias)))));
+        }
+
+        NodeArray<Statement> statements(prologue);
+        if (arrow->body == SyntaxKind::Block)
+        {
+            for (auto statement : arrow->body.as<ts::Block>()->statements)
+                statements.push_back(statement);
+        }
+        else
+        {
+            statements.push_back(nf.createReturnStatement(arrow->body.as<Expression>()));
+        }
+
+        auto body = nf.createBlock(statements, true);
+
+        NodeArray<ModifierLike> modifiers;
+        modifiers.push_back(nf.createDecorator(nf.createIdentifier(S("kernel"))));
+        auto kernelDeclaration = nf.createFunctionDeclaration(modifiers, undefined, nf.createIdentifier(stows(kernelName)),
+                                                              undefined, parameters, arrow->type, body);
+        kernelDeclaration->pos = arrow->pos;
+        kernelDeclaration->_end = arrow->_end;
+
+        // made in each of the module's passes, as a source helper is
+        if (!theModule.lookupSymbol<mlir_ts::FuncOp>(kernelName))
+        {
+            MLIRNamespaceGuard nsGuard(currentNamespace);
+            currentNamespace = rootNamespace;
+            mlir::OpBuilder::InsertionGuard guard(builder);
+            if (mlir::failed(mlirGen(kernelDeclaration, kernelGenContext)))
+            {
+                return mlir::failure();
+            }
+        }
+
+        NodeArray<Expression> arguments;
+        arguments.push_back(nf.createIdentifier(stows(kernelName)));
+        for (auto argument : llvm::drop_begin(callExpression->arguments))
+            arguments.push_back(argument);
+        for (auto &name : captures)
+            arguments.push_back(nf.createIdentifier(stows(name)));
+
+        auto launch = nf.createCallExpression(callExpression->expression, undefined, arguments);
+        launch->pos = callExpression->pos;
+        launch->_end = callExpression->_end;
+        return mlirGen(launch.as<CallExpression>(), genContext);
+    }
+
     // `gpuLaunch(kernel, n, ...args)` (GPU prototype): runs `kernel(i, ...args)` for i in [0, n) on the GPU. The
     // kernel is a `@kernel` function whose first parameter is the thread's index. The call here is to a
     // declared stub, `__tslang_gpu_launch|<kernel>|<kinds>(kernel, n, args...)`, which tslang/gpu.cpp (at the LLVM level) turns into
