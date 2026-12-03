@@ -972,8 +972,9 @@ Arithmetic on `number`s brings 64-bit floats back: `Math.sqrt(v) + 1` is a `numb
 The NVIDIA path runs on an RTX 5080, as executables and under the JIT, on Windows and on Linux (Ubuntu under WSL2,
 whose CUDA driver is the Windows one's: the running tests below pass there too). The Intel path runs on a Core Ultra
 9 285K's integrated GPU (Intel Graphics, Level Zero on Windows): the running tests below and `tslang/test/gpu/faults` pass there,
-as executables and under the JIT. The AMD one is checked as far as its compiled code goes (the code object's kernel
-table): it has not been run on an AMD GPU yet. The test suite compiles a kernel for every GPU there is a backend for, and checks the
+as executables and under the JIT. The AMD path runs on a Radeon RX 7900 XTX (gfx1100, HIP on Windows, with the
+Adrenalin driver's runtime alone and with the HIP SDK 7.2 too): the running tests below and `tslang/test/gpu/faults`
+pass there as executables, built for `gfx1100` and for `gfx11-generic` alike; the JIT has not been run there yet. The test suite compiles a kernel for every GPU there is a backend for, and checks the
 errors (`tslang/test/gpu`). Running ones, which need a GPU: `tslang/test/gpu/gpu_add_arrays.ts`,
 `gpu_saxpy_table.ts`, `gpu_add_ints.ts`, `gpu_math.ts`, `gpu_copy_back.ts`, `gpu_batch.ts`, `gpu_float.ts`,
 `gpu_atomics.ts`, `gpu_reduce.ts`, `gpu_batch_temporaries.ts`, `gpu_math_library.ts`, `gpu_shared.ts`, `gpu_grid.ts`, `gpu_call.ts`, `gpu_min_max.ts`, `gpu_array.ts`, `gpu_array_collect.ts`, `gpu_async.ts`, `gpu_barrier_guard.ts`, `gpu_blocks.ts`, `gpu_typed_arrays.ts`, `gpu_warp.ts`, `gpu_scan.ts`, `gpu_structs.ts`, `gpu_batch_views.ts`,
