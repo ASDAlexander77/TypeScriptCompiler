@@ -2042,6 +2042,202 @@ namespace mlirgen
         return mlir::success();
     }
 
+    // A write of a name in a loop (unnarrowWrittenInLoop): the expression whose type is what the name holds after it -
+    // the value of `x = e`, the whole of `x += e` - or none: `x++` keeps a number's type, a destructuring gives one not
+    // looked for.
+    struct LoopWrite
+    {
+        Expression value;
+        bool keepsType = false;
+    };
+
+    // The names `node` writes: `x = e`, `x += e`, `x++`, `[x, y] = ...`, `({ x } = ...)` - in a nested loop or function
+    // too. A name in a destructuring target is taken whatever it is there (`{ k: x }` gives `k` as well): taking one too
+    // many only reads that variable again.
+    static void collectLoopWrites(Node node, llvm::StringMap<llvm::SmallVector<LoopWrite>> &writes)
+    {
+        if (!node)
+        {
+            return;
+        }
+
+        auto stripped = [](Node target) {
+            while (target == SyntaxKind::ParenthesizedExpression)
+            {
+                target = target.as<ParenthesizedExpression>()->expression;
+            }
+
+            return target;
+        };
+
+        auto addTarget = [&](Node target, LoopWrite write) {
+            target = stripped(target);
+            if (target == SyntaxKind::Identifier)
+            {
+                writes[MLIRHelper::getName(target.as<Identifier>())].push_back(write);
+            }
+            else if (target == SyntaxKind::ArrayLiteralExpression || target == SyntaxKind::ObjectLiteralExpression)
+            {
+                FilterVisitorAST<Node> identifiers(SyntaxKind::Identifier, [&](auto identifier) {
+                    writes[MLIRHelper::getName(identifier.template as<Identifier>())].push_back(LoopWrite());
+                });
+                identifiers.visit(target);
+            }
+        };
+
+        FilterVisitorAST<Node> binaryVisitor(SyntaxKind::BinaryExpression, [&](auto binary) {
+            auto binExpr = binary.template as<BinaryExpression>();
+            auto op = (SyntaxKind)binExpr->operatorToken;
+            if (isAssignmentOperator(op))
+            {
+                auto value = op == SyntaxKind::EqualsToken ? binExpr->right : Expression(binExpr);
+                addTarget(binExpr->left, stripped(binExpr->left) == SyntaxKind::Identifier ? LoopWrite{value} : LoopWrite());
+            }
+        });
+        binaryVisitor.visit(node);
+
+        FilterVisitorAST<Node> prefixVisitor(SyntaxKind::PrefixUnaryExpression, [&](auto unary) {
+            auto unaryExpr = unary.template as<PrefixUnaryExpression>();
+            if (unaryExpr->_operator == SyntaxKind::PlusPlusToken || unaryExpr->_operator == SyntaxKind::MinusMinusToken)
+            {
+                addTarget(unaryExpr->operand, LoopWrite{Expression(), true});
+            }
+        });
+        prefixVisitor.visit(node);
+
+        FilterVisitorAST<Node> postfixVisitor(SyntaxKind::PostfixUnaryExpression, [&](auto unary) {
+            auto unaryExpr = unary.template as<PostfixUnaryExpression>();
+            if (unaryExpr->_operator == SyntaxKind::PlusPlusToken || unaryExpr->_operator == SyntaxKind::MinusMinusToken)
+            {
+                addTarget(unaryExpr->operand, LoopWrite{Expression(), true});
+            }
+        });
+        postfixVisitor.visit(node);
+    }
+
+    // A loop that writes a variable a test before it narrowed (addSafeCastStatement: `if (p !== null)`, the body of a
+    // `while (p !== null)` around it, ...): the narrowed name was the value the test read, once, before the loop, and
+    // the loop's next turns - its condition too - read that value again, not what the turn before left in the variable
+    // (`p = p.next` never moved on, TSLANG 235). In the loop and after it the name is the variable, read at each use.
+    // Its type is what it is narrowed to here and what the loop writes, as tsc takes it at the loop's head: `x = x + 1`
+    // keeps a `number` one, `p = p.next` makes `L` an `L | null`. A write whose type can't be told (a value made of
+    // the loop's own locals, a destructuring) leaves it the type it is declared with. Not in a generator, whose
+    // narrowed local is a view read at each use already.
+    void MLIRGenImpl::unnarrowWrittenInLoop(mlir::Location location, std::initializer_list<Node> loopParts,
+                                            const GenContext &genContext)
+    {
+        if (genContext.allocateVarsInContextThis)
+        {
+            return;
+        }
+
+        llvm::StringMap<llvm::SmallVector<LoopWrite>> writes;
+        for (auto part : loopParts)
+        {
+            collectLoopWrites(part, writes);
+        }
+
+        for (auto &entry : writes)
+        {
+            auto name = entry.getKey();
+            if (!symbolTable.count(name))
+            {
+                continue;
+            }
+
+            auto current = symbolTable.lookup(name).first;
+            auto safeCastOp = current ? current.getDefiningOp<mlir_ts::SafeCastOp>() : mlir_ts::SafeCastOp();
+            if (!safeCastOp)
+            {
+                continue;
+            }
+
+            // (under each narrowing: one inside another's, an optional's value)
+            auto loadOp = narrowedVariableLoad(current);
+            if (!loadOp)
+            {
+                continue;
+            }
+
+            auto declaredType = loadOp.getType();
+            auto narrowedType = safeCastOp.getType();
+
+            // the members it may have at the loop's head: those it is narrowed to and those the loop writes, each a
+            // member of the union it is declared with
+            auto declaredUnion = dyn_cast<mlir_ts::UnionType>(declaredType);
+            llvm::SmallVector<mlir::Type> members;
+            auto known = !!declaredUnion;
+            auto add = [&](mlir::Type type) {
+                auto typeUnion = dyn_cast<mlir_ts::UnionType>(type);
+                auto typeMembers = typeUnion ? typeUnion.getTypes() : llvm::ArrayRef<mlir::Type>(type);
+                for (auto member : typeMembers)
+                {
+                    if (!llvm::is_contained(declaredUnion.getTypes(), member))
+                    {
+                        known = false;
+                        return;
+                    }
+
+                    if (!llvm::is_contained(members, member))
+                    {
+                        members.push_back(member);
+                    }
+                }
+            };
+
+            if (known)
+            {
+                add(narrowedType);
+            }
+
+            for (auto &write : entry.getValue())
+            {
+                if (!known)
+                {
+                    break;
+                }
+
+                if (write.keepsType)
+                {
+                    continue;
+                }
+
+                mlir::Type writtenType;
+                if (write.value)
+                {
+                    // (a value the loop's own locals make is not resolved here: no error of it)
+                    mlir::ScopedDiagnosticHandler diagHandler(builder.getContext(), [&](mlir::Diagnostic &) {});
+                    writtenType = evaluate(write.value, genContext);
+                }
+
+                if (!writtenType)
+                {
+                    known = false;
+                    break;
+                }
+
+                add(mth.wideStorageType(writtenType));
+            }
+
+            mlir::Type loopType = declaredType;
+            if (known && members.size() < declaredUnion.getTypes().size())
+            {
+                loopType = members.size() == 1 ? members.front() : getUnionType(members);
+            }
+
+            // (declared into the symbol table as it is: declare() would give the variable's op the loop's debug scope)
+            auto ownName = StringRef(name).copy(stringAllocator);
+            auto view = std::make_shared<VariableDeclarationDOM>(ownName, loopType, location);
+            view->setReadWriteAccess();
+            if (loopType != declaredType)
+            {
+                view->setNarrowedType(loopType);
+            }
+
+            symbolTable.insert(ownName, {loadOp.getReference(), view});
+        }
+    }
+
     // A branch written without braces (`else for (const c of gen()) ...`) is a scope all the same:
     // what it registers to give back at the end of its block - an owned local such as a
     // generator's iterator, a `using` - belongs to the branch, whose region it is defined in, not
@@ -2084,6 +2280,9 @@ namespace mlirgen
 
     mlir::LogicalResult MLIRGenImpl::mlirGen(DoStatement doStatementAST, const GenContext &genContext)
     {
+        // (before the loop's scope: the name is the variable after the loop too)
+        unnarrowWrittenInLoop(loc(doStatementAST), {doStatementAST->statement, doStatementAST->expression}, genContext);
+
         SymbolTableScopeT varScope(symbolTable);
 
         auto location = loc(doStatementAST);
@@ -2133,6 +2332,9 @@ namespace mlirgen
 
     mlir::LogicalResult MLIRGenImpl::mlirGen(WhileStatement whileStatementAST, const GenContext &genContext)
     {
+        // (before the loop's scope: the name is the variable after the loop too)
+        unnarrowWrittenInLoop(loc(whileStatementAST), {whileStatementAST->expression, whileStatementAST->statement}, genContext);
+
         SymbolTableScopeT varScope(symbolTable);
 
         auto location = loc(whileStatementAST);
@@ -2319,6 +2521,13 @@ namespace mlirgen
 
     mlir::LogicalResult MLIRGenImpl::mlirGen(ForStatement forStatementAST, const GenContext &genContext)
     {
+        // (before the loop's scope: the name is the variable after the loop too; again after the initializer below,
+        // which may narrow it again - `for (p = head; ...)`)
+        unnarrowWrittenInLoop(loc(forStatementAST),
+                              {forStatementAST->initializer, forStatementAST->condition, forStatementAST->incrementor,
+                               forStatementAST->statement},
+                              genContext);
+
         SymbolTableScopeT varScope(symbolTable);
 
         auto location = loc(forStatementAST);
@@ -2348,6 +2557,9 @@ namespace mlirgen
                 return result;
             }
         }
+
+        unnarrowWrittenInLoop(location, {forStatementAST->condition, forStatementAST->incrementor, forStatementAST->statement},
+                              genContext);
 
         SmallVector<mlir::Type, 0> types;
         SmallVector<mlir::Value, 0> operands;

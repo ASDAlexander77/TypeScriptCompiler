@@ -7849,6 +7849,7 @@ class MLIRGenImpl
     llvm::SmallVector<std::pair<std::string, Expression>> assignedOnceInBranch(Statement branch);
     void mergedAfterIf(mlir::Location location, StringRef name, mlir::Type thenType, const ElseSafeCases &elseSafeCases,
                        const GenContext &genContext);
+    void unnarrowWrittenInLoop(mlir::Location location, std::initializer_list<Node> loopParts, const GenContext &genContext);
     mlir::LogicalResult mlirGenBranchStatement(Statement statement, const GenContext &genContext);
 
     mlir::LogicalResult mlirGen(DoStatement doStatementAST, const GenContext &genContext);
@@ -10515,6 +10516,18 @@ class MLIRGenImpl
             leftExpressionValueBeforeCast = loaded;
         }
 
+        // a name narrowed by a test inside another's (`x !== null`, then `typeof x === "number"`), or an optional's value
+        // narrowed (`x?: number | string`): the variable is read under the narrowings (narrowedVariableLoad)
+        if (auto safeCastOp = leftExpressionValueBeforeCast.getDefiningOp<mlir_ts::SafeCastOp>();
+            safeCastOp && !safeCastOp->hasAttr(DECLARED_FIELD_VIEW_ATTR_NAME) &&
+            !safeCastOp.getValue().getDefiningOp<mlir_ts::LoadOp>())
+        {
+            if (auto loadOp = narrowedVariableLoad(leftExpressionValueBeforeCast))
+            {
+                leftExpressionValueBeforeCast = loadOp;
+            }
+        }
+
         // TODO: logic to support safe cast
         if (auto safeCastOp = leftExpressionValueBeforeCast.getDefiningOp<mlir_ts::SafeCastOp>())
         {
@@ -10967,7 +10980,8 @@ class MLIRGenImpl
             safeCastOp && !safeCastOp->hasAttr(DECLARED_FIELD_VIEW_ATTR_NAME) &&
             !safeCastOp->hasAttr(WEAK_FIELD_VIEW_ATTR_NAME))
         {
-            receiverType = safeCastOp.getValue().getType();
+            auto loadOp = narrowedVariableLoad(leftExpressionValue);
+            receiverType = loadOp ? loadOp.getType() : safeCastOp.getValue().getType();
         }
 
         rightExprGenContext.receiverType = receiverType;
@@ -10992,16 +11006,51 @@ class MLIRGenImpl
     // (typeof x === "number") { x = "s" + x; print(x); }` printed the number). It is narrowed again, to the type of
     // what it was given when that is one of its declared union's members, else to its declared type - read again
     // from its place. In the scope of the assignment.
+    // The read of the variable a narrowed name is (addSafeCastStatement): under each narrowing - one inside another's
+    // (`x !== null`, then `typeof x === "number"`) - and under the value taken out of an optional (`x?: number |
+    // string`). None for a field's view, or a value that is not a variable's.
+    mlir_ts::LoadOp narrowedVariableLoad(mlir::Value value)
+    {
+        while (value)
+        {
+            if (auto loadOp = value.getDefiningOp<mlir_ts::LoadOp>())
+            {
+                return loadOp;
+            }
+
+            if (auto safeCastOp = value.getDefiningOp<mlir_ts::SafeCastOp>())
+            {
+                if (safeCastOp->hasAttr(DECLARED_FIELD_VIEW_ATTR_NAME) || safeCastOp->hasAttr(WEAK_FIELD_VIEW_ATTR_NAME))
+                {
+                    return mlir_ts::LoadOp();
+                }
+
+                value = safeCastOp.getValue();
+                continue;
+            }
+
+            if (auto valueOp = value.getDefiningOp<mlir_ts::ValueOp>())
+            {
+                value = valueOp.getIn();
+                continue;
+            }
+
+            break;
+        }
+
+        return mlir_ts::LoadOp();
+    }
+
     void renarrowAfterAssignment(mlir::Location location, StringRef name, mlir::Value narrowedValue, mlir::Type assignedType,
                                  const GenContext &genContext)
     {
         auto safeCastOp = narrowedValue.getDefiningOp<mlir_ts::SafeCastOp>();
-        if (!safeCastOp || safeCastOp->hasAttr(DECLARED_FIELD_VIEW_ATTR_NAME) || safeCastOp->hasAttr(WEAK_FIELD_VIEW_ATTR_NAME))
+        if (!safeCastOp)
         {
             return;
         }
 
-        auto loadOp = safeCastOp.getValue().getDefiningOp<mlir_ts::LoadOp>();
+        auto loadOp = narrowedVariableLoad(narrowedValue);
         if (!loadOp)
         {
             return;
@@ -11017,6 +11066,13 @@ class MLIRGenImpl
             narrowedType = givenType;
         }
         else if (auto optType = dyn_cast<mlir_ts::OptionalType>(declaredType); optType && optType.getElementType() == givenType)
+        {
+            narrowedType = givenType;
+        }
+        // `x?: number | string` given a string: a string (addSafeCastStatement takes the union out of the optional)
+        else if (auto optType = dyn_cast<mlir_ts::OptionalType>(declaredType);
+                 optType && isa<mlir_ts::UnionType>(optType.getElementType()) &&
+                 llvm::is_contained(mlir::cast<mlir_ts::UnionType>(optType.getElementType()).getTypes(), givenType))
         {
             narrowedType = givenType;
         }
