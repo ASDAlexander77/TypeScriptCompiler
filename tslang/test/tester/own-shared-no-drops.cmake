@@ -65,11 +65,16 @@ endforeach()
 compile("${WORK_DIR}/own" "import_own_no_drops against the own library" ok
     "${TSLANG}" --emit=obj -mm=own --no-default-lib "${SOURCE_DIR}/import_own_no_drops.ts" -o import.obj)
 
-compile("${WORK_DIR}/own" "import_own_err_imported_drops against the own library" "${borrow_ended}"
-    "${TSLANG}" --emit=obj -mm=own --no-default-lib "${SOURCE_DIR}/import_own_err_imported_drops.ts" -o import.obj)
+# (a borrow given to an imported call the library does not list takes a count of its own across it: USER RULING
+# 12-04, TSLANG 240 - where the list says the call drops nothing, it takes none)
+compile("${WORK_DIR}/own" "import_own_no_drops against the own library, uncounted" uncounted
+    "${TSLANG}" --emit=mlir-affine -mm=own --no-default-lib "${SOURCE_DIR}/import_own_no_drops.ts")
 
-compile("${WORK_DIR}/rc" "import_own_no_drops against the rc library" "${borrow_ended}"
-    "${TSLANG}" --emit=obj -mm=own --no-default-lib "${SOURCE_DIR}/import_own_no_drops.ts" -o import.obj)
+compile("${WORK_DIR}/own" "import_own_err_imported_drops against the own library" counted
+    "${TSLANG}" --emit=mlir-affine -mm=own --no-default-lib "${SOURCE_DIR}/import_own_err_imported_drops.ts")
+
+compile("${WORK_DIR}/rc" "import_own_no_drops against the rc library" counted
+    "${TSLANG}" --emit=mlir-affine -mm=own --no-default-lib "${SOURCE_DIR}/import_own_no_drops.ts")
 
 # `new H()` of an own library's class is a fresh object this module owns; of an rc library's, whose
 # blocks carry a count their module holds, it is not, and a borrow under it ends at any unknown call: the local

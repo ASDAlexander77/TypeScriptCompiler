@@ -1,4 +1,6 @@
-// -mm=own rejects: `sortIt` gives its comparison on to `selectionSort` (spec 43), so the function
+// TSLANG 240: once refused; the value given to the call that may free it, whatever form the argument has, now takes
+// a reference of its own across the call (USER RULINGS 11-27 and 12-04), and the output matches -mm=rc.
+// -mm=own used to reject: `sortIt` gives its comparison on to `selectionSort` (spec 43), so the function
 // passed to `sortIt` is the one `selectionSort` calls - and it replaces a global array, releasing
 // what it held. `selectionSort` calls it with two elements of an array that may be that global, and
 // reads them again after the call.

@@ -1,4 +1,6 @@
-// -mm=own rejects: the plan's closed-interface program (own_interface_facts) with one implementation
+// TSLANG 240: once refused; the value given to the call that may free it, whatever form the argument has, now takes
+// a reference of its own across the call (USER RULINGS 11-27 and 12-04), and the output matches -mm=rc.
+// -mm=own used to reject: the plan's closed-interface program (own_interface_facts) with one implementation
 // exported. Another module may extend `B` or implement `Th` and hand this module the value, so a call
 // through `Th` may reach a function this module never sees: it gets no facts, may destroy anything,
 // and the borrow of `sc.ts` it is made through ends at it.

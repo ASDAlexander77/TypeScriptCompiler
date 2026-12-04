@@ -2556,6 +2556,13 @@ namespace own_inference
                     borrows = !(storeOp && storeOp.getValue() == used) && !mlir::isa<mlir_ts::VariableOp>(user);
                 }
 
+                // rc's release of a call's result that borrows an argument: not run under own - the result is lent,
+                // and the counted read's release is erased (checkPlaceReads' counted reads)
+                if (mlir::isa<mlir_ts::ReleaseOp>(user) && used == value && isCall(read) && borrowingCall(value) == read)
+                {
+                    return;
+                }
+
                 if (!borrows)
                 {
                     usable = false;
@@ -2749,6 +2756,17 @@ namespace own_inference
 
         mlir::OpBuilder builder(read->getContext());
         builder.setInsertionPointAfter(read);
+
+        // a call's result lent by an argument, no name holding it (`k.add(k.first())`, TSLANG 240): rc's release of
+        // the temporary, where its statement ends, gives back the count taken here - as rc's callee's count would be
+        if (!copied && isCall(read) && borrowingCall(value) == read && rootOf(value) == value &&
+            llvm::any_of(value.getUsers(), [](mlir::Operation *user) { return mlir::isa<mlir_ts::ReleaseOp>(user); }))
+        {
+            builder.create<mlir_ts::RetainOp>(read->getLoc(), value);
+            countedValues.insert(countedUnitOf(value));
+            return;
+        }
+
         mlir::Value held = value;
         mlir::Operation *acquired = nullptr;
         if (copied)

@@ -1,8 +1,8 @@
 // TSLANG_ISSUES 60 (-mm=own), from native_ts_graphics' core/rtxpt_game.ts: `this.props[i].tick(t)`, where
 // `Prop.tick` calls `setNodeTransform`, which calls a method of the exported `GameWorld`. Another module
 // may override that method, so the call may destroy anything, and the error said so only for a direct call
-// of it (own_err_overridable_reached). `@final` on the class says no module does: the borrows of `this.props[i]`,
-// `this.world` and `this.name` then hold over the call.
+// of it (own_counted_overridable_reached, where the borrow is now counted across the call: TSLANG 240). `@final` on the
+// class says no module does: the borrows of `this.props[i]`, `this.world` and `this.name` then hold over the call.
 
 @final
 export class World {

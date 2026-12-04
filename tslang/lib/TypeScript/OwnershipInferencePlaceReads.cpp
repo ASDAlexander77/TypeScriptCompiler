@@ -1041,6 +1041,13 @@ namespace own_inference
             return false;
         }
 
+        // ...nor a call's result lent by its arguments (`k.self()`, `k.first()`): what it reads is under them, which
+        // may be the chain's root (TSLANG 240: `k.self().add2(k.arr[0])` freed `k.arr` under the borrow)
+        if (borrowingCall(argumentRoot) || borrowingCall(argument))
+        {
+            return false;
+        }
+
         // ...and neither made of the other: the argument is no record or view of a root, nor a root read out of it
         for (auto source : rootSources(chain))
         {
@@ -1320,10 +1327,27 @@ namespace own_inference
             {
                 auto &fromRead = derivedFrom(borrowed ? borrowed : read->getResult(0));
                 auto sources = rootSources(chain);
+                // ...an operand made of a source, or a call's result lent by one (`k.self()`, `k.first()`: `this` or
+                // a field of `k` lent back, which reaches what `k` holds - TSLANG 240, `k.self().add2(k.arr[0])`)
+                std::function<bool(mlir::Value, int)> reaches = [&](mlir::Value operand, int depth) {
+                    if (llvm::any_of(sources, [&](mlir::Value source) { return derivedFrom(source).contains(operand); }))
+                    {
+                        return true;
+                    }
+
+                    auto *lender = depth < 8 ? borrowingCall(rootOf(operand)) : nullptr;
+                    if (!lender)
+                    {
+                        return depth >= 8;
+                    }
+
+                    auto args = callArgs(lender);
+                    return llvm::any_of(resultBorrowsAll(lender), [&](int32_t index) {
+                        return static_cast<size_t>(index) >= args.size() || reaches(args[index], depth + 1);
+                    });
+                };
                 mayDrop = llvm::any_of(drop->getOperands(), [&](mlir::Value operand) {
-                    return !fromRead.contains(operand) && llvm::any_of(sources, [&](mlir::Value source) {
-                               return derivedFrom(source).contains(operand);
-                           });
+                    return !fromRead.contains(operand) && reaches(operand, 0);
                 });
             }
 
@@ -1971,7 +1995,13 @@ namespace own_inference
                                  (read->hasAttr(OWNED_RESULT_NAMED_ATTR_NAME) ||
                                   // ...and a string no name holds, used after it (`this.name + " " + this.sides`,
                                   // the second getter a call that may free what the first one lends): a copy
-                                  isCopyableValueAt(read, read->getResult(0).getType())))
+                                  isCopyableValueAt(read, read->getResult(0).getType()) ||
+                                  // ...and an object no name holds, given straight to the call that may free it
+                                  // (`k.add(k.first())`, `k.run(k.arr[0])`): counted across the call, as a named
+                                  // one is (TSLANG 240)
+                                  // (not `this` lent back, `k.self()`: that is `k` itself, no value of its own)
+                                  (use.op == drop && rootOf(read->getResult(0)) == read->getResult(0) &&
+                                   mlir::isa<mlir_ts::ClassType, mlir_ts::ArrayType>(read->getResult(0).getType()))))
                         {
                             letsUsedAfterCalls.insert(read);
                         }

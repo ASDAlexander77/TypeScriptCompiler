@@ -101,7 +101,7 @@ kinds:
 Positive, under own (AOT and JIT): `own_generator_method_this`, `own_string_copy_call`,
 `own_param_kept_some_paths`, `own_method_callbacks`, `own_loop_read_again`,
 `own_length_drops_elements`, `own_tuple_param_kept`; each also prints the same under gc, rc and none.
-Errors: `own_err_generator_method_reassigned`, `own_err_callback_method_overridden`.
+Errors: `own_err_generator_method_reassigned`, `own_counted_callback_method_overridden` (counted since TSLANG 240).
 Retired: `own_err_param_kept_some_paths` (rule 5), `own_err_string_call_keeps_twice` (rule 4).
 
 ## 6. Objects in `Map` and `Set`: `Shared<T>`
