@@ -4849,6 +4849,29 @@ foreach(array_from_mm gc own)
     endforeach()
 endforeach()
 
+# `Array(n)` without `new` is `new Array(n)`, and `new Array(n)` given to a `string[]` has its elements, against the
+# real default library (whose static class Array the call was). Skipped when that model's default library has not
+# been built.
+foreach(array_call_mm gc rc own)
+    foreach(array_call_mode jit compile)
+        add_test(NAME test-${array_call_mode}-${array_call_mm}-defaultlib-array-call-without-new
+                 COMMAND ${CMAKE_COMMAND}
+                         "-DMODE=${array_call_mode}"
+                         "-DMM=${array_call_mm}"
+                         "-DTSLANG=$<TARGET_FILE:tslang>"
+                         "-DTSLANG_BIN=${CMAKE_BINARY_DIR}/bin"
+                         "-DTEST=${CMAKE_CURRENT_SOURCE_DIR}/defaultlib/array_call_without_new.ts"
+                         "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/array-call-without-new-${array_call_mm}-${array_call_mode}"
+                         "-DGC_LIB=${TEST_GC_LIBDIR}"
+                         "-DLLVM_LIB=${defaultlib_collector_llvm_lib}"
+                         "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
+                         "-DOPT=${defaultlib_collector_opt}"
+                         "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build;${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
+                         -P "${CMAKE_CURRENT_SOURCE_DIR}/own-defaultlib-facts.cmake")
+        set_tests_properties(test-${array_call_mode}-${array_call_mm}-defaultlib-array-call-without-new PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
+    endforeach()
+endforeach()
+
 # JSX with no factory named, against the real default library: elements are calls of the library's `h`
 # (__jsx_h), components, fragments and the HTML an element prints. Skipped when that model's default library
 # has not been built. (-mm=own refuses the library's factory: 00jsx_typed_factory.tsx is own's.)

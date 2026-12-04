@@ -2830,6 +2830,22 @@ namespace mlirgen
 
         auto callExpr = callExpression->expression.as<Expression>();
 
+        // `Array(3)`, `Array<number>(3)`, `Array(1, 2)`: `new Array(...)`, as in JavaScript (it was the default
+        // library's static class Array, of no length and no elements: "can't resolve property '.index' of class
+        // 'Array'"). A program's own Array function is called as it is.
+        if (callExpr == SyntaxKind::Identifier && MLIRHelper::getName(callExpr.as<Identifier>()) == "Array" &&
+            !symbolTable.lookup("Array").first && [&]() {
+                auto calleeType = evaluate(callExpr, genContext);
+                return !calleeType || !mth.isAnyFunctionType(calleeType, true);
+            }())
+        {
+            NodeFactory nf(NodeFactoryFlags::None);
+            auto newArray = nf.createNewExpression(callExpr, callExpression->typeArguments, callExpression->arguments);
+            newArray->pos = callExpression->pos;
+            newArray->_end = callExpression->_end;
+            return mlirGen(newArray, genContext);
+        }
+
         // gpuMap, gpuFilter, gpuFold, and gpuSort with a compare or values: snippets of arrow kernels that have the
         // callbacks as their own (mlirGenGpuCallbackBuiltin)
         if (callExpr == SyntaxKind::Identifier)
@@ -4282,6 +4298,28 @@ namespace mlirgen
                     << "' is made on the CPU's heap): make an array of a constant length, `new Array<float>(16)`, or "
                        "pass the typed array to the kernel";
                 return mlir::failure();
+            }
+        }
+
+        // `const c: string[] = new Array(2)`: a length, and the elements of the type it is given to (they were the
+        // length's own type: "invalid cast from s32[] to string[]")
+        if (typeExpression == SyntaxKind::Identifier && MLIRHelper::getName(typeExpression.as<Identifier>()) == "Array" &&
+            newExpression->typeArguments.size() == 0 && newExpression->arguments.size() == 1 &&
+            newExpression->arguments.front() != SyntaxKind::SpreadElement && !symbolTable.lookup("Array").first &&
+            genContext.receiverType)
+        {
+            if (auto receiverArray = dyn_cast<mlir_ts::ArrayType>(mth.stripOptionalType(genContext.receiverType)))
+            {
+                auto lengthType = evaluate(newExpression->arguments.front(), genContext);
+                if (lengthType)
+                {
+                    lengthType = mth.stripLiteralType(lengthType);
+                }
+
+                if (lengthType && isa<mlir_ts::NumberType, mlir::IntegerType, mlir::FloatType>(lengthType))
+                {
+                    return NewArray(location, receiverArray, newExpression->arguments, genContext);
+                }
             }
         }
 
