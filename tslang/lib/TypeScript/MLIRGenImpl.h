@@ -23838,8 +23838,10 @@ class MLIRGenImpl
     }
 
     // Under --di, a statement a debugger is to stop at: where it starts and where it ends, in the
-    // terms the locations of its ops are in (DebugStepLocationsPass)
-    void recordDebugStatement(Node statement)
+    // terms the locations of its ops are in (DebugStepLocationsPass). A function's body is recorded as
+    // a barrier: what is in it but in no statement of its own (its closing brace) keeps its line,
+    // not that of the statement around the function (a callback given in a call).
+    void recordDebugStatement(Node statement, bool barrier = false)
     {
         if (!compileOptions.generateDebugInfo || !statement || statement->isTextRangeEmpty())
         {
@@ -23872,13 +23874,13 @@ class MLIRGenImpl
         }
 
         auto file = start.getFilename().getValue();
-        if (!debugStatementsSeen.insert({file.str(), line, column, endLine, endColumn}).second)
+        if (!debugStatementsSeen.insert({file.str(), line, column, endLine, endColumn, barrier}).second)
         {
             return;
         }
 
         auto &ranges = debugStatements[file];
-        ranges.append({line, column, endLine, endColumn});
+        ranges.append({line, column, endLine, endColumn, barrier ? 1 : 0});
     }
 
     // where the node is in the source, without the debug scope and the overwriteLoc loc() adds
@@ -25496,10 +25498,10 @@ private:
     // where the innermost statement being generated is (no debug scope: loc() adds the current
     // one): the location of the nodes the compiler makes for it, which have none of their own
     mlir::Location generatedNodesAnchor;
-    // under --di, the statements generated, by file: [line, column, end line, end column]... -
+    // under --di, the statements generated, by file: [line, column, end line, end column, barrier]... -
     // where a debugger stops (DEBUG_STATEMENTS_ATTR_NAME)
     llvm::StringMap<llvm::SmallVector<int32_t>> debugStatements;
-    std::set<std::tuple<std::string, int32_t, int32_t, int32_t, int32_t>> debugStatementsSeen;
+    std::set<std::tuple<std::string, int32_t, int32_t, int32_t, int32_t, bool>> debugStatementsSeen;
     // the nodes of each source file's tree (isNodeOfSourceFile)
     llvm::DenseMap<const void *, llvm::DenseSet<const void *>> sourceFileNodes;
 };

@@ -18,6 +18,21 @@ function sum(arr: number[]) {
     return total;
 }
 
+function make() {
+    return 5;
+}
+
+function noop() {}
+
+// the initializers run first, the one written after the constructor too
+class Fields {
+    v = make();
+    constructor() {
+        print("ctor");
+    }
+    w = make();
+}
+
 function main() {
     const p = new Point(3, 4);
     const s = "len=" + p.len();
@@ -28,4 +43,11 @@ function main() {
     if (t > 5) {
         print("big");
     }
+
+    a.forEach((x) => {
+        print(x);
+    });
+    noop();
+    const f = new Fields();
+    print(f.v + f.w);
 }

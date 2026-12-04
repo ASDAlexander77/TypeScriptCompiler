@@ -3072,6 +3072,12 @@ namespace mlirgen
         // new location withing FunctionScope
         location = loc(functionLikeDeclarationBaseAST->body);
 
+        // its body is a function of its own to a debugger, wherever it is written (a callback in a call)
+        if (functionLikeDeclarationBaseAST->body == SyntaxKind::Block)
+        {
+            recordDebugStatement(functionLikeDeclarationBaseAST->body, /*barrier=*/true);
+        }
+
         GenContext funcGenContext(genContext);
         funcGenContext.funcOp = funcOp;
         // its parameters, for `arguments` (mlirGenArguments)

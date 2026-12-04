@@ -31,6 +31,8 @@ struct StatementRange
     int32_t column;
     int32_t endLine;
     int32_t endColumn;
+    // a function's body: what is in it and in no statement keeps its own line
+    bool barrier;
     int parent;
 
     bool startsAtOrBefore(int32_t l, int32_t c) const
@@ -51,9 +53,9 @@ class FileStatements
     llvm::SmallVector<StatementRange> ranges;
 
   public:
-    void add(int32_t line, int32_t column, int32_t endLine, int32_t endColumn)
+    void add(int32_t line, int32_t column, int32_t endLine, int32_t endColumn, bool barrier)
     {
-        ranges.push_back({line, column, endLine, endColumn, -1});
+        ranges.push_back({line, column, endLine, endColumn, barrier, -1});
     }
 
     void index()
@@ -113,11 +115,13 @@ class FileStatements
 //   is in: one stop for each statement, and the column only where the debugger handles columns
 //   (not with CodeView: the Microsoft debuggers want an end column, which is never there - clang
 //   leaves columns out for CodeView too).
+//   A function's body is a barrier: what is in it and in no statement of its own (its closing
+//   brace) keeps its line, not that of the statement the function is written in (a callback).
 // - Ops of no statement that are before the function (what a class's parameter properties make,
-//   at the start of the file), calls into compiler glue, and code that goes back to a statement
-//   already passed in the same block (releasing a variable at the end of its scope) get line 0:
-//   no stop of their own - CodeView adds no row for them, so they belong to the row before;
-//   DWARF debuggers skip line 0.
+//   at the start of the file) get line 0, and so does code that goes back, in the same block, to a
+//   line already stopped at (releasing a variable at the end of its scope, at its declaration),
+//   and a call into compiler glue at such a line: no stop of their own - CodeView adds no row for
+//   them, so they belong to the row before; DWARF debuggers skip line 0.
 // - A function with no statement of the program in it - compiler glue: a thunk, a class's `.new`,
 //   `.instanceOf`, a routine the lowering made - gets line 0 for all its ops: a function with no
 //   source, which a debugger steps over.
@@ -188,9 +192,9 @@ class DebugStepLocationsPass : public mlir::PassWrapper<DebugStepLocationsPass, 
 
             auto &file = statements[entry.getName().getValue()];
             auto data = values.asArrayRef();
-            for (size_t i = 0; i + 3 < data.size(); i += 4)
+            for (size_t i = 0; i + 4 < data.size(); i += 5)
             {
-                file.add(data[i], data[i + 1], data[i + 2], data[i + 3]);
+                file.add(data[i], data[i + 1], data[i + 2], data[i + 3], data[i + 4] != 0);
             }
 
             file.index();
@@ -277,7 +281,8 @@ class DebugStepLocationsPass : public mlir::PassWrapper<DebugStepLocationsPass, 
         auto result = funcOp->walk([&](mlir::Operation *op) {
             if (auto fileLoc = fileLocOf(op->getLoc()))
             {
-                if (statementAt(fileLoc))
+                auto *statement = statementAt(fileLoc);
+                if (statement && !statement->barrier)
                 {
                     return mlir::WalkResult::interrupt();
                 }
@@ -465,8 +470,16 @@ class DebugStepLocationsPass : public mlir::PassWrapper<DebugStepLocationsPass, 
         auto toStatement = [&](mlir::FileLineColLoc fileLoc) -> mlir::Location {
             if (auto *statement = statementAt(fileLoc))
             {
-                return mlir::FileLineColLoc::get(fileLoc.getFilename(), statement->line,
-                                                 codeView ? 0 : statement->column);
+                if (!statement->barrier)
+                {
+                    return mlir::FileLineColLoc::get(fileLoc.getFilename(), statement->line,
+                                                     codeView ? 0 : statement->column);
+                }
+
+                // in a function's body and in no statement of it (its closing brace): where it is
+                return codeView && fileLoc.getColumn() != 0
+                           ? mlir::FileLineColLoc::get(fileLoc.getFilename(), fileLoc.getLine(), 0)
+                           : mlir::Location(fileLoc);
             }
 
             // no statement, and before the function: what the compiler made for it at no place of
@@ -520,9 +533,20 @@ class DebugStepLocationsPass : public mlir::PassWrapper<DebugStepLocationsPass, 
                 }
             });
 
-        // in straight-line code, no going back: what comes after a later statement in the same
-        // block and is placed at an earlier one (a variable released at the end of its scope, at
-        // its declaration) is part of the row before; and a call into compiler glue is no stop
+        // In straight-line code, no going back to a line already stopped at: what comes after a
+        // later statement in the same block and is placed at an earlier one (a variable released
+        // at the end of its scope, at its declaration) is part of the row before, and so is a call
+        // into compiler glue placed at such a line (a release routine at the end of the function).
+        // A line not stopped at yet keeps its row: a constructor runs its fields' initializers,
+        // written after it, before its own statements.
+        // (the function's own line is where it is entered: what is put there later - a closure
+        // released at the way out - goes back too)
+        llvm::DenseSet<unsigned> stoppedAt;
+        if (functionLine)
+        {
+            stoppedAt.insert(functionLine);
+        }
+
         funcOp->walk([&](mlir::Block *block) {
             unsigned furthest = 0;
             llvm::DenseSet<mlir::Value> constants;
@@ -549,6 +573,12 @@ class DebugStepLocationsPass : public mlir::PassWrapper<DebugStepLocationsPass, 
                     continue;
                 }
 
+                // inlined from another function (--opt): its lines are that function's
+                if (op.getLoc()->findInstanceOf<mlir::CallSiteLoc>())
+                {
+                    continue;
+                }
+
                 auto line = lineOf(op.getLoc());
                 if (line == 0)
                 {
@@ -556,16 +586,19 @@ class DebugStepLocationsPass : public mlir::PassWrapper<DebugStepLocationsPass, 
                 }
 
                 auto sameFile = !functionFile || fileLocOf(op.getLoc()).getFilename() == functionFile.getFilename();
-                if (callsHiddenFunction(&op) || (sameFile && line < furthest))
+                if (!sameFile)
+                {
+                    continue;
+                }
+
+                if (stoppedAt.contains(line) && (line < furthest || callsHiddenFunction(&op)))
                 {
                     op.setLoc(withoutLine(op.getLoc()));
                     continue;
                 }
 
-                if (sameFile)
-                {
-                    furthest = std::max(furthest, line);
-                }
+                stoppedAt.insert(line);
+                furthest = std::max(furthest, line);
             }
         });
     }

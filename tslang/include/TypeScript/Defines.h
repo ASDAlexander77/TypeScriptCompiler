@@ -195,8 +195,8 @@
 // routine of the base (OwnershipRoutineLogic) compares an object's vtable with each subclass's and
 // releases the fields of the class it is, not only the base's (rc and own).
 #define CLASS_BASES_ATTR_NAME "ts.class_bases"
-// On the module, under --di: the statements of each file, as {file: [line, column, end line, end column]...} -
-// where a debugger stops (DebugStepLocationsPass, which removes it).
+// On the module, under --di: the statements of each file, as {file: [line, column, end line, end column, barrier]...}
+// - where a debugger stops (DebugStepLocationsPass, which removes it). A barrier is a function's body.
 #define DEBUG_STATEMENTS_ATTR_NAME "ts.debug_statements"
 // The classes the module knows (its own and those it imports or declares) whose objects can't say which class they
 // are: a @cpp class (a C++ vtable), a @value or a static one (no RTTI). A union of classes is stored as the object's

@@ -23,9 +23,14 @@ set(name 00debug_steps.ts)
 # the end of its body. Under gc `main` starts the collector first, at the function's own line.
 set(expected_sum "12 13 14 15 18 19")
 set(expected_Point.len "6 7 9")
-set(expected_main "22 23 24 25 26 27 28 29 31")
-set(expected_main_gc "21 22 23 24 25 26 27 28 29 31")
-set(functions sum Point.len main)
+set(expected_make "22 23")
+# the constructor's line, its fields' initializers (one written after it too), then its own statements
+set(expected_Fields.constructor "30 29 33 31 32")
+# `noop();` keeps its row though `noop` has none; the callback's own rows end at its own brace
+set(expected_main "37 38 39 40 41 42 43 44 47 50 51 52 53")
+set(expected_main_gc "36 37 38 39 40 41 42 43 44 47 50 51 52 53")
+set(expected_callback "47 48 49")
+set(functions sum Point.len make Fields.constructor main callback)
 
 set(failures "")
 foreach(model gc rc none own)
@@ -80,6 +85,14 @@ foreach(model gc rc none own)
             if(ir_line MATCHES "^  ret ")
                 set(returned TRUE)
             endif()
+        endif()
+    endforeach()
+
+    # the arrow given to forEach, by its generated name
+    unset(rows_callback)
+    foreach(function IN LISTS defined)
+        if(function MATCHES "^\\.f_main\\.\\.af")
+            set(rows_callback "${rows_${function}}")
         endif()
     endforeach()
 
