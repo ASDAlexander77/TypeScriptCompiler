@@ -201,6 +201,16 @@ namespace own_inference
     bool OwnershipInferencePass::movesOnExclusivePaths(mlir::Value slot, llvm::ArrayRef<SlotReceiver> receivers, bool released,
                                                        llvm::SetVector<mlir::Operation *> &toErase)
     {
+        // two moves into one call (`f2(p, p)` of a callee keeping both): on the same path, whatever reaches what
+        llvm::SmallPtrSet<mlir::Operation *, 4> retains;
+        for (auto &receiver : receivers)
+        {
+            if (!retains.insert(receiver.retain).second)
+            {
+                return false;
+            }
+        }
+
         auto assignments = slotAssignments(slot);
         llvm::SmallVector<mlir::Operation *> kills(assignments.begin(), assignments.end());
         if (auto varOp = slot.getDefiningOp<mlir_ts::VariableOp>())

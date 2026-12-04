@@ -2810,7 +2810,7 @@ set_tests_properties(test-compile-00tslang_issue_234-quiet
 # TSLANG 236-240: -mm=own borrows end only where what they read is overwritten or freed: a result's places (236), an
 # `int[]` holds no object (237), a closure given to a call borrows a named const (238), a call's result borrows only
 # the arguments it says (239), a value given to a call that may free it is counted (240); every model runs them
-foreach(issue236_n 236 237 238 239 240 240_temps)
+foreach(issue236_n 236 237 238 239 240 240_temps 240_fuzz)
     foreach(issue236_mm gc rc none own)
         tslang_add_test(NAME test-jit-00tslang_issue_${issue236_n}-${issue236_mm} COMMAND test-runner -jit -mm=${issue236_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00tslang_issue_${issue236_n}.ts")
         tslang_add_test(NAME test-compile-00tslang_issue_${issue236_n}-${issue236_mm} COMMAND test-runner -mm=${issue236_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00tslang_issue_${issue236_n}.ts")
@@ -7881,6 +7881,10 @@ set(own_error_cases
     "own_err_result_places_holder_replaced|:6:67: error: 'f' borrows the result of 'T.get' but is used here after it may be released or overwritten"
     "own_err_object_array_emptied|:5:76: error: 'f' borrows the result of 'T.get' but is used here after it may be released or overwritten"
     "own_err_object_array_emptied_callee|:5:68: error: 'f' borrows the result of 'T.get' but is used here after it may be released or overwritten"
+    "own_err_closure_param_returned_borrow|:5:31: error: a closure that escapes owns what it captures, but -mm=own cannot move 'p' into it: its value is the caller's"
+    "own_err_param_moved_twice_one_call|:5:12: error: 'p' is used here after its value was moved"
+    "own_err_object_literal_counted_read|:9:11: error: a value that borrows 'G[.]items[[][]]' is used here after it may be released or overwritten"
+    "own_err_counted_read_used_in_try|:11:14: error: 'e' borrows 'k[.]arr[[][]]' but is used here after it may be released or overwritten"
     "own_err_result_borrows_argument|:5:88: error: 'pts' borrows 'tube.pts' and cannot be stored, returned or captured"
     "own_err_borrow_and_move|:8:5: error: '[^']*' is moved here while '[^']*' borrows it"
     "own_err_borrow_bound_method|:25:11: error: '[^']*' borrows '[^']*' and cannot be stored, returned or captured"

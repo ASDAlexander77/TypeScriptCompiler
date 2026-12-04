@@ -32,6 +32,14 @@
 #       callback stored in a field; closures given straight to a call. The shapes of TSLANG 236-240; it found the
 #       lent-`this` crash (`k.self().drain(k.head())`).
 #
+#   mm_fuzz.py --deep run [--count N] [--seed S]
+#       --classes, and DEEP_HEADER too: a subclass KS overriding K's methods to free other fields (`new KS()` and
+#       `mkk(i)` beside `new K()`, so a call of a K may run either), a getter lending a field and a setter replacing
+#       it, a call that frees a field and then throws (in try/catch/finally), a generator method yielding a field's
+#       elements. It found a virtual call through `this` lent back that nothing counted (`k.self().drain(k.arr[0])`
+#       of an overridden `drain`), the same through a module-level `k`, and a parameter given twice to a call that
+#       keeps both.
+#
 #   mm_fuzz.py replay FILE.ts|DIR ...
 #       Check existing programs (the seeds/ folder by default), without generating or minimizing.
 #       seeds/ holds the probes reviewers wrote by hand against own-raytrace that still failed
@@ -314,6 +322,26 @@ CLASSES_HEADER = [
     "@noinline function kmut(k: K, i: number): void { k.replaceArr(i); }",
 ]
 
+# --deep (implies --classes): K's methods overridden in a subclass that frees other fields (a call of a K may run
+# either), a getter lending a field and a setter replacing it, a call that throws after freeing a field the
+# argument came from, and a generator method yielding the elements of a field
+DEEP_K_MEMBERS = [
+    "    get cur(): N { return this.arr[0]; }",
+    "    set cur(x: N) { this.arr = [x, mk(4)]; churn(); }",
+    "    *items() { for (const x of this.arr) { yield x; } }",
+]
+
+DEEP_HEADER = [
+    "class KS extends K {",
+    "    drain(x: N): number { this.n = mk(7); this.arr = [mk(7)]; churn(); return x.v.x + 1; }",
+    "    first(): N { this.arr.push(mk(11)); return this.arr[this.arr.length - 1]; }",
+    "    run(x: N): number { this.arr = [mk(12), mk(13)]; churn(); return x.v.x + 2; }",
+    "    resetN(i: number): void { this.arr.length = 0; this.arr.push(mk(i)); churn(); }",
+    "}",
+    "@noinline function mkk(i: number): K { if (i % 2 == 0) { return new K(); } return new KS(); }",
+    "@noinline function kthrow(k: K, x: N, i: number): number { k.replaceArr(i); if (i % 3 == 0) { throw new W(i); } return x.v.x; }",
+]
+
 AVOIDABLE = {
     "arg-assign": "an assignment inside an argument list, f(n, (n = mk(1), m))",
     "globals": "the module-level G, HG, GS and GA",
@@ -386,11 +414,12 @@ class Ctx:
 
 
 class Gen:
-    def __init__(self, seed, size=None, avoid=(), extended=False, classes=False):
+    def __init__(self, seed, size=None, avoid=(), extended=False, classes=False, deep=False):
         self.r = random.Random(seed)
         self.seed = seed
         self.extended = extended  # EXTENDED_HEADER's types too
-        self.classes = classes    # CLASSES_HEADER's K and the statements over it
+        self.classes = classes or deep  # CLASSES_HEADER's K and the statements over it
+        self.deep = deep          # DEEP_HEADER's subclass, accessors, throws and generator too
         self.avoid = set(avoid)   # shapes not to generate, once their bugs are known (AVOIDABLE)
         self.counter = 0
         self.globals = []
@@ -466,6 +495,8 @@ class Gen:
         if ty == "K":
             if alias and self.chance(0.6):
                 return self.pick(vs).name
+            if self.deep:
+                return self.pick(["new K()", "new KS()", "mkk(%s)" % self.num_k(ctx)])
             return "new K()"
         if ty == "V":
             opts = []
@@ -794,7 +825,7 @@ class Gen:
             "%s.add(%s);" % (k, self.expr(ctx, "N", 0.4)), "churn();",
             "%s.swapIn(%s);" % (k, self.expr(ctx, "N", 0.3)),
             "%s.tag += %s.drain(%s);" % (k, k, self.expr(ctx, "N", 0.3)),
-        ])
+        ] + (["%s.cur = %s;" % (k, self.expr(ctx, "N", 0.4))] if self.deep else []))
 
     def kcallback(self, ctx):
         """A callback for K.setCb: harmless, reading what it captures, or writing a K's fields."""
@@ -805,10 +836,40 @@ class Gen:
             return "(x: N): number => x.v.x + %s" % self.num_read(ctx, no_calls=True)
         return "(x: N): number => { %s return x.v.x; }" % self.kmut(ctx)
 
+    def kdeep(self, ctx, sp, k):
+        acc = ctx.acc
+        c = self.r.random()
+        if c < 0.3:
+            # a call that frees a field, then throws, given that field's element
+            body = [sp + "try {", "%s    %s += kthrow(%s, %s, %s);" % (sp, acc, k, self.pick(
+                ["%s.first()" % k, "%s.arr[0]" % k, "%s.cur" % k, "%s.head()" % k, self.expr(ctx, "N", 0.4)]),
+                self.num_k(ctx)), sp + "} catch (e) {", "%s    %s += 1;" % (sp, acc)]
+            if self.chance(0.4):
+                body += [sp + "} finally {", "%s    %s += %s.arr.length;" % (sp, acc, k)]
+            return body + [sp + "}"]
+        if c < 0.55:
+            # the getter's lent element across a call that replaces it
+            v = ctx.declare("N", False)
+            return ["%sconst %s = %s.cur;" % (sp, v.name, k), sp + self.kmut(ctx),
+                    "%s%s += %s;" % (sp, acc, self.pick(READS["N"]).format(v.name))]
+        if c < 0.7:
+            return ["%s%s += %s.cur.v.x;" % (sp, acc, k), "%s%s.cur = %s;" % (sp, k, self.pick(
+                ["%s.head()" % k, "%s.cur" % k, "%s.first()" % k, self.expr(ctx, "N", 0.4)]))]
+        if c < 0.85:
+            # the elements a generator yields across calls that free them
+            x = self.fresh("x")
+            return ["%sfor (const %s of %s.items()) {" % (sp, x, k), sp + "    " + self.kmut(ctx),
+                    "%s    %s += %s;" % (sp, acc, self.pick(READS["N"]).format(x)), sp + "}"]
+        # a call that may run an override that frees what its argument came from
+        return ["%s%s += %s.%s(%s);" % (sp, acc, k, self.pick(["drain", "run"]), self.pick(
+            ["%s.first()" % k, "%s.arr[0]" % k, "%s.cur" % k, "%s.n" % k, self.expr(ctx, "N", 0.4)]))]
+
     def kcall(self, ctx, sp):
         ks = ctx.vars(lambda v: v.ty == "K")
         k = self.pick(ks).name
         acc = ctx.acc
+        if self.deep and self.chance(0.4):
+            return self.kdeep(ctx, sp, k)
         c = self.r.random()
         if c < 0.25:
             # a borrow of a method's result across a call that may write some field (236, 237)
@@ -926,7 +987,12 @@ class Gen:
         return lines
 
     def program(self):
-        lines = list(HEADER) + (EXTENDED_HEADER if self.extended else []) + (CLASSES_HEADER if self.classes else [])
+        klass = list(CLASSES_HEADER)
+        if self.deep:
+            end = klass.index("}")
+            klass[end:end] = DEEP_K_MEMBERS
+            klass += DEEP_HEADER
+        lines = list(HEADER) + (EXTENDED_HEADER if self.extended else []) + (klass if self.classes else [])
         if "literal-temp" in self.avoid:
             lines += ["@noinline function mna(i: number): N[] { const a: N[] = [mk(i)]; return a; }"]
             if self.extended:
@@ -940,7 +1006,8 @@ class Gen:
         main = ["function main() {", "    let s: number = 0;"]
         if self.classes:
             for _ in range(self.r.randint(1, 2)):
-                main.append("    const %s = new K();" % ctx.declare("K", False).name)
+                main.append("    const %s%s = %s;" % (ctx.declare("K", False).name, ": K" if self.deep else "",
+                                                       self.pick(["new K()", "new KS()"]) if self.deep else "new K()"))
         main += self.stmts(ctx, self.r.randint(1, 2 + self.size // 2), 1)
         iters = self.pick([1, 3, 20, 100, 300])
         ctx.loop_vars.append("i")
@@ -1499,7 +1566,7 @@ def cmd_leak_flag_only(args, tc):
     stats = Stats()
 
     def one(seed):
-        text = Gen(seed, avoid=args.avoid, extended=not args.objects_only, classes=args.classes).program()
+        text = Gen(seed, avoid=args.avoid, extended=not args.objects_only, classes=args.classes, deep=args.deep).program()
         name = "s%d" % seed
         work = os.path.join(work_root, name)
         if own_accepts(tc, text, work, False):
@@ -1569,7 +1636,7 @@ def cmd_leaks(args, tc, recheck):
     minimized = [0]
 
     def one(seed):
-        text = Gen(seed, avoid=args.avoid, extended=not args.objects_only, classes=args.classes).program()
+        text = Gen(seed, avoid=args.avoid, extended=not args.objects_only, classes=args.classes, deep=args.deep).program()
         work = os.path.join(work_root, str(seed))
         res = leak_check(tc, text, work, args.low, args.high)
         if res is None:
@@ -1705,7 +1772,7 @@ def cmd_run(args, tc, recheck):
         return gc.status == "ok" and gc.run_code == 0 and res["own"].status == "rejected"
 
     def one(seed):
-        text = Gen(seed, avoid=args.avoid, classes=args.classes).program()
+        text = Gen(seed, avoid=args.avoid, classes=args.classes, deep=args.deep).program()
         if variant(str(seed), text, os.path.join(work_root, str(seed))) and not args.no_repair:
             # own rejected it: delete what own complains about until it accepts, and check that
             work = os.path.join(work_root, "%dr" % seed)
@@ -1825,6 +1892,9 @@ def main():
     ap.add_argument("--classes", action="store_true",
                     help="generate class K too: methods that lend fields back, replace or empty them, and run a stored "
                          "callback (the shapes of TSLANG 236-240)")
+    ap.add_argument("--deep", action="store_true",
+                    help="--classes, and K's methods overridden in a subclass that frees other fields, a getter and setter, "
+                         "a call that throws after freeing, a generator method (DEEP_HEADER)")
     sub = ap.add_subparsers(dest="cmd", required=True)
     r = sub.add_parser("run")
     r.add_argument("--count", type=int, default=200)
@@ -1865,7 +1935,7 @@ def main():
     args = ap.parse_args()
 
     if args.cmd == "show":
-        sys.stdout.write(Gen(args.seed, avoid=args.avoid, extended=args.extended, classes=args.classes).program())
+        sys.stdout.write(Gen(args.seed, avoid=args.avoid, extended=args.extended, classes=args.classes, deep=args.deep).program())
         return 0
     own_fallback = args.own_fallback or getattr(args, "own_fallback_here", False)
     tc = Toolchain(args.tslang, args.tslang_lib_path, args.gc_lib_path, own_fallback)

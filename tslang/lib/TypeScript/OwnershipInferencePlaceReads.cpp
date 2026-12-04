@@ -1011,6 +1011,32 @@ namespace own_inference
         });
     }
 
+    // The object a method's `this` or the method itself is read off: a virtual call's `GetThis`/`GetMethod` of the
+    // bound method `ThisVirtualSymbolRef(k.self(), ...)` makes, `k.self()`. (Anything else: itself.)
+    static mlir::Value objectOfMethod(mlir::Value value)
+    {
+        while (auto *def = value.getDefiningOp())
+        {
+            if (!mlir::isa<mlir_ts::GetThisOp, mlir_ts::GetMethodOp, mlir_ts::ThisVirtualSymbolRefOp, mlir_ts::ThisSymbolRefOp>(def) ||
+                def->getNumOperands() == 0)
+            {
+                break;
+            }
+
+            value = def->getOperand(0);
+        }
+
+        return value;
+    }
+
+    // Are both reads of the same global (`k.drain(k.at(0))` of a module-level `k`: each mention a load of its own)?
+    static bool readsSameGlobal(mlir::Value left, mlir::Value right)
+    {
+        auto leftGlobal = globalReadOf(left);
+        auto rightGlobal = globalReadOf(right);
+        return leftGlobal && rightGlobal && leftGlobal.getGlobalName() == rightGlobal.getGlobalName();
+    }
+
     bool OwnershipInferencePass::argumentOwnsApart(mlir::Operation *call, int32_t index, const Chain &chain)
     {
         auto args = callArgs(call);
@@ -1043,19 +1069,61 @@ namespace own_inference
 
         // ...nor a call's result lent by its arguments (`k.self()`, `k.first()`): what it reads is under them, which
         // may be the chain's root (TSLANG 240: `k.self().add2(k.arr[0])` freed `k.arr` under the borrow)
-        if (borrowingCall(argumentRoot) || borrowingCall(argument))
+        // (and a virtual call's `this`, read off such a result: `k.self().drain(k.arr[0])` of an overridden `drain`)
+        auto object = objectOfMethod(argument);
+        if (borrowingCall(argumentRoot) || borrowingCall(argument) || borrowingCall(object) || borrowingCall(rootOf(object)))
         {
             return false;
         }
 
         // ...and neither made of the other: the argument is no record or view of a root, nor a root read out of it
-        for (auto source : rootSources(chain))
+        // (a source lent by a call, `k.at(0)`, is under what the call was given: `k` too - a module-level `k` is a load
+        // of its own at each mention, so it is matched by its global)
+        llvm::SetVector<mlir::Value> sources;
+        if (!lentSources(chain, sources) || (sources.empty() && !madeHere))
+        {
+            return false;
+        }
+
+        for (auto source : sources)
         {
             auto &fromSource = derivedFrom(source);
             if (fromSource.contains(argument) || fromSource.contains(argumentRoot) || fromSource.contains(argumentSource) ||
-                derivedFrom(argumentSource).contains(source))
+                derivedFrom(argumentSource).contains(source) || readsSameGlobal(source, object))
             {
                 return false;
+            }
+        }
+
+        return true;
+    }
+
+    bool OwnershipInferencePass::lentSources(const Chain &chain, llvm::SetVector<mlir::Value> &sources)
+    {
+        for (auto source : rootSources(chain))
+        {
+            sources.insert(source);
+        }
+
+        for (size_t next = 0; next < sources.size(); ++next)
+        {
+            if (next >= 32)
+            {
+                return false;
+            }
+
+            if (auto *lender = borrowingCall(rootOf(sources[next])))
+            {
+                auto lenderArgs = callArgs(lender);
+                for (auto lent : resultBorrowsAll(lender))
+                {
+                    if (static_cast<size_t>(lent) >= lenderArgs.size())
+                    {
+                        return false;
+                    }
+
+                    sources.insert(lenderArgs[lent]);
+                }
             }
         }
 
@@ -1320,17 +1388,36 @@ namespace own_inference
             auto mayDrop = true;
             // A caught value is the exception's until the catch ends: a throw takes what it throws
             // (a borrow cannot be thrown), so nothing a call reaches holds it but what it is given
-            auto caught = llvm::all_of(chain.roots, [&](auto &root) {
+            // (not a chain with no root known, `k.at(0)` of a module-level `k`: nothing to say it reaches nothing)
+            auto caught = !chain.roots.empty() && llvm::all_of(chain.roots, [&](auto &root) {
                 return root.second != Chain::NotOwned || isCaughtValue(root.first);
             });
             if (caught && !givenClosure)
             {
                 auto &fromRead = derivedFrom(borrowed ? borrowed : read->getResult(0));
-                auto sources = rootSources(chain);
+                // (with what a lent source was read under: `k.drain(k.at(0))` reaches `k`'s elements)
+                llvm::SetVector<mlir::Value> sources;
+                auto known = lentSources(chain, sources);
                 // ...an operand made of a source, or a call's result lent by one (`k.self()`, `k.first()`: `this` or
                 // a field of `k` lent back, which reaches what `k` holds - TSLANG 240, `k.self().add2(k.arr[0])`)
                 std::function<bool(mlir::Value, int)> reaches = [&](mlir::Value operand, int depth) {
                     if (llvm::any_of(sources, [&](mlir::Value source) { return derivedFrom(source).contains(operand); }))
+                    {
+                        return true;
+                    }
+
+                    // (a virtual call's `this` and method, `k.self().drain(x)` of an overridden `drain`: the object they
+                    // are read off)
+                    // (not the borrow itself as the `this`: `c.twice()` of `const c = h.c` is given `c`, not `h`)
+                    operand = objectOfMethod(operand);
+                    if (fromRead.contains(operand))
+                    {
+                        return false;
+                    }
+
+                    if (llvm::any_of(sources, [&](mlir::Value source) {
+                            return derivedFrom(source).contains(operand) || readsSameGlobal(source, operand);
+                        }))
                     {
                         return true;
                     }
@@ -1346,7 +1433,7 @@ namespace own_inference
                         return static_cast<size_t>(index) >= args.size() || reaches(args[index], depth + 1);
                     });
                 };
-                mayDrop = llvm::any_of(drop->getOperands(), [&](mlir::Value operand) {
+                mayDrop = !known || llvm::any_of(drop->getOperands(), [&](mlir::Value operand) {
                     return !fromRead.contains(operand) && reaches(operand, 0);
                 });
             }
