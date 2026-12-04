@@ -1338,6 +1338,7 @@ namespace mlirgen
             {
                 devirtualizeClosedMethods();
                 markFinalClasses();
+                markDebugStatements();
                 return theModule;
             }
         }
@@ -1352,6 +1353,22 @@ namespace mlirgen
     // or one of its subclasses so - keeps its methods virtual.
     // The classes whose objects are of that class only, for -mm=own (OWN_FINAL_CLASSES_ATTR_NAME,
     // TSLANG 84): a @final class, or a declared @cpp one (a C++ object, which holds nothing of ours).
+    void MLIRGenImpl::markDebugStatements()
+    {
+        if (!compileOptions.generateDebugInfo || debugStatements.empty())
+        {
+            return;
+        }
+
+        llvm::SmallVector<mlir::NamedAttribute> files;
+        for (auto &entry : debugStatements)
+        {
+            files.push_back(builder.getNamedAttr(entry.getKey(), builder.getDenseI32ArrayAttr(entry.getValue())));
+        }
+
+        theModule->setAttr(DEBUG_STATEMENTS_ATTR_NAME, builder.getDictionaryAttr(files));
+    }
+
     void MLIRGenImpl::markFinalClasses()
     {
         llvm::SmallVector<mlir::Attribute> finals;

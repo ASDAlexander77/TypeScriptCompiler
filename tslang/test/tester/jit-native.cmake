@@ -104,9 +104,10 @@ endif()
 
 if(DEFINED CDB AND EXISTS "${CDB}")
     # The DLL linked above, by name: the debugger stops when it loads, loads its PDB, and then stops
-    # in the imported module's `greeting`, whose frame the PDB places on line 1 of
-    # greeting_module.ts. A breakpoint on the line itself would be ambiguous - the module's
-    # initializer is on line 1 too - and optimized, `greeting` has no code on any other. dbgeng
+    # in the imported module's `greeting`, whose frame the PDB places on one of its lines in
+    # greeting_module.ts: its `return` (line 2) without optimization, its closing brace (line 3, the
+    # way out, which is all the optimizer leaves of it) with. A breakpoint on a line would be
+    # ambiguous - the module's initializer is on line 1. dbgeng
     # names the module after the file with its dots made underscores. Symbols only from __jit, so
     # nothing is fetched from a symbol server. `q` ends tslang too.
     list(GET third 0 dll)
@@ -122,8 +123,8 @@ if(DEFINED CDB AND EXISTS "${CDB}")
         ERROR_VARIABLE err
         RESULT_VARIABLE status
         TIMEOUT 120)
-    if(NOT out MATCHES "Breakpoint 0 hit" OR NOT out MATCHES "${module}!greeting [^\n]*greeting_module\\.ts @ 1")
-        message(FATAL_ERROR "cdb did not stop in ${module}!greeting at greeting_module.ts line 1:\n${out}\n${err}")
+    if(NOT out MATCHES "Breakpoint 0 hit" OR NOT out MATCHES "${module}!greeting [^\n]*greeting_module\\.ts @ [1-3]\\]")
+        message(FATAL_ERROR "cdb did not stop in ${module}!greeting at a line of greeting_module.ts:\n${out}\n${err}")
     endif()
     message(STATUS "cdb stops in a function of the imported module, at its source line")
 endif()

@@ -4539,6 +4539,13 @@ add_test(NAME test-compile-debug-info-opt
                  -DTESTS_DIR=${PROJECT_SOURCE_DIR}/test/tester/tests
                  -P ${CMAKE_CURRENT_SOURCE_DIR}/debug-info-opt.cmake)
 
+# Where a debugger stops in a program built with debug info - see debug-info-steps.cmake.
+add_test(NAME test-compile-debug-info-steps
+         COMMAND ${CMAKE_COMMAND}
+                 -DTSLANG=$<TARGET_FILE:tslang>
+                 -DTESTS_DIR=${PROJECT_SOURCE_DIR}/test/tester/tests
+                 -P ${CMAKE_CURRENT_SOURCE_DIR}/debug-info-steps.cmake)
+
 # Debug info without optimisation, for the functions the compiler makes itself - see
 # debug-info-glue.cmake.
 add_test(NAME test-compile-debug-info-glue

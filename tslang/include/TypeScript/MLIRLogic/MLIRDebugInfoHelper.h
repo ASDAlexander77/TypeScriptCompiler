@@ -151,7 +151,10 @@ class MLIRDebugInfoHelper
             || isa<mlir::LLVM::DIModuleAttr>(scope));
     }
 
-    mlir::Location getSubprogram(mlir::Location functionLocation, StringRef functionName, StringRef linkageName, mlir::Location functionBlockLocation) {
+    // glue: compiler glue with no source to step through (a thunk). LocalToUnit - it is internal - marks it for
+    // DebugStepLocationsPass, which leaves it no line, so a debugger steps over it (the LLVM dialect has no
+    // DIFlagArtificial for a subprogram).
+    mlir::Location getSubprogram(mlir::Location functionLocation, StringRef functionName, StringRef linkageName, mlir::Location functionBlockLocation, bool glue = false) {
 
         if (auto compileUnitAttr = dyn_cast_or_null<mlir::LLVM::DICompileUnitAttr>(debugScope.lookup(CU_DEBUG_SCOPE)))
         {
@@ -182,6 +185,11 @@ class MLIRDebugInfoHelper
                 if (compileUnitAttr.getIsOptimized())
                 {
                     subprogramFlags = subprogramFlags | mlir::LLVM::DISubprogramFlags::Optimized;
+                }
+
+                if (glue)
+                {
+                    subprogramFlags = subprogramFlags | mlir::LLVM::DISubprogramFlags::LocalToUnit;
                 }
 
                 // add return types

@@ -290,6 +290,7 @@ int runMLIRPasses(mlir::MLIRContext &context, llvm::SourceMgr &sourceMgr, mlir::
                 pm.addPass(mlir::typescript::createInlinedLocationPass());
             }
 
+            pm.addPass(mlir::typescript::createDebugStepLocationsPass(compileOptions, enableOpt));
             pm.addPass(mlir::LLVM::createDIScopeForLLVMFuncOpPass());
         }
 

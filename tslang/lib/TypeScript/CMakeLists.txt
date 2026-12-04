@@ -63,6 +63,7 @@ add_mlir_dialect_library(MLIRTypeScript
     GCPass.cpp
     ProcessHeapPass.cpp
     InlinedLocationPass.cpp
+    DebugStepLocationsPass.cpp
     AsyncTargetWidthPass.cpp
     ObjDumper.cpp
     LibraryDeclarations.cpp
