@@ -222,13 +222,17 @@ class MLIRDebugInfoHelper
         {
             if (auto scopeAttr = dyn_cast_or_null<mlir::LLVM::DIScopeAttr>(debugScope.lookup(DEBUG_SCOPE)))
             {
-                auto [scopeLine, scopeColumn] = LocationHelper::getLineAndColumn(blockLocation);
+                // the block's own file, as a function's: a default library's generic made in the program is in the
+                // library's file, and a debugger showed the lines in its blocks as the program's
+                LocationHelper lh(builder.getContext());
+                auto [blockFile, scopeLineAndColumn] = lh.getLineAndColumnAndFile(blockLocation);
+                auto [scopeLine, scopeColumn] = scopeLineAndColumn;
 
-                auto lexicalBlockAttr = 
+                auto lexicalBlockAttr =
                     mlir::LLVM::DILexicalBlockAttr::get(
-                        builder.getContext(), 
-                        scopeAttr, 
-                        fileAttr, 
+                        builder.getContext(),
+                        scopeAttr,
+                        blockFile ? blockFile : fileAttr,
                         scopeLine, 
                         scopeColumn);      
 

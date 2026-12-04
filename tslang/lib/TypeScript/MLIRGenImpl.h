@@ -23786,7 +23786,8 @@ class MLIRGenImpl
     // where the node ends: its last character (a block's closing brace)
     mlir::Location locEnd(TextRange node)
     {
-        if (!node || node->isTextRangeEmpty() || node->_end <= 0)
+        if (!node || node->isTextRangeEmpty() || node->_end <= 0 ||
+            helperNodeSources.contains(static_cast<const void *>(node.operator->())))
         {
             return loc(node);
         }
@@ -23887,6 +23888,13 @@ class MLIRGenImpl
     mlir::Location locWithoutScope(TextRange loc)
     {
         auto pos = loc->pos.textPos > 0 ? loc->pos.textPos : loc->pos.pos;
+        // a node of the compiler's own TypeScript: where it is in that text (parsePartialStatements)
+        if (auto helper = helperNodeSources.find(static_cast<const void *>(loc.operator->()));
+            helper != helperNodeSources.end())
+        {
+            return loc2Fuse(helper->second, HELPER_SOURCE_FILE_NAME, pos, loc->_end - pos);
+        }
+
         //return loc1(sourceFile, fileName.str(), pos, loc->_end - pos);
         //return loc2(sourceFile, fileName.str(), pos, loc->_end - pos);
         return loc2Fuse(sourceFile, mainSourceFileName.str(), pos, loc->_end - pos);
@@ -24237,6 +24245,34 @@ class MLIRGenImpl
         Parser parser;
         // .d.ts will mark all variables as external (be careful)
         auto module = parser.parseSourceFile(file_d_ts ? S("partial.d.ts") : S("partial.ts"), src, ScriptTarget::Latest);
+
+        // Its nodes' positions are in this text, not in the file being generated: their locations say
+        // so (locWithoutScope), or a debugger showed a helper's code at lines of the program it does not
+        // have. Kept by node, as a generic made in it is instantiated later, from the same nodes.
+        {
+            ts::FuncT<> visitNode;
+            ts::ArrayFuncT<> visitArray;
+            visitNode = [&](Node child) -> Node {
+                if (!child)
+                {
+                    return undefined;
+                }
+
+                TextRange range = child;
+                helperNodeSources[static_cast<const void *>(range.operator->())] = module;
+                ts::forEachChild(child, visitNode, visitArray);
+                return undefined;
+            };
+            visitArray = [&](NodeArray<Node> array) -> Node {
+                for (auto child : array)
+                {
+                    visitNode(child);
+                }
+
+                return undefined;
+            };
+            ts::forEachChild(module.as<Node>(), visitNode, visitArray);
+        }
 
         if (helper)
         {
@@ -25504,6 +25540,8 @@ private:
     std::set<std::tuple<std::string, int32_t, int32_t, int32_t, int32_t, bool>> debugStatementsSeen;
     // the nodes of each source file's tree (isNodeOfSourceFile)
     llvm::DenseMap<const void *, llvm::DenseSet<const void *>> sourceFileNodes;
+    // the nodes of the compiler's own TypeScript, with the text they were parsed from (parsePartialStatements)
+    llvm::DenseMap<const void *, ts::SourceFile> helperNodeSources;
 };
 } // namespace mlirgen
 } // namespace typescript

@@ -30,7 +30,14 @@ set(expected_Fields.constructor "30 29 33 31 32")
 set(expected_main "37 38 39 40 41 42 43 44 47 50 51 52 53")
 set(expected_main_gc "36 37 38 39 40 41 42 43 44 47 50 51 52 53")
 set(expected_callback "47 48 49")
-set(functions sum Point.len make Fields.constructor main callback)
+set(expected_helpers "56 57 58")
+set(functions sum Point.len make Fields.constructor main callback helpers)
+
+# the program's last line: the code made from the compiler's own TypeScript (a helper's source, Math.max's)
+# was shown at its lines in that text, as lines of the program, past its end
+file(READ "${TESTS_DIR}/${name}" source)
+string(REGEX MATCHALL "\n" newlines "${source}")
+list(LENGTH newlines last_line)
 
 set(failures "")
 foreach(model gc rc none own)
@@ -52,11 +59,54 @@ foreach(model gc rc none own)
     file(REMOVE "${ll}")
 
     # !N = !DILocation(line: L, ...) -> line_N = L
+    # !N = !DIFile(filename: "00debug_steps.ts", ...): the program's file
+    set(program_file "")
+    foreach(ir_line IN LISTS ir_lines)
+        if(ir_line MATCHES "^(![0-9]+) = !DIFile\\(filename: \"${name}\"")
+            set(program_file "${CMAKE_MATCH_1}")
+        endif()
+    endforeach()
+
+    # a function stepped over has no line of its own either: CodeView gives a function a row at its
+    # subprogram's scope line, where a step into it stopped
+    foreach(ir_line IN LISTS ir_lines)
+        if(ir_line MATCHES "^define [^@]*@\"?(Point\\.\\.new|Point\\.\\.instanceOf|\\.math_[^\"( ]*|\\.inspect_[^\"( ]*|tsrelv?_[0-9]+|tsretv?_[0-9]+|__ts_[^\"( ]*)\"?\\(.* !dbg (![0-9]+)")
+            set(glue_subprogram_${CMAKE_MATCH_2} "${CMAKE_MATCH_1}")
+            list(APPEND glue_subprograms "${CMAKE_MATCH_2}")
+        endif()
+    endforeach()
+    foreach(ir_line IN LISTS ir_lines)
+        if(ir_line MATCHES "^(![0-9]+) = distinct !DISubprogram\\(.*[( ](line|scopeLine): [1-9]")
+            if(DEFINED glue_subprogram_${CMAKE_MATCH_1})
+                list(APPEND failures "  -mm=${model}: ${glue_subprogram_${CMAKE_MATCH_1}} has a line")
+            endif()
+        endif()
+    endforeach()
+    foreach(subprogram IN LISTS glue_subprograms)
+        unset(glue_subprogram_${subprogram})
+    endforeach()
+    set(glue_subprograms "")
+
+    # the helpers made from the compiler's own TypeScript are not in the program's file
+    foreach(ir_line IN LISTS ir_lines)
+        if(program_file AND ir_line MATCHES "!DISubprogram\\(name: \"(\\.(math|inspect)_[^\"]*)\".* file: ${program_file},")
+            list(APPEND failures "  -mm=${model}: ${CMAKE_MATCH_1} is in ${name}")
+        endif()
+    endforeach()
+
+    set(past_end "")
     foreach(ir_line IN LISTS ir_lines)
         if(ir_line MATCHES "^!([0-9]+) = !DILocation\\(line: ([0-9]+)")
             set(line_${CMAKE_MATCH_1} ${CMAKE_MATCH_2})
+            if(CMAKE_MATCH_2 GREATER last_line)
+                list(APPEND past_end "${CMAKE_MATCH_2}")
+            endif()
         endif()
     endforeach()
+    if(past_end)
+        list(REMOVE_DUPLICATES past_end)
+        list(APPEND failures "  -mm=${model}: rows at lines [${past_end}] past the end of ${name} (${last_line} lines)")
+    endif()
 
     set(current "")
     set(rows "")
@@ -106,9 +156,9 @@ foreach(model gc rc none own)
         endif()
     endforeach()
 
-    # the reference counting routines the lowering makes are not stepped into either
+    # the reference counting routines the lowering makes are not stepped into either, nor the helpers
     foreach(function IN LISTS defined)
-        if(function MATCHES "^(tsrelv?_|tsretv?_|__tslang_)" AND NOT rows_${function} STREQUAL "")
+        if(function MATCHES "^(tsrelv?_|tsretv?_|__tslang_|\\.math_|\\.inspect_)" AND NOT rows_${function} STREQUAL "")
             list(APPEND failures "  -mm=${model}: ${function} stops at [${rows_${function}}], expected none")
         endif()
         unset(rows_${function})
@@ -127,7 +177,85 @@ foreach(model gc rc none own)
     endforeach()
 endforeach()
 
+# A generic of another file made in the program is in that file, its blocks too: the blocks were in the
+# program's file, so a debugger showed the generic's lines (a default library's Array.sort) as the
+# program's, past its end.
+set(work "${CMAKE_CURRENT_BINARY_DIR}/debug_steps_import")
+file(MAKE_DIRECTORY "${work}")
+file(WRITE "${work}/steps_module.ts" [=[
+export function largest<T>(items: T[], less: (a: T, b: T) => boolean) {
+    let best = items[0];
+    for (const item of items) {
+        if (less(best, item)) {
+            best = item;
+        }
+    }
+
+    return best;
+}
+]=])
+file(WRITE "${work}/steps_main.ts" [=[
+import { largest } from "./steps_module";
+
+function main() {
+    print(largest([3, 1, 2], (a, b) => a < b));
+}
+]=])
+execute_process(
+    COMMAND "${TSLANG}" --emit=llvm --di --opt_level=0 --no-default-lib steps_main.ts -o=steps_main.ll
+    WORKING_DIRECTORY "${work}"
+    OUTPUT_QUIET
+    ERROR_VARIABLE diagnostics
+    RESULT_VARIABLE status)
+if(NOT status EQUAL 0)
+    string(REGEX MATCH "[^\n]*error:[^\n]*" first_line "${diagnostics}")
+    list(APPEND failures "  import: exit ${status}: ${first_line}")
+else()
+    file(STRINGS "${work}/steps_main.ll" ir_lines)
+    set(blocks "")
+    set(generic_file "")
+    foreach(ir_line IN LISTS ir_lines)
+        if(ir_line MATCHES "^(![0-9]+) = !DIFile\\(filename: \"([^\"]+)\"")
+            set(file_name_${CMAKE_MATCH_1} "${CMAKE_MATCH_2}")
+        elseif(ir_line MATCHES "^(![0-9]+) = distinct !DISubprogram\\(name: \"([^\"]*)\".* file: (![0-9]+),")
+            set(scope_file_${CMAKE_MATCH_1} "${CMAKE_MATCH_3}")
+            # (kept first: a MATCHES sets CMAKE_MATCH_n again)
+            set(subprogram_file "${CMAKE_MATCH_3}")
+            if(CMAKE_MATCH_2 MATCHES "^largest")
+                set(generic_file "${subprogram_file}")
+            endif()
+        elseif(ir_line MATCHES "^(![0-9]+) = distinct !DILexicalBlock\\(scope: (![0-9]+), file: (![0-9]+),")
+            set(parent_${CMAKE_MATCH_1} "${CMAKE_MATCH_2}")
+            set(block_file_${CMAKE_MATCH_1} "${CMAKE_MATCH_3}")
+            list(APPEND blocks "${CMAKE_MATCH_1}")
+        endif()
+    endforeach()
+
+    if(NOT generic_file OR NOT file_name_${generic_file} STREQUAL "steps_module.ts")
+        list(APPEND failures "  import: largest is in [${file_name_${generic_file}}], expected steps_module.ts")
+    endif()
+    if(NOT blocks)
+        list(APPEND failures "  import: no lexical blocks")
+    endif()
+
+    # each block is in the file of the function it is in
+    foreach(block IN LISTS blocks)
+        set(scope "${parent_${block}}")
+        foreach(depth RANGE 32)
+            if(DEFINED scope_file_${scope} OR NOT DEFINED parent_${scope})
+                break()
+            endif()
+            set(scope "${parent_${scope}}")
+        endforeach()
+        if(DEFINED scope_file_${scope} AND NOT block_file_${block} STREQUAL scope_file_${scope})
+            list(APPEND failures "  import: a block of a function of ${file_name_${scope_file_${scope}}} is in ${file_name_${block_file_${block}}}")
+        endif()
+    endforeach()
+endif()
+file(REMOVE_RECURSE "${work}")
+
 if(failures)
+    list(REMOVE_DUPLICATES failures)
     string(REPLACE ";" "\n" report "${failures}")
     message(FATAL_ERROR "debug info steps:\n${report}")
 endif()

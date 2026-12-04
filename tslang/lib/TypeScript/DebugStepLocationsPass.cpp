@@ -11,6 +11,7 @@
 #include "mlir/Interfaces/SideEffectInterfaces.h"
 
 #include "llvm/ADT/StringMap.h"
+#include "llvm/BinaryFormat/Dwarf.h"
 #include "llvm/Support/Debug.h"
 #include "llvm/Support/Path.h"
 #include "llvm/TargetParser/Triple.h"
@@ -422,6 +423,46 @@ class DebugStepLocationsPass : public mlir::PassWrapper<DebugStepLocationsPass, 
         auto noLine = mlir::FileLineColLoc::get(fileName, 0, 0);
         forEachLocated(funcOp, [&](mlir::Operation *op) { op->setLoc(noLine); },
                        [&](mlir::BlockArgument arg) { arg.setLoc(noLine); });
+
+        // nor the function's own line: CodeView gives a function with a prologue a row at its subprogram's
+        // scope line, where a step into it stopped (a class's `.new` at the class, a helper in `<tslang>`)
+        auto funcLoc = withoutLine(funcOp->getLoc());
+        if (subprogram && (subprogram.getLine() != 0 || subprogram.getScopeLine() != 0))
+        {
+            auto noLineSubprogram = mlir::LLVM::DISubprogramAttr::get(
+                context, mlir::DistinctAttr::create(mlir::UnitAttr::get(context)), subprogram.getCompileUnit(),
+                subprogram.getScope(), subprogram.getName(), subprogram.getLinkageName(), subprogram.getFile(),
+                /*line=*/0, /*scopeLine=*/0, subprogram.getSubprogramFlags(), subprogram.getType(),
+                subprogram.getRetainedNodes(), subprogram.getAnnotations());
+
+            mlir::AttrTypeReplacer replacer;
+            replacer.addReplacement([&](mlir::LLVM::DISubprogramAttr attr) -> std::optional<mlir::Attribute> {
+                return attr == subprogram ? std::optional<mlir::Attribute>(noLineSubprogram) : std::nullopt;
+            });
+            funcLoc = mlir::cast<mlir::LocationAttr>(replacer.replace(funcLoc));
+        }
+        else if (!subprogram)
+        {
+            // a routine of the lowering: DIScopeForLLVMFuncOpPass would give it one at line 1 of the program
+            if (auto unit =
+                    getModule()->getLoc()->findInstanceOf<mlir::FusedLocWith<mlir::LLVM::DICompileUnitAttr>>())
+            {
+                auto compileUnit = unit.getMetadata();
+                auto type = mlir::LLVM::DISubroutineTypeAttr::get(context, llvm::dwarf::DW_CC_normal, {});
+                llvm::SmallVector<mlir::Attribute> retainedNodes;
+                llvm::SmallVector<mlir::LLVM::DINodeAttr> annotations;
+                auto noLineSubprogram = mlir::LLVM::DISubprogramAttr::get(
+                    context, mlir::DistinctAttr::create(mlir::UnitAttr::get(context)), compileUnit,
+                    mlir::LLVM::DIScopeAttr(compileUnit), funcOp.getSymNameAttr(), funcOp.getSymNameAttr(),
+                    compileUnit.getFile(),
+                    /*line=*/0, /*scopeLine=*/0,
+                    mlir::LLVM::DISubprogramFlags::Definition | mlir::LLVM::DISubprogramFlags::LocalToUnit, type,
+                    retainedNodes, annotations);
+                funcLoc = mlir::FusedLoc::get(context, {noLine}, noLineSubprogram);
+            }
+        }
+
+        funcOp->setLoc(funcLoc);
     }
 
     // the line a location is shown at, 0 for none
@@ -468,6 +509,12 @@ class DebugStepLocationsPass : public mlir::PassWrapper<DebugStepLocationsPass, 
         auto functionFile = fileLocOf(funcOp->getLoc());
 
         auto toStatement = [&](mlir::FileLineColLoc fileLoc) -> mlir::Location {
+            // the compiler's own TypeScript: no line of a file a debugger could show
+            if (fileLoc.getFilename().getValue() == HELPER_SOURCE_FILE_NAME)
+            {
+                return mlir::FileLineColLoc::get(fileLoc.getFilename(), 0, 0);
+            }
+
             if (auto *statement = statementAt(fileLoc))
             {
                 if (!statement->barrier)

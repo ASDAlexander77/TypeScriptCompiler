@@ -51,3 +51,8 @@ function main() {
     const f = new Fields();
     print(f.v + f.w);
 }
+
+// the compiler's own TypeScript it is made with (Math.max, an array printed) is at no line of this file
+function helpers(t: number) {
+    print(Math.max(t, 1), [t, 2]);
+}
