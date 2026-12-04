@@ -2616,6 +2616,12 @@ namespace mlirgen
     std::pair<mlir::Type, bool> MLIRGenImpl::mlirGenClassDataFieldType(mlir::Location location, PropertyDeclaration propertyDeclaration,
                                                                      const GenContext &genContext)
     {
+        // a field's initializer is code of its own in the constructor: a place for a debugger to stop
+        if (propertyDeclaration->initializer)
+        {
+            recordDebugStatement(propertyDeclaration);
+        }
+
         auto [type, init, typeProvided] = evaluateTypeAndInit(propertyDeclaration, genContext);
         // the initializer's type is widened (`x = "a"` is a string); a declared one is kept (`type: "bar" = "bar"`
         // implements an interface's `type: "bar"`), as a parameter property's is
@@ -4578,7 +4584,7 @@ genContext);
                 MLIRDebugInfoHelper mdi(builder, debugScope);
                 mlir::Location plainLocation = fileLoc;
 
-                funcOp->setLoc(mdi.getSubprogram(plainLocation, thunkName, thunkName, plainLocation));
+                funcOp->setLoc(mdi.getSubprogram(plainLocation, thunkName, thunkName, plainLocation, /*glue=*/true));
                 noLocation = locFuseWithScope(plainLocation);
             }
 
@@ -4660,7 +4666,7 @@ genContext);
             {
                 MLIRDebugInfoHelper mdi(builder, debugScope);
                 mlir::Location plainLocation = fileLoc;
-                funcOp->setLoc(mdi.getSubprogram(plainLocation, thunkName, thunkName, plainLocation));
+                funcOp->setLoc(mdi.getSubprogram(plainLocation, thunkName, thunkName, plainLocation, /*glue=*/true));
                 noLocation = locFuseWithScope(plainLocation);
             }
 

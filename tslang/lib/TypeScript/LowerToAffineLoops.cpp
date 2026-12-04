@@ -187,6 +187,19 @@ struct ExitOpLowering : public TsPattern<mlir_ts::ExitOp>
 
         rewriter.create<mlir::cf::BranchOp>(op.getLoc(), retBlock);
 
+        // the return block was made with the entry, at the function's opening brace: the way out
+        // is where the exit is, its closing brace (MLIRGen), which is where a debugger shows it
+        if (tsContext->compileOptions.generateDebugInfo)
+        {
+            for (auto &retOp : *retBlock)
+            {
+                if (retOp.getLoc() != op.getLoc())
+                {
+                    rewriter.modifyOpInPlace(&retOp, [&]() { retOp.setLoc(op.getLoc()); });
+                }
+            }
+        }
+
         rewriter.eraseOp(op);
         return success();
     }

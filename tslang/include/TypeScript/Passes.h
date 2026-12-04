@@ -87,6 +87,9 @@ std::unique_ptr<mlir::Pass> createProcessHeapPass();
 /// location of its own takes the call's, and one outside any function (a string literal's global)
 /// the location it was written at. Schedule before it, under --di --opt.
 std::unique_ptr<mlir::Pass> createInlinedLocationPass();
+/// Under --di, ahead of DIScopeForLLVMFuncOpPass: a debugger stops once at each statement, not at every
+/// expression, and steps over compiler glue (DEBUG_STATEMENTS_ATTR_NAME holds the statements).
+std::unique_ptr<mlir::Pass> createDebugStepLocationsPass(const CompileOptions &, bool optimized);
 /// MemAlloc Pass to replace ts_malloc, ts_realloc, ts_free
 std::unique_ptr<mlir::Pass> createMemAllocPass(CompileOptions&);
 

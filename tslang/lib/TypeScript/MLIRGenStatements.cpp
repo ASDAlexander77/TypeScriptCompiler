@@ -1054,6 +1054,32 @@ namespace mlirgen
         }
 
         auto kind = (SyntaxKind)statementAST;
+
+        // a statement that runs is where a debugger stops; a declaration or a block is not (the
+        // statements in it are)
+        switch (kind)
+        {
+        case SyntaxKind::ExpressionStatement:
+        case SyntaxKind::VariableStatement:
+        case SyntaxKind::IfStatement:
+        case SyntaxKind::ReturnStatement:
+        case SyntaxKind::DoStatement:
+        case SyntaxKind::WhileStatement:
+        case SyntaxKind::ForStatement:
+        case SyntaxKind::ForInStatement:
+        case SyntaxKind::ForOfStatement:
+        case SyntaxKind::ContinueStatement:
+        case SyntaxKind::BreakStatement:
+        case SyntaxKind::SwitchStatement:
+        case SyntaxKind::ThrowStatement:
+        case SyntaxKind::TryStatement:
+        case SyntaxKind::DebuggerStatement:
+            recordDebugStatement(statementAST);
+            break;
+        default:
+            break;
+        }
+
         if (kind == SyntaxKind::FunctionDeclaration)
         {
             return mlirGen(statementAST.as<FunctionDeclaration>(), genContext);
@@ -3529,7 +3555,7 @@ namespace mlirgen
         {
             MLIRDebugInfoHelper mdi(builder, debugScope);
             auto plainLocation = stripMetadata(location);
-            funcOp->setLoc(mdi.getSubprogram(plainLocation, name, name, plainLocation));
+            funcOp->setLoc(mdi.getSubprogram(plainLocation, name, name, plainLocation, /*glue=*/true));
             location = locFuseWithScope(plainLocation);
         }
 

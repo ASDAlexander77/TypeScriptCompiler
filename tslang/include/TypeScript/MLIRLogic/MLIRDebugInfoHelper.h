@@ -151,7 +151,10 @@ class MLIRDebugInfoHelper
             || isa<mlir::LLVM::DIModuleAttr>(scope));
     }
 
-    mlir::Location getSubprogram(mlir::Location functionLocation, StringRef functionName, StringRef linkageName, mlir::Location functionBlockLocation) {
+    // glue: compiler glue with no source to step through (a thunk). LocalToUnit - it is internal - marks it for
+    // DebugStepLocationsPass, which leaves it no line, so a debugger steps over it (the LLVM dialect has no
+    // DIFlagArtificial for a subprogram).
+    mlir::Location getSubprogram(mlir::Location functionLocation, StringRef functionName, StringRef linkageName, mlir::Location functionBlockLocation, bool glue = false) {
 
         if (auto compileUnitAttr = dyn_cast_or_null<mlir::LLVM::DICompileUnitAttr>(debugScope.lookup(CU_DEBUG_SCOPE)))
         {
@@ -184,6 +187,11 @@ class MLIRDebugInfoHelper
                     subprogramFlags = subprogramFlags | mlir::LLVM::DISubprogramFlags::Optimized;
                 }
 
+                if (glue)
+                {
+                    subprogramFlags = subprogramFlags | mlir::LLVM::DISubprogramFlags::LocalToUnit;
+                }
+
                 // add return types
                 auto type = mlir::LLVM::DISubroutineTypeAttr::get(builder.getContext(), llvm::dwarf::DW_CC_normal, {/*Add Types here*/});
 
@@ -214,13 +222,17 @@ class MLIRDebugInfoHelper
         {
             if (auto scopeAttr = dyn_cast_or_null<mlir::LLVM::DIScopeAttr>(debugScope.lookup(DEBUG_SCOPE)))
             {
-                auto [scopeLine, scopeColumn] = LocationHelper::getLineAndColumn(blockLocation);
+                // the block's own file, as a function's: a default library's generic made in the program is in the
+                // library's file, and a debugger showed the lines in its blocks as the program's
+                LocationHelper lh(builder.getContext());
+                auto [blockFile, scopeLineAndColumn] = lh.getLineAndColumnAndFile(blockLocation);
+                auto [scopeLine, scopeColumn] = scopeLineAndColumn;
 
-                auto lexicalBlockAttr = 
+                auto lexicalBlockAttr =
                     mlir::LLVM::DILexicalBlockAttr::get(
-                        builder.getContext(), 
-                        scopeAttr, 
-                        fileAttr, 
+                        builder.getContext(),
+                        scopeAttr,
+                        blockFile ? blockFile : fileAttr,
                         scopeLine, 
                         scopeColumn);      
 

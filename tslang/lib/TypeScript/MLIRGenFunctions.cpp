@@ -3072,6 +3072,12 @@ namespace mlirgen
         // new location withing FunctionScope
         location = loc(functionLikeDeclarationBaseAST->body);
 
+        // its body is a function of its own to a debugger, wherever it is written (a callback in a call)
+        if (functionLikeDeclarationBaseAST->body == SyntaxKind::Block)
+        {
+            recordDebugStatement(functionLikeDeclarationBaseAST->body, /*barrier=*/true);
+        }
+
         GenContext funcGenContext(genContext);
         funcGenContext.funcOp = funcOp;
         // its parameters, for `arguments` (mlirGenArguments)
@@ -3319,16 +3325,24 @@ namespace mlirgen
             }
         }
 
+        // the way out of a function is its closing brace, as a debugger shows it (not its opening
+        // one, where `location` is)
+        auto exitLocation = location;
+        if (compileOptions.generateDebugInfo && functionLikeDeclarationBaseAST->body == SyntaxKind::Block)
+        {
+            exitLocation = locEnd(functionLikeDeclarationBaseAST->body);
+        }
+
         // Falling off the end of the body reaches here rather than through a `return`, and the
         // body block's own exit stops at itself. A `return` inside walks the whole stack outwards
         // and so has already released these on its own path.
-        if (failed(mlirGenReleaseOwned(location, DisposeDepth::CurrentScope, {}, &funcGenContext)))
+        if (failed(mlirGenReleaseOwned(exitLocation, DisposeDepth::CurrentScope, {}, &funcGenContext)))
         {
             return mlir::failure();
         }
 
         // add exit code
-        if (failed(mlirGenFunctionExit(location, funcGenContext)))
+        if (failed(mlirGenFunctionExit(exitLocation, funcGenContext)))
         {
             return mlir::failure();
         }

@@ -311,6 +311,7 @@ class MLIRGenImpl
     void devirtualizeClosedMethods();
     void markFinalClasses();
     void markReadonlyFields();
+    void markDebugStatements();
 
     bool registerNamespace(llvm::StringRef namePtr, bool isFunctionNamespace = false);
 
@@ -23782,10 +23783,118 @@ class MLIRGenImpl
         return locFuseWithScope(combine(overwriteLoc, locWithoutScope(loc)));
     }
 
+    // where the node ends: its last character (a block's closing brace)
+    mlir::Location locEnd(TextRange node)
+    {
+        if (!node || node->isTextRangeEmpty() || node->_end <= 0 ||
+            helperNodeSources.contains(static_cast<const void *>(node.operator->())))
+        {
+            return loc(node);
+        }
+
+        auto posLineChar = parser.getLineAndCharacterOfPosition(sourceFile, node->_end - 1);
+        auto end = mlir::FileLineColLoc::get(builder.getContext(), getStringAttr(mainSourceFileName.str()),
+                                             posLineChar.line + 1, posLineChar.character + 1);
+        return locFuseWithScope(combine(overwriteLoc, end));
+    }
+
+    // Is the node one of the current source file's tree? Each file's nodes are collected once.
+    bool isNodeOfSourceFile(Node node)
+    {
+        if (!sourceFile)
+        {
+            return false;
+        }
+
+        auto *file = sourceFile.operator->();
+        auto it = sourceFileNodes.find(file);
+        if (it == sourceFileNodes.end())
+        {
+            auto &nodes = sourceFileNodes[file];
+            ts::FuncT<> visitNode;
+            ts::ArrayFuncT<> visitArray;
+            visitNode = [&](Node child) -> Node {
+                if (!child)
+                {
+                    return undefined;
+                }
+
+                nodes.insert(child.operator->());
+                ts::forEachChild(child, visitNode, visitArray);
+                return undefined;
+            };
+            visitArray = [&](NodeArray<Node> array) -> Node {
+                for (auto child : array)
+                {
+                    visitNode(child);
+                }
+
+                return undefined;
+            };
+            ts::forEachChild(sourceFile.as<Node>(), visitNode, visitArray);
+            it = sourceFileNodes.find(file);
+        }
+
+        return it->second.contains(static_cast<const void *>(node.operator->()));
+    }
+
+    // Under --di, a statement a debugger is to stop at: where it starts and where it ends, in the
+    // terms the locations of its ops are in (DebugStepLocationsPass). A function's body is recorded as
+    // a barrier: what is in it but in no statement of its own (its closing brace) keeps its line,
+    // not that of the statement around the function (a callback given in a call).
+    void recordDebugStatement(Node statement, bool barrier = false)
+    {
+        if (!compileOptions.generateDebugInfo || !statement || statement->isTextRangeEmpty())
+        {
+            return;
+        }
+
+        // Only a statement of the file being generated: code is made from other files' trees too
+        // while it is (a default library declaration, a generic instantiated from one), and their
+        // positions, read in this file, are no place in it - a statement of them took in the way
+        // out of a function of the program.
+        if (!isNodeOfSourceFile(statement))
+        {
+            return;
+        }
+
+        auto start = dyn_cast<mlir::FileLineColLoc>(locWithoutScope(statement));
+        if (!start)
+        {
+            return;
+        }
+
+        auto endLineChar = parser.getLineAndCharacterOfPosition(sourceFile, statement->_end);
+        auto line = (int32_t)start.getLine();
+        auto column = (int32_t)start.getColumn();
+        auto endLine = (int32_t)endLineChar.line + 1;
+        auto endColumn = (int32_t)endLineChar.character + 1;
+        if (endLine < line || (endLine == line && endColumn <= column))
+        {
+            return;
+        }
+
+        auto file = start.getFilename().getValue();
+        if (!debugStatementsSeen.insert({file.str(), line, column, endLine, endColumn, barrier}).second)
+        {
+            return;
+        }
+
+        auto &ranges = debugStatements[file];
+        ranges.append({line, column, endLine, endColumn, barrier ? 1 : 0});
+    }
+
     // where the node is in the source, without the debug scope and the overwriteLoc loc() adds
     mlir::Location locWithoutScope(TextRange loc)
     {
         auto pos = loc->pos.textPos > 0 ? loc->pos.textPos : loc->pos.pos;
+        // a node of the compiler's own TypeScript: where it is in that text (parsePartialStatements)
+        if (auto helper = helperNodeSources.find(static_cast<const void *>(loc.operator->()));
+            helper != helperNodeSources.end())
+        {
+            return loc2Fuse(helper->second.second, HELPER_SOURCE_FILE_NAME, pos, loc->_end - pos);
+        }
+
         //return loc1(sourceFile, fileName.str(), pos, loc->_end - pos);
         //return loc2(sourceFile, fileName.str(), pos, loc->_end - pos);
         return loc2Fuse(sourceFile, mainSourceFileName.str(), pos, loc->_end - pos);
@@ -24101,7 +24210,7 @@ class MLIRGenImpl
             {
                 MLIRDebugInfoHelper mdi(builder, debugScope);
                 auto plainLocation = stripMetadata(location);
-                funcOp->setLoc(mdi.getSubprogram(plainLocation, name, name, plainLocation));
+                funcOp->setLoc(mdi.getSubprogram(plainLocation, name, name, plainLocation, /*glue=*/true));
                 noLocation = locFuseWithScope(plainLocation);
             }
 
@@ -24136,6 +24245,34 @@ class MLIRGenImpl
         Parser parser;
         // .d.ts will mark all variables as external (be careful)
         auto module = parser.parseSourceFile(file_d_ts ? S("partial.d.ts") : S("partial.ts"), src, ScriptTarget::Latest);
+
+        // Its nodes' positions are in this text, not in the file being generated: their locations say
+        // so (locWithoutScope), or a debugger showed a helper's code at lines of the program it does not
+        // have. Kept by node, as a generic made in it is instantiated later, from the same nodes.
+        {
+            ts::FuncT<> visitNode;
+            ts::ArrayFuncT<> visitArray;
+            visitNode = [&](Node child) -> Node {
+                if (!child)
+                {
+                    return undefined;
+                }
+
+                TextRange range = child;
+                helperNodeSources[static_cast<const void *>(range.operator->())] = {child, module};
+                ts::forEachChild(child, visitNode, visitArray);
+                return undefined;
+            };
+            visitArray = [&](NodeArray<Node> array) -> Node {
+                for (auto child : array)
+                {
+                    visitNode(child);
+                }
+
+                return undefined;
+            };
+            ts::forEachChild(module.as<Node>(), visitNode, visitArray);
+        }
 
         if (helper)
         {
@@ -25397,6 +25534,15 @@ private:
     // where the innermost statement being generated is (no debug scope: loc() adds the current
     // one): the location of the nodes the compiler makes for it, which have none of their own
     mlir::Location generatedNodesAnchor;
+    // under --di, the statements generated, by file: [line, column, end line, end column, barrier]... -
+    // where a debugger stops (DEBUG_STATEMENTS_ATTR_NAME)
+    llvm::StringMap<llvm::SmallVector<int32_t>> debugStatements;
+    std::set<std::tuple<std::string, int32_t, int32_t, int32_t, int32_t, bool>> debugStatementsSeen;
+    // the nodes of each source file's tree (isNodeOfSourceFile)
+    llvm::DenseMap<const void *, llvm::DenseSet<const void *>> sourceFileNodes;
+    // the nodes of the compiler's own TypeScript, with the text they were parsed from (parsePartialStatements);
+    // each node is held, so a node taken out of its tree leaves no address for another to be taken for it
+    llvm::DenseMap<const void *, std::pair<Node, ts::SourceFile>> helperNodeSources;
 };
 } // namespace mlirgen
 } // namespace typescript

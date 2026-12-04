@@ -4879,7 +4879,7 @@ namespace mlirgen
             {
                 MLIRDebugInfoHelper mdi(builder, debugScope);
                 auto plainLocation = stripMetadata(location);
-                funcOp->setLoc(mdi.getSubprogram(plainLocation, thunkName, thunkName, plainLocation));
+                funcOp->setLoc(mdi.getSubprogram(plainLocation, thunkName, thunkName, plainLocation, /*glue=*/true));
                 noLocation = locFuseWithScope(plainLocation);
             }
 
@@ -5056,7 +5056,7 @@ namespace mlirgen
             {
                 MLIRDebugInfoHelper mdi(builder, debugScope);
                 mlir::Location plainLocation = fileLoc;
-                funcOp->setLoc(mdi.getSubprogram(plainLocation, thunkName, thunkName, plainLocation));
+                funcOp->setLoc(mdi.getSubprogram(plainLocation, thunkName, thunkName, plainLocation, /*glue=*/true));
                 noLocation = locFuseWithScope(plainLocation);
             }
 
@@ -5211,7 +5211,7 @@ namespace mlirgen
             {
                 MLIRDebugInfoHelper mdi(builder, debugScope);
                 mlir::Location plainLocation = fileLoc;
-                funcOp->setLoc(mdi.getSubprogram(plainLocation, thunkName, thunkName, plainLocation));
+                funcOp->setLoc(mdi.getSubprogram(plainLocation, thunkName, thunkName, plainLocation, /*glue=*/true));
                 noLocation = locFuseWithScope(plainLocation);
             }
 
