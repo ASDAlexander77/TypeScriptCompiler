@@ -2795,6 +2795,15 @@ foreach(issue235_mm gc rc none own)
     tslang_add_test(NAME test-jit-00tslang_issue_235_types-${issue235_mm} COMMAND test-runner -jit -mm=${issue235_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00tslang_issue_235_types.ts")
     tslang_add_test(NAME test-compile-00tslang_issue_235_types-${issue235_mm} COMMAND test-runner -mm=${issue235_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00tslang_issue_235_types.ts")
 endforeach()
+# TSLANG 236-240: -mm=own borrows end only where what they read is overwritten or freed: a result's places (236), an
+# `int[]` holds no object (237), a closure given to a call borrows a named const (238), a call's result borrows only
+# the arguments it says (239), a value given to a call that may free it is counted (240); every model runs them
+foreach(issue236_n 236 237 238 239 240)
+    foreach(issue236_mm gc rc none own)
+        tslang_add_test(NAME test-jit-00tslang_issue_${issue236_n}-${issue236_mm} COMMAND test-runner -jit -mm=${issue236_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00tslang_issue_${issue236_n}.ts")
+        tslang_add_test(NAME test-compile-00tslang_issue_${issue236_n}-${issue236_mm} COMMAND test-runner -mm=${issue236_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00tslang_issue_${issue236_n}.ts")
+    endforeach()
+endforeach()
 add_test(NAME test-compile-declared-method-overloads-warning
          COMMAND $<TARGET_FILE:tslang> --emit=obj --no-default-lib -mm=none
                  "${PROJECT_SOURCE_DIR}/test/tester/tests/declared_method_overloads_warning.ts"
@@ -7855,6 +7864,12 @@ set_tests_properties(test-own-err-names-the-variable
 set(own_error_cases
     "own_err_assign_after_move|:12:16: error: '[^']*' borrows '[^']*' but is used here after '[^']*' is released or overwritten"
     "own_err_borrow_escape|:9:5: error: '[^']*' borrows '[^']*' and cannot be stored, returned or captured"
+    "own_err_result_places_reassigned|:7:29: error: a value that borrows the result of 'T.get' is used here after it may be released or overwritten"
+    "own_err_result_places_popped|:7:29: error: a value that borrows the result of 'T.get' is used here after it may be released or overwritten"
+    "own_err_result_places_holder_replaced|:6:67: error: 'f' borrows the result of 'T.get' but is used here after it may be released or overwritten"
+    "own_err_object_array_emptied|:5:76: error: 'f' borrows the result of 'T.get' but is used here after it may be released or overwritten"
+    "own_err_object_array_emptied_callee|:5:68: error: 'f' borrows the result of 'T.get' but is used here after it may be released or overwritten"
+    "own_err_result_borrows_argument|:5:88: error: 'pts' borrows 'tube.pts' and cannot be stored, returned or captured"
     "own_err_borrow_and_move|:8:5: error: '[^']*' is moved here while '[^']*' borrows it"
     "own_err_borrow_bound_method|:25:11: error: '[^']*' borrows '[^']*' and cannot be stored, returned or captured"
     "own_err_borrow_catch_local|:28:13: error: '[^']*' borrows '[^']*' and cannot be stored, returned or captured"
@@ -7892,7 +7907,6 @@ set(own_error_cases
     "own_err_field_let_assigned|:12:5: error: 'a' borrows 'h[.]a' and cannot be assigned. -mm=own cannot prove that yet"
     "own_err_call_given_borrow|:21:5: error: a value that borrows 'g[.]c' is used here after it may be released or overwritten"
     "own_err_call_this_borrow|:19:5: error: a value that borrows 'g[.]c' is used here after it may be released or overwritten"
-    "own_err_declared_drops|:15:16: error: a value that borrows 'this[.]value' is used here after it may be released or overwritten"
     "own_err_borrowed_result_stored|a value that borrows the result of 'firstOf' cannot be stored, returned or captured"
     "own_err_borrowed_result_outlives|:19:11: error: '[^']*' borrows the result of 'firstOf' but is used here after it may be released or overwritten"
     "own_err_borrowed_result_let_outlives|borrows the result of 'H.first' but is used here after it may be released or overwritten"
@@ -7908,7 +7922,6 @@ set(own_error_cases
     "own_err_param_kept_not_owned|is given to 'keep', which keeps it, but -mm=own cannot move it here"
     "own_err_mixed_return|:13:28: error: '[^']*' is used here after its value was moved"
     "own_err_mixed_return_join_use|:14:15: error: '[^']*' is moved here on some paths only"
-    "own_err_callback_escapes|error: 'v' borrows an element but is used here after it may be released or overwritten"
     "own_err_callback_disagrees|a function passed in its place disagrees"
     "own_err_callback_promoted_used|:25:26: error: '[^']*' is used here after its value was moved"
     "own_err_kept_and_borrowed_arg|:41:14: error: '[^']*' is used here after its value was moved"
@@ -8086,13 +8099,9 @@ set(own_error_cases
     "own_err_optional_record_field_kept|:15:12: error: '[^']*' borrows the result of 'findIn' and cannot be stored, returned or captured"
     "own_err_generator_take_used_after|:14:9: error: '[^']*' borrows a field and cannot be stored, returned or captured"
     "own_err_captured_string_drops|:20:5: error: 'name' borrows 'h[.]name' but is used here after it may be released or overwritten"
-    "own_err_callback_captured_drops|:14:9: error: 'v' borrows 'a..' but is used here after it may be released or overwritten"
-    "own_err_callback_field_drops|:16:13: error: 'v' borrows 'a..' but is used here after it may be released or overwritten"
-    "own_err_callback_returned_drops|:21:9: error: 'v' borrows 'a..' but is used here after it may be released or overwritten"
-    "own_err_callback_extended_drops|:16:13: error: 'v' borrows 'a..' but is used here after it may be released or overwritten"
     "own_err_callback_interface_param|:34:11: error: a value read out of the global 'pool' is lent to a call that may release or overwrite it"
     "own_err_callback_interface_field|:46:11: error: a value read out of the global 'pool' is lent to a call that may release or overwrite it"
-    "own_err_callback_cast_field_drops|:16:13: error: 'v' borrows 'a..' but is used here after it may be released or overwritten"
+    "own_err_callback_cast_field_drops|:23:5: error: a value that borrows a call's result is used here after it may be released or overwritten"
     "own_err_callback_interface_slot_drops|:41:11: error: a value read out of the global 'pool' is lent to a call that may release or overwrite it"
     "own_err_callback_interface_slot_targets|:47:12: error: a value read out of the global 'pool' is lent to a call that may release or overwrite it"
     "own_err_union_narrowed_moved|:26:14: error: '[^']*' is used here after its value was moved"
@@ -8156,7 +8165,6 @@ set(own_error_cases
     "own_err_weakref_after_call|:5:137: error: a value that borrows the object a WeakRef refers to is used here after it may be released or overwritten"
     "own_err_weakref_after_release|:4:137: error: a value that borrows the object a WeakRef refers to is used here after it may be released or overwritten"
     "own_err_weakref_thread|:14:15: error: -mm=own cannot make a WeakRef to a 'Node' in a program that shares what may hold one with another thread"
-    "own_err_capture_block_closure|:5:51: error: 'n4' is used here after its value was moved"
     "own_err_literal_let_used_after|:5:11: error: '[^']*' is used here after its value was moved"
     "own_err_literal_let_twice|:4:12: error: '[^']*' is used here after its value was moved"
     "own_err_select_used_after|:11:11: error: '[^']*' is used here after its value was moved"
@@ -8309,6 +8317,13 @@ set(own_counted_cases
     "own_counted_global_read_callee_assigns|^0[\r\n]*$"
     "own_counted_global_read_callee_assigns_transitive|^0[\r\n]*$"
     "own_counted_global_let_call|^2[\r\n]*$"
+    "own_counted_capture_block_closure|^1[\r\n]*$"
+    "own_counted_callback_extended_drops|^1[\r\n]+0[\r\n]*$"
+    "own_counted_callback_returned_drops|^1[\r\n]+0[\r\n]*$"
+    "own_counted_callback_field_drops|^1[\r\n]+0[\r\n]*$"
+    "own_counted_callback_captured_drops|^1[\r\n]+0[\r\n]*$"
+    "own_counted_callback_escapes|^1 1[\r\n]*$"
+    "own_counted_declared_drops|^3[\r\n]*$"
 )
 foreach(own_counted_case ${own_counted_cases})
     string(FIND "${own_counted_case}" "|" own_counted_sep)

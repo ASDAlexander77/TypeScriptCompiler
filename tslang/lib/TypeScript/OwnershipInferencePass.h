@@ -1124,6 +1124,8 @@ class OwnershipInferencePass
 
     // With `place`, the chain of that place itself: where a store into it moves a value (spec 29).
     Chain chainOf(mlir::Operation *read, mlir::Value place = {});
+    // A plain borrow that says the places its result is read through (TSLANG 236): those added to `chain`.
+    static bool knownResultPlaces(mlir::Operation *call, Chain &chain);
 
     // Where the roots stop holding what the chain reads: a local's releases and assignments and
     // every declaration or retain that may move it away; a made value's releases and every use

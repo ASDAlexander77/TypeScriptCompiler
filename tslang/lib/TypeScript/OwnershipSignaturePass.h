@@ -465,6 +465,9 @@ class OwnershipSignaturePass : public mlir::PassWrapper<OwnershipSignaturePass, 
         bool unboxed = false;
         // the result is the one argument it borrows, itself (OWN_RESULT_ITSELF_ATTR_NAME, spec 78)
         bool itself = false;
+        // the places it is read through from that argument (OWN_RESULT_PLACES_ATTR_NAME, TSLANG 236): not part of
+        // the facts callers must agree on (operator==); callFacts keeps them only where every callee says the same
+        std::optional<llvm::SmallVector<std::pair<int64_t, mlir::Type>>> places;
 
         bool empty() const
         {
@@ -1040,6 +1043,8 @@ class OwnershipSignaturePass : public mlir::PassWrapper<OwnershipSignaturePass, 
         bool unboxed = false;
         // every value returned is the parameter it borrows, read as it is (spec 78)
         bool itself = false;
+        // the places every value returned is read through from that parameter (OWN_RESULT_PLACES_ATTR_NAME, TSLANG 236)
+        std::optional<llvm::SmallVector<std::pair<int64_t, mlir::Type>>> places;
     };
 
     // Is `value` parameter `index` itself: the argument, or a read of its slot, seen through views?

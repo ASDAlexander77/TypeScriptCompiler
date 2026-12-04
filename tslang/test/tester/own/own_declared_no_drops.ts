@@ -1,7 +1,7 @@
 // -mm=own: a C function declared `@nodrops` destroys nothing a TypeScript caller can reach, so a
 // borrow of a field survives a call that reaches it, as it survives a call to a function defined
 // here that destroys nothing. Without the mark the declaration may destroy anything
-// (own_err_declared_drops).
+// (own_counted_declared_drops).
 @nodrops declare function strlen(s: string): index;
 
 namespace __S {

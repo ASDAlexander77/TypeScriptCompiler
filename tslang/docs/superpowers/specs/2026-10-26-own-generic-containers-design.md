@@ -40,7 +40,7 @@ kinds:
    that may free it is copied for the call, and the copy released after it, when the call is a
    callback (a function value nothing can mark `@nodrops`); a call that keeps it takes the copy. A
    direct call that may free it stays an error, so `@nodrops` keeps its meaning
-   (`own_err_declared_drops`). A string given twice is copied twice (it was
+   (`own_counted_declared_drops` (counted since TSLANG 238-240)). A string given twice is copied twice (it was
    `own_err_string_call_keeps_twice`, an error for want of a retain to turn into a copy).
 5. **A parameter kept on some paths only** is released on the others (spec 33's exit releases and
    spec 30's edge releases): `takenParams` is the parameters a move reaches every return from, not

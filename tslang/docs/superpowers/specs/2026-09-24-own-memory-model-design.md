@@ -3636,7 +3636,7 @@ a block freed too early is reused before it is read.
   function); the second remains.
   `own_declared_scalar_no_drops` holds a field's
   borrow across `sqrt`, across a function that calls `sqrt` and `floor`, and across a call through a
-  closed interface whose member does; `own_err_declared_drops` (`strlen(s: string)`) is unchanged.
+  closed interface whose member does; `own_counted_declared_drops` (counted since TSLANG 238-240) (`strlen(s: string)`) is unchanged.
 - **A `public` method of a class no other module can name** (controller ruling) is not callable from
   another module: the class is not exported (its vtable is private), not a word of `__decls`, and not
   in the type of an exported or declared function or of an exported or imported global (a derived
@@ -3665,7 +3665,7 @@ a block freed too early is reused before it is read.
 Teeth: with function reinterpretations not opening anything, `own_err_interface_fn_any_param` and
 `_result` compile and their AOT runs fail with `0xC0000374` (with and without `--opt`), and `_drops`
 prints 77777 instead of 5 (gc 5). With every declaration without `export` taken as destroying
-nothing, `own_err_declared_drops` compiles, and so does a program that lends a field and passes the
+nothing, `own_counted_declared_drops` (counted since TSLANG 238-240) compiles, and so does a program that lends a field and passes the
 field's object to a declared `free(p: V)`; its AOT run fails with `0xC0000374`. With a `public`
 method's class never nameable, `own_err_interface_public_reachable` compiles; with every module taken
 for an executable, `own-exe-exports.cmake` fails (the object file and the DLL compile), and so do
@@ -4121,7 +4121,7 @@ start value, a named callback `add` that only borrows its accumulator beside `pi
 under own, rc, gc and none, AOT and JIT, and on Linux; own emits no counting, and
 `--verify-ownership` is quiet on it under own and rc. Negatives: `own_err_mixed_return`
 (rewritten), `own_err_mixed_return_join_use` (a field read out of the kept parameter before the join
-and used after it: `is moved here on some paths only`), `own_err_callback_escapes` (`pick` also
+and used after it: `is moved here on some paths only`), `own_counted_callback_escapes` (counted since TSLANG 238-240) (`pick` also
 called through a `let`: `cannot make the callers of 'pick' give it up`), `own_err_callback_disagrees`,
 `own_err_callback_promoted_used`. `own_err_borrowed_result_escapes` passed `firstOf` straight to
 `apply`; the call through `g` now reaches only `firstOf` and gets its borrowed result, so the program
@@ -5025,7 +5025,7 @@ that may destroy anything, and so was every call that gave the closure on.
 `own_callback_captured` sums, finds the largest and walks through callbacks given to a closure that
 calls them and to a local that names them, from a class's methods over the array a field holds,
 churning between steps, under own, rc, gc and none; own emits no counting. Negative:
-`own_err_callback_captured_drops`, whose callback replaces a global array that the walk's element
+`own_counted_callback_captured_drops` (counted since TSLANG 238-240), whose callback replaces a global array that the walk's element
 may be part of.
 
 Not here, then: a closure held in a local and called, and a callback stored into a field or
@@ -5074,8 +5074,8 @@ local is a view of the closure, called by name with its box.
 `own_callback_shapes` walks an array a class holds through a closure in a local, a callback stored
 into a field by a constructor and by a method, and callbacks a function returns, called through a
 local and given on, reading each element again after the call and churning between steps, under
-own, rc, gc and none; own emits no counting. Negatives: `own_err_callback_field_drops` and
-`own_err_callback_returned_drops`, whose callbacks replace a global array the walk's element may be
+own, rc, gc and none; own emits no counting. Negatives: `own_counted_callback_field_drops` (counted since TSLANG 238-240) and
+`own_counted_callback_returned_drops` (counted since TSLANG 238-240), whose callbacks replace a global array the walk's element may be
 part of.
 
 Not here: a class whose object becomes an interface or `any` keeps its fields' families open; so
@@ -5098,7 +5098,7 @@ a `!ts.ref<!ts.class_storage<@Walker>>`), where the family saw no access of its 
   interface, `any`, `object`, `unknown` or a union. A class-to-class cast (`Sub` to `Walker`) keeps it.
 
 `own_callback_extended` stores and calls the base's field from a derived class and one two levels
-down, under own, rc, gc and none; own emits no counting. Negative: `own_err_callback_extended_drops`,
+down, under own, rc, gc and none; own emits no counting. Negative: `own_counted_callback_extended_drops` (counted since TSLANG 238-240),
 whose derived class stores a function that replaces a global array the walk's element may be part of.
 
 Not here: a class whose object, or a derived class's, becomes `any` keeps its fields' families open;
@@ -6041,7 +6041,7 @@ the way back from a `return`) would leave one unreleased - the ownership verifie
 own a clause local is decided as any local: `own_err_borrow_catch_local` / `_finally_local` now report
 it where it is given what another only borrows.
 
-Tests: `own_err_capture_block_closure`, `own_moved_some_paths_break`, `00catch_finally_locals_own` (rc,
+Tests: `own_counted_capture_block_closure` (counted since TSLANG 238-240), `own_moved_some_paths_break`, `00catch_finally_locals_own` (rc,
 gc, none; refused under own), `00catch_finally_owned_locals_eh` (every model). Fuzz seeds 920000 and
 921000 x500: no failure.
 

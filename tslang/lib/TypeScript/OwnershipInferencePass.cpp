@@ -1327,6 +1327,21 @@ namespace own_inference
                 (countedValues.contains(countedUnitOf(read->getResult(0))) ||
                  (isCall(read) && countedValues.contains(countedUnitOf(lentRootOf(read->getResult(0)))))))
             {
+                // ...but the call lends it back with no count of its own (`B.add(st)` returning `this`, a borrow the
+                // callee's own body gives without a retain): rc's release of its result, for the count an rc callee
+                // would have given, has none to give back - kept, it freed the counted object one release early
+                // (TSLANG 240: `const B = this.B; B.add(st); B.add(st)` crashed)
+                if (isCall(read) && !countedValues.contains(countedUnitOf(read->getResult(0))))
+                {
+                    for (auto *user : read->getResult(0).getUsers())
+                    {
+                        if (mlir::isa<mlir_ts::ReleaseOp>(user))
+                        {
+                            toErase.insert(user);
+                        }
+                    }
+                }
+
                 continue;
             }
 
@@ -1602,6 +1617,7 @@ namespace own_inference
         returnedParams.clear();
         getFunction().walk([](mlir::Operation *op) {
             for (auto *name : {OWN_PARAMS_ATTR_NAME, OWN_PARAMS_RELEASED_ATTR_NAME, OWN_RESULT_BORROWS_ATTR_NAME,
+                               OWN_RESULT_PLACES_ATTR_NAME,
                                OWN_RESULT_RECORD_ATTR_NAME, OWN_RESULT_RECORD_UNBOXED_ATTR_NAME,
                                OWN_RECORD_UNBOXED_FIELDS_ATTR_NAME, OWN_RECORD_TEMPORARY_ATTR_NAME,
                                OWN_NO_DROPS_ATTR_NAME, OWN_DROP_FIELDS_ATTR_NAME, OWN_DROP_FIELD_OWNERS_ATTR_NAME,
