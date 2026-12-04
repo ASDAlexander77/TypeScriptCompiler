@@ -26,6 +26,12 @@
 #       and info.json says whether it fails there too. --avoid stops generating a shape whose
 #       bug is already known and would hide the rest (arg-assign, globals, literal-temp).
 #
+#   mm_fuzz.py --classes run [--count N] [--seed S]
+#       The same, with class K too (CLASSES_HEADER): methods that lend their fields back (`first()`, `at(i)`, `this`
+#       from `self()`), replace or empty them, free them and then read their argument (`swapIn`, `drain`), and run a
+#       callback stored in a field; closures given straight to a call. The shapes of TSLANG 236-240; it found the
+#       lent-`this` crash (`k.self().drain(k.head())`).
+#
 #   mm_fuzz.py replay FILE.ts|DIR ...
 #       Check existing programs (the seeds/ folder by default), without generating or minimizing.
 #       seeds/ holds the probes reviewers wrote by hand against own-raytrace that still failed
@@ -274,6 +280,40 @@ EXTENDED_HEADER = [
     "@noinline function mt(i: number): T { return new T(\"t\" + i); }",
 ]
 
+# --classes: a class whose methods lend its fields back (`first()`, `at(i)`, `this` from `self()` and `add()`), replace or
+# empty them, and run a callback stored in a field - what -mm=own got wrong in TSLANG 236-240: a borrow of a method's
+# result across a call that writes some other field, an `int[]` emptied, a closure given straight to a call, a
+# `this`-returning call given an element, a value given to the very call that may free it
+CLASSES_HEADER = [
+    "type KF = (x: N) => number;",
+    "class K {",
+    "    n: N = mk(1);",
+    "    arr: N[] = [mk(2), mk(3)];",
+    "    nums: number[] = [1, 2];",
+    "    cb: Shared<KF> | null = null;",
+    "    tag: number = 0;",
+    "    @lends(\"this\") at(i: number): N { return this.arr[i % this.arr.length]; }",
+    "    first(): N { return this.arr[0]; }",
+    "    head(): N { return this.n; }",
+    "    self(): this { return this; }",
+    "    copyFrom(x: N): this { this.tag += x.v.x; return this; }",
+    "    setN(x: N): void { this.n = x; }",
+    "    resetN(i: number): void { this.n = mk(i); churn(); }",
+    "    replaceArr(i: number): void { this.arr = [mk(i), mk(i + 1)]; churn(); }",
+    "    refill(i: number): void { this.arr.length = 0; this.arr.push(mk(i)); this.arr.push(mk(i + 1)); churn(); }",
+    "    popPush(i: number): void { this.arr.pop(); this.arr.push(mk(i)); churn(); }",
+    "    numsReset(i: number): void { this.nums.length = 0; this.nums.push(i); this.nums.push(i + 1); }",
+    "    setCb(f: KF): void { this.cb = new Shared<KF>(f); }",
+    "    run(x: N): number { const f = this.cb; if (f) { return f.value(x); } return x.v.x; }",
+    "    add(x: N): this { this.tag += this.run(x); return this; }",
+    # free what an argument may have been read from, then read the argument
+    "    swapIn(x: N): this { this.arr = [mk(9), mk(9)]; this.n = mk(8); churn(); this.tag += x.v.x + x.items[0].x; return this; }",
+    "    drain(x: N): number { this.arr.length = 0; this.arr.push(mk(5)); this.arr.push(mk(6)); churn(); return x.v.w.x; }",
+    "}",
+    "@noinline function apply(fn: KF, x: N): number { return fn(x); }",
+    "@noinline function kmut(k: K, i: number): void { k.replaceArr(i); }",
+]
+
 AVOIDABLE = {
     "arg-assign": "an assignment inside an argument list, f(n, (n = mk(1), m))",
     "globals": "the module-level G, HG, GS and GA",
@@ -283,7 +323,7 @@ AVOIDABLE = {
 
 TYPE_NAME = {"N": "N", "V": "V", "NA": "N[]", "IX": "IX", "IY": "IY", "IG": "IG",
              "FN": "() => number", "SV": "Shared<V>", "H": "H",
-             "S": "string", "SA": "string[]", "T": "T", "FS": "(n: number) => string"}
+             "S": "string", "SA": "string[]", "T": "T", "FS": "(n: number) => string", "K": "K"}
 
 # number-valued reads of a value of each type
 READS = {
@@ -300,10 +340,11 @@ READS = {
     "SA": ["{0}.length", "{0}[0].length"],
     "T": ["{0}.s.length"],
     "FS": ["{0}(3).length"],
+    "K": ["{0}.n.v.x", "{0}.arr[0].v.x", "{0}.tag", "{0}.first().v.x", "{0}.nums[0]", "{0}.at(1).items[0].x"],
 }
 
 PREFIX = {"N": "n", "V": "v", "NA": "a", "IX": "ix", "IY": "iy", "IG": "ig", "FN": "c",
-          "SV": "sh", "H": "h", "S": "st", "SA": "sa", "T": "t", "FS": "fs"}
+          "SV": "sh", "H": "h", "S": "st", "SA": "sa", "T": "t", "FS": "fs", "K": "k"}
 
 
 class Var:
@@ -345,10 +386,11 @@ class Ctx:
 
 
 class Gen:
-    def __init__(self, seed, size=None, avoid=(), extended=False):
+    def __init__(self, seed, size=None, avoid=(), extended=False, classes=False):
         self.r = random.Random(seed)
         self.seed = seed
         self.extended = extended  # EXTENDED_HEADER's types too
+        self.classes = classes    # CLASSES_HEADER's K and the statements over it
         self.avoid = set(avoid)   # shapes not to generate, once their bugs are known (AVOIDABLE)
         self.counter = 0
         self.globals = []
@@ -414,9 +456,17 @@ class Gen:
                 if arrs and self.reducers and self.chance(0.4):
                     opts.append(lambda: "%s.reduce(%s, %s)" % (self.pick(arrs).name, self.pick(self.reducers),
                                                                self.expr(ctx, "N", 0.7, depth + 1)))
+            ks = ctx.vars(lambda v: v.ty == "K")
+            if ks:
+                opts.append(lambda: self.pick(ks).name + self.pick([".first()", ".head()", ".at(%s)" % self.num_k(ctx),
+                                                                     ".arr[0]", ".n", ".self().first()"]))
             if not opts or self.chance(fresh_bias):
                 return "mk(%s)" % self.num_k(ctx)
             return self.pick(opts)()
+        if ty == "K":
+            if alias and self.chance(0.6):
+                return self.pick(vs).name
+            return "new K()"
         if ty == "V":
             opts = []
             if alias:
@@ -600,13 +650,20 @@ class Gen:
             kinds.append(("jump", 2))
         if ctx.fn != "main":
             kinds.append(("return", 1))
+        if self.classes and ctx.vars(lambda v: v.ty == "K"):
+            kinds.append(("kcall", 12))
         kind = self.r.choices([k for k, _ in kinds], [w for _, w in kinds])[0]
         acc = ctx.acc
+
+        if kind == "kcall":
+            return self.kcall(ctx, sp)
 
         if kind == "decl":
             types, weights = ["N", "V", "NA", "IX", "IY", "IG", "FN", "SV"], [6, 4, 3, 2, 1, 1, 3, 1]
             if self.extended:
                 types, weights = types + ["S", "SA", "T", "FS"], weights + [8, 4, 3, 3]
+            if self.classes:
+                types, weights = types + ["K"], weights + [5]
             ty = self.r.choices(types, weights)[0]
             mutable = self.chance(0.6)
             e = self.expr(ctx, ty)
@@ -652,6 +709,10 @@ class Gen:
                 opts.append("%s.push(%s);" % (v.name, self.expr(ctx, "S", 0.4)))
             for v in ctx.vars(lambda v: v.ty == "S" and v.mutable):
                 opts.append("%s += %s;" % (v.name, self.expr(ctx, "S", 0.6)))
+            for v in ctx.vars(lambda v: v.ty == "K"):
+                opts.append("%s.n = %s;" % (v.name, self.expr(ctx, "N", 0.5)))
+                opts.append("%s.arr[0] = %s;" % (v.name, self.expr(ctx, "N", 0.5)))
+                opts.append("%s.arr.push(%s);" % (v.name, self.expr(ctx, "N", 0.5)))
             if not opts:
                 return self.stmt(ctx, ind)
             s = self.pick(opts)
@@ -719,11 +780,83 @@ class Gen:
 
         raise ValueError(kind)
 
+    # -- calls of K's methods (--classes)
+
+    def kmut(self, ctx):
+        """A call that may write K's fields, free what they held, or run a stored callback that does."""
+        ks = ctx.vars(lambda v: v.ty == "K")
+        k = self.pick(ks).name
+        i = self.num_k(ctx)
+        return self.pick([
+            "%s.resetN(%s);" % (k, i), "%s.replaceArr(%s);" % (k, i), "%s.refill(%s);" % (k, i),
+            "%s.popPush(%s);" % (k, i), "%s.numsReset(%s);" % (k, i), "kmut(%s, %s);" % (k, i),
+            "%s.setN(%s);" % (k, self.expr(ctx, "N", 0.5)), "%s.tag += 1;" % k,
+            "%s.add(%s);" % (k, self.expr(ctx, "N", 0.4)), "churn();",
+            "%s.swapIn(%s);" % (k, self.expr(ctx, "N", 0.3)),
+            "%s.tag += %s.drain(%s);" % (k, k, self.expr(ctx, "N", 0.3)),
+        ])
+
+    def kcallback(self, ctx):
+        """A callback for K.setCb: harmless, reading what it captures, or writing a K's fields."""
+        c = self.r.random()
+        if c < 0.3:
+            return "(x: N): number => x.v.x + %d" % self.k()
+        if c < 0.6:
+            return "(x: N): number => x.v.x + %s" % self.num_read(ctx, no_calls=True)
+        return "(x: N): number => { %s return x.v.x; }" % self.kmut(ctx)
+
+    def kcall(self, ctx, sp):
+        ks = ctx.vars(lambda v: v.ty == "K")
+        k = self.pick(ks).name
+        acc = ctx.acc
+        c = self.r.random()
+        if c < 0.25:
+            # a borrow of a method's result across a call that may write some field (236, 237)
+            e = self.pick([".first()", ".head()", ".at(%s)" % self.num_k(ctx), ".self().first()", ".arr[0]"])
+            v = ctx.declare("N", False)
+            out = ["%sconst %s = %s%s;" % (sp, v.name, k, e)]
+            for _ in range(self.r.randint(1, 2)):
+                out.append(sp + self.kmut(ctx))
+            out.append("%s%s += %s;" % (sp, acc, self.pick(READS["N"]).format(v.name)))
+            return out
+        if c < 0.37:
+            x = self.fresh("x")
+            return ["%sfor (const %s of %s.arr) {" % (sp, x, k), sp + "    " + self.kmut(ctx),
+                    "%s    %s += %s;" % (sp, acc, self.pick(READS["N"]).format(x)), sp + "}"]
+        if c < 0.52:
+            # a closure given straight to a call (238)
+            return ["%s%s += apply((x: N): number => x.v.x + %s, %s);" % (
+                sp, acc, self.num_read(ctx, no_calls=True), self.expr(ctx, "N", 0.4))]
+        if c < 0.64:
+            return ["%s%s.setCb(%s);" % (sp, k, self.kcallback(ctx))]
+        if c < 0.82:
+            # a `this`-returning chain given an element, a value given to the call that may free it (239, 240)
+            chain = self.pick([".add(%s)", ".copyFrom(%s)", ".add(%s).self().copyFrom(%s)", ".self().add(%s)",
+                               ".swapIn(%s)", ".self().swapIn(%s)", ".swapIn(%s).swapIn(%s)", ".swapIn(%s).self().swapIn(%s)"])
+            args = tuple(self.expr(ctx, "N", 0.4) for _ in range(chain.count("%s")))
+            if self.chance(0.3):
+                return ["%s%s += %s%s.tag;" % (sp, acc, k, chain % args)]
+            return ["%s%s%s;" % (sp, k, chain % args)]
+        if c < 0.9:
+            return ["%s%s += %s%s(%s);" % (sp, acc, k, self.pick([".run", ".drain", ".self().drain"]),
+                                           self.expr(ctx, "N", 0.4))]
+        # a field's array held in a local, emptied or read through (237, 239)
+        if self.chance(0.5):
+            ns = self.fresh("ns")
+            return ["%sconst %s = %s.nums;" % (sp, ns, k), "%s%s.length = 0;" % (sp, ns),
+                    "%s%s.push(%s);" % (sp, ns, self.num_k(ctx))]
+        ar = self.fresh("ar")
+        k2 = self.pick(ks).name
+        return ["%sconst %s = %s.arr;" % (sp, ar, k), "%s%s.copyFrom(%s[0]);" % (sp, k2, ar),
+                "%s%s += %s[%s.length - 1].v.x;" % (sp, acc, ar, ar)]
+
     # -- functions
 
     def helper_params(self):
         shapes = [["N", "N"], ["N", "V"], ["NA", "N"], ["H", "N"], ["IX", "N"], ["N", "N", "B"],
                   ["N"], ["SV", "N"], ["N", "IY"]]
+        if self.classes:
+            shapes += [["K", "N"], ["K", "N"], ["K", "K", "N"], ["K", "N", "B"]]
         return self.pick(shapes)
 
     def gen_helper(self):
@@ -793,7 +926,7 @@ class Gen:
         return lines
 
     def program(self):
-        lines = list(HEADER) + (EXTENDED_HEADER if self.extended else [])
+        lines = list(HEADER) + (EXTENDED_HEADER if self.extended else []) + (CLASSES_HEADER if self.classes else [])
         if "literal-temp" in self.avoid:
             lines += ["@noinline function mna(i: number): N[] { const a: N[] = [mk(i)]; return a; }"]
             if self.extended:
@@ -805,6 +938,9 @@ class Gen:
             lines += self.gen_helper()
         ctx = Ctx(self, "main", "s")
         main = ["function main() {", "    let s: number = 0;"]
+        if self.classes:
+            for _ in range(self.r.randint(1, 2)):
+                main.append("    const %s = new K();" % ctx.declare("K", False).name)
         main += self.stmts(ctx, self.r.randint(1, 2 + self.size // 2), 1)
         iters = self.pick([1, 3, 20, 100, 300])
         ctx.loop_vars.append("i")
@@ -1363,7 +1499,7 @@ def cmd_leak_flag_only(args, tc):
     stats = Stats()
 
     def one(seed):
-        text = Gen(seed, avoid=args.avoid, extended=not args.objects_only).program()
+        text = Gen(seed, avoid=args.avoid, extended=not args.objects_only, classes=args.classes).program()
         name = "s%d" % seed
         work = os.path.join(work_root, name)
         if own_accepts(tc, text, work, False):
@@ -1433,7 +1569,7 @@ def cmd_leaks(args, tc, recheck):
     minimized = [0]
 
     def one(seed):
-        text = Gen(seed, avoid=args.avoid, extended=not args.objects_only).program()
+        text = Gen(seed, avoid=args.avoid, extended=not args.objects_only, classes=args.classes).program()
         work = os.path.join(work_root, str(seed))
         res = leak_check(tc, text, work, args.low, args.high)
         if res is None:
@@ -1569,7 +1705,7 @@ def cmd_run(args, tc, recheck):
         return gc.status == "ok" and gc.run_code == 0 and res["own"].status == "rejected"
 
     def one(seed):
-        text = Gen(seed, avoid=args.avoid).program()
+        text = Gen(seed, avoid=args.avoid, classes=args.classes).program()
         if variant(str(seed), text, os.path.join(work_root, str(seed))) and not args.no_repair:
             # own rejected it: delete what own complains about until it accepts, and check that
             work = os.path.join(work_root, "%dr" % seed)
@@ -1686,6 +1822,9 @@ def main():
     ap.add_argument("--avoid", type=lambda s: [x for x in s.split(",") if x], default=[],
                     help="comma-separated shapes not to generate, so that a known bug that every "
                          "other program hits stops hiding the rest: " + ", ".join(sorted(AVOIDABLE)))
+    ap.add_argument("--classes", action="store_true",
+                    help="generate class K too: methods that lend fields back, replace or empty them, and run a stored "
+                         "callback (the shapes of TSLANG 236-240)")
     sub = ap.add_subparsers(dest="cmd", required=True)
     r = sub.add_parser("run")
     r.add_argument("--count", type=int, default=200)
@@ -1726,7 +1865,7 @@ def main():
     args = ap.parse_args()
 
     if args.cmd == "show":
-        sys.stdout.write(Gen(args.seed, avoid=args.avoid, extended=args.extended).program())
+        sys.stdout.write(Gen(args.seed, avoid=args.avoid, extended=args.extended, classes=args.classes).program())
         return 0
     own_fallback = args.own_fallback or getattr(args, "own_fallback_here", False)
     tc = Toolchain(args.tslang, args.tslang_lib_path, args.gc_lib_path, own_fallback)

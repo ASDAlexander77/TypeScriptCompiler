@@ -1,4 +1,6 @@
-// -mm=own rejects: the function stored into `Walker`'s field replaces a global array, releasing what
+// TSLANG 240: once refused; the value given to the call that may free it, whatever form the argument has, now takes
+// a reference of its own across the call (USER RULINGS 11-27 and 12-04), and the output matches -mm=rc.
+// -mm=own used to reject: the function stored into `Walker`'s field replaces a global array, releasing what
 // it held. The class is cast to `any` and back before `walk` calls it (spec 59), with an element of an
 // array that may be that global, and reads the element again after the call.
 class Item {

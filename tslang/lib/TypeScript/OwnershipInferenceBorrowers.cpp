@@ -893,9 +893,10 @@ namespace own_inference
             // `const model = this.model; model.push(0.0)` (TSLANG 62): the array changed in place,
             // through the slot that holds its header - the borrowed array, which the field sees. A
             // null header (an unset field) gets one in the local's slot only, which nothing frees:
-            // that is `undefined` in TypeScript terms, where `.push` throws (array spec, ruling T4-D)
-            if ((mlir::isa<mlir_ts::ArrayPushOp, mlir_ts::ArrayPopOp, mlir_ts::ArrayUnshiftOp, mlir_ts::ArrayShiftOp,
-                           mlir_ts::ArraySpliceOp>(user) || growsOnly(user)) &&
+            // that is `undefined` in TypeScript terms, where `.push` throws (array spec, ruling T4-D).
+            // `xs.length = 0` too, which removes elements in place as `pop` does (TSLANG 237)
+            if (mlir::isa<mlir_ts::ArrayPushOp, mlir_ts::ArrayPopOp, mlir_ts::ArrayUnshiftOp, mlir_ts::ArrayShiftOp,
+                          mlir_ts::ArraySpliceOp, mlir_ts::SetLengthOfOp>(user) &&
                 user->getOperand(0) == borrower.getResult())
             {
                 uses.push_back({user, {kills.begin(), kills.end()}});
@@ -1378,7 +1379,21 @@ namespace own_inference
                     continue;
                 }
 
-                // A result that borrows what it was given borrows this too, and is walked as it.
+                // A result that borrows what it was given borrows this too, and is walked as it - not a
+                // result that says which arguments it borrows, given this as another one: `t.copy(pts[0])`
+                // returning `t` (TSLANG 239)
+                if (isCall(user) && user->getNumResults() == 1 && borrowingCall(user->getResult(0)) == user)
+                {
+                    auto args = callArgs(user);
+                    auto borrowsThis = llvm::any_of(resultBorrowsAll(user), [&](int index) {
+                        return static_cast<size_t>(index) < args.size() && args[index] == pending.value;
+                    });
+                    if (!borrowsThis)
+                    {
+                        continue;
+                    }
+                }
+
                 for (auto result : user->getResults())
                 {
                     if (mayPointInto(result) && seen.insert(result).second)

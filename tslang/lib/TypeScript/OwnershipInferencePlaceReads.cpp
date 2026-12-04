@@ -513,6 +513,27 @@ namespace own_inference
         return llvm::all_of(indices, [&](int index) { return static_cast<size_t>(index) < args.size(); }) ? def : nullptr;
     }
 
+    // A plain borrow of one argument that says the places it is read through (OWN_RESULT_PLACES_ATTR_NAME): those go on
+    // the chain, as if read here. False for any other call's result.
+    bool OwnershipInferencePass::knownResultPlaces(mlir::Operation *call, Chain &chain)
+    {
+        auto places = resultPlaces(call);
+        if (!places || isRecordResult(call) || resultBorrowsAll(call).size() != 1)
+        {
+            return false;
+        }
+
+        for (auto &place : *places)
+        {
+            if (!llvm::is_contained(chain.places, place))
+            {
+                chain.places.push_back(place);
+            }
+        }
+
+        return true;
+    }
+
     OwnershipInferencePass::Chain OwnershipInferencePass::chainOf(mlir::Operation *read, mlir::Value place)
     {
         Chain chain;
@@ -535,8 +556,13 @@ namespace own_inference
         else
         {
             // a call's result that borrows its arguments - a plain borrow, or a borrowing record's box
-            // (spec 32), which may hold a borrow of each - is somewhere under each of them
-            chain.anyPlace = true;
+            // (spec 32), which may hold a borrow of each - is somewhere under each of them; a plain borrow
+            // that says the places it is read through is under those (TSLANG 236)
+            if (!knownResultPlaces(read, chain))
+            {
+                chain.anyPlace = true;
+            }
+
             auto args = callArgs(read);
             for (auto index : resultBorrowsAll(read))
             {
@@ -647,7 +673,11 @@ namespace own_inference
                 // a result that borrows an argument is somewhere under the argument
                 if (auto *call = borrowingCall(base))
                 {
-                    chain.anyPlace = true;
+                    if (!knownResultPlaces(call, chain))
+                    {
+                        chain.anyPlace = true;
+                    }
+
                     auto args = callArgs(call);
                     for (auto index : resultBorrowsAll(call))
                     {
@@ -1011,6 +1041,13 @@ namespace own_inference
             return false;
         }
 
+        // ...nor a call's result lent by its arguments (`k.self()`, `k.first()`): what it reads is under them, which
+        // may be the chain's root (TSLANG 240: `k.self().add2(k.arr[0])` freed `k.arr` under the borrow)
+        if (borrowingCall(argumentRoot) || borrowingCall(argument))
+        {
+            return false;
+        }
+
         // ...and neither made of the other: the argument is no record or view of a root, nor a root read out of it
         for (auto source : rootSources(chain))
         {
@@ -1162,6 +1199,18 @@ namespace own_inference
                 return typeMayHold(module, slotType, borrowedValue.getType());
             }
 
+            // pop, shift, splice, `length =`: what goes is elements of that array, and what they own - not a
+            // borrow of a type no element can hold (`grid.length = 0` of an `int[]`, TSLANG 237)
+            if (borrowedValue && drop->getNumOperands() > 0 && !mlir::isa<mlir_ts::SwapOp>(drop))
+            {
+                auto refType = mlir::dyn_cast<mlir_ts::RefType>(drop->getOperand(0).getType());
+                auto arrayType = refType ? mlir::dyn_cast<mlir_ts::ArrayType>(refType.getElementType()) : mlir_ts::ArrayType();
+                if (arrayType)
+                {
+                    return typeMayHold(module, arrayType.getElementType(), borrowedValue.getType());
+                }
+            }
+
             return true;
         }
 
@@ -1278,10 +1327,27 @@ namespace own_inference
             {
                 auto &fromRead = derivedFrom(borrowed ? borrowed : read->getResult(0));
                 auto sources = rootSources(chain);
+                // ...an operand made of a source, or a call's result lent by one (`k.self()`, `k.first()`: `this` or
+                // a field of `k` lent back, which reaches what `k` holds - TSLANG 240, `k.self().add2(k.arr[0])`)
+                std::function<bool(mlir::Value, int)> reaches = [&](mlir::Value operand, int depth) {
+                    if (llvm::any_of(sources, [&](mlir::Value source) { return derivedFrom(source).contains(operand); }))
+                    {
+                        return true;
+                    }
+
+                    auto *lender = depth < 8 ? borrowingCall(rootOf(operand)) : nullptr;
+                    if (!lender)
+                    {
+                        return depth >= 8;
+                    }
+
+                    auto args = callArgs(lender);
+                    return llvm::any_of(resultBorrowsAll(lender), [&](int32_t index) {
+                        return static_cast<size_t>(index) >= args.size() || reaches(args[index], depth + 1);
+                    });
+                };
                 mayDrop = llvm::any_of(drop->getOperands(), [&](mlir::Value operand) {
-                    return !fromRead.contains(operand) && llvm::any_of(sources, [&](mlir::Value source) {
-                               return derivedFrom(source).contains(operand);
-                           });
+                    return !fromRead.contains(operand) && reaches(operand, 0);
                 });
             }
 
@@ -1885,6 +1951,7 @@ namespace own_inference
                     auto keepsIt = llvm::any_of(ownedParams(drop), [&](int32_t index) {
                         return static_cast<size_t>(index) < args.size() && args[index] == result;
                     });
+                    auto copiedForCall = callCopies.size();
                     if (dryRun && use.op == drop && (keepsIt || (callee && callee.getDefiningOp<mlir_ts::LoadOp>())) &&
                         copiesInto(drop, result))
                     {
@@ -1914,7 +1981,11 @@ namespace own_inference
                     // (USER RULING 11-27, TSLANG 218/221). Asked only where the dry run fails, so what plain own
                     // accepts is decided as before; still an error when that repair can't be made.
                     // (a `const` the read is folded into, which names the read itself: the read is the candidate)
-                    if (dryRun && use.op != drop && !mlir::isa<mlir_ts::WeakRefDerefOp>(read))
+                    // ...and one given to the very call that may free it (`const B = this.B; B.add(st)` of an `add` that
+                    // runs a stored callback): the same reference, held across the call, when no copy is made for it -
+                    // as `B.add(st); B.add(st)` was already given one by its second use (TSLANG 240)
+                    if (dryRun && (use.op != drop || callCopies.size() == copiedForCall) &&
+                        !mlir::isa<mlir_ts::WeakRefDerefOp>(read))
                     {
                         if (assignedLet)
                         {
@@ -1924,7 +1995,13 @@ namespace own_inference
                                  (read->hasAttr(OWNED_RESULT_NAMED_ATTR_NAME) ||
                                   // ...and a string no name holds, used after it (`this.name + " " + this.sides`,
                                   // the second getter a call that may free what the first one lends): a copy
-                                  isCopyableValueAt(read, read->getResult(0).getType())))
+                                  isCopyableValueAt(read, read->getResult(0).getType()) ||
+                                  // ...and an object no name holds, given straight to the call that may free it
+                                  // (`k.add(k.first())`, `k.run(k.arr[0])`): counted across the call, as a named
+                                  // one is (TSLANG 240)
+                                  // (not `this` lent back, `k.self()`: that is `k` itself, no value of its own)
+                                  (use.op == drop && rootOf(read->getResult(0)) == read->getResult(0) &&
+                                   mlir::isa<mlir_ts::ClassType, mlir_ts::ArrayType>(read->getResult(0).getType()))))
                         {
                             letsUsedAfterCalls.insert(read);
                         }

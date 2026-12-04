@@ -2,7 +2,7 @@
 // ray tracer's `sqrt` and `floor` - is given no block of this module and destroys none (spec 31), so
 // a borrow of a field survives a call that reaches it: directly, through a function, and through a
 // method called through an interface closed in this module. A declaration that takes a block still
-// may destroy anything (own_err_declared_drops).
+// may destroy anything (own_counted_declared_drops).
 declare function sqrt(v: number): number;
 declare function floor(v: number): number;
 

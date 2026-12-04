@@ -1,4 +1,6 @@
-// -mm=own rejects: one of the functions `pick` returns (spec 56) replaces a global array, releasing
+// TSLANG 240: once refused; the value given to the call that may free it now takes a reference of its own across
+// the call (USER RULING 11-27, TSLANG 219), and the output matches -mm=rc.
+// -mm=own used to reject: one of the functions `pick` returns (spec 56) replaces a global array, releasing
 // what it held. `walk` calls what `pick` returned with an element of an array that may be that
 // global, and reads the element again after the call.
 class Item {

@@ -1,4 +1,6 @@
-// -mm=own rejects: `strlen` is declared without `@nodrops`, so the method that calls it may destroy anything,
+// TSLANG 240: once refused; the value given to the call that may free it now takes a reference of its own across
+// the call (USER RULING 11-27, TSLANG 219), and the output matches -mm=rc.
+// -mm=own used to reject: `strlen` is declared without `@nodrops`, so the method that calls it may destroy anything,
 // and `this.value` (public: not one TSLANG 73 keeps) cannot be lent to it (own_declared_no_drops).
 declare function strlen(s: string): index;
 

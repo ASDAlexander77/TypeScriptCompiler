@@ -1,3 +1,5 @@
+// TSLANG 240: once refused; the value given to the call that may free it, whatever form the argument has, now takes
+// a reference of its own across the call (USER RULINGS 11-27 and 12-04), and the output matches -mm=rc.
 // TSLANG_ISSUES 73: a private field another method writes may be overwritten by a callback the call
 // runs, so a borrow of it across the call is refused.
 const retained: ((n: int) => void)[] = [];

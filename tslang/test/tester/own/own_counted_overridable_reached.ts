@@ -1,3 +1,5 @@
+// TSLANG 240: once refused; the value given to the call that may free it, whatever form the argument has, now takes
+// a reference of its own across the call (USER RULINGS 11-27 and 12-04), and the output matches -mm=rc.
 // TSLANG_ISSUES 60: a call of a function defined here that may destroy anything only because a call it
 // reaches is of a method another module may override: the error at a borrow it ends names that method
 // and the way to it.

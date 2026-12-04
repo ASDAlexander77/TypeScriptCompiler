@@ -1135,6 +1135,15 @@ namespace own_signature
             ResultBorrows result{{found}, false};
             auto returned = returnedValues(funcOp);
             result.itself = !returned.empty() && llvm::all_of(returned, [&](mlir::Value value) { return isParameterItself(value, found); });
+            // the places each value returned is read through (TSLANG 236): all of them, or not known
+            llvm::SmallVector<std::pair<int64_t, mlir::Type>> places;
+            if (!returned.empty() && llvm::all_of(returned, [&](mlir::Value value) {
+                    return holdsNoBlock(value) || borrowedPlaces(value, found, places);
+                }))
+            {
+                result.places = std::move(places);
+            }
+
             return result;
         }
 
@@ -1233,6 +1242,7 @@ namespace own_signature
             erased.insert(releases.begin(), releases.end());
             op->removeAttr(OWN_RESULT_BORROWS_ATTR_NAME);
             op->removeAttr(OWN_RESULT_ITSELF_ATTR_NAME);
+            op->removeAttr(OWN_RESULT_PLACES_ATTR_NAME);
             op->setAttr(OWN_FRESH_RESULT_ATTR_NAME, mlir::UnitAttr::get(op->getContext()));
         }
 
@@ -1653,6 +1663,7 @@ namespace own_signature
                     facts.record = result.record;
                     facts.unboxed = result.unboxed;
                     facts.itself = result.itself;
+                    facts.places = std::move(result.places);
                     facts.owned = localOwnedParams(entry.second);
                     // what the body takes into something on every path; a parameter it returns on
                     // some paths only is kept too, and released on the others (spec 33)
@@ -1744,6 +1755,12 @@ namespace own_signature
                 said.itself = said.borrows.size() == 1 && !said.record &&
                               (entry.second.isDeclaration() ? entry.second->hasAttr(OWN_DECLARED_RETURNS_THIS_ATTR_NAME)
                                                             : local.itself && local.borrows == said.borrows);
+                // ...and the places a body here reads it through (TSLANG 236)
+                if (said.borrows.size() == 1 && !said.record && !entry.second.isDeclaration() &&
+                    local.borrows == said.borrows && !local.record)
+                {
+                    said.places = local.places;
+                }
                 if (factsThroughInterface(entry.second, said))
                 {
                     continue;
@@ -1834,13 +1851,24 @@ namespace own_signature
                 agreed = shifted;
             }
 
-            return agreed.value_or(Facts());
+            // (through a callback, its places are not kept: TSLANG 236 needs no more)
+            auto result = agreed.value_or(Facts());
+            result.places.reset();
+            return result;
         }
 
         auto facts = factsEffective.lookup(callees.funcs.front());
         auto agree = llvm::all_of(callees.funcs, [&](mlir_ts::FuncOp callee) {
             return factsEffective.lookup(callee) == facts;
         });
+        // the places only where every callee reads the result through the same ones (TSLANG 236)
+        if (agree && facts.places && llvm::any_of(callees.funcs, [&](mlir_ts::FuncOp callee) {
+                return factsEffective.lookup(callee).places != facts.places;
+            }))
+        {
+            facts.places.reset();
+        }
+
         return agree ? facts : Facts();
     }
 
@@ -1851,9 +1879,22 @@ namespace own_signature
         op->removeAttr(OWN_RESULT_RECORD_ATTR_NAME);
         op->removeAttr(OWN_RESULT_RECORD_UNBOXED_ATTR_NAME);
         op->removeAttr(OWN_RESULT_ITSELF_ATTR_NAME);
+        op->removeAttr(OWN_RESULT_PLACES_ATTR_NAME);
         op->removeAttr(OWN_PARAMS_ATTR_NAME);
         if (!facts.borrows.empty())
         {
+            if (facts.places && facts.borrows.size() == 1 && !facts.record)
+            {
+                llvm::SmallVector<mlir::Attribute> entries;
+                for (auto &place : *facts.places)
+                {
+                    entries.push_back(mlir::ArrayAttr::get(context, {mlir::IntegerAttr::get(mlir::IntegerType::get(context, 64), place.first),
+                                                                     mlir::TypeAttr::get(place.second)}));
+                }
+
+                op->setAttr(OWN_RESULT_PLACES_ATTR_NAME, mlir::ArrayAttr::get(context, entries));
+            }
+
             op->setAttr(OWN_RESULT_BORROWS_ATTR_NAME, mlir::DenseI32ArrayAttr::get(context, facts.borrows));
             if (facts.itself && facts.borrows.size() == 1 && !facts.record)
             {

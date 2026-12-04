@@ -106,11 +106,21 @@ namespace own_inference
                 // nobody's
                 // ...or when it holds the member's `this` (a copy, spec 70) or another parameter's copy,
                 // the caller's, as a closure that does not escape borrowed the cell it held before
+                // ...a value a named `const` owns (`const B = new Back()`, kept as its value: OWNED_RESULT_NAMED_ATTR_NAME)
+                // is no value made for the closure: the const releases it where its scope ends, and a closure that does
+                // not escape borrows it as it borrows a parameter (TSLANG 238; it moved into the first box)
+                auto ownedByNamedConst = [&](mlir::Value value) {
+                    auto root = rootOf(value);
+                    auto *def = root.getDefiningOp();
+                    return def && isFresh(root) && def->hasAttr(OWNED_RESULT_NAMED_ATTR_NAME);
+                };
                 auto noneFresh = llvm::none_of(closure->fills, [&](auto &fill) {
                     auto value = fill.second.getValue();
-                    return !holdsNoBlock(value) && isFresh(rootOf(value));
+                    return !holdsNoBlock(value) && isFresh(rootOf(value)) && !ownedByNamedConst(value);
                 });
-                auto holdsParam = llvm::any_of(closure->fills, [&](auto &fill) { return isBorrowableCapture(fill.second.getValue()); });
+                auto holdsParam = llvm::any_of(closure->fills, [&](auto &fill) {
+                    return isBorrowableCapture(fill.second.getValue()) || ownedByNamedConst(fill.second.getValue());
+                });
                 closure->borrowsCopies =
                     !closure->escape && noneFresh &&
                     (holdsParam || llvm::any_of(closure->boxUses, [](mlir::Operation *use) {

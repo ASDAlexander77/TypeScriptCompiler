@@ -56,6 +56,12 @@ namespace mlir_ts = mlir::typescript;
 // every path (`return this`). Given a temporary the caller owns no more after the call, the result is
 // the caller's own (spec 78).
 #define OWN_RESULT_ITSELF_ATTR_NAME "__own_result_itself"
+// Beside OWN_RESULT_BORROWS_ATTR_NAME naming one argument (a plain borrow, no record): the places every path reads the
+// result through, from that argument down - [position, slot type] pairs as a chain has them (a field's position,
+// OWN_INTERFACE_FIELD_POSITION through an interface, -1 for an element). The caller's chain of the result has these
+// places, as if it had read them itself, not "anywhere under the argument": `this.near(n)` returning
+// `this.lists[slot]` is not dropped by a call that only writes `this.bag` (TSLANG 236).
+#define OWN_RESULT_PLACES_ATTR_NAME "__own_result_places"
 // On the local an object literal of tuple type is built in, when it is an unboxed borrowing record
 // (OWN_RESULT_RECORD_UNBOXED_ATTR_NAME): the fields it borrows.
 #define OWN_RECORD_UNBOXED_FIELDS_ATTR_NAME "__own_record_unboxed_fields"
@@ -2545,6 +2551,15 @@ inline bool typeMayHold(mlir::ModuleOp module, mlir::Type holder, mlir::Type tar
         return typeMayHold(module, holder, optionalType.getElementType(), seen);
     }
 
+    // a value that holds no block (a number, a string's text is its own) frees nothing else, whatever the target -
+    // not a subclass's object either (TSLANG 237: an `int[]`'s elements)
+    if (mlir::isa<mlir_ts::NumberType, mlir_ts::BooleanType, mlir_ts::StringType, mlir_ts::CharType, mlir_ts::LiteralType,
+                  mlir_ts::NullType, mlir_ts::UndefinedType, mlir_ts::EnumType, mlir::IntegerType,
+                  mlir::FloatType, mlir::IndexType>(holder))
+    {
+        return false;
+    }
+
     // the target an object of its type only: an array, or a @final class's (not a base class's, whose
     // object may be a subclass's, held in a field of that type)
     if (auto targetClass = mlir::dyn_cast<mlir_ts::ClassType>(target))
@@ -2561,9 +2576,7 @@ inline bool typeMayHold(mlir::ModuleOp module, mlir::Type holder, mlir::Type tar
         return true;
     }
 
-    if (mlir::isa<mlir_ts::NumberType, mlir_ts::BooleanType, mlir_ts::StringType, mlir_ts::CharType, mlir_ts::LiteralType,
-                  mlir_ts::NullType, mlir_ts::UndefinedType, mlir_ts::EnumType, mlir_ts::OpaqueType, mlir::IntegerType,
-                  mlir::FloatType, mlir::IndexType>(holder))
+    if (mlir::isa<mlir_ts::OpaqueType>(holder))
     {
         return false;
     }
@@ -2798,6 +2811,25 @@ inline mlir::Value boundThis(mlir::Value value)
     return {};
 }
 
+// The places a call's result is read through, from the argument it borrows (OWN_RESULT_PLACES_ATTR_NAME); none when
+// the call does not say.
+inline std::optional<llvm::SmallVector<std::pair<int64_t, mlir::Type>>> resultPlaces(mlir::Operation *op)
+{
+    auto attr = op ? op->getAttrOfType<mlir::ArrayAttr>(OWN_RESULT_PLACES_ATTR_NAME) : mlir::ArrayAttr();
+    if (!attr)
+    {
+        return std::nullopt;
+    }
+
+    llvm::SmallVector<std::pair<int64_t, mlir::Type>> places;
+    for (auto entry : attr.getAsRange<mlir::ArrayAttr>())
+    {
+        places.push_back({mlir::cast<mlir::IntegerAttr>(entry[0]).getInt(), mlir::cast<mlir::TypeAttr>(entry[1]).getValue()});
+    }
+
+    return places;
+}
+
 // The parameter whose argument `value` is a borrow of, or -1 (spec 2.4, borrowed-from-argument).
 // Seen through views, casts out of `!ts.opaque`, `ts.Unbox` (the payload an `any` box holds), the
 // object a method is called on,
@@ -2956,6 +2988,135 @@ inline int borrowedParam(mlir::Value value, int depth = 0)
     }
 
     return -1;
+}
+
+// The places `value`, a borrow of parameter `param` (borrowedParam), is read through from the parameter down: each
+// field (its position), field through an interface (OWN_INTERFACE_FIELD_POSITION) and element (-1), with its slot
+// type, added to `places`. Merged values add each one's; a value that holds no block adds none. False where the way
+// is not one of those: a handle's payload, a call's result that does not say its own places
+// (OWN_RESULT_PLACES_ATTR_NAME), a union member's tuple - the result may then be anywhere under the parameter.
+inline bool borrowedPlaces(mlir::Value value, int param, llvm::SmallVectorImpl<std::pair<int64_t, mlir::Type>> &places,
+                           int depth = 0)
+{
+    if (depth > 32)
+    {
+        return false;
+    }
+
+    auto add = [&](std::pair<int64_t, mlir::Type> place) {
+        if (!llvm::is_contained(places, place))
+        {
+            places.push_back(place);
+        }
+    };
+
+    value = rootOf(value);
+    if (auto argument = mlir::dyn_cast<mlir::BlockArgument>(value))
+    {
+        if (argument.getOwner()->isEntryBlock())
+        {
+            return static_cast<int>(argument.getArgNumber()) == param;
+        }
+
+        llvm::SmallVector<mlir::Value> merged;
+        if (!mergedInto(argument, merged))
+        {
+            return false;
+        }
+
+        return llvm::all_of(merged, [&](mlir::Value passed) {
+            return holdsNoBlock(passed) || borrowedPlaces(passed, param, places, depth + 1);
+        });
+    }
+
+    if (auto object = boundThis(value))
+    {
+        return borrowedPlaces(object, param, places, depth + 1);
+    }
+
+    auto *def = value.getDefiningOp();
+    if (auto castOp = mlir::dyn_cast_or_null<mlir_ts::CastOp>(def);
+        castOp && (mlir::isa<mlir_ts::OpaqueType, mlir_ts::InterfaceType>(castOp.getIn().getType()) ||
+                   (mlir::isa<mlir_ts::AnyType>(castOp.getIn().getType()) &&
+                    mlir::isa<mlir_ts::InterfaceType>(castOp.getType()))))
+    {
+        return borrowedPlaces(castOp.getIn(), param, places, depth + 1);
+    }
+
+    if (auto extractOp = mlir::dyn_cast_or_null<mlir_ts::ExtractInterfaceThisOp>(def))
+    {
+        return borrowedPlaces(extractOp.getOperand(), param, places, depth + 1);
+    }
+
+    if (auto unboxOp = mlir::dyn_cast_or_null<mlir_ts::UnboxOp>(def))
+    {
+        return borrowedPlaces(unboxOp.getIn(), param, places, depth + 1);
+    }
+
+    if (auto unionValueOp = mlir::dyn_cast_or_null<mlir_ts::GetValueFromUnionOp>(def))
+    {
+        return borrowedPlaces(unionValueOp->getOperand(0), param, places, depth + 1);
+    }
+
+    if (auto place = placeBase(value))
+    {
+        switch (place.kind)
+        {
+        case PlaceKind::Field:
+            add({value.getDefiningOp<mlir_ts::PropertyRefOp>().getPosition(), value.getType()});
+            break;
+        case PlaceKind::Element:
+            add({-1, value.getType()});
+            break;
+        case PlaceKind::InterfaceField:
+            add({OWN_INTERFACE_FIELD_POSITION, value.getType()});
+            break;
+        default:
+            return false;
+        }
+
+        return borrowedPlaces(place.base, param, places, depth + 1);
+    }
+
+    if (auto loadOp = mlir::dyn_cast_or_null<mlir_ts::LoadOp>(def))
+    {
+        auto ref = loadOp.getReference();
+        if (isPlace(ref))
+        {
+            return borrowedPlaces(ref, param, places, depth + 1);
+        }
+
+        auto index = -1;
+        auto varOp = ref.getDefiningOp<mlir_ts::VariableOp>();
+        return varOp && isParameterSlot(varOp, index) && index == param;
+    }
+
+    if (auto varOp = mlir::dyn_cast_or_null<mlir_ts::VariableOp>(def))
+    {
+        auto index = -1;
+        return isParameterSlot(varOp, index) && index == param;
+    }
+
+    // a plain borrow of one argument that says its places: those, then the argument's
+    if (def && isCall(def) && resultBorrows(def) >= 0 && !isRecordResult(def))
+    {
+        auto indices = resultBorrowsAll(def);
+        auto calleePlaces = resultPlaces(def);
+        auto args = callArgs(def);
+        if (indices.size() != 1 || !calleePlaces || static_cast<size_t>(indices.front()) >= args.size())
+        {
+            return false;
+        }
+
+        for (auto &calleePlace : *calleePlaces)
+        {
+            add(calleePlace);
+        }
+
+        return borrowedPlaces(args[indices.front()], param, places, depth + 1);
+    }
+
+    return false;
 }
 
 // ---- Borrowing records (spec 32) ----
