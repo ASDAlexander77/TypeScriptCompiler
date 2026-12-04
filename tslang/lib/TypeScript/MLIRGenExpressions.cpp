@@ -845,6 +845,12 @@ namespace mlirgen
                 {
                     CAST(numberValue, location, builder.getI32Type(), expressionValue, genContext);
                 }
+                // a number literal above int32 (a `const` of one): ToInt32 of it, as in JavaScript (TSLANG 234)
+                else if (isIntegerLiteralValue(expressionValue))
+                {
+                    CAST(numberValue, location, mlir::IntegerType::get(builder.getContext(), 32, mlir::IntegerType::Signed),
+                         expressionValue, genContext);
+                }
 
                 return V(builder.create<mlir_ts::ArithmeticUnaryOp>(
                     location, numberValue.getType(), builder.getI32IntegerAttr((int)opCode), numberValue));
