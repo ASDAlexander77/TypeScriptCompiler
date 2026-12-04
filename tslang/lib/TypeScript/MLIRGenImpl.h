@@ -1419,6 +1419,26 @@ class MLIRGenImpl
     // A parameter answers yes on the same terms a local does. Being captured is what makes
     // storage a cell, and a parameter's storage is the same `ts.Variable` by the time the
     // affine pass has run - ParamOpLowering builds one, carrying the marking across.
+    // A number literal too big for an s32 (or a `const` of one): an s64 for its size only, a JavaScript number to `^`,
+    // `|`, `~` (TSLANG 234). Its constant, read as it is or cast to the s64 it is stored as.
+    static bool isIntegerLiteralValue(mlir::Value value)
+    {
+        while (auto castOp = value.getDefiningOp<mlir_ts::CastOp>())
+        {
+            if (!isa<mlir_ts::LiteralType>(castOp.getIn().getType()))
+            {
+                return false;
+            }
+
+            value = castOp.getIn();
+        }
+
+        auto constantOp = value.getDefiningOp<mlir_ts::ConstantOp>();
+        auto literalType = constantOp ? dyn_cast<mlir_ts::LiteralType>(constantOp.getType()) : mlir_ts::LiteralType();
+        auto storageType = literalType ? dyn_cast<mlir::IntegerType>(literalType.getElementType()) : mlir::IntegerType();
+        return storageType && storageType.isSigned() && storageType.getWidth() == 64 && isa<mlir::IntegerAttr>(constantOp.getValue());
+    }
+
     static bool isCapturedVariableCell(mlir::Value reference)
     {
         if (auto varOp = reference.getDefiningOp<mlir_ts::VariableOp>())
@@ -8428,7 +8448,16 @@ class MLIRGenImpl
                 // check if you can use it on 64 bits, check JS code for it
                 value = 
                     mlir::TypeSwitch<mlir::Attribute, mlir::Value>(valueAttr)
-                        .Case<mlir::IntegerAttr>([&](auto intAttr) {
+                        .Case<mlir::IntegerAttr>([&](auto intAttr) -> mlir::Value {
+                            // a number literal above int32 (an s64 for its size): `~` of ToInt32 of it, an s32, as in
+                            // JavaScript (`~0x80000000` is 2147483647, TSLANG 234)
+                            if (isIntegerLiteralValue(constantOp))
+                            {
+                                auto s32Type = mlir::IntegerType::get(builder.getContext(), 32, mlir::IntegerType::Signed);
+                                return builder.create<mlir_ts::ConstantOp>(
+                                    location, s32Type, builder.getIntegerAttr(s32Type, ~intAttr.getValue().trunc(32)));
+                            }
+
                             return builder.create<mlir_ts::ConstantOp>(
                                 location, constantOp.getType(), builder.getIntegerAttr(intAttr.getType(), ~intAttr.getValue()));
                         })
@@ -12716,12 +12745,22 @@ class MLIRGenImpl
             mlir::Type intType = opCode == SyntaxKind::GreaterThanGreaterThanGreaterThanToken
                 ? builder.getI32Type()
                 : mlir::IntegerType::get(builder.getContext(), 32, mlir::IntegerType::Signed);
-            if (auto leftIntType = dyn_cast<mlir::IntegerType>(leftExpressionValue.getType()))
+            // ...but a number literal above int32 (an s64 for its size, or a `const` of one) is a JavaScript
+            // number: ToInt32 of it, as `0x9e3779b9 ^ 5` and `big | 0` are in JavaScript (USER RULING 2026-12-04,
+            // TSLANG 234; it kept 64 bits). A 64-bit variable keeps its width, and the literal goes to its type.
+            auto isWideVariable = [&](mlir::Value value) {
+                auto valueIntType = dyn_cast<mlir::IntegerType>(value.getType());
+                return valueIntType && valueIntType.getWidth() > 32 && !isIntegerLiteralValue(value);
+            };
+
+            if (isWideVariable(leftExpressionValue))
             {
-                if (leftIntType.getWidth() > 32)
-                {
-                    intType = leftIntType;
-                }
+                intType = leftExpressionValue.getType();
+            }
+            else if ((opCode == SyntaxKind::AmpersandToken || opCode == SyntaxKind::BarToken || opCode == SyntaxKind::CaretToken) &&
+                     isWideVariable(rightExpressionValue) && isIntegerLiteralValue(leftExpressionValue))
+            {
+                intType = rightExpressionValue.getType();
             }
 
             if (leftExpressionValue.getType() != intType)
@@ -22731,7 +22770,9 @@ class MLIRGenImpl
         if (showWarnings && symbolTable.count(name) && !genContext.allocateVarsInContextThis)
         {
             auto previousVariable = symbolTable.lookup(name).first;
-            if (previousVariable && previousVariable.getParentBlock() == value.getParentBlock())
+            // (the same place named again is no other variable: the `.a` of two nested `for...of` over one array
+            // is that array's variable, TSLANG 234)
+            if (previousVariable && previousVariable != value && previousVariable.getParentBlock() == value.getParentBlock())
             {
                 LLVM_DEBUG(llvm::dbgs() << "\n!! WARNING redeclaration: " << name << " = [" << value << "]\n";);
                 // TODO: find out why you have redeclared vars
