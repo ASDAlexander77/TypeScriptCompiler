@@ -2795,6 +2795,18 @@ foreach(issue235_mm gc rc none own)
     tslang_add_test(NAME test-jit-00tslang_issue_235_types-${issue235_mm} COMMAND test-runner -jit -mm=${issue235_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00tslang_issue_235_types.ts")
     tslang_add_test(NAME test-compile-00tslang_issue_235_types-${issue235_mm} COMMAND test-runner -mm=${issue235_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00tslang_issue_235_types.ts")
 endforeach()
+# TSLANG 234: a number literal above int32 given to a bitwise operator is ToInt32'd; nested for...of over one array
+foreach(issue234_mm gc rc none own)
+    tslang_add_test(NAME test-jit-00tslang_issue_234-${issue234_mm} COMMAND test-runner -jit -mm=${issue234_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00tslang_issue_234.ts")
+    tslang_add_test(NAME test-compile-00tslang_issue_234-${issue234_mm} COMMAND test-runner -mm=${issue234_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00tslang_issue_234.ts")
+endforeach()
+# ...with no warning ("variable .a redeclared" of the inner loop)
+add_test(NAME test-compile-00tslang_issue_234-quiet
+         COMMAND $<TARGET_FILE:tslang> --emit=obj --no-default-lib -mm=none
+                 "${PROJECT_SOURCE_DIR}/test/tester/tests/00tslang_issue_234.ts"
+                 -o "${CMAKE_CURRENT_BINARY_DIR}/00tslang_issue_234-quiet.obj")
+set_tests_properties(test-compile-00tslang_issue_234-quiet
+                     PROPERTIES FAIL_REGULAR_EXPRESSION "warning:|error:|Stack dump|Assertion failed")
 add_test(NAME test-compile-declared-method-overloads-warning
          COMMAND $<TARGET_FILE:tslang> --emit=obj --no-default-lib -mm=none
                  "${PROJECT_SOURCE_DIR}/test/tester/tests/declared_method_overloads_warning.ts"
