@@ -6561,6 +6561,18 @@ add_test(NAME test-rc-argument-place-set-length-ir
 set_tests_properties(test-rc-argument-place-set-length-ir
                      PROPERTIES PASS_REGULAR_EXPRESSION "\"ts[.]ElementRef\"[^\n]*\n *%[0-9]+ = \"ts[.]Load\"[^\n]*-> !ts[.]class<@N[^\n]*\n *\"ts[.]Retain\"[(]%[0-9]+[)] : [(]!ts[.]class<@N"
                                 FAIL_REGULAR_EXPRESSION "error:|Stack dump")
+# ...and the array the left side of `k.arr[i] = g(k)` read, which `g` gives the place another one for (mm_fuzz.py
+# --classes): held across the call in a slot the scope owns. IR: retained right after its read, stored in that slot.
+foreach(store_replaced_mm gc rc none)
+    tslang_add_test(NAME test-jit-${store_replaced_mm}-rc-element-store-array-replaced-by-call COMMAND test-runner -jit -mm=${store_replaced_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00rc_element_store_array_replaced_by_call.ts")
+    tslang_add_test(NAME test-compile-${store_replaced_mm}-rc-element-store-array-replaced-by-call COMMAND test-runner -mm=${store_replaced_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00rc_element_store_array_replaced_by_call.ts")
+endforeach()
+add_test(NAME test-rc-element-store-array-replaced-by-call-ir
+         COMMAND $<TARGET_FILE:tslang> --emit=mlir --no-default-lib -mm=rc
+                 "${PROJECT_SOURCE_DIR}/test/tester/tests/00rc_element_store_array_replaced_by_call.ts")
+set_tests_properties(test-rc-element-store-array-replaced-by-call-ir
+                     PROPERTIES PASS_REGULAR_EXPRESSION "-> !ts[.]array<!ts[.]class<@W[^\n]*\n *\"ts[.]Retain\"[(]%[0-9]+[)] : [(]!ts[.]array<!ts[.]class<@W[^\n]*\n *\"ts[.]Store\"[(]%[0-9]+, %[0-9]+[)] : [(]!ts[.]array<!ts[.]class<@W"
+                                FAIL_REGULAR_EXPRESSION "error:|Stack dump")
 # USER RULING 11-24: an element past the end of an array value, without a default, is undefined, as node has it. A
 # name bound to an element of a reference type (`const [a, b] = [mk(5)] as N[]`, `(N | null)[]`, nested, for-of, a
 # parameter) is `T | undefined` (it read null); number[]/string[] keep their type's default. The assignment form gives
