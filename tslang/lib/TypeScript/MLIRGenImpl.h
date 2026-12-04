@@ -7849,6 +7849,7 @@ class MLIRGenImpl
     llvm::SmallVector<std::pair<std::string, Expression>> assignedOnceInBranch(Statement branch);
     void mergedAfterIf(mlir::Location location, StringRef name, mlir::Type thenType, const ElseSafeCases &elseSafeCases,
                        const GenContext &genContext);
+    void unnarrowWrittenInLoop(mlir::Location location, std::initializer_list<Node> loopParts, const GenContext &genContext);
     mlir::LogicalResult mlirGenBranchStatement(Statement statement, const GenContext &genContext);
 
     mlir::LogicalResult mlirGen(DoStatement doStatementAST, const GenContext &genContext);

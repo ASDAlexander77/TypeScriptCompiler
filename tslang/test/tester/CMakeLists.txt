@@ -2784,6 +2784,17 @@ set_tests_properties(test-compile-own-rest-kept-through-class-value-error PROPER
 foreach(issue233_mm gc rc none own)
     tslang_add_test(NAME test-compile-import-declared-method-overloads-${issue233_mm} COMMAND test-runner -mm=${issue233_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/import_declared_method_overloads.ts" "${PROJECT_SOURCE_DIR}/test/tester/tests/export_declared_method_overloads.ts")
 endforeach()
+# TSLANG 235: a variable narrowed before a loop and written in it is read again on each turn and after the loop
+# (not -mm=own: walking a linked list by the references its links hold is a borrow own refuses to store)
+foreach(issue235_mm gc rc none)
+    tslang_add_test(NAME test-jit-00tslang_issue_235-${issue235_mm} COMMAND test-runner -jit -mm=${issue235_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00tslang_issue_235.ts")
+    tslang_add_test(NAME test-compile-00tslang_issue_235-${issue235_mm} COMMAND test-runner -mm=${issue235_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00tslang_issue_235.ts")
+endforeach()
+# ...and its type in the loop: what it is narrowed to and what the loop writes
+foreach(issue235_mm gc rc none own)
+    tslang_add_test(NAME test-jit-00tslang_issue_235_types-${issue235_mm} COMMAND test-runner -jit -mm=${issue235_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00tslang_issue_235_types.ts")
+    tslang_add_test(NAME test-compile-00tslang_issue_235_types-${issue235_mm} COMMAND test-runner -mm=${issue235_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00tslang_issue_235_types.ts")
+endforeach()
 add_test(NAME test-compile-declared-method-overloads-warning
          COMMAND $<TARGET_FILE:tslang> --emit=obj --no-default-lib -mm=none
                  "${PROJECT_SOURCE_DIR}/test/tester/tests/declared_method_overloads_warning.ts"
