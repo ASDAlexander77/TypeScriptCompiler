@@ -24151,14 +24151,55 @@ class MLIRGenImpl
                 });
             }
 
-            if (storesArray || calls)
+            // ...a call, under -mm=rc: it may give the place another array and release the one read (`k.arr[0] = g(k)` of a
+            // `g` that replaces `k.arr`), and the store and the growth went into a freed block. The array is held in a
+            // slot the scope owns, retained right after the read: given back where the scope ends, and on the unwind
+            // when the call throws - a release after the store would not run then, and leaked the array once a throw
+            if (calls && compileOptions.memoryModel == MemoryModelRC && genContext.ownedVars &&
+                !genContext.generatorSwitchOperation)
+            {
+                mlir::Value slot;
+                {
+                    mlir::OpBuilder::InsertionGuard guard(builder);
+                    if ((genContext.allocateScopeOwnedVarsOutsideOfOperation || genContext.allocateVarsOutsideOfOperation) &&
+                        genContext.currentOperation)
+                    {
+                        builder.setInsertionPoint(genContext.currentOperation);
+                    }
+                    else
+                    {
+                        builder.setInsertionPoint(loadOp);
+                    }
+
+                    slot = builder.create<mlir_ts::VariableOp>(location, mlir_ts::RefType::get(array.getType()), mlir::Value(),
+                                                               builder.getBoolAttr(false), builder.getIndexAttr(0));
+                    auto empty = builder.create<mlir_ts::DefaultOp>(location, array.getType());
+                    builder.create<mlir_ts::StoreOp>(location, empty, slot);
+                    auto varOp = slot.getDefiningOp<mlir_ts::VariableOp>();
+                    varOp->setAttr(OWNED_LOCAL_ATTR_NAME, builder.getUnitAttr());
+                    varOp->setAttr(OWNED_LOCAL_CONSUMED_ATTR_NAME, builder.getUnitAttr());
+                }
+
+                {
+                    mlir::OpBuilder::InsertionGuard guard(builder);
+                    builder.setInsertionPointAfter(loadOp);
+                    builder.create<mlir_ts::RetainOp>(location, array);
+                    builder.create<mlir_ts::StoreOp>(location, array, slot);
+                }
+
+                genContext.ownedVars->push_back(slot);
+                arrayRef = slot;
+            }
+            else if (storesArray || calls)
             {
                 arrayRef = builder.create<mlir_ts::VariableOp>(location, mlir_ts::RefType::get(array.getType()), array,
                                                                builder.getBoolAttr(false), builder.getIndexAttr(0));
                 // retained only for a store of an array here: its release after the store is not run when the right
                 // side throws, and `k.nums[i] = f(i)` of an `f` that throws leaked the array once a throw (a call
                 // that gives the place another array - and releases the one read - stays open under -mm=rc)
-                if (compileOptions.memoryModel == MemoryModelRC && storesArray)
+                // (...and a call where no scope owns slots - module-level code: released after the store, as for a store
+                // of an array)
+                if (compileOptions.memoryModel == MemoryModelRC && (storesArray || calls))
                 {
                     mlir::OpBuilder::InsertionGuard guard(builder);
                     builder.setInsertionPointAfter(loadOp);

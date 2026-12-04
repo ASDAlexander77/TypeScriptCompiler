@@ -1444,7 +1444,24 @@ namespace own_inference
             }
 
             // rc's reference for the caller, on a parameter this function returns a borrow of
-            if (value && returnsBorrowOf >= 0 && borrowedParam(value) == returnsBorrowOf)
+            // (not the copy put in a closure's box, `p.setCb(() => p.x)` of a function that also returns `p.a`: the
+            // box owns it, and the parameter's value is the caller's - decided as any other capture of it, below)
+            // (MLIRGen's mlirGenRetainCaptured reads the slot again for the box's field, at the retain's location)
+            auto isBoxFill = [&](mlir::Operation *user, mlir::Value stored) {
+                auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(user);
+                auto propertyRefOp = storeOp && storeOp.getValue() == stored
+                                         ? storeOp.getReference().getDefiningOp<mlir_ts::PropertyRefOp>()
+                                         : mlir_ts::PropertyRefOp();
+                return propertyRefOp && closureOfBox(propertyRefOp.getObjectRef()) && user->getLoc() == op->getLoc();
+            };
+            auto retainedRead = value ? value.getDefiningOp<mlir_ts::LoadOp>() : mlir_ts::LoadOp();
+            auto fillsBox = retainedRead && llvm::any_of(retainedRead.getReference().getUsers(), [&](mlir::Operation *user) {
+                auto loadOp = mlir::dyn_cast<mlir_ts::LoadOp>(user);
+                return loadOp && llvm::any_of(loadOp->getUsers(), [&](mlir::Operation *fill) {
+                           return isBoxFill(fill, loadOp.getResult());
+                       });
+            });
+            if (value && !fillsBox && returnsBorrowOf >= 0 && borrowedParam(value) == returnsBorrowOf)
             {
                 if (returnedParams.insert(value).second)
                 {
@@ -2555,10 +2572,23 @@ namespace own_inference
                     auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(user);
                     borrows = !(storeOp && storeOp.getValue() == used) && !mlir::isa<mlir_ts::VariableOp>(user);
                 }
+                // ...nor stored into a place, a record's borrowing field among them (`f({ v: g.items[0] })`): the uses
+                // through what holds it are not read here
+                else if (auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(user); storeOp && storeOp.getValue() == used)
+                {
+                    borrows = false;
+                }
 
                 // rc's release of a call's result that borrows an argument: not run under own - the result is lent,
                 // and the counted read's release is erased (checkPlaceReads' counted reads)
                 if (mlir::isa<mlir_ts::ReleaseOp>(user) && used == value && isCall(read) && borrowingCall(value) == read)
+                {
+                    return;
+                }
+
+                // ...and of a call's result that borrows it (`const r = g(h, h.n)`, chosen below): lent, as above
+                if (auto *lender = used.getDefiningOp(); mlir::isa<mlir_ts::ReleaseOp>(user) && used != value && lender &&
+                                                         isCall(lender) && borrowingCall(used) == lender)
                 {
                     return;
                 }
@@ -2577,6 +2607,14 @@ namespace own_inference
 
                 // a branch passing it on: its block's argument, used where the read's block dominates (each path
                 // into it then holds the reference), is live into that block
+                // (a call in a `try`, `ts.Invoke`, ends its block: the count would go back after it on its successors,
+                // which are not placed here - not counted, the error stands)
+                if (user->hasTrait<mlir::OpTrait::IsTerminator>() && isCall(user))
+                {
+                    usable = false;
+                    return;
+                }
+
                 if (user->hasTrait<mlir::OpTrait::IsTerminator>())
                 {
                     auto branch = mlir::dyn_cast<mlir::BranchOpInterface>(user);
@@ -2624,6 +2662,19 @@ namespace own_inference
                     loadOp && derived.contains(used) && ownsHeap(loadOp.getResult()))
                 {
                     chosen.insert(loadOp.getResult());
+                }
+
+                // a call's result its facts say borrows it (`const r = g(h, h.n)` of a `g` returning its argument): the
+                // same block, lent back - its uses hold it too, the count given back after them, not after the call
+                if (isCall(user) && user->getNumResults() == 1)
+                {
+                    auto args = callArgs(user);
+                    if (llvm::any_of(resultBorrowsAll(user), [&](int index) {
+                            return static_cast<size_t>(index) < args.size() && args[index] == used;
+                        }))
+                    {
+                        chosen.insert(user->getResult(0));
+                    }
                 }
 
                 // a place in it, a method of it, its `this`: what is read or called through that uses it too

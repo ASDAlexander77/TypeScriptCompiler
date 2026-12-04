@@ -1135,6 +1135,9 @@ class OwnershipInferencePass
     // What a call has to be given to reach a root: the root, and where the root is a local
     // declared from another (a borrow, or a move that left the other dead), that one too.
     static llvm::SmallVector<mlir::Value> rootSources(const Chain &chain);
+    // rootSources, and what a source lent by a call was read under: the call's arguments it borrows, as far as the
+    // lenders go (`k.at(0)`: `k` too). False where a lender's facts name no argument given.
+    bool lentSources(const Chain &chain, llvm::SetVector<mlir::Value> &sources);
 
     // Everything that may point into what `start` points to: the forward closure over users'
     // results that may point anywhere. A call's result is not followed: the call hands back a
