@@ -23892,7 +23892,7 @@ class MLIRGenImpl
         if (auto helper = helperNodeSources.find(static_cast<const void *>(loc.operator->()));
             helper != helperNodeSources.end())
         {
-            return loc2Fuse(helper->second, HELPER_SOURCE_FILE_NAME, pos, loc->_end - pos);
+            return loc2Fuse(helper->second.second, HELPER_SOURCE_FILE_NAME, pos, loc->_end - pos);
         }
 
         //return loc1(sourceFile, fileName.str(), pos, loc->_end - pos);
@@ -24259,7 +24259,7 @@ class MLIRGenImpl
                 }
 
                 TextRange range = child;
-                helperNodeSources[static_cast<const void *>(range.operator->())] = module;
+                helperNodeSources[static_cast<const void *>(range.operator->())] = {child, module};
                 ts::forEachChild(child, visitNode, visitArray);
                 return undefined;
             };
@@ -25540,8 +25540,9 @@ private:
     std::set<std::tuple<std::string, int32_t, int32_t, int32_t, int32_t, bool>> debugStatementsSeen;
     // the nodes of each source file's tree (isNodeOfSourceFile)
     llvm::DenseMap<const void *, llvm::DenseSet<const void *>> sourceFileNodes;
-    // the nodes of the compiler's own TypeScript, with the text they were parsed from (parsePartialStatements)
-    llvm::DenseMap<const void *, ts::SourceFile> helperNodeSources;
+    // the nodes of the compiler's own TypeScript, with the text they were parsed from (parsePartialStatements);
+    // each node is held, so a node taken out of its tree leaves no address for another to be taken for it
+    llvm::DenseMap<const void *, std::pair<Node, ts::SourceFile>> helperNodeSources;
 };
 } // namespace mlirgen
 } // namespace typescript
