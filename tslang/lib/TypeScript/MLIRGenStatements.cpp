@@ -2147,12 +2147,13 @@ namespace mlirgen
 
             auto current = symbolTable.lookup(name).first;
             auto safeCastOp = current ? current.getDefiningOp<mlir_ts::SafeCastOp>() : mlir_ts::SafeCastOp();
-            if (!safeCastOp || safeCastOp->hasAttr(DECLARED_FIELD_VIEW_ATTR_NAME) || safeCastOp->hasAttr(WEAK_FIELD_VIEW_ATTR_NAME))
+            if (!safeCastOp)
             {
                 continue;
             }
 
-            auto loadOp = safeCastOp.getValue().getDefiningOp<mlir_ts::LoadOp>();
+            // (under each narrowing: one inside another's, an optional's value)
+            auto loadOp = narrowedVariableLoad(current);
             if (!loadOp)
             {
                 continue;

@@ -41,6 +41,45 @@ function iteratorAndKeys(): string {
     return s;
 }
 
+// assigned under a narrowing inside another's (`x !== null`, then `typeof x`), and an optional's value narrowed:
+// "can't assign to a value of type 'number | string'"; it is the variable, narrowed again to what it is given
+function doubleNarrowed(x: string | number | null): string {
+    let s = "";
+    if (x !== null) {
+        if (typeof x === "number") {
+            s += `${x} `;
+            x = "s";
+            s += `${x} `;
+            x = 4.5;
+            s += `${x * 2} `;
+        }
+    }
+
+    if (x !== null) {
+        if (typeof x === "number") {
+            for (let k = 0; k < 2; k++) { s += `${x} `; x = "t"; }
+        }
+    }
+
+    return s + (x === null ? "null" : `${x}`);
+}
+
+function optionalNarrowed(x?: number | string): string {
+    let s = "";
+    if (typeof x === "number") {
+        s += `${x} `;
+        x = "s";
+        s += `${x} `;
+    }
+
+    let y: number | string | undefined = 1;
+    if (typeof y === "number") {
+        for (let k = 0; k < 2; k++) { s += `${y} `; y = "t"; }
+    }
+
+    return s + `${x}${y}`;
+}
+
 function main() {
     const t = typeofNarrowed();
     print(t);
@@ -53,6 +92,14 @@ function main() {
     const ik = iteratorAndKeys();
     print(ik);
     assert(ik == "number1 string2 numbera stringb ");
+
+    const dn = doubleNarrowed(1);
+    print(dn);
+    assert(dn == "1 s 9 4.5 t t");
+
+    const on = optionalNarrowed(1);
+    print(on);
+    assert(on == "1 s 1 t st");
 
     print("done.");
 }
