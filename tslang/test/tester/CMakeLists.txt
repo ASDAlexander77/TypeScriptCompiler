@@ -2817,8 +2817,9 @@ foreach(issue236_n 236 237 238 239 240 240_temps 240_fuzz)
     endforeach()
 endforeach()
 # TSLANG 245: a ternary of two borrowing calls' results borrows each; TSLANG 246: a closure in a loop borrows a const
-# holding a call's result (238's loop form); every model runs them
-foreach(issue245_n 245 246_named_call)
+# holding a call's result (238's loop form); TSLANG 235 under own: list walks from a const head and through a
+# call lending its argument back; every model runs them
+foreach(issue245_n 245 246_named_call 235_own)
     foreach(issue245_mm gc rc none own)
         tslang_add_test(NAME test-jit-00tslang_issue_${issue245_n}-${issue245_mm} COMMAND test-runner -jit -mm=${issue245_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00tslang_issue_${issue245_n}.ts")
         tslang_add_test(NAME test-compile-00tslang_issue_${issue245_n}-${issue245_mm} COMMAND test-runner -mm=${issue245_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00tslang_issue_${issue245_n}.ts")
@@ -6769,7 +6770,7 @@ foreach(own_test own_fresh_string own_fresh_array own_return_new own_try_local o
                  own_field_let_borrow own_element_let_borrow own_borrow_merge_after_call
                  own_call_no_drops own_getter_borrow own_param_kept own_any_box
                  own_string_length_borrow
-                 own_closure_borrow own_closure_escape own_generator own_generator_loop_local own_interface_view
+                 own_closure_borrow own_closure_escape own_closure_calls_closure own_generator own_generator_loop_local own_interface_view
                  own_async own_record_return own_generator_borrow own_global_script
                  own_global_init own_constant_data own_record_local
                  own_nullable_view own_declared_constant own_spread_build own_interface_field_call
@@ -7938,6 +7939,11 @@ set(own_error_cases
     "own_err_const_alias_move|:12:5: error: '[^']*' borrows '[^']*' and cannot be assigned"
     "own_err_const_alias_field|:15:5: error: '[^']*' is moved here while '[^']*' borrows it"
     "own_err_field_alias|:9:11: error: a value that borrows 'n[.]v' is used here after it may be released or overwritten"
+    "own_err_walk_const_head_cut|:9:60: error: 'q' borrows 'q.next' but is used here after it may be released or overwritten"
+    "own_err_walk_const_head_cleared|:11:17: error: 'q' borrows 'q.next' but is used here after it may be released or overwritten"
+    "own_err_walk_const_head_moved|:9:5: error: 'q' is used here after its value was moved"
+    "own_err_closure_calls_closure_returned|:12:5: error: 'part' is captured by a closure that escapes, and is still used here"
+    "own_err_closure_calls_closure_stored|:17:5: error: 'part' is captured by a closure that escapes, and is still used here"
     "own_err_closure_escape_used|:9:11: error: '[^']*' is captured by a closure that escapes, and is still used here"
     "own_err_closure_escape_twice|:12:25: error: 'n' is captured by a closure that escapes, and is still used here"
     "own_err_closure_escape_param|:7:12: error: a closure that escapes owns what it captures, but -mm=own cannot move 'c' into it: its value is the caller's"

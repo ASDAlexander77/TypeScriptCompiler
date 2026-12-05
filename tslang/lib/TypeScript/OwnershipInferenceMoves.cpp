@@ -1113,6 +1113,48 @@ namespace own_inference
         });
     }
 
+    bool OwnershipInferencePass::borrowedByLocalLets(mlir::Value value, llvm::SetVector<mlir::Operation *> &toErase)
+    {
+        if (localBorrowingLets.empty())
+        {
+            return true;
+        }
+
+        llvm::SmallVector<std::pair<mlir_ts::VariableOp, mlir::Operation *>> lent;
+        llvm::SmallVector<mlir::Operation *> ends;
+        forEachUse(value, [&](mlir::Operation *user, mlir::Value used) {
+            mlir::Operation *from = nullptr;
+            if (auto borrower = localBorrowerGiven(user, used, from))
+            {
+                lent.push_back({borrower, from});
+                return;
+            }
+
+            if (mlir::isa<mlir_ts::RetainOp>(user) || onlyDebugged(user))
+            {
+                return;
+            }
+
+            // the const's own release, and whatever takes the value away (a store, a push, a call that keeps it, a
+            // merge): the borrow ends there (one that takes rc's retain of it moves it: namedConstValueOf)
+            if (mlir::isa<mlir_ts::ReleaseOp>(user) || !isBorrow(user, used))
+            {
+                ends.push_back(user);
+            }
+        });
+
+        auto owner = ownerName(value);
+        for (auto &[borrower, from] : lent)
+        {
+            if (!tryBorrow(borrower, ends, owner, toErase, from))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
     bool OwnershipInferencePass::checkValueMoves(mlir::Value value, llvm::SetVector<mlir::Operation *> &toErase)
     {
         // a counted value (--own-fallback=count) keeps rc's ops: no move of it is checked or erased
@@ -1139,6 +1181,14 @@ namespace own_inference
             return false;
         }
 
+        // A `let` that only borrows (classifyLocalBorrowingLets) given this value, a named `const`'s, by its
+        // declaration or an assignment: a borrow of the const each time, never a move. The const's release ends it,
+        // and so does whatever takes the value (a const moved while the `let` still reads it is refused) (TSLANG 235)
+        if (!borrowedByLocalLets(value, toErase))
+        {
+            return false;
+        }
+
         if (quietly([&] { return movesOf(value, toErase); }))
         {
             return true;
@@ -1149,7 +1199,8 @@ namespace own_inference
         llvm::SmallVector<std::pair<mlir::Operation *, mlir::Value>> notReads;
         llvm::SmallVector<mlir::Operation *> releases;
         forEachUse(value, [&](mlir::Operation *user, mlir::Value used) {
-            if (mlir::isa<mlir_ts::RetainOp>(user) || onlyDebugged(user))
+            mlir::Operation *from = nullptr;
+            if (mlir::isa<mlir_ts::RetainOp>(user) || onlyDebugged(user) || localBorrowerGiven(user, used, from))
             {
                 return;
             }
@@ -1452,9 +1503,15 @@ namespace own_inference
             }
 
             llvm::SmallVector<mlir::Operation *> fieldReads;
+            mlir::Operation *from = nullptr;
             if (mlir::isa<mlir_ts::ReleaseOp>(user))
             {
                 releases.push_back(user);
+            }
+            // given to a `let` that only borrows it (borrowedByLocalLets bounded its uses): a read, not a taker
+            else if (localBorrowerGiven(user, used, from))
+            {
+                reads.push_back(user);
             }
             else if (isBorrow(user, used))
             {

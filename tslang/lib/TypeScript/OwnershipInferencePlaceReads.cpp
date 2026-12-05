@@ -875,6 +875,15 @@ namespace own_inference
                     }
 
                     forEachUse(owner, [&](mlir::Operation *use, mlir::Value used) {
+                        // (a `let` that only borrows a named `const`'s value takes nothing, as one that borrows a
+                        // local's below: its declaration, an assignment's store, rc's retain before the store)
+                        mlir::Operation *from = nullptr;
+                        if (localBorrowerGiven(use, used, from) ||
+                            (mlir::isa<mlir_ts::RetainOp>(use) && localBorrowerOf(use, from)))
+                        {
+                            return;
+                        }
+
                         if (!mlir::isa<mlir_ts::ReleaseOp, mlir_ts::RetainOp>(use) && !isBorrow(use, used))
                         {
                             auto merged = mergedValuesOf(use, used);
@@ -2109,8 +2118,25 @@ namespace own_inference
             return false;
         };
 
+        // A closure this closure captured, read out of its own box (golden_line_cab's cabLimb: `cap` running `frame`,
+        // then `ring`): the box is filled once, where the closure is made, and lives while the closure runs - nothing
+        // the closure calls frees it. What keeps the read is still decided above.
+        auto ownBoxClosure = [&]() {
+            auto field = loadOp ? loadOp.getReference().getDefiningOp<mlir_ts::PropertyRefOp>() : mlir_ts::PropertyRefOp();
+            auto box = field ? mlir::dyn_cast<mlir::BlockArgument>(field.getObjectRef()) : mlir::BlockArgument();
+            auto boxType = box ? mlir::dyn_cast<mlir_ts::RefType>(box.getType()) : mlir_ts::RefType();
+            return boxType && box.getArgNumber() == 0 && box.getOwner()->isEntryBlock() &&
+                   mlir::isa<mlir_ts::TupleType>(boxType.getElementType()) && mlir::isa<mlir_ts::BoundFunctionType>(result.getType());
+        }();
+        if (ownBoxClosure)
+        {
+            toErase.insert(bookkeeping.begin(), bookkeeping.end());
+            return true;
+        }
+
         for (auto *end : rootEnds(chain))
-        {            if (outlives(end))
+        {
+            if (outlives(end))
             {
                 return false;
             }
