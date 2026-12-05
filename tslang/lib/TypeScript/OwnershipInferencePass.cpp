@@ -385,6 +385,8 @@ namespace own_inference
         dryRunCapture.clear();
         countedErrors.clear();
         letsUsedAfterCalls.clear();
+        deferredReleases.clear();
+        usedDeferrals.clear();
         mergeShareRetains.clear();
         uninitializedLets.clear();
         adapterCaptures.clear();
@@ -942,6 +944,11 @@ namespace own_inference
             toErase.remove_if([&](mlir::Operation *op) { return touchesCounted(op); });
         }
 
+        if (!dryRun)
+        {
+            applyDeferredReleases(toErase);
+        }
+
         for (auto *op : toErase)
         {
             op->erase();
@@ -949,6 +956,132 @@ namespace own_inference
 
         stripFacts();
         return true;
+    }
+
+    // A release of a field's old value made by this function's own assignment (`a.next = null`, rc's ReleaseSlot right
+    // before the store) that a local borrow outlives (`let q = a; q = q.next; a.next = null; q.i`): it may be deferred
+    // when it runs at most once (no loop round it), the function has one exit and no `try` (a throw past the exit's
+    // release would leak the value, never free it early - refused all the same, for now)
+    bool OwnershipInferencePass::deferrableRelease(mlir::Operation *end)
+    {
+        auto releaseSlotOp = mlir::dyn_cast_or_null<mlir_ts::ReleaseSlotOp>(end);
+        auto storeOp = releaseSlotOp ? mlir::dyn_cast_or_null<mlir_ts::StoreOp>(end->getNextNode()) : mlir_ts::StoreOp();
+        if (!storeOp || storeOp.getReference() != releaseSlotOp.getSlot() ||
+            !releaseSlotOp.getSlot().getDefiningOp<mlir_ts::PropertyRefOp>())
+        {
+            return false;
+        }
+
+        auto &body = getFunction().getFunctionBody();
+        if (body.findAncestorOpInRegion(*end) != end)
+        {
+            return false;
+        }
+
+        // the new value is a fresh one (`null`, a literal, `new C()`), or a local only ever given one: a value read
+        // out of memory may be part of the old value (`this.head = h.next`), which the exit's release would free with
+        // it and which own moves out of the old value - a later read of `h.next` would see null
+        std::function<bool(mlir::Value, int)> fresh = [&](mlir::Value value, int depth) {
+            while (auto castOp = value.getDefiningOp<mlir_ts::CastOp>())
+            {
+                value = castOp.getIn();
+            }
+
+            value = rootOf(value);
+            auto *def = value.getDefiningOp();
+            if (!def || depth > 4 || mlir::isa<mlir::CallOpInterface>(def) || mlir::isa<mlir_ts::InvokeOp>(def))
+            {
+                return false;
+            }
+
+            auto loadOp = mlir::dyn_cast<mlir_ts::LoadOp>(def);
+            if (!loadOp)
+            {
+                return true;
+            }
+
+            auto varOp = loadOp.getReference().getDefiningOp<mlir_ts::VariableOp>();
+            if (!varOp || varOp.getCaptured().value_or(false) || (varOp.getInitializer() && !fresh(varOp.getInitializer(), depth + 1)))
+            {
+                return false;
+            }
+
+            return llvm::all_of(varOp->getUsers(), [&](mlir::Operation *user) {
+                auto store = mlir::dyn_cast<mlir_ts::StoreOp>(user);
+                return mlir::isa<mlir_ts::LoadOp>(user) || (store && store.getReference() == varOp.getResult() &&
+                                                             fresh(store.getValue(), depth + 1));
+            });
+        };
+        if (!fresh(storeOp.getValue(), 0))
+        {
+            return false;
+        }
+
+        // once: its block is on no cycle
+        auto *start = end->getBlock();
+        llvm::SmallVector<mlir::Block *> work(start->getSuccessors().begin(), start->getSuccessors().end());
+        llvm::SmallPtrSet<mlir::Block *, 16> seen;
+        while (!work.empty())
+        {
+            auto *block = work.pop_back_val();
+            if (block == start)
+            {
+                return false;
+            }
+
+            if (seen.insert(block).second)
+            {
+                work.append(block->getSuccessors().begin(), block->getSuccessors().end());
+            }
+        }
+
+        auto exits = 0;
+        auto tries = false;
+        getFunction().walk([&](mlir::Operation *op) {
+            exits += mlir::isa<mlir_ts::ReturnInternalOp>(op) ? 1 : 0;
+            tries = tries || mlir::isa<mlir_ts::InvokeOp, mlir_ts::LandingPadOp>(op);
+        });
+        return exits > 0 && !tries;
+    }
+
+    // The deferred releases (usedDeferrals): the old value is read into a temporary right before the store that
+    // replaces it, in place of rc's release, and the temporary is released at the function's exit - after every use
+    // a borrow of it may make here. It holds one value: the release runs once (deferrableRelease).
+    void OwnershipInferencePass::applyDeferredReleases(llvm::SetVector<mlir::Operation *> &toErase)
+    {
+        if (usedDeferrals.empty())
+        {
+            return;
+        }
+
+        auto &entry = getFunction().getFunctionBody().front();
+        llvm::SmallVector<mlir_ts::ReturnInternalOp> exits;
+        getFunction().walk([&](mlir_ts::ReturnInternalOp returnOp) { exits.push_back(returnOp); });
+        for (auto *end : usedDeferrals)
+        {
+            auto releaseSlotOp = mlir::cast<mlir_ts::ReleaseSlotOp>(end);
+            auto field = releaseSlotOp.getSlot();
+            auto refType = mlir::cast<mlir_ts::RefType>(field.getType());
+            auto location = end->getLoc();
+
+            mlir::OpBuilder builder(&getContext());
+            builder.setInsertionPointToStart(&entry);
+            auto empty = builder.create<mlir_ts::DefaultOp>(location, refType.getElementType());
+            auto temporary = builder.create<mlir_ts::VariableOp>(location, refType, empty, builder.getBoolAttr(false),
+                                                                 mlir::IntegerAttr());
+            temporary->setAttr(OWNED_LOCAL_ATTR_NAME, builder.getUnitAttr());
+
+            builder.setInsertionPoint(end);
+            auto old = builder.create<mlir_ts::LoadOp>(location, refType.getElementType(), field);
+            builder.create<mlir_ts::StoreOp>(location, old, temporary);
+            toErase.insert(end);
+
+            for (auto exit : exits)
+            {
+                builder.setInsertionPoint(exit);
+                builder.create<mlir_ts::ReleaseSlotOp>(location, temporary);
+            }
+        }
     }
 
     void OwnershipInferencePass::resetFunctionState()

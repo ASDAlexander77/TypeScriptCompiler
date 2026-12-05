@@ -813,6 +813,500 @@ owner. So is a function returning its parameter (`const c = id(new V(1))`, #638)
 `this` is taken over. Regression tests `tslang/test/tester/tests/00tslang_issue_85.ts` (every model),
 `own/own_err_global_concat_borrowed.ts` and `own/own_err_global_chain_other_global.ts`.
 
+234. Bitwise operators on integer literals above 0x7fffffff don't wrap to int32, and an int `+` wraps
+where JavaScript's number doesn't (2026-12-04, pre-alpha143, JIT, Windows x64). Found porting
+golden-line's `hash32` / `mulberry32` (src/core/rng.js), which rely on JavaScript's ToInt32/ToUint32:
+
+```ts
+function main() {
+    console.log("xorK", 0x9e3779b9 ^ 5);
+    const k = 0x9e3779b9;
+    console.log("xorV", k ^ 5);
+    let s = 0x6d2b79f5;
+    console.log("sum", s + 0x6d2b79f5);
+    console.log("sumushr", (s + 0x6d2b79f5) >>> 0);
+    const big = 3663131626;
+    console.log("bigor", big | 0, big >>> 0, big ^ 0);
+}
+```
+
+tslang prints `xorK 2654435772`, `xorV 2654435772`, `sum -631835670`, `sumushr 3663131626`,
+`bigor 3663131626 3663131626 3663131626`; node prints `xorK -1640531524`, `sum 3663131626`,
+`bigor -631835670 3663131626 -631835670`. So (a) a literal above int32 is a 64-bit integer, and `^`, `|`
+on it stay 64-bit instead of ToInt32 (JavaScript's `x | 0` is the usual way to wrap); (b) `let s =
+0x6d2b79f5` is an `int`, so `s + 0x6d2b79f5` wraps at 32 bits where JavaScript gives the double sum (the
+`>>> 0` of it happens to agree). `Math.imul`, `>>` and `>>>` of an `int` were right. (b) is the documented
+`int` inference (memory note: `0` is int); (a) breaks code ported as is and gives no warning. Workaround
+in native_ts_graphics (core/golden_line_world.ts): the constants written as the negative int32 they wrap
+to, `x >>> n` as `(x >> n) & mask` on `int`s, and an explicit `toInt32(x: number): int` for doubles.
+Also seen: two nested `for (const r of sorted) ... for (const o of sorted)` over the same array warn
+"variable .a redeclared" (the inner loop's hidden index), though the result was right.
+
+235. Assignments to a nullable local inside a `while (p !== null)` loop are lost: the loop keeps the
+narrowed value (2026-12-04, pre-alpha145, JIT, Windows x64). Found porting three.js's earcut (the
+linked-list merge sort of its z-order pass) for golden-line's train: the sort never advanced, corrupted
+the links and hung. Repro (a merge sort over `nextZ`):
+
+```ts
+class ZN {
+    i: int;
+    z: int;
+    prevZ: ZN | null = null;
+    nextZ: ZN | null = null;
+    constructor(i: int, z: int) { this.i = i; this.z = z; }
+}
+function nn(n: ZN | null): ZN { return n!; }
+function sortLinked(listIn: ZN) {
+    let list: ZN | null = listIn;
+    let numMerges: int = 0;
+    let inSize: int = 1;
+    do {
+        let p: ZN | null = list;
+        list = null;
+        let tail: ZN | null = null;
+        numMerges = 0;
+        while (p !== null) {
+            numMerges++;
+            let q: ZN | null = p;
+            let pSize: int = 0;
+            for (let i: int = 0; i < inSize; i++) {
+                pSize++;
+                q = nn(q).nextZ;
+                if (q === null) { break; }
+            }
+            let qSize: int = inSize;
+            while (pSize > 0 || (qSize > 0 && q !== null)) {
+                let e: ZN = nn(p);
+                let takeP = false;
+                if (pSize != 0) {
+                    if (qSize == 0 || q === null) { takeP = true; } else if (nn(p).z <= nn(q).z) { takeP = true; }
+                }
+                if (takeP) { e = nn(p); p = e.nextZ; pSize--; } else { e = nn(q); q = e.nextZ; qSize--; }
+                if (tail !== null) { nn(tail).nextZ = e; } else { list = e; }
+                e.prevZ = tail;
+                tail = e;
+            }
+            p = q;
+        }
+        nn(tail).nextZ = null;
+        inSize *= 2;
+    } while (numMerges > 1);
+}
+function main() {
+    const zs: int[] = [5, 3, 9, 1, 7, 2];
+    const nodes: ZN[] = [];
+    for (let i = 0; i < zs.length; i++) { nodes.push(new ZN(i, zs[i])); }
+    for (let i = 0; i + 1 < nodes.length; i++) { nodes[i].nextZ = nodes[i + 1]; nodes[i + 1].prevZ = nodes[i]; }
+    sortLinked(nodes[0]);
+    let s = "";
+    for (let i = 0; i < nodes.length; i++) { const n = nodes[i]; const pz = n.prevZ; const nz = n.nextZ; s += `${n.i}:${pz === null ? -1 : nn(pz).i}/${nz === null ? -1 : nn(nz).i} `; }
+    console.log(s);
+}
+```
+
+tslang prints `0:1/3 1:1/2 2:1/5 3:3/-1 4:5/-1 5:5/-1` (links point back at themselves); with the loop
+condition written through a helper, `function isNull(n: ZN | null): boolean { return n === null; }` and
+`while (!isNull(p))`, it prints the right order, `0:1/4 1:5/0 2:4/-1 3:-1/5 4:0/2 5:3/1`. So the `p !==
+null` narrowing seems to pin `p` for the loop and drop `p = e.nextZ` / `p = q` made in nested blocks. A
+simpler loop of the same shape (one level of nesting) works. Workaround in native_ts_graphics
+(core/golden_line_extrude.ts): `earIsNull(n)` in every loop condition and null test over the list.
+Probably the same miscompile: this program (an inner `while (n > 0 || p !== null)` that ends with
+`if (p === null) { break; }`) stops the JIT run with exception 0x80000003 instead of printing `C steps
+1`, most likely `n!` meeting a null that correct code never reaches; the same loop without the inner
+`|| p !== null` runs right:
+
+```ts
+class L { i: int; next: L | null = null; constructor(i: int) { this.i = i; } }
+function nn(n: L | null): L { return n!; }
+function main() {
+    const a = new L(0); const b = new L(1); const c = new L(2);
+    a.next = b; b.next = c;
+    let p: L | null = a;
+    let steps: int = 0;
+    while (p !== null) {
+        let n: int = 1;
+        while (n > 0 || p !== null) { const e = nn(p); p = e.next; n--; if (p === null) { break; } }
+        steps++;
+        if (steps > 10) { console.log("stuck"); break; }
+    }
+    console.log(`C steps ${steps}`);
+}
+```
+
+236. `-mm=own` (pre-alpha145): a callee that reassigns any object or array field, or calls `Map.set`, ends
+every borrow its caller holds, even of unrelated objects. Found porting native_ts_graphics' golden_line
+world to own (2026-12-04). Two examples:
+- In `Ter.sum` below, `this.near(n)`'s list stays borrowed across `this.feat(s)`. `feat` only calls
+  `this.fslots.set(...)` on a `Map<int, int>` and pushes a new `Feat`, yet the borrow is refused: "a value
+  that borrows the result of 'Ter.near' is used here after it may be released or overwritten", released
+  at `this.feat(s)`. Replace the Map with an `int[]` slot table and it compiles.
+- `this.bag = order` in a callee (`int[]` field) gives the same error for a borrowed `int[]` result of
+  another field: `c_reassign.ts` below. With `this.bag.push(3)` instead, it compiles.
+
+```ts
+@final class Seg { constructor(public index: int, public z0: number) {} }
+@final class Lay { segs: Seg[] = []; ensure(n: int) { while (this.segs.length < n) this.segs.push(new Seg(this.segs.length, this.segs.length * 10.0)); }
+    range(n: int): int[] { this.ensure(n); const out: int[] = []; for (let i = 0; i < n; i++) out.push(i); return out; } }
+@final class Feat { v = 0.0; }
+@final export class Ter {
+    lay = new Lay();
+    private slots = new Map<int, int>(); private lists: int[][] = [];
+    private fslots = new Map<int, int>(); private feats: Feat[] = [];
+    @lends("this") near(n: int): int[] {
+        const slot = this.slots.get(n);
+        if (slot !== undefined) return this.lists[slot];
+        this.slots.set(n, this.lists.length); this.lists.push(this.lay.range(n));
+        return this.lists[this.lists.length - 1];
+    }
+    @lends("this") feat(s: Seg): Feat {
+        const slot = this.fslots.get(s.index);
+        if (slot !== undefined) return this.feats[slot];
+        this.fslots.set(s.index, this.feats.length); this.feats.push(new Feat());
+        return this.feats[this.feats.length - 1];
+    }
+    sum(n: int): number {
+        let t = 0.0;
+        for (const i of this.near(n)) { const s = this.lay.segs[i]; const f = this.feat(s); t += f.v + s.z0; }
+        return t;
+    }
+}
+function main() { print(new Ter().sum(5)); }
+```
+
+```ts
+// c_reassign.ts
+@final export class T {
+    n = 0; bag: int[] = []; lists: int[][] = [[1, 2]];
+    @lends("this") get(): int[] { return this.lists[0]; }
+    work() { const o: int[] = [1]; this.bag = o; }
+    run(): int { let s = 0; for (const i of this.get()) { this.work(); s += i; } return s; }
+}
+function main() { print(new T().run()); }
+```
+
+Maybe the check is meant to work by type only. But a `Map<int, int>` and an `int[]` field hold nothing a
+borrow could point into. Workaround in golden_line_world.ts: `wlSlotGet` / `wlSlotSet` int-array slot
+tables, and refill `bag` in place.
+
+237. `-mm=own` (pre-alpha145): emptying any local `int[]` ends borrows of unrelated objects. That covers
+`grid.length = 0`, `splice` and a `pop` loop: `f` below is refused after `grid.length = 0`. A fresh array
+for each iteration compiles. The same happens for `xs.length = 0` when `xs` borrows `this.xs` ("cannot be
+stored"); `this.xs.length = 0` compiles.
+
+```ts
+class F { v = 2.0; }
+class T { list: F[] = [new F()]; get(i: int): F { return this.list[i]; } }
+function run(t: T, n: int): number {
+    const f = t.get(0);
+    const grid: int[] = [];
+    let s = 0.0;
+    for (let k = 0; k < n; k++) { s += f.v; grid.length = 0; grid.push(k); }
+    return s + grid[0];
+}
+function main() { print(run(new T(), 3)); }
+```
+
+238. `-mm=own` (pre-alpha145): a closure passed straight to a function that only calls it is taken to
+move a class-instance local it captures. The second use below gives "'B' is used here after its value was
+moved", and inside a loop the error is "moved inside a loop". The doc says a closure that does not escape
+borrows what it captures, and an `int[]` local captured the same way is borrowed. Workaround (golden_line_saloon.ts):
+a module function that takes the instance as a parameter and builds the closure there.
+
+```ts
+type UVFn = (u: number, v: number) => number[];
+@final class Back { k: number = 2.0; pt(x: number): number { return x * this.k; } }
+function surf(fn: UVFn, n: int): number[] {
+    const out: number[] = [];
+    for (let i = 0; i < n; i++) { const r = fn(i / n, 0.5); out.push(r[0]); }
+    return out;
+}
+export function noLoop(): number {
+    const B = new Back();
+    const a = surf((u: number, v: number): number[] => [B.pt(u), v], 4);
+    const b = surf((u: number, v: number): number[] => [B.pt(u), v], 4);
+    return a[0] + b[0] + B.pt(1.0);
+}
+```
+
+239. `-mm=own` (pre-alpha145): `const pts = tube.pts; t.copy(pts[0]);`, where `copy` returns `this`,
+gives "'pts' borrows 'tube.pts' and cannot be stored". Nothing stores it: `t.copy(tube.pts[0])`
+compiles, and so does a `void` `copy`.
+
+```ts
+@final class P { constructor(public x: number) {} copy(v: P): this { this.x = v.x; return this; } }
+class Tube { pts: P[] = []; }
+function f(tube: Tube): number { const pts = tube.pts; const t = new P(0.0); t.copy(pts[0]); return t.x; }
+function main() { const tb = new Tube(); tb.pts.push(new P(2.0)); print(f(tb)); }
+```
+
+240. `-mm=own` (pre-alpha145): a borrowed field receiver is treated differently depending on how the
+argument is written. `Bucket.add` below calls a stored callback (`Shared<VFn>`), so it may free anything.
+- `m1` (`const B = this.B; B.add(PAINT.a)`, where `PAINT.a` is a getter returning a new `Style`)
+  compiles.
+- `m5` passes the same `Style` held in a local first and is refused: "'B' borrows 'this.B' but is used
+  here after it may be released or overwritten". So is `B.add(new Style())`.
+- A parameter receiver (`m6(B: Bucket, ...)`) compiles in every form.
+
+Either all of these are errors, or none should be.
+
+```ts
+export type VFn = (x: number) => number[];
+@final export class Style { fn0: Shared<VFn> | null = null; v = 1.0; }
+export function recipe(v: number): Style { const s = new Style(); s.v = v; return s; }
+@final export class Paints { get a(): Style { return recipe(1.0); } }
+export const PAINT: Paints = new Paints();
+@final export class Bucket {
+    out: number[] = [];
+    add(s: Style): this { const f = s.fn0; if (f) { const r = f.value(1.0); this.out.push(r.length); } this.out.push(s.v); return this; }
+}
+@final export class Loco {
+    B = new Bucket();
+    m1(): void { const B = this.B; B.add(PAINT.a); B.add(PAINT.a); }   // compiles
+    m3(): void { const B = this.B; B.add(new Style()); }               // error
+    m5(): void { const B = this.B; const st = PAINT.a; B.add(st); }    // error
+    m6(B: Bucket, st: Style): void { B.add(st); B.add(st); }           // compiles
+}
+```
+
+Also not yet minimized: in core/golden_line_traingeo.ts, `const r = fn(this.p[k], ...)` (a `PFn` callback
+parameter of an exported class's method, `r` read only as `r[0]`) gives "'r' takes a second reference";
+the same method alone in a module compiles. Workaround: `geoTake(dst, fn(...), n)` copies the result
+through an argument. Item 235's workaround (`earIsNull`) is gone from golden_line_extrude.ts: its earcut
+now keeps nodes in an index pool.
+
+241. `-mm=own` (pre-alpha145): what a method's callers may keep borrowed across a call to it depends on
+where an unrelated function is declared in its module. In native_ts_graphics (branch golden-line-farms, on
+28b1605), `core/golden_line_lineside.ts`'s `LsPlanner.planChunk` passes. Add one empty function just before
+`export class LsPlanner {`:
+
+```ts
+function lsNothing(): void {
+}
+```
+
+Then every borrow a caller holds across `planChunk` is refused. That covers `this.world`,
+`this.world.value`, `this.world.value.terrain`, the chunk mesh `shared.value` and `this.planner`, each with
+"... is used here after it may be released or overwritten". The same empty function at the end of the
+module compiles. So does a comment in its place. Nothing calls it.
+
+Repro: the file below, beside the native_ts_graphics checkout, run with
+`tslang --opt --opt_level=3 -mm=own --own-fallback=error --jit-cache=false --emit=jit t_own3.ts`. It prints
+`0` with the module as committed and five errors at the `planChunk` line with the function added.
+
+```ts
+import { World, SEED, TerrainMesh } from "I:/native_ts_graphics/core/golden_line_world";
+import * as K from "I:/native_ts_graphics/core/golden_line_structkit";
+import * as L from "I:/native_ts_graphics/core/golden_line_lineside";
+
+@final
+class Host {
+    world: Shared<World>;
+    planner = new L.LsPlanner();
+    constructor(world: Shared<World>) {
+        this.world = world;
+    }
+    add(index: int, shared: Shared<TerrainMesh>): void {
+        const terrain = this.world.value.terrain;
+        const mesh = shared.value;
+        const g = K.skBuildGround(terrain, mesh, index);
+        const items = this.planner.planChunk(terrain, g, mesh);   // the errors point here
+        console.log(`${items.walls.length}`);
+    }
+}
+
+function main() {
+    const world = new Shared(new World(SEED));
+    const host = new Host(world);
+    const mesh = new Shared(world.value.buildChunk(1));
+    host.add(1, mesh);
+}
+```
+
+Suspect: the ownership inference's per-function summaries are computed in declaration order. A function
+declared before the class seems to change the order in which `planChunk` and the helpers it calls (the
+module's `lsSpanNear`, `lsTownAt`, `lsWallLine` and the planner's private methods) are summarized. One of
+them is then summarized before its callees and keeps a conservative "may free anything".
+
+Workaround in native_ts_graphics (the farms port, branch golden-line-farms): the new module-level farm
+code in golden_line_lineside.ts (`LsFarmSite`, `lsSiteFarm` and its helpers) sits at the end of the
+module, after `LsPlanner`.
+
+242. `-mm=own` (pre-alpha145): assigning a `string` field ends the borrow of a nullable field read from a
+call's result. `const plan = t.feature(0).plan; if (plan == null) return;` then `this.name = plan.name`
+makes a later `plan.yaw` an error: "'plan' borrows a field but is used here after it may be released or
+overwritten", released at the string assignment. The `string` held in `this.name` before can't point into
+`plan`. Found porting native_ts_graphics' golden_line station town (2026-12-04). Run as written
+(`tslang --emit=jit -mm=own --own-fallback=error --jit-cache=false own_call_nullable.ts`). Without
+`-mm=own`, and under `-mm=rc`, it prints `Thorncombe 5 0.5`. Three things to note:
+- It compiles if `plan` is not nullable (`plan: Plan = new Plan()`, no null test), or if `plan` is read
+  straight from a field (`const plan = h.plan`) rather than from a method's result. `@lends("this")` on
+  `feature` makes no difference, and neither does a constructor instead of a method.
+- Only the second use after the assignment is refused. `this.zc = plan.zc` right after it compiles.
+- Copying the string to a local first (`const nm = plan.name; ...; this.name = nm;`) still fails at
+  `this.name = nm`.
+
+```ts
+// own_call_nullable.ts
+@final class Plan { name = "Thorncombe"; zc = 5.0; yaw = 0.5; }
+@final class Feat { plan: Plan | null = new Plan(); }
+@final class Ter {
+    feats: Feat[] = [new Feat()];
+    @lends("this") feature(i: int): Feat { return this.feats[i]; }
+}
+@final class Ctx {
+    name = "";
+    zc = 0.0;
+    yaw = 0.0;
+    fill(t: Ter): void {
+        const plan = t.feature(0).plan;
+        if (plan == null) return;
+        this.name = plan.name;      // assigning a string field...
+        this.zc = plan.zc;          // (still accepted)
+        this.yaw = plan.yaw;        // ...refused: "'plan' borrows a field but is used here after it may be released"
+    }
+}
+function main() { const t = new Ter(); const c = new Ctx(); c.fill(t); print(c.name, c.zc, c.yaw); }
+```
+
+Workaround in native_ts_graphics (core/golden_line_station.ts, `SnCtx`'s constructor): the string field
+is assigned last, after every other read of `plan`.
+
+243. Link (pre-alpha145, gc and own): a module that writes `x ? x.handle : null` for a field `x: C | null`,
+where `C` is a class of another module, defines the symbol `C..missing`, which the module declaring `C`
+defines too, so the program fails to link: `golden_line_steam.ts.obj : error LNK2005: BindingSet..missing
+already defined in donut.ts.obj`. Repro (`--emit=obj`, then look for the symbol in the object;
+`I:/native_ts_graphics/core/donut.ts` declares `BindingSet` with `readonly handle: BindingSetHandle`, a
+`declare class`):
+
+```ts
+import { App, BindingSet } from "I:/native_ts_graphics/core/donut";
+export class Holder {
+    set: BindingSet | null = null;
+    release(app: App) {
+        app.releaseResources([this.set ? this.set.handle : null]);
+        this.set = null;
+    }
+}
+```
+
+`h.obj` contains `BindingSet..missing`; the same file with only the field (or `const s = this.set; return
+!s;`, or `this.set = app.createBindingSetForLayout(...)`) does not. A local class with an `int` field in
+the same shape (`[this.box ? this.box.v : 0]`) does not define `Box..missing` either, so the `declare
+class` typed field (or the `T | null` element type of the array) seems to matter. Workaround in
+native_ts_graphics (core/golden_line_steam.ts): the field is `BindingSet = new BindingSet(null)`, checked
+with `isNull()`, as the other golden_line modules do.
+
+244. `-mm=own` (pre-alpha145): assigning `length` through a local alias of an array field is refused as if
+the alias were stored: "'items' borrows 'this.items' and cannot be stored, returned or captured". Run
+with `tslang -mm=own --own-fallback=error --emit=jit` (gc prints `0`):
+
+```ts
+@final
+class Holder {
+    private items: int[] = [1, 2, 3];
+    clear(): int {
+        const items = this.items;
+        items.length = 0;
+        return this.items.length;
+    }
+}
+
+function main() {
+    const h = new Holder();
+    print(h.clear());
+}
+```
+
+Workaround in native_ts_graphics (core/golden_line_plume.ts): `this.items.length = 0;` first, then the
+alias.
+
+245. `-mm=own` (pre-alpha145): a local bound to a ternary whose two branches are borrowed method results is
+refused as if it were stored: "a value that borrows the result of 'Terrain.bridgeSpan' cannot be stored,
+returned or captured". Each branch alone (`const f = terrain.bridgeSpan(0);`) is accepted. In the real
+module the error came as a pile of unrelated borrows (`terrain.track`, `layout.segments[]`, ...), all at
+the ternary. Run with `tslang -mm=own --own-fallback=error --emit=jit` (gc prints `1`):
+
+```ts
+class Span { a = 1.0; b = 2.0; }
+@final
+class Terrain {
+    private t: Span = new Span();
+    private r: Span = new Span();
+    tunnelSpan(i: int): Span { return this.t; }
+    bridgeSpan(i: int): Span { return this.r; }
+}
+function first(terrain: Terrain, tunnel: boolean): number {
+    const f = tunnel ? terrain.tunnelSpan(0) : terrain.bridgeSpan(0);
+    return f.a;
+}
+function main() {
+    print(first(new Terrain(), true));
+}
+```
+
+Workaround in native_ts_graphics (core/golden_line_shots.ts, shNextSegment): an if/else that copies the
+two span ends into locals. Not reduced yet, same module: `const plan = terrain.townPlan; if (plan) { const
+d = x - track.X(zz); ... plan.zc ... }` is refused ("'plan' borrows the result of 'Terrain.get_townPlan'
+but is used here after it may be released or overwritten"), where `track` is `terrain.track` and
+`Track.X` grows its own `xs` array; a small program of that shape compiles, so the World being held as
+`Shared<World>` may matter. Workaround: call `track.X` before taking `plan`.
+
+246. 234-245 re-checked on pre-alpha146 (2026-12-05), each repro above run again and each native_ts_graphics
+workaround reverted in place and built with `-mm=own --own-fallback=error`:
+- Fixed, workaround gone: 234 (golden_line_world.ts / tender.ts / plume.ts write the hash constants in hex
+  and `>>>` as rng.js and plume.js do), 237 (water.ts empties one `grid` per cell, textures.ts empties its
+  locals), 239 (treegen.ts reads `const pts = tube.pts`), 242 (station.ts assigns `name` first), 244
+  (plume.ts empties through its locals). 238's closure in tender.ts's `coalLump` (`g.warp((x, y, z) =>
+  ... rand.next() ...)`) compiles again too.
+- The repro passes, the real module still fails:
+  - 236: golden_line_world.ts with its `Map<int, int>` caches back makes callers in golden_line_trees.ts and
+    golden_line_structkit.ts fail ("'track' borrows the result of 'World.get_track' but is used here after
+    it may be released or overwritten", 19 errors in trees.ts alone), and `this.bag = order` in
+    `Layout` makes structkit.ts:1228 fail ("a value that borrows the result of 'Terrain.near' is used
+    here after it may be released or overwritten"). So a `Map.set`, or a reassigned `int[]` field, two
+    modules away still ends every borrow.
+  - 238: golden_line_saloon.ts's chair-back closure given to `surface()` inside a `for` loop: "'B' is moved
+    inside a loop but was made outside it". The repro's loop-free case compiles; the loop form doesn't.
+  - 240's unminimized part: `const r = fn(...)` for a callback parameter in golden_line_traingeo.ts (warp,
+    surface, orient, lid, loops, extra channels) still gives "'r' takes a second reference; -mm=own cannot
+    prove a move or a borrow here yet" (seven sites), so `geoTake` stays.
+  - cabLimb's closures in golden_line_cab.ts (`radiusAt`, `frame`, `ring`, `cap` capturing `part`, `u`,
+    `w`, `curve`): "'frame' borrows a field but is used here after it may be released or overwritten",
+    "'part' is used here after its value was moved".
+- Still failing as written: 241 (second repro), 243 (`BindingSet..missing` still defined), 245.
+- 235's two repros now fail under own ("'p' borrows 'e.next' and cannot be stored, returned or captured"),
+  and run right under gc; the entry was about gc, so this may be new or may have always been so.
+
+247. 235's own refusals and the rest of the walk gaps (2026-12-05), fixed; and a first form of deferred releases
+(docs/superpowers/specs/2026-12-05-own-deferred-release-design.md, "What is built"):
+- Walks own refused though nothing is freed, now accepted with gc's output: a `let` never assigned that borrows
+  a field and is given to a call lending it back inside a loop (`let c = this.head; while (..) { const e =
+  nn(c); .. }`); a copy of a walking local the loop condition did not narrow (`while (p) { const e = p; p =
+  e.next; }`, `const e = p!` under `n > 0 || p !== null`), from a local or a parameter head; a `let` given a
+  lending call's result of a walking local and stepped (`let z = nn(c); z = z!.next`). Such a copy borrows what
+  the walk borrows (classifyLocalBorrowingLets takes copies of borrowing locals; a slot that only borrows frees
+  nothing where it is assigned again), and a parameter walked through a copy is not a move (walksDownOnly).
+  Copies stored, cut under or cleared while used stay errors (own_err_walk_copy_stored, own_err_walk_copy_cut,
+  own_err_walk_alias_cut, own_err_walk_lent_copy_cleared).
+- A field assigned in the function while a local borrow of its old value is still used (`let q = a; q =
+  q.next; a.next = null; print(q.i)`): the old value is kept in a function-local temporary and freed at the
+  function's exit, instead of the error. Only where the assignment runs at most once (no loop round it) and
+  the function has no `try` that may throw; a cut on every turn of a loop is still refused
+  (own_err_deferred_release_in_loop, own_err_walk_const_head_cut). Where TSLANG 219 already counts the borrow
+  (a parameter's field), the count is kept.
+  The field has to be given a fresh value (a constant, `null`, a literal, `new C()`): `this.head = h.next` gives
+  it a part of the old value, which the exit's release would free too, so it stays refused
+  (own_err_list_pop_used_after). It holds for any local borrow, not only walks: 15 former refusals now run with
+  gc's output (own/own_deferred_*.ts: spec 29's moved-in value read after its field is overwritten, a result
+  lent out of the field, a literal or array literal borrowing it, merges; TSLANG 47, 50, 55, 66, 84).
+  own_err_walk_lent_copy_cleared clears through a call now, which is not deferred.
+- own_err_result_borrows_argument is accepted now: `pts` takes its own reference (TSLANG 219, USER RULING
+  11-27) and prints 2 as gc does; it is own_counted_result_borrows_argument. own_err_list_cut_through_alias
+  stays refused, now at the use after the cut.
+- Still open from 246's list: 241 (its second repro not reproduced on this build).
+
+Tests `00tslang_issue_235_own_gaps.ts`, `00tslang_issue_235_own_deferred.ts` (every model), the own errors above.
+
 ## TypeScript compiler tests sweep (2026-11-17)
 
 Items 86-125 were found on 2026-11-17 by compiling TypeScript's own compiler tests

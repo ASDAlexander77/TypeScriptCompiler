@@ -713,8 +713,10 @@ namespace own_inference
                     slotValue = slotLoad.getReference();
                 }
 
+                // (a local never assigned that borrows what a walking one does, `const e = p`, the same: it is given
+                // its initializer only - readsBorrowingLocal)
                 auto borrowingLet = slotValue ? slotValue.getDefiningOp<mlir_ts::VariableOp>() : mlir_ts::VariableOp();
-                if (borrowingLet && borrowsOnly(borrowingLet))
+                if (borrowingLet && (borrowsOnly(borrowingLet) || localBorrowingLets.contains(borrowingLet)))
                 {
                     chain.anyPlace = true;
                     bases.push_back(rootOf(borrowingLet.getInitializer()));
@@ -2047,6 +2049,24 @@ namespace own_inference
             {
                 if ((use.op != drop || !use.callee) && heldAt(use, drop) && reachableAfter(drop, use.op, use.kills))
                 {
+                    // a release of a field's old value by this function's own assignment (`a.next = null`): the real
+                    // run defers it to the function's exit where it may be (deferrableRelease), after every use a
+                    // borrow makes here; the dry run still fails on it, so a repair (a count, TSLANG 219) comes first
+                    if (!dryRun)
+                    {
+                        auto [known, inserted] = deferredReleases.try_emplace(drop, false);
+                        if (inserted)
+                        {
+                            known->second = deferrableRelease(drop);
+                        }
+
+                        if (known->second)
+                        {
+                            usedDeferrals.insert(drop);
+                            return false;
+                        }
+                    }
+
                     // a string given to the very call that may release it, when the call keeps it, or
                     // is a callback - a function value, which nothing can say `@nodrops` of: the call
                     // gets a copy

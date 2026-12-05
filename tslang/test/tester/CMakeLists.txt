@@ -2818,8 +2818,8 @@ foreach(issue236_n 236 237 238 239 240 240_temps 240_fuzz)
 endforeach()
 # TSLANG 245: a ternary of two borrowing calls' results borrows each; TSLANG 246: a closure in a loop borrows a const
 # holding a call's result (238's loop form); TSLANG 235 under own: list walks from a const head and through a
-# call lending its argument back; every model runs them
-foreach(issue245_n 245 246_named_call 235_own)
+# call lending its argument back; a release deferred to the function's exit; every model runs them
+foreach(issue245_n 245 246_named_call 235_own 235_own_gaps 235_own_deferred)
     foreach(issue245_mm gc rc none own)
         tslang_add_test(NAME test-jit-00tslang_issue_${issue245_n}-${issue245_mm} COMMAND test-runner -jit -mm=${issue245_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00tslang_issue_${issue245_n}.ts")
         tslang_add_test(NAME test-compile-00tslang_issue_${issue245_n}-${issue245_mm} COMMAND test-runner -mm=${issue245_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00tslang_issue_${issue245_n}.ts")
@@ -7953,7 +7953,6 @@ set(own_error_cases
     "own_err_param_moved_twice_one_call|:5:12: error: 'p' is used here after its value was moved"
     "own_err_object_literal_counted_read|:9:11: error: a value that borrows 'G[.]items[[][]]' is used here after it may be released or overwritten"
     "own_err_counted_read_used_in_try|:11:14: error: 'e' borrows 'k[.]arr[[][]]' but is used here after it may be released or overwritten"
-    "own_err_result_borrows_argument|:5:88: error: 'pts' borrows 'tube.pts' and cannot be stored, returned or captured"
     "own_err_borrow_and_move|:8:5: error: '[^']*' is moved here while '[^']*' borrows it"
     "own_err_borrow_bound_method|:25:11: error: '[^']*' borrows '[^']*' and cannot be stored, returned or captured"
     "own_err_borrow_catch_local|:28:13: error: '[^']*' borrows '[^']*' and cannot be stored, returned or captured"
@@ -7961,8 +7960,12 @@ set(own_error_cases
     "own_err_borrow_derived_ref|:28:5: error: '[^']*' borrows '[^']*' but is used here after '[^']*' is released or overwritten"
     "own_err_const_alias_move|:12:5: error: '[^']*' borrows '[^']*' and cannot be assigned"
     "own_err_const_alias_field|:15:5: error: '[^']*' is moved here while '[^']*' borrows it"
-    "own_err_field_alias|:9:11: error: a value that borrows 'n[.]v' is used here after it may be released or overwritten"
     "own_err_walk_const_head_cut|:9:60: error: 'q' borrows 'q.next' but is used here after it may be released or overwritten"
+    "own_err_walk_copy_cut|:7:27: error: 'p' borrows 'e.next' but is used here after it may be released or overwritten"
+    "own_err_walk_copy_stored|:8:30: error: 'p' borrows 'e.next' and cannot be stored, returned or captured"
+    "own_err_walk_alias_cut|:7:69: error: 'q' borrows 'q.next' but is used here after it may be released or overwritten"
+    "own_err_walk_lent_copy_cleared|:8:102: error: 'c' borrows 'this[.]head[.]next' but is used here after it may be released or overwritten"
+    "own_err_deferred_release_in_loop|:4:173: error: 'q' borrows 'q[.]next' but is used here after it may be released or overwritten"
     "own_err_walk_const_head_cleared|:11:17: error: 'q' borrows 'q.next' but is used here after it may be released or overwritten"
     "own_err_walk_const_head_moved|:9:5: error: 'q' is used here after its value was moved"
     "own_err_closure_calls_closure_returned|:12:5: error: 'part' is captured by a closure that escapes, and is still used here"
@@ -7989,13 +7992,10 @@ set(own_error_cases
     "own_err_push_let|:7:9: error: '[^']*' is used here after its value was moved"
     "own_err_push_loop|:6:33: error: '[^']*' is moved inside a loop but was made outside it"
     "own_err_field_loop|:10:9: error: '[^']*' is moved inside a loop but was made outside it"
-    "own_err_union_moved|:10:11: error: a value that borrows 'h[.]c' is used here after it may be released or overwritten"
-    "own_err_merge_read_overwritten|:28:5: error: a value that borrows 'n[.]c' is used here after it may be released or overwritten"
     "own_err_alias_read_popped|:28:9: error: a value that borrows an element is used here after it may be released or overwritten"
     "own_err_container_read_stored|:27:5: error: a value that borrows 'h[.]c' cannot be stored, returned or captured"
     "own_err_field_let_assigned|:12:5: error: 'a' borrows 'h[.]a' and cannot be assigned. -mm=own cannot prove that yet"
     "own_err_borrowed_result_stored|a value that borrows the result of 'firstOf' cannot be stored, returned or captured"
-    "own_err_borrowed_result_outlives|:19:11: error: '[^']*' borrows the result of 'firstOf' but is used here after it may be released or overwritten"
     "own_err_borrowed_result_let_outlives|borrows the result of 'H.first' but is used here after it may be released or overwritten"
     "own_err_borrowed_result_escapes|could return a borrow or keep a parameter, but it is used other than by a call"
     "own_err_borrowed_result_family|an override in its class family disagrees"
@@ -8102,7 +8102,6 @@ set(own_error_cases
     "own_err_lends_and_borrows|'firstOf' cannot say both '@lends' and '@borrows'"
     "own_err_lends_two_params|'@lends' of 'pick' names 'a', 'b', but its body returns a borrow of 'a'"
     "own_err_lends_index_64|'@lends' of 'K[.]pick' names 'p63', but a method's '@lends' can name only its first 64 arguments, the receiver among them"
-    "own_err_lends_outlives|:20:11: error: '[^']*' borrows the result of 'firstOf' but is used here after it may be released or overwritten"
     "own_err_generator_method_this|'this' is a parameter, kept here, but -mm=own cannot make the callers of 'S[.]chars' give it up"
     "own_err_generator_method_reassigned|:17:5: error: a value is used here after the value it borrows is released or overwritten"
     "own_err_shared_moved_in|:10:11: error: '[^']*' is used here after its value was moved"
@@ -8123,7 +8122,6 @@ set(own_error_cases
     "own_err_shared_place_tuple|:31:39: error: a value that borrows 'p[.]child' cannot be stored, returned or captured"
     "own_err_shared_literal_borrowed|the initializer of global 'b' takes a second reference"
     "own_err_iface_field_result|borrows the result of 'dirOf' but is used here after it may be released or overwritten"
-    "own_err_read_after_move_overwritten|:10:11: error: a value that borrows 'h[.]c' is used here after it may be released or overwritten"
     "own_err_read_after_move_view|:12:11: error: a value that borrows 'h[.]c' is used here after it may be released or overwritten"
     "own_err_read_after_move_call|:11:11: error: a value that borrows 'h[.]c' is used here after it may be released or overwritten"
     "own_err_read_after_move_loop|:25:14: error: '[^']*' is used here after its value was moved"
@@ -8148,7 +8146,6 @@ set(own_error_cases
     "own_err_borrowing_record_field_written|:15:9: error: 'r' borrows 'this[.]pos' and cannot be stored, returned or captured"
     "own_err_borrowing_record_cell|:25:16: error: '[^']*' borrows a captured variable but is used here after it may be released or overwritten"
     "own_err_borrowing_record_kept_param|:30:12: error: '[^']*' borrows '[^']*' but is used here after it may be released or overwritten"
-    "own_err_borrowing_record_place_overwritten|:28:11: error: a value that borrows 'c[.]pos' is used here after it may be released or overwritten"
     "own_err_borrowing_record_open|:17:31: error: a value that borrows 'p' cannot be stored, returned or captured"
     "own_err_borrowing_record_borrowed_again|:29:11: error: '[^']*' borrows the result of 'A[.]hit' but is used here after it may be released or overwritten"
     "own_err_destructure_element_reassigned|:10:11: error: 'a' borrows 'pair..' but is used here after it may be released or overwritten"
@@ -8204,9 +8201,7 @@ set(own_error_cases
     "own_err_fill_after_call|:21:11: error: '[^']*' borrows the result of 'Dev.getQ' but is used here after it may be released or overwritten"
     "own_err_fill_in_loop|:23:11: error: '[^']*' borrows the result of 'Dev.getQ' but is used here after it may be released or overwritten"
     "own_err_fill_other_field|:20:11: error: '[^']*' borrows the result of 'Dev.getQ' but is used here after it may be released or overwritten"
-    "own_err_fill_after_fill_call|:19:20: error: '[^']*' borrows the result of 'Dev.fill' but is used here after it may be released or overwritten"
     "own_err_field_moved_call_between|:12:9: error: a value that borrows 'this[.]level' cannot be stored, returned or captured"
-    "own_err_list_lookahead_cut|:17:20: error: 'k' borrows 'c[.]next' but is used here after it may be released or overwritten"
     "own_err_list_walk_up|:21:24: error: 'm' borrows 'c[.]next' but is used here after it may be released or overwritten"
     "own_err_list_pop_used_after|:14:16: error: 'h' borrows 'this[.]head' but is used here after it may be released or overwritten"
     "own_err_list_next_kept_twice|:14:9: error: a value that borrows 'this[.]head[.]next' cannot be stored, returned or captured"
@@ -8246,7 +8241,6 @@ set(own_error_cases
     "own_err_weakref_returned|:4:55: error: '[^']*' borrows the object a WeakRef refers to and cannot be stored, returned or captured"
     "own_err_weakref_captured|:5:92: error: '[^']*' is used here after its value was moved"
     "own_err_weakref_after_call|:5:137: error: a value that borrows the object a WeakRef refers to is used here after it may be released or overwritten"
-    "own_err_weakref_after_release|:4:137: error: a value that borrows the object a WeakRef refers to is used here after it may be released or overwritten"
     "own_err_weakref_thread|:14:15: error: -mm=own cannot make a WeakRef to a 'Node' in a program that shares what may hold one with another thread"
     "own_err_literal_let_used_after|:5:11: error: '[^']*' is used here after its value was moved"
     "own_err_literal_let_twice|:4:12: error: '[^']*' is used here after its value was moved"
@@ -8260,18 +8254,16 @@ set(own_error_cases
     "own_err_weakref_local_reassigned|:5:108: error: '[^']*' borrows the object a WeakRef refers to but is used here after it may be released or overwritten"
     "own_err_list_refill_from_param|:13:9: error: a value that borrows 'n[.]next' cannot be stored, returned or captured"
     "own_err_list_unlink_walk|:16:9: error: 'n' borrows 'n[.]next' but is used here after it may be released or overwritten"
-    "own_err_list_cut_through_alias|:13:15: error: 'c' borrows 'l[.]head' and cannot be stored, returned or captured"
+    "own_err_list_cut_through_alias|:16:21: error: 'c' borrows 'c[.]next' but is used here after it may be released or overwritten"
     "own_err_list_push_ctor_throws|:11:35: error: a value that borrows 'this[.]head' cannot be stored, returned or captured"
     "own_err_tree_field_given_twice|:13:11: error: a value that borrows 't[.]l' cannot be stored, returned or captured"
     "own_err_list_push_through_this|:11:23: error: a value that borrows 'this[.]h' cannot be stored, returned or captured"
     "own_err_param_walk_mixed|:18:82: error: '[^']*' is used here after its value was moved"
     "own_err_override_lends|:13:5: error: method 'read' returns a borrow .* but the method of 'Base' it overrides does not"
     "own_err_moved_field_overwritten|:15:25: error: a value that borrows 'this[.]layout' is used here after it may be released or overwritten"
-    "own_err_moved_param_field_dropped|:13:15: error: a value that borrows 'h[.]c' is used here after it may be released or overwritten"
     "own_err_pushed_then_popped|:14:16: error: a value that borrows 'this[.]texs..' is used here after it may be released or overwritten"
     "own_err_kept_by_constructor_reset|:16:11: error: a value that borrows 'app[.]s' is used here after it may be released or overwritten"
     "own_err_merge_moved_twice|:19:9: error: a value that borrows 'this[.]a' cannot be stored, returned or captured"
-    "own_err_borrowing_array_field_reset|:13:16: error: a value that borrows 'this[.]a' is used here after it may be released or overwritten"
     "own_err_parameter_let_stored|:10:5: error: a value takes a second reference. -mm=own cannot prove a move or a borrow here yet"
     "own_err_merged_locals_overwritten|:11:16: error: '[^']*' borrows '[^']*' but is used here after '[^']*' is released or overwritten"
     "own_err_merged_locals_moved|:12:5: error: '[^']*' is moved here while '[^']*' borrows it"
@@ -8280,7 +8272,6 @@ set(own_error_cases
     "own_err_local_stored_element_reset|:22:12: error: a value that borrows 'h[.]items..' is used here after it may be released or overwritten"
     "own_err_pushed_object_field_popped|:24:16: error: a value that borrows 'h[.]frames..' is used here after it may be released or overwritten"
     "own_err_split_let_stored|:14:9: error: 'dir' borrows 'this[.]dir' and cannot be stored, returned or captured"
-    "own_err_split_let_field_overwritten|:14:16: error: 'dir' borrows 'this[.]dir' but is used here after it may be released or overwritten"
     "own_err_pushed_or_null_popped|:17:23: error: a value that borrows 'this[.]views..' is used here after it may be released or overwritten"
     "own_err_kept_local_array_popped|:16:22: error: a value that borrows 'this[.]nodes..' is used here after it may be released or overwritten"
     "own_err_kept_field_rebound|:29:5: error: '[^']*' is used here after its value was moved"
@@ -8289,7 +8280,6 @@ set(own_error_cases
     "own_err_pushed_let_popped|:17:9: error: a value that borrows 'this[.]pipes..' is used here after it may be released or overwritten"
     "own_err_moved_on_some_paths_used|:21:15: error: '[^']*' is used here after its value was moved"
     "own_err_escaped_this_field_read|:24:28: error: '[^']*' is used here after its value was moved"
-    "own_err_borrowed_result_holder_stored|:26:16: error: a value that borrows 'this[.]chain' is used here after it may be released or overwritten"
     "own_err_function_expression_name|:11:13: error: 'this' is a parameter, returned here, but -mm=own cannot tell the callers of this function expression that the result borrows it"
     "own_err_named_walk_let|:11:40: error: 'node' borrows 'node[.]next' but is used here after it may be released or overwritten"
     "own_err_closure_reassigned_captured_call|:10:17: error: 'this' borrows a field and cannot be stored, returned or captured"
@@ -8324,6 +8314,7 @@ endforeach()
 # free what it borrows, takes a reference of its own. Each runs, printing what it prints under rc (a block freed too
 # early reads the churn's values); those calling a declared function that nothing defines are compiled only.
 set(own_counted_cases
+    "own_counted_result_borrows_argument|^2"
     "own_counted_exported_virtual_call|^red area=4"
     "own_counted_call_in_try_drops|^1"
     "own_counted_cell_assigned_in_closure|^1"
@@ -8414,6 +8405,25 @@ set(own_counted_cases
     "own_counted_callback_escapes|^1 1[\r\n]*$"
     "own_counted_declared_drops|^3[\r\n]*$"
 )
+# ...and what own accepts since deferred releases (TSLANG 247): a field assigned in the function while a local
+# still uses its old value; the old value is freed at the function's exit. Each reaches the assignment, allocates
+# after it and reads afterwards, printing what gc prints.
+list(APPEND own_counted_cases
+    "own_deferred_field_alias|^9 503500[\r\n]*$"
+    "own_deferred_union_moved|^7 7000[\r\n]*$"
+    "own_deferred_merge_read_overwritten|^1 3 -1 1 4000[\r\n]*$"
+    "own_deferred_borrowed_result_outlives|^49 5004000[\r\n]*$"
+    "own_deferred_lends_outlives|^19 19000[\r\n]*$"
+    "own_deferred_read_after_move_overwritten|^100 3 51500[\r\n]*$"
+    "own_deferred_borrowing_record_place_overwritten|^49 49000[\r\n]*$"
+    "own_deferred_fill_after_fill_call|^12 0 12000[\r\n]*$"
+    "own_deferred_list_lookahead_cut|^3 -2 2 3000[\r\n]*$"
+    "own_deferred_weakref_after_release|^1 1000[\r\n]*$"
+    "own_deferred_moved_param_field_dropped|^5 5000[\r\n]*$"
+    "own_deferred_borrowing_array_field_reset|^37 37000[\r\n]*$"
+    "own_deferred_split_let_field_overwritten|^1 10 6500[\r\n]*$"
+    "own_deferred_borrowed_result_holder_stored|^3 3 3000[\r\n]*$"
+    "own_deferred_walk_lent_copy_cleared|^3 true 3000[\r\n]*$")
 foreach(own_counted_case ${own_counted_cases})
     string(FIND "${own_counted_case}" "|" own_counted_sep)
     string(SUBSTRING "${own_counted_case}" 0 ${own_counted_sep} own_counted_name)

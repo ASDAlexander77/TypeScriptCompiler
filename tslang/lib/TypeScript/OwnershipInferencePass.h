@@ -445,6 +445,13 @@ class OwnershipInferencePass
     // reference of its own - a copy of a string or an `any`, else a count of the object (USER RULING 11-27, TSLANG
     // 219): countLetsUsedAfterCalls
     llvm::SetVector<mlir::Operation *> letsUsedAfterCalls;
+    // A release of a field's old value by this function's own assignment (`a.next = null`) that a borrow outlives:
+    // whether the real run may defer it (deferrableRelease, asked once each), and those it deferred - the old value
+    // is kept in a temporary and released at the function's exit (applyDeferredReleases)
+    llvm::DenseMap<mlir::Operation *, bool> deferredReleases;
+    llvm::SetVector<mlir::Operation *> usedDeferrals;
+    bool deferrableRelease(mlir::Operation *end);
+    void applyDeferredReleases(llvm::SetVector<mlir::Operation *> &toErase);
     // A closure read out of a place and captured by an adapter this compiler made (the dry run's): counted, the
     // adapter's box holding an extra owner of it (TSLANG 220, capturedByAdapter)
     llvm::SetVector<mlir::Operation *> adapterCaptures;
@@ -561,6 +568,9 @@ class OwnershipInferencePass
     bool borrowedByLocalLets(mlir::Value value, llvm::SetVector<mlir::Operation *> &toErase);
     // Does `value` read owning locals other than `self` - one, or a merge of several (and of null)?
     bool readsOwningLocals(mlir::Value value, mlir_ts::VariableOp self);
+    // a read of a local that only borrows (a walking `let`, or a candidate for one), through views and lending calls
+    bool readsBorrowingLocal(mlir::Value value, mlir_ts::VariableOp self, const llvm::DenseSet<mlir::Operation *> &candidateSet);
+    int collectDepth = 0;
     // The `let` of localBorrowingLets that an acquisition gives `value` to - its declaration's
     // `ts.RetainSlot`, or rc's retain right before an assignment - and in `from`, that declaration or
     // assignment; else null.
@@ -782,7 +792,7 @@ class OwnershipInferencePass
 
     // Where an owning local stops holding its value: each release of its slot and each store
     // into it.
-    static llvm::SmallVector<mlir::Operation *> slotEnds(mlir::Value slot);
+    llvm::SmallVector<mlir::Operation *> slotEnds(mlir::Value slot);
 
     // A borrow (spec 2.2, verdict 2): `borrower` takes no reference and gives none back, so its
     // retain and every release of its slot go, and the owner keeps its own. Sound while no use of
