@@ -6252,8 +6252,31 @@ add_test(NAME test-compile-diagnostic-location-implicit-constructor
                  "${PROJECT_SOURCE_DIR}/test/tester/diagnostic-location/implicit_constructor.ts"
                  -o "${CMAKE_CURRENT_BINARY_DIR}/diagnostic-location-implicit-constructor.obj")
 set_tests_properties(test-compile-diagnostic-location-implicit-constructor
-                     PROPERTIES PASS_REGULAR_EXPRESSION "implicit_constructor\\.ts:9:1: error: Class constructor is not accessable"
+                     PROPERTIES PASS_REGULAR_EXPRESSION "implicit_constructor\\.ts:9:1: error: Class constructor is not accessible"
                                 FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed|implicit_constructor\\.ts:1:")
+
+# A private or protected member used from outside its class: one error, in tsc's words. It was "Class member "v" is
+# not accessable" and then three errors more of the same access ("can't be found", "Can't resolve property")
+set(access_error_cases
+    "private_parameter_property|private_parameter_property\\.ts:2:45: error: Property 'v' is private and only accessible within class 'T'"
+    "protected_field|protected_field\\.ts:2:44: error: Property 'v' is protected and only accessible within class 'T' and its subclasses"
+    "private_method|private_method\\.ts:2:44: error: Property 'm' is private and only accessible within class 'T'"
+    "private_static_field|private_static_field\\.ts:2:25: error: Property 's' is private and only accessible within class 'T'"
+    "private_field_store|private_field_store\\.ts:2:38: error: Property 'v' is private and only accessible within class 'T'"
+    "private_field_optional_chain|private_field_optional_chain\\.ts:2:54: error: Property 'v' is private and only accessible within class 'T'")
+foreach(access_error_case ${access_error_cases})
+    string(FIND "${access_error_case}" "|" access_error_bar)
+    string(SUBSTRING "${access_error_case}" 0 ${access_error_bar} access_error_name)
+    math(EXPR access_error_bar "${access_error_bar} + 1")
+    string(SUBSTRING "${access_error_case}" ${access_error_bar} -1 access_error_message)
+    add_test(NAME test-compile-access-errors-${access_error_name}
+             COMMAND $<TARGET_FILE:tslang> --emit=obj --no-default-lib -mm=none
+                     "${PROJECT_SOURCE_DIR}/test/tester/access-errors/${access_error_name}.ts"
+                     -o "${CMAKE_CURRENT_BINARY_DIR}/access-errors-${access_error_name}.obj")
+    set_tests_properties(test-compile-access-errors-${access_error_name}
+                         PROPERTIES PASS_REGULAR_EXPRESSION "${access_error_message}"
+                                    FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed|can't be found|an't resolve|accessable")
+endforeach()
 
 # An enum member after a string member needs an initializer: it took the count of the members
 # before it.
