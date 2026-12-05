@@ -20,7 +20,10 @@ function walkParam(a: L): int {
     return s;
 }
 
-function main(argc: int) {
+let G: int = 1;
+
+function main() {
+    const argc: int = G;
     const a = new L(argc - 1);
     const b = new L(argc);
     b.next = new L(argc + 1);
