@@ -102,6 +102,13 @@ namespace mlirgen
             auto propType = evaluateProperty(location, objectValue, cl.getName().str(), genContext);
             if (!propType)
             {
+                // (the trial access ignores its errors: one that found the member private says so here)
+                if (accessDeniedAt(location))
+                {
+                    emitError(location) << deniedAccessMessage;
+                    return mlir::failure();
+                }
+
                 emitError(location, "Can't resolve property '") << cl.getName() << "' of type " << to_print(objectValue.getType());
                 return mlir::failure();
             }
@@ -212,6 +219,14 @@ namespace mlirgen
                 return weakField(value);
             }
 
+            // a private field read from outside: its error is given, and nothing else is looked for
+            if (cl.isAccessDenied())
+            {
+                deniedAccessAt = location;
+                deniedAccessMessage = cl.getAccessDeniedMessage();
+                return mlir::Value();
+            }
+
             auto value = ClassMembersAccess(location, objectValue, classType.getName().getValue(), name,
                 false, argument, accessingFromLevel, genContext);
             if (value && isa<mlir_ts::WeakRefType>(value.getType()))
@@ -303,6 +318,13 @@ namespace mlirgen
                         if (auto value = cl.TupleNoError(storageType, accessingFromLevel))
                         {
                             return value;
+                        }
+
+                        if (cl.isAccessDenied())
+                        {
+                            deniedAccessAt = location;
+                            deniedAccessMessage = cl.getAccessDeniedMessage();
+                            return mlir::Value();
                         }
 
                         return ValueClassMembersAccess(location, objectValue, classInfo, name, accessingFromLevel, genContext);
@@ -480,6 +502,13 @@ namespace mlirgen
                     if (auto value = cl.TupleNoError(classStorageType, accessingFromLevel))
                     {
                         return value;
+                    }
+
+                    if (cl.isAccessDenied())
+                    {
+                        deniedAccessAt = location;
+                        deniedAccessMessage = cl.getAccessDeniedMessage();
+                        return mlir::Value();
                     }
 
                     return ClassMembersAccess(location, objectValue, 
@@ -711,13 +740,22 @@ namespace mlirgen
             // and one that does may fail in this very run, before any other run reaches the
             // access - a function's return type is inferred this way. Without it the only error
             // was what the caller made of no value, "the condition has no value" in an `if` (#442).
+            // (a member that may not be read from here has said so: notAccessible)
             if (genContext.dummyRun || genContext.allowPartialResolve)
             {
-                emitError(location, "Can't resolve property '") << name << "' of type " << to_print(objectValue.getType());
+                if (!cl.isAccessDenied() && !accessDeniedAt(location))
+                {
+                    emitError(location, "Can't resolve property '") << name << "' of type " << to_print(objectValue.getType());
+                }
+
                 return mlir::success();
             }
 
-            emitError(location, "Can't resolve property '") << name << "' of type " << to_print(objectValue.getType());
+            if (!cl.isAccessDenied() && !accessDeniedAt(location))
+            {
+                emitError(location, "Can't resolve property '") << name << "' of type " << to_print(objectValue.getType());
+            }
+
             return mlir::failure();
         }
 
@@ -909,7 +947,7 @@ namespace mlirgen
 
         // static field access
         auto value = ClassMembersAccess(location, thisValue, classInfo, name, baseClass, argument, accessingFromLevel, genContext);
-        if (!value)
+        if (!value && !accessDeniedAt(location))
         {
             emitError(location, "Class member '") << name << "' can't be found";
         }
@@ -923,7 +961,7 @@ namespace mlirgen
     {
         auto genericMethodInfo = classInfo->staticGenericMethods[genericMethodIndex];
         if (accessingFromLevel < genericMethodInfo.accessLevel) {
-            emitError(location, "Class member '") << genericMethodInfo.name << "' is not accessable";
+            notAccessible(location, genericMethodInfo.name, genericMethodInfo.accessLevel, classInfo);
             return mlir::Value();
         }
 
@@ -1485,7 +1523,7 @@ namespace mlirgen
             }
         }
 
-        if (isSuperClass || genContext.allowPartialResolve)
+        if (isSuperClass || genContext.allowPartialResolve || accessDeniedAt(location))
         {
             return mlir::Value();
         }
@@ -1510,7 +1548,7 @@ namespace mlirgen
             auto &methodInfo = classInfo->methods[methodIndex];
             if (accessingFromLevel < methodInfo.accessLevel)
             {
-                emitError(location, "Class member '") << methodInfo.name << "' is not accessable";
+                notAccessible(location, methodInfo.name, methodInfo.accessLevel, classInfo);
                 return mlir::Value();
             }
 
@@ -6706,7 +6744,7 @@ function __gpu_sort_T(__a: T[]) {
             auto &constructorInfo = classInfo->methods[constructorIndex];
             if (detectAccessLevel(classInfo->classType, genContext) < classInfo->constructorAccessLevel)
             {
-                emitError(location, "Class constructor is not accessable");
+                emitError(location, "Class constructor is not accessible");
                 return mlir::failure();
             }
 
@@ -7161,7 +7199,7 @@ function __gpu_sort_T(__a: T[]) {
         {
             auto accessingFromLevel = detectAccessLevel(mlir::cast<mlir_ts::ClassType>(effectiveThisValue.getType()), genContext);
             if (accessingFromLevel < classInfo->constructorAccessLevel) {
-                emitError(location, "Class constructor is not accessable");
+                emitError(location, "Class constructor is not accessible");
                 return mlir::failure();
             }
 
