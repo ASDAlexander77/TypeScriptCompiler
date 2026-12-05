@@ -547,6 +547,18 @@ class OwnershipInferencePass
     void countUninitializedLets();
     // The owning, uncaptured local whose slot `value` reads, other than a parameter's, or null.
     mlir_ts::VariableOp owningLocalReadOf(mlir::Value value);
+    // The value a named `const` owns that `value` is, seen through its views (`const a = new L(0)`, folded: the name
+    // is the value - OWNED_RESULT_NAMED_ATTR_NAME on it or on the view its declaration made,
+    // OWNED_RESULT_NAMED_CALL_ATTR_NAME of a call made direct) - fresh, and released where the const's scope ends;
+    // else null.
+    mlir::Value namedConstValueOf(mlir::Value value);
+    // The `let` of localBorrowingLets that `user` gives `used` to - its declaration, or the store of an assignment -
+    // and in `from`, that op; else null.
+    mlir_ts::VariableOp localBorrowerGiven(mlir::Operation *user, mlir::Value used, mlir::Operation *&from);
+    // The `let`s that only borrow (localBorrowingLets) given `value`, a named `const`'s: each borrows it up to its
+    // next assignment, bounded by the const's release and by whatever takes the value. False (reported) when one is
+    // used after that.
+    bool borrowedByLocalLets(mlir::Value value, llvm::SetVector<mlir::Operation *> &toErase);
     // Does `value` read owning locals other than `self` - one, or a merge of several (and of null)?
     bool readsOwningLocals(mlir::Value value, mlir_ts::VariableOp self);
     // The `let` of localBorrowingLets that an acquisition gives `value` to - its declaration's
@@ -628,6 +640,12 @@ class OwnershipInferencePass
     // not know is such a use.
     mlir::Operation *followClosure(mlir::Value closure, llvm::SmallVectorImpl<mlir::Operation *> &uses,
                                    llvm::SmallVectorImpl<mlir::Operation *> &ends, bool &aliased);
+    // how many closures followClosure is following into, each captured by the next (bounded)
+    int followClosureDepth = 0;
+
+    // A closure that captures this value borrows it rather than owning it: the value is another closure, one
+    // that does not escape (classifyClosures has decided it: closureOf), whatever captures it.
+    bool isNonEscapingClosureValue(mlir::Value value);
 
     // Does a call given this value give it a closure, which may run and touch what its box holds?
     static bool holdsCaptures(mlir::Value value);

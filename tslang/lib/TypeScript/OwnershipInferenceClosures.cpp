@@ -116,12 +116,15 @@ namespace own_inference
                     return def && isFresh(root) &&
                            (def->hasAttr(OWNED_RESULT_NAMED_ATTR_NAME) || def->hasAttr(OWNED_RESULT_NAMED_CALL_ATTR_NAME));
                 };
+                // ...and another closure that does not escape (cabLimb's `cap` calling its `ring`): its own frees it
                 auto noneFresh = llvm::none_of(closure->fills, [&](auto &fill) {
                     auto value = fill.second.getValue();
-                    return !holdsNoBlock(value) && isFresh(rootOf(value)) && !ownedByNamedConst(value);
+                    return !holdsNoBlock(value) && isFresh(rootOf(value)) && !ownedByNamedConst(value) &&
+                           !isNonEscapingClosureValue(value);
                 });
                 auto holdsParam = llvm::any_of(closure->fills, [&](auto &fill) {
-                    return isBorrowableCapture(fill.second.getValue()) || ownedByNamedConst(fill.second.getValue());
+                    return isBorrowableCapture(fill.second.getValue()) || ownedByNamedConst(fill.second.getValue()) ||
+                           isNonEscapingClosureValue(fill.second.getValue());
                 });
                 closure->borrowsCopies =
                     !closure->escape && noneFresh &&
@@ -1983,6 +1986,27 @@ namespace own_inference
                     }
                 }
 
+                // captured by another closure that does not escape (`const cap = (t) => { ring(t); }` of a local
+                // closure `ring`, golden_line_cab's cabLimb): what may run it is what may run that closure
+                if (auto fieldOp = slot ? slot.getDefiningOp<mlir_ts::PropertyRefOp>() : mlir_ts::PropertyRefOp();
+                    fieldOp && followClosureDepth < 8)
+                {
+                    if (auto outer = closureOfBox(fieldOp.getObjectRef()))
+                    {
+                        llvm::SmallVector<mlir::Operation *> outerUses;
+                        llvm::SmallVector<mlir::Operation *> outerEnds;
+                        auto outerAliased = false;
+                        ++followClosureDepth;
+                        auto *outerEscape = followClosure(outer.getResult(), outerUses, outerEnds, outerAliased);
+                        --followClosureDepth;
+                        if (!outerEscape && !outerAliased)
+                        {
+                            uses.append(outerUses.begin(), outerUses.end());
+                            return;
+                        }
+                    }
+                }
+
                 // ...and a record read out of one: the closure's field read, not the others
                 if (auto extractOp = mlir::dyn_cast<mlir_ts::ExtractPropertyOp>(user))
                 {
@@ -2004,6 +2028,13 @@ namespace own_inference
         }
 
         return escape;
+    }
+
+    bool OwnershipInferencePass::isNonEscapingClosureValue(mlir::Value value)
+    {
+        auto *def = rootOf(value).getDefiningOp();
+        auto found = def && mlir::isa<mlir_ts::CreateBoundFunctionOp>(def) ? closureOf.find(def) : closureOf.end();
+        return found != closureOf.end() && found->second && !found->second->escape;
     }
 
     bool OwnershipInferencePass::holdsCaptures(mlir::Value value)

@@ -88,7 +88,9 @@ function main() {
 
 A `let` that is only given other locals' values, or fields', and is assigned again (`let cur = a;
 ... cur = b;`) borrows each value until its next assignment: none of them moves into it. Walking a
-list from a local head is that case (`let node = head; while (node) { ...; node = node.next; }`).
+list from a local head is that case (`let node = head; while (node) { ...; node = node.next; }`),
+from a `const` head too (`const a = new L(0); for (let q: L | null = a; q; q = q.next)`), and so is a
+step through a call that gives back the node it is given (`q = nn(q).next`).
 Giving the head up, or cutting the list, while the walk still reads it is an error.
 
 A local that borrows out of a container and is still used after a call that may free what it borrows
@@ -351,7 +353,8 @@ fact: `new Person(p.name)` is an error. Pass a string you give up, or a fresh on
 
 A closure that does not escape borrows what it captures. A closure that escapes - returned,
 stored, or given to a function that keeps it - takes its captured variables with it, and the
-frame that made it may not use them afterwards.
+frame that made it may not use them afterwards. A closure that calls another closure of the same frame (`const step = () =>
+part(1)`) captures it as it captures anything else: borrowed while neither escapes.
 
 ```typescript
 function counter() {

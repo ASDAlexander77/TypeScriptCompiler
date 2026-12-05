@@ -421,11 +421,81 @@ namespace own_inference
         return slot;
     }
 
+    mlir::Value OwnershipInferencePass::namedConstValueOf(mlir::Value value)
+    {
+        // the mark is on the value, or on the view the declaration made (`const a: L | null = new L(0)`: the cast)
+        auto named = false;
+        auto root = value;
+        while (auto *def = root.getDefiningOp())
+        {
+            named = named || def->hasAttr(OWNED_RESULT_NAMED_ATTR_NAME) || def->hasAttr(OWNED_RESULT_NAMED_CALL_ATTR_NAME);
+            if (!isView(def))
+            {
+                break;
+            }
+
+            root = def->getOperand(0);
+        }
+
+        // (a lending call's result, a narrowed read - `nn(q)`, SafeCast - carry the mark too: not fresh)
+        auto *def = root.getDefiningOp();
+        if (!named || !def || !isFresh(root) || isRecordResult(def) || isHandle(root) ||
+            countedValues.contains(countedUnitOf(root)))
+        {
+            return {};
+        }
+
+        // ...and never moved away (`h.t = q`: a store into a place, a push, a call keeping it): a `let` borrowing a value
+        // that moves is decided as before, a borrow of the moved local (own_err_let_borrows_local_moved)
+        auto released = false;
+        auto moved = false;
+        forEachUse(root, [&](mlir::Operation *user, mlir::Value used) {
+            released = released || mlir::isa<mlir_ts::ReleaseOp>(user);
+            auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(user);
+            moved = moved ||
+                    (storeOp && storeOp.getValue() == used && !storeOp.getReference().getDefiningOp<mlir_ts::VariableOp>()) ||
+                    mlir::isa<mlir_ts::ArrayPushOp, mlir_ts::ArrayUnshiftOp>(user) ||
+                    (isCall(user) && isKeptArgument(user, used));
+        });
+        return released && !moved ? root : mlir::Value();
+    }
+
+    mlir_ts::VariableOp OwnershipInferencePass::localBorrowerGiven(mlir::Operation *user, mlir::Value used, mlir::Operation *&from)
+    {
+        mlir_ts::VariableOp varOp;
+        if (auto declared = mlir::dyn_cast<mlir_ts::VariableOp>(user); declared && declared.getInitializer() == used)
+        {
+            varOp = declared;
+        }
+        else if (auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(user); storeOp && storeOp.getValue() == used)
+        {
+            varOp = storeOp.getReference().getDefiningOp<mlir_ts::VariableOp>();
+        }
+
+        // (only a named `const`'s value: a read of a local's slot given to such a `let` is the slot's borrow,
+        // decided by its receivers - decideSlotReceivers, own_err_let_borrows_local_moved)
+        if (!varOp || !localBorrowingLets.contains(varOp) || !namedConstValueOf(used))
+        {
+            return {};
+        }
+
+        from = user;
+        return varOp;
+    }
+
     bool OwnershipInferencePass::readsOwningLocals(mlir::Value value, mlir_ts::VariableOp self)
     {
         if (auto owner = owningLocalReadOf(value))
         {
             return owner != self;
+        }
+
+        // ...or the value a named `const` owns (`const a = new L(0); for (let q: L | null = a; q; q = q.next)`,
+        // TSLANG 235): folded, the name is the value and there is no slot; the const keeps it and releases it where
+        // its scope ends (checkValueMoves bounds the borrow: borrowedByLocalLets)
+        if (namedConstValueOf(value))
+        {
+            return true;
         }
 
         // `qq = r && q`: a merge of reads of owning locals (and of null)
@@ -911,7 +981,14 @@ namespace own_inference
 
             auto firstOfRead = uses.size();
             uses.push_back({user, {kills.begin(), kills.end()}});
-            if (auto *kept = walkBorrowed(readOp.getResult(), kills, uses))
+            // rc's release of the temporary a call returns that lends the read back (`const e = nn(c)`, `nn(c).next`)
+            // keeps nothing of it: the call's own check walks it and erases it with the call's bookkeeping
+            // (checkPlaceRead) - here it is no keep of what the `let` holds (TSLANG 235). Only for a `let` given only
+            // borrows and assigned (a walk: borrowsOnly): a local that borrows a place once keeps the call's release as a
+            // keep, and is refused as before (own_err_result_borrows_argument)
+            llvm::SmallVector<mlir::Operation *> lentBack;
+            auto keeping = onlyBorrows ? Keeping{&lentBack, false} : Keeping{nullptr, false};
+            if (auto *kept = walkBorrowed(readOp.getResult(), kills, uses, nullptr, keeping))
             {
                 return kept;
             }
@@ -1436,9 +1513,24 @@ namespace own_inference
         auto getThisOp = use.get().getDefiningOp<mlir_ts::GetThisOp>();
         auto getMethodOp = callee.getDefiningOp<mlir_ts::GetMethodOp>();
         auto methodField = getThisOp ? getThisOp.getOperand().getDefiningOp<mlir_ts::LoadOp>() : mlir_ts::LoadOp();
-        return use.getOperandNumber() == 1 && getMethodOp && methodField &&
-               getThisOp.getOperand() == getMethodOp.getBoundFunc() &&
-               mlir::isa<mlir_ts::BoundRefType>(methodField.getReference().getType());
+        if (use.getOperandNumber() != 1 || !getMethodOp || !methodField || getThisOp.getOperand() != getMethodOp.getBoundFunc())
+        {
+            return false;
+        }
+
+        if (mlir::isa<mlir_ts::BoundRefType>(methodField.getReference().getType()))
+        {
+            return true;
+        }
+
+        // ...or a closure this closure captured, read out of its own box (golden_line_cab's cabLimb: `cap` running
+        // `ring`): a box's fields are filled once, where the closure is made, and never written again
+        auto fieldOp = methodField.getReference().getDefiningOp<mlir_ts::PropertyRefOp>();
+        auto box = fieldOp ? mlir::dyn_cast<mlir::BlockArgument>(fieldOp.getObjectRef()) : mlir::BlockArgument();
+        auto refType = box ? mlir::dyn_cast<mlir_ts::RefType>(box.getType()) : mlir_ts::RefType();
+        return refType && box.getArgNumber() == 0 && box.getOwner()->isEntryBlock() &&
+               mlir::isa<mlir_ts::TupleType>(refType.getElementType()) &&
+               mlir::isa<mlir_ts::BoundFunctionType>(methodField.getType());
     }
 
 } // namespace own_inference
