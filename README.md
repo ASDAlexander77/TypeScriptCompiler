@@ -99,7 +99,7 @@ other models are in [Performance](docs/performance.md).
 
 ## GPU kernels
 
-A function marked `@kernel` runs on the GPU, one thread per index, on NVIDIA, AMD and Intel GPUs,
+A function marked `@gpu` or `@kernel` runs on the GPU, one thread per index, on NVIDIA, AMD and Intel GPUs,
 both from executables and from the JIT. No GPU SDK is needed to compile or to run: the program loads
 the GPU's driver itself.
 
