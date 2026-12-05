@@ -49,7 +49,7 @@ jobs:
     # from GitHub each run is quick; GC is rebuilt every run anyway.
     - name: Delete __Build TS folders
       continue-on-error: true
-      run: rm -R ./__build/tslang/ninja/release
+      run: rm -rf ./__build/tslang/ninja/release
       shell: sh
 
     - name: Create __Build Folders
@@ -139,11 +139,21 @@ jobs:
       shell: sh
       run: cmake ../../../../tslang -G "Ninja" -DCMAKE_BUILD_TYPE=${{ env.BUILD_TYPE }} -Wno-dev
 
+    # The hosted runner has 4 cores and 16 GB: 8 compiles of the MLIR sources at once (2-3 GB each) ran it out of
+    # memory, and it dropped off ("The hosted runner lost communication with the server"). One job per core, as
+    # create-release.yml builds, and 8 GB more swap for the peaks.
+    - name: Add swap
+      continue-on-error: true
+      shell: sh
+      run: |
+        sudo fallocate -l 8G /swapfile_build && sudo chmod 600 /swapfile_build && sudo mkswap /swapfile_build && sudo swapon /swapfile_build
+        free -h
+
     - name: Build
       continue-on-error: false
       working-directory: ${{github.workspace}}/__build/tslang/ninja/release
       shell: sh
-      run: cmake --build . --config ${{ env.BUILD_TYPE }} -j 8
+      run: cmake --build . --config ${{ env.BUILD_TYPE }} -j 4
 
     # The JIT tests are the ones named test-jit-*; every other test is the exe leg's.
     - name: Test (Ubuntu 22.04, ${{ matrix.programs }} programs, ${{ matrix.kind }})

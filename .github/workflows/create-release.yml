@@ -339,7 +339,7 @@ jobs:
 
       - name: Delete __Build TS folders
         continue-on-error: true
-        run: rm -R ./__build/tslang/ninja/release
+        run: rm -rf ./__build/tslang/ninja/release
         shell: sh
 
       - name: Create __Build Folders
