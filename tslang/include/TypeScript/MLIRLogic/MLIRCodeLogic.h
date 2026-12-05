@@ -1861,8 +1861,46 @@ class MLIRPropertyAccessCodeLogic
     mlir::Value argument;
     CompileOptions& compileOptions;
     llvm::ScopedHashTable<mlir::Value, mlir::Value> *boundRefMaterializedCache = nullptr;
+    bool accessDenied = false;
+    std::string accessDeniedMessage;
+
+    // `o.v` of a `private v` read from outside its class: one error, as tsc gives it, and the access is
+    // marked denied so that the callers do not go on to say they can't resolve the member
+    template <typename T> void notAccessible(T type, mlir_ts::AccessLevel accessLevel)
+    {
+        auto isPrivate = accessLevel == mlir_ts::AccessLevel::Private;
+        llvm::raw_string_ostream os(accessDeniedMessage);
+        os << "Property '" << name << "' is " << (isPrivate ? "private" : "protected") << " and only accessible within ";
+        if constexpr (std::is_same_v<T, mlir_ts::ClassStorageType>)
+        {
+            os << "class '" << type.getName().getValue() << "'";
+        }
+        else
+        {
+            os << "its class";
+        }
+
+        if (!isPrivate)
+        {
+            os << " and its subclasses";
+        }
+
+        emitError(location) << accessDeniedMessage;
+        accessDenied = true;
+    }
 
   public:
+    // the member exists but may not be read from here: the error is given (notAccessible)
+    bool isAccessDenied() const
+    {
+        return accessDenied;
+    }
+
+    const std::string &getAccessDeniedMessage() const
+    {
+        return accessDeniedMessage;
+    }
+
     // optional: lets a bound-method property access (e.g. `g.next` on a storage-less
     // `const` binding) reuse the ref it materialized on a previous access instead of
     // minting a fresh one seeded from the pristine, never-mutated value each time. See
@@ -2175,7 +2213,7 @@ class MLIRPropertyAccessCodeLogic
         }
 
         if (accessingFromLevel < accessLevel) {
-            emitError(location, "Class member ") << fieldId << " is not accessable";
+            notAccessible(tupleType, accessLevel);
             return mlir::Value();
         }        
 
@@ -2498,7 +2536,7 @@ class MLIRPropertyAccessCodeLogic
         }
 
         if (accessingFromLevel < accessLevel) {
-            emitError(location, "Class member ") << fieldId << " is not accessable";
+            notAccessible(classStorageType, accessLevel);
             return mlir::Value();
         }
 

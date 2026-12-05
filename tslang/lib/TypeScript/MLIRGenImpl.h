@@ -13770,12 +13770,35 @@ class MLIRGenImpl
         return effectiveThisValue;
     }
 
+    // tsc's words: "Property 'v' is private and only accessible within class 'T'"
+    void notAccessible(mlir::Location location, mlir::StringRef name, mlir_ts::AccessLevel accessLevel, ClassInfo::TypePtr classInfo)
+    {
+        auto isPrivate = accessLevel == mlir_ts::AccessLevel::Private;
+        deniedAccessMessage.clear();
+        llvm::raw_string_ostream os(deniedAccessMessage);
+        os << "Property '" << name << "' is " << (isPrivate ? "private" : "protected") << " and only accessible within class '"
+           << classInfo->fullName << "'";
+        if (!isPrivate)
+        {
+            os << " and its subclasses";
+        }
+
+        emitError(location) << deniedAccessMessage;
+        deniedAccessAt = location;
+    }
+
+    bool accessDeniedAt(mlir::Location location)
+    {
+        return deniedAccessAt && *deniedAccessAt == location;
+    }
+
     mlir::Value ClassStaticFieldAccess(ClassInfo::TypePtr classInfo, 
             mlir::Location location, mlir::Value thisValue, int staticFieldIndex, mlir_ts::AccessLevel accessingFromLevel, const GenContext &genContext) {
 
         auto fieldInfo = classInfo->staticFields[staticFieldIndex];
         if (accessingFromLevel < fieldInfo.accessLevel) {
-            emitError(location, "Class member ") << fieldInfo.id << " is not accessable";
+            auto fieldName = mlir::dyn_cast<mlir::StringAttr>(fieldInfo.id);
+            notAccessible(location, fieldName ? fieldName.getValue() : mlir::StringRef("?"), fieldInfo.accessLevel, classInfo);
             return mlir::Value();
         }
 
@@ -13865,7 +13888,7 @@ class MLIRGenImpl
         // a @final method is the one every object that has it runs, whatever its class (TSLANG 48)
         finalReceiver = finalReceiver || methodInfo.isFinal;
         if (accessingFromLevel < methodInfo.accessLevel) {
-            emitError(location, "Class member '") << methodInfo.name << "' is not accessable";
+            notAccessible(location, methodInfo.name, methodInfo.accessLevel, classInfo);
             return mlir::Value();
         }
 
@@ -25302,6 +25325,11 @@ class MLIRGenImpl
     // clear-on-entry would permanently drop the outer function's cache entries instead
     // of restoring them when the nested closure's generation finishes.
     llvm::ScopedHashTable<mlir::Value, mlir::Value> boundRefMaterializedCache;
+
+    // where a member was found but may not be used from there (`t.m()` of a `private m()`): its one error is
+    // given (notAccessible), and the lookups that find nothing after it say nothing more of that access
+    std::optional<mlir::Location> deniedAccessAt;
+    std::string deniedAccessMessage;
 
     NamespaceInfo::TypePtr rootNamespace;
 
