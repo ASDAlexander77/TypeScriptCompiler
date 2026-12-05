@@ -513,6 +513,14 @@ namespace own_inference
         return llvm::all_of(indices, [&](int index) { return static_cast<size_t>(index) < args.size(); }) ? def : nullptr;
     }
 
+    bool OwnershipInferencePass::mergeOfBorrowingCalls(mlir::Value value)
+    {
+        auto argument = mlir::dyn_cast<mlir::BlockArgument>(rootOf(value));
+        llvm::SmallVector<mlir::Value> merged;
+        return argument && mergedInto(argument, merged) && !merged.empty() &&
+               llvm::all_of(merged, [](mlir::Value incoming) { return borrowingCall(incoming) != nullptr; });
+    }
+
     // A plain borrow of one argument that says the places it is read through (OWN_RESULT_PLACES_ATTR_NAME): those go on
     // the chain, as if read here. False for any other call's result.
     bool OwnershipInferencePass::knownResultPlaces(mlir::Operation *call, Chain &chain)

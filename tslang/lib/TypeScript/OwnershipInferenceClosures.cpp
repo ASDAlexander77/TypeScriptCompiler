@@ -112,7 +112,9 @@ namespace own_inference
                 auto ownedByNamedConst = [&](mlir::Value value) {
                     auto root = rootOf(value);
                     auto *def = root.getDefiningOp();
-                    return def && isFresh(root) && def->hasAttr(OWNED_RESULT_NAMED_ATTR_NAME);
+                    // (a call made direct keeps it as OWNED_RESULT_NAMED_CALL_ATTR_NAME: `const B = mk()`, TSLANG 246)
+                    return def && isFresh(root) &&
+                           (def->hasAttr(OWNED_RESULT_NAMED_ATTR_NAME) || def->hasAttr(OWNED_RESULT_NAMED_CALL_ATTR_NAME));
                 };
                 auto noneFresh = llvm::none_of(closure->fills, [&](auto &fill) {
                     auto value = fill.second.getValue();

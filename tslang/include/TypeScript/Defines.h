@@ -123,6 +123,10 @@
 // still takes it over, on every path it appears on: nothing after either reads the name. See
 // MLIROwnedReference.h.
 #define OWNED_RESULT_NAMED_ATTR_NAME "__owned_result_named"
+// ...kept, under its own name, on the direct call the canonicalizer and the lowering make of a call that had it
+// (`const B = mk()`): only -mm=own's rule that a closure which does not escape borrows a named `const` reads it
+// (TSLANG 246, the loop form of 238). The other rules keep seeing such a call as they did.
+#define OWNED_RESULT_NAMED_CALL_ATTR_NAME "__owned_result_named_call"
 
 // On a read through an interface's field that is owned under rc (MLIRGenImpl::InterfaceFieldAccess): a number
 // of its own. A `ts.Load` only reads memory, so CSE would fold two reads of the same field into one - one
@@ -491,6 +495,25 @@
 // a line's last field is OWN_OBJECT_FACTS_FRESH_RESULT
 #define SHARED_LIB_OWN_FRESH_RESULTS_ATTR_NAME "ts.own_imported_fresh_results"
 #define OWN_OBJECT_FACTS_FRESH_RESULT "fresh"
+// ...and a line `<name>\tany\tfresh` is a function that may destroy anything (it calls a callback, say) but
+// whose result is still its caller's to own (TSLANG 246: `surface(fn, ...)` of another module, whose result
+// was taken to hold the closure it was given). A reader that does not know the field finds no place in it,
+// so gives the function no facts, which is what it had before.
+#define OWN_OBJECT_FACTS_DROPS_ANY "any"
+// ...and a field `@<position> <slot type>` per place the result of a function whose result is a plain borrow of one
+// argument (`@lends("this") near(z)`) is read through from it (TSLANG 236, own's OWN_RESULT_PLACES_ATTR_NAME): an
+// importer's call then knows that a later overwrite of another place of that type leaves the borrow alone. A reader
+// that does not know the field finds no place in it, so gives the function no facts.
+#define OWN_OBJECT_FACTS_RESULT_PLACE "@"
+// ...and `<name>	local	fresh` a function the module does not export, whose result its caller owns: an importer
+// re-parses its declaration, and a call through a value there may reach it (OwnedReturnConsumptionPass). Said of no
+// call by name, and never over another module's exported line of the same name.
+#define OWN_OBJECT_FACTS_LOCAL "local"
+// a module attribute: [name...] of those
+#define SHARED_LIB_OWN_LOCAL_FRESH_RESULTS_ATTR_NAME "ts.own_imported_local_fresh_results"
+// a module attribute: { name -> [[position, slot type]...] } of the functions --own-facts says read their result
+// through those places
+#define SHARED_LIB_OWN_RESULT_PLACES_ATTR_NAME "ts.own_imported_result_places"
 // `@nodrops declare function strncmp(...)`: a function defined outside TypeScript, a C function,
 // that destroys nothing a TypeScript caller can reach. -mm=own calls it the way it calls an
 // imported function in SHARED_LIB_OWN_NO_DROPS_ATTR_NAME, so a borrow of a field can be given to

@@ -1019,7 +1019,11 @@ decorators above, and nothing of the bodies. Everything else about another modul
 unknown, so a call of one may free anything.
 
 A module compiled under `-mm=own` also records, in its object file, what each exported function
-frees: nothing, or only certain fields, and whether its result is fresh. Give the objects of the
+frees: nothing, or only certain fields, and whether its result is fresh. A function that may free
+anything (it runs a callback) still says whether its result is fresh. A result that borrows one
+argument also says which places of that argument it reads, so a call that overwrites another place
+of the same type leaves that borrow alone. Functions the module does not export, but whose
+declarations an importer sees, say whether their result is fresh. Give the objects of the
 modules a program imports to `--own-facts`, and calls into them keep the caller's borrows they do
 not touch:
 

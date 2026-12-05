@@ -1708,13 +1708,34 @@ namespace mlirgen
         std::string noDrops;
         llvm::SmallVector<mlir::NamedAttribute> dropFields;
         llvm::SmallVector<mlir::Attribute> freshResults;
+        llvm::SmallVector<mlir::NamedAttribute> resultPlaces;
         llvm::StringSet<> seen;
+        llvm::StringSet<> localFresh;
+        // `<position> <slot type>`, or null when it does not parse here
+        auto placeOf = [&](StringRef part) -> mlir::Attribute {
+            auto [positionText, typeText] = part.split(' ');
+            int64_t position;
+            auto type = typeText.empty() ? mlir::Type() : mlir::parseType(typeText, builder.getContext());
+            if (positionText.getAsInteger(10, position) || !type)
+            {
+                return {};
+            }
+
+            return builder.getArrayAttr({builder.getI64IntegerAttr(position), mlir::TypeAttr::get(type)});
+        };
         llvm::SmallVector<StringRef> lines;
         factsText.split(lines, '\n', -1, false);
         for (auto line : lines)
         {
             llvm::SmallVector<StringRef> parts;
             line.trim().split(parts, '\t', -1, false);
+            // a function a module does not export (OWN_OBJECT_FACTS_LOCAL): kept apart, below every exported line
+            if (parts.size() == 3 && parts[1] == OWN_OBJECT_FACTS_LOCAL && parts[2] == OWN_OBJECT_FACTS_FRESH_RESULT)
+            {
+                localFresh.insert(parts.front());
+                continue;
+            }
+
             if (parts.empty() || !seen.insert(parts.front()).second)
             {
                 continue;
@@ -1726,25 +1747,45 @@ namespace mlirgen
                 parts.pop_back();
             }
 
+            // the places its result is read through (OWN_OBJECT_FACTS_RESULT_PLACE), all or none
+            llvm::SmallVector<mlir::Attribute> readThrough;
+            auto placesParse = true;
+            while (parts.size() > 1 && parts.back().starts_with(OWN_OBJECT_FACTS_RESULT_PLACE))
+            {
+                auto place = placeOf(parts.back().drop_front(StringRef(OWN_OBJECT_FACTS_RESULT_PLACE).size()));
+                placesParse = placesParse && place;
+                readThrough.insert(readThrough.begin(), place);
+                parts.pop_back();
+            }
+
+            if (placesParse && !readThrough.empty())
+            {
+                resultPlaces.push_back(builder.getNamedAttr(parts.front(), builder.getArrayAttr(readThrough)));
+            }
+
             if (parts.size() == 1)
             {
                 noDrops += parts.front().str() + "\n";
                 continue;
             }
 
+            // it may destroy anything: only its fresh result, if any, is known
+            if (parts.size() == 2 && parts.back() == OWN_OBJECT_FACTS_DROPS_ANY)
+            {
+                continue;
+            }
+
             llvm::SmallVector<mlir::Attribute> places;
             for (auto part : llvm::drop_begin(parts))
             {
-                auto [positionText, typeText] = part.split(' ');
-                int64_t position;
-                auto type = typeText.empty() ? mlir::Type() : mlir::parseType(typeText, builder.getContext());
-                if (positionText.getAsInteger(10, position) || !type)
+                auto place = placeOf(part);
+                if (!place)
                 {
                     places.clear();
                     break;
                 }
 
-                places.push_back(builder.getArrayAttr({builder.getI64IntegerAttr(position), mlir::TypeAttr::get(type)}));
+                places.push_back(place);
             }
 
             if (!places.empty())
@@ -1762,6 +1803,33 @@ namespace mlirgen
         if (!freshResults.empty())
         {
             theModule->setAttr(SHARED_LIB_OWN_FRESH_RESULTS_ATTR_NAME, builder.getArrayAttr(freshResults));
+        }
+
+        if (!resultPlaces.empty())
+        {
+            theModule->setAttr(SHARED_LIB_OWN_RESULT_PLACES_ATTR_NAME, builder.getDictionaryAttr(resultPlaces));
+        }
+
+        // (a name another module exports is that function's, whatever a module that does not export it says)
+        llvm::SmallVector<StringRef> localNames;
+        for (auto &entry : localFresh)
+        {
+            if (!seen.contains(entry.getKey()))
+            {
+                localNames.push_back(entry.getKey());
+            }
+        }
+
+        llvm::sort(localNames);
+        if (!localNames.empty())
+        {
+            llvm::SmallVector<mlir::Attribute> names;
+            for (auto name : localNames)
+            {
+                names.push_back(builder.getStringAttr(name));
+            }
+
+            theModule->setAttr(SHARED_LIB_OWN_LOCAL_FRESH_RESULTS_ATTR_NAME, builder.getArrayAttr(names));
         }
     }
 

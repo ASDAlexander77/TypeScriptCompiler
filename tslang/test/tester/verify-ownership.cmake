@@ -104,6 +104,8 @@ set(not_compilable_alone
     own_rest_kept_through_class_value_error.ts
     # imports export_ctor_overloads.ts (test-compile-export-import-ctor-overloads-*)
     import_ctor_overloads.ts
+    # uses the default library, which this test does not give (test-own-facts-246-virtual)
+    own_facts246_virtual_main.ts
     # declares a class export_declared_method_overloads.ts implements (test-compile-import-declared-method-overloads-*)
     import_declared_method_overloads.ts
     # errors by design (test-compile-argument-union-member-to-class-error, -assign-union-member-to-class-error,
