@@ -212,6 +212,14 @@ namespace own_inference
     llvm::SmallVector<mlir::Operation *> OwnershipInferencePass::slotEnds(mlir::Value slot)
     {
         llvm::SmallVector<mlir::Operation *> ends;
+        // a slot that only borrows (a walking `let`) frees nothing where it is assigned or given back: what its
+        // borrowers read lasts as long as what it borrows, which its own borrow checks with their uses
+        // (collectBorrowerUses follows a borrowing local declared from it)
+        if (auto varOp = slot.getDefiningOp<mlir_ts::VariableOp>(); varOp && (localBorrowingLets.contains(varOp) || borrowsOnly(varOp)))
+        {
+            return ends;
+        }
+
         for (auto *user : slot.getUsers())
         {
             if (mlir::isa<mlir_ts::ReleaseSlotOp, mlir_ts::StoreOp>(user))
@@ -759,10 +767,15 @@ namespace own_inference
         }
 
         llvm::SmallVector<mlir_ts::VariableOp> candidates;
-        getFunction()->walk([&](mlir_ts::VariableOp varOp) {
+        llvm::DenseSet<mlir::Operation *> candidateSet;
+        auto eligible = [&](mlir_ts::VariableOp varOp) {
             // (--own-fallback=count: a counted `let` keeps all of rc's ops, never a borrower's)
-            if (!localLetCandidates.contains(varOp) || !varOp.getInitializer() || !isOwningVariable(varOp) ||
-                varOp.getCaptured().value_or(false) || countedValues.contains(varOp.getResult()))
+            return varOp.getInitializer() && isOwningVariable(varOp) && !varOp.getCaptured().value_or(false) &&
+                   !countedValues.contains(varOp.getResult());
+        };
+
+        getFunction()->walk([&](mlir_ts::VariableOp varOp) {
+            if (!localLetCandidates.contains(varOp) || !eligible(varOp))
             {
                 return;
             }
@@ -790,7 +803,7 @@ namespace own_inference
                     return true;
                 }
 
-                if (!readsOwningLocals(value, varOp))
+                if (!readsOwningLocals(value, varOp) && !readsBorrowingLocal(value, varOp, candidateSet))
                 {
                     return false;
                 }
@@ -818,27 +831,111 @@ namespace own_inference
                 }
             }
 
-            if (local && assigned)
+            if (local && assigned && candidateSet.insert(varOp).second)
             {
                 candidates.push_back(varOp);
             }
         });
 
+        // A local given what a borrowing local reads (`while (p) { const e = p; p = e.next; }`, where `p` is no
+        // narrowed const but a slot; `let z = nn(c); z = z!.next` of a walking `c`), and, if assigned, only borrows
+        // after: it borrows what that one borrows, as a copy of a borrower owns nothing. Only of a `let` that is a
+        // candidate or only borrows: a copy of an owning local still moves it (`let b = q`)
+        auto onlyBorrowsAfter = [&](mlir_ts::VariableOp varOp) {
+            return llvm::all_of(varOp.getResult().getUsers(), [&](mlir::Operation *user) {
+                if (!isAssignmentOf(user, varOp))
+                {
+                    return true;
+                }
+
+                auto value = mlir::cast<mlir_ts::StoreOp>(user).getValue();
+                return letBorrows(value) || readsOwningLocals(value, varOp) || readsBorrowingLocal(value, varOp, candidateSet);
+            });
+        };
+        for (auto grew = true; grew;)
+        {
+            grew = false;
+            getFunction()->walk([&](mlir_ts::VariableOp varOp) {
+                if (candidateSet.contains(varOp) || !eligible(varOp) ||
+                    !readsBorrowingLocal(varOp.getInitializer(), varOp, candidateSet) || !onlyBorrowsAfter(varOp))
+                {
+                    return;
+                }
+
+                candidateSet.insert(varOp);
+                candidates.push_back(varOp);
+                grew = true;
+            });
+        }
+
         // ...and nothing read out of it is kept: stored, returned, captured (else it stays an owner,
-        // and its values move into it as before)
+        // and its values move into it as before). Decided together: a borrower's copy is one only if it
+        // is kept nowhere, and the borrower only if its copy is one - so all start as borrowers, and any
+        // that keeps is taken out until none does
         for (auto varOp : candidates)
         {
             localBorrowingLets.insert(varOp);
-            auto keeps = quietly([&] {
-                llvm::SmallVector<BorrowUse> uses;
-                llvm::SmallVector<mlir::Operation *> bookkeeping;
-                mlir::Operation *declaration = varOp;
-                return collectBorrowerUses(varOp, declaration, uses, bookkeeping) != nullptr;
-            });
-            if (keeps)
+        }
+
+        for (auto changed = true; changed;)
+        {
+            changed = false;
+            for (auto varOp : candidates)
             {
-                localBorrowingLets.erase(varOp);
-            }        }
+                if (!localBorrowingLets.contains(varOp))
+                {
+                    continue;
+                }
+
+                auto keeps = quietly([&] {
+                    llvm::SmallVector<BorrowUse> uses;
+                    llvm::SmallVector<mlir::Operation *> bookkeeping;
+                    mlir::Operation *declaration = varOp;
+                    return collectBorrowerUses(varOp, declaration, uses, bookkeeping) != nullptr;
+                });
+                // (a copy of a local that turned out no borrower is no borrower either)
+                auto copyLost = !localLetCandidates.contains(varOp) &&
+                                !readsBorrowingLocal(varOp.getInitializer(), varOp, candidateSet);
+                if (keeps || copyLost)
+                {
+                    localBorrowingLets.erase(varOp);
+                    candidateSet.erase(varOp);
+                    changed = true;
+                }
+            }
+        }
+    }
+
+    bool OwnershipInferencePass::readsBorrowingLocal(mlir::Value value, mlir_ts::VariableOp self,
+                                                     const llvm::DenseSet<mlir::Operation *> &candidateSet)
+    {
+        // through views, and through a call whose result borrows its one argument (`nn(c)`)
+        auto root = rootOf(value);
+        for (auto depth = 0; depth < 8; ++depth)
+        {
+            auto *call = borrowingCall(root);
+            if (!call)
+            {
+                break;
+            }
+
+            auto indices = resultBorrowsAll(call);
+            if (indices.size() != 1)
+            {
+                break;
+            }
+
+            root = rootOf(callArgs(call)[indices.front()]);
+        }
+
+        auto loadOp = root.getDefiningOp<mlir_ts::LoadOp>();
+        auto slot = loadOp ? loadOp.getReference().getDefiningOp<mlir_ts::VariableOp>() : mlir_ts::VariableOp();
+        if (!slot || slot == self || !isOwningVariable(slot) || slot.getCaptured().value_or(false))
+        {
+            return false;
+        }
+
+        return localBorrowingLets.contains(slot) || candidateSet.contains(slot) || borrowsOnly(slot);
     }
 
     mlir_ts::VariableOp OwnershipInferencePass::localBorrowerOf(mlir::Operation *acquisition, mlir::Operation *&from)
@@ -894,6 +991,14 @@ namespace own_inference
         llvm::SmallVector<mlir::Operation *, 4> kills(givenKills.begin(), givenKills.end());
         llvm::SmallVector<mlir::Operation *, 4> assignments;
         auto onlyBorrows = borrowsOnly(borrower);
+        auto neverAssigned = llvm::none_of(borrower.getResult().getUsers(), [&](mlir::Operation *user) { return isAssignmentOf(user, borrower); });
+        // (a copy of a walking local, never assigned: its declaration in a loop gives it the value again, as an
+        // assignment does)
+        if (neverAssigned && localBorrowingLets.contains(borrower) && !onlyBorrows)
+        {
+            kills.push_back(borrower);
+        }
+
         if (onlyBorrows)
         {
             // its declaration gives it its initializer again, as an assignment gives it a value: what
@@ -983,12 +1088,31 @@ namespace own_inference
             uses.push_back({user, {kills.begin(), kills.end()}});
             // rc's release of the temporary a call returns that lends the read back (`const e = nn(c)`, `nn(c).next`)
             // keeps nothing of it: the call's own check walks it and erases it with the call's bookkeeping
-            // (checkPlaceRead) - here it is no keep of what the `let` holds (TSLANG 235). Only for a `let` given only
-            // borrows and assigned (a walk: borrowsOnly): a local that borrows a place once keeps the call's release as a
-            // keep, and is refused as before (own_err_result_borrows_argument)
+            // (checkPlaceRead) - here it is no keep of what the `let` holds (TSLANG 235). For a `let` given only
+            // borrows and assigned (a walk: borrowsOnly), and for one never assigned, which is a `const` that has a
+            // slot (`let c = this.head; while (..) { const e = nn(c); .. }`): its uses through the call's result
+            // are its uses, and a use after what it borrows may be freed takes a reference of its own
+            // (own_counted_result_borrows_argument, TSLANG 219)
             llvm::SmallVector<mlir::Operation *> lentBack;
-            auto keeping = onlyBorrows ? Keeping{&lentBack, false} : Keeping{nullptr, false};
-            if (auto *kept = walkBorrowed(readOp.getResult(), kills, uses, nullptr, keeping))
+            auto keeping = onlyBorrows || neverAssigned ? Keeping{&lentBack, false} : Keeping{nullptr, false};
+            // (a local that borrows what this one does, declared from the read: its uses are this one's -
+            // readsBorrowingLocal)
+            auto nested = [&](mlir::Operation *nestedUser, llvm::ArrayRef<mlir::Operation *> nestedKills) {
+                auto varOp = mlir::dyn_cast<mlir_ts::VariableOp>(nestedUser);
+                if (!varOp || varOp == borrower || !localBorrowingLets.contains(varOp) || collectDepth > 8)
+                {
+                    return false;
+                }
+
+                // (not this one's kills: the copy reads what it was given after this one is assigned again, and
+                // that still lasts only as long as its owner)
+                ++collectDepth;
+                mlir::Operation *declaration = varOp;
+                auto *nestedKept = collectBorrowerUses(varOp, llvm::ArrayRef<mlir::Operation *>(), uses, bookkeeping, declaration);
+                --collectDepth;
+                return nestedKept == nullptr;
+            };
+            if (auto *kept = walkBorrowed(readOp.getResult(), kills, uses, nested, keeping))
             {
                 return kept;
             }

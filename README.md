@@ -18,6 +18,7 @@ them on the fly via a built-in JIT — no Node.js or JavaScript runtime required
 
 - [Quick start](#quick-start)
 - [Memory models](#memory-models)
+- [GPU kernels](#gpu-kernels)
 - [Documentation](#documentation)
 - [Showcase: native_ts_graphics](#showcase-native_ts_graphics)
 - [Community](#community) · [License](#license) · [Contributing](#contributing)
@@ -81,8 +82,44 @@ How heap memory is managed is selected with `-mm=`:
 | `-mm=own` | single ownership inferred at compile time, like Rust's borrow checker - no collector, no counting | **in development**; ownership that cannot be proven is a compile error |
 
 See [memory-models.md](docs/memory-models.md) and the [`-mm=own` guide](docs/own-memory-model.md).
-Under `-mm=own` tslang runs within 1.1-1.4x of idiomatic Rust on an object-heavy ray tracer and on
-par with it on array loops — see [Performance](docs/performance.md).
+
+`-mm=own` is Rust-style ownership: the compiler decides at compile time where each object is freed,
+so a program runs with no collector and no reference counts, and its speed is close to Rust's
+(release builds, ms, lower is better):
+
+| benchmark | `-mm=own` | Rust | C++ (clang -O3) |
+| --- | --- | --- | --- |
+| ray tracer, classes and `switch` (Rust: enums and `match`; Linux) | 50 | 50 | |
+| ray tracer, interfaces and closures (Rust: plain values; Windows) | 76 | 56 | 52 |
+| array loops: matmul / hash (Linux) | 26.7 / 48.0 | 20.6 / 44.4 | 30.1 / 42.8 |
+
+Written with every object in an `Rc` (a `shared_ptr` in C++), as code that shares objects freely must be,
+the interface ray tracer takes 500 ms in Rust and 834 ms in C++. The details, the machines and the
+other models are in [Performance](docs/performance.md).
+
+## GPU kernels
+
+A function marked `@kernel` runs on the GPU, one thread per index, on NVIDIA, AMD and Intel GPUs,
+both from executables and from the JIT. No GPU SDK is needed to compile or to run: the program loads
+the GPU's driver itself.
+
+```typescript
+@kernel
+function add(i: int, a: number[], b: number[], c: number[]) {
+    c[i] = a[i] + b[i];
+}
+
+function main() {
+    const a: number[] = [1, 2, 3];
+    const b: number[] = [10, 20, 30];
+    const c: number[] = [0, 0, 0];
+    gpuLaunch(add, 3, a, b, c);
+    print(c); // [ 11, 22, 33 ]
+}
+```
+
+The interface ray tracer above, one GPU thread per pixel (`rtbench_gpu.ts`), renders 512x512 in 1.9 ms on an RTX 5080. See
+[GPU kernels](docs/gpu.md) for `gpuMap`/`gpuReduce`/`gpuSort`, shared memory, atomics and more.
 
 ## Documentation
 

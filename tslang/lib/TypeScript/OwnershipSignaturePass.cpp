@@ -3243,6 +3243,7 @@ namespace own_signature
             // read of the local itself. Not through a handle, whose payload others hold too.
             auto value = storeOp.getValue();
             auto throughField = false;
+            auto copies = 0;
             for (;;)
             {
                 auto loadOp = rootOf(value).getDefiningOp<mlir_ts::LoadOp>();
@@ -3254,6 +3255,19 @@ namespace own_signature
                 if (loadOp.getReference() == varOp.getResult())
                 {
                     break;
+                }
+
+                // ...or of a copy of it, never assigned (`while (p) { const e = p; p = e.next; }`, where the loop's
+                // condition did not narrow `p` into a const): the copy holds what the local holds
+                if (auto copy = loadOp.getReference().getDefiningOp<mlir_ts::VariableOp>();
+                    copy && copy != varOp && ++copies <= 4 && copy.getInitializer() && !copy.getCaptured().value_or(false) &&
+                    llvm::none_of(copy.getResult().getUsers(), [&](mlir::Operation *copyUser) {
+                        auto copyStore = mlir::dyn_cast<mlir_ts::StoreOp>(copyUser);
+                        return copyStore && copyStore.getReference() == copy.getResult();
+                    }))
+                {
+                    value = copy.getInitializer();
+                    continue;
                 }
 
                 auto field = loadOp.getReference().getDefiningOp<mlir_ts::PropertyRefOp>();

@@ -1,6 +1,40 @@
 # `-mm=own` deferred releases: free after the borrow ends instead of refusing
 
-Date: 2026-12-05. Status: draft for discussion. No code yet.
+Date: 2026-12-05. Status: a first part is built (see "What is built"); the rest is a draft for discussion.
+
+## What is built
+
+A narrower form than the design below, in `OwnershipInferencePass::deferrableRelease` and
+`applyDeferredReleases`:
+
+- **Only the release of a field's old value made by this function's own assignment** (`a.next = null`:
+  rc's `ReleaseSlot` right before the `Store` into a `PropertyRef`), when a local borrow is still used
+  after it (`let q = a; q = q.next; a.next = null; q.i`), and only where the real run would otherwise
+  report "borrows ... but is used here after it may be released or overwritten".
+- **Only a release that runs at most once:** its block is on no cycle of the function's control flow. A cut
+  inside a loop (`r2`, `own_err_walk_const_head_cut`, `own_err_deferred_release_in_loop`) is still refused;
+  the deferral list below is not built.
+- **Only in a function with an exit and no `invoke`/landing pad** (no `try` whose body may throw).
+- **Only when the field is given a fresh value**: a constant, `null`, a literal, `new C()`, or a local only ever
+  given one. A value read out of memory may be part of the old value (`this.head = h.next`): the exit's release
+  would free it with the old value, and own moves it out of the old value, so a later `h.next` reads null. That
+  stays refused (`own_err_list_pop_used_after`).
+- **Any local borrow, not only a walk:** a moved-in value read after its new field is overwritten
+  (`n.v = a; n.v = [2]; a.length`, spec 29), a result lent out of the field, a literal or array literal
+  borrowing it, a merge (TSLANG 47, 50, 55, 66, 84). Fifteen tests that were refusals now run, printing what gc
+  prints (`own/own_deferred_*.ts`).- **Released at the function's exit, not at the borrow's end:** the old value is loaded into a temporary
+  made at the function's entry (empty, so a cut on a branch that did not run frees nothing), and the
+  temporary is released before the function's one `ReturnInternal`. This is later than the borrow's end,
+  which only keeps the memory longer.
+- **A count comes first:** the dry run still fails on the conflict, so where the TSLANG 219 repair already
+  gives the borrower a reference of its own (a borrow of a parameter's field), that is what is used; the
+  deferral applies to what is still refused after the repairs.
+- Tests: `00tslang_issue_235_own_deferred.ts` (every model, with allocations after each cut), and
+  `own_err_deferred_release_in_loop.ts` (still refused).
+
+The borrow-inference gaps in the last row of the table below (`d12`, `g5`, `v5`, `w2`, `e3`,
+`bfull_nocall`) were fixed separately in the same change: nothing in them is freed.
+
 
 ## Intent and why
 
@@ -122,7 +156,7 @@ cleanup for temporaries, a deferral inside a `try` region is refused in phase 1.
 - `WeakRef.deref()` / FinalizationRegistry see the object a little longer. JavaScript promises nothing
   about when that happens, so this is allowed.
 
-## The scratch cases, classified
+## The scratch cases, classified (before the build)
 
 Taken from `fable235/` and `t246/`. "own now" and "gc" are what the PR #1132 build printed on
 2026-12-05. The last column was **classified by hand** from the rules above: nothing here has been

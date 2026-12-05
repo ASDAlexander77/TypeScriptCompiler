@@ -91,7 +91,10 @@ A `let` that is only given other locals' values, or fields', and is assigned aga
 list from a local head is that case (`let node = head; while (node) { ...; node = node.next; }`),
 from a `const` head too (`const a = new L(0); for (let q: L | null = a; q; q = q.next)`), and so is a
 step through a call that gives back the node it is given (`q = nn(q).next`).
-Giving the head up, or cutting the list, while the walk still reads it is an error.
+Giving the head up while the walk still reads it is an error. Cutting the list in the same function
+(`q = q.next; a.next = null; print(q.i)`) is allowed when the cut runs at most once (not inside a loop,
+not in a function with a `try` that may throw): the part cut off is freed at the function's exit instead
+of where it is unlinked. A cut on every turn of a loop is still an error.
 
 A local that borrows out of a container and is still used after a call that may free what it borrows
 takes a reference of its own instead of being an error. The same holds when this function frees it
@@ -226,26 +229,44 @@ e3_field_borrow.ts:7:5: error: 'this value' borrows a field and cannot be stored
     ^
 ```
 
-**A borrow used after its owner let go.** Overwriting `h.node` frees the `Node` that `first`
-borrows:
+**A borrow used after its owner let go.** `this.head = h.next` frees the `Node` that `h` borrows:
 
 ```typescript
-function main() {
-    const h = new Holder();
-    const first = h.node;       // borrows the Node h owns
-    h.node = new Node(1);       // frees that Node while first still names it: compile error
-    print(first.value);
+class Node {
+    next: Node | null = null;
+    constructor(public value: number) {}
+}
+class List {
+    head: Node | null = null;
+    pop(): number {
+        const h = this.head;    // borrows the Node the list owns
+        if (!h) return -1;
+        this.head = h.next;     // frees that Node, and gives the list its next
+        return h.value;         // compile error
+    }
 }
 ```
 
 ```text
-e4_overwrite.ts:8:11: error: 'this value' borrows a field but is used here after it may be released or overwritten
-    print(first.value);
-          ^
-e4_overwrite.ts:7:5: note: it may be released or overwritten here
-    h.node = new Node(1);       // frees that Node while first still names it: compile error
-    ^
+e4_overwrite.ts:11:16: error: 'h' borrows 'this.head' but is used here after it may be released or overwritten
+        return h.value;         // compile error
+               ^
+e4_overwrite.ts:10:9: note: it may be released or overwritten here
+        this.head = h.next;     // frees that Node, and gives the list its next
+        ^
 ```
+
+Read what is needed first (`const v = h.value;` before the assignment). Two kinds of overwrite are
+not errors:
+
+- **A local the compiler can count** takes a reference of its own (see below): `const first = h.node; h.node = new Node(1); print(first.value)` prints the old
+  `Node`'s value.
+- **A field given a fresh value in this function while a local still uses the old one** (`= null`,
+  `= new Node(1)`, a literal): the old value is kept in a hidden local and freed when the function
+  returns, instead of where it is overwritten. This holds when the assignment runs at most once
+  (not inside a loop) and the function has no `try` that may throw. A walking local is the usual case
+  (`let q = a; q = q.next; a.next = null; print(q.i)`). The value the field is given has to be
+  fresh: `this.head = h.next` gives it a part of the old value, which stays an error as above.
 
 A call can free things too. A call of a function that may overwrite or free what the caller
 borrows ends the borrow, and the note then points at the call. A call of a function the compiler
