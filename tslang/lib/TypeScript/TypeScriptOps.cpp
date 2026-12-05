@@ -1314,14 +1314,27 @@ struct SimplifyIndirectCallWithKnownCallee : public OpRewritePattern<mlir_ts::Ca
 {
     using OpRewritePattern<mlir_ts::CallIndirectOp>::OpRewritePattern;
 
+    // a `const` holding the call's result as its value (`const B = mk()`) stays one once the call is direct:
+    // -mm=own lets a closure that does not escape borrow such a const (TSLANG 246, the loop form of 238)
+    static void keepNamedResult(mlir::Attribute named, mlir_ts::CallOp callOp)
+    {
+        if (named)
+        {
+            callOp->setAttr(OWNED_RESULT_NAMED_CALL_ATTR_NAME, named);
+        }
+    }
+
     LogicalResult matchAndRewrite(mlir_ts::CallIndirectOp indirectCall, PatternRewriter &rewriter) const override
     {
+        // (read before the call is replaced: the replacement erases it)
+        auto named = indirectCall->getAttr(OWNED_RESULT_NAMED_ATTR_NAME);
+
         // Check that the callee is a constant callee.
         if (auto symbolRefOp = indirectCall.getCallee().getDefiningOp<mlir_ts::SymbolRefOp>())
         {
             // Replace with a direct call.
-            rewriter.replaceOpWithNewOp<mlir_ts::CallOp>(indirectCall, symbolRefOp.getIdentifierAttr(), indirectCall.getResultTypes(),
-                                                         indirectCall.getArgOperands());
+            keepNamedResult(named, rewriter.replaceOpWithNewOp<mlir_ts::CallOp>(indirectCall, symbolRefOp.getIdentifierAttr(), indirectCall.getResultTypes(),
+                                                         indirectCall.getArgOperands()));
             return success();
         }
 
@@ -1332,8 +1345,8 @@ struct SimplifyIndirectCallWithKnownCallee : public OpRewritePattern<mlir_ts::Ca
             args.append(indirectCall.getArgOperands().begin(), indirectCall.getArgOperands().end());
 
             // Replace with a direct call.
-            rewriter.replaceOpWithNewOp<mlir_ts::CallOp>(indirectCall, thisSymbolRefOp.getIdentifierAttr(), indirectCall.getResultTypes(),
-                                                         args);
+            keepNamedResult(named, rewriter.replaceOpWithNewOp<mlir_ts::CallOp>(indirectCall, thisSymbolRefOp.getIdentifierAttr(), indirectCall.getResultTypes(),
+                                                         args));
             return success();
         }
 
@@ -1390,8 +1403,8 @@ struct SimplifyIndirectCallWithKnownCallee : public OpRewritePattern<mlir_ts::Ca
                     }
 
                     args.append(indirectCall.getArgOperands().begin() + (hasThis ? 1 : 0), indirectCall.getArgOperands().end());
-                    rewriter.replaceOpWithNewOp<mlir_ts::CallOp>(indirectCall, symbolRefOp.getIdentifierAttr(), indirectCall.getResultTypes(),
-                                                                 args);
+                    keepNamedResult(named, rewriter.replaceOpWithNewOp<mlir_ts::CallOp>(indirectCall, symbolRefOp.getIdentifierAttr(), indirectCall.getResultTypes(),
+                                                                 args));
 
                     // LLVM_DEBUG(for (auto &arg : args) { llvm::dbgs() << "\n\n SimplifyIndirectCallWithKnownCallee arg: " << arg << "\n"; });
 
@@ -1431,8 +1444,8 @@ struct SimplifyIndirectCallWithKnownCallee : public OpRewritePattern<mlir_ts::Ca
                 SmallVector<mlir::Value> args;
                 args.push_back(thisVal);
                 args.append(indirectCall.getArgOperands().begin() + 1, indirectCall.getArgOperands().end());
-                rewriter.replaceOpWithNewOp<mlir_ts::CallOp>(indirectCall, thisSymbolRef.getIdentifierAttr(), indirectCall.getResultTypes(),
-                                                             args);
+                keepNamedResult(named, rewriter.replaceOpWithNewOp<mlir_ts::CallOp>(indirectCall, thisSymbolRef.getIdentifierAttr(), indirectCall.getResultTypes(),
+                                                             args));
 
                 // LLVM_DEBUG(for (auto &arg : args) { llvm::dbgs() << "\n\n SimplifyIndirectCallWithKnownCallee arg: " << arg << "\n"; });
 

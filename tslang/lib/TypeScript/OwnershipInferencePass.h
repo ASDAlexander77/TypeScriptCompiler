@@ -1090,6 +1090,10 @@ class OwnershipInferencePass
     // record (spec 32) is not one: the caller owns the box (checkRecordResults).
     static mlir::Operation *borrowingCall(mlir::Value value);
 
+    // A merge every way into which brings such a call's result: `c ? t.a() : t.b()` of two methods that each
+    // return a borrow (TSLANG 245). rc's release of the merge is its bookkeeping, as one of the call's is.
+    static bool mergeOfBorrowingCalls(mlir::Value value);
+
     // The places from a read up to its roots, and the roots: the values the function reached the
     // first container through. A container reached through a merge (`(c ? a : b).x`) has a root
     // on each way in.

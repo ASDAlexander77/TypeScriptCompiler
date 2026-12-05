@@ -1198,7 +1198,8 @@ namespace own_inference
             {
                 auto *user = use.getOwner();
                 if (pending.borrowed && keeping.bookkeeping &&
-                    ((mlir::isa<mlir_ts::ReleaseOp>(user) && borrowingCall(rootOf(pending.value))) ||
+                    ((mlir::isa<mlir_ts::ReleaseOp>(user) &&
+                      (borrowingCall(rootOf(pending.value)) || mergeOfBorrowingCalls(pending.value))) ||
                      (keeping.returns && mlir::isa<mlir_ts::RetainOp>(user))))
                 {
                     keeping.bookkeeping->push_back(user);

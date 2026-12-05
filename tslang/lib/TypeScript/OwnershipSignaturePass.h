@@ -677,6 +677,9 @@ class OwnershipSignaturePass : public mlir::PassWrapper<OwnershipSignaturePass, 
     // ...and those it says return a value their caller owns (SHARED_LIB_OWN_FRESH_RESULTS_ATTR_NAME)
     llvm::StringSet<> importedFreshResults;
 
+    // ...and the places those whose result borrows one argument read it through (SHARED_LIB_OWN_RESULT_PLACES_ATTR_NAME)
+    llvm::StringMap<llvm::SmallVector<std::pair<int64_t, mlir::Type>>> importedResultPlaces;
+
     // `new C()` of a class from a library built under own, or a call of a function another own
     // module's object says returns a value its caller owns (--own-facts): the caller owns the result
     bool isImportedFreshResult(const Call &call)
@@ -684,7 +687,21 @@ class OwnershipSignaturePass : public mlir::PassWrapper<OwnershipSignaturePass, 
         return (call.callees.known && call.callees.imported && call.op->getNumResults() == 1 &&
                 ((!call.callees.importedOverwrites && call.callees.importedName.ends_with("." NEW_METHOD_NAME)) ||
                  importedFreshResults.contains(call.callees.importedName))) ||
-               isDeclaredOwnedResult(call);
+               isImportedFreshDroppingResult(call) || isDeclaredOwnedResult(call);
+    }
+
+    // ...or a direct call of one the object says may destroy anything, but returns a value its caller
+    // owns (OWN_OBJECT_FACTS_DROPS_ANY): the callee is not known, as it may destroy anything
+    bool isImportedFreshDroppingResult(const Call &call)
+    {
+        auto callee = directCallee(call.op);
+        if (call.callees.known || !callee || call.op->getNumResults() != 1 || !importedFreshResults.contains(callee.getValue()))
+        {
+            return false;
+        }
+
+        auto funcOp = functions.lookup(callee.getValue());
+        return funcOp && funcOp.isDeclaration();
     }
 
     // ...or a call of declarations that each say `@owned` (DECLARED_OWNED_RESULT_ATTR_NAME) - the default

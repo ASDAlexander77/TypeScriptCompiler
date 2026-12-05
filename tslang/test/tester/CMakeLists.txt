@@ -2816,6 +2816,14 @@ foreach(issue236_n 236 237 238 239 240 240_temps 240_fuzz)
         tslang_add_test(NAME test-compile-00tslang_issue_${issue236_n}-${issue236_mm} COMMAND test-runner -mm=${issue236_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00tslang_issue_${issue236_n}.ts")
     endforeach()
 endforeach()
+# TSLANG 245: a ternary of two borrowing calls' results borrows each; TSLANG 246: a closure in a loop borrows a const
+# holding a call's result (238's loop form); every model runs them
+foreach(issue245_n 245 246_named_call)
+    foreach(issue245_mm gc rc none own)
+        tslang_add_test(NAME test-jit-00tslang_issue_${issue245_n}-${issue245_mm} COMMAND test-runner -jit -mm=${issue245_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00tslang_issue_${issue245_n}.ts")
+        tslang_add_test(NAME test-compile-00tslang_issue_${issue245_n}-${issue245_mm} COMMAND test-runner -mm=${issue245_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00tslang_issue_${issue245_n}.ts")
+    endforeach()
+endforeach()
 add_test(NAME test-compile-declared-method-overloads-warning
          COMMAND $<TARGET_FILE:tslang> --emit=obj --no-default-lib -mm=none
                  "${PROJECT_SOURCE_DIR}/test/tester/tests/declared_method_overloads_warning.ts"
@@ -3336,6 +3344,29 @@ if (WIN32)
                      "-DLLVM_LIB=${LLVM_LIBRARY_DIR}"
                      "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
                      -P "${CMAKE_CURRENT_SOURCE_DIR}/own-facts-objects.cmake")
+    # ...and what TSLANG 246 added to those facts: fresh results of functions that may destroy anything, the places a
+    # lent result is read through, a module's own functions; and each module's own `V..missing` (TSLANG 243)
+    add_test(NAME test-own-facts-246
+             COMMAND ${CMAKE_COMMAND}
+                     "-DTSLANG=$<TARGET_FILE:tslang>"
+                     "-DSOURCE_DIR=${PROJECT_SOURCE_DIR}/test/tester/tests"
+                     "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/own-facts-246"
+                     "-DLLVM_LIB=${LLVM_LIBRARY_DIR}"
+                     "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
+                     "-DGC_LIB=${TEST_GC_LIBDIR}"
+                     -P "${CMAKE_CURRENT_SOURCE_DIR}/own-facts-246.cmake")
+    # ...and a method returning owned, called through the vtable, with the real default library (TSLANG 246)
+    add_test(NAME test-own-facts-246-virtual
+             COMMAND ${CMAKE_COMMAND}
+                     "-DTSLANG=$<TARGET_FILE:tslang>"
+                     "-DSOURCE_DIR=${PROJECT_SOURCE_DIR}/test/tester/tests"
+                     "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/own-facts-246-virtual"
+                     "-DGC_LIB=${TEST_GC_LIBDIR}"
+                     "-DLLVM_LIB=${LLVM_LIBRARY_DIR}"
+                     "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
+                     "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build;${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
+                     -P "${CMAKE_CURRENT_SOURCE_DIR}/own-facts-246-virtual.cmake")
+    set_tests_properties(test-own-facts-246-virtual PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
     # ...and a library's keeper: the importer makes what it gives `@immortalizes` immortal
     add_test(NAME test-own-keepers-objects
              COMMAND ${CMAKE_COMMAND}
@@ -7893,6 +7924,7 @@ set(own_error_cases
     "own_err_result_places_holder_replaced|:6:67: error: 'f' borrows the result of 'T.get' but is used here after it may be released or overwritten"
     "own_err_object_array_emptied|:5:76: error: 'f' borrows the result of 'T.get' but is used here after it may be released or overwritten"
     "own_err_object_array_emptied_callee|:5:68: error: 'f' borrows the result of 'T.get' but is used here after it may be released or overwritten"
+    "own_err_merged_borrowing_calls_reset|:11:29: error: a value that borrows the result of 'Terrain.tunnelSpan' is used here after it may be released or overwritten"
     "own_err_closure_param_returned_borrow|:5:31: error: a closure that escapes owns what it captures, but -mm=own cannot move 'p' into it: its value is the caller's"
     "own_err_param_moved_twice_one_call|:5:12: error: 'p' is used here after its value was moved"
     "own_err_object_literal_counted_read|:9:11: error: a value that borrows 'G[.]items[[][]]' is used here after it may be released or overwritten"

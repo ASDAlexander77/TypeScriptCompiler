@@ -331,6 +331,18 @@ namespace own_signature
             }
         }
 
+        if (auto functionsReading = module->getAttrOfType<mlir::DictionaryAttr>(SHARED_LIB_OWN_RESULT_PLACES_ATTR_NAME))
+        {
+            for (auto entry : functionsReading)
+            {
+                auto &places = importedResultPlaces[entry.getName().getValue()];
+                for (auto place : mlir::cast<mlir::ArrayAttr>(entry.getValue()).getAsRange<mlir::ArrayAttr>())
+                {
+                    places.push_back({mlir::cast<mlir::IntegerAttr>(place[0]).getInt(), mlir::cast<mlir::TypeAttr>(place[1]).getValue()});
+                }
+            }
+        }
+
         findImmortalGlobals(module);
         moveIntoGlobals(module);
         rejectBorrowedGlobalInitializers(module);
@@ -1698,6 +1710,15 @@ namespace own_signature
                         facts.record = calleesDeclare(call.callees, OWN_DECLARED_RECORD_ATTR_NAME);
                         facts.itself = lends.size() == 1 && !facts.record &&
                                        calleesDeclare(call.callees, OWN_DECLARED_RETURNS_THIS_ATTR_NAME);
+                        // ...and the places another own module's object says its result is read through (TSLANG 236)
+                        if (lends.size() == 1 && !facts.record && call.callees.named.size() == 1)
+                        {
+                            if (auto found = importedResultPlaces.find(call.callees.named.front().getValue());
+                                found != importedResultPlaces.end())
+                            {
+                                facts.places = found->second;
+                            }
+                        }
                     }
                 }
 
@@ -2636,26 +2657,58 @@ namespace own_signature
         for (auto &entry : functions)
         {
             auto funcOp = entry.second;
-            if (funcOp.isDeclaration() || funcOp.isPrivate())
+            if (funcOp.isDeclaration())
             {
+                continue;
+            }
+
+            // a function the module does not export, whose result its caller owns: an importer re-parses its
+            // declaration (`EarPool..new`, a module function), and a call through a value there may reach it - only
+            // that is said of it (OwnedReturnConsumptionPass, TSLANG 246)
+            if (funcOp.isPrivate())
+            {
+                if (returnsFresh(funcOp) && !funcOp.getSymName().starts_with("."))
+                {
+                    lines.push_back({funcOp.getSymName(), std::string("\t") + OWN_OBJECT_FACTS_LOCAL + "\t" +
+                                                              OWN_OBJECT_FACTS_FRESH_RESULT});
+                }
+
                 continue;
             }
 
             auto found = fieldDrops.find(funcOp);
             auto overwrites = !noDrops.contains(funcOp) && found != fieldDrops.end() && !found->second.any &&
                               !found->second.places.empty();
-            if (!noDrops.contains(funcOp) && !overwrites)
+            auto dropsAny = !noDrops.contains(funcOp) && !overwrites;
+            // the places its result, a plain borrow of one argument, is read through (OWN_OBJECT_FACTS_RESULT_PLACE)
+            auto effective = factsEffective.lookup(funcOp);
+            auto places = effective.borrows.size() == 1 && !effective.record && effective.places && !effective.places->empty()
+                              ? &*effective.places
+                              : nullptr;
+            if (dropsAny && !returnsFresh(funcOp) && !places)
             {
                 continue;
             }
 
             std::string line;
             llvm::raw_string_ostream os(line);
-            if (overwrites)
+            if (dropsAny)
+            {
+                os << '\t' << OWN_OBJECT_FACTS_DROPS_ANY;
+            }
+            else if (overwrites)
             {
                 for (auto [position, type] : found->second.places)
                 {
                     os << '\t' << position << ' ' << type;
+                }
+            }
+
+            if (places)
+            {
+                for (auto [position, type] : *places)
+                {
+                    os << '\t' << OWN_OBJECT_FACTS_RESULT_PLACE << position << ' ' << type;
                 }
             }
 

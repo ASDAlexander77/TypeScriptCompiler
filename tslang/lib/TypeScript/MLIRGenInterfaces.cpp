@@ -625,6 +625,9 @@ namespace mlirgen
         if (auto stubOp = lookupModuleSymbol<mlir_ts::FuncOp>(stubName))
         {
             stubOp->setAttr(NULL_INTERFACE_VTABLE_ATTR_NAME, builder.getUnitAttr());
+            // each module makes its own (`BindingSet..missing` of an imported @value class, `.function_value.missing`),
+            // so it is the module's alone: two modules defining it failed to link with LNK2005 (TSLANG 243)
+            stubOp->setAttr("internal_linkage", builder.getUnitAttr());
         }
 
         return result;

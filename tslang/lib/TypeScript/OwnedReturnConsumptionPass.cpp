@@ -100,6 +100,24 @@ class OwnedReturnConsumptionPass
         // default library's Map iterators' `next` (lending a key of the `{ value, done }` they return), there in every
         // module with a dictionary, made every call through a function value returning a string keep its result
         llvm::DenseSet<mlir::Type> unclassifiedNotLendingResults;
+        // -mm=own: the declarations another own module's object says return a value their caller owns (--own-facts,
+        // SHARED_LIB_OWN_FRESH_RESULTS_ATTR_NAME): what a call through a value reaches of them is the caller's too
+        // (TSLANG 246: golden_line_extrude's functions, imported by golden_line_traingeo, turned this off there)
+        llvm::StringSet<> importedFresh;
+        if (compileOptions.memoryModel == MemoryModelOwn)
+        {
+            for (auto *attrName : {SHARED_LIB_OWN_FRESH_RESULTS_ATTR_NAME, SHARED_LIB_OWN_LOCAL_FRESH_RESULTS_ATTR_NAME})
+            {
+                if (auto names = module->getAttrOfType<mlir::ArrayAttr>(attrName))
+                {
+                    for (auto name : names.getAsRange<mlir::StringAttr>())
+                    {
+                        importedFresh.insert(name.getValue());
+                    }
+                }
+            }
+        }
+
         module.walk([&](mlir_ts::FuncOp funcOp) {
             // a method of an interface's null vtable throws, and returns nothing to anyone
             // (mlirGenNullInterfaceVTable)
@@ -116,7 +134,7 @@ class OwnedReturnConsumptionPass
                 returnsOwned.insert(name);
             }
 
-            if (!classified)
+            if (!classified && !(funcOp.getBody().empty() && importedFresh.contains(name)))
             {
                 for (auto resultType : funcOp.getFunctionType().getResults())
                 {
@@ -5145,9 +5163,14 @@ class OwnedReturnConsumptionPass
             auto dot = name.rfind('.');
             if (dot != mlir::StringRef::npos)
             {
+                // only a method of a class on the receiver's chain can be in its slot (`Part.at` is not
+                // `JsonValue.at`), as everyOverrideReturnsOwned reads it
+                auto receiverType = thisVirtualSymbolRefOp.getThisVal().getType();
                 auto it = methodsByMemberName.find(name.substr(dot + 1));
                 if (it != methodsByMemberName.end() &&
-                    llvm::any_of(it->second, [&](const auto &method) { return names.contains(method.first); }))
+                    llvm::any_of(it->second, [&](const auto &method) {
+                        return names.contains(method.first) && onReceiverChain(method.second, receiverType);
+                    }))
                 {
                     return true;
                 }
