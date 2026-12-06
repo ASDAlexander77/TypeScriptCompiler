@@ -3373,11 +3373,17 @@ if (WIN32)
                      "-DTSLANG=$<TARGET_FILE:tslang>"
                      "-DSOURCE_DIR=${PROJECT_SOURCE_DIR}/test/tester/tests"
                      "-DEXPECT_RETURN_DRY_RUNS_MAX=27"
-                     "-DEXPECT_DISCOVERY_BODIES_MAX=39"
-                     "-DEXPECT_LOOP_WRITE_WALKS_MAX=35"
-                     "-DEXPECT_LOC_COMPUTED_MAX=2076"
+                     "-DEXPECT_DISCOVERY_BODIES_MAX=17"
+                     "-DEXPECT_LOOP_WRITE_WALKS_MAX=28"
+                     "-DEXPECT_LOC_COMPUTED_MAX=1989"
                      "-DEXPECT_LOC_CACHE_HITS_MIN=0"
                      -P "${CMAKE_CURRENT_SOURCE_DIR}/mlirgen-stats.cmake")
+    # ...and the errors in such bodies are reported as they were: the same one, at the same place
+    add_test(NAME test-dry-runs-error-order
+             COMMAND ${CMAKE_COMMAND}
+                     "-DTSLANG=$<TARGET_FILE:tslang>"
+                     "-DSOURCE_DIR=${PROJECT_SOURCE_DIR}/test/tester/dry-runs"
+                     -P "${CMAKE_CURRENT_SOURCE_DIR}/dry-runs-error-order.cmake")
     # ...and a constructor of a class with an imported base keeps a parameter (TSLANG 248); an inherited readonly
     # field lent to a call of another module stays the object's (TSLANG 249)
     add_test(NAME test-own-facts-248
@@ -6381,13 +6387,15 @@ tslang_add_test(NAME test-compile-type-alias-not-circular COMMAND test-runner "$
 # An object literal with a field the receiver's type cannot hold (`kind: "ci"` for `kind: "sq"`) is an
 # error (issue #513). The field's failed cast was dropped: the literal had no value, an assignment of it
 # stored nothing, and the cast's error, postponed like every message, was never shown.
+# (The returned one, in a function whose return type is declared, is reported by the real pass, whose words for
+# it are tsc's: the discovery pass no longer generates that body, cheap dry runs 1a-ii.)
 foreach(literal_field_mismatch_name assign declare argument return)
     add_test(NAME test-compile-literal-field-mismatch-${literal_field_mismatch_name}
              COMMAND $<TARGET_FILE:tslang> --emit=obj --no-default-lib -mm=none
                      "${PROJECT_SOURCE_DIR}/test/tester/literal-field-mismatch/${literal_field_mismatch_name}.ts"
                      -o "${CMAKE_CURRENT_BINARY_DIR}/literal-field-mismatch-${literal_field_mismatch_name}.obj")
     set_tests_properties(test-compile-literal-field-mismatch-${literal_field_mismatch_name}
-                         PROPERTIES PASS_REGULAR_EXPRESSION "can't cast from literal type: '\"ci\"' to '\"sq\"'"
+                         PROPERTIES PASS_REGULAR_EXPRESSION "can't cast from literal type: '\"ci\"' to '\"sq\"'|type '\"ci\"' is not assignable to type '\"sq\"'"
                                     FAIL_REGULAR_EXPRESSION "Expected 1 arguments|Stack dump|Assertion failed")
 endforeach()
 tslang_add_test(NAME test-jit-literal-field-match COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/literal-field-mismatch/positive.ts")

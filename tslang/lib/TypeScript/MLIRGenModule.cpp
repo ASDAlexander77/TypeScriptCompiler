@@ -2556,6 +2556,7 @@ namespace mlirgen
         GenContext genContextPartial{};
         genContextPartial.allowPartialResolve = true;
         genContextPartial.dummyRun = true;
+        genContextPartial.moduleDiscovery = true;
         genContextPartial.rootContext = &genContextPartial;
         genContextPartial.postponedMessages = &postponedMessages;
 
