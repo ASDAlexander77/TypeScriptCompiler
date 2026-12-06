@@ -220,6 +220,9 @@ class MLIRGenImpl
 
     std::pair<SourceFile, std::vector<SourceFile>> loadMainSourceFile();
 
+    // the source modules the main file's top-level imports and re-exports name (typescript::directSourceImports)
+    std::vector<std::string> directSourceImports();
+
     std::pair<SourceFile, std::vector<SourceFile>> loadSourceFile(SMLoc loc);
 
     std::pair<SourceFile, std::vector<SourceFile>> loadSourceBuf(mlir::Location location, const llvm::MemoryBuffer *sourceBuf, bool isMain = false);

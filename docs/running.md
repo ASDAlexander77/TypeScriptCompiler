@@ -94,8 +94,9 @@ __jit/hello.ts.<hash>.o        the object
 __jit/hello.ts.<hash>.o.deps   what it was compiled from
 ```
 
-The files that have to be compiled are compiled at the same time, one thread each: after the
-program's own file, whose compile finds every module it reaches, all of them start together.
+The files that have to be compiled are compiled at the same time, one thread each, the biggest
+first. On a first run the imports are read from the files' texts, so every file starts at once; a
+program whose imports form a cycle compiles its own file first, and the rest start after it.
 
 - `--jit-cache-dir=<folder>` keeps all the objects in one folder instead;
 - `--jit-jobs=<n>` compiles at most `n` files at the same time (default: the number of hardware

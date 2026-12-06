@@ -100,6 +100,57 @@ namespace mlirgen
         return loadSourceBuf(sourceFileLoc, sourceBuf, true);
     }
 
+    std::vector<std::string> MLIRGenImpl::directSourceImports()
+    {
+        std::vector<std::string> imports;
+        const auto *sourceBuf = sourceMgr.getMemoryBuffer(sourceMgr.getMainFileID());
+        auto sourceFileLoc = mlir::FileLineColLoc::get(builder.getContext(), sourceBuf->getBufferIdentifier(), 0, 0);
+        // not as the main file: lib.d.ts is no import
+        auto [source, includeFiles] = loadSourceBuf(sourceFileLoc, sourceBuf, false);
+        if (!source)
+        {
+            return imports;
+        }
+
+        for (auto statement : source->statements)
+        {
+            Expression moduleSpecifier;
+            if (statement == SyntaxKind::ImportDeclaration)
+            {
+                moduleSpecifier = statement.as<ImportDeclaration>()->moduleSpecifier;
+            }
+            else if (statement == SyntaxKind::ExportDeclaration)
+            {
+                moduleSpecifier = statement.as<ExportDeclaration>()->moduleSpecifier;
+            }
+
+            if (!moduleSpecifier || moduleSpecifier != SyntaxKind::StringLiteral)
+            {
+                continue;
+            }
+
+            auto specifier = convertWideToUTF8(moduleSpecifier.as<ts::StringLiteral>()->text);
+            if (sys::fs::exists(importLibraryPath(specifier)))
+            {
+                continue;
+            }
+
+            auto filePath = includeFilePath(specifier);
+            if (!sys::fs::is_regular_file(filePath) || StringRef(filePath).ends_with(".d.ts"))
+            {
+                continue;
+            }
+
+            auto canonical = canonicalFilePath(filePath);
+            if (!llvm::is_contained(imports, canonical))
+            {
+                imports.push_back(std::move(canonical));
+            }
+        }
+
+        return imports;
+    }
+
     std::string MLIRGenImpl::canonicalFilePath(StringRef filePath)
     {
         // real_path also folds a Windows spelling that differs only in case

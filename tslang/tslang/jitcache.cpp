@@ -50,10 +50,12 @@
 #include "llvm/Target/TargetMachine.h"
 
 #include "TypeScript/LibraryDeclarations.h"
+#include "TypeScript/MLIRGen.h"
 
 #include "jitcache.h"
 
 #include <algorithm>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -333,7 +335,7 @@ class JitUnitBuilder
     // the file, the program last.
     int build(llvm::StringRef mainFile)
     {
-        auto mainPath = canonicalPath(mainFile);
+        mainPath = canonicalPath(mainFile);
         unsigned jobs = jitJobs ? jitJobs.getValue() : std::min(llvm::hardware_concurrency().compute_thread_count(), 12u);
         if (jobs < 1)
         {
@@ -343,7 +345,17 @@ class JitUnitBuilder
         {
             llvm::StdThreadPool pool(llvm::hardware_concurrency(jobs));
             this->pool = &pool;
+            // The program's file, then what it imports: known from its manifest once it is done. Not in the cache,
+            // it is compiled first and the others wait; so the files' imports are read from their texts instead
+            // (scanImports), and every file starts now. An import cycle is the program's compile to find: then they
+            // wait as before.
+            auto files = manifestCurrent(mainPath, /*isMain=*/true) ? std::vector<std::string>() : scanImports(pool);
             schedule(mainPath, /*isMain=*/true, /*useCache=*/true);
+            for (auto &file : files)
+            {
+                schedule(file, /*isMain=*/false, /*useCache=*/true);
+            }
+
             pool.wait();
 
             // A file loaded from the cache was compiled against the declarations of the modules it imports:
@@ -419,6 +431,108 @@ class JitUnitBuilder
         std::string objectPath;
         std::string manifestPath;
     };
+
+    // The file's manifest is there, by the same compiler, and what it was compiled from is the same: it is loaded
+    // from the cache, and its manifest lists what it imports.
+    bool manifestCurrent(const std::string &path, bool isMain)
+    {
+        auto manifestPath = cachePaths(path, isMain).second;
+        auto manifestOrErr = llvm::MemoryBuffer::getFile(manifestPath, /*IsText=*/true);
+        Manifest manifest;
+        if (!manifestOrErr || !manifest.parse((*manifestOrErr)->getBuffer()) || compilerId.empty() ||
+            manifest.compiler != compilerId)
+        {
+            return false;
+        }
+
+        return llvm::all_of(manifest.deps, [&](auto &dep) { return fileHash(dep.second) == dep.first; });
+    }
+
+    // The modules the program reaches, each file's imports read from its text (directSourceImports), the files
+    // read at the same time. None if they make a cycle, or if one imports the program.
+    std::vector<std::string> scanImports(llvm::ThreadPoolInterface &pool)
+    {
+        std::mutex scanMutex;
+        std::map<std::string, std::vector<std::string>> graph;
+        std::function<void(const std::string &)> visit = [&](const std::string &path) {
+            {
+                std::lock_guard<std::mutex> lock(scanMutex);
+                if (!graph.try_emplace(path).second)
+                {
+                    return;
+                }
+            }
+
+            pool.async([&, path] {
+                auto context = createMLIRContext();
+                context->disableMultithreading();
+                auto options = compileOptions;
+                options.isJit = false;
+                auto imports = typescript::directSourceImports(*context, path, options);
+                {
+                    std::lock_guard<std::mutex> lock(scanMutex);
+                    graph[path] = imports;
+                }
+
+                for (auto &import : imports)
+                {
+                    visit(import);
+                }
+            });
+        };
+
+        visit(mainPath);
+        pool.wait();
+
+        // a file met again on the way down is a cycle
+        std::map<std::string, int> state;
+        std::function<bool(const std::string &)> acyclic = [&](const std::string &path) {
+            auto &visiting = state[path];
+            if (visiting)
+            {
+                return visiting == 2;
+            }
+
+            visiting = 1;
+            for (auto &import : graph[path])
+            {
+                if (!acyclic(import))
+                {
+                    return false;
+                }
+            }
+
+            state[path] = 2;
+            return true;
+        };
+
+        if (!acyclic(mainPath))
+        {
+            LLVM_DEBUG(llvm::dbgs() << "JIT cache: the imports make a cycle, the program's file is compiled first\n";);
+            return {};
+        }
+
+        // the biggest first: the longest to compile, started last they were the last to end
+        std::vector<std::pair<uint64_t, std::string>> sized;
+        for (auto &[path, imports] : graph)
+        {
+            if (path != mainPath)
+            {
+                uint64_t size = 0;
+                llvm::sys::fs::file_size(path, size);
+                sized.push_back({size, path});
+            }
+        }
+
+        std::stable_sort(sized.begin(), sized.end(), [](auto &a, auto &b) { return a.first > b.first; });
+        std::vector<std::string> files;
+        for (auto &[size, path] : sized)
+        {
+            files.push_back(path);
+        }
+
+        return files;
+    }
 
     // the declarations a file loaded from the cache was compiled against are those of the modules it imports now
     bool interfacesCurrent(const Node &node)
@@ -898,6 +1012,7 @@ class JitUnitBuilder
 
     llvm::ThreadPoolInterface *pool = nullptr;
     std::mutex mutex;
+    std::string mainPath;
     std::map<std::string, Node> nodes;
     bool failed = false;
     int failure = 0;
