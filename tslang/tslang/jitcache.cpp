@@ -40,6 +40,8 @@
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/Path.h"
 #include "llvm/Support/Process.h"
+#include "llvm/Support/ThreadPool.h"
+#include "llvm/Support/Threading.h"
 #include "llvm/Support/Program.h"
 #include "llvm/Support/SourceMgr.h"
 #include "llvm/Support/WithColor.h"
@@ -52,6 +54,9 @@
 #include "jitcache.h"
 
 #include <algorithm>
+#include <map>
+#include <memory>
+#include <mutex>
 
 #define DEBUG_TYPE "tslang"
 
@@ -67,6 +72,7 @@ extern cl::opt<bool> noStackPromotion;
 extern cl::opt<unsigned> stackPromotionMaxObject;
 extern cl::opt<unsigned> stackPromotionMaxFrame;
 extern cl::opt<std::string> jitCacheDir;
+extern cl::opt<unsigned> jitJobs;
 
 std::unique_ptr<mlir::MLIRContext> createMLIRContext();
 int compileTypeScriptFileIntoMLIR(mlir::MLIRContext &, llvm::StringRef, llvm::SourceMgr &, mlir::OwningOpRef<mlir::ModuleOp> &, CompileOptions &);
@@ -296,16 +302,128 @@ class JitUnitBuilder
     {
     }
 
-    int add(llvm::StringRef sourcePath, bool isMain)
+    // Every file the program needs, each loaded from the cache or compiled. The files are
+    // independent of one another - each is compiled from its sources alone, what it imports only
+    // declared - so they are compiled at the same time (--jit-jobs), each in a context of its own:
+    // a file's imports are known once it is done (its manifest; the program's lists every module
+    // it reaches), and each of them is put on the pool as it is found. Then the units are put in
+    // the order the loader needs, by the walk a sequential build made: what a file imports before
+    // the file, the program last.
+    int build(llvm::StringRef mainFile)
     {
-        auto path = canonicalPath(sourcePath);
-        if (!visited.insert(path).second)
+        auto mainPath = canonicalPath(mainFile);
+        unsigned jobs = jitJobs ? jitJobs.getValue() : std::min(llvm::hardware_concurrency().compute_thread_count(), 12u);
+        if (jobs < 1)
         {
-            // loaded already, or on the way: an import cycle, or a module importing the program
-            return 0;
+            jobs = 1;
         }
 
-        if (!tm)
+        {
+            llvm::StdThreadPool pool(llvm::hardware_concurrency(jobs));
+            this->pool = &pool;
+            schedule(mainPath, /*isMain=*/true);
+            pool.wait();
+            this->pool = nullptr;
+        }
+
+        if (failed)
+        {
+            return failure;
+        }
+
+        llvm::StringSet<> placed;
+        place(mainPath, placed);
+        return 0;
+    }
+
+  private:
+    struct Node
+    {
+        JitUnit unit;
+        std::vector<std::string> imports;
+    };
+
+    void schedule(const std::string &path, bool isMain)
+    {
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            // loaded already, or on the way: an import cycle, or a module importing the program
+            if (failed || !nodes.try_emplace(path).second)
+            {
+                return;
+            }
+        }
+
+        pool->async([this, path, isMain] {
+            Node node;
+            int result;
+            // the pool keeps what a task throws in a future nobody reads: said here instead, or the
+            // file would be left without an object (a build without exceptions has none to catch)
+#if defined(__cpp_exceptions) || defined(_CPPUNWIND)
+            try
+            {
+                result = produce(path, isMain, node.unit, node.imports);
+            }
+            catch (const std::exception &e)
+            {
+                llvm::WithColor::error(llvm::errs(), "tslang") << "failed to compile '" << path << "', error: " << e.what() << "\n";
+                result = -1;
+            }
+            catch (...)
+            {
+                llvm::WithColor::error(llvm::errs(), "tslang") << "failed to compile '" << path << "'\n";
+                result = -1;
+            }
+#else
+            result = produce(path, isMain, node.unit, node.imports);
+#endif
+
+            std::vector<std::string> next;
+            {
+                std::lock_guard<std::mutex> lock(mutex);
+                if (result)
+                {
+                    if (!failed)
+                    {
+                        failed = true;
+                        failure = result;
+                    }
+
+                    return;
+                }
+
+                next = node.imports;
+                nodes[path] = std::move(node);
+            }
+
+            for (auto &import : next)
+            {
+                schedule(canonicalPath(import), /*isMain=*/false);
+            }
+        });
+    }
+
+    void place(const std::string &path, llvm::StringSet<> &placed)
+    {
+        if (!placed.insert(path).second)
+        {
+            return;
+        }
+
+        auto &node = nodes[path];
+        // what it imports first: their objects are loaded, and their constructors run, before its own
+        for (auto &import : node.imports)
+        {
+            place(canonicalPath(import), placed);
+        }
+
+        units.push_back(std::move(node.unit));
+    }
+
+    // the unit of one file, from the cache or compiled, and what it imports
+    int produce(const std::string &path, bool isMain, JitUnit &unit, std::vector<std::string> &imports)
+    {
+        std::unique_ptr<llvm::TargetMachine> tm;
         {
             auto tmOrError = tmBuilder.createTargetMachine();
             if (!tmOrError)
@@ -319,7 +437,6 @@ class JitUnitBuilder
             tm = std::move(*tmOrError);
         }
 
-        JitUnit unit;
         unit.sourcePath = path;
         unit.isMain = isMain;
 
@@ -329,7 +446,7 @@ class JitUnitBuilder
         auto onDisk = loadFromCache(objectPath, manifestPath, manifest, unit);
         if (!onDisk)
         {
-            if (auto result = compile(path, isMain, manifest, unit))
+            if (auto result = compile(*tm, path, isMain, manifest, unit))
             {
                 return result;
             }
@@ -345,21 +462,10 @@ class JitUnitBuilder
         unit.objectHash = manifest.objectHash;
         unit.initFunction = manifest.initFunction;
         unit.hasGCtorsMethod = manifest.hasGCtorsMethod;
-
-        // what it imports first: their objects are loaded, and their constructors run, before its own
-        for (auto &import : manifest.imports)
-        {
-            if (auto result = add(import, /*isMain=*/false))
-            {
-                return result;
-            }
-        }
-
-        units.push_back(std::move(unit));
+        imports = manifest.imports;
         return 0;
     }
 
-  private:
     // Everything that changes what a file compiles into, but the files themselves (the manifest's
     // deps) and the compiler (its `compiler`).
     std::string optionsKey(bool isMain)
@@ -405,7 +511,7 @@ class JitUnitBuilder
         }
 
         auto name = llvm::sys::path::filename(path).str() + "." + hashString(path.str() + "\n" + optionsKey(isMain));
-        name += tm->getTargetTriple().isOSBinFormatCOFF() ? ".obj" : ".o";
+        name += tmBuilder.getTargetTriple().isOSBinFormatCOFF() ? ".obj" : ".o";
         llvm::sys::path::append(objectPath, name);
 
         auto objectPathStr = objectPath.str().str();
@@ -415,10 +521,13 @@ class JitUnitBuilder
     // the hash of a file's content, or empty if it cannot be read; once per file and run
     std::string fileHash(llvm::StringRef path)
     {
-        auto it = fileHashes.find(path);
-        if (it != fileHashes.end())
         {
-            return it->second;
+            std::lock_guard<std::mutex> lock(hashMutex);
+            auto it = fileHashes.find(path);
+            if (it != fileHashes.end())
+            {
+                return it->second;
+            }
         }
 
         std::string hash;
@@ -428,6 +537,7 @@ class JitUnitBuilder
             hash = hashString((*fileOrErr)->getBuffer());
         }
 
+        std::lock_guard<std::mutex> lock(hashMutex);
         fileHashes[path] = hash;
         return hash;
     }
@@ -498,7 +608,7 @@ class JitUnitBuilder
         return true;
     }
 
-    int compile(llvm::StringRef path, bool isMain, Manifest &manifest, JitUnit &unit)
+    int compile(llvm::TargetMachine &tm, llvm::StringRef path, bool isMain, Manifest &manifest, JitUnit &unit)
     {
         LLVM_DEBUG(llvm::dbgs() << "JIT cache: compiling " << path << "\n";);
 
@@ -521,6 +631,13 @@ class JitUnitBuilder
             options.importCycle = false;
             module = nullptr;
             context = createMLIRContext();
+            // The program's file compiles alone - what else there is to compile is known from its
+            // manifest - so its passes keep the context's threads. The modules are compiled at the
+            // same time, one thread each: no pool of threads of their own.
+            if (!isMain)
+            {
+                context->disableMultithreading();
+            }
             sourceMgr = std::make_unique<llvm::SourceMgr>();
             auto generationTiming = compileTiming().nest("MLIR generation");
             return compileTypeScriptFileIntoMLIR(*context, path, *sourceMgr, module, options);
@@ -619,11 +736,11 @@ class JitUnitBuilder
         // what an importer of a library would read: a module run here is in no library
         takeLibraryDeclarations(*llvmModule, "");
 
-        llvmModule->setDataLayout(tm->createDataLayout());
-        llvmModule->setTargetTriple(tm->getTargetTriple());
+        llvmModule->setDataLayout(tm.createDataLayout());
+        llvmModule->setTargetTriple(tm.getTargetTriple());
 
         auto optimizationTiming = compileTiming().nest("LLVM optimization");
-        auto optPipeline = getTransformer(enableOpt, optLevel, sizeLevel, options, tm.get());
+        auto optPipeline = getTransformer(enableOpt, optLevel, sizeLevel, options, &tm);
         auto optimizationError = optPipeline(llvmModule.get());
         optimizationTiming.stop();
         if (auto err = std::move(optimizationError))
@@ -649,7 +766,7 @@ class JitUnitBuilder
         weakenComdatDefinitions(*llvmModule);
         manifest.initFunction = moveGlobalCtorsIntoFunction(*llvmModule, JIT_INIT_PREFIX + hashString(path));
 
-        llvm::orc::SimpleCompiler compiler(*tm);
+        llvm::orc::SimpleCompiler compiler(tm);
         auto objectOrErr = compiler(*llvmModule);
         if (!objectOrErr)
         {
@@ -666,11 +783,16 @@ class JitUnitBuilder
 
     const CompileOptions &compileOptions;
     llvm::orc::JITTargetMachineBuilder &tmBuilder;
-    std::unique_ptr<llvm::TargetMachine> tm;
     std::vector<JitUnit> &units;
     std::string compilerId;
-    llvm::StringSet<> visited;
     llvm::StringMap<std::string> fileHashes;
+    std::mutex hashMutex;
+
+    llvm::ThreadPoolInterface *pool = nullptr;
+    std::mutex mutex;
+    std::map<std::string, Node> nodes;
+    bool failed = false;
+    int failure = 0;
 };
 
 } // namespace
@@ -693,5 +815,5 @@ int buildJitUnits(const char *argv0, llvm::StringRef mainFile, const CompileOpti
                   llvm::orc::JITTargetMachineBuilder &tmBuilder, std::vector<JitUnit> &units)
 {
     JitUnitBuilder builder(argv0, compileOptions, tmBuilder, units);
-    return builder.add(mainFile, /*isMain=*/true);
+    return builder.build(mainFile);
 }

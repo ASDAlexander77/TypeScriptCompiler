@@ -100,8 +100,8 @@ using llvm::Twine;
 using DITableScopeT = llvm::ScopedHashTableScope<StringRef, mlir::LLVM::DIScopeAttr>;
 
 // Defined in MLIRGen.cpp; also used by TypeScriptOps.cpp.
-CompileOptions &getCompileOptions();
-void setCompileOptions(CompileOptions &compileOptions);
+CompileOptions &getCompileOptions(mlir::MLIRContext *context);
+void setCompileOptions(mlir::MLIRContext *context, CompileOptions &compileOptions);
 
 namespace typescript
 {
@@ -178,7 +178,7 @@ class MLIRGenImpl
           overwriteLoc(mlir::UnknownLoc::get(builder.getContext())),
           generatedNodesAnchor(mlir::UnknownLoc::get(builder.getContext()))
     {
-        setCompileOptions(compileOptions);
+        setCompileOptions(builder.getContext(), compileOptions);
 
         rootNamespace = currentNamespace = std::make_shared<NamespaceInfo>();
 
@@ -4825,7 +4825,7 @@ class MLIRGenImpl
             {DLL_EXPORT, true },
         };
 
-        return funcAttrs[name];        
+        return funcAttrs.lookup(name);
     }
 
     bool isFuncAttr(StringRef name)
@@ -4837,7 +4837,7 @@ class MLIRGenImpl
             {DLL_EXPORT, true },
         };
 
-        return funcAttrs[name];        
+        return funcAttrs.lookup(name);
     }
 
     void processFunctionAttributes(SmallVector<mlir::NamedAttribute> &attrs, const GenContext &genContext)
@@ -13254,12 +13254,12 @@ class MLIRGenImpl
                                         {
                                             ss << S("if (r instanceof TYPE_INST_RIGHT_ALIAS");
                                             ss << index;
-                                            ss << S(") return ") << S("l ") << Scanner::tokenStrings[opCode] << S(" r;\n");
+                                            ss << S(") return ") << S("l ") << lookupOrDefault(Scanner::tokenStrings, opCode) << S(" r;\n");
                                         }                                        
                                         ss << S("}\n");
                                     }
                                     else
-                                        ss << S("return ") << S("l ") << Scanner::tokenStrings[opCode] << S(" r;\n");
+                                        ss << S("return ") << S("l ") << lookupOrDefault(Scanner::tokenStrings, opCode) << S(" r;\n");
                                 }
                             };
 
@@ -13536,12 +13536,12 @@ class MLIRGenImpl
             if (typeOfName == "class")
             {
                 ss << S("{ if (l instanceof TYPE_INST_ALIAS") << classInstances.size() << S(") return l ")
-                   << Scanner::tokenStrings[opCode] << S(" r; }\n");
+                   << lookupOrDefault(Scanner::tokenStrings, opCode) << S(" r; }\n");
                 classInstances.push_back(member);
             }
             else
             {
-                ss << S("return l ") << Scanner::tokenStrings[opCode] << S(" r;\n");
+                ss << S("return l ") << lookupOrDefault(Scanner::tokenStrings, opCode) << S(" r;\n");
             }
         }
 

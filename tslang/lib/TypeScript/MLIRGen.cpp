@@ -1,17 +1,41 @@
 #include "MLIRGenImpl.h"
 
+#include "llvm/ADT/DenseMap.h"
+
+#include <atomic>
+#include <shared_mutex>
+
 
 // TODO: optimize of amount of calls to detect return types and if it is was calculated before then do not run it all
 // the time
-static CompileOptions *compileOptionsPtr = nullptr;
-CompileOptions& getCompileOptions()
+//
+// The options a module is compiled with, by its context: an op's verifier has only its context to go by.
+// The JIT cache compiles several files at the same time, each in a context of its own and with
+// options of its own, so one pointer for the process would give a file the options of another -
+// options that may be gone by then.
+static std::shared_mutex compileOptionsMutex;
+static llvm::DenseMap<mlir::MLIRContext *, CompileOptions *> compileOptionsByContext;
+static std::atomic<CompileOptions *> lastCompileOptions{nullptr};
+
+CompileOptions &getCompileOptions(mlir::MLIRContext *context)
 {
-    return *compileOptionsPtr;
+    {
+        std::shared_lock<std::shared_mutex> lock(compileOptionsMutex);
+        auto it = compileOptionsByContext.find(context);
+        if (it != compileOptionsByContext.end())
+        {
+            return *it->second;
+        }
+    }
+
+    return *lastCompileOptions.load();
 }
 
-void setCompileOptions(CompileOptions &compileOptions)
+void setCompileOptions(mlir::MLIRContext *context, CompileOptions &compileOptions)
 {
-    compileOptionsPtr = &compileOptions;
+    std::unique_lock<std::shared_mutex> lock(compileOptionsMutex);
+    compileOptionsByContext[context] = &compileOptions;
+    lastCompileOptions = &compileOptions;
 }
 
 SourceMgrDiagnosticHandlerEx::SourceMgrDiagnosticHandlerEx(llvm::SourceMgr &mgr, mlir::MLIRContext *ctx) : mlir::SourceMgrDiagnosticHandler(mgr, ctx)

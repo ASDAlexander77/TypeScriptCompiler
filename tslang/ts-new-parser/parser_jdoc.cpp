@@ -213,7 +213,7 @@ struct ParseJSDocCommentClass
             {S("template"), 19}, {S("type"), 20}, {S("typedef"), 21}, {S("callback"), 22}, {S("see"), 23}};
 
         /*JSDocTag*/Node tag;
-        auto index = m[tagName->escapedText];
+        auto index = lookupOrDefault(m, tagName->escapedText);
         switch (index) {
             case 1:
                 tag = parseAuthorTag(start, tagName, margin, indentText);

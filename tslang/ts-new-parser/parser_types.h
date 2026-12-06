@@ -92,7 +92,7 @@ template <typename T /*extends Node*/> struct NodeArray : ReadonlyArray<T>, Text
     }
 
     template <typename U>
-    NodeArray(NodeArray<U> other)
+    NodeArray(const NodeArray<U> &other)
         : ReadonlyArray<T>(other.begin(), other.end()), TextRange(other.pos, other._end),
           isUndefined(other.isUndefined), hasTrailingComma(other.hasTrailingComma), isMissingList(other.isMissingList),
           transformFlags(other.transformFlags)

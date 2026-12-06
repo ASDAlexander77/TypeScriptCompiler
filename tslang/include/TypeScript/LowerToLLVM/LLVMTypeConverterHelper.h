@@ -24,7 +24,8 @@ namespace typescript
 
 static llvm::LLVMContext &getGlobalContext() 
 {
-    static llvm::LLVMContext GlobalContext;
+    // one per thread: the JIT cache compiles several files at the same time, and an LLVMContext is not shared between threads
+    static thread_local llvm::LLVMContext GlobalContext;
     return GlobalContext;
 }
 

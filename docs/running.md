@@ -92,7 +92,12 @@ __jit/hello.ts.<hash>.o        the object
 __jit/hello.ts.<hash>.o.deps   what it was compiled from
 ```
 
+The files that have to be compiled are compiled at the same time, one thread each: after the
+program's own file, whose compile finds every module it reaches, all of them start together.
+
 - `--jit-cache-dir=<folder>` keeps all the objects in one folder instead;
+- `--jit-jobs=<n>` compiles at most `n` files at the same time (default: the number of hardware
+  threads, at most 12; `--jit-jobs=1` compiles them one after another);
 - `--jit-cache=false` turns the cache off: everything is compiled into one module on every run.
 
 A program whose imports form a cycle is compiled into one object. Its modules can't be compiled

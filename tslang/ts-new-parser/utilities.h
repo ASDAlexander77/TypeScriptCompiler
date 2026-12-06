@@ -290,13 +290,13 @@ inline static auto isJSDocNode(Node node) -> boolean
     return node >= SyntaxKind::FirstJSDocNode && node <= SyntaxKind::LastJSDocNode;
 }
 
-template <typename R = Node, typename T = Node> static auto visitNode(FuncT<R, T> cbNode, T node) -> R
+template <typename R = Node, typename T = Node> static auto visitNode(const FuncT<R, T> &cbNode, T node) -> R
 {
     return node ? cbNode(node) : T{};
 }
 
 template <typename R = Node, typename T = Node>
-static auto visitNodes(FuncT<R, T> cbNode, ArrayFuncT<R, T> cbNodes, NodeArray<T> nodes) -> R
+static auto visitNodes(const FuncT<R, T> &cbNode, const ArrayFuncT<R, T> &cbNodes, const NodeArray<T> &nodes) -> R
 {
     if (!!nodes)
     {
@@ -304,7 +304,7 @@ static auto visitNodes(FuncT<R, T> cbNode, ArrayFuncT<R, T> cbNodes, NodeArray<T
         {
             return cbNodes(nodes);
         }
-        for (auto node : nodes)
+        for (const auto &node : nodes)
         {
             auto result = cbNode(node);
             if (result)
@@ -317,7 +317,7 @@ static auto visitNodes(FuncT<R, T> cbNode, ArrayFuncT<R, T> cbNodes, NodeArray<T
     return undefined;
 }
 
-template <typename R, typename T, typename U> static auto visitNodes(FuncT<R, T> cbNode, ArrayFuncT<R, T> cbNodes, NodeArray<U> nodes) -> R
+template <typename R, typename T, typename U> static auto visitNodes(const FuncT<R, T> &cbNode, const ArrayFuncT<R, T> &cbNodes, const NodeArray<U> &nodes) -> R
 {
     if (!!nodes)
     {
@@ -352,7 +352,7 @@ template <typename R, typename T, typename U> static auto visitNodes(FuncT<R, T>
  * that they appear in the source code. The language service depends on this property to locate nodes by position.
  */
 template <typename R = Node, typename T = Node>
-static auto forEachChild(T node, FuncT<R, T> cbNode, ArrayFuncT<R, T> cbNodes = nullptr) -> R
+static auto forEachChild(T node, const FuncT<R, T> &cbNode, const ArrayFuncT<R, T> &cbNodes = nullptr) -> R
 {
     if (!node || node <= SyntaxKind::LastToken)
     {
@@ -2589,7 +2589,7 @@ static auto getJSDocTypeAliasName(JSDocNamespaceBody fullName) -> Identifier
     return undefined;
 }
 
-inline static auto regex_exec(string &text, regex regEx) -> boolean
+inline static auto regex_exec(string &text, const regex &regEx) -> boolean
 {
     auto words_begin = sregex_iterator(text.begin(), text.end(), regEx);
     auto words_end = sregex_iterator();

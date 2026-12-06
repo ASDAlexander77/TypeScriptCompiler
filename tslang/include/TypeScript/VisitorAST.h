@@ -19,9 +19,9 @@ class VisitorASTBase
   public:
     void visit(Node node)
     {
+        // No callback for arrays: forEachChild then walks a node's arrays where they are, where one
+        // made a NodeArray<Node> copy of every array it passed - the copies were the most of a walk
         ts::FuncT<> visitNode;
-        ts::ArrayFuncT<> visitArray;
-
         visitNode = [&](ts::Node child) -> ts::Node {
             if (isFiltered(child))
             {
@@ -29,20 +29,11 @@ class VisitorASTBase
             }
 
             visitTree(child);
-            ts::forEachChild(child, visitNode, visitArray);
+            ts::forEachChild(child, visitNode);
             return undefined;
         };
 
-        visitArray = [&](ts::NodeArray<ts::Node> array) -> ts::Node {
-            for (auto node : array)
-            {
-                visitNode(node);
-            }
-
-            return undefined;
-        };
-
-        auto result = ts::forEachChild(node, visitNode, visitArray);
+        ts::forEachChild(node, visitNode);
     }
 };
 
