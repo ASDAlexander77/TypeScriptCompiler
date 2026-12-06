@@ -8911,7 +8911,7 @@ struct Parser
                 {S("strict-null"), 10}};
 
             /*JSDocTag*/ Node tag;
-            auto index = cases[key];
+            auto index = lookupOrDefault(cases, key);
             switch (index)
             {
             case 1: {
@@ -9085,7 +9085,7 @@ struct Parser
         auto name = match[1].str(); // Technically unsafe cast, but we do it so
         // they below check to make it safe typechecks 
         std::transform(name.begin(), name.end(), name.begin(), [](auto c){ return std::tolower(c); });        
-        auto pragma = commentPragmas[name]; 
+        auto pragma = lookupOrDefault(commentPragmas, name);
         if ((((int)pragma.kind) & (int)kind) != (int)kind) {
             return;
         }

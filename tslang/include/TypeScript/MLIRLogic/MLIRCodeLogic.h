@@ -405,7 +405,8 @@ class MLIRCustomMethods
     static bool isInternalObjectName (StringRef objectName)
     {
         static std::map<std::string, bool> o { {"Symbol", true}};
-        return o[objectName.str()];    
+        auto it = o.find(objectName.str());
+        return it != o.end() && it->second;
     }
 
     static bool isInternalFunctionName (CompileOptions &compileOptions, StringRef functionName)
@@ -422,7 +423,8 @@ class MLIRCustomMethods
             {"LoadLibraryPermanently", true}, { "SearchForAddressOfSymbol", true }, { "LoadReference", true }, { "ReferenceOf", true }, { "Deref", true }, { "Ref", true },
             {"atomicrmw", true}, {"cmpxchg", true}, {"atomicload", true}, {"atomicstore", true}, {"fence", true}, {"inline_asm", true}, {"call_intrinsic", true}, {"linker_options", true}, {"gpuLaunch", true}, {"gpuReduce", true}, {"gpuMin", true}, {"gpuMax", true}, {"gpuBatch", true}, {"gpuThreadIndex", true}, {"gpuBlockIndex", true}, {"gpuBlockSize", true}, {"gpuBarrier", true}, {"gpuShared", true}, {"gpuLocal", true}, {"gpuSync", true}, {"gpuSeed", true}, {"gpuScan", true}, {"gpuSort", true}, {"gpuTime", true}, {"gpuArray", true}, {"gpuRead", true}, {"gpuWrite", true}, {"gpuFree", true}, {"gpuLaneIndex", true}, {"gpuWarpSize", true}, {"gpuShuffle", true}, {"gpuShuffleDown", true}, {"gpuShuffleUp", true}, {"gpuShuffleXor", true}, {"gpuBallot", true}, {"gpuAll", true}, {"gpuAny", true}, {".gpuBack", true}
         };
-        return m[functionName.str()];
+        auto it = m.find(functionName.str());
+        return it != m.end() && it->second;
     }
 
     static bool isInternalFunctionNameNoBuiltin (StringRef functionName)
@@ -432,7 +434,8 @@ class MLIRCustomMethods
             {"LoadLibraryPermanently", true}, { "SearchForAddressOfSymbol", true }, { "LoadReference", true }, { "ReferenceOf", true }, { "Deref", true }, { "Ref", true },
             {"atomicrmw", true}, {"cmpxchg", true}, {"atomicload", true}, {"atomicstore", true}, {"fence", true}, {"inline_asm", true}, {"call_intrinsic", true}, {"linker_options", true}, {"gpuLaunch", true}, {"gpuReduce", true}, {"gpuMin", true}, {"gpuMax", true}, {"gpuBatch", true}, {"gpuThreadIndex", true}, {"gpuBlockIndex", true}, {"gpuBlockSize", true}, {"gpuBarrier", true}, {"gpuShared", true}, {"gpuLocal", true}, {"gpuSync", true}, {"gpuSeed", true}, {"gpuScan", true}, {"gpuSort", true}, {"gpuTime", true}, {"gpuArray", true}, {"gpuRead", true}, {"gpuWrite", true}, {"gpuFree", true}, {"gpuLaneIndex", true}, {"gpuWarpSize", true}, {"gpuShuffle", true}, {"gpuShuffleDown", true}, {"gpuShuffleUp", true}, {"gpuShuffleXor", true}, {"gpuBallot", true}, {"gpuAll", true}, {"gpuAny", true}, {".gpuBack", true}
         };
-        return m[functionName.str()];    
+        auto it = m.find(functionName.str());
+        return it != m.end() && it->second;
     }   
 
     ValueOrLogicalResult callMethod(StringRef functionName, mlir::SmallVector<mlir::Type> typeArgs, ArrayRef<mlir::Value> operands, std::function<ValueOrLogicalResult(mlir::Location, mlir::Type, mlir::Value, const GenContext &, bool)> castFn, const GenContext &genContext)

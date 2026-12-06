@@ -33,4 +33,13 @@ using ostream = std::wostream;
 
 #define _E(x) data::DiagnosticMessage(x)
 
+// What a constant table maps `key` to, or a value-initialized one: `table[key]` would insert the key
+// into a table every thread shares (the JIT cache compiles files on several threads at once).
+template <typename Map, typename Key>
+inline auto lookupOrDefault(const Map &table, const Key &key) -> typename Map::mapped_type
+{
+    auto it = table.find(key);
+    return it != table.end() ? it->second : typename Map::mapped_type{};
+}
+
 #endif // CONFIG_H

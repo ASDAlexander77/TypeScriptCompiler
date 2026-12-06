@@ -2123,7 +2123,8 @@ namespace mlirgen
                 return {mlir::success(), deferredType};
             }
 
-            static auto count = 0;
+            // how deep the specializations go on this thread: the JIT cache compiles files on several
+            static thread_local auto count = 0;
             count++;
             if (count > 99)
             {

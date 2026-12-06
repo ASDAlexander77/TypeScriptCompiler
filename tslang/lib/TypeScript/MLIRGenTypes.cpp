@@ -1074,8 +1074,7 @@ namespace mlirgen
             {"Record", true },
         };
 
-        auto type = embeddedTypes[name];
-        return type;
+        return embeddedTypes.lookup(name);
     }
 
     bool MLIRGenImpl::isEmbededTypeWithNoBuiltins(mlir::StringRef name)
@@ -1151,8 +1150,7 @@ namespace mlirgen
             //{"Array", true }
         };
 
-        auto type = embeddedTypes[name];
-        return type;
+        return embeddedTypes.lookup(name);
     }
 
     mlir::Type MLIRGenImpl::getEmbeddedType(mlir::StringRef name)

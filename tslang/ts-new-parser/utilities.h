@@ -2589,7 +2589,7 @@ static auto getJSDocTypeAliasName(JSDocNamespaceBody fullName) -> Identifier
     return undefined;
 }
 
-inline static auto regex_exec(string &text, regex regEx) -> boolean
+inline static auto regex_exec(string &text, const regex &regEx) -> boolean
 {
     auto words_begin = sregex_iterator(text.begin(), text.end(), regEx);
     auto words_end = sregex_iterator();

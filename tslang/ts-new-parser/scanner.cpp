@@ -1106,12 +1106,12 @@ std::map<SyntaxKind, string> Scanner::tokenStrings = makeReverseMap(textToToken)
 
 auto Scanner::tokenToString(SyntaxKind t) -> string
 {
-    return tokenStrings[t];
+    return lookupOrDefault(tokenStrings, t);
 }
 
 auto Scanner::syntaxKindString(SyntaxKind t) -> string
 {
-    return tokenToText[t];
+    return lookupOrDefault(tokenToText, t);
 }
 
 /* @internal */
@@ -2360,7 +2360,7 @@ auto Scanner::getIdentifierToken() -> SyntaxKind
         auto ch = (CharacterCodes)tokenValue[0];
         if (ch >= CharacterCodes::a && ch <= CharacterCodes::z)
         {
-            auto keyword = textToKeyword[tokenValue];
+            auto keyword = lookupOrDefault(textToKeyword, tokenValue);
             if (keyword != SyntaxKind::Unknown)
             {
                 return token = keyword;
@@ -3209,7 +3209,7 @@ auto Scanner::reScanSlashToken() -> SyntaxKind
     return token;
 }
 
-auto Scanner::appendIfCommentDirective(std::vector<CommentDirective> commentDirectives, string text, regex commentDirectiveRegEx,
+auto Scanner::appendIfCommentDirective(std::vector<CommentDirective> commentDirectives, string text, const regex &commentDirectiveRegEx,
                                        pos_type lineStart) -> std::vector<CommentDirective>
 {
     auto type = getDirectiveFromComment(text, commentDirectiveRegEx);

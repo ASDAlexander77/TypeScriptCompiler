@@ -629,7 +629,7 @@ class Scanner
 
     auto reScanSlashToken() -> SyntaxKind;
 
-    auto appendIfCommentDirective(std::vector<CommentDirective> commentDirectives, string text, regex commentDirectiveRegEx,
+    auto appendIfCommentDirective(std::vector<CommentDirective> commentDirectives, string text, const regex &commentDirectiveRegEx,
                                   pos_type lineStart) -> std::vector<CommentDirective>;
 
     auto getDirectiveFromComment(string &text, const regex &commentDirectiveRegEx) -> CommentDirectiveType;

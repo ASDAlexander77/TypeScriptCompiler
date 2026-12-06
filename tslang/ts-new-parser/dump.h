@@ -525,7 +525,7 @@ protected:
                 printText(beforeChild);
             }
 
-            out << Scanner::tokenStrings[withAppend];
+            out << lookupOrDefault(Scanner::tokenStrings, withAppend);
 
             if (afterChild)
             {
@@ -1009,8 +1009,8 @@ protected:
         case SyntaxKind::TypeOperator:
         {
             auto typeOperatorNode = node.as<TypeOperatorNode>();
-            assert(Scanner::tokenStrings[typeOperatorNode->_operator].length() > 0);
-            out << Scanner::tokenStrings[typeOperatorNode->_operator];
+            assert(lookupOrDefault(Scanner::tokenStrings, typeOperatorNode->_operator).length() > 0);
+            out << lookupOrDefault(Scanner::tokenStrings, typeOperatorNode->_operator);
             out << " ";
             forEachChildPrint(typeOperatorNode->type);
             break;
@@ -1193,7 +1193,7 @@ protected:
                 out << " ";
             }
 
-            out << Scanner::tokenStrings[prefixUnaryExpression->_operator];
+            out << lookupOrDefault(Scanner::tokenStrings, prefixUnaryExpression->_operator);
             prefixUnaryExpression->operand->parent = prefixUnaryExpression;
             forEachChildPrint(prefixUnaryExpression->operand);
             break;
@@ -1216,7 +1216,7 @@ protected:
         {
             auto postfixUnaryExpression = node.as<PostfixUnaryExpression>();
             forEachChildPrint(postfixUnaryExpression->operand);
-            out << Scanner::tokenStrings[postfixUnaryExpression->_operator];
+            out << lookupOrDefault(Scanner::tokenStrings, postfixUnaryExpression->_operator);
             break;
         }
         case SyntaxKind::BinaryExpression:
@@ -1246,8 +1246,8 @@ protected:
             auto metaProperty = node.as<MetaProperty>();
             if (metaProperty->keywordToken != SyntaxKind::Unknown)
             {
-                assert(Scanner::tokenStrings[metaProperty->keywordToken].length() > 0);
-                out << Scanner::tokenStrings[metaProperty->keywordToken] << ".";  
+                assert(lookupOrDefault(Scanner::tokenStrings, metaProperty->keywordToken).length() > 0);
+                out << lookupOrDefault(Scanner::tokenStrings, metaProperty->keywordToken) << ".";  
             }
 
             forEachChildPrint(metaProperty->name);
@@ -2120,14 +2120,14 @@ protected:
         case SyntaxKind::AssertsKeyword:
         case SyntaxKind::ExportKeyword:
         {
-            assert(Scanner::tokenStrings[node->_kind].length() > 0);
-            out << Scanner::tokenStrings[node->_kind];
+            assert(lookupOrDefault(Scanner::tokenStrings, node->_kind).length() > 0);
+            out << lookupOrDefault(Scanner::tokenStrings, node->_kind);
             break;
         }
         case SyntaxKind::InKeyword:
         case SyntaxKind::InstanceOfKeyword: {
-            assert(Scanner::tokenStrings[node->_kind].length() > 0);
-            out << " " << Scanner::tokenStrings[node->_kind] << " ";
+            assert(lookupOrDefault(Scanner::tokenStrings, node->_kind).length() > 0);
+            out << " " << lookupOrDefault(Scanner::tokenStrings, node->_kind) << " ";
             break;
         }
         case SyntaxKind::ColonToken:
@@ -2175,8 +2175,8 @@ protected:
         case SyntaxKind::PercentToken:
         case SyntaxKind::PercentEqualsToken:
         {
-            assert(Scanner::tokenStrings[node->_kind].length() > 0);
-            out << " " << Scanner::tokenStrings[node->_kind] << " ";
+            assert(lookupOrDefault(Scanner::tokenStrings, node->_kind).length() > 0);
+            out << " " << lookupOrDefault(Scanner::tokenStrings, node->_kind) << " ";
             break;
         }
         case SyntaxKind::ExclamationToken:
@@ -2184,8 +2184,8 @@ protected:
         case SyntaxKind::QuestionToken:
         case SyntaxKind::QuestionDotToken:
         {
-            assert(Scanner::tokenStrings[node->_kind].length() > 0);
-            out << Scanner::tokenStrings[node->_kind];
+            assert(lookupOrDefault(Scanner::tokenStrings, node->_kind).length() > 0);
+            out << lookupOrDefault(Scanner::tokenStrings, node->_kind);
             break;
         }
         case SyntaxKind::EmptyStatement:
@@ -2193,7 +2193,7 @@ protected:
         case SyntaxKind::EndOfFileToken:
             break;
         default:
-            out << "[MISSING " << Scanner::tokenToText[node->_kind] << "]";
+            out << "[MISSING " << lookupOrDefault(Scanner::tokenToText, node->_kind) << "]";
             break;
         }
     }

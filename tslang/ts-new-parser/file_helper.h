@@ -32,17 +32,171 @@ enum Encoding
     ENCODING_UTF8
 };
 
-static auto ctow(const char *in)
+// UTF-8 <-> UTF-16 (in wchar_t units, as std::codecvt_utf8_utf16<wchar_t> gives them), written out:
+// a std::wstring_convert builds a std::locale, and every std::locale constructed takes the C++
+// runtime's one global lock. The compiler converts names and literals all the time, so threads
+// compiling files at the same time (the JIT cache) spent most of their time waiting on that lock.
+// Malformed input throws std::range_error, as std::wstring_convert does.
+static std::wstring ctow(const char *in)
 {
-    std::wstring_convert<std::codecvt_utf8_utf16<wchar_t>> converter;
-    auto wide = converter.from_bytes(in);
+    std::wstring wide;
+    auto *s = reinterpret_cast<const unsigned char *>(in);
+    while (*s)
+    {
+        char32_t cp;
+        int extra;
+        auto c = *s++;
+        if (c < 0x80)
+        {
+            cp = c;
+            extra = 0;
+        }
+        else if ((c & 0xE0) == 0xC0)
+        {
+            cp = c & 0x1F;
+            extra = 1;
+        }
+        else if ((c & 0xF0) == 0xE0)
+        {
+            cp = c & 0x0F;
+            extra = 2;
+        }
+        else if ((c & 0xF8) == 0xF0)
+        {
+            cp = c & 0x07;
+            extra = 3;
+        }
+        // the old five- and six-byte forms: MSVC's codecvt_utf8_utf16 reads them too
+        else if ((c & 0xFC) == 0xF8)
+        {
+            cp = c & 0x03;
+            extra = 4;
+        }
+        else if ((c & 0xFE) == 0xFC)
+        {
+            cp = c & 0x01;
+            extra = 5;
+        }
+        else
+        {
+            throw std::range_error("bad conversion");
+        }
+
+        auto truncated = false;
+        for (auto i = 0; i < extra; i++)
+        {
+            auto next = *s;
+            if (!next && extra >= 3 && i == extra - 1)
+            {
+                // a form of four bytes or more cut before its last byte at the end: MSVC's
+                // codecvt_utf8_utf16 gives the high surrogate the bytes so far make, and stops there
+                truncated = true;
+                cp <<= 6;
+                break;
+            }
+
+            if ((next & 0xC0) != 0x80)
+            {
+                throw std::range_error("bad conversion");
+            }
+
+            cp = (cp << 6) | (next & 0x3F);
+            s++;
+        }
+
+        // overlong forms are taken, as MSVC's codecvt_utf8_utf16 takes them
+        if (cp > 0x10FFFF)
+        {
+            throw std::range_error("bad conversion");
+        }
+
+        if (truncated)
+        {
+            if (cp < 0x10000)
+            {
+                throw std::range_error("bad conversion");
+            }
+
+            wide.push_back(static_cast<wchar_t>(0xD800 + ((cp - 0x10000) >> 10)));
+            break;
+        }
+
+        if (cp >= 0x10000)
+        {
+            cp -= 0x10000;
+            wide.push_back(static_cast<wchar_t>(0xD800 + (cp >> 10)));
+            wide.push_back(static_cast<wchar_t>(0xDC00 + (cp & 0x3FF)));
+        }
+        else
+        {
+            wide.push_back(static_cast<wchar_t>(cp));
+        }
+    }
+
     return wide;
 }
 
-static auto wtoc(const wchar_t *in)
+static std::string wtoc(const wchar_t *in)
 {
-    std::wstring_convert<std::codecvt_utf8_utf16<wchar_t>> converter;
-    auto chars = converter.to_bytes(in);
+    std::string chars;
+    auto put = [&](char32_t cp) {
+        if (cp < 0x80)
+        {
+            chars.push_back(static_cast<char>(cp));
+        }
+        else if (cp < 0x800)
+        {
+            chars.push_back(static_cast<char>(0xC0 | (cp >> 6)));
+            chars.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+        }
+        else if (cp < 0x10000)
+        {
+            chars.push_back(static_cast<char>(0xE0 | (cp >> 12)));
+            chars.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+            chars.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+        }
+        else
+        {
+            chars.push_back(static_cast<char>(0xF0 | (cp >> 18)));
+            chars.push_back(static_cast<char>(0x80 | ((cp >> 12) & 0x3F)));
+            chars.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+            chars.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+        }
+    };
+
+    for (auto *s = in; *s; s++)
+    {
+        auto unit = static_cast<char32_t>(*s);
+        if (unit >= 0xD800 && unit <= 0xDBFF)
+        {
+            auto low = static_cast<char32_t>(s[1]);
+            auto cp = 0x10000 + ((unit - 0xD800) << 10);
+            if (!low)
+            {
+                // a high surrogate last: MSVC's codecvt_utf8_utf16 writes the lead byte of its
+                // code point and stops there; kept so that nothing compiles differently
+                chars.push_back(static_cast<char>(0xF0 | (cp >> 18)));
+                break;
+            }
+
+            if (low < 0xDC00 || low > 0xDFFF)
+            {
+                throw std::range_error("bad conversion");
+            }
+
+            put(cp + (low - 0xDC00));
+            s++;
+        }
+        else if (unit > 0x10FFFF)
+        {
+            throw std::range_error("bad conversion");
+        }
+        else
+        {
+            put(unit);
+        }
+    }
+
     return chars;
 }
 
