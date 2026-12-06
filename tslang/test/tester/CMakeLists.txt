@@ -8704,6 +8704,14 @@ add_test(NAME test-jit-cache-reuse-and-invalidate
                  "-DSOURCE_DIR=${jit_cache_dir}"
                  "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/jit-cache-reuse"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/jit-cache.cmake")
+# A module declared from the cache: its `/// <reference path>` files come from the top of its text, which is not
+# parsed whole (jit-cache-references.cmake).
+add_test(NAME test-jit-cache-references
+         COMMAND ${CMAKE_COMMAND}
+                 "-DTSLANG=$<TARGET_FILE:tslang>"
+                 "-DSOURCE_DIR=${jit_cache_dir}"
+                 "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/jit-cache-references"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/jit-cache-references.cmake")
 # Two modules compiled in one run, both naming built-in types (i32, f32): the second one used to
 # get the types made in the first one's MLIRContext, destroyed by then, and crash the compiler.
 add_test(NAME test-jit-cache-embedded-types

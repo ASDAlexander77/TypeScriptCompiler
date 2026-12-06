@@ -924,6 +924,8 @@ namespace mlirgen
         return text;
     }
 
+    static void markUnprocessed(SourceFile sourceFile);
+
     std::pair<SourceFile, std::vector<SourceFile>> MLIRGenImpl::loadSourceBuf(mlir::Location location, const llvm::MemoryBuffer *sourceBuf, bool isMain)
     {
         StatsModeScope parseTime(stats, 2);
@@ -943,6 +945,7 @@ namespace mlirgen
         auto fullPathW = stows(fullPath.str().str());
 
         Parser parser;
+        stats.filesParsed++;
         auto sourceFile = parser.parseSourceFile(
             fullPathW,
             decodeSourceText(sourceBuf->getBuffer()),
@@ -1046,6 +1049,38 @@ namespace mlirgen
                 return;
             }
 
+            // the references of a module the JIT cache declares (loadImportReferences): one generated already is
+            // skipped by the caller, and the files it references were generated before it; one parsed for an earlier
+            // pass (discovery, then the module) is that parse again
+            SourceFile includeFile;
+            if (skipEmittedReferences)
+            {
+                if (emittedFiles.contains(includeFilePath))
+                {
+                    return;
+                }
+
+                // (not one being generated: its marks are in use)
+                auto parsed = parsedReferences.find(includeFilePath);
+                if (parsed != parsedReferences.end() && !referencesInProgress.contains(includeFilePath))
+                {
+                    includeFile = parsed->second;
+                    markUnprocessed(includeFile);
+                }
+            }
+
+            if (includeFile)
+            {
+                auto includeFileDir = sys::path::parent_path(actualFilePath).str();
+                for (auto &refFile : includeFile->referencedFiles)
+                {
+                    loadReferencedFile(refFile.fileName, includeFile, &refFile, includeFileDir, fromDefaultLib);
+                }
+
+                includeFiles.push_back(includeFile);
+                return;
+            }
+
             if (fromDefaultLib)
             {
                 defaultLibFiles.insert(includeFilePath);
@@ -1066,13 +1101,18 @@ namespace mlirgen
             auto actualFilePathW = convertUTF8toWide(fullPath.str().str());
 
             Parser parser;
-            auto includeFile =
+            stats.filesParsed++;
+            includeFile =
                 parser.parseSourceFile(
                     actualFilePathW,
                     decodeSourceText(sourceBuf->getBuffer()),
                     ScriptTarget::Latest);
             includeFile->resolvedPath = convertUTF8toWide(includeFilePath);
             lowerDefaultExports(includeFile, includeFilePath);
+            if (skipEmittedReferences && !referencesInProgress.contains(includeFilePath))
+            {
+                parsedReferences[includeFilePath] = includeFile;
+            }
 
             // the library's functions, known before any code is: a function of the program by one of their names
             // is one of its own (getNameOfFunction)
@@ -1132,11 +1172,22 @@ namespace mlirgen
             return loaded;
         }
 
-        // As freshly parsed: a pass marks the statements and members it generated `processed`,
-        // and the next module generates them all again. An import already on the generation stack
-        // is never reloaded (filesInProgress), so no pass is still using these nodes. The rest
-        // MLIRGen writes into the tree (accessor methods added to a class, internal flags) is the
-        // same every time, as it already was for discovery followed by codegen of one parse.
+        // An import already on the generation stack is never reloaded (filesInProgress), so no pass
+        // is still using these nodes.
+        markUnprocessed(cached->second.first);
+        for (auto includeFile : cached->second.second)
+        {
+            markUnprocessed(includeFile);
+        }
+
+        return cached->second;
+    }
+
+    // A parse used again as freshly parsed: a pass marks the statements and members it generated `processed`, and the
+    // next module generates them all again. The rest MLIRGen writes into the tree (accessor methods added to a class,
+    // internal flags) is the same every time, as it already was for discovery followed by codegen of one parse.
+    static void markUnprocessed(SourceFile sourceFile)
+    {
         FuncT<> visitNode;
         ArrayFuncT<> visitArray;
         visitNode = [&](Node node) -> Node {
@@ -1153,13 +1204,81 @@ namespace mlirgen
             return undefined;
         };
 
-        visitNode(cached->second.first.as<Node>());
-        for (auto includeFile : cached->second.second)
+        visitNode(sourceFile.as<Node>());
+    }
+
+    // The length of the comments, blank lines and `#!` line at the top of a text: where a `/// <reference>` may be
+    // (a reference after the first statement is an ordinary comment). None for a UTF-16 text: not scanned.
+    static std::optional<size_t> leadingCommentsLength(StringRef text)
+    {
+        if (text.starts_with("\xFF\xFE") || text.starts_with("\xFE\xFF"))
         {
-            visitNode(includeFile.as<Node>());
+            return std::nullopt;
         }
 
-        return cached->second;
+        size_t at = text.starts_with("\xEF\xBB\xBF") ? 3 : 0;
+        auto lineEnd = [&](size_t from) {
+            auto end = text.find('\n', from);
+            return end == StringRef::npos ? text.size() : end + 1;
+        };
+
+        if (text.substr(at).starts_with("#!"))
+        {
+            at = lineEnd(at);
+        }
+
+        while (at < text.size())
+        {
+            auto c = text[at];
+            if (c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\f' || c == '\v')
+            {
+                at++;
+            }
+            else if (text.substr(at).starts_with("//"))
+            {
+                at = lineEnd(at);
+            }
+            else if (text.substr(at).starts_with("/*"))
+            {
+                auto end = text.find("*/", at + 2);
+                if (end == StringRef::npos)
+                {
+                    return text.size();
+                }
+
+                at = end + 2;
+            }
+            else
+            {
+                break;
+            }
+        }
+
+        return at;
+    }
+
+    std::pair<SourceFile, std::vector<SourceFile>> MLIRGenImpl::loadImportReferences(mlir::Location location, StringRef path)
+    {
+        auto text = llvm::MemoryBuffer::getFile(path);
+        auto length = text ? leadingCommentsLength((*text)->getBuffer()) : std::nullopt;
+        if (!length)
+        {
+            // (unread or UTF-16: parsed whole, as before)
+            return loadImportFile(location, path, path);
+        }
+
+        auto id = sourceMgr.AddNewSourceBuffer(
+            llvm::MemoryBuffer::getMemBufferCopy((*text)->getBuffer().take_front(*length), path), SMLoc());
+        const auto *sourceBuf = sourceMgr.getMemoryBuffer(id);
+        auto sourceFileLoc =
+            mlir::FileLineColLoc::get(builder.getContext(), sourceBuf->getBufferIdentifier(), /*line=*/0, /*column=*/0);
+
+        MLIRValueGuard<bool> skipGuard(skipEmittedReferences);
+        skipEmittedReferences = true;
+        auto loaded = loadSourceBuf(sourceFileLoc, sourceBuf);
+        // what the parse counted: the file's top, not the file
+        stats.filesParsed--;
+        return loaded;
     }
 
     MLIRGenImpl::ImportUnit *MLIRGenImpl::recordingImportUnit()
@@ -3510,10 +3629,10 @@ namespace mlirgen
 
         // what they reference and the libraries they import first: their declarations name what those declare.
         // A referenced file (`/// <reference path>`) is generated as the module's source would generate it
-        // (mlirCodeGenModule); the module's text is only parsed for the list.
+        // (mlirCodeGenModule); only the top of the module's text is parsed, for the list (loadImportReferences).
         for (auto &module : modules)
         {
-            auto [moduleSource, includeFiles] = loadImportFile(location, module, module);
+            auto [moduleSource, includeFiles] = loadImportReferences(location, module);
             if (!moduleSource)
             {
                 return mlir::failure();
@@ -3527,12 +3646,20 @@ namespace mlirgen
                 }
 
                 SourceFileScope sourceFileScope(*this, includeFile);
-                if (mlir::failed(mlirGenRecordedInclude(includeFile, genContext)))
+                auto key = fileKey(includeFile);
+                auto inProgress = referencesInProgress.insert(key).second;
+                auto generatedInclude = mlirGenRecordedInclude(includeFile, genContext);
+                if (inProgress)
+                {
+                    referencesInProgress.erase(key);
+                }
+
+                if (mlir::failed(generatedInclude))
                 {
                     return mlir::failure();
                 }
 
-                emittedFiles.insert(fileKey(includeFile));
+                emittedFiles.insert(key);
             }
 
             for (auto &[library, dynamic] : moduleDeclarations[module].libraries)
@@ -4063,8 +4190,19 @@ namespace mlirgen
             if (cached == moduleImportsCache.end())
             {
                 ModuleImports imports;
+                // A module the JIT cache declares: its manifest lists the modules and libraries it reaches, so its
+                // text is not parsed (all of it was, for every module of the program, on each recompile)
+                auto declared = compileOptions.moduleDeclarations.find(file);
+                if (declared != compileOptions.moduleDeclarations.end())
+                {
+                    imports.sources = declared->second.imports;
+                    for (auto &[library, dynamic] : declared->second.libraries)
+                    {
+                        imports.libraries.push_back({library, dynamic});
+                    }
+                }
                 // a file that does not open is the import's to report
-                if (sys::fs::exists(file) && !StringRef(file).ends_with(".d.ts"))
+                else if (sys::fs::exists(file) && !StringRef(file).ends_with(".d.ts"))
                 {
                     auto [source, includeFiles] = loadIncludeFile(location, file);
                     if (source)

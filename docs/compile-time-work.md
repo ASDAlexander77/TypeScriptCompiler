@@ -206,6 +206,24 @@ functions, which 1a does not skip. golden_line_sound.ts compiled alone: dry runs
 parsing 0.36 s.
 
 The dry-run share is above the spec's quarter, so phase 2 (a type-only path for what dry runs still
-learn) qualifies, by one point. Parsing is twice as large on the same run and was outside this work:
-what is parsed (the cached modules' declaration text, the default library) and why it costs a second
-has not been looked at. Which one comes next is the user's decision.
+learn) qualifies, by one point. Parsing was twice as large on the same run, and was looked at first.
+
+**Parsing on the edit-one-file run (2026-12).** The program's compile parsed every module the cache
+declares whole, twice, and the `.d.ts` files each references again for each: 338 parses, 6.6 MB, 0.93 s.
+Once by `libraryHoldingModule`, which reads the imports of every module reached to find a library holding
+one; once by `mlirGenIncludeDeclarations`, for the module's `/// <reference>` list. Now a module the cache
+declares has its imports and libraries from its manifest (`compileOptions.moduleDeclarations`), and its
+references from the comments at the top of its text (`loadImportReferences`, `leadingCommentsLength`); a
+referenced file is parsed once for both passes (`parsedReferences`) and not at all when generated already.
+`TSLANG_MLIRGEN_STATS` counts `filesParsed`; `test-jit-cache-references`.
+
+| golden_line JIT, one file edited, 16 jobs | before | after |
+| --- | --- | --- |
+| files parsed by the program's compile | 338 | 42 |
+| parsing | 1.06 s | 0.13 s |
+| MLIR generation | 2.17-2.29 s | 1.03-1.10 s |
+| wall | 3.52-3.64 s | 2.33 s |
+
+The edited program's object and every cached object are the same as before (jobs 1 and 16). Still
+parsed whole on every recompile, outside the program's compile: each file once, in parallel, to order
+the compiles (`scanImports` in jitcache.cpp).

@@ -238,6 +238,18 @@ class MLIRGenImpl
     std::pair<SourceFile, std::vector<SourceFile>> loadImportFile(mlir::Location location, StringRef fullPath,
                                                                   StringRef canonicalPath);
 
+    // The files a module the JIT cache declares references (`/// <reference path>`), from the comments at the top of
+    // its text, which is not parsed whole; a referenced file generated already is not parsed again. The SourceFile
+    // holds no statements: it is not the module's (mlirGenIncludeDeclarations).
+    std::pair<SourceFile, std::vector<SourceFile>> loadImportReferences(mlir::Location location, StringRef path);
+
+    // loadSourceBuf leaves out a referenced file generated already (emittedFiles), and parses a file once
+    // (parsedReferences): loadImportReferences
+    bool skipEmittedReferences = false;
+    llvm::StringMap<SourceFile> parsedReferences;
+    // the references mlirGenIncludeDeclarations is generating: a parse in use, not reused
+    llvm::StringSet<> referencesInProgress;
+
     // One file's entry in importUnits.
     struct ImportUnit
     {
@@ -290,7 +302,8 @@ class MLIRGenImpl
 
         llvm::errs() << "mlirgen-stats: returnTypeDryRuns=" << stats.returnTypeDryRuns
                      << " discoveryBodies=" << stats.discoveryBodies << " loopWriteWalks=" << stats.loopWriteWalks
-                     << " locComputed=" << stats.locComputed << " locCacheHits=" << stats.locCacheHits;
+                     << " locComputed=" << stats.locComputed << " locCacheHits=" << stats.locCacheHits
+                     << " filesParsed=" << stats.filesParsed;
         if (stats.timeDryRuns)
         {
             stats.switchMode(stats.mode);
@@ -309,6 +322,8 @@ class MLIRGenImpl
         uint64_t loopWriteWalks = 0;
         uint64_t locComputed = 0;
         uint64_t locCacheHits = 0;
+        // the source files parsed whole (loadSourceBuf): not the top of a module the JIT cache declares
+        uint64_t filesParsed = 0;
 
         // wall time in dry-run work (the discovery pass, return-type dry runs, evaluate, generic dry runs: mode 1)
         // against parsing a file (mode 2, loadSourceBuf) and the rest (mode 0), the time charged to whichever mode is
