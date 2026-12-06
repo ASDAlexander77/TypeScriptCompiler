@@ -3414,6 +3414,23 @@ class MLIRGenImpl
             return mlir::failure();
         }
 
+    // the function a block is in (null at module level)
+    static mlir::Operation *enclosingFunction(mlir::Block *block)
+    {
+        auto *op = block ? block->getParentOp() : nullptr;
+        while (op && !mlir::isa<mlir_ts::FuncOp>(op))
+        {
+            op = op->getParentOp();
+        }
+
+        return op;
+    }
+
+    static mlir::Operation *enclosingFunction(mlir::Value value)
+    {
+        return value ? enclosingFunction(value.getParentBlock()) : nullptr;
+    }
+
         // a `never` (getVariableTypeAndInit) has no value to keep: the name is its initializer, as a `const`'s is
         if (isa<mlir_ts::NeverType>(variableDeclarationInfo.type))
         {
@@ -3465,12 +3482,19 @@ class MLIRGenImpl
                 // around it (`let x = 1; { let x = 2; yield x; } yield x`) gets a field of its own - it shared the
                 // outer one's, and the outer `x` read 2 after the block
                 std::string fieldName = variableDeclarationInfo.variableName.str();
-                if (symbolTable.count(variableDeclarationInfo.variableName))
+                if (symbolTable.count(variableDeclarationInfo.variableName)
+                    && enclosingFunction(symbolTable.lookup(variableDeclarationInfo.variableName).first)
+                        == enclosingFunction(builder.getInsertionBlock()))
                 {
                     LocationHelper lh(builder.getContext());
                     fieldName += "@" + std::to_string(std::get<0>(lh.getSpan(location)));
                 }
 
+                // Only a local of this function counts: the symbol table also holds the locals of a function that made
+                // this generator's class first (a generic class instantiated in a body). The pass that lays out the
+                // state object can see such a local and the one that generates the body cannot - the field had two
+                // names, and under -mm=own the state released the string it only borrowed (a `value` local beside the
+                // first `new Set<string>`, DefaultLib collection_literal_arguments.ts)
                 auto varValueInThisContext = registerVariableInThisContext(location, fieldName, variableDeclarationInfo.type, genContext);
                 variableDeclarationInfo.setStorage(varValueInThisContext);
             }

@@ -6412,6 +6412,10 @@ tslang_add_test(NAME test-jit-dry-runs-nested-loop-generic COMMAND test-runner -
 tslang_add_test(NAME test-compile-dry-runs-nested-loop-generic COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/dry_runs_nested_loop_generic.ts")
 tslang_add_test(NAME test-jit-dry-runs-set-in-declared-function COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/dry_runs_set_in_declared_function.ts")
 tslang_add_test(NAME test-compile-dry-runs-set-in-declared-function COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/dry_runs_set_in_declared_function.ts")
+# a generator method's local named like a local of the function that makes its class first is one field, not two
+tslang_add_test(NAME test-jit-own-generator-local-beside-caller-local COMMAND test-runner -jit -mm=own "${PROJECT_SOURCE_DIR}/test/tester/own/own_generator_local_beside_caller_local.ts")
+tslang_add_test(NAME test-compile-own-generator-local-beside-caller-local COMMAND test-runner -mm=own "${PROJECT_SOURCE_DIR}/test/tester/own/own_generator_local_beside_caller_local.ts")
+tslang_add_test(NAME test-jit-generator-local-beside-caller-local COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/own/own_generator_local_beside_caller_local.ts")
 
 # An error reported by a pass that still returns success - a lowering pattern that cannot build a
 # value, says so and carries on - fails the compile. It used to be printed and then ignored: the object
