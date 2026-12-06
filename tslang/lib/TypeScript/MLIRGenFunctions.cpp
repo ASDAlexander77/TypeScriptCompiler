@@ -977,9 +977,30 @@ namespace mlirgen
             // register function to be able to call it if used in recursive call
             // auto funcTypeTemp = getFunctionType(argTypes, builder.getNoneType(), funcProto->isMultiArgs());
             // auto funcOpTemp = mlir_ts::FuncOp::create(location, fullName, funcTypeTemp, {});
-            // registerFunctionOp(funcProto, funcOpTemp);        
+            // registerFunctionOp(funcProto, funcOpTemp);
 
-            if (mlir::succeeded(discoverFunctionReturnTypeAndCapturedVars(functionLikeDeclarationBaseAST, fullName,
+            // A function whose return type is declared and that captures nothing (discoveryTeachesNothing): a dry run
+            // of its body would find no captures and keep the declared type, so it is taken as discovered without one
+            // (cheap dry runs 1a). What follows is what a successful dry run leads to for a declared type.
+            if (!rediscoverReturnType && !funcProto->getDiscovered() && funcType
+                && discoveryTeachesNothing(functionLikeDeclarationBaseAST, funcProto, funcProtoGenContext))
+            {
+                funcProto->setDiscovered(true);
+                if (funcType.getNumResults() > 0)
+                {
+                    funcProto->setReturnType(funcType.getResult(0));
+                }
+                else
+                {
+                    funcProto->setReturnType(getType(functionLikeDeclarationBaseAST->type, funcProtoGenContext));
+                }
+
+                getFunctionsDiscardingReturnValue()[fullName] = funcProto->getDiscardsReturnValue();
+                funcType = funcProto->getReturnType()
+                    ? getFunctionType(argTypes, funcProto->getReturnType(), funcProto->isMultiArgs())
+                    : getFunctionType(argTypes, {}, funcProto->isMultiArgs());
+            }
+            else if (mlir::succeeded(discoverFunctionReturnTypeAndCapturedVars(functionLikeDeclarationBaseAST, fullName,
                                                                           argTypes, funcProto, funcProtoGenContext)))
             {
                 if (!funcProtoGenContext.forceDiscover && !rediscoverReturnType && funcType && funcType.getNumResults() > 0)
@@ -1192,6 +1213,94 @@ namespace mlirgen
         }
 
         return std::make_tuple(funcOp, funcProto, mlir::success(), funcProto->getIsGeneric());
+    }
+
+    bool MLIRGenImpl::discoveryTeachesNothing(FunctionLikeDeclarationBase functionLikeDeclarationBaseAST,
+                                              const FunctionPrototypeDOM::TypePtr &funcProto, const GenContext &genContext)
+    {
+        if (!functionLikeDeclarationBaseAST->type || funcProto->getIsGeneric() || genContext.evaluatingParameterDefault
+            || genContext.forceDiscover || !genContext.typeParamsWithArgs.empty())
+        {
+            return false;
+        }
+
+        // a generator or an async function: its body becomes another function's (next(), the async body)
+        auto flags = functionLikeDeclarationBaseAST->internalFlags;
+        if (functionLikeDeclarationBaseAST->asteriskToken || hasModifier(functionLikeDeclarationBaseAST, SyntaxKind::AsyncKeyword)
+            || (flags & InternalFlags::GeneratorWrapper) == InternalFlags::GeneratorWrapper
+            || (flags & InternalFlags::GeneratorNext) == InternalFlags::GeneratorNext
+            || (flags & InternalFlags::VarsInObjectContext) == InternalFlags::VarsInObjectContext
+            // in a block of the module's code: it reads the block's locals (isNestedInModuleBlock)
+            || (flags & InternalFlags::InModuleBlock) == InternalFlags::InModuleBlock)
+        {
+            return false;
+        }
+
+        // in a function, or a member of a class declared in one: it may read that function's locals (the test
+        // GenericClassInfo::declaredInFunction is made with)
+        if ((genContext.funcOp && genContext.funcOp != genContext.rootStatementsFuncOp) || !lexicalFuncOps.empty())
+        {
+            return false;
+        }
+
+        SyntaxKind kind = functionLikeDeclarationBaseAST;
+        switch (kind)
+        {
+        case SyntaxKind::FunctionDeclaration:
+            if (genContext.thisType)
+            {
+                return false;
+            }
+
+            break;
+        case SyntaxKind::MethodDeclaration:
+        case SyntaxKind::Constructor:
+        case SyntaxKind::GetAccessor:
+        case SyntaxKind::SetAccessor:
+            // a class's member: an object literal's reads the literal's context
+            if (!genContext.thisType || !isa<mlir_ts::ClassType>(genContext.thisType))
+            {
+                return false;
+            }
+
+            break;
+        default:
+            // an arrow or a function expression captures what it reads
+            return false;
+        }
+
+        // What the dry run meets in the body is discovered there first, and what is found depends on that: a function,
+        // a class or an object literal's method in it (its type is taken in the outer function's context: an arrow's
+        // `s32` result widened, a method's declared `void` kept as no result), and `arguments` (what the function is
+        // given is counted). A body with any of them keeps its dry run.
+        auto nested = false;
+        VisitorAST visitor([&](Node node) {
+            SyntaxKind nodeKind = node;
+            switch (nodeKind)
+            {
+            case SyntaxKind::ArrowFunction:
+            case SyntaxKind::FunctionExpression:
+            case SyntaxKind::FunctionDeclaration:
+            case SyntaxKind::MethodDeclaration:
+            case SyntaxKind::Constructor:
+            case SyntaxKind::GetAccessor:
+            case SyntaxKind::SetAccessor:
+            case SyntaxKind::ClassDeclaration:
+            case SyntaxKind::ClassExpression:
+                nested = true;
+                break;
+            case SyntaxKind::Identifier:
+                if (MLIRHelper::getName(node.as<Identifier>()) == "arguments")
+                {
+                    nested = true;
+                }
+                break;
+            default:
+                break;
+            }
+        });
+        visitor.visit(functionLikeDeclarationBaseAST);
+        return !nested;
     }
 
     mlir::LogicalResult MLIRGenImpl::discoverFunctionReturnTypeAndCapturedVars(

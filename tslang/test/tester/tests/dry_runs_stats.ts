@@ -54,6 +54,12 @@ function* gen() {
 }
 
 function main() {
+    // nested in a function: keeps its dry run, and so does the arrow in it, which reads its parameter
+    function nested(n: number): number {
+        const plus = (x: number) => x + n;
+        return plus(2);
+    }
+    print("captured", nested(3));
     print(f1(1), f2(4), f3("a"), f4(1, 2));
     f5();
     const b = new Box();

@@ -22,7 +22,7 @@ execute_process(COMMAND "${TSLANG}" --emit=jit --jit-cache=false --no-default-li
     RESULT_VARIABLE status)
 
 set(output "${out}${err}")
-if(NOT status EQUAL 0 OR NOT output MATCHES "done[.]" OR output MATCHES "error:")
+if(NOT status EQUAL 0 OR NOT output MATCHES "captured 5" OR NOT output MATCHES "done[.]" OR output MATCHES "error:")
     message(FATAL_ERROR "dry_runs_stats.ts: exit ${status}\n${output}")
 endif()
 

@@ -3372,10 +3372,10 @@ if (WIN32)
              COMMAND ${CMAKE_COMMAND}
                      "-DTSLANG=$<TARGET_FILE:tslang>"
                      "-DSOURCE_DIR=${PROJECT_SOURCE_DIR}/test/tester/tests"
-                     "-DEXPECT_RETURN_DRY_RUNS_MAX=33"
-                     "-DEXPECT_DISCOVERY_BODIES_MAX=32"
-                     "-DEXPECT_LOOP_WRITE_WALKS_MAX=42"
-                     "-DEXPECT_LOC_COMPUTED_MAX=1875"
+                     "-DEXPECT_RETURN_DRY_RUNS_MAX=27"
+                     "-DEXPECT_DISCOVERY_BODIES_MAX=39"
+                     "-DEXPECT_LOOP_WRITE_WALKS_MAX=35"
+                     "-DEXPECT_LOC_COMPUTED_MAX=2076"
                      "-DEXPECT_LOC_CACHE_HITS_MIN=0"
                      -P "${CMAKE_CURRENT_SOURCE_DIR}/mlirgen-stats.cmake")
     # ...and a constructor of a class with an imported base keeps a parameter (TSLANG 248); an inherited readonly

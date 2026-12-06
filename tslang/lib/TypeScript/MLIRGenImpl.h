@@ -5343,6 +5343,11 @@ class MLIRGenImpl
         //symbolTable.insert(THIS_ALIAS, {mlir::Value(), {}});
     }
 
+    // Can a dry run of this function's body teach nothing: its return type is declared, and it is a function of
+    // the top level or a member of a class declared there, so it captures nothing (cheap dry runs 1a)?
+    bool discoveryTeachesNothing(FunctionLikeDeclarationBase functionLikeDeclarationBaseAST,
+                                 const FunctionPrototypeDOM::TypePtr &funcProto, const GenContext &genContext);
+
     mlir::LogicalResult discoverFunctionReturnTypeAndCapturedVars(
         FunctionLikeDeclarationBase functionLikeDeclarationBaseAST, StringRef name, SmallVector<mlir::Type> &argTypes,
         const FunctionPrototypeDOM::TypePtr &funcProto, const GenContext &genContext);
