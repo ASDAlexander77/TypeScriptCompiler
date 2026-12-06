@@ -3372,10 +3372,10 @@ if (WIN32)
              COMMAND ${CMAKE_COMMAND}
                      "-DTSLANG=$<TARGET_FILE:tslang>"
                      "-DSOURCE_DIR=${PROJECT_SOURCE_DIR}/test/tester/tests"
-                     "-DEXPECT_RETURN_DRY_RUNS_MAX=27"
-                     "-DEXPECT_DISCOVERY_BODIES_MAX=17"
-                     "-DEXPECT_LOOP_WRITE_WALKS_MAX=28"
-                     "-DEXPECT_LOC_COMPUTED_MAX=1989"
+                     "-DEXPECT_RETURN_DRY_RUNS_MAX=29"
+                     "-DEXPECT_DISCOVERY_BODIES_MAX=18"
+                     "-DEXPECT_LOOP_WRITE_WALKS_MAX=22"
+                     "-DEXPECT_LOC_COMPUTED_MAX=2253"
                      "-DEXPECT_LOC_CACHE_HITS_MIN=0"
                      -P "${CMAKE_CURRENT_SOURCE_DIR}/mlirgen-stats.cmake")
     # ...and the errors in such bodies are reported as they were: the same one, at the same place
@@ -6400,6 +6400,10 @@ foreach(literal_field_mismatch_name assign declare argument return)
 endforeach()
 tslang_add_test(NAME test-jit-literal-field-match COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/literal-field-mismatch/positive.ts")
 tslang_add_test(NAME test-compile-literal-field-match COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/literal-field-mismatch/positive.ts")
+# A loop in a loop writing a narrowed variable, in a generic function's two instances: the names a loop writes are
+# found once per loop node (cheap dry runs 1b), and each instance still widens the variable at the loop's head
+tslang_add_test(NAME test-jit-dry-runs-nested-loop-generic COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/dry_runs_nested_loop_generic.ts")
+tslang_add_test(NAME test-compile-dry-runs-nested-loop-generic COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/dry_runs_nested_loop_generic.ts")
 
 # An error reported by a pass that still returns success - a lowering pattern that cannot build a
 # value, says so and carries on - fails the compile. It used to be printed and then ignored: the object

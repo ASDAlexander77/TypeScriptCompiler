@@ -70,5 +70,15 @@ function main() {
         total += v;
     }
     print(total);
+    // a loop in a loop: the inner loop's parts are scanned for its own head and again for the outer loop's
+    let rows: number = 0;
+    let r: number = 0;
+    while (r < 3) {
+        for (let c = 0; c < 2; c++) {
+            rows += c;
+        }
+        r++;
+    }
+    print(rows);
     print("done.");
 }

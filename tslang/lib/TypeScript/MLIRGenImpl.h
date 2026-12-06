@@ -151,6 +151,9 @@ enum class Stages
 typedef std::tuple<mlir::Type, mlir::Value, TypeProvided> TypeValueInitType;
 typedef std::function<TypeValueInitType(mlir::Location, const GenContext &)> TypeValueInitFuncType;
 
+// the names a loop part writes (MLIRGenStatements.cpp, unnarrowWrittenInLoop)
+struct LoopWritesOfNode;
+
 /// Implementation of a simple MLIR emission from the TypeScript AST.
 ///
 /// This will emit operations that are specific to the TypeScript language, preserving
@@ -297,6 +300,23 @@ class MLIRGenImpl
         uint64_t locCacheHits = 0;
     };
     MLIRGenStats stats;
+
+    // The names each loop part writes (collectLoopWrites), by the part's node: found once, though the part is generated
+    // in the dry runs, the discovery pass and the real pass, and an inner loop's parts are scanned again for each loop
+    // around it. What a part writes is its AST alone, not types, so a generic's instances share it. The node is held,
+    // so its address is never another node's (cheap dry runs 1b).
+    llvm::DenseMap<const void *, std::pair<Node, std::shared_ptr<LoopWritesOfNode>>> loopWritesCache;
+
+    // ...and, the same way, the other walks of a function's AST each pass repeats: whether a declaration holds what a dry
+    // run of it would discover first (discoveryTeachesNothing), and the names a body assigns (assignedNamesOf)
+    llvm::DenseMap<const void *, std::pair<Node, bool>> holdsNestedCache;
+    struct AssignedNames
+    {
+        llvm::StringSet<> names;
+        llvm::StringSet<> lengthNames;
+    };
+    llvm::DenseMap<const void *, std::pair<Node, std::shared_ptr<AssignedNames>>> assignedNamesCache;
+    void assignedNamesOf(Node body, llvm::StringSet<> &names, llvm::StringSet<> *lengthNames);
 
     mlir::LogicalResult mlirGenCodeGenInit(SourceFile module);
 

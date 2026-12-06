@@ -1273,6 +1273,13 @@ namespace mlirgen
         // a class or an object literal's method in it (its type is taken in the outer function's context: an arrow's
         // `s32` result widened, a method's declared `void` kept as no result), and `arguments` (what the function is
         // given is counted). A body with any of them keeps its dry run.
+        // (found once per declaration: each pass asks again)
+        auto &cached = holdsNestedCache[static_cast<const void *>(functionLikeDeclarationBaseAST.operator->())];
+        if (cached.first)
+        {
+            return !cached.second;
+        }
+
         auto nested = false;
         VisitorAST visitor([&](Node node) {
             SyntaxKind nodeKind = node;
@@ -1300,6 +1307,7 @@ namespace mlirgen
             }
         });
         visitor.visit(functionLikeDeclarationBaseAST);
+        cached = {functionLikeDeclarationBaseAST, nested};
         return !nested;
     }
 
@@ -2911,6 +2919,36 @@ namespace mlirgen
         visitor.visit(body);
     }
 
+    // collectAssignedNames once per body: each pass, and each of a generic's instances, asks again (cheap dry runs 1b)
+    void MLIRGenImpl::assignedNamesOf(Node body, llvm::StringSet<> &names, llvm::StringSet<> *lengthNames)
+    {
+        if (!body)
+        {
+            return;
+        }
+
+        auto &cached = assignedNamesCache[static_cast<const void *>(body.operator->())];
+        if (!cached.second)
+        {
+            cached.first = body;
+            cached.second = std::make_shared<AssignedNames>();
+            collectAssignedNames(body, cached.second->names, &cached.second->lengthNames);
+        }
+
+        for (auto &name : cached.second->names)
+        {
+            names.insert(name.getKey());
+        }
+
+        if (lengthNames)
+        {
+            for (auto &name : cached.second->lengthNames)
+            {
+                lengthNames->insert(name.getKey());
+            }
+        }
+    }
+
     // Every name a function nested in this body mentions: what a closure there may capture. A name too many only
     // keeps a parameter as it was.
     static void collectNestedFunctionNames(ts::Node body, llvm::StringSet<> &names)
@@ -2981,7 +3019,7 @@ namespace mlirgen
 
             if (!scanned)
             {
-                collectAssignedNames(functionLikeDeclarationBaseAST->body, assignedNames, own ? &lengthNames : nullptr);
+                assignedNamesOf(functionLikeDeclarationBaseAST->body, assignedNames, own ? &lengthNames : nullptr);
                 if (own)
                 {
                     collectNestedFunctionNames(functionLikeDeclarationBaseAST->body, nestedNames);
@@ -3277,13 +3315,13 @@ namespace mlirgen
         {
             llvm::StringSet<> assignedNames;
             llvm::StringSet<> lengthNames;
-            collectAssignedNames(functionLikeDeclarationBaseAST->body, assignedNames, &lengthNames);
+            assignedNamesOf(functionLikeDeclarationBaseAST->body, assignedNames, &lengthNames);
             // ...nor a default value of a parameter
             for (auto parameter : functionLikeDeclarationBaseAST->parameters)
             {
                 if (parameter->initializer)
                 {
-                    collectAssignedNames(parameter->initializer, assignedNames, &lengthNames);
+                    assignedNamesOf(parameter->initializer, assignedNames, &lengthNames);
                 }
             }
             for (const auto &param : funcProto->getParams())
