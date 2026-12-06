@@ -3375,8 +3375,8 @@ if (WIN32)
                      "-DEXPECT_RETURN_DRY_RUNS_MAX=29"
                      "-DEXPECT_DISCOVERY_BODIES_MAX=18"
                      "-DEXPECT_LOOP_WRITE_WALKS_MAX=22"
-                     "-DEXPECT_LOC_COMPUTED_MAX=2253"
-                     "-DEXPECT_LOC_CACHE_HITS_MIN=0"
+                     "-DEXPECT_LOC_COMPUTED_MAX=183"
+                     "-DEXPECT_LOC_CACHE_HITS_MIN=2070"
                      -P "${CMAKE_CURRENT_SOURCE_DIR}/mlirgen-stats.cmake")
     # ...and the errors in such bodies are reported as they were: the same one, at the same place
     add_test(NAME test-dry-runs-error-order
@@ -3384,6 +3384,12 @@ if (WIN32)
                      "-DTSLANG=$<TARGET_FILE:tslang>"
                      "-DSOURCE_DIR=${PROJECT_SOURCE_DIR}/test/tester/dry-runs"
                      -P "${CMAKE_CURRENT_SOURCE_DIR}/dry-runs-error-order.cmake")
+    # ...and locations kept by file, text and position: an error is where it is, beside the compiler's own helper code
+    add_test(NAME test-dry-runs-helper-locations
+             COMMAND ${CMAKE_COMMAND}
+                     "-DTSLANG=$<TARGET_FILE:tslang>"
+                     "-DSOURCE_DIR=${PROJECT_SOURCE_DIR}/test/tester/dry-runs"
+                     -P "${CMAKE_CURRENT_SOURCE_DIR}/dry-runs-helper-locations.cmake")
     # ...and a constructor of a class with an imported base keeps a parameter (TSLANG 248); an inherited readonly
     # field lent to a call of another module stays the object's (TSLANG 249)
     add_test(NAME test-own-facts-248

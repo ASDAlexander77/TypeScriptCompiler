@@ -24096,19 +24096,49 @@ class MLIRGenImpl
     // where the node is in the source, without the debug scope and the overwriteLoc loc() adds
     mlir::Location locWithoutScope(TextRange loc)
     {
-        stats.locComputed++;
         auto pos = loc->pos.textPos > 0 ? loc->pos.textPos : loc->pos.pos;
         // a node of the compiler's own TypeScript: where it is in that text (parsePartialStatements)
         if (auto helper = helperNodeSources.find(static_cast<const void *>(loc.operator->()));
             helper != helperNodeSources.end())
         {
-            return loc2Fuse(helper->second.second, HELPER_SOURCE_FILE_NAME, pos, loc->_end - pos);
+            return cachedLocation(helper->second.second, HELPER_SOURCE_FILE_NAME, pos, loc->_end - pos);
         }
 
         //return loc1(sourceFile, fileName.str(), pos, loc->_end - pos);
         //return loc2(sourceFile, fileName.str(), pos, loc->_end - pos);
-        return loc2Fuse(sourceFile, mainSourceFileName.str(), pos, loc->_end - pos);
+        return cachedLocation(sourceFile, mainSourceFileName, pos, loc->_end - pos);
     }
+
+    // loc2Fuse once per text and position: a node is located again by each pass that generates it, and the line of a
+    // position is looked up and the location uniqued each time (cheap dry runs 1c). Exact: the same text, file name
+    // and position make the same location. The text is held, so its address is never another text's.
+    mlir::Location cachedLocation(ts::SourceFile text, llvm::StringRef fileName, int start, int length)
+    {
+        auto &entry = locationCache[{static_cast<const void *>(text.operator->()), start}];
+        if (entry.location && entry.fileName == fileName)
+        {
+            stats.locCacheHits++;
+            return *entry.location;
+        }
+
+        stats.locComputed++;
+        if (!entry.text)
+        {
+            entry.text = text;
+        }
+
+        entry.fileName = fileName.str();
+        entry.location = loc2Fuse(text, fileName.str(), start, length);
+        return *entry.location;
+    }
+
+    struct CachedLocation
+    {
+        ts::SourceFile text;
+        std::string fileName;
+        std::optional<mlir::Location> location;
+    };
+    llvm::DenseMap<std::pair<const void *, int>, CachedLocation> locationCache;
 
     mlir::Location loc1(ts::SourceFile sourceFile, std::string fileName, int start, int length)
     {
