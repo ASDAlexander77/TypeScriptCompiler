@@ -1310,6 +1310,177 @@ workaround reverted in place and built with `-mm=own --own-fallback=error`:
 
 Tests `00tslang_issue_235_own_gaps.ts`, `00tslang_issue_235_own_deferred.ts` (every model), the own errors above.
 
+248. `-mm=own` (pre-alpha147): the constructor of a class whose base class is imported from another module
+can't keep a parameter: "'o' is a parameter, kept here, but -mm=own cannot make the callers of
+'Derived.constructor' give it up", with the note "'Derived.constructor' could return a borrow or keep a
+parameter, but it can be called from another module". The class is not exported and every `new` of it is
+in the module; the same class without the imported base (no base, or a base of the same module) compiles.
+gc prints `3`. Run with `tslang -mm=own --own-fallback=error --emit=jit a5.ts` (the same from `--emit=obj`
+with `--own-facts=ride_base.ts.obj`):
+
+```ts
+// ride_base.ts
+export class World {
+    n = 2.0;
+    private xs: number[] = [];
+    sOfZ(z: number): number {
+        if (this.xs.length < 4) {
+            this.xs.push(z);
+        }
+        return z * 0.5;
+    }
+}
+
+export class RideBase {
+    readonly world: Shared<World> = new Shared(new World());
+    trainZ = 2.0;
+    front(): number {
+        return this.world.value.sOfZ(this.trainZ);
+    }
+}
+```
+
+```ts
+// a5.ts
+import { RideBase } from "./ride_base";
+
+class Opts {
+    v = 1.0;
+}
+
+@final
+class Derived extends RideBase {
+    private o: Opts;
+    constructor(o: Opts) {
+        super();
+        this.o = o;
+    }
+    get(): number {
+        return this.o.v + this.world.value.n;
+    }
+}
+
+function main() {
+    const d = new Derived(new Opts());
+    print(d.get());
+}
+```
+
+Suspect code: `OwnershipSignaturePass::callableFromOutside` (lib/TypeScript/OwnershipSignatureClosedWorld.cpp,
+the loop after "An override of a method of a nameable class, or of one another module defines"): a member of a
+class with a base another module defines is taken as callable from outside, so that an override filling a slot
+of the base's vtable is. It is applied to every member, the constructor too, which fills no vtable slot and is
+reached only by the module's own `new` (and `super(...)` of a subclass in the module). Workaround in
+native_ts_graphics (examples/golden_line/golden_line.ts, GroundAndSkyPass extends golden_line_ride.ts's RideCore):
+the pass copies the two options it reads (`test`, `noShadows`) instead of keeping `args`, and RideCore takes
+its options through a method (`setRide(options)`, which stores `options.copy()`) instead of its constructor.
+
+Fixed: `callableFromOutside` no longer takes a constructor as filling a slot of an imported base's vtable. Only
+the module's own `new`, and `super(...)` of a subclass no other module can name, call it. Test `test-own-facts-248`
+(own_facts248_main.ts, compiled with --own-facts and linked).
+
+249. `-mm=own` (pre-alpha147), separate compilation only: a borrow of an inherited field holding a `Shared<T>`
+(`this.world`, a field of an imported base class) passed to the constructor of a class of another module that
+gives it to a third module's class and calls a method of that is refused: "a value that borrows
+'this.RideBase.world' is used here after it may be released or overwritten", with the notes "called from" and
+"it may be released or overwritten here" both at the `new` itself. The same program through the JIT
+(`tslang -mm=own --own-fallback=error --emit=jit b1.ts`) compiles and prints `3`, as gc does. Run as the
+native_ts_graphics build compiles a module, each with the facts of the modules it imports:
+
+```
+set O=-mm=own --own-fallback=error --default-lib-path=I:/tslang --emit=obj
+tslang %O% -o=ride_base.ts.obj ride_base.ts
+tslang %O% --own-facts=ride_base.ts.obj -o=b_core.ts.obj b_core.ts
+tslang %O% --own-facts=ride_base.ts.obj --own-facts=b_core.ts.obj -o=b_train.ts.obj b_train.ts
+tslang %O% --own-facts=ride_base.ts.obj --own-facts=b_core.ts.obj --own-facts=b_train.ts.obj -o=b1.obj b1.ts
+```
+
+`ride_base.ts` is 248's. The other three files:
+
+```ts
+// b_core.ts
+import { World } from "./ride_base";
+
+export class TrainCore {
+    private world: Shared<World>;
+    private parts: number[] = [];
+    constructor(world: Shared<World>) {
+        this.world = world;
+    }
+    build() {
+        this.parts = [];
+        this.parts.push(this.world.value.sOfZ(3.0));
+    }
+    total(): number {
+        return this.parts.length > 0 ? this.parts[0] : 0.0;
+    }
+}
+```
+
+```ts
+// b_train.ts
+import { World } from "./ride_base";
+import { TrainCore } from "./b_core";
+
+export class Train {
+    private core: TrainCore;
+    constructor(world: Shared<World>) {
+        this.core = new TrainCore(world);
+        this.core.build();
+    }
+    total(): number {
+        return this.core.total();
+    }
+}
+```
+
+```ts
+// b1.ts
+import { RideBase } from "./ride_base";
+import { Train } from "./b_train";
+
+@final
+class App extends RideBase {
+    private a: Train;
+    private b: Train;
+    constructor() {
+        super();
+        this.a = new Train(this.world);
+        this.b = new Train(this.world);
+    }
+    total(): number {
+        return this.a.total() + this.b.total();
+    }
+}
+
+function main() {
+    print(new App().total());
+}
+```
+
+The error is at the first `new Train(this.world)`. Smaller shapes compile separately: `Train` keeping the world
+itself and calling `this.world.value.grow()` in its constructor (no `TrainCore`), and `App` with the field of its
+own instead of the imported base, so the facts of `Train.constructor` (through `TrainCore.build`) and the
+inherited `readonly` field seem to be what matters; the JIT, which compiles all three modules together, accepts
+it. In native_ts_graphics the same happens to `new NriTrain(this.world)` in golden_line_nri.ts (NriTrain's
+constructor builds a `TrainCore` and calls its `build()`); the other six modules given `this.world` there
+compile. Workaround (examples/golden_line_nri/golden_line_nri.ts, GoldenLine's constructor): `const world:
+Shared<World> = this.world;`, a counted reference of its own, given to every module instead.
+
+Fixed: the cause was the inherited `readonly`, not `Train`'s facts. `RideBase` is imported, so another module may
+extend it and redeclare `world` writable. MLIRGen therefore marked the field "seen outside", and the signature pass
+counts such a field as stable only in a program (the JIT's), never in an object. Any call that may drop then ended
+the borrow. A redeclared field is written only in that subclass's own objects, though, and `App` is a class no other
+module can name or extend. MLIRGen now also lists, for each such class here, the readonly fields of its outside-seen
+bases that no class from it down redeclares writable (`ts.own_closed_readonly_fields`). `isStableField` takes a field
+read through the base part of an object of that class as stable. With `export class App` it is still refused.
+Test `test-own-facts-248` (own_facts249_main.ts, its modules compiled with --own-facts and linked).
+
+Not a gap, for the record: in the same port, a borrowed field used after a call to an inherited public method
+(`RideCore.trainFront`) was refused because the derived class was not `@final`; the note says so ("that method
+may be overridden in another module ... '@final' on the method, or on its class, say"), and `@final` on the
+derived class makes it compile.
+
 ## TypeScript compiler tests sweep (2026-11-17)
 
 Items 86-125 were found on 2026-11-17 by compiling TypeScript's own compiler tests

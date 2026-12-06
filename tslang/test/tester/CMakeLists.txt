@@ -3367,6 +3367,16 @@ if (WIN32)
                      "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build;${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
                      -P "${CMAKE_CURRENT_SOURCE_DIR}/own-facts-246-virtual.cmake")
     set_tests_properties(test-own-facts-246-virtual PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
+    # ...and a constructor of a class with an imported base keeps a parameter (TSLANG 248); an inherited readonly
+    # field lent to a call of another module stays the object's (TSLANG 249)
+    add_test(NAME test-own-facts-248
+             COMMAND ${CMAKE_COMMAND}
+                     "-DTSLANG=$<TARGET_FILE:tslang>"
+                     "-DSOURCE_DIR=${PROJECT_SOURCE_DIR}/test/tester/tests"
+                     "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/own-facts-248"
+                     "-DLLVM_LIB=${LLVM_LIBRARY_DIR}"
+                     "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
+                     -P "${CMAKE_CURRENT_SOURCE_DIR}/own-facts-248.cmake")
     # ...and a library's keeper: the importer makes what it gives `@immortalizes` immortal
     add_test(NAME test-own-keepers-objects
              COMMAND ${CMAKE_COMMAND}

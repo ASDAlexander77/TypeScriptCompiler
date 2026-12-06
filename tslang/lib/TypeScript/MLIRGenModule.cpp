@@ -1561,6 +1561,70 @@ namespace mlirgen
         {
             theModule->setAttr(OWN_READONLY_FIELDS_ATTR_NAME, builder.getArrayAttr(entries));
         }
+
+        // A subclass in another module that redeclares a field writable writes it in its own objects only. An
+        // object of a class here that no code outside can name or extend is not one of those: a field readonly
+        // where declared nearest to its class, and redeclared writable by no subclass of it here, is stable in
+        // it, whoever may extend the base class it is declared in (TSLANG 249: `this.world` of a class here
+        // extending an imported `RideBase`).
+        llvm::SmallVector<mlir::Attribute> closedEntries;
+        for (auto &classInfo : moduleClasses)
+        {
+            if (classInfo->isCppVTable || !classInfo->classType || classInfo->isValue || seenOutside(classInfo))
+            {
+                continue;
+            }
+
+            auto closedStorage = dyn_cast<mlir_ts::ClassStorageType>(classInfo->classType.getStorageType());
+            if (!closedStorage)
+            {
+                continue;
+            }
+
+            auto depth = 0;
+            for (auto base = classInfo->baseClasses.empty() ? ClassInfo::TypePtr() : classInfo->baseClasses.front(); base && depth < 64;
+                 base = base->baseClasses.empty() ? ClassInfo::TypePtr() : base->baseClasses.front(), ++depth)
+            {
+                // a base no code outside extends either: its own entry says so already
+                if (!seenOutside(base) || base->isCppVTable || !base->classType || base->isValue)
+                {
+                    continue;
+                }
+
+                auto baseStorage = dyn_cast<mlir_ts::ClassStorageType>(base->classType.getStorageType());
+                if (!baseStorage)
+                {
+                    continue;
+                }
+
+                for (auto [position, field] : llvm::enumerate(baseStorage.getFields()))
+                {
+                    auto name = dyn_cast_or_null<mlir::StringAttr>(field.id);
+                    if (!name)
+                    {
+                        continue;
+                    }
+
+                    auto isReadonly = classInfo->declaredFieldReadonly(name.getValue());
+                    if (!isReadonly || !*isReadonly || redeclaredWritable(classInfo.get(), name.getValue()))
+                    {
+                        continue;
+                    }
+
+                    auto entry = builder.getArrayAttr({mlir::TypeAttr::get(closedStorage), mlir::TypeAttr::get(baseStorage),
+                                                       builder.getI32IntegerAttr(position)});
+                    if (!llvm::is_contained(closedEntries, entry))
+                    {
+                        closedEntries.push_back(entry);
+                    }
+                }
+            }
+        }
+
+        if (!closedEntries.empty())
+        {
+            theModule->setAttr(OWN_CLOSED_READONLY_FIELDS_ATTR_NAME, builder.getArrayAttr(closedEntries));
+        }
     }
 
     void MLIRGenImpl::devirtualizeClosedMethods()
