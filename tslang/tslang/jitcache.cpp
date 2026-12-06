@@ -336,7 +336,7 @@ class JitUnitBuilder
     int build(llvm::StringRef mainFile)
     {
         mainPath = canonicalPath(mainFile);
-        unsigned jobs = jitJobs ? jitJobs.getValue() : std::min(llvm::hardware_concurrency().compute_thread_count(), 12u);
+        unsigned jobs = jitJobs ? jitJobs.getValue() : llvm::hardware_concurrency().compute_thread_count();
         if (jobs < 1)
         {
             jobs = 1;
