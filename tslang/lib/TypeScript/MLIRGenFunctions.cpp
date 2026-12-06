@@ -1203,6 +1203,8 @@ namespace mlirgen
             return mlir::failure();
         }
 
+        stats.returnTypeDryRuns++;
+
         LLVM_DEBUG(llvm::dbgs() << "\n\tdiscovering 'return type' & 'captured variables' for : " << name << "\n";);
 
         mlir::OpBuilder::InsertionGuard guard(builder);
@@ -2362,6 +2364,11 @@ namespace mlirgen
             registerNamespace(funcProto->getNameWithoutNamespace(), true);
 
             SymbolTableScopeT varScope(symbolTable);
+            if (funcGenContext.dummyRun)
+            {
+                stats.discoveryBodies++;
+            }
+
             resultFromBody = mlirGenFunctionBody(
                 functionLikeDeclarationBaseAST, funcProto->getNameWithoutNamespace(), funcOp, funcProto, funcGenContext);
         }

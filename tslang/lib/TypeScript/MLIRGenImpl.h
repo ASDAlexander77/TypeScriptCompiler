@@ -272,7 +272,32 @@ class MLIRGenImpl
 
     mlir::ModuleOp mlirGenSourceFile(SourceFile module, std::vector<SourceFile> includeFiles);
 
+    // TSLANG_MLIRGEN_STATS=1: what generating the source cost in the work a dry run repeats, one line to stderr
+    // (test-mlirgen-stats; docs/superpowers/specs/2026-12-06-cheap-dry-runs-design.md)
+    void printStatsIfAsked()
+    {
+        auto asked = getenv("TSLANG_MLIRGEN_STATS");
+        if (!asked || !*asked || *asked == '0')
+        {
+            return;
+        }
+
+        llvm::errs() << "mlirgen-stats: returnTypeDryRuns=" << stats.returnTypeDryRuns
+                     << " discoveryBodies=" << stats.discoveryBodies << " loopWriteWalks=" << stats.loopWriteWalks
+                     << " locComputed=" << stats.locComputed << " locCacheHits=" << stats.locCacheHits << "\n";
+    }
+
   private:
+    struct MLIRGenStats
+    {
+        uint64_t returnTypeDryRuns = 0;
+        uint64_t discoveryBodies = 0;
+        uint64_t loopWriteWalks = 0;
+        uint64_t locComputed = 0;
+        uint64_t locCacheHits = 0;
+    };
+    MLIRGenStats stats;
+
     mlir::LogicalResult mlirGenCodeGenInit(SourceFile module);
 
 
@@ -24046,6 +24071,7 @@ class MLIRGenImpl
     // where the node is in the source, without the debug scope and the overwriteLoc loc() adds
     mlir::Location locWithoutScope(TextRange loc)
     {
+        stats.locComputed++;
         auto pos = loc->pos.textPos > 0 ? loc->pos.textPos : loc->pos.pos;
         // a node of the compiler's own TypeScript: where it is in that text (parsePartialStatements)
         if (auto helper = helperNodeSources.find(static_cast<const void *>(loc.operator->()));

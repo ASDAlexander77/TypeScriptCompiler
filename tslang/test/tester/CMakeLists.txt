@@ -3367,6 +3367,17 @@ if (WIN32)
                      "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build;${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
                      -P "${CMAKE_CURRENT_SOURCE_DIR}/own-facts-246-virtual.cmake")
     set_tests_properties(test-own-facts-246-virtual PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
+    # MLIR generation counters: the work dry runs repeat stays within these bounds (cheap dry runs design)
+    add_test(NAME test-mlirgen-stats
+             COMMAND ${CMAKE_COMMAND}
+                     "-DTSLANG=$<TARGET_FILE:tslang>"
+                     "-DSOURCE_DIR=${PROJECT_SOURCE_DIR}/test/tester/tests"
+                     "-DEXPECT_RETURN_DRY_RUNS_MAX=33"
+                     "-DEXPECT_DISCOVERY_BODIES_MAX=32"
+                     "-DEXPECT_LOOP_WRITE_WALKS_MAX=42"
+                     "-DEXPECT_LOC_COMPUTED_MAX=1875"
+                     "-DEXPECT_LOC_CACHE_HITS_MIN=0"
+                     -P "${CMAKE_CURRENT_SOURCE_DIR}/mlirgen-stats.cmake")
     # ...and a constructor of a class with an imported base keeps a parameter (TSLANG 248); an inherited readonly
     # field lent to a call of another module stays the object's (TSLANG 249)
     add_test(NAME test-own-facts-248

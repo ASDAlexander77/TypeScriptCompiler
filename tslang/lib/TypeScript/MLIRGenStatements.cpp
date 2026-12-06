@@ -2134,6 +2134,7 @@ namespace mlirgen
         llvm::StringMap<llvm::SmallVector<LoopWrite>> writes;
         for (auto part : loopParts)
         {
+            stats.loopWriteWalks++;
             collectLoopWrites(part, writes);
         }
 

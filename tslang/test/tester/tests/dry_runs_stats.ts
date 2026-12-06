@@ -1,0 +1,68 @@
+// MLIR generation counters (TSLANG_MLIRGEN_STATS=1, test-mlirgen-stats): what a function whose return type is
+// declared costs before its real generation - a return-type dry run, its body in the discovery pass - and what
+// the loop scans and locations cost. The program's output stays the same whatever the counts.
+
+function f1(a: number): number {
+    return a + 1;
+}
+
+function f2(a: number): number {
+    let s = 0;
+    for (let i = 0; i < a; i++) {
+        s += i;
+    }
+    return s;
+}
+
+function f3(s: string): string {
+    return s + "!";
+}
+
+function f4(a: number, b: number): boolean {
+    return a < b;
+}
+
+function f5(): void {
+    print("f5");
+}
+
+class Box {
+    v: number = 2;
+    twice(): number {
+        return this.v * 2;
+    }
+    plus(n: number): number {
+        return this.v + n;
+    }
+}
+
+// no declared return type: its body is the only way to learn it
+function inferred(a: number) {
+    return a * 3;
+}
+
+// an arrow inside reads the function's parameter: the arrow's captures are found by its own dry run
+function withArrow(k: number): number {
+    const add = (x: number) => x + k;
+    return add(1);
+}
+
+// (compiled with --no-default-lib, so the counts are this file's alone: no `Generator<T>` to declare it with)
+function* gen() {
+    yield 1;
+    yield 2;
+}
+
+function main() {
+    print(f1(1), f2(4), f3("a"), f4(1, 2));
+    f5();
+    const b = new Box();
+    print(b.twice(), b.plus(1));
+    print(inferred(2), withArrow(4));
+    let total: number = 0;
+    for (const v of gen()) {
+        total += v;
+    }
+    print(total);
+    print("done.");
+}
