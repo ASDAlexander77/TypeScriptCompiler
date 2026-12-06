@@ -7,6 +7,8 @@
 # 3. A body of the imported module changes: the program runs the new code, and only the module is
 #    compiled again - the program was compiled against what the module declares, which is the same.
 # 4. What the module declares changes (a parameter): both are compiled again.
+# 5. The program changes: only it is compiled again, the module declared from what its object
+#    exports (<object>.decls) instead of generated from its source.
 #
 # The sources are copied into the working directory, so the cache and the edit stay out of the
 # source tree. -mm=none and --no-default-lib keep the run to the compiler alone.
@@ -103,5 +105,26 @@ foreach(object ${fourth})
         message(FATAL_ERROR "${object} was not compiled again after what greeting_module.ts declares changed")
     endif()
 endforeach()
+
+execute_process(COMMAND "${CMAKE_COMMAND}" -E sleep 1.1)
+
+file(WRITE "${WORK_DIR}/greeting.ts" "import './greeting_module'\n\nprint(greeting(2) + \"!\");\n")
+
+run("three!")
+cached_objects(fifth)
+object_of(program_fourth "${fourth}" "greeting.ts")
+object_of(program_fifth "${fifth}" "greeting.ts")
+object_of(module_fourth "${fourth}" "greeting_module.ts")
+object_of(module_fifth "${fifth}" "greeting_module.ts")
+if(program_fifth STREQUAL program_fourth)
+    message(FATAL_ERROR "greeting.ts was not compiled again after it changed:\n${fourth}\n${fifth}")
+endif()
+if(NOT module_fifth STREQUAL module_fourth)
+    message(FATAL_ERROR "greeting_module.ts was compiled again though only greeting.ts changed:\n${fourth}\n${fifth}")
+endif()
+file(GLOB declarations "${WORK_DIR}/__jit/greeting_module.ts.*.decls")
+if(NOT declarations)
+    message(FATAL_ERROR "no declarations of greeting_module.ts in __jit")
+endif()
 
 message(STATUS "the JIT cache is used while the sources are the same, compiles a changed module again, and the files importing it when what it declares changes")

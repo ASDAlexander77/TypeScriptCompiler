@@ -2376,11 +2376,10 @@ foreach(forward_mm gc rc own)
     tslang_add_test(NAME test-compile-shared-export-import-forward-iface-${forward_mm} COMMAND test-runner -shared -mm=${forward_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/import_forward_iface.ts" "${PROJECT_SOURCE_DIR}/test/tester/tests/export_forward_iface.ts")
     tslang_add_test(NAME test-jit-shared-export-import-forward-iface-${forward_mm} COMMAND test-runner -jit -shared -mm=${forward_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/import_forward_iface.ts" "${PROJECT_SOURCE_DIR}/test/tester/tests/export_forward_iface.ts")
 endforeach()
-# ...while a type they name and never declare is still an error
-add_test(NAME test-compile-shared-import-unresolved-iface
-         COMMAND test-runner -shared "${PROJECT_SOURCE_DIR}/test/tester/tests/import_unresolved_iface.ts" "${PROJECT_SOURCE_DIR}/test/tester/tests/export_unresolved_iface.ts")
-set_tests_properties(test-compile-shared-import-unresolved-iface PROPERTIES PASS_REGULAR_EXPRESSION "error: can't find type by name: Hidden"
-                                                                            FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed")
+# ...and an interface the library does not export, named by a field of one it does, is declared with it
+# (it was named and never declared: "can't find type by name: Hidden")
+tslang_add_test(NAME test-compile-shared-import-unexported-iface COMMAND test-runner -shared "${PROJECT_SOURCE_DIR}/test/tester/tests/import_unresolved_iface.ts" "${PROJECT_SOURCE_DIR}/test/tester/tests/export_unresolved_iface.ts")
+tslang_add_test(NAME test-jit-shared-import-unexported-iface COMMAND test-runner -jit -shared "${PROJECT_SOURCE_DIR}/test/tester/tests/import_unresolved_iface.ts" "${PROJECT_SOURCE_DIR}/test/tester/tests/export_unresolved_iface.ts")
 # Classes as values under every memory model (00class_values runs under gc above)
 foreach(class_value_mm rc none own)
     tslang_add_test(NAME test-jit-00-class-values-${class_value_mm} COMMAND test-runner -jit -mm=${class_value_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00class_values.ts")

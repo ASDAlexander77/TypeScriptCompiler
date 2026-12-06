@@ -471,6 +471,8 @@ class MLIRGenImpl
     mlir::LogicalResult mlirGenInclude(mlir::Location location, StringRef filePath, const GenContext &genContext);
 
     mlir::LogicalResult mlirGenImportSharedLib(mlir::Location location, StringRef filePath, bool dynamic, const GenContext &genContext);
+    std::optional<mlir::LogicalResult> mlirGenIncludeDeclarations(mlir::Location location, StringRef canonicalPath,
+                                                                  const GenContext &genContext);
     mlir::LogicalResult mlirGenCheckLibraryMembers(mlir::Location location, StringRef filePath, StringRef canonicalPath,
                                                    ArrayRef<LibraryModuleDeclarations> libraryModules,
                                                    const GenContext &genContext);
@@ -23141,7 +23143,33 @@ class MLIRGenImpl
                     return true;
                 }
 
+                // Under the JIT cache, a class this module only declares - another module's, imported - is that
+                // module's to export: declared by both, a module declaring the two from their declarations defined
+                // its symbols (`..instanceOf`) twice. (A library keeps it: an importer of the library alone needs it.)
+                if (compileOptions.jitCache && (classInfo->isDeclaration || classInfo->isImport))
+                {
+                    return true;
+                }
+
                 addClassDeclarationToExport(classInfo);
+                return true;
+            })
+            .Case<mlir_ts::ValueType>([&](auto valueType) {
+                // a @value class or interface (`@value class TrnRange`, named by a field or a method of an exported
+                // class): declared as the class or interface it is
+                auto name = valueType.getName().getValue();
+                if (auto classInfo = getClassInfoByFullName(name))
+                {
+                    if (!(compileOptions.jitCache && (classInfo->isDeclaration || classInfo->isImport)))
+                    {
+                        addClassDeclarationToExport(classInfo);
+                    }
+                }
+                else if (auto interfaceInfo = getInterfaceInfoByFullName(name))
+                {
+                    addInterfaceDeclarationToExport(interfaceInfo);
+                }
+
                 return true;
             })
             .Case<mlir_ts::EnumType>([&](auto enumType) {
@@ -23188,9 +23216,11 @@ class MLIRGenImpl
         exportedTypes.insert(interfaceInfo->interfaceType);
 
         addDependancyTypesToExport(interfaceInfo->interfaceType);
+        // ...and what its methods and fields name: the walk over a type does not go into them
+        addDependancyTypesToExportNoCheck(interfaceInfo->interfaceType);
 
         SmallVector<char> out;
-        llvm::raw_svector_ostream ss(out);        
+        llvm::raw_svector_ostream ss(out);
         MLIRDeclarationPrinter dp(ss, classSpecializationNamer());
         dp.print(interfaceInfo);
 
@@ -23359,6 +23389,9 @@ class MLIRGenImpl
         }
 
         addDependancyTypesToExport(newClassPtr->classType);
+        // ...and what its methods and accessors name (`add(): TrnRange`, TrnRange a class of this module it does
+        // not export): the walk over a class type goes into its fields only
+        addDependancyTypesToExportNoCheck(newClassPtr->classType);
 
         SmallVector<char> out;
         llvm::raw_svector_ostream ss(out);
