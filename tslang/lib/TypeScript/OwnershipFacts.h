@@ -2632,14 +2632,58 @@ inline bool isStableField(mlir::Value ref)
     auto storage = propertyRefOp ? fieldOwnerStorage(propertyRefOp) : mlir_ts::ClassStorageType();
     auto module = propertyRefOp ? propertyRefOp->getParentOfType<mlir::ModuleOp>() : mlir::ModuleOp();
     auto entries = module ? module->getAttrOfType<mlir::ArrayAttr>(OWN_STABLE_FIELDS_ATTR_NAME) : mlir::ArrayAttr();
-    if (!storage || !entries)
+    if (!storage)
     {
         return false;
     }
 
-    return llvm::any_of(entries.getAsRange<mlir::ArrayAttr>(), [&](mlir::ArrayAttr entry) {
-        return mlir::cast<mlir::TypeAttr>(entry[0]).getValue() == storage &&
-               mlir::cast<mlir::IntegerAttr>(entry[1]).getInt() == propertyRefOp.getPosition();
+    if (entries && llvm::any_of(entries.getAsRange<mlir::ArrayAttr>(), [&](mlir::ArrayAttr entry) {
+            return mlir::cast<mlir::TypeAttr>(entry[0]).getValue() == storage &&
+                   mlir::cast<mlir::IntegerAttr>(entry[1]).getInt() == propertyRefOp.getPosition();
+        }))
+    {
+        return true;
+    }
+
+    // ...or a readonly field of a base class another module may extend, read through the base part of an object
+    // of a class no other module can (OWN_CLOSED_READONLY_FIELDS_ATTR_NAME, TSLANG 249)
+    auto closed = module ? module->getAttrOfType<mlir::ArrayAttr>(OWN_CLOSED_READONLY_FIELDS_ATTR_NAME) : mlir::ArrayAttr();
+    if (!closed)
+    {
+        return false;
+    }
+
+    // the object the base part is of: up through the base parts (`this.Base.Mid.field`)
+    auto object = propertyRefOp.getObjectRef();
+    for (auto depth = 0; depth < 64; ++depth)
+    {
+        auto basePartOp = object.getDefiningOp<mlir_ts::PropertyRefOp>();
+        auto refType = basePartOp ? mlir::dyn_cast<mlir_ts::RefType>(basePartOp.getType()) : mlir_ts::RefType();
+        if (!refType || !mlir::isa<mlir_ts::ClassStorageType>(refType.getElementType()))
+        {
+            break;
+        }
+
+        object = basePartOp.getObjectRef();
+    }
+
+    auto objectType = object.getType();
+    if (auto refType = mlir::dyn_cast<mlir_ts::RefType>(objectType))
+    {
+        objectType = refType.getElementType();
+    }
+
+    auto classType = mlir::dyn_cast<mlir_ts::ClassType>(objectType);
+    auto objectStorage = classType ? classType.getStorageType() : mlir::Type();
+    if (!objectStorage || objectStorage == storage)
+    {
+        return false;
+    }
+
+    return llvm::any_of(closed.getAsRange<mlir::ArrayAttr>(), [&](mlir::ArrayAttr entry) {
+        return mlir::cast<mlir::TypeAttr>(entry[0]).getValue() == objectStorage &&
+               mlir::cast<mlir::TypeAttr>(entry[1]).getValue() == storage &&
+               mlir::cast<mlir::IntegerAttr>(entry[2]).getInt() == propertyRefOp.getPosition();
     });
 }
 
