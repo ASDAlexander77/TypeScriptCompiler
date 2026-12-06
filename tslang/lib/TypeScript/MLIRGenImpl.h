@@ -68,6 +68,7 @@
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/Error.h"
 #include "llvm/Support/raw_ostream.h"
+#include "llvm/Support/Format.h"
 //#include "llvm/IR/DebugInfoMetadata.h"
 
 #include "TypeScript/MLIRLogic/MLIRGenContextDefines.h"
@@ -76,10 +77,12 @@
 #include "OwnershipFacts.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <iterator>
+#include <optional>
 #include <type_traits>
 
 #define DEBUG_TYPE "mlir"
