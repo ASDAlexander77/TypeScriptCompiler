@@ -1131,6 +1131,9 @@ Workaround in native_ts_graphics (the farms port, branch golden-line-farms): the
 code in golden_line_lineside.ts (`LsFarmSite`, `lsSiteFarm` and its helpers) sits at the end of the
 module, after `LsPlanner`.
 
+**Can't be reproduced (2026-12-05).** After #1131-#1135 the failure could not be reproduced on main,
+and no reduced case was found; closed as not reproducible. Reopen with a new repro if it comes back.
+
 242. `-mm=own` (pre-alpha145): assigning a `string` field ends the borrow of a nullable field read from a
 call's result. `const plan = t.feature(0).plan; if (plan == null) return;` then `this.name = plan.name`
 makes a later `plan.yaw` an error: "'plan' borrows a field but is used here after it may be released or
@@ -1303,7 +1306,7 @@ workaround reverted in place and built with `-mm=own --own-fallback=error`:
 - own_err_result_borrows_argument is accepted now: `pts` takes its own reference (TSLANG 219, USER RULING
   11-27) and prints 2 as gc does; it is own_counted_result_borrows_argument. own_err_list_cut_through_alias
   stays refused, now at the use after the cut.
-- Still open from 246's list: 241 (its second repro not reproduced on this build).
+- 241: can't be reproduced, closed (see 241).
 
 Tests `00tslang_issue_235_own_gaps.ts`, `00tslang_issue_235_own_deferred.ts` (every model), the own errors above.
 

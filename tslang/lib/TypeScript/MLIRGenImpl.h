@@ -23033,9 +23033,12 @@ class MLIRGenImpl
 
         exportCheckedDependenciesTypes.insert(type);
 
-        // iterate all types
-        mth.forEachTypes(type, [&] (mlir::Type subType) {
-            return addDependancyTypesToExport(subType);
+        // iterate all types: each one's own, and on to the next - false ended the walk, as a type met twice did
+        // (forEachTypes), and a class's fields after the first one met here for the first time, or after `int[]`
+        // then `int[][]`, were left out (`private anchors: Anchor[]` named an Anchor no declaration declared)
+        mth.forEachTypesAll(type, [&] (mlir::Type subType) {
+            addDependancyTypesToExport(subType);
+            return true;
         });
 
         addTypeDeclarationToExport(type);
