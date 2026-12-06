@@ -4,8 +4,9 @@
 #
 # 1. The first run compiles both files and leaves an object and a manifest for each in __jit.
 # 2. The second run finds them: the program runs, and neither object is written again.
-# 3. The imported module changes: the program runs the new code, and both objects are compiled
-#    again - the program's too, which was compiled against the module's declarations.
+# 3. A body of the imported module changes: the program runs the new code, and only the module is
+#    compiled again - the program was compiled against what the module declares, which is the same.
+# 4. What the module declares changes (a parameter): both are compiled again.
 #
 # The sources are copied into the working directory, so the cache and the edit stay out of the
 # source tree. -mm=none and --no-default-lib keep the run to the compiler alone.
@@ -47,6 +48,19 @@ function(cached_objects result)
     set(${result} "${stamps}" PARENT_SCOPE)
 endfunction()
 
+# the "<object>@<time>" of a file (greeting.ts, greeting_module.ts), of those cached_objects gave
+function(object_of result objects file)
+    set(found "")
+    foreach(object ${objects})
+        get_filename_component(name "${object}" NAME)
+        string(FIND "${name}" "${file}." at)
+        if(at EQUAL 0)
+            set(found "${object}")
+        endif()
+    endforeach()
+    set(${result} "${found}" PARENT_SCOPE)
+endfunction()
+
 run("one")
 cached_objects(first)
 list(LENGTH first count)
@@ -67,10 +81,27 @@ file(WRITE "${WORK_DIR}/greeting_module.ts" "export function greeting() {\n    r
 
 run("two")
 cached_objects(third)
-foreach(object ${third})
-    if(object IN_LIST second)
-        message(FATAL_ERROR "${object} was not compiled again after greeting_module.ts changed")
+object_of(program_second "${second}" "greeting.ts")
+object_of(program_third "${third}" "greeting.ts")
+object_of(module_second "${second}" "greeting_module.ts")
+object_of(module_third "${third}" "greeting_module.ts")
+if(NOT program_third STREQUAL program_second)
+    message(FATAL_ERROR "greeting.ts was compiled again though what greeting_module.ts declares is the same:\n${second}\n${third}")
+endif()
+if(module_third STREQUAL module_second)
+    message(FATAL_ERROR "greeting_module.ts was not compiled again after it changed:\n${second}\n${third}")
+endif()
+
+execute_process(COMMAND "${CMAKE_COMMAND}" -E sleep 1.1)
+
+file(WRITE "${WORK_DIR}/greeting_module.ts" "export function greeting(times = 1) {\n    return \"three\";\n}\n")
+
+run("three")
+cached_objects(fourth)
+foreach(object ${fourth})
+    if(object IN_LIST third)
+        message(FATAL_ERROR "${object} was not compiled again after what greeting_module.ts declares changed")
     endif()
 endforeach()
 
-message(STATUS "the JIT cache is used while the sources are the same, and compiled again when they change")
+message(STATUS "the JIT cache is used while the sources are the same, compiles a changed module again, and the files importing it when what it declares changes")
