@@ -154,3 +154,55 @@ rerun with the installed `lib.exe`; a CMake reconfigure fixes it.
 Not done for any of this work: a Linux build, and a run of the suite with a Debug-built compiler.
 The test workflows do not run on pull requests, so nothing checks Linux until one is started by
 hand.
+
+## 6. Cheap dry runs, phase 1 (2026-12)
+
+Design: [2026-12-06-cheap-dry-runs-design.md](superpowers/specs/2026-12-06-cheap-dry-runs-design.md); plan:
+[2026-12-06-cheap-dry-runs.md](superpowers/plans/2026-12-06-cheap-dry-runs.md). A function body was generated
+up to three times: a return-type dry run (`discoverFunctionReturnTypeAndCapturedVars`), the module discovery
+pass (`mlirDiscoverAllDependencies`) and the real pass. Phase 1:
+
+- **1a.** No return-type dry run for a top-level function or method whose return type is declared and that
+  holds no nested function, class or `arguments` (`discoveryTeachesNothing`, MLIRGenFunctions.cpp).
+- **1a-ii.** The discovery pass does not generate such a function's body (`GenContext::moduleDiscovery`).
+- **1b.** Each loop's written names, a body's assigned names and the nested-function scan are found once
+  per node (`loopWritesCache`, `assignedNamesCache`, `holdsNestedCache`).
+- **1c.** A source location is built once per file and position (`cachedLocation`).
+
+Every step was checked with byte-identical objects (gc and own, plain and `--di`, 2,235 files,
+`compare-objects.ps1`) and identical golden_line JIT caches against a build of the step before. Two
+differences from main were accepted: the order of a few functions in the object, and, in one test, which
+of two errors is reported first (`literal-field-mismatch`).
+
+`TSLANG_MLIRGEN_STATS=1` prints counters and, since 1d, the wall time of MLIR generation split into dry-run
+work (the discovery pass, return-type dry runs, `evaluate`), parsing (`loadSourceBuf`) and the rest, charged
+to the innermost: an import parsed or generated for real inside a discovery pass is not dry-run time. The
+type-only dry runs of generics (`getLiteralType`, the generic-argument paths of MLIRGenGenerics.cpp) are
+counted as the rest, so the dry-run figure is a lower bound.
+
+Before (main, 46429dc) and after (6b67375), Windows x64, Release compiler:
+
+| | main | phase 1 | |
+| --- | --- | --- | --- |
+| golden_line_sound.ts, MLIR generation, single-threaded, best of 7 (`mlirgen-min.ps1`) | 1.280 s | 0.886 s | -31% |
+| golden_line JIT cold, 16 jobs: wall / MLIR generation (two interleaved rounds, median of 3 each) | 7.27-8.13 / 5.22-5.37 s | 6.93-7.28 / 3.69-3.88 s | MLIR generation -29% |
+| golden_line JIT, one file edited: wall / MLIR generation | 3.57-3.66 / 2.20-2.27 s | 3.59 / 2.14-2.17 s | -4% |
+| shapes, n = 2,000 (`shapes.ps1`): functions, classes, interfaces, inheritance, generics | 1.84, 4.64, 8.76, 4.40, 12.51 s | 1.61, 4.36, 8.40, 3.86, 11.87 s | -4% to -22% |
+| shapes, n = 2,000: arrays, object literals, calls, try/catch | 1.47, 0.48, 0.45, 0.91 s | 1.14, 0.38, 0.38, 0.82 s | -10% to -22% |
+
+The spec's target, a third off MLIR generation, is nearly met where whole modules are compiled (-29% to
+-31%) and not met on the edit-one-file run (-4%). Wall time of the cold JIT run moves by half a second
+with the machine's load, more than its gain; MLIR generation is the steadier number. The classes,
+interfaces and inheritance shapes grow 2.7-3.0x from n = 1,000 to 2,000 with both compilers (section 3
+says 1.7-2.3x): not from this work, not looked at.
+
+**Phase-2 gate** (edit-one-file run, `TSLANG_MLIRGEN_STATS`, two runs): of 2.17 s of MLIR generation,
+dry-run work 0.57 s (26%), parsing 1.06 s (49%), real generation 0.46 s. The file still has 1,704
+return-type dry runs and 1,577 discovery-pass bodies: functions with inferred return types or nested
+functions, which 1a does not skip. golden_line_sound.ts compiled alone: dry runs 0.37 s of 0.91 (41%),
+parsing 0.36 s.
+
+The dry-run share is above the spec's quarter, so phase 2 (a type-only path for what dry runs still
+learn) qualifies, by one point. Parsing is twice as large on the same run and was outside this work:
+what is parsed (the cached modules' declaration text, the default library) and why it costs a second
+has not been looked at. Which one comes next is the user's decision.

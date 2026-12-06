@@ -287,7 +287,15 @@ class MLIRGenImpl
 
         llvm::errs() << "mlirgen-stats: returnTypeDryRuns=" << stats.returnTypeDryRuns
                      << " discoveryBodies=" << stats.discoveryBodies << " loopWriteWalks=" << stats.loopWriteWalks
-                     << " locComputed=" << stats.locComputed << " locCacheHits=" << stats.locCacheHits << "\n";
+                     << " locComputed=" << stats.locComputed << " locCacheHits=" << stats.locCacheHits;
+        if (stats.timeDryRuns)
+        {
+            stats.switchMode(stats.mode);
+            llvm::errs() << llvm::format(" dryRunSeconds=%.3f realSeconds=%.3f parseSeconds=%.3f", stats.seconds[1],
+                                         stats.seconds[0], stats.seconds[2]);
+        }
+
+        llvm::errs() << "\n";
     }
 
   private:
@@ -298,8 +306,48 @@ class MLIRGenImpl
         uint64_t loopWriteWalks = 0;
         uint64_t locComputed = 0;
         uint64_t locCacheHits = 0;
+
+        // wall time in dry-run work (the discovery pass, return-type dry runs, evaluate, generic dry runs: mode 1)
+        // against parsing a file (mode 2, loadSourceBuf) and the rest (mode 0), the time charged to whichever mode is
+        // innermost: an import parsed or generated for real inside a discovery pass is not dry-run time (cheap dry
+        // runs 1d, the phase-2 gate)
+        bool timeDryRuns = [] {
+            auto asked = getenv("TSLANG_MLIRGEN_STATS");
+            return asked && *asked && *asked != '0';
+        }();
+        int mode = 0;
+        double seconds[3] = {0, 0, 0};
+        std::chrono::steady_clock::time_point since = std::chrono::steady_clock::now();
+
+        void switchMode(int to)
+        {
+            auto now = std::chrono::steady_clock::now();
+            seconds[mode] += std::chrono::duration<double>(now - since).count();
+            since = now;
+            mode = to;
+        }
     };
     MLIRGenStats stats;
+
+    struct StatsModeScope
+    {
+        MLIRGenStats &stats;
+        int previous;
+        StatsModeScope(MLIRGenStats &stats, int to) : stats(stats), previous(stats.mode)
+        {
+            if (stats.timeDryRuns)
+            {
+                stats.switchMode(to);
+            }
+        }
+        ~StatsModeScope()
+        {
+            if (stats.timeDryRuns)
+            {
+                stats.switchMode(previous);
+            }
+        }
+    };
 
     // The names each loop part writes (collectLoopWrites), by the part's node: found once, though the part is generated
     // in the dry runs, the discovery pass and the real pass, and an inner loop's parts are scanned again for each loop
@@ -22075,6 +22123,7 @@ class MLIRGenImpl
         //mlir::ScopedDiagnosticHandler diagHandler(builder.getContext(), [&](mlir::Diagnostic &diag) {
         //});
 
+        StatsModeScope dryRunTime(stats, 1);
         TempModuleScope tempModuleScope(*this);
         SymbolTableScopeT varScope(symbolTable);
 

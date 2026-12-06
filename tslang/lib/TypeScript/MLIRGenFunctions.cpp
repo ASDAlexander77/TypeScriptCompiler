@@ -1321,6 +1321,7 @@ namespace mlirgen
         }
 
         stats.returnTypeDryRuns++;
+        StatsModeScope dryRunTime(stats, 1);
 
         LLVM_DEBUG(llvm::dbgs() << "\n\tdiscovering 'return type' & 'captured variables' for : " << name << "\n";);
 

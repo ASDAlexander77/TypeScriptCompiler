@@ -926,6 +926,7 @@ namespace mlirgen
 
     std::pair<SourceFile, std::vector<SourceFile>> MLIRGenImpl::loadSourceBuf(mlir::Location location, const llvm::MemoryBuffer *sourceBuf, bool isMain)
     {
+        StatsModeScope parseTime(stats, 2);
         std::vector<SourceFile> includeFiles;
         std::vector<string> filesToProcess;
 
@@ -2534,6 +2535,7 @@ namespace mlirgen
 
     mlir::LogicalResult MLIRGenImpl::mlirDiscoverAllDependencies(SourceFile module, std::vector<SourceFile> includeFiles)
     {
+        StatsModeScope dryRunTime(stats, 1);
         mlir::SmallVector<std::unique_ptr<mlir::Diagnostic>> postponedMessages;
         mlir::ScopedDiagnosticHandler diagHandler(builder.getContext(), [&](mlir::Diagnostic &diag) {
             postponedMessages.emplace_back(new mlir::Diagnostic(std::move(diag)));
@@ -2605,6 +2607,7 @@ namespace mlirgen
     mlir::LogicalResult MLIRGenImpl::mlirCodeGenModule(SourceFile module, std::vector<SourceFile> includeFiles,
                                           bool validate, bool isMain)
     {
+        StatsModeScope realTime(stats, 0);
         mlir::SmallVector<std::unique_ptr<mlir::Diagnostic>> postponedWarningsMessages;
         mlir::SmallVector<std::unique_ptr<mlir::Diagnostic>> postponedMessages;
         mlir::ScopedDiagnosticHandler diagHandler(builder.getContext(), [&](mlir::Diagnostic &diag) {
