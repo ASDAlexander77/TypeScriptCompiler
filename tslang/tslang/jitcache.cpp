@@ -358,7 +358,8 @@ class JitUnitBuilder
             Node node;
             int result;
             // the pool keeps what a task throws in a future nobody reads: said here instead, or the
-            // file would be left without an object
+            // file would be left without an object (a build without exceptions has none to catch)
+#if defined(__cpp_exceptions) || defined(_CPPUNWIND)
             try
             {
                 result = produce(path, isMain, node.unit, node.imports);
@@ -373,6 +374,9 @@ class JitUnitBuilder
                 llvm::WithColor::error(llvm::errs(), "tslang") << "failed to compile '" << path << "'\n";
                 result = -1;
             }
+#else
+            result = produce(path, isMain, node.unit, node.imports);
+#endif
 
             std::vector<std::string> next;
             {
