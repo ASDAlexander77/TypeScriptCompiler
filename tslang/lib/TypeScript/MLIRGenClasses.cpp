@@ -312,6 +312,17 @@ namespace mlirgen
             {
                 return {mlir::success(), newClassPtr->classType.getName().getValue()};
             }
+
+            // Generated (or being generated) for real in this module already: a dry run (allowPartialResolve) has the
+            // class there, and generating it again put a second vtable and constructor in the module. A class whose
+            // first instance the real pass makes does this - a function whose return type is declared has no
+            // discovery-pass body (cheap dry runs 1a-ii) - when a method of it is dry run and makes an instance of it
+            // (`copy() { return new Bag<V>(); }`, the default library's Set.difference).
+            if (genContext.allowPartialResolve && newClassPtr->processing >= ProcessingStages::Processing
+                && newClassPtr->processingModule == theModule.getOperation())
+            {
+                return {mlir::success(), newClassPtr->classType.getName().getValue()};
+            }
         }
 
         // One library of several modules can declare an imported class more than once: a module

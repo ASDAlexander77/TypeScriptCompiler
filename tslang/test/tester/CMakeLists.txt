@@ -6410,6 +6410,8 @@ tslang_add_test(NAME test-compile-literal-field-match COMMAND test-runner "${PRO
 # found once per loop node (cheap dry runs 1b), and each instance still widens the variable at the loop's head
 tslang_add_test(NAME test-jit-dry-runs-nested-loop-generic COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/dry_runs_nested_loop_generic.ts")
 tslang_add_test(NAME test-compile-dry-runs-nested-loop-generic COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/dry_runs_nested_loop_generic.ts")
+tslang_add_test(NAME test-jit-dry-runs-set-in-declared-function COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/dry_runs_set_in_declared_function.ts")
+tslang_add_test(NAME test-compile-dry-runs-set-in-declared-function COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/dry_runs_set_in_declared_function.ts")
 
 # An error reported by a pass that still returns success - a lowering pattern that cannot build a
 # value, says so and carries on - fails the compile. It used to be printed and then ignored: the object
