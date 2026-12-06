@@ -2,6 +2,8 @@
 
 #include "MLIRGenImpl.h"
 
+#include <unordered_set>
+
 namespace typescript
 {
 namespace mlirgen
@@ -2654,6 +2656,39 @@ namespace mlirgen
         if (body == SyntaxKind::Block)
         {
             auto &statements = body.as<ts::Block>()->statements;
+
+            // The names the statements before the one at hand use - anywhere, and inside a function - gathered once
+            // as the loop moves on: walking every earlier statement again for each declaration took a body of n
+            // declarations n * n walks.
+            std::unordered_set<std::wstring> namesBefore;
+            std::unordered_set<std::wstring> namesInFunctionsBefore;
+            size_t namesGathered = 0;
+            auto gatherNamesBefore = [&](size_t index) {
+                for (; namesGathered < index; namesGathered++)
+                {
+                    ts::VisitorAST names([&](ts::Node node) {
+                        if (node == SyntaxKind::Identifier)
+                        {
+                            namesBefore.insert(node.as<Identifier>()->escapedText);
+                        }
+
+                        if (node == SyntaxKind::ArrowFunction || node == SyntaxKind::FunctionExpression
+                            || node == SyntaxKind::FunctionDeclaration || node == SyntaxKind::MethodDeclaration
+                            || node == SyntaxKind::GetAccessor || node == SyntaxKind::SetAccessor)
+                        {
+                            ts::VisitorAST inFunction([&](ts::Node inner) {
+                                if (inner == SyntaxKind::Identifier)
+                                {
+                                    namesInFunctionsBefore.insert(inner.as<Identifier>()->escapedText);
+                                }
+                            });
+                            inFunction.visit(node);
+                        }
+                    });
+                    names.visit(statements[namesGathered]);
+                }
+            };
+
             for (auto [index, statement] : enumerate(statements))
             {
                 if (statement != SyntaxKind::VariableStatement)
@@ -2696,20 +2731,8 @@ namespace mlirgen
                             continue;
                         }
 
-                        auto name = declaration->name.as<Identifier>()->escapedText;
-                        auto usedBefore = false;
-                        for (size_t earlier = 0; earlier < index && !usedBefore; earlier++)
-                        {
-                            ts::VisitorAST names([&](ts::Node inner) {
-                                if (inner == SyntaxKind::Identifier && inner.as<Identifier>()->escapedText == name)
-                                {
-                                    usedBefore = true;
-                                }
-                            });
-                            names.visit(statements[earlier]);
-                        }
-
-                        if (usedBefore)
+                        gatherNamesBefore(index);
+                        if (namesBefore.count(declaration->name.as<Identifier>()->escapedText))
                         {
                             forwardReferenced.insert(MLIRHelper::getName(declaration->name));
                         }
@@ -2731,27 +2754,11 @@ namespace mlirgen
                         continue;
                     }
 
-                    auto name = declaration->name.as<Identifier>()->escapedText;
-                    for (size_t earlier = 0; earlier < index && !readBefore; earlier++)
+                    gatherNamesBefore(index);
+                    if (namesInFunctionsBefore.count(declaration->name.as<Identifier>()->escapedText))
                     {
-                        ts::VisitorAST functions([&](ts::Node node) {
-                            if (readBefore
-                                || !(node == SyntaxKind::ArrowFunction || node == SyntaxKind::FunctionExpression
-                                     || node == SyntaxKind::FunctionDeclaration || node == SyntaxKind::MethodDeclaration
-                                     || node == SyntaxKind::GetAccessor || node == SyntaxKind::SetAccessor))
-                            {
-                                return;
-                            }
-
-                            ts::VisitorAST names([&](ts::Node inner) {
-                                if (inner == SyntaxKind::Identifier && inner.as<Identifier>()->escapedText == name)
-                                {
-                                    readBefore = true;
-                                }
-                            });
-                            names.visit(node);
-                        });
-                        functions.visit(statements[earlier]);
+                        readBefore = true;
+                        break;
                     }
                 }
 

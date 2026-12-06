@@ -95,6 +95,18 @@ static void debug(bool cond, string msg)
     assert(cond);
 }
 
+// a literal message: the string overload made a std::wstring of it on every call, an allocation in
+// computeLineOfPosition, which every source location the compiler makes goes through
+static void debug(bool cond, const char_t *msg)
+{
+    if (!cond)
+    {
+        std::wcerr << msg;
+    }
+
+    assert(cond);
+}
+
 static void error(string msg)
 {
     std::wcerr << msg;
