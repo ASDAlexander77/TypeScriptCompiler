@@ -45,7 +45,14 @@ namespace own_signature
         // An override of a method of a nameable class, or of one another module defines (no own
         // vtable here), fills a slot of that class's vtable: another module calls it through the
         // base (review6r1 p5, p6, p7; controller ruling: any base of that kind on the chain). The
-        // base is the first field of a derived class's storage.
+        // base is the first field of a derived class's storage. A constructor fills no slot: only this
+        // module's `new`, and `super(...)` of a subclass, which another module can't name, call it
+        // (TSLANG 248).
+        if (symbol.ends_with(".constructor"))
+        {
+            return false;
+        }
+
         auto storage = classStorages.lookup(owner);
         if (!storage)
         {

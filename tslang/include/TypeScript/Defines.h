@@ -247,6 +247,9 @@
 #define OWN_STABLE_FIELDS_ATTR_NAME "ts.own_stable_fields"
 // the fields readonly where declared: [storage type, position, seen outside the module] (markReadonlyFields)
 #define OWN_READONLY_FIELDS_ATTR_NAME "ts.own_readonly_fields"
+// ...and those of a base class code outside the module may extend, reached through the base part of an object
+// of a class it can't (TSLANG 249): [the object's storage type, the base's storage type, position]
+#define OWN_CLOSED_READONLY_FIELDS_ATTR_NAME "ts.own_closed_readonly_fields"
 // the classes of the module, its own or imported, declared @final: their objects are of that class only,
 // so what one holds is what its fields' types can hold (TSLANG 84)
 #define OWN_FINAL_CLASSES_ATTR_NAME "ts.own_final_classes"
