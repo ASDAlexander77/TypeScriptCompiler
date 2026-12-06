@@ -5,6 +5,7 @@
 #include <array>
 #include <codecvt>
 #include <cstdio>
+#include <exception>
 #include <fstream>
 #include <iostream>
 #include <locale>
@@ -31,6 +32,18 @@ enum Encoding
     ENCODING_UTF16BE,
     ENCODING_UTF8
 };
+
+// What std::wstring_convert does with malformed input: throws std::range_error. Where exceptions are off
+// (-fno-exceptions, the Linux build) its throw came out of the C++ library into a frame that cannot unwind,
+// and the program terminated: so it does here.
+[[noreturn]] static void badConversion()
+{
+#if defined(__cpp_exceptions) || defined(_CPPUNWIND)
+    throw std::range_error("bad conversion");
+#else
+    std::terminate();
+#endif
+}
 
 // UTF-8 <-> UTF-16 (in wchar_t units, as std::codecvt_utf8_utf16<wchar_t> gives them), written out:
 // a std::wstring_convert builds a std::locale, and every std::locale constructed takes the C++
@@ -79,7 +92,7 @@ static std::wstring ctow(const char *in)
         }
         else
         {
-            throw std::range_error("bad conversion");
+            badConversion();
         }
 
         auto truncated = false;
@@ -97,7 +110,7 @@ static std::wstring ctow(const char *in)
 
             if ((next & 0xC0) != 0x80)
             {
-                throw std::range_error("bad conversion");
+                badConversion();
             }
 
             cp = (cp << 6) | (next & 0x3F);
@@ -107,14 +120,14 @@ static std::wstring ctow(const char *in)
         // overlong forms are taken, as MSVC's codecvt_utf8_utf16 takes them
         if (cp > 0x10FFFF)
         {
-            throw std::range_error("bad conversion");
+            badConversion();
         }
 
         if (truncated)
         {
             if (cp < 0x10000)
             {
-                throw std::range_error("bad conversion");
+                badConversion();
             }
 
             wide.push_back(static_cast<wchar_t>(0xD800 + ((cp - 0x10000) >> 10)));
@@ -181,7 +194,7 @@ static std::string wtoc(const wchar_t *in)
 
             if (low < 0xDC00 || low > 0xDFFF)
             {
-                throw std::range_error("bad conversion");
+                badConversion();
             }
 
             put(cp + (low - 0xDC00));
@@ -189,7 +202,7 @@ static std::string wtoc(const wchar_t *in)
         }
         else if (unit > 0x10FFFF)
         {
-            throw std::range_error("bad conversion");
+            badConversion();
         }
         else
         {
