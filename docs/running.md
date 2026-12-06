@@ -100,7 +100,9 @@ program whose imports form a cycle compiles its own file first, and the rest sta
 
 - `--jit-cache-dir=<folder>` keeps all the objects in one folder instead;
 - `--jit-jobs=<n>` compiles at most `n` files at the same time (default: the number of hardware
-  threads, at most 12; `--jit-jobs=1` compiles them one after another);
+  threads; `--jit-jobs=1` compiles them one after another). A project sets it in its
+  `tsconfig.json` as `"tslang": { "jit-jobs": 16 }`. Past some count more threads only compete for
+  memory: a 24-core machine compiled golden_line fastest at 16;
 - `--jit-cache=false` turns the cache off: everything is compiled into one module on every run.
 
 A program whose imports form a cycle is compiled into one object. Its modules can't be compiled
