@@ -4441,6 +4441,16 @@ class MLIRTypeHelper
         iter.forEach(type, f);
     }  
 
+    // see MLIRTypeIteratorLogic::forEachAll
+    void forEachTypesAll(mlir::Type type, std::function<bool(mlir::Type)> f)
+    {
+        MLIRTypeIteratorLogic iter(
+            getClassInfoByFullName, getGenericClassInfoByFullName, 
+            getInterfaceInfoByFullName, getGenericInterfaceInfoByFullName
+        );
+        iter.forEachAll(type, f);
+    }
+
     bool getAllInferTypes(mlir::Type type, SmallVector<mlir_ts::InferType> &inferTypes)
     {
         MLIRTypeIteratorLogic iter(

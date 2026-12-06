@@ -83,8 +83,10 @@ Hello World!
 The JIT compiles the program and each `.ts` module it imports into an object file of its own and
 keeps it in a `__jit` folder next to the source file. On the next run it loads those objects
 instead of compiling the files again, as long as nothing they were compiled from has changed: the
-file itself, the files it references or imports, `lib.d.ts`, the options, or the `tslang` build.
-An edited module is recompiled together with every file that imports it.
+file itself, the files it references, what the modules it imports declare, `lib.d.ts`, the
+options, or the `tslang` build. An edited module is recompiled; the files that import it are
+recompiled only when what it declares changed (a signature, a class's fields or methods, an enum),
+not for a change inside a body, an initializer or a default value.
 
 ```text
 hello.ts
@@ -92,8 +94,9 @@ __jit/hello.ts.<hash>.o        the object
 __jit/hello.ts.<hash>.o.deps   what it was compiled from
 ```
 
-The files that have to be compiled are compiled at the same time, one thread each: after the
-program's own file, whose compile finds every module it reaches, all of them start together.
+The files that have to be compiled are compiled at the same time, one thread each, the biggest
+first. On a first run the imports are read from the files' texts, so every file starts at once; a
+program whose imports form a cycle compiles its own file first, and the rest start after it.
 
 - `--jit-cache-dir=<folder>` keeps all the objects in one folder instead;
 - `--jit-jobs=<n>` compiles at most `n` files at the same time (default: the number of hardware

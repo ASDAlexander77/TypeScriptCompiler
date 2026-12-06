@@ -140,4 +140,20 @@ mlir::OwningOpRef<mlir::ModuleOp> mlirGenFromSource(const mlir::MLIRContext &con
     return mlirGenImpl.mlirGenSourceFile(sourceFile, includeFiles);
 }
 
+std::vector<std::string> directSourceImports(const mlir::MLIRContext &context, const llvm::StringRef &fileName,
+                                             CompileOptions &compileOptions)
+{
+    auto fileOrErr = llvm::MemoryBuffer::getFile(fileName, /*IsText=*/true);
+    if (!fileOrErr)
+    {
+        return {};
+    }
+
+    llvm::SourceMgr sourceMgr;
+    sourceMgr.AddNewSourceBuffer(std::move(*fileOrErr), llvm::SMLoc());
+    auto path = llvm::sys::path::parent_path(fileName);
+    mlirgen::MLIRGenImpl mlirGenImpl(context, fileName, path, sourceMgr, compileOptions);
+    return mlirGenImpl.directSourceImports();
+}
+
 } // namespace typescript

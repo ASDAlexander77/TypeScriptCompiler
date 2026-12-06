@@ -36,6 +36,11 @@ mlir::OwningOpRef<mlir::ModuleOp> mlirGenFromMainSource(
 mlir::OwningOpRef<mlir::ModuleOp> mlirGenFromSource(
     const mlir::MLIRContext &, llvm::SMLoc &, const llvm::StringRef &, const llvm::SourceMgr &, CompileOptions &);
 
+// The .ts modules a file's top-level `import ... from` / `export ... from` name, by canonical path, as compiling the
+// file resolves them; no library, no ambient module, no file that is not there. Read from its text alone: an import
+// it names some other way is not in it.
+::std::vector<::std::string> directSourceImports(const mlir::MLIRContext &, const llvm::StringRef &, CompileOptions &);
+
 } // namespace typescript
 
 #endif // MLIR_TYPESCRIPT_MLIRGEN_H_

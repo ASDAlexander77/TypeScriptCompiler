@@ -220,6 +220,9 @@ class MLIRGenImpl
 
     std::pair<SourceFile, std::vector<SourceFile>> loadMainSourceFile();
 
+    // the source modules the main file's top-level imports and re-exports name (typescript::directSourceImports)
+    std::vector<std::string> directSourceImports();
+
     std::pair<SourceFile, std::vector<SourceFile>> loadSourceFile(SMLoc loc);
 
     std::pair<SourceFile, std::vector<SourceFile>> loadSourceBuf(mlir::Location location, const llvm::MemoryBuffer *sourceBuf, bool isMain = false);
@@ -23033,9 +23036,12 @@ class MLIRGenImpl
 
         exportCheckedDependenciesTypes.insert(type);
 
-        // iterate all types
-        mth.forEachTypes(type, [&] (mlir::Type subType) {
-            return addDependancyTypesToExport(subType);
+        // iterate all types: each one's own, and on to the next - false ended the walk, as a type met twice did
+        // (forEachTypes), and a class's fields after the first one met here for the first time, or after `int[]`
+        // then `int[][]`, were left out (`private anchors: Anchor[]` named an Anchor no declaration declared)
+        mth.forEachTypesAll(type, [&] (mlir::Type subType) {
+            addDependancyTypesToExport(subType);
+            return true;
         });
 
         addTypeDeclarationToExport(type);
