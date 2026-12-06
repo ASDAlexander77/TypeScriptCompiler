@@ -86,7 +86,7 @@ std::function<llvm::Error(llvm::Module *)> getTransformer(bool, int, int, Compil
 llvm::Error addEntryThunk(llvm::Module &, llvm::StringRef);
 void addJitImageStart(llvm::Module &);
 
-#define JIT_CACHE_FORMAT "tslang-jit-cache 2"
+#define JIT_CACHE_FORMAT "tslang-jit-cache 3"
 #define JIT_CACHE_DIR "__jit"
 #define JIT_INIT_PREFIX "__tslang_jit_init_"
 
@@ -231,6 +231,9 @@ struct Manifest
     // module declares as it was - a body, an initializer, a default value - leaves the code of a module
     // importing it as it was too, and only the module itself is compiled again.
     std::vector<std::pair<std::string, std::string>> interfaces;
+    // the shared libraries it imports, and whether at run time: a module declared from its declarations
+    // (<object>.decls) imports them first
+    std::vector<std::pair<std::string, bool>> libraries;
 
     std::string str() const
     {
@@ -255,6 +258,11 @@ struct Manifest
         for (auto &[hash, path] : interfaces)
         {
             os << "iface " << hash << " " << path << "\n";
+        }
+
+        for (auto &[path, dynamic] : libraries)
+        {
+            os << "lib " << (dynamic ? 1 : 0) << " " << path << "\n";
         }
 
         return text;
@@ -301,6 +309,11 @@ struct Manifest
             {
                 auto [hash, path] = value.split(' ');
                 deps.push_back({hash.str(), path.str()});
+            }
+            else if (key == "lib")
+            {
+                auto [dynamic, path] = value.split(' ');
+                libraries.push_back({path.str(), dynamic == "1"});
             }
             else if (key == "iface")
             {
@@ -350,6 +363,7 @@ class JitUnitBuilder
             // (scanImports), and every file starts now. An import cycle is the program's compile to find: then they
             // wait as before.
             auto files = manifestCurrent(mainPath, /*isMain=*/true) ? std::vector<std::string>() : scanImports(pool);
+            cachedModules = cachedDeclarations();
             schedule(mainPath, /*isMain=*/true, /*useCache=*/true);
             for (auto &file : files)
             {
@@ -409,15 +423,85 @@ class JitUnitBuilder
                 hash = found != nodes.end() ? found->second.manifest.declarationsHash : "-";
             }
 
-            if (storeInCache(node.objectPath, node.manifestPath, node.manifest, *node.unit.object))
+            if (storeInCache(node.objectPath, node.manifestPath, node.manifest, *node.unit.object, node.declarations))
             {
                 node.unit.objectPath = node.objectPath;
             }
         }
 
+        if (llvm::sys::Process::GetEnv("TSLANG_JIT_DECLS_CHECK"))
+        {
+            checkDeclarations(jobs);
+        }
+
         llvm::StringSet<> placed;
         place(mainPath, placed);
         return 0;
+    }
+
+    // TSLANG_JIT_DECLS_CHECK (a diagnostic, on a cold run): every file compiled is compiled again, each module it
+    // imports declared from what its object exports (cachedDeclarations' route) instead of generated from its source,
+    // and the files that do not compile that way are named. The two objects are not the same: the module's objects
+    // hold what the declarations declare.
+    void checkDeclarations(unsigned jobs)
+    {
+        std::mutex reportMutex;
+        size_t checked = 0, failedCount = 0;
+        std::vector<std::string> failedPaths;
+        llvm::StdThreadPool pool(llvm::hardware_concurrency(jobs));
+        for (auto &[path, node] : nodes)
+        {
+            if (!node.compiled || node.manifest.interfaces.empty())
+            {
+                continue;
+            }
+
+            pool.async([&, path = path, &node = node] {
+                std::map<std::string, CompileOptions::ModuleDeclarations> declarations;
+                for (auto &[hash, importPath] : node.manifest.interfaces)
+                {
+                    auto &imported = nodes[importPath];
+                    if (!imported.declarations.empty())
+                    {
+                        declarations[importPath] = {imported.declarations, imported.imports, imported.manifest.libraries};
+                    }
+                }
+
+                auto tm = tmBuilder.createTargetMachine();
+                if (!tm)
+                {
+                    llvm::consumeError(tm.takeError());
+                    return;
+                }
+
+                Manifest manifest;
+                JitUnit unit;
+                auto result = compile(**tm, path, node.unit.isMain, manifest, unit, nullptr, &declarations);
+                std::lock_guard<std::mutex> lock(reportMutex);
+                checked++;
+                if (result)
+                {
+                    failedCount++;
+                    llvm::errs() << "JIT cache declarations check: " << path << " does not compile against them\n";
+                    failedPaths.push_back(path);
+                }
+            });
+        }
+
+        pool.wait();
+        llvm::errs() << "JIT cache declarations check: " << checked << " files, " << failedCount << " failed\n";
+
+        // TSLANG_JIT_DECLS_CHECK=<file>: the files that failed are added to it too (a test run hides stderr)
+        auto logPath = llvm::sys::Process::GetEnv("TSLANG_JIT_DECLS_CHECK");
+        if (failedCount && logPath && *logPath != "1")
+        {
+            std::error_code ec;
+            llvm::raw_fd_ostream log(*logPath, ec, llvm::sys::fs::OF_Append);
+            for (auto &path : failedPaths)
+            {
+                log << path << "\n";
+            }
+        }
     }
 
   private:
@@ -430,6 +514,8 @@ class JitUnitBuilder
         bool compiled = false;
         std::string objectPath;
         std::string manifestPath;
+        // what its object exports (<object>.decls)
+        std::string declarations;
     };
 
     // The file's manifest is there, by the same compiler, and what it was compiled from is the same: it is loaded
@@ -446,6 +532,67 @@ class JitUnitBuilder
         }
 
         return llvm::all_of(manifest.deps, [&](auto &dep) { return fileHash(dep.second) == dep.first; });
+    }
+
+    // The modules in the cache now, and every one they import, from the same sources as then: what a file compiled in
+    // this run imports of them is declared from what their objects export (<object>.decls) instead of generated from
+    // their sources, which ran every body of every module it reaches. Chosen before anything is compiled, so what a
+    // file is compiled against does not depend on which file was compiled first: the same cache, the same objects.
+    // The program's manifest lists the modules, even when the program itself has changed since.
+    std::map<std::string, CompileOptions::ModuleDeclarations> cachedDeclarations()
+    {
+        std::map<std::string, CompileOptions::ModuleDeclarations> cached;
+        if (llvm::sys::Process::GetEnv("TSLANG_JIT_NO_DECLS"))
+        {
+            return cached;
+        }
+
+        auto readManifest = [&](const std::string &path, bool isMain, Manifest &manifest) {
+            auto manifestOrErr = llvm::MemoryBuffer::getFile(cachePaths(path, isMain).second, /*IsText=*/true);
+            return manifestOrErr && manifest.parse((*manifestOrErr)->getBuffer()) && !compilerId.empty() &&
+                   manifest.compiler == compilerId;
+        };
+
+        Manifest program;
+        if (!readManifest(mainPath, /*isMain=*/true, program))
+        {
+            return cached;
+        }
+
+        // each module whose own sources are those it was compiled from
+        std::map<std::string, Manifest> current;
+        std::map<std::string, std::string> texts;
+        for (auto &import : program.imports)
+        {
+            auto path = canonicalPath(import);
+            Manifest manifest;
+            std::string text;
+            if (!readManifest(path, /*isMain=*/false, manifest) ||
+                !llvm::all_of(manifest.deps, [&](auto &dep) { return fileHash(dep.second) == dep.first; }) ||
+                !loadDeclarations(cachePaths(path, /*isMain=*/false).first, manifest, text))
+            {
+                continue;
+            }
+
+            texts[path] = std::move(text);
+            current[path] = std::move(manifest);
+        }
+
+        // ...and whose imports are too, declaring what they declared when it was compiled
+        for (auto &[path, manifest] : current)
+        {
+            auto importsCurrent = llvm::all_of(manifest.interfaces, [&](auto &interface) {
+                auto found = current.find(interface.second);
+                return found != current.end() && found->second.declarationsHash == interface.first;
+            });
+
+            if (importsCurrent && !texts[path].empty())
+            {
+                cached[path] = {texts[path], manifest.imports, manifest.libraries};
+            }
+        }
+
+        return cached;
     }
 
     // The modules the program reaches, each file's imports read from its text (directSourceImports), the files
@@ -653,14 +800,14 @@ class JitUnitBuilder
         auto &manifest = node.manifest;
         node.objectPath = objectPath;
         node.manifestPath = manifestPath;
-        if (useCache && loadFromCache(objectPath, manifestPath, manifest, unit))
+        if (useCache && loadFromCache(objectPath, manifestPath, manifest, unit, node.declarations))
         {
             unit.objectPath = objectPath;
         }
         else
         {
             manifest = Manifest();
-            if (auto result = compile(*tm, path, isMain, manifest, unit))
+            if (auto result = compile(*tm, path, isMain, manifest, unit, &node.declarations))
             {
                 return result;
             }
@@ -751,7 +898,8 @@ class JitUnitBuilder
         return hash;
     }
 
-    bool loadFromCache(llvm::StringRef objectPath, llvm::StringRef manifestPath, Manifest &manifest, JitUnit &unit)
+    bool loadFromCache(llvm::StringRef objectPath, llvm::StringRef manifestPath, Manifest &manifest, JitUnit &unit,
+                       std::string &declarations)
     {
         auto manifestOrErr = llvm::MemoryBuffer::getFile(manifestPath, /*IsText=*/true);
         if (!manifestOrErr || !manifest.parse((*manifestOrErr)->getBuffer()))
@@ -788,14 +936,39 @@ class JitUnitBuilder
             return stale("the object is missing or is not the one compiled");
         }
 
+        if (!loadDeclarations(objectPath, manifest, declarations))
+        {
+            return stale("the declarations are missing or are not the ones compiled");
+        }
+
         LLVM_DEBUG(llvm::dbgs() << "JIT cache: using " << objectPath << "\n";);
         unit.object = std::move(*objectOrErr);
         return true;
     }
 
     // true if the object is now in the cache folder
+    // what the object exports, as it was compiled (<object>.decls; none written when it exports nothing)
+    bool loadDeclarations(llvm::StringRef objectPath, const Manifest &manifest, std::string &declarations)
+    {
+        declarations.clear();
+        if (manifest.declarationsHash == hashString(""))
+        {
+            return true;
+        }
+
+        auto declarationsOrErr = llvm::MemoryBuffer::getFile(objectPath.str() + ".decls", /*IsText=*/false,
+                                                             /*RequiresNullTerminator=*/false, /*IsVolatile=*/true);
+        if (!declarationsOrErr || hashString((*declarationsOrErr)->getBuffer()) != manifest.declarationsHash)
+        {
+            return false;
+        }
+
+        declarations = (*declarationsOrErr)->getBuffer().str();
+        return true;
+    }
+
     bool storeInCache(llvm::StringRef objectPath, llvm::StringRef manifestPath, const Manifest &manifest,
-                      const llvm::MemoryBuffer &object)
+                      const llvm::MemoryBuffer &object, llvm::StringRef declarations)
     {
         // Without a compiler to tell one build from another, the object could outlive the build it
         // belongs to: better compiled again every time.
@@ -807,7 +980,9 @@ class JitUnitBuilder
         // Nowhere to write it (a read-only folder, say) is not an error: the program still runs,
         // it is compiled again next time.
         if (llvm::sys::fs::create_directories(llvm::sys::path::parent_path(objectPath)) ||
-            !writeFileAtomically(objectPath, object.getBuffer()) || !writeFileAtomically(manifestPath, manifest.str()))
+            !writeFileAtomically(objectPath, object.getBuffer()) ||
+            (!declarations.empty() && !writeFileAtomically(objectPath.str() + ".decls", declarations)) ||
+            !writeFileAtomically(manifestPath, manifest.str()))
         {
             LLVM_DEBUG(llvm::dbgs() << "JIT cache: could not write " << objectPath << "\n";);
             return false;
@@ -817,7 +992,9 @@ class JitUnitBuilder
         return true;
     }
 
-    int compile(llvm::TargetMachine &tm, llvm::StringRef path, bool isMain, Manifest &manifest, JitUnit &unit)
+    int compile(llvm::TargetMachine &tm, llvm::StringRef path, bool isMain, Manifest &manifest, JitUnit &unit,
+                std::string *declarationsOut = nullptr,
+                const std::map<std::string, CompileOptions::ModuleDeclarations> *moduleDeclarations = nullptr)
     {
         LLVM_DEBUG(llvm::dbgs() << "JIT cache: compiling " << path << "\n";);
 
@@ -830,6 +1007,9 @@ class JitUnitBuilder
             options.isJit = false;
             options.generateEntryPoint = false;
         }
+
+        // the modules the cache had when the run started are declared from what their objects export (cachedModules)
+        options.moduleDeclarations = moduleDeclarations ? *moduleDeclarations : cachedModules;
 
         std::unique_ptr<mlir::MLIRContext> context;
         std::unique_ptr<llvm::SourceMgr> sourceMgr;
@@ -956,7 +1136,17 @@ class JitUnitBuilder
 
         // what an importer of a library would read: a module run here is in no library, but what it declares is
         // what the modules importing it were compiled against
-        manifest.declarationsHash = hashString(takeLibraryDeclarations(*llvmModule, ""));
+        auto declarations = takeLibraryDeclarations(*llvmModule, "");
+        manifest.declarationsHash = hashString(declarations);
+        if (declarationsOut)
+        {
+            *declarationsOut = declarations;
+        }
+
+        for (auto &library : options.sharedLibraryImports)
+        {
+            manifest.libraries.push_back({library, !llvm::is_contained(options.staticSharedLibraryImports, library)});
+        }
 
         llvmModule->setDataLayout(tm.createDataLayout());
         llvmModule->setTargetTriple(tm.getTargetTriple());
@@ -1013,6 +1203,8 @@ class JitUnitBuilder
     llvm::ThreadPoolInterface *pool = nullptr;
     std::mutex mutex;
     std::string mainPath;
+    // the modules the cache had when the run started, by canonical path (cachedDeclarations)
+    std::map<std::string, CompileOptions::ModuleDeclarations> cachedModules;
     std::map<std::string, Node> nodes;
     bool failed = false;
     int failure = 0;

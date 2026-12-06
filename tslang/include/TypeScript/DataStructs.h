@@ -4,6 +4,7 @@
 #include "TypeScript/TypeScriptCompiler/Defines.h"
 #include "TypeScript/TargetInfo.h"
 
+#include <map>
 #include <string>
 #include <vector>
 
@@ -102,6 +103,22 @@ struct CompileOptions
     // shared libraries imported, whose declarations the module was generated against.
     std::vector<std::string> sourceImports;
     std::vector<std::string> sharedLibraryImports;
+    // ...of them, those imported `@static` (not loaded at run time)
+    std::vector<std::string> staticSharedLibraryImports;
+
+    // Under the JIT cache: modules compiled already, by canonical path - the declarations their
+    // objects export (the text LibraryDeclarations.h describes) and the .ts modules each imports,
+    // directly or through another, each after the ones it imports (its sourceImports). An import
+    // of one of them is declared from these instead of generating its source (mlirGenInclude):
+    // the module's own object holds what they declare.
+    struct ModuleDeclarations
+    {
+        std::string text;
+        std::vector<std::string> imports;
+        // the shared libraries it imports, and whether at run time (dynamic): its declarations name theirs
+        std::vector<std::pair<std::string, bool>> libraries;
+    };
+    std::map<std::string, ModuleDeclarations> moduleDeclarations;
     // The module's exported declarations, taken out of its LLVM IR to be written beside the
     // library (TypeScript/LibraryDeclarations.h); empty when it exports nothing.
     std::string libraryDeclarations;

@@ -1,5 +1,5 @@
-// A library whose exported `A` holds a `Hidden` it does not export: __decls prints `h: Hidden` with
-// no declaration of `Hidden` (import_unresolved_iface.ts).
+// A library whose exported `A` holds a `Hidden` it does not export: its declarations declare `Hidden`
+// too, or `h: Hidden` named a type no declaration declared (import_unresolved_iface.ts).
 interface Hidden {
     k: number;
 }
