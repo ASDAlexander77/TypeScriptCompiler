@@ -3228,6 +3228,15 @@ namespace mlirgen
             return mlir::success();
         }
 
+        // compiled already (the JIT cache): what it declares is read from its declarations, its bodies are in its object
+        if (!compileOptions.isJit || compileOptions.jitCache)
+        {
+            if (auto declared = mlirGenIncludeDeclarations(location, canonicalPath, genContext))
+            {
+                return *declared;
+            }
+        }
+
         filesInProgress.insert(canonicalPath);
         declSymbolsInProgress.insert(declSymbol);
         declSymbolsInProgress.insert(genericDeclSymbol);
@@ -3349,6 +3358,173 @@ namespace mlirgen
         }
 
         return mlir::failure();
+    }
+
+    // An import of a module the JIT cache has compiled (compileOptions.moduleDeclarations): declared from what its
+    // object exports instead of generated from its source - which ran every one of its bodies to learn what its
+    // functions return. Its declarations name what the modules it imports declare, what it references and the
+    // libraries it imports, so those come first. The text is a library's (LibraryDeclarations.h), but the module is
+    // not one: the JIT loads its object beside this one, so the declarations are read without their @dllimport, in
+    // declaration mode, as its source would be. None: a module it reaches has no declarations here, and the import is
+    // generated from its source.
+    std::optional<mlir::LogicalResult> MLIRGenImpl::mlirGenIncludeDeclarations(mlir::Location location, StringRef canonicalPath,
+                                                                               const GenContext &genContext)
+    {
+        auto &moduleDeclarations = compileOptions.moduleDeclarations;
+        auto found = moduleDeclarations.find(canonicalPath.str());
+        if (found == moduleDeclarations.end())
+        {
+            return std::nullopt;
+        }
+
+        // the module last, after the ones it imports
+        SmallVector<std::string> modules;
+        for (auto &import : found->second.imports)
+        {
+            if (emittedFiles.contains(import))
+            {
+                continue;
+            }
+
+            if (filesInProgress.contains(import) || !moduleDeclarations.count(import))
+            {
+                return std::nullopt;
+            }
+
+            modules.push_back(import);
+        }
+
+        modules.push_back(canonicalPath.str());
+
+        struct PendingDeclarations
+        {
+            std::string text;
+            bool isGenericClassDecl;
+        };
+
+        SmallVector<StringRef> declaredSymbols;
+        SmallVector<PendingDeclarations> generics;
+        SmallVector<PendingDeclarations> declarations;
+        std::string ownFacts;
+        for (auto &module : modules)
+        {
+            auto libraryModules = parseLibraryDeclarations(moduleDeclarations[module].text);
+            if (!libraryModules)
+            {
+                return std::nullopt;
+            }
+
+            for (auto &libraryModule : *libraryModules)
+            {
+                auto add = [&](std::string declSymbol, StringRef text, bool isGenericClassDecl) {
+                    if (text.empty() || emittedFiles.contains(declSymbol) || declSymbolsInProgress.contains(declSymbol))
+                    {
+                        return;
+                    }
+
+                    declaredSymbols.push_back(StringRef(declSymbol).copy(stringAllocator));
+                    // not a library's: declared in declaration mode below, as its source would be
+                    auto declText = MLIRHelper::replaceAll(text.str().c_str(), "@dllimport\n", "");
+                    (isGenericClassDecl ? generics : declarations).push_back({std::move(declText), isGenericClassDecl});
+                };
+
+                add(std::string(SHARED_LIB_DECLARATIONS_2UNDERSCORE "_generic_") + libraryModule.suffix,
+                    libraryModule.genericDeclarations, true);
+                add(std::string(SHARED_LIB_DECLARATIONS_2UNDERSCORE "_") + libraryModule.suffix,
+                    libraryModule.declarations, false);
+                ownFacts += libraryModule.ownFacts;
+            }
+        }
+
+        // read as an import of its source is read (mlirGenInclude): declared, its definitions in its own object
+        MLIRValueGuard<bool> declarationModeGuard(declarationMode);
+        declarationMode = true;
+
+        // what they reference and the libraries they import first: their declarations name what those declare.
+        // A referenced file (`/// <reference path>`) is generated as the module's source would generate it
+        // (mlirCodeGenModule); the module's text is only parsed for the list.
+        for (auto &module : modules)
+        {
+            auto [moduleSource, includeFiles] = loadImportFile(location, module, module);
+            if (!moduleSource)
+            {
+                return mlir::failure();
+            }
+
+            for (auto includeFile : includeFiles)
+            {
+                if (emittedFiles.contains(fileKey(includeFile)))
+                {
+                    continue;
+                }
+
+                SourceFileScope sourceFileScope(*this, includeFile);
+                if (mlir::failed(mlirGenRecordedInclude(includeFile, genContext)))
+                {
+                    return mlir::failure();
+                }
+
+                emittedFiles.insert(fileKey(includeFile));
+            }
+
+            for (auto &[library, dynamic] : moduleDeclarations[module].libraries)
+            {
+                if (!emittedFiles.contains(library) &&
+                    mlir::failed(mlirGenImportSharedLib(location, library, dynamic, genContext)))
+                {
+                    return mlir::failure();
+                }
+            }
+        }
+
+        // Generics first: a declaration elsewhere names their specializations. A declaration naming what is not
+        // declared yet is read again once the others are (mlirGenImportSharedLib).
+        auto pending = std::move(generics);
+        pending.append(declarations.begin(), declarations.end());
+        while (!pending.empty())
+        {
+            SmallVector<PendingDeclarations> notDeclaredYet;
+            for (auto &item : pending)
+            {
+                MLIRLocationGuard vgLoc(overwriteLoc);
+                overwriteLoc = location;
+
+                if (mlir::failed(parsePartialStatements(convertUTF8toWide(item.text), genContext, false,
+                                                        !item.isGenericClassDecl, true)))
+                {
+                    notDeclaredYet.push_back(item);
+                }
+            }
+
+            if (notDeclaredYet.size() == pending.size())
+            {
+                return mlir::failure();
+            }
+
+            pending = std::move(notDeclaredYet);
+        }
+
+        if (!ownFacts.empty())
+        {
+            addImportedOwnNoDrops(ownFacts);
+        }
+
+        for (auto &module : modules)
+        {
+            emittedFiles.insert(module);
+            discoveredImports.insert(module);
+            if (!llvm::is_contained(compileOptions.sourceImports, module))
+            {
+                compileOptions.sourceImports.push_back(module);
+            }
+        }
+
+        for (auto declSymbol : declaredSymbols)
+        {
+            emittedFiles.insert(declSymbol);
+        }
+
+        return mlir::success();
     }
 
     mlir::LogicalResult MLIRGenImpl::mlirGenImportSharedLib(mlir::Location location, StringRef filePath, bool dynamic, const GenContext &genContext)
@@ -3641,6 +3817,10 @@ namespace mlirgen
         if (!llvm::is_contained(compileOptions.sharedLibraryImports, canonicalPath))
         {
             compileOptions.sharedLibraryImports.push_back(canonicalPath);
+            if (!dynamic)
+            {
+                compileOptions.staticSharedLibraryImports.push_back(canonicalPath);
+            }
         }
 
         for (auto declSymbol : declaredSymbols)

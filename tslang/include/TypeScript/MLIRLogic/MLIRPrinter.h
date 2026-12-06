@@ -393,10 +393,28 @@ class MLIRPrinter
             return;
         }
 
+        // the element of an array type: a union, an intersection or a function type in parentheses, or
+        // `(A | null)[]` came out as `A | null[]`, a union of A and an array of null
+        auto printElementType = [&](mlir::Type elementType) {
+            auto parenthesized = isa<mlir_ts::UnionType, mlir_ts::IntersectionType, mlir_ts::FunctionType,
+                                     mlir_ts::BoundFunctionType, mlir_ts::HybridFunctionType>(elementType);
+            if (parenthesized)
+            {
+                out << "(";
+            }
+
+            printType(out, elementType);
+            if (parenthesized)
+            {
+                out << ")";
+            }
+
+            out << "[]";
+        };
+
         llvm::TypeSwitch<mlir::Type>(type)
             .template Case<mlir_ts::ArrayType>([&](auto t) {
-                printType(out, t.getElementType());
-                out << "[]";
+                printElementType(t.getElementType());
             })
             .template Case<mlir_ts::BoundFunctionType>([&](auto t) {
                 printFuncType(out, t);
@@ -443,12 +461,10 @@ class MLIRPrinter
                 out << t.getName().getValue().str().c_str();
             })
             .template Case<mlir_ts::ConstArrayType>([&](auto t) {
-                printType(out, t.getElementType());
-                out << "[]";
+                printElementType(t.getElementType());
             })
             .template Case<mlir_ts::ConstArrayValueType>([&](auto t) {
-                printType(out, t.getElementType());
-                out << "[]";
+                printElementType(t.getElementType());
             })
             .template Case<mlir_ts::ConstTupleType>([&](auto t) {
                 printTupleOrObjectType(out, t);
