@@ -171,8 +171,11 @@ pass (`mlirDiscoverAllDependencies`) and the real pass. Phase 1:
 
 Every step was checked with byte-identical objects (gc and own, plain and `--di`, 2,235 files,
 `compare-objects.ps1`) and identical golden_line JIT caches against a build of the step before. Two
-differences from main were accepted: the order of a few functions in the object, and, in one test, which
-of two errors is reported first (`literal-field-mismatch`).
+differences from main were accepted (user, 2026-12-06): the order of a few functions in the object, and the
+errors of a program whose skipped body has an error. The discovery pass used to stop at the first failing
+body; now the real pass reports the errors, so knock-on messages differ (one more for `return this.nope`
+in a method, one fewer for `for (const v of n)` over a number; in the tsc compiler-tests sweep another
+error comes first in 6 of 2,669 failing tests; no new crash, one crash became an error).
 
 `TSLANG_MLIRGEN_STATS=1` prints counters and, since 1d, the wall time of MLIR generation split into dry-run
 work (the discovery pass, return-type dry runs, `evaluate`), parsing (`loadSourceBuf`) and the rest, charged
