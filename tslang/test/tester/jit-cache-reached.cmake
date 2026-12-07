@@ -7,6 +7,9 @@
 # 3. reached_reexport.ts re-exports a function it does not name otherwise: every declaration is generated.
 # 4. reached_reference.ts references a file that names a function the program does not: generated as source with
 #    the program, its names are reached as the program's are.
+# 5. reached_classes_main.ts names neither Dog nor Derived of reached_classes.ts, and gets one as its interface (also
+#    cast from `any`, which needs Dog's vtable for it: "the class object has no vtable for interface" when Dog is not
+#    declared) and one as its base. Every class is declared, Unused too (docs/compile-time-work.md section 9).
 #
 # The sources are copied into the working directory. -mm=none and --no-default-lib keep the run to the compiler alone.
 
@@ -22,6 +25,7 @@ file(REMOVE_RECURSE "${WORK_DIR}")
 file(MAKE_DIRECTORY "${WORK_DIR}")
 file(COPY "${SOURCE_DIR}/reached_main.ts" "${SOURCE_DIR}/reached_module.ts" "${SOURCE_DIR}/reached_reexport.ts"
           "${SOURCE_DIR}/reached_reference.ts" "${SOURCE_DIR}/reached_reference_helper.ts"
+          "${SOURCE_DIR}/reached_classes.ts" "${SOURCE_DIR}/reached_classes_main.ts"
      DESTINATION "${WORK_DIR}")
 
 # run(<program> <expected output> <output variable>) - fails the test unless the program runs and prints what is
@@ -75,5 +79,14 @@ run(reached_reference.ts "used 2 helper no" fifth)
 file(APPEND "${WORK_DIR}/reached_reference.ts" "// edited\n")
 run(reached_reference.ts "used 2 helper no" sixth)
 declarations("${sixth}" kept total)
+
+set(expected "speak woof any woof base derived")
+run(reached_classes_main.ts "${expected}" seventh)
+file(APPEND "${WORK_DIR}/reached_classes_main.ts" "// edited\n")
+run(reached_classes_main.ts "${expected}" eighth)
+declarations("${eighth}" kept total)
+if(NOT kept EQUAL total)
+    message(FATAL_ERROR "expected every class declared (${kept} of ${total}):\n${eighth}")
+endif()
 
 message(STATUS "a recompiled program declares what it reaches of the modules the cache declares")

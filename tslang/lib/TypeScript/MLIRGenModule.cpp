@@ -2829,8 +2829,9 @@ namespace mlirgen
     // name: the identifiers of the files generated as source with it (the program, the files it and the modules
     // reference) and the modules' default exports name statements of their declarations, whose own identifiers name
     // more. A function or global never named is left out: no code of the program can call or read it. Any other
-    // statement (a class, which an object of may reach the program as a base or `any` without its name, an interface,
-    // an enum, a type alias, a generic's text) is declared whatever it names.
+    // statement (a class, an interface, an enum, a type alias, a generic's text) is declared whatever it names: an
+    // object of a class the program never names may reach it as a base or `any`, and the code generated for the program
+    // was seen to depend on classes it does not reach (docs/compile-time-work.md section 9).
     // All of them are when another way in could name what is left out: an import declared otherwise (from source,
     // which names what it likes), a re-export, `require`, a name given as a string, a namespace import used other than
     // as `ns.name`, or TSLANG_JIT_DECLS_ALL=1.

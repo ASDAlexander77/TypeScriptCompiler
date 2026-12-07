@@ -342,6 +342,14 @@ reference (0.09 s, which declaring them did anyway and now takes from there), pa
 and the walk of the program's and those files' names (0.016 s). What is left of declaring is the reached classes and
 the referenced `.d.ts` files, which this does not touch.
 
-Left: the classes the program does not reach (0.05 s; they need every class whose heritage names a kept one kept
-too, and a check that nothing else lists classes: the `any` to interface cast, `ts.class_bases`), and the referenced
-`.d.ts` files of a cached module (0.07 s), generated as source.
+**Classes, tried and left out (2026-12-07).** Leaving out the classes the program does not name, but keeping every
+class whose `extends`/`implements` names something reached (without that, a class the program gets as an interface
+and casts from `any` fails at run time: "the class object has no vtable for interface", `jit-cache-reached.cmake`
+leg 5), kept 370 of 1,048 on the golden_line edit. But the program's objects were not the same: besides the
+`<Class>..size` comdat global each importer defines for every class it declares (nothing referenced the program's
+copy), golden_line_sound.ts's `SoundEngine.survey` lost a dynamic path (an `.any_call` on a bound `Error` method, a
+`strcmp` of a key and a thrown `TypeError`) that the full declarations and its compile from source both have:
+420 instructions against 350. So the code generated for a program depends on classes it never names, by a way not
+found yet; until it is, every class is declared. Worth about 0.05 s of the edit.
+
+Left too: the referenced `.d.ts` files of a cached module (0.07 s), generated as source.
