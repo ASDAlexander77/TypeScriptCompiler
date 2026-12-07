@@ -92,6 +92,8 @@
 
 // gpumathIr: the GPU's Math library as LLVM IR text, NUL-terminated (gpumath/, embedded by gpumath/embed.cmake)
 #include "gpumath_ir.inc"
+// gpumatmulIr: gpuMatMul's kernels as LLVM IR text, NUL-terminated (gpumatmul/, made by gpumatmul/generate.py)
+#include "gpumatmul_ir.inc"
 
 #define STUB_PREFIX "__tslang_gpu_launch|"
 #define REDUCE_STUB_PREFIX "__tslang_gpu_reduce|"
@@ -154,6 +156,10 @@ static_assert(reduceThreads / gpuBlockThreads <= reduceSums);
 #define BLOCK_SIZE_STUB "__tslang_gpu_block_size"
 #define BARRIER_STUB "__tslang_gpu_barrier"
 #define SHARED_STUB_PREFIX "__tslang_gpu_shared|"
+// gpuMatMul's kernels' call (MLIRGenImpl::mlirGenGpuMatMul): `__tslang_gpu_matmul|<f32|f64>|<nn|nt|tn>|<0|1>(c, a, b,
+// m, n, k)`, the arrays' headers, which linkMatMulLibrary makes a call of the generated kernel (gpumatmul.ll) of
+// that element type, form and accumulate; on the CPU a stop, as the block's builtins (it runs a whole block)
+#define MATMUL_STUB_PREFIX "__tslang_gpu_matmul|"
 // the device module's own (guardBarrierKernels): whether a pointer is into the block's shared memory; and a
 // barrier kernel's mark, whose last parameter is whether the thread runs for an index below n
 #define IS_SHARED_STUB "__tslang_gpu_is_shared"
@@ -266,7 +272,7 @@ bool isBlockBuiltin(llvm::StringRef name)
     auto stub = blockBuiltinOf(name).first;
     return stub == THREAD_INDEX_STUB || stub == BLOCK_INDEX_STUB || stub == BLOCK_SIZE_STUB || name == BARRIER_STUB ||
            name.starts_with(SHARED_STUB_PREFIX) || name == IS_SHARED_STUB || name.starts_with(WARP_STUB_PREFIX) ||
-           name == FAULT_THREAD_STUB;
+           name == FAULT_THREAD_STUB || name.starts_with(MATMUL_STUB_PREFIX);
 }
 
 BlockShape kernelBlock(const llvm::Function *kernel)
@@ -1471,6 +1477,129 @@ llvm::Error linkMathLibrary(llvm::Module &device)
     return llvm::Error::success();
 }
 
+#define GPUMATMUL_PREFIX ".gpumm."
+
+// gpuMatMul's kernels (MATMUL_STUB_PREFIX): each call of a stub `__tslang_gpu_matmul|<T>|<form>|<acc>(c, a, b, m, n,
+// k)` becomes a call of the generated kernel `tslang_gpumm_<T>_<form>[_acc](C, A, B, m, n, k)` (gpumatmul/), given
+// the arrays' data pointers (an array header's first field); then gpumatmul.ll is linked in, only what is called,
+// under names of its own. The generated code takes its thread and block ids from the block builtins' stubs, which
+// lowerBlockBuiltins makes the GPU's own for each kind of GPU, as for the kernels' own code.
+llvm::Error linkMatMulLibrary(llvm::Module &device)
+{
+    auto &context = device.getContext();
+    llvm::SmallVector<llvm::Function *> stubs;
+    for (auto &function : device)
+    {
+        if (function.isDeclaration() && function.getName().starts_with(MATMUL_STUB_PREFIX))
+        {
+            stubs.push_back(&function);
+        }
+    }
+
+    if (stubs.empty())
+    {
+        return llvm::Error::success();
+    }
+
+    auto ptr = llvm::PointerType::get(context, 0);
+    auto i32 = llvm::Type::getInt32Ty(context);
+    auto calleeType = llvm::FunctionType::get(llvm::Type::getVoidTy(context), {ptr, ptr, ptr, i32, i32, i32}, false);
+    for (auto stub : stubs)
+    {
+        llvm::SmallVector<llvm::StringRef> parts;
+        stub->getName().split(parts, '|');
+        if (parts.size() != 4 || (parts[1] != "f32" && parts[1] != "f64") ||
+            (parts[2] != "nn" && parts[2] != "nt" && parts[2] != "tn") || (parts[3] != "0" && parts[3] != "1") ||
+            stub->arg_size() != 6)
+        {
+            return makeError("bad gpuMatMul stub " + stub->getName());
+        }
+
+        auto entry =
+            (GPUMATMUL_PREFIX "tslang_gpumm_" + parts[1] + "_" + parts[2] + (parts[3] == "1" ? "_acc" : "")).str();
+        auto callee = device.getOrInsertFunction(entry, calleeType);
+        for (auto user : llvm::make_early_inc_range(stub->users()))
+        {
+            auto call = llvm::dyn_cast<llvm::CallBase>(user);
+            if (!call || call->getCalledOperand() != stub)
+            {
+                return makeError("gpuMatMul's stub is used other than called");
+            }
+
+            llvm::IRBuilder<> builder(call);
+            llvm::SmallVector<llvm::Value *> args;
+            for (unsigned index = 0; index < 3; index++)
+            {
+                // the array's header: its data pointer first
+                args.push_back(builder.CreateLoad(ptr, call->getArgOperand(index)));
+            }
+
+            for (unsigned index = 3; index < 6; index++)
+            {
+                args.push_back(builder.CreateSExtOrTrunc(call->getArgOperand(index), i32));
+            }
+
+            auto replacement = builder.CreateCall(callee, args);
+            replacement->setDebugLoc(call->getDebugLoc());
+            call->eraseFromParent();
+        }
+
+        stub->eraseFromParent();
+    }
+
+    llvm::SMDiagnostic diagnostic;
+    auto library = llvm::parseAssemblyString(
+        llvm::StringRef(reinterpret_cast<const char *>(gpumatmulIr), sizeof(gpumatmulIr) - 1), diagnostic, context);
+    if (!library)
+    {
+        return makeError("gpuMatMul's kernels do not read: " + diagnostic.getMessage());
+    }
+
+    library->setTargetTriple(device.getTargetTriple());
+    library->setDataLayout(device.getDataLayout());
+    // its own names; only its entry points are for the kernels to call (the block builtins' stubs it declares are
+    // the device module's)
+    for (auto &function : *library)
+    {
+        if (function.isDeclaration())
+        {
+            continue;
+        }
+
+        auto entry = function.getName().starts_with("tslang_gpumm_");
+        function.setName(GPUMATMUL_PREFIX + function.getName());
+        if (!entry)
+        {
+            function.setLinkage(llvm::GlobalValue::InternalLinkage);
+        }
+    }
+
+    for (auto &global : library->globals())
+    {
+        if (!global.isDeclaration())
+        {
+            global.setName(GPUMATMUL_PREFIX + global.getName());
+            global.setLinkage(llvm::GlobalValue::InternalLinkage);
+        }
+    }
+
+    if (llvm::Linker::linkModules(device, std::move(library), llvm::Linker::Flags::LinkOnlyNeeded))
+    {
+        return makeError("gpuMatMul's kernels could not be linked into the program's");
+    }
+
+    // the entry points: the kernels' own functions now
+    for (auto &function : device)
+    {
+        if (!function.isDeclaration() && function.getName().starts_with(GPUMATMUL_PREFIX "tslang_gpumm_"))
+        {
+            function.setLinkage(llvm::GlobalValue::InternalLinkage);
+        }
+    }
+
+    return llvm::Error::success();
+}
+
 // Whether a kernel may write the elements of the array its parameter `header` points at: what its code does with
 // the header and with the data pointer read from it, after optimization (so through its locals and the helpers
 // inlined into it). Anything this does not follow (a call it passes either to, a store of either somewhere, a
@@ -1516,6 +1645,14 @@ bool mayWriteElements(llvm::Argument *header)
             {
                 // compared (with null, with another pointer): neither read nor written
             }
+            else if (auto call = llvm::dyn_cast<llvm::CallBase>(user);
+                     call && level == Elements && !llvm::isa<llvm::IntrinsicInst>(user) &&
+                     llvm::all_of(call->args(), [&](const llvm::Use &arg) {
+                         return arg.get() != value || call->onlyReadsMemory(call->getArgOperandNo(&arg));
+                     }))
+            {
+                // given to a function that only reads through it (gpuMatMul's kernels' a and b: linkMatMulLibrary)
+            }
             else if (auto intrinsic = llvm::dyn_cast<llvm::IntrinsicInst>(user))
             {
                 switch (intrinsic->getIntrinsicID())
@@ -1523,6 +1660,9 @@ bool mayWriteElements(llvm::Argument *header)
                 case llvm::Intrinsic::lifetime_start:
                 case llvm::Intrinsic::lifetime_end:
                 case llvm::Intrinsic::assume:
+                // loads of some elements (gpuMatMul's kernels' edges)
+                case llvm::Intrinsic::masked_load:
+                case llvm::Intrinsic::masked_gather:
                     break;
                 case llvm::Intrinsic::memcpy:
                 case llvm::Intrinsic::memmove:
@@ -4834,6 +4974,11 @@ llvm::Expected<std::unique_ptr<llvm::Module>> prepareDeviceModule(llvm::Module &
         return std::move(linked);
     }
 
+    if (auto linked = linkMatMulLibrary(*device))
+    {
+        return std::move(linked);
+    }
+
     // no lifetime markers: they have to be on an alloca itself, and on AMD (whose stack is address space 5) and
     // Intel (generic pointers) a local moves and is seen through a cast (the Math library's arrays have them)
     eraseLifetimeMarkers(*device);
@@ -6160,6 +6305,20 @@ llvm::Expected<std::string> compileForTarget(const llvm::Module &prepared,
                 continue;
             }
 
+            // OpenCL's SPIR-V selects between vectors by a vector of conditions, not one (which the optimizer
+            // makes of vector code: gpuMatMul's kernels' masks): the one condition for each element
+            for (auto &instruction : llvm::make_early_inc_range(llvm::instructions(function)))
+            {
+                auto select = llvm::dyn_cast<llvm::SelectInst>(&instruction);
+                auto vectorType = select ? llvm::dyn_cast<llvm::FixedVectorType>(select->getType()) : nullptr;
+                if (vectorType && !select->getCondition()->getType()->isVectorTy())
+                {
+                    llvm::IRBuilder<> builder(select);
+                    select->setCondition(
+                        builder.CreateVectorSplat(vectorType->getNumElements(), select->getCondition()));
+                }
+            }
+
             llvm::removeUnreachableBlocks(function);
             llvm::ReversePostOrderTraversal<llvm::Function *> order(&function);
             llvm::BasicBlock *previous = nullptr;
@@ -6249,6 +6408,7 @@ static llvm::Error refuseBlockBuiltinsOnCpu(llvm::Module &module)
                                : name == BLOCK_INDEX_STUB  ? "gpuBlockIndex()"
                                : name == BARRIER_STUB      ? "gpuBarrier()"
                                : name.starts_with(SHARED_STUB_PREFIX) ? "gpuShared()"
+                               : name.starts_with(MATMUL_STUB_PREFIX) ? "gpuMatMul()"
                                                                       : warpBuiltinWhat(name);
             reached[function] = what;
             return what;
@@ -6345,6 +6505,7 @@ static void stopBlockBuiltinsOnCpu(llvm::Module &module)
                            : name == BARRIER_STUB      ? "gpuBarrier()"
                            : name == BLOCK_SIZE_STUB   ? "gpuBlockSize()"
                            : name.starts_with(SHARED_STUB_PREFIX) ? "gpuShared()"
+                           : name.starts_with(MATMUL_STUB_PREFIX) ? "gpuMatMul()"
                                                                   : warpBuiltinWhat(name);
         for (auto user : llvm::make_early_inc_range(stub->users()))
         {

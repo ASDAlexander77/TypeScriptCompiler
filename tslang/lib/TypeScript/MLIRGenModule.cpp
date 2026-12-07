@@ -1489,8 +1489,8 @@ namespace mlirgen
             }
         }
 
-        static const char *gpuLaunchers[] = {"gpuLaunch", "gpuReduce", "gpuMap",  "gpuFilter",
-                                             "gpuFold",   "gpuSort",   "gpuScan", "gpuMin", "gpuMax"};
+        static const char *gpuLaunchers[] = {"gpuLaunch", "gpuReduce", "gpuMap", "gpuFilter", "gpuFold",
+                                             "gpuSort",   "gpuScan",   "gpuMin", "gpuMax",    "gpuMatMul"};
         for (auto launcher : gpuLaunchers)
         {
             gpuProgram = gpuProgram || module->text.find(convertUTF8toWide(launcher)) != string::npos;

@@ -118,7 +118,18 @@ add_custom_command(OUTPUT "${TSLANG_GPUMATH_INC}"
                    COMMENT "Embedding the GPU math library")
 add_custom_target(tslang-gpumath DEPENDS "${TSLANG_GPUMATH_INC}")
 add_dependencies(tslang tslang-gpumath)
-set_source_files_properties(gpu.cpp PROPERTIES OBJECT_DEPENDS "${TSLANG_GPUMATH_INC}")
+# gpuMatMul's kernels (gpumatmul/: made from MLIR's linalg by gpumatmul/generate.py, run by hand), which gpu.cpp
+# links into a kernel that calls gpuMatMul
+set(TSLANG_GPUMATMUL_IR "${CMAKE_CURRENT_SOURCE_DIR}/gpumatmul/gpumatmul.ll")
+set(TSLANG_GPUMATMUL_INC "${CMAKE_CURRENT_BINARY_DIR}/gpumatmul_ir.inc")
+add_custom_command(OUTPUT "${TSLANG_GPUMATMUL_INC}"
+                   COMMAND ${CMAKE_COMMAND} -DIN=${TSLANG_GPUMATMUL_IR} -DOUT=${TSLANG_GPUMATMUL_INC} -DNAME=gpumatmulIr
+                           -P "${CMAKE_CURRENT_SOURCE_DIR}/gpumath/embed.cmake"
+                   DEPENDS "${TSLANG_GPUMATMUL_IR}" "${CMAKE_CURRENT_SOURCE_DIR}/gpumath/embed.cmake"
+                   COMMENT "Embedding gpuMatMul's kernels")
+add_custom_target(tslang-gpumatmul DEPENDS "${TSLANG_GPUMATMUL_INC}")
+add_dependencies(tslang tslang-gpumatmul)
+set_source_files_properties(gpu.cpp PROPERTIES OBJECT_DEPENDS "${TSLANG_GPUMATH_INC};${TSLANG_GPUMATMUL_INC}")
 target_include_directories(tslang PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 target_link_libraries(tslang PRIVATE ${LIBS})
 if (WIN32)

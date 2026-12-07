@@ -410,6 +410,24 @@ namespace mlirgen
                 if (mlir::failed(variableDeclarationInfo.processConstRef(location, builder, genContext)))
                     return mlir::Type();
 
+                // finding what a function captures (passResult), a captured name reads the outer function's value
+                // itself: a const of it folded to that value would be taken for an outer variable of its own name
+                // (`() => { const b = a; use(b); }` captured a `b` the outer function has none of: "can't resolve
+                // name: b"). It gets storage there, as a `let`; the function made for real reads its captures
+                // inside, and folds as before.
+                if (!variableDeclarationInfo.needsIdentityStorage && genContext.passResult && genContext.funcOp
+                    && genContext.funcOp != tempFuncOp && variableDeclarationInfo.initial
+                    && !(variableDeclarationInfo.varClass == VariableType::ConstRef))
+                {
+                    auto initialRegion = variableDeclarationInfo.initial.getParentRegion();
+                    mlir_ts::FuncOp contextFuncOp = genContext.funcOp;
+                    auto funcRegion = contextFuncOp.getCallableRegion();
+                    if (initialRegion && funcRegion && !funcRegion->isAncestor(initialRegion))
+                    {
+                        variableDeclarationInfo.needsIdentityStorage = true;
+                    }
+                }
+
                 // a const binding that turns out to need identity storage (see
                 // processConstRef / hasBoundMethodField) falls through to the same
                 // real-storage path as `let` instead of staying a bare SSA value.

@@ -15197,6 +15197,8 @@ class MLIRGenImpl
                                            const GenContext &genContext);
     ValueOrLogicalResult mlirGenGpuCallbackBuiltin(mlir::Location location, CallExpression callExpression,
                                                    StringRef builtin, const GenContext &genContext);
+    ValueOrLogicalResult mlirGenGpuMatMul(mlir::Location location, CallExpression callExpression,
+                                          const GenContext &genContext);
     ValueOrLogicalResult mlirGenGpuKernelWithCallbacks(mlir::Location location, CallExpression callExpression,
                                                        FunctionDeclaration kernel, const GenContext &genContext);
     ValueOrLogicalResult mlirGenGpuArrowLaunch(mlir::Location location, CallExpression callExpression,

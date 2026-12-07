@@ -2395,7 +2395,8 @@ namespace mlirgen
         }
 
         if (functionName == "gpuSync" || functionName == "gpuTime" || functionName == "gpuSeed" ||
-            functionName == "gpuScan" || functionName == "gpuSort" || functionName == ".gpuBack")
+            functionName == "gpuScan" || functionName == "gpuSort" || functionName == ".gpuBack" ||
+            functionName == ".gpuMatMulCall")
         {
             return mlirGenGpuSync(location, functionName, operands, genContext);
         }
@@ -2869,6 +2870,191 @@ namespace mlirgen
 
         NodeFactory nf(NodeFactoryFlags::None);
         return mlirGen(nf.createIdentifier(S(".result")).as<Expression>(), snippetGenContext);
+    }
+
+    // gpuMatMul(c, a, b, m, n, k, options?) (docs/gpu.md): c = a·b (m x n, of a m x k and b k x n), a·bᵀ
+    // ({ transposeB: true }, b n x k), aᵀ·b ({ transposeA: true }, a k x m), or c += the product ({ accumulate: true });
+    // flat, row-major arrays of floats or of numbers (T[], a typed array, a GpuArray<T>). A snippet at the call checks
+    // the arrays' lengths and launches a kernel of its own per element type, form and accumulate, made once here
+    // (gpuMatMulKernelSource), on blocks of 8 x 8 threads, each block 64 x 64 of c. Its threads call `.gpuMatMulCall`,
+    // whose stub tslang/gpu.cpp makes a call of the kernels generated from MLIR's linalg (tslang/gpumatmul/).
+    static std::string gpuMatMulKernelSource(const std::string &type, const std::string &form, bool accumulate)
+    {
+        auto name = "__gpu_matmul_" + type + "_" + form + (accumulate ? "_1" : "_0");
+        return "@kernel({ block: [8, 8, 1] })\nfunction " + name + "(__x: int, __y: int, __z: int, __c: " + type + "[], __a: " +
+               type + "[], __b: " + type + "[], __m: int, __n: int, __k: int) {\n    __gpuMatMulCall(__c, __a, __b, "
+               "__m, __n, __k, \"" + form + "\", " + (accumulate ? "1" : "0") + ");\n}\n";
+    }
+
+    ValueOrLogicalResult MLIRGenImpl::mlirGenGpuMatMul(mlir::Location location, CallExpression callExpression,
+                                                       const GenContext &genContext)
+    {
+        auto &arguments = callExpression->arguments;
+        if (compileOptions.tracksOwnership())
+        {
+            emitError(location, "gpuMatMul is supported under the default memory model (-mm=gc) only");
+            return mlir::failure();
+        }
+
+        if (arguments.size() != 6 && arguments.size() != 7)
+        {
+            emitError(location, "gpuMatMul(c, a, b, m, n, k, options?) takes 6 or 7 arguments: c = a·b of m x k and k x n");
+            return mlir::failure();
+        }
+
+        // the options pick the kernel: written in the call, as true or false
+        auto transposeA = false;
+        auto transposeB = false;
+        auto accumulate = false;
+        if (arguments.size() == 7)
+        {
+            const char *notWritten = "gpuMatMul's options are written in the call, with constant values: "
+                                     "{ transposeA: true }, { transposeB: true }, { accumulate: true }";
+            auto options = arguments[6];
+            if (options != SyntaxKind::ObjectLiteralExpression)
+            {
+                emitError(location, notWritten);
+                return mlir::failure();
+            }
+
+            for (auto property : options.as<ObjectLiteralExpression>()->properties)
+            {
+                if (property != SyntaxKind::PropertyAssignment)
+                {
+                    emitError(location, notWritten);
+                    return mlir::failure();
+                }
+
+                auto assignment = property.as<PropertyAssignment>();
+                auto initializer = assignment->initializer;
+                if (initializer != SyntaxKind::TrueKeyword && initializer != SyntaxKind::FalseKeyword)
+                {
+                    emitError(location, notWritten);
+                    return mlir::failure();
+                }
+
+                auto value = initializer == SyntaxKind::TrueKeyword;
+                auto name = MLIRHelper::getName(assignment->name);
+                if (name == "transposeA")
+                    transposeA = value;
+                else if (name == "transposeB")
+                    transposeB = value;
+                else if (name == "accumulate")
+                    accumulate = value;
+                else
+                {
+                    emitError(location) << "gpuMatMul's options are transposeA, transposeB and accumulate, not '"
+                                        << name << "'";
+                    return mlir::failure();
+                }
+            }
+        }
+
+        if (transposeA && transposeB)
+        {
+            emitError(location, "gpuMatMul takes transposeA or transposeB, not both");
+            return mlir::failure();
+        }
+
+        // c written while a or b is read, by other blocks: not the same array
+        auto sameVariable = [](Expression x, Expression y) {
+            return x == SyntaxKind::Identifier && y == SyntaxKind::Identifier &&
+                   MLIRHelper::getName(x.as<Identifier>()) == MLIRHelper::getName(y.as<Identifier>());
+        };
+        if (sameVariable(arguments[0], arguments[1]) || sameVariable(arguments[0], arguments[2]))
+        {
+            emitError(location, "gpuMatMul's c must not be a or b: it is written while they are read");
+            return mlir::failure();
+        }
+
+        // the arrays' elements: floats or numbers, the same for the three
+        mlir::Type types[3];
+        std::string elementNames[3];
+        for (auto index = 0; index < 3; index++)
+        {
+            auto type = evaluate(arguments[index], genContext);
+            types[index] = type;
+            mlir::Type element;
+            if (type)
+            {
+                type = mth.stripLiteralType(type);
+                if (auto optionalType = dyn_cast<mlir_ts::OptionalType>(type))
+                    type = optionalType.getElementType();
+                if (auto arrayType = dyn_cast<mlir_ts::ArrayType>(type))
+                    element = arrayType.getElementType();
+                else if (isa<mlir_ts::ConstArrayType>(type))
+                {
+                    if (auto widened = dyn_cast<mlir_ts::ArrayType>(mth.wideStorageType(type)))
+                        element = widened.getElementType();
+                }
+                else if (auto gpuArrayType = dyn_cast<mlir_ts::GpuArrayType>(type))
+                    element = gpuArrayType.getElementType();
+                else if (auto typedElement = typedArrayElementType(type))
+                    element = typedElement;
+            }
+
+            if (element && isa<mlir_ts::NumberType>(element))
+                elementNames[index] = "number";
+            else if (auto floatType = dyn_cast_or_null<mlir::FloatType>(element))
+                elementNames[index] = floatType.getWidth() == 32 ? "float" : floatType.getWidth() == 64 ? "number" : "";
+        }
+
+        if (elementNames[0].empty() || elementNames[0] != elementNames[1] || elementNames[0] != elementNames[2])
+        {
+            auto diagnostic = emitError(location, "gpuMatMul's arrays are all float or all number: ");
+            const char *names[] = {"c", "a", "b"};
+            for (auto index = 0; index < 3; index++)
+            {
+                diagnostic << (index ? ", " : "") << names[index] << " is '";
+                if (types[index])
+                    diagnostic << to_print(types[index]);
+                diagnostic << "'";
+            }
+
+            return mlir::failure();
+        }
+
+        auto type = elementNames[0];
+        auto form = transposeA ? std::string("tn") : transposeB ? std::string("nt") : std::string("nn");
+        auto kernelName = "gpu_matmul_" + type + "_" + form + (accumulate ? "_1" : "_0");
+        // not generic (launched by name): made again in each of the module's passes
+        if (!theModule.lookupSymbol<mlir_ts::FuncOp>("." + kernelName))
+        {
+            MLIRLocationGuard vgLoc(overwriteLoc);
+            overwriteLoc = location;
+            if (mlir::failed(parsePartialStatements(stows(gpuMatMulKernelSource(type, form, accumulate)))))
+            {
+                return mlir::failure();
+            }
+        }
+
+        // the lengths: as numbers, so that m·k past 2^31 does not wrap
+        auto aShape = form == "tn" ? "k x m" : "m x k";
+        auto bShape = form == "nt" ? "n x k" : "k x n";
+        auto lengthCheck = [](const std::string &array, const std::string &shape, const std::string &product) {
+            return "if (__" + array + ".length < " + product + ") throw new RangeError(\"gpuMatMul: " + array +
+                   " has \" + __" + array + ".length + \" elements, " + shape + " is \" + " + product + ");\n";
+        };
+        std::string text = "const __c = __hole0;\nconst __a = __hole1;\nconst __b = __hole2;\n"
+                           "const __m: int = __hole3;\nconst __n: int = __hole4;\nconst __k: int = __hole5;\n"
+                           "if (__m < 0 || __n < 0 || __k < 0) throw new RangeError(\"gpuMatMul: m, n and k are at "
+                           "least 0\");\n"
+                           "const __mf: number = __m;\nconst __nf: number = __n;\nconst __kf: number = __k;\n";
+        text += lengthCheck("a", aShape, "__mf * __kf");
+        text += lengthCheck("b", bShape, "__kf * __nf");
+        text += lengthCheck("c", "m x n", "__mf * __nf");
+        // C's 64 x 64 tiles: x over its columns, y over its rows, and past 65535 rows of tiles (a CUDA grid's y
+        // limit, z's too) z over slabs of 65535 of them: the kernel's row of tiles is z * 65535 + y (no division:
+        // one in the tile's numbering cost a·b a quarter of its speed on NVIDIA and over half on AMD)
+        text += "if (__m > 0 && __n > 0) {\n"
+                "    const __tm: int = ((__m - 1) >> 6) + 1;\n"
+                "    const __tn: int = ((__n - 1) >> 6) + 1;\n"
+                "    const __ty: int = __tm < 65535 ? __tm : 65535;\n"
+                "    const __tz: int = (((__tm - 1) / 65535) | 0) + 1;\n"
+                "    gpuLaunch(__" + kernelName + ", [__tn * 8, __ty * 8, __tz], __c, __a, __b, __m, __n, __k);\n}\n";
+
+        SmallVector<Expression> holes(arguments.begin(), arguments.begin() + 6);
+        return mlirGenGpuSnippet(location, callExpression, text, holes, {}, genContext);
     }
 
     // gpuMap(a, f), gpuFilter(a, p), gpuFold(kernel, n, combine, ...args), gpuSort(a, compare) and gpuSort(keys,
@@ -4059,6 +4245,60 @@ function __gpu_sort_T(__a: T[]) {
             }
 
             builder.create<mlir_ts::CallOp>(location, funcOp, mlir::ValueRange{V(seed)});
+            return mlir::success();
+        }
+
+        // .gpuMatMulCall(c, a, b, m, n, k, form, accumulate) (`__gpuMatMulCall` in gpuMatMul's kernels,
+        // gpuMatMulKernelSource): the stub `__tslang_gpu_matmul|<f32|f64>|<form>|<0|1>(c, a, b, m, n, k)`, which
+        // tslang/gpu.cpp makes a call of the generated kernel (linkMatMulLibrary)
+        if (functionName == ".gpuMatMulCall")
+        {
+            auto arrayType = operands.size() == 8 ? dyn_cast<mlir_ts::ArrayType>(operands[0].getType())
+                                                  : mlir_ts::ArrayType();
+            auto literalOf = [&](mlir::Value value) -> mlir::Attribute {
+                if (auto constantOp = value.getDefiningOp<mlir_ts::ConstantOp>())
+                    return constantOp.getValue();
+                if (auto literalType = dyn_cast<mlir_ts::LiteralType>(value.getType()))
+                    return literalType.getValue();
+                return mlir::Attribute();
+            };
+
+            auto form = arrayType ? dyn_cast_or_null<mlir::StringAttr>(literalOf(operands[6])) : mlir::StringAttr();
+            auto accumulate = arrayType ? literalOf(operands[7]) : mlir::Attribute();
+            std::string elementName;
+            if (arrayType && isa<mlir_ts::NumberType>(arrayType.getElementType()))
+                elementName = "f64";
+            else if (auto floatType = arrayType ? dyn_cast<mlir::FloatType>(arrayType.getElementType()) : nullptr)
+                elementName = floatType.getWidth() == 32 ? "f32" : floatType.getWidth() == 64 ? "f64" : "";
+            auto accumulating = false;
+            if (auto integerAttr = dyn_cast_or_null<mlir::IntegerAttr>(accumulate))
+                accumulating = integerAttr.getValue().getSExtValue() != 0;
+            else if (auto floatAttr = dyn_cast_or_null<mlir::FloatAttr>(accumulate))
+                accumulating = floatAttr.getValueAsDouble() != 0;
+            if (elementName.empty() || !form || !accumulate)
+            {
+                emitError(location, ".gpuMatMulCall(c, a, b, m, n, k, form, accumulate) is gpuMatMul's own");
+                return mlir::failure();
+            }
+
+            auto name = "__tslang_gpu_matmul|" + elementName + "|" + form.getValue().str() + "|" +
+                        (accumulating ? "1" : "0");
+            auto funcOp = theModule.lookupSymbol<mlir_ts::FuncOp>(name);
+            if (!funcOp)
+            {
+                SmallVector<mlir::Type> inputs;
+                for (auto index = 0; index < 6; index++)
+                    inputs.push_back(operands[index].getType());
+                auto funcType = mlir_ts::FunctionType::get(builder.getContext(), inputs, {}, false);
+                mlir::OpBuilder::InsertionGuard guard(builder);
+                builder.setInsertionPointToStart(theModule.getBody());
+                funcOp = mlir_ts::FuncOp::create(stripMetadata(location), name, funcType);
+                funcOp.setPrivate();
+                pushFunction(funcOp);
+            }
+
+            builder.create<mlir_ts::CallOp>(location, funcOp,
+                                            mlir::ValueRange(ArrayRef<mlir::Value>(operands).take_front(6)));
             return mlir::success();
         }
 

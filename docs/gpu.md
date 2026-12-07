@@ -794,6 +794,71 @@ gpuSort(values);          // ascending
 - `tslang/test/gpu/gpu_scan_sort.ts` checks scans and sorts of a million numbers, floats and ints against the
   CPU, lengths of 0, 1, 256 and 257, NaN, `-0` and infinities, and a sort inside `gpuBatch`.
 
+## Matrix products: `gpuMatMul`
+
+`gpuMatMul` multiplies matrices on the GPU, with no kernel to write: the products a network's forward and backward
+passes need.
+
+```ts
+gpuMatMul(c, a, b, m, n, k);                                  // c = a·b      (a m x k, b k x n, c m x n)
+gpuMatMul(c, a, b, m, n, k, { transposeB: true });            // c = a·bᵀ     (b n x k)
+gpuMatMul(c, a, b, m, n, k, { transposeA: true });            // c = aᵀ·b     (a k x m)
+gpuMatMul(c, a, b, m, n, k, { accumulate: true });            // c += a·b     (gradients summed over a batch)
+```
+
+- The matrices are flat arrays, row-major. Each is a `T[]`, a typed array of `T` (`Float32Array`, `Float64Array`,
+  as their view) or a `GpuArray<T>`, with `T` `float` or `number`, the same for all three. Mixed types are an
+  error that names each: `gpuMatMul's arrays are all float or all number: c is 'f32[]', a is 'number[]', ...`.
+- `m`, `n` and `k` are `int`s of 0 or more. An array shorter than its matrix stops the program, saying which and
+  how long it is (`gpuMatMul: a has 10 elements, m x k is 4294967296`; the sizes are multiplied as numbers, so
+  they do not wrap). A longer one is fine: its start is used. With `m` or `n` of 0 nothing is done; with `k` of 0,
+  `c` is zeros (the empty sum), or as it was with `accumulate`.
+- The options are written in the call, as `true` or `false`: they pick the kernel. Both transposes at once is an
+  error, as is `c` the same variable as `a` or `b` (`c` is written while they are read). Two variables of the same
+  array, or overlapping views, are not caught: the result is undefined.
+- A `T[]` is copied to the GPU and `c` back, as for a launch; `a` and `b` are not copied back. A `GpuArray` is not
+  copied at all, and inside `gpuBatch` the arrays stay on the GPU: a training step's products and the kernels
+  between them run with no copies.
+- `-mm=gc` only, as `gpuLaunch`.
+
+The kernels are made from MLIR's `linalg.matmul` by `tslang/tslang/gpumatmul/generate.py`, run by hand with the
+MLIR tools and checked in as one LLVM IR file that tslang carries; tslang links them into a program that calls
+`gpuMatMul`. Each block of 8 x 8 threads computes 64 x 64 of `c`, each thread 8 x 8 in registers, `k` in steps of
+16; a tile at `c`'s right or bottom edge is the same with masked loads and stores. The grid's x is over `c`'s
+columns of tiles and y over its rows, with rows past 65535 tiles (CUDA's limit for y) in z, so `m` and `n` are
+limited only by memory. The same kernels run on NVIDIA, AMD and Intel GPUs.
+
+Unlike the rest of tslang's GPU code, these kernels **may fuse multiply-adds**: a full tile's steps are
+`llvm.fmuladd`, one rounding where the GPU fuses them (NVIDIA does); edge tiles and the last steps of `k` multiply
+and then add. A product differs from a loop on the CPU in its last bits (the sums are in another order as well),
+and can differ between GPU families the same way. `tslang/test/gpu/gpu_matmul.ts` compares to a relative tolerance: `float`s 1e-5
+x k, `number`s 1e-12 x k.
+
+`tslang/test/gpu/gpu_matmul_bench.ts`, in TFLOPS, operands in `GpuArray`s, `gpuTime` per product:
+
+| GPU | `float` 1024³: a·b / a·bᵀ / aᵀ·b | `float` 4096³: a·b / a·bᵀ / aᵀ·b | `number` 1024³ / 4096³ |
+| --- | --- | --- | --- |
+| RTX 5080 | 10.2 / 6.8 / 13.0 | 12.6 / 8.9 / 16.9 | 0.75 / 0.98 |
+| RX 7900 XTX | 17.0 / 3.8 / 18.3 | 18.0 / 4.5 / 20.0 | 0.90 / 1.00 |
+
+(`a·bᵀ` on the RX 7900 XTX varies from run to run, 3 to 6.)
+
+For scale, on the RTX 5080: a 16 x 16 shared-memory kernel written in tslang (the tiled product above) does about
+3 TFLOPS, and cuBLAS's `float` product (no TF32) 27 at 1024³ and 42 at 4096³. `number`s are bounded by the GPU's
+64-bit arithmetic, a small fraction of its `float` rate on these consumer cards. `a·bᵀ` reads `b` across its rows
+and is the slowest form.
+
+**Small batches are slow.** With `m` (or `n`) under 64 every tile is an edge tile, and there are only
+`ceil(n / 64)` blocks, each summing all of `k` alone: the GPU is mostly idle. On the RTX 5080, `float` a·b of
+1 x 4096 x 4096 (one input through a 4096-wide layer) takes 2.6 ms (0.013 TFLOPS), 32 x 1024 x 1024 1.1 ms
+(0.06), 32 x 4096 x 4096 4.4 ms (0.25), a·bᵀ about the same; on the RX 7900 XTX 5.1, 1.9 and 7.9 ms (a·bᵀ 3.0,
+1.3 and 5.5). Reading the 64 MB of `b` once would take under
+0.1 ms. A kernel for few rows is future work.
+
+- `tslang/test/gpu/gpu_matmul.ts` checks every form and `accumulate`, of floats and numbers, at sizes from 1 x 1 x 1
+  to 1024³ that do and do not fill the tiles, `GpuArray`s, a `Float32Array`, two products in a `gpuBatch`, the
+  sizes of 0 and an `m` of more than 65535 tiles (a CUDA grid's y limit); it passes on the RTX 5080, Intel's integrated GPU and the RX 7900 XTX.
+
 ## Callbacks: `gpuMap`, `gpuFilter`, `gpuFold`, sorting by a compare
 
 These take a function: an arrow written in the call (it can use the program's variables, as an arrow kernel
