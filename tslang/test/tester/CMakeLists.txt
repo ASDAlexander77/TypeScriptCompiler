@@ -8728,6 +8728,13 @@ add_test(NAME test-jit-cache-predeclare
                  "-DSOURCE_DIR=${jit_cache_dir}"
                  "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/jit-cache-predeclare"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/jit-cache-predeclare.cmake")
+# A recompiled program declares what it reaches of the modules the cache declares (jit-cache-reached.cmake).
+add_test(NAME test-jit-cache-reached
+         COMMAND ${CMAKE_COMMAND}
+                 "-DTSLANG=$<TARGET_FILE:tslang>"
+                 "-DSOURCE_DIR=${jit_cache_dir}"
+                 "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/jit-cache-reached"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/jit-cache-reached.cmake")
 # Two modules compiled in one run, both naming built-in types (i32, f32): the second one used to
 # get the types made in the first one's MLIRContext, destroyed by then, and crash the compiler.
 add_test(NAME test-jit-cache-embedded-types

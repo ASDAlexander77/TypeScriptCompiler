@@ -314,7 +314,8 @@ class MLIRGenImpl
         {
             llvm::errs() << " declaredModules=" << stats.declaredModules[1] << "/" << stats.declaredModules[0]
                          << llvm::format(" declarationSeconds=%.3f/%.3f", stats.declarationSeconds[1],
-                                         stats.declarationSeconds[0]);
+                                         stats.declarationSeconds[0])
+                         << " declarationsKept=" << stats.declarationsKept << "/" << stats.declarationsRead;
         }
 
         if (stats.timeDryRuns)
@@ -343,6 +344,9 @@ class MLIRGenImpl
         double declarationSeconds[2] = {0, 0};
         // and the modules it declared: once for both passes, before discovery (predeclareCachedImports)
         uint64_t declaredModules[2] = {0, 0};
+        // of the statements of their declarations, those generated: what the program reaches (reachedDeclarations)
+        uint64_t declarationsKept = 0;
+        uint64_t declarationsRead = 0;
 
         // wall time in dry-run work (the discovery pass, return-type dry runs, evaluate, generic dry runs: mode 1)
         // against parsing a file (mode 2, loadSourceBuf) and the rest (mode 0), the time charged to whichever mode is
@@ -439,6 +443,23 @@ class MLIRGenImpl
     mlir::LogicalResult predeclareCachedImports(SourceFile module, const std::vector<SourceFile> &includeFiles);
     // the files and declaration symbols it emitted: a discovery module starts with them (DiscoveryModuleScope)
     llvm::StringSet<> predeclaredFiles;
+    // and of their declarations, the statements the program reaches (findReachedDeclarations), by node: none, all.
+    // Their texts are parsed once for it, by declaration symbol, and generated from there (mlirGenIncludeDeclarations).
+    void findReachedDeclarations(SourceFile module, const std::vector<SourceFile> &includeFiles,
+                                 ArrayRef<std::string> canonicalPaths);
+    std::optional<llvm::DenseSet<const void *>> reachedDeclarations;
+    std::map<std::string, ts::SourceFile> parsedDeclarationTexts;
+    static const void *declarationKey(Node statement)
+    {
+        TextRange range = statement;
+        return static_cast<const void *>(range.operator->());
+    }
+    // the declaration text of a module the JIT cache declares, as it is generated
+    static std::string declarationText(StringRef text)
+    {
+        // not a library's: declared in declaration mode, as its source would be
+        return MLIRHelper::replaceAll(text.str().c_str(), "@dllimport\n", "");
+    }
 
     mlir::LogicalResult mlirDiscoverAllDependencies(SourceFile module, std::vector<SourceFile> includeFiles = {});
 
@@ -24705,6 +24726,12 @@ class MLIRGenImpl
     // is tried again once the others are in, as a module's own statements are.
     mlir::LogicalResult parsePartialStatements(string src, const GenContext& genContext, bool useRootNamesapce = true, bool file_d_ts = false, bool declarations = false, bool helper = false)
     {
+        return parsePartialStatements(parsePartialSource(src, file_d_ts), genContext, useRootNamesapce, declarations,
+                                      helper);
+    }
+
+    ts::SourceFile parsePartialSource(string src, bool file_d_ts)
+    {
         Parser parser;
         // .d.ts will mark all variables as external (be careful)
         auto module = parser.parseSourceFile(file_d_ts ? S("partial.d.ts") : S("partial.ts"), src, ScriptTarget::Latest);
@@ -24737,6 +24764,13 @@ class MLIRGenImpl
             ts::forEachChild(module.as<Node>(), visitNode, visitArray);
         }
 
+        return module;
+    }
+
+    // `filter`: of a module's declarations, only the statements the program reaches (reachedDeclarations)
+    mlir::LogicalResult parsePartialStatements(ts::SourceFile module, const GenContext& genContext, bool useRootNamesapce,
+                                               bool declarations, bool helper, bool filter = false)
+    {
         if (helper)
         {
             // `__x` is escaped by the parser as `___x`
@@ -24768,8 +24802,29 @@ class MLIRGenImpl
 
         if (declarations)
         {
+            auto statements = module->statements;
+            if (filter && reachedDeclarations)
+            {
+                NodeArray<Statement> reached;
+                for (auto statement : module->statements)
+                {
+                    if (reachedDeclarations->contains(declarationKey(statement)))
+                    {
+                        reached.push_back(statement);
+                    }
+                }
+
+                statements = reached;
+            }
+
+            if (filter)
+            {
+                stats.declarationsRead += module->statements.size();
+                stats.declarationsKept += statements.size();
+            }
+
             auto messagesBefore = genContext.postponedMessages ? genContext.postponedMessages->size() : 0;
-            if (mlir::failed(mlirGen(module->statements, genContext)))
+            if (mlir::failed(mlirGen(statements, genContext)))
             {
                 return mlir::failure();
             }

@@ -296,3 +296,37 @@ time, the dry run of a body that is not there being cheap, but it is one less th
 | --- | --- | --- |
 | MLIR generation | 0.95-0.99 s | 0.65 s |
 | return-type dry runs | 784 | 251 |
+
+## 9. Cached declarations: only what the program reaches (2026-12)
+
+After phase 2 B, declaring the cached modules was the largest part of an edit's MLIR generation: 0.37 s of 0.69.
+Timed by statement (a temporary print, not kept), 0.30 s of it was the modules' declaration text and 0.07 s the
+`.d.ts` files `donut.ts` references (1,162 functions of the interop library). Of the text, the declarations the
+program cannot reach by name took about 0.15 s: 432 of 523 globals (`let`), 201 functions, 46 classes.
+
+`findReachedDeclarations` (called by `predeclareCachedImports`) parses the declaration texts once, follows the
+names from the program's identifiers (and its referenced files') through the statements they name, and the texts
+are generated from those parses with the functions and globals never reached left out
+(`reachedDeclarations`, `parsePartialStatements` with `filter`). Only those: no code of the program can call or read
+a function or global it does not name, while an object of a class it never names can still reach it, as a base or
+through `any`, so classes, interfaces, enums, type aliases, generics' texts and statements of no name of their own
+(`export default`) are all generated. Everything is generated when another way in could name what is left out: an
+import of the program declared otherwise (from source, or a dependency the cache does not declare), a re-export
+(`export ... from`), `import x = require()`, or `TSLANG_JIT_DECLS_ALL=1`.
+
+`TSLANG_MLIRGEN_STATS=1` prints `declarationsKept=kept/read`; `jit-cache-reached.cmake` checks a named, a default
+and a namespace import and that a re-export keeps all.
+
+Checked: six golden_line modules edited in turn, each recompile with `TSLANG_JIT_DECLS_ALL=1` and without: all 12
+recompiled objects and `.decls` identical. A cold run declares nothing from the cache (each module compiles its
+imports from source), and its 59 objects are identical too.
+
+| golden_line JIT, one file edited, 16 jobs | all declarations | reached |
+| --- | --- | --- |
+| declarations generated | 1,048 | 416 |
+| declaring the cached modules | 0.36-0.37 s | 0.23-0.24 s |
+| MLIR generation | 0.67-0.69 s | 0.59-0.61 s |
+
+Left: the classes the program does not reach (0.05 s; they need every class whose heritage names a kept one kept
+too, and a check that nothing else lists classes: the `any` to interface cast, `ts.class_bases`), and the referenced
+`.d.ts` files of a cached module (0.07 s), generated as source.

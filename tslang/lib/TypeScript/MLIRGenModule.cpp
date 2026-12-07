@@ -2740,6 +2740,12 @@ namespace mlirgen
                 continue;
             }
 
+            // `import x from "m"` and `import * as m from "m"`: one module, declared once
+            if (llvm::any_of(cachedImports, [&](auto &cached) { return cached.canonicalPath == canonicalPath; }))
+            {
+                continue;
+            }
+
             cachedImports.push_back({location, canonicalPath});
         }
 
@@ -2747,6 +2753,18 @@ namespace mlirgen
         {
             return mlir::success();
         }
+
+        SmallVector<std::string> canonicalPaths;
+        for (auto &cached : cachedImports)
+        {
+            canonicalPaths.push_back(cached.canonicalPath);
+        }
+
+        findReachedDeclarations(module, includeFiles, canonicalPaths);
+        auto forgetReached = llvm::make_scope_exit([&]() {
+            reachedDeclarations.reset();
+            parsedDeclarationTexts.clear();
+        });
 
         llvm::StringSet<> emittedBefore;
         for (auto &key : emittedFiles)
@@ -2796,6 +2814,198 @@ namespace mlirgen
         }
 
         return mlir::success();
+    }
+
+    // Of the modules predeclareCachedImports declares from the JIT cache, the declarations the program can reach by
+    // name: its identifiers (and those of the files it references) name statements of their declarations, whose own
+    // identifiers name more. A function or global it never names is left out: no code of the program can call or read
+    // it. Any other statement (a class, which an object of may reach the program as a base or `any` without its name,
+    // an interface, an enum, a type alias, a generic's text) is declared whatever it names.
+    // All of them are when another way in could name what is left out: an import declared otherwise (from source,
+    // which names what it likes), a re-export, `require`, or TSLANG_JIT_DECLS_ALL=1.
+    void MLIRGenImpl::findReachedDeclarations(SourceFile module, const std::vector<SourceFile> &includeFiles,
+                                              ArrayRef<std::string> canonicalPaths)
+    {
+        reachedDeclarations.reset();
+        parsedDeclarationTexts.clear();
+        if (getenv("TSLANG_JIT_DECLS_ALL"))
+        {
+            return;
+        }
+
+        auto &moduleDeclarations = compileOptions.moduleDeclarations;
+
+        // every module the program imports is one of these, a library's or an ambient one, and so is every module
+        // they import
+        auto otherwiseDeclared = false;
+        ts::VisitorAST importsVisitor([&](ts::Node node) {
+            if (node == SyntaxKind::ExportDeclaration && node.as<ExportDeclaration>()->moduleSpecifier)
+            {
+                otherwiseDeclared = true;
+            }
+            else if (node == SyntaxKind::ImportEqualsDeclaration
+                     && node.as<ImportEqualsDeclaration>()->moduleReference == SyntaxKind::ExternalModuleReference)
+            {
+                otherwiseDeclared = true;
+            }
+            else if (node == SyntaxKind::ImportDeclaration)
+            {
+                auto moduleSpecifier = node.as<ImportDeclaration>()->moduleSpecifier;
+                if (!moduleSpecifier || moduleSpecifier != SyntaxKind::StringLiteral)
+                {
+                    otherwiseDeclared = true;
+                    return;
+                }
+
+                auto specifier = convertWideToUTF8(moduleSpecifier.as<ts::StringLiteral>()->text);
+                if (isAmbientModuleImport(specifier) || sys::fs::exists(importLibraryPath(specifier)))
+                {
+                    return;
+                }
+
+                auto canonicalPath = canonicalFilePath(includeFilePath(specifier));
+                if (!llvm::is_contained(canonicalPaths, canonicalPath) && !emittedFiles.contains(canonicalPath))
+                {
+                    otherwiseDeclared = true;
+                }
+            }
+        });
+        importsVisitor.visit(module);
+
+        // the modules, those they import first, as mlirGenIncludeDeclarations takes them
+        SmallVector<std::string> modules;
+        for (auto &canonicalPath : canonicalPaths)
+        {
+            for (auto &import : moduleDeclarations[canonicalPath].imports)
+            {
+                if (emittedFiles.contains(import))
+                {
+                    continue;
+                }
+
+                if (filesInProgress.contains(import) || !moduleDeclarations.count(import))
+                {
+                    otherwiseDeclared = true;
+                }
+                else if (!llvm::is_contained(modules, import))
+                {
+                    modules.push_back(import);
+                }
+            }
+
+            if (!llvm::is_contained(modules, canonicalPath))
+            {
+                modules.push_back(canonicalPath);
+            }
+        }
+
+        if (otherwiseDeclared)
+        {
+            return;
+        }
+
+        llvm::StringSet<> names;
+        std::vector<std::string> namesToFollow;
+        llvm::DenseSet<const void *> reached;
+        auto reach = [&](Node node) {
+            ts::VisitorAST identifiers([&](ts::Node child) {
+                if (child == SyntaxKind::Identifier)
+                {
+                    auto name = convertWideToUTF8(child.as<Identifier>()->escapedText);
+                    if (names.insert(name).second)
+                    {
+                        namesToFollow.push_back(name);
+                    }
+                }
+            });
+            identifiers.visit(node);
+        };
+
+        reach(module);
+        for (auto includeFile : includeFiles)
+        {
+            reach(includeFile);
+        }
+
+        // a function or global by name: an overload, or a statement of several, under each
+        llvm::StringMap<SmallVector<Statement, 1>> byName;
+        auto reachStatement = [&](Statement statement) {
+            if (reached.insert(declarationKey(statement)).second)
+            {
+                reach(statement);
+            }
+        };
+
+        for (auto &modulePath : modules)
+        {
+            auto libraryModules = parseLibraryDeclarations(moduleDeclarations[modulePath].text);
+            if (!libraryModules)
+            {
+                return;
+            }
+
+            for (auto &libraryModule : *libraryModules)
+            {
+                for (auto isGeneric : {true, false})
+                {
+                    auto declSymbol = std::string(SHARED_LIB_DECLARATIONS_2UNDERSCORE) + (isGeneric ? "_generic_" : "_")
+                                      + libraryModule.suffix;
+                    StringRef text = isGeneric ? libraryModule.genericDeclarations : libraryModule.declarations;
+                    if (text.empty() || emittedFiles.contains(declSymbol) || declSymbolsInProgress.contains(declSymbol)
+                        || parsedDeclarationTexts.count(declSymbol))
+                    {
+                        continue;
+                    }
+
+                    auto source = parsePartialSource(convertUTF8toWide(declarationText(text)), !isGeneric);
+                    parsedDeclarationTexts[declSymbol] = source;
+                    for (auto statement : source->statements)
+                    {
+                        auto isDefault = hasModifier(statement, SyntaxKind::DefaultKeyword);
+                        if (!isGeneric && !isDefault && statement == SyntaxKind::FunctionDeclaration
+                            && statement.as<FunctionDeclaration>()->name
+                            && statement.as<FunctionDeclaration>()->name == SyntaxKind::Identifier)
+                        {
+                            byName[MLIRHelper::getName(statement.as<FunctionDeclaration>()->name)].push_back(statement);
+                            continue;
+                        }
+
+                        if (!isGeneric && !isDefault && statement == SyntaxKind::VariableStatement)
+                        {
+                            auto declarations = statement.as<VariableStatement>()->declarationList->declarations;
+                            if (llvm::all_of(declarations, [](auto declaration) {
+                                    return declaration->name == SyntaxKind::Identifier;
+                                }))
+                            {
+                                for (auto declaration : declarations)
+                                {
+                                    byName[MLIRHelper::getName(declaration->name)].push_back(statement);
+                                }
+
+                                continue;
+                            }
+                        }
+
+                        reachStatement(statement);
+                    }
+                }
+            }
+        }
+
+        while (!namesToFollow.empty())
+        {
+            auto name = namesToFollow.back();
+            namesToFollow.pop_back();
+            if (auto found = byName.find(name); found != byName.end())
+            {
+                for (auto statement : found->second)
+                {
+                    reachStatement(statement);
+                }
+            }
+        }
+
+        reachedDeclarations = std::move(reached);
     }
 
     mlir::LogicalResult MLIRGenImpl::mlirDiscoverAllDependencies(SourceFile module, std::vector<SourceFile> includeFiles)
@@ -3755,6 +3965,7 @@ namespace mlirgen
         {
             std::string text;
             bool isGenericClassDecl;
+            std::string declSymbol;
         };
 
         SmallVector<StringRef> declaredSymbols;
@@ -3778,9 +3989,8 @@ namespace mlirgen
                     }
 
                     declaredSymbols.push_back(StringRef(declSymbol).copy(stringAllocator));
-                    // not a library's: declared in declaration mode below, as its source would be
-                    auto declText = MLIRHelper::replaceAll(text.str().c_str(), "@dllimport\n", "");
-                    (isGenericClassDecl ? generics : declarations).push_back({std::move(declText), isGenericClassDecl});
+                    (isGenericClassDecl ? generics : declarations)
+                        .push_back({declarationText(text), isGenericClassDecl, declSymbol});
                 };
 
                 add(std::string(SHARED_LIB_DECLARATIONS_2UNDERSCORE "_generic_") + libraryModule.suffix,
@@ -3852,8 +4062,12 @@ namespace mlirgen
                 MLIRLocationGuard vgLoc(overwriteLoc);
                 overwriteLoc = location;
 
-                if (mlir::failed(parsePartialStatements(convertUTF8toWide(item.text), genContext, false,
-                                                        !item.isGenericClassDecl, true)))
+                // parsed already to find what the program reaches of it (findReachedDeclarations)
+                auto parsed = parsedDeclarationTexts.find(item.declSymbol);
+                auto source = parsed != parsedDeclarationTexts.end()
+                                  ? parsed->second
+                                  : parsePartialSource(convertUTF8toWide(item.text), !item.isGenericClassDecl);
+                if (mlir::failed(parsePartialStatements(source, genContext, false, true, false, true)))
                 {
                     notDeclaredYet.push_back(item);
                 }
