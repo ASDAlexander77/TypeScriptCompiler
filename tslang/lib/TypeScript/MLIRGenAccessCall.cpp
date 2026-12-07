@@ -681,8 +681,32 @@ namespace mlirgen
             }
         }
 
-        // extention logic: <obj>.<functionName>(this)
+        // a method the class declares further down, not made yet (its members are made in order, a constructor
+        // that calls it before it): the method, once made, not a function of that name called on the object
+        // (`set` of `class M { constructor() { this.set(1) } set(v) {} }` was the library's `Reflect.set`)
+        auto declaredFurtherDown = false;
         if (!value)
+        {
+            if (auto classType = dyn_cast<mlir_ts::ClassType>(objectValue.getType()))
+            {
+                auto classInfo = getClassInfoByFullName(classType.getName().getValue());
+                if (classInfo && classInfo->processingDeclaration && classInfo->getMethodIndex(name, false) < 0)
+                {
+                    for (auto &member : classInfo->processingDeclaration->members)
+                    {
+                        if (member == SyntaxKind::MethodDeclaration && member.as<MethodDeclaration>()->name == SyntaxKind::Identifier
+                            && MLIRHelper::getName(member.as<MethodDeclaration>()->name) == name)
+                        {
+                            declaredFurtherDown = true;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
+        // extention logic: <obj>.<functionName>(this)
+        if (!value && !declaredFurtherDown)
         {
             if (auto funcRef = extensionFunction(location, objectValue, name, genContext))
             {
