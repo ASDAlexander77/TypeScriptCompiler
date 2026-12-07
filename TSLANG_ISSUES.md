@@ -1481,6 +1481,154 @@ Not a gap, for the record: in the same port, a borrowed field used after a call 
 may be overridden in another module ... '@final' on the method, or on its class, say"), and `@final` on the
 derived class makes it compile.
 
+259. `-mm=own` (pre-alpha147): a call to a method of a class another module defines, a method that changes that
+object's own fields (here only `this.faces.push(...)`), ends a borrow of an unrelated field of the caller's `this`:
+"'device' borrows 'this.device' but is used here after it may be released or overwritten", the note at the call
+(`this.front.load()`). The callee is a method of a `@final` class; the only thing it can free is under its receiver,
+`this.front`, a different field of `App`, which no other module can name (not exported). The same two classes in
+one module compile, and gc prints `4`. The JIT (all modules together) refuses it as well. Run with
+`tslang -mm=own --own-fallback=error --emit=jit h6.ts`:
+
+```ts
+// front6.ts
+@final
+export class Front {
+    private faces: number[] = [];
+    load() {
+        this.faces.push(2.0);
+    }
+    count(): number {
+        return this.faces.length;
+    }
+}
+```
+
+```ts
+// h6.ts
+import { Front } from "./front6";
+
+class Device {
+    n = 3.0;
+}
+
+@final
+class App {
+    private device: Device | null = null;
+    private front = new Front();
+    init(): number {
+        this.device = new Device();
+        const device = this.device;
+        if (!device) {
+            return 0.0;
+        }
+        this.front.load();
+        return device.n + this.front.count();
+    }
+}
+
+function main() {
+    print(new App().init());
+}
+```
+
+The error is at `return device.n`. The same with `Front` in `h6.ts` itself compiles. It also fails when `load` is an
+inherited method of a non-final base class in a third module (the shape it was found in), with or without that
+method calling an overridable one, and through a local (`const front = this.front; front.load()`). Suspect code: how
+the callee's facts across modules are applied to the caller's borrows (`OwnershipInferencePlaceReads.cpp`,
+`rootEnds` and the place-read drops around `reportPlaceBorrowOutlives`): an imported method that may free seems to be
+taken as freeing anything under the caller's `this`, where in one module it is resolved to what it frees, values
+under its receiver. `device` is a writable field, so not "stable" in 249's sense; if this is by design (any call
+that may drop ends borrows of writable fields), the case asks for imported facts that say what is under the receiver
+only. Workaround in native_ts_graphics (examples/golden_line_nri/golden_line_nri.ts, GoldenLine.initialize): the
+HUD's faces (`this.hud.loadFaces()`, HudCore in golden_line_hudcore.ts) are loaded on the HUD's first frame
+(updateHud) instead of in `initialize` between the uses of `device`. (`this.hud.init(device, ...)`, NriHud's own
+method, which pushes into its own arrays too, was accepted at the same spot: only the call of the inherited
+`loadFaces` ended the borrow there.)
+
+260. The open native_ts_graphics workarounds re-checked on pre-alpha148 (2026-12-06), each repro run again and each
+workaround reverted in place and built with `-mm=own --own-fallback=error` (golden_line and golden_line_nri):
+- Fixed, workaround gone: 248 (golden_line.ts's GroundAndSkyPass keeps `args` again; RideCore takes its options in
+  its constructor, `setRide` is gone), 249 (golden_line_nri.ts gives `this.world` to the modules, no local copy),
+  236 (golden_line_world.ts's slot caches are `Map<int, int>` again, a `Map.set` in the cache owner no longer ends
+  the callers' borrows in golden_line_trees.ts / structkit.ts), 245 (golden_line_shots.ts: `const f = tunnel ?
+  terrain.tunnelSpan(seg) : terrain.bridgeSpan(seg)`, and `terrain.townPlan` taken before `track.X`). Also gone,
+  never numbered: golden_line_traingeo.ts's `stripFull` copied its loops into flat arrays before the first call of
+  the `hint` callback; it reads `loopA[k][0]` after `orient(q, hint)` again.
+- Still failing as written: 243 (its repro above, `--emit=obj`: the object still defines `BindingSet..missing`;
+  golden_line_steam.ts keeps `BindingSet = new BindingSet(null)`), 259 (its repro still refused; golden_line_nri.ts
+  keeps loading the HUD faces in updateHud).
+- Not a workaround, left: golden_line_treegen.ts's shadow-caster functions sit at the end of the module, where they
+  were written (the comment there only says why not before the classes).
+
+261. pre-alpha148, every memory model (gc and own tried): an array of a derived class can't be passed where an
+array of its base class is expected. tsc accepts it (arrays are covariant); tslang fails at lowering with
+"cast from array type '!ts.array<!ts.union<!ts.class<@Derived, ...>, !ts.null>>' to array type
+'!ts.array<!ts.union<!ts.class<@Base, ...>, !ts.null>>' is not supported" (no source location: `<unknown>:0`). The
+same without `| null` (`Derived[]` to `Base[]`) fails the same way. An array literal written at the call
+(`sum([d1, null, d2])`) compiles, since each element is cast on its own. Run with `tslang --emit=jit i261.ts`
+(also `-mm=own`):
+
+```ts
+class Base {
+    id = 1;
+}
+class Derived extends Base {
+    x = 2;
+}
+function sum(items: (Base | null)[]): number {
+    let n = 0;
+    for (const i of items) {
+        if (i) {
+            n += i.id;
+        }
+    }
+    return n;
+}
+function main() {
+    const list: (Derived | null)[] = [new Derived(), null, new Derived()];
+    print(sum(list));
+}
+```
+
+Expected `2`. Suspect code: `CastLogicHelper::castToArrayType`, the final `else` of the source-type chain
+(include/TypeScript/LowerToLLVM/CastLogicHelper.h, about line 1339): a source that is itself a dynamic `ArrayType`
+is never handled, as its comment says for `number[]` to `any[]`. For class elements (and unions of a class and
+`null`) both element types lower to the same pointer, so the array could be passed as it is, or the error could be
+given at the call in MLIRGen with a location. Workaround in native_ts_graphics (examples/golden_line/
+golden_line_structures.ts, golden_line_train.ts, releasePipelines): a `(GraphicsPipelineHandle | null)[]` field is
+released one handle at a time with `App.releaseResource` instead of passed to `App.releaseResources`, whose
+parameter is `(ResourceHandle | null)[]` (`@cpp declare class GraphicsPipelineHandle extends ResourceHandle`).
+
+262. pre-alpha148, Windows, every memory model (rc and gc tried): a program compiled with `--emit=obj` and linked
+by the user (as CMake does: link.exe with TypeScriptDefaultLib.lib and TypeScriptAsyncRuntime.lib) ends silently
+on an uncaught exception, with exit code 0xC0000409 (fail fast) and no message. The same source built with
+`--emit=exe` prints `error: uncaught exception: Error: <message>` and its stack, and exits with 1. Passing
+`--entry-point` to the `--emit=obj` compile (as its help says for linking yourself) changes nothing. `--verbose`
+shows why: tslang's own link adds `-include:__tslang_report_uncaught`, so the reporter in TypeScriptAsyncRuntime.lib
+is pulled in; a user's link has no reason to pull it in. Repro (sl/throw2.ts in the native_ts_graphics session
+scratchpad):
+
+```ts
+function fail() {
+    throw new Error("boom: the message");
+}
+function main(argc: int, argv: Ref<string>) {
+    console.log("before");
+    fail();
+    return 0;
+}
+```
+
+`tslang --opt --opt_level=3 -mm=rc --emit=obj -o=throw2.obj throw2.ts`, then (under vcvars64)
+`link /OUT:throw2.exe throw2.obj /LIBPATH:I:\tslang /LIBPATH:I:\tslang\defaultlib\lib\x86_64\pc\windows\msvc\release\rc
+TypeScriptDefaultLib.lib TypeScriptAsyncRuntime.lib`. Expected the error message and exit code 1; got "before" and
+0xC0000409. Suggested fix: have the `--emit=obj` object of the program's entry (`--entry-point`, or whichever object
+defines `main`) reference `__tslang_report_uncaught` itself (e.g. an `/INCLUDE` linker directive in its
+.drectve section, or a direct call from the generated `main`), so that any link pulls it in; or say in the
+`--entry-point` help that self-links need `-include:__tslang_report_uncaught`. Android's libTypeScriptAsyncRuntime.a
+has no such symbol. Workaround in native_ts_graphics (CMakeLists.txt, TSLANG_LINK_LIBS): Windows executables link
+with `-INCLUDE:__tslang_report_uncaught`.
+
 ## TypeScript compiler tests sweep (2026-11-17)
 
 Items 86-125 were found on 2026-11-17 by compiling TypeScript's own compiler tests
