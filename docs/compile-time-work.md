@@ -368,8 +368,10 @@ the full object are that chain. So nothing the program does depended on the clas
   interface or a class always declared does not reach its own name by being declared, so a class implementing an
   interface nothing reached names is left out (`jit-cache-reached.cmake` leg 5: Unused and Mute). A class
   reached names itself, so one extending it is kept; an interface name reached also reaches the interfaces
-  extending it (`extendedBy`). Found on the way, not fixed: a cast from `any` to `I` of a class implementing
-  `I2 extends I` fails, cached or not ("class 'Horn' does not implement interface 'Speaker'").
+  extending it (`extendedBy`). Found on the way, and fixed: a cast from `any` to `I` of a class implementing
+  `I2 extends I` failed, cached or not ("class 'Horn' does not implement interface 'Speaker'"): the cast asked only
+  the classes naming `I` itself (`collectAnyToInterfaceClasses`), now those implementing an interface that is or
+  extends it too (`00any_to_inherited_interface.ts`).
 
 | golden_line JIT, golden_line.ts edited, 16 jobs, 6 runs of each alternated | all declarations | reached |
 | --- | --- | --- |

@@ -33,8 +33,7 @@ export function makePuppyAny(): any {
     return new Puppy();
 }
 
-// an interface extending Speaker, and a class implementing it: an object of it can be a Speaker the program reaches,
-// so it is declared (a cast from `any` to Speaker of it fails today, cached or not: "does not implement")
+// an interface extending Speaker, and a class reached only through it as a Speaker
 export interface Loud extends Speaker {
     volume(): number;
 }
@@ -47,6 +46,10 @@ export class Horn implements Loud {
     volume() {
         return 11;
     }
+}
+
+export function makeHornAny(): any {
+    return new Horn();
 }
 
 export class Base {

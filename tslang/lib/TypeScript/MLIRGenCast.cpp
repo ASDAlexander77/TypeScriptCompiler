@@ -5923,8 +5923,12 @@ namespace mlirgen
                     continue;
                 }
 
-                if (classInfo->getImplementIndex(interfaceInfo->fullName) >= 0
-                    || classInterfaceVTablesCast.contains(interfaceVTableNameForClass(classInfo, interfaceInfo)))
+                // it implements the interface, or one extending it (`Loud extends Speaker`): a class object of it is
+                // the interface as a cast in the program would make it
+                auto implementsIt = llvm::any_of(classInfo->implements, [&](const ImplementInfo &implementInfo) {
+                    return implementInfo.interface && implementInfo.interface->isOrExtends(interfaceInfo.get());
+                });
+                if (implementsIt || classInterfaceVTablesCast.contains(interfaceVTableNameForClass(classInfo, interfaceInfo)))
                 {
                     implementers.push_back(classInfo);
                 }

@@ -10,7 +10,7 @@
 # 5. reached_classes_main.ts names neither Dog nor Derived of reached_classes.ts, and gets one as its interface (also
 #    cast from `any`, which needs Dog's vtable for it: "the class object has no vtable for interface" when Dog is not
 #    declared) and one as its base: both are declared, as what they implement and extend is reached; so are Puppy,
-#    which extends Dog (cast from `any`), and Horn, which implements an interface extending Speaker. Unused, and
+#    which extends Dog, and Horn, which implements an interface extending Speaker, both cast from `any`. Unused, and
 #    Mute, which implements an interface nothing reached names, are not: two fewer (docs/compile-time-work.md
 #    section 9).
 #
@@ -83,7 +83,7 @@ file(APPEND "${WORK_DIR}/reached_reference.ts" "// edited\n")
 run(reached_reference.ts "used 2 helper no" sixth)
 declarations("${sixth}" kept total)
 
-set(expected "speak woof any woof base derived\npuppy yip")
+set(expected "speak woof any woof base derived\npuppy yip horn honk")
 run(reached_classes_main.ts "${expected}" seventh)
 file(APPEND "${WORK_DIR}/reached_classes_main.ts" "// edited\n")
 run(reached_classes_main.ts "${expected}" eighth)
