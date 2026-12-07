@@ -1080,4 +1080,70 @@ if (gpu_any_backend)
     set_tests_properties(test-gpu-error-arch PROPERTIES PASS_REGULAR_EXPRESSION "'rtx5080' is not a GPU"
                                                         FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed"
                                                         TIMEOUT 120)
+
+    # gpuMatMul (docs/gpu.md): its kernels call the generated ones (tslang/gpumatmul/gpumatmul.ll), with fused
+    # multiply-adds; a and b only read (not copied back), c copied back; and its errors
+    if ("NVPTX" IN_LIST LLVM_TARGETS_TO_BUILD)
+        add_test(NAME test-gpu-compile-matmul-nvidia
+                 COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib --gpu-arch=sm_75 "${gpu_compile_dir}/matmul.ts" -o -)
+        set_tests_properties(test-gpu-compile-matmul-nvidia PROPERTIES
+                             PASS_REGULAR_EXPRESSION "[.]entry [^(]*gpu_matmul_float_nn_0[^(]*[(].*fma[.]rn[.]f32"
+                             FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}" TIMEOUT 300)
+        add_test(NAME test-gpu-compile-matmul-f64-nvidia
+                 COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib --gpu-arch=sm_75 "${gpu_compile_dir}/matmul_f64.ts" -o -)
+        set_tests_properties(test-gpu-compile-matmul-f64-nvidia PROPERTIES
+                             PASS_REGULAR_EXPRESSION "[.]entry [^(]*gpu_matmul_number_tn_1[^(]*[(].*fma[.]rn[.]f64"
+                             FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}" TIMEOUT 300)
+        add_test(NAME test-gpu-compile-matmul-kinds
+                 COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib --gpu-arch=sm_75 "${gpu_compile_dir}/matmul_kinds.ts" -o -)
+        set_tests_properties(test-gpu-compile-matmul-kinds PROPERTIES
+                             PASS_REGULAR_EXPRESSION "i32 4, i32 65540, i32 65540.*i32 8, i32 65544, i32 65544|i32 8, i32 65544, i32 65544.*i32 4, i32 65540, i32 65540"
+                             FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}" TIMEOUT 300)
+    endif()
+    if ("SPIRV" IN_LIST LLVM_TARGETS_TO_BUILD)
+        add_test(NAME test-gpu-compile-matmul-intel
+                 COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib --gpu-arch=intel "${gpu_compile_dir}/matmul.ts" -o -)
+        set_tests_properties(test-gpu-compile-matmul-intel PROPERTIES PASS_REGULAR_EXPRESSION "c\"intel\\\\00\""
+                                                                      FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}"
+                                                                      TIMEOUT 300)
+        if (TSLANG_SPIRV_VAL)
+            set_tests_properties(test-gpu-compile-matmul-intel PROPERTIES
+                                 ENVIRONMENT "TSLANG_GPU_DUMP=${CMAKE_CURRENT_BINARY_DIR}/matmul"
+                                 FIXTURES_SETUP gpu-intel-matmul)
+            add_test(NAME test-gpu-spirv-val-matmul
+                     COMMAND "${TSLANG_SPIRV_VAL}" --target-env opencl2.2 "${CMAKE_CURRENT_BINARY_DIR}/matmul.intel")
+            set_tests_properties(test-gpu-spirv-val-matmul PROPERTIES FIXTURES_REQUIRED gpu-intel-matmul TIMEOUT 60)
+        endif()
+    endif()
+    if ("AMDGPU" IN_LIST LLVM_TARGETS_TO_BUILD AND TSLANG_GPU_LLD AND gpu_lld_result EQUAL 0)
+        add_test(NAME test-gpu-compile-matmul-amd
+                 COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib --gpu-arch=gfx1100 "${gpu_compile_dir}/matmul.ts" -o -)
+        set_tests_properties(test-gpu-compile-matmul-amd PROPERTIES PASS_REGULAR_EXPRESSION "c\"gfx1100\\\\00\""
+                                                                    FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}"
+                                                                    ENVIRONMENT "TSLANG_LLD=${TSLANG_GPU_LLD}"
+                                                                    TIMEOUT 300)
+    endif()
+    foreach(gpu_matmul_error
+            "types|gpuMatMul's arrays are all float or all number: c is 'f32[[][]]', a is 'number[[][]]', b is 'f32[[][]]'"
+            "both|gpuMatMul takes transposeA or transposeB, not both"
+            "options|gpuMatMul's options are written in the call, with constant values"
+            "option_value|gpuMatMul's options are written in the call, with constant values"
+            "alias|gpuMatMul's c must not be a or b"
+            "args|gpuMatMul[(]c, a, b, m, n, k, options[?][)] takes 6 or 7 arguments")
+        string(FIND "${gpu_matmul_error}" "|" gpu_matmul_sep)
+        string(SUBSTRING "${gpu_matmul_error}" 0 ${gpu_matmul_sep} gpu_matmul_name)
+        math(EXPR gpu_matmul_sep "${gpu_matmul_sep} + 1")
+        string(SUBSTRING "${gpu_matmul_error}" ${gpu_matmul_sep} -1 gpu_matmul_message)
+        string(REPLACE "_" "-" gpu_matmul_test "${gpu_matmul_name}")
+        add_test(NAME test-gpu-error-matmul-${gpu_matmul_test}
+                 COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/matmul_err_${gpu_matmul_name}.ts" -o -)
+        set_tests_properties(test-gpu-error-matmul-${gpu_matmul_test} PROPERTIES
+                             PASS_REGULAR_EXPRESSION "${gpu_matmul_message}"
+                             FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed" TIMEOUT 120)
+    endforeach()
+    add_test(NAME test-gpu-error-matmul-own
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib -mm=own "${gpu_compile_dir}/matmul_f64.ts" -o -)
+    set_tests_properties(test-gpu-error-matmul-own PROPERTIES
+                         PASS_REGULAR_EXPRESSION "gpuMatMul is supported under the default memory model [(]-mm=gc[)] only"
+                         FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed" TIMEOUT 120)
 endif()

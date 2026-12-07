@@ -2863,6 +2863,13 @@ namespace mlirgen
                 return mlirGenGpuCallbackBuiltin(location, callExpression, calleeName, genContext);
             }
 
+            // gpuMatMul(c, a, b, m, n, k, options?): a snippet launching a kernel of its own per element type and
+            // form, which calls the generated ones (mlirGenGpuMatMul)
+            if (calleeName == "gpuMatMul")
+            {
+                return mlirGenGpuMatMul(location, callExpression, genContext);
+            }
+
             // a @kernel function given a callback for a parameter of a function type: a kernel of its own for the
             // call (mlirGenGpuKernelWithCallbacks)
             if (llvm::is_contained({"gpuLaunch", "gpuReduce", "gpuMin", "gpuMax"}, calleeName) &&

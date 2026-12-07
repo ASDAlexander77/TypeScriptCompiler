@@ -163,15 +163,22 @@ def wrapper(variant, form, orders, full_name, edge_name):
     return "\n".join(lines) + "\n"
 
 
-def neutral(ll, variant):
-    """The NVVM kernels as device functions of the variant's own, their thread ids tslang's stubs"""
+def neutral(ll, variant, orders):
+    """The NVVM kernels as device functions of the variant's own, their thread ids tslang's stubs, A's and B's
+    pointers only read (so tslang copies a and b to the GPU and not back)"""
     names = {}
     for kernel in ("full_kernel", "edge_kernel"):
         name = ".gpumm.%s.%s" % (variant, kernel.split("_")[0])
         names[kernel] = name
-        ll, count = re.subn(r"define ptx_kernel void @%s\(" % kernel, 'define internal void @"%s"(' % name, ll)
-        if count != 1:
+        m = re.search(r"define ptx_kernel void @%s\(([^)]*)\)" % kernel, ll)
+        if not m:
             sys.exit("no kernel %s in %s" % (kernel, variant))
+        params = m.group(1).split(", ")
+        for position, operand in enumerate(orders[kernel]):
+            if operand in (0, 1):
+                for at in (position * 7, position * 7 + 1):
+                    params[at] = params[at].replace("ptr ", "ptr readonly captures(none) ", 1)
+        ll = ll[:m.start()] + 'define internal void @"%s"(%s)' % (name, ", ".join(params)) + ll[m.end():]
     ll = ll.replace("@llvm.nvvm.read.ptx.sreg.tid.x", "@__tslang_gpu_thread_index")
     ll = ll.replace("@llvm.nvvm.read.ptx.sreg.tid.y", '@"__tslang_gpu_thread_index|1"')
     ll = re.sub(r'"nvvm\.[a-z]+"="[^"]*"', "nounwind", ll)
@@ -215,7 +222,7 @@ def main():
                 with open(base + ".kernel.mlir", "w", encoding="utf-8") as f:
                     f.write(gpu_modules(kernels))
                 run([tool("mlir-translate"), "--mlir-to-llvmir", base + ".kernel.mlir", "-o", base + ".ll"])
-                ll, names = neutral(open(base + ".ll", encoding="utf-8").read(), variant)
+                ll, names = neutral(open(base + ".ll", encoding="utf-8").read(), variant, orders)
                 ll += "\n" + wrapper(variant, form, orders, names["full_kernel"], names["edge_kernel"])
                 ll += '\ndeclare i32 @__tslang_gpu_block_index()\ndeclare i32 @"__tslang_gpu_block_index|1"()\n'
                 with open(base + ".n.ll", "w", encoding="utf-8") as f:
