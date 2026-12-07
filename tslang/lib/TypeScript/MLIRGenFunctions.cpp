@@ -989,6 +989,7 @@ namespace mlirgen
                 && discoveryTeachesNothing(functionLikeDeclarationBaseAST, funcProto, funcProtoGenContext);
             static const bool checkDryRunSkip = !!std::getenv("TSLANG_CHECK_DRY_RUN_SKIP");
             auto checkSkippedDryRun = skipDryRun && !declaredReturnType && checkDryRunSkip;
+            auto skippedDryRun = false;
             if (skipDryRun && !checkSkippedDryRun)
             {
                 funcProto->setDiscovered(true);
@@ -1010,10 +1011,74 @@ namespace mlirgen
                 funcType = funcProto->getReturnType()
                     ? getFunctionType(argTypes, funcProto->getReturnType(), funcProto->isMultiArgs())
                     : getFunctionType(argTypes, {}, funcProto->isMultiArgs());
+                skippedDryRun = true;
             }
-            else if (mlir::succeeded(discoverFunctionReturnTypeAndCapturedVars(functionLikeDeclarationBaseAST, fullName,
-                                                                          argTypes, funcProto, funcProtoGenContext)))
+
+            // An arrow whose return type is declared: what it captures, from a scan of its names (phase 3). What a dry
+            // run that found them leads to follows, as for one.
+            llvm::StringMap<VariableDeclarationDOM::TypePtr> scannedVariables;
+            llvm::StringMap<mlir::LocationAttr> scannedUses;
+            auto scanned = !skipDryRun && !rediscoverReturnType && !funcProto->getDiscovered() && funcType
+                && funcType.getNumResults() > 0
+                && scanArrowCaptures(functionLikeDeclarationBaseAST, funcProto, funcProtoGenContext, scannedVariables,
+                                     scannedUses);
+            auto applyScannedCaptures = [&]() {
+                stats.capturesScanned++;
+                funcProto->setDiscovered(true);
+                if (!scannedVariables.empty())
+                {
+                    MLIRCodeLogic mcl(builder, compileOptions);
+                    argTypes.insert(argTypes.begin(), mcl.CaptureType(scannedVariables));
+                    getCaptureVarsMap().insert({fullName, scannedVariables});
+                    getCaptureUsesMap().insert({fullName, scannedUses});
+                    funcProto->setHasCapturedVars(true);
+                }
+
+                return true;
+            };
+
+            if (skippedDryRun)
             {
+                // taken as discovered above
+            }
+            else if ((scanned && !checkDryRunSkip && applyScannedCaptures())
+                     || mlir::succeeded(discoverFunctionReturnTypeAndCapturedVars(functionLikeDeclarationBaseAST, fullName,
+                                                                                 argTypes, funcProto, funcProtoGenContext)))
+            {
+                if (scanned && checkDryRunSkip)
+                {
+                    // the dry run finds what the scan found: the same names, each first read where it was
+                    stats.dryRunSkipsChecked++;
+                    auto found = getCaptureVarsMap().lookup(fullName);
+                    auto foundUses = getCaptureUsesMap().lookup(fullName);
+                    auto same = found.size() == scannedVariables.size();
+                    for (auto &variable : scannedVariables)
+                    {
+                        auto entry = found.find(variable.getKey());
+                        same = same && entry != found.end() && entry->getValue() == variable.getValue()
+                               && foundUses.lookup(variable.getKey()) == scannedUses.lookup(variable.getKey());
+                    }
+
+                    if (!same)
+                    {
+                        std::string scannedNames;
+                        for (auto &variable : scannedVariables)
+                        {
+                            scannedNames += " " + variable.getKey().str();
+                        }
+
+                        std::string foundNames;
+                        for (auto &variable : found)
+                        {
+                            foundNames += " " + variable.getKey().str();
+                        }
+
+                        emitError(loc(functionLikeDeclarationBaseAST))
+                            << "TSLANG_CHECK_DRY_RUN_SKIP: the captures of '" << fullName << "' scanned:" << scannedNames
+                            << "; its dry run finds:" << foundNames << " (or other first reads)";
+                    }
+                }
+
                 if (checkSkippedDryRun)
                 {
                     // the dry run skipped finds what skipping it assumes: no result, nothing captured, no fields
@@ -1349,6 +1414,256 @@ namespace mlirgen
         visitor.visit(functionLikeDeclarationBaseAST);
         cached = {functionLikeDeclarationBaseAST, nested};
         return !nested;
+    }
+
+    // An arrow's dry run, its return type declared, is for what it captures: the locals of the functions around it that
+    // it reads (resolveIdentifierAsVariable, outerVariables), golden_line's mesh builders' `(a, b): number[] => [b0 + ux
+    // * a, ...]` (cheap dry runs phase 3). Those are found here from its names instead: each one it reads, not its own
+    // (a parameter, a local, a binding, a catch variable), that the symbol table has as a variable, as the dry run finds
+    // them, the first read's location with it. Not an arrow holding what a dry run resolves otherwise or that brings
+    // more: a function, a class or an object literal's method in it (discovered with it, captures of its own), `this`,
+    // `super`, `arguments`, `new.target`, `typeof x` in a type (evaluated), JSX, `await`, `yield`, a local type. Nor one
+    // in a generic's instance, an object literal's context, a parameter's default, or the code of a module's block.
+    // TSLANG_CHECK_DRY_RUN_SKIP=1 has the dry run too, and errors if it finds other names or other first reads.
+    bool MLIRGenImpl::scanArrowCaptures(FunctionLikeDeclarationBase functionLikeDeclarationBaseAST,
+                                        const FunctionPrototypeDOM::TypePtr &funcProto, const GenContext &genContext,
+                                        llvm::StringMap<VariableDeclarationDOM::TypePtr> &outerVariables,
+                                        llvm::StringMap<mlir::LocationAttr> &outerVariableUses)
+    {
+        if (functionLikeDeclarationBaseAST != SyntaxKind::ArrowFunction || !functionLikeDeclarationBaseAST->type
+            || funcProto->getIsGeneric() || genContext.evaluatingParameterDefault || genContext.forceDiscover
+            || genContext.discoverParamsOnly || !genContext.typeParamsWithArgs.empty() || !genContext.funcOp
+            || genContext.funcOp == genContext.rootStatementsFuncOp || !lexicalFuncOps.empty()
+            || (genContext.thisType && isa<mlir_ts::ObjectType>(genContext.thisType))
+            || hasModifier(functionLikeDeclarationBaseAST, SyntaxKind::AsyncKeyword))
+        {
+            return false;
+        }
+
+        auto flags = functionLikeDeclarationBaseAST->internalFlags;
+        if ((flags & InternalFlags::GeneratorWrapper) == InternalFlags::GeneratorWrapper
+            || (flags & InternalFlags::GeneratorNext) == InternalFlags::GeneratorNext
+            || (flags & InternalFlags::VarsInObjectContext) == InternalFlags::VarsInObjectContext
+            || (flags & InternalFlags::InModuleBlock) == InternalFlags::InModuleBlock)
+        {
+            return false;
+        }
+
+        auto refused = false;
+        llvm::StringSet<> own;
+        SmallVector<Node, 16> reads;
+
+        ts::FuncT<> walk;
+        ts::ArrayFuncT<> walkArray;
+        std::function<void(Node)> declare;
+
+        // a name a declaration makes (a binding pattern's: each element's, its defaults and computed keys read)
+        declare = [&](Node name) {
+            if (!name)
+            {
+                return;
+            }
+
+            if (name == SyntaxKind::Identifier)
+            {
+                own.insert(MLIRHelper::getName(name.as<Identifier>()));
+                return;
+            }
+
+            auto element = [&](Node node) {
+                if (node != SyntaxKind::BindingElement)
+                {
+                    return;
+                }
+
+                auto bindingElement = node.as<BindingElement>();
+                if (bindingElement->propertyName && bindingElement->propertyName == SyntaxKind::ComputedPropertyName)
+                {
+                    walk(bindingElement->propertyName);
+                }
+
+                declare(bindingElement->name);
+                walk(bindingElement->initializer);
+            };
+
+            if (name == SyntaxKind::ObjectBindingPattern)
+            {
+                for (auto bindingElement : name.as<ObjectBindingPattern>()->elements)
+                {
+                    element(bindingElement);
+                }
+
+                return;
+            }
+
+            if (name == SyntaxKind::ArrayBindingPattern)
+            {
+                for (auto arrayElement : name.as<ArrayBindingPattern>()->elements)
+                {
+                    element(arrayElement);
+                }
+
+                return;
+            }
+
+            refused = true;
+        };
+
+        walk = [&](Node node) -> Node {
+            if (refused || !node)
+            {
+                return undefined;
+            }
+
+            auto kind = (SyntaxKind)node;
+            if (kind >= SyntaxKind::FirstTypeNode && kind <= SyntaxKind::LastTypeNode)
+            {
+                // a type: not read, unless it asks a value's type
+                ts::VisitorAST typeQueries([&](Node child) { refused = refused || child == SyntaxKind::TypeQuery; });
+                typeQueries.visit(node);
+                refused = refused || kind == SyntaxKind::TypeQuery;
+                return undefined;
+            }
+
+            switch (kind)
+            {
+            case SyntaxKind::ArrowFunction:
+            case SyntaxKind::FunctionExpression:
+            case SyntaxKind::FunctionDeclaration:
+            case SyntaxKind::MethodDeclaration:
+            case SyntaxKind::Constructor:
+            case SyntaxKind::GetAccessor:
+            case SyntaxKind::SetAccessor:
+            case SyntaxKind::ClassDeclaration:
+            case SyntaxKind::ClassExpression:
+            case SyntaxKind::InterfaceDeclaration:
+            case SyntaxKind::TypeAliasDeclaration:
+            case SyntaxKind::EnumDeclaration:
+            case SyntaxKind::ModuleDeclaration:
+            case SyntaxKind::ThisKeyword:
+            case SyntaxKind::SuperKeyword:
+            case SyntaxKind::MetaProperty:
+            case SyntaxKind::AwaitExpression:
+            case SyntaxKind::YieldExpression:
+            case SyntaxKind::JsxElement:
+            case SyntaxKind::JsxSelfClosingElement:
+            case SyntaxKind::JsxFragment:
+            case SyntaxKind::ImportKeyword:
+            case SyntaxKind::Decorator:
+                refused = true;
+                return undefined;
+            case SyntaxKind::Identifier:
+                if (MLIRHelper::getName(node.as<Identifier>()) == "arguments")
+                {
+                    refused = true;
+                    return undefined;
+                }
+
+                reads.push_back(node);
+                return undefined;
+            case SyntaxKind::PropertyAccessExpression:
+                // `a.b`: a read of `a` only
+                walk(node.as<PropertyAccessExpression>()->expression);
+                return undefined;
+            case SyntaxKind::PropertyAssignment: {
+                auto propertyAssignment = node.as<PropertyAssignment>();
+                if (propertyAssignment->name == SyntaxKind::ComputedPropertyName)
+                {
+                    walk(propertyAssignment->name);
+                }
+
+                walk(propertyAssignment->initializer);
+                return undefined;
+            }
+            case SyntaxKind::ShorthandPropertyAssignment: {
+                auto shorthand = node.as<ShorthandPropertyAssignment>();
+                walk(shorthand->name);
+                walk(shorthand->objectAssignmentInitializer);
+                return undefined;
+            }
+            case SyntaxKind::Parameter: {
+                auto parameter = node.as<ParameterDeclaration>();
+                declare(parameter->name);
+                walk(parameter->initializer);
+                return undefined;
+            }
+            case SyntaxKind::VariableDeclaration: {
+                auto variableDeclaration = node.as<VariableDeclaration>();
+                declare(variableDeclaration->name);
+                walk(variableDeclaration->initializer);
+                return undefined;
+            }
+            case SyntaxKind::LabeledStatement:
+                walk(node.as<LabeledStatement>()->statement);
+                return undefined;
+            case SyntaxKind::BreakStatement:
+            case SyntaxKind::ContinueStatement:
+                return undefined;
+            default:
+                ts::forEachChild(node, walk, walkArray);
+                return undefined;
+            }
+        };
+
+        walkArray = [&](NodeArray<Node> array) -> Node {
+            for (auto child : array)
+            {
+                walk(child);
+            }
+
+            return undefined;
+        };
+
+        // its parameters and body, not the arrow itself (which the walk refuses as a function); a parameter's name
+        // read anywhere in it is its own
+        auto arrowFunction = functionLikeDeclarationBaseAST.as<ArrowFunction>();
+        for (auto parameter : arrowFunction->parameters)
+        {
+            walk(parameter);
+        }
+
+        llvm::StringSet<> parameters;
+        std::swap(parameters, own);
+        walk(arrowFunction->body);
+        if (refused)
+        {
+            return false;
+        }
+
+        for (auto read : reads)
+        {
+            auto name = MLIRHelper::getName(read.as<Identifier>());
+            auto value = symbolTable.lookup(name);
+            if (!value.first || !value.second)
+            {
+                continue;
+            }
+
+            // a parameter is its own wherever it is read
+            if (parameters.contains(name))
+            {
+                continue;
+            }
+
+            // a local of its own that is also one around it: which one a read before the declaration meets is the
+            // dry run's to say
+            if (own.contains(name) || isa<mlir_ts::RefType>(value.second->getType()))
+            {
+                return false;
+            }
+
+            auto valueRegion = value.first.getParentRegion();
+            if (!valueRegion || !valueRegion->getParentOp() || value.second->getIgnoreCapturing()
+                || isGenericFunctionReference(value.first))
+            {
+                continue;
+            }
+
+            outerVariables.insert({value.second->getName(), value.second});
+            outerVariableUses.insert({value.second->getName(), mlir::LocationAttr(loc(read))});
+        }
+
+        return true;
     }
 
     mlir::LogicalResult MLIRGenImpl::discoverFunctionReturnTypeAndCapturedVars(

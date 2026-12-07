@@ -1777,9 +1777,16 @@ namespace mlirgen
                 // instance made already has it in the function map: its module does not keep the function, so
                 // mlirGenFunctionLikeDeclaration found none and made it again - for each call. Every `x[k]` of an
                 // `any` made `___any_key<any>` (and its `___unbox`es) again in each such pass: a function of 1300
-                // lines of them took 45 s (binaryArithmeticControlFlowGraphNotTooLarge). Its type arguments given,
-                // the type is the one the real pass makes the instance with.
-                if (genericTypeGenContext.dummyRun && typeArguments && typeArguments.size() == typeParams.size())
+                // lines of them took 45 s (binaryArithmeticControlFlowGraphNotTooLarge). The instance is named by
+                // its type arguments, given or inferred (none of them generic here): one of that name made already
+                // is the one this call would make. Inferred too: `Math.max(a, b)`'s helper `.math_max2<any>`, called
+                // with none, was made again (with its dry run) for each call in each dry run, 64 times in
+                // golden_line_sound.ts. Not a call given an arrow whose types come from the instance (`map(a, (i)
+                // => i + 1)`): made below, after the instance, with them ("can't assign '() => void'").
+                auto typeArgumentsGiven = typeArguments && typeArguments.size() == typeParams.size();
+                auto arrowsToMake = llvm::any_of(instantiateGenContext.callOperands,
+                                                 [&](mlir::Value op) { return isGenericFunctionReference(op); });
+                if (genericTypeGenContext.dummyRun && (typeArgumentsGiven || !arrowsToMake))
                 {
                     if (auto funcEntry = lookupFunctionMap(name))
                     {

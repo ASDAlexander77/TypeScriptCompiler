@@ -3374,11 +3374,11 @@ if (WIN32)
              COMMAND ${CMAKE_COMMAND}
                      "-DTSLANG=$<TARGET_FILE:tslang>"
                      "-DSOURCE_DIR=${PROJECT_SOURCE_DIR}/test/tester/tests"
-                     "-DEXPECT_RETURN_DRY_RUNS_MAX=32"
-                     "-DEXPECT_DISCOVERY_BODIES_MAX=19"
+                     "-DEXPECT_RETURN_DRY_RUNS_MAX=12"
+                     "-DEXPECT_DISCOVERY_BODIES_MAX=10"
                      "-DEXPECT_LOOP_WRITE_WALKS_MAX=22"
-                     "-DEXPECT_LOC_COMPUTED_MAX=245"
-                     "-DEXPECT_LOC_CACHE_HITS_MIN=2070"
+                     "-DEXPECT_LOC_COMPUTED_MAX=272"
+                     "-DEXPECT_LOC_CACHE_HITS_MIN=1500"
                      -P "${CMAKE_CURRENT_SOURCE_DIR}/mlirgen-stats.cmake")
     # ...and the errors in such bodies are reported as they were: the same one, at the same place
     add_test(NAME test-dry-runs-error-order

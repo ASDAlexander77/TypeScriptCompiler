@@ -417,3 +417,29 @@ What golden_line_sound.ts's 551 dry runs are (`TSLANG_MLIRGEN_STATS=2`):
 
 So of what is left, the larger parts are not about types: the captures of arrows whose type is declared, and
 instances made again in discovery passes. Parsing is the largest share where whole modules compile.
+
+**Both fixed (2026-12-07, cheap dry runs phase 3).**
+
+- A discovery pass reuses an instance made already whose type arguments were inferred, not only given
+  (instantiateSpecializedFunction): its name is its type arguments, so it is the one the call would make. Not when
+  the call is given an arrow whose types come from the instance (`map(a, (i) => i + 1)`), which is made after it
+  (the first try took those too, and `00funcs_generic_arrow.ts` failed with "can't assign '() => void'").
+- An arrow whose return type is declared has its captures found by a scan of its names (scanArrowCaptures): each
+  name it reads that is not its own, resolved in the symbol table as its dry run resolves it
+  (resolveIdentifierAsVariable), with the first read's location. Not an arrow with a function, a class, `this`,
+  `super`, `arguments`, `typeof` in a type, JSX, `await` or `yield` in it, a local of its own that is also one
+  around it, nor one in a generic's instance, an object literal's context or a module's block code. With
+  `TSLANG_CHECK_DRY_RUN_SKIP=1` its dry run is had too and must find the same names and first reads: the whole
+  suite run so finds none different. `TSLANG_MLIRGEN_STATS` counts `capturesScanned`.
+
+| | before | after |
+| --- | --- | --- |
+| golden_line_sound.ts alone: return-type dry runs / dry-run time | 575 / 0.355 s | 269 / 0.275 s |
+| golden_line JIT cold, 59 compiles: return-type dry runs / dry-run time summed | 9,858 / 6.34 s | 7,653 / 5.95 s |
+| `dry_runs_stats.ts` (`test-mlirgen-stats`): return-type dry runs / discovery bodies | 36 / 22 | 12 / 10 |
+
+Objects: every test file under gc and own, plain and `--di` (4,482 compiled), identical to the build before but
+one: `40generics.ts` with `--di`, whose debug info had two `DISubprogram`s for each of two instances (one named
+with the namespace, made by a discovery pass making the instance again) and has one now. golden_line's 59 cold
+objects identical. A golden_line edit is not changed: its program has none of these arrows, and its dry runs were
+8% already.

@@ -309,6 +309,11 @@ class MLIRGenImpl
             llvm::errs() << " dryRunSkipsChecked=" << stats.dryRunSkipsChecked;
         }
 
+        if (stats.capturesScanned)
+        {
+            llvm::errs() << " capturesScanned=" << stats.capturesScanned;
+        }
+
         // the modules the JIT cache declares, by pass: discovery/real
         if (stats.declarationSeconds[0] > 0 || stats.declarationSeconds[1] > 0)
         {
@@ -340,6 +345,8 @@ class MLIRGenImpl
         uint64_t filesParsed = 0;
         // the dry runs skipped that TSLANG_CHECK_DRY_RUN_SKIP=1 had after all, to compare
         uint64_t dryRunSkipsChecked = 0;
+        // the arrows whose captures were found by a scan of their names, not a dry run (scanArrowCaptures)
+        uint64_t capturesScanned = 0;
         // the time in declaring modules the JIT cache compiled (mlirGenIncludeDeclarations): real pass, discovery
         double declarationSeconds[2] = {0, 0};
         // and the modules it declared: once for both passes, before discovery (predeclareCachedImports)
@@ -5527,6 +5534,13 @@ class MLIRGenImpl
     // the top level or a member of a class declared there, so it captures nothing (cheap dry runs 1a)?
     bool discoveryTeachesNothing(FunctionLikeDeclarationBase functionLikeDeclarationBaseAST,
                                  const FunctionPrototypeDOM::TypePtr &funcProto, const GenContext &genContext);
+
+    // What an arrow whose return type is declared captures, found from the names it reads as its dry run would
+    // resolve them (cheap dry runs phase 3); false when the arrow holds what the scan does not follow
+    bool scanArrowCaptures(FunctionLikeDeclarationBase functionLikeDeclarationBaseAST,
+                           const FunctionPrototypeDOM::TypePtr &funcProto, const GenContext &genContext,
+                           llvm::StringMap<VariableDeclarationDOM::TypePtr> &outerVariables,
+                           llvm::StringMap<mlir::LocationAttr> &outerVariableUses);
 
     mlir::LogicalResult discoverFunctionReturnTypeAndCapturedVars(
         FunctionLikeDeclarationBase functionLikeDeclarationBaseAST, StringRef name, SmallVector<mlir::Type> &argTypes,
