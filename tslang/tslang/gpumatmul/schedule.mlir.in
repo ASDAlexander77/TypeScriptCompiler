@@ -1,0 +1,105 @@
+// gpuMatMul's schedule (generate.py): the transform scripts for one variant's two functions, `full` (a block's
+// whole 64 x 64 tile of C) and `edge` (a tile at C's right or bottom edge, up to 64 x 64). A block is 8 x 8 threads;
+// each thread computes 8 x 8 of C in registers (vectors), k in steps of 16. `full`'s k loop is peeled: its steps of
+// 16 are unmasked vectors, the rest masked; `edge` is masked throughout. A line ending in `// fill` is the zeroing
+// of C, left out of an accumulating variant (C += A·B reads C instead).
+
+  transform.named_sequence @__transform_main(%root: !transform.any_op {transform.readonly}) {
+    %fullf = transform.structured.match ops{["func.func"]} attributes{sym_name = "full"} in %root : (!transform.any_op) -> !transform.any_op
+    %edgef = transform.structured.match ops{["func.func"]} attributes{sym_name = "edge"} in %root : (!transform.any_op) -> !transform.any_op
+
+    // edge: one block, 8 x 8 threads (a thread's tile ceil(rows / 8) x ceil(cols / 8), at most 8 x 8)
+    %emm = transform.structured.match ops{["linalg.matmul"]} in %edgef : (!transform.any_op) -> !transform.any_op
+    %efill = transform.structured.match ops{["linalg.fill"]} in %edgef : (!transform.any_op) -> !transform.any_op // fill
+    %eb, %eblocks = transform.structured.tile_using_forall %emm num_threads [1, 1]
+        (mapping = [#gpu.block<y>, #gpu.block<x>]) : (!transform.any_op) -> (!transform.any_op, !transform.any_op)
+    %efb, %eblocks2 = transform.structured.fuse_into_containing_op %efill into %eblocks // fill
+        : (!transform.any_op, !transform.any_op) -> (!transform.any_op, !transform.any_op) // fill
+    %et2, %ethreads = transform.structured.tile_using_forall %eb num_threads [8, 8]
+        (mapping = [#gpu.thread<y>, #gpu.thread<x>]) : (!transform.any_op) -> (!transform.any_op, !transform.any_op)
+    %ef2, %ethreads2 = transform.structured.fuse_into_containing_op %efb into %ethreads // fill
+        : (!transform.any_op, !transform.any_op) -> (!transform.any_op, !transform.any_op) // fill
+    %et3, %ekloop = transform.structured.tile_using_for %et2 tile_sizes [0, 0, 16]
+        : (!transform.any_op) -> (!transform.any_op, !transform.any_op)
+    transform.structured.vectorize %et3 vector_sizes [8, 8, 16] : !transform.any_op
+    transform.structured.vectorize %ef2 vector_sizes [8, 8] : !transform.any_op // fill
+
+    // full: one block of 64 x 64, 8 x 8 threads of 8 x 8, k peeled
+    %mm = transform.structured.match ops{["linalg.matmul"]} in %fullf : (!transform.any_op) -> !transform.any_op
+    %fill = transform.structured.match ops{["linalg.fill"]} in %fullf : (!transform.any_op) -> !transform.any_op // fill
+    %fb, %fblocks = transform.structured.tile_using_forall %mm tile_sizes [64, 64]
+        (mapping = [#gpu.block<y>, #gpu.block<x>]) : (!transform.any_op) -> (!transform.any_op, !transform.any_op)
+    %ffb, %fblocks2 = transform.structured.fuse_into_containing_op %fill into %fblocks // fill
+        : (!transform.any_op, !transform.any_op) -> (!transform.any_op, !transform.any_op) // fill
+    %t2, %threads = transform.structured.tile_using_forall %fb tile_sizes [8, 8]
+        (mapping = [#gpu.thread<y>, #gpu.thread<x>]) : (!transform.any_op) -> (!transform.any_op, !transform.any_op)
+    %f2, %threads2 = transform.structured.fuse_into_containing_op %ffb into %threads // fill
+        : (!transform.any_op, !transform.any_op) -> (!transform.any_op, !transform.any_op) // fill
+    %t3, %kloop = transform.structured.tile_using_for %t2 tile_sizes [0, 0, 16]
+        : (!transform.any_op) -> (!transform.any_op, !transform.any_op)
+    %kfor = transform.cast %kloop : !transform.any_op to !transform.op<"scf.for">
+    %main, %rest = transform.loop.peel %kfor : (!transform.op<"scf.for">) -> (!transform.any_op, !transform.any_op)
+    transform.apply_patterns to %fullf {
+      transform.apply_patterns.canonicalization
+      transform.apply_patterns.scf.for_loop_canonicalization
+    } : !transform.any_op
+    %mainmm = transform.structured.match ops{["linalg.matmul"]} in %main : (!transform.any_op) -> !transform.any_op
+    transform.structured.vectorize %mainmm : !transform.any_op
+    transform.structured.vectorize %f2 : !transform.any_op // fill
+    %restmm = transform.structured.match ops{["linalg.matmul"]} in %rest : (!transform.any_op) -> !transform.any_op
+    transform.structured.vectorize %restmm vector_sizes [8, 8, 16] : !transform.any_op
+
+    // the products as contractions, C's tile kept in registers across k
+    %fullv = transform.structured.vectorize_children_and_apply_patterns %fullf : (!transform.any_op) -> !transform.any_op
+    %edgev = transform.structured.vectorize_children_and_apply_patterns %edgef : (!transform.any_op) -> !transform.any_op
+    transform.apply_patterns to %fullv {
+      transform.apply_patterns.canonicalization
+      transform.apply_patterns.tensor.fold_tensor_subset_ops_into_vector_transfers
+    } : !transform.any_op
+    transform.apply_patterns to %edgev {
+      transform.apply_patterns.vector.reduction_to_contract
+      transform.apply_patterns.canonicalization
+      transform.apply_patterns.tensor.fold_tensor_subset_ops_into_vector_transfers
+    } : !transform.any_op
+    %floops = transform.structured.match ops{["scf.for"]} in %fullv : (!transform.any_op) -> !transform.any_op
+    transform.loop.hoist_loop_invariant_subsets %floops : !transform.any_op
+    %eloops = transform.structured.match ops{["scf.for"]} in %edgev : (!transform.any_op) -> !transform.any_op
+    transform.loop.hoist_loop_invariant_subsets %eloops : !transform.any_op
+    transform.yield
+  }
+
+  // after bufferization: the foralls become a launch of one block of 8 x 8 threads (the generator keeps only the
+  // kernel; the wrapper places it by the block's own ids)
+  transform.named_sequence @map_gpu(%root: !transform.any_op {transform.readonly}) {
+    %funcs = transform.structured.match ops{["func.func"]} in %root : (!transform.any_op) -> !transform.any_op
+    transform.foreach %funcs : !transform.any_op {
+    ^bb0(%f: !transform.any_op):
+      transform.apply_patterns to %f {
+        transform.apply_patterns.canonicalization
+      } : !transform.any_op
+      %launch = transform.gpu.map_forall_to_blocks %f generate_gpu_launch : (!transform.any_op) -> !transform.any_op
+      transform.gpu.map_nested_forall_to_threads %launch block_dims = [8, 8, 1] sync_after_distribute = false
+          : (!transform.any_op) -> !transform.any_op
+    }
+    transform.yield
+  }
+
+  transform.named_sequence @lower_vectors(%root: !transform.any_op {transform.readonly}) {
+    %f = transform.structured.match ops{["func.func"]} in %root : (!transform.any_op) -> !transform.any_op
+    transform.apply_patterns to %f {
+      transform.apply_patterns.vector.lower_masked_transfers
+      transform.apply_patterns.vector.lower_masks
+      transform.apply_patterns.vector.lower_contraction lowering_strategy = "outerproduct"
+      transform.apply_patterns.vector.lower_outerproduct
+      transform.apply_patterns.vector.transfer_permutation_patterns
+      transform.apply_patterns.vector.lower_transfer max_transfer_rank = 1
+      transform.apply_patterns.vector.transfer_to_scf max_transfer_rank = 1 full_unroll = true
+      transform.apply_patterns.vector.lower_transpose
+      transform.apply_patterns.vector.lower_broadcast
+      transform.apply_patterns.vector.lower_shape_cast
+      transform.apply_patterns.vector.lower_masks
+      transform.apply_patterns.vector.lower_create_mask
+      transform.apply_patterns.canonicalization
+    } : !transform.any_op
+    transform.yield
+  }
