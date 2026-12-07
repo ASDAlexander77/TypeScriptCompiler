@@ -29,10 +29,12 @@ define i32 @__tslang_gpu_thread_index() { %r = call i32 @llvm.nvvm.read.ptx.sreg
 define i32 @"__tslang_gpu_thread_index|1"() { %r = call i32 @llvm.nvvm.read.ptx.sreg.tid.y() ret i32 %r }
 define i32 @__tslang_gpu_block_index() { %r = call i32 @llvm.nvvm.read.ptx.sreg.ctaid.x() ret i32 %r }
 define i32 @"__tslang_gpu_block_index|1"() { %r = call i32 @llvm.nvvm.read.ptx.sreg.ctaid.y() ret i32 %r }
+define i32 @"__tslang_gpu_block_index|2"() { %r = call i32 @llvm.nvvm.read.ptx.sreg.ctaid.z() ret i32 %r }
 declare i32 @llvm.nvvm.read.ptx.sreg.tid.x()
 declare i32 @llvm.nvvm.read.ptx.sreg.tid.y()
 declare i32 @llvm.nvvm.read.ptx.sreg.ctaid.x()
 declare i32 @llvm.nvvm.read.ptx.sreg.ctaid.y()
+declare i32 @llvm.nvvm.read.ptx.sreg.ctaid.z()
 """
 
 
@@ -97,11 +99,12 @@ def launcher(mod, variant, c, a, b, m, n, k):
     values = [ctypes.c_uint64(c.value), ctypes.c_uint64(a.value), ctypes.c_uint64(b.value),
               ctypes.c_int32(m), ctypes.c_int32(n), ctypes.c_int32(k)]
     params = (ctypes.c_void_p * 6)(*[ctypes.cast(ctypes.byref(v), ctypes.c_void_p) for v in values])
-    gx, gy = ((m + 63) // 64) * ((n + 63) // 64), 1
+    tm = (m + 63) // 64
+    gx, gy, gz = (n + 63) // 64, min(tm, 65535), (tm + 65534) // 65535
 
     def launch():
         if gx and gy:
-            ck(cuda.cuLaunchKernel(fn, gx, gy, 1, 8, 8, 1, 0, None, params, None), "cuLaunchKernel")
+            ck(cuda.cuLaunchKernel(fn, gx, gy, gz, 8, 8, 1, 0, None, params, None), "cuLaunchKernel")
     launch.keep = (values, params)
     return launch
 

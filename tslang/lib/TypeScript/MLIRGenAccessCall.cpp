@@ -2881,7 +2881,7 @@ namespace mlirgen
     static std::string gpuMatMulKernelSource(const std::string &type, const std::string &form, bool accumulate)
     {
         auto name = "__gpu_matmul_" + type + "_" + form + (accumulate ? "_1" : "_0");
-        return "@kernel({ block: [8, 8] })\nfunction " + name + "(__x: int, __y: int, __c: " + type + "[], __a: " +
+        return "@kernel({ block: [8, 8, 1] })\nfunction " + name + "(__x: int, __y: int, __z: int, __c: " + type + "[], __a: " +
                type + "[], __b: " + type + "[], __m: int, __n: int, __k: int) {\n    __gpuMatMulCall(__c, __a, __b, "
                "__m, __n, __k, \"" + form + "\", " + (accumulate ? "1" : "0") + ");\n}\n";
     }
@@ -3043,15 +3043,15 @@ namespace mlirgen
         text += lengthCheck("a", aShape, "__mf * __kf");
         text += lengthCheck("b", bShape, "__kf * __nf");
         text += lengthCheck("c", "m x n", "__mf * __nf");
-        // C's 64 x 64 tiles row by row in grid x (a grid's y is 65535 blocks at most on CUDA)
+        // C's 64 x 64 tiles: x over its columns, y over its rows, and past 65535 rows of tiles (a CUDA grid's y
+        // limit, z's too) z over slabs of 65535 of them: the kernel's row of tiles is z * 65535 + y (no division:
+        // one in the tile's numbering cost a·b a quarter of its speed on NVIDIA and over half on AMD)
         text += "if (__m > 0 && __n > 0) {\n"
-                "    const __tm: number = ((__m - 1) >> 6) + 1;\n"
-                "    const __tn: number = ((__n - 1) >> 6) + 1;\n"
-                "    const __tiles: number = __tm * __tn;\n"
-                "    if (__tiles > 268435455) throw new RangeError(\"gpuMatMul: m x n is \" + __tiles + \" tiles of 64 x "
-                "64, more than 268435455\");\n"
-                "    const __threads: int = __tiles * 8;\n"
-                "    gpuLaunch(__" + kernelName + ", [__threads, 8], __c, __a, __b, __m, __n, __k);\n}\n";
+                "    const __tm: int = ((__m - 1) >> 6) + 1;\n"
+                "    const __tn: int = ((__n - 1) >> 6) + 1;\n"
+                "    const __ty: int = __tm < 65535 ? __tm : 65535;\n"
+                "    const __tz: int = (((__tm - 1) / 65535) | 0) + 1;\n"
+                "    gpuLaunch(__" + kernelName + ", [__tn * 8, __ty * 8, __tz], __c, __a, __b, __m, __n, __k);\n}\n";
 
         SmallVector<Expression> holes(arguments.begin(), arguments.begin() + 6);
         return mlirGenGpuSnippet(location, callExpression, text, holes, {}, genContext);
