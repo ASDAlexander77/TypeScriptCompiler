@@ -136,6 +136,9 @@ struct CompileOptions
     // an import led back to a file still being generated: the modules in the cycle cannot be
     // compiled one by one (the JIT cache then compiles the program as one module)
     bool importCycle = false;
+    // Not null: the diagnostics the passes report are written here, not printed - a module the JIT cache may compile
+    // again once what it imports is compiled, whose first errors may not be its last (TSLANG 259)
+    std::string *heldPassDiagnostics = nullptr;
 
     // Whether the Boehm runtime has to be present. Only `gc` needs it: it is the model whose
     // reclamation *is* the collector. `rc` frees through the reference counts it maintains and

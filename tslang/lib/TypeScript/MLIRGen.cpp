@@ -42,6 +42,11 @@ SourceMgrDiagnosticHandlerEx::SourceMgrDiagnosticHandlerEx(llvm::SourceMgr &mgr,
 {
 }
 
+SourceMgrDiagnosticHandlerEx::SourceMgrDiagnosticHandlerEx(llvm::SourceMgr &mgr, mlir::MLIRContext *ctx, llvm::raw_ostream &os)
+    : mlir::SourceMgrDiagnosticHandler(mgr, ctx, os)
+{
+}
+
 void SourceMgrDiagnosticHandlerEx::emit(mlir::Diagnostic &diag)
 {
     emitDiagnostic(diag);

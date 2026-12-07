@@ -8759,6 +8759,15 @@ add_test(NAME test-jit-cache-embedded-types
                  "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/jit-cache-embedded-types"
                  "-DEXPECTED=done."
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/jit-cache-empty.cmake")
+# Under -mm=own, a program whose module is compiled beside it, from an empty cache: compiled again once the module's
+# facts are there (TSLANG 259, jit-cache-own-facts.cmake).
+add_test(NAME test-jit-cache-own-facts
+         COMMAND ${CMAKE_COMMAND}
+                 "-DTSLANG=$<TARGET_FILE:tslang>"
+                 "-DSOURCE=${jit_cache_dir}/own_facts_main.ts"
+                 "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/jit-cache-own-facts"
+                 "-DEXPECTED=4"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/jit-cache-own-facts.cmake")
 # --jit-native: the cache's objects linked into a DLL with a PDB and loaded by the system loader,
 # for WinDbg and Visual Studio - see jit-native.cmake. Windows only. With debug info under either
 # configuration, and the C runtime of the configuration's own libraries. cdb, if it is installed,
