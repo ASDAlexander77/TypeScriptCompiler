@@ -3044,8 +3044,15 @@ namespace mlirgen
         text += lengthCheck("a", aShape, "__mf * __kf");
         text += lengthCheck("b", bShape, "__kf * __nf");
         text += lengthCheck("c", "m x n", "__mf * __nf");
-        text += "if (__m > 0 && __n > 0) {\n    gpuLaunch(__" + kernelName +
-                ", [((__n + 63) >> 6) * 8, ((__m + 63) >> 6) * 8], __c, __a, __b, __m, __n, __k);\n}\n";
+        // C's 64 x 64 tiles row by row in grid x (a grid's y is 65535 blocks at most on CUDA)
+        text += "if (__m > 0 && __n > 0) {\n"
+                "    const __tm: number = ((__m - 1) >> 6) + 1;\n"
+                "    const __tn: number = ((__n - 1) >> 6) + 1;\n"
+                "    const __tiles: number = __tm * __tn;\n"
+                "    if (__tiles > 268435455) throw new RangeError(\"gpuMatMul: m x n is \" + __tiles + \" tiles of 64 x "
+                "64, more than 268435455\");\n"
+                "    const __threads: int = __tiles * 8;\n"
+                "    gpuLaunch(__" + kernelName + ", [__threads, 8], __c, __a, __b, __m, __n, __k);\n}\n";
 
         SmallVector<Expression> holes(arguments.begin(), arguments.begin() + 6);
         return mlirGenGpuSnippet(location, callExpression, text, holes, {}, genContext);

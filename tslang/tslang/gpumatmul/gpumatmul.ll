@@ -2,13 +2,15 @@
 ; rerun generate.py.
 define void @tslang_gpumm_f32_nn(ptr %C, ptr readonly captures(none) %A, ptr readonly captures(none) %B, i32 %m, i32 %n, i32 %k) {
 entry:
-  %bx32 = call i32 @__tslang_gpu_block_index()
-  %by32 = call i32 @"__tslang_gpu_block_index|1"()
-  %bx = zext i32 %bx32 to i64
-  %by = zext i32 %by32 to i64
+  %t32 = call i32 @__tslang_gpu_block_index()
+  %t = zext i32 %t32 to i64
   %M = sext i32 %m to i64
   %N = sext i32 %n to i64
   %K = sext i32 %k to i64
+  %n63 = add i64 %N, 63
+  %tilesn = lshr i64 %n63, 6
+  %by = udiv i64 %t, %tilesn
+  %bx = urem i64 %t, %tilesn
   %row0 = shl i64 %by, 6
   %col0 = shl i64 %bx, 6
   %rleft = sub i64 %M, %row0
@@ -43,8 +45,6 @@ done:                                             ; preds = %edge, %full, %entry
 }
 
 declare i32 @__tslang_gpu_block_index()
-
-declare i32 @"__tslang_gpu_block_index|1"()
 
 ; Function Attrs: nocallback nocreateundeforpoison nofree nosync nounwind speculatable willreturn memory(none)
 declare i64 @llvm.smin.i64(i64, i64) #0
@@ -2392,13 +2392,15 @@ declare <8 x float> @llvm.fmuladd.v8f32(<8 x float>, <8 x float>, <8 x float>) #
 
 define void @tslang_gpumm_f32_nn_acc(ptr %C, ptr readonly captures(none) %A, ptr readonly captures(none) %B, i32 %m, i32 %n, i32 %k) {
 entry:
-  %bx32 = call i32 @__tslang_gpu_block_index()
-  %by32 = call i32 @"__tslang_gpu_block_index|1"()
-  %bx = zext i32 %bx32 to i64
-  %by = zext i32 %by32 to i64
+  %t32 = call i32 @__tslang_gpu_block_index()
+  %t = zext i32 %t32 to i64
   %M = sext i32 %m to i64
   %N = sext i32 %n to i64
   %K = sext i32 %k to i64
+  %n63 = add i64 %N, 63
+  %tilesn = lshr i64 %n63, 6
+  %by = udiv i64 %t, %tilesn
+  %bx = urem i64 %t, %tilesn
   %row0 = shl i64 %by, 6
   %col0 = shl i64 %bx, 6
   %rleft = sub i64 %M, %row0
@@ -4759,13 +4761,15 @@ define internal void @.gpumm.f32_nn_acc.edge(ptr readonly captures(none) %0, ptr
 
 define void @tslang_gpumm_f32_nt(ptr %C, ptr readonly captures(none) %A, ptr readonly captures(none) %B, i32 %m, i32 %n, i32 %k) {
 entry:
-  %bx32 = call i32 @__tslang_gpu_block_index()
-  %by32 = call i32 @"__tslang_gpu_block_index|1"()
-  %bx = zext i32 %bx32 to i64
-  %by = zext i32 %by32 to i64
+  %t32 = call i32 @__tslang_gpu_block_index()
+  %t = zext i32 %t32 to i64
   %M = sext i32 %m to i64
   %N = sext i32 %n to i64
   %K = sext i32 %k to i64
+  %n63 = add i64 %N, 63
+  %tilesn = lshr i64 %n63, 6
+  %by = udiv i64 %t, %tilesn
+  %bx = urem i64 %t, %tilesn
   %row0 = shl i64 %by, 6
   %col0 = shl i64 %bx, 6
   %rleft = sub i64 %M, %row0
@@ -6678,13 +6682,15 @@ define internal void @.gpumm.f32_nt.edge(ptr readonly captures(none) %0, ptr rea
 
 define void @tslang_gpumm_f32_nt_acc(ptr %C, ptr readonly captures(none) %A, ptr readonly captures(none) %B, i32 %m, i32 %n, i32 %k) {
 entry:
-  %bx32 = call i32 @__tslang_gpu_block_index()
-  %by32 = call i32 @"__tslang_gpu_block_index|1"()
-  %bx = zext i32 %bx32 to i64
-  %by = zext i32 %by32 to i64
+  %t32 = call i32 @__tslang_gpu_block_index()
+  %t = zext i32 %t32 to i64
   %M = sext i32 %m to i64
   %N = sext i32 %n to i64
   %K = sext i32 %k to i64
+  %n63 = add i64 %N, 63
+  %tilesn = lshr i64 %n63, 6
+  %by = udiv i64 %t, %tilesn
+  %bx = urem i64 %t, %tilesn
   %row0 = shl i64 %by, 6
   %col0 = shl i64 %bx, 6
   %rleft = sub i64 %M, %row0
@@ -8605,13 +8611,15 @@ define internal void @.gpumm.f32_nt_acc.edge(ptr readonly captures(none) %0, ptr
 
 define void @tslang_gpumm_f32_tn(ptr %C, ptr readonly captures(none) %A, ptr readonly captures(none) %B, i32 %m, i32 %n, i32 %k) {
 entry:
-  %bx32 = call i32 @__tslang_gpu_block_index()
-  %by32 = call i32 @"__tslang_gpu_block_index|1"()
-  %bx = zext i32 %bx32 to i64
-  %by = zext i32 %by32 to i64
+  %t32 = call i32 @__tslang_gpu_block_index()
+  %t = zext i32 %t32 to i64
   %M = sext i32 %m to i64
   %N = sext i32 %n to i64
   %K = sext i32 %k to i64
+  %n63 = add i64 %N, 63
+  %tilesn = lshr i64 %n63, 6
+  %by = udiv i64 %t, %tilesn
+  %bx = urem i64 %t, %tilesn
   %row0 = shl i64 %by, 6
   %col0 = shl i64 %bx, 6
   %rleft = sub i64 %M, %row0
@@ -11564,13 +11572,15 @@ define internal void @.gpumm.f32_tn.edge(ptr readonly captures(none) %0, ptr rea
 
 define void @tslang_gpumm_f32_tn_acc(ptr %C, ptr readonly captures(none) %A, ptr readonly captures(none) %B, i32 %m, i32 %n, i32 %k) {
 entry:
-  %bx32 = call i32 @__tslang_gpu_block_index()
-  %by32 = call i32 @"__tslang_gpu_block_index|1"()
-  %bx = zext i32 %bx32 to i64
-  %by = zext i32 %by32 to i64
+  %t32 = call i32 @__tslang_gpu_block_index()
+  %t = zext i32 %t32 to i64
   %M = sext i32 %m to i64
   %N = sext i32 %n to i64
   %K = sext i32 %k to i64
+  %n63 = add i64 %N, 63
+  %tilesn = lshr i64 %n63, 6
+  %by = udiv i64 %t, %tilesn
+  %bx = urem i64 %t, %tilesn
   %row0 = shl i64 %by, 6
   %col0 = shl i64 %bx, 6
   %rleft = sub i64 %M, %row0
@@ -14531,13 +14541,15 @@ define internal void @.gpumm.f32_tn_acc.edge(ptr readonly captures(none) %0, ptr
 
 define void @tslang_gpumm_f64_nn(ptr %C, ptr readonly captures(none) %A, ptr readonly captures(none) %B, i32 %m, i32 %n, i32 %k) {
 entry:
-  %bx32 = call i32 @__tslang_gpu_block_index()
-  %by32 = call i32 @"__tslang_gpu_block_index|1"()
-  %bx = zext i32 %bx32 to i64
-  %by = zext i32 %by32 to i64
+  %t32 = call i32 @__tslang_gpu_block_index()
+  %t = zext i32 %t32 to i64
   %M = sext i32 %m to i64
   %N = sext i32 %n to i64
   %K = sext i32 %k to i64
+  %n63 = add i64 %N, 63
+  %tilesn = lshr i64 %n63, 6
+  %by = udiv i64 %t, %tilesn
+  %bx = urem i64 %t, %tilesn
   %row0 = shl i64 %by, 6
   %col0 = shl i64 %bx, 6
   %rleft = sub i64 %M, %row0
@@ -16905,13 +16917,15 @@ declare <8 x double> @llvm.fmuladd.v8f64(<8 x double>, <8 x double>, <8 x double
 
 define void @tslang_gpumm_f64_nn_acc(ptr %C, ptr readonly captures(none) %A, ptr readonly captures(none) %B, i32 %m, i32 %n, i32 %k) {
 entry:
-  %bx32 = call i32 @__tslang_gpu_block_index()
-  %by32 = call i32 @"__tslang_gpu_block_index|1"()
-  %bx = zext i32 %bx32 to i64
-  %by = zext i32 %by32 to i64
+  %t32 = call i32 @__tslang_gpu_block_index()
+  %t = zext i32 %t32 to i64
   %M = sext i32 %m to i64
   %N = sext i32 %n to i64
   %K = sext i32 %k to i64
+  %n63 = add i64 %N, 63
+  %tilesn = lshr i64 %n63, 6
+  %by = udiv i64 %t, %tilesn
+  %bx = urem i64 %t, %tilesn
   %row0 = shl i64 %by, 6
   %col0 = shl i64 %bx, 6
   %rleft = sub i64 %M, %row0
@@ -19272,13 +19286,15 @@ define internal void @.gpumm.f64_nn_acc.edge(ptr readonly captures(none) %0, ptr
 
 define void @tslang_gpumm_f64_nt(ptr %C, ptr readonly captures(none) %A, ptr readonly captures(none) %B, i32 %m, i32 %n, i32 %k) {
 entry:
-  %bx32 = call i32 @__tslang_gpu_block_index()
-  %by32 = call i32 @"__tslang_gpu_block_index|1"()
-  %bx = zext i32 %bx32 to i64
-  %by = zext i32 %by32 to i64
+  %t32 = call i32 @__tslang_gpu_block_index()
+  %t = zext i32 %t32 to i64
   %M = sext i32 %m to i64
   %N = sext i32 %n to i64
   %K = sext i32 %k to i64
+  %n63 = add i64 %N, 63
+  %tilesn = lshr i64 %n63, 6
+  %by = udiv i64 %t, %tilesn
+  %bx = urem i64 %t, %tilesn
   %row0 = shl i64 %by, 6
   %col0 = shl i64 %bx, 6
   %rleft = sub i64 %M, %row0
@@ -21191,13 +21207,15 @@ define internal void @.gpumm.f64_nt.edge(ptr readonly captures(none) %0, ptr rea
 
 define void @tslang_gpumm_f64_nt_acc(ptr %C, ptr readonly captures(none) %A, ptr readonly captures(none) %B, i32 %m, i32 %n, i32 %k) {
 entry:
-  %bx32 = call i32 @__tslang_gpu_block_index()
-  %by32 = call i32 @"__tslang_gpu_block_index|1"()
-  %bx = zext i32 %bx32 to i64
-  %by = zext i32 %by32 to i64
+  %t32 = call i32 @__tslang_gpu_block_index()
+  %t = zext i32 %t32 to i64
   %M = sext i32 %m to i64
   %N = sext i32 %n to i64
   %K = sext i32 %k to i64
+  %n63 = add i64 %N, 63
+  %tilesn = lshr i64 %n63, 6
+  %by = udiv i64 %t, %tilesn
+  %bx = urem i64 %t, %tilesn
   %row0 = shl i64 %by, 6
   %col0 = shl i64 %bx, 6
   %rleft = sub i64 %M, %row0
@@ -23118,13 +23136,15 @@ define internal void @.gpumm.f64_nt_acc.edge(ptr readonly captures(none) %0, ptr
 
 define void @tslang_gpumm_f64_tn(ptr %C, ptr readonly captures(none) %A, ptr readonly captures(none) %B, i32 %m, i32 %n, i32 %k) {
 entry:
-  %bx32 = call i32 @__tslang_gpu_block_index()
-  %by32 = call i32 @"__tslang_gpu_block_index|1"()
-  %bx = zext i32 %bx32 to i64
-  %by = zext i32 %by32 to i64
+  %t32 = call i32 @__tslang_gpu_block_index()
+  %t = zext i32 %t32 to i64
   %M = sext i32 %m to i64
   %N = sext i32 %n to i64
   %K = sext i32 %k to i64
+  %n63 = add i64 %N, 63
+  %tilesn = lshr i64 %n63, 6
+  %by = udiv i64 %t, %tilesn
+  %bx = urem i64 %t, %tilesn
   %row0 = shl i64 %by, 6
   %col0 = shl i64 %bx, 6
   %rleft = sub i64 %M, %row0
@@ -26077,13 +26097,15 @@ define internal void @.gpumm.f64_tn.edge(ptr readonly captures(none) %0, ptr rea
 
 define void @tslang_gpumm_f64_tn_acc(ptr %C, ptr readonly captures(none) %A, ptr readonly captures(none) %B, i32 %m, i32 %n, i32 %k) {
 entry:
-  %bx32 = call i32 @__tslang_gpu_block_index()
-  %by32 = call i32 @"__tslang_gpu_block_index|1"()
-  %bx = zext i32 %bx32 to i64
-  %by = zext i32 %by32 to i64
+  %t32 = call i32 @__tslang_gpu_block_index()
+  %t = zext i32 %t32 to i64
   %M = sext i32 %m to i64
   %N = sext i32 %n to i64
   %K = sext i32 %k to i64
+  %n63 = add i64 %N, 63
+  %tilesn = lshr i64 %n63, 6
+  %by = udiv i64 %t, %tilesn
+  %bx = urem i64 %t, %tilesn
   %row0 = shl i64 %by, 6
   %col0 = shl i64 %bx, 6
   %rleft = sub i64 %M, %row0

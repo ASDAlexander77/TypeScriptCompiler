@@ -1,6 +1,7 @@
 // gpuMatMul (docs/gpu.md) checked against the CPU: c = a·b, a·bᵀ and aᵀ·b, and c += each, of floats and of numbers,
 // at sizes that fill the GPU's tiles and sizes that do not (1 x 1 x 1 to 1024 cubed); from GpuArrays and a
-// Float32Array; two products in a gpuBatch, the first's c the second's a; and m, n or k of 0. Results are compared
+// Float32Array; two products in a gpuBatch, the first's c the second's a; m, n or k of 0; and an m of more than
+// 65535 tiles (a CUDA grid's y limit). Results are compared
 // to a relative tolerance (the kernels fuse multiply-adds and sum in their own order): floats 1e-5 x k, numbers
 // 1e-12 x k. Needs a GPU and its driver, so it is not part of the test suite (test/gpu/CMakeLists.txt compiles
 // kernels on these). It prints:
@@ -163,6 +164,20 @@ function empty() {
     for (const x of c) if (x != 0) { print(`empty: k of 0 left ${x}`); failed = true; }
 }
 
+function tall() {
+    // more than 65535 tiles of rows (a CUDA grid's y limit): m = 65537 x 64, n = k = 1
+    const m = 65537 * 64;
+    const a = values(m, 7);
+    const b: number[] = [2];
+    const zeros: number[] = [];
+    for (let i = 0; i < m; i++) zeros.push(0);
+    const c = floats(zeros);
+    gpuMatMul(c, floats(a), floats(b), m, 1, 1);
+    const got: number[] = [];
+    for (const x of c) got.push(x);
+    compare("tall", got, zeros, a, b, m, 1, 1, 0, false, 1e-5);
+}
+
 function main() {
     sizes(1, 1, 1);
     sizes(7, 5, 3);
@@ -173,5 +188,6 @@ function main() {
     gpuArrays();
     batch();
     empty();
+    tall();
     print(failed ? "matmul: FAILED" : "matmul: ok");
 }

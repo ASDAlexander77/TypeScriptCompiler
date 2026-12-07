@@ -12,8 +12,9 @@ Per element type (f32, f64), form (nn: A·B, nt: A·Bᵀ, tn: Aᵀ·B) and accum
   2. the kernels made device functions of the variant's own (internal), their thread ids tslang's stubs
      (`__tslang_gpu_thread_index` and its `|1`), which gpu.cpp lowers for NVIDIA, AMD and Intel alike;
   3. the entry point `tslang_gpumm_<T>_<form>[_acc](ptr C, ptr A, ptr B, i32 m, i32 n, i32 k)`: called by every
-     thread of a block of 8 x 8 on a grid of ceil(n / 64) x ceil(m / 64) blocks (block x over C's columns, y over
-     its rows), it takes its block's tile (`__tslang_gpu_block_index`) and calls `full` or `edge` on it.
+     thread of a block of 8 x 8 on a grid of ceil(m / 64) * ceil(n / 64) blocks in x (C's tiles row by row: a
+     grid's y and z are 65535 blocks at most on CUDA), it takes its block's tile (`__tslang_gpu_block_index`) and
+     calls `full` or `edge` on it.
 
 The variants are linked into one module, with no target: gpumatmul.ll. Rerunning on the same LLVM writes the same file.
 """
@@ -77,12 +78,7 @@ def schedule(acc):
         lines = [l for l in lines if not l.rstrip().endswith("// fill")]
     else:
         lines = [l.replace(" // fill", "") for l in lines]
-    # the accumulating variant has no fill: its edge tiles the matmul directly
-    text = "\n".join(lines)
-    if acc:
-        text = text.replace("%et2, %ethreads = transform.structured.tile_using_forall %eb",
-                            "%et2, %ethreads = transform.structured.tile_using_forall %eb")
-    return text
+    return "\n".join(lines)
 
 
 def gpu_modules(text):
@@ -124,13 +120,15 @@ def wrapper(variant, form, orders, full_name, edge_name):
         "define void @tslang_gpumm_%s(ptr %%C, ptr readonly captures(none) %%A, ptr readonly captures(none) %%B, "
         "i32 %%m, i32 %%n, i32 %%k) {" % variant,
         "entry:",
-        "  %bx32 = call i32 @__tslang_gpu_block_index()",
-        '  %by32 = call i32 @"__tslang_gpu_block_index|1"()',
-        "  %bx = zext i32 %bx32 to i64",
-        "  %by = zext i32 %by32 to i64",
+        "  %t32 = call i32 @__tslang_gpu_block_index()",
+        "  %t = zext i32 %t32 to i64",
         "  %M = sext i32 %m to i64",
         "  %N = sext i32 %n to i64",
         "  %K = sext i32 %k to i64",
+        "  %n63 = add i64 %N, 63",
+        "  %tilesn = lshr i64 %n63, 6",
+        "  %by = udiv i64 %t, %tilesn",
+        "  %bx = urem i64 %t, %tilesn",
         "  %row0 = shl i64 %by, 6",
         "  %col0 = shl i64 %bx, 6",
         "  %rleft = sub i64 %M, %row0",
@@ -224,7 +222,7 @@ def main():
                 run([tool("mlir-translate"), "--mlir-to-llvmir", base + ".kernel.mlir", "-o", base + ".ll"])
                 ll, names = neutral(open(base + ".ll", encoding="utf-8").read(), variant, orders)
                 ll += "\n" + wrapper(variant, form, orders, names["full_kernel"], names["edge_kernel"])
-                ll += '\ndeclare i32 @__tslang_gpu_block_index()\ndeclare i32 @"__tslang_gpu_block_index|1"()\n'
+                ll += '\ndeclare i32 @__tslang_gpu_block_index()\n'
                 with open(base + ".n.ll", "w", encoding="utf-8") as f:
                     f.write(ll)
                 parts.append(base + ".n.ll")
