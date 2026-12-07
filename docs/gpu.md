@@ -794,6 +794,58 @@ gpuSort(values);          // ascending
 - `tslang/test/gpu/gpu_scan_sort.ts` checks scans and sorts of a million numbers, floats and ints against the
   CPU, lengths of 0, 1, 256 and 257, NaN, `-0` and infinities, and a sort inside `gpuBatch`.
 
+## Matrix products: `gpuMatMul`
+
+`gpuMatMul` multiplies matrices on the GPU, with no kernel to write: the products a network's forward and backward
+passes need.
+
+```ts
+gpuMatMul(c, a, b, m, n, k);                                  // c = a·b      (a m x k, b k x n, c m x n)
+gpuMatMul(c, a, b, m, n, k, { transposeB: true });            // c = a·bᵀ     (b n x k)
+gpuMatMul(c, a, b, m, n, k, { transposeA: true });            // c = aᵀ·b     (a k x m)
+gpuMatMul(c, a, b, m, n, k, { accumulate: true });            // c += a·b     (gradients summed over a batch)
+```
+
+- The matrices are flat arrays, row-major. Each is a `T[]`, a typed array of `T` (`Float32Array`, `Float64Array`,
+  as their view) or a `GpuArray<T>`, with `T` `float` or `number`, the same for all three. Mixed types are an
+  error that names each: `gpuMatMul's arrays are all float or all number: c is 'f32[]', a is 'number[]', ...`.
+- `m`, `n` and `k` are `int`s of 0 or more. An array shorter than its matrix stops the program, saying which and
+  how long it is (`gpuMatMul: a has 10 elements, m x k is 4294967296`; the sizes are multiplied as numbers, so
+  they do not wrap). A longer one is fine: its start is used. With `m` or `n` of 0 nothing is done; with `k` of 0,
+  `c` is zeros (the empty sum), or as it was with `accumulate`.
+- The options are written in the call, as `true` or `false`: they pick the kernel. Both transposes at once is an
+  error, as is `c` the same variable as `a` or `b` (`c` is written while they are read).
+- A `T[]` is copied to the GPU and `c` back, as for a launch; `a` and `b` are not copied back. A `GpuArray` is not
+  copied at all, and inside `gpuBatch` the arrays stay on the GPU: a training step's products and the kernels
+  between them run with no copies.
+- `-mm=gc` only, as `gpuLaunch`.
+
+The kernels are made from MLIR's `linalg.matmul` when tslang is built (`tslang/tslang/gpumatmul/`, by
+`generate.py`), and tslang links them into a program that calls `gpuMatMul`. Each block of 8 x 8 threads computes
+64 x 64 of `c`, each thread 8 x 8 in registers, `k` in steps of 16; a tile at `c`'s right or bottom edge is the
+same with masked loads and stores. The same kernels run on NVIDIA, AMD and Intel GPUs.
+
+Unlike the rest of tslang's GPU code, these kernels **fuse multiply-adds**: each step is one rounding, not two. A
+product differs from a loop on the CPU in its last bits (the sums are in another order as well), and can differ
+between GPU families the same way. `tslang/test/gpu/gpu_matmul.ts` compares to a relative tolerance: `float`s 1e-5
+x k, `number`s 1e-12 x k.
+
+`tslang/test/gpu/gpu_matmul_bench.ts`, in TFLOPS, operands in `GpuArray`s, `gpuTime` per product:
+
+| GPU | `float` 1024³: a·b / a·bᵀ / aᵀ·b | `float` 4096³: a·b / a·bᵀ / aᵀ·b | `number` 1024³ / 4096³ |
+| --- | --- | --- | --- |
+| RTX 5080 | 10.2 / 6.8 / 13.0 | 12.6 / 8.9 / 16.9 | 0.75 / 0.98 |
+| RX 7900 XTX | 17.0 / 6.1 / 18.3 | 17.9 / 5.6 / 21.1 | 0.92 / 1.00 |
+
+For scale, on the RTX 5080: a 16 x 16 shared-memory kernel written in tslang (the tiled product above) does about
+3 TFLOPS, and cuBLAS's `float` product (no TF32) 27 at 1024³ and 42 at 4096³. `number`s are as fast as the GPU's
+64-bit arithmetic allows (1/64 of `float` on these cards). `a·bᵀ` reads `b` across its rows and is the slowest
+form.
+
+- `tslang/test/gpu/gpu_matmul.ts` checks every form and `accumulate`, of floats and numbers, at sizes from 1 x 1 x 1
+  to 1024³ that do and do not fill the tiles, `GpuArray`s, a `Float32Array`, two products in a `gpuBatch` and the
+  sizes of 0; it passes on the RTX 5080, Intel's integrated GPU and the RX 7900 XTX.
+
 ## Callbacks: `gpuMap`, `gpuFilter`, `gpuFold`, sorting by a compare
 
 These take a function: an arrow written in the call (it can use the program's variables, as an arrow kernel
