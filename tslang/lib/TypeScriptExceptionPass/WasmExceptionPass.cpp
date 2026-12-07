@@ -47,6 +47,15 @@ using namespace llvm;
 // its type_info classes are not there to link against, and wasm-ld with --allow-undefined puts an
 // undefined data symbol at address 0, so every one of them would be the same type: each gets a
 // definition here.
+//
+// Emscripten (cxxRuntime, GitHub #1144) has a C++ runtime: libc++abi and libunwind, built for wasm
+// exceptions. Its __cxa_begin_catch returns the object the personality routine found
+// (adjustedPtr), which a catch that never called it leaves unset. So there the catch is clang's
+// (-fwasm-exceptions): the catchpad lists the landing pad's clauses, and the backend (WasmEHPrepare)
+// calls the personality - _Unwind_CallPersonality - and gives its selector to
+// llvm.wasm.get.ehselector, which llvm.eh.typeid.for matches. A lone catch-all, which the backend
+// gives no personality call (C++'s `catch (...)` has no object), is listed twice: a TypeScript
+// `catch (e)` reads the object. The runtime's type_infos are linked, not defined here.
 
 namespace
 {
@@ -61,10 +70,12 @@ struct WasmExceptionPassCode
     PointerType *ptrTy;
     IntegerType *i32Ty;
     IntegerType *intPtrTy;
+    // Emscripten: libc++abi decides the catches (see above)
+    bool cxxRuntime;
 
-    WasmExceptionPassCode(Module &M)
+    WasmExceptionPassCode(Module &M, bool cxxRuntime)
         : M(M), C(M.getContext()), ptrTy(PointerType::get(M.getContext(), 0)), i32Ty(Type::getInt32Ty(M.getContext())),
-          intPtrTy(M.getDataLayout().getIntPtrType(M.getContext()))
+          intPtrTy(M.getDataLayout().getIntPtrType(M.getContext())), cxxRuntime(cxxRuntime)
     {
     }
 
@@ -92,6 +103,43 @@ struct WasmExceptionPassCode
         }
 
         return !declarations.empty();
+    }
+
+    // The personality: varargs where none is called (the host's catches); with a C++ runtime, what this module
+    // calls (defineCallPersonality) and what Emscripten's libc++abi defines, `int(void *exception)` - declared
+    // varargs, the call went through a varargs stub that did not pass the exception.
+    Constant *personalityFunction()
+    {
+        auto *type = cxxRuntime ? FunctionType::get(i32Ty, {ptrTy}, false) : FunctionType::get(i32Ty, /*isVarArg=*/true);
+        return cast<Constant>(M.getOrInsertFunction(PERSONALITY_FUNC_NAME, type).getCallee());
+    }
+
+    // _Unwind_CallPersonality, which the backend's personality calls (WasmEHPrepare) go to, for a runtime
+    // that has none: a weak definition, so one that has it keeps its own. Emscripten 7's, of a later LLVM,
+    // has none any more: there __gxx_wasm_personality_v0(exception) is that wrapper itself - it resets the
+    // selector in __wasm_lpad_context { lpad_index, lsda, selector } (_Unwind_GetWasmLPadContext) and runs
+    // the personality's search phase - so this one hands the exception on to it.
+    void defineCallPersonality()
+    {
+        if (auto *existing = M.getFunction("_Unwind_CallPersonality"); existing && !existing->isDeclaration())
+        {
+            return;
+        }
+
+        auto *function = M.getFunction("_Unwind_CallPersonality");
+        if (!function)
+        {
+            function = Function::Create(FunctionType::get(i32Ty, {ptrTy}, false), GlobalValue::WeakAnyLinkage,
+                                        "_Unwind_CallPersonality", M);
+        }
+
+        function->setLinkage(GlobalValue::WeakAnyLinkage);
+        function->setDoesNotThrow();
+
+        auto *personality = personalityFunction();
+        IRBuilder<> b(BasicBlock::Create(C, "entry", function));
+        auto *result = b.CreateCall(FunctionType::get(i32Ty, {ptrTy}, false), personality, {function->getArg(0)});
+        b.CreateRet(result);
     }
 
     // the selector of a type_info: its address, as an i32 like llvm.eh.typeid.for's
@@ -281,17 +329,24 @@ struct WasmExceptionPassCode
 
         if (!pads.empty())
         {
-            F.setPersonalityFn(cast<Constant>(
-                M.getOrInsertFunction(PERSONALITY_FUNC_NAME, FunctionType::get(i32Ty, /*isVarArg=*/true)).getCallee()));
+            F.setPersonalityFn(personalityFunction());
         }
 
-        // the exception, from the catch to the code after it (the catch is a funclet of its own)
+        // the exception, from the catch to the code after it (the catch is a funclet of its own); with a C++
+        // runtime, the selector its personality gave too
         AllocaInst *exceptionSlot = nullptr;
+        AllocaInst *selectorSlot = nullptr;
         if (!pads.empty())
         {
             auto &entry = F.getEntryBlock();
             exceptionSlot = new AllocaInst(ptrTy, M.getDataLayout().getAllocaAddrSpace(), "wasm.exn", entry.getFirstInsertionPt());
+            if (cxxRuntime)
+            {
+                selectorSlot = new AllocaInst(i32Ty, M.getDataLayout().getAllocaAddrSpace(), "wasm.sel", entry.getFirstInsertionPt());
+            }
         }
+
+        auto *getSelector = cxxRuntime ? Intrinsic::getOrInsertDeclaration(&M, Intrinsic::wasm_get_ehselector) : nullptr;
 
         for (auto *landingPad : pads)
         {
@@ -321,31 +376,71 @@ struct WasmExceptionPassCode
                 phi.moveBefore(catchSwitch->getIterator());
             }
 
-            builder.SetInsertPoint(catchBlock);
-            auto *catchPad = builder.CreateCatchPad(catchSwitch, {ConstantPointerNull::get(ptrTy)}, "wasm.cp");
-            auto *exception = builder.CreateCall(getException, {catchPad}, "wasm.exn.value");
-            builder.CreateStore(exception, exceptionSlot);
-            builder.CreateCatchRet(catchPad, padBlock);
-
             auto catchesAll = landingPad->isCleanup();
             SmallVector<Value *> typedClauses;
+            // with a C++ runtime: what the catchpad lists, the clauses in their order (a catch-all as null)
+            SmallVector<Value *> runtimeClauses;
+            auto hasCatchAllClause = false;
             for (unsigned i = 0, n = landingPad->getNumClauses(); i < n; i++)
             {
                 auto *clause = landingPad->getClause(i);
                 if (landingPad->isFilter(i) || isa<ConstantPointerNull>(clause->stripPointerCasts()))
                 {
                     catchesAll = true;
+                    hasCatchAllClause = true;
+                    runtimeClauses.push_back(ConstantPointerNull::get(ptrTy));
                 }
                 else
                 {
                     typedClauses.push_back(clause);
+                    runtimeClauses.push_back(clause);
                 }
             }
+
+            // a catch-all alone gets no personality call from the backend, and the personality is what makes
+            // __cxa_begin_catch's object: listed twice, it gets one. A cleanup alone needs neither.
+            auto callsPersonality = cxxRuntime && !runtimeClauses.empty();
+            if (callsPersonality && runtimeClauses.size() == 1 && !typedClauses.size() && hasCatchAllClause)
+            {
+                runtimeClauses.push_back(ConstantPointerNull::get(ptrTy));
+            }
+
+            SmallVector<Value *> padArgs;
+            if (callsPersonality)
+            {
+                padArgs.append(runtimeClauses.begin(), runtimeClauses.end());
+            }
+            else
+            {
+                padArgs.push_back(ConstantPointerNull::get(ptrTy));
+            }
+
+            builder.SetInsertPoint(catchBlock);
+            auto *catchPad = builder.CreateCatchPad(catchSwitch, padArgs, "wasm.cp");
+            auto *exception = builder.CreateCall(getException, {catchPad}, "wasm.exn.value");
+            builder.CreateStore(exception, exceptionSlot);
+            if (cxxRuntime)
+            {
+                // read in the catch, where the backend puts the personality call (0 with none: no clause takes it)
+                Value *personalitySelector = builder.getInt32(0);
+                if (callsPersonality)
+                {
+                    personalitySelector = builder.CreateCall(getSelector, {catchPad}, "wasm.sel.value");
+                }
+
+                builder.CreateStore(personalitySelector, selectorSlot);
+            }
+
+            builder.CreateCatchRet(catchPad, padBlock);
 
             builder.SetInsertPoint(landingPad);
             auto *caught = builder.CreateLoad(ptrTy, exceptionSlot, "wasm.exn.caught");
             Value *selector = builder.getInt32(0);
-            if (!typedClauses.empty())
+            if (cxxRuntime)
+            {
+                selector = builder.CreateLoad(i32Ty, selectorSlot, "wasm.sel.caught");
+            }
+            else if (!typedClauses.empty())
             {
                 // the selector of the first clause that takes the exception, as the personality
                 // picks it; 0 for none (a catch-all clause's, or none at all - see below)
@@ -364,7 +459,11 @@ struct WasmExceptionPassCode
             landingPad->replaceAllUsesWith(lastInsert);
             landingPad->eraseFromParent();
 
-            adjustPointerCatches(builder, lastInsert, selector, typedClauses);
+            // (the C++ runtime's __cxa_begin_catch binds a pointer clause's pointer itself)
+            if (!cxxRuntime)
+            {
+                adjustPointerCatches(builder, lastInsert, selector, typedClauses);
+            }
 
             if (!catchesAll && !typedClauses.empty())
             {
@@ -390,7 +489,8 @@ struct WasmExceptionPassCode
             resume->eraseFromParent();
         }
 
-        for (auto *typeId : typeIds)
+        // with a C++ runtime the backend makes them, the indexes its personality's selectors are
+        for (auto *typeId : cxxRuntime ? ArrayRef<IntrinsicInst *>() : ArrayRef<IntrinsicInst *>(typeIds))
         {
             builder.SetInsertPoint(typeId);
             typeId->replaceAllUsesWith(selectorOf(builder, typeId->getArgOperand(0)));
@@ -411,8 +511,16 @@ struct WasmExceptionPassCode
             }
         }
 
-        // last: __tslang_wasm_catches refers to the type_info vtables
-        changed |= defineRuntimeTypeInfos();
+        // last: __tslang_wasm_catches refers to the type_info vtables. A C++ runtime has its own.
+        if (!cxxRuntime)
+        {
+            changed |= defineRuntimeTypeInfos();
+        }
+        else if (changed)
+        {
+            defineCallPersonality();
+        }
+
         return changed;
     }
 };
@@ -423,7 +531,7 @@ namespace ts
 {
 llvm::PreservedAnalyses WasmExceptionPass::run(llvm::Module &M, llvm::ModuleAnalysisManager &AM)
 {
-    WasmExceptionPassCode code(M);
+    WasmExceptionPassCode code(M, cxxRuntime);
     if (!code.run())
     {
         return llvm::PreservedAnalyses::all();

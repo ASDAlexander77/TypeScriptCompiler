@@ -14,6 +14,18 @@ node run.mjs hello.wasm
 wasm is built by `scripts\build_wasm.bat` / `scripts/build_wasm.sh` in the
 [Default Library repo](https://github.com/ASDAlexander77/TypeScriptCompilerDefaultLib/).
 
+## Emscripten
+
+An object for `wasm32-pc-emscripten` links with C code under Emscripten. Its `try`/`catch` is wasm
+exception handling, decided by Emscripten's C++ runtime (libc++abi), so link it with `em++` - which
+brings that runtime - and `-fwasm-exceptions`:
+
+```bat
+tslang --emit=obj --entry-point -mm=none -mtriple=wasm32-pc-emscripten -o game.o game.ts
+em++ game.o -fwasm-exceptions -o game.js
+node game.js
+```
+
 ## Minimal loader without the default library (older recipe)
 
 Build

@@ -235,10 +235,11 @@ int setupTargetTriple(llvm::Module *llvmModule, std::unique_ptr<llvm::TargetMach
     auto CPUStr = llvm::codegen::getCPUStr(),
          FeaturesStr = llvm::codegen::getFeaturesStr();
 
-    // wasm (not Emscripten): try/catch is wasm exception handling - see WasmExceptionPass. The
-    // backend takes it from -wasm-enable-eh (which picks the wasm exception model), and the
-    // instructions from the exception-handling feature.
-    if (TheTriple.isWasm() && !TheTriple.isOSEmscripten())
+    // wasm: try/catch is wasm exception handling - see WasmExceptionPass. The backend takes it from
+    // -wasm-enable-eh (which picks the wasm exception model), and the instructions from the
+    // exception-handling feature. Emscripten too (GitHub #1144): without them every invoke was a call
+    // and no catch was left; link it with emcc -fwasm-exceptions.
+    if (TheTriple.isWasm())
     {
         auto &registeredOptions = llvm::cl::getRegisteredOptions();
         if (auto it = registeredOptions.find("wasm-enable-eh"); it != registeredOptions.end())
@@ -246,11 +247,16 @@ int setupTargetTriple(llvm::Module *llvmModule, std::unique_ptr<llvm::TargetMach
             static_cast<llvm::cl::opt<bool> *>(it->second)->setValue(true);
         }
 
+        FeaturesStr += FeaturesStr.empty() ? "+exception-handling" : ",+exception-handling";
+
         // Threads share the module's memory: a program that starts one is linked with a shared memory
         // (see exe.cpp), which every object in it - the default library's too - must allow, by having
-        // real atomics and passive data segments. Atomics work on an unshared memory as well.
-        FeaturesStr += FeaturesStr.empty() ? "+exception-handling" : ",+exception-handling";
-        FeaturesStr += ",+atomics,+bulk-memory";
+        // real atomics and passive data segments. Atomics work on an unshared memory as well. Not
+        // Emscripten's: its libraries for a program without threads are built without them.
+        if (!TheTriple.isOSEmscripten())
+        {
+            FeaturesStr += ",+atomics,+bulk-memory";
+        }
     }
 
     llvm::CodeGenOptLevel OLvl;
@@ -291,7 +297,7 @@ int setupTargetTriple(llvm::Module *llvmModule, std::unique_ptr<llvm::TargetMach
 
     // before the target machine is made: its MCAsmInfo takes the exception model from here, and
     // with none the code generator lowers every invoke to a call (see wasm-enable-eh above)
-    if (TheTriple.isWasm() && !TheTriple.isOSEmscripten())
+    if (TheTriple.isWasm())
     {
         Options.ExceptionModel = llvm::ExceptionHandling::Wasm;
     }
@@ -546,7 +552,8 @@ int dumpObjOrAssembly(int argc, char **argv, enum Action emitAction, std::string
     optimizationTiming.stop();
 
     // a wasm program that starts a thread (Thread.spawn, new Worker) is linked with a shared memory
-    if (compileOptions.wasmExceptions && llvmModule->getFunction("tslang_thread_spawn"))
+    if (compileOptions.wasmExceptions && !llvm::Triple(llvmModule->getTargetTriple()).isOSEmscripten() &&
+        llvmModule->getFunction("tslang_thread_spawn"))
     {
         compileOptions.wasmThreads = true;
     }

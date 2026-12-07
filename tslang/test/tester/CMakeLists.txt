@@ -324,6 +324,14 @@ foreach(wasm_triple wasm32-unknown-unknown wasm64-unknown-unknown)
                          PROPERTIES PASS_REGULAR_EXPRESSION "call[ \t]+__tslang_wasm_memmove.*memory\\.grow"
                                     FAIL_REGULAR_EXPRESSION "memory\\.copy.*memory\\.copy|memory\\.fill.*memory\\.fill|error:|Stack dump|Assertion failed")
 endforeach()
+# GitHub #1144 item 2: wasm32-pc-emscripten keeps its catches (wasm exception handling, its libc++abi deciding them:
+# the personality is called, so __cxa_begin_catch's object is the thrown one). Its catches were all dropped.
+add_test(NAME test-compile-emscripten-catch
+         COMMAND $<TARGET_FILE:tslang> --emit=asm --no-default-lib -mm=none --entry-point -mtriple=wasm32-pc-emscripten
+                 "${PROJECT_SOURCE_DIR}/test/tester/tests/00emscripten_catch.ts" -o -)
+set_tests_properties(test-compile-emscripten-catch
+                     PROPERTIES PASS_REGULAR_EXPRESSION "catch[ \t]+__cpp_exception.*call[ \t]+_Unwind_CallPersonality.*call[ \t]+__cxa_begin_catch"
+                                FAIL_REGULAR_EXPRESSION "error:|Stack dump|Assertion failed")
 tslang_add_test(NAME test-compile-01-funcs-vararg COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/01funcs_vararg.ts")
 # printf is avaliable in JIT only, C has snprintf
 #tslang_add_test(NAME test-compile-02-funcs-vararg COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/02funcs_vararg.ts")

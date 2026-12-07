@@ -82,7 +82,8 @@ CompileOptions prepareOptions()
     compileOptions.isWindows = TheTriple.isKnownWindowsMSVCEnvironment();
     compileOptions.isAndroid = TheTriple.isAndroid();
     compileOptions.isWasm = TheTriple.getArch() == llvm::Triple::wasm64 || TheTriple.getArch() == llvm::Triple::wasm32;
-    compileOptions.wasmExceptions = compileOptions.isWasm && !TheTriple.isOSEmscripten();
+    // Emscripten too, with its libc++abi as the C++ runtime (GitHub #1144: its objects had no catch at all)
+    compileOptions.wasmExceptions = compileOptions.isWasm;
     compileOptions.targetInfo = TargetInfo::fromTriple(
         TheTriple, llvm::Triple(llvm::sys::getDefaultTargetTriple()));
     compileOptions.isExecutable = emitAction == Action::BuildExe;

@@ -1366,7 +1366,8 @@ std::function<llvm::Error(llvm::Module *)> makeCustomPassesWithOptimizingTransfo
         }
         else if (compileOptions.wasmExceptions)
         {
-            mpm.addPass(ts::WasmExceptionPass());
+            // Emscripten's catches are decided by its C++ runtime, libc++abi; the others' by tslang's (host.mjs)
+            mpm.addPass(ts::WasmExceptionPass(llvm::Triple(m->getTargetTriple()).isOSEmscripten()));
         }
         else if (!compileOptions.isWasm)
         {
