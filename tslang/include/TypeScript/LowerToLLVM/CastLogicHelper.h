@@ -1283,6 +1283,47 @@ class CastLogicHelper
         return cl.f64ToString(in);
     }
 
+    // the class of an array's element: a class, or a class with null and/or undefined
+    static mlir_ts::ClassType elementClass(mlir::Type elementType)
+    {
+        if (auto classType = dyn_cast<mlir_ts::ClassType>(elementType))
+        {
+            return classType;
+        }
+
+        if (auto unionType = dyn_cast<mlir_ts::UnionType>(elementType))
+        {
+            mlir_ts::ClassType found;
+            for (auto member : unionType.getTypes())
+            {
+                if (isa<mlir_ts::NullType, mlir_ts::UndefinedType>(member))
+                {
+                    continue;
+                }
+
+                auto classType = dyn_cast<mlir_ts::ClassType>(member);
+                if (!classType || found)
+                {
+                    return mlir_ts::ClassType();
+                }
+
+                found = classType;
+            }
+
+            return found;
+        }
+
+        return mlir_ts::ClassType();
+    }
+
+    // two arrays of classes whose elements lower to the same pointer
+    bool sameClassElements(mlir_ts::ArrayType srcArrayType, mlir::Type dstType)
+    {
+        auto dstArrayType = dyn_cast<mlir_ts::ArrayType>(dstType);
+        return dstArrayType && elementClass(srcArrayType.getElementType()) && elementClass(dstArrayType.getElementType())
+               && tch.convertType(srcArrayType) == tch.convertType(dstArrayType);
+    }
+
     mlir::Value castToArrayType(mlir::Value in, mlir::Type type, mlir::Type arrayType)
     {
         mlir::Type srcElementType;
@@ -1336,6 +1377,12 @@ class CastLogicHelper
             //     llvm_unreachable("not implemented");
             // }
         }        
+        else if (auto srcArrayType = dyn_cast<mlir_ts::ArrayType>(type); srcArrayType && sameClassElements(srcArrayType, arrayType))
+        {
+            // `Derived[]` (or `(Derived | null)[]`) given as `Base[]`: arrays are covariant, as in TypeScript, and a
+            // class element is a pointer either way - the array itself is the one given (TSLANG 261)
+            return in;
+        }
         else
         {
             // e.g. widening `number[]` to an `any[]` parameter: the source is itself a
