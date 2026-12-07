@@ -1498,6 +1498,11 @@ namespace mlirgen
 
         gpuProgram = gpuProgram || !gpuKernelFunctions.empty() || !gpuLaunchedFunctions.empty();
 
+        if (mlir::failed(predeclareCachedImports(module, includeFiles)))
+        {
+            return nullptr;
+        }
+
         stage = Stages::Discovering;
         auto storeDebugInfo = compileOptions.generateDebugInfo;
         compileOptions.generateDebugInfo = false;
@@ -2652,6 +2657,147 @@ namespace mlirgen
         return mlir::success();
     }
 
+    // Cheap dry runs phase 2 B: the modules the JIT cache compiled that the program imports are declared once, for
+    // real, before the discovery pass. Discovery resolved against declarations of its own made of the same text, which
+    // the real pass then made again: a third of an edit's MLIR generation. What they declare is in the compile's maps
+    // and the globals in this file's scope (mlirGenSourceFile), seen by both passes, and each pass skips the import as
+    // one emitted already (predeclaredFiles). An import with no declarations to read is left to the passes.
+    mlir::LogicalResult MLIRGenImpl::predeclareCachedImports(SourceFile module, const std::vector<SourceFile> &includeFiles)
+    {
+        if ((compileOptions.isJit && !compileOptions.jitCache) || compileOptions.moduleDeclarations.empty())
+        {
+            return mlir::success();
+        }
+
+        mlir::SmallVector<std::unique_ptr<mlir::Diagnostic>> postponedMessages;
+        mlir::ScopedDiagnosticHandler diagHandler(builder.getContext(), [&](mlir::Diagnostic &diag) {
+            postponedMessages.emplace_back(new mlir::Diagnostic(std::move(diag)));
+        });
+
+        // what the real pass declares them in: its stage, and its exports put back (mlirCodeGenModule starts its own)
+        MLIRValueGuard<Stages> stageGuard(stage);
+        stage = Stages::SourceGeneration;
+        auto savedDeclExports = declExports.str();
+        auto savedGenericDeclExports = genericDeclExports.str();
+        auto savedExportedTypes = exportedTypes;
+        auto savedExportCheckedDependenciesTypes = exportCheckedDependenciesTypes;
+        auto restoreExports = llvm::make_scope_exit([&]() {
+            declExports.str("");
+            declExports.clear();
+            declExports << savedDeclExports;
+            genericDeclExports.str("");
+            genericDeclExports.clear();
+            genericDeclExports << savedGenericDeclExports;
+            exportedTypes = savedExportedTypes;
+            exportCheckedDependenciesTypes = savedExportCheckedDependenciesTypes;
+        });
+
+        GenContext genContext{};
+        genContext.rootContext = &genContext;
+        genContext.postponedMessages = &postponedMessages;
+
+        // as mlirGen(ImportDeclaration) and mlirGenInclude find it, up to reading its declarations
+        struct CachedImport
+        {
+            mlir::Location location;
+            std::string canonicalPath;
+        };
+        SmallVector<CachedImport> cachedImports;
+        for (auto statement : module->statements)
+        {
+            if (statement != SyntaxKind::ImportDeclaration)
+            {
+                continue;
+            }
+
+            auto importDeclaration = statement.as<ImportDeclaration>();
+            if (!importDeclaration->moduleSpecifier || importDeclaration->moduleSpecifier != SyntaxKind::StringLiteral)
+            {
+                continue;
+            }
+
+            auto specifier = convertWideToUTF8(importDeclaration->moduleSpecifier.as<ts::StringLiteral>()->text);
+            if (isAmbientModuleImport(specifier) || sys::fs::exists(importLibraryPath(specifier)))
+            {
+                continue;
+            }
+
+            auto fullPath = includeFilePath(specifier);
+            auto canonicalPath = canonicalFilePath(fullPath);
+            if (emittedFiles.contains(canonicalPath) || filesInProgress.contains(canonicalPath)
+                || !compileOptions.moduleDeclarations.count(canonicalPath))
+            {
+                continue;
+            }
+
+            auto suffix = moduleSymbolSuffix(fullPath);
+            auto declSymbol = std::string(SHARED_LIB_DECLARATIONS_2UNDERSCORE "_") + suffix;
+            auto genericDeclSymbol = std::string(SHARED_LIB_DECLARATIONS_2UNDERSCORE "_generic_") + suffix;
+            auto location = loc(importDeclaration);
+            if (emittedFiles.contains(declSymbol) || emittedFiles.contains(genericDeclSymbol)
+                || libraryHoldingModule(location, fullPath, {declSymbol, genericDeclSymbol}))
+            {
+                continue;
+            }
+
+            cachedImports.push_back({location, canonicalPath});
+        }
+
+        if (cachedImports.empty())
+        {
+            return mlir::success();
+        }
+
+        llvm::StringSet<> emittedBefore;
+        for (auto &key : emittedFiles)
+        {
+            emittedBefore.insert(key.getKey());
+        }
+
+        // what the program references first (the default library's declarations among them): the imports'
+        // declarations name what those declare. Generated as the real pass generates them (mlirCodeGenModule), which
+        // then skips them, and so does discovery.
+        for (auto includeFile : includeFiles)
+        {
+            if (emittedFiles.contains(fileKey(includeFile)))
+            {
+                continue;
+            }
+
+            SourceFileScope sourceFileScope(*this, includeFile);
+            if (failed(mlirGenRecordedInclude(includeFile, genContext)))
+            {
+                printDiagnostics(sourceMgrHandler, postponedMessages, compileOptions.disableWarnings);
+                return mlir::failure();
+            }
+
+            emittedFiles.insert(fileKey(includeFile));
+        }
+
+        for (auto &[location, canonicalPath] : cachedImports)
+        {
+            auto declared = mlirGenIncludeDeclarations(location, canonicalPath, genContext);
+            if (declared && mlir::failed(*declared))
+            {
+                printDiagnostics(sourceMgrHandler, postponedMessages, compileOptions.disableWarnings);
+                return mlir::failure();
+            }
+        }
+
+        // their warnings, as the real pass would print them
+        printDiagnostics(sourceMgrHandler, postponedMessages, compileOptions.disableWarnings);
+
+        for (auto &key : emittedFiles)
+        {
+            if (!emittedBefore.contains(key.getKey()))
+            {
+                predeclaredFiles.insert(key.getKey());
+            }
+        }
+
+        return mlir::success();
+    }
+
     mlir::LogicalResult MLIRGenImpl::mlirDiscoverAllDependencies(SourceFile module, std::vector<SourceFile> includeFiles)
     {
         StatsModeScope dryRunTime(stats, 1);
@@ -3579,6 +3725,13 @@ namespace mlirgen
             return std::nullopt;
         }
 
+        // (TSLANG_MLIRGEN_STATS: the time in it, by pass)
+        auto started = std::chrono::steady_clock::now();
+        auto timed = llvm::make_scope_exit([&]() {
+            stats.declarationSeconds[discoveryDepth > 0 ? 1 : 0] +=
+                std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+        });
+
         // the module last, after the ones it imports
         SmallVector<std::string> modules;
         for (auto &import : found->second.imports)
@@ -3734,6 +3887,7 @@ namespace mlirgen
             emittedFiles.insert(declSymbol);
         }
 
+        stats.declaredModules[discoveryDepth > 0 ? 1 : 0] += modules.size();
         return mlir::success();
     }
 

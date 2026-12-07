@@ -263,3 +263,36 @@ local of the function that made its class first, see the -mm=own fix in the same
 | golden_line JIT, one file edited, 16 jobs | phase 1 | phase 2 A |
 | --- | --- | --- |
 | MLIR generation | 1.03-1.10 s | 0.95-0.96 s |
+
+Found by CI after it went in: a generic class whose first instance a dry run *of the real pass* makes
+(`function mk<T>(xs: T[]) { return new Holder(xs); }` called from a `main` that now has no discovery body)
+was generated into the module there, its globals' names left with the dry run's scope, and generated again by
+the real body: "redefinition of symbol named 'Holder<si32>..rtti'". Such a dry run now generates it for real
+(`dry_runs_class_first_in_dry_run.ts`). And the cast made again at the end of the module was given the last
+function's debug scope (`--di`: "!dbg attachment points at wrong subprogram").
+
+## 8. Cheap dry runs, phase 2 B: cached imports declared once (2026-12)
+
+`TSLANG_MLIRGEN_STATS=1` now gives `declaredModules=d/r declarationSeconds=d/r`, the modules the JIT cache
+declares (`mlirGenIncludeDeclarations`) and the time in it, by pass (discovery/real). On a golden_line edit it
+was 0.33 s in discovery and 0.31 s in the real pass, of 0.97 s: each pass made the same declarations of the
+same text. Parsing that text is 0.04 s a pass; the rest is generating the classes (a field of `Map<s32, s32>`
+generates the default library's Map), interfaces and functions it declares.
+
+`predeclareCachedImports` declares them once, before the discovery pass, for real: the program's referenced
+files first (the default library's declarations), then each top-level `import` the cache has declarations
+for. What they declare is in the compile's maps and in the program's scope of `fullNameGlobalsMap`, which
+both passes see; the discovery module starts with them in its `emittedFiles` (`predeclaredFiles`), and so
+does the real pass, so neither declares them again. An import with nothing to read (no declarations, a
+library, an ambient module) is left to the passes as before. `jit-cache-predeclare.cmake` checks
+`declaredModules=0/1` on a warm run.
+
+Also: a function with no body and no declared return type is void without a dry run (the methods of a class
+the cache declares are printed so when they return nothing: 530 of an edit's 784 dry runs). It saved no
+time, the dry run of a body that is not there being cheap, but it is one less thing a dry run is done for;
+`TSLANG_CHECK_DRY_RUN_SKIP=1` on the golden_line edit checked 559 with no difference.
+
+| golden_line JIT, one file edited, 16 jobs | phase 2 A | phase 2 B |
+| --- | --- | --- |
+| MLIR generation | 0.95-0.99 s | 0.65 s |
+| return-type dry runs | 784 | 251 |

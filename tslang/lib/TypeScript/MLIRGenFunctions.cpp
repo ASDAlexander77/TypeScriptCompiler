@@ -1245,9 +1245,11 @@ namespace mlirgen
                                               const FunctionPrototypeDOM::TypePtr &funcProto, const GenContext &genContext)
     {
         // With no declared return type a body with no `return <value>` is void (cheap dry runs phase 2 A): a getter is
-        // left out (it returns), and so is a function without a body
+        // left out (it returns). One with no body is void too: the methods of a class a cached module declares
+        // (mlirGenIncludeDeclarations) are printed so when they return nothing, and their dry runs were most of an
+        // edit's (phase 2 B)
         auto declared = !!functionLikeDeclarationBaseAST->type;
-        if ((!declared && (!functionLikeDeclarationBaseAST->body || functionLikeDeclarationBaseAST == SyntaxKind::GetAccessor))
+        if ((!declared && functionLikeDeclarationBaseAST == SyntaxKind::GetAccessor)
             || funcProto->getIsGeneric() || genContext.evaluatingParameterDefault
             || genContext.forceDiscover || !genContext.typeParamsWithArgs.empty())
         {

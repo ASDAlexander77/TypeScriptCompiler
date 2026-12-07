@@ -6412,6 +6412,9 @@ tslang_add_test(NAME test-jit-dry-runs-nested-loop-generic COMMAND test-runner -
 tslang_add_test(NAME test-compile-dry-runs-nested-loop-generic COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/dry_runs_nested_loop_generic.ts")
 tslang_add_test(NAME test-jit-dry-runs-set-in-declared-function COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/dry_runs_set_in_declared_function.ts")
 tslang_add_test(NAME test-compile-dry-runs-set-in-declared-function COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/dry_runs_set_in_declared_function.ts")
+# a generic class whose first instance a dry run of the real pass makes is generated once
+tslang_add_test(NAME test-jit-dry-runs-class-first-in-dry-run COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/dry_runs_class_first_in_dry_run.ts")
+tslang_add_test(NAME test-compile-dry-runs-class-first-in-dry-run COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/dry_runs_class_first_in_dry_run.ts")
 # a generator method's local named like a local of the function that makes its class first is one field, not two
 tslang_add_test(NAME test-jit-own-generator-local-beside-caller-local COMMAND test-runner -jit -mm=own "${PROJECT_SOURCE_DIR}/test/tester/own/own_generator_local_beside_caller_local.ts")
 tslang_add_test(NAME test-compile-own-generator-local-beside-caller-local COMMAND test-runner -mm=own "${PROJECT_SOURCE_DIR}/test/tester/own/own_generator_local_beside_caller_local.ts")
@@ -8718,6 +8721,13 @@ add_test(NAME test-jit-cache-references
                  "-DSOURCE_DIR=${jit_cache_dir}"
                  "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/jit-cache-references"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/jit-cache-references.cmake")
+# A module declared from the cache is declared once, before discovery, for both passes (jit-cache-predeclare.cmake).
+add_test(NAME test-jit-cache-predeclare
+         COMMAND ${CMAKE_COMMAND}
+                 "-DTSLANG=$<TARGET_FILE:tslang>"
+                 "-DSOURCE_DIR=${jit_cache_dir}"
+                 "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/jit-cache-predeclare"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/jit-cache-predeclare.cmake")
 # Two modules compiled in one run, both naming built-in types (i32, f32): the second one used to
 # get the types made in the first one's MLIRContext, destroyed by then, and crash the compiler.
 add_test(NAME test-jit-cache-embedded-types

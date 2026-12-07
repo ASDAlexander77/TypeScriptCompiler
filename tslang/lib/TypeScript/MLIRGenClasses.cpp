@@ -323,6 +323,24 @@ namespace mlirgen
             {
                 return {mlir::success(), newClassPtr->classType.getName().getValue()};
             }
+
+            // And the other way round: a dry run of the real pass meeting the class first - the function making its
+            // instance has no discovery-pass body (a call in a body taken as void, cheap dry runs phase 2 A:
+            // `function mk<T>(xs: T[]) { return new Holder(xs); }` called from `main`). Generated into this module,
+            // what it put in fullNameGlobalsMap went with the dry run's scope, and the real body generated the class
+            // again: "redefinition of symbol named 'Holder<si32>..rtti'". It is generated for real there, as the
+            // real body would: then the real body finds it generated.
+            if (genContext.allowPartialResolve && discoveryDepth == 0
+                && newClassPtr->processingAtEvaluation < ProcessingStages::Processing
+                && newClassPtr->processing < ProcessingStages::Processing)
+            {
+                GenContext realGenContext{};
+                realGenContext.rootContext = genContext.rootContext;
+                realGenContext.postponedMessages = genContext.postponedMessages;
+                realGenContext.typeAliasMap = genContext.typeAliasMap;
+                realGenContext.typeParamsWithArgs = genContext.typeParamsWithArgs;
+                return mlirGen(classDeclarationAST, realGenContext);
+            }
         }
 
         // One library of several modules can declare an imported class more than once: a module

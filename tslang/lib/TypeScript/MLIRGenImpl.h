@@ -309,6 +309,14 @@ class MLIRGenImpl
             llvm::errs() << " dryRunSkipsChecked=" << stats.dryRunSkipsChecked;
         }
 
+        // the modules the JIT cache declares, by pass: discovery/real
+        if (stats.declarationSeconds[0] > 0 || stats.declarationSeconds[1] > 0)
+        {
+            llvm::errs() << " declaredModules=" << stats.declaredModules[1] << "/" << stats.declaredModules[0]
+                         << llvm::format(" declarationSeconds=%.3f/%.3f", stats.declarationSeconds[1],
+                                         stats.declarationSeconds[0]);
+        }
+
         if (stats.timeDryRuns)
         {
             stats.switchMode(stats.mode);
@@ -331,6 +339,10 @@ class MLIRGenImpl
         uint64_t filesParsed = 0;
         // the dry runs skipped that TSLANG_CHECK_DRY_RUN_SKIP=1 had after all, to compare
         uint64_t dryRunSkipsChecked = 0;
+        // the time in declaring modules the JIT cache compiled (mlirGenIncludeDeclarations): real pass, discovery
+        double declarationSeconds[2] = {0, 0};
+        // and the modules it declared: once for both passes, before discovery (predeclareCachedImports)
+        uint64_t declaredModules[2] = {0, 0};
 
         // wall time in dry-run work (the discovery pass, return-type dry runs, evaluate, generic dry runs: mode 1)
         // against parsing a file (mode 2, loadSourceBuf) and the rest (mode 0), the time charged to whichever mode is
@@ -422,6 +434,11 @@ class MLIRGenImpl
 
     mlir::LogicalResult outputDiagnostics(mlir::SmallVector<std::unique_ptr<mlir::Diagnostic>> &postponedMessages,
                                           int notResolved);
+
+    // the imports the JIT cache declares, declared once for both passes (cheap dry runs phase 2 B)
+    mlir::LogicalResult predeclareCachedImports(SourceFile module, const std::vector<SourceFile> &includeFiles);
+    // the files and declaration symbols it emitted: a discovery module starts with them (DiscoveryModuleScope)
+    llvm::StringSet<> predeclaredFiles;
 
     mlir::LogicalResult mlirDiscoverAllDependencies(SourceFile module, std::vector<SourceFile> includeFiles = {});
 
@@ -22036,10 +22053,12 @@ class MLIRGenImpl
     {
       public:
         // A fresh module holds none of the files emitted so far, so it starts with an empty
-        // `emittedFiles`: discovery has to see every declaration to resolve against it.
+        // `emittedFiles`: discovery has to see every declaration to resolve against it. But for the
+        // imports declared for both passes (predeclareCachedImports): what discovery resolves against
+        // them is in the compile's maps and the program's scope.
         DiscoveryModuleScope(MLIRGenImpl &mlirGenImpl)
             : mlirGenImpl(mlirGenImpl), moduleGuard(mlirGenImpl.theModule), insertGuard(mlirGenImpl.builder),
-              emittedFilesGuard(mlirGenImpl.emittedFiles, {}),
+              emittedFilesGuard(mlirGenImpl.emittedFiles, mlirGenImpl.predeclaredFiles),
               discoveryDepthGuard(mlirGenImpl.discoveryDepth, mlirGenImpl.discoveryDepth + 1)
         {
             discoveryModule =

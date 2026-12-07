@@ -6010,7 +6010,12 @@ namespace mlirgen
             // made in a function of its own, which goes: only the function it calls stays
             mlir::OpBuilder::InsertionGuard guard(builder);
             builder.setInsertionPointToEnd(theModule.getBody());
-            auto location = oldFunc.getLoc();
+            // in no function's debug scope: what the module's last function left (--di: "!dbg attachment points at
+            // wrong subprogram", its locals given that function's scope)
+            DITableScopeT debugLateScope(debugScope);
+            MLIRLocationGuard vgLoc(overwriteLoc);
+            auto location = stripMetadata(oldFunc.getLoc());
+            overwriteLoc = location;
             auto holderType = getFunctionType({}, {}, false);
             auto holder = builder.create<mlir_ts::FuncOp>(location, ".unbox_interface_holder", holderType);
             builder.setInsertionPointToStart(holder.addEntryBlock());
