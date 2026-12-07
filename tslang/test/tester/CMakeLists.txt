@@ -904,6 +904,8 @@ tslang_add_test(NAME test-compile-00-number-conversion-forms COMMAND test-runner
 tslang_add_test(NAME test-compile-00-any-unbox-interface-class COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00any_unbox_interface_class.ts")
 tslang_add_test(NAME test-compile-00-any-to-interface COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00any_to_interface.ts")
 tslang_add_test(NAME test-compile-own-00-any-to-interface COMMAND test-runner -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00any_to_interface.ts")
+tslang_add_test(NAME test-compile-00-array-covariant-classes COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00array_covariant_classes.ts")
+tslang_add_test(NAME test-compile-own-00-array-covariant-classes COMMAND test-runner -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00array_covariant_classes.ts")
 tslang_add_test(NAME test-compile-00-any-to-inherited-interface COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00any_to_inherited_interface.ts")
 tslang_add_test(NAME test-compile-00-interface-instanceof COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00interface_instanceof.ts")
 tslang_add_test(NAME test-compile-01-any COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/01any.ts")
@@ -1962,6 +1964,8 @@ tslang_add_test(NAME test-jit-00-number-conversion-forms COMMAND test-runner -ji
 tslang_add_test(NAME test-jit-00-any-unbox-interface-class COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00any_unbox_interface_class.ts")
 tslang_add_test(NAME test-jit-00-any-to-interface COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00any_to_interface.ts")
 tslang_add_test(NAME test-jit-own-00-any-to-interface COMMAND test-runner -jit -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00any_to_interface.ts")
+tslang_add_test(NAME test-jit-00-array-covariant-classes COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00array_covariant_classes.ts")
+tslang_add_test(NAME test-jit-own-00-array-covariant-classes COMMAND test-runner -jit -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00array_covariant_classes.ts")
 tslang_add_test(NAME test-jit-00-any-to-inherited-interface COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00any_to_inherited_interface.ts")
 tslang_add_test(NAME test-jit-00-interface-instanceof COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00interface_instanceof.ts")
 tslang_add_test(NAME test-jit-01-any COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/01any.ts")
@@ -3785,6 +3789,7 @@ set(TSLANG_CORPUS
     00any_types.ts
     00any_to_interface.ts
     00any_to_inherited_interface.ts
+    00array_covariant_classes.ts
     00any.ts
     00any_equality_undefined.ts
     00array_assignment5.ts
@@ -8754,6 +8759,15 @@ add_test(NAME test-jit-cache-embedded-types
                  "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/jit-cache-embedded-types"
                  "-DEXPECTED=done."
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/jit-cache-empty.cmake")
+# Under -mm=own, a program whose module is compiled beside it, from an empty cache: compiled again once the module's
+# facts are there (TSLANG 259, jit-cache-own-facts.cmake).
+add_test(NAME test-jit-cache-own-facts
+         COMMAND ${CMAKE_COMMAND}
+                 "-DTSLANG=$<TARGET_FILE:tslang>"
+                 "-DSOURCE=${jit_cache_dir}/own_facts_main.ts"
+                 "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/jit-cache-own-facts"
+                 "-DEXPECTED=4"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/jit-cache-own-facts.cmake")
 # --jit-native: the cache's objects linked into a DLL with a PDB and loaded by the system loader,
 # for WinDbg and Visual Studio - see jit-native.cmake. Windows only. With debug info under either
 # configuration, and the C runtime of the configuration's own libraries. cdb, if it is installed,

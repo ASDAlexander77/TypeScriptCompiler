@@ -9,6 +9,8 @@ class SourceMgrDiagnosticHandlerEx : public mlir::SourceMgrDiagnosticHandler
 {
 public:
     SourceMgrDiagnosticHandlerEx(llvm::SourceMgr &mgr, mlir::MLIRContext *ctx);
+    // ...printing to `os`
+    SourceMgrDiagnosticHandlerEx(llvm::SourceMgr &mgr, mlir::MLIRContext *ctx, llvm::raw_ostream &os);
     void emit(mlir::Diagnostic &diag);
 };
 

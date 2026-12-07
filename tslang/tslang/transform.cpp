@@ -319,6 +319,15 @@ int runMLIRPasses(mlir::MLIRContext &context, llvm::SourceMgr &sourceMgr, mlir::
         result = 4;
     }
 
+    // (held for the JIT cache, which may compile the module again: TSLANG 259)
+    if (compileOptions.heldPassDiagnostics)
+    {
+        llvm::raw_string_ostream held(*compileOptions.heldPassDiagnostics);
+        SourceMgrDiagnosticHandlerEx sourceMgrHandler(sourceMgr, &context, held);
+        printDiagnostics(sourceMgrHandler, postponedMessages, disableWarnings);
+        return result;
+    }
+
     SourceMgrDiagnosticHandlerEx sourceMgrHandler(sourceMgr, &context);
     printDiagnostics(sourceMgrHandler, postponedMessages, disableWarnings);
     return result;

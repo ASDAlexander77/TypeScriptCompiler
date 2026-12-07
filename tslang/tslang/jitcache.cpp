@@ -400,7 +400,38 @@ class JitUnitBuilder
                 pool.wait();
             }
 
+            // The deferred files, compiled again: each module done now declared from what its object exports - its own
+            // facts with it (TSLANG 259). Their errors, if any, are the ones said this time.
+            if (!failed && !deferred.empty())
+            {
+                auto declarations = cachedModules;
+                for (auto &[path, node] : nodes)
+                {
+                    if (!node.declarations.empty())
+                    {
+                        declarations[path] = {node.declarations, node.imports, node.manifest.libraries};
+                    }
+                }
+
+                auto retry = std::move(deferred);
+                deferred.clear();
+                deferredDiagnostics.clear();
+                for (auto &[path, isMain] : retry)
+                {
+                    LLVM_DEBUG(llvm::dbgs() << "JIT cache: " << path << " is compiled again, its imports declared\n";);
+                    schedule(path, isMain, /*useCache=*/false, &declarations);
+                }
+
+                pool.wait();
+            }
+
             this->pool = nullptr;
+        }
+
+        // another file failed first: what the deferred ones said is all there is of them
+        for (auto &[path, text] : deferredDiagnostics)
+        {
+            llvm::errs() << text;
         }
 
         if (failed)
@@ -516,7 +547,16 @@ class JitUnitBuilder
         std::string manifestPath;
         // what its object exports (<object>.decls)
         std::string declarations;
+        // the errors of a compile that may be tried again (compile's heldDiagnostics)
+        std::string heldDiagnostics;
     };
+
+    // The -mm=own files whose compile failed while a module they import was generated from its source, which tells
+    // ownership inference nothing of what its functions destroy: compiled again once every other file is done, those
+    // modules declared from what their objects export, facts and all (TSLANG 259: `this.front.load()` of an imported
+    // `Front` ended a borrow of the caller's `this.device`). By path: is it the program's file, and the errors held.
+    std::vector<std::pair<std::string, bool>> deferred;
+    std::map<std::string, std::string> deferredDiagnostics;
 
     // The file's manifest is there, by the same compiler, and what it was compiled from is the same: it is loaded
     // from the cache, and its manifest lists what it imports.
@@ -697,7 +737,9 @@ class JitUnitBuilder
     }
 
     // useCache false: compiled again, though the cache has it (build)
-    void schedule(const std::string &path, bool isMain, bool useCache)
+    // retryDeclarations: a deferred file compiled again, its imports declared from these (build)
+    void schedule(const std::string &path, bool isMain, bool useCache,
+                  const std::map<std::string, CompileOptions::ModuleDeclarations> *retryDeclarations = nullptr)
     {
         {
             std::lock_guard<std::mutex> lock(mutex);
@@ -708,7 +750,7 @@ class JitUnitBuilder
             }
         }
 
-        pool->async([this, path, isMain, useCache] {
+        pool->async([this, path, isMain, useCache, retryDeclarations] {
             Node node;
             int result;
             // the pool keeps what a task throws in a future nobody reads: said here instead, or the
@@ -716,7 +758,7 @@ class JitUnitBuilder
 #if defined(__cpp_exceptions) || defined(_CPPUNWIND)
             try
             {
-                result = produce(path, isMain, useCache, node);
+                result = produce(path, isMain, useCache, node, retryDeclarations);
             }
             catch (const std::exception &e)
             {
@@ -729,12 +771,20 @@ class JitUnitBuilder
                 result = -1;
             }
 #else
-            result = produce(path, isMain, useCache, node);
+            result = produce(path, isMain, useCache, node, retryDeclarations);
 #endif
 
             std::vector<std::string> next;
             {
                 std::lock_guard<std::mutex> lock(mutex);
+                // tried again once every other file is done (deferred)
+                if (result && !retryDeclarations && !node.heldDiagnostics.empty())
+                {
+                    deferred.push_back({path, isMain});
+                    deferredDiagnostics[path] = std::move(node.heldDiagnostics);
+                    return;
+                }
+
                 if (result)
                 {
                     if (!failed)
@@ -775,7 +825,8 @@ class JitUnitBuilder
     }
 
     // the unit of one file, from the cache or compiled, and what it imports
-    int produce(const std::string &path, bool isMain, bool useCache, Node &node)
+    int produce(const std::string &path, bool isMain, bool useCache, Node &node,
+                const std::map<std::string, CompileOptions::ModuleDeclarations> *retryDeclarations = nullptr)
     {
         auto &unit = node.unit;
         std::unique_ptr<llvm::TargetMachine> tm;
@@ -807,7 +858,9 @@ class JitUnitBuilder
         else
         {
             manifest = Manifest();
-            if (auto result = compile(*tm, path, isMain, manifest, unit, &node.declarations))
+            // (the errors of a first compile held: it may be tried again, deferred)
+            if (auto result = compile(*tm, path, isMain, manifest, unit, &node.declarations, retryDeclarations,
+                                      retryDeclarations ? nullptr : &node.heldDiagnostics))
             {
                 return result;
             }
@@ -994,7 +1047,8 @@ class JitUnitBuilder
 
     int compile(llvm::TargetMachine &tm, llvm::StringRef path, bool isMain, Manifest &manifest, JitUnit &unit,
                 std::string *declarationsOut = nullptr,
-                const std::map<std::string, CompileOptions::ModuleDeclarations> *moduleDeclarations = nullptr)
+                const std::map<std::string, CompileOptions::ModuleDeclarations> *moduleDeclarations = nullptr,
+                std::string *heldDiagnostics = nullptr)
     {
         LLVM_DEBUG(llvm::dbgs() << "JIT cache: compiling " << path << "\n";);
 
@@ -1052,6 +1106,16 @@ class JitUnitBuilder
             }
 
             options.sourceImports.clear();
+        }
+
+        // Under own, a module it imports generated from its source - compiled now, beside it - tells ownership
+        // inference nothing of what its functions destroy: what the passes say is held, and the file compiled again
+        // once that module's object, and what it exports, is there (deferred, TSLANG 259)
+        if (heldDiagnostics && options.memoryModel == MemoryModelOwn &&
+            llvm::any_of(options.sourceImports,
+                         [&](const std::string &import) { return !options.moduleDeclarations.count(canonicalPath(import)); }))
+        {
+            options.heldPassDiagnostics = heldDiagnostics;
         }
 
         if (auto error = runMLIRPasses(*context, *sourceMgr, module, options))
