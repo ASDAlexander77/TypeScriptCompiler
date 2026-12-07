@@ -342,14 +342,46 @@ reference (0.09 s, which declaring them did anyway and now takes from there), pa
 and the walk of the program's and those files' names (0.016 s). What is left of declaring is the reached classes and
 the referenced `.d.ts` files, which this does not touch.
 
-**Classes, tried and left out (2026-12-07).** Leaving out the classes the program does not name, but keeping every
+**Classes (2026-12-07): first left out of the filter, then filtered.** Leaving out the classes the program does not name, but keeping every
 class whose `extends`/`implements` names something reached (without that, a class the program gets as an interface
 and casts from `any` fails at run time: "the class object has no vtable for interface", `jit-cache-reached.cmake`
 leg 5), kept 370 of 1,048 on the golden_line edit. But the program's objects were not the same: besides the
 `<Class>..size` comdat global each importer defines for every class it declares (nothing referenced the program's
 copy), golden_line_sound.ts's `SoundEngine.survey` lost a dynamic path (an `.any_call` on a bound `Error` method, a
 `strcmp` of a key and a thrown `TypeError`) that the full declarations and its compile from source both have:
-420 instructions against 350. So the code generated for a program depends on classes it never names, by a way not
-found yet; until it is, every class is declared. Worth about 0.05 s of the edit.
+420 instructions against 350.
+
+Found (the same day): `BAKE_Baker`, a class of golden_line_bake.ts the program never names, has a field
+`cache: Map<s32, s32>`. Declaring it instantiates `Map<s32,s32>`, whose methods throw an `Error`; that brings the
+`any` run time's helpers for `Error`, `TypeError` and `RangeError` (`.unbox<Error>`, `.any_keys_…<Error>`, ...), and
+`.any_keys<Error>` gives `Error.toString` to `any`: its adapter `.any_call_0_0<bound_func<Error, string>>` has its
+address taken. `SpeculativeDirectCallPass` (transform.cpp) tests a call through a pointer against every function of
+its type whose address is taken, and the adapter, `(box, args) => any`, has the LLVM type of every method with one
+parameter (`Terrain.tunnelSpan(seg)` through its vtable slot): before each such call in the four functions, a test
+"is it the adapter?" with the adapter's body inlined under it. The test never passes; all 19 functions found only in
+the full object are that chain. So nothing the program does depended on the classes, and:
+
+- `SpeculativeDirectCallPass` leaves out the `any` run time's helpers (`.any_*`), as it leaves out the runtime's own
+  routines: they are reached only through a value of type any. They also crowded out real targets: with three
+  adapters and two methods of the type, the methods were more than the pass tries (`speculative-any-adapter.cmake`).
+- Classes are filtered: a class is declared when its name, or a name its `extends`/`implements` has, is reached. An
+  interface or a class always declared does not reach its own name by being declared, so a class implementing an
+  interface nothing reached names is left out (`jit-cache-reached.cmake` leg 5: Unused and Mute). A class
+  reached names itself, so one extending it is kept; an interface name reached also reaches the interfaces
+  extending it (`extendedBy`). Found on the way, not fixed: a cast from `any` to `I` of a class implementing
+  `I2 extends I` fails, cached or not ("class 'Horn' does not implement interface 'Speaker'").
+
+| golden_line JIT, golden_line.ts edited, 16 jobs, 6 runs of each alternated | all declarations | reached |
+| --- | --- | --- |
+| declarations generated | 1,048 | 370 |
+| MLIR generation, mean (min-max) | 0.688 s (0.669-0.707) | 0.472 s (0.462-0.495) |
+| the program's compile, mean (min-max) | 1.70 s (1.65-1.76) | 1.17 s (1.15-1.19) |
+
+Objects, with and without `TSLANG_JIT_DECLS_ALL=1`: golden_line_sound.ts, golden_line_world.ts and
+golden_line_plume.ts recompiled to the same functions, each of the same size. golden_line.ts's four
+`GroundAndSkyPass` methods are larger without: a call through a pointer there is now tested against
+`GroundAndSkyPass.onRender`, which it was not with every declaration, most likely because the functions of its type
+the module defines (instances made for classes it does not reach) were more than `SpeculativeDirectCallPass` tries.
+The difference is the pass's heuristic, not the program's behaviour.
 
 Left too: the referenced `.d.ts` files of a cached module (0.07 s), generated as source.

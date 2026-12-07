@@ -9,7 +9,10 @@
 #    the program, its names are reached as the program's are.
 # 5. reached_classes_main.ts names neither Dog nor Derived of reached_classes.ts, and gets one as its interface (also
 #    cast from `any`, which needs Dog's vtable for it: "the class object has no vtable for interface" when Dog is not
-#    declared) and one as its base. Every class is declared, Unused too (docs/compile-time-work.md section 9).
+#    declared) and one as its base: both are declared, as what they implement and extend is reached; so are Puppy,
+#    which extends Dog (cast from `any`), and Horn, which implements an interface extending Speaker. Unused, and
+#    Mute, which implements an interface nothing reached names, are not: two fewer (docs/compile-time-work.md
+#    section 9).
 #
 # The sources are copied into the working directory. -mm=none and --no-default-lib keep the run to the compiler alone.
 
@@ -80,13 +83,14 @@ file(APPEND "${WORK_DIR}/reached_reference.ts" "// edited\n")
 run(reached_reference.ts "used 2 helper no" sixth)
 declarations("${sixth}" kept total)
 
-set(expected "speak woof any woof base derived")
+set(expected "speak woof any woof base derived\npuppy yip")
 run(reached_classes_main.ts "${expected}" seventh)
 file(APPEND "${WORK_DIR}/reached_classes_main.ts" "// edited\n")
 run(reached_classes_main.ts "${expected}" eighth)
 declarations("${eighth}" kept total)
-if(NOT kept EQUAL total)
-    message(FATAL_ERROR "expected every class declared (${kept} of ${total}):\n${eighth}")
+math(EXPR reachedClasses "${total} - 2")
+if(NOT kept EQUAL reachedClasses)
+    message(FATAL_ERROR "expected every declaration but Unused and Mute (${kept} of ${total}):\n${eighth}")
 endif()
 
 message(STATUS "a recompiled program declares what it reaches of the modules the cache declares")

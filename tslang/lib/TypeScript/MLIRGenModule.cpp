@@ -2828,10 +2828,11 @@ namespace mlirgen
     // Of the modules predeclareCachedImports declares from the JIT cache, the declarations the program can reach by
     // name: the identifiers of the files generated as source with it (the program, the files it and the modules
     // reference) and the modules' default exports name statements of their declarations, whose own identifiers name
-    // more. A function or global never named is left out: no code of the program can call or read it. Any other
-    // statement (a class, an interface, an enum, a type alias, a generic's text) is declared whatever it names: an
-    // object of a class the program never names may reach it as a base or `any`, and the code generated for the program
-    // was seen to depend on classes it does not reach (docs/compile-time-work.md section 9).
+    // more. A function or global never named is left out: no code of the program can call or read it. So is a class
+    // whose name, and every name its `extends`/`implements` has, are never reached: an object of it can reach the
+    // program only as one of those (cast from `any` to an interface needs the class's vtable for it, made where the
+    // class is declared). Any other statement (an interface, an enum, a type alias, a generic's text) is declared
+    // whatever it names, and does not reach its own name by being declared (docs/compile-time-work.md section 9).
     // All of them are when another way in could name what is left out: an import declared otherwise (from source,
     // which names what it likes), a re-export, `require`, a name given as a string, a namespace import used other than
     // as `ns.name`, or TSLANG_JIT_DECLS_ALL=1.
@@ -3000,14 +3001,25 @@ namespace mlirgen
 
         // a function or global by name: an overload, or a statement of several, under each
         llvm::StringMap<SmallVector<Statement, 1>> byName;
+        // the interfaces extending each name: an object reached as one of those is reached as the name too
+        llvm::StringMap<SmallVector<std::string, 1>> extendedBy;
         auto reachStatement = [&](Statement statement) {
             if (!reached.insert(declarationKey(statement)).second)
             {
                 return;
             }
 
+            // not an interface's own name: it is declared whatever names it, not reached by that, and a class
+            // implementing it is kept only when something reached names it (or an interface extending it, extendedBy).
+            // A class reached names itself: a class extending it inherits what it implements.
+            const void *ownName = nullptr;
+            if (statement == SyntaxKind::InterfaceDeclaration && statement.as<InterfaceDeclaration>()->name)
+            {
+                ownName = declarationKey(statement.as<InterfaceDeclaration>()->name);
+            }
+
             ts::VisitorAST identifiers([&](ts::Node node) {
-                if (node == SyntaxKind::Identifier)
+                if (node == SyntaxKind::Identifier && declarationKey(node) != ownName)
                 {
                     follow(MLIRHelper::getName(node.as<Identifier>()));
                 }
@@ -3055,6 +3067,46 @@ namespace mlirgen
                             continue;
                         }
 
+                        // a class by its name, and by each name its `extends`/`implements` has: an object of it can
+                        // reach the program as what it extends or implements (and be cast from `any` to that), whose
+                        // vtables for its interfaces are made where the class is declared
+                        if (!isGeneric && !isDefault && statement == SyntaxKind::ClassDeclaration
+                            && statement.as<ClassDeclaration>()->name
+                            && statement.as<ClassDeclaration>()->name == SyntaxKind::Identifier)
+                        {
+                            auto classDeclaration = statement.as<ClassDeclaration>();
+                            byName[MLIRHelper::getName(classDeclaration->name)].push_back(statement);
+                            ts::VisitorAST heritageNames([&](ts::Node node) {
+                                if (node == SyntaxKind::Identifier)
+                                {
+                                    byName[MLIRHelper::getName(node.as<Identifier>())].push_back(statement);
+                                }
+                            });
+                            for (auto heritageClause : classDeclaration->heritageClauses)
+                            {
+                                heritageNames.visit(heritageClause);
+                            }
+
+                            continue;
+                        }
+
+                        if (statement == SyntaxKind::InterfaceDeclaration && statement.as<InterfaceDeclaration>()->name
+                            && statement.as<InterfaceDeclaration>()->name == SyntaxKind::Identifier)
+                        {
+                            auto interfaceDeclaration = statement.as<InterfaceDeclaration>();
+                            auto interfaceName = MLIRHelper::getName(interfaceDeclaration->name);
+                            ts::VisitorAST heritageNames([&](ts::Node node) {
+                                if (node == SyntaxKind::Identifier)
+                                {
+                                    extendedBy[MLIRHelper::getName(node.as<Identifier>())].push_back(interfaceName);
+                                }
+                            });
+                            for (auto heritageClause : interfaceDeclaration->heritageClauses)
+                            {
+                                heritageNames.visit(heritageClause);
+                            }
+                        }
+
                         if (!isGeneric && !isDefault && statement == SyntaxKind::VariableStatement)
                         {
                             auto declarations = statement.as<VariableStatement>()->declarationList->declarations;
@@ -3086,6 +3138,14 @@ namespace mlirgen
                 for (auto statement : found->second)
                 {
                     reachStatement(statement);
+                }
+            }
+
+            if (auto found = extendedBy.find(name); found != extendedBy.end())
+            {
+                for (auto &extending : found->second)
+                {
+                    follow(extending);
                 }
             }
         }
