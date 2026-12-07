@@ -4699,6 +4699,18 @@ add_test(NAME test-compile-async-without-collector
                  "-DOPT=${async_without_collector_opt}"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/async-without-collector.cmake")
 
+# GitHub #1144 item 7c: --emit=exe compiles the .ts modules a program imports and links them - see
+# exe-imports.cmake. The options are async-without-collector's: a release or a debug build alike.
+add_test(NAME test-compile-exe-imports
+         COMMAND ${CMAKE_COMMAND}
+                 "-DTSLANG=$<TARGET_FILE:tslang>"
+                 "-DTESTS_DIR=${PROJECT_SOURCE_DIR}/test/tester/tests"
+                 "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/exe-imports"
+                 "-DLLVM_LIB=${LLVM_LIBRARY_DIR}"
+                 "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
+                 "-DOPT=${async_without_collector_opt}"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/exe-imports.cmake")
+
 # tslang choosing the collector's linkage itself under -mm=gc - see shared-collector-auto.cmake.
 if (WIN32)
     if ("${CMAKE_BUILD_TYPE}" STREQUAL "Release")

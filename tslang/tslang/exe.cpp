@@ -775,7 +775,9 @@ static llvm::Error writeAsInvokerManifestObj(llvm::COFF::MachineTypes machine, l
     return llvm::Error::success();
 }
 
-int buildExe(int argc, char **argv, std::string objFileName, CompileOptions &compileOptions)
+// importObjects: the objects of the .ts modules the program imports, compiled with it (tslang.cpp, compileImportedModules)
+int buildExe(int argc, char **argv, std::string objFileName, CompileOptions &compileOptions,
+             const std::vector<std::string> &importObjects)
 {
     // Initialize variables to call the driver
     llvm::InitLLVM x(argc, argv);
@@ -787,6 +789,11 @@ int buildExe(int argc, char **argv, std::string objFileName, CompileOptions &com
 
     LinkRequest request;
     request.objects.push_back(objFileName);
+    for (auto &obj : importObjects)
+    {
+        request.objects.push_back(obj);
+    }
+
     for (auto &obj : objs)
     {
         request.objects.push_back(obj);

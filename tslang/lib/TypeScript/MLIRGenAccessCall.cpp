@@ -712,6 +712,17 @@ namespace mlirgen
             {
                 return funcRef;
             }
+
+            // `p.catch(f)`, `p.finally(f)`: reserved words, which no function can be named. The default library's
+            // extension functions for a promise - the value itself (GitHub #1144) - are `__catch` and `__finally`
+            if (name == "catch" || name == "finally")
+            {
+                if (auto funcRef = extensionFunction(location, objectValue, name == "catch" ? "__catch" : "__finally",
+                                                     genContext))
+                {
+                    return funcRef;
+                }
+            }
         }
 
         // `x.name` of `x: any` is `x["name"]`, looked up at run time (mlirGenAnyKey)

@@ -78,6 +78,7 @@ std::string getDefaultOutputFileName(enum Action);
 std::string getDefaultExt(enum Action);
 std::string getDefaultLibPath();
 int compileTypeScriptFileIntoMLIR(mlir::MLIRContext &, llvm::SourceMgr &, mlir::OwningOpRef<mlir::ModuleOp> &, CompileOptions&);
+int compileTypeScriptFileIntoMLIR(mlir::MLIRContext &, llvm::StringRef, llvm::SourceMgr &, mlir::OwningOpRef<mlir::ModuleOp> &, CompileOptions&);
 int runMLIRPasses(mlir::MLIRContext &, llvm::SourceMgr &, mlir::OwningOpRef<mlir::ModuleOp> &, CompileOptions&);
 int createVSCodeFolder(int, char **);
 int createCMakeFolder(int, char **);
@@ -88,7 +89,8 @@ int applyProjectConfig(bool);
 int dumpLLVMIR(mlir::ModuleOp, CompileOptions&);
 int dumpObjOrAssembly(int, char **, enum Action, std::string, mlir::ModuleOp, CompileOptions&);
 int dumpObjOrAssembly(int, char **, mlir::ModuleOp, CompileOptions&);
-int buildExe(int, char **, std::string, CompileOptions&);
+int buildExe(int, char **, std::string, CompileOptions&, const std::vector<std::string> &);
+std::string readObjectDeclarations(llvm::StringRef);
 int runJit(int, char **, mlir::ModuleOp, CompileOptions&);
 int runJitCached(int, char **, CompileOptions&);
 
@@ -502,6 +504,67 @@ static void initializeTargets()
 
 #undef TSLANG_INITIALIZE_TARGET
 
+// --emit=exe and dll: the .ts modules the program imports (GitHub #1144), each compiled into an object of its own
+// and linked with the program, whose object only declares what they define. Each is compiled as --emit=obj
+// compiles a module linked beside the program (the JIT cache compiles them so too): no entry point, its top level
+// run from its global constructors, what it imports declared only - in `imports`, the order generation found
+// them, each after those it imports. A module already given as an object (`--obj=`, of its name or with its
+// declarations beside it) is not linked again; a DLL declares what its modules export as well as its own.
+static int compileImportedModules(int argc, char **argv, const std::vector<std::string> &imports,
+                                  const CompileOptions &baseOptions, CompileOptions &programOptions,
+                                  std::vector<std::string> &importObjects)
+{
+    for (auto &import : imports)
+    {
+        auto stem = llvm::sys::path::stem(import);
+        if (llvm::any_of(objs, [&](const std::string &obj) { return llvm::sys::path::stem(obj) == stem; }))
+        {
+            continue;
+        }
+
+        auto options = baseOptions;
+        options.generateEntryPoint = false;
+        options.sourceImports.clear();
+        options.sharedLibraryImports.clear();
+
+        auto context = createMLIRContext();
+        llvm::SourceMgr sourceMgr;
+        mlir::OwningOpRef<mlir::ModuleOp> module;
+        {
+            auto generationTiming = compileTiming().nest("MLIR generation");
+            if (auto error = compileTypeScriptFileIntoMLIR(*context, import, sourceMgr, module, options))
+            {
+                return error;
+            }
+        }
+
+        if (auto error = runMLIRPasses(*context, sourceMgr, module, options))
+        {
+            return error;
+        }
+
+        auto objectFile = GetTemporaryPath(stem, getDefaultExt(Action::DumpObj));
+        if (auto error = dumpObjOrAssembly(argc, argv, Action::DumpObj, objectFile, *module, options))
+        {
+            return error;
+        }
+
+        // ...nor one given as an object of another name: its declarations, written beside it by --emit=obj, are
+        // the module's (own_facts246_lib.ts as own_facts246_gclib.obj)
+        if (!options.libraryDeclarations.empty() &&
+            llvm::any_of(objs, [&](const std::string &obj) { return readObjectDeclarations(obj) == options.libraryDeclarations; }))
+        {
+            llvm::sys::fs::remove(objectFile);
+            continue;
+        }
+
+        importObjects.push_back(objectFile);
+        programOptions.libraryDeclarations += options.libraryDeclarations;
+    }
+
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
 #if _MSC_VER && _DEBUG
@@ -735,6 +798,10 @@ int main(int argc, char **argv)
         return runJitCached(argc, argv, compileOptions);
     }
 
+    // what an imported module is compiled with, for --emit=exe and dll (compileImportedModules): as the program's
+    // file is, before compiling it fills in what it found
+    auto importOptions = compileOptions;
+
     // If we aren't dumping the AST, then we are compiling with/to MLIR.
     auto mlirContextPtr = createMLIRContext();
     auto &mlirContext = *mlirContextPtr;
@@ -789,7 +856,14 @@ int main(int argc, char **argv)
             return result;
         }
 
-        return buildExe(argc, argv, tempOutputFile, compileOptions);
+        std::vector<std::string> importObjects;
+        if (auto error = compileImportedModules(argc, argv, compileOptions.sourceImports, importOptions, compileOptions,
+                                                importObjects))
+        {
+            return error;
+        }
+
+        return buildExe(argc, argv, tempOutputFile, compileOptions, importObjects);
     }
 
     // Otherwise, we must be running the jit.
