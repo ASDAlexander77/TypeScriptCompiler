@@ -215,6 +215,9 @@ struct GenContext
 
     bool allowPartialResolve = false;
     bool dummyRun = false;
+    // the module's discovery pass (mlirDiscoverAllDependencies), and what it generates: copied with the context, not
+    // carried into a function's return-type dry run, which starts a context of its own
+    bool moduleDiscovery = false;
     bool allowConstEval = false;
     bool allocateVarsInContextThis = false;
     bool allocateVarsOutsideOfOperation = false;

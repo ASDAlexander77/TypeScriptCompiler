@@ -68,6 +68,7 @@
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/Error.h"
 #include "llvm/Support/raw_ostream.h"
+#include "llvm/Support/Format.h"
 //#include "llvm/IR/DebugInfoMetadata.h"
 
 #include "TypeScript/MLIRLogic/MLIRGenContextDefines.h"
@@ -76,10 +77,12 @@
 #include "OwnershipFacts.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <iterator>
+#include <optional>
 #include <type_traits>
 
 #define DEBUG_TYPE "mlir"
@@ -150,6 +153,9 @@ enum class Stages
 
 typedef std::tuple<mlir::Type, mlir::Value, TypeProvided> TypeValueInitType;
 typedef std::function<TypeValueInitType(mlir::Location, const GenContext &)> TypeValueInitFuncType;
+
+// the names a loop part writes (MLIRGenStatements.cpp, unnarrowWrittenInLoop)
+struct LoopWritesOfNode;
 
 /// Implementation of a simple MLIR emission from the TypeScript AST.
 ///
@@ -232,6 +238,18 @@ class MLIRGenImpl
     std::pair<SourceFile, std::vector<SourceFile>> loadImportFile(mlir::Location location, StringRef fullPath,
                                                                   StringRef canonicalPath);
 
+    // The files a module the JIT cache declares references (`/// <reference path>`), from the comments at the top of
+    // its text, which is not parsed whole; a referenced file generated already is not parsed again. The SourceFile
+    // holds no statements: it is not the module's (mlirGenIncludeDeclarations).
+    std::pair<SourceFile, std::vector<SourceFile>> loadImportReferences(mlir::Location location, StringRef path);
+
+    // loadSourceBuf leaves out a referenced file generated already (emittedFiles), and parses a file once
+    // (parsedReferences): loadImportReferences
+    bool skipEmittedReferences = false;
+    llvm::StringMap<SourceFile> parsedReferences;
+    // the references mlirGenIncludeDeclarations is generating: a parse in use, not reused
+    llvm::StringSet<> referencesInProgress;
+
     // One file's entry in importUnits.
     struct ImportUnit
     {
@@ -272,7 +290,119 @@ class MLIRGenImpl
 
     mlir::ModuleOp mlirGenSourceFile(SourceFile module, std::vector<SourceFile> includeFiles);
 
+    // TSLANG_MLIRGEN_STATS=1: what generating the source cost in the work a dry run repeats, one line to stderr
+    // (test-mlirgen-stats; docs/superpowers/specs/2026-12-06-cheap-dry-runs-design.md)
+    void printStatsIfAsked()
+    {
+        auto asked = getenv("TSLANG_MLIRGEN_STATS");
+        if (!asked || !*asked || *asked == '0')
+        {
+            return;
+        }
+
+        llvm::errs() << "mlirgen-stats: returnTypeDryRuns=" << stats.returnTypeDryRuns
+                     << " discoveryBodies=" << stats.discoveryBodies << " loopWriteWalks=" << stats.loopWriteWalks
+                     << " locComputed=" << stats.locComputed << " locCacheHits=" << stats.locCacheHits
+                     << " filesParsed=" << stats.filesParsed;
+        if (stats.dryRunSkipsChecked)
+        {
+            llvm::errs() << " dryRunSkipsChecked=" << stats.dryRunSkipsChecked;
+        }
+
+        // the modules the JIT cache declares, by pass: discovery/real
+        if (stats.declarationSeconds[0] > 0 || stats.declarationSeconds[1] > 0)
+        {
+            llvm::errs() << " declaredModules=" << stats.declaredModules[1] << "/" << stats.declaredModules[0]
+                         << llvm::format(" declarationSeconds=%.3f/%.3f", stats.declarationSeconds[1],
+                                         stats.declarationSeconds[0]);
+        }
+
+        if (stats.timeDryRuns)
+        {
+            stats.switchMode(stats.mode);
+            llvm::errs() << llvm::format(" dryRunSeconds=%.3f realSeconds=%.3f parseSeconds=%.3f", stats.seconds[1],
+                                         stats.seconds[0], stats.seconds[2]);
+        }
+
+        llvm::errs() << "\n";
+    }
+
   private:
+    struct MLIRGenStats
+    {
+        uint64_t returnTypeDryRuns = 0;
+        uint64_t discoveryBodies = 0;
+        uint64_t loopWriteWalks = 0;
+        uint64_t locComputed = 0;
+        uint64_t locCacheHits = 0;
+        // the source files parsed whole (loadSourceBuf): not the top of a module the JIT cache declares
+        uint64_t filesParsed = 0;
+        // the dry runs skipped that TSLANG_CHECK_DRY_RUN_SKIP=1 had after all, to compare
+        uint64_t dryRunSkipsChecked = 0;
+        // the time in declaring modules the JIT cache compiled (mlirGenIncludeDeclarations): real pass, discovery
+        double declarationSeconds[2] = {0, 0};
+        // and the modules it declared: once for both passes, before discovery (predeclareCachedImports)
+        uint64_t declaredModules[2] = {0, 0};
+
+        // wall time in dry-run work (the discovery pass, return-type dry runs, evaluate, generic dry runs: mode 1)
+        // against parsing a file (mode 2, loadSourceBuf) and the rest (mode 0), the time charged to whichever mode is
+        // innermost: an import parsed or generated for real inside a discovery pass is not dry-run time (cheap dry
+        // runs 1d, the phase-2 gate)
+        bool timeDryRuns = [] {
+            auto asked = getenv("TSLANG_MLIRGEN_STATS");
+            return asked && *asked && *asked != '0';
+        }();
+        int mode = 0;
+        double seconds[3] = {0, 0, 0};
+        std::chrono::steady_clock::time_point since = std::chrono::steady_clock::now();
+
+        void switchMode(int to)
+        {
+            auto now = std::chrono::steady_clock::now();
+            seconds[mode] += std::chrono::duration<double>(now - since).count();
+            since = now;
+            mode = to;
+        }
+    };
+    MLIRGenStats stats;
+
+    struct StatsModeScope
+    {
+        MLIRGenStats &stats;
+        int previous;
+        StatsModeScope(MLIRGenStats &stats, int to) : stats(stats), previous(stats.mode)
+        {
+            if (stats.timeDryRuns)
+            {
+                stats.switchMode(to);
+            }
+        }
+        ~StatsModeScope()
+        {
+            if (stats.timeDryRuns)
+            {
+                stats.switchMode(previous);
+            }
+        }
+    };
+
+    // The names each loop part writes (collectLoopWrites), by the part's node: found once, though the part is generated
+    // in the dry runs, the discovery pass and the real pass, and an inner loop's parts are scanned again for each loop
+    // around it. What a part writes is its AST alone, not types, so a generic's instances share it. The node is held,
+    // so its address is never another node's (cheap dry runs 1b).
+    llvm::DenseMap<const void *, std::pair<Node, std::shared_ptr<LoopWritesOfNode>>> loopWritesCache;
+
+    // ...and, the same way, the other walks of a function's AST each pass repeats: whether a declaration holds what a dry
+    // run of it would discover first (discoveryTeachesNothing), and the names a body assigns (assignedNamesOf)
+    llvm::DenseMap<const void *, std::pair<Node, bool>> holdsNestedCache;
+    struct AssignedNames
+    {
+        llvm::StringSet<> names;
+        llvm::StringSet<> lengthNames;
+    };
+    llvm::DenseMap<const void *, std::pair<Node, std::shared_ptr<AssignedNames>>> assignedNamesCache;
+    void assignedNamesOf(Node body, llvm::StringSet<> &names, llvm::StringSet<> *lengthNames);
+
     mlir::LogicalResult mlirGenCodeGenInit(SourceFile module);
 
 
@@ -304,6 +434,11 @@ class MLIRGenImpl
 
     mlir::LogicalResult outputDiagnostics(mlir::SmallVector<std::unique_ptr<mlir::Diagnostic>> &postponedMessages,
                                           int notResolved);
+
+    // the imports the JIT cache declares, declared once for both passes (cheap dry runs phase 2 B)
+    mlir::LogicalResult predeclareCachedImports(SourceFile module, const std::vector<SourceFile> &includeFiles);
+    // the files and declaration symbols it emitted: a discovery module starts with them (DiscoveryModuleScope)
+    llvm::StringSet<> predeclaredFiles;
 
     mlir::LogicalResult mlirDiscoverAllDependencies(SourceFile module, std::vector<SourceFile> includeFiles = {});
 
@@ -3296,6 +3431,23 @@ class MLIRGenImpl
         return mlir::success();
     }    
    
+    // the function a block is in (null at module level)
+    static mlir::Operation *enclosingFunction(mlir::Block *block)
+    {
+        auto *op = block ? block->getParentOp() : nullptr;
+        while (op && !mlir::isa<mlir_ts::FuncOp>(op))
+        {
+            op = op->getParentOp();
+        }
+
+        return op;
+    }
+
+    static mlir::Operation *enclosingFunction(mlir::Value value)
+    {
+        return value ? enclosingFunction(value.getParentBlock()) : nullptr;
+    }
+
     mlir::LogicalResult createLocalVariable(mlir::Location location, struct VariableDeclarationInfo &variableDeclarationInfo, const GenContext &genContext)
     {
         if (mlir::failed(variableDeclarationInfo.getVariableTypeAndInit(location, genContext)))
@@ -3353,8 +3505,15 @@ class MLIRGenImpl
                 // a generator's local is a field of the generator object, by name: one of a nested block hiding one
                 // around it (`let x = 1; { let x = 2; yield x; } yield x`) gets a field of its own - it shared the
                 // outer one's, and the outer `x` read 2 after the block
+                // Only a local of this function counts: the symbol table also holds the locals of a function that made
+                // this generator's class first (a generic class instantiated in a body). The pass that lays out the
+                // state object can see such a local and the one that generates the body cannot - the field had two
+                // names, and under -mm=own the state released the string it only borrowed (a `value` local beside the
+                // first `new Set<string>`, DefaultLib collection_literal_arguments.ts)
                 std::string fieldName = variableDeclarationInfo.variableName.str();
-                if (symbolTable.count(variableDeclarationInfo.variableName))
+                if (symbolTable.count(variableDeclarationInfo.variableName)
+                    && enclosingFunction(symbolTable.lookup(variableDeclarationInfo.variableName).first)
+                        == enclosingFunction(builder.getInsertionBlock()))
                 {
                     LocationHelper lh(builder.getContext());
                     fieldName += "@" + std::to_string(std::get<0>(lh.getSpan(location)));
@@ -5317,6 +5476,11 @@ class MLIRGenImpl
         symbolTable.insert("this", {mlir::Value(), {}});
         //symbolTable.insert(THIS_ALIAS, {mlir::Value(), {}});
     }
+
+    // Can a dry run of this function's body teach nothing: its return type is declared, and it is a function of
+    // the top level or a member of a class declared there, so it captures nothing (cheap dry runs 1a)?
+    bool discoveryTeachesNothing(FunctionLikeDeclarationBase functionLikeDeclarationBaseAST,
+                                 const FunctionPrototypeDOM::TypePtr &funcProto, const GenContext &genContext);
 
     mlir::LogicalResult discoverFunctionReturnTypeAndCapturedVars(
         FunctionLikeDeclarationBase functionLikeDeclarationBaseAST, StringRef name, SmallVector<mlir::Type> &argTypes,
@@ -21889,10 +22053,12 @@ class MLIRGenImpl
     {
       public:
         // A fresh module holds none of the files emitted so far, so it starts with an empty
-        // `emittedFiles`: discovery has to see every declaration to resolve against it.
+        // `emittedFiles`: discovery has to see every declaration to resolve against it. But for the
+        // imports declared for both passes (predeclareCachedImports): what discovery resolves against
+        // them is in the compile's maps and the program's scope.
         DiscoveryModuleScope(MLIRGenImpl &mlirGenImpl)
             : mlirGenImpl(mlirGenImpl), moduleGuard(mlirGenImpl.theModule), insertGuard(mlirGenImpl.builder),
-              emittedFilesGuard(mlirGenImpl.emittedFiles, {}),
+              emittedFilesGuard(mlirGenImpl.emittedFiles, mlirGenImpl.predeclaredFiles),
               discoveryDepthGuard(mlirGenImpl.discoveryDepth, mlirGenImpl.discoveryDepth + 1)
         {
             discoveryModule =
@@ -22025,6 +22191,7 @@ class MLIRGenImpl
         //mlir::ScopedDiagnosticHandler diagHandler(builder.getContext(), [&](mlir::Diagnostic &diag) {
         //});
 
+        StatsModeScope dryRunTime(stats, 1);
         TempModuleScope tempModuleScope(*this);
         SymbolTableScopeT varScope(symbolTable);
 
@@ -22279,7 +22446,72 @@ class MLIRGenImpl
     ValueOrLogicalResult castPrimitiveTypeFromAny(mlir::Location location, mlir::Type type, mlir::Value value, const GenContext &genContext);
     ValueOrLogicalResult castAnyToInterface(mlir::Location location, mlir_ts::InterfaceType interfaceType,
                                             InterfaceInfo::TypePtr interfaceInfo, mlir::Value value,
-                                            const GenContext &genContext);
+                                            const GenContext &genContext, bool late = false);
+    void collectAnyToInterfaceClasses(InterfaceInfo::TypePtr interfaceInfo, SmallVector<ClassInfo::TypePtr> &implementers,
+                                      SmallVector<ClassInfo::TypePtr> &others);
+    StringRef calleeOfCall(mlir::Value result);
+    void refreshAnyToInterfaceCasts(const GenContext &genContext);
+
+    // A class's methods are generated before its vtable is laid out (mlirGenClassMembers, then
+    // mlirGenClassVirtualTableDefinition), so a method calling a virtual member of its own class has no slot for it
+    // (-1) when the class is first made by the module's real pass: the discovery pass, which made it first, is
+    // skipped for a body a dry run teaches nothing (cheap dry runs). Its slot is the method's, set here.
+    void assignPendingVirtualIndexes()
+    {
+        auto slotOf = [&](StringRef identifier) -> int {
+            auto dot = identifier.rfind('.');
+            if (dot == StringRef::npos || dot == 0)
+            {
+                return -1;
+            }
+
+            auto classInfo = getClassInfoByFullName(identifier.take_front(dot));
+            if (!classInfo)
+            {
+                return -1;
+            }
+
+            for (auto &method : classInfo->methods)
+            {
+                if (method.funcName == identifier)
+                {
+                    return method.virtualIndex;
+                }
+            }
+
+            return -1;
+        };
+
+        theModule.walk([&](mlir::Operation *op) {
+            if (auto virtualSymbolRefOp = mlir::dyn_cast<mlir_ts::VirtualSymbolRefOp>(op);
+                virtualSymbolRefOp && static_cast<int32_t>(virtualSymbolRefOp.getIndex()) < 0)
+            {
+                if (auto slot = slotOf(virtualSymbolRefOp.getIdentifier()); slot >= 0)
+                {
+                    virtualSymbolRefOp.setIndex(slot);
+                }
+            }
+            else if (auto thisVirtualSymbolRefOp = mlir::dyn_cast<mlir_ts::ThisVirtualSymbolRefOp>(op);
+                     thisVirtualSymbolRefOp && static_cast<int32_t>(thisVirtualSymbolRefOp.getIndex()) < 0)
+            {
+                if (auto slot = slotOf(thisVirtualSymbolRefOp.getIdentifier()); slot >= 0)
+                {
+                    thisVirtualSymbolRefOp.setIndex(slot);
+                }
+            }
+        });
+    }
+    // the `any` to interface casts the real pass made, with how many classes had a vtable for the interface then
+    // (refreshAnyToInterfaceCasts)
+    struct AnyToInterfaceCast
+    {
+        mlir::Operation *module;
+        mlir_ts::InterfaceType interfaceType;
+        InterfaceInfo::TypePtr interfaceInfo;
+        std::string callee;
+        size_t implementers;
+    };
+    SmallVector<AnyToInterfaceCast> anyToInterfaceCasts;
 
     ValueOrLogicalResult castAnyToUnionOfTuples(mlir::Location location, mlir_ts::UnionType unionType, mlir::Value value,
                                                 const GenContext &genContext);
@@ -24051,13 +24283,44 @@ class MLIRGenImpl
         if (auto helper = helperNodeSources.find(static_cast<const void *>(loc.operator->()));
             helper != helperNodeSources.end())
         {
-            return loc2Fuse(helper->second.second, HELPER_SOURCE_FILE_NAME, pos, loc->_end - pos);
+            return cachedLocation(helper->second.second, HELPER_SOURCE_FILE_NAME, pos, loc->_end - pos);
         }
 
         //return loc1(sourceFile, fileName.str(), pos, loc->_end - pos);
         //return loc2(sourceFile, fileName.str(), pos, loc->_end - pos);
-        return loc2Fuse(sourceFile, mainSourceFileName.str(), pos, loc->_end - pos);
+        return cachedLocation(sourceFile, mainSourceFileName, pos, loc->_end - pos);
     }
+
+    // loc2Fuse once per text and position: a node is located again by each pass that generates it, and the line of a
+    // position is looked up and the location uniqued each time (cheap dry runs 1c). Exact: the same text, file name
+    // and position make the same location. The text is held, so its address is never another text's.
+    mlir::Location cachedLocation(ts::SourceFile text, llvm::StringRef fileName, int start, int length)
+    {
+        auto &entry = locationCache[{static_cast<const void *>(text.operator->()), start}];
+        if (entry.location && entry.fileName == fileName)
+        {
+            stats.locCacheHits++;
+            return *entry.location;
+        }
+
+        stats.locComputed++;
+        if (!entry.text)
+        {
+            entry.text = text;
+        }
+
+        entry.fileName = fileName.str();
+        entry.location = loc2Fuse(text, fileName.str(), start, length);
+        return *entry.location;
+    }
+
+    struct CachedLocation
+    {
+        ts::SourceFile text;
+        std::string fileName;
+        std::optional<mlir::Location> location;
+    };
+    llvm::DenseMap<std::pair<const void *, int>, CachedLocation> locationCache;
 
     mlir::Location loc1(ts::SourceFile sourceFile, std::string fileName, int start, int length)
     {
@@ -25049,7 +25312,8 @@ class MLIRGenImpl
     int classStaticBlockDepth = 0;
 
     llvm::StringSet<> functionsWithUnresolvedReturn;
-    // ...and discovered again since: registered again with that type (registerFunctionOp)
+    // dry runs run again in a row with the type the last found (discoverFunctionReturnTypeAndCapturedVars)
+    int unresolvedReruns = 0;    // ...and discovered again since: registered again with that type (registerFunctionOp)
     llvm::StringSet<> functionsWithUnresolvedReturnRediscovered;
 
     // whether a location is in a file of the default library (the directory of its declarations file)
@@ -25453,6 +25717,9 @@ class MLIRGenImpl
     llvm::ScopedHashTable<StringRef, GenericInterfaceInfo::TypePtr> fullNameGenericInterfacesMap;
 
     llvm::ScopedHashTable<StringRef, VariableDeclarationDOM::TypePtr> fullNameGlobalsMap;
+    // a generic class's shared static field -> its declaration, past the scope of fullNameGlobalsMap it was put in
+    // (a dry run's): mlirGenClassStaticFieldMember finds its global in the module and names it again
+    llvm::StringMap<VariableDeclarationDOM::TypePtr> sharedGenericStaticDeclarations;
 
     llvm::ScopedHashTable<StringRef, mlir::LLVM::DIScopeAttr> debugScope;
 

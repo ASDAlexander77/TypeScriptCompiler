@@ -924,8 +924,11 @@ namespace mlirgen
         return text;
     }
 
+    static void markUnprocessed(SourceFile sourceFile);
+
     std::pair<SourceFile, std::vector<SourceFile>> MLIRGenImpl::loadSourceBuf(mlir::Location location, const llvm::MemoryBuffer *sourceBuf, bool isMain)
     {
+        StatsModeScope parseTime(stats, 2);
         std::vector<SourceFile> includeFiles;
         std::vector<string> filesToProcess;
 
@@ -942,6 +945,7 @@ namespace mlirgen
         auto fullPathW = stows(fullPath.str().str());
 
         Parser parser;
+        stats.filesParsed++;
         auto sourceFile = parser.parseSourceFile(
             fullPathW,
             decodeSourceText(sourceBuf->getBuffer()),
@@ -1045,6 +1049,38 @@ namespace mlirgen
                 return;
             }
 
+            // the references of a module the JIT cache declares (loadImportReferences): one generated already is
+            // skipped by the caller, and the files it references were generated before it; one parsed for an earlier
+            // pass (discovery, then the module) is that parse again
+            SourceFile includeFile;
+            if (skipEmittedReferences)
+            {
+                if (emittedFiles.contains(includeFilePath))
+                {
+                    return;
+                }
+
+                // (not one being generated: its marks are in use)
+                auto parsed = parsedReferences.find(includeFilePath);
+                if (parsed != parsedReferences.end() && !referencesInProgress.contains(includeFilePath))
+                {
+                    includeFile = parsed->second;
+                    markUnprocessed(includeFile);
+                }
+            }
+
+            if (includeFile)
+            {
+                auto includeFileDir = sys::path::parent_path(actualFilePath).str();
+                for (auto &refFile : includeFile->referencedFiles)
+                {
+                    loadReferencedFile(refFile.fileName, includeFile, &refFile, includeFileDir, fromDefaultLib);
+                }
+
+                includeFiles.push_back(includeFile);
+                return;
+            }
+
             if (fromDefaultLib)
             {
                 defaultLibFiles.insert(includeFilePath);
@@ -1065,13 +1101,18 @@ namespace mlirgen
             auto actualFilePathW = convertUTF8toWide(fullPath.str().str());
 
             Parser parser;
-            auto includeFile =
+            stats.filesParsed++;
+            includeFile =
                 parser.parseSourceFile(
                     actualFilePathW,
                     decodeSourceText(sourceBuf->getBuffer()),
                     ScriptTarget::Latest);
             includeFile->resolvedPath = convertUTF8toWide(includeFilePath);
             lowerDefaultExports(includeFile, includeFilePath);
+            if (skipEmittedReferences && !referencesInProgress.contains(includeFilePath))
+            {
+                parsedReferences[includeFilePath] = includeFile;
+            }
 
             // the library's functions, known before any code is: a function of the program by one of their names
             // is one of its own (getNameOfFunction)
@@ -1131,11 +1172,22 @@ namespace mlirgen
             return loaded;
         }
 
-        // As freshly parsed: a pass marks the statements and members it generated `processed`,
-        // and the next module generates them all again. An import already on the generation stack
-        // is never reloaded (filesInProgress), so no pass is still using these nodes. The rest
-        // MLIRGen writes into the tree (accessor methods added to a class, internal flags) is the
-        // same every time, as it already was for discovery followed by codegen of one parse.
+        // An import already on the generation stack is never reloaded (filesInProgress), so no pass
+        // is still using these nodes.
+        markUnprocessed(cached->second.first);
+        for (auto includeFile : cached->second.second)
+        {
+            markUnprocessed(includeFile);
+        }
+
+        return cached->second;
+    }
+
+    // A parse used again as freshly parsed: a pass marks the statements and members it generated `processed`, and the
+    // next module generates them all again. The rest MLIRGen writes into the tree (accessor methods added to a class,
+    // internal flags) is the same every time, as it already was for discovery followed by codegen of one parse.
+    static void markUnprocessed(SourceFile sourceFile)
+    {
         FuncT<> visitNode;
         ArrayFuncT<> visitArray;
         visitNode = [&](Node node) -> Node {
@@ -1152,13 +1204,81 @@ namespace mlirgen
             return undefined;
         };
 
-        visitNode(cached->second.first.as<Node>());
-        for (auto includeFile : cached->second.second)
+        visitNode(sourceFile.as<Node>());
+    }
+
+    // The length of the comments, blank lines and `#!` line at the top of a text: where a `/// <reference>` may be
+    // (a reference after the first statement is an ordinary comment). None for a UTF-16 text: not scanned.
+    static std::optional<size_t> leadingCommentsLength(StringRef text)
+    {
+        if (text.starts_with("\xFF\xFE") || text.starts_with("\xFE\xFF"))
         {
-            visitNode(includeFile.as<Node>());
+            return std::nullopt;
         }
 
-        return cached->second;
+        size_t at = text.starts_with("\xEF\xBB\xBF") ? 3 : 0;
+        auto lineEnd = [&](size_t from) {
+            auto end = text.find('\n', from);
+            return end == StringRef::npos ? text.size() : end + 1;
+        };
+
+        if (text.substr(at).starts_with("#!"))
+        {
+            at = lineEnd(at);
+        }
+
+        while (at < text.size())
+        {
+            auto c = text[at];
+            if (c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\f' || c == '\v')
+            {
+                at++;
+            }
+            else if (text.substr(at).starts_with("//"))
+            {
+                at = lineEnd(at);
+            }
+            else if (text.substr(at).starts_with("/*"))
+            {
+                auto end = text.find("*/", at + 2);
+                if (end == StringRef::npos)
+                {
+                    return text.size();
+                }
+
+                at = end + 2;
+            }
+            else
+            {
+                break;
+            }
+        }
+
+        return at;
+    }
+
+    std::pair<SourceFile, std::vector<SourceFile>> MLIRGenImpl::loadImportReferences(mlir::Location location, StringRef path)
+    {
+        auto text = llvm::MemoryBuffer::getFile(path);
+        auto length = text ? leadingCommentsLength((*text)->getBuffer()) : std::nullopt;
+        if (!length)
+        {
+            // (unread or UTF-16: parsed whole, as before)
+            return loadImportFile(location, path, path);
+        }
+
+        auto id = sourceMgr.AddNewSourceBuffer(
+            llvm::MemoryBuffer::getMemBufferCopy((*text)->getBuffer().take_front(*length), path), SMLoc());
+        const auto *sourceBuf = sourceMgr.getMemoryBuffer(id);
+        auto sourceFileLoc =
+            mlir::FileLineColLoc::get(builder.getContext(), sourceBuf->getBufferIdentifier(), /*line=*/0, /*column=*/0);
+
+        MLIRValueGuard<bool> skipGuard(skipEmittedReferences);
+        skipEmittedReferences = true;
+        auto loaded = loadSourceBuf(sourceFileLoc, sourceBuf);
+        // what the parse counted: the file's top, not the file
+        stats.filesParsed--;
+        return loaded;
     }
 
     MLIRGenImpl::ImportUnit *MLIRGenImpl::recordingImportUnit()
@@ -1377,6 +1497,11 @@ namespace mlirgen
         }
 
         gpuProgram = gpuProgram || !gpuKernelFunctions.empty() || !gpuLaunchedFunctions.empty();
+
+        if (mlir::failed(predeclareCachedImports(module, includeFiles)))
+        {
+            return nullptr;
+        }
 
         stage = Stages::Discovering;
         auto storeDebugInfo = compileOptions.generateDebugInfo;
@@ -2532,8 +2657,150 @@ namespace mlirgen
         return mlir::success();
     }
 
+    // Cheap dry runs phase 2 B: the modules the JIT cache compiled that the program imports are declared once, for
+    // real, before the discovery pass. Discovery resolved against declarations of its own made of the same text, which
+    // the real pass then made again: a third of an edit's MLIR generation. What they declare is in the compile's maps
+    // and the globals in this file's scope (mlirGenSourceFile), seen by both passes, and each pass skips the import as
+    // one emitted already (predeclaredFiles). An import with no declarations to read is left to the passes.
+    mlir::LogicalResult MLIRGenImpl::predeclareCachedImports(SourceFile module, const std::vector<SourceFile> &includeFiles)
+    {
+        if ((compileOptions.isJit && !compileOptions.jitCache) || compileOptions.moduleDeclarations.empty())
+        {
+            return mlir::success();
+        }
+
+        mlir::SmallVector<std::unique_ptr<mlir::Diagnostic>> postponedMessages;
+        mlir::ScopedDiagnosticHandler diagHandler(builder.getContext(), [&](mlir::Diagnostic &diag) {
+            postponedMessages.emplace_back(new mlir::Diagnostic(std::move(diag)));
+        });
+
+        // what the real pass declares them in: its stage, and its exports put back (mlirCodeGenModule starts its own)
+        MLIRValueGuard<Stages> stageGuard(stage);
+        stage = Stages::SourceGeneration;
+        auto savedDeclExports = declExports.str();
+        auto savedGenericDeclExports = genericDeclExports.str();
+        auto savedExportedTypes = exportedTypes;
+        auto savedExportCheckedDependenciesTypes = exportCheckedDependenciesTypes;
+        auto restoreExports = llvm::make_scope_exit([&]() {
+            declExports.str("");
+            declExports.clear();
+            declExports << savedDeclExports;
+            genericDeclExports.str("");
+            genericDeclExports.clear();
+            genericDeclExports << savedGenericDeclExports;
+            exportedTypes = savedExportedTypes;
+            exportCheckedDependenciesTypes = savedExportCheckedDependenciesTypes;
+        });
+
+        GenContext genContext{};
+        genContext.rootContext = &genContext;
+        genContext.postponedMessages = &postponedMessages;
+
+        // as mlirGen(ImportDeclaration) and mlirGenInclude find it, up to reading its declarations
+        struct CachedImport
+        {
+            mlir::Location location;
+            std::string canonicalPath;
+        };
+        SmallVector<CachedImport> cachedImports;
+        for (auto statement : module->statements)
+        {
+            if (statement != SyntaxKind::ImportDeclaration)
+            {
+                continue;
+            }
+
+            auto importDeclaration = statement.as<ImportDeclaration>();
+            if (!importDeclaration->moduleSpecifier || importDeclaration->moduleSpecifier != SyntaxKind::StringLiteral)
+            {
+                continue;
+            }
+
+            auto specifier = convertWideToUTF8(importDeclaration->moduleSpecifier.as<ts::StringLiteral>()->text);
+            if (isAmbientModuleImport(specifier) || sys::fs::exists(importLibraryPath(specifier)))
+            {
+                continue;
+            }
+
+            auto fullPath = includeFilePath(specifier);
+            auto canonicalPath = canonicalFilePath(fullPath);
+            if (emittedFiles.contains(canonicalPath) || filesInProgress.contains(canonicalPath)
+                || !compileOptions.moduleDeclarations.count(canonicalPath))
+            {
+                continue;
+            }
+
+            auto suffix = moduleSymbolSuffix(fullPath);
+            auto declSymbol = std::string(SHARED_LIB_DECLARATIONS_2UNDERSCORE "_") + suffix;
+            auto genericDeclSymbol = std::string(SHARED_LIB_DECLARATIONS_2UNDERSCORE "_generic_") + suffix;
+            auto location = loc(importDeclaration);
+            if (emittedFiles.contains(declSymbol) || emittedFiles.contains(genericDeclSymbol)
+                || libraryHoldingModule(location, fullPath, {declSymbol, genericDeclSymbol}))
+            {
+                continue;
+            }
+
+            cachedImports.push_back({location, canonicalPath});
+        }
+
+        if (cachedImports.empty())
+        {
+            return mlir::success();
+        }
+
+        llvm::StringSet<> emittedBefore;
+        for (auto &key : emittedFiles)
+        {
+            emittedBefore.insert(key.getKey());
+        }
+
+        // what the program references first (the default library's declarations among them): the imports'
+        // declarations name what those declare. Generated as the real pass generates them (mlirCodeGenModule), which
+        // then skips them, and so does discovery.
+        for (auto includeFile : includeFiles)
+        {
+            if (emittedFiles.contains(fileKey(includeFile)))
+            {
+                continue;
+            }
+
+            SourceFileScope sourceFileScope(*this, includeFile);
+            if (failed(mlirGenRecordedInclude(includeFile, genContext)))
+            {
+                printDiagnostics(sourceMgrHandler, postponedMessages, compileOptions.disableWarnings);
+                return mlir::failure();
+            }
+
+            emittedFiles.insert(fileKey(includeFile));
+        }
+
+        for (auto &[location, canonicalPath] : cachedImports)
+        {
+            auto declared = mlirGenIncludeDeclarations(location, canonicalPath, genContext);
+            if (declared && mlir::failed(*declared))
+            {
+                printDiagnostics(sourceMgrHandler, postponedMessages, compileOptions.disableWarnings);
+                return mlir::failure();
+            }
+        }
+
+        // their warnings, as the real pass would print them
+        printDiagnostics(sourceMgrHandler, postponedMessages, compileOptions.disableWarnings);
+
+        for (auto &key : emittedFiles)
+        {
+            if (!emittedBefore.contains(key.getKey()))
+            {
+                predeclaredFiles.insert(key.getKey());
+            }
+        }
+
+        return mlir::success();
+    }
+
     mlir::LogicalResult MLIRGenImpl::mlirDiscoverAllDependencies(SourceFile module, std::vector<SourceFile> includeFiles)
     {
+        StatsModeScope dryRunTime(stats, 1);
         mlir::SmallVector<std::unique_ptr<mlir::Diagnostic>> postponedMessages;
         mlir::ScopedDiagnosticHandler diagHandler(builder.getContext(), [&](mlir::Diagnostic &diag) {
             postponedMessages.emplace_back(new mlir::Diagnostic(std::move(diag)));
@@ -2556,6 +2823,7 @@ namespace mlirgen
         GenContext genContextPartial{};
         genContextPartial.allowPartialResolve = true;
         genContextPartial.dummyRun = true;
+        genContextPartial.moduleDiscovery = true;
         genContextPartial.rootContext = &genContextPartial;
         genContextPartial.postponedMessages = &postponedMessages;
 
@@ -2604,6 +2872,7 @@ namespace mlirgen
     mlir::LogicalResult MLIRGenImpl::mlirCodeGenModule(SourceFile module, std::vector<SourceFile> includeFiles,
                                           bool validate, bool isMain)
     {
+        StatsModeScope realTime(stats, 0);
         mlir::SmallVector<std::unique_ptr<mlir::Diagnostic>> postponedWarningsMessages;
         mlir::SmallVector<std::unique_ptr<mlir::Diagnostic>> postponedMessages;
         mlir::ScopedDiagnosticHandler diagHandler(builder.getContext(), [&](mlir::Diagnostic &diag) {
@@ -2616,6 +2885,15 @@ namespace mlirgen
                 postponedWarningsMessages.emplace_back(new mlir::Diagnostic(std::move(diag)));
             }
         });
+
+        // A failed generation reports its warnings too, ahead of its errors: a body whose discovery-pass generation
+        // is skipped (cheap dry runs) has no other pass to report them from - `f(1)` of `f<T extends string>` lost
+        // its "does not satisfy the constraint" beside the error it leads to
+        auto outputDiagnosticsOnFailure = [&]() {
+            printDiagnostics(sourceMgrHandler, postponedWarningsMessages, compileOptions.disableWarnings);
+            postponedWarningsMessages.clear();
+            return outputDiagnostics(postponedMessages, 1);
+        };
 
         // Process generating here
         declExports.str("");
@@ -2641,7 +2919,7 @@ namespace mlirgen
 
             if (failed(mlirGenRecordedInclude(includeFile, genContext)))
             {
-                outputDiagnostics(postponedMessages, 1);
+                outputDiagnosticsOnFailure();
                 return mlir::failure();
             }
 
@@ -2673,7 +2951,7 @@ namespace mlirgen
             notResolved += checkOwnCallsThroughYieldingFinally();
         }
 
-        if (failed(outputDiagnostics(postponedMessages, notResolved)))
+        if (notResolved ? (outputDiagnosticsOnFailure(), true) : failed(outputDiagnostics(postponedMessages, 0)))
         {
             return mlir::failure();
         }
@@ -2702,23 +2980,23 @@ namespace mlirgen
             if ((anyGlobalCode || needsEntryPoint) && mlir::failed(
                 generateGlobalEntryCode(loc(module), module->statements, anyGlobalCode, genContext)))
             {
-                outputDiagnostics(postponedMessages, 1);
+                outputDiagnosticsOnFailure();
                 return mlir::failure();
             }
 
             // exports
             if (mlir::failed(createDeclarationExportGlobalVar(genContext))) {
-                outputDiagnostics(postponedMessages, 1);
+                outputDiagnosticsOnFailure();
                 return mlir::failure();
             }
 
             if (mlir::failed(createGenericClassDeclarationExportGlobalVar(genContext))) {
-                outputDiagnostics(postponedMessages, 1);
+                outputDiagnosticsOnFailure();
                 return mlir::failure();
             }
 
             if (mlir::failed(createMemoryModelExportGlobalVar(genContext))) {
-                outputDiagnostics(postponedMessages, 1);
+                outputDiagnosticsOnFailure();
                 return mlir::failure();
             }
         }
@@ -2726,6 +3004,9 @@ namespace mlirgen
         // ...and of what the entry code boxed: made here, inside the module's own generation (after it, they
         // missed what it does next and left references unlowered)
         makePendingAnyKeysAdapters(genContext);
+
+        // the `any` to interface casts made before a later body gave a class a vtable for the interface
+        refreshAnyToInterfaceCasts(genContext);
 
         // the member tables the class vtables name (MLIRGenMemberTable.cpp)
         makeMemberTables(genContext);
@@ -2783,12 +3064,15 @@ namespace mlirgen
 
         if (builtinValueUsed)
         {
-            outputDiagnostics(postponedMessages, 1);
+            outputDiagnosticsOnFailure();
             return mlir::failure();
         }
 
         // the scope-exit releases of the module's top-level code (each function's own were settled at its end)
         releaseCapturedSlotsAsCells(theModule);
+
+        // the slots of virtual calls made before their class had a vtable
+        assignPendingVirtualIndexes();
 
         // Verify the module after we have finished constructing it, this will check
         // the structural properties of the IR and invoke any specific verifiers we
@@ -2800,7 +3084,7 @@ namespace mlirgen
             theModule.emitError("module verification error");
 
             // to show all errors now
-            outputDiagnostics(postponedMessages, 1);
+            outputDiagnosticsOnFailure();
             return mlir::failure();
         }
 
@@ -3441,6 +3725,13 @@ namespace mlirgen
             return std::nullopt;
         }
 
+        // (TSLANG_MLIRGEN_STATS: the time in it, by pass)
+        auto started = std::chrono::steady_clock::now();
+        auto timed = llvm::make_scope_exit([&]() {
+            stats.declarationSeconds[discoveryDepth > 0 ? 1 : 0] +=
+                std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+        });
+
         // the module last, after the ones it imports
         SmallVector<std::string> modules;
         for (auto &import : found->second.imports)
@@ -3506,10 +3797,10 @@ namespace mlirgen
 
         // what they reference and the libraries they import first: their declarations name what those declare.
         // A referenced file (`/// <reference path>`) is generated as the module's source would generate it
-        // (mlirCodeGenModule); the module's text is only parsed for the list.
+        // (mlirCodeGenModule); only the top of the module's text is parsed, for the list (loadImportReferences).
         for (auto &module : modules)
         {
-            auto [moduleSource, includeFiles] = loadImportFile(location, module, module);
+            auto [moduleSource, includeFiles] = loadImportReferences(location, module);
             if (!moduleSource)
             {
                 return mlir::failure();
@@ -3523,12 +3814,20 @@ namespace mlirgen
                 }
 
                 SourceFileScope sourceFileScope(*this, includeFile);
-                if (mlir::failed(mlirGenRecordedInclude(includeFile, genContext)))
+                auto key = fileKey(includeFile);
+                auto inProgress = referencesInProgress.insert(key).second;
+                auto generatedInclude = mlirGenRecordedInclude(includeFile, genContext);
+                if (inProgress)
+                {
+                    referencesInProgress.erase(key);
+                }
+
+                if (mlir::failed(generatedInclude))
                 {
                     return mlir::failure();
                 }
 
-                emittedFiles.insert(fileKey(includeFile));
+                emittedFiles.insert(key);
             }
 
             for (auto &[library, dynamic] : moduleDeclarations[module].libraries)
@@ -3588,6 +3887,7 @@ namespace mlirgen
             emittedFiles.insert(declSymbol);
         }
 
+        stats.declaredModules[discoveryDepth > 0 ? 1 : 0] += modules.size();
         return mlir::success();
     }
 
@@ -4059,8 +4359,19 @@ namespace mlirgen
             if (cached == moduleImportsCache.end())
             {
                 ModuleImports imports;
+                // A module the JIT cache declares: its manifest lists the modules and libraries it reaches, so its
+                // text is not parsed (all of it was, for every module of the program, on each recompile)
+                auto declared = compileOptions.moduleDeclarations.find(file);
+                if (declared != compileOptions.moduleDeclarations.end())
+                {
+                    imports.sources = declared->second.imports;
+                    for (auto &[library, dynamic] : declared->second.libraries)
+                    {
+                        imports.libraries.push_back({library, dynamic});
+                    }
+                }
                 // a file that does not open is the import's to report
-                if (sys::fs::exists(file) && !StringRef(file).ends_with(".d.ts"))
+                else if (sys::fs::exists(file) && !StringRef(file).ends_with(".d.ts"))
                 {
                     auto [source, includeFiles] = loadIncludeFile(location, file);
                     if (source)

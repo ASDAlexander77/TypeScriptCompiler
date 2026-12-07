@@ -122,7 +122,9 @@ mlir::OwningOpRef<mlir::ModuleOp> mlirGenFromMainSource(const mlir::MLIRContext 
         return nullptr;
     }
 
-    return mlirGenImpl.mlirGenSourceFile(sourceFile, includeFiles);
+    auto module = mlirGenImpl.mlirGenSourceFile(sourceFile, includeFiles);
+    mlirGenImpl.printStatsIfAsked();
+    return module;
 }
 
 mlir::OwningOpRef<mlir::ModuleOp> mlirGenFromSource(const mlir::MLIRContext &context, SMLoc &smLoc, const llvm::StringRef &fileName,
@@ -137,7 +139,9 @@ mlir::OwningOpRef<mlir::ModuleOp> mlirGenFromSource(const mlir::MLIRContext &con
         return nullptr;
     }
 
-    return mlirGenImpl.mlirGenSourceFile(sourceFile, includeFiles);
+    auto module = mlirGenImpl.mlirGenSourceFile(sourceFile, includeFiles);
+    mlirGenImpl.printStatsIfAsked();
+    return module;
 }
 
 std::vector<std::string> directSourceImports(const mlir::MLIRContext &context, const llvm::StringRef &fileName,

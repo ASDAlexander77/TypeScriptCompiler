@@ -2054,7 +2054,13 @@ namespace mlirgen
     // The names `node` writes: `x = e`, `x += e`, `x++`, `[x, y] = ...`, `({ x } = ...)` - in a nested loop or function
     // too. A name in a destructuring target is taken whatever it is there (`{ k: x }` gives `k` as well): taking one too
     // many only reads that variable again.
-    static void collectLoopWrites(Node node, llvm::StringMap<llvm::SmallVector<LoopWrite>> &writes)
+    // (each write in the order the walk meets it: replayed into a map, the cached list makes the map the walk made)
+    struct LoopWritesOfNode
+    {
+        llvm::SmallVector<std::pair<std::string, LoopWrite>> writes;
+    };
+
+    static void collectLoopWrites(Node node, LoopWritesOfNode &found)
     {
         if (!node)
         {
@@ -2074,12 +2080,12 @@ namespace mlirgen
             target = stripped(target);
             if (target == SyntaxKind::Identifier)
             {
-                writes[MLIRHelper::getName(target.as<Identifier>())].push_back(write);
+                found.writes.push_back({MLIRHelper::getName(target.as<Identifier>()), write});
             }
             else if (target == SyntaxKind::ArrayLiteralExpression || target == SyntaxKind::ObjectLiteralExpression)
             {
                 FilterVisitorAST<Node> identifiers(SyntaxKind::Identifier, [&](auto identifier) {
-                    writes[MLIRHelper::getName(identifier.template as<Identifier>())].push_back(LoopWrite());
+                    found.writes.push_back({MLIRHelper::getName(identifier.template as<Identifier>()), LoopWrite()});
                 });
                 identifiers.visit(target);
             }
@@ -2134,7 +2140,24 @@ namespace mlirgen
         llvm::StringMap<llvm::SmallVector<LoopWrite>> writes;
         for (auto part : loopParts)
         {
-            collectLoopWrites(part, writes);
+            if (!part)
+            {
+                continue;
+            }
+
+            auto &cached = loopWritesCache[static_cast<const void *>(part.operator->())];
+            if (!cached.second)
+            {
+                stats.loopWriteWalks++;
+                cached.first = part;
+                cached.second = std::make_shared<LoopWritesOfNode>();
+                collectLoopWrites(part, *cached.second);
+            }
+
+            for (auto &[name, write] : cached.second->writes)
+            {
+                writes[name].push_back(write);
+            }
         }
 
         for (auto &entry : writes)

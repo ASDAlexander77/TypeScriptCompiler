@@ -2784,6 +2784,15 @@ namespace mlirgen
 
             if (!funcType && genContext.allowPartialResolve)
             {
+                // an instance not made yet (`fib(n - 1)` in the dry run of `fib<si32>` itself): the call has no value,
+                // read as `undefined`, so a type found from the returns is not the function's - it is discovered
+                // again when it is made (hasUnresolvedReturn). A dry run around this one had it discovered again
+                // anyway; with that dry run skipped (cheap dry runs) `fib<si32>` kept `s32 | undefined`.
+                if (genContext.passResult)
+                {
+                    genContext.passResult->hasUnresolvedReturn = true;
+                }
+
                 return mlir::success();
             }
 

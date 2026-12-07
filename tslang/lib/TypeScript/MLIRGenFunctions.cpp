@@ -977,11 +977,58 @@ namespace mlirgen
             // register function to be able to call it if used in recursive call
             // auto funcTypeTemp = getFunctionType(argTypes, builder.getNoneType(), funcProto->isMultiArgs());
             // auto funcOpTemp = mlir_ts::FuncOp::create(location, fullName, funcTypeTemp, {});
-            // registerFunctionOp(funcProto, funcOpTemp);        
+            // registerFunctionOp(funcProto, funcOpTemp);
 
-            if (mlir::succeeded(discoverFunctionReturnTypeAndCapturedVars(functionLikeDeclarationBaseAST, fullName,
+            // A function whose return type is declared and that captures nothing (discoveryTeachesNothing): a dry run
+            // of its body would find no captures and keep the declared type, so it is taken as discovered without one
+            // (cheap dry runs 1a). What follows is what a successful dry run leads to for a declared type.
+            // With no declared return type, one with no `return <value>` is taken as void the same way (phase 2 A);
+            // TSLANG_CHECK_DRY_RUN_SKIP=1 has its dry run after all, and compares (checkDryRunSkip).
+            auto declaredReturnType = !!functionLikeDeclarationBaseAST->type;
+            auto skipDryRun = !rediscoverReturnType && !funcProto->getDiscovered() && (funcType || !declaredReturnType)
+                && discoveryTeachesNothing(functionLikeDeclarationBaseAST, funcProto, funcProtoGenContext);
+            static const bool checkDryRunSkip = !!std::getenv("TSLANG_CHECK_DRY_RUN_SKIP");
+            auto checkSkippedDryRun = skipDryRun && !declaredReturnType && checkDryRunSkip;
+            if (skipDryRun && !checkSkippedDryRun)
+            {
+                funcProto->setDiscovered(true);
+                if (!declaredReturnType)
+                {
+                    // void: no result
+                    funcProto->setReturnType(mlir::Type());
+                }
+                else if (funcType.getNumResults() > 0)
+                {
+                    funcProto->setReturnType(funcType.getResult(0));
+                }
+                else
+                {
+                    funcProto->setReturnType(getType(functionLikeDeclarationBaseAST->type, funcProtoGenContext));
+                }
+
+                getFunctionsDiscardingReturnValue()[fullName] = funcProto->getDiscardsReturnValue();
+                funcType = funcProto->getReturnType()
+                    ? getFunctionType(argTypes, funcProto->getReturnType(), funcProto->isMultiArgs())
+                    : getFunctionType(argTypes, {}, funcProto->isMultiArgs());
+            }
+            else if (mlir::succeeded(discoverFunctionReturnTypeAndCapturedVars(functionLikeDeclarationBaseAST, fullName,
                                                                           argTypes, funcProto, funcProtoGenContext)))
             {
+                if (checkSkippedDryRun)
+                {
+                    // the dry run skipped finds what skipping it assumes: no result, nothing captured, no fields
+                    stats.dryRunSkipsChecked++;
+                    auto found = funcProto->getReturnType();
+                    if ((found && !isa<mlir_ts::VoidType>(found)) || funcProto->getHasCapturedVars() || funcProto->getHasExtraFields())
+                    {
+                        emitError(loc(functionLikeDeclarationBaseAST))
+                            << "TSLANG_CHECK_DRY_RUN_SKIP: '" << fullName << "' was taken as void with no dry run, and its dry run finds "
+                            << (found ? to_print(found) : std::string("no result"))
+                            << (funcProto->getHasCapturedVars() ? ", captures" : "")
+                            << (funcProto->getHasExtraFields() ? ", fields" : "");
+                    }
+                }
+
                 if (!funcProtoGenContext.forceDiscover && !rediscoverReturnType && funcType && funcType.getNumResults() > 0)
                 {
                     funcProto->setReturnType(funcType.getResult(0));
@@ -1194,6 +1241,116 @@ namespace mlirgen
         return std::make_tuple(funcOp, funcProto, mlir::success(), funcProto->getIsGeneric());
     }
 
+    bool MLIRGenImpl::discoveryTeachesNothing(FunctionLikeDeclarationBase functionLikeDeclarationBaseAST,
+                                              const FunctionPrototypeDOM::TypePtr &funcProto, const GenContext &genContext)
+    {
+        // With no declared return type a body with no `return <value>` is void (cheap dry runs phase 2 A): a getter is
+        // left out (it returns). One with no body is void too: the methods of a class a cached module declares
+        // (mlirGenIncludeDeclarations) are printed so when they return nothing, and their dry runs were most of an
+        // edit's (phase 2 B)
+        auto declared = !!functionLikeDeclarationBaseAST->type;
+        if ((!declared && functionLikeDeclarationBaseAST == SyntaxKind::GetAccessor)
+            || funcProto->getIsGeneric() || genContext.evaluatingParameterDefault
+            || genContext.forceDiscover || !genContext.typeParamsWithArgs.empty())
+        {
+            return false;
+        }
+
+        // a generator or an async function: its body becomes another function's (next(), the async body)
+        auto flags = functionLikeDeclarationBaseAST->internalFlags;
+        if (functionLikeDeclarationBaseAST->asteriskToken || hasModifier(functionLikeDeclarationBaseAST, SyntaxKind::AsyncKeyword)
+            || (flags & InternalFlags::GeneratorWrapper) == InternalFlags::GeneratorWrapper
+            || (flags & InternalFlags::GeneratorNext) == InternalFlags::GeneratorNext
+            || (flags & InternalFlags::VarsInObjectContext) == InternalFlags::VarsInObjectContext
+            // in a block of the module's code: it reads the block's locals (isNestedInModuleBlock)
+            || (flags & InternalFlags::InModuleBlock) == InternalFlags::InModuleBlock)
+        {
+            return false;
+        }
+
+        // in a function, or a member of a class declared in one: it may read that function's locals (the test
+        // GenericClassInfo::declaredInFunction is made with)
+        if ((genContext.funcOp && genContext.funcOp != genContext.rootStatementsFuncOp) || !lexicalFuncOps.empty())
+        {
+            return false;
+        }
+
+        SyntaxKind kind = functionLikeDeclarationBaseAST;
+        switch (kind)
+        {
+        case SyntaxKind::FunctionDeclaration:
+            if (genContext.thisType)
+            {
+                return false;
+            }
+
+            break;
+        case SyntaxKind::MethodDeclaration:
+        case SyntaxKind::Constructor:
+        case SyntaxKind::GetAccessor:
+        case SyntaxKind::SetAccessor:
+            // a class's member (a @value class's too): an object literal's reads the literal's context
+            if (!genContext.thisType || !isa<mlir_ts::ClassType, mlir_ts::ValueType>(genContext.thisType))
+            {
+                return false;
+            }
+
+            break;
+        default:
+            // an arrow or a function expression captures what it reads
+            return false;
+        }
+
+        // What the dry run meets in the body is discovered there first, and what is found depends on that: a function,
+        // a class or an object literal's method in it (its type is taken in the outer function's context: an arrow's
+        // `s32` result widened, a method's declared `void` kept as no result), and `arguments` (what the function is
+        // given is counted). A body with any of them keeps its dry run.
+        // (found once per declaration: each pass asks again)
+        // With no declared type, a `return <value>` is what the dry run would learn the type from: such a body keeps it
+        // too. (Its own nested functions' returns are not its own, but a body with one keeps its dry run anyway.)
+        auto &cached = holdsNestedCache[static_cast<const void *>(functionLikeDeclarationBaseAST.operator->())];
+        if (cached.first)
+        {
+            return !cached.second;
+        }
+
+        auto nested = false;
+        VisitorAST visitor([&](Node node) {
+            SyntaxKind nodeKind = node;
+            switch (nodeKind)
+            {
+            case SyntaxKind::ReturnStatement:
+                if (!declared && node.as<ReturnStatement>()->expression)
+                {
+                    nested = true;
+                }
+                break;
+            case SyntaxKind::ArrowFunction:
+            case SyntaxKind::FunctionExpression:
+            case SyntaxKind::FunctionDeclaration:
+            case SyntaxKind::MethodDeclaration:
+            case SyntaxKind::Constructor:
+            case SyntaxKind::GetAccessor:
+            case SyntaxKind::SetAccessor:
+            case SyntaxKind::ClassDeclaration:
+            case SyntaxKind::ClassExpression:
+                nested = true;
+                break;
+            case SyntaxKind::Identifier:
+                if (MLIRHelper::getName(node.as<Identifier>()) == "arguments")
+                {
+                    nested = true;
+                }
+                break;
+            default:
+                break;
+            }
+        });
+        visitor.visit(functionLikeDeclarationBaseAST);
+        cached = {functionLikeDeclarationBaseAST, nested};
+        return !nested;
+    }
+
     mlir::LogicalResult MLIRGenImpl::discoverFunctionReturnTypeAndCapturedVars(
         FunctionLikeDeclarationBase functionLikeDeclarationBaseAST, StringRef name, SmallVector<mlir::Type> &argTypes,
         const FunctionPrototypeDOM::TypePtr &funcProto, const GenContext &genContext)
@@ -1201,6 +1358,18 @@ namespace mlirgen
         if (funcProto->getDiscovered())
         {
             return mlir::failure();
+        }
+
+        stats.returnTypeDryRuns++;
+        StatsModeScope dryRunTime(stats, 1);
+        // TSLANG_MLIRGEN_STATS=2: each dry run by name
+        static const bool namesDryRuns = [] {
+            auto asked = std::getenv("TSLANG_MLIRGEN_STATS");
+            return asked && *asked == '2';
+        }();
+        if (namesDryRuns)
+        {
+            llvm::errs() << "mlirgen-stats: dry run " << name << "\n";
         }
 
         LLVM_DEBUG(llvm::dbgs() << "\n\tdiscovering 'return type' & 'captured variables' for : " << name << "\n";);
@@ -1321,6 +1490,13 @@ namespace mlirgen
                     functionsWithUnresolvedReturnRediscovered.insert(name);
                 }
                 auto discoveredType = passResult->functionReturnType;
+                if (namesDryRuns)
+                {
+                    llvm::errs() << "mlirgen-stats: dry run " << name << " found "
+                                 << (discoveredType ? to_print(discoveredType) : std::string("nothing"))
+                                 << (passResult->hasUnresolvedReturn ? " unresolved" : "")
+                                 << (passResult->hasBareReturn ? " bare-return" : "")
+                                 << (bodyFallsOffEnd(functionLikeDeclarationBaseAST->body) ? " falls-off" : "") << "\n";                }
 
                 // a bare `return;` beside value returns, or an end of the body that is reachable: T | undefined
                 if ((passResult->hasBareReturn || bodyFallsOffEnd(functionLikeDeclarationBaseAST->body))
@@ -1389,9 +1565,39 @@ namespace mlirgen
                     funcProto->setHasExtraFields(true);
                 }
 
+                // An instance of a generic that calls itself (`fib(n - 1)` in `fib<si32>`) is not made yet when its body
+                // calls it: that call reads `undefined`, and `s32 | undefined` was found. A dry run around this one had
+                // the instance discovered again when made for real, with the type found here to call; with that dry
+                // run skipped (cheap dry runs) this one is the only one. So it is run again, calling itself with the
+                // type found, until that stays the same (a few times at most).
+                auto foundType = funcProto->getReturnType();
+                auto rerun = passResult->hasUnresolvedReturn && !hasExplicitReturnType && foundType
+                    && !genContext.typeParamsWithArgs.empty()
+                    && passResult->outerVariables.empty() && passResult->extraFieldsInThisContext.empty()
+                    && !getFunctionTypeMap().count(name) && unresolvedReruns < 3;
+
                 genContextWithPassResult.clean();
 
                 LLVM_DEBUG(llvm::dbgs() << "\n\tSUCCESS - discovering 'return type' & 'captured variables' for : " << name << "\n";);
+
+                if (rerun)
+                {
+                    unresolvedReruns++;
+                    auto provisional = getFunctionType(argTypes, foundType, funcProto->isMultiArgs());
+                    getFunctionTypeMap()[name] = provisional;
+                    auto done = llvm::make_scope_exit([&]() {
+                        unresolvedReruns--;
+                        getFunctionTypeMap().erase(name);
+                    });
+                    funcProto->setDiscovered(false);
+                    if (mlir::failed(discoverFunctionReturnTypeAndCapturedVars(functionLikeDeclarationBaseAST, name, argTypes,
+                                                                               funcProto, genContext)))
+                    {
+                        // the type of the run that succeeded stands
+                        funcProto->setDiscovered(true);
+                        funcProto->setReturnType(foundType);
+                    }
+                }
 
                 return mlir::success();
             }
@@ -2362,8 +2568,23 @@ namespace mlirgen
             registerNamespace(funcProto->getNameWithoutNamespace(), true);
 
             SymbolTableScopeT varScope(symbolTable);
-            resultFromBody = mlirGenFunctionBody(
-                functionLikeDeclarationBaseAST, funcProto->getNameWithoutNamespace(), funcOp, funcProto, funcGenContext);
+            // The module's discovery pass needs only the prototype of a function a dry run can teach nothing
+            // (discoveryTeachesNothing): its body is generated by the real pass (cheap dry runs 1a-ii)
+            if (funcGenContext.moduleDiscovery
+                && discoveryTeachesNothing(functionLikeDeclarationBaseAST, funcProto, funcDeclGenContext))
+            {
+                resultFromBody = mlir::success();
+            }
+            else
+            {
+                if (funcGenContext.moduleDiscovery)
+                {
+                    stats.discoveryBodies++;
+                }
+
+                resultFromBody = mlirGenFunctionBody(
+                    functionLikeDeclarationBaseAST, funcProto->getNameWithoutNamespace(), funcOp, funcProto, funcGenContext);
+            }
         }
 
         if (mlir::failed(resultFromBody))
@@ -2785,6 +3006,36 @@ namespace mlirgen
         visitor.visit(body);
     }
 
+    // collectAssignedNames once per body: each pass, and each of a generic's instances, asks again (cheap dry runs 1b)
+    void MLIRGenImpl::assignedNamesOf(Node body, llvm::StringSet<> &names, llvm::StringSet<> *lengthNames)
+    {
+        if (!body)
+        {
+            return;
+        }
+
+        auto &cached = assignedNamesCache[static_cast<const void *>(body.operator->())];
+        if (!cached.second)
+        {
+            cached.first = body;
+            cached.second = std::make_shared<AssignedNames>();
+            collectAssignedNames(body, cached.second->names, &cached.second->lengthNames);
+        }
+
+        for (auto &name : cached.second->names)
+        {
+            names.insert(name.getKey());
+        }
+
+        if (lengthNames)
+        {
+            for (auto &name : cached.second->lengthNames)
+            {
+                lengthNames->insert(name.getKey());
+            }
+        }
+    }
+
     // Every name a function nested in this body mentions: what a closure there may capture. A name too many only
     // keeps a parameter as it was.
     static void collectNestedFunctionNames(ts::Node body, llvm::StringSet<> &names)
@@ -2855,7 +3106,7 @@ namespace mlirgen
 
             if (!scanned)
             {
-                collectAssignedNames(functionLikeDeclarationBaseAST->body, assignedNames, own ? &lengthNames : nullptr);
+                assignedNamesOf(functionLikeDeclarationBaseAST->body, assignedNames, own ? &lengthNames : nullptr);
                 if (own)
                 {
                     collectNestedFunctionNames(functionLikeDeclarationBaseAST->body, nestedNames);
@@ -3151,13 +3402,13 @@ namespace mlirgen
         {
             llvm::StringSet<> assignedNames;
             llvm::StringSet<> lengthNames;
-            collectAssignedNames(functionLikeDeclarationBaseAST->body, assignedNames, &lengthNames);
+            assignedNamesOf(functionLikeDeclarationBaseAST->body, assignedNames, &lengthNames);
             // ...nor a default value of a parameter
             for (auto parameter : functionLikeDeclarationBaseAST->parameters)
             {
                 if (parameter->initializer)
                 {
-                    collectAssignedNames(parameter->initializer, assignedNames, &lengthNames);
+                    assignedNamesOf(parameter->initializer, assignedNames, &lengthNames);
                 }
             }
             for (const auto &param : funcProto->getParams())

@@ -154,3 +154,145 @@ rerun with the installed `lib.exe`; a CMake reconfigure fixes it.
 Not done for any of this work: a Linux build, and a run of the suite with a Debug-built compiler.
 The test workflows do not run on pull requests, so nothing checks Linux until one is started by
 hand.
+
+## 6. Cheap dry runs, phase 1 (2026-12)
+
+Design: [2026-12-06-cheap-dry-runs-design.md](superpowers/specs/2026-12-06-cheap-dry-runs-design.md); plan:
+[2026-12-06-cheap-dry-runs.md](superpowers/plans/2026-12-06-cheap-dry-runs.md). A function body was generated
+up to three times: a return-type dry run (`discoverFunctionReturnTypeAndCapturedVars`), the module discovery
+pass (`mlirDiscoverAllDependencies`) and the real pass. Phase 1:
+
+- **1a.** No return-type dry run for a top-level function or method whose return type is declared and that
+  holds no nested function, class or `arguments` (`discoveryTeachesNothing`, MLIRGenFunctions.cpp).
+- **1a-ii.** The discovery pass does not generate such a function's body (`GenContext::moduleDiscovery`).
+- **1b.** Each loop's written names, a body's assigned names and the nested-function scan are found once
+  per node (`loopWritesCache`, `assignedNamesCache`, `holdsNestedCache`).
+- **1c.** A source location is built once per file and position (`cachedLocation`).
+
+Every step was checked with byte-identical objects (gc and own, plain and `--di`, 2,235 files,
+`compare-objects.ps1`) and identical golden_line JIT caches against a build of the step before. Two
+differences from main were accepted (user, 2026-12-06): the order of a few functions in the object, and the
+errors of a program whose skipped body has an error. The discovery pass used to stop at the first failing
+body; now the real pass reports the errors, so knock-on messages differ (one more for `return this.nope`
+in a method, one fewer for `for (const v of n)` over a number; in the tsc compiler-tests sweep another
+error comes first in 6 of 2,669 failing tests; no new crash, one crash became an error).
+
+`TSLANG_MLIRGEN_STATS=1` prints counters and, since 1d, the wall time of MLIR generation split into dry-run
+work (the discovery pass, return-type dry runs, `evaluate`), parsing (`loadSourceBuf`) and the rest, charged
+to the innermost: an import parsed or generated for real inside a discovery pass is not dry-run time. The
+type-only dry runs of generics (`getLiteralType`, the generic-argument paths of MLIRGenGenerics.cpp) are
+counted as the rest, so the dry-run figure is a lower bound.
+
+Before (main, 46429dc) and after (6b67375), Windows x64, Release compiler:
+
+| | main | phase 1 | |
+| --- | --- | --- | --- |
+| golden_line_sound.ts, MLIR generation, single-threaded, best of 7 (`mlirgen-min.ps1`) | 1.280 s | 0.886 s | -31% |
+| golden_line JIT cold, 16 jobs: wall / MLIR generation (two interleaved rounds, median of 3 each) | 7.27-8.13 / 5.22-5.37 s | 6.93-7.28 / 3.69-3.88 s | MLIR generation -29% |
+| golden_line JIT, one file edited: wall / MLIR generation | 3.57-3.66 / 2.20-2.27 s | 3.59 / 2.14-2.17 s | -4% |
+| shapes, n = 2,000 (`shapes.ps1`): functions, classes, interfaces, inheritance, generics | 1.84, 4.64, 8.76, 4.40, 12.51 s | 1.61, 4.36, 8.40, 3.86, 11.87 s | -4% to -22% |
+| shapes, n = 2,000: arrays, object literals, calls, try/catch | 1.47, 0.48, 0.45, 0.91 s | 1.14, 0.38, 0.38, 0.82 s | -10% to -22% |
+
+The spec's target, a third off MLIR generation, is nearly met where whole modules are compiled (-29% to
+-31%) and not met on the edit-one-file run (-4%). Wall time of the cold JIT run moves by half a second
+with the machine's load, more than its gain; MLIR generation is the steadier number. The classes,
+interfaces and inheritance shapes grow 2.7-3.0x from n = 1,000 to 2,000 with both compilers (section 3
+says 1.7-2.3x): not from this work, not looked at.
+
+**Phase-2 gate** (edit-one-file run, `TSLANG_MLIRGEN_STATS`, two runs): of 2.17 s of MLIR generation,
+dry-run work 0.57 s (26%), parsing 1.06 s (49%), real generation 0.46 s. The file still has 1,704
+return-type dry runs and 1,577 discovery-pass bodies: functions with inferred return types or nested
+functions, which 1a does not skip. golden_line_sound.ts compiled alone: dry runs 0.37 s of 0.91 (41%),
+parsing 0.36 s.
+
+The dry-run share is above the spec's quarter, so phase 2 (a type-only path for what dry runs still
+learn) qualifies, by one point. Parsing was twice as large on the same run, and was looked at first.
+
+**Parsing on the edit-one-file run (2026-12).** The program's compile parsed every module the cache
+declares whole, twice, and the `.d.ts` files each references again for each: 338 parses, 6.6 MB, 0.93 s.
+Once by `libraryHoldingModule`, which reads the imports of every module reached to find a library holding
+one; once by `mlirGenIncludeDeclarations`, for the module's `/// <reference>` list. Now a module the cache
+declares has its imports and libraries from its manifest (`compileOptions.moduleDeclarations`), and its
+references from the comments at the top of its text (`loadImportReferences`, `leadingCommentsLength`); a
+referenced file is parsed once for both passes (`parsedReferences`) and not at all when generated already.
+`TSLANG_MLIRGEN_STATS` counts `filesParsed`; `test-jit-cache-references`.
+
+| golden_line JIT, one file edited, 16 jobs | before | after |
+| --- | --- | --- |
+| files parsed by the program's compile | 338 | 42 |
+| parsing | 1.06 s | 0.13 s |
+| MLIR generation | 2.17-2.29 s | 1.03-1.10 s |
+| wall | 3.52-3.64 s | 2.33 s |
+
+The edited program's object and every cached object are the same as before (jobs 1 and 16). Still
+parsed whole on every recompile, outside the program's compile: each file once, in parallel, to order
+the compiles (`scanImports` in jitcache.cpp).
+
+## 7. Cheap dry runs, phase 2 A: void without a dry run (2026-12)
+
+`discoveryTeachesNothing` also takes a function, constructor, method or setter with no declared return type
+whose body has no `return <value>`: void, with no return-type dry run and no discovery-pass body. Members of
+`@value` classes now qualify too (they were left out by the class-type test; golden_line's interop classes
+are all `@value`, 300 of `App`'s members alone). `TSLANG_CHECK_DRY_RUN_SKIP=1` has each skipped dry run after
+all and errors if it finds a result, a capture or a field: the whole suite run that way found none.
+`TSLANG_MLIRGEN_STATS=2` names each dry run and what it found.
+
+With more bodies left to the real pass alone, several things the discovery pass had been doing for it came
+to light. Each was already reachable in phase 1 by declaring `: void` on the function, and is fixed for both:
+
+- a failed generation reported no warnings (they were printed from the discovery pass): `f(1)` of
+  `f<T extends string>` lost its "does not satisfy the constraint" (`outputDiagnosticsOnFailure`);
+- a generic class's shared static field first made inside a dry run lost its name with the dry run's scope
+  of `fullNameGlobalsMap`, and was generated twice (`sharedGenericStaticDeclarations`);
+- an `any` to interface cast asked only the classes that had a vtable for the interface when it was made; one
+  given the interface by a later body is now found at the end of the module, and the cast made again
+  (`refreshAnyToInterfaceCasts`);
+- an instance of a generic that calls itself (`fib(n - 1)` in `fib<si32>`) found `s32 | undefined` when no
+  dry run around it had it discovered again: the dry run is run again with the type found
+  (`unresolvedReruns`);
+- a class first made by the real pass called its own virtual members with slot -1 (its methods are made before
+  its vtable): set once the module is generated (`assignPendingVirtualIndexes`);
+- an instance of an exported generic class was exported by the module that made it
+  (`@dllimport class M.Box<number>` in its declarations).
+
+Objects against the phase-1 build: 2,209 of 2,235 identical (gc and own); the rest differ in the order of
+ops and global constructors, in the generator field `i@8019` now `i` (a generator's local was renamed for a
+local of the function that made its class first, see the -mm=own fix in the same PR), and in the
+`any` to interface case above. golden_line: one of 59 objects differs, by constructor priorities alone.
+
+| golden_line JIT, one file edited, 16 jobs | phase 1 | phase 2 A |
+| --- | --- | --- |
+| MLIR generation | 1.03-1.10 s | 0.95-0.96 s |
+
+Found by CI after it went in: a generic class whose first instance a dry run *of the real pass* makes
+(`function mk<T>(xs: T[]) { return new Holder(xs); }` called from a `main` that now has no discovery body)
+was generated into the module there, its globals' names left with the dry run's scope, and generated again by
+the real body: "redefinition of symbol named 'Holder<si32>..rtti'". Such a dry run now generates it for real
+(`dry_runs_class_first_in_dry_run.ts`). And the cast made again at the end of the module was given the last
+function's debug scope (`--di`: "!dbg attachment points at wrong subprogram").
+
+## 8. Cheap dry runs, phase 2 B: cached imports declared once (2026-12)
+
+`TSLANG_MLIRGEN_STATS=1` now gives `declaredModules=d/r declarationSeconds=d/r`, the modules the JIT cache
+declares (`mlirGenIncludeDeclarations`) and the time in it, by pass (discovery/real). On a golden_line edit it
+was 0.33 s in discovery and 0.31 s in the real pass, of 0.97 s: each pass made the same declarations of the
+same text. Parsing that text is 0.04 s a pass; the rest is generating the classes (a field of `Map<s32, s32>`
+generates the default library's Map), interfaces and functions it declares.
+
+`predeclareCachedImports` declares them once, before the discovery pass, for real: the program's referenced
+files first (the default library's declarations), then each top-level `import` the cache has declarations
+for. What they declare is in the compile's maps and in the program's scope of `fullNameGlobalsMap`, which
+both passes see; the discovery module starts with them in its `emittedFiles` (`predeclaredFiles`), and so
+does the real pass, so neither declares them again. An import with nothing to read (no declarations, a
+library, an ambient module) is left to the passes as before. `jit-cache-predeclare.cmake` checks
+`declaredModules=0/1` on a warm run.
+
+Also: a function with no body and no declared return type is void without a dry run (the methods of a class
+the cache declares are printed so when they return nothing: 530 of an edit's 784 dry runs). It saved no
+time, the dry run of a body that is not there being cheap, but it is one less thing a dry run is done for;
+`TSLANG_CHECK_DRY_RUN_SKIP=1` on the golden_line edit checked 559 with no difference.
+
+| golden_line JIT, one file edited, 16 jobs | phase 2 A | phase 2 B |
+| --- | --- | --- |
+| MLIR generation | 0.95-0.99 s | 0.65 s |
+| return-type dry runs | 784 | 251 |
