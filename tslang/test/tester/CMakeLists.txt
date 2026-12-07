@@ -6423,6 +6423,9 @@ tslang_add_test(NAME test-compile-dry-runs-set-in-declared-function COMMAND test
 # a generic class whose first instance a dry run of the real pass makes is generated once
 tslang_add_test(NAME test-jit-dry-runs-class-first-in-dry-run COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/dry_runs_class_first_in_dry_run.ts")
 tslang_add_test(NAME test-compile-dry-runs-class-first-in-dry-run COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/dry_runs_class_first_in_dry_run.ts")
+# a method declared after the constructor that calls it, named like a library function, is the method
+tslang_add_test(NAME test-jit-dry-runs-method-after-constructor COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/dry_runs_method_after_constructor_named_like_function.ts")
+tslang_add_test(NAME test-compile-dry-runs-method-after-constructor COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/dry_runs_method_after_constructor_named_like_function.ts")
 # a generator method's local named like a local of the function that makes its class first is one field, not two
 tslang_add_test(NAME test-jit-own-generator-local-beside-caller-local COMMAND test-runner -jit -mm=own "${PROJECT_SOURCE_DIR}/test/tester/own/own_generator_local_beside_caller_local.ts")
 tslang_add_test(NAME test-compile-own-generator-local-beside-caller-local COMMAND test-runner -mm=own "${PROJECT_SOURCE_DIR}/test/tester/own/own_generator_local_beside_caller_local.ts")
