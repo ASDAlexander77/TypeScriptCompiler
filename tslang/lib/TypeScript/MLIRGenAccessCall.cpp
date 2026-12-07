@@ -3035,7 +3035,8 @@ namespace mlirgen
             return "if (__" + array + ".length < " + product + ") throw new RangeError(\"gpuMatMul: " + array +
                    " has \" + __" + array + ".length + \" elements, " + shape + " is \" + " + product + ");\n";
         };
-        std::string text = "const __c = __hole0;\nconst __a = __hole1;\nconst __b = __hole2;\n"
+        // (the arrays by `let`: a `const` of a GpuArray an arrow captures is not found again in the arrow)
+        std::string text = "let __c = __hole0;\nlet __a = __hole1;\nlet __b = __hole2;\n"
                            "const __m: int = __hole3;\nconst __n: int = __hole4;\nconst __k: int = __hole5;\n"
                            "if (__m < 0 || __n < 0 || __k < 0) throw new RangeError(\"gpuMatMul: m, n and k are at "
                            "least 0\");\n"
