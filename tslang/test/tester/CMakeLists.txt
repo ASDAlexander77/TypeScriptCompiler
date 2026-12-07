@@ -7612,6 +7612,13 @@ add_test(NAME test-fresh-objects-folded
                  "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/fresh-objects-folded.cmake")
 
+# A call through a method tries the methods of its type and no `any` adapter (speculative-any-adapter.cmake).
+add_test(NAME test-speculative-any-adapter
+         COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang>
+                 "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/tests/00speculative_any_adapter.ts"
+                 "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/speculative-any-adapter.cmake")
+
 # A generator body's temporaries are released before the yield that ends the call, where no resume
 # point comes between, and the file runs under own as well.
 add_test(NAME test-rc-generator-temporaries
