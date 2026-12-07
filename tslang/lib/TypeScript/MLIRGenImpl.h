@@ -304,6 +304,11 @@ class MLIRGenImpl
                      << " discoveryBodies=" << stats.discoveryBodies << " loopWriteWalks=" << stats.loopWriteWalks
                      << " locComputed=" << stats.locComputed << " locCacheHits=" << stats.locCacheHits
                      << " filesParsed=" << stats.filesParsed;
+        if (stats.dryRunSkipsChecked)
+        {
+            llvm::errs() << " dryRunSkipsChecked=" << stats.dryRunSkipsChecked;
+        }
+
         if (stats.timeDryRuns)
         {
             stats.switchMode(stats.mode);
@@ -324,6 +329,8 @@ class MLIRGenImpl
         uint64_t locCacheHits = 0;
         // the source files parsed whole (loadSourceBuf): not the top of a module the JIT cache declares
         uint64_t filesParsed = 0;
+        // the dry runs skipped that TSLANG_CHECK_DRY_RUN_SKIP=1 had after all, to compare
+        uint64_t dryRunSkipsChecked = 0;
 
         // wall time in dry-run work (the discovery pass, return-type dry runs, evaluate, generic dry runs: mode 1)
         // against parsing a file (mode 2, loadSourceBuf) and the rest (mode 0), the time charged to whichever mode is
@@ -22420,7 +22427,72 @@ class MLIRGenImpl
     ValueOrLogicalResult castPrimitiveTypeFromAny(mlir::Location location, mlir::Type type, mlir::Value value, const GenContext &genContext);
     ValueOrLogicalResult castAnyToInterface(mlir::Location location, mlir_ts::InterfaceType interfaceType,
                                             InterfaceInfo::TypePtr interfaceInfo, mlir::Value value,
-                                            const GenContext &genContext);
+                                            const GenContext &genContext, bool late = false);
+    void collectAnyToInterfaceClasses(InterfaceInfo::TypePtr interfaceInfo, SmallVector<ClassInfo::TypePtr> &implementers,
+                                      SmallVector<ClassInfo::TypePtr> &others);
+    StringRef calleeOfCall(mlir::Value result);
+    void refreshAnyToInterfaceCasts(const GenContext &genContext);
+
+    // A class's methods are generated before its vtable is laid out (mlirGenClassMembers, then
+    // mlirGenClassVirtualTableDefinition), so a method calling a virtual member of its own class has no slot for it
+    // (-1) when the class is first made by the module's real pass: the discovery pass, which made it first, is
+    // skipped for a body a dry run teaches nothing (cheap dry runs). Its slot is the method's, set here.
+    void assignPendingVirtualIndexes()
+    {
+        auto slotOf = [&](StringRef identifier) -> int {
+            auto dot = identifier.rfind('.');
+            if (dot == StringRef::npos || dot == 0)
+            {
+                return -1;
+            }
+
+            auto classInfo = getClassInfoByFullName(identifier.take_front(dot));
+            if (!classInfo)
+            {
+                return -1;
+            }
+
+            for (auto &method : classInfo->methods)
+            {
+                if (method.funcName == identifier)
+                {
+                    return method.virtualIndex;
+                }
+            }
+
+            return -1;
+        };
+
+        theModule.walk([&](mlir::Operation *op) {
+            if (auto virtualSymbolRefOp = mlir::dyn_cast<mlir_ts::VirtualSymbolRefOp>(op);
+                virtualSymbolRefOp && static_cast<int32_t>(virtualSymbolRefOp.getIndex()) < 0)
+            {
+                if (auto slot = slotOf(virtualSymbolRefOp.getIdentifier()); slot >= 0)
+                {
+                    virtualSymbolRefOp.setIndex(slot);
+                }
+            }
+            else if (auto thisVirtualSymbolRefOp = mlir::dyn_cast<mlir_ts::ThisVirtualSymbolRefOp>(op);
+                     thisVirtualSymbolRefOp && static_cast<int32_t>(thisVirtualSymbolRefOp.getIndex()) < 0)
+            {
+                if (auto slot = slotOf(thisVirtualSymbolRefOp.getIdentifier()); slot >= 0)
+                {
+                    thisVirtualSymbolRefOp.setIndex(slot);
+                }
+            }
+        });
+    }
+    // the `any` to interface casts the real pass made, with how many classes had a vtable for the interface then
+    // (refreshAnyToInterfaceCasts)
+    struct AnyToInterfaceCast
+    {
+        mlir::Operation *module;
+        mlir_ts::InterfaceType interfaceType;
+        InterfaceInfo::TypePtr interfaceInfo;
+        std::string callee;
+        size_t implementers;
+    };
+    SmallVector<AnyToInterfaceCast> anyToInterfaceCasts;
 
     ValueOrLogicalResult castAnyToUnionOfTuples(mlir::Location location, mlir_ts::UnionType unionType, mlir::Value value,
                                                 const GenContext &genContext);
@@ -25221,7 +25293,8 @@ class MLIRGenImpl
     int classStaticBlockDepth = 0;
 
     llvm::StringSet<> functionsWithUnresolvedReturn;
-    // ...and discovered again since: registered again with that type (registerFunctionOp)
+    // dry runs run again in a row with the type the last found (discoverFunctionReturnTypeAndCapturedVars)
+    int unresolvedReruns = 0;    // ...and discovered again since: registered again with that type (registerFunctionOp)
     llvm::StringSet<> functionsWithUnresolvedReturnRediscovered;
 
     // whether a location is in a file of the default library (the directory of its declarations file)
@@ -25625,6 +25698,9 @@ class MLIRGenImpl
     llvm::ScopedHashTable<StringRef, GenericInterfaceInfo::TypePtr> fullNameGenericInterfacesMap;
 
     llvm::ScopedHashTable<StringRef, VariableDeclarationDOM::TypePtr> fullNameGlobalsMap;
+    // a generic class's shared static field -> its declaration, past the scope of fullNameGlobalsMap it was put in
+    // (a dry run's): mlirGenClassStaticFieldMember finds its global in the module and names it again
+    llvm::StringMap<VariableDeclarationDOM::TypePtr> sharedGenericStaticDeclarations;
 
     llvm::ScopedHashTable<StringRef, mlir::LLVM::DIScopeAttr> debugScope;
 

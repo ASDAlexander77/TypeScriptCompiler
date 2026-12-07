@@ -982,11 +982,22 @@ namespace mlirgen
             // A function whose return type is declared and that captures nothing (discoveryTeachesNothing): a dry run
             // of its body would find no captures and keep the declared type, so it is taken as discovered without one
             // (cheap dry runs 1a). What follows is what a successful dry run leads to for a declared type.
-            if (!rediscoverReturnType && !funcProto->getDiscovered() && funcType
-                && discoveryTeachesNothing(functionLikeDeclarationBaseAST, funcProto, funcProtoGenContext))
+            // With no declared return type, one with no `return <value>` is taken as void the same way (phase 2 A);
+            // TSLANG_CHECK_DRY_RUN_SKIP=1 has its dry run after all, and compares (checkDryRunSkip).
+            auto declaredReturnType = !!functionLikeDeclarationBaseAST->type;
+            auto skipDryRun = !rediscoverReturnType && !funcProto->getDiscovered() && (funcType || !declaredReturnType)
+                && discoveryTeachesNothing(functionLikeDeclarationBaseAST, funcProto, funcProtoGenContext);
+            static const bool checkDryRunSkip = !!std::getenv("TSLANG_CHECK_DRY_RUN_SKIP");
+            auto checkSkippedDryRun = skipDryRun && !declaredReturnType && checkDryRunSkip;
+            if (skipDryRun && !checkSkippedDryRun)
             {
                 funcProto->setDiscovered(true);
-                if (funcType.getNumResults() > 0)
+                if (!declaredReturnType)
+                {
+                    // void: no result
+                    funcProto->setReturnType(mlir::Type());
+                }
+                else if (funcType.getNumResults() > 0)
                 {
                     funcProto->setReturnType(funcType.getResult(0));
                 }
@@ -1003,6 +1014,21 @@ namespace mlirgen
             else if (mlir::succeeded(discoverFunctionReturnTypeAndCapturedVars(functionLikeDeclarationBaseAST, fullName,
                                                                           argTypes, funcProto, funcProtoGenContext)))
             {
+                if (checkSkippedDryRun)
+                {
+                    // the dry run skipped finds what skipping it assumes: no result, nothing captured, no fields
+                    stats.dryRunSkipsChecked++;
+                    auto found = funcProto->getReturnType();
+                    if ((found && !isa<mlir_ts::VoidType>(found)) || funcProto->getHasCapturedVars() || funcProto->getHasExtraFields())
+                    {
+                        emitError(loc(functionLikeDeclarationBaseAST))
+                            << "TSLANG_CHECK_DRY_RUN_SKIP: '" << fullName << "' was taken as void with no dry run, and its dry run finds "
+                            << (found ? to_print(found) : std::string("no result"))
+                            << (funcProto->getHasCapturedVars() ? ", captures" : "")
+                            << (funcProto->getHasExtraFields() ? ", fields" : "");
+                    }
+                }
+
                 if (!funcProtoGenContext.forceDiscover && !rediscoverReturnType && funcType && funcType.getNumResults() > 0)
                 {
                     funcProto->setReturnType(funcType.getResult(0));
@@ -1218,7 +1244,11 @@ namespace mlirgen
     bool MLIRGenImpl::discoveryTeachesNothing(FunctionLikeDeclarationBase functionLikeDeclarationBaseAST,
                                               const FunctionPrototypeDOM::TypePtr &funcProto, const GenContext &genContext)
     {
-        if (!functionLikeDeclarationBaseAST->type || funcProto->getIsGeneric() || genContext.evaluatingParameterDefault
+        // With no declared return type a body with no `return <value>` is void (cheap dry runs phase 2 A): a getter is
+        // left out (it returns), and so is a function without a body
+        auto declared = !!functionLikeDeclarationBaseAST->type;
+        if ((!declared && (!functionLikeDeclarationBaseAST->body || functionLikeDeclarationBaseAST == SyntaxKind::GetAccessor))
+            || funcProto->getIsGeneric() || genContext.evaluatingParameterDefault
             || genContext.forceDiscover || !genContext.typeParamsWithArgs.empty())
         {
             return false;
@@ -1257,8 +1287,8 @@ namespace mlirgen
         case SyntaxKind::Constructor:
         case SyntaxKind::GetAccessor:
         case SyntaxKind::SetAccessor:
-            // a class's member: an object literal's reads the literal's context
-            if (!genContext.thisType || !isa<mlir_ts::ClassType>(genContext.thisType))
+            // a class's member (a @value class's too): an object literal's reads the literal's context
+            if (!genContext.thisType || !isa<mlir_ts::ClassType, mlir_ts::ValueType>(genContext.thisType))
             {
                 return false;
             }
@@ -1274,6 +1304,8 @@ namespace mlirgen
         // `s32` result widened, a method's declared `void` kept as no result), and `arguments` (what the function is
         // given is counted). A body with any of them keeps its dry run.
         // (found once per declaration: each pass asks again)
+        // With no declared type, a `return <value>` is what the dry run would learn the type from: such a body keeps it
+        // too. (Its own nested functions' returns are not its own, but a body with one keeps its dry run anyway.)
         auto &cached = holdsNestedCache[static_cast<const void *>(functionLikeDeclarationBaseAST.operator->())];
         if (cached.first)
         {
@@ -1285,6 +1317,12 @@ namespace mlirgen
             SyntaxKind nodeKind = node;
             switch (nodeKind)
             {
+            case SyntaxKind::ReturnStatement:
+                if (!declared && node.as<ReturnStatement>()->expression)
+                {
+                    nested = true;
+                }
+                break;
             case SyntaxKind::ArrowFunction:
             case SyntaxKind::FunctionExpression:
             case SyntaxKind::FunctionDeclaration:
@@ -1322,6 +1360,15 @@ namespace mlirgen
 
         stats.returnTypeDryRuns++;
         StatsModeScope dryRunTime(stats, 1);
+        // TSLANG_MLIRGEN_STATS=2: each dry run by name
+        static const bool namesDryRuns = [] {
+            auto asked = std::getenv("TSLANG_MLIRGEN_STATS");
+            return asked && *asked == '2';
+        }();
+        if (namesDryRuns)
+        {
+            llvm::errs() << "mlirgen-stats: dry run " << name << "\n";
+        }
 
         LLVM_DEBUG(llvm::dbgs() << "\n\tdiscovering 'return type' & 'captured variables' for : " << name << "\n";);
 
@@ -1441,6 +1488,13 @@ namespace mlirgen
                     functionsWithUnresolvedReturnRediscovered.insert(name);
                 }
                 auto discoveredType = passResult->functionReturnType;
+                if (namesDryRuns)
+                {
+                    llvm::errs() << "mlirgen-stats: dry run " << name << " found "
+                                 << (discoveredType ? to_print(discoveredType) : std::string("nothing"))
+                                 << (passResult->hasUnresolvedReturn ? " unresolved" : "")
+                                 << (passResult->hasBareReturn ? " bare-return" : "")
+                                 << (bodyFallsOffEnd(functionLikeDeclarationBaseAST->body) ? " falls-off" : "") << "\n";                }
 
                 // a bare `return;` beside value returns, or an end of the body that is reachable: T | undefined
                 if ((passResult->hasBareReturn || bodyFallsOffEnd(functionLikeDeclarationBaseAST->body))
@@ -1509,9 +1563,39 @@ namespace mlirgen
                     funcProto->setHasExtraFields(true);
                 }
 
+                // An instance of a generic that calls itself (`fib(n - 1)` in `fib<si32>`) is not made yet when its body
+                // calls it: that call reads `undefined`, and `s32 | undefined` was found. A dry run around this one had
+                // the instance discovered again when made for real, with the type found here to call; with that dry
+                // run skipped (cheap dry runs) this one is the only one. So it is run again, calling itself with the
+                // type found, until that stays the same (a few times at most).
+                auto foundType = funcProto->getReturnType();
+                auto rerun = passResult->hasUnresolvedReturn && !hasExplicitReturnType && foundType
+                    && !genContext.typeParamsWithArgs.empty()
+                    && passResult->outerVariables.empty() && passResult->extraFieldsInThisContext.empty()
+                    && !getFunctionTypeMap().count(name) && unresolvedReruns < 3;
+
                 genContextWithPassResult.clean();
 
                 LLVM_DEBUG(llvm::dbgs() << "\n\tSUCCESS - discovering 'return type' & 'captured variables' for : " << name << "\n";);
+
+                if (rerun)
+                {
+                    unresolvedReruns++;
+                    auto provisional = getFunctionType(argTypes, foundType, funcProto->isMultiArgs());
+                    getFunctionTypeMap()[name] = provisional;
+                    auto done = llvm::make_scope_exit([&]() {
+                        unresolvedReruns--;
+                        getFunctionTypeMap().erase(name);
+                    });
+                    funcProto->setDiscovered(false);
+                    if (mlir::failed(discoverFunctionReturnTypeAndCapturedVars(functionLikeDeclarationBaseAST, name, argTypes,
+                                                                               funcProto, genContext)))
+                    {
+                        // the type of the run that succeeded stands
+                        funcProto->setDiscovered(true);
+                        funcProto->setReturnType(foundType);
+                    }
+                }
 
                 return mlir::success();
             }

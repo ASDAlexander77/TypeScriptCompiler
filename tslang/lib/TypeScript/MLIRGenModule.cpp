@@ -2740,6 +2740,15 @@ namespace mlirgen
             }
         });
 
+        // A failed generation reports its warnings too, ahead of its errors: a body whose discovery-pass generation
+        // is skipped (cheap dry runs) has no other pass to report them from - `f(1)` of `f<T extends string>` lost
+        // its "does not satisfy the constraint" beside the error it leads to
+        auto outputDiagnosticsOnFailure = [&]() {
+            printDiagnostics(sourceMgrHandler, postponedWarningsMessages, compileOptions.disableWarnings);
+            postponedWarningsMessages.clear();
+            return outputDiagnostics(postponedMessages, 1);
+        };
+
         // Process generating here
         declExports.str("");
         declExports.clear();
@@ -2764,7 +2773,7 @@ namespace mlirgen
 
             if (failed(mlirGenRecordedInclude(includeFile, genContext)))
             {
-                outputDiagnostics(postponedMessages, 1);
+                outputDiagnosticsOnFailure();
                 return mlir::failure();
             }
 
@@ -2796,7 +2805,7 @@ namespace mlirgen
             notResolved += checkOwnCallsThroughYieldingFinally();
         }
 
-        if (failed(outputDiagnostics(postponedMessages, notResolved)))
+        if (notResolved ? (outputDiagnosticsOnFailure(), true) : failed(outputDiagnostics(postponedMessages, 0)))
         {
             return mlir::failure();
         }
@@ -2825,23 +2834,23 @@ namespace mlirgen
             if ((anyGlobalCode || needsEntryPoint) && mlir::failed(
                 generateGlobalEntryCode(loc(module), module->statements, anyGlobalCode, genContext)))
             {
-                outputDiagnostics(postponedMessages, 1);
+                outputDiagnosticsOnFailure();
                 return mlir::failure();
             }
 
             // exports
             if (mlir::failed(createDeclarationExportGlobalVar(genContext))) {
-                outputDiagnostics(postponedMessages, 1);
+                outputDiagnosticsOnFailure();
                 return mlir::failure();
             }
 
             if (mlir::failed(createGenericClassDeclarationExportGlobalVar(genContext))) {
-                outputDiagnostics(postponedMessages, 1);
+                outputDiagnosticsOnFailure();
                 return mlir::failure();
             }
 
             if (mlir::failed(createMemoryModelExportGlobalVar(genContext))) {
-                outputDiagnostics(postponedMessages, 1);
+                outputDiagnosticsOnFailure();
                 return mlir::failure();
             }
         }
@@ -2849,6 +2858,9 @@ namespace mlirgen
         // ...and of what the entry code boxed: made here, inside the module's own generation (after it, they
         // missed what it does next and left references unlowered)
         makePendingAnyKeysAdapters(genContext);
+
+        // the `any` to interface casts made before a later body gave a class a vtable for the interface
+        refreshAnyToInterfaceCasts(genContext);
 
         // the member tables the class vtables name (MLIRGenMemberTable.cpp)
         makeMemberTables(genContext);
@@ -2906,12 +2918,15 @@ namespace mlirgen
 
         if (builtinValueUsed)
         {
-            outputDiagnostics(postponedMessages, 1);
+            outputDiagnosticsOnFailure();
             return mlir::failure();
         }
 
         // the scope-exit releases of the module's top-level code (each function's own were settled at its end)
         releaseCapturedSlotsAsCells(theModule);
+
+        // the slots of virtual calls made before their class had a vtable
+        assignPendingVirtualIndexes();
 
         // Verify the module after we have finished constructing it, this will check
         // the structural properties of the IR and invoke any specific verifiers we
@@ -2923,7 +2938,7 @@ namespace mlirgen
             theModule.emitError("module verification error");
 
             // to show all errors now
-            outputDiagnostics(postponedMessages, 1);
+            outputDiagnosticsOnFailure();
             return mlir::failure();
         }
 

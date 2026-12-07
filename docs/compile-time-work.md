@@ -227,3 +227,39 @@ referenced file is parsed once for both passes (`parsedReferences`) and not at a
 The edited program's object and every cached object are the same as before (jobs 1 and 16). Still
 parsed whole on every recompile, outside the program's compile: each file once, in parallel, to order
 the compiles (`scanImports` in jitcache.cpp).
+
+## 7. Cheap dry runs, phase 2 A: void without a dry run (2026-12)
+
+`discoveryTeachesNothing` also takes a function, constructor, method or setter with no declared return type
+whose body has no `return <value>`: void, with no return-type dry run and no discovery-pass body. Members of
+`@value` classes now qualify too (they were left out by the class-type test; golden_line's interop classes
+are all `@value`, 300 of `App`'s members alone). `TSLANG_CHECK_DRY_RUN_SKIP=1` has each skipped dry run after
+all and errors if it finds a result, a capture or a field: the whole suite run that way found none.
+`TSLANG_MLIRGEN_STATS=2` names each dry run and what it found.
+
+With more bodies left to the real pass alone, several things the discovery pass had been doing for it came
+to light. Each was already reachable in phase 1 by declaring `: void` on the function, and is fixed for both:
+
+- a failed generation reported no warnings (they were printed from the discovery pass): `f(1)` of
+  `f<T extends string>` lost its "does not satisfy the constraint" (`outputDiagnosticsOnFailure`);
+- a generic class's shared static field first made inside a dry run lost its name with the dry run's scope
+  of `fullNameGlobalsMap`, and was generated twice (`sharedGenericStaticDeclarations`);
+- an `any` to interface cast asked only the classes that had a vtable for the interface when it was made; one
+  given the interface by a later body is now found at the end of the module, and the cast made again
+  (`refreshAnyToInterfaceCasts`);
+- an instance of a generic that calls itself (`fib(n - 1)` in `fib<si32>`) found `s32 | undefined` when no
+  dry run around it had it discovered again: the dry run is run again with the type found
+  (`unresolvedReruns`);
+- a class first made by the real pass called its own virtual members with slot -1 (its methods are made before
+  its vtable): set once the module is generated (`assignPendingVirtualIndexes`);
+- an instance of an exported generic class was exported by the module that made it
+  (`@dllimport class M.Box<number>` in its declarations).
+
+Objects against the phase-1 build: 2,209 of 2,235 identical (gc and own); the rest differ in the order of
+ops and global constructors, in the generator field `i@8019` now `i` (a generator's local was renamed for a
+local of the function that made its class first, see the -mm=own fix in the same PR), and in the
+`any` to interface case above. golden_line: one of 59 objects differs, by constructor priorities alone.
+
+| golden_line JIT, one file edited, 16 jobs | phase 1 | phase 2 A |
+| --- | --- | --- |
+| MLIR generation | 1.03-1.10 s | 0.95-0.96 s |

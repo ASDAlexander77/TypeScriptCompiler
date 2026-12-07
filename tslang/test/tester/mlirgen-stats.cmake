@@ -61,4 +61,19 @@ if(failed)
     message(FATAL_ERROR "mlirgen-stats out of bounds:\n${failed}")
 endif()
 
+# The check mode of the dry runs skipped (TSLANG_CHECK_DRY_RUN_SKIP=1) has each such dry run after all and compares:
+# a function taken as void with no dry run must be one the dry run finds void too, capturing nothing
+set(ENV{TSLANG_CHECK_DRY_RUN_SKIP} "1")
+execute_process(COMMAND "${TSLANG}" --emit=jit --jit-cache=false --no-default-lib "${SOURCE_DIR}/dry_runs_stats.ts"
+    WORKING_DIRECTORY "${SOURCE_DIR}"
+    OUTPUT_VARIABLE out
+    ERROR_VARIABLE err
+    RESULT_VARIABLE status)
+unset(ENV{TSLANG_CHECK_DRY_RUN_SKIP})
+set(checked "${out}${err}")
+if(NOT status EQUAL 0 OR NOT checked MATCHES "done[.]" OR checked MATCHES "error:"
+   OR NOT checked MATCHES "dryRunSkipsChecked=([0-9]+)" OR CMAKE_MATCH_1 EQUAL 0)
+    message(FATAL_ERROR "dry_runs_stats.ts with TSLANG_CHECK_DRY_RUN_SKIP=1: exit ${status}\n${checked}")
+endif()
+
 message(STATUS "mlirgen-stats: ${returnTypeDryRuns} ${discoveryBodies} ${loopWriteWalks} ${locComputed} ${locCacheHits}")

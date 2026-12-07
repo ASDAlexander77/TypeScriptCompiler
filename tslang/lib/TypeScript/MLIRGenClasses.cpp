@@ -556,7 +556,10 @@ namespace mlirgen
         setProcessingState(newClassPtr, ProcessingStages::ProcessedBody, genContext);
 
         // support dynamic loading
-        if (getExportModifier(classDeclarationAST))
+        // (an instance of an exported generic class is the module's that makes it, not an export: see isExport above.
+        // Made by the real pass - the discovery pass that made it first is skipped for a body a dry run teaches
+        // nothing (cheap dry runs) - its declaration was exported, `@dllimport class M.Box<number>` by an importer)
+        if (getExportModifier(classDeclarationAST) && !(isGenericClass && genContext.typeParamsWithArgs.size() > 0))
         {
             addClassDeclarationToExport(newClassPtr);
         }
@@ -3626,6 +3629,14 @@ namespace mlirgen
                 existingType = declaration->getType();
             }
         }
+        else if (auto kept = sharedGenericStaticDeclarations.find(fullClassStaticFieldName);
+                 sharedGenericStatic && existingGlobal && kept != sharedGenericStaticDeclarations.end())
+        {
+            // made in this module by an instantiation inside a dry run, whose scope of fullNameGlobalsMap is gone:
+            // the global is here, so is its name again (generated twice, "redefinition of symbol named 'Box.label'")
+            fullNameGlobalsMap.insert(kept->getKey(), kept->getValue());
+            existingType = kept->getValue()->getType();
+        }
 
         if (existingType)
         {
@@ -3697,12 +3708,21 @@ namespace mlirgen
             return mlir::failure();
         }
 
+        // (kept past the scope of fullNameGlobalsMap it is in, which a dry run's may be: above)
+        if (sharedGenericStatic)
+        {
+            if (auto declaration = fullNameGlobalsMap.lookup(fullClassStaticFieldName))
+            {
+                sharedGenericStaticDeclarations[fullClassStaticFieldName] = declaration;
+            }
+        }
+
         auto &staticFieldInfos = newClassPtr->staticFields;
         pushStaticField(staticFieldInfos, fieldId, staticFieldType, fullClassStaticFieldName, -1, accessLevel);
 
         // add accessor methods
         if (isAccessor)
-        {            
+        {
             auto res = mlirGenClassDataFieldAccessor(location, newClassPtr, propertyDeclaration, name, staticFieldType, genContext);
             EXIT_IF_FAILED(res)
         }  

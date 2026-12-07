@@ -47,6 +47,32 @@ function withArrow(k: number): number {
     return add(1);
 }
 
+// no declared return type and no `return <value>`: void, which needs no dry run to know (cheap dry runs phase 2 A) -
+// a function, a constructor, a method, a setter, and a method with a bare `return;`
+function logTwice(s: string) {
+    print(s);
+    print(s);
+}
+
+class Counter {
+    n: number = 0;
+    constructor(start: number) {
+        this.n = start;
+    }
+    bump() {
+        this.n++;
+    }
+    set value(v: number) {
+        this.n = v;
+    }
+    reset(to: number) {
+        if (to < 0) {
+            return;
+        }
+        this.n = to;
+    }
+}
+
 // (compiled with --no-default-lib, so the counts are this file's alone: no `Generator<T>` to declare it with)
 function* gen() {
     yield 1;
@@ -65,6 +91,14 @@ function main() {
     const b = new Box();
     print(b.twice(), b.plus(1));
     print(inferred(2), withArrow(4));
+    logTwice("twice");
+    const counter = new Counter(5);
+    counter.bump();
+    counter.reset(-1);
+    print(counter.n);
+    counter.value = 1;
+    counter.reset(7);
+    print(counter.n);
     let total: number = 0;
     for (const v of gen()) {
         total += v;
