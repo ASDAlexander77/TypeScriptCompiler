@@ -26,6 +26,15 @@ em++ game.o -fwasm-exceptions -o game.js
 node game.js
 ```
 
+tslang can also link a standalone WASI program itself, with Emscripten's sysroot (dlmalloc, the
+standalone-wasm C library, the builtins, and the wasm-exceptions libc++abi/libunwind):
+
+```bat
+tslang --emit=exe -mm=none -mtriple=wasm32-pc-emscripten --emsdk-sysroot-path=<emsdk>/upstream/emscripten/cache/sysroot -o game.wasm game.ts
+```
+
+It imports only `wasi_snapshot_preview1`, so any WASI runtime runs it (node's `wasi` module, wasmtime).
+
 ## Minimal loader without the default library (older recipe)
 
 Build

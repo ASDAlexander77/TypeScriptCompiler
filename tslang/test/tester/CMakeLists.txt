@@ -332,6 +332,14 @@ add_test(NAME test-compile-emscripten-catch
 set_tests_properties(test-compile-emscripten-catch
                      PROPERTIES PASS_REGULAR_EXPRESSION "catch[ \t]+__cpp_exception.*call[ \t]+_Unwind_CallPersonality.*call[ \t]+__cxa_begin_catch"
                                 FAIL_REGULAR_EXPRESSION "error:|Stack dump|Assertion failed")
+# GitHub #1144 item 3b: for wasm32-pc-emscripten, puts and time are declared with their C results (they returned
+# nothing, and wasm-ld made each call a trap)
+add_test(NAME test-compile-emscripten-c-signatures
+         COMMAND $<TARGET_FILE:tslang> --emit=asm --no-default-lib -mm=none --entry-point -mtriple=wasm32-pc-emscripten
+                 "${PROJECT_SOURCE_DIR}/test/tester/tests/00emscripten_c_signatures.ts" -o -)
+set_tests_properties(test-compile-emscripten-c-signatures
+                     PROPERTIES PASS_REGULAR_EXPRESSION "functype[ \t]+time[ \t]+\\(i32\\)[ \t]+->[ \t]+\\(i64\\).*functype[ \t]+puts[ \t]+\\(i32\\)[ \t]+->[ \t]+\\(i32\\)|functype[ \t]+puts[ \t]+\\(i32\\)[ \t]+->[ \t]+\\(i32\\).*functype[ \t]+time[ \t]+\\(i32\\)[ \t]+->[ \t]+\\(i64\\)"
+                                FAIL_REGULAR_EXPRESSION "error:|Stack dump|Assertion failed|functype[ \t]+(puts|time)[ \t]+\\(i32\\)[ \t]+->[ \t]+\\(\\)")
 tslang_add_test(NAME test-compile-01-funcs-vararg COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/01funcs_vararg.ts")
 # printf is avaliable in JIT only, C has snprintf
 #tslang_add_test(NAME test-compile-02-funcs-vararg COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/02funcs_vararg.ts")

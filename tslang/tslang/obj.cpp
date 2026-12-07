@@ -431,6 +431,67 @@ static void replaceWasmBulkMemory(llvm::Module &module)
     }
 }
 
+// Emscripten (GitHub #1144): C library functions declared without their C result - `puts`, which print calls and
+// MLIR's assert lowering declares returning nothing, and the default library's `time` - get it. wasm-ld makes a
+// call whose signature is not the definition's a trap: the Math static constructor's time() stopped every program
+// before main. Not the other wasm targets: their C library is the host's (host.mjs), whose JavaScript returns
+// undefined, which an i64 result would refuse.
+static void fixEmscriptenCLibrarySignatures(llvm::Module &module)
+{
+    auto &context = module.getContext();
+    auto *ptrTy = llvm::PointerType::get(context, 0);
+    std::pair<llvm::StringRef, llvm::FunctionType *> fixes[] = {
+        {"puts", llvm::FunctionType::get(llvm::Type::getInt32Ty(context), {ptrTy}, false)},
+        {"time", llvm::FunctionType::get(llvm::Type::getInt64Ty(context), {ptrTy}, false)},
+    };
+
+    for (auto &[name, cType] : fixes)
+    {
+        auto *declared = module.getFunction(name);
+        if (!declared || !declared->isDeclaration() || declared->getFunctionType() == cType ||
+            !declared->getReturnType()->isVoidTy() || declared->arg_size() != cType->getNumParams())
+        {
+            continue;
+        }
+
+        declared->setName(name + ".void");
+        auto *fixed = llvm::Function::Create(cType, declared->getLinkage(), name, module);
+        fixed->copyAttributesFrom(declared);
+        fixed->setAttributes(llvm::AttributeList());
+        for (auto *user : llvm::make_early_inc_range(declared->users()))
+        {
+            auto *call = llvm::dyn_cast<llvm::CallBase>(user);
+            if (!call || call->getCalledOperand() != declared)
+            {
+                // taken as a value: what it points to is the C function, of whichever type it is called as
+                user->replaceUsesOfWith(declared, fixed);
+                continue;
+            }
+
+            llvm::IRBuilder<> builder(call);
+            llvm::SmallVector<llvm::Value *> args(call->args());
+            llvm::CallBase *replacement = nullptr;
+            if (auto *invoke = llvm::dyn_cast<llvm::InvokeInst>(call))
+            {
+                replacement = builder.CreateInvoke(fixed, invoke->getNormalDest(), invoke->getUnwindDest(), args);
+            }
+            else
+            {
+                replacement = builder.CreateCall(fixed, args);
+            }
+
+            replacement->setDebugLoc(call->getDebugLoc());
+            // nothing reads a void call's result
+            call->eraseFromParent();
+        }
+
+        if (declared->use_empty())
+        {
+            declared->eraseFromParent();
+        }
+    }
+}
+
 mlir::TimingScope &compileTiming();
 
 // A value copied whole (an object literal nesting others by value: `{ a: x12, b: x12, c: x12 }` is 3^13 fields)
@@ -562,6 +623,10 @@ int dumpObjOrAssembly(int argc, char **argv, enum Action emitAction, std::string
     if (auto triple = llvm::Triple(llvmModule->getTargetTriple()); triple.isWasm() && !triple.isOSEmscripten())
     {
         replaceWasmBulkMemory(*llvmModule);
+    }
+    else if (triple.isOSEmscripten())
+    {
+        fixEmscriptenCLibrarySignatures(*llvmModule);
     }
 
     //
