@@ -387,3 +387,33 @@ the module defines (instances made for classes it does not reach) were more than
 The difference is the pass's heuristic, not the program's behaviour.
 
 Left too: the referenced `.d.ts` files of a cached module (0.07 s), generated as source.
+
+## 10. The phase-2 gate measured again (2026-12-07)
+
+After sections 6-9, measured as the gate was (section 6), with `TSLANG_MLIRGEN_STATS=1`:
+
+| | MLIR generation | dry runs | parsing | the rest (declaring included) |
+| --- | --- | --- | --- | --- |
+| golden_line JIT, golden_line.ts edited, 16 jobs (three runs) | 0.50-0.52 s | 0.04 s (8%) | 0.13 s (25%) | 0.33 s (65%), declaring 0.14 s |
+| golden_line_sound.ts alone, one thread | 0.90 s | 0.32-0.36 s (36%) | 0.36 s (40%) | 0.21 s (23%) |
+| golden_line JIT cold, 59 compiles summed | 26.6 s | 7.35 s (28%) | 12.2 s (46%) | 7.0 s (26%) |
+
+On an edit the dry runs are below the quarter the design set: the type-only path of phase 2 would not pay
+there. Where whole modules compile (cold, or a module alone) they are 28-36%, and parsing is larger still.
+
+What golden_line_sound.ts's 551 dry runs are (`TSLANG_MLIRGEN_STATS=2`):
+
+- 166 of arrow functions (`.f_buildCab..afL820C33...`), 141 of them finding `number[]`: arrows passed to the
+  mesh builders, `(a: number, b: number): number[] => [b0 + ux * a, ...]`. Their return type is declared; the
+  dry run is for what they capture (`b0`, `ux`), which discoveryTeachesNothing never skips for an arrow. A type
+  pass would not remove these: a scan of the names an arrow reads that are not its own would.
+- 127 of the same two instances, `.math_max2<any>` (64) and `.math_min2<any>` (63), the helpers of
+  `Math.max`/`Math.min`. Their return type is declared, but a generic instance always has its dry run, and in a
+  discovery pass (dummyRun) a call without type arguments makes the instance again on every call: the shortcut
+  that finds the instance made already (MLIRGenGenerics.cpp, instantiateSpecializedFunction) takes only calls
+  with all their type arguments given, and the helpers are called with none (ensureSourceHelper).
+- 85 of the default library's `__Array.*` and 191 others (Map<s32,s32>'s methods, `Array.of`, the program's
+  functions with inferred return types).
+
+So of what is left, the larger parts are not about types: the captures of arrows whose type is declared, and
+instances made again in discovery passes. Parsing is the largest share where whole modules compile.
