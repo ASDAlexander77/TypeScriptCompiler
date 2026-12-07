@@ -3407,13 +3407,6 @@ class MLIRGenImpl
         return mlir::success();
     }    
    
-    mlir::LogicalResult createLocalVariable(mlir::Location location, struct VariableDeclarationInfo &variableDeclarationInfo, const GenContext &genContext)
-    {
-        if (mlir::failed(variableDeclarationInfo.getVariableTypeAndInit(location, genContext)))
-        {
-            return mlir::failure();
-        }
-
     // the function a block is in (null at module level)
     static mlir::Operation *enclosingFunction(mlir::Block *block)
     {
@@ -3430,6 +3423,13 @@ class MLIRGenImpl
     {
         return value ? enclosingFunction(value.getParentBlock()) : nullptr;
     }
+
+    mlir::LogicalResult createLocalVariable(mlir::Location location, struct VariableDeclarationInfo &variableDeclarationInfo, const GenContext &genContext)
+    {
+        if (mlir::failed(variableDeclarationInfo.getVariableTypeAndInit(location, genContext)))
+        {
+            return mlir::failure();
+        }
 
         // a `never` (getVariableTypeAndInit) has no value to keep: the name is its initializer, as a `const`'s is
         if (isa<mlir_ts::NeverType>(variableDeclarationInfo.type))
@@ -3481,6 +3481,11 @@ class MLIRGenImpl
                 // a generator's local is a field of the generator object, by name: one of a nested block hiding one
                 // around it (`let x = 1; { let x = 2; yield x; } yield x`) gets a field of its own - it shared the
                 // outer one's, and the outer `x` read 2 after the block
+                // Only a local of this function counts: the symbol table also holds the locals of a function that made
+                // this generator's class first (a generic class instantiated in a body). The pass that lays out the
+                // state object can see such a local and the one that generates the body cannot - the field had two
+                // names, and under -mm=own the state released the string it only borrowed (a `value` local beside the
+                // first `new Set<string>`, DefaultLib collection_literal_arguments.ts)
                 std::string fieldName = variableDeclarationInfo.variableName.str();
                 if (symbolTable.count(variableDeclarationInfo.variableName)
                     && enclosingFunction(symbolTable.lookup(variableDeclarationInfo.variableName).first)
@@ -3490,11 +3495,6 @@ class MLIRGenImpl
                     fieldName += "@" + std::to_string(std::get<0>(lh.getSpan(location)));
                 }
 
-                // Only a local of this function counts: the symbol table also holds the locals of a function that made
-                // this generator's class first (a generic class instantiated in a body). The pass that lays out the
-                // state object can see such a local and the one that generates the body cannot - the field had two
-                // names, and under -mm=own the state released the string it only borrowed (a `value` local beside the
-                // first `new Set<string>`, DefaultLib collection_literal_arguments.ts)
                 auto varValueInThisContext = registerVariableInThisContext(location, fieldName, variableDeclarationInfo.type, genContext);
                 variableDeclarationInfo.setStorage(varValueInThisContext);
             }
