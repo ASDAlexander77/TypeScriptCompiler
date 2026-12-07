@@ -449,11 +449,36 @@ class MLIRGenImpl
                                  ArrayRef<std::string> canonicalPaths);
     std::optional<llvm::DenseSet<const void *>> reachedDeclarations;
     std::map<std::string, ts::SourceFile> parsedDeclarationTexts;
+    // and the files each of those modules references, loaded for it
+    std::map<std::string, std::vector<SourceFile>> predeclaredReferences;
     static const void *declarationKey(Node statement)
     {
         TextRange range = statement;
         return static_cast<const void *>(range.operator->());
     }
+    // the name its DEFAULT_EXPORT_MARKER line gives a module's declarations: none, no default export
+    static std::string defaultExportOf(StringRef declarations)
+    {
+        for (auto lines = declarations; !lines.empty();)
+        {
+            auto [line, rest] = lines.split('\n');
+            lines = rest;
+            line = line.trim();
+            if (line.consume_front(DEFAULT_EXPORT_MARKER))
+            {
+                return line.trim().str();
+            }
+
+            // the markers are the text's first lines
+            if (!line.starts_with("//"))
+            {
+                break;
+            }
+        }
+
+        return std::string();
+    }
+
     // the declaration text of a module the JIT cache declares, as it is generated
     static std::string declarationText(StringRef text)
     {
@@ -24767,9 +24792,11 @@ class MLIRGenImpl
         return module;
     }
 
-    // `filter`: of a module's declarations, only the statements the program reaches (reachedDeclarations)
+    // `cachedDeclarations`: a module's the JIT cache declares, counted (TSLANG_MLIRGEN_STATS); `filter`: of them, only
+    // the statements the program reaches (reachedDeclarations), in a text parsed to find them
     mlir::LogicalResult parsePartialStatements(ts::SourceFile module, const GenContext& genContext, bool useRootNamesapce,
-                                               bool declarations, bool helper, bool filter = false)
+                                               bool declarations, bool helper, bool cachedDeclarations = false,
+                                               bool filter = false)
     {
         if (helper)
         {
@@ -24817,7 +24844,7 @@ class MLIRGenImpl
                 statements = reached;
             }
 
-            if (filter)
+            if (cachedDeclarations)
             {
                 stats.declarationsRead += module->statements.size();
                 stats.declarationsKept += statements.size();

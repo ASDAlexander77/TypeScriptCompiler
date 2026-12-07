@@ -310,22 +310,37 @@ are generated from those parses with the functions and globals never reached lef
 (`reachedDeclarations`, `parsePartialStatements` with `filter`). Only those: no code of the program can call or read
 a function or global it does not name, while an object of a class it never names can still reach it, as a base or
 through `any`, so classes, interfaces, enums, type aliases, generics' texts and statements of no name of their own
-(`export default`) are all generated. Everything is generated when another way in could name what is left out: an
-import of the program declared otherwise (from source, or a dependency the cache does not declare), a re-export
-(`export ... from`), `import x = require()`, or `TSLANG_JIT_DECLS_ALL=1`.
+(`export default`) are all generated. The names followed start from every file generated as source with the program:
+the program, the files it references and those the declared modules reference (`loadImportReferences`). Everything
+is generated when another way in could name what is left out, in any of those files: an import declared otherwise
+(from source, or a dependency the cache does not declare), a re-export (`export ... from`), `import x = require()`,
+a name given as a string (`import { "f" as g }`), a namespace import used other than as `ns.name` (an error today),
+or `TSLANG_JIT_DECLS_ALL=1`. Only a text parsed to find them is filtered: one met later is generated whole.
+
+Found on the way, and fixed: `import x from` of a module the cache declares, x not the default's own name, was
+"can't resolve name: x" (the declarations declare `export default function f` as `function f`, and nothing said it
+was the default). A module's declarations now start with `// @default f` (`DEFAULT_EXPORT_MARKER`), read with them
+as loading its source reads `export default` (`defaultExportByFile`), and followed as a name the program reaches.
 
 `TSLANG_MLIRGEN_STATS=1` prints `declarationsKept=kept/read`; `jit-cache-reached.cmake` checks a named, a default
-and a namespace import and that a re-export keeps all.
+(under another name), a namespace and a `__` import, a global on the heap, a file the program references naming what
+it does not, and that a re-export keeps all.
 
 Checked: six golden_line modules edited in turn, each recompile with `TSLANG_JIT_DECLS_ALL=1` and without: all 12
 recompiled objects and `.decls` identical. A cold run declares nothing from the cache (each module compiles its
-imports from source), and its 59 objects are identical too.
+imports from source), and its 59 objects are identical too. The test's program, edited under none, gc, rc and own:
+the same object with and without (8 of 12 declarations).
 
-| golden_line JIT, one file edited, 16 jobs | all declarations | reached |
+| golden_line JIT, one file edited, 16 jobs, 6 runs of each alternated | all declarations | reached |
 | --- | --- | --- |
 | declarations generated | 1,048 | 416 |
-| declaring the cached modules | 0.36-0.37 s | 0.23-0.24 s |
-| MLIR generation | 0.67-0.69 s | 0.59-0.61 s |
+| MLIR generation, mean (min-max) | 0.686 s (0.673-0.706) | 0.653 s (0.624-0.731) |
+| the program's compile, mean | 1.71 s | 1.65 s |
+
+Less than the statements' times promised. Finding them costs 0.15 s of its own: loading the files the modules
+reference (0.09 s, which declaring them did anyway and now takes from there), parsing the texts (0.05 s, the same)
+and the walk of the program's and those files' names (0.016 s). What is left of declaring is the reached classes and
+the referenced `.d.ts` files, which this does not touch.
 
 Left: the classes the program does not reach (0.05 s; they need every class whose heritage names a kept one kept
 too, and a check that nothing else lists classes: the `any` to interface cast, `ts.class_bases`), and the referenced

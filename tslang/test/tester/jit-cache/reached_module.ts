@@ -14,6 +14,9 @@ export function unused2() {
 
 export let usedCount = 3;
 export let unusedCount = 4;
+// of a type on the heap: a global of a memory model's own
+export let usedNames = ["a", "b"];
+export let unusedNames = ["c"];
 
 export interface Shape {
     area(): number;
@@ -26,6 +29,11 @@ export function makeSquare(side: number): Shape {
 
 export function viaNamespace() {
     return 7;
+}
+
+// `__` is escaped by the parser (`___dunder`): its name read as the program's are
+export function __dunder() {
+    return 5;
 }
 
 export default function defaultFn() {
