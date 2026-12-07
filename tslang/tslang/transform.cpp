@@ -1030,9 +1030,13 @@ struct SpeculativeDirectCallPass : llvm::PassInfoMixin<SpeculativeDirectCallPass
         for (auto &func : m)
         {
             // not the runtime's own routines (a type's release, its descriptor's callbacks), whose
-            // addresses are taken too and whose types can be a callback's
+            // addresses are taken too and whose types can be a callback's; nor the `any` run time's
+            // helpers (`.any_call_*` adapters, `.any_keys_*` tables), reached only through a value of
+            // type any: an adapter `(box, args) => any` has the type of every method with one
+            // parameter, and a test against it before such a call (with its body inlined) never passes
             auto name = func.getName();
-            if (name.starts_with("tsrel") || name.starts_with("tsret") || name.starts_with("__ts") || name.starts_with("ts_"))
+            if (name.starts_with("tsrel") || name.starts_with("tsret") || name.starts_with("__ts") || name.starts_with("ts_")
+                || name.starts_with(".any_"))
             {
                 continue;
             }

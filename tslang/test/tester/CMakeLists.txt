@@ -904,6 +904,7 @@ tslang_add_test(NAME test-compile-00-number-conversion-forms COMMAND test-runner
 tslang_add_test(NAME test-compile-00-any-unbox-interface-class COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00any_unbox_interface_class.ts")
 tslang_add_test(NAME test-compile-00-any-to-interface COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00any_to_interface.ts")
 tslang_add_test(NAME test-compile-own-00-any-to-interface COMMAND test-runner -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00any_to_interface.ts")
+tslang_add_test(NAME test-compile-00-any-to-inherited-interface COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00any_to_inherited_interface.ts")
 tslang_add_test(NAME test-compile-00-interface-instanceof COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00interface_instanceof.ts")
 tslang_add_test(NAME test-compile-01-any COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/01any.ts")
 tslang_add_test(NAME test-compile-00-any-types COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00any_types.ts")
@@ -1961,6 +1962,7 @@ tslang_add_test(NAME test-jit-00-number-conversion-forms COMMAND test-runner -ji
 tslang_add_test(NAME test-jit-00-any-unbox-interface-class COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00any_unbox_interface_class.ts")
 tslang_add_test(NAME test-jit-00-any-to-interface COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00any_to_interface.ts")
 tslang_add_test(NAME test-jit-own-00-any-to-interface COMMAND test-runner -jit -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00any_to_interface.ts")
+tslang_add_test(NAME test-jit-00-any-to-inherited-interface COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00any_to_inherited_interface.ts")
 tslang_add_test(NAME test-jit-00-interface-instanceof COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00interface_instanceof.ts")
 tslang_add_test(NAME test-jit-01-any COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/01any.ts")
 tslang_add_test(NAME test-jit-00-any-types COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00any_types.ts")
@@ -3372,11 +3374,11 @@ if (WIN32)
              COMMAND ${CMAKE_COMMAND}
                      "-DTSLANG=$<TARGET_FILE:tslang>"
                      "-DSOURCE_DIR=${PROJECT_SOURCE_DIR}/test/tester/tests"
-                     "-DEXPECT_RETURN_DRY_RUNS_MAX=32"
-                     "-DEXPECT_DISCOVERY_BODIES_MAX=19"
+                     "-DEXPECT_RETURN_DRY_RUNS_MAX=12"
+                     "-DEXPECT_DISCOVERY_BODIES_MAX=10"
                      "-DEXPECT_LOOP_WRITE_WALKS_MAX=22"
-                     "-DEXPECT_LOC_COMPUTED_MAX=245"
-                     "-DEXPECT_LOC_CACHE_HITS_MIN=2070"
+                     "-DEXPECT_LOC_COMPUTED_MAX=280"
+                     "-DEXPECT_LOC_CACHE_HITS_MIN=1500"
                      -P "${CMAKE_CURRENT_SOURCE_DIR}/mlirgen-stats.cmake")
     # ...and the errors in such bodies are reported as they were: the same one, at the same place
     add_test(NAME test-dry-runs-error-order
@@ -3782,6 +3784,7 @@ set(TSLANG_CORPUS
     00any_generic_equals.ts
     00any_types.ts
     00any_to_interface.ts
+    00any_to_inherited_interface.ts
     00any.ts
     00any_equality_undefined.ts
     00array_assignment5.ts
@@ -7612,6 +7615,13 @@ add_test(NAME test-fresh-objects-folded
                  "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/fresh-objects-folded.cmake")
 
+# A call through a method tries the methods of its type and no `any` adapter (speculative-any-adapter.cmake).
+add_test(NAME test-speculative-any-adapter
+         COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang>
+                 "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/tests/00speculative_any_adapter.ts"
+                 "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/speculative-any-adapter.cmake")
+
 # A generator body's temporaries are released before the yield that ends the call, where no resume
 # point comes between, and the file runs under own as well.
 add_test(NAME test-rc-generator-temporaries
@@ -8728,6 +8738,13 @@ add_test(NAME test-jit-cache-predeclare
                  "-DSOURCE_DIR=${jit_cache_dir}"
                  "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/jit-cache-predeclare"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/jit-cache-predeclare.cmake")
+# A recompiled program declares what it reaches of the modules the cache declares (jit-cache-reached.cmake).
+add_test(NAME test-jit-cache-reached
+         COMMAND ${CMAKE_COMMAND}
+                 "-DTSLANG=$<TARGET_FILE:tslang>"
+                 "-DSOURCE_DIR=${jit_cache_dir}"
+                 "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/jit-cache-reached"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/jit-cache-reached.cmake")
 # Two modules compiled in one run, both naming built-in types (i32, f32): the second one used to
 # get the types made in the first one's MLIRContext, destroyed by then, and crash the compiler.
 add_test(NAME test-jit-cache-embedded-types

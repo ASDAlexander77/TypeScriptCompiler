@@ -47,6 +47,16 @@ function withArrow(k: number): number {
     return add(1);
 }
 
+// an arrow whose return type is declared: what it captures (a parameter, a local, not its own `x`) is found by a scan
+// of its names, with no dry run (cheap dry runs phase 3)
+function withDeclaredArrow(k: number): number {
+    const offset = k + 1;
+    const x = 100;
+    const scale = (x: number): number[] => [x * k, x + offset];
+    const pair = scale(2);
+    return pair[0] + pair[1];
+}
+
 // no declared return type and no `return <value>`: void, which needs no dry run to know (cheap dry runs phase 2 A) -
 // a function, a constructor, a method, a setter, and a method with a bare `return;`
 function logTwice(s: string) {
@@ -91,6 +101,7 @@ function main() {
     const b = new Box();
     print(b.twice(), b.plus(1));
     print(inferred(2), withArrow(4));
+    print("scanned", withDeclaredArrow(3));
     logTwice("twice");
     const counter = new Counter(5);
     counter.bump();

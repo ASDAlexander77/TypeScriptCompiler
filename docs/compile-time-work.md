@@ -296,3 +296,150 @@ time, the dry run of a body that is not there being cheap, but it is one less th
 | --- | --- | --- |
 | MLIR generation | 0.95-0.99 s | 0.65 s |
 | return-type dry runs | 784 | 251 |
+
+## 9. Cached declarations: only what the program reaches (2026-12)
+
+After phase 2 B, declaring the cached modules was the largest part of an edit's MLIR generation: 0.37 s of 0.69.
+Timed by statement (a temporary print, not kept), 0.30 s of it was the modules' declaration text and 0.07 s the
+`.d.ts` files `donut.ts` references (1,162 functions of the interop library). Of the text, the declarations the
+program cannot reach by name took about 0.15 s: 432 of 523 globals (`let`), 201 functions, 46 classes.
+
+`findReachedDeclarations` (called by `predeclareCachedImports`) parses the declaration texts once, follows the
+names from the program's identifiers (and its referenced files') through the statements they name, and the texts
+are generated from those parses with the functions and globals never reached left out
+(`reachedDeclarations`, `parsePartialStatements` with `filter`). Only those: no code of the program can call or read
+a function or global it does not name, while an object of a class it never names can still reach it, as a base or
+through `any`, so classes, interfaces, enums, type aliases, generics' texts and statements of no name of their own
+(`export default`) are all generated. The names followed start from every file generated as source with the program:
+the program, the files it references and those the declared modules reference (`loadImportReferences`). Everything
+is generated when another way in could name what is left out, in any of those files: an import declared otherwise
+(from source, or a dependency the cache does not declare), a re-export (`export ... from`), `import x = require()`,
+a name given as a string (`import { "f" as g }`), a namespace import used other than as `ns.name` (an error today),
+or `TSLANG_JIT_DECLS_ALL=1`. Only a text parsed to find them is filtered: one met later is generated whole.
+
+Found on the way, and fixed: `import x from` of a module the cache declares, x not the default's own name, was
+"can't resolve name: x" (the declarations declare `export default function f` as `function f`, and nothing said it
+was the default). A module's declarations now start with `// @default f` (`DEFAULT_EXPORT_MARKER`), read with them
+as loading its source reads `export default` (`defaultExportByFile`), and followed as a name the program reaches.
+
+`TSLANG_MLIRGEN_STATS=1` prints `declarationsKept=kept/read`; `jit-cache-reached.cmake` checks a named, a default
+(under another name), a namespace and a `__` import, a global on the heap, a file the program references naming what
+it does not, and that a re-export keeps all.
+
+Checked: six golden_line modules edited in turn, each recompile with `TSLANG_JIT_DECLS_ALL=1` and without: all 12
+recompiled objects and `.decls` identical. A cold run declares nothing from the cache (each module compiles its
+imports from source), and its 59 objects are identical too. The test's program, edited under none, gc, rc and own:
+the same object with and without (8 of 12 declarations).
+
+| golden_line JIT, one file edited, 16 jobs, 6 runs of each alternated | all declarations | reached |
+| --- | --- | --- |
+| declarations generated | 1,048 | 416 |
+| MLIR generation, mean (min-max) | 0.686 s (0.673-0.706) | 0.653 s (0.624-0.731) |
+| the program's compile, mean | 1.71 s | 1.65 s |
+
+Less than the statements' times promised. Finding them costs 0.15 s of its own: loading the files the modules
+reference (0.09 s, which declaring them did anyway and now takes from there), parsing the texts (0.05 s, the same)
+and the walk of the program's and those files' names (0.016 s). What is left of declaring is the reached classes and
+the referenced `.d.ts` files, which this does not touch.
+
+**Classes (2026-12-07): first left out of the filter, then filtered.** Leaving out the classes the program does not name, but keeping every
+class whose `extends`/`implements` names something reached (without that, a class the program gets as an interface
+and casts from `any` fails at run time: "the class object has no vtable for interface", `jit-cache-reached.cmake`
+leg 5), kept 370 of 1,048 on the golden_line edit. But the program's objects were not the same: besides the
+`<Class>..size` comdat global each importer defines for every class it declares (nothing referenced the program's
+copy), golden_line_sound.ts's `SoundEngine.survey` lost a dynamic path (an `.any_call` on a bound `Error` method, a
+`strcmp` of a key and a thrown `TypeError`) that the full declarations and its compile from source both have:
+420 instructions against 350.
+
+Found (the same day): `BAKE_Baker`, a class of golden_line_bake.ts the program never names, has a field
+`cache: Map<s32, s32>`. Declaring it instantiates `Map<s32,s32>`, whose methods throw an `Error`; that brings the
+`any` run time's helpers for `Error`, `TypeError` and `RangeError` (`.unbox<Error>`, `.any_keys_…<Error>`, ...), and
+`.any_keys<Error>` gives `Error.toString` to `any`: its adapter `.any_call_0_0<bound_func<Error, string>>` has its
+address taken. `SpeculativeDirectCallPass` (transform.cpp) tests a call through a pointer against every function of
+its type whose address is taken, and the adapter, `(box, args) => any`, has the LLVM type of every method with one
+parameter (`Terrain.tunnelSpan(seg)` through its vtable slot): before each such call in the four functions, a test
+"is it the adapter?" with the adapter's body inlined under it. The test never passes; all 19 functions found only in
+the full object are that chain. So nothing the program does depended on the classes, and:
+
+- `SpeculativeDirectCallPass` leaves out the `any` run time's helpers (`.any_*`), as it leaves out the runtime's own
+  routines: they are reached only through a value of type any. They also crowded out real targets: with three
+  adapters and two methods of the type, the methods were more than the pass tries (`speculative-any-adapter.cmake`).
+- Classes are filtered: a class is declared when its name, or a name its `extends`/`implements` has, is reached. An
+  interface or a class always declared does not reach its own name by being declared, so a class implementing an
+  interface nothing reached names is left out (`jit-cache-reached.cmake` leg 5: Unused and Mute). A class
+  reached names itself, so one extending it is kept; an interface name reached also reaches the interfaces
+  extending it (`extendedBy`). Found on the way, and fixed: a cast from `any` to `I` of a class implementing
+  `I2 extends I` failed, cached or not ("class 'Horn' does not implement interface 'Speaker'"): the cast asked only
+  the classes naming `I` itself (`collectAnyToInterfaceClasses`), now those implementing an interface that is or
+  extends it too (`00any_to_inherited_interface.ts`).
+
+| golden_line JIT, golden_line.ts edited, 16 jobs, 6 runs of each alternated | all declarations | reached |
+| --- | --- | --- |
+| declarations generated | 1,048 | 370 |
+| MLIR generation, mean (min-max) | 0.688 s (0.669-0.707) | 0.472 s (0.462-0.495) |
+| the program's compile, mean (min-max) | 1.70 s (1.65-1.76) | 1.17 s (1.15-1.19) |
+
+Objects, with and without `TSLANG_JIT_DECLS_ALL=1`: golden_line_sound.ts, golden_line_world.ts and
+golden_line_plume.ts recompiled to the same functions, each of the same size. golden_line.ts's four
+`GroundAndSkyPass` methods are larger without: a call through a pointer there is now tested against
+`GroundAndSkyPass.onRender`, which it was not with every declaration, most likely because the functions of its type
+the module defines (instances made for classes it does not reach) were more than `SpeculativeDirectCallPass` tries.
+The difference is the pass's heuristic, not the program's behaviour.
+
+Left too: the referenced `.d.ts` files of a cached module (0.07 s), generated as source.
+
+## 10. The phase-2 gate measured again (2026-12-07)
+
+After sections 6-9, measured as the gate was (section 6), with `TSLANG_MLIRGEN_STATS=1`:
+
+| | MLIR generation | dry runs | parsing | the rest (declaring included) |
+| --- | --- | --- | --- | --- |
+| golden_line JIT, golden_line.ts edited, 16 jobs (three runs) | 0.50-0.52 s | 0.04 s (8%) | 0.13 s (25%) | 0.33 s (65%), declaring 0.14 s |
+| golden_line_sound.ts alone, one thread | 0.90 s | 0.32-0.36 s (36%) | 0.36 s (40%) | 0.21 s (23%) |
+| golden_line JIT cold, 59 compiles summed | 26.6 s | 7.35 s (28%) | 12.2 s (46%) | 7.0 s (26%) |
+
+On an edit the dry runs are below the quarter the design set: the type-only path of phase 2 would not pay
+there. Where whole modules compile (cold, or a module alone) they are 28-36%, and parsing is larger still.
+
+What golden_line_sound.ts's 551 dry runs are (`TSLANG_MLIRGEN_STATS=2`):
+
+- 166 of arrow functions (`.f_buildCab..afL820C33...`), 141 of them finding `number[]`: arrows passed to the
+  mesh builders, `(a: number, b: number): number[] => [b0 + ux * a, ...]`. Their return type is declared; the
+  dry run is for what they capture (`b0`, `ux`), which discoveryTeachesNothing never skips for an arrow. A type
+  pass would not remove these: a scan of the names an arrow reads that are not its own would.
+- 127 of the same two instances, `.math_max2<any>` (64) and `.math_min2<any>` (63), the helpers of
+  `Math.max`/`Math.min`. Their return type is declared, but a generic instance always has its dry run, and in a
+  discovery pass (dummyRun) a call without type arguments makes the instance again on every call: the shortcut
+  that finds the instance made already (MLIRGenGenerics.cpp, instantiateSpecializedFunction) takes only calls
+  with all their type arguments given, and the helpers are called with none (ensureSourceHelper).
+- 85 of the default library's `__Array.*` and 191 others (Map<s32,s32>'s methods, `Array.of`, the program's
+  functions with inferred return types).
+
+So of what is left, the larger parts are not about types: the captures of arrows whose type is declared, and
+instances made again in discovery passes. Parsing is the largest share where whole modules compile.
+
+**Both fixed (2026-12-07, cheap dry runs phase 3).**
+
+- A discovery pass reuses an instance made already whose type arguments were inferred, not only given
+  (instantiateSpecializedFunction): its name is its type arguments, so it is the one the call would make. Not when
+  the call is given an arrow whose types come from the instance (`map(a, (i) => i + 1)`), which is made after it
+  (the first try took those too, and `00funcs_generic_arrow.ts` failed with "can't assign '() => void'").
+- An arrow whose return type is declared has its captures found by a scan of its names (scanArrowCaptures): each
+  name it reads that is not its own, resolved in the symbol table as its dry run resolves it
+  (resolveIdentifierAsVariable), with the first read's location. Not an arrow with a function, a class, `this`,
+  `super`, `arguments`, `typeof` in a type, JSX, `await` or `yield` in it, a local of its own that is also one
+  around it, nor one in a generic's instance, an object literal's context or a module's block code. With
+  `TSLANG_CHECK_DRY_RUN_SKIP=1` its dry run is had too and must find the same names and first reads: the whole
+  suite run so finds none different. `TSLANG_MLIRGEN_STATS` counts `capturesScanned`.
+
+| | before | after |
+| --- | --- | --- |
+| golden_line_sound.ts alone: return-type dry runs / dry-run time | 575 / 0.355 s | 269 / 0.275 s |
+| golden_line JIT cold, 59 compiles: return-type dry runs / dry-run time summed | 9,858 / 6.34 s | 7,653 / 5.95 s |
+| `dry_runs_stats.ts` (`test-mlirgen-stats`): return-type dry runs / discovery bodies | 36 / 22 | 12 / 10 |
+
+Objects: every test file under gc and own, plain and `--di` (4,482 compiled), identical to the build before but
+one: `40generics.ts` with `--di`, whose debug info had two `DISubprogram`s for each of two instances (one named
+with the namespace, made by a discovery pass making the instance again) and has one now. golden_line's 59 cold
+objects identical. A golden_line edit is not changed: its program has none of these arrows, and its dry runs were
+8% already.

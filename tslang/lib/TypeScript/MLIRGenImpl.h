@@ -309,12 +309,18 @@ class MLIRGenImpl
             llvm::errs() << " dryRunSkipsChecked=" << stats.dryRunSkipsChecked;
         }
 
+        if (stats.capturesScanned)
+        {
+            llvm::errs() << " capturesScanned=" << stats.capturesScanned;
+        }
+
         // the modules the JIT cache declares, by pass: discovery/real
         if (stats.declarationSeconds[0] > 0 || stats.declarationSeconds[1] > 0)
         {
             llvm::errs() << " declaredModules=" << stats.declaredModules[1] << "/" << stats.declaredModules[0]
                          << llvm::format(" declarationSeconds=%.3f/%.3f", stats.declarationSeconds[1],
-                                         stats.declarationSeconds[0]);
+                                         stats.declarationSeconds[0])
+                         << " declarationsKept=" << stats.declarationsKept << "/" << stats.declarationsRead;
         }
 
         if (stats.timeDryRuns)
@@ -339,10 +345,15 @@ class MLIRGenImpl
         uint64_t filesParsed = 0;
         // the dry runs skipped that TSLANG_CHECK_DRY_RUN_SKIP=1 had after all, to compare
         uint64_t dryRunSkipsChecked = 0;
+        // the arrows whose captures were found by a scan of their names, not a dry run (scanArrowCaptures)
+        uint64_t capturesScanned = 0;
         // the time in declaring modules the JIT cache compiled (mlirGenIncludeDeclarations): real pass, discovery
         double declarationSeconds[2] = {0, 0};
         // and the modules it declared: once for both passes, before discovery (predeclareCachedImports)
         uint64_t declaredModules[2] = {0, 0};
+        // of the statements of their declarations, those generated: what the program reaches (reachedDeclarations)
+        uint64_t declarationsKept = 0;
+        uint64_t declarationsRead = 0;
 
         // wall time in dry-run work (the discovery pass, return-type dry runs, evaluate, generic dry runs: mode 1)
         // against parsing a file (mode 2, loadSourceBuf) and the rest (mode 0), the time charged to whichever mode is
@@ -439,6 +450,48 @@ class MLIRGenImpl
     mlir::LogicalResult predeclareCachedImports(SourceFile module, const std::vector<SourceFile> &includeFiles);
     // the files and declaration symbols it emitted: a discovery module starts with them (DiscoveryModuleScope)
     llvm::StringSet<> predeclaredFiles;
+    // and of their declarations, the statements the program reaches (findReachedDeclarations), by node: none, all.
+    // Their texts are parsed once for it, by declaration symbol, and generated from there (mlirGenIncludeDeclarations).
+    void findReachedDeclarations(SourceFile module, const std::vector<SourceFile> &includeFiles,
+                                 ArrayRef<std::string> canonicalPaths);
+    std::optional<llvm::DenseSet<const void *>> reachedDeclarations;
+    std::map<std::string, ts::SourceFile> parsedDeclarationTexts;
+    // and the files each of those modules references, loaded for it
+    std::map<std::string, std::vector<SourceFile>> predeclaredReferences;
+    static const void *declarationKey(Node statement)
+    {
+        TextRange range = statement;
+        return static_cast<const void *>(range.operator->());
+    }
+    // the name its DEFAULT_EXPORT_MARKER line gives a module's declarations: none, no default export
+    static std::string defaultExportOf(StringRef declarations)
+    {
+        for (auto lines = declarations; !lines.empty();)
+        {
+            auto [line, rest] = lines.split('\n');
+            lines = rest;
+            line = line.trim();
+            if (line.consume_front(DEFAULT_EXPORT_MARKER))
+            {
+                return line.trim().str();
+            }
+
+            // the markers are the text's first lines
+            if (!line.starts_with("//"))
+            {
+                break;
+            }
+        }
+
+        return std::string();
+    }
+
+    // the declaration text of a module the JIT cache declares, as it is generated
+    static std::string declarationText(StringRef text)
+    {
+        // not a library's: declared in declaration mode, as its source would be
+        return MLIRHelper::replaceAll(text.str().c_str(), "@dllimport\n", "");
+    }
 
     mlir::LogicalResult mlirDiscoverAllDependencies(SourceFile module, std::vector<SourceFile> includeFiles = {});
 
@@ -5481,6 +5534,13 @@ class MLIRGenImpl
     // the top level or a member of a class declared there, so it captures nothing (cheap dry runs 1a)?
     bool discoveryTeachesNothing(FunctionLikeDeclarationBase functionLikeDeclarationBaseAST,
                                  const FunctionPrototypeDOM::TypePtr &funcProto, const GenContext &genContext);
+
+    // What an arrow whose return type is declared captures, found from the names it reads as its dry run would
+    // resolve them (cheap dry runs phase 3); false when the arrow holds what the scan does not follow
+    bool scanArrowCaptures(FunctionLikeDeclarationBase functionLikeDeclarationBaseAST,
+                           const FunctionPrototypeDOM::TypePtr &funcProto, const GenContext &genContext,
+                           llvm::StringMap<VariableDeclarationDOM::TypePtr> &outerVariables,
+                           llvm::StringMap<mlir::LocationAttr> &outerVariableUses);
 
     mlir::LogicalResult discoverFunctionReturnTypeAndCapturedVars(
         FunctionLikeDeclarationBase functionLikeDeclarationBaseAST, StringRef name, SmallVector<mlir::Type> &argTypes,
@@ -24705,6 +24765,12 @@ class MLIRGenImpl
     // is tried again once the others are in, as a module's own statements are.
     mlir::LogicalResult parsePartialStatements(string src, const GenContext& genContext, bool useRootNamesapce = true, bool file_d_ts = false, bool declarations = false, bool helper = false)
     {
+        return parsePartialStatements(parsePartialSource(src, file_d_ts), genContext, useRootNamesapce, declarations,
+                                      helper);
+    }
+
+    ts::SourceFile parsePartialSource(string src, bool file_d_ts)
+    {
         Parser parser;
         // .d.ts will mark all variables as external (be careful)
         auto module = parser.parseSourceFile(file_d_ts ? S("partial.d.ts") : S("partial.ts"), src, ScriptTarget::Latest);
@@ -24737,6 +24803,15 @@ class MLIRGenImpl
             ts::forEachChild(module.as<Node>(), visitNode, visitArray);
         }
 
+        return module;
+    }
+
+    // `cachedDeclarations`: a module's the JIT cache declares, counted (TSLANG_MLIRGEN_STATS); `filter`: of them, only
+    // the statements the program reaches (reachedDeclarations), in a text parsed to find them
+    mlir::LogicalResult parsePartialStatements(ts::SourceFile module, const GenContext& genContext, bool useRootNamesapce,
+                                               bool declarations, bool helper, bool cachedDeclarations = false,
+                                               bool filter = false)
+    {
         if (helper)
         {
             // `__x` is escaped by the parser as `___x`
@@ -24768,8 +24843,29 @@ class MLIRGenImpl
 
         if (declarations)
         {
+            auto statements = module->statements;
+            if (filter && reachedDeclarations)
+            {
+                NodeArray<Statement> reached;
+                for (auto statement : module->statements)
+                {
+                    if (reachedDeclarations->contains(declarationKey(statement)))
+                    {
+                        reached.push_back(statement);
+                    }
+                }
+
+                statements = reached;
+            }
+
+            if (cachedDeclarations)
+            {
+                stats.declarationsRead += module->statements.size();
+                stats.declarationsKept += statements.size();
+            }
+
             auto messagesBefore = genContext.postponedMessages ? genContext.postponedMessages->size() : 0;
-            if (mlir::failed(mlirGen(module->statements, genContext)))
+            if (mlir::failed(mlirGen(statements, genContext)))
             {
                 return mlir::failure();
             }

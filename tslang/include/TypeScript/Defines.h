@@ -334,6 +334,9 @@
 // the first line of a library's exported declarations (__decls_<module>) when its classes have member tables:
 // an importer of a library without it does not check the library's class layout when it loads
 #define MEMBERS_MARKER "// @members"
+// then, of a module with a default export, `// @default <name>`: the declaration it is (`export default function f`
+// is declared as `function f`), which `import x from` of the module names
+#define DEFAULT_EXPORT_MARKER "// @default "
 #define MEMBER_KIND_FIELD 0
 #define MEMBER_KIND_ACCESSOR 1
 #define MEMBER_KIND_METHOD 2
