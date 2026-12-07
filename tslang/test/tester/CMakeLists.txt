@@ -2743,6 +2743,12 @@ foreach(tuple_repeat_mm gc rc none own)
     tslang_add_test(NAME test-jit-00tuple_repeated_string-${tuple_repeat_mm} COMMAND test-runner -jit -mm=${tuple_repeat_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00tuple_repeated_string.ts")
     tslang_add_test(NAME test-compile-00tuple_repeated_string-${tuple_repeat_mm} COMMAND test-runner -mm=${tuple_repeat_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00tuple_repeated_string.ts")
 endforeach()
+# a const in an arrow or nested function of a value the function captures was taken for an outer variable of its own
+# name ("can't resolve name: j")
+foreach(const_captured_mm gc rc none own)
+    tslang_add_test(NAME test-jit-00const_of_captured_const-${const_captured_mm} COMMAND test-runner -jit -mm=${const_captured_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00const_of_captured_const.ts")
+    tslang_add_test(NAME test-compile-00const_of_captured_const-${const_captured_mm} COMMAND test-runner -mm=${const_captured_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00const_of_captured_const.ts")
+endforeach()
 # TSLANG 227: `c.next = (c = c.next, null)` - under -mm=rc and own the right side released the node whose field the
 # store then wrote into
 foreach(field_reassign_mm gc rc none own)

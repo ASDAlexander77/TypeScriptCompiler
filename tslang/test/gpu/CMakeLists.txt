@@ -1099,6 +1099,12 @@ if (gpu_any_backend)
         set_tests_properties(test-gpu-compile-matmul-closure PROPERTIES
                              PASS_REGULAR_EXPRESSION "[.]entry [^(]*gpu_matmul_float_nn_0[^(]*[(]"
                              FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}" TIMEOUT 300)
+        # a const of a GpuArray an arrow or nested function captures, launched on there
+        add_test(NAME test-gpu-compile-gpuarray-const-capture
+                 COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib --gpu-arch=sm_75 "${gpu_compile_dir}/gpuarray_const_capture.ts" -o -)
+        set_tests_properties(test-gpu-compile-gpuarray-const-capture PROPERTIES
+                             PASS_REGULAR_EXPRESSION "[.]entry [^(]*twice"
+                             FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}|warning:" TIMEOUT 300)
         add_test(NAME test-gpu-compile-matmul-kinds
                  COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib --gpu-arch=sm_75 "${gpu_compile_dir}/matmul_kinds.ts" -o -)
         set_tests_properties(test-gpu-compile-matmul-kinds PROPERTIES
