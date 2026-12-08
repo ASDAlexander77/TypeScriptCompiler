@@ -12,6 +12,7 @@
 #include "llvm/IR/Dominators.h"
 #include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/Instructions.h"
+#include "llvm/IR/IntrinsicInst.h"
 #include "llvm/IR/Module.h"
 #include "llvm/Transforms/Utils/ScalarEvolutionExpander.h"
 
@@ -261,7 +262,7 @@ class LoopGrowChecks
         return true;
     }
 
-    // An exit to a block that stops the program (it ends in `unreachable`: a store's negative-index test, which
+    // An exit to a block the loop never comes back from (leavesForGood: a store's negative-index test, which
     // fires when an s32 index wraps) on a test of iv plus k against a constant. In range - a signed check - iv
     // goes from its first value up to len - 1 (`iv < len`) or len (`iv <= len`), and len is no more than the
     // type's highest (counted: the last index is checked against len on entry in iv's type; carried: with traps,
@@ -281,8 +282,7 @@ class LoopGrowChecks
 
         unsigned trapIndex = loop.contains(branch->getSuccessor(0)) ? 1 : 0;
         auto *trap = branch->getSuccessor(trapIndex);
-        if (loop.contains(trap) || !loop.contains(branch->getSuccessor(1 - trapIndex)) ||
-            !isa<UnreachableInst>(trap->getTerminator()))
+        if (loop.contains(trap) || !loop.contains(branch->getSuccessor(1 - trapIndex)) || !leavesForGood(trap))
         {
             return false;
         }
@@ -680,9 +680,80 @@ class LoopGrowChecks
         return true;
     }
 
+    // No path from `block` comes back to the loop, or to a loop around it: the program stops there, or the
+    // function is left - a throw that unwinds to the caller through the function's cleanups.
+    bool leavesForGood(BasicBlock *block)
+    {
+        auto *outermost = &loop;
+        while (outermost->getParentLoop())
+        {
+            outermost = outermost->getParentLoop();
+        }
+
+        SmallVector<BasicBlock *, 8> work{block};
+        SmallPtrSet<BasicBlock *, 16> seen{block};
+        while (!work.empty())
+        {
+            auto *next = work.pop_back_val();
+            if (outermost->contains(next) || seen.size() > 64)
+            {
+                return false;
+            }
+
+            for (auto *successor : successors(next))
+            {
+                if (seen.insert(successor).second)
+                {
+                    work.push_back(successor);
+                }
+            }
+        }
+
+        return true;
+    }
+
+    // A stack slot whose address the loop cannot read anywhere: besides its lifetime markers it is used only in
+    // blocks the loop never comes back from - the exception's slot of an inlined negative-index check, which
+    // throws there. Its markers write nothing the loop reads.
+    bool slotOfStop(Value *pointer)
+    {
+        auto *slot = dyn_cast<AllocaInst>(pointer->stripPointerCasts());
+        if (!slot)
+        {
+            return false;
+        }
+
+        for (auto *user : slot->users())
+        {
+            auto *instruction = dyn_cast<Instruction>(user);
+            if (!instruction)
+            {
+                return false;
+            }
+
+            if (instruction->isLifetimeStartOrEnd())
+            {
+                continue;
+            }
+
+            if (!leavesForGood(instruction->getParent()))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
     bool writesRead(Instruction &instruction)
     {
         if (!instruction.mayWriteToMemory())
+        {
+            return false;
+        }
+
+        if (auto *marker = dyn_cast<IntrinsicInst>(&instruction);
+            marker && marker->isLifetimeStartOrEnd() && slotOfStop(marker->getArgOperand(marker->arg_size() - 1)))
         {
             return false;
         }
@@ -701,9 +772,14 @@ class LoopGrowChecks
     // nothing on the in-range side writes what the tree reads, and the out-of-range side does: it grows the array
     bool readsKept()
     {
+        // A tree with no loads reads len from a header phi the in-range side passes on as it came in (collect),
+        // as GVN leaves the length the store's path reads again after a growth: the phi is what it was on entry
+        // in every iteration in range.
         if (reads.empty())
         {
-            return false;
+            return llvm::any_of(tree, [&](Instruction *instruction) {
+                return isa<PHINode>(instruction) && instruction->getParent() == header;
+            });
         }
 
         auto grows = false;
@@ -817,6 +893,27 @@ class LoopGrowChecks
             branch->setCondition(trapIndex == 0
                                      ? atTrap.CreateAnd(inRangeIs(false), branch->getCondition(), "array.trap")
                                      : atTrap.CreateOr(inRangeIs(true), branch->getCondition(), "array.trap"));
+        }
+
+        // The lifetime markers of a slot only the stopping paths use (slotOfStop) are writes to LICM and the
+        // vectorizer, which then keep the array's loads in the copy for inRange. Without them the slot lives for
+        // the whole function.
+        SmallVector<IntrinsicInst *, 4> markers;
+        for (auto *block : loop.blocks())
+        {
+            for (auto &instruction : *block)
+            {
+                if (auto *marker = dyn_cast<IntrinsicInst>(&instruction);
+                    marker && marker->isLifetimeStartOrEnd() && slotOfStop(marker->getArgOperand(marker->arg_size() - 1)))
+                {
+                    markers.push_back(marker);
+                }
+            }
+        }
+
+        for (auto *marker : markers)
+        {
+            marker->eraseFromParent();
         }
 
         se.forgetLoop(&loop);

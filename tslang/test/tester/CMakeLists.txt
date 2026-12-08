@@ -7777,6 +7777,19 @@ foreach(mm gc rc none own)
     tslang_add_test(NAME test-compile-${mm}-array-loop-vectorize COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00array_loop_vectorize.ts")
     tslang_add_test(NAME test-jit-${mm}-array-loop-vectorize COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00array_loop_vectorize.ts")
 endforeach()
+# The same with the default library, whose negative-index check (GitHub #1151) throws a RangeError
+add_test(NAME test-array-loop-vectorize-dl-ir
+         COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang>
+                 "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/tests/00array_loop_vectorize_dl.ts"
+                 "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}"
+                 "-DMODELS=gc,rc,none,own"
+                 "-DVECTOR_FUNCS=scaleLocal,addLenDl"
+                 -DDEFAULT_LIB=ON
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/array-loop-vectorize-ir.cmake")
+foreach(mm gc rc none own)
+    tslang_add_test(NAME test-compile-${mm}-array-loop-vectorize-dl COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00array_loop_vectorize_dl.ts")
+    tslang_add_test(NAME test-jit-${mm}-array-loop-vectorize-dl COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00array_loop_vectorize_dl.ts")
+endforeach()
 
 # Under -mm=own a write inside the array is a store and nothing else: the growth is a branch of its own (GitHub #1144 item 6).
 add_test(NAME test-own-array-write-inside

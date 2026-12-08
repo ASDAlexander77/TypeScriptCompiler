@@ -28,10 +28,18 @@ function(function_body ir name out)
     set(${out} "${body}" PARENT_SCOPE)
 endfunction()
 
+# DEFAULT_LIB=ON compiles with the default library: its negative-index check throws a RangeError, a call the
+# store's path keeps, where --no-default-lib's stops the program inline
+set(library_flag --no-default-lib)
+if(DEFAULT_LIB)
+    set(library_flag "")
+endif()
+get_filename_component(file_name "${FILE}" NAME_WE)
+
 function(compile mm extra out)
-    set(ll "${WORK_DIR}/array_loop_vectorize_${mm}${extra}.ll")
+    set(ll "${WORK_DIR}/${file_name}_${mm}${extra}.ll")
     string(REPLACE "--" "_" ll "${ll}")
-    execute_process(COMMAND "${TSLANG}" --emit=llvm --opt --opt_level=3 --no-default-lib -mm=${mm} ${extra} "${FILE}" -o "${ll}"
+    execute_process(COMMAND "${TSLANG}" --emit=llvm --opt --opt_level=3 ${library_flag} -mm=${mm} ${extra} "${FILE}" -o "${ll}"
                     OUTPUT_VARIABLE stdout ERROR_VARIABLE stderr RESULT_VARIABLE result)
     if(NOT result EQUAL 0)
         message(FATAL_ERROR "-mm=${mm} ${extra}: tslang failed (${result}):\n${stdout}${stderr}")
