@@ -271,6 +271,15 @@ by `--emit=obj`) are the module's, stands for it. Modules that import each other
 build too, unless one of them has code at its top level, which none of them can be compiled
 without - as with `--emit=obj`.
 
+### Linking it yourself
+
+An object from `tslang --emit=obj --entry-point` can be linked by another tool (CMake, `link.exe`) with
+TypeScriptDefaultLib and TypeScriptAsyncRuntime. An exception nothing catches is reported by
+TypeScriptAsyncRuntime (`error: uncaught exception: ...` and its stack, exit code 1). On Windows the
+object that defines `main` asks the linker for that reporter itself. On Linux, pass
+`-Wl,-u,__tslang_report_uncaught` to the link, as tslang's own link does; without it such a program
+ends with no message.
+
 ### AddressSanitizer (Linux)
 
 `--sanitize=address` instruments the program with AddressSanitizer and links its runtime. A use after free, a double

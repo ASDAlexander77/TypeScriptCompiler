@@ -2742,6 +2742,27 @@ foreach(github1144_mm gc rc none own)
     tslang_add_test(NAME test-jit-00github_1144_const_literal_global-${github1144_mm} COMMAND test-runner -jit -mm=${github1144_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00github_1144_const_literal_global.ts")
     tslang_add_test(NAME test-compile-00github_1144_const_literal_global-${github1144_mm} COMMAND test-runner -mm=${github1144_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00github_1144_const_literal_global.ts")
 endforeach()
+# TSLANG_ISSUES 263: an array given for a string is an error (it became its comma-joined text); a template or
+# `+` with a string still converts arrays and classes
+foreach(issue263_mm gc rc none own)
+    tslang_add_test(NAME test-jit-00array_to_string_conversions-${issue263_mm} COMMAND test-runner -jit -mm=${issue263_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00array_to_string_conversions.ts")
+    tslang_add_test(NAME test-compile-00array_to_string_conversions-${issue263_mm} COMMAND test-runner -mm=${issue263_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00array_to_string_conversions.ts")
+endforeach()
+# TSLANG_ISSUES 262: the Windows object of a program's entry asks for the uncaught-exception reporter itself
+add_test(NAME test-compile-report-uncaught-directive
+         COMMAND $<TARGET_FILE:tslang> --emit=asm --no-default-lib -mm=none -mtriple=x86_64-pc-windows-msvc
+                 "${PROJECT_SOURCE_DIR}/test/tester/tests/00report_uncaught_directive.ts" -o -)
+set_tests_properties(test-compile-report-uncaught-directive
+                     PROPERTIES PASS_REGULAR_EXPRESSION "/INCLUDE:__tslang_report_uncaught.*/ALTERNATENAME:__tslang_report_uncaught=__tslang_report_uncaught\\.absent|/ALTERNATENAME:__tslang_report_uncaught=__tslang_report_uncaught\\.absent.*/INCLUDE:__tslang_report_uncaught"
+                                FAIL_REGULAR_EXPRESSION "error:|Stack dump|Assertion failed")
+add_test(NAME test-compile-argument-array-to-string-error
+         COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/argument_array_to_string_error.ts")
+set_tests_properties(test-compile-argument-array-to-string-error PROPERTIES PASS_REGULAR_EXPRESSION "argument of type 'string\\[\\]' is not assignable to parameter of type 'string'"
+                                                                       FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed")
+add_test(NAME test-compile-assign-array-to-string-error
+         COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/assign_array_to_string_error.ts")
+set_tests_properties(test-compile-assign-array-to-string-error PROPERTIES PASS_REGULAR_EXPRESSION "type 'string\\[\\]' is not assignable to type 'string'"
+                                                                     FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed")
 foreach(issue222_any_mm gc rc none)
     tslang_add_test(NAME test-jit-00tslang_issue_222_any_symbol_key-${issue222_any_mm} COMMAND test-runner -jit -mm=${issue222_any_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00tslang_issue_222_any_symbol_key.ts")
     tslang_add_test(NAME test-compile-00tslang_issue_222_any_symbol_key-${issue222_any_mm} COMMAND test-runner -mm=${issue222_any_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00tslang_issue_222_any_symbol_key.ts")

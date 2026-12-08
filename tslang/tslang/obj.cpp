@@ -431,6 +431,40 @@ static void replaceWasmBulkMemory(llvm::Module &module)
     }
 }
 
+// The object of a program's entry (the one defining main) asks the linker for the uncaught-exception reporter of
+// TypeScriptAsyncRuntime (UncaughtException.cpp), which says what an exception nothing catches threw. tslang's own
+// link asks for it with -include:__tslang_report_uncaught (exe.cpp); a link of the user's - link.exe with the
+// libraries, as CMake does - did not, and the program ended with 0xC0000409 and no word (TSLANG_ISSUES 262).
+// /ALTERNATENAME names a stand-in for a link without a runtime that has it (--no-default-lib, an older runtime):
+// the linker takes it only when no library defines the reporter.
+static void includeUncaughtReporter(llvm::Module &module, const llvm::Triple &triple)
+{
+    auto *mainFunction = module.getFunction("main");
+    if (!mainFunction || mainFunction->isDeclaration())
+    {
+        return;
+    }
+
+    auto &context = module.getContext();
+    const char *absentName = "__tslang_report_uncaught.absent";
+    if (!module.getNamedGlobal(absentName))
+    {
+        auto *int32Type = llvm::Type::getInt32Ty(context);
+        auto *absent = new llvm::GlobalVariable(module, int32Type, true, llvm::GlobalValue::LinkOnceODRLinkage,
+                                                llvm::ConstantInt::get(int32Type, 0), absentName);
+        absent->setComdat(module.getOrInsertComdat(absentName));
+    }
+
+    // 32-bit Windows decorates a C name with a leading underscore
+    std::string prefix = triple.getArch() == llvm::Triple::x86 ? "_" : "";
+    std::string reporter = prefix + "__tslang_report_uncaught";
+    auto *options = module.getOrInsertNamedMetadata("llvm.linker.options");
+    for (auto option : {"/INCLUDE:" + reporter, "/ALTERNATENAME:" + reporter + "=" + prefix + absentName})
+    {
+        options->addOperand(llvm::MDNode::get(context, llvm::MDString::get(context, option)));
+    }
+}
+
 // Emscripten (GitHub #1144): C library functions declared without their C result - `puts`, which print calls and
 // MLIR's assert lowering declares returning nothing, and the default library's `time` - get it. wasm-ld makes a
 // call whose signature is not the definition's a trap: the Math static constructor's time() stopped every program
@@ -588,6 +622,12 @@ int dumpObjOrAssembly(int argc, char **argv, enum Action emitAction, std::string
                 function.addFnAttr("frame-pointer", "all");
             }
         }
+    }
+
+    // Windows: the object defining main asks for the uncaught-exception reporter itself (TSLANG_ISSUES 262)
+    if (auto triple = llvm::Triple(llvmModule->getTargetTriple()); triple.isWindowsMSVCEnvironment())
+    {
+        includeUncaughtReporter(*llvmModule, triple);
     }
 
     // before the optimizer, which crashed on what the verifier reports (a GEP into an unsized struct)
