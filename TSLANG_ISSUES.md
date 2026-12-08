@@ -1134,6 +1134,9 @@ module, after `LsPlanner`.
 **Can't be reproduced (2026-12-05).** After #1131-#1135 the failure could not be reproduced on main,
 and no reduced case was found; closed as not reproducible. Reopen with a new repro if it comes back.
 
+**Re-checked 2026-12-08 (main 51a2f5f28):** the repro above, run against native_ts_graphics at 28b1605 with
+`lsNothing` added just before `export class LsPlanner {`, prints `0` with no errors, as it does without it. Closed.
+
 242. `-mm=own` (pre-alpha145): assigning a `string` field ends the borrow of a nullable field read from a
 call's result. `const plan = t.feature(0).plan; if (plan == null) return;` then `this.name = plan.name`
 makes a later `plan.yaw` an error: "'plan' borrows a field but is used here after it may be released or
@@ -1198,6 +1201,12 @@ the same shape (`[this.box ? this.box.v : 0]`) does not define `Box..missing` ei
 class` typed field (or the `T | null` element type of the array) seems to matter. Workaround in
 native_ts_graphics (core/golden_line_steam.ts): the field is `BindingSet = new BindingSet(null)`, checked
 with `isNull()`, as the other golden_line modules do.
+
+**Fixed by #1131 (2026-12-05), confirmed 2026-12-08.** The object still has a `BindingSet..missing`, but as a
+local symbol (`llvm-nm`: `t`), in `h.obj` and in `donut.obj` alike, so the two link: `lld-link h.obj donut.obj`
+reports no duplicate symbol. 260's re-check found the symbol and took it for the old global one. Regression test:
+`test-own-facts-246` and its gc twin (`own-facts-246.cmake`, each module's own `V..missing`, linked).
+The native_ts_graphics workaround in golden_line_steam.ts can go.
 
 244. `-mm=own` (pre-alpha145): assigning `length` through a local alias of an array field is refused as if
 the alias were stored: "'items' borrows 'this.items' and cannot be stored, returned or captured". Run
@@ -1723,6 +1732,13 @@ and the same for `TypedArray<f32>.fill`. In a module another module may call, a 
 its signature. Suspected fix: `@lends("this")` (or the form the library uses elsewhere) on `TypedArray`'s
 `copyWithin`, `fill`, `reverse` and `sort`, which all `return this`, and on `ConvertingTypedArray`'s. Without
 `export` it compiles.
+
+**Fixed (2026-12-08):** `@lends("this")` on `copyWithin`, `fill`, `reverse` and `sort` of `TypedArray` and
+`ConvertingTypedArray` (DefaultLib). Regression test `test-typed-array-defaultlib` (`typed-array-defaultlib.cmake`:
+`obj-only/own_exported_typed_array.ts` with `-mm=own`, `--emit=obj` and `--emit=llvm`). Found on the way and fixed
+with it: a `Float16Array` under the JIT failed in rc, none and own ("Symbols not found: [ __truncdfhf2 ]"): the f16
+conversions were exported by TypeScriptRuntime.dll alone, which the JIT loads for gc. tslang now carries them
+(`00float16_array_jit.ts`, in the same test, every model).
 
 268. main 1ae1db630, Windows x64, every memory model, JIT and exe, with and without `--opt`: an object literal with an
 `int` value for a field its declared type says is `number`, pushed into an array of that type, reads and writes the

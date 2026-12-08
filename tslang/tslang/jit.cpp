@@ -123,6 +123,13 @@ extern "C" void __tslang_gpu_past_end(void);
 extern "C" void __tslang_gpu_print_to(void *replay);
 extern "C" void __tslang_gpu_sync(void);
 extern "C" void __tslang_gpu_seed(int64_t);
+
+// the f16 conversions LLVM calls (lib/TypeScriptAsyncRuntime/Half*.c, compiler-rt's), in its half ABI
+#include "../lib/TypeScriptAsyncRuntime/HalfFloatAbi.h"
+extern "C" tslang_half_t __truncsfhf2(float);
+extern "C" tslang_half_t __truncdfhf2(double);
+extern "C" float __extendhfsf2(tslang_half_t);
+extern "C" double __extendhfdf2(tslang_half_t);
 extern "C" double __tslang_gpu_clock(void);
 extern "C" void __tslang_gpu_vtables_to(const void *vtables, int32_t count);
 
@@ -1344,6 +1351,16 @@ static std::unique_ptr<llvm::orc::LLJIT> createJit(llvm::orc::JITTargetMachineBu
             llvm::orc::ExecutorAddr::fromPtr(&__tslang_gpu_clock), llvm::JITSymbolFlags::Exported};
         dynamicLibrarySymbols[interner("__tslang_gpu_vtables_to")] = {
             llvm::orc::ExecutorAddr::fromPtr(&__tslang_gpu_vtables_to), llvm::JITSymbolFlags::Exported};
+        // a Float16Array's element read and write: an executable links them from TypeScriptAsyncRuntime, and
+        // TypeScriptRuntime.dll, which exports them too, is loaded for gc alone
+        dynamicLibrarySymbols[interner("__truncsfhf2")] = {
+            llvm::orc::ExecutorAddr::fromPtr(&__truncsfhf2), llvm::JITSymbolFlags::Exported};
+        dynamicLibrarySymbols[interner("__truncdfhf2")] = {
+            llvm::orc::ExecutorAddr::fromPtr(&__truncdfhf2), llvm::JITSymbolFlags::Exported};
+        dynamicLibrarySymbols[interner("__extendhfsf2")] = {
+            llvm::orc::ExecutorAddr::fromPtr(&__extendhfsf2), llvm::JITSymbolFlags::Exported};
+        dynamicLibrarySymbols[interner("__extendhfdf2")] = {
+            llvm::orc::ExecutorAddr::fromPtr(&__extendhfdf2), llvm::JITSymbolFlags::Exported};
         if (auto err = jit->getMainJITDylib().define(llvm::orc::absoluteSymbols(std::move(dynamicLibrarySymbols))))
         {
             llvm::WithColor::error(llvm::errs(), "tslang") << "failed to define the shared library loader, error: " << err << "\n";

@@ -104,7 +104,13 @@ add_llvm_executable(tslang
     project.cpp
     gpu.cpp
     # gpuLaunch's launchers, for the JIT (jit.cpp): an executable links them from TypeScriptAsyncRuntime
-    ../lib/TypeScriptAsyncRuntime/GpuRuntime.c)
+    ../lib/TypeScriptAsyncRuntime/GpuRuntime.c
+    # the f16 conversions LLVM calls, for the JIT under every memory model (jit.cpp): TypeScriptRuntime, which
+    # exports them too, is loaded for gc alone
+    ../lib/TypeScriptAsyncRuntime/HalfTruncSingle.c
+    ../lib/TypeScriptAsyncRuntime/HalfTruncDouble.c
+    ../lib/TypeScriptAsyncRuntime/HalfExtendSingle.c
+    ../lib/TypeScriptAsyncRuntime/HalfExtendDouble.c)
 
 llvm_update_compile_flags(tslang)
 
