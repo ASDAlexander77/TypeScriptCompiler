@@ -56,6 +56,11 @@
 #include "llvm/Transforms/Instrumentation/AddressSanitizer.h"
 #include "llvm/Transforms/Scalar/SROA.h"
 #include "llvm/Transforms/Scalar/JumpThreading.h"
+#include "llvm/Transforms/Scalar/InductiveRangeCheckElimination.h"
+#include "llvm/Transforms/InstCombine/InstCombine.h"
+#include "llvm/Transforms/Scalar/LICM.h"
+#include "llvm/Transforms/Scalar/LoopPassManager.h"
+#include "llvm/Transforms/Scalar/SimplifyCFG.h"
 #include "llvm/Transforms/Utils/BasicBlockUtils.h"
 #include "llvm/Transforms/Utils/CallPromotionUtils.h"
 #include "llvm/Analysis/InstructionSimplify.h"
@@ -1309,6 +1314,24 @@ std::function<llvm::Error(llvm::Module *)> makeCustomPassesWithOptimizingTransfo
 
             fpm.addPass(UnfoldSelectOverPhiPass());
             fpm.addPass(llvm::JumpThreadingPass());
+        });
+
+        // Just before the loop vectorizer: a loop whose body is in range only part of the time - a typed array's
+        // window check, `index < count` with `count` read once now that alias tags keep it out of the loop - is
+        // split into a loop with no check over the iterations known in range and the original for the rest, so
+        // the vectorizer sees a store it always makes (GitHub #1144 part b). IRCE leaves its check behind as
+        // `br i1 true` and the loads the check guarded inside the loop (LICM ran while they were conditional):
+        // the vectorizer counts no iterations of such a loop, so SimplifyCFG, InstCombine and LICM tidy it first.
+        pb.registerVectorizerStartEPCallback([](llvm::FunctionPassManager &fpm, llvm::OptimizationLevel level) {
+            if (level != llvm::OptimizationLevel::O2 && level != llvm::OptimizationLevel::O3)
+            {
+                return;
+            }
+
+            fpm.addPass(llvm::IRCEPass());
+            fpm.addPass(llvm::SimplifyCFGPass());
+            fpm.addPass(llvm::InstCombinePass());
+            fpm.addPass(llvm::createFunctionToLoopPassAdaptor(llvm::LICMPass(llvm::LICMOptions()), /*UseMemorySSA=*/true));
         });
         // --sanitize=address: as clang does it, after the optimizer, at -O0 too (the O0 pipeline runs these
         // callbacks), over every function given the attribute below
