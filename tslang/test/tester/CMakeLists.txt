@@ -3518,6 +3518,19 @@ if (WIN32)
                      "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build;${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
                      -P "${CMAKE_CURRENT_SOURCE_DIR}/alias-guards-defaultlib.cmake")
     set_tests_properties(test-alias-guard-defaultlib PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
+    # typed arrays with the real default library: a Float16Array under the JIT in every model (the f16 conversions
+    # without TypeScriptRuntime), and under -mm=own a module exporting typed-array functions to an object (TSLANG 267)
+    add_test(NAME test-typed-array-defaultlib
+             COMMAND ${CMAKE_COMMAND}
+                     "-DTSLANG=$<TARGET_FILE:tslang>"
+                     "-DTESTER_DIR=${PROJECT_SOURCE_DIR}/test/tester"
+                     "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/typed-array-defaultlib"
+                     "-DGC_LIB=${TEST_GC_LIBDIR}"
+                     "-DLLVM_LIB=${LLVM_LIBRARY_DIR}"
+                     "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
+                     "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build;${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
+                     -P "${CMAKE_CURRENT_SOURCE_DIR}/typed-array-defaultlib.cmake")
+    set_tests_properties(test-typed-array-defaultlib PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
     # MLIR generation counters: the work dry runs repeat stays within these bounds (cheap dry runs design)
     add_test(NAME test-mlirgen-stats
              COMMAND ${CMAKE_COMMAND}
@@ -5291,6 +5304,7 @@ foreach(obj_only_test declared_generic_call declare_var_module_code)
     set_tests_properties(test-compile-obj-only-${obj_only_test}
                          PROPERTIES FAIL_REGULAR_EXPRESSION "error:|Stack dump|Assertion failed")
 endforeach()
+
 
 # `super` in a class that extends nothing is an error at it: the base of an empty list was read (a crash).
 add_test(NAME test-compile-diagnostic-location-super-without-base
