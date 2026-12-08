@@ -2768,6 +2768,31 @@ foreach(issue263_mm gc rc none own)
     tslang_add_test(NAME test-jit-00array_to_string_conversions-${issue263_mm} COMMAND test-runner -jit -mm=${issue263_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00array_to_string_conversions.ts")
     tslang_add_test(NAME test-compile-00array_to_string_conversions-${issue263_mm} COMMAND test-runner -mm=${issue263_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00array_to_string_conversions.ts")
 endforeach()
+# GitHub #1152: an element written into an array slot that held null is stored through the header the growth gave it
+foreach(issue1152_mm gc rc none own)
+    tslang_add_test(NAME test-jit-00array_null_slot_element_write-${issue1152_mm} COMMAND test-runner -jit -mm=${issue1152_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00array_null_slot_element_write.ts")
+    tslang_add_test(NAME test-compile-00array_null_slot_element_write-${issue1152_mm} COMMAND test-runner -mm=${issue1152_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00array_null_slot_element_write.ts")
+endforeach()
+# GitHub #1153: large arrays start at places of their own in a page - the Windows heap of rc, own and none (mimalloc)
+if (WIN32)
+    foreach(issue1153_mm rc none own)
+        tslang_add_test(NAME test-jit-00large_arrays_placed_apart-${issue1153_mm} COMMAND test-runner -jit -mm=${issue1153_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00large_arrays_placed_apart.ts")
+        tslang_add_test(NAME test-compile-00large_arrays_placed_apart-${issue1153_mm} COMMAND test-runner -mm=${issue1153_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00large_arrays_placed_apart.ts")
+    endforeach()
+endif()
+# GitHub #1151: an element stored at a negative index stops the program with a message (a RangeError with the
+# default library), under every model; before, it was stored below the array's elements
+foreach(array_index_name negative_write negative_compound_write negative_write_no_place)
+    foreach(array_index_model gc rc none own)
+        add_test(NAME test-jit-${array_index_model}-array-index-${array_index_name}
+                 COMMAND $<TARGET_FILE:tslang> --emit=jit --no-default-lib -mm=${array_index_model}
+                         --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                         "${PROJECT_SOURCE_DIR}/test/tester/array-index/${array_index_name}.ts")
+        set_tests_properties(test-jit-${array_index_model}-array-index-${array_index_name}
+                             PROPERTIES PASS_REGULAR_EXPRESSION "printed before.*assertion failed: Invalid array index"
+                                        FAIL_REGULAR_EXPRESSION "Stack dump|PLEASE submit|not reached")
+    endforeach()
+endforeach()
 # TSLANG_ISSUES 262: the Windows object of a program's entry asks for the uncaught-exception reporter itself
 add_test(NAME test-compile-report-uncaught-directive
          COMMAND $<TARGET_FILE:tslang> --emit=asm --no-default-lib -mm=none -mtriple=x86_64-pc-windows-msvc

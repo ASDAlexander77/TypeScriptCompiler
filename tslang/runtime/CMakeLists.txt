@@ -66,7 +66,7 @@ if (WIN32)
   add_library(TypeScriptMimalloc STATIC
     "${CMAKE_CURRENT_SOURCE_DIR}/../lib/TypeScriptMimalloc/MimallocHeap.c"
     "${MIMALLOC_DIR}/src/static.c")
-  target_include_directories(TypeScriptMimalloc PRIVATE "${MIMALLOC_DIR}/include")
+  target_include_directories(TypeScriptMimalloc PRIVATE "${MIMALLOC_DIR}/include" "${CMAKE_CURRENT_SOURCE_DIR}/../include")
   target_compile_definitions(TypeScriptMimalloc PRIVATE MI_SECURE=0)
   install(TARGETS TypeScriptMimalloc ARCHIVE DESTINATION .)
 endif()

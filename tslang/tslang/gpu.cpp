@@ -4895,6 +4895,24 @@ llvm::Expected<std::unique_ptr<llvm::Module>> prepareDeviceModule(llvm::Module &
 
     llvm::StripDebugInfo(*device);
 
+    // the CPU's check of an element stored at a negative index (MLIRGen's mlirGenArrayIndexCheck), which throws or
+    // asserts: neither runs on the GPU, and a kernel's own writes are checked (unsigned) where it stores
+    if (auto indexCheck = device->getFunction(".array_index_check"))
+    {
+        for (auto *user : llvm::make_early_inc_range(indexCheck->users()))
+        {
+            if (auto call = llvm::dyn_cast<llvm::CallInst>(user); call && call->getCalledFunction() == indexCheck)
+            {
+                call->eraseFromParent();
+            }
+        }
+
+        if (indexCheck->use_empty())
+        {
+            indexCheck->eraseFromParent();
+        }
+    }
+
     // a method a subclass overrides: called as the object's class has it, the class chosen by the object's vtable
     devirtualizeCalls(*device, hostModule, kernelNames, arrayFields);
 
