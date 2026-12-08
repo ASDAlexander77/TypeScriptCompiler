@@ -56,6 +56,15 @@
 #include "llvm/Transforms/Instrumentation/AddressSanitizer.h"
 #include "llvm/Transforms/Scalar/SROA.h"
 #include "llvm/Transforms/Scalar/JumpThreading.h"
+#include "llvm/Transforms/Scalar/InductiveRangeCheckElimination.h"
+#include "llvm/Transforms/InstCombine/InstCombine.h"
+#include "llvm/Transforms/Scalar/LICM.h"
+#include "llvm/Transforms/Scalar/LoopPassManager.h"
+#include "llvm/Transforms/Scalar/SimplifyCFG.h"
+#include "llvm/Transforms/Scalar/SimpleLoopUnswitch.h"
+#include "llvm/Transforms/Scalar/EarlyCSE.h"
+#include "TypeScript/Pass/ArrayGrowVersioningPass.h"
+#include "TypeScript/Pass/ArrayLoopIntBoundPass.h"
 #include "llvm/Transforms/Utils/BasicBlockUtils.h"
 #include "llvm/Transforms/Utils/CallPromotionUtils.h"
 #include "llvm/Analysis/InstructionSimplify.h"
@@ -1309,6 +1318,41 @@ std::function<llvm::Error(llvm::Module *)> makeCustomPassesWithOptimizingTransfo
 
             fpm.addPass(UnfoldSelectOverPhiPass());
             fpm.addPass(llvm::JumpThreadingPass());
+        });
+
+        // Just before the loop vectorizer: a loop whose body is in range only part of the time - a typed array's
+        // window check, `index < count` with `count` read once now that alias tags keep it out of the loop - is
+        // split into a loop with no check over the iterations known in range and the original for the rest, so
+        // the vectorizer sees a store it always makes (GitHub #1144 part b). IRCE leaves its check behind as
+        // `br i1 true` and the loads the check guarded inside the loop (LICM ran while they were conditional):
+        // the vectorizer counts no iterations of such a loop, so SimplifyCFG, InstCombine and LICM tidy it first.
+        // --no-loop-splitting leaves all of it out.
+        auto loopSplitting = compileOptions.loopSplitting;
+        pb.registerVectorizerStartEPCallback([loopSplitting](llvm::FunctionPassManager &fpm, llvm::OptimizationLevel level) {
+            if (!loopSplitting || (level != llvm::OptimizationLevel::O2 && level != llvm::OptimizationLevel::O3))
+            {
+                return;
+            }
+
+            // a loop bounded by a `number`: a copy comparing integers, which has a trip count, for every bound
+            // where that says the same
+            fpm.addPass(ts::ArrayLoopIntBoundPass());
+            // a loop whose element writes may grow the array: when the array is long enough on entry, a copy
+            // with no growth (ArrayGrowVersioningPass makes the check `inRange || check`; unswitching makes the
+            // copy for inRange)
+            fpm.addPass(ts::ArrayGrowVersioningPass());
+            fpm.addPass(llvm::createFunctionToLoopPassAdaptor(llvm::SimpleLoopUnswitchPass(/*NonTrivial=*/true),
+                                                              /*UseMemorySSA=*/true));
+            // the integer copies' window tests read a count that runs on every iteration only now: IRCE wants it
+            // read before the loop
+            fpm.addPass(llvm::createFunctionToLoopPassAdaptor(llvm::LICMPass(llvm::LICMOptions()), /*UseMemorySSA=*/true));
+            fpm.addPass(llvm::IRCEPass());
+            fpm.addPass(llvm::SimplifyCFGPass());
+            fpm.addPass(llvm::InstCombinePass());
+            // the copy's preheader computes again what the loop's entry already had (the array's header, read
+            // through the empty-array select): one value, or a header phi of the two looks loop-variant
+            fpm.addPass(llvm::EarlyCSEPass(/*UseMemorySSA=*/true));
+            fpm.addPass(llvm::createFunctionToLoopPassAdaptor(llvm::LICMPass(llvm::LICMOptions()), /*UseMemorySSA=*/true));
         });
         // --sanitize=address: as clang does it, after the optimizer, at -O0 too (the O0 pipeline runs these
         // callbacks), over every function given the attribute below

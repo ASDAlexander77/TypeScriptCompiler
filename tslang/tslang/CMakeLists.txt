@@ -78,6 +78,7 @@ set(LIBS
     TypeScriptDebugInfoPass
     TypeScriptExportPass
     TypeScriptAliasPass
+    TypeScriptArrayLoopPass
     TypeScriptMemAllocPass
     )
 

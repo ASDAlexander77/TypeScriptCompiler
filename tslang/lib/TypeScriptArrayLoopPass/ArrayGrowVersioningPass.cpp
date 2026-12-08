@@ -1,0 +1,963 @@
+#include "TypeScript/Pass/ArrayGrowVersioningPass.h"
+
+#include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/SmallPtrSet.h"
+#include "llvm/Analysis/AliasAnalysis.h"
+#include "llvm/Analysis/LoopInfo.h"
+#include "llvm/Analysis/MemoryLocation.h"
+#include "llvm/Analysis/ScalarEvolution.h"
+#include "llvm/Analysis/ScalarEvolutionExpressions.h"
+#include "llvm/Analysis/ValueTracking.h"
+#include "llvm/IR/ConstantRange.h"
+#include "llvm/IR/Dominators.h"
+#include "llvm/IR/IRBuilder.h"
+#include "llvm/IR/Instructions.h"
+#include "llvm/IR/IntrinsicInst.h"
+#include "llvm/IR/Module.h"
+#include "llvm/Transforms/Utils/ScalarEvolutionExpander.h"
+
+using namespace llvm;
+
+namespace
+{
+
+// One loop of the function: finds its grow check and makes it `inRange || check` (ArrayGrowVersioningPass.h).
+//
+// A grow check is a conditional branch on `iv < len` (signed or unsigned, either operand order, either successor
+// in range) where
+//  - iv rises by one each iteration, in a block run on every iteration;
+//  - len is read in the loop - through loads, address arithmetic, casts, selects and phis - and nothing on the
+//    in-range side of the loop (every block of it the out-of-range successor does not dominate) may write what
+//    those loads read, nor change the phis it goes through;
+//  - the out-of-range side, entered from the check alone, writes something len is read from: the growth.
+// While no iteration has gone out of range, then, len is what it was on entry. inRange, worked out in the
+// preheader, says that every iteration will be in range, in one of two ways:
+//  - counted: the loop runs a known number of times (iv rises with no wrap of the comparison's kind), and its
+//    last index is below len on entry;
+//  - carried: len is a header phi (or its truncation) that the latch compares the next index with before going
+//    round again - `for (i < a.length) a[i] = ...` - so each iteration after the first is in range because the
+//    latch let it in; the first index is below len on entry, and when len is truncated, len on entry fits the
+//    narrower type, where the latch's wide comparison and the check's narrow one agree.
+class LoopGrowChecks
+{
+  public:
+    LoopGrowChecks(Loop &loop, DominatorTree &dt, ScalarEvolution &se, AAResults &aa)
+        : loop(loop), dt(dt), se(se), aa(aa)
+    {
+    }
+
+    bool run()
+    {
+        preheader = loop.getLoopPreheader();
+        header = loop.getHeader();
+        latch = loop.getLoopLatch();
+        if (!preheader || !latch || !loop.isLoopExiting(latch))
+        {
+            return false;
+        }
+
+        // one grow check per loop: the in-range side of a second would hold the first's growth
+        for (auto *block : loop.blocks())
+        {
+            if (!dt.dominates(block, latch))
+            {
+                continue;
+            }
+
+            if (auto *branch = dyn_cast<CondBrInst>(block->getTerminator()); branch && rewrite(branch))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+  private:
+    Loop &loop;
+    DominatorTree &dt;
+    ScalarEvolution &se;
+    AAResults &aa;
+    BasicBlock *preheader = nullptr;
+    BasicBlock *header = nullptr;
+    BasicBlock *latch = nullptr;
+
+    // the blocks of the loop the out-of-range successor dominates
+    SmallPtrSet<BasicBlock *, 16> outOfRange;
+    // what len (and, carried, the latch's bound) is computed from inside the loop, operands before their users
+    SmallVector<Instruction *, 8> tree;
+    SmallPtrSet<Value *, 16> inTree;
+    // a phi off the header that has one value on the in-range side: that value
+    DenseMap<Value *, Value *> sameAs;
+    SmallVector<MemoryLocation, 4> reads;
+    // the exits runsToLatch found not taken in range: each branch and its successor that leaves
+    SmallVector<std::pair<CondBrInst *, unsigned>, 2> traps;
+
+    struct Check
+    {
+        CondBrInst *branch;
+        ICmpInst *compare;
+        const SCEVAddRecExpr *iv;
+        // `index predicate len` is in range: ICMP_SLT, ICMP_ULT, ICMP_SLE or ICMP_ULE
+        ICmpInst::Predicate predicate;
+        unsigned inRangeIndex;
+        Value *len;
+        // what the check compares: iv, or iv widened (sign- or zero-extended) to len's type
+        const SCEV *index = nullptr;
+        bool widened = false;
+    };
+
+    static bool isInRangePredicate(ICmpInst::Predicate predicate)
+    {
+        return predicate == ICmpInst::ICMP_SLT || predicate == ICmpInst::ICMP_ULT || predicate == ICmpInst::ICMP_SLE ||
+               predicate == ICmpInst::ICMP_ULE;
+    }
+
+    static bool isSignedPredicate(ICmpInst::Predicate predicate)
+    {
+        return predicate == ICmpInst::ICMP_SLT || predicate == ICmpInst::ICMP_SLE;
+    }
+
+    bool rewrite(CondBrInst *branch)
+    {
+        auto *compare = dyn_cast<ICmpInst>(branch->getCondition());
+        if (!compare)
+        {
+            return false;
+        }
+
+        for (unsigned ivSide = 0; ivSide < 2; ivSide++)
+        {
+            Check check{branch, compare, nullptr, compare->getPredicate(), 0, compare->getOperand(1 - ivSide)};
+            auto *ivValue = compare->getOperand(ivSide);
+            if (!ivValue->getType()->isIntegerTy())
+            {
+                continue;
+            }
+
+            check.index = se.getSCEV(ivValue);
+            auto *rising = check.index;
+            if (auto *extended = dyn_cast<SCEVIntegralCastExpr>(rising);
+                extended && isa<SCEVSignExtendExpr, SCEVZeroExtendExpr>(extended))
+            {
+                rising = extended->getOperand();
+                check.widened = true;
+            }
+
+            check.iv = dyn_cast<SCEVAddRecExpr>(rising);
+            if (!check.iv || check.iv->getLoop() != &loop || !check.iv->isAffine())
+            {
+                continue;
+            }
+
+            auto *step = dyn_cast<SCEVConstant>(check.iv->getStepRecurrence(se));
+            if (!step || !step->getAPInt().isOne())
+            {
+                continue;
+            }
+
+            if (auto *lenRec = dyn_cast<SCEVAddRecExpr>(se.getSCEV(check.len)); lenRec && lenRec->getLoop() == &loop)
+            {
+                continue;
+            }
+
+            // `iv predicate len` when the branch takes its first successor
+            if (ivSide == 1)
+            {
+                check.predicate = ICmpInst::getSwappedPredicate(check.predicate);
+            }
+
+            if (!isInRangePredicate(check.predicate))
+            {
+                check.predicate = ICmpInst::getInversePredicate(check.predicate);
+                if (!isInRangePredicate(check.predicate))
+                {
+                    continue;
+                }
+
+                check.inRangeIndex = 1;
+            }
+
+            // a widened index widens as its comparison reads it
+            if (check.widened &&
+                !(isSignedPredicate(check.predicate) ? isa<SCEVSignExtendExpr>(check.index) : isa<SCEVZeroExtendExpr>(check.index)))
+            {
+                continue;
+            }
+
+            auto *outOfRangeBlock = branch->getSuccessor(1 - check.inRangeIndex);
+            if (!loop.contains(outOfRangeBlock) || outOfRangeBlock->getSinglePredecessor() != branch->getParent())
+            {
+                continue;
+            }
+
+            outOfRange.clear();
+            for (auto *block : loop.blocks())
+            {
+                if (dt.dominates(outOfRangeBlock, block))
+                {
+                    outOfRange.insert(block);
+                }
+            }
+
+            if (!runsToLatch(check))
+            {
+                continue;
+            }
+
+            reset();
+            if (collect(check.len))
+            {
+                if (auto *inRange = counted(check))
+                {
+                    return apply(check, inRange);
+                }
+            }
+
+            reset();
+            if (auto *inRange = carried(check))
+            {
+                return apply(check, inRange);
+            }
+        }
+
+        return false;
+    }
+
+    // Every iteration that stays in range reaches the latch: the loop leaves only through its latch (or from the
+    // out-of-range side, own's failed-growth asserts, or a trap that is never taken in range), and nothing on the
+    // in-range side may stop or unwind. So
+    // - the latch's exit count is the count of the iterations that run (counted mode's last index), and
+    // - the first iteration runs what len (and the latch's bound) is read from, which onEntry runs in the
+    //   preheader instead.
+    bool runsToLatch(const Check &check)
+    {
+        traps.clear();
+        SmallVector<BasicBlock *, 4> exiting;
+        loop.getExitingBlocks(exiting);
+        for (auto *block : exiting)
+        {
+            if (block != latch && !outOfRange.count(block) && !trapNotTaken(check, block))
+            {
+                return false;
+            }
+        }
+
+        for (auto *block : loop.blocks())
+        {
+            if (outOfRange.count(block))
+            {
+                continue;
+            }
+
+            for (auto &instruction : *block)
+            {
+                if (!isGuaranteedToTransferExecutionToSuccessor(&instruction))
+                {
+                    return false;
+                }
+            }
+        }
+
+        return true;
+    }
+
+    // An exit to a block the loop never comes back from (leavesForGood: a store's negative-index test, which
+    // fires when an s32 index wraps) on a test of iv plus k against a constant. In range - a signed check - iv
+    // goes from its first value up to len - 1 (`iv < len`) or len (`iv <= len`), and len is no more than the
+    // type's highest (counted: the last index is checked against len on entry in iv's type; carried: with traps,
+    // inRange also holds len on entry and the latch's bound below the value whose next one wraps,
+    // "array.no.wrap"), so iv + k goes from its first value up to that highest without wrapping for k from -1 up to 1
+    // (`<`) or 0 (`<=`). When the test leaves for none of the values from the lowest the first can be up to that
+    // highest, it is not taken in range - nor, whatever the range, in the first iteration, which runs it before
+    // what onEntry reads in the preheader.
+    bool trapNotTaken(const Check &check, BasicBlock *block)
+    {
+        auto *branch = dyn_cast<CondBrInst>(block->getTerminator());
+        auto *compare = branch ? dyn_cast<ICmpInst>(branch->getCondition()) : nullptr;
+        if (!compare || !isSignedPredicate(check.predicate))
+        {
+            return false;
+        }
+
+        unsigned trapIndex = loop.contains(branch->getSuccessor(0)) ? 1 : 0;
+        auto *trap = branch->getSuccessor(trapIndex);
+        if (loop.contains(trap) || !loop.contains(branch->getSuccessor(1 - trapIndex)) || !leavesForGood(trap))
+        {
+            return false;
+        }
+
+        auto predicate = compare->getPredicate();
+        auto *value = se.getSCEV(compare->getOperand(0));
+        auto *constant = dyn_cast<SCEVConstant>(se.getSCEV(compare->getOperand(1)));
+        if (!constant)
+        {
+            value = se.getSCEV(compare->getOperand(1));
+            constant = dyn_cast<SCEVConstant>(se.getSCEV(compare->getOperand(0)));
+            predicate = ICmpInst::getSwappedPredicate(predicate);
+        }
+
+        // iv plus k
+        auto *index = dyn_cast<SCEVAddRecExpr>(value);
+        if (!constant || !index || index->getLoop() != &loop || index->getType() != check.iv->getType())
+        {
+            return false;
+        }
+
+        auto *offset = dyn_cast<SCEVConstant>(se.getMinusSCEV(index, check.iv));
+        auto highestOffset = check.predicate == ICmpInst::ICMP_SLT ? 1 : 0;
+        if (!offset || offset->getAPInt().getSignificantBits() > 2 || offset->getAPInt().getSExtValue() < -1 ||
+            offset->getAPInt().getSExtValue() > highestOffset)
+        {
+            return false;
+        }
+
+        // the values the test leaves on
+        if (trapIndex == 1)
+        {
+            predicate = ICmpInst::getInversePredicate(predicate);
+        }
+
+        auto bits = index->getType()->getIntegerBitWidth();
+        auto values = ConstantRange::getNonEmpty(se.getSignedRangeMin(index->getStart()), APInt::getSignedMinValue(bits));
+        if (!ConstantRange::makeExactICmpRegion(predicate, constant->getAPInt()).intersectWith(values).isEmptySet())
+        {
+            return false;
+        }
+
+        traps.push_back({branch, trapIndex});
+        return true;
+    }
+
+    void reset()
+    {
+        tree.clear();
+        inTree.clear();
+        sameAs.clear();
+        reads.clear();
+        entryValues.clear();
+    }
+
+    // the loop runs a known number of times: its last index against len on entry
+    Value *counted(const Check &check)
+    {
+        auto isSigned = isSignedPredicate(check.predicate);
+        if (check.widened || (isSigned ? !check.iv->hasNoSignedWrap() : !check.iv->hasNoUnsignedWrap()))
+        {
+            return nullptr;
+        }
+
+        // the iterations the loop runs before it leaves through its latch: no more than that, whatever other
+        // way out it has
+        auto *count = se.getExitCount(&loop, latch);
+        auto *ivType = check.iv->getType();
+        if (isa<SCEVCouldNotCompute>(count) || se.getTypeSizeInBits(count->getType()) > se.getTypeSizeInBits(ivType))
+        {
+            return nullptr;
+        }
+
+        if (!readsKept())
+        {
+            return nullptr;
+        }
+
+        auto *lastIndex = check.iv->evaluateAtIteration(se.getNoopOrZeroExtend(count, ivType), se);
+        auto *last = expand(lastIndex, ivType);
+        if (!last)
+        {
+            return nullptr;
+        }
+
+        // the last index did not wrap: the loop runs fewer than 2^N times, so `start <= start + count` exactly when
+        // the sum holds in the index's type
+        auto *start = expand(check.iv->getStart(), ivType);
+        if (!start)
+        {
+            return nullptr;
+        }
+
+        IRBuilder<> builder(preheader->getTerminator());
+        auto *noWrap = builder.CreateICmp(isSigned ? ICmpInst::ICMP_SLE : ICmpInst::ICMP_ULE, start, last);
+        return builder.CreateAnd(noWrap, builder.CreateICmp(check.predicate, last, onEntry(check.len)),
+                                 "array.long.enough");
+    }
+
+    // len is a header phi, or its truncation, that the latch compares the next index with
+    Value *carried(const Check &check)
+    {
+        auto *lenPhi = dyn_cast<PHINode>(check.len);
+        auto *truncated = dyn_cast<TruncInst>(check.len);
+        if (truncated)
+        {
+            lenPhi = dyn_cast<PHINode>(truncated->getOperand(0));
+        }
+
+        if (!lenPhi || lenPhi->getParent() != header)
+        {
+            return nullptr;
+        }
+
+        auto *bound = lenPhi->getIncomingValueForBlock(latch);
+
+        // the latch goes round again on `next latchPredicate bound`
+        auto *latchBranch = dyn_cast<CondBrInst>(latch->getTerminator());
+        auto *latchCompare = latchBranch ? dyn_cast<ICmpInst>(latchBranch->getCondition()) : nullptr;
+        if (!latchCompare)
+        {
+            return nullptr;
+        }
+
+        auto latchPredicate = latchCompare->getPredicate();
+        Value *next = nullptr;
+        if (latchCompare->getOperand(1) == bound)
+        {
+            next = latchCompare->getOperand(0);
+        }
+        else if (latchCompare->getOperand(0) == bound)
+        {
+            next = latchCompare->getOperand(1);
+            latchPredicate = ICmpInst::getSwappedPredicate(latchPredicate);
+        }
+        else
+        {
+            return nullptr;
+        }
+
+        if (latchBranch->getSuccessor(0) != header)
+        {
+            if (latchBranch->getSuccessor(1) != header)
+            {
+                return nullptr;
+            }
+
+            latchPredicate = ICmpInst::getInversePredicate(latchPredicate);
+        }
+
+        auto isSigned = isSignedPredicate(check.predicate);
+        auto *nextScev = se.getSCEV(next);
+        if (latchPredicate == check.predicate)
+        {
+            if (truncated && check.widened)
+            {
+                return nullptr;
+            }
+
+            // next is the next iteration's index: iv's next value, widened as the check's index is, or as the
+            // comparison's kind widens it when len is truncated
+            auto *nextIv = check.iv->getPostIncExpr(se);
+            const SCEV *nextIndex = nextIv;
+            if (truncated || check.widened)
+            {
+                auto *wide = next->getType();
+                nextIndex = isSigned ? se.getSignExtendExpr(nextIv, wide) : se.getZeroExtendExpr(nextIv, wide);
+            }
+
+            if (nextScev != nextIndex)
+            {
+                return nullptr;
+            }
+        }
+        else
+        {
+            // the latch goes round on `index < bound` and the check is `index <= len`: the next index is one
+            // more than this one (a narrow index that wraps widens to the lowest value), so no more than len in
+            // the next iteration
+            auto strict = isSigned ? ICmpInst::ICMP_SLT : ICmpInst::ICMP_ULT;
+            auto nonStrict = isSigned ? ICmpInst::ICMP_SLE : ICmpInst::ICMP_ULE;
+            if (truncated || latchPredicate != strict || check.predicate != nonStrict || nextScev != check.index)
+            {
+                return nullptr;
+            }
+        }
+
+        if (!collect(bound) || !readsKept())
+        {
+            return nullptr;
+        }
+
+        auto *ivType = check.iv->getType();
+        const SCEV *firstIndex = check.iv->getStart();
+        if (check.widened)
+        {
+            auto *wide = check.index->getType();
+            firstIndex = isSigned ? se.getSignExtendExpr(firstIndex, wide) : se.getZeroExtendExpr(firstIndex, wide);
+        }
+
+        auto *start = expand(firstIndex, firstIndex->getType());
+        if (!start)
+        {
+            return nullptr;
+        }
+
+        // len in the first iteration: the phi's value from the preheader
+        IRBuilder<> builder(preheader->getTerminator());
+        Value *lenOnEntry = lenPhi->getIncomingValueForBlock(preheader);
+        if (truncated)
+        {
+            lenOnEntry = builder.CreateTrunc(lenOnEntry, ivType);
+        }
+
+        Value *inRange = builder.CreateICmp(check.predicate, start, lenOnEntry, "array.first.in.range");
+        if (!traps.empty())
+        {
+            // A trap is not taken in range while iv does not wrap (trapNotTaken). len on entry bounds the first
+            // iteration and the latch's bound the next ones: below iv's highest value (`<`), or the one before it
+            // (`<=`), neither lets in the iteration after the highest, which wraps.
+            auto belowWrap = [&](Value *bound) {
+                auto narrowBits = ivType->getIntegerBitWidth();
+                auto highest = APInt::getSignedMaxValue(narrowBits) - (check.predicate == ICmpInst::ICMP_SLE ? 1 : 0);
+                return builder.CreateICmpSLE(
+                    bound, ConstantInt::get(bound->getType(), highest.sext(bound->getType()->getIntegerBitWidth())));
+            };
+            inRange = builder.CreateAnd(inRange, builder.CreateAnd(belowWrap(lenOnEntry), belowWrap(onEntry(bound))),
+                                        "array.no.wrap");
+        }
+        if (truncated || check.widened)
+        {
+            // the bound the latch compares with stays as it was on entry (readsKept): it must fit the narrower
+            // type for the latch's comparison to say what the check's would, and for the narrow comparison below
+            // to say what the latch's does
+            auto *boundOnEntry = onEntry(bound);
+            auto narrowBits = ivType->getIntegerBitWidth();
+            auto wideBits = boundOnEntry->getType()->getIntegerBitWidth();
+            auto *wideType = boundOnEntry->getType();
+            Value *fits;
+            if (isSigned)
+            {
+                auto *highest = ConstantInt::get(wideType, APInt::getSignedMaxValue(narrowBits).sext(wideBits));
+                auto *lowest = ConstantInt::get(wideType, APInt::getSignedMinValue(narrowBits).sext(wideBits));
+                fits = builder.CreateAnd(builder.CreateICmpSLE(boundOnEntry, highest),
+                                         builder.CreateICmpSGE(boundOnEntry, lowest));
+            }
+            else
+            {
+                auto *highest = ConstantInt::get(wideType, APInt::getMaxValue(narrowBits).zext(wideBits));
+                fits = builder.CreateICmpULE(boundOnEntry, highest);
+            }
+
+            inRange = builder.CreateAnd(inRange, fits, "array.bound.fits");
+
+            // The latch's wide comparison of a narrow index that may wrap gives the loop no count, and the
+            // vectorizer none to work with. When the bound fits the narrower type the narrow comparison says the
+            // same, so the latch goes round on `inRange ? narrow : wide`, the same value either way; the copy for
+            // inRange keeps the narrow one.
+            auto *widened = dyn_cast<CastInst>(next);
+            if (widened && widened->getOpcode() == (isSigned ? Instruction::SExt : Instruction::ZExt) &&
+                widened->getOperand(0)->getType() == ivType)
+            {
+                IRBuilder<> atLatch(latchBranch);
+                auto *narrowBound = atLatch.CreateTrunc(bound, ivType);
+                auto *narrowNext = widened->getOperand(0);
+                auto *narrow = latchCompare->getOperand(1) == bound
+                                   ? atLatch.CreateICmp(latchCompare->getPredicate(), narrowNext, narrowBound)
+                                   : atLatch.CreateICmp(latchCompare->getPredicate(), narrowBound, narrowNext);
+                latchBranch->setCondition(atLatch.CreateSelect(inRange, narrow, latchCompare, "array.latch"));
+            }
+        }
+
+        return inRange;
+    }
+
+    // what `value` is computed from inside the loop: loads, arithmetic on addresses and integers, the header's
+    // phis that the in-range side leaves as they came in, and phis off the header with one value on that side
+    bool collect(Value *value)
+    {
+        auto *instruction = dyn_cast<Instruction>(value);
+        if (!instruction || !loop.contains(instruction) || inTree.count(value))
+        {
+            return true;
+        }
+
+        if (outOfRange.count(instruction->getParent()))
+        {
+            return false;
+        }
+
+        inTree.insert(value);
+        if (auto *phi = dyn_cast<PHINode>(instruction))
+        {
+            if (phi->getParent() == header)
+            {
+                SmallPtrSet<PHINode *, 8> visited;
+                if (!keptAlongInRange(phi->getIncomingValueForBlock(latch), phi, visited))
+                {
+                    return false;
+                }
+
+                tree.push_back(phi);
+                return true;
+            }
+
+            Value *only = nullptr;
+            for (unsigned index = 0; index < phi->getNumIncomingValues(); index++)
+            {
+                if (outOfRange.count(phi->getIncomingBlock(index)))
+                {
+                    continue;
+                }
+
+                auto *incoming = phi->getIncomingValue(index);
+                if (only && only != incoming)
+                {
+                    return false;
+                }
+
+                only = incoming;
+            }
+
+            if (!only || !collect(only))
+            {
+                return false;
+            }
+
+            sameAs[phi] = only;
+            tree.push_back(phi);
+            return true;
+        }
+
+        // onEntry runs these in the preheader: a load only where every iteration runs it (runsToLatch: a block
+        // that dominates the latch), and no division, which may trap on values the loop would not divide by
+        if (auto *load = dyn_cast<LoadInst>(instruction))
+        {
+            if (!load->isSimple() || !dt.dominates(load->getParent(), latch))
+            {
+                return false;
+            }
+
+            reads.push_back(MemoryLocation::get(load));
+        }
+        else if (instruction->isIntDivRem() ||
+                 !isa<GetElementPtrInst, SelectInst, CmpInst, CastInst, BinaryOperator>(instruction))
+        {
+            return false;
+        }
+
+        for (auto &operand : instruction->operands())
+        {
+            if (!collect(operand.get()))
+            {
+                return false;
+            }
+        }
+
+        tree.push_back(instruction);
+        return true;
+    }
+
+    // the value a header phi gets back from the latch is the phi itself on every way round the loop that does not
+    // go out of range
+    bool keptAlongInRange(Value *value, PHINode *headerPhi, SmallPtrSet<PHINode *, 8> &visited)
+    {
+        if (value == headerPhi)
+        {
+            return true;
+        }
+
+        auto *phi = dyn_cast<PHINode>(value);
+        if (!phi || !loop.contains(phi) || phi->getParent() == header || outOfRange.count(phi->getParent()))
+        {
+            return false;
+        }
+
+        if (!visited.insert(phi).second)
+        {
+            return true;
+        }
+
+        for (unsigned index = 0; index < phi->getNumIncomingValues(); index++)
+        {
+            if (outOfRange.count(phi->getIncomingBlock(index)))
+            {
+                continue;
+            }
+
+            if (!keptAlongInRange(phi->getIncomingValue(index), headerPhi, visited))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    // No path from `block` comes back to the loop, or to a loop around it: the program stops there, or the
+    // function is left - a throw that unwinds to the caller through the function's cleanups.
+    bool leavesForGood(BasicBlock *block)
+    {
+        auto *outermost = &loop;
+        while (outermost->getParentLoop())
+        {
+            outermost = outermost->getParentLoop();
+        }
+
+        SmallVector<BasicBlock *, 8> work{block};
+        SmallPtrSet<BasicBlock *, 16> seen{block};
+        while (!work.empty())
+        {
+            auto *next = work.pop_back_val();
+            if (outermost->contains(next) || seen.size() > 64)
+            {
+                return false;
+            }
+
+            for (auto *successor : successors(next))
+            {
+                if (seen.insert(successor).second)
+                {
+                    work.push_back(successor);
+                }
+            }
+        }
+
+        return true;
+    }
+
+    // A stack slot whose address the loop cannot read anywhere: besides its lifetime markers it is used only in
+    // blocks the loop never comes back from - the exception's slot of an inlined negative-index check, which
+    // throws there. Its markers write nothing the loop reads.
+    bool slotOfStop(Value *pointer)
+    {
+        auto *slot = dyn_cast<AllocaInst>(pointer->stripPointerCasts());
+        if (!slot)
+        {
+            return false;
+        }
+
+        for (auto *user : slot->users())
+        {
+            auto *instruction = dyn_cast<Instruction>(user);
+            if (!instruction)
+            {
+                return false;
+            }
+
+            if (instruction->isLifetimeStartOrEnd())
+            {
+                continue;
+            }
+
+            if (!leavesForGood(instruction->getParent()))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    bool writesRead(Instruction &instruction)
+    {
+        if (!instruction.mayWriteToMemory())
+        {
+            return false;
+        }
+
+        if (auto *marker = dyn_cast<IntrinsicInst>(&instruction);
+            marker && marker->isLifetimeStartOrEnd() && slotOfStop(marker->getArgOperand(marker->arg_size() - 1)))
+        {
+            return false;
+        }
+
+        for (auto &read : reads)
+        {
+            if (isModSet(aa.getModRefInfo(&instruction, read)))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    // nothing on the in-range side writes what the tree reads, and the out-of-range side does: it grows the array
+    bool readsKept()
+    {
+        // A tree with no loads reads len from a header phi the in-range side passes on as it came in (collect),
+        // as GVN leaves the length the store's path reads again after a growth: the phi is what it was on entry
+        // in every iteration in range.
+        if (reads.empty())
+        {
+            return llvm::any_of(tree, [&](Instruction *instruction) {
+                return isa<PHINode>(instruction) && instruction->getParent() == header;
+            });
+        }
+
+        auto grows = false;
+        for (auto *block : loop.blocks())
+        {
+            auto inRangeSide = !outOfRange.count(block);
+            for (auto &instruction : *block)
+            {
+                if (!writesRead(instruction))
+                {
+                    continue;
+                }
+
+                if (inRangeSide)
+                {
+                    return false;
+                }
+
+                grows = true;
+            }
+        }
+
+        return grows;
+    }
+
+    Value *expand(const SCEV *value, Type *type)
+    {
+        auto *insertBefore = preheader->getTerminator();
+        SCEVExpander expander(se, "array.grow");
+        if (!expander.isSafeToExpandAt(value, insertBefore))
+        {
+            return nullptr;
+        }
+
+        return expander.expandCodeFor(value, type, insertBefore);
+    }
+
+    // `value` as it is on entry: the loop's own computation, in the preheader, with each header phi's value from
+    // the preheader. Each instruction of the tree runs in the loop's first iteration before anything can change
+    // what it reads, so running it in the preheader reads the same.
+    DenseMap<Value *, Value *> entryValues;
+
+    Value *onEntry(Value *value)
+    {
+        IRBuilder<> builder(preheader->getTerminator());
+        for (auto *instruction : tree)
+        {
+            if (entryValues.count(instruction))
+            {
+                continue;
+            }
+
+            if (auto *phi = dyn_cast<PHINode>(instruction))
+            {
+                entryValues[phi] = phi->getParent() == header ? phi->getIncomingValueForBlock(preheader)
+                                                              : entryValueOf(sameAs.lookup(phi));
+                continue;
+            }
+
+            auto *copy = instruction->clone();
+            // what held where the loop ran it (nsw, inbounds, !nonnull, !range) need not hold for entry values
+            copy->dropUBImplyingAttrsAndMetadata();
+            for (auto &operand : copy->operands())
+            {
+                operand.set(entryValueOf(operand.get()));
+            }
+
+            builder.Insert(copy, instruction->getName() + ".on.entry");
+            entryValues[instruction] = copy;
+        }
+
+        return entryValueOf(value);
+    }
+
+    Value *entryValueOf(Value *value)
+    {
+        if (auto found = entryValues.find(value); found != entryValues.end())
+        {
+            return found->second;
+        }
+
+        return value;
+    }
+
+    bool apply(const Check &check, Value *inRange)
+    {
+        // the negation is made in the preheader: unswitching looks for an operand computed outside the loop
+        IRBuilder<> inPreheader(preheader->getTerminator());
+        Value *notInRange = nullptr;
+        auto inRangeIs = [&](bool when) -> Value * {
+            if (when)
+            {
+                return inRange;
+            }
+
+            if (!notInRange)
+            {
+                notInRange = inPreheader.CreateNot(inRange, "array.not.in.range");
+            }
+
+            return notInRange;
+        };
+
+        // the check goes to its in-range successor, and each trap stays, whenever inRange holds
+        IRBuilder<> atBranch(check.branch);
+        check.branch->setCondition(check.inRangeIndex == 0 ? atBranch.CreateOr(inRangeIs(true), check.compare)
+                                                           : atBranch.CreateAnd(inRangeIs(false), check.compare));
+        for (auto [branch, trapIndex] : traps)
+        {
+            IRBuilder<> atTrap(branch);
+            branch->setCondition(trapIndex == 0
+                                     ? atTrap.CreateAnd(inRangeIs(false), branch->getCondition(), "array.trap")
+                                     : atTrap.CreateOr(inRangeIs(true), branch->getCondition(), "array.trap"));
+        }
+
+        // The lifetime markers of a slot only the stopping paths use (slotOfStop) are writes to LICM and the
+        // vectorizer, which then keep the array's loads in the copy for inRange. All of them go, wherever they
+        // are - one left elsewhere (a copy of this loop that is not split) would leave the slot dead on this
+        // loop's stopping path - and the slot lives for the whole function.
+        SmallPtrSet<AllocaInst *, 2> slots;
+        for (auto *block : loop.blocks())
+        {
+            for (auto &instruction : *block)
+            {
+                if (auto *marker = dyn_cast<IntrinsicInst>(&instruction);
+                    marker && marker->isLifetimeStartOrEnd() && slotOfStop(marker->getArgOperand(marker->arg_size() - 1)))
+                {
+                    slots.insert(cast<AllocaInst>(marker->getArgOperand(marker->arg_size() - 1)->stripPointerCasts()));
+                }
+            }
+        }
+
+        for (auto *slot : slots)
+        {
+            SmallVector<Instruction *, 4> markers;
+            for (auto *user : slot->users())
+            {
+                if (auto *marker = dyn_cast<Instruction>(user); marker && marker->isLifetimeStartOrEnd())
+                {
+                    markers.push_back(marker);
+                }
+            }
+
+            for (auto *marker : markers)
+            {
+                marker->eraseFromParent();
+            }
+        }
+
+        se.forgetLoop(&loop);
+        return true;
+    }
+};
+
+} // namespace
+
+PreservedAnalyses ts::ArrayGrowVersioningPass::run(Function &F, FunctionAnalysisManager &FAM)
+{
+    auto &loopInfo = FAM.getResult<LoopAnalysis>(F);
+    auto &dt = FAM.getResult<DominatorTreeAnalysis>(F);
+    auto &se = FAM.getResult<ScalarEvolutionAnalysis>(F);
+    auto &aa = FAM.getResult<AAManager>(F);
+
+    auto changed = false;
+    for (auto *loop : loopInfo.getLoopsInPreorder())
+    {
+        if (loop->isInnermost())
+        {
+            changed |= LoopGrowChecks(*loop, dt, se, aa).run();
+        }
+    }
+
+    if (!changed)
+    {
+        return PreservedAnalyses::all();
+    }
+
+    PreservedAnalyses preserved;
+    preserved.preserveSet<CFGAnalyses>();
+    return preserved;
+}
