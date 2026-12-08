@@ -255,6 +255,11 @@ cl::opt<std::string> clangResourceDir("clang-resource-dir", cl::desc("The clang 
 cl::opt<bool> enableFastMath("fast-math", cl::desc("Allow aggressive floating-point optimizations (reassociation, reciprocal, FMA contraction, approximate math functions). "
                                                    "May change results of floating-point computations; NaN and Infinity semantics are preserved."), cl::init(false), cl::cat(TypeScriptCompilerCategory));
 
+cl::opt<bool> fastReductions("fast-reductions", cl::desc("Let a floating-point sum or product in a loop (`s += a[i]`) be added in another order, so the "
+                                                         "loop is vectorized; its result may differ in the last bits from the order the program "
+                                                         "wrote, between CPUs, and between --emit=jit and an executable. Nothing else changes (see --fast-math)"),
+                             cl::init(false), cl::cat(TypeScriptCompilerCategory));
+
 cl::opt<bool> noAliasTags("no-alias-tags", cl::desc("Emit no alias information (TBAA) for array headers, array elements, class fields and "
                                                    "Shared values; by default an optimized build has it, so loops over arrays can be vectorized"),
                           cl::init(false), cl::cat(TypeScriptCompilerCategory));

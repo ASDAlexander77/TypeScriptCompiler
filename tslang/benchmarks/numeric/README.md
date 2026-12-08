@@ -10,7 +10,7 @@ language's programmer would (`Vec<f64>` with slices and iterators, `std::vector<
 | saxpy | `y[i] += a * x[i]` | element-wise, two arrays |
 | triad | `z[i] = x[i] * y[i] + c` | element-wise, three arrays |
 | stencil | `dst[i] = (src[i-1] + 2 src[i] + src[i+1]) / 4` | neighbours of one array |
-| dot | `s += x[i] * y[i]` | a floating-point reduction: strict IEEE order keeps it scalar in every language without fast-math |
+| dot | `s += x[i] * y[i]` | a floating-point reduction: strict IEEE order keeps it scalar in every language without fast-math (tslang: `--fast-reductions`) |
 | matmul | `c[i][j] += a[i][k] * b[k][j]` | 64x64, flat arrays, i-k-j order |
 | hash | `h[i] = (h[i] * 31 + g[i]) & 0xffff`, summed | `int[]`, with an integer reduction |
 
@@ -67,6 +67,9 @@ IRCE, grow-check splitting and integer bounds for `number`-bounded loops (part b
   noise (gc 92.3 / 115.8 / 132.1 / 98.3 / 63.6 / 69.5; Rust 81.7 / 97.9 / 97.3 / 97.5 / 56.9 / 69.4),
   except own's stencil, 144.5 (still vectorized).
 - dot stays scalar in every build: a floating-point sum keeps JavaScript's left-to-right order.
+  `--fast-reductions` (off by default) lets it be reordered: dot is vectorized into two partial sums
+  of two, with the same check value, and took 66-70 ms against 92-93 strict under `-mm=rc` (median of
+  15, a busier machine than the table's), as `--fast-math` does (67-72).
 - The C++ port did not build on this machine (the installed clang 21 is older than the MSVC
   standard library wants), so it has no row.
 
@@ -144,7 +147,7 @@ the same check values. The machine is shared, so a few percent either way is noi
   them vectorize these loops for SSE2: an executable targets the baseline x86-64, as the Rust and
   C++ builds do.
 - dot is level across all ten rows: a strict floating-point reduction runs one addition at a time
-  everywhere. `--fast-math` is what would change it.
+  everywhere. `--fast-reductions` (or `--fast-math`) is what would change it.
 - The JIT rows generate the same loops for the host's CPU (below) and carry the compiler's
   start-up. The gc and none objects the JIT caches hold the same number of vector instructions;
   what makes the gc row slower than the none row here was not looked into.
