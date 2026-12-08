@@ -309,8 +309,9 @@ bool version(const NumberBound &found, Function &function, LoopInfo &loopInfo, D
 
         // A test that folded leaves `br i1 false` behind: while it stays, the blocks after it do not run on every
         // iteration, and LICM, before IRCE looks at the loop, hoists none of their loads (the window's count).
-        // Only branches whose both successors are in the loop, the dropped one with another way in, are folded:
-        // the loop keeps its blocks.
+        // An exit it leaves behind - the negative-index test of a store, which nsw makes false - keeps grow-check
+        // splitting from the loop. Only branches that stay in the loop are folded, the dropped successor with
+        // another way in, or an exit in no loop: every loop keeps its blocks.
         for (auto *block : loop.blocks())
         {
             auto *branch = dyn_cast<CondBrInst>(block->getTerminator());
@@ -322,8 +323,8 @@ bool version(const NumberBound &found, Function &function, LoopInfo &loopInfo, D
 
             auto *taken = branch->getSuccessor(known->isOne() ? 0 : 1);
             auto *dropped = branch->getSuccessor(known->isOne() ? 1 : 0);
-            if (taken == dropped || !loop.contains(taken) || !loop.contains(dropped) ||
-                dropped->getSinglePredecessor() == block)
+            if (taken == dropped || !loop.contains(taken) ||
+                (dropped->getSinglePredecessor() == block && (loop.contains(dropped) || loopInfo.getLoopFor(dropped))))
             {
                 continue;
             }

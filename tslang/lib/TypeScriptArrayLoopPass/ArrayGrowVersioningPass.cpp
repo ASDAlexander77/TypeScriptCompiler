@@ -8,6 +8,7 @@
 #include "llvm/Analysis/ScalarEvolution.h"
 #include "llvm/Analysis/ScalarEvolutionExpressions.h"
 #include "llvm/Analysis/ValueTracking.h"
+#include "llvm/IR/ConstantRange.h"
 #include "llvm/IR/Dominators.h"
 #include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/Instructions.h"
@@ -88,6 +89,8 @@ class LoopGrowChecks
     // a phi off the header that has one value on the in-range side: that value
     DenseMap<Value *, Value *> sameAs;
     SmallVector<MemoryLocation, 4> reads;
+    // the exits runsToLatch found not taken in range: each branch and its successor that leaves
+    SmallVector<std::pair<CondBrInst *, unsigned>, 2> traps;
 
     struct Check
     {
@@ -196,7 +199,7 @@ class LoopGrowChecks
                 }
             }
 
-            if (!runsToLatch())
+            if (!runsToLatch(check))
             {
                 continue;
             }
@@ -221,17 +224,19 @@ class LoopGrowChecks
     }
 
     // Every iteration that stays in range reaches the latch: the loop leaves only through its latch (or from the
-    // out-of-range side, own's failed-growth asserts), and nothing on the in-range side may stop or unwind. So
+    // out-of-range side, own's failed-growth asserts, or a trap that is never taken in range), and nothing on the
+    // in-range side may stop or unwind. So
     // - the latch's exit count is the count of the iterations that run (counted mode's last index), and
     // - the first iteration runs what len (and the latch's bound) is read from, which onEntry runs in the
     //   preheader instead.
-    bool runsToLatch()
+    bool runsToLatch(const Check &check)
     {
+        traps.clear();
         SmallVector<BasicBlock *, 4> exiting;
         loop.getExitingBlocks(exiting);
         for (auto *block : exiting)
         {
-            if (block != latch && !outOfRange.count(block))
+            if (block != latch && !outOfRange.count(block) && !trapNotTaken(check, block))
             {
                 return false;
             }
@@ -253,6 +258,73 @@ class LoopGrowChecks
             }
         }
 
+        return true;
+    }
+
+    // An exit to a block that stops the program (it ends in `unreachable`: a store's negative-index test, which
+    // fires when an s32 index wraps) on a test of iv plus k against a constant. In range - a signed check - iv
+    // goes from its first value up to len - 1 (`iv < len`) or len (`iv <= len`), and len is no more than the
+    // type's highest (counted: the last index is checked against len on entry in iv's type; carried: len on entry
+    // fits it), so iv + k goes from its first value up to that highest without wrapping for k from -1 up to 1
+    // (`<`) or 0 (`<=`). When the test leaves for none of the values from the lowest the first can be up to that
+    // highest, it is not taken in range - nor, whatever the range, in the first iteration, which runs it before
+    // what onEntry reads in the preheader.
+    bool trapNotTaken(const Check &check, BasicBlock *block)
+    {
+        auto *branch = dyn_cast<CondBrInst>(block->getTerminator());
+        auto *compare = branch ? dyn_cast<ICmpInst>(branch->getCondition()) : nullptr;
+        if (!compare || !isSignedPredicate(check.predicate))
+        {
+            return false;
+        }
+
+        unsigned trapIndex = loop.contains(branch->getSuccessor(0)) ? 1 : 0;
+        auto *trap = branch->getSuccessor(trapIndex);
+        if (loop.contains(trap) || !loop.contains(branch->getSuccessor(1 - trapIndex)) ||
+            !isa<UnreachableInst>(trap->getTerminator()))
+        {
+            return false;
+        }
+
+        auto predicate = compare->getPredicate();
+        auto *value = se.getSCEV(compare->getOperand(0));
+        auto *constant = dyn_cast<SCEVConstant>(se.getSCEV(compare->getOperand(1)));
+        if (!constant)
+        {
+            value = se.getSCEV(compare->getOperand(1));
+            constant = dyn_cast<SCEVConstant>(se.getSCEV(compare->getOperand(0)));
+            predicate = ICmpInst::getSwappedPredicate(predicate);
+        }
+
+        // iv plus k
+        auto *index = dyn_cast<SCEVAddRecExpr>(value);
+        if (!constant || !index || index->getLoop() != &loop || index->getType() != check.iv->getType())
+        {
+            return false;
+        }
+
+        auto *offset = dyn_cast<SCEVConstant>(se.getMinusSCEV(index, check.iv));
+        auto highestOffset = check.predicate == ICmpInst::ICMP_SLT ? 1 : 0;
+        if (!offset || offset->getAPInt().getSignificantBits() > 2 || offset->getAPInt().getSExtValue() < -1 ||
+            offset->getAPInt().getSExtValue() > highestOffset)
+        {
+            return false;
+        }
+
+        // the values the test leaves on
+        if (trapIndex == 1)
+        {
+            predicate = ICmpInst::getInversePredicate(predicate);
+        }
+
+        auto bits = index->getType()->getIntegerBitWidth();
+        auto values = ConstantRange::getNonEmpty(se.getSignedRangeMin(index->getStart()), APInt::getSignedMinValue(bits));
+        if (!ConstantRange::makeExactICmpRegion(predicate, constant->getAPInt()).intersectWith(values).isEmptySet())
+        {
+            return false;
+        }
+
+        traps.push_back({branch, trapIndex});
         return true;
     }
 
@@ -704,12 +776,34 @@ class LoopGrowChecks
     bool apply(const Check &check, Value *inRange)
     {
         // the negation is made in the preheader: unswitching looks for an operand computed outside the loop
-        IRBuilder<> atBranch(check.branch);
         IRBuilder<> inPreheader(preheader->getTerminator());
-        Value *condition = check.inRangeIndex == 0
-                               ? atBranch.CreateOr(inRange, check.compare)
-                               : atBranch.CreateAnd(inPreheader.CreateNot(inRange, "array.not.in.range"), check.compare);
-        check.branch->setCondition(condition);
+        Value *notInRange = nullptr;
+        auto inRangeIs = [&](bool when) -> Value * {
+            if (when)
+            {
+                return inRange;
+            }
+
+            if (!notInRange)
+            {
+                notInRange = inPreheader.CreateNot(inRange, "array.not.in.range");
+            }
+
+            return notInRange;
+        };
+
+        // the check goes to its in-range successor, and each trap stays, whenever inRange holds
+        IRBuilder<> atBranch(check.branch);
+        check.branch->setCondition(check.inRangeIndex == 0 ? atBranch.CreateOr(inRangeIs(true), check.compare)
+                                                           : atBranch.CreateAnd(inRangeIs(false), check.compare));
+        for (auto [branch, trapIndex] : traps)
+        {
+            IRBuilder<> atTrap(branch);
+            branch->setCondition(trapIndex == 0
+                                     ? atTrap.CreateAnd(inRangeIs(false), branch->getCondition(), "array.trap")
+                                     : atTrap.CreateOr(inRangeIs(true), branch->getCondition(), "array.trap"));
+        }
+
         se.forgetLoop(&loop);
         return true;
     }

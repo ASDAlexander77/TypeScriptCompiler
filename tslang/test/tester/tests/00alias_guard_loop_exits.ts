@@ -101,6 +101,11 @@ function main() {
     const c: number[] = [0, 0, 0, 0, 0, 0];
     assert(upToCount(c, 2.5) == 3 && c[2] == 2 && c[3] == 0, "i <= 2.5: 3 iterations");
     assert(upToCount(c, -0.5) == 0, "i <= -0.5: none");
+    // the last index at the array's end: one element more; one before it: none
+    const atEnd: number[] = [0, 0, 0, 0];
+    assert(upToCount(atEnd, 4) == 5 && atEnd.length == 5 && atEnd[4] == 4 && atEnd[3] == 3, "i <= length: grows by one");
+    const beforeEnd: number[] = [0, 0, 0, 0];
+    assert(upToCount(beforeEnd, 3.9) == 4 && beforeEnd.length == 4 && beforeEnd[3] == 3, "i <= length - 0.1: no growth");
     assert(downToCount(c, 1.5) == 3 && c[2] == 2, "i >= 1.5 from 4: 3 iterations");
     assert(downToCount(c, NaN) == 0, "i >= NaN: none");
     assert(upToTop(2147483646.5) == 2, "i <= n below INT_MAX: 2 iterations");

@@ -2805,6 +2805,19 @@ foreach(array_index_name negative_write negative_compound_write negative_write_n
                                         FAIL_REGULAR_EXPRESSION "Stack dump|PLEASE submit|not reached")
     endforeach()
 endforeach()
+# GitHub #1144 part b: loop splitting at O3 drops the negative-index test from the copy where every index is in
+# range; a loop that starts below zero must still stop
+foreach(array_index_name negative_start_loop negative_start_counted)
+    foreach(array_index_model gc rc none own)
+        add_test(NAME test-jit-opt-${array_index_model}-array-index-${array_index_name}
+                 COMMAND $<TARGET_FILE:tslang> --emit=jit --opt --opt_level=3 --no-default-lib -mm=${array_index_model}
+                         --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                         "${PROJECT_SOURCE_DIR}/test/tester/array-index/${array_index_name}.ts")
+        set_tests_properties(test-jit-opt-${array_index_model}-array-index-${array_index_name}
+                             PROPERTIES PASS_REGULAR_EXPRESSION "printed before.*assertion failed: Invalid array index"
+                                        FAIL_REGULAR_EXPRESSION "Stack dump|PLEASE submit|not reached")
+    endforeach()
+endforeach()
 # TSLANG_ISSUES 262: the Windows object of a program's entry asks for the uncaught-exception reporter itself
 add_test(NAME test-compile-report-uncaught-directive
          COMMAND $<TARGET_FILE:tslang> --emit=asm --no-default-lib -mm=none -mtriple=x86_64-pc-windows-msvc
