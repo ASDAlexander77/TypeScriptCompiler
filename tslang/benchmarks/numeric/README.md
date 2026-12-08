@@ -62,7 +62,10 @@ IRCE, grow-check splitting and integer bounds for `number`-bounded loops (part b
   enough on entry, and the same IR has 119 vector instructions. The kernels are level with Rust
   again, except stencil (1.2x) and triad (1.15x).
 - `--no-alias-tags` gives the base's figures: the splitting passes find nothing to do without the
-  tags.
+  tags. `--no-loop-splitting` turns the splitting passes off and keeps the tags.
+- Merged with main's negative-index RangeError (#1155), the branch's figures are the same within
+  noise (gc 92.3 / 115.8 / 132.1 / 98.3 / 63.6 / 69.5; Rust 81.7 / 97.9 / 97.3 / 97.5 / 56.9 / 69.4),
+  except own's stencil, 144.5 (still vectorized).
 - dot stays scalar in every build: a floating-point sum keeps JavaScript's left-to-right order.
 - The C++ port did not build on this machine (the installed clang 21 is older than the MSVC
   standard library wants), so it has no row.
