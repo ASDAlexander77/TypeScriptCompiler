@@ -1466,6 +1466,14 @@ tslang_add_test(NAME test-jit-00-element-inside COMMAND test-runner -jit "${PROJ
 tslang_add_test(NAME test-jit-rc-00-element-inside COMMAND test-runner -jit -mm=rc "${PROJECT_SOURCE_DIR}/test/tester/tests/00element_inside.ts")
 tslang_add_test(NAME test-jit-own-00-element-inside COMMAND test-runner -jit -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00element_inside.ts")
 tslang_add_test(NAME test-jit-none-00-element-inside COMMAND test-runner -jit -mm=none "${PROJECT_SOURCE_DIR}/test/tester/tests/00element_inside.ts")
+# Alias-tag guards (GitHub #1144 part b): memory reached two ways in one loop must stay in order, every model
+foreach(guard reference value_elements class_fields)
+    string(REPLACE "_" "-" guard_name "${guard}")
+    foreach(mm gc rc own none)
+        tslang_add_test(NAME test-compile-${mm}-alias-guard-${guard_name} COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00alias_guard_${guard}.ts")
+        tslang_add_test(NAME test-jit-${mm}-alias-guard-${guard_name} COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00alias_guard_${guard}.ts")
+    endforeach()
+endforeach()
 tslang_add_test(NAME test-jit-00-array-write-reassigned COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00array_write_reassigned.ts")
 tslang_add_test(NAME test-jit-rc-00-array-write-reassigned COMMAND test-runner -jit -mm=rc "${PROJECT_SOURCE_DIR}/test/tester/tests/00array_write_reassigned.ts")
 tslang_add_test(NAME test-jit-00-optional-union-to-string COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00optional_union_to_string.ts")
@@ -3441,6 +3449,18 @@ if (WIN32)
                      "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build;${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
                      -P "${CMAKE_CURRENT_SOURCE_DIR}/own-facts-246-virtual.cmake")
     set_tests_properties(test-own-facts-246-virtual PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
+    # alias-tag guards with the real default library: typed-array views, Float16, DataView (GitHub #1144 part b)
+    add_test(NAME test-alias-guard-defaultlib
+             COMMAND ${CMAKE_COMMAND}
+                     "-DTSLANG=$<TARGET_FILE:tslang>"
+                     "-DSOURCE_DIR=${PROJECT_SOURCE_DIR}/test/tester/tests"
+                     "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/alias-guard-defaultlib"
+                     "-DGC_LIB=${TEST_GC_LIBDIR}"
+                     "-DLLVM_LIB=${LLVM_LIBRARY_DIR}"
+                     "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
+                     "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build;${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
+                     -P "${CMAKE_CURRENT_SOURCE_DIR}/alias-guards-defaultlib.cmake")
+    set_tests_properties(test-alias-guard-defaultlib PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
     # MLIR generation counters: the work dry runs repeat stays within these bounds (cheap dry runs design)
     add_test(NAME test-mlirgen-stats
              COMMAND ${CMAKE_COMMAND}
