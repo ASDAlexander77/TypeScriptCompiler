@@ -324,6 +324,22 @@ foreach(wasm_triple wasm32-unknown-unknown wasm64-unknown-unknown)
                          PROPERTIES PASS_REGULAR_EXPRESSION "call[ \t]+__tslang_wasm_memmove.*memory\\.grow"
                                     FAIL_REGULAR_EXPRESSION "memory\\.copy.*memory\\.copy|memory\\.fill.*memory\\.fill|error:|Stack dump|Assertion failed")
 endforeach()
+# GitHub #1144 item 2: wasm32-pc-emscripten keeps its catches (wasm exception handling, its libc++abi deciding them:
+# the personality is called, so __cxa_begin_catch's object is the thrown one). Its catches were all dropped.
+add_test(NAME test-compile-emscripten-catch
+         COMMAND $<TARGET_FILE:tslang> --emit=asm --no-default-lib -mm=none --entry-point -mtriple=wasm32-pc-emscripten
+                 "${PROJECT_SOURCE_DIR}/test/tester/tests/00emscripten_catch.ts" -o -)
+set_tests_properties(test-compile-emscripten-catch
+                     PROPERTIES PASS_REGULAR_EXPRESSION "catch[ \t]+__cpp_exception.*call[ \t]+_Unwind_CallPersonality.*call[ \t]+__cxa_begin_catch"
+                                FAIL_REGULAR_EXPRESSION "error:|Stack dump|Assertion failed")
+# GitHub #1144 item 3b: for wasm32-pc-emscripten, puts and time are declared with their C results (they returned
+# nothing, and wasm-ld made each call a trap)
+add_test(NAME test-compile-emscripten-c-signatures
+         COMMAND $<TARGET_FILE:tslang> --emit=asm --no-default-lib -mm=none --entry-point -mtriple=wasm32-pc-emscripten
+                 "${PROJECT_SOURCE_DIR}/test/tester/tests/00emscripten_c_signatures.ts" -o -)
+set_tests_properties(test-compile-emscripten-c-signatures
+                     PROPERTIES PASS_REGULAR_EXPRESSION "functype[ \t]+time[ \t]+\\(i32\\)[ \t]+->[ \t]+\\(i64\\).*functype[ \t]+puts[ \t]+\\(i32\\)[ \t]+->[ \t]+\\(i32\\)|functype[ \t]+puts[ \t]+\\(i32\\)[ \t]+->[ \t]+\\(i32\\).*functype[ \t]+time[ \t]+\\(i32\\)[ \t]+->[ \t]+\\(i64\\)"
+                                FAIL_REGULAR_EXPRESSION "error:|Stack dump|Assertion failed|functype[ \t]+(puts|time)[ \t]+\\(i32\\)[ \t]+->[ \t]+\\(\\)")
 tslang_add_test(NAME test-compile-01-funcs-vararg COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/01funcs_vararg.ts")
 # printf is avaliable in JIT only, C has snprintf
 #tslang_add_test(NAME test-compile-02-funcs-vararg COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/02funcs_vararg.ts")
@@ -2721,6 +2737,11 @@ foreach(issue222_mm gc rc none own)
     tslang_add_test(NAME test-jit-00tslang_issue_222-${issue222_mm} COMMAND test-runner -jit -mm=${issue222_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00tslang_issue_222.ts")
     tslang_add_test(NAME test-compile-00tslang_issue_222-${issue222_mm} COMMAND test-runner -mm=${issue222_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00tslang_issue_222.ts")
 endforeach()
+# GitHub #1144 item 1: a module-level const object literal whose fields a function writes
+foreach(github1144_mm gc rc none own)
+    tslang_add_test(NAME test-jit-00github_1144_const_literal_global-${github1144_mm} COMMAND test-runner -jit -mm=${github1144_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00github_1144_const_literal_global.ts")
+    tslang_add_test(NAME test-compile-00github_1144_const_literal_global-${github1144_mm} COMMAND test-runner -mm=${github1144_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00github_1144_const_literal_global.ts")
+endforeach()
 foreach(issue222_any_mm gc rc none)
     tslang_add_test(NAME test-jit-00tslang_issue_222_any_symbol_key-${issue222_any_mm} COMMAND test-runner -jit -mm=${issue222_any_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00tslang_issue_222_any_symbol_key.ts")
     tslang_add_test(NAME test-compile-00tslang_issue_222_any_symbol_key-${issue222_any_mm} COMMAND test-runner -mm=${issue222_any_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00tslang_issue_222_any_symbol_key.ts")
@@ -4693,6 +4714,18 @@ add_test(NAME test-compile-async-without-collector
                  "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
                  "-DOPT=${async_without_collector_opt}"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/async-without-collector.cmake")
+
+# GitHub #1144 item 7c: --emit=exe compiles the .ts modules a program imports and links them - see
+# exe-imports.cmake. The options are async-without-collector's: a release or a debug build alike.
+add_test(NAME test-compile-exe-imports
+         COMMAND ${CMAKE_COMMAND}
+                 "-DTSLANG=$<TARGET_FILE:tslang>"
+                 "-DTESTS_DIR=${PROJECT_SOURCE_DIR}/test/tester/tests"
+                 "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/exe-imports"
+                 "-DLLVM_LIB=${LLVM_LIBRARY_DIR}"
+                 "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
+                 "-DOPT=${async_without_collector_opt}"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/exe-imports.cmake")
 
 # tslang choosing the collector's linkage itself under -mm=gc - see shared-collector-auto.cmake.
 if (WIN32)

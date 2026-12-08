@@ -260,6 +260,17 @@ Result
 Hello World!
 ```
 
+### Programs of several modules
+
+A program that imports `.ts` modules is built from its main file alone: `tslang --emit=exe main.ts`
+compiles each module it imports - directly or through another - into an object of its own and
+links them with it (`--emit=dll` too, and the library then declares what those modules export).
+A module given already as an object (`tslang --emit=obj lib.ts`, then `--obj=lib.obj`) is not
+linked again: an object named after the module, or whose declarations beside it (`lib.d.ts`, written
+by `--emit=obj`) are the module's, stands for it. Modules that import each other
+build too, unless one of them has code at its top level, which none of them can be compiled
+without - as with `--emit=obj`.
+
 ### AddressSanitizer (Linux)
 
 `--sanitize=address` instruments the program with AddressSanitizer and links its runtime. A use after free, a double

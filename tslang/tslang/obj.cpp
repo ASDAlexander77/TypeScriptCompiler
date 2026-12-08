@@ -235,10 +235,11 @@ int setupTargetTriple(llvm::Module *llvmModule, std::unique_ptr<llvm::TargetMach
     auto CPUStr = llvm::codegen::getCPUStr(),
          FeaturesStr = llvm::codegen::getFeaturesStr();
 
-    // wasm (not Emscripten): try/catch is wasm exception handling - see WasmExceptionPass. The
-    // backend takes it from -wasm-enable-eh (which picks the wasm exception model), and the
-    // instructions from the exception-handling feature.
-    if (TheTriple.isWasm() && !TheTriple.isOSEmscripten())
+    // wasm: try/catch is wasm exception handling - see WasmExceptionPass. The backend takes it from
+    // -wasm-enable-eh (which picks the wasm exception model), and the instructions from the
+    // exception-handling feature. Emscripten too (GitHub #1144): without them every invoke was a call
+    // and no catch was left; link it with emcc -fwasm-exceptions.
+    if (TheTriple.isWasm())
     {
         auto &registeredOptions = llvm::cl::getRegisteredOptions();
         if (auto it = registeredOptions.find("wasm-enable-eh"); it != registeredOptions.end())
@@ -246,11 +247,16 @@ int setupTargetTriple(llvm::Module *llvmModule, std::unique_ptr<llvm::TargetMach
             static_cast<llvm::cl::opt<bool> *>(it->second)->setValue(true);
         }
 
+        FeaturesStr += FeaturesStr.empty() ? "+exception-handling" : ",+exception-handling";
+
         // Threads share the module's memory: a program that starts one is linked with a shared memory
         // (see exe.cpp), which every object in it - the default library's too - must allow, by having
-        // real atomics and passive data segments. Atomics work on an unshared memory as well.
-        FeaturesStr += FeaturesStr.empty() ? "+exception-handling" : ",+exception-handling";
-        FeaturesStr += ",+atomics,+bulk-memory";
+        // real atomics and passive data segments. Atomics work on an unshared memory as well. Not
+        // Emscripten's: its libraries for a program without threads are built without them.
+        if (!TheTriple.isOSEmscripten())
+        {
+            FeaturesStr += ",+atomics,+bulk-memory";
+        }
     }
 
     llvm::CodeGenOptLevel OLvl;
@@ -291,7 +297,7 @@ int setupTargetTriple(llvm::Module *llvmModule, std::unique_ptr<llvm::TargetMach
 
     // before the target machine is made: its MCAsmInfo takes the exception model from here, and
     // with none the code generator lowers every invoke to a call (see wasm-enable-eh above)
-    if (TheTriple.isWasm() && !TheTriple.isOSEmscripten())
+    if (TheTriple.isWasm())
     {
         Options.ExceptionModel = llvm::ExceptionHandling::Wasm;
     }
@@ -425,6 +431,67 @@ static void replaceWasmBulkMemory(llvm::Module &module)
     }
 }
 
+// Emscripten (GitHub #1144): C library functions declared without their C result - `puts`, which print calls and
+// MLIR's assert lowering declares returning nothing, and the default library's `time` - get it. wasm-ld makes a
+// call whose signature is not the definition's a trap: the Math static constructor's time() stopped every program
+// before main. Not the other wasm targets: their C library is the host's (host.mjs), whose JavaScript returns
+// undefined, which an i64 result would refuse.
+static void fixEmscriptenCLibrarySignatures(llvm::Module &module)
+{
+    auto &context = module.getContext();
+    auto *ptrTy = llvm::PointerType::get(context, 0);
+    std::pair<llvm::StringRef, llvm::FunctionType *> fixes[] = {
+        {"puts", llvm::FunctionType::get(llvm::Type::getInt32Ty(context), {ptrTy}, false)},
+        {"time", llvm::FunctionType::get(llvm::Type::getInt64Ty(context), {ptrTy}, false)},
+    };
+
+    for (auto &[name, cType] : fixes)
+    {
+        auto *declared = module.getFunction(name);
+        if (!declared || !declared->isDeclaration() || declared->getFunctionType() == cType ||
+            !declared->getReturnType()->isVoidTy() || declared->arg_size() != cType->getNumParams())
+        {
+            continue;
+        }
+
+        declared->setName(name + ".void");
+        auto *fixed = llvm::Function::Create(cType, declared->getLinkage(), name, module);
+        fixed->copyAttributesFrom(declared);
+        fixed->setAttributes(llvm::AttributeList());
+        for (auto *user : llvm::make_early_inc_range(declared->users()))
+        {
+            auto *call = llvm::dyn_cast<llvm::CallBase>(user);
+            if (!call || call->getCalledOperand() != declared)
+            {
+                // taken as a value: what it points to is the C function, of whichever type it is called as
+                user->replaceUsesOfWith(declared, fixed);
+                continue;
+            }
+
+            llvm::IRBuilder<> builder(call);
+            llvm::SmallVector<llvm::Value *> args(call->args());
+            llvm::CallBase *replacement = nullptr;
+            if (auto *invoke = llvm::dyn_cast<llvm::InvokeInst>(call))
+            {
+                replacement = builder.CreateInvoke(fixed, invoke->getNormalDest(), invoke->getUnwindDest(), args);
+            }
+            else
+            {
+                replacement = builder.CreateCall(fixed, args);
+            }
+
+            replacement->setDebugLoc(call->getDebugLoc());
+            // nothing reads a void call's result
+            call->eraseFromParent();
+        }
+
+        if (declared->use_empty())
+        {
+            declared->eraseFromParent();
+        }
+    }
+}
+
 mlir::TimingScope &compileTiming();
 
 // A value copied whole (an object literal nesting others by value: `{ a: x12, b: x12, c: x12 }` is 3^13 fields)
@@ -546,7 +613,8 @@ int dumpObjOrAssembly(int argc, char **argv, enum Action emitAction, std::string
     optimizationTiming.stop();
 
     // a wasm program that starts a thread (Thread.spawn, new Worker) is linked with a shared memory
-    if (compileOptions.wasmExceptions && llvmModule->getFunction("tslang_thread_spawn"))
+    if (compileOptions.wasmExceptions && !llvm::Triple(llvmModule->getTargetTriple()).isOSEmscripten() &&
+        llvmModule->getFunction("tslang_thread_spawn"))
     {
         compileOptions.wasmThreads = true;
     }
@@ -555,6 +623,10 @@ int dumpObjOrAssembly(int argc, char **argv, enum Action emitAction, std::string
     if (auto triple = llvm::Triple(llvmModule->getTargetTriple()); triple.isWasm() && !triple.isOSEmscripten())
     {
         replaceWasmBulkMemory(*llvmModule);
+    }
+    else if (triple.isOSEmscripten())
+    {
+        fixEmscriptenCLibrarySignatures(*llvmModule);
     }
 
     //

@@ -429,6 +429,32 @@ std::string getEMSDKSysRootPath()
     return "";
 }
 
+static bool emscriptenHasLib(const std::string &sysroot, llvm::StringRef fileName)
+{
+    llvm::SmallString<256> path(sysroot);
+    llvm::sys::path::append(path, "lib", "wasm32-emscripten", fileName);
+    return llvm::sys::fs::exists(path);
+}
+
+// Emscripten's builtins library in `sysroot`: libcompiler_rt.a, or libclang_rt.builtins.a as Emscripten 7 has it
+static const char *emscriptenBuiltinsLib(const std::string &sysroot)
+{
+    return sysroot.empty() || emscriptenHasLib(sysroot, "libcompiler_rt.a") ? "-lcompiler_rt" : "-lclang_rt.builtins";
+}
+
+// Emscripten's C++ runtime, which a program's catches are decided by (WasmExceptionPass): libc++abi and libunwind
+// built for the wasm exception handling tslang emits - try/catch, Emscripten's "legacyexcept" - where it has them
+static llvm::SmallVector<const char *> emscriptenCxxRuntimeLibs(const std::string &sysroot)
+{
+    if (!sysroot.empty() && emscriptenHasLib(sysroot, "libc++abi-legacyexcept.a") &&
+        emscriptenHasLib(sysroot, "libunwind-legacyexcept.a"))
+    {
+        return {"-lc++abi-legacyexcept", "-lunwind-legacyexcept"};
+    }
+
+    return {"-lc++abi", "-lunwind"};
+}
+
 std::string getAndroidNDKPath()
 {
     if (!androidndkpath.empty())
@@ -775,7 +801,9 @@ static llvm::Error writeAsInvokerManifestObj(llvm::COFF::MachineTypes machine, l
     return llvm::Error::success();
 }
 
-int buildExe(int argc, char **argv, std::string objFileName, CompileOptions &compileOptions)
+// importObjects: the objects of the .ts modules the program imports, compiled with it (tslang.cpp, compileImportedModules)
+int buildExe(int argc, char **argv, std::string objFileName, CompileOptions &compileOptions,
+             const std::vector<std::string> &importObjects)
 {
     // Initialize variables to call the driver
     llvm::InitLLVM x(argc, argv);
@@ -787,6 +815,11 @@ int buildExe(int argc, char **argv, std::string objFileName, CompileOptions &com
 
     LinkRequest request;
     request.objects.push_back(objFileName);
+    for (auto &obj : importObjects)
+    {
+        request.objects.push_back(obj);
+    }
+
     for (auto &obj : objs)
     {
         request.objects.push_back(obj);
@@ -1411,7 +1444,7 @@ int linkBinary(const char *argv0, const LinkRequest &request, CompileOptions &co
             args.push_back(emsdkSysRootPathOpt.c_str());
         }
 
-        args.push_back("-lcompiler_rt");
+        // the builtins library is added to the link below (emscriptenBuiltinsLib)
     }
 
     if (compileOptions.generateDebugInfo)
@@ -1446,8 +1479,14 @@ int linkBinary(const char *argv0, const LinkRequest &request, CompileOptions &co
     {
         if (emscripten)
         {
+            // the driver's own builtins (its resource folder's) out; Emscripten's in: libcompiler_rt.a, which
+            // Emscripten 7 calls libclang_rt.builtins.a (GitHub #1144: "unable to find library -lcompiler_rt").
+            // After the removal, which would take that name out too.
             removeCommandArgs(c.get(), {"clang_rt.builtins"});
-            addCommandArgs(c.get(), {"-ldlmalloc", "-lstandalonewasm"});
+            auto sysroot = getEMSDKSysRootPath();
+            llvm::SmallVector<const char *> libs{"-ldlmalloc", "-lstandalonewasm", emscriptenBuiltinsLib(sysroot)};
+            libs.append(emscriptenCxxRuntimeLibs(sysroot));
+            addCommandArgs(c.get(), libs);
         }
         else
         {

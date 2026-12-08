@@ -2133,10 +2133,13 @@ namespace mlirgen
 
             // `const t = { a: 1, b: 2 }; t.b = 3`: a literal of constants is folded into a constant, which has no
             // field to write ("can't assign to a field of a value ... that is not held anywhere"). One whose fields
-            // the function writes is stored, as a `let` is (a `const` named again by `t = ...` stays one, for its error)
-            if (itemVarClass.type == VariableType::Const && !isUsing && !itemVarClass.isExport && genContext.funcOp
+            // the function writes is stored, as a `let` is (a `const` named again by `t = ...` stays one, for its error).
+            // One of the module (no function: a global) is written by any function of the file: it was a read-only
+            // constant global, whose write faulted or was lost (GitHub #1144)
+            if (itemVarClass.type == VariableType::Const && !isUsing && !itemVarClass.isExport
                 && !item->type && isConstantObjectLiteral(item->initializer) && item->name == SyntaxKind::Identifier
-                && constLiteralFieldsWritten(Node(genContext.functionBody), MLIRHelper::getName(item->name.as<Identifier>())))
+                && constLiteralFieldsWritten(genContext.funcOp ? Node(genContext.functionBody) : Node(),
+                                             MLIRHelper::getName(item->name.as<Identifier>())))
             {
                 itemVarClass.type = VariableType::Let;
             }
