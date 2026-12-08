@@ -72,6 +72,9 @@ struct CompileOptions
     bool appendGCtorsToMethod;
     bool strictNullChecks;
     bool enableFastMath;
+    // --fast-reductions: a floating-point sum or product carried around a loop may be reordered, so the
+    // vectorizer takes it (FastReductionsPass); off by default, as JavaScript adds in the program's order
+    bool fastReductions = false;
     // TBAA alias tags on the loads and stores whose memory is known (LowerToLLVM/AliasTags.h): only with --opt,
     // and not with --no-alias-tags
     bool aliasTags = false;

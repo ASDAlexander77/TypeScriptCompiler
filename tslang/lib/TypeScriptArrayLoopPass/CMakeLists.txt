@@ -9,6 +9,7 @@ add_llvm_library(TypeScriptArrayLoopPass
   ArrayGrowVersioningPass.cpp
   ArrayLoopIntBoundPass.cpp
   ArrayRangeCheckFormPass.cpp
+  FastReductionsPass.cpp
 
   ADDITIONAL_HEADER_DIRS
 

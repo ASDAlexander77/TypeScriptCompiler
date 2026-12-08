@@ -105,6 +105,14 @@ and hash 15-25% faster than the JIT of the release before it. The same ray trace
 machine takes 128 ms under `-mm=gc`, 123 under `-mm=none`, 130 under `-mm=own` and 238 under
 `-mm=rc`, against 103 ms for the C++ port; the benchmarks' READMEs have the full tables.
 
+A floating-point sum or product in a loop (dot's `s += x[i] * y[i]`) is added in the order the
+program wrote it, as JavaScript adds it, so it runs one addition at a time. `--fast-reductions`
+(off by default) lets such a sum be added in another order: the loop is vectorized into several
+partial sums added at the end, and dot takes about 0.75x as long. The result may then differ in
+its last bits from the program's order, from one CPU to another, and between `--emit=jit` and an
+executable. Only those sums change: a product summed keeps its order, and nothing else gets
+`--fast-math`'s freedoms (contraction into FMA, reciprocals, approximate math functions).
+
 ## Compile time
 
 `--mlir-timing` prints where a compilation spent its time when the compiler exits: MLIR

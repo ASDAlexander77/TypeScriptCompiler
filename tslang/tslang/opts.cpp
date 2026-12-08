@@ -37,6 +37,7 @@ extern cl::opt<std::string> jsxFactory;
 extern cl::opt<std::string> jsxFragmentFactory;
 extern cl::opt<bool> embedExportDeclarationsAction;
 extern cl::opt<bool> enableFastMath;
+extern cl::opt<bool> fastReductions;
 extern cl::opt<bool> noAliasTags;
 extern cl::opt<bool> noLoopSplitting;
 extern cl::opt<bool> enableOpt;
@@ -101,6 +102,7 @@ CompileOptions prepareOptions()
     compileOptions.jsxFactory = jsxFactory.getValue();
     compileOptions.jsxFragmentFactory = jsxFragmentFactory.getValue();
     compileOptions.enableFastMath = enableFastMath.getValue();
+    compileOptions.fastReductions = fastReductions.getValue();
     compileOptions.aliasTags = enableOpt.getValue() && !noAliasTags.getValue();
     compileOptions.loopSplitting = enableOpt.getValue() && !noLoopSplitting.getValue();
     compileOptions.sanitizeAddress = sanitize.getValue() == "address";

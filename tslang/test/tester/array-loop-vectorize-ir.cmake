@@ -1,7 +1,7 @@
 # Array loops LLVM can vectorize (GitHub #1144 part b): the optimized IR of 00array_loop_vectorize.ts, under each
 # memory model in MODELS. Each function in VECTOR_FUNCS must hold a vector of double or float; each in
-# SCALAR_FUNCS (floating-point sums, which keep JavaScript's order) must hold none. With --no-alias-tags the IR
-# carries no TBAA at all.
+# SCALAR_FUNCS (floating-point sums, which keep JavaScript's order) must hold none, and must be vectorized with
+# --fast-reductions. With --no-alias-tags the IR carries no TBAA at all.
 cmake_minimum_required(VERSION 3.17.3)
 
 foreach(var TSLANG FILE WORK_DIR MODELS)
@@ -137,6 +137,30 @@ foreach(name ${VECTOR_FUNCS})
         string(APPEND failures "-mm=${first_model} --no-loop-splitting: `${name}` is still vectorized\n")
     endif()
 endforeach()
+
+# --fast-reductions: the sums of SCALAR_FUNCS may be reordered, so they are vectorized in every model; the only
+# floating-point flag the IR gains is reassoc - not --fast-math's contract, arcp, afn, nnan, ninf or nsz
+if(SCALAR_FUNCS)
+    foreach(mm ${MODELS})
+        compile(${mm} "--fast-reductions" reordered)
+        foreach(name ${SCALAR_FUNCS})
+            function_body("${reordered}" ${name} body)
+            if(NOT body MATCHES "<[0-9]+ x (double|float)>")
+                string(APPEND failures "-mm=${mm} --fast-reductions: `${name}` is not vectorized:\n${body}\n\n")
+            endif()
+            if(NOT body MATCHES " reassoc ")
+                string(APPEND failures "-mm=${mm} --fast-reductions: `${name}` has no reassoc sum\n")
+            endif()
+            if(body MATCHES " (fast|contract|arcp|afn|nnan|ninf|nsz) ")
+                string(APPEND failures "-mm=${mm} --fast-reductions: `${name}` has a flag other than reassoc:\n${body}\n\n")
+            endif()
+            # a product summed (dotInside) is not part of the sum: it keeps its order with what it multiplies
+            if(body MATCHES "fmul reassoc")
+                string(APPEND failures "-mm=${mm} --fast-reductions: `${name}` marked a product reassoc\n")
+            endif()
+        endforeach()
+    endforeach()
+endif()
 
 if(NOT failures STREQUAL "")
     message(FATAL_ERROR "${failures}")

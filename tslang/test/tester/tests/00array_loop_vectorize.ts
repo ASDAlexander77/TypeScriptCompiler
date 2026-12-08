@@ -22,6 +22,18 @@ export function sumInside(a: number[], n: int): number {
     return s;
 }
 
+// a sum of products: with --fast-reductions the sum is reordered, and each product stays as it was
+export function dotInside(a: number[], b: number[], n: int): number {
+    let s = 0.0;
+    if (n <= a.length && n <= b.length) {
+        for (let i = 0; i < n; i++) {
+            s += __loadInside(a, i) * __loadInside(b, i);
+        }
+    }
+
+    return s;
+}
+
 // grow-check splitting: plain element writes, which grow the array past its end; a copy of the loop with no
 // growth runs when the array is long enough
 export function scaleNum(a: number[], n: int) {
@@ -146,6 +158,7 @@ function main() {
     scaleInside(a, 100);
     assert(a[0] == 1 && a[99] == 50.5, "scaleInside");
     assert(sumInside(a, 100) == 2575, "sumInside");
+    assert(dotInside(a, a, 4) == 13.5, "dotInside");
 
     const x: number[] = [2, 4];
     scaleNum(x, 4);
