@@ -420,7 +420,7 @@ class MLIRCustomMethods
     {
         static std::map<std::string, bool> m { 
             {"print", true}, {"convertf", true}, {"assert", true}, {"parseInt", true}, {"parseFloat", true}, {"isNaN", true}, {"sizeof", true}, {GENERATOR_SWITCHSTATE, true}, 
-            {"LoadLibraryPermanently", true}, { "SearchForAddressOfSymbol", true }, { "LoadReference", true }, { "ReferenceOf", true }, { "Deref", true }, { "Ref", true },
+            {"LoadLibraryPermanently", true}, { "SearchForAddressOfSymbol", true }, { "LoadReference", true }, { "ReferenceOf", true }, { "Deref", true }, { "Ref", true }, { "__loadInside", true }, { "__storeInside", true },
             {"atomicrmw", true}, {"cmpxchg", true}, {"atomicload", true}, {"atomicstore", true}, {"fence", true}, {"inline_asm", true}, {"call_intrinsic", true}, {"linker_options", true}, {"gpuLaunch", true}, {"gpuReduce", true}, {"gpuMin", true}, {"gpuMax", true}, {"gpuBatch", true}, {"gpuThreadIndex", true}, {"gpuBlockIndex", true}, {"gpuBlockSize", true}, {"gpuBarrier", true}, {"gpuShared", true}, {"gpuLocal", true}, {"gpuSync", true}, {"gpuSeed", true}, {"gpuScan", true}, {"gpuSort", true}, {"gpuTime", true}, {"gpuArray", true}, {"gpuRead", true}, {"gpuWrite", true}, {"gpuFree", true}, {"gpuLaneIndex", true}, {"gpuWarpSize", true}, {"gpuShuffle", true}, {"gpuShuffleDown", true}, {"gpuShuffleUp", true}, {"gpuShuffleXor", true}, {"gpuBallot", true}, {"gpuAll", true}, {"gpuAny", true}, {".gpuBack", true}, {".gpuMatMulCall", true}
         };
         auto it = m.find(functionName.str());
@@ -431,7 +431,7 @@ class MLIRCustomMethods
     {
         static std::map<std::string, bool> m {
             {"print", true}, {"convertf", true}, {"assert", true}, {"sizeof", true}, {GENERATOR_SWITCHSTATE, true},
-            {"LoadLibraryPermanently", true}, { "SearchForAddressOfSymbol", true }, { "LoadReference", true }, { "ReferenceOf", true }, { "Deref", true }, { "Ref", true },
+            {"LoadLibraryPermanently", true}, { "SearchForAddressOfSymbol", true }, { "LoadReference", true }, { "ReferenceOf", true }, { "Deref", true }, { "Ref", true }, { "__loadInside", true }, { "__storeInside", true },
             {"atomicrmw", true}, {"cmpxchg", true}, {"atomicload", true}, {"atomicstore", true}, {"fence", true}, {"inline_asm", true}, {"call_intrinsic", true}, {"linker_options", true}, {"gpuLaunch", true}, {"gpuReduce", true}, {"gpuMin", true}, {"gpuMax", true}, {"gpuBatch", true}, {"gpuThreadIndex", true}, {"gpuBlockIndex", true}, {"gpuBlockSize", true}, {"gpuBarrier", true}, {"gpuShared", true}, {"gpuLocal", true}, {"gpuSync", true}, {"gpuSeed", true}, {"gpuScan", true}, {"gpuSort", true}, {"gpuTime", true}, {"gpuArray", true}, {"gpuRead", true}, {"gpuWrite", true}, {"gpuFree", true}, {"gpuLaneIndex", true}, {"gpuWarpSize", true}, {"gpuShuffle", true}, {"gpuShuffleDown", true}, {"gpuShuffleUp", true}, {"gpuShuffleXor", true}, {"gpuBallot", true}, {"gpuAll", true}, {"gpuAny", true}, {".gpuBack", true}, {".gpuMatMulCall", true}
         };
         auto it = m.find(functionName.str());
@@ -516,6 +516,10 @@ class MLIRCustomMethods
         else if (functionName == "ReferenceOf" || functionName == "Ref")
         {
             return mlirGenReferenceOf(location, operands);
+        }
+        else if (functionName == "__loadInside" || functionName == "__storeInside")
+        {
+            return mlirGenElementInside(location, functionName, operands, castFn, genContext);
         }
         else if (functionName == "atomicrmw")
         {
@@ -1263,6 +1267,55 @@ class MLIRCustomMethods
 
         return V(refValue);
     }    
+
+    // `__loadInside(array, index)` and `__storeInside(array, index, value)`: element `index` of `array`, which the
+    // caller has proved inside it (0 <= index < length, so the array has a header), read or written with no growth
+    // and no empty-array select (GitHub #1144 item 5): the default library's TypedArray get/set, behind their
+    // window checks. Only elements that own nothing (numbers, booleans): a write of one that owns something gives
+    // up what the slot held first, which an element assignment does.
+    ValueOrLogicalResult mlirGenElementInside(const mlir::Location &location, StringRef functionName, ArrayRef<mlir::Value> operands,
+        std::function<ValueOrLogicalResult(mlir::Location, mlir::Type, mlir::Value, const GenContext &, bool)> castFn, const GenContext &genContext)
+    {
+        auto isStore = functionName == "__storeInside";
+        if (operands.size() != (isStore ? 3 : 2))
+        {
+            emitError(location) << functionName << (isStore ? " takes (array, index, value)" : " takes (array, index)");
+            return mlir::failure();
+        }
+
+        auto array = operands[0];
+        auto arrayType = dyn_cast<mlir_ts::ArrayType>(array.getType());
+        if (!arrayType)
+        {
+            MLIRTypeHelper mth(builder.getContext(), compileOptions);
+            emitError(location) << functionName << ": the first argument is not an array but '" << mth.to_print(array.getType()) << "'";
+            return mlir::failure();
+        }
+
+        auto elementType = arrayType.getElementType();
+        if (!isa<mlir::IntegerType, mlir::FloatType, mlir_ts::NumberType, mlir_ts::BooleanType>(elementType))
+        {
+            MLIRTypeHelper mth(builder.getContext(), compileOptions);
+            emitError(location) << functionName << ": the element type '" << mth.to_print(elementType)
+                                << "' owns memory; use an element assignment";
+            return mlir::failure();
+        }
+
+        auto index = castFn(location, builder.getI32Type(), operands[1], genContext, false);
+        EXIT_IF_FAILED_OR_NO_VALUE(index)
+
+        auto elementRef = builder.create<mlir_ts::ElementRefOp>(location, mlir_ts::RefType::get(elementType), array, V(index));
+        elementRef->setAttr(ARRAY_HEADER_NONNULL_ATTR_NAME, builder.getUnitAttr());
+        if (!isStore)
+        {
+            return V(builder.create<mlir_ts::LoadOp>(location, elementType, elementRef));
+        }
+
+        auto value = castFn(location, elementType, operands[2], genContext, false);
+        EXIT_IF_FAILED_OR_NO_VALUE(value)
+        builder.create<mlir_ts::StoreOp>(location, V(value), elementRef);
+        return mlir::success();
+    }
 
     // The atomic builtins. Their op codes, orderings, alignments and flags become attributes of the
     // op, so each has to be a constant: a variable used to give the op a null attribute, and

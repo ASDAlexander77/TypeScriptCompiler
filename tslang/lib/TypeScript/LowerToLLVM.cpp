@@ -1280,20 +1280,46 @@ class SetLengthOfOpLowering : public TsLlvmPattern<mlir_ts::SetLengthOfOp>
         LLVM_DEBUG(llvm::dbgs() << "arrayType: llvm: " << tch.convertType(arrayType) << "\n";);
 
         ArrayLayout layout(op, rewriter, getTypeConverter(), tsLlvmContext->compileOptions);
-        auto header = layout.headerForUpdate(arrayType, transformed.getOp());
-
-        auto countAsIndexTypePtr = layout.lengthAddress(arrayType, header);
-        mlir::Value countAsLLVMType = rewriter.create<LLVM::LoadOp>(loc, llvmIndexType, countAsIndexTypePtr);
         mlir::Value newCountAsLLVMType =
             rewriter.create<mlir::index::CastUOp>(loc, llvmIndexType, op.getNewLength());
 
-        // only growing (`a[i] = v` under -mm=own, mlirGenGrowArrayForWrite): the longer of the two, compared signed -
-        // the length a negative index asks for is never longer
+        // only growing (`a[i] = v` under -mm=own, mlirGenGrowArrayForWrite): nothing at all unless the length asked
+        // for is longer, compared signed - the length a negative index asks for never is. A write inside the array
+        // is then its store alone: before, every write gave a slot holding null an empty header, checked the
+        // capacity, zeroed the (empty) range between the two lengths and stored the length again, and an own loop
+        // over a number[] ran 3x as long as rc's (GitHub #1144 item 6). The length is read as an array value's is (a
+        // null header's is 0, and any index that is not negative grows it), and only a growth takes the header for
+        // the update. Growing releases nothing, and the slots past the old length are zeroed.
         if (op->hasAttr(ARRAY_GROWS_ONLY_ATTR_NAME))
         {
-            auto longer = rewriter.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::sgt, newCountAsLLVMType, countAsLLVMType);
-            newCountAsLLVMType = rewriter.create<LLVM::SelectOp>(loc, longer, newCountAsLLVMType, countAsLLVMType);
+            auto held = rewriter.create<LLVM::LoadOp>(loc, th.getPtrType(), transformed.getOp());
+            mlir::Value heldCount = layout.length(arrayType, held);
+            auto longer = rewriter.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::sgt, newCountAsLLVMType, heldCount);
+            auto result = clh.conditionalBlocksLowering(
+                longer,
+                [&](OpBuilder &, Location) -> ValueRange {
+                    auto header = layout.headerForUpdate(arrayType, transformed.getOp());
+                    auto countPtr = layout.lengthAddress(arrayType, header);
+                    mlir::Value count = rewriter.create<LLVM::LoadOp>(loc, llvmIndexType, countPtr);
+                    auto allocated = layout.ensureCapacity(arrayType, header, newCountAsLLVMType);
+                    auto added = rewriter.create<LLVM::SubOp>(loc, llvmIndexType, ValueRange{newCountAsLLVMType, count});
+                    layout.zeroElements(arrayType, allocated, count, added);
+                    rewriter.create<LLVM::StoreOp>(loc, newCountAsLLVMType, countPtr);
+                    return ValueRange{};
+                },
+                [&](OpBuilder &, Location) -> ValueRange { return ValueRange{}; });
+            if (mlir::failed(result))
+            {
+                return mlir::failure();
+            }
+
+            rewriter.eraseOp(op);
+            return success();
         }
+
+        auto header = layout.headerForUpdate(arrayType, transformed.getOp());
+        auto countAsIndexTypePtr = layout.lengthAddress(arrayType, header);
+        mlir::Value countAsLLVMType = rewriter.create<LLVM::LoadOp>(loc, llvmIndexType, countAsIndexTypePtr);
 
         // A longer array grows its block by doubling (a no-op while the capacity suffices), and a
         // shorter one keeps it (spec section 6).
@@ -6409,7 +6435,8 @@ struct ElementRefOpLowering : public TsLlvmPattern<mlir_ts::ElementRefOp>
         auto elementType = MLIRHelper::getElementTypeOrSelf(elementOp.getArray().getType());
 
         auto addr = ch.GetAddressOfArrayElement(elementType, elementOp.getArray().getType(),
-                                                transformed.getArray(), transformed.getIndex());
+                                                transformed.getArray(), transformed.getIndex(),
+                                                elementOp->hasAttr(ARRAY_HEADER_NONNULL_ATTR_NAME));
         rewriter.replaceOp(elementOp, addr);
         return success();
     }

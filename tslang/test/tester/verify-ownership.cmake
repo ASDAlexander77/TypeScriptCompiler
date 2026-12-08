@@ -37,6 +37,8 @@ set(not_compilable_alone
     raytrace-0.ts
     # a write through a union of field names that is an error by design (00class_keyof_keys.ts)
     00class_keyof_write_intersection_error.ts
+    # an error by design: __storeInside of an element that owns memory (test-compile-rc-element-inside-owning-error)
+    00element_inside_owning_error.ts
     # WeakRef<T> is an error under rc (own spec 84): rc has no weak count
     00weakref.ts
     00weakref_basic.ts
