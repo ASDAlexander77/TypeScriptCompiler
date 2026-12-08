@@ -22,6 +22,10 @@ mi_decl_externc size_t malloc_size(const void* p);
 mi_decl_externc size_t malloc_good_size(size_t size);
 #endif
 
+#if defined(TSLANG_LARGE_BLOCKS)
+#include "TypeScript/MimallocLargeBlocks.h"
+#endif
+
 // helper definition for C override of C++ new
 typedef void* mi_nothrow_t;
 
@@ -133,10 +137,17 @@ typedef void* mi_nothrow_t;
   // we just override new/delete which does work in a static library.
 #else
   // On all other systems forward allocation primitives to our API
+  #if defined(TSLANG_LARGE_BLOCKS)
+  // tslang: large blocks each at a place of their own in a 4 KiB page (GitHub #1153, TypeScript/MimallocLargeBlocks.h)
+  mi_decl_export void* malloc(size_t size)              { return tslang_mi_malloc(size); }
+  mi_decl_export void* calloc(size_t size, size_t n)    { return tslang_mi_calloc(size, n); }
+  mi_decl_export void* realloc(void* p, size_t newsize) { return tslang_mi_realloc(p, newsize); }
+  #else
   mi_decl_export void* malloc(size_t size)              MI_FORWARD1(mi_malloc, size)
   mi_decl_export void* calloc(size_t size, size_t n)    MI_FORWARD2(mi_calloc, size, n)
   mi_decl_export void* realloc(void* p, size_t newsize) MI_FORWARD2(mi_realloc, p, newsize)
-  mi_decl_export void  free(void* p)                    MI_FORWARD0(mi_free, p)  
+  #endif
+  mi_decl_export void  free(void* p)                    MI_FORWARD0(mi_free, p)
   // In principle we do not need to forward `strdup`/`strndup` but on some systems these do not use `malloc` internally (but a more primitive call)
   // We only override if `strdup` is not a macro (as on some older libc's, see issue #885)
   #if !defined(strdup)

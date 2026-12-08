@@ -1,6 +1,7 @@
 // Large arrays start at places of their own in a 4 KiB page (GitHub #1153): mimalloc gave every block past 64 KiB
 // a page of its own, so four arrays grown alike had their elements at the same offset in a page, and a loop over
-// them in step ran about 5 times slower (4K aliasing). Windows, the heap of rc, own and none (TypeScriptMimalloc).
+// them in step ran about 5 times slower (4K aliasing). The heap of rc, own and none (TypeScriptMimalloc): on Windows
+// its process-heap entry points, on Linux the malloc it defines.
 function placeInPage(a: number[]): u64 {
     return <u64><Opaque>ReferenceOf(a[0]) % 4096;
 }
