@@ -60,6 +60,7 @@ add_mlir_dialect_library(MLIRTypeScript
     StackPromotionPass.cpp
     UnwindReleasePass.cpp
     BorrowFactsExportPass.cpp
+    BorrowedParamsPass.cpp
     GCPass.cpp
     ProcessHeapPass.cpp
     InlinedLocationPass.cpp

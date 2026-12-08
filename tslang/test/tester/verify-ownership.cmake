@@ -43,6 +43,7 @@ set(not_compilable_alone
     # (test-alias-guard-defaultlib)
     00alias_guard_typed_views.ts
     00alias_guard_dataview.ts
+    00alias_guard_typed_local.ts
     # WeakRef<T> is an error under rc (own spec 84): rc has no weak count
     00weakref.ts
     00weakref_basic.ts

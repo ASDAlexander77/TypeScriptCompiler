@@ -7787,6 +7787,16 @@ add_test(NAME test-array-loop-vectorize-dl-ir
                  "-DVECTOR_FUNCS=scaleLocal,addLenDl"
                  -DDEFAULT_LIB=ON
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/array-loop-vectorize-ir.cmake")
+# A local Float32Array with the default library: on the stack under gc and none (TSLANG_ISSUES 270); its
+# program runs in test-alias-guard-defaultlib
+add_test(NAME test-array-loop-vectorize-typed-local-ir
+         COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang>
+                 "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/tests/00alias_guard_typed_local.ts"
+                 "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}"
+                 "-DMODELS=gc,rc,none,own"
+                 "-DVECTOR_FUNCS=scaleLocalF32"
+                 -DDEFAULT_LIB=ON
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/array-loop-vectorize-ir.cmake")
 foreach(mm gc rc none own)
     tslang_add_test(NAME test-compile-${mm}-array-loop-vectorize-dl COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00array_loop_vectorize_dl.ts")
     tslang_add_test(NAME test-jit-${mm}-array-loop-vectorize-dl COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00array_loop_vectorize_dl.ts")
