@@ -517,6 +517,14 @@ tslang_add_test(NAME test-compile-00-own-array-write-grows COMMAND test-runner "
 tslang_add_test(NAME test-compile-rc-00-own-array-write-grows COMMAND test-runner -mm=rc "${PROJECT_SOURCE_DIR}/test/tester/tests/00own_array_write_grows.ts")
 tslang_add_test(NAME test-compile-own-00-own-array-write-grows COMMAND test-runner -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00own_array_write_grows.ts")
 tslang_add_test(NAME test-compile-none-00-own-array-write-grows COMMAND test-runner -mm=none "${PROJECT_SOURCE_DIR}/test/tester/tests/00own_array_write_grows.ts")
+tslang_add_test(NAME test-compile-00-element-inside COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00element_inside.ts")
+tslang_add_test(NAME test-compile-rc-00-element-inside COMMAND test-runner -mm=rc "${PROJECT_SOURCE_DIR}/test/tester/tests/00element_inside.ts")
+tslang_add_test(NAME test-compile-own-00-element-inside COMMAND test-runner -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00element_inside.ts")
+tslang_add_test(NAME test-compile-none-00-element-inside COMMAND test-runner -mm=none "${PROJECT_SOURCE_DIR}/test/tester/tests/00element_inside.ts")
+add_test(NAME test-compile-rc-element-inside-owning-error COMMAND test-runner -mm=rc "${PROJECT_SOURCE_DIR}/test/tester/tests/00element_inside_owning_error.ts")
+set_tests_properties(test-compile-rc-element-inside-owning-error PROPERTIES PASS_REGULAR_EXPRESSION "__storeInside: the element type 'string' owns memory" FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed")
+add_test(NAME test-compile-own-element-inside-owning-error COMMAND test-runner -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00element_inside_owning_error.ts")
+set_tests_properties(test-compile-own-element-inside-owning-error PROPERTIES PASS_REGULAR_EXPRESSION "__storeInside: the element type 'string' owns memory" FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed")
 tslang_add_test(NAME test-compile-00-array-write-reassigned COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00array_write_reassigned.ts")
 tslang_add_test(NAME test-compile-00-optional-union-to-string COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00optional_union_to_string.ts")
 tslang_add_test(NAME test-compile-00-optional-number-arithmetic COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00optional_number_arithmetic.ts")
@@ -1454,6 +1462,10 @@ tslang_add_test(NAME test-jit-00-own-array-write-grows COMMAND test-runner -jit 
 tslang_add_test(NAME test-jit-rc-00-own-array-write-grows COMMAND test-runner -jit -mm=rc "${PROJECT_SOURCE_DIR}/test/tester/tests/00own_array_write_grows.ts")
 tslang_add_test(NAME test-jit-own-00-own-array-write-grows COMMAND test-runner -jit -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00own_array_write_grows.ts")
 tslang_add_test(NAME test-jit-none-00-own-array-write-grows COMMAND test-runner -jit -mm=none "${PROJECT_SOURCE_DIR}/test/tester/tests/00own_array_write_grows.ts")
+tslang_add_test(NAME test-jit-00-element-inside COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00element_inside.ts")
+tslang_add_test(NAME test-jit-rc-00-element-inside COMMAND test-runner -jit -mm=rc "${PROJECT_SOURCE_DIR}/test/tester/tests/00element_inside.ts")
+tslang_add_test(NAME test-jit-own-00-element-inside COMMAND test-runner -jit -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00element_inside.ts")
+tslang_add_test(NAME test-jit-none-00-element-inside COMMAND test-runner -jit -mm=none "${PROJECT_SOURCE_DIR}/test/tester/tests/00element_inside.ts")
 tslang_add_test(NAME test-jit-00-array-write-reassigned COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00array_write_reassigned.ts")
 tslang_add_test(NAME test-jit-rc-00-array-write-reassigned COMMAND test-runner -jit -mm=rc "${PROJECT_SOURCE_DIR}/test/tester/tests/00array_write_reassigned.ts")
 tslang_add_test(NAME test-jit-00-optional-union-to-string COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00optional_union_to_string.ts")
@@ -7661,6 +7673,13 @@ add_test(NAME test-rc-interface-field-getter-owned
          COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang>
                  "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/tests/00interface_field_getter_owned.ts"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/interface-field-getter-owned.cmake")
+
+# __loadInside / __storeInside: a loop over a window read and written through them grows nothing and selects no empty array (GitHub #1144 item 5).
+add_test(NAME test-element-inside-ir
+         COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang>
+                 "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/tests/00element_inside.ts"
+                 "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/element-inside-ir.cmake")
 
 # Under -mm=own a write inside the array is a store and nothing else: the growth is a branch of its own (GitHub #1144 item 6).
 add_test(NAME test-own-array-write-inside

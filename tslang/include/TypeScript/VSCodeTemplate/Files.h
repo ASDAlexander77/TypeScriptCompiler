@@ -67,6 +67,10 @@ declare function ReferenceOf<T>(r: T): Ref<T>;
 declare function LoadReference<T>(r: Ref<T>): T;
 
 declare function sizeof<T>(v?: T): index;
+
+// element `index` of `array`, which the caller has proved inside it, with no growth (numbers and booleans only)
+declare function __loadInside<T>(array: T[], index: int): T;
+declare function __storeInside<T>(array: T[], index: int, value: T): void;
 )raw";
 
 const auto TASKS_JSON_DATA = R"raw(
