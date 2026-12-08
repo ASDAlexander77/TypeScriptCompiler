@@ -1,0 +1,83 @@
+// Array loops LLVM can vectorize (GitHub #1144 part b). array-loop-vectorize-ir.cmake reads the optimized IR:
+// the element-wise kernels hold vector instructions, and the sums stay scalar - a floating-point sum keeps
+// JavaScript's left-to-right order (user ruling 2026-12-08). main runs every kernel and checks its results.
+
+// alias tags: with the length checked first and no growth inside, the data pointer is read once
+export function scaleInside(a: number[], n: int) {
+    if (n <= a.length) {
+        for (let i = 0; i < n; i++) {
+            __storeInside(a, i, __loadInside(a, i) * 0.5 + 1);
+        }
+    }
+}
+
+export function sumInside(a: number[], n: int): number {
+    let s = 0.0;
+    if (n <= a.length) {
+        for (let i = 0; i < n; i++) {
+            s += __loadInside(a, i);
+        }
+    }
+
+    return s;
+}
+
+// IRCE: a window over an array, read and written behind its window checks as TypedArray.get/set do
+class Win {
+    data: f32[];
+    first: int;
+    count: int;
+
+    constructor(n: int, first: int) {
+        const d: f32[] = [];
+        d.length = n;
+        this.data = d;
+        this.first = first;
+        this.count = n - first;
+    }
+
+    get(i: int): f32 {
+        if (i < 0 || i >= this.count) return 0;
+        return __loadInside(this.data, this.first + i);
+    }
+
+    set(i: int, v: f32) {
+        if (i < 0 || i >= this.count) return;
+        __storeInside(this.data, this.first + i, v);
+    }
+}
+
+export function stepWin(w: Win, n: int) {
+    for (let i = 0; i < n; i++) {
+        w.set(i, w.get(i) * 0.5 + 1);
+    }
+}
+
+export function sumWin(w: Win, n: int): number {
+    let s = 0.0;
+    for (let i = 0; i < n; i++) {
+        s += w.get(i);
+    }
+
+    return s;
+}
+
+function main() {
+    // 2 elements before the window; n past the window's end reads 0 and writes nothing there
+    const w = new Win(66, 2);
+    stepWin(w, 70);
+    assert(w.get(0) == 1 && w.get(63) == 1 && w.get(64) == 0, "stepWin");
+    assert(w.data[0] == 0 && w.data[2] == 1, "stepWin left the elements before the window");
+    assert(sumWin(w, 70) == 64, "sumWin");
+
+    const a: number[] = [];
+    for (let i = 0; i < 100; i++) {
+        a.push(i);
+    }
+
+    scaleInside(a, 100);
+    assert(a[0] == 1 && a[99] == 50.5, "scaleInside");
+    assert(sumInside(a, 100) == 2575, "sumInside");
+
+    print("done.");
+}

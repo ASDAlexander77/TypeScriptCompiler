@@ -255,6 +255,10 @@ cl::opt<std::string> clangResourceDir("clang-resource-dir", cl::desc("The clang 
 cl::opt<bool> enableFastMath("fast-math", cl::desc("Allow aggressive floating-point optimizations (reassociation, reciprocal, FMA contraction, approximate math functions). "
                                                    "May change results of floating-point computations; NaN and Infinity semantics are preserved."), cl::init(false), cl::cat(TypeScriptCompilerCategory));
 
+cl::opt<bool> noAliasTags("no-alias-tags", cl::desc("Emit no alias information (TBAA) for array headers, array elements, class fields and "
+                                                   "Shared values; by default an optimized build has it, so loops over arrays can be vectorized"),
+                          cl::init(false), cl::cat(TypeScriptCompilerCategory));
+
 cl::opt<bool> newVSCodeFolder("new", cl::desc("New VS Code Project"), cl::cat(TypeScriptCompilerCategory));
 cl::opt<bool> newCMakeFolder("cmake", cl::desc("New CMake Project"), cl::cat(TypeScriptCompilerCategory));
 cl::opt<bool> installDefaultLibCmd("install-default-lib", cl::desc("Install Default Library. use default-lib-path to provide path where to install the lib"), cl::cat(TypeScriptCompilerCategory));

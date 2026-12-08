@@ -39,6 +39,7 @@
 #include "TypeScript/LowerToLLVM/LLVMDebugInfo.h"
 #include "TypeScript/LowerToLLVM/LLVMDebugInfoFixer.h"
 #include "TypeScript/LowerToLLVM/ArrayLayout.h"
+#include "TypeScript/LowerToLLVM/AliasTags.h"
 
 // OWN_IMMORTAL_GLOBAL_ATTR_NAME, own_facts::regionYieldsDefault
 #include "OwnershipFacts.h"
@@ -6108,6 +6109,7 @@ struct LoadOpLowering : public TsLlvmPattern<mlir_ts::LoadOp>
 
                 const bool isInvariantGroup = false; // TODO: Determine if this should be set based on some condition
                 loadedValue = rewriter.create<LLVM::LoadOp>(loc, elementTypeConverted, transformed.getReference(), alignment, isVolatile, isNonTemporal, isInvariant, isInvariantGroup, ordering, syncscope);
+                tagAccess(loadedValue, classifyReference(loadOp.getReference()), tsLlvmContext->compileOptions);
             }
             else if (auto boundRefType = dyn_cast<mlir_ts::BoundRefType>(elementRefType))
             {
@@ -6380,15 +6382,18 @@ struct StoreOpLowering : public TsLlvmPattern<mlir_ts::StoreOp>
                     return ValueRange{};
                 },
                 [&](OpBuilder &builder, Location location) -> ValueRange {
-                    rewriter.create<LLVM::StoreOp>(loc, transformed.getValue(), transformed.getReference(), alignment,
-                                                   isVolatile, isNonTemporal, isInvariantGroup, ordering, syncscope);
+                    auto store = rewriter.create<LLVM::StoreOp>(loc, transformed.getValue(), transformed.getReference(), alignment,
+                                                                isVolatile, isNonTemporal, isInvariantGroup, ordering, syncscope);
+                    tagAccess(store, classifyReference(storeOp.getReference()), tsLlvmContext->compileOptions);
                     return ValueRange{};
                 });
             rewriter.eraseOp(storeOp);
             return success();
         }
 
-        rewriter.replaceOpWithNewOp<LLVM::StoreOp>(storeOp, transformed.getValue(), transformed.getReference(), alignment, isVolatile, isNonTemporal, isInvariantGroup, ordering, syncscope);
+        auto aliasClass = classifyReference(storeOp.getReference());
+        auto store = rewriter.replaceOpWithNewOp<LLVM::StoreOp>(storeOp, transformed.getValue(), transformed.getReference(), alignment, isVolatile, isNonTemporal, isInvariantGroup, ordering, syncscope);
+        tagAccess(store, aliasClass, tsLlvmContext->compileOptions);
 #ifdef DBG_INFO_ADD_VALUE_OP        
         if (tsLlvmContext->compileOptions.generateDebugInfo)
         {

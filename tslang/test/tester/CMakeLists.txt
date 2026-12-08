@@ -7721,6 +7721,20 @@ add_test(NAME test-element-inside-ir
                  "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/tests/00element_inside.ts"
                  "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/element-inside-ir.cmake")
+# Array loops LLVM can vectorize (GitHub #1144 part b): element-wise kernels hold vector instructions in every
+# model, floating-point sums stay scalar, and --no-alias-tags leaves no TBAA. Lists are comma-separated.
+add_test(NAME test-array-loop-vectorize-ir
+         COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang>
+                 "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/tests/00array_loop_vectorize.ts"
+                 "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}"
+                 "-DMODELS=gc,rc,none,own"
+                 "-DVECTOR_FUNCS=scaleInside"
+                 "-DSCALAR_FUNCS=sumInside"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/array-loop-vectorize-ir.cmake")
+foreach(mm gc rc none own)
+    tslang_add_test(NAME test-compile-${mm}-array-loop-vectorize COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00array_loop_vectorize.ts")
+    tslang_add_test(NAME test-jit-${mm}-array-loop-vectorize COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00array_loop_vectorize.ts")
+endforeach()
 
 # Under -mm=own a write inside the array is a store and nothing else: the growth is a branch of its own (GitHub #1144 item 6).
 add_test(NAME test-own-array-write-inside

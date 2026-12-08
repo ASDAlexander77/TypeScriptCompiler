@@ -72,6 +72,9 @@ struct CompileOptions
     bool appendGCtorsToMethod;
     bool strictNullChecks;
     bool enableFastMath;
+    // TBAA alias tags on the loads and stores whose memory is known (LowerToLLVM/AliasTags.h): only with --opt,
+    // and not with --no-alias-tags
+    bool aliasTags = false;
     // --gpu-arch: what gpuLaunch's kernels are compiled for (sm_*, gfx*, intel/spirv), each into the program
     // with the runtime picking the one a driver on the machine runs (tslang/gpu.cpp); empty = every GPU this
     // tslang can compile for, by default (TSLANG_GPU_ARCH when it is set)
