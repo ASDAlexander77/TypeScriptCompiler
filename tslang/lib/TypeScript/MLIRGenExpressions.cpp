@@ -3673,8 +3673,12 @@ namespace mlirgen
                         continue;
                     }
 
+                    // ...and an object literal pushed into an array of its shape (`ps.push({ x: i, bump() {...} })` of a
+                    // `{ x: number, bump(): void }[]`) is made as that shape: made on its own, its `x` was the s32 of
+                    // `i`, and its method went on reading and writing an s32 in the element's number (TSLANG 268)
                     auto takesElementType = elementIsTuple
-                        ? stripParentheses(argument) == SyntaxKind::ArrayLiteralExpression
+                        ? stripParentheses(argument) == SyntaxKind::ArrayLiteralExpression ||
+                              stripParentheses(argument) == SyntaxKind::ObjectLiteralExpression
                         : argument == SyntaxKind::ArrowFunction || argument == SyntaxKind::FunctionExpression;
                     argumentReceivers.push_back(takesElementType ? arrayType.getElementType() : mlir::Type());
                 }

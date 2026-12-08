@@ -1,5 +1,8 @@
 # What's new
 
+- An object literal pushed into an array of its shape (`ps.push({ x: i, bump() { this.x += 10; } })` of a `{ x: number, bump(): void }[]`, `unshift` too) is made as that shape, as one assigned to an element is: made on its own, its `x` was the s32 of `i`, and its method read and wrote an s32 in the element's `number` (`bump()` made `1` into `1.0000000000000022`) (TSLANG 268)
+- A GPU program builds with `--emit=exe` and `--emit=obj` again (Windows, a tslang with the AMD backend): the Windows linker options of a program's entry were copied into the AMD kernels' object, whose writer stopped the compiler with "invalid llvm.linker.options" (TSLANG 271)
+- `--emit=jit --dump-object-file` writes the JIT's object: it crashed before compiling anything (TSLANG 272)
 - An element stored at a negative index (`a[-1] = v`, `a[k] += v` with `k < 0`) is a RangeError, under every memory model; with `--no-default-lib` it stops the program with "Invalid array index". It was stored below the array's elements: the heap block's count under rc and own, whatever came before the block under gc and none. JavaScript sets a property named "-1" there instead, which an array here has no place for (GitHub #1151)
 - An element written into an array slot that holds null (`m.length = 2; m[1][0] = 5`, also with a call on the right side) is stored: the program crashed, or the write was lost (GitHub #1152)
 - Large arrays start at places of their own in a memory page (Windows, rc, own and none): blocks of 64 KiB or more all started at the same offset, and a loop over several of them in step (the #1144 particle benchmark's `number[]` and `f32[]`) ran about 5 times slower than it does now, 205-235 ms instead of 35 (GitHub #1153)
