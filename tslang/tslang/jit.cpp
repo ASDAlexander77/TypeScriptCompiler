@@ -55,6 +55,8 @@
 
 #ifdef _WIN32
 #include <mimalloc.h>
+// large blocks each at a place of their own in a 4 KiB page, as an executable's (GitHub #1153)
+#include "TypeScript/MimallocLargeBlocks.h"
 
 #include "TypeScript/ProcessHeap.h"
 #endif
@@ -521,7 +523,7 @@ static void jitAssertFailed(const char *message, const char *file, unsigned line
 // (jitChooseHeap), and never changed after - a block goes back to the heap it came from.
 extern "C" __declspec(dllexport) void *__tslang_heap_malloc(size_t size)
 {
-    return jitMimalloc ? mi_malloc(size ? size : 1) : typescript::process_heap::allocate(size);
+    return jitMimalloc ? tslang_mi_malloc(size) : typescript::process_heap::allocate(size);
 }
 
 extern "C" __declspec(dllexport) void *__tslang_heap_calloc(size_t count, size_t size)
@@ -531,7 +533,7 @@ extern "C" __declspec(dllexport) void *__tslang_heap_calloc(size_t count, size_t
         return typescript::process_heap::allocateZeroed(count, size);
     }
 
-    return count == 0 || size == 0 ? mi_calloc(1, 1) : mi_calloc(count, size);
+    return tslang_mi_calloc(count, size);
 }
 
 extern "C" __declspec(dllexport) void *__tslang_heap_realloc(void *ptr, size_t size)
@@ -542,13 +544,7 @@ extern "C" __declspec(dllexport) void *__tslang_heap_realloc(void *ptr, size_t s
     }
 
     // as the process heap's: a block resized to nothing is freed, and there is none
-    if (ptr && size == 0)
-    {
-        mi_free(ptr);
-        return nullptr;
-    }
-
-    return mi_realloc(ptr, size);
+    return tslang_mi_realloc(ptr, size);
 }
 
 extern "C" __declspec(dllexport) void __tslang_heap_free(void *ptr)

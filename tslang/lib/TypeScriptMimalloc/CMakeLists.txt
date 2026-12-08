@@ -24,7 +24,7 @@ if (WIN32)
   add_library(TypeScriptMimalloc STATIC
     MimallocHeap.c
     $<TARGET_OBJECTS:TypeScriptMimallocCore>)
-  target_include_directories(TypeScriptMimalloc PRIVATE "${MIMALLOC_DIR}/include")
+  target_include_directories(TypeScriptMimalloc PRIVATE "${MIMALLOC_DIR}/include" "${CMAKE_CURRENT_SOURCE_DIR}/../../include")
 elseif (CMAKE_SYSTEM_NAME STREQUAL "Linux")
   set(MIMALLOC_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../mimalloc")
 
