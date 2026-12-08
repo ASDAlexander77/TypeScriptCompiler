@@ -264,8 +264,9 @@ class LoopGrowChecks
     // An exit to a block that stops the program (it ends in `unreachable`: a store's negative-index test, which
     // fires when an s32 index wraps) on a test of iv plus k against a constant. In range - a signed check - iv
     // goes from its first value up to len - 1 (`iv < len`) or len (`iv <= len`), and len is no more than the
-    // type's highest (counted: the last index is checked against len on entry in iv's type; carried: len on entry
-    // fits it), so iv + k goes from its first value up to that highest without wrapping for k from -1 up to 1
+    // type's highest (counted: the last index is checked against len on entry in iv's type; carried: with traps,
+    // inRange also holds len on entry and the latch's bound below the value whose next one wraps,
+    // "array.no.wrap"), so iv + k goes from its first value up to that highest without wrapping for k from -1 up to 1
     // (`<`) or 0 (`<=`). When the test leaves for none of the values from the lowest the first can be up to that
     // highest, it is not taken in range - nor, whatever the range, in the first iteration, which runs it before
     // what onEntry reads in the preheader.
@@ -497,6 +498,20 @@ class LoopGrowChecks
         }
 
         Value *inRange = builder.CreateICmp(check.predicate, start, lenOnEntry, "array.first.in.range");
+        if (!traps.empty())
+        {
+            // A trap is not taken in range while iv does not wrap (trapNotTaken). len on entry bounds the first
+            // iteration and the latch's bound the next ones: below iv's highest value (`<`), or the one before it
+            // (`<=`), neither lets in the iteration after the highest, which wraps.
+            auto belowWrap = [&](Value *bound) {
+                auto narrowBits = ivType->getIntegerBitWidth();
+                auto highest = APInt::getSignedMaxValue(narrowBits) - (check.predicate == ICmpInst::ICMP_SLE ? 1 : 0);
+                return builder.CreateICmpSLE(
+                    bound, ConstantInt::get(bound->getType(), highest.sext(bound->getType()->getIntegerBitWidth())));
+            };
+            inRange = builder.CreateAnd(inRange, builder.CreateAnd(belowWrap(lenOnEntry), belowWrap(onEntry(bound))),
+                                        "array.no.wrap");
+        }
         if (truncated || check.widened)
         {
             // the bound the latch compares with stays as it was on entry (readsKept): it must fit the narrower
