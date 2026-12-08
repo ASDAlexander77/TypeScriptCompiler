@@ -2818,6 +2818,12 @@ foreach(array_index_name negative_start_loop negative_start_counted)
                                         FAIL_REGULAR_EXPRESSION "Stack dump|PLEASE submit|not reached")
     endforeach()
 endforeach()
+# TSLANG_ISSUES 272: --dump-object-file writes the object the JIT would load, and runs nothing
+add_test(NAME test-jit-dump-object-file
+         COMMAND $<TARGET_FILE:tslang> --emit=jit --no-default-lib --dump-object-file
+                 "-object-filename=${CMAKE_CURRENT_BINARY_DIR}/00print_dump.obj"
+                 "${PROJECT_SOURCE_DIR}/test/tester/tests/00print.ts")
+set_tests_properties(test-jit-dump-object-file PROPERTIES FAIL_REGULAR_EXPRESSION "Stack dump|error:|PLEASE submit")
 # TSLANG_ISSUES 262: the Windows object of a program's entry asks for the uncaught-exception reporter itself
 add_test(NAME test-compile-report-uncaught-directive
          COMMAND $<TARGET_FILE:tslang> --emit=asm --no-default-lib -mm=none -mtriple=x86_64-pc-windows-msvc
