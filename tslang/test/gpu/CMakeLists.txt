@@ -101,7 +101,14 @@ if ("AMDGPU" IN_LIST LLVM_TARGETS_TO_BUILD)
         execute_process(COMMAND "${TSLANG_GPU_LLD}" --version RESULT_VARIABLE gpu_lld_result OUTPUT_QUIET ERROR_QUIET)
         if (gpu_lld_result EQUAL 0)
             tslang_add_gpu_compile_test(amd "gfx1100,gfx11-generic" "c\"gfx11-generic\\\\00\"")
-            set_tests_properties(test-gpu-compile-amd PROPERTIES ENVIRONMENT "TSLANG_LLD=${TSLANG_GPU_LLD}")
+            # an object of a program: its COFF linker options stay out of the AMD (ELF) object (TSLANG_ISSUES 271)
+            add_test(NAME test-gpu-compile-amd-obj
+                     COMMAND $<TARGET_FILE:tslang> --emit=obj --no-default-lib --gpu-arch=gfx1100
+                             "${gpu_compile_dir}/kernel.ts" -o "${CMAKE_CURRENT_BINARY_DIR}/gpu_amd_kernel.obj")
+            set_tests_properties(test-gpu-compile-amd-obj PROPERTIES
+                                 FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}|LLVM ERROR|Exception Code" TIMEOUT 120)
+            set_tests_properties(test-gpu-compile-amd test-gpu-compile-amd-obj PROPERTIES
+                                 ENVIRONMENT "TSLANG_LLD=${TSLANG_GPU_LLD}")
         else()
             message(STATUS "gpuLaunch AMD test skipped: ${TSLANG_GPU_LLD} does not run")
         endif()

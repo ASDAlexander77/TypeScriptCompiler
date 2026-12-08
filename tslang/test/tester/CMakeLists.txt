@@ -2785,6 +2785,11 @@ foreach(issue1152_mm gc rc none own)
     tslang_add_test(NAME test-jit-00array_null_slot_element_write-${issue1152_mm} COMMAND test-runner -jit -mm=${issue1152_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00array_null_slot_element_write.ts")
     tslang_add_test(NAME test-compile-00array_null_slot_element_write-${issue1152_mm} COMMAND test-runner -mm=${issue1152_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00array_null_slot_element_write.ts")
 endforeach()
+# TSLANG_ISSUES 268: an object literal pushed into an array of its shape is made as that shape
+foreach(issue268_mm gc rc none own)
+    tslang_add_test(NAME test-jit-00object_literal_pushed_as_element-${issue268_mm} COMMAND test-runner -jit -mm=${issue268_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00object_literal_pushed_as_element.ts")
+    tslang_add_test(NAME test-compile-00object_literal_pushed_as_element-${issue268_mm} COMMAND test-runner -mm=${issue268_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00object_literal_pushed_as_element.ts")
+endforeach()
 # GitHub #1153: large arrays start at places of their own in a page - the Windows heap of rc, own and none (mimalloc)
 if (WIN32)
     foreach(issue1153_mm rc none own)
@@ -2818,6 +2823,16 @@ foreach(array_index_name negative_start_loop negative_start_counted)
                                         FAIL_REGULAR_EXPRESSION "Stack dump|PLEASE submit|not reached")
     endforeach()
 endforeach()
+# TSLANG_ISSUES 272: --dump-object-file writes the object the JIT makes (it crashed before compiling anything)
+add_test(NAME test-jit-dump-object-file
+         COMMAND $<TARGET_FILE:tslang> --emit=jit --no-default-lib --dump-object-file
+                 -object-filename=${CMAKE_CURRENT_BINARY_DIR}/jit_dump_object_file.o
+                 "${PROJECT_SOURCE_DIR}/test/tester/array-index/negative_write.ts")
+set_tests_properties(test-jit-dump-object-file PROPERTIES FAIL_REGULAR_EXPRESSION "Stack dump|PLEASE submit|error:"
+                                                          FIXTURES_SETUP jit-dump-object-file)
+add_test(NAME test-jit-dump-object-file-written
+         COMMAND ${CMAKE_COMMAND} -E sha256sum ${CMAKE_CURRENT_BINARY_DIR}/jit_dump_object_file.o)
+set_tests_properties(test-jit-dump-object-file-written PROPERTIES FIXTURES_REQUIRED jit-dump-object-file)
 # TSLANG_ISSUES 262: the Windows object of a program's entry asks for the uncaught-exception reporter itself
 add_test(NAME test-compile-report-uncaught-directive
          COMMAND $<TARGET_FILE:tslang> --emit=asm --no-default-lib -mm=none -mtriple=x86_64-pc-windows-msvc

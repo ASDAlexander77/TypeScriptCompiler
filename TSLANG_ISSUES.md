@@ -1629,6 +1629,206 @@ defines `main`) reference `__tslang_report_uncaught` itself (e.g. an `/INCLUDE` 
 has no such symbol. Workaround in native_ts_graphics (CMakeLists.txt, TSLANG_LINK_LIBS): Windows executables link
 with `-INCLUDE:__tslang_report_uncaught`.
 
+263. pre-alpha148, JIT, Windows x64: a `string[]` passed for a `string` parameter compiles without a diagnostic. tsc
+rejects it (TS2345: "Argument of type 'string[]' is not assignable to parameter of type 'string'"). tslang inserts
+`Array.toString` instead, and the callee gets the comma-joined string. Repro (arrstr/repro.ts in the
+native_ts_graphics session scratchpad):
+
+```ts
+function takesString(items: string): int {
+    return items.length;
+}
+
+const NAMES: string[] = ["Performance", "Balanced", "Quality"];
+
+function main() {
+    const n = takesString(NAMES);
+    console.log(`length: ${n}`);
+}
+```
+
+`tslang --emit=jit repro.ts` prints `length: 28` ("Performance,Balanced,Quality"); expected a compile error. The
+`--emit=mlir` dump shows the conversion at the call: `ts.CallIndirect(@"__Array.toString<!ts.string>", %NAMES)`, then
+`ts.CallIndirect(@takesString, %98)`. So the argument cast to the parameter's type treats any type with a
+`toString` as convertible to `string`, which TypeScript allows only in a template or a `+` with a string. Suspect:
+the implicit argument conversion (the cast of a call argument to its parameter type in MLIRGen, which also serves
+`ts.Cast` to `!ts.string`). Found in golden_line (native_ts_graphics): `ImGui.combo(label, current, items: string)`
+takes `|`-separated items, and a `string[]` of the names compiled and showed an empty combo. Workaround: the
+items written as one `"A|B|C"` string (examples/golden_line/golden_line.ts, RTX_QUALITY_NAMES).
+
+264. main 1ae1db630 (after #1154), Windows x64, every memory model: `a[i] = v` with a negative `i` grows nothing,
+but the element store is still made, at `data[i]`, below the array's elements (GitHub #1151). Under rc and own that is
+the heap block's count word; under gc and none, whatever lies before the block. Nothing reports it:
+
+```ts
+function main() {
+    const n: number[] = [];
+    for (let i = 0; i < 4; i++) n.push(i + 0.5);
+    n[-1] = 5;
+    print(n.length, n[0], n[3]);   // 4 0.5 3.5 - and the word before n's elements now holds 5.0
+}
+```
+
+`-mm=rc` IR of `main`: after the growth check (`length <= -1`, never true) comes `getelementptr double, ptr %data, i32
+-1` and `store double 5.0` there. In JavaScript `a[-1] = v` sets a property "-1" and writes no element. The growth
+paths (`mlirGenGrowArrayForWrite`; `.array_grow` / the grows-only `SetLengthOf` under own) already take a negative
+index as asking for no growth; the element store after them has no such check. Found by the review of #1154, whose
+first test (`00own_array_write_grows.ts`) had this case and dropped it.
+
+265. main 1ae1db630, Windows x64, gc, rc and own (exit 139): writing an element of an array whose slot holds null - a
+zeroed element after `length =` grows an array of arrays - crashes (GitHub #1152):
+
+```ts
+function main() {
+    const m: number[][] = [];
+    m.length = 2;
+    m[1][0] = 5;          // crash
+    print(m[1].length, m[1][0]);
+}
+```
+
+The growth takes the slot, finds null and stores a fresh header into it (`headerForUpdate`), but the element store
+after it goes through the array value read before the growth: the null header, read as `@__ts_empty_array`, whose data
+is null, so the write lands at address `8 * i` and the fresh header is never used. In `mlirGenAssignment`
+(MLIRGenImpl.h, around line 10864) the `ElementRef` is cloned with the array value loaded before
+`mlirGenGrowArrayForWrite` runs. Fix: store through the header the growth leaves in the slot (read the slot again),
+at least where it held null.
+
+266. main 1ae1db630, Windows x64, every memory model: the particle benchmark of GitHub #1144 (`07-array-speed.ts`,
+item 5) gives bimodal times for its `number[]` and `f32[]` cases (GitHub #1153). The same executable takes ~40 ms one
+run and ~200 ms the next; within one process its 5 repetitions stay in one mode. Its `Float32Array` case is stable
+(85-125 ms by model). The report's 53 ms (`number[]`, rc, Linux) suggests the fast mode is the intended one. Not
+investigated. Suspect: data placement. The unstable cases are the four arrays grown by `push` (realloc doubling), all
+ending at the same capacity: large blocks with equal low address bits would make the loads of `x[i]`, `y[i]`, `vx[i]`,
+`vy[i]` alias the stores (4K aliasing). Preallocating them, or printing their data addresses mod 4096 in both modes,
+would settle it. A single-array benchmark (`a[i] = a[i] * 0.5 + 1`, 10000 elements x 20000) is stable.
+
+267. main 1ae1db630 with DefaultLib 72aa96a, Windows x64, `-mm=own`, `--emit=obj` and `--emit=llvm` only (exe and JIT
+compile it): a module that exports a function taking a `Float32Array` fails to compile in the default library's
+`TypedArray<f32>` (the same before #1154 and DefaultLib #135):
+
+```ts
+export function scaleF32(a: Float32Array, n: int) { for (let i = 0; i < n; i++) a[i] = a[i] * 0.5 + 1; }
+function main() { const f = new Float32Array(4); scaleF32(f, 4); print(f[0]); }
+```
+
+```text
+lib.generics.ts:1055:9: error: 'this' is a parameter, returned here, but -mm=own cannot tell the callers of
+'TypedArray<f32>.copyWithin' that the result borrows it
+lib.generics.ts:1039:5: note: 'TypedArray<f32>.copyWithin' could return a borrow or keep a parameter, but it can be
+called from another module; '@lends' or '@keeps' would say it in its signature
+```
+
+and the same for `TypedArray<f32>.fill`. In a module another module may call, a method returning `this` must say so in
+its signature. Suspected fix: `@lends("this")` (or the form the library uses elsewhere) on `TypedArray`'s
+`copyWithin`, `fill`, `reverse` and `sort`, which all `return this`, and on `ConvertingTypedArray`'s. Without
+`export` it compiles.
+
+268. main 1ae1db630, Windows x64, every memory model, JIT and exe, with and without `--opt`: an object literal with an
+`int` value for a field its declared type says is `number`, pushed into an array of that type, reads and writes the
+field as the wrong type inside its own method. Adding 10 to the raw bits of the `double`:
+
+```ts
+type Bumper = { x: number, bump(): void };
+function main() {
+    const ps: Bumper[] = [];
+    for (let i = 0; i < 3; i++) ps.push({ x: i, bump() { this.x = this.x + 10; } });
+    ps[1].bump();
+    print(ps[1].x);   // 1.0000000000000022, expected 11
+}
+```
+
+With `x: <number>i` it prints 11. The method's `this` seems to keep the literal's own type (`x: s32`, literals are
+s32), while the array element holds the `Bumper` layout (`x: number`). Found writing the alias-tag guards for #1144
+part (b) (`00alias_guard_value_elements.ts` uses `<number>i` until this is fixed). Also seen, possibly by design:
+`const p = ps[2]; p.bump()` changes `p` but not `ps[2]` (JavaScript changes both: an object literal is a reference
+there).
+
+269. array-loop-vectorize branch (f0730cd8a, Task 4; reproduces without its passes, at -O0 too), Windows x64: reading
+an element past the end of a `number[]` gives different values by memory model. JavaScript reads `undefined`, so
+`v[4]` is NaN as a number and `v[4] * 0.5 + 1` is NaN; rc, own and none print that, gc prints `0 0`:
+
+```ts
+function main() {
+    const v: number[] = [2, 4, 6, 8];
+    const x = v[4];
+    print(x, x * 0.5 + 1);   // gc: 0 0    rc / own / none: NaN NaN
+}
+```
+
+Under gc even the arithmetic on the value read prints 0 (`0 * 0.5 + 1` would be 1), so the gc read past the end may
+not be a plain zero load. In a loop (`a[i] = a[i] * 0.5 + 1` for `i` up to one past the end, which grows the array)
+gc stores 1 and rc/own/none store NaN in the new element. Found while writing the part (b) kernel tests of GitHub
+#1144 (00array_loop_vectorize.ts, scaleNumBound); the kernel test no longer reads that element.
+
+270. array-loop-vectorize branch (2b779833a), Windows x64, gc and none: a local `Float32Array` loop does not vectorize,
+where the same loop does under rc and own (GitHub #1144 part b). micro.ts (`a[i] = a[i] * 0.5 + 1` over a
+`new Float32Array(10000)`, 20000 reps, median of 5): rc and own 30 ms AOT / 15 ms JIT, gc and none 87-93 ms AOT /
+80-82 ms JIT - the same as with `--no-alias-tags`.
+
+Under gc and none `new Float32Array(n)` is stack-promoted: the TypedArray object is an alloca whose address is passed to
+the DefaultLib's out-of-line constructor (so it escapes). The inlined `get`/`set` read `this.count` behind
+`i < 0 || i >= this.count`; SimplifyCFG speculates that load (an alloca is always dereferenceable), and LLVM drops
+!tbaa from speculated loads. The untagged count load may alias the element store, so LICM keeps it in the loop and IRCE
+finds no invariant bound. Under rc/own the object is on the heap, the load is not speculated and keeps its tag.
+Possible fixes: read the window fields once before the loop in the DefaultLib's typed-array paths, or tell LLVM the
+constructor does not capture `this` (it is compiled in the DefaultLib, so its attributes are not seen here), or tag
+the stack object's initializing aggregate store and look at what SimplifyCFG keeps.
+
+271. main since 9247b19ac (#1150), Windows x64, a GPU-enabled build (LLVM with NVPTX/AMDGPU): `--emit=exe` of every
+tslang/test/gpu program stops the compiler with `LLVM ERROR: invalid llvm.linker.options` (exception 0xC000001D);
+`--emit=jit` of the same programs runs. Found with the array-loop-vectorize branch's GPU build (55/55 exe fail, 55/55
+jit pass); the branch changes neither file involved, and a plain program (`print("hello")`) still builds.
+
+#1150's `includeUncaughtReporter` (tslang/tslang/obj.cpp) adds `/INCLUDE:__tslang_report_uncaught` and
+`/ALTERNATENAME:...` to the host module's `llvm.linker.options`, one string per entry, as COFF wants. gpu.cpp makes its
+device modules with `llvm::CloneModule` of the host module (lines ~1999, 4885, 5773), so a device module carries
+them too, and the ELF object writer (AMDGPU objects; `TargetLoweringObjectFileELF::emitLinkerDirectives`) requires two
+strings per entry and calls report_fatal_error. Fix: erase `llvm.linker.options` from each cloned device module (or
+add the reporter's options after the device modules are made). The GPU ctests (150) do not build a GPU program as an
+executable, so CI did not see it.
+
+272. main (build of 2026-12-08 12:26) and the array-loop-vectorize branch, Windows x64: `--emit=jit --dump-object-file`
+crashes the compiler (0xC0000005) for any program, before the program prints anything; the object file is not written.
+Without `--dump-object-file` the same run prints `hello`.
+
+```ts
+function main() {
+    print("hello");
+}
+```
+
+```
+tslang --emit=jit --shared-libs=<bin>/TypeScriptRuntime.dll --dump-object-file -object-filename=hello.o hello.ts
+```
+
+Crashes the same with or without `-object-filename`, `--no-default-lib`, `--opt --opt_level=3` and
+`--jit-cache=false`. The innermost frame is an address in the heap, not in tslang.exe (the other frames name only the
+nearest exports), so the fault looks like it is in JIT-compiled code or a stale function pointer, not in the object
+writer. Workaround for looking at the JIT's code: `--jit-cache-dir=<dir>` keeps each module's object (the JIT cache
+compiles with the same host target machine), and `llvm-objdump -d` reads it; `--emit=llvm -mcpu=native` gives the IR
+the JIT's cost model sees. Found while finding why a `number[]` loop vectorized under AOT but not under JIT
+(GitHub #1144 part b).
+
+273. array-loop-vectorize branch after merging main's #1155 (negative-index RangeError), Windows x64: the numeric
+benchmark's stencil (`dst[i] = (src[i - 1] + 2.0 * src[i] + src[i + 1]) * 0.25` for `i` from 1 to `n - 2`) got
+slower under own, and a little under gc, while it still vectorizes (`runStencil` holds 32 vector instructions under
+own, 16 under gc). `bench.sh`, median of 9, ms:
+
+| Build | gc | rc | none | own | Rust |
+|---|---|---|---|---|---|
+| eccfcb784, before the merge | 122.1 | 123.1 | 128.2 | 128.4 | 102.0 |
+| b8a9c9ca6, after the merge | 129.5 | 125.1 | 124.2 | 138.3 | 99.6 |
+| c38a17cfa, run 1 | 128.2 | 129.7 | 152.1 | 145.6 | 100.7 |
+| c38a17cfa, run 2 | 132.1 | 126.7 | 126.1 | 144.5 | 97.3 |
+
+none's 152.1 was not repeated (another session's ctest ran at the time). Own is 13% slower than before the merge, gc
+about 6%; the other kernels did not move. Not yet looked at: what #1155 left in the vector loop or around it (the
+negative-index test of `dst[i]` with `i` from 1, the store through the header read again after a growth, own's
+order of the growth before the right side), and whether the cost is in the vector body or the scalar remainder.
+Compare the optimized IR of `runStencil` at eccfcb784 and c38a17cfa (`--emit=llvm --opt --opt_level=3
+--no-default-lib -mm=own tslang/benchmarks/numeric/nbench.ts`).
+
 ## TypeScript compiler tests sweep (2026-11-17)
 
 Items 86-125 were found on 2026-11-17 by compiling TypeScript's own compiler tests
