@@ -73,6 +73,20 @@ export function stepWin(w: Win, n: int) {
     }
 }
 
+// integer bounds: `i < n` with `n: number` compares `(double)i`, which has no trip count; a copy comparing
+// integers runs for every n where that says the same
+export function scaleNumBound(a: number[], n: number) {
+    for (let i = 0; i < n; i++) {
+        a[i] = a[i] * 0.5 + 1;
+    }
+}
+
+export function scaleWinBound(w: Win, n: number) {
+    for (let i = 0; i < n; i++) {
+        w.set(i, w.get(i) * 0.5 + 1);
+    }
+}
+
 export function sumWin(w: Win, n: int): number {
     let s = 0.0;
     for (let i = 0; i < n; i++) {
@@ -108,6 +122,18 @@ function main() {
     assert(x[0] == 11 && x[2] == 33 && x[3] == 1, "addNum");
     addLen(y, y, z);
     assert(y[0] == 11 && y[2] == 33 && y.length == 3, "addLen, a written array also read");
+
+    const v: number[] = [2, 4, 6, 8];
+    scaleNumBound(v, 2.5);
+    assert(v[0] == 2 && v[2] == 4 && v[3] == 8 && v.length == 4, "scaleNumBound, 3 iterations");
+    scaleNumBound(v, 5);
+    assert(v[0] == 2 && v[3] == 5 && v.length == 5, "scaleNumBound grows past the end");
+    scaleNumBound(v, NaN);
+    assert(v[0] == 2 && v.length == 5, "scaleNumBound, NaN: none");
+
+    const u = new Win(10, 2);
+    scaleWinBound(u, 3.5);
+    assert(u.get(3) == 1 && u.get(4) == 0, "scaleWinBound, 4 iterations");
 
     print("done.");
 }

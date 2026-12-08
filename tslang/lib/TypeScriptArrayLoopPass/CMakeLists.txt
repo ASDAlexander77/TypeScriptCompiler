@@ -7,6 +7,7 @@ set(LLVM_LINK_COMPONENTS
 
 add_llvm_library(TypeScriptArrayLoopPass
   ArrayGrowVersioningPass.cpp
+  ArrayLoopIntBoundPass.cpp
 
   ADDITIONAL_HEADER_DIRS
 

@@ -1467,7 +1467,7 @@ tslang_add_test(NAME test-jit-rc-00-element-inside COMMAND test-runner -jit -mm=
 tslang_add_test(NAME test-jit-own-00-element-inside COMMAND test-runner -jit -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00element_inside.ts")
 tslang_add_test(NAME test-jit-none-00-element-inside COMMAND test-runner -jit -mm=none "${PROJECT_SOURCE_DIR}/test/tester/tests/00element_inside.ts")
 # Alias-tag guards (GitHub #1144 part b): memory reached two ways in one loop must stay in order, every model
-foreach(guard reference value_elements class_fields grow_in_loop shrink_in_loop shrink_alias)
+foreach(guard reference value_elements class_fields grow_in_loop shrink_in_loop shrink_alias number_bound)
     string(REPLACE "_" "-" guard_name "${guard}")
     foreach(mm gc rc own none)
         # -mm=own refuses a second name for a kept parameter
@@ -7732,7 +7732,7 @@ add_test(NAME test-array-loop-vectorize-ir
                  "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/tests/00array_loop_vectorize.ts"
                  "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}"
                  "-DMODELS=gc,rc,none,own"
-                 "-DVECTOR_FUNCS=scaleInside,stepWin,scaleNum,addNum,addLen"
+                 "-DVECTOR_FUNCS=scaleInside,stepWin,scaleNum,addNum,addLen,scaleNumBound,scaleWinBound"
                  "-DSCALAR_FUNCS=sumInside,sumWin"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/array-loop-vectorize-ir.cmake")
 foreach(mm gc rc none own)

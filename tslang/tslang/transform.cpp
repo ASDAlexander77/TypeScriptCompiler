@@ -64,6 +64,7 @@
 #include "llvm/Transforms/Scalar/SimpleLoopUnswitch.h"
 #include "llvm/Transforms/Scalar/EarlyCSE.h"
 #include "TypeScript/Pass/ArrayGrowVersioningPass.h"
+#include "TypeScript/Pass/ArrayLoopIntBoundPass.h"
 #include "llvm/Transforms/Utils/BasicBlockUtils.h"
 #include "llvm/Transforms/Utils/CallPromotionUtils.h"
 #include "llvm/Analysis/InstructionSimplify.h"
@@ -1331,12 +1332,18 @@ std::function<llvm::Error(llvm::Module *)> makeCustomPassesWithOptimizingTransfo
                 return;
             }
 
+            // a loop bounded by a `number`: a copy comparing integers, which has a trip count, for every bound
+            // where that says the same
+            fpm.addPass(ts::ArrayLoopIntBoundPass());
             // a loop whose element writes may grow the array: when the array is long enough on entry, a copy
             // with no growth (ArrayGrowVersioningPass makes the check `inRange || check`; unswitching makes the
             // copy for inRange)
             fpm.addPass(ts::ArrayGrowVersioningPass());
             fpm.addPass(llvm::createFunctionToLoopPassAdaptor(llvm::SimpleLoopUnswitchPass(/*NonTrivial=*/true),
                                                               /*UseMemorySSA=*/true));
+            // the integer copies' window tests read a count that runs on every iteration only now: IRCE wants it
+            // read before the loop
+            fpm.addPass(llvm::createFunctionToLoopPassAdaptor(llvm::LICMPass(llvm::LICMOptions()), /*UseMemorySSA=*/true));
             fpm.addPass(llvm::IRCEPass());
             fpm.addPass(llvm::SimplifyCFGPass());
             fpm.addPass(llvm::InstCombinePass());
