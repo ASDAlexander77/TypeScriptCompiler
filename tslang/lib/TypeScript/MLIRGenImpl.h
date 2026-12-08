@@ -10872,8 +10872,24 @@ class MLIRGenImpl
             mlir::Value heldArray;
             if (auto elementRefOp = storeReference.getDefiningOp<mlir_ts::ElementRefOp>())
             {
-                heldArray = mlirGenGrowArrayForWrite(location, elementRefOp, genContext);
-                storeReference = builder.clone(*elementRefOp)->getResult(0);
+                mlir::Value grownThrough;
+                heldArray = mlirGenGrowArrayForWrite(location, elementRefOp, genContext, &grownThrough);
+                // ...through the array the place holds after the growth: one that held null holds a header of its
+                // own now (GitHub #1152)
+                mlir::Value grownArray;
+                if (grownThrough)
+                {
+                    grownArray = builder.create<mlir_ts::LoadOp>(
+                        location, mlir::cast<mlir_ts::RefType>(grownThrough.getType()).getElementType(), grownThrough);
+                }
+
+                auto *storeElementRef = builder.clone(*elementRefOp);
+                if (grownArray)
+                {
+                    storeElementRef->setOperand(0, grownArray);
+                }
+
+                storeReference = storeElementRef->getResult(0);
             }
 
             auto heldObject = holdFieldObjectForWrite(location, storeReference);
@@ -24491,8 +24507,14 @@ class MLIRGenImpl
     // Under -mm=rc, the array the left side read when the right side may give its place another one: retained
     // until the store, which releases it (the caller) - else the right side's store released it, and the write
     // and the growth went into a freed block.
+    // A negative index is a RangeError (GitHub #1151): the store went below the elements, into the heap block's
+    // count word under rc and own, into whatever came before the block under gc and none. JavaScript sets a property
+    // named "-1" there, which an array here has no place for.
+    // `*grownThrough` is the place the array was grown through, when it was: the element is stored through the
+    // array it holds after the growth (GitHub #1152) - a slot that held null was given a header of its own, and the
+    // array read before it, the null header, has no elements to store into.
     mlir::Value mlirGenGrowArrayForWrite(mlir::Location location, mlir_ts::ElementRefOp elementRefOp,
-                                         const GenContext &genContext)
+                                         const GenContext &genContext, mlir::Value *grownThrough = nullptr)
     {
         auto array = elementRefOp.getArray();
         if (!isa<mlir_ts::ArrayType>(array.getType()))
@@ -24500,14 +24522,41 @@ class MLIRGenImpl
             return mlir::Value();
         }
 
+        auto index32 = elementRefOp.getIndex();
+        auto i32Type = builder.getI32Type();
+
+        // a negative index: a RangeError (mlirGenRangeCheck, a call the optimizer inlines to a compare on the way to
+        // the store). No region of its own between the value and its store: -mm=own's passes took a store after an
+        // `if` for a second reference of the value. Also for an array with no place to grow (`(c ? a : b)[k] = v`).
+        // Made once the right side's operations are scanned below: the check's call is not one of them. A kernel
+        // checks its index itself (unsigned, below).
+        auto checkNotNegative = [&]() -> mlir::LogicalResult {
+            if (genContext.funcOp && genContext.funcOp->hasAttr("tslang.gpu_kernel"))
+            {
+                return mlir::success();
+            }
+
+            auto zero = builder.create<mlir_ts::ConstantOp>(location, i32Type, builder.getI32IntegerAttr(0));
+            auto notNegative = builder.create<mlir_ts::LogicalBinaryOp>(
+                location, getBooleanType(), builder.getI32IntegerAttr((int)SyntaxKind::GreaterThanEqualsToken), index32,
+                zero);
+            return mlirGenRangeCheck(location, notNegative, "Invalid array index: an element stored at a negative index",
+                                     genContext);
+        };
+
         MLIRCodeLogic mcl(builder, compileOptions);
         auto arrayRef = mcl.GetReferenceFromValue(location, array);
         if (!arrayRef || !isa<mlir_ts::RefType>(arrayRef.getType()))
         {
+            (void)checkNotNegative();
             return mlir::Value();
         }
 
         mlir::Value held;
+        // the place itself, where the array is held in a slot of its own across the right side (below), and whether
+        // that slot owns what it holds
+        mlir::Value placeRef;
+        auto heldSlotOwns = false;
 
         // The right side may give the place another array (`a[1] = (a = [5], 9)`, `h.a[5] = (h.a = [7], 8)`, a call
         // that does): the store goes into the array the left side read, as in JavaScript, so that one grows - held in
@@ -24527,6 +24576,7 @@ class MLIRGenImpl
 
             if (reassigned)
             {
+                (void)checkNotNegative();
                 return held;
             }
         }
@@ -24587,10 +24637,13 @@ class MLIRGenImpl
                 }
 
                 genContext.ownedVars->push_back(slot);
+                placeRef = arrayRef;
+                heldSlotOwns = true;
                 arrayRef = slot;
             }
             else if (storesArray || calls)
             {
+                placeRef = arrayRef;
                 arrayRef = builder.create<mlir_ts::VariableOp>(location, mlir_ts::RefType::get(array.getType()), array,
                                                                builder.getBoolAttr(false), builder.getIndexAttr(0));
                 // retained only for a store of an array here: its release after the store is not run when the right
@@ -24607,9 +24660,6 @@ class MLIRGenImpl
                 }
             }
         }
-
-        auto index32 = elementRefOp.getIndex();
-        auto i32Type = builder.getI32Type();
 
         // A kernel's code (as the CPU runs it, called there) does not grow an array, as the GPU's cannot (it traps
         // there): past the end it stops the program (GpuRuntime.c's __tslang_gpu_past_end, which tslang/gpu.cpp
@@ -24641,6 +24691,11 @@ class MLIRGenImpl
 
             builder.create<mlir_ts::CallOp>(location, stop, mlir::ValueRange{});
             return held;
+        }
+
+        if (mlir::failed(checkNotNegative()))
+        {
+            return mlir::Value();
         }
 
         // Under -mm=own in place, unconditionally, marked as only growing - its lowering keeps the longer of the two
@@ -24694,6 +24749,11 @@ class MLIRGenImpl
             auto newLength = builder.create<mlir_ts::CastOp>(location, builder.getIndexType(), newLength32);
             auto growOp = builder.create<mlir_ts::SetLengthOfOp>(location, arrayRef, newLength);
             growOp->setAttr(ARRAY_GROWS_ONLY_ATTR_NAME, builder.getUnitAttr());
+            if (grownThrough)
+            {
+                *grownThrough = arrayRef;
+            }
+
             return held;
         }
 
@@ -24716,6 +24776,40 @@ class MLIRGenImpl
         // them (the sweep's largeControlFlowGraph, 10000 `data[0] = 0`) took a minute to lower to LLVM
         auto growFunc = arrayGrowFunction(location, mlir::cast<mlir_ts::RefType>(arrayRef.getType()));
         builder.create<mlir_ts::CallIndirectOp>(location, growFunc, mlir::ValueRange{arrayRef, newLength});
+
+        // Grown in the slot of its own the array is held in across the right side: where it had no header of its own
+        // (a slot that held null, `m[1][0] = f()` after `m.length = 2`), the growth gave that slot one, and the place
+        // is given it as well, unless the right side gave the place another array (GitHub #1152) - else the write was
+        // lost with the slot. A header the array had is grown in place, and the place keeps it.
+        if (placeRef)
+        {
+            auto grown = builder.create<mlir_ts::LoadOp>(location, array.getType(), arrayRef);
+            auto newHeader = builder.create<mlir_ts::LogicalBinaryOp>(
+                location, getBooleanType(), builder.getI32IntegerAttr((int)SyntaxKind::ExclamationEqualsEqualsToken),
+                grown, array);
+            auto ifNewHeader = builder.create<mlir_ts::IfOp>(location, newHeader, false);
+            mlir::OpBuilder::InsertionGuard writeBackGuard(builder);
+            builder.setInsertionPointToStart(&ifNewHeader.getThenRegion().front());
+            auto inPlace = builder.create<mlir_ts::LoadOp>(location, array.getType(), placeRef);
+            auto placeKept = builder.create<mlir_ts::LogicalBinaryOp>(
+                location, getBooleanType(), builder.getI32IntegerAttr((int)SyntaxKind::EqualsEqualsEqualsToken), inPlace,
+                array);
+            auto ifPlaceKept = builder.create<mlir_ts::IfOp>(location, placeKept, false);
+            builder.setInsertionPointToStart(&ifPlaceKept.getThenRegion().front());
+            // the place's reference: the slot the scope owns gives its own back where the scope ends
+            if (heldSlotOwns)
+            {
+                builder.create<mlir_ts::RetainOp>(location, grown);
+            }
+
+            builder.create<mlir_ts::StoreOp>(location, grown, placeRef);
+        }
+
+        if (grownThrough)
+        {
+            *grownThrough = arrayRef;
+        }
+
         return held;
     }
 

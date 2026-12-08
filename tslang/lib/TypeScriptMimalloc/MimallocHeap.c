@@ -17,9 +17,10 @@
 
 #ifdef _WIN32
 
-#include <stddef.h>
-
 #include <mimalloc.h>
+
+// large blocks each at a place of their own in a 4 KiB page (GitHub #1153)
+#include "TypeScript/MimallocLargeBlocks.h"
 
 // mimalloc asks for the large-page privilege through advapi32 (win_enable_large_os_pages), and
 // neither tslang nor test-runner links advapi32 into a program otherwise
@@ -33,29 +34,17 @@ __declspec(dllexport) const int __tslang_heap_mimalloc = 1;
 
 __declspec(dllexport) void *__tslang_heap_malloc(size_t size)
 {
-    return mi_malloc(size ? size : 1);
+    return tslang_mi_malloc(size);
 }
 
 __declspec(dllexport) void *__tslang_heap_calloc(size_t count, size_t size)
 {
-    if (count == 0 || size == 0)
-    {
-        return mi_calloc(1, 1);
-    }
-
-    // mi_calloc refuses a count * size that overflows
-    return mi_calloc(count, size);
+    return tslang_mi_calloc(count, size);
 }
 
 __declspec(dllexport) void *__tslang_heap_realloc(void *ptr, size_t size)
 {
-    if (ptr && size == 0)
-    {
-        mi_free(ptr);
-        return NULL;
-    }
-
-    return mi_realloc(ptr, size);
+    return tslang_mi_realloc(ptr, size);
 }
 
 __declspec(dllexport) void __tslang_heap_free(void *ptr)
