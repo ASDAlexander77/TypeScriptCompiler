@@ -1680,9 +1680,11 @@ int runJit(int argc, char **argv, mlir::ModuleOp module, CompileOptions &compile
             llvm::consumeError(tmBuilderOrError.takeError());
         }
 
+        // the engine's transformer is a function_ref: the function it names has to outlive the engine's create, not
+        // only this statement (a temporary crashed every --dump-object-file run, TSLANG_ISSUES 272)
+        auto dumpTransformer = getTransformer(enableOpt, optLevel, sizeLevel, compileOptions, dumpTargetMachine.get());
         mlir::ExecutionEngineOptions engineOptions;
-        engineOptions.transformer =
-            getTransformer(enableOpt, optLevel, sizeLevel, compileOptions, dumpTargetMachine.get());
+        engineOptions.transformer = dumpTransformer;
         engineOptions.enableObjectDump = true;
         engineOptions.enableGDBNotificationListener = !enableOpt;
         engineOptions.sharedLibPaths = sharedLibPaths;
