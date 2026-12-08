@@ -10872,16 +10872,10 @@ class MLIRGenImpl
             mlir::Value heldArray;
             if (auto elementRefOp = storeReference.getDefiningOp<mlir_ts::ElementRefOp>())
             {
-                mlir::Value grownThrough;
-                heldArray = mlirGenGrowArrayForWrite(location, elementRefOp, genContext, &grownThrough);
                 // ...through the array the place holds after the growth: one that held null holds a header of its
                 // own now (GitHub #1152)
                 mlir::Value grownArray;
-                if (grownThrough)
-                {
-                    grownArray = builder.create<mlir_ts::LoadOp>(
-                        location, mlir::cast<mlir_ts::RefType>(grownThrough.getType()).getElementType(), grownThrough);
-                }
+                heldArray = mlirGenGrowArrayForWrite(location, elementRefOp, genContext, &grownArray);
 
                 auto *storeElementRef = builder.clone(*elementRefOp);
                 if (grownArray)
@@ -24551,11 +24545,11 @@ class MLIRGenImpl
     // A negative index is a RangeError (GitHub #1151): the store went below the elements, into the heap block's
     // count word under rc and own, into whatever came before the block under gc and none. JavaScript sets a property
     // named "-1" there, which an array here has no place for.
-    // `*grownThrough` is the place the array was grown through, when it was: the element is stored through the
-    // array it holds after the growth (GitHub #1152) - a slot that held null was given a header of its own, and the
-    // array read before it, the null header, has no elements to store into.
+    // `*grownArray` is the array to store the element through, when the growth may have given the place another
+    // header (GitHub #1152): a slot that held null is given a header of its own, and the array read before the
+    // growth, the null header, has no elements to store into.
     mlir::Value mlirGenGrowArrayForWrite(mlir::Location location, mlir_ts::ElementRefOp elementRefOp,
-                                         const GenContext &genContext, mlir::Value *grownThrough = nullptr)
+                                         const GenContext &genContext, mlir::Value *grownArray = nullptr)
     {
         auto array = elementRefOp.getArray();
         if (!isa<mlir_ts::ArrayType>(array.getType()))
@@ -24602,6 +24596,8 @@ class MLIRGenImpl
         // that slot owns what it holds
         mlir::Value placeRef;
         auto heldSlotOwns = false;
+        // the right side looked through for what may give the place another array (below)
+        auto rightSideScanned = false;
 
         // The right side may give the place another array (`a[1] = (a = [5], 9)`, `h.a[5] = (h.a = [7], 8)`, a call
         // that does): the store goes into the array the left side read, as in JavaScript, so that one grows - held in
@@ -24627,6 +24623,7 @@ class MLIRGenImpl
         }
         else if (auto loadOp = array.getDefiningOp<mlir_ts::LoadOp>(); loadOp && loadOp->getBlock() == builder.getInsertionBlock())
         {
+            rightSideScanned = true;
             auto placeIsLocal = arrayRef.getDefiningOp<mlir_ts::VariableOp>() || arrayRef.getDefiningOp<mlir_ts::ParamOp>();
             auto storesArray = false;
             auto calls = false;
@@ -24788,15 +24785,26 @@ class MLIRGenImpl
                 return checkInside();
             }
 
+            // Grown where the left side took the element's address, before the right side runs, and the element stored
+            // through the array the place holds then (GitHub #1152): a slot that held null is given a header of its
+            // own, and the store goes there - before, into the null header read before the growth. The right side
+            // may give the place another array (`h.a[0] = (h.a = [5], 9)`): the store still goes into the one the
+            // left side read, as in JavaScript.
+            mlir::OpBuilder::InsertionGuard leftSideGuard(builder);
+            if (elementRefOp->getBlock() == builder.getInsertionBlock())
+            {
+                builder.setInsertionPointAfter(elementRefOp);
+            }
+
             auto one = builder.create<mlir_ts::ConstantOp>(location, i32Type, builder.getI32IntegerAttr(1));
             auto newLength32 = builder.create<mlir_ts::ArithmeticBinaryOp>(
                 location, i32Type, builder.getI32IntegerAttr((int)SyntaxKind::PlusToken), index32, one);
             auto newLength = builder.create<mlir_ts::CastOp>(location, builder.getIndexType(), newLength32);
             auto growOp = builder.create<mlir_ts::SetLengthOfOp>(location, arrayRef, newLength);
             growOp->setAttr(ARRAY_GROWS_ONLY_ATTR_NAME, builder.getUnitAttr());
-            if (grownThrough)
+            if (grownArray)
             {
-                *grownThrough = arrayRef;
+                *grownArray = builder.create<mlir_ts::LoadOp>(location, array.getType(), arrayRef);
             }
 
             return held;
@@ -24850,9 +24858,13 @@ class MLIRGenImpl
             builder.create<mlir_ts::StoreOp>(location, grown, placeRef);
         }
 
-        if (grownThrough)
+        // the element stored through the array the place (or the slot of its own) holds after the growth (GitHub
+        // #1152): where the right side was looked through above and gives the place no other array, or the array is
+        // held in a slot of its own; elsewhere through the array read, as before
+        if (grownArray && (placeRef || rightSideScanned))
         {
-            *grownThrough = arrayRef;
+            builder.setInsertionPointAfter(ifOp);
+            *grownArray = builder.create<mlir_ts::LoadOp>(location, array.getType(), arrayRef);
         }
 
         return held;
