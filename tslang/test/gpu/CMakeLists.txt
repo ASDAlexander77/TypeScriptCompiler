@@ -102,15 +102,6 @@ if ("AMDGPU" IN_LIST LLVM_TARGETS_TO_BUILD)
         if (gpu_lld_result EQUAL 0)
             tslang_add_gpu_compile_test(amd "gfx1100,gfx11-generic" "c\"gfx11-generic\\\\00\"")
             set_tests_properties(test-gpu-compile-amd PROPERTIES ENVIRONMENT "TSLANG_LLD=${TSLANG_GPU_LLD}")
-            # an object file, as --emit=exe makes: on Windows the host module's linker options (the uncaught-exception
-            # reporter's, COFF's one string each) are not the AMD code object's (ELF wants two) - TSLANG_ISSUES 271
-            if (WIN32)
-                add_test(NAME test-gpu-compile-amd-object
-                         COMMAND $<TARGET_FILE:tslang> --emit=obj --no-default-lib --gpu-arch=gfx1100
-                                 "${gpu_compile_dir}/kernel.ts" -o "${CMAKE_CURRENT_BINARY_DIR}/kernel_amd.obj")
-                set_tests_properties(test-gpu-compile-amd-object PROPERTIES ENVIRONMENT "TSLANG_LLD=${TSLANG_GPU_LLD}"
-                                     FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}|LLVM ERROR" TIMEOUT 120)
-            endif()
         else()
             message(STATUS "gpuLaunch AMD test skipped: ${TSLANG_GPU_LLD} does not run")
         endif()

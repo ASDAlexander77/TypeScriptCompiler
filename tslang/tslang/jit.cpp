@@ -15,7 +15,6 @@
 #include "llvm/ExecutionEngine/SectionMemoryManager.h"
 #include "llvm/IR/IRBuilder.h"
 #include "llvm/Transforms/Utils/ModuleUtils.h"
-#include "llvm/IR/LegacyPassManager.h"
 #include "llvm/IR/LLVMContext.h"
 #include "llvm/IR/Module.h"
 #include "llvm/Support/ConvertUTF.h"
@@ -25,8 +24,6 @@
 #include "llvm/Support/Memory.h"
 #include "llvm/Support/Path.h"
 #include "llvm/Support/Process.h"
-#include "llvm/Support/ToolOutputFile.h"
-#include "llvm/Target/TargetMachine.h"
 
 #include <cstdio>
 #include <cfloat>
@@ -1627,35 +1624,6 @@ static int runNativeProgram(const std::string &dllPath, llvm::ArrayRef<std::stri
 }
 #endif
 
-// --dump-object-file: the object of a JIT run written to -object-filename, or next to the input
-static int writeJitObject(llvm::Module &module, llvm::TargetMachine &targetMachine)
-{
-    std::string path = objectFilename;
-    if (path.empty())
-    {
-        path = inputFilename + (targetMachine.getTargetTriple().isOSWindows() ? ".obj" : ".o");
-    }
-
-    std::error_code error;
-    llvm::ToolOutputFile file(path, error, llvm::sys::fs::OF_None);
-    if (error)
-    {
-        llvm::WithColor::error(llvm::errs(), "tslang") << "cannot open " << path << ": " << error.message() << "\n";
-        return -1;
-    }
-
-    llvm::legacy::PassManager passes;
-    if (targetMachine.addPassesToEmitFile(passes, file.os(), nullptr, llvm::CodeGenFileType::ObjectFile))
-    {
-        llvm::WithColor::error(llvm::errs(), "tslang") << "the target cannot write an object file\n";
-        return -1;
-    }
-
-    passes.run(module);
-    file.keep();
-    return 0;
-}
-
 int runJit(int argc, char **argv, mlir::ModuleOp module, CompileOptions &compileOptions)
 {
     if (!checkInProcessJit(compileOptions))
@@ -1687,14 +1655,81 @@ int runJit(int argc, char **argv, mlir::ModuleOp module, CompileOptions &compile
 
     jitChooseHeap(compileOptions);
 
-    // --dump-object-file runs nothing, so it loads no library
-    auto needsGCEnableThreadsStandIn = false;
-    if (!dumpObjectFile)
+    if (dumpObjectFile)
     {
-        if (auto result = loadJitSharedLibraries(needsGCEnableThreadsStandIn))
+        // Compile-and-dump only, no execution: the stock MLIR engine is enough.
+        mlir::SmallVector<mlir::StringRef> sharedLibPaths;
+        sharedLibPaths.append(begin(clSharedLibs), end(clSharedLibs));
+
+        // The engine makes its own machine for the host; the optimizer is given one like it, so
+        // its cost model is the host's too. With none it builds a machine from -mcpu/-mattr.
+        std::unique_ptr<llvm::TargetMachine> dumpTargetMachine;
+        if (auto tmBuilderOrError = getJitTargetMachineBuilder())
         {
-            return result;
+            if (auto tmOrError = tmBuilderOrError->createTargetMachine())
+            {
+                dumpTargetMachine = std::move(*tmOrError);
+            }
+            else
+            {
+                llvm::consumeError(tmOrError.takeError());
+            }
         }
+        else
+        {
+            llvm::consumeError(tmBuilderOrError.takeError());
+        }
+
+        mlir::ExecutionEngineOptions engineOptions;
+        engineOptions.transformer =
+            getTransformer(enableOpt, optLevel, sizeLevel, compileOptions, dumpTargetMachine.get());
+        engineOptions.enableObjectDump = true;
+        engineOptions.enableGDBNotificationListener = !enableOpt;
+        engineOptions.sharedLibPaths = sharedLibPaths;
+        // as getJitTargetMachineBuilder: the object dumped is the one a run makes
+        engineOptions.jitCodeGenOptLevel =
+            enableOpt.getValue() ? (llvm::CodeGenOptLevel) optLevel.getValue() : llvm::CodeGenOptLevel::None;
+
+        auto maybeEngine = mlir::ExecutionEngine::create(module, engineOptions);
+        if (!maybeEngine)
+        {
+            auto err = maybeEngine.takeError();
+            llvm::WithColor::error(llvm::errs(), "tslang") << "failed to construct an execution engine, error: " << err << "\n";
+            llvm::consumeError(std::move(err));
+            return -1;
+        }
+        auto &engine = maybeEngine.get();
+
+        auto expectedFPtr = engine->lookup(mainFuncName);
+        if (!expectedFPtr)
+        {
+            auto err = expectedFPtr.takeError();
+            llvm::WithColor::error(llvm::errs(), "tslang") << err;
+            llvm::consumeError(std::move(err));
+            return -1;
+        }
+
+        llvm::Triple TheTriple;
+        std::string targetTriple = llvm::sys::getDefaultTargetTriple();
+        if (!TargetTriple.empty())
+        {
+            targetTriple = llvm::Triple::normalize(TargetTriple);
+        }
+
+        TheTriple = llvm::Triple(targetTriple);
+
+        engine->dumpToObjectFile(
+            objectFilename.empty()
+                ? inputFilename + ((TheTriple.getOS() == llvm::Triple::Win32) ? ".obj" : ".o")
+                : objectFilename);
+
+        return 0;
+    }
+
+    auto needsGCEnableThreadsStandIn = false;
+    if (auto result = loadJitSharedLibraries(needsGCEnableThreadsStandIn))
+    {
+        return result;
     }
 
     auto llvmContext = std::make_unique<llvm::LLVMContext>();
@@ -1753,13 +1788,6 @@ int runJit(int argc, char **argv, mlir::ModuleOp module, CompileOptions &compile
     }
 
     addJitImageStart(*llvmModule);
-
-    // --dump-object-file: the object the JIT would load, written instead of run (the stock MLIR
-    // engine this used crashed - TSLANG_ISSUES 272)
-    if (dumpObjectFile)
-    {
-        return writeJitObject(*llvmModule, **tmOrError);
-    }
 
     auto jit = createJit(std::move(*tmBuilderOrError), needsGCEnableThreadsStandIn);
     if (!jit)
