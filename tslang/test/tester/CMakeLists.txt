@@ -7796,7 +7796,10 @@ add_test(NAME test-array-loop-vectorize-typed-local-ir
                  "-DMODELS=gc,rc,none,own"
                  "-DVECTOR_FUNCS=scaleLocalF32"
                  -DDEFAULT_LIB=ON
+                 -DREQUIRES_DEFAULT_LIB=ON
+                 "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build,${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/array-loop-vectorize-ir.cmake")
+set_tests_properties(test-array-loop-vectorize-typed-local-ir PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
 foreach(mm gc rc none own)
     tslang_add_test(NAME test-compile-${mm}-array-loop-vectorize-dl COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00array_loop_vectorize_dl.ts")
     tslang_add_test(NAME test-jit-${mm}-array-loop-vectorize-dl COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00array_loop_vectorize_dl.ts")
