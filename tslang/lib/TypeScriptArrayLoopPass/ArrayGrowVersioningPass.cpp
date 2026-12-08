@@ -896,9 +896,10 @@ class LoopGrowChecks
         }
 
         // The lifetime markers of a slot only the stopping paths use (slotOfStop) are writes to LICM and the
-        // vectorizer, which then keep the array's loads in the copy for inRange. Without them the slot lives for
-        // the whole function.
-        SmallVector<IntrinsicInst *, 4> markers;
+        // vectorizer, which then keep the array's loads in the copy for inRange. All of them go, wherever they
+        // are - one left elsewhere (a copy of this loop that is not split) would leave the slot dead on this
+        // loop's stopping path - and the slot lives for the whole function.
+        SmallPtrSet<AllocaInst *, 2> slots;
         for (auto *block : loop.blocks())
         {
             for (auto &instruction : *block)
@@ -906,14 +907,26 @@ class LoopGrowChecks
                 if (auto *marker = dyn_cast<IntrinsicInst>(&instruction);
                     marker && marker->isLifetimeStartOrEnd() && slotOfStop(marker->getArgOperand(marker->arg_size() - 1)))
                 {
-                    markers.push_back(marker);
+                    slots.insert(cast<AllocaInst>(marker->getArgOperand(marker->arg_size() - 1)->stripPointerCasts()));
                 }
             }
         }
 
-        for (auto *marker : markers)
+        for (auto *slot : slots)
         {
-            marker->eraseFromParent();
+            SmallVector<Instruction *, 4> markers;
+            for (auto *user : slot->users())
+            {
+                if (auto *marker = dyn_cast<Instruction>(user); marker && marker->isLifetimeStartOrEnd())
+                {
+                    markers.push_back(marker);
+                }
+            }
+
+            for (auto *marker : markers)
+            {
+                marker->eraseFromParent();
+            }
         }
 
         se.forgetLoop(&loop);

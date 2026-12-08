@@ -57,6 +57,11 @@ foreach(mm ${MODELS})
         if(NOT body MATCHES "<[0-9]+ x (double|float)>")
             string(APPEND failures "-mm=${mm}: `${name}` is not vectorized:\n${body}\n\n")
         endif()
+        # the RangeError's slot: a split loop drops every lifetime marker of it, the unsplit copy's too, so the
+        # slot is not dead where the split copy's stopping path uses it
+        if(DEFAULT_LIB AND body MATCHES "llvm\\.lifetime")
+            string(APPEND failures "-mm=${mm}: `${name}` keeps a lifetime marker of a split loop's slot\n")
+        endif()
     endforeach()
     foreach(name ${SCALAR_FUNCS})
         function_body("${ir}" ${name} body)
