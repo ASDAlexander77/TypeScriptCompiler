@@ -34,6 +34,39 @@ TSLANG=<path to tslang> bash tslang/benchmarks/numeric/bench.sh
 With a kernel's name as its argument a program runs only that kernel, which is how `bench.sh` times
 them one by one. A JIT figure includes the compiler's start-up, about 13 ms here.
 
+## Results 2026-12-08: alias tags and loop splitting, Windows
+
+Release, Windows 11 x64, `bench.sh` under Git Bash, median of 9 runs after a warm-up, ms; every build prints the
+same check values. "base" is main after #1154 (part a of GitHub #1144); "tags" is the branch that adds alias tags,
+IRCE, grow-check splitting and integer bounds for `number`-bounded loops (part b); "no tags" is that branch with
+`--no-alias-tags`.
+
+| Build | saxpy | triad | stencil | dot | matmul | hash |
+|---|---|---|---|---|---|---|
+| tslang gc, base | 153.2 | 161.8 | 166.4 | 106.2 | 97.8 | 205.8 |
+| tslang rc, base | 150.0 | 162.7 | 159.8 | 96.6 | 97.0 | 209.8 |
+| tslang none, base | 154.1 | 161.8 | 163.4 | 101.2 | 93.8 | 208.8 |
+| tslang own, base | 152.6 | 158.6 | 168.0 | 98.0 | 104.9 | 210.2 |
+| tslang gc, no tags | 153.4 | 161.7 | 163.7 | 99.7 | 94.5 | 210.3 |
+| tslang own, no tags | 152.4 | 163.7 | 169.7 | 98.8 | 103.0 | 213.3 |
+| tslang gc, tags | 92.1 | 114.4 | 122.1 | 97.4 | 63.0 | 67.7 |
+| tslang rc, tags | 90.9 | 115.7 | 123.1 | 99.2 | 62.9 | 68.1 |
+| tslang none, tags | 91.1 | 117.6 | 128.2 | 99.5 | 63.6 | 67.7 |
+| tslang own, tags | 92.0 | 113.8 | 128.4 | 97.6 | 60.8 | 71.6 |
+| Rust | 82.7 | 99.5 | 102.0 | 97.7 | 58.5 | 69.3 |
+
+- Main had stopped vectorizing these loops since the 2026-11-10 tables below: the base's optimized
+  IR of `nbench.ts` (`-mm=none`) has no vector instruction, and saxpy's loop calls `.array_grow`,
+  because an element write past the end grows the array. With the tags a store to an element is
+  known not to write a header, the length check is split out of the loop when the array is long
+  enough on entry, and the same IR has 119 vector instructions. The kernels are level with Rust
+  again, except stencil (1.2x) and triad (1.15x).
+- `--no-alias-tags` gives the base's figures: the splitting passes find nothing to do without the
+  tags.
+- dot stays scalar in every build: a floating-point sum keeps JavaScript's left-to-right order.
+- The C++ port did not build on this machine (the installed clang 21 is older than the MSVC
+  standard library wants), so it has no row.
+
 ## Results 2026-11-10: Windows
 
 Release, Windows 11 x64; main d64978ed, and the same tree with the heap's release and resize
