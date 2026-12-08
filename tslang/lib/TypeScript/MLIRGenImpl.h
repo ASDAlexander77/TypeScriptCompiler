@@ -12593,6 +12593,47 @@ class MLIRGenImpl
         return mlir::success();
     }
 
+    // An element stored at a negative index is a RangeError (GitHub #1151; mlirGenGrowArrayForWrite): a call of
+    // `.array_index_check(index)`, a function of the module's own the optimizer inlines to a compare. A function, not
+    // the check in place: the GPU's copy of the code drops its calls (tslang/gpu.cpp, prepareDeviceModule), as a
+    // function a kernel calls cannot throw or assert there. Without a default library, a failing assert.
+    mlir::LogicalResult mlirGenArrayIndexCheck(mlir::Location location, mlir::Value index32, const GenContext &genContext)
+    {
+        auto funcName = ".array_index_check";
+        if (!lookupModuleSymbol(funcName))
+        {
+            MLIRLocationGuard vgLoc(overwriteLoc);
+            overwriteLoc = location;
+
+            auto source = getClassInfoByFullName("RangeError")
+                ? S("function __array_index_check(index: int) {\n"
+                    "if (index < 0) throw new RangeError(\"Invalid array index: an element stored at a negative index\");\n}\n")
+                : S("function __array_index_check(index: int) {\n"
+                    "assert(index >= 0, \"Invalid array index: an element stored at a negative index\");\n}\n");
+            if (mlir::failed(parsePartialStatements(source)))
+            {
+                return mlir::failure();
+            }
+
+            if (auto funcOp = lookupModuleSymbol<mlir_ts::FuncOp>(funcName))
+            {
+                funcOp.setPrivate();
+                funcOp->setAttr("internal_linkage", builder.getUnitAttr());
+            }
+        }
+
+        auto funcResult = resolveIdentifier(location, funcName, genContext);
+        if (!funcResult)
+        {
+            return mlir::failure();
+        }
+
+        SmallVector<mlir::Value, 4> operands{index32};
+        auto result = mlirGenCallExpression(location, funcResult, {}, operands, genContext);
+        EXIT_IF_FAILED(result)
+        return mlir::success();
+    }
+
     // A length - `a.length = n`, `new Array(n)` - is an integer in [0, 2^32 - 1]; any other is a RangeError
     // (mlirGenRangeCheck). A number is checked before its conversion to an index drops a fraction and makes
     // a negative or a NaN a huge size; a signed integer is checked for a negative, one wider than 32 bits
@@ -24525,23 +24566,27 @@ class MLIRGenImpl
         auto index32 = elementRefOp.getIndex();
         auto i32Type = builder.getI32Type();
 
-        // a negative index: a RangeError (mlirGenRangeCheck, a call the optimizer inlines to a compare on the way to
-        // the store). No region of its own between the value and its store: -mm=own's passes took a store after an
-        // `if` for a second reference of the value. Also for an array with no place to grow (`(c ? a : b)[k] = v`).
-        // Made once the right side's operations are scanned below: the check's call is not one of them. A kernel
-        // checks its index itself (unsigned, below).
+        // a negative index: a RangeError (mlirGenArrayIndexCheck, a call the optimizer inlines to a compare). Not an
+        // `if` between the value and its store: -mm=own's passes took a store after one for a second reference of the
+        // value. Also for an array with no place to grow (`(c ? a : b)[k] = v`). Made once the right side's operations
+        // are scanned below, though placed before them: the check's call is not one of the right side's calls. A
+        // kernel checks its index itself (unsigned, below).
         auto checkNotNegative = [&]() -> mlir::LogicalResult {
             if (genContext.funcOp && genContext.funcOp->hasAttr("tslang.gpu_kernel"))
             {
                 return mlir::success();
             }
 
-            auto zero = builder.create<mlir_ts::ConstantOp>(location, i32Type, builder.getI32IntegerAttr(0));
-            auto notNegative = builder.create<mlir_ts::LogicalBinaryOp>(
-                location, getBooleanType(), builder.getI32IntegerAttr((int)SyntaxKind::GreaterThanEqualsToken), index32,
-                zero);
-            return mlirGenRangeCheck(location, notNegative, "Invalid array index: an element stored at a negative index",
-                                     genContext);
+            // where the left side took the element's address, before the right side runs: no value the right side
+            // reads (`a[i] = a[j]`, borrowed from the array) is held across the check's call, which -mm=own's passes
+            // took for one that may free it
+            mlir::OpBuilder::InsertionGuard guard(builder);
+            if (elementRefOp->getBlock() == builder.getInsertionBlock())
+            {
+                builder.setInsertionPointAfter(elementRefOp);
+            }
+
+            return mlirGenArrayIndexCheck(location, index32, genContext);
         };
 
         MLIRCodeLogic mcl(builder, compileOptions);
