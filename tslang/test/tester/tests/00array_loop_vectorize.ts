@@ -22,6 +22,26 @@ export function sumInside(a: number[], n: int): number {
     return s;
 }
 
+// grow-check splitting: plain element writes, which grow the array past its end; a copy of the loop with no
+// growth runs when the array is long enough
+export function scaleNum(a: number[], n: int) {
+    for (let i = 0; i < n; i++) {
+        a[i] = a[i] * 0.5 + 1;
+    }
+}
+
+export function addNum(a: number[], b: number[], c: number[], n: int) {
+    for (let i = 0; i < n; i++) {
+        a[i] = b[i] + c[i];
+    }
+}
+
+export function addLen(a: number[], b: number[], c: number[]) {
+    for (let i = 0; i < a.length; i++) {
+        a[i] = b[i] + c[i];
+    }
+}
+
 // IRCE: a window over an array, read and written behind its window checks as TypedArray.get/set do
 class Win {
     data: f32[];
@@ -78,6 +98,16 @@ function main() {
     scaleInside(a, 100);
     assert(a[0] == 1 && a[99] == 50.5, "scaleInside");
     assert(sumInside(a, 100) == 2575, "sumInside");
+
+    const x: number[] = [2, 4];
+    scaleNum(x, 4);
+    assert(x.length == 4 && x[0] == 2 && x[1] == 3 && x[3] == 1, "scaleNum grows past the end");
+    const y: number[] = [1, 2, 3];
+    const z: number[] = [10, 20, 30];
+    addNum(x, y, z, 3);
+    assert(x[0] == 11 && x[2] == 33 && x[3] == 1, "addNum");
+    addLen(y, y, z);
+    assert(y[0] == 11 && y[2] == 33 && y.length == 3, "addLen, a written array also read");
 
     print("done.");
 }
