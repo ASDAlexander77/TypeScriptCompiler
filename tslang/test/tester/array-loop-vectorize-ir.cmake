@@ -11,7 +11,7 @@ foreach(var TSLANG FILE WORK_DIR MODELS)
 endforeach()
 
 # comma-separated on the command line, as add_test splits a CMake list into arguments
-foreach(var MODELS VECTOR_FUNCS SCALAR_FUNCS)
+foreach(var MODELS VECTOR_FUNCS SCALAR_FUNCS VECTOR_LOOPS)
     string(REPLACE "," ";" ${var} "${${var}}")
 endforeach()
 
@@ -61,6 +61,18 @@ foreach(mm ${MODELS})
         # slot is not dead where the split copy's stopping path uses it
         if(DEFAULT_LIB AND body MATCHES "llvm\\.lifetime")
             string(APPEND failures "-mm=${mm}: `${name}` keeps a lifetime marker of a split loop's slot\n")
+        endif()
+    endforeach()
+    # name:count - a function with count loops, every one of them vectorized
+    foreach(entry ${VECTOR_LOOPS})
+        string(REPLACE ":" ";" entry "${entry}")
+        list(GET entry 0 name)
+        list(GET entry 1 count)
+        function_body("${ir}" ${name} body)
+        string(REGEX MATCHALL "\nvector\\.body[0-9]*:" loops "${body}")
+        list(LENGTH loops found)
+        if(found LESS count)
+            string(APPEND failures "-mm=${mm}: `${name}` has ${found} vectorized loops of ${count}\n")
         endif()
     endforeach()
     foreach(name ${SCALAR_FUNCS})

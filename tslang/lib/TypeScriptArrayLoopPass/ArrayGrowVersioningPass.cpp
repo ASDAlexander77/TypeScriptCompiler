@@ -1,8 +1,13 @@
 #include "TypeScript/Pass/ArrayGrowVersioningPass.h"
 
+#include "LoopCopy.h"
+
 #include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/Analysis/AliasAnalysis.h"
+#include "llvm/Analysis/AssumptionCache.h"
+#include "llvm/Analysis/InstructionSimplify.h"
 #include "llvm/Analysis/LoopInfo.h"
 #include "llvm/Analysis/MemoryLocation.h"
 #include "llvm/Analysis/ScalarEvolution.h"
@@ -14,6 +19,10 @@
 #include "llvm/IR/Instructions.h"
 #include "llvm/IR/IntrinsicInst.h"
 #include "llvm/IR/Module.h"
+#include "llvm/Transforms/Utils/BasicBlockUtils.h"
+#include "llvm/Transforms/Utils/LoopSimplify.h"
+#include "llvm/Transforms/Utils/LoopUtils.h"
+#include "llvm/Transforms/Utils/Local.h"
 #include "llvm/Transforms/Utils/ScalarEvolutionExpander.h"
 
 using namespace llvm;
@@ -21,7 +30,7 @@ using namespace llvm;
 namespace
 {
 
-// One loop of the function: finds its grow check and makes it `inRange || check` (ArrayGrowVersioningPass.h).
+// One loop of the function: finds its grow check and, for inRange, a copy with no growth (ArrayGrowVersioningPass.h).
 //
 // A grow check is a conditional branch on `iv < len` (signed or unsigned, either operand order, either successor
 // in range) where
@@ -41,8 +50,8 @@ namespace
 class LoopGrowChecks
 {
   public:
-    LoopGrowChecks(Loop &loop, DominatorTree &dt, ScalarEvolution &se, AAResults &aa)
-        : loop(loop), dt(dt), se(se), aa(aa)
+    LoopGrowChecks(Loop &loop, LoopInfo &loopInfo, DominatorTree &dt, ScalarEvolution &se, AAResults &aa)
+        : loop(loop), loopInfo(loopInfo), dt(dt), se(se), aa(aa)
     {
     }
 
@@ -51,7 +60,7 @@ class LoopGrowChecks
         preheader = loop.getLoopPreheader();
         header = loop.getHeader();
         latch = loop.getLoopLatch();
-        if (!preheader || !latch || !loop.isLoopExiting(latch))
+        if (!preheader || !latch || !loop.isLoopExiting(latch) || !canCopy())
         {
             return false;
         }
@@ -75,6 +84,7 @@ class LoopGrowChecks
 
   private:
     Loop &loop;
+    LoopInfo &loopInfo;
     DominatorTree &dt;
     ScalarEvolution &se;
     AAResults &aa;
@@ -116,6 +126,45 @@ class LoopGrowChecks
     static bool isSignedPredicate(ICmpInst::Predicate predicate)
     {
         return predicate == ICmpInst::ICMP_SLT || predicate == ICmpInst::ICMP_SLE;
+    }
+
+    // as SimpleLoopUnswitch asks before it copies a loop: nothing that may not be duplicated, no token used outside
+    // its block, no convergent call, and no cleanuppad or catchswitch where it leaves (a landing pad takes another
+    // invoke)
+    bool canCopy()
+    {
+        if (!loop.isSafeToClone())
+        {
+            return false;
+        }
+
+        for (auto *block : loop.blocks())
+        {
+            for (auto &instruction : *block)
+            {
+                if (instruction.getType()->isTokenTy() && instruction.isUsedOutsideOfBlock(block))
+                {
+                    return false;
+                }
+
+                if (auto *call = dyn_cast<CallBase>(&instruction); call && call->isConvergent())
+                {
+                    return false;
+                }
+            }
+        }
+
+        SmallVector<BasicBlock *, 4> exits;
+        loop.getUniqueExitBlocks(exits);
+        for (auto *exit : exits)
+        {
+            if (isa<CleanupPadInst, CatchSwitchInst>(&*exit->getFirstNonPHIIt()))
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     bool rewrite(CondBrInst *branch)
@@ -866,7 +915,7 @@ class LoopGrowChecks
 
     bool apply(const Check &check, Value *inRange)
     {
-        // the negation is made in the preheader: unswitching looks for an operand computed outside the loop
+        // made in the preheader, which stays before both copies of the loop
         IRBuilder<> inPreheader(preheader->getTerminator());
         Value *notInRange = nullptr;
         auto inRangeIs = [&](bool when) -> Value * {
@@ -893,6 +942,58 @@ class LoopGrowChecks
             branch->setCondition(trapIndex == 0
                                      ? atTrap.CreateAnd(inRangeIs(false), branch->getCondition(), "array.trap")
                                      : atTrap.CreateOr(inRangeIs(true), branch->getCondition(), "array.trap"));
+        }
+
+        // The copy for when inRange does not hold: the loop as it was. The loop itself runs when it holds, with the
+        // check always in range and no trap taken. Both read inRange's value - the check, the traps, a carried latch
+        // - as a constant, and fold what that settles.
+        formLCSSARecursively(loop, dt, &loopInfo, &se);
+        auto *inRangePreheader =
+            SplitBlock(preheader, preheader->getTerminator(), &dt, &loopInfo, nullptr, header->getName() + ".in.range.ph");
+        ValueToValueMapTy map;
+        auto *copy = ts::copyLoop(loop, preheader, inRangePreheader, ".grows", loopInfo, dt, map);
+        IRBuilder<> atEntry(preheader->getTerminator());
+        auto *entered = atEntry.CreateFreeze(inRange, "array.in.range.fr");
+        ts::enterEither(preheader, entered, inRangePreheader, copy->getLoopPreheader(), dt);
+
+        SmallSetVector<Instruction *, 8> settled;
+        auto settle = [&](Value *value, bool known, Loop &in) {
+            if (!value)
+            {
+                return;
+            }
+
+            SmallVector<Use *, 8> uses;
+            for (auto &use : value->uses())
+            {
+                if (auto *user = dyn_cast<Instruction>(use.getUser()); user && in.contains(user))
+                {
+                    uses.push_back(&use);
+                }
+            }
+
+            for (auto *use : uses)
+            {
+                use->set(ConstantInt::getBool(value->getType(), known));
+                settled.insert(cast<Instruction>(use->getUser()));
+            }
+        };
+        settle(inRange, true, loop);
+        settle(notInRange, false, loop);
+        settle(inRange, false, *copy);
+        settle(notInRange, true, *copy);
+
+        const SimplifyQuery query(header->getDataLayout());
+        for (auto *user : settled)
+        {
+            if (auto *simpler = simplifyInstruction(user, query))
+            {
+                user->replaceAllUsesWith(simpler);
+                if (isInstructionTriviallyDead(user))
+                {
+                    user->eraseFromParent();
+                }
+            }
         }
 
         // The lifetime markers of a slot only the stopping paths use (slotOfStop) are writes to LICM and the
@@ -929,7 +1030,7 @@ class LoopGrowChecks
             }
         }
 
-        se.forgetLoop(&loop);
+        se.forgetTopmostLoop(&loop);
         return true;
     }
 };
@@ -942,22 +1043,26 @@ PreservedAnalyses ts::ArrayGrowVersioningPass::run(Function &F, FunctionAnalysis
     auto &dt = FAM.getResult<DominatorTreeAnalysis>(F);
     auto &se = FAM.getResult<ScalarEvolutionAnalysis>(F);
     auto &aa = FAM.getResult<AAManager>(F);
+    auto &ac = FAM.getResult<AssumptionAnalysis>(F);
 
-    auto changed = false;
+    // the loops there are now: the copies made below are not looked at again
+    SmallVector<Loop *, 8> innermost;
     for (auto *loop : loopInfo.getLoopsInPreorder())
     {
         if (loop->isInnermost())
         {
-            changed |= LoopGrowChecks(*loop, dt, se, aa).run();
+            innermost.push_back(loop);
         }
     }
 
-    if (!changed)
+    auto changed = false;
+    for (auto *loop : innermost)
     {
-        return PreservedAnalyses::all();
+        // the function passes before this one may have folded a loop's preheader into the block before it - a
+        // loop entered from both copies of the one before it, say (TSLANG_ISSUES 273)
+        changed |= simplifyLoop(loop, &dt, &loopInfo, &se, &ac, nullptr, /*PreserveLCSSA=*/false);
+        changed |= LoopGrowChecks(*loop, loopInfo, dt, se, aa).run();
     }
 
-    PreservedAnalyses preserved;
-    preserved.preserveSet<CFGAnalyses>();
-    return preserved;
+    return changed ? PreservedAnalyses::none() : PreservedAnalyses::all();
 }

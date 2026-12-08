@@ -94,6 +94,33 @@ export function scaleWinBound(w: Win, n: number) {
     }
 }
 
+// two loops one after the other in another loop: each is split by itself, however many copies the loops
+// before it made (TSLANG_ISSUES 273)
+export function stencilTwice(a: number[], b: number[], rounds: int) {
+    for (let r = 0; r < rounds; r++) {
+        for (let i = 1; i < 63; i++) {
+            b[i] = (a[i - 1] + 2.0 * a[i] + a[i + 1]) * 0.25;
+        }
+        for (let i = 1; i < 63; i++) {
+            a[i] = (b[i - 1] + 2.0 * b[i] + b[i + 1]) * 0.25;
+        }
+    }
+}
+
+// the same loops from a kernel inlined twice, as the numeric benchmark's stencil is under own
+function stencilStep(src: number[], dst: number[], n: int) {
+    for (let i = 1; i < n - 1; i++) {
+        dst[i] = (src[i - 1] + 2.0 * src[i] + src[i + 1]) * 0.25;
+    }
+}
+
+export function stencilCalls(a: number[], b: number[], rounds: int) {
+    for (let r = 0; r < rounds; r++) {
+        stencilStep(a, b, 64);
+        stencilStep(b, a, 64);
+    }
+}
+
 export function sumWin(w: Win, n: int): number {
     let s = 0.0;
     for (let i = 0; i < n; i++) {
@@ -145,6 +172,25 @@ function main() {
     const u = new Win(10, 2);
     scaleWinBound(u, 3.5);
     assert(u.get(3) == 1 && u.get(4) == 0, "scaleWinBound, 4 iterations");
+
+    const sa: number[] = [];
+    const sb: number[] = [];
+    const ca: number[] = [];
+    const cb: number[] = [];
+    for (let i = 0; i < 64; i++) {
+        sa.push(i % 2 == 0 ? 4 : 0);
+        sb.push(0);
+        ca.push(i % 2 == 0 ? 4 : 0);
+        cb.push(0);
+    }
+
+    // one round: b is 2 inside, then a is 2 inside but next to the ends, 1.5 there
+    stencilTwice(sa, sb, 1);
+    assert(sb[0] == 0 && sb[1] == 2 && sb[62] == 2 && sb[63] == 0, "stencilTwice, b");
+    assert(sa[0] == 4 && sa[1] == 1.5 && sa[2] == 2 && sa[61] == 2 && sa[62] == 1.5 && sa[63] == 0 && sa.length == 64,
+           "stencilTwice, a");
+    stencilCalls(ca, cb, 1);
+    assert(cb[1] == 2 && cb[62] == 2 && ca[1] == 1.5 && ca[2] == 2 && ca[62] == 1.5 && ca.length == 64, "stencilCalls");
 
     print("done.");
 }
