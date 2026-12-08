@@ -37,6 +37,9 @@ extern cl::opt<std::string> jsxFactory;
 extern cl::opt<std::string> jsxFragmentFactory;
 extern cl::opt<bool> embedExportDeclarationsAction;
 extern cl::opt<bool> enableFastMath;
+extern cl::opt<bool> noAliasTags;
+extern cl::opt<bool> noLoopSplitting;
+extern cl::opt<bool> enableOpt;
 extern cl::opt<std::string> sanitize;
 extern cl::opt<bool> jitCache;
 extern cl::opt<bool> dumpObjectFile;
@@ -98,6 +101,8 @@ CompileOptions prepareOptions()
     compileOptions.jsxFactory = jsxFactory.getValue();
     compileOptions.jsxFragmentFactory = jsxFragmentFactory.getValue();
     compileOptions.enableFastMath = enableFastMath.getValue();
+    compileOptions.aliasTags = enableOpt.getValue() && !noAliasTags.getValue();
+    compileOptions.loopSplitting = enableOpt.getValue() && !noLoopSplitting.getValue();
     compileOptions.sanitizeAddress = sanitize.getValue() == "address";
     // Not for a program read from stdin, which has no folder to keep it in, nor for
     // --dump-object-file, which writes the object the JIT makes of the one module.

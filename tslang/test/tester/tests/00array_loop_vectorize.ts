@@ -1,0 +1,150 @@
+// Array loops LLVM can vectorize (GitHub #1144 part b). array-loop-vectorize-ir.cmake reads the optimized IR:
+// the element-wise kernels hold vector instructions, and the sums stay scalar - a floating-point sum keeps
+// JavaScript's left-to-right order (user ruling 2026-12-08). main runs every kernel and checks its results.
+
+// alias tags: with the length checked first and no growth inside, the data pointer is read once
+export function scaleInside(a: number[], n: int) {
+    if (n <= a.length) {
+        for (let i = 0; i < n; i++) {
+            __storeInside(a, i, __loadInside(a, i) * 0.5 + 1);
+        }
+    }
+}
+
+export function sumInside(a: number[], n: int): number {
+    let s = 0.0;
+    if (n <= a.length) {
+        for (let i = 0; i < n; i++) {
+            s += __loadInside(a, i);
+        }
+    }
+
+    return s;
+}
+
+// grow-check splitting: plain element writes, which grow the array past its end; a copy of the loop with no
+// growth runs when the array is long enough
+export function scaleNum(a: number[], n: int) {
+    for (let i = 0; i < n; i++) {
+        a[i] = a[i] * 0.5 + 1;
+    }
+}
+
+export function addNum(a: number[], b: number[], c: number[], n: int) {
+    for (let i = 0; i < n; i++) {
+        a[i] = b[i] + c[i];
+    }
+}
+
+export function addLen(a: number[], b: number[], c: number[]) {
+    for (let i = 0; i < a.length; i++) {
+        a[i] = b[i] + c[i];
+    }
+}
+
+// IRCE: a window over an array, read and written behind its window checks as TypedArray.get/set do
+class Win {
+    data: f32[];
+    first: int;
+    count: int;
+
+    constructor(n: int, first: int) {
+        const d: f32[] = [];
+        d.length = n;
+        this.data = d;
+        this.first = first;
+        this.count = n - first;
+    }
+
+    get(i: int): f32 {
+        if (i < 0 || i >= this.count) return 0;
+        return __loadInside(this.data, this.first + i);
+    }
+
+    set(i: int, v: f32) {
+        if (i < 0 || i >= this.count) return;
+        __storeInside(this.data, this.first + i, v);
+    }
+}
+
+export function stepWin(w: Win, n: int) {
+    for (let i = 0; i < n; i++) {
+        w.set(i, w.get(i) * 0.5 + 1);
+    }
+}
+
+// integer bounds: `i < n` with `n: number` compares `(double)i`, which has no trip count; a copy comparing
+// integers runs for every n where that says the same
+export function scaleNumBound(a: number[], n: number) {
+    for (let i = 0; i < n; i++) {
+        a[i] = a[i] * 0.5 + 1;
+    }
+}
+
+// `i <= n`: LLVM writes the latch as "leave on i > n"; the integer copy still runs
+export function scaleNumUpTo(a: number[], n: number) {
+    for (let i = 0; i <= n; i++) {
+        a[i] = a[i] * 0.5 + 1;
+    }
+}
+
+export function scaleWinBound(w: Win, n: number) {
+    for (let i = 0; i < n; i++) {
+        w.set(i, w.get(i) * 0.5 + 1);
+    }
+}
+
+export function sumWin(w: Win, n: int): number {
+    let s = 0.0;
+    for (let i = 0; i < n; i++) {
+        s += w.get(i);
+    }
+
+    return s;
+}
+
+function main() {
+    // 2 elements before the window; n past the window's end reads 0 and writes nothing there
+    const w = new Win(66, 2);
+    stepWin(w, 70);
+    assert(w.get(0) == 1 && w.get(63) == 1 && w.get(64) == 0, "stepWin");
+    assert(w.data[0] == 0 && w.data[2] == 1, "stepWin left the elements before the window");
+    assert(sumWin(w, 70) == 64, "sumWin");
+
+    const a: number[] = [];
+    for (let i = 0; i < 100; i++) {
+        a.push(i);
+    }
+
+    scaleInside(a, 100);
+    assert(a[0] == 1 && a[99] == 50.5, "scaleInside");
+    assert(sumInside(a, 100) == 2575, "sumInside");
+
+    const x: number[] = [2, 4];
+    scaleNum(x, 4);
+    assert(x.length == 4 && x[0] == 2 && x[1] == 3 && x[3] == 1, "scaleNum grows past the end");
+    const y: number[] = [1, 2, 3];
+    const z: number[] = [10, 20, 30];
+    addNum(x, y, z, 3);
+    assert(x[0] == 11 && x[2] == 33 && x[3] == 1, "addNum");
+    addLen(y, y, z);
+    assert(y[0] == 11 && y[2] == 33 && y.length == 3, "addLen, a written array also read");
+
+    const v: number[] = [2, 4, 6, 8];
+    scaleNumBound(v, 2.5);
+    assert(v[0] == 2 && v[2] == 4 && v[3] == 8 && v.length == 4, "scaleNumBound, 3 iterations");
+    scaleNumBound(v, 5);
+    assert(v[0] == 2 && v[3] == 5 && v.length == 5, "scaleNumBound grows past the end");
+    scaleNumBound(v, NaN);
+    assert(v[0] == 2 && v.length == 5, "scaleNumBound, NaN: none");
+
+    const t: number[] = [2, 4, 6, 8];
+    scaleNumUpTo(t, 1.5);
+    assert(t[0] == 2 && t[1] == 3 && t[2] == 6 && t.length == 4, "scaleNumUpTo, 2 iterations");
+
+    const u = new Win(10, 2);
+    scaleWinBound(u, 3.5);
+    assert(u.get(3) == 1 && u.get(4) == 0, "scaleWinBound, 4 iterations");
+
+    print("done.");
+}

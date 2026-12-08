@@ -7,6 +7,7 @@
 #include "TypeScript/LowerToLLVM/LLVMCodeHelperBase.h"
 #include "TypeScript/LowerToLLVM/CodeLogicHelper.h"
 #include "TypeScript/LowerToLLVM/AssertLogic.h"
+#include "TypeScript/LowerToLLVM/AliasTags.h"
 
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
 
@@ -125,8 +126,8 @@ class ArrayLayout : public LLVMCodeHelperBase
 
         auto dataPtr = dataAddress(arrayType, header);
         auto capacityPtr = capacityAddress(arrayType, header);
-        mlir::Value currentData = rewriter.create<LLVM::LoadOp>(loc, ptrType, dataPtr);
-        mlir::Value capacity = rewriter.create<LLVM::LoadOp>(loc, llvmIndexType, capacityPtr);
+        mlir::Value currentData = headerAccess(rewriter.create<LLVM::LoadOp>(loc, ptrType, dataPtr));
+        mlir::Value capacity = headerAccess(rewriter.create<LLVM::LoadOp>(loc, llvmIndexType, capacityPtr));
         auto mustGrow = rewriter.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::ugt, needed, capacity);
         return clh.conditionalExpressionLowering(
             loc, ptrType, mustGrow,
@@ -159,8 +160,8 @@ class ArrayLayout : public LLVMCodeHelperBase
                     loc, tailStart, rewriter.create<LLVM::ConstantOp>(loc, th.getI8Type(), rewriter.getI8IntegerAttr(0)),
                     tailBytes, /*isVolatile=*/false);
 
-                rewriter.create<LLVM::StoreOp>(loc, grown, dataPtr);
-                rewriter.create<LLVM::StoreOp>(loc, newCapacity, capacityPtr);
+                headerAccess(rewriter.create<LLVM::StoreOp>(loc, grown, dataPtr));
+                headerAccess(rewriter.create<LLVM::StoreOp>(loc, newCapacity, capacityPtr));
                 return grown;
             },
             [&](OpBuilder &, Location) -> mlir::Value { return currentData; });
@@ -245,7 +246,17 @@ class ArrayLayout : public LLVMCodeHelperBase
     mlir::Value dataOfNonNull(mlir_ts::ArrayType arrayType, mlir::Value header)
     {
         TypeHelper th(rewriter);
-        return rewriter.create<LLVM::LoadOp>(op->getLoc(), th.getPtrType(), fieldAddress(arrayType, header, ARRAY_DATA_INDEX));
+        return headerAccess(
+            rewriter.create<LLVM::LoadOp>(op->getLoc(), th.getPtrType(), fieldAddress(arrayType, header, ARRAY_DATA_INDEX)));
+    }
+
+    // tags a load or store of a header field: the header is memory of its own kind, which a store into the
+    // elements or a class's fields does not change (AliasTags.h). Not for the slot that holds the header
+    // pointer: that is a variable, a field or an element.
+    template <typename AccessOp> AccessOp headerAccess(AccessOp access)
+    {
+        tagAccess(access.getOperation(), AliasClass::ArrayHeader, compileOptions);
+        return access;
     }
 
     mlir::Value length(mlir_ts::ArrayType arrayType, mlir::Value array)
@@ -288,9 +299,9 @@ class ArrayLayout : public LLVMCodeHelperBase
         }
 
         auto header = MemoryAlloc(headerType());
-        rewriter.create<LLVM::StoreOp>(loc, data, fieldAddress(arrayType, header, ARRAY_DATA_INDEX));
-        rewriter.create<LLVM::StoreOp>(loc, length, fieldAddress(arrayType, header, ARRAY_SIZE_INDEX));
-        rewriter.create<LLVM::StoreOp>(loc, length, fieldAddress(arrayType, header, ARRAY_CAPACITY_INDEX));
+        headerAccess(rewriter.create<LLVM::StoreOp>(loc, data, fieldAddress(arrayType, header, ARRAY_DATA_INDEX)));
+        headerAccess(rewriter.create<LLVM::StoreOp>(loc, length, fieldAddress(arrayType, header, ARRAY_SIZE_INDEX)));
+        headerAccess(rewriter.create<LLVM::StoreOp>(loc, length, fieldAddress(arrayType, header, ARRAY_CAPACITY_INDEX)));
         return header;
     }
 
@@ -417,10 +428,10 @@ class ArrayLayout : public LLVMCodeHelperBase
         auto isNull = rewriter.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::eq, header,
                                                     rewriter.create<LLVM::ZeroOp>(loc, th.getPtrType()));
         mlir::Value readHeader = rewriter.create<LLVM::SelectOp>(loc, isNull, emptyHeader(), header);
-        return rewriter.create<LLVM::LoadOp>(
+        return headerAccess(rewriter.create<LLVM::LoadOp>(
             loc, fieldType,
             rewriter.create<LLVM::GEPOp>(loc, th.getPtrType(), headerType(), readHeader,
-                                         ArrayRef<LLVM::GEPArg>{0, index}));
+                                         ArrayRef<LLVM::GEPArg>{0, index})));
     }
 };
 

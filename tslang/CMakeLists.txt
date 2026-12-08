@@ -216,6 +216,7 @@ if (TSLANG_ENABLE_LTCG AND MSVC)
   set(TSLANG_LTCG_TARGETS
     MLIRTypeScript
     TypeScriptAliasPass
+    TypeScriptArrayLoopPass
     TypeScriptDebugInfoPass
     TypeScriptExceptionPass
     TypeScriptExportPass

@@ -1466,6 +1466,18 @@ tslang_add_test(NAME test-jit-00-element-inside COMMAND test-runner -jit "${PROJ
 tslang_add_test(NAME test-jit-rc-00-element-inside COMMAND test-runner -jit -mm=rc "${PROJECT_SOURCE_DIR}/test/tester/tests/00element_inside.ts")
 tslang_add_test(NAME test-jit-own-00-element-inside COMMAND test-runner -jit -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00element_inside.ts")
 tslang_add_test(NAME test-jit-none-00-element-inside COMMAND test-runner -jit -mm=none "${PROJECT_SOURCE_DIR}/test/tester/tests/00element_inside.ts")
+# Alias-tag guards (GitHub #1144 part b): memory reached two ways in one loop must stay in order, every model
+foreach(guard reference value_elements class_fields grow_in_loop shrink_in_loop shrink_alias number_bound loop_exits)
+    string(REPLACE "_" "-" guard_name "${guard}")
+    foreach(mm gc rc own none)
+        # -mm=own refuses a second name for a kept parameter
+        if(guard STREQUAL "shrink_alias" AND mm STREQUAL "own")
+            continue()
+        endif()
+        tslang_add_test(NAME test-compile-${mm}-alias-guard-${guard_name} COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00alias_guard_${guard}.ts")
+        tslang_add_test(NAME test-jit-${mm}-alias-guard-${guard_name} COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00alias_guard_${guard}.ts")
+    endforeach()
+endforeach()
 tslang_add_test(NAME test-jit-00-array-write-reassigned COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00array_write_reassigned.ts")
 tslang_add_test(NAME test-jit-rc-00-array-write-reassigned COMMAND test-runner -jit -mm=rc "${PROJECT_SOURCE_DIR}/test/tester/tests/00array_write_reassigned.ts")
 tslang_add_test(NAME test-jit-00-optional-union-to-string COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00optional_union_to_string.ts")
@@ -2798,6 +2810,19 @@ foreach(array_index_name negative_write negative_compound_write negative_write_n
                                         FAIL_REGULAR_EXPRESSION "Stack dump|PLEASE submit|not reached")
     endforeach()
 endforeach()
+# GitHub #1144 part b: loop splitting at O3 drops the negative-index test from the copy where every index is in
+# range; a loop that starts below zero must still stop
+foreach(array_index_name negative_start_loop negative_start_counted)
+    foreach(array_index_model gc rc none own)
+        add_test(NAME test-jit-opt-${array_index_model}-array-index-${array_index_name}
+                 COMMAND $<TARGET_FILE:tslang> --emit=jit --opt --opt_level=3 --no-default-lib -mm=${array_index_model}
+                         --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                         "${PROJECT_SOURCE_DIR}/test/tester/array-index/${array_index_name}.ts")
+        set_tests_properties(test-jit-opt-${array_index_model}-array-index-${array_index_name}
+                             PROPERTIES PASS_REGULAR_EXPRESSION "printed before.*assertion failed: Invalid array index"
+                                        FAIL_REGULAR_EXPRESSION "Stack dump|PLEASE submit|not reached")
+    endforeach()
+endforeach()
 # TSLANG_ISSUES 272: --dump-object-file writes the object the JIT makes (it crashed before compiling anything)
 add_test(NAME test-jit-dump-object-file
          COMMAND $<TARGET_FILE:tslang> --emit=jit --no-default-lib --dump-object-file
@@ -3481,6 +3506,18 @@ if (WIN32)
                      "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build;${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
                      -P "${CMAKE_CURRENT_SOURCE_DIR}/own-facts-246-virtual.cmake")
     set_tests_properties(test-own-facts-246-virtual PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
+    # alias-tag guards with the real default library: typed-array views, Float16, DataView (GitHub #1144 part b)
+    add_test(NAME test-alias-guard-defaultlib
+             COMMAND ${CMAKE_COMMAND}
+                     "-DTSLANG=$<TARGET_FILE:tslang>"
+                     "-DSOURCE_DIR=${PROJECT_SOURCE_DIR}/test/tester/tests"
+                     "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/alias-guard-defaultlib"
+                     "-DGC_LIB=${TEST_GC_LIBDIR}"
+                     "-DLLVM_LIB=${LLVM_LIBRARY_DIR}"
+                     "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
+                     "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build;${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
+                     -P "${CMAKE_CURRENT_SOURCE_DIR}/alias-guards-defaultlib.cmake")
+    set_tests_properties(test-alias-guard-defaultlib PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
     # MLIR generation counters: the work dry runs repeat stays within these bounds (cheap dry runs design)
     add_test(NAME test-mlirgen-stats
              COMMAND ${CMAKE_COMMAND}
@@ -7741,6 +7778,33 @@ add_test(NAME test-element-inside-ir
                  "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/tests/00element_inside.ts"
                  "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/element-inside-ir.cmake")
+# Array loops LLVM can vectorize (GitHub #1144 part b): element-wise kernels hold vector instructions in every
+# model, floating-point sums stay scalar, and --no-alias-tags leaves no TBAA. Lists are comma-separated.
+add_test(NAME test-array-loop-vectorize-ir
+         COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang>
+                 "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/tests/00array_loop_vectorize.ts"
+                 "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}"
+                 "-DMODELS=gc,rc,none,own"
+                 "-DVECTOR_FUNCS=scaleInside,stepWin,scaleNum,addNum,addLen,scaleNumBound,scaleWinBound,scaleNumUpTo"
+                 "-DSCALAR_FUNCS=sumInside,sumWin"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/array-loop-vectorize-ir.cmake")
+foreach(mm gc rc none own)
+    tslang_add_test(NAME test-compile-${mm}-array-loop-vectorize COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00array_loop_vectorize.ts")
+    tslang_add_test(NAME test-jit-${mm}-array-loop-vectorize COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00array_loop_vectorize.ts")
+endforeach()
+# The same with the default library, whose negative-index check (GitHub #1151) throws a RangeError
+add_test(NAME test-array-loop-vectorize-dl-ir
+         COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang>
+                 "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/tests/00array_loop_vectorize_dl.ts"
+                 "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}"
+                 "-DMODELS=gc,rc,none,own"
+                 "-DVECTOR_FUNCS=scaleLocal,addLenDl"
+                 -DDEFAULT_LIB=ON
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/array-loop-vectorize-ir.cmake")
+foreach(mm gc rc none own)
+    tslang_add_test(NAME test-compile-${mm}-array-loop-vectorize-dl COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00array_loop_vectorize_dl.ts")
+    tslang_add_test(NAME test-jit-${mm}-array-loop-vectorize-dl COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00array_loop_vectorize_dl.ts")
+endforeach()
 
 # Under -mm=own a write inside the array is a store and nothing else: the growth is a branch of its own (GitHub #1144 item 6).
 add_test(NAME test-own-array-write-inside
