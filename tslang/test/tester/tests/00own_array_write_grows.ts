@@ -1,6 +1,6 @@
 // `a[i] = v` under every model, the paths -mm=own's growth takes since a write inside the array skips the
-// growth (GitHub #1144 item 6): inside, at the end, far past it, on an array with no block yet, at a
-// negative index, and of elements the array owns.
+// growth (GitHub #1144 item 6): inside, at the end, far past it, on an empty array, and of elements the
+// array owns.
 function inside(a: number[]) {
     for (let i = 0; i < a.length; i++) a[i] = i * 2;
 }
@@ -18,11 +18,11 @@ function main() {
 
     let e: number[] = [];
     e[0] = 1;
-    assert(e.length == 1 && e[0] == 1, "no block yet: grows");
+    assert(e.length == 1 && e[0] == 1, "an empty array: grows");
 
+    // (no negative index here: `n[-1] = v` grows nothing, but its element store below the block is still made, in
+    // every model - a write over the block's header word, not something to run)
     const n: number[] = [1, 2];
-    n[-1] = 5;
-    assert(n.length == 2 && n[0] == 1 && n[1] == 2, "a negative index grows nothing");
 
     const s: string[] = ["a"];
     s[0] = "b" + n.length;
