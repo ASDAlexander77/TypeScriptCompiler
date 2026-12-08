@@ -1,7 +1,7 @@
-# Alias-tag guards that need the real default library (GitHub #1144 part b): 00alias_guard_typed_views.ts and
-# 00alias_guard_dataview.ts in every memory model. Each is built optimized as an executable and must print
-# ALL DONE. A model whose default library has not been built is skipped; with none built at all the test
-# reports SKIPPED.
+# Alias-tag guards that need the real default library (GitHub #1144 part b): 00alias_guard_typed_views.ts,
+# 00alias_guard_dataview.ts and 00alias_guard_typed_local.ts in every memory model. Each is built optimized as
+# an executable and must print ALL DONE. A model whose default library has not been built is skipped; with none
+# built at all the test reports SKIPPED.
 
 cmake_minimum_required(VERSION 3.17.3)
 
@@ -49,7 +49,7 @@ foreach(mm gc rc none own)
     endif()
 
     set(ENV{DEFAULT_LIB_PATH} "")
-    set(files 00alias_guard_typed_views.ts 00alias_guard_dataview.ts)
+    set(files 00alias_guard_typed_views.ts 00alias_guard_dataview.ts 00alias_guard_typed_local.ts)
 
     foreach(file ${files})
         foreach(variant ${variants})

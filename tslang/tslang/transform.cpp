@@ -61,10 +61,10 @@
 #include "llvm/Transforms/Scalar/LICM.h"
 #include "llvm/Transforms/Scalar/LoopPassManager.h"
 #include "llvm/Transforms/Scalar/SimplifyCFG.h"
-#include "llvm/Transforms/Scalar/SimpleLoopUnswitch.h"
 #include "llvm/Transforms/Scalar/EarlyCSE.h"
 #include "TypeScript/Pass/ArrayGrowVersioningPass.h"
 #include "TypeScript/Pass/ArrayLoopIntBoundPass.h"
+#include "TypeScript/Pass/ArrayRangeCheckFormPass.h"
 #include "llvm/Transforms/Utils/BasicBlockUtils.h"
 #include "llvm/Transforms/Utils/CallPromotionUtils.h"
 #include "llvm/Analysis/InstructionSimplify.h"
@@ -216,6 +216,13 @@ int runMLIRPasses(mlir::MLIRContext &context, llvm::SourceMgr &sourceMgr, mlir::
         {
             pm.addPass(mlir::typescript::createBorrowFactsExportPass(
                 SHARED_LIB_BORROW_FACTS + typescript::moduleSymbolSuffix(moduleFile)));
+        }
+
+        // what LLVM's optimizer is told of the parameters the same facts find borrowed (TSLANG_ISSUES 270):
+        // before MLIR's inliner, which may delete a function the facts are about
+        if (enableOpt)
+        {
+            pm.addPass(mlir::typescript::createBorrowedParamsPass());
         }
 
         // Under every model, after own's inference: what it decides about a stack object's retains
@@ -395,6 +402,50 @@ static std::optional<llvm::OptimizationLevel> mapToLevel(unsigned optLevel, unsi
 // is the LLVM intrinsic, as clang's -fno-math-errno and rustc make it. As a libm call that may
 // write `errno` it kept loads from being hoisted over it, counted as a call against inlining the
 // function around it, and `sqrt` kept a branch to the library for a negative argument.
+// The parameters a function's body only borrows (BorrowedParamsPass), "<arity>:<index> <index>...": no copy of
+// the pointer outlives the call, though the body may compare it - captures(address), or a stronger capture
+// attribute the parameter already has. The string attribute goes either way.
+static void applyBorrowedParams(llvm::Module &m)
+{
+    for (auto &func : m)
+    {
+        auto attribute = func.getFnAttribute(BORROWED_PARAMS_ATTR_NAME);
+        if (!attribute.isValid())
+        {
+            continue;
+        }
+
+        func.removeFnAttr(BORROWED_PARAMS_ATTR_NAME);
+
+        auto [arityText, indexesText] = attribute.getValueAsString().split(':');
+        unsigned arity;
+        if (arityText.getAsInteger(10, arity) || arity != func.arg_size())
+        {
+            continue;
+        }
+
+        llvm::SmallVector<llvm::StringRef> words;
+        indexesText.split(words, ' ', -1, /*KeepEmpty=*/false);
+        for (auto word : words)
+        {
+            unsigned index;
+            if (word.getAsInteger(10, index) || index >= func.arg_size() || !func.getArg(index)->getType()->isPointerTy())
+            {
+                continue;
+            }
+
+            auto captures = llvm::CaptureInfo(llvm::CaptureComponents::Address);
+            if (func.hasParamAttribute(index, llvm::Attribute::Captures))
+            {
+                captures &= func.getParamAttribute(index, llvm::Attribute::Captures).getCaptureInfo();
+                func.removeParamAttr(index, llvm::Attribute::Captures);
+            }
+
+            func.addParamAttr(index, llvm::Attribute::getWithCaptureInfo(m.getContext(), captures));
+        }
+    }
+}
+
 static void applyNoMathErrno(llvm::Module &m)
 {
     llvm::TargetLibraryInfoImpl tlii(llvm::Triple(m.getTargetTriple()));
@@ -1229,6 +1280,7 @@ std::function<llvm::Error(llvm::Module *)> makeCustomPassesWithOptimizingTransfo
         }
 
         applyNoMathErrno(*m);
+        applyBorrowedParams(*m);
 
         if (compileOptions.isExecutable && *ol != llvm::OptimizationLevel::O0)
         {
@@ -1338,14 +1390,13 @@ std::function<llvm::Error(llvm::Module *)> makeCustomPassesWithOptimizingTransfo
             // where that says the same
             fpm.addPass(ts::ArrayLoopIntBoundPass());
             // a loop whose element writes may grow the array: when the array is long enough on entry, a copy
-            // with no growth (ArrayGrowVersioningPass makes the check `inRange || check`; unswitching makes the
-            // copy for inRange)
+            // with no growth, which the pass makes itself
             fpm.addPass(ts::ArrayGrowVersioningPass());
-            fpm.addPass(llvm::createFunctionToLoopPassAdaptor(llvm::SimpleLoopUnswitchPass(/*NonTrivial=*/true),
-                                                              /*UseMemorySSA=*/true));
             // the integer copies' window tests read a count that runs on every iteration only now: IRCE wants it
             // read before the loop
             fpm.addPass(llvm::createFunctionToLoopPassAdaptor(llvm::LICMPass(llvm::LICMOptions()), /*UseMemorySSA=*/true));
+            // a window check made one `or` branch, in the form IRCE reads
+            fpm.addPass(ts::ArrayRangeCheckFormPass());
             fpm.addPass(llvm::IRCEPass());
             fpm.addPass(llvm::SimplifyCFGPass());
             fpm.addPass(llvm::InstCombinePass());

@@ -80,6 +80,10 @@ std::unique_ptr<mlir::Pass> createUnwindReleasePass(CompileOptions &);
 /// statically against it. See docs/superpowers/specs/2026-10-18-borrow-facts-across-modules-design.md.
 std::unique_ptr<mlir::Pass> createBorrowFactsExportPass(std::string symbolName);
 
+/// Marks each function's parameters its body only borrows (the same facts, trusting no vtable) with
+/// BORROWED_PARAMS_ATTR_NAME, which becomes LLVM's captures(address) on them (TSLANG_ISSUES 270).
+std::unique_ptr<mlir::Pass> createBorrowedParamsPass();
+
 /// GC Pass to replace malloc, realloc, free with GC_malloc, GC_realloc, GC_free
 std::unique_ptr<mlir::Pass> createGCPass(CompileOptions&);
 std::unique_ptr<mlir::Pass> createProcessHeapPass();

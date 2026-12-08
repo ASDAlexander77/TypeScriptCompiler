@@ -485,6 +485,9 @@
 #define SHARED_LIB_BORROW_FACTS "__tsborrow_"
 // [symbol name, text]: set by BorrowFactsExportPass, made into the symbol by the LLVM lowering
 #define SHARED_LIB_BORROW_FACTS_ATTR_NAME "ts.borrow_facts"
+// A function's borrowed parameters for LLVM (BorrowedParamsPass), "<arity>:<index> <index>...": a function
+// attribute through the lowering, made LLVM's captures(address) on those parameters before the optimizer
+#define BORROWED_PARAMS_ATTR_NAME "tslang.borrowed"
 // a module attribute, so it has to carry the dialect's prefix
 #define SHARED_LIB_OWN_NO_DROPS_ATTR_NAME "ts.own_imported_no_drops"
 // A module built under -mm=own also publishes its own facts as a char array, readable from its

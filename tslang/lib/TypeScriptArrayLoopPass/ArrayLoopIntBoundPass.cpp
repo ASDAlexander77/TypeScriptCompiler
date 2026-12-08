@@ -1,5 +1,7 @@
 #include "TypeScript/Pass/ArrayLoopIntBoundPass.h"
 
+#include "LoopCopy.h"
+
 #include "llvm/Analysis/AssumptionCache.h"
 #include "llvm/Analysis/LoopInfo.h"
 #include "llvm/Analysis/ScalarEvolution.h"
@@ -239,45 +241,8 @@ bool version(const NumberBound &found, Function &function, LoopInfo &loopInfo, D
 
     // the original loop, for every other bound
     ValueToValueMapTy map;
-    SmallVector<BasicBlock *, 16> blocks;
-    auto *original = cloneLoopWithPreheader(preheader, check, &loop, map, ".number", &loopInfo, &dt, blocks);
-    remapInstructionsInBlocks(blocks, map);
-
-    // the copies leave to the same blocks: what the loop's values are there (LCSSA phis) comes from either
-    SmallVector<BasicBlock *, 4> exits;
-    loop.getUniqueExitBlocks(exits);
-    for (auto *exit : exits)
-    {
-        for (auto &phi : exit->phis())
-        {
-            SmallVector<std::pair<Value *, BasicBlock *>, 4> fromOriginal;
-            for (unsigned i = 0, count = phi.getNumIncomingValues(); i < count; i++)
-            {
-                auto *from = phi.getIncomingBlock(i);
-                if (!loop.contains(from))
-                {
-                    continue;
-                }
-
-                Value *value = phi.getIncomingValue(i);
-                if (Value *mapped = map.lookup(value))
-                {
-                    value = mapped;
-                }
-
-                fromOriginal.push_back({value, cast<BasicBlock>(map[from])});
-            }
-
-            for (auto &[value, from] : fromOriginal)
-            {
-                phi.addIncoming(value, from);
-            }
-        }
-    }
-
-    auto *entry = check->getTerminator();
-    CondBrInst::Create(fits, preheader, original->getLoopPreheader(), entry->getIterator());
-    entry->eraseFromParent();
+    auto *original = ts::copyLoop(loop, check, preheader, ".number", loopInfo, dt, map);
+    ts::enterEither(check, fits, preheader, original->getLoopPreheader(), dt);
 
     // the integer copy
     IRBuilder<> atLatch(found.latchBranch);
