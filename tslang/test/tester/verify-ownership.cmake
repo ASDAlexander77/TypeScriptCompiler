@@ -89,6 +89,9 @@ set(not_compilable_alone
     assign_number_to_string_error.ts
     # an error by design (test-compile-argument-string-to-number-error)
     argument_string_to_number_error.ts
+    # errors by design (test-compile-argument-array-to-string-error, test-compile-assign-array-to-string-error)
+    argument_array_to_string_error.ts
+    assign_array_to_string_error.ts
     # errors by design (test-compile-assign-string-literal-union-error, -string-to-literal-union-error,
     # test-compile-argument-string-literal-union-error)
     assign_string_literal_union_error.ts

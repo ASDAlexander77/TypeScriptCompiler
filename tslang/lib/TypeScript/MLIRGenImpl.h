@@ -4512,7 +4512,19 @@ class MLIRGenImpl
         auto from = stringOrNumber(valueType);
         auto to = stringOrNumber(destType);
         return (from != StringOrNumber::Neither && to != StringOrNumber::Neither && from != to)
-               || isStringLiteralMismatch(valueType, destType) || isUnionMemberMismatch(valueType, destType);
+               || isStringLiteralMismatch(valueType, destType) || isUnionMemberMismatch(valueType, destType)
+               || isObjectToStringMismatch(valueType, destType);
+    }
+
+    // an object - an array, a tuple, a class, an interface, a function - given to a string (TSLANG_ISSUES 263):
+    // the cast called its toString, and `f(names)` for `f(s: string)` got "a,b,c". TypeScript rejects it
+    // (TS2345, TS2322); a template, `+` with a string and String(x) convert it, and do not come here.
+    bool isObjectToStringMismatch(mlir::Type valueType, mlir::Type destType)
+    {
+        return stringOrNumber(destType) == StringOrNumber::String
+               && (isa<mlir_ts::ClassType, mlir_ts::InterfaceType, mlir_ts::ArrayType, mlir_ts::ConstArrayType,
+                       mlir_ts::TupleType, mlir_ts::ConstTupleType>(valueType)
+                   || mth.isAnyFunctionType(valueType));
     }
 
     // one type, not a union, given to another where the cast would take one for the other: a
