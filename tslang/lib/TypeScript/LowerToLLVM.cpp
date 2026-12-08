@@ -6435,7 +6435,8 @@ struct ElementRefOpLowering : public TsLlvmPattern<mlir_ts::ElementRefOp>
         auto elementType = MLIRHelper::getElementTypeOrSelf(elementOp.getArray().getType());
 
         auto addr = ch.GetAddressOfArrayElement(elementType, elementOp.getArray().getType(),
-                                                transformed.getArray(), transformed.getIndex());
+                                                transformed.getArray(), transformed.getIndex(),
+                                                elementOp->hasAttr(ARRAY_HEADER_NONNULL_ATTR_NAME));
         rewriter.replaceOp(elementOp, addr);
         return success();
     }

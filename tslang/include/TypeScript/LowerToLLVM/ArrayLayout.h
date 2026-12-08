@@ -241,6 +241,13 @@ class ArrayLayout : public LLVMCodeHelperBase
         return loadOrZero(array, th.getPtrType(), ARRAY_DATA_INDEX);
     }
 
+    // of an array value whose header is known not to be null: a plain load (__loadInside / __storeInside)
+    mlir::Value dataOfNonNull(mlir_ts::ArrayType arrayType, mlir::Value header)
+    {
+        TypeHelper th(rewriter);
+        return rewriter.create<LLVM::LoadOp>(op->getLoc(), th.getPtrType(), fieldAddress(arrayType, header, ARRAY_DATA_INDEX));
+    }
+
     mlir::Value length(mlir_ts::ArrayType arrayType, mlir::Value array)
     {
         TypeHelper th(rewriter);

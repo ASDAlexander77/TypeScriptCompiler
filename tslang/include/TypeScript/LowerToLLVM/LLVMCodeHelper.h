@@ -882,7 +882,9 @@ class LLVMCodeHelper : public LLVMCodeHelperBase
         return rewriter.create<LLVM::GEPOp>(loc, pointerType, global.getType(), globalPtr, ArrayRef<mlir::Value>({cst0}));
     }
 
-    mlir::Value GetAddressOfArrayElement(mlir::Type elementType, mlir::Type arrayOrStringOrTupleMlirTSType, mlir::Value arrayOrStringOrTuple, mlir::Value index)
+    // headerNonNull: an array whose header is known not to be null (ARRAY_HEADER_NONNULL_ATTR_NAME), whose data is read
+    // with no empty-array select
+    mlir::Value GetAddressOfArrayElement(mlir::Type elementType, mlir::Type arrayOrStringOrTupleMlirTSType, mlir::Value arrayOrStringOrTuple, mlir::Value index, bool headerNonNull = false)
     {
         TypeHelper th(rewriter);
         TypeConverterHelper tch(typeConverter);
@@ -897,8 +899,10 @@ class LLVMCodeHelper : public LLVMCodeHelperBase
         if (isa<mlir_ts::ArrayType>(arrayOrStringOrTupleMlirTSType))
         {
             // extract pointer from struct
-            dataPtr = ArrayLayout(op, rewriter, typeConverter, compileOptions)
-                          .data(cast<mlir_ts::ArrayType>(arrayOrStringOrTupleMlirTSType), arrayOrStringOrTuple);
+            ArrayLayout layout(op, rewriter, typeConverter, compileOptions);
+            auto arrayType = cast<mlir_ts::ArrayType>(arrayOrStringOrTupleMlirTSType);
+            dataPtr = headerNonNull ? layout.dataOfNonNull(arrayType, arrayOrStringOrTuple)
+                                    : layout.data(arrayType, arrayOrStringOrTuple);
         }
 
         auto addr = rewriter.create<LLVM::GEPOp>(loc, ptrType, llvmElementType, dataPtr, ArrayRef<LLVM::GEPArg>{index});
