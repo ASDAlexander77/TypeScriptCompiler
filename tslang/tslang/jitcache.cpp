@@ -886,7 +886,7 @@ class JitUnitBuilder
            << " size_level=" << sizeLevel.getValue() << " di=" << compileOptions.generateDebugInfo
            << " lldb=" << compileOptions.lldbDebugInfo << " no-default-lib=" << compileOptions.noDefaultLib
            << " builtins=" << compileOptions.enableBuiltins << " strict-null-checks=" << compileOptions.strictNullChecks
-           << " fast-math=" << compileOptions.enableFastMath << " alias-tags=" << compileOptions.aliasTags << " loop-splitting=" << compileOptions.loopSplitting << " gctors-as-method=" << compileOptions.appendGCtorsToMethod
+           << " fast-math=" << compileOptions.enableFastMath << " fast-reductions=" << compileOptions.fastReductions << " alias-tags=" << compileOptions.aliasTags << " loop-splitting=" << compileOptions.loopSplitting << " gctors-as-method=" << compileOptions.appendGCtorsToMethod
            << " jsx=" << compileOptions.jsxMode << " jsx-factory=" << compileOptions.jsxFactory
            << " jsx-fragment-factory=" << compileOptions.jsxFragmentFactory
            << " embed-declarations=" << compileOptions.embedExportDeclarations

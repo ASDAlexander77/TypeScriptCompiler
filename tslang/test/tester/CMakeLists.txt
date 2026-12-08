@@ -7779,19 +7779,30 @@ add_test(NAME test-element-inside-ir
                  "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/element-inside-ir.cmake")
 # Array loops LLVM can vectorize (GitHub #1144 part b): element-wise kernels hold vector instructions in every
-# model, floating-point sums stay scalar, and --no-alias-tags leaves no TBAA. Lists are comma-separated.
+# model, floating-point sums stay scalar (vectorized with --fast-reductions), and --no-alias-tags leaves no TBAA.
+# Lists are comma-separated.
 add_test(NAME test-array-loop-vectorize-ir
          COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang>
                  "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/tests/00array_loop_vectorize.ts"
                  "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}"
                  "-DMODELS=gc,rc,none,own"
                  "-DVECTOR_FUNCS=scaleInside,stepWin,scaleNum,addNum,addLen,scaleNumBound,scaleWinBound,scaleNumUpTo"
-                 "-DSCALAR_FUNCS=sumInside,sumWin"
+                 "-DSCALAR_FUNCS=sumInside,sumWin,dotInside"
                  "-DVECTOR_LOOPS=stencilTwice:2,stencilCalls:2"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/array-loop-vectorize-ir.cmake")
 foreach(mm gc rc none own)
     tslang_add_test(NAME test-compile-${mm}-array-loop-vectorize COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00array_loop_vectorize.ts")
     tslang_add_test(NAME test-jit-${mm}-array-loop-vectorize COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00array_loop_vectorize.ts")
+endforeach()
+# --fast-reductions: the reordered sums give the program's answers (its sums are exact in any order)
+foreach(mm gc rc none own)
+    add_test(NAME test-jit-opt-${mm}-array-loop-vectorize-fast-reductions
+             COMMAND $<TARGET_FILE:tslang> --emit=jit --opt --opt_level=3 --no-default-lib -mm=${mm} --fast-reductions
+                     --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                     "${PROJECT_SOURCE_DIR}/test/tester/tests/00array_loop_vectorize.ts")
+    set_tests_properties(test-jit-opt-${mm}-array-loop-vectorize-fast-reductions
+                         PROPERTIES PASS_REGULAR_EXPRESSION "done\."
+                                    FAIL_REGULAR_EXPRESSION "assert|error:|Stack dump|PLEASE submit")
 endforeach()
 # The same with the default library, whose negative-index check (GitHub #1151) throws a RangeError
 add_test(NAME test-array-loop-vectorize-dl-ir

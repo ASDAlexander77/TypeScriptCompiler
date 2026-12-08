@@ -65,6 +65,7 @@
 #include "TypeScript/Pass/ArrayGrowVersioningPass.h"
 #include "TypeScript/Pass/ArrayLoopIntBoundPass.h"
 #include "TypeScript/Pass/ArrayRangeCheckFormPass.h"
+#include "TypeScript/Pass/FastReductionsPass.h"
 #include "llvm/Transforms/Utils/BasicBlockUtils.h"
 #include "llvm/Transforms/Utils/CallPromotionUtils.h"
 #include "llvm/Analysis/InstructionSimplify.h"
@@ -1378,10 +1379,23 @@ std::function<llvm::Error(llvm::Module *)> makeCustomPassesWithOptimizingTransfo
         // the vectorizer sees a store it always makes (GitHub #1144 part b). IRCE leaves its check behind as
         // `br i1 true` and the loads the check guarded inside the loop (LICM ran while they were conditional):
         // the vectorizer counts no iterations of such a loop, so SimplifyCFG, InstCombine and LICM tidy it first.
-        // --no-loop-splitting leaves all of it out.
+        // --no-loop-splitting leaves all of it out. First, with --fast-reductions, a floating-point sum or product
+        // carried around a loop is marked reassoc, so the vectorizer may reorder it (off by default); the
+        // splitting passes' copies of a loop keep the flags.
         auto loopSplitting = compileOptions.loopSplitting;
-        pb.registerVectorizerStartEPCallback([loopSplitting](llvm::FunctionPassManager &fpm, llvm::OptimizationLevel level) {
-            if (!loopSplitting || (level != llvm::OptimizationLevel::O2 && level != llvm::OptimizationLevel::O3))
+        auto fastReductions = compileOptions.fastReductions;
+        pb.registerVectorizerStartEPCallback([loopSplitting, fastReductions](llvm::FunctionPassManager &fpm, llvm::OptimizationLevel level) {
+            if (level != llvm::OptimizationLevel::O2 && level != llvm::OptimizationLevel::O3)
+            {
+                return;
+            }
+
+            if (fastReductions)
+            {
+                fpm.addPass(ts::FastReductionsPass());
+            }
+
+            if (!loopSplitting)
             {
                 return;
             }
