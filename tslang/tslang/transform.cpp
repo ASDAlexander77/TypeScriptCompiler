@@ -1326,8 +1326,10 @@ std::function<llvm::Error(llvm::Module *)> makeCustomPassesWithOptimizingTransfo
         // the vectorizer sees a store it always makes (GitHub #1144 part b). IRCE leaves its check behind as
         // `br i1 true` and the loads the check guarded inside the loop (LICM ran while they were conditional):
         // the vectorizer counts no iterations of such a loop, so SimplifyCFG, InstCombine and LICM tidy it first.
-        pb.registerVectorizerStartEPCallback([](llvm::FunctionPassManager &fpm, llvm::OptimizationLevel level) {
-            if (level != llvm::OptimizationLevel::O2 && level != llvm::OptimizationLevel::O3)
+        // --no-loop-splitting leaves all of it out.
+        auto loopSplitting = compileOptions.loopSplitting;
+        pb.registerVectorizerStartEPCallback([loopSplitting](llvm::FunctionPassManager &fpm, llvm::OptimizationLevel level) {
+            if (!loopSplitting || (level != llvm::OptimizationLevel::O2 && level != llvm::OptimizationLevel::O3))
             {
                 return;
             }

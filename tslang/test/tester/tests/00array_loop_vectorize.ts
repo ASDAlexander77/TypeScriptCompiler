@@ -81,6 +81,13 @@ export function scaleNumBound(a: number[], n: number) {
     }
 }
 
+// `i <= n`: LLVM writes the latch as "leave on i > n"; the integer copy still runs
+export function scaleNumUpTo(a: number[], n: number) {
+    for (let i = 0; i <= n; i++) {
+        a[i] = a[i] * 0.5 + 1;
+    }
+}
+
 export function scaleWinBound(w: Win, n: number) {
     for (let i = 0; i < n; i++) {
         w.set(i, w.get(i) * 0.5 + 1);
@@ -130,6 +137,10 @@ function main() {
     assert(v[0] == 2 && v[3] == 5 && v.length == 5, "scaleNumBound grows past the end");
     scaleNumBound(v, NaN);
     assert(v[0] == 2 && v.length == 5, "scaleNumBound, NaN: none");
+
+    const t: number[] = [2, 4, 6, 8];
+    scaleNumUpTo(t, 1.5);
+    assert(t[0] == 2 && t[1] == 3 && t[2] == 6 && t.length == 4, "scaleNumUpTo, 2 iterations");
 
     const u = new Win(10, 2);
     scaleWinBound(u, 3.5);

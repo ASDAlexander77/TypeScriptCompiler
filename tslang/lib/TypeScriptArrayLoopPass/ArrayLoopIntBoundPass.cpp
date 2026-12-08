@@ -34,8 +34,12 @@ struct NumberBound
     CondBrInst *latchBranch;
     Value *index;
     Value *bound;
-    // ordered, with the index on the left: FCMP_OLT, FCMP_OLE, FCMP_OGT or FCMP_OGE
+    // the test that sends the loop round again, ordered, with the index on the left: FCMP_OLT, FCMP_OLE, FCMP_OGT
+    // or FCMP_OGE
     CmpInst::Predicate predicate;
+    // the latch's first successor is the header: the comparison as it is sends the loop round (InstCombine
+    // writes `round on i >= n` as `leave on i < n`)
+    bool roundFirst;
 };
 
 std::optional<NumberBound> findNumberBound(Loop &loop, ScalarEvolution &se)
@@ -80,6 +84,12 @@ std::optional<NumberBound> findNumberBound(Loop &loop, ScalarEvolution &se)
     if (!index->getType()->isIntegerTy() || index->getType()->getIntegerBitWidth() > 32)
     {
         return std::nullopt;
+    }
+
+    // the test that goes round: the latch's comparison, or its inverse when it is the test that leaves
+    if (!roundFirst)
+    {
+        predicate = CmpInst::getInversePredicate(predicate);
     }
 
     // NaN never reaches the integer copy, so the unordered comparisons say what the ordered ones do there
@@ -135,7 +145,7 @@ std::optional<NumberBound> findNumberBound(Loop &loop, ScalarEvolution &se)
         }
     }
 
-    return NumberBound{&loop, branch, index, bound, predicate};
+    return NumberBound{&loop, branch, index, bound, predicate, roundFirst};
 }
 
 // For an integer i and a finite n:
@@ -176,6 +186,16 @@ bool version(const NumberBound &found, Function &function, LoopInfo &loopInfo, D
                             : found.predicate == CmpInst::FCMP_OGT ? CmpInst::ICMP_SGT
                                                                    : CmpInst::ICMP_SGE;
 
+    // the index steps by one toward the bound: `p + 1` against m (`p - 1`)
+    auto *step = dyn_cast<BinaryOperator>(found.index);
+    auto *phi = step && step->getOpcode() == Instruction::Add ? dyn_cast<PHINode>(step->getOperand(0)) : nullptr;
+    auto *stepBy = step ? dyn_cast<ConstantInt>(step->getOperand(1)) : nullptr;
+    auto upward = integerPredicate == CmpInst::ICMP_SLT || integerPredicate == CmpInst::ICMP_SLE;
+    auto towardBound = phi && stepBy && phi->getParent() == loop.getHeader() &&
+                       phi->getIncomingValueForBlock(loop.getLoopLatch()) == step &&
+                       (upward ? stepBy->isOne() : stepBy->isMinusOne());
+    auto strict = integerPredicate == CmpInst::ICMP_SLT || integerPredicate == CmpInst::ICMP_SGT;
+
     IRBuilder<> atCheck(check->getTerminator());
     auto *whole = atCheck.CreateUnaryIntrinsic(roundedUp ? Intrinsic::ceil : Intrinsic::floor, found.bound);
     Value *fits = roundedUp ? atCheck.CreateFCmpOLT(whole, beyondHighest, "number.bound.fits")
@@ -184,6 +204,24 @@ bool version(const NumberBound &found, Function &function, LoopInfo &loopInfo, D
                               : atCheck.CreateBinaryIntrinsic(Intrinsic::minnum, whole, highest);
     // poison when the bound does not fit: read only behind `fits`
     auto *integerBound = atCheck.CreateFPToSI(clamped, found.index->getType(), "number.bound");
+    // `i <= n` with floor(n) >= INT_MAX (`i >= n`, ceil(n) <= INT_MIN) goes round for every i: the index wraps,
+    // and only another exit ends the loop. That n runs the original loop, so the integer copy's step does not wrap,
+    // and its latch is the strict `p + 1 < m + 1` (`p - 1 > m - 1`), which ScalarEvolution counts - it counts
+    // `p + 1 <= m` only for an index it knows does not wrap as a signed value.
+    Value *roundBound = integerBound;
+    auto roundPredicate = integerPredicate;
+    if (towardBound && !strict)
+    {
+        auto *indexType = cast<IntegerType>(found.index->getType());
+        fits = atCheck.CreateLogicalAnd(
+            fits,
+            upward ? atCheck.CreateICmpSLT(integerBound, ConstantInt::get(indexType, APInt::getSignedMaxValue(bits)))
+                   : atCheck.CreateICmpSGT(integerBound, ConstantInt::get(indexType, APInt::getSignedMinValue(bits))),
+            "number.bound.inside");
+        roundBound = atCheck.CreateAdd(integerBound, ConstantInt::getSigned(indexType, upward ? 1 : -1),
+                                       "number.bound.next", /*HasNUW=*/false, /*HasNSW=*/true);
+        roundPredicate = upward ? CmpInst::ICMP_SLT : CmpInst::ICMP_SGT;
+    }
 
     // The integer copy also runs only when the latch would let in the index before the first iteration (the
     // loop was rotated behind the same test in its `number` form, so this holds whenever the loop is entered):
@@ -243,19 +281,19 @@ bool version(const NumberBound &found, Function &function, LoopInfo &loopInfo, D
 
     // the integer copy
     IRBuilder<> atLatch(found.latchBranch);
-    found.latchBranch->setCondition(atLatch.CreateICmp(integerPredicate, found.index, integerBound, "number.round"));
+    // the integer test goes round: the latch's successors follow it
+    found.latchBranch->setCondition(atLatch.CreateICmp(roundPredicate, found.index, roundBound, "number.round"));
+    if (!found.roundFirst)
+    {
+        found.latchBranch->swapSuccessors();
+    }
 
-    // In the integer copy a strict bound keeps the index's step from wrapping: the index before the first
-    // iteration is inside m (entered), and the latch goes round only on `p + 1 < m` (`p - 1 > m`), with m no more
-    // than INT_MAX (no less than INT_MIN). Said as nsw, the index's other tests - `i < 0` in a window check -
-    // fold away, and the loads behind them run on every iteration, where LICM can hoist them.
-    auto *step = dyn_cast<BinaryOperator>(found.index);
-    auto *phi = step && step->getOpcode() == Instruction::Add ? dyn_cast<PHINode>(step->getOperand(0)) : nullptr;
-    auto *stepBy = step ? dyn_cast<ConstantInt>(step->getOperand(1)) : nullptr;
-    if (entered && phi && stepBy && phi->getParent() == loop.getHeader() &&
-        phi->getIncomingValueForBlock(loop.getLoopLatch()) == step &&
-        ((integerPredicate == CmpInst::ICMP_SLT && stepBy->isOne()) ||
-         (integerPredicate == CmpInst::ICMP_SGT && stepBy->isMinusOne())))
+    // In the integer copy the bound keeps the index's step from wrapping: the index before the first iteration is
+    // inside m (entered), and the latch goes round only on `p + 1 < m` with m no more than INT_MAX, or on
+    // `p + 1 < m + 1` with m less than INT_MAX (`p - 1 > m`, `p - 1 > m - 1` at the bottom). Said as nsw, the index's
+    // other tests - `i < 0` in a window check - fold away, and the loads behind them run on every iteration, where
+    // LICM can hoist them; and the loop has a trip count, which grow-check splitting reads.
+    if (entered && towardBound)
     {
         step->setHasNoSignedWrap(true);
     }

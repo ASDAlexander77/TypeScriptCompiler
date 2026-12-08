@@ -7,6 +7,7 @@
 #include "llvm/Analysis/MemoryLocation.h"
 #include "llvm/Analysis/ScalarEvolution.h"
 #include "llvm/Analysis/ScalarEvolutionExpressions.h"
+#include "llvm/Analysis/ValueTracking.h"
 #include "llvm/IR/Dominators.h"
 #include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/Instructions.h"
@@ -195,6 +196,11 @@ class LoopGrowChecks
                 }
             }
 
+            if (!runsToLatch())
+            {
+                continue;
+            }
+
             reset();
             if (collect(check.len))
             {
@@ -212,6 +218,42 @@ class LoopGrowChecks
         }
 
         return false;
+    }
+
+    // Every iteration that stays in range reaches the latch: the loop leaves only through its latch (or from the
+    // out-of-range side, own's failed-growth asserts), and nothing on the in-range side may stop or unwind. So
+    // - the latch's exit count is the count of the iterations that run (counted mode's last index), and
+    // - the first iteration runs what len (and the latch's bound) is read from, which onEntry runs in the
+    //   preheader instead.
+    bool runsToLatch()
+    {
+        SmallVector<BasicBlock *, 4> exiting;
+        loop.getExitingBlocks(exiting);
+        for (auto *block : exiting)
+        {
+            if (block != latch && !outOfRange.count(block))
+            {
+                return false;
+            }
+        }
+
+        for (auto *block : loop.blocks())
+        {
+            if (outOfRange.count(block))
+            {
+                continue;
+            }
+
+            for (auto &instruction : *block)
+            {
+                if (!isGuaranteedToTransferExecutionToSuccessor(&instruction))
+                {
+                    return false;
+                }
+            }
+        }
+
+        return true;
     }
 
     void reset()
@@ -253,8 +295,18 @@ class LoopGrowChecks
             return nullptr;
         }
 
+        // the last index did not wrap: the loop runs fewer than 2^N times, so `start <= start + count` exactly when
+        // the sum holds in the index's type
+        auto *start = expand(check.iv->getStart(), ivType);
+        if (!start)
+        {
+            return nullptr;
+        }
+
         IRBuilder<> builder(preheader->getTerminator());
-        return builder.CreateICmp(check.predicate, last, onEntry(check.len), "array.long.enough");
+        auto *noWrap = builder.CreateICmp(isSigned ? ICmpInst::ICMP_SLE : ICmpInst::ICMP_ULE, start, last);
+        return builder.CreateAnd(noWrap, builder.CreateICmp(check.predicate, last, onEntry(check.len)),
+                                 "array.long.enough");
     }
 
     // len is a header phi, or its truncation, that the latch compares the next index with
@@ -476,16 +528,19 @@ class LoopGrowChecks
             return true;
         }
 
+        // onEntry runs these in the preheader: a load only where every iteration runs it (runsToLatch: a block
+        // that dominates the latch), and no division, which may trap on values the loop would not divide by
         if (auto *load = dyn_cast<LoadInst>(instruction))
         {
-            if (!load->isSimple())
+            if (!load->isSimple() || !dt.dominates(load->getParent(), latch))
             {
                 return false;
             }
 
             reads.push_back(MemoryLocation::get(load));
         }
-        else if (!isa<GetElementPtrInst, SelectInst, CmpInst, CastInst, BinaryOperator>(instruction))
+        else if (instruction->isIntDivRem() ||
+                 !isa<GetElementPtrInst, SelectInst, CmpInst, CastInst, BinaryOperator>(instruction))
         {
             return false;
         }
@@ -622,6 +677,8 @@ class LoopGrowChecks
             }
 
             auto *copy = instruction->clone();
+            // what held where the loop ran it (nsw, inbounds, !nonnull, !range) need not hold for entry values
+            copy->dropUBImplyingAttrsAndMetadata();
             for (auto &operand : copy->operands())
             {
                 operand.set(entryValueOf(operand.get()));
