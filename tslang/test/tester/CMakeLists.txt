@@ -7524,6 +7524,21 @@ add_test(NAME test-own-string-copy-in-store-block
                  "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/own/own_string_copy_branch.ts"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/own-string-copy-block.cmake")
 
+# -mm=own --own-fallback=count: a value that reads a variable of its generator and leaves the generator is an error
+# without the fallback (own_err_generator_closure_*, above) and left to rc with it, with a warning (USER RULING
+# 2026-12-09: what own refuses, the fallback leaves to rc, in every case). These use the value while the generator lives.
+if(WIN32)
+    foreach(generator_leaves_test own_err_generator_closure_global own_err_generator_closure_kept
+                                  own_err_generator_closure_later_turn)
+        add_test(NAME test-own-fallback-run-${generator_leaves_test}
+                 COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own --own-fallback=count
+                         "${PROJECT_SOURCE_DIR}/test/tester/own/${generator_leaves_test}.ts")
+        set_tests_properties(test-own-fallback-run-${generator_leaves_test} PROPERTIES
+                             PASS_REGULAR_EXPRESSION "lets this value leave the generator.*done[.]"
+                             FAIL_REGULAR_EXPRESSION "error:|assertion failed")
+    endforeach()
+endif()
+
 # -mm=own --own-fallback=count: what inference refuses keeps rc's count, with a warning. Inference
 # only so far: the IR is read - the warning, how many retains are kept marked `__own_counted`, and
 # how many releases of the counted type the function under test makes (each test's counts are rc's

@@ -1225,6 +1225,23 @@ namespace own_inference
 
     void OwnershipInferencePass::reportLeavesGenerator(mlir::Operation *made, mlir::Operation *leaves)
     {
+        // --own-fallback=count (USER RULING 2026-12-09: what own refuses, the fallback leaves to rc, in every case):
+        // the value leaves its generator as it may under -mm=rc, borrowing the generator's variable still, and the
+        // program must not use it once the generator is gone. Said once, where it is made.
+        if (countsFallback)
+        {
+            if (!dryRun && !quiet)
+            {
+                auto diag = mlir::emitWarning(made->getLoc(),
+                                              "-mm=own lets this value leave the generator whose variable it reads "
+                                              "(--own-fallback=count), as -mm=rc does: it must not be used after the "
+                                              "generator is gone");
+                diag.attachNote(leaves->getLoc()) << "it leaves the generator here";
+            }
+
+            return;
+        }
+
         if (!reporting())
         {
             return;
