@@ -1929,6 +1929,560 @@ declare float @llvm.fmuladd.f32(float, float, float) #1
 ; Function Attrs: nocallback nocreateundeforpoison nofree nosync nounwind speculatable willreturn memory(none)
 declare <8 x float> @llvm.fmuladd.v8f32(<8 x float>, <8 x float>, <8 x float>) #1
 
+define void @tslang_gpumm_f32_small_nn(ptr %C, ptr readonly captures(address) %A, ptr readonly captures(address) %B, i32 %m, i32 %n, i32 %k) {
+entry:
+  %tid32 = call i32 @__tslang_gpu_thread_index()
+  %bx32 = call i32 @__tslang_gpu_block_index()
+  %by32 = call i32 @"__tslang_gpu_block_index|1"()
+  %tid = zext i32 %tid32 to i64
+  %bx = zext i32 %bx32 to i64
+  %by = zext i32 %by32 to i64
+  %M = sext i32 %m to i64
+  %N = sext i32 %n to i64
+  %K = sext i32 %k to i64
+  %c = and i64 %tid, 31
+  %s = lshr i64 %tid, 5
+  %col0 = shl i64 %bx, 5
+  %col = add i64 %col0, %c
+  %nlast = sub i64 %N, 1
+  %colc = call i64 @llvm.smin.i64(i64 %col, i64 %nlast)
+  %row0 = shl i64 %by, 4
+  %mlast = sub i64 %M, 1
+  %r0 = add i64 %row0, 0
+  %ra0 = call i64 @llvm.smin.i64(i64 %r0, i64 %mlast)
+  %oa0 = mul i64 %ra0, %K
+  %pa0 = getelementptr float, ptr %A, i64 %oa0
+  %r1 = add i64 %row0, 1
+  %ra1 = call i64 @llvm.smin.i64(i64 %r1, i64 %mlast)
+  %oa1 = mul i64 %ra1, %K
+  %pa1 = getelementptr float, ptr %A, i64 %oa1
+  %r2 = add i64 %row0, 2
+  %ra2 = call i64 @llvm.smin.i64(i64 %r2, i64 %mlast)
+  %oa2 = mul i64 %ra2, %K
+  %pa2 = getelementptr float, ptr %A, i64 %oa2
+  %r3 = add i64 %row0, 3
+  %ra3 = call i64 @llvm.smin.i64(i64 %r3, i64 %mlast)
+  %oa3 = mul i64 %ra3, %K
+  %pa3 = getelementptr float, ptr %A, i64 %oa3
+  %r4 = add i64 %row0, 4
+  %ra4 = call i64 @llvm.smin.i64(i64 %r4, i64 %mlast)
+  %oa4 = mul i64 %ra4, %K
+  %pa4 = getelementptr float, ptr %A, i64 %oa4
+  %r5 = add i64 %row0, 5
+  %ra5 = call i64 @llvm.smin.i64(i64 %r5, i64 %mlast)
+  %oa5 = mul i64 %ra5, %K
+  %pa5 = getelementptr float, ptr %A, i64 %oa5
+  %r6 = add i64 %row0, 6
+  %ra6 = call i64 @llvm.smin.i64(i64 %r6, i64 %mlast)
+  %oa6 = mul i64 %ra6, %K
+  %pa6 = getelementptr float, ptr %A, i64 %oa6
+  %r7 = add i64 %row0, 7
+  %ra7 = call i64 @llvm.smin.i64(i64 %r7, i64 %mlast)
+  %oa7 = mul i64 %ra7, %K
+  %pa7 = getelementptr float, ptr %A, i64 %oa7
+  %r8 = add i64 %row0, 8
+  %ra8 = call i64 @llvm.smin.i64(i64 %r8, i64 %mlast)
+  %oa8 = mul i64 %ra8, %K
+  %pa8 = getelementptr float, ptr %A, i64 %oa8
+  %r9 = add i64 %row0, 9
+  %ra9 = call i64 @llvm.smin.i64(i64 %r9, i64 %mlast)
+  %oa9 = mul i64 %ra9, %K
+  %pa9 = getelementptr float, ptr %A, i64 %oa9
+  %r10 = add i64 %row0, 10
+  %ra10 = call i64 @llvm.smin.i64(i64 %r10, i64 %mlast)
+  %oa10 = mul i64 %ra10, %K
+  %pa10 = getelementptr float, ptr %A, i64 %oa10
+  %r11 = add i64 %row0, 11
+  %ra11 = call i64 @llvm.smin.i64(i64 %r11, i64 %mlast)
+  %oa11 = mul i64 %ra11, %K
+  %pa11 = getelementptr float, ptr %A, i64 %oa11
+  %r12 = add i64 %row0, 12
+  %ra12 = call i64 @llvm.smin.i64(i64 %r12, i64 %mlast)
+  %oa12 = mul i64 %ra12, %K
+  %pa12 = getelementptr float, ptr %A, i64 %oa12
+  %r13 = add i64 %row0, 13
+  %ra13 = call i64 @llvm.smin.i64(i64 %r13, i64 %mlast)
+  %oa13 = mul i64 %ra13, %K
+  %pa13 = getelementptr float, ptr %A, i64 %oa13
+  %r14 = add i64 %row0, 14
+  %ra14 = call i64 @llvm.smin.i64(i64 %r14, i64 %mlast)
+  %oa14 = mul i64 %ra14, %K
+  %pa14 = getelementptr float, ptr %A, i64 %oa14
+  %r15 = add i64 %row0, 15
+  %ra15 = call i64 @llvm.smin.i64(i64 %r15, i64 %mlast)
+  %oa15 = mul i64 %ra15, %K
+  %pa15 = getelementptr float, ptr %A, i64 %oa15
+  %pb = getelementptr float, ptr %B, i64 %colc
+  %header = call ptr @"__tslang_gpu_shared|gpumm_f32_small_nn|4|4096"()
+  %shared = load ptr, ptr %header, align 8
+  %sbase = mul i64 %s, 512
+  %sc = add i64 %sbase, %c
+  %left = sub i64 %M, %row0
+  %kin = icmp slt i64 %s, %K
+  %fits1 = icmp sle i64 %left, 1
+  br i1 %fits1, label %rows1, label %over1
+
+over1:                                            ; preds = %entry
+  %fits2 = icmp sle i64 %left, 2
+  br i1 %fits2, label %rows2, label %over2
+
+over2:                                            ; preds = %over1
+  %fits4 = icmp sle i64 %left, 4
+  br i1 %fits4, label %rows4, label %over4
+
+over4:                                            ; preds = %over2
+  %fits8 = icmp sle i64 %left, 8
+  br i1 %fits8, label %rows8, label %over8
+
+over8:                                            ; preds = %over4
+  br label %rows16
+
+rows1:                                            ; preds = %entry
+  br i1 %kin, label %loop1, label %sums1
+
+loop1:                                            ; preds = %loop1, %rows1
+  %p1 = phi i64 [ %s, %rows1 ], [ %pn1, %loop1 ]
+  %s1_0 = phi float [ 0.000000e+00, %rows1 ], [ %n1_0, %loop1 ]
+  %pbs1 = mul i64 %p1, %N
+  %qb1 = getelementptr float, ptr %pb, i64 %pbs1
+  %b1 = load float, ptr %qb1, align 4
+  %pas1 = mul i64 %p1, 1
+  %qa1_0 = getelementptr float, ptr %pa0, i64 %pas1
+  %a1_0 = load float, ptr %qa1_0, align 4
+  %n1_0 = call float @llvm.fmuladd.f32(float %a1_0, float %b1, float %s1_0)
+  %pn1 = add nuw nsw i64 %p1, 8
+  %more1 = icmp slt i64 %pn1, %K
+  br i1 %more1, label %loop1, label %sums1, !llvm.loop !1
+
+sums1:                                            ; preds = %loop1, %rows1
+  %f1_0 = phi float [ 0.000000e+00, %rows1 ], [ %n1_0, %loop1 ]
+  %sx1_0 = add i64 %sc, 0
+  %sp1_0 = getelementptr float, ptr %shared, i64 %sx1_0
+  store float %f1_0, ptr %sp1_0, align 4
+  br label %reduce
+
+rows2:                                            ; preds = %over1
+  br i1 %kin, label %loop2, label %sums2
+
+loop2:                                            ; preds = %loop2, %rows2
+  %p2 = phi i64 [ %s, %rows2 ], [ %pn2, %loop2 ]
+  %s2_0 = phi float [ 0.000000e+00, %rows2 ], [ %n2_0, %loop2 ]
+  %s2_1 = phi float [ 0.000000e+00, %rows2 ], [ %n2_1, %loop2 ]
+  %pbs2 = mul i64 %p2, %N
+  %qb2 = getelementptr float, ptr %pb, i64 %pbs2
+  %b2 = load float, ptr %qb2, align 4
+  %pas2 = mul i64 %p2, 1
+  %qa2_0 = getelementptr float, ptr %pa0, i64 %pas2
+  %a2_0 = load float, ptr %qa2_0, align 4
+  %n2_0 = call float @llvm.fmuladd.f32(float %a2_0, float %b2, float %s2_0)
+  %qa2_1 = getelementptr float, ptr %pa1, i64 %pas2
+  %a2_1 = load float, ptr %qa2_1, align 4
+  %n2_1 = call float @llvm.fmuladd.f32(float %a2_1, float %b2, float %s2_1)
+  %pn2 = add nuw nsw i64 %p2, 8
+  %more2 = icmp slt i64 %pn2, %K
+  br i1 %more2, label %loop2, label %sums2, !llvm.loop !1
+
+sums2:                                            ; preds = %loop2, %rows2
+  %f2_0 = phi float [ 0.000000e+00, %rows2 ], [ %n2_0, %loop2 ]
+  %f2_1 = phi float [ 0.000000e+00, %rows2 ], [ %n2_1, %loop2 ]
+  %sx2_0 = add i64 %sc, 0
+  %sp2_0 = getelementptr float, ptr %shared, i64 %sx2_0
+  store float %f2_0, ptr %sp2_0, align 4
+  %sx2_1 = add i64 %sc, 32
+  %sp2_1 = getelementptr float, ptr %shared, i64 %sx2_1
+  store float %f2_1, ptr %sp2_1, align 4
+  br label %reduce
+
+rows4:                                            ; preds = %over2
+  br i1 %kin, label %loop4, label %sums4
+
+loop4:                                            ; preds = %loop4, %rows4
+  %p4 = phi i64 [ %s, %rows4 ], [ %pn4, %loop4 ]
+  %s4_0 = phi float [ 0.000000e+00, %rows4 ], [ %n4_0, %loop4 ]
+  %s4_1 = phi float [ 0.000000e+00, %rows4 ], [ %n4_1, %loop4 ]
+  %s4_2 = phi float [ 0.000000e+00, %rows4 ], [ %n4_2, %loop4 ]
+  %s4_3 = phi float [ 0.000000e+00, %rows4 ], [ %n4_3, %loop4 ]
+  %pbs4 = mul i64 %p4, %N
+  %qb4 = getelementptr float, ptr %pb, i64 %pbs4
+  %b4 = load float, ptr %qb4, align 4
+  %pas4 = mul i64 %p4, 1
+  %qa4_0 = getelementptr float, ptr %pa0, i64 %pas4
+  %a4_0 = load float, ptr %qa4_0, align 4
+  %n4_0 = call float @llvm.fmuladd.f32(float %a4_0, float %b4, float %s4_0)
+  %qa4_1 = getelementptr float, ptr %pa1, i64 %pas4
+  %a4_1 = load float, ptr %qa4_1, align 4
+  %n4_1 = call float @llvm.fmuladd.f32(float %a4_1, float %b4, float %s4_1)
+  %qa4_2 = getelementptr float, ptr %pa2, i64 %pas4
+  %a4_2 = load float, ptr %qa4_2, align 4
+  %n4_2 = call float @llvm.fmuladd.f32(float %a4_2, float %b4, float %s4_2)
+  %qa4_3 = getelementptr float, ptr %pa3, i64 %pas4
+  %a4_3 = load float, ptr %qa4_3, align 4
+  %n4_3 = call float @llvm.fmuladd.f32(float %a4_3, float %b4, float %s4_3)
+  %pn4 = add nuw nsw i64 %p4, 8
+  %more4 = icmp slt i64 %pn4, %K
+  br i1 %more4, label %loop4, label %sums4, !llvm.loop !1
+
+sums4:                                            ; preds = %loop4, %rows4
+  %f4_0 = phi float [ 0.000000e+00, %rows4 ], [ %n4_0, %loop4 ]
+  %f4_1 = phi float [ 0.000000e+00, %rows4 ], [ %n4_1, %loop4 ]
+  %f4_2 = phi float [ 0.000000e+00, %rows4 ], [ %n4_2, %loop4 ]
+  %f4_3 = phi float [ 0.000000e+00, %rows4 ], [ %n4_3, %loop4 ]
+  %sx4_0 = add i64 %sc, 0
+  %sp4_0 = getelementptr float, ptr %shared, i64 %sx4_0
+  store float %f4_0, ptr %sp4_0, align 4
+  %sx4_1 = add i64 %sc, 32
+  %sp4_1 = getelementptr float, ptr %shared, i64 %sx4_1
+  store float %f4_1, ptr %sp4_1, align 4
+  %sx4_2 = add i64 %sc, 64
+  %sp4_2 = getelementptr float, ptr %shared, i64 %sx4_2
+  store float %f4_2, ptr %sp4_2, align 4
+  %sx4_3 = add i64 %sc, 96
+  %sp4_3 = getelementptr float, ptr %shared, i64 %sx4_3
+  store float %f4_3, ptr %sp4_3, align 4
+  br label %reduce
+
+rows8:                                            ; preds = %over4
+  br i1 %kin, label %loop8, label %sums8
+
+loop8:                                            ; preds = %loop8, %rows8
+  %p8 = phi i64 [ %s, %rows8 ], [ %pn8, %loop8 ]
+  %s8_0 = phi float [ 0.000000e+00, %rows8 ], [ %n8_0, %loop8 ]
+  %s8_1 = phi float [ 0.000000e+00, %rows8 ], [ %n8_1, %loop8 ]
+  %s8_2 = phi float [ 0.000000e+00, %rows8 ], [ %n8_2, %loop8 ]
+  %s8_3 = phi float [ 0.000000e+00, %rows8 ], [ %n8_3, %loop8 ]
+  %s8_4 = phi float [ 0.000000e+00, %rows8 ], [ %n8_4, %loop8 ]
+  %s8_5 = phi float [ 0.000000e+00, %rows8 ], [ %n8_5, %loop8 ]
+  %s8_6 = phi float [ 0.000000e+00, %rows8 ], [ %n8_6, %loop8 ]
+  %s8_7 = phi float [ 0.000000e+00, %rows8 ], [ %n8_7, %loop8 ]
+  %pbs8 = mul i64 %p8, %N
+  %qb8 = getelementptr float, ptr %pb, i64 %pbs8
+  %b8 = load float, ptr %qb8, align 4
+  %pas8 = mul i64 %p8, 1
+  %qa8_0 = getelementptr float, ptr %pa0, i64 %pas8
+  %a8_0 = load float, ptr %qa8_0, align 4
+  %n8_0 = call float @llvm.fmuladd.f32(float %a8_0, float %b8, float %s8_0)
+  %qa8_1 = getelementptr float, ptr %pa1, i64 %pas8
+  %a8_1 = load float, ptr %qa8_1, align 4
+  %n8_1 = call float @llvm.fmuladd.f32(float %a8_1, float %b8, float %s8_1)
+  %qa8_2 = getelementptr float, ptr %pa2, i64 %pas8
+  %a8_2 = load float, ptr %qa8_2, align 4
+  %n8_2 = call float @llvm.fmuladd.f32(float %a8_2, float %b8, float %s8_2)
+  %qa8_3 = getelementptr float, ptr %pa3, i64 %pas8
+  %a8_3 = load float, ptr %qa8_3, align 4
+  %n8_3 = call float @llvm.fmuladd.f32(float %a8_3, float %b8, float %s8_3)
+  %qa8_4 = getelementptr float, ptr %pa4, i64 %pas8
+  %a8_4 = load float, ptr %qa8_4, align 4
+  %n8_4 = call float @llvm.fmuladd.f32(float %a8_4, float %b8, float %s8_4)
+  %qa8_5 = getelementptr float, ptr %pa5, i64 %pas8
+  %a8_5 = load float, ptr %qa8_5, align 4
+  %n8_5 = call float @llvm.fmuladd.f32(float %a8_5, float %b8, float %s8_5)
+  %qa8_6 = getelementptr float, ptr %pa6, i64 %pas8
+  %a8_6 = load float, ptr %qa8_6, align 4
+  %n8_6 = call float @llvm.fmuladd.f32(float %a8_6, float %b8, float %s8_6)
+  %qa8_7 = getelementptr float, ptr %pa7, i64 %pas8
+  %a8_7 = load float, ptr %qa8_7, align 4
+  %n8_7 = call float @llvm.fmuladd.f32(float %a8_7, float %b8, float %s8_7)
+  %pn8 = add nuw nsw i64 %p8, 8
+  %more8 = icmp slt i64 %pn8, %K
+  br i1 %more8, label %loop8, label %sums8, !llvm.loop !1
+
+sums8:                                            ; preds = %loop8, %rows8
+  %f8_0 = phi float [ 0.000000e+00, %rows8 ], [ %n8_0, %loop8 ]
+  %f8_1 = phi float [ 0.000000e+00, %rows8 ], [ %n8_1, %loop8 ]
+  %f8_2 = phi float [ 0.000000e+00, %rows8 ], [ %n8_2, %loop8 ]
+  %f8_3 = phi float [ 0.000000e+00, %rows8 ], [ %n8_3, %loop8 ]
+  %f8_4 = phi float [ 0.000000e+00, %rows8 ], [ %n8_4, %loop8 ]
+  %f8_5 = phi float [ 0.000000e+00, %rows8 ], [ %n8_5, %loop8 ]
+  %f8_6 = phi float [ 0.000000e+00, %rows8 ], [ %n8_6, %loop8 ]
+  %f8_7 = phi float [ 0.000000e+00, %rows8 ], [ %n8_7, %loop8 ]
+  %sx8_0 = add i64 %sc, 0
+  %sp8_0 = getelementptr float, ptr %shared, i64 %sx8_0
+  store float %f8_0, ptr %sp8_0, align 4
+  %sx8_1 = add i64 %sc, 32
+  %sp8_1 = getelementptr float, ptr %shared, i64 %sx8_1
+  store float %f8_1, ptr %sp8_1, align 4
+  %sx8_2 = add i64 %sc, 64
+  %sp8_2 = getelementptr float, ptr %shared, i64 %sx8_2
+  store float %f8_2, ptr %sp8_2, align 4
+  %sx8_3 = add i64 %sc, 96
+  %sp8_3 = getelementptr float, ptr %shared, i64 %sx8_3
+  store float %f8_3, ptr %sp8_3, align 4
+  %sx8_4 = add i64 %sc, 128
+  %sp8_4 = getelementptr float, ptr %shared, i64 %sx8_4
+  store float %f8_4, ptr %sp8_4, align 4
+  %sx8_5 = add i64 %sc, 160
+  %sp8_5 = getelementptr float, ptr %shared, i64 %sx8_5
+  store float %f8_5, ptr %sp8_5, align 4
+  %sx8_6 = add i64 %sc, 192
+  %sp8_6 = getelementptr float, ptr %shared, i64 %sx8_6
+  store float %f8_6, ptr %sp8_6, align 4
+  %sx8_7 = add i64 %sc, 224
+  %sp8_7 = getelementptr float, ptr %shared, i64 %sx8_7
+  store float %f8_7, ptr %sp8_7, align 4
+  br label %reduce
+
+rows16:                                           ; preds = %over8
+  br i1 %kin, label %loop16, label %sums16
+
+loop16:                                           ; preds = %loop16, %rows16
+  %p16 = phi i64 [ %s, %rows16 ], [ %pn16, %loop16 ]
+  %s16_0 = phi float [ 0.000000e+00, %rows16 ], [ %n16_0, %loop16 ]
+  %s16_1 = phi float [ 0.000000e+00, %rows16 ], [ %n16_1, %loop16 ]
+  %s16_2 = phi float [ 0.000000e+00, %rows16 ], [ %n16_2, %loop16 ]
+  %s16_3 = phi float [ 0.000000e+00, %rows16 ], [ %n16_3, %loop16 ]
+  %s16_4 = phi float [ 0.000000e+00, %rows16 ], [ %n16_4, %loop16 ]
+  %s16_5 = phi float [ 0.000000e+00, %rows16 ], [ %n16_5, %loop16 ]
+  %s16_6 = phi float [ 0.000000e+00, %rows16 ], [ %n16_6, %loop16 ]
+  %s16_7 = phi float [ 0.000000e+00, %rows16 ], [ %n16_7, %loop16 ]
+  %s16_8 = phi float [ 0.000000e+00, %rows16 ], [ %n16_8, %loop16 ]
+  %s16_9 = phi float [ 0.000000e+00, %rows16 ], [ %n16_9, %loop16 ]
+  %s16_10 = phi float [ 0.000000e+00, %rows16 ], [ %n16_10, %loop16 ]
+  %s16_11 = phi float [ 0.000000e+00, %rows16 ], [ %n16_11, %loop16 ]
+  %s16_12 = phi float [ 0.000000e+00, %rows16 ], [ %n16_12, %loop16 ]
+  %s16_13 = phi float [ 0.000000e+00, %rows16 ], [ %n16_13, %loop16 ]
+  %s16_14 = phi float [ 0.000000e+00, %rows16 ], [ %n16_14, %loop16 ]
+  %s16_15 = phi float [ 0.000000e+00, %rows16 ], [ %n16_15, %loop16 ]
+  %pbs16 = mul i64 %p16, %N
+  %qb16 = getelementptr float, ptr %pb, i64 %pbs16
+  %b16 = load float, ptr %qb16, align 4
+  %pas16 = mul i64 %p16, 1
+  %qa16_0 = getelementptr float, ptr %pa0, i64 %pas16
+  %a16_0 = load float, ptr %qa16_0, align 4
+  %n16_0 = call float @llvm.fmuladd.f32(float %a16_0, float %b16, float %s16_0)
+  %qa16_1 = getelementptr float, ptr %pa1, i64 %pas16
+  %a16_1 = load float, ptr %qa16_1, align 4
+  %n16_1 = call float @llvm.fmuladd.f32(float %a16_1, float %b16, float %s16_1)
+  %qa16_2 = getelementptr float, ptr %pa2, i64 %pas16
+  %a16_2 = load float, ptr %qa16_2, align 4
+  %n16_2 = call float @llvm.fmuladd.f32(float %a16_2, float %b16, float %s16_2)
+  %qa16_3 = getelementptr float, ptr %pa3, i64 %pas16
+  %a16_3 = load float, ptr %qa16_3, align 4
+  %n16_3 = call float @llvm.fmuladd.f32(float %a16_3, float %b16, float %s16_3)
+  %qa16_4 = getelementptr float, ptr %pa4, i64 %pas16
+  %a16_4 = load float, ptr %qa16_4, align 4
+  %n16_4 = call float @llvm.fmuladd.f32(float %a16_4, float %b16, float %s16_4)
+  %qa16_5 = getelementptr float, ptr %pa5, i64 %pas16
+  %a16_5 = load float, ptr %qa16_5, align 4
+  %n16_5 = call float @llvm.fmuladd.f32(float %a16_5, float %b16, float %s16_5)
+  %qa16_6 = getelementptr float, ptr %pa6, i64 %pas16
+  %a16_6 = load float, ptr %qa16_6, align 4
+  %n16_6 = call float @llvm.fmuladd.f32(float %a16_6, float %b16, float %s16_6)
+  %qa16_7 = getelementptr float, ptr %pa7, i64 %pas16
+  %a16_7 = load float, ptr %qa16_7, align 4
+  %n16_7 = call float @llvm.fmuladd.f32(float %a16_7, float %b16, float %s16_7)
+  %qa16_8 = getelementptr float, ptr %pa8, i64 %pas16
+  %a16_8 = load float, ptr %qa16_8, align 4
+  %n16_8 = call float @llvm.fmuladd.f32(float %a16_8, float %b16, float %s16_8)
+  %qa16_9 = getelementptr float, ptr %pa9, i64 %pas16
+  %a16_9 = load float, ptr %qa16_9, align 4
+  %n16_9 = call float @llvm.fmuladd.f32(float %a16_9, float %b16, float %s16_9)
+  %qa16_10 = getelementptr float, ptr %pa10, i64 %pas16
+  %a16_10 = load float, ptr %qa16_10, align 4
+  %n16_10 = call float @llvm.fmuladd.f32(float %a16_10, float %b16, float %s16_10)
+  %qa16_11 = getelementptr float, ptr %pa11, i64 %pas16
+  %a16_11 = load float, ptr %qa16_11, align 4
+  %n16_11 = call float @llvm.fmuladd.f32(float %a16_11, float %b16, float %s16_11)
+  %qa16_12 = getelementptr float, ptr %pa12, i64 %pas16
+  %a16_12 = load float, ptr %qa16_12, align 4
+  %n16_12 = call float @llvm.fmuladd.f32(float %a16_12, float %b16, float %s16_12)
+  %qa16_13 = getelementptr float, ptr %pa13, i64 %pas16
+  %a16_13 = load float, ptr %qa16_13, align 4
+  %n16_13 = call float @llvm.fmuladd.f32(float %a16_13, float %b16, float %s16_13)
+  %qa16_14 = getelementptr float, ptr %pa14, i64 %pas16
+  %a16_14 = load float, ptr %qa16_14, align 4
+  %n16_14 = call float @llvm.fmuladd.f32(float %a16_14, float %b16, float %s16_14)
+  %qa16_15 = getelementptr float, ptr %pa15, i64 %pas16
+  %a16_15 = load float, ptr %qa16_15, align 4
+  %n16_15 = call float @llvm.fmuladd.f32(float %a16_15, float %b16, float %s16_15)
+  %pn16 = add nuw nsw i64 %p16, 8
+  %more16 = icmp slt i64 %pn16, %K
+  br i1 %more16, label %loop16, label %sums16, !llvm.loop !1
+
+sums16:                                           ; preds = %loop16, %rows16
+  %f16_0 = phi float [ 0.000000e+00, %rows16 ], [ %n16_0, %loop16 ]
+  %f16_1 = phi float [ 0.000000e+00, %rows16 ], [ %n16_1, %loop16 ]
+  %f16_2 = phi float [ 0.000000e+00, %rows16 ], [ %n16_2, %loop16 ]
+  %f16_3 = phi float [ 0.000000e+00, %rows16 ], [ %n16_3, %loop16 ]
+  %f16_4 = phi float [ 0.000000e+00, %rows16 ], [ %n16_4, %loop16 ]
+  %f16_5 = phi float [ 0.000000e+00, %rows16 ], [ %n16_5, %loop16 ]
+  %f16_6 = phi float [ 0.000000e+00, %rows16 ], [ %n16_6, %loop16 ]
+  %f16_7 = phi float [ 0.000000e+00, %rows16 ], [ %n16_7, %loop16 ]
+  %f16_8 = phi float [ 0.000000e+00, %rows16 ], [ %n16_8, %loop16 ]
+  %f16_9 = phi float [ 0.000000e+00, %rows16 ], [ %n16_9, %loop16 ]
+  %f16_10 = phi float [ 0.000000e+00, %rows16 ], [ %n16_10, %loop16 ]
+  %f16_11 = phi float [ 0.000000e+00, %rows16 ], [ %n16_11, %loop16 ]
+  %f16_12 = phi float [ 0.000000e+00, %rows16 ], [ %n16_12, %loop16 ]
+  %f16_13 = phi float [ 0.000000e+00, %rows16 ], [ %n16_13, %loop16 ]
+  %f16_14 = phi float [ 0.000000e+00, %rows16 ], [ %n16_14, %loop16 ]
+  %f16_15 = phi float [ 0.000000e+00, %rows16 ], [ %n16_15, %loop16 ]
+  %sx16_0 = add i64 %sc, 0
+  %sp16_0 = getelementptr float, ptr %shared, i64 %sx16_0
+  store float %f16_0, ptr %sp16_0, align 4
+  %sx16_1 = add i64 %sc, 32
+  %sp16_1 = getelementptr float, ptr %shared, i64 %sx16_1
+  store float %f16_1, ptr %sp16_1, align 4
+  %sx16_2 = add i64 %sc, 64
+  %sp16_2 = getelementptr float, ptr %shared, i64 %sx16_2
+  store float %f16_2, ptr %sp16_2, align 4
+  %sx16_3 = add i64 %sc, 96
+  %sp16_3 = getelementptr float, ptr %shared, i64 %sx16_3
+  store float %f16_3, ptr %sp16_3, align 4
+  %sx16_4 = add i64 %sc, 128
+  %sp16_4 = getelementptr float, ptr %shared, i64 %sx16_4
+  store float %f16_4, ptr %sp16_4, align 4
+  %sx16_5 = add i64 %sc, 160
+  %sp16_5 = getelementptr float, ptr %shared, i64 %sx16_5
+  store float %f16_5, ptr %sp16_5, align 4
+  %sx16_6 = add i64 %sc, 192
+  %sp16_6 = getelementptr float, ptr %shared, i64 %sx16_6
+  store float %f16_6, ptr %sp16_6, align 4
+  %sx16_7 = add i64 %sc, 224
+  %sp16_7 = getelementptr float, ptr %shared, i64 %sx16_7
+  store float %f16_7, ptr %sp16_7, align 4
+  %sx16_8 = add i64 %sc, 256
+  %sp16_8 = getelementptr float, ptr %shared, i64 %sx16_8
+  store float %f16_8, ptr %sp16_8, align 4
+  %sx16_9 = add i64 %sc, 288
+  %sp16_9 = getelementptr float, ptr %shared, i64 %sx16_9
+  store float %f16_9, ptr %sp16_9, align 4
+  %sx16_10 = add i64 %sc, 320
+  %sp16_10 = getelementptr float, ptr %shared, i64 %sx16_10
+  store float %f16_10, ptr %sp16_10, align 4
+  %sx16_11 = add i64 %sc, 352
+  %sp16_11 = getelementptr float, ptr %shared, i64 %sx16_11
+  store float %f16_11, ptr %sp16_11, align 4
+  %sx16_12 = add i64 %sc, 384
+  %sp16_12 = getelementptr float, ptr %shared, i64 %sx16_12
+  store float %f16_12, ptr %sp16_12, align 4
+  %sx16_13 = add i64 %sc, 416
+  %sp16_13 = getelementptr float, ptr %shared, i64 %sx16_13
+  store float %f16_13, ptr %sp16_13, align 4
+  %sx16_14 = add i64 %sc, 448
+  %sp16_14 = getelementptr float, ptr %shared, i64 %sx16_14
+  store float %f16_14, ptr %sp16_14, align 4
+  %sx16_15 = add i64 %sc, 480
+  %sp16_15 = getelementptr float, ptr %shared, i64 %sx16_15
+  store float %f16_15, ptr %sp16_15, align 4
+  br label %reduce
+
+reduce:                                           ; preds = %sums16, %sums8, %sums4, %sums2, %sums1
+  call void @__tslang_gpu_barrier()
+  br label %add0
+
+add0:                                             ; preds = %reduce
+  %x0 = add i64 %tid, 0
+  %mine0 = icmp ult i64 %x0, 512
+  br i1 %mine0, label %sum0, label %done
+
+sum0:                                             ; preds = %add0
+  %lx0_0 = add i64 %x0, 0
+  %lp0_0 = getelementptr float, ptr %shared, i64 %lx0_0
+  %l0_0 = load float, ptr %lp0_0, align 4
+  %lx0_1 = add i64 %x0, 512
+  %lp0_1 = getelementptr float, ptr %shared, i64 %lx0_1
+  %l0_1 = load float, ptr %lp0_1, align 4
+  %v0_1 = fadd float %l0_0, %l0_1
+  %lx0_2 = add i64 %x0, 1024
+  %lp0_2 = getelementptr float, ptr %shared, i64 %lx0_2
+  %l0_2 = load float, ptr %lp0_2, align 4
+  %v0_2 = fadd float %v0_1, %l0_2
+  %lx0_3 = add i64 %x0, 1536
+  %lp0_3 = getelementptr float, ptr %shared, i64 %lx0_3
+  %l0_3 = load float, ptr %lp0_3, align 4
+  %v0_3 = fadd float %v0_2, %l0_3
+  %lx0_4 = add i64 %x0, 2048
+  %lp0_4 = getelementptr float, ptr %shared, i64 %lx0_4
+  %l0_4 = load float, ptr %lp0_4, align 4
+  %v0_4 = fadd float %v0_3, %l0_4
+  %lx0_5 = add i64 %x0, 2560
+  %lp0_5 = getelementptr float, ptr %shared, i64 %lx0_5
+  %l0_5 = load float, ptr %lp0_5, align 4
+  %v0_5 = fadd float %v0_4, %l0_5
+  %lx0_6 = add i64 %x0, 3072
+  %lp0_6 = getelementptr float, ptr %shared, i64 %lx0_6
+  %l0_6 = load float, ptr %lp0_6, align 4
+  %v0_6 = fadd float %v0_5, %l0_6
+  %lx0_7 = add i64 %x0, 3584
+  %lp0_7 = getelementptr float, ptr %shared, i64 %lx0_7
+  %l0_7 = load float, ptr %lp0_7, align 4
+  %v0_7 = fadd float %v0_6, %l0_7
+  %orow0 = lshr i64 %x0, 5
+  %ocol0 = and i64 %x0, 31
+  %erow0 = add i64 %row0, %orow0
+  %ccol0 = add i64 %col0, %ocol0
+  %rok0 = icmp slt i64 %erow0, %M
+  %cok0 = icmp slt i64 %ccol0, %N
+  %ok0 = and i1 %rok0, %cok0
+  br i1 %ok0, label %put0, label %add1
+
+put0:                                             ; preds = %sum0
+  %oc0 = mul i64 %erow0, %N
+  %occ0 = add i64 %oc0, %ccol0
+  %pc0 = getelementptr float, ptr %C, i64 %occ0
+  store float %v0_7, ptr %pc0, align 4
+  br label %add1
+
+add1:                                             ; preds = %put0, %sum0
+  %x1 = add i64 %tid, 256
+  %mine1 = icmp ult i64 %x1, 512
+  br i1 %mine1, label %sum1, label %done
+
+sum1:                                             ; preds = %add1
+  %lx1_0 = add i64 %x1, 0
+  %lp1_0 = getelementptr float, ptr %shared, i64 %lx1_0
+  %l1_0 = load float, ptr %lp1_0, align 4
+  %lx1_1 = add i64 %x1, 512
+  %lp1_1 = getelementptr float, ptr %shared, i64 %lx1_1
+  %l1_1 = load float, ptr %lp1_1, align 4
+  %v1_1 = fadd float %l1_0, %l1_1
+  %lx1_2 = add i64 %x1, 1024
+  %lp1_2 = getelementptr float, ptr %shared, i64 %lx1_2
+  %l1_2 = load float, ptr %lp1_2, align 4
+  %v1_2 = fadd float %v1_1, %l1_2
+  %lx1_3 = add i64 %x1, 1536
+  %lp1_3 = getelementptr float, ptr %shared, i64 %lx1_3
+  %l1_3 = load float, ptr %lp1_3, align 4
+  %v1_3 = fadd float %v1_2, %l1_3
+  %lx1_4 = add i64 %x1, 2048
+  %lp1_4 = getelementptr float, ptr %shared, i64 %lx1_4
+  %l1_4 = load float, ptr %lp1_4, align 4
+  %v1_4 = fadd float %v1_3, %l1_4
+  %lx1_5 = add i64 %x1, 2560
+  %lp1_5 = getelementptr float, ptr %shared, i64 %lx1_5
+  %l1_5 = load float, ptr %lp1_5, align 4
+  %v1_5 = fadd float %v1_4, %l1_5
+  %lx1_6 = add i64 %x1, 3072
+  %lp1_6 = getelementptr float, ptr %shared, i64 %lx1_6
+  %l1_6 = load float, ptr %lp1_6, align 4
+  %v1_6 = fadd float %v1_5, %l1_6
+  %lx1_7 = add i64 %x1, 3584
+  %lp1_7 = getelementptr float, ptr %shared, i64 %lx1_7
+  %l1_7 = load float, ptr %lp1_7, align 4
+  %v1_7 = fadd float %v1_6, %l1_7
+  %orow1 = lshr i64 %x1, 5
+  %ocol1 = and i64 %x1, 31
+  %erow1 = add i64 %row0, %orow1
+  %ccol1 = add i64 %col0, %ocol1
+  %rok1 = icmp slt i64 %erow1, %M
+  %cok1 = icmp slt i64 %ccol1, %N
+  %ok1 = and i1 %rok1, %cok1
+  br i1 %ok1, label %put1, label %done
+
+put1:                                             ; preds = %sum1
+  %oc1 = mul i64 %erow1, %N
+  %occ1 = add i64 %oc1, %ccol1
+  %pc1 = getelementptr float, ptr %C, i64 %occ1
+  store float %v1_7, ptr %pc1, align 4
+  br label %done
+
+done:                                             ; preds = %put1, %sum1, %add1, %add0
+  ret void
+}
+
+declare ptr @"__tslang_gpu_shared|gpumm_f32_small_nn|4|4096"()
+
+declare void @__tslang_gpu_barrier()
+
 define void @tslang_gpumm_f32_nn_acc(ptr %C, ptr readonly captures(address) %A, ptr readonly captures(address) %B, i32 %m, i32 %n, i32 %k) #0 {
 entry:
   %gx = call i32 @__tslang_gpu_block_index()
@@ -4049,6 +4603,562 @@ put7_7:                                           ; preds = %at7_7
 out:                                              ; preds = %put7_7, %at7_7, %at7_6, %at7_5, %at7_4, %at7_3, %at7_2, %at7_1, %in7, %next7, %next6, %next5, %next4, %next3, %next2, %next1, %store, %entry
   ret void
 }
+
+define void @tslang_gpumm_f32_small_nn_acc(ptr %C, ptr readonly captures(address) %A, ptr readonly captures(address) %B, i32 %m, i32 %n, i32 %k) {
+entry:
+  %tid32 = call i32 @__tslang_gpu_thread_index()
+  %bx32 = call i32 @__tslang_gpu_block_index()
+  %by32 = call i32 @"__tslang_gpu_block_index|1"()
+  %tid = zext i32 %tid32 to i64
+  %bx = zext i32 %bx32 to i64
+  %by = zext i32 %by32 to i64
+  %M = sext i32 %m to i64
+  %N = sext i32 %n to i64
+  %K = sext i32 %k to i64
+  %c = and i64 %tid, 31
+  %s = lshr i64 %tid, 5
+  %col0 = shl i64 %bx, 5
+  %col = add i64 %col0, %c
+  %nlast = sub i64 %N, 1
+  %colc = call i64 @llvm.smin.i64(i64 %col, i64 %nlast)
+  %row0 = shl i64 %by, 4
+  %mlast = sub i64 %M, 1
+  %r0 = add i64 %row0, 0
+  %ra0 = call i64 @llvm.smin.i64(i64 %r0, i64 %mlast)
+  %oa0 = mul i64 %ra0, %K
+  %pa0 = getelementptr float, ptr %A, i64 %oa0
+  %r1 = add i64 %row0, 1
+  %ra1 = call i64 @llvm.smin.i64(i64 %r1, i64 %mlast)
+  %oa1 = mul i64 %ra1, %K
+  %pa1 = getelementptr float, ptr %A, i64 %oa1
+  %r2 = add i64 %row0, 2
+  %ra2 = call i64 @llvm.smin.i64(i64 %r2, i64 %mlast)
+  %oa2 = mul i64 %ra2, %K
+  %pa2 = getelementptr float, ptr %A, i64 %oa2
+  %r3 = add i64 %row0, 3
+  %ra3 = call i64 @llvm.smin.i64(i64 %r3, i64 %mlast)
+  %oa3 = mul i64 %ra3, %K
+  %pa3 = getelementptr float, ptr %A, i64 %oa3
+  %r4 = add i64 %row0, 4
+  %ra4 = call i64 @llvm.smin.i64(i64 %r4, i64 %mlast)
+  %oa4 = mul i64 %ra4, %K
+  %pa4 = getelementptr float, ptr %A, i64 %oa4
+  %r5 = add i64 %row0, 5
+  %ra5 = call i64 @llvm.smin.i64(i64 %r5, i64 %mlast)
+  %oa5 = mul i64 %ra5, %K
+  %pa5 = getelementptr float, ptr %A, i64 %oa5
+  %r6 = add i64 %row0, 6
+  %ra6 = call i64 @llvm.smin.i64(i64 %r6, i64 %mlast)
+  %oa6 = mul i64 %ra6, %K
+  %pa6 = getelementptr float, ptr %A, i64 %oa6
+  %r7 = add i64 %row0, 7
+  %ra7 = call i64 @llvm.smin.i64(i64 %r7, i64 %mlast)
+  %oa7 = mul i64 %ra7, %K
+  %pa7 = getelementptr float, ptr %A, i64 %oa7
+  %r8 = add i64 %row0, 8
+  %ra8 = call i64 @llvm.smin.i64(i64 %r8, i64 %mlast)
+  %oa8 = mul i64 %ra8, %K
+  %pa8 = getelementptr float, ptr %A, i64 %oa8
+  %r9 = add i64 %row0, 9
+  %ra9 = call i64 @llvm.smin.i64(i64 %r9, i64 %mlast)
+  %oa9 = mul i64 %ra9, %K
+  %pa9 = getelementptr float, ptr %A, i64 %oa9
+  %r10 = add i64 %row0, 10
+  %ra10 = call i64 @llvm.smin.i64(i64 %r10, i64 %mlast)
+  %oa10 = mul i64 %ra10, %K
+  %pa10 = getelementptr float, ptr %A, i64 %oa10
+  %r11 = add i64 %row0, 11
+  %ra11 = call i64 @llvm.smin.i64(i64 %r11, i64 %mlast)
+  %oa11 = mul i64 %ra11, %K
+  %pa11 = getelementptr float, ptr %A, i64 %oa11
+  %r12 = add i64 %row0, 12
+  %ra12 = call i64 @llvm.smin.i64(i64 %r12, i64 %mlast)
+  %oa12 = mul i64 %ra12, %K
+  %pa12 = getelementptr float, ptr %A, i64 %oa12
+  %r13 = add i64 %row0, 13
+  %ra13 = call i64 @llvm.smin.i64(i64 %r13, i64 %mlast)
+  %oa13 = mul i64 %ra13, %K
+  %pa13 = getelementptr float, ptr %A, i64 %oa13
+  %r14 = add i64 %row0, 14
+  %ra14 = call i64 @llvm.smin.i64(i64 %r14, i64 %mlast)
+  %oa14 = mul i64 %ra14, %K
+  %pa14 = getelementptr float, ptr %A, i64 %oa14
+  %r15 = add i64 %row0, 15
+  %ra15 = call i64 @llvm.smin.i64(i64 %r15, i64 %mlast)
+  %oa15 = mul i64 %ra15, %K
+  %pa15 = getelementptr float, ptr %A, i64 %oa15
+  %pb = getelementptr float, ptr %B, i64 %colc
+  %header = call ptr @"__tslang_gpu_shared|gpumm_f32_small_nn_acc|4|4096"()
+  %shared = load ptr, ptr %header, align 8
+  %sbase = mul i64 %s, 512
+  %sc = add i64 %sbase, %c
+  %left = sub i64 %M, %row0
+  %kin = icmp slt i64 %s, %K
+  %fits1 = icmp sle i64 %left, 1
+  br i1 %fits1, label %rows1, label %over1
+
+over1:                                            ; preds = %entry
+  %fits2 = icmp sle i64 %left, 2
+  br i1 %fits2, label %rows2, label %over2
+
+over2:                                            ; preds = %over1
+  %fits4 = icmp sle i64 %left, 4
+  br i1 %fits4, label %rows4, label %over4
+
+over4:                                            ; preds = %over2
+  %fits8 = icmp sle i64 %left, 8
+  br i1 %fits8, label %rows8, label %over8
+
+over8:                                            ; preds = %over4
+  br label %rows16
+
+rows1:                                            ; preds = %entry
+  br i1 %kin, label %loop1, label %sums1
+
+loop1:                                            ; preds = %loop1, %rows1
+  %p1 = phi i64 [ %s, %rows1 ], [ %pn1, %loop1 ]
+  %s1_0 = phi float [ 0.000000e+00, %rows1 ], [ %n1_0, %loop1 ]
+  %pbs1 = mul i64 %p1, %N
+  %qb1 = getelementptr float, ptr %pb, i64 %pbs1
+  %b1 = load float, ptr %qb1, align 4
+  %pas1 = mul i64 %p1, 1
+  %qa1_0 = getelementptr float, ptr %pa0, i64 %pas1
+  %a1_0 = load float, ptr %qa1_0, align 4
+  %n1_0 = call float @llvm.fmuladd.f32(float %a1_0, float %b1, float %s1_0)
+  %pn1 = add nuw nsw i64 %p1, 8
+  %more1 = icmp slt i64 %pn1, %K
+  br i1 %more1, label %loop1, label %sums1, !llvm.loop !3
+
+sums1:                                            ; preds = %loop1, %rows1
+  %f1_0 = phi float [ 0.000000e+00, %rows1 ], [ %n1_0, %loop1 ]
+  %sx1_0 = add i64 %sc, 0
+  %sp1_0 = getelementptr float, ptr %shared, i64 %sx1_0
+  store float %f1_0, ptr %sp1_0, align 4
+  br label %reduce
+
+rows2:                                            ; preds = %over1
+  br i1 %kin, label %loop2, label %sums2
+
+loop2:                                            ; preds = %loop2, %rows2
+  %p2 = phi i64 [ %s, %rows2 ], [ %pn2, %loop2 ]
+  %s2_0 = phi float [ 0.000000e+00, %rows2 ], [ %n2_0, %loop2 ]
+  %s2_1 = phi float [ 0.000000e+00, %rows2 ], [ %n2_1, %loop2 ]
+  %pbs2 = mul i64 %p2, %N
+  %qb2 = getelementptr float, ptr %pb, i64 %pbs2
+  %b2 = load float, ptr %qb2, align 4
+  %pas2 = mul i64 %p2, 1
+  %qa2_0 = getelementptr float, ptr %pa0, i64 %pas2
+  %a2_0 = load float, ptr %qa2_0, align 4
+  %n2_0 = call float @llvm.fmuladd.f32(float %a2_0, float %b2, float %s2_0)
+  %qa2_1 = getelementptr float, ptr %pa1, i64 %pas2
+  %a2_1 = load float, ptr %qa2_1, align 4
+  %n2_1 = call float @llvm.fmuladd.f32(float %a2_1, float %b2, float %s2_1)
+  %pn2 = add nuw nsw i64 %p2, 8
+  %more2 = icmp slt i64 %pn2, %K
+  br i1 %more2, label %loop2, label %sums2, !llvm.loop !3
+
+sums2:                                            ; preds = %loop2, %rows2
+  %f2_0 = phi float [ 0.000000e+00, %rows2 ], [ %n2_0, %loop2 ]
+  %f2_1 = phi float [ 0.000000e+00, %rows2 ], [ %n2_1, %loop2 ]
+  %sx2_0 = add i64 %sc, 0
+  %sp2_0 = getelementptr float, ptr %shared, i64 %sx2_0
+  store float %f2_0, ptr %sp2_0, align 4
+  %sx2_1 = add i64 %sc, 32
+  %sp2_1 = getelementptr float, ptr %shared, i64 %sx2_1
+  store float %f2_1, ptr %sp2_1, align 4
+  br label %reduce
+
+rows4:                                            ; preds = %over2
+  br i1 %kin, label %loop4, label %sums4
+
+loop4:                                            ; preds = %loop4, %rows4
+  %p4 = phi i64 [ %s, %rows4 ], [ %pn4, %loop4 ]
+  %s4_0 = phi float [ 0.000000e+00, %rows4 ], [ %n4_0, %loop4 ]
+  %s4_1 = phi float [ 0.000000e+00, %rows4 ], [ %n4_1, %loop4 ]
+  %s4_2 = phi float [ 0.000000e+00, %rows4 ], [ %n4_2, %loop4 ]
+  %s4_3 = phi float [ 0.000000e+00, %rows4 ], [ %n4_3, %loop4 ]
+  %pbs4 = mul i64 %p4, %N
+  %qb4 = getelementptr float, ptr %pb, i64 %pbs4
+  %b4 = load float, ptr %qb4, align 4
+  %pas4 = mul i64 %p4, 1
+  %qa4_0 = getelementptr float, ptr %pa0, i64 %pas4
+  %a4_0 = load float, ptr %qa4_0, align 4
+  %n4_0 = call float @llvm.fmuladd.f32(float %a4_0, float %b4, float %s4_0)
+  %qa4_1 = getelementptr float, ptr %pa1, i64 %pas4
+  %a4_1 = load float, ptr %qa4_1, align 4
+  %n4_1 = call float @llvm.fmuladd.f32(float %a4_1, float %b4, float %s4_1)
+  %qa4_2 = getelementptr float, ptr %pa2, i64 %pas4
+  %a4_2 = load float, ptr %qa4_2, align 4
+  %n4_2 = call float @llvm.fmuladd.f32(float %a4_2, float %b4, float %s4_2)
+  %qa4_3 = getelementptr float, ptr %pa3, i64 %pas4
+  %a4_3 = load float, ptr %qa4_3, align 4
+  %n4_3 = call float @llvm.fmuladd.f32(float %a4_3, float %b4, float %s4_3)
+  %pn4 = add nuw nsw i64 %p4, 8
+  %more4 = icmp slt i64 %pn4, %K
+  br i1 %more4, label %loop4, label %sums4, !llvm.loop !3
+
+sums4:                                            ; preds = %loop4, %rows4
+  %f4_0 = phi float [ 0.000000e+00, %rows4 ], [ %n4_0, %loop4 ]
+  %f4_1 = phi float [ 0.000000e+00, %rows4 ], [ %n4_1, %loop4 ]
+  %f4_2 = phi float [ 0.000000e+00, %rows4 ], [ %n4_2, %loop4 ]
+  %f4_3 = phi float [ 0.000000e+00, %rows4 ], [ %n4_3, %loop4 ]
+  %sx4_0 = add i64 %sc, 0
+  %sp4_0 = getelementptr float, ptr %shared, i64 %sx4_0
+  store float %f4_0, ptr %sp4_0, align 4
+  %sx4_1 = add i64 %sc, 32
+  %sp4_1 = getelementptr float, ptr %shared, i64 %sx4_1
+  store float %f4_1, ptr %sp4_1, align 4
+  %sx4_2 = add i64 %sc, 64
+  %sp4_2 = getelementptr float, ptr %shared, i64 %sx4_2
+  store float %f4_2, ptr %sp4_2, align 4
+  %sx4_3 = add i64 %sc, 96
+  %sp4_3 = getelementptr float, ptr %shared, i64 %sx4_3
+  store float %f4_3, ptr %sp4_3, align 4
+  br label %reduce
+
+rows8:                                            ; preds = %over4
+  br i1 %kin, label %loop8, label %sums8
+
+loop8:                                            ; preds = %loop8, %rows8
+  %p8 = phi i64 [ %s, %rows8 ], [ %pn8, %loop8 ]
+  %s8_0 = phi float [ 0.000000e+00, %rows8 ], [ %n8_0, %loop8 ]
+  %s8_1 = phi float [ 0.000000e+00, %rows8 ], [ %n8_1, %loop8 ]
+  %s8_2 = phi float [ 0.000000e+00, %rows8 ], [ %n8_2, %loop8 ]
+  %s8_3 = phi float [ 0.000000e+00, %rows8 ], [ %n8_3, %loop8 ]
+  %s8_4 = phi float [ 0.000000e+00, %rows8 ], [ %n8_4, %loop8 ]
+  %s8_5 = phi float [ 0.000000e+00, %rows8 ], [ %n8_5, %loop8 ]
+  %s8_6 = phi float [ 0.000000e+00, %rows8 ], [ %n8_6, %loop8 ]
+  %s8_7 = phi float [ 0.000000e+00, %rows8 ], [ %n8_7, %loop8 ]
+  %pbs8 = mul i64 %p8, %N
+  %qb8 = getelementptr float, ptr %pb, i64 %pbs8
+  %b8 = load float, ptr %qb8, align 4
+  %pas8 = mul i64 %p8, 1
+  %qa8_0 = getelementptr float, ptr %pa0, i64 %pas8
+  %a8_0 = load float, ptr %qa8_0, align 4
+  %n8_0 = call float @llvm.fmuladd.f32(float %a8_0, float %b8, float %s8_0)
+  %qa8_1 = getelementptr float, ptr %pa1, i64 %pas8
+  %a8_1 = load float, ptr %qa8_1, align 4
+  %n8_1 = call float @llvm.fmuladd.f32(float %a8_1, float %b8, float %s8_1)
+  %qa8_2 = getelementptr float, ptr %pa2, i64 %pas8
+  %a8_2 = load float, ptr %qa8_2, align 4
+  %n8_2 = call float @llvm.fmuladd.f32(float %a8_2, float %b8, float %s8_2)
+  %qa8_3 = getelementptr float, ptr %pa3, i64 %pas8
+  %a8_3 = load float, ptr %qa8_3, align 4
+  %n8_3 = call float @llvm.fmuladd.f32(float %a8_3, float %b8, float %s8_3)
+  %qa8_4 = getelementptr float, ptr %pa4, i64 %pas8
+  %a8_4 = load float, ptr %qa8_4, align 4
+  %n8_4 = call float @llvm.fmuladd.f32(float %a8_4, float %b8, float %s8_4)
+  %qa8_5 = getelementptr float, ptr %pa5, i64 %pas8
+  %a8_5 = load float, ptr %qa8_5, align 4
+  %n8_5 = call float @llvm.fmuladd.f32(float %a8_5, float %b8, float %s8_5)
+  %qa8_6 = getelementptr float, ptr %pa6, i64 %pas8
+  %a8_6 = load float, ptr %qa8_6, align 4
+  %n8_6 = call float @llvm.fmuladd.f32(float %a8_6, float %b8, float %s8_6)
+  %qa8_7 = getelementptr float, ptr %pa7, i64 %pas8
+  %a8_7 = load float, ptr %qa8_7, align 4
+  %n8_7 = call float @llvm.fmuladd.f32(float %a8_7, float %b8, float %s8_7)
+  %pn8 = add nuw nsw i64 %p8, 8
+  %more8 = icmp slt i64 %pn8, %K
+  br i1 %more8, label %loop8, label %sums8, !llvm.loop !3
+
+sums8:                                            ; preds = %loop8, %rows8
+  %f8_0 = phi float [ 0.000000e+00, %rows8 ], [ %n8_0, %loop8 ]
+  %f8_1 = phi float [ 0.000000e+00, %rows8 ], [ %n8_1, %loop8 ]
+  %f8_2 = phi float [ 0.000000e+00, %rows8 ], [ %n8_2, %loop8 ]
+  %f8_3 = phi float [ 0.000000e+00, %rows8 ], [ %n8_3, %loop8 ]
+  %f8_4 = phi float [ 0.000000e+00, %rows8 ], [ %n8_4, %loop8 ]
+  %f8_5 = phi float [ 0.000000e+00, %rows8 ], [ %n8_5, %loop8 ]
+  %f8_6 = phi float [ 0.000000e+00, %rows8 ], [ %n8_6, %loop8 ]
+  %f8_7 = phi float [ 0.000000e+00, %rows8 ], [ %n8_7, %loop8 ]
+  %sx8_0 = add i64 %sc, 0
+  %sp8_0 = getelementptr float, ptr %shared, i64 %sx8_0
+  store float %f8_0, ptr %sp8_0, align 4
+  %sx8_1 = add i64 %sc, 32
+  %sp8_1 = getelementptr float, ptr %shared, i64 %sx8_1
+  store float %f8_1, ptr %sp8_1, align 4
+  %sx8_2 = add i64 %sc, 64
+  %sp8_2 = getelementptr float, ptr %shared, i64 %sx8_2
+  store float %f8_2, ptr %sp8_2, align 4
+  %sx8_3 = add i64 %sc, 96
+  %sp8_3 = getelementptr float, ptr %shared, i64 %sx8_3
+  store float %f8_3, ptr %sp8_3, align 4
+  %sx8_4 = add i64 %sc, 128
+  %sp8_4 = getelementptr float, ptr %shared, i64 %sx8_4
+  store float %f8_4, ptr %sp8_4, align 4
+  %sx8_5 = add i64 %sc, 160
+  %sp8_5 = getelementptr float, ptr %shared, i64 %sx8_5
+  store float %f8_5, ptr %sp8_5, align 4
+  %sx8_6 = add i64 %sc, 192
+  %sp8_6 = getelementptr float, ptr %shared, i64 %sx8_6
+  store float %f8_6, ptr %sp8_6, align 4
+  %sx8_7 = add i64 %sc, 224
+  %sp8_7 = getelementptr float, ptr %shared, i64 %sx8_7
+  store float %f8_7, ptr %sp8_7, align 4
+  br label %reduce
+
+rows16:                                           ; preds = %over8
+  br i1 %kin, label %loop16, label %sums16
+
+loop16:                                           ; preds = %loop16, %rows16
+  %p16 = phi i64 [ %s, %rows16 ], [ %pn16, %loop16 ]
+  %s16_0 = phi float [ 0.000000e+00, %rows16 ], [ %n16_0, %loop16 ]
+  %s16_1 = phi float [ 0.000000e+00, %rows16 ], [ %n16_1, %loop16 ]
+  %s16_2 = phi float [ 0.000000e+00, %rows16 ], [ %n16_2, %loop16 ]
+  %s16_3 = phi float [ 0.000000e+00, %rows16 ], [ %n16_3, %loop16 ]
+  %s16_4 = phi float [ 0.000000e+00, %rows16 ], [ %n16_4, %loop16 ]
+  %s16_5 = phi float [ 0.000000e+00, %rows16 ], [ %n16_5, %loop16 ]
+  %s16_6 = phi float [ 0.000000e+00, %rows16 ], [ %n16_6, %loop16 ]
+  %s16_7 = phi float [ 0.000000e+00, %rows16 ], [ %n16_7, %loop16 ]
+  %s16_8 = phi float [ 0.000000e+00, %rows16 ], [ %n16_8, %loop16 ]
+  %s16_9 = phi float [ 0.000000e+00, %rows16 ], [ %n16_9, %loop16 ]
+  %s16_10 = phi float [ 0.000000e+00, %rows16 ], [ %n16_10, %loop16 ]
+  %s16_11 = phi float [ 0.000000e+00, %rows16 ], [ %n16_11, %loop16 ]
+  %s16_12 = phi float [ 0.000000e+00, %rows16 ], [ %n16_12, %loop16 ]
+  %s16_13 = phi float [ 0.000000e+00, %rows16 ], [ %n16_13, %loop16 ]
+  %s16_14 = phi float [ 0.000000e+00, %rows16 ], [ %n16_14, %loop16 ]
+  %s16_15 = phi float [ 0.000000e+00, %rows16 ], [ %n16_15, %loop16 ]
+  %pbs16 = mul i64 %p16, %N
+  %qb16 = getelementptr float, ptr %pb, i64 %pbs16
+  %b16 = load float, ptr %qb16, align 4
+  %pas16 = mul i64 %p16, 1
+  %qa16_0 = getelementptr float, ptr %pa0, i64 %pas16
+  %a16_0 = load float, ptr %qa16_0, align 4
+  %n16_0 = call float @llvm.fmuladd.f32(float %a16_0, float %b16, float %s16_0)
+  %qa16_1 = getelementptr float, ptr %pa1, i64 %pas16
+  %a16_1 = load float, ptr %qa16_1, align 4
+  %n16_1 = call float @llvm.fmuladd.f32(float %a16_1, float %b16, float %s16_1)
+  %qa16_2 = getelementptr float, ptr %pa2, i64 %pas16
+  %a16_2 = load float, ptr %qa16_2, align 4
+  %n16_2 = call float @llvm.fmuladd.f32(float %a16_2, float %b16, float %s16_2)
+  %qa16_3 = getelementptr float, ptr %pa3, i64 %pas16
+  %a16_3 = load float, ptr %qa16_3, align 4
+  %n16_3 = call float @llvm.fmuladd.f32(float %a16_3, float %b16, float %s16_3)
+  %qa16_4 = getelementptr float, ptr %pa4, i64 %pas16
+  %a16_4 = load float, ptr %qa16_4, align 4
+  %n16_4 = call float @llvm.fmuladd.f32(float %a16_4, float %b16, float %s16_4)
+  %qa16_5 = getelementptr float, ptr %pa5, i64 %pas16
+  %a16_5 = load float, ptr %qa16_5, align 4
+  %n16_5 = call float @llvm.fmuladd.f32(float %a16_5, float %b16, float %s16_5)
+  %qa16_6 = getelementptr float, ptr %pa6, i64 %pas16
+  %a16_6 = load float, ptr %qa16_6, align 4
+  %n16_6 = call float @llvm.fmuladd.f32(float %a16_6, float %b16, float %s16_6)
+  %qa16_7 = getelementptr float, ptr %pa7, i64 %pas16
+  %a16_7 = load float, ptr %qa16_7, align 4
+  %n16_7 = call float @llvm.fmuladd.f32(float %a16_7, float %b16, float %s16_7)
+  %qa16_8 = getelementptr float, ptr %pa8, i64 %pas16
+  %a16_8 = load float, ptr %qa16_8, align 4
+  %n16_8 = call float @llvm.fmuladd.f32(float %a16_8, float %b16, float %s16_8)
+  %qa16_9 = getelementptr float, ptr %pa9, i64 %pas16
+  %a16_9 = load float, ptr %qa16_9, align 4
+  %n16_9 = call float @llvm.fmuladd.f32(float %a16_9, float %b16, float %s16_9)
+  %qa16_10 = getelementptr float, ptr %pa10, i64 %pas16
+  %a16_10 = load float, ptr %qa16_10, align 4
+  %n16_10 = call float @llvm.fmuladd.f32(float %a16_10, float %b16, float %s16_10)
+  %qa16_11 = getelementptr float, ptr %pa11, i64 %pas16
+  %a16_11 = load float, ptr %qa16_11, align 4
+  %n16_11 = call float @llvm.fmuladd.f32(float %a16_11, float %b16, float %s16_11)
+  %qa16_12 = getelementptr float, ptr %pa12, i64 %pas16
+  %a16_12 = load float, ptr %qa16_12, align 4
+  %n16_12 = call float @llvm.fmuladd.f32(float %a16_12, float %b16, float %s16_12)
+  %qa16_13 = getelementptr float, ptr %pa13, i64 %pas16
+  %a16_13 = load float, ptr %qa16_13, align 4
+  %n16_13 = call float @llvm.fmuladd.f32(float %a16_13, float %b16, float %s16_13)
+  %qa16_14 = getelementptr float, ptr %pa14, i64 %pas16
+  %a16_14 = load float, ptr %qa16_14, align 4
+  %n16_14 = call float @llvm.fmuladd.f32(float %a16_14, float %b16, float %s16_14)
+  %qa16_15 = getelementptr float, ptr %pa15, i64 %pas16
+  %a16_15 = load float, ptr %qa16_15, align 4
+  %n16_15 = call float @llvm.fmuladd.f32(float %a16_15, float %b16, float %s16_15)
+  %pn16 = add nuw nsw i64 %p16, 8
+  %more16 = icmp slt i64 %pn16, %K
+  br i1 %more16, label %loop16, label %sums16, !llvm.loop !3
+
+sums16:                                           ; preds = %loop16, %rows16
+  %f16_0 = phi float [ 0.000000e+00, %rows16 ], [ %n16_0, %loop16 ]
+  %f16_1 = phi float [ 0.000000e+00, %rows16 ], [ %n16_1, %loop16 ]
+  %f16_2 = phi float [ 0.000000e+00, %rows16 ], [ %n16_2, %loop16 ]
+  %f16_3 = phi float [ 0.000000e+00, %rows16 ], [ %n16_3, %loop16 ]
+  %f16_4 = phi float [ 0.000000e+00, %rows16 ], [ %n16_4, %loop16 ]
+  %f16_5 = phi float [ 0.000000e+00, %rows16 ], [ %n16_5, %loop16 ]
+  %f16_6 = phi float [ 0.000000e+00, %rows16 ], [ %n16_6, %loop16 ]
+  %f16_7 = phi float [ 0.000000e+00, %rows16 ], [ %n16_7, %loop16 ]
+  %f16_8 = phi float [ 0.000000e+00, %rows16 ], [ %n16_8, %loop16 ]
+  %f16_9 = phi float [ 0.000000e+00, %rows16 ], [ %n16_9, %loop16 ]
+  %f16_10 = phi float [ 0.000000e+00, %rows16 ], [ %n16_10, %loop16 ]
+  %f16_11 = phi float [ 0.000000e+00, %rows16 ], [ %n16_11, %loop16 ]
+  %f16_12 = phi float [ 0.000000e+00, %rows16 ], [ %n16_12, %loop16 ]
+  %f16_13 = phi float [ 0.000000e+00, %rows16 ], [ %n16_13, %loop16 ]
+  %f16_14 = phi float [ 0.000000e+00, %rows16 ], [ %n16_14, %loop16 ]
+  %f16_15 = phi float [ 0.000000e+00, %rows16 ], [ %n16_15, %loop16 ]
+  %sx16_0 = add i64 %sc, 0
+  %sp16_0 = getelementptr float, ptr %shared, i64 %sx16_0
+  store float %f16_0, ptr %sp16_0, align 4
+  %sx16_1 = add i64 %sc, 32
+  %sp16_1 = getelementptr float, ptr %shared, i64 %sx16_1
+  store float %f16_1, ptr %sp16_1, align 4
+  %sx16_2 = add i64 %sc, 64
+  %sp16_2 = getelementptr float, ptr %shared, i64 %sx16_2
+  store float %f16_2, ptr %sp16_2, align 4
+  %sx16_3 = add i64 %sc, 96
+  %sp16_3 = getelementptr float, ptr %shared, i64 %sx16_3
+  store float %f16_3, ptr %sp16_3, align 4
+  %sx16_4 = add i64 %sc, 128
+  %sp16_4 = getelementptr float, ptr %shared, i64 %sx16_4
+  store float %f16_4, ptr %sp16_4, align 4
+  %sx16_5 = add i64 %sc, 160
+  %sp16_5 = getelementptr float, ptr %shared, i64 %sx16_5
+  store float %f16_5, ptr %sp16_5, align 4
+  %sx16_6 = add i64 %sc, 192
+  %sp16_6 = getelementptr float, ptr %shared, i64 %sx16_6
+  store float %f16_6, ptr %sp16_6, align 4
+  %sx16_7 = add i64 %sc, 224
+  %sp16_7 = getelementptr float, ptr %shared, i64 %sx16_7
+  store float %f16_7, ptr %sp16_7, align 4
+  %sx16_8 = add i64 %sc, 256
+  %sp16_8 = getelementptr float, ptr %shared, i64 %sx16_8
+  store float %f16_8, ptr %sp16_8, align 4
+  %sx16_9 = add i64 %sc, 288
+  %sp16_9 = getelementptr float, ptr %shared, i64 %sx16_9
+  store float %f16_9, ptr %sp16_9, align 4
+  %sx16_10 = add i64 %sc, 320
+  %sp16_10 = getelementptr float, ptr %shared, i64 %sx16_10
+  store float %f16_10, ptr %sp16_10, align 4
+  %sx16_11 = add i64 %sc, 352
+  %sp16_11 = getelementptr float, ptr %shared, i64 %sx16_11
+  store float %f16_11, ptr %sp16_11, align 4
+  %sx16_12 = add i64 %sc, 384
+  %sp16_12 = getelementptr float, ptr %shared, i64 %sx16_12
+  store float %f16_12, ptr %sp16_12, align 4
+  %sx16_13 = add i64 %sc, 416
+  %sp16_13 = getelementptr float, ptr %shared, i64 %sx16_13
+  store float %f16_13, ptr %sp16_13, align 4
+  %sx16_14 = add i64 %sc, 448
+  %sp16_14 = getelementptr float, ptr %shared, i64 %sx16_14
+  store float %f16_14, ptr %sp16_14, align 4
+  %sx16_15 = add i64 %sc, 480
+  %sp16_15 = getelementptr float, ptr %shared, i64 %sx16_15
+  store float %f16_15, ptr %sp16_15, align 4
+  br label %reduce
+
+reduce:                                           ; preds = %sums16, %sums8, %sums4, %sums2, %sums1
+  call void @__tslang_gpu_barrier()
+  br label %add0
+
+add0:                                             ; preds = %reduce
+  %x0 = add i64 %tid, 0
+  %mine0 = icmp ult i64 %x0, 512
+  br i1 %mine0, label %sum0, label %done
+
+sum0:                                             ; preds = %add0
+  %lx0_0 = add i64 %x0, 0
+  %lp0_0 = getelementptr float, ptr %shared, i64 %lx0_0
+  %l0_0 = load float, ptr %lp0_0, align 4
+  %lx0_1 = add i64 %x0, 512
+  %lp0_1 = getelementptr float, ptr %shared, i64 %lx0_1
+  %l0_1 = load float, ptr %lp0_1, align 4
+  %v0_1 = fadd float %l0_0, %l0_1
+  %lx0_2 = add i64 %x0, 1024
+  %lp0_2 = getelementptr float, ptr %shared, i64 %lx0_2
+  %l0_2 = load float, ptr %lp0_2, align 4
+  %v0_2 = fadd float %v0_1, %l0_2
+  %lx0_3 = add i64 %x0, 1536
+  %lp0_3 = getelementptr float, ptr %shared, i64 %lx0_3
+  %l0_3 = load float, ptr %lp0_3, align 4
+  %v0_3 = fadd float %v0_2, %l0_3
+  %lx0_4 = add i64 %x0, 2048
+  %lp0_4 = getelementptr float, ptr %shared, i64 %lx0_4
+  %l0_4 = load float, ptr %lp0_4, align 4
+  %v0_4 = fadd float %v0_3, %l0_4
+  %lx0_5 = add i64 %x0, 2560
+  %lp0_5 = getelementptr float, ptr %shared, i64 %lx0_5
+  %l0_5 = load float, ptr %lp0_5, align 4
+  %v0_5 = fadd float %v0_4, %l0_5
+  %lx0_6 = add i64 %x0, 3072
+  %lp0_6 = getelementptr float, ptr %shared, i64 %lx0_6
+  %l0_6 = load float, ptr %lp0_6, align 4
+  %v0_6 = fadd float %v0_5, %l0_6
+  %lx0_7 = add i64 %x0, 3584
+  %lp0_7 = getelementptr float, ptr %shared, i64 %lx0_7
+  %l0_7 = load float, ptr %lp0_7, align 4
+  %v0_7 = fadd float %v0_6, %l0_7
+  %orow0 = lshr i64 %x0, 5
+  %ocol0 = and i64 %x0, 31
+  %erow0 = add i64 %row0, %orow0
+  %ccol0 = add i64 %col0, %ocol0
+  %rok0 = icmp slt i64 %erow0, %M
+  %cok0 = icmp slt i64 %ccol0, %N
+  %ok0 = and i1 %rok0, %cok0
+  br i1 %ok0, label %put0, label %add1
+
+put0:                                             ; preds = %sum0
+  %oc0 = mul i64 %erow0, %N
+  %occ0 = add i64 %oc0, %ccol0
+  %pc0 = getelementptr float, ptr %C, i64 %occ0
+  %old0 = load float, ptr %pc0, align 4
+  %total0 = fadd float %old0, %v0_7
+  store float %total0, ptr %pc0, align 4
+  br label %add1
+
+add1:                                             ; preds = %put0, %sum0
+  %x1 = add i64 %tid, 256
+  %mine1 = icmp ult i64 %x1, 512
+  br i1 %mine1, label %sum1, label %done
+
+sum1:                                             ; preds = %add1
+  %lx1_0 = add i64 %x1, 0
+  %lp1_0 = getelementptr float, ptr %shared, i64 %lx1_0
+  %l1_0 = load float, ptr %lp1_0, align 4
+  %lx1_1 = add i64 %x1, 512
+  %lp1_1 = getelementptr float, ptr %shared, i64 %lx1_1
+  %l1_1 = load float, ptr %lp1_1, align 4
+  %v1_1 = fadd float %l1_0, %l1_1
+  %lx1_2 = add i64 %x1, 1024
+  %lp1_2 = getelementptr float, ptr %shared, i64 %lx1_2
+  %l1_2 = load float, ptr %lp1_2, align 4
+  %v1_2 = fadd float %v1_1, %l1_2
+  %lx1_3 = add i64 %x1, 1536
+  %lp1_3 = getelementptr float, ptr %shared, i64 %lx1_3
+  %l1_3 = load float, ptr %lp1_3, align 4
+  %v1_3 = fadd float %v1_2, %l1_3
+  %lx1_4 = add i64 %x1, 2048
+  %lp1_4 = getelementptr float, ptr %shared, i64 %lx1_4
+  %l1_4 = load float, ptr %lp1_4, align 4
+  %v1_4 = fadd float %v1_3, %l1_4
+  %lx1_5 = add i64 %x1, 2560
+  %lp1_5 = getelementptr float, ptr %shared, i64 %lx1_5
+  %l1_5 = load float, ptr %lp1_5, align 4
+  %v1_5 = fadd float %v1_4, %l1_5
+  %lx1_6 = add i64 %x1, 3072
+  %lp1_6 = getelementptr float, ptr %shared, i64 %lx1_6
+  %l1_6 = load float, ptr %lp1_6, align 4
+  %v1_6 = fadd float %v1_5, %l1_6
+  %lx1_7 = add i64 %x1, 3584
+  %lp1_7 = getelementptr float, ptr %shared, i64 %lx1_7
+  %l1_7 = load float, ptr %lp1_7, align 4
+  %v1_7 = fadd float %v1_6, %l1_7
+  %orow1 = lshr i64 %x1, 5
+  %ocol1 = and i64 %x1, 31
+  %erow1 = add i64 %row0, %orow1
+  %ccol1 = add i64 %col0, %ocol1
+  %rok1 = icmp slt i64 %erow1, %M
+  %cok1 = icmp slt i64 %ccol1, %N
+  %ok1 = and i1 %rok1, %cok1
+  br i1 %ok1, label %put1, label %done
+
+put1:                                             ; preds = %sum1
+  %oc1 = mul i64 %erow1, %N
+  %occ1 = add i64 %oc1, %ccol1
+  %pc1 = getelementptr float, ptr %C, i64 %occ1
+  %old1 = load float, ptr %pc1, align 4
+  %total1 = fadd float %old1, %v1_7
+  store float %total1, ptr %pc1, align 4
+  br label %done
+
+done:                                             ; preds = %put1, %sum1, %add1, %add0
+  ret void
+}
+
+declare ptr @"__tslang_gpu_shared|gpumm_f32_small_nn_acc|4|4096"()
 
 define void @tslang_gpumm_f32_nt(ptr %C, ptr readonly captures(address) %A, ptr readonly captures(address) %B, i32 %m, i32 %n, i32 %k) #5 {
 entry:
@@ -6229,6 +7339,422 @@ put7_7:                                           ; preds = %at7_7
 out:                                              ; preds = %put7_7, %at7_7, %at7_6, %at7_5, %at7_4, %at7_3, %at7_2, %at7_1, %in7, %next7, %next6, %next5, %next4, %next3, %next2, %next1, %store, %entry
   ret void
 }
+
+define void @tslang_gpumm_f32_small_nt(ptr %C, ptr readonly captures(address) %A, ptr readonly captures(address) %B, i32 %m, i32 %n, i32 %k) {
+entry:
+  %tid32 = call i32 @__tslang_gpu_thread_index()
+  %bx32 = call i32 @__tslang_gpu_block_index()
+  %by32 = call i32 @"__tslang_gpu_block_index|1"()
+  %tid = zext i32 %tid32 to i64
+  %bx = zext i32 %bx32 to i64
+  %by = zext i32 %by32 to i64
+  %M = sext i32 %m to i64
+  %N = sext i32 %n to i64
+  %K = sext i32 %k to i64
+  %s = and i64 %tid, 31
+  %c = lshr i64 %tid, 5
+  %col0 = shl i64 %bx, 3
+  %col = add i64 %col0, %c
+  %nlast = sub i64 %N, 1
+  %colc = call i64 @llvm.smin.i64(i64 %col, i64 %nlast)
+  %row0 = shl i64 %by, 3
+  %mlast = sub i64 %M, 1
+  %r0 = add i64 %row0, 0
+  %ra0 = call i64 @llvm.smin.i64(i64 %r0, i64 %mlast)
+  %oa0 = mul i64 %ra0, %K
+  %pa0 = getelementptr float, ptr %A, i64 %oa0
+  %r1 = add i64 %row0, 1
+  %ra1 = call i64 @llvm.smin.i64(i64 %r1, i64 %mlast)
+  %oa1 = mul i64 %ra1, %K
+  %pa1 = getelementptr float, ptr %A, i64 %oa1
+  %r2 = add i64 %row0, 2
+  %ra2 = call i64 @llvm.smin.i64(i64 %r2, i64 %mlast)
+  %oa2 = mul i64 %ra2, %K
+  %pa2 = getelementptr float, ptr %A, i64 %oa2
+  %r3 = add i64 %row0, 3
+  %ra3 = call i64 @llvm.smin.i64(i64 %r3, i64 %mlast)
+  %oa3 = mul i64 %ra3, %K
+  %pa3 = getelementptr float, ptr %A, i64 %oa3
+  %r4 = add i64 %row0, 4
+  %ra4 = call i64 @llvm.smin.i64(i64 %r4, i64 %mlast)
+  %oa4 = mul i64 %ra4, %K
+  %pa4 = getelementptr float, ptr %A, i64 %oa4
+  %r5 = add i64 %row0, 5
+  %ra5 = call i64 @llvm.smin.i64(i64 %r5, i64 %mlast)
+  %oa5 = mul i64 %ra5, %K
+  %pa5 = getelementptr float, ptr %A, i64 %oa5
+  %r6 = add i64 %row0, 6
+  %ra6 = call i64 @llvm.smin.i64(i64 %r6, i64 %mlast)
+  %oa6 = mul i64 %ra6, %K
+  %pa6 = getelementptr float, ptr %A, i64 %oa6
+  %r7 = add i64 %row0, 7
+  %ra7 = call i64 @llvm.smin.i64(i64 %r7, i64 %mlast)
+  %oa7 = mul i64 %ra7, %K
+  %pa7 = getelementptr float, ptr %A, i64 %oa7
+  %ob = mul i64 %colc, %K
+  %pb = getelementptr float, ptr %B, i64 %ob
+  %header = call ptr @"__tslang_gpu_shared|gpumm_f32_small_nt|4|2048"()
+  %shared = load ptr, ptr %header, align 8
+  %sbase = mul i64 %s, 64
+  %sc = add i64 %sbase, %c
+  %left = sub i64 %M, %row0
+  %kin = icmp slt i64 %s, %K
+  %fits1 = icmp sle i64 %left, 1
+  br i1 %fits1, label %rows1, label %over1
+
+over1:                                            ; preds = %entry
+  %fits2 = icmp sle i64 %left, 2
+  br i1 %fits2, label %rows2, label %over2
+
+over2:                                            ; preds = %over1
+  %fits4 = icmp sle i64 %left, 4
+  br i1 %fits4, label %rows4, label %over4
+
+over4:                                            ; preds = %over2
+  br label %rows8
+
+rows1:                                            ; preds = %entry
+  br i1 %kin, label %loop1, label %sums1
+
+loop1:                                            ; preds = %loop1, %rows1
+  %p1 = phi i64 [ %s, %rows1 ], [ %pn1, %loop1 ]
+  %s1_0 = phi float [ 0.000000e+00, %rows1 ], [ %n1_0, %loop1 ]
+  %pbs1 = mul i64 %p1, 1
+  %qb1 = getelementptr float, ptr %pb, i64 %pbs1
+  %b1 = load float, ptr %qb1, align 4
+  %pas1 = mul i64 %p1, 1
+  %qa1_0 = getelementptr float, ptr %pa0, i64 %pas1
+  %a1_0 = load float, ptr %qa1_0, align 4
+  %n1_0 = call float @llvm.fmuladd.f32(float %a1_0, float %b1, float %s1_0)
+  %pn1 = add nuw nsw i64 %p1, 32
+  %more1 = icmp slt i64 %pn1, %K
+  br i1 %more1, label %loop1, label %sums1, !llvm.loop !4
+
+sums1:                                            ; preds = %loop1, %rows1
+  %f1_0 = phi float [ 0.000000e+00, %rows1 ], [ %n1_0, %loop1 ]
+  %sx1_0 = add i64 %sc, 0
+  %sp1_0 = getelementptr float, ptr %shared, i64 %sx1_0
+  store float %f1_0, ptr %sp1_0, align 4
+  br label %reduce
+
+rows2:                                            ; preds = %over1
+  br i1 %kin, label %loop2, label %sums2
+
+loop2:                                            ; preds = %loop2, %rows2
+  %p2 = phi i64 [ %s, %rows2 ], [ %pn2, %loop2 ]
+  %s2_0 = phi float [ 0.000000e+00, %rows2 ], [ %n2_0, %loop2 ]
+  %s2_1 = phi float [ 0.000000e+00, %rows2 ], [ %n2_1, %loop2 ]
+  %pbs2 = mul i64 %p2, 1
+  %qb2 = getelementptr float, ptr %pb, i64 %pbs2
+  %b2 = load float, ptr %qb2, align 4
+  %pas2 = mul i64 %p2, 1
+  %qa2_0 = getelementptr float, ptr %pa0, i64 %pas2
+  %a2_0 = load float, ptr %qa2_0, align 4
+  %n2_0 = call float @llvm.fmuladd.f32(float %a2_0, float %b2, float %s2_0)
+  %qa2_1 = getelementptr float, ptr %pa1, i64 %pas2
+  %a2_1 = load float, ptr %qa2_1, align 4
+  %n2_1 = call float @llvm.fmuladd.f32(float %a2_1, float %b2, float %s2_1)
+  %pn2 = add nuw nsw i64 %p2, 32
+  %more2 = icmp slt i64 %pn2, %K
+  br i1 %more2, label %loop2, label %sums2, !llvm.loop !4
+
+sums2:                                            ; preds = %loop2, %rows2
+  %f2_0 = phi float [ 0.000000e+00, %rows2 ], [ %n2_0, %loop2 ]
+  %f2_1 = phi float [ 0.000000e+00, %rows2 ], [ %n2_1, %loop2 ]
+  %sx2_0 = add i64 %sc, 0
+  %sp2_0 = getelementptr float, ptr %shared, i64 %sx2_0
+  store float %f2_0, ptr %sp2_0, align 4
+  %sx2_1 = add i64 %sc, 8
+  %sp2_1 = getelementptr float, ptr %shared, i64 %sx2_1
+  store float %f2_1, ptr %sp2_1, align 4
+  br label %reduce
+
+rows4:                                            ; preds = %over2
+  br i1 %kin, label %loop4, label %sums4
+
+loop4:                                            ; preds = %loop4, %rows4
+  %p4 = phi i64 [ %s, %rows4 ], [ %pn4, %loop4 ]
+  %s4_0 = phi float [ 0.000000e+00, %rows4 ], [ %n4_0, %loop4 ]
+  %s4_1 = phi float [ 0.000000e+00, %rows4 ], [ %n4_1, %loop4 ]
+  %s4_2 = phi float [ 0.000000e+00, %rows4 ], [ %n4_2, %loop4 ]
+  %s4_3 = phi float [ 0.000000e+00, %rows4 ], [ %n4_3, %loop4 ]
+  %pbs4 = mul i64 %p4, 1
+  %qb4 = getelementptr float, ptr %pb, i64 %pbs4
+  %b4 = load float, ptr %qb4, align 4
+  %pas4 = mul i64 %p4, 1
+  %qa4_0 = getelementptr float, ptr %pa0, i64 %pas4
+  %a4_0 = load float, ptr %qa4_0, align 4
+  %n4_0 = call float @llvm.fmuladd.f32(float %a4_0, float %b4, float %s4_0)
+  %qa4_1 = getelementptr float, ptr %pa1, i64 %pas4
+  %a4_1 = load float, ptr %qa4_1, align 4
+  %n4_1 = call float @llvm.fmuladd.f32(float %a4_1, float %b4, float %s4_1)
+  %qa4_2 = getelementptr float, ptr %pa2, i64 %pas4
+  %a4_2 = load float, ptr %qa4_2, align 4
+  %n4_2 = call float @llvm.fmuladd.f32(float %a4_2, float %b4, float %s4_2)
+  %qa4_3 = getelementptr float, ptr %pa3, i64 %pas4
+  %a4_3 = load float, ptr %qa4_3, align 4
+  %n4_3 = call float @llvm.fmuladd.f32(float %a4_3, float %b4, float %s4_3)
+  %pn4 = add nuw nsw i64 %p4, 32
+  %more4 = icmp slt i64 %pn4, %K
+  br i1 %more4, label %loop4, label %sums4, !llvm.loop !4
+
+sums4:                                            ; preds = %loop4, %rows4
+  %f4_0 = phi float [ 0.000000e+00, %rows4 ], [ %n4_0, %loop4 ]
+  %f4_1 = phi float [ 0.000000e+00, %rows4 ], [ %n4_1, %loop4 ]
+  %f4_2 = phi float [ 0.000000e+00, %rows4 ], [ %n4_2, %loop4 ]
+  %f4_3 = phi float [ 0.000000e+00, %rows4 ], [ %n4_3, %loop4 ]
+  %sx4_0 = add i64 %sc, 0
+  %sp4_0 = getelementptr float, ptr %shared, i64 %sx4_0
+  store float %f4_0, ptr %sp4_0, align 4
+  %sx4_1 = add i64 %sc, 8
+  %sp4_1 = getelementptr float, ptr %shared, i64 %sx4_1
+  store float %f4_1, ptr %sp4_1, align 4
+  %sx4_2 = add i64 %sc, 16
+  %sp4_2 = getelementptr float, ptr %shared, i64 %sx4_2
+  store float %f4_2, ptr %sp4_2, align 4
+  %sx4_3 = add i64 %sc, 24
+  %sp4_3 = getelementptr float, ptr %shared, i64 %sx4_3
+  store float %f4_3, ptr %sp4_3, align 4
+  br label %reduce
+
+rows8:                                            ; preds = %over4
+  br i1 %kin, label %loop8, label %sums8
+
+loop8:                                            ; preds = %loop8, %rows8
+  %p8 = phi i64 [ %s, %rows8 ], [ %pn8, %loop8 ]
+  %s8_0 = phi float [ 0.000000e+00, %rows8 ], [ %n8_0, %loop8 ]
+  %s8_1 = phi float [ 0.000000e+00, %rows8 ], [ %n8_1, %loop8 ]
+  %s8_2 = phi float [ 0.000000e+00, %rows8 ], [ %n8_2, %loop8 ]
+  %s8_3 = phi float [ 0.000000e+00, %rows8 ], [ %n8_3, %loop8 ]
+  %s8_4 = phi float [ 0.000000e+00, %rows8 ], [ %n8_4, %loop8 ]
+  %s8_5 = phi float [ 0.000000e+00, %rows8 ], [ %n8_5, %loop8 ]
+  %s8_6 = phi float [ 0.000000e+00, %rows8 ], [ %n8_6, %loop8 ]
+  %s8_7 = phi float [ 0.000000e+00, %rows8 ], [ %n8_7, %loop8 ]
+  %pbs8 = mul i64 %p8, 1
+  %qb8 = getelementptr float, ptr %pb, i64 %pbs8
+  %b8 = load float, ptr %qb8, align 4
+  %pas8 = mul i64 %p8, 1
+  %qa8_0 = getelementptr float, ptr %pa0, i64 %pas8
+  %a8_0 = load float, ptr %qa8_0, align 4
+  %n8_0 = call float @llvm.fmuladd.f32(float %a8_0, float %b8, float %s8_0)
+  %qa8_1 = getelementptr float, ptr %pa1, i64 %pas8
+  %a8_1 = load float, ptr %qa8_1, align 4
+  %n8_1 = call float @llvm.fmuladd.f32(float %a8_1, float %b8, float %s8_1)
+  %qa8_2 = getelementptr float, ptr %pa2, i64 %pas8
+  %a8_2 = load float, ptr %qa8_2, align 4
+  %n8_2 = call float @llvm.fmuladd.f32(float %a8_2, float %b8, float %s8_2)
+  %qa8_3 = getelementptr float, ptr %pa3, i64 %pas8
+  %a8_3 = load float, ptr %qa8_3, align 4
+  %n8_3 = call float @llvm.fmuladd.f32(float %a8_3, float %b8, float %s8_3)
+  %qa8_4 = getelementptr float, ptr %pa4, i64 %pas8
+  %a8_4 = load float, ptr %qa8_4, align 4
+  %n8_4 = call float @llvm.fmuladd.f32(float %a8_4, float %b8, float %s8_4)
+  %qa8_5 = getelementptr float, ptr %pa5, i64 %pas8
+  %a8_5 = load float, ptr %qa8_5, align 4
+  %n8_5 = call float @llvm.fmuladd.f32(float %a8_5, float %b8, float %s8_5)
+  %qa8_6 = getelementptr float, ptr %pa6, i64 %pas8
+  %a8_6 = load float, ptr %qa8_6, align 4
+  %n8_6 = call float @llvm.fmuladd.f32(float %a8_6, float %b8, float %s8_6)
+  %qa8_7 = getelementptr float, ptr %pa7, i64 %pas8
+  %a8_7 = load float, ptr %qa8_7, align 4
+  %n8_7 = call float @llvm.fmuladd.f32(float %a8_7, float %b8, float %s8_7)
+  %pn8 = add nuw nsw i64 %p8, 32
+  %more8 = icmp slt i64 %pn8, %K
+  br i1 %more8, label %loop8, label %sums8, !llvm.loop !4
+
+sums8:                                            ; preds = %loop8, %rows8
+  %f8_0 = phi float [ 0.000000e+00, %rows8 ], [ %n8_0, %loop8 ]
+  %f8_1 = phi float [ 0.000000e+00, %rows8 ], [ %n8_1, %loop8 ]
+  %f8_2 = phi float [ 0.000000e+00, %rows8 ], [ %n8_2, %loop8 ]
+  %f8_3 = phi float [ 0.000000e+00, %rows8 ], [ %n8_3, %loop8 ]
+  %f8_4 = phi float [ 0.000000e+00, %rows8 ], [ %n8_4, %loop8 ]
+  %f8_5 = phi float [ 0.000000e+00, %rows8 ], [ %n8_5, %loop8 ]
+  %f8_6 = phi float [ 0.000000e+00, %rows8 ], [ %n8_6, %loop8 ]
+  %f8_7 = phi float [ 0.000000e+00, %rows8 ], [ %n8_7, %loop8 ]
+  %sx8_0 = add i64 %sc, 0
+  %sp8_0 = getelementptr float, ptr %shared, i64 %sx8_0
+  store float %f8_0, ptr %sp8_0, align 4
+  %sx8_1 = add i64 %sc, 8
+  %sp8_1 = getelementptr float, ptr %shared, i64 %sx8_1
+  store float %f8_1, ptr %sp8_1, align 4
+  %sx8_2 = add i64 %sc, 16
+  %sp8_2 = getelementptr float, ptr %shared, i64 %sx8_2
+  store float %f8_2, ptr %sp8_2, align 4
+  %sx8_3 = add i64 %sc, 24
+  %sp8_3 = getelementptr float, ptr %shared, i64 %sx8_3
+  store float %f8_3, ptr %sp8_3, align 4
+  %sx8_4 = add i64 %sc, 32
+  %sp8_4 = getelementptr float, ptr %shared, i64 %sx8_4
+  store float %f8_4, ptr %sp8_4, align 4
+  %sx8_5 = add i64 %sc, 40
+  %sp8_5 = getelementptr float, ptr %shared, i64 %sx8_5
+  store float %f8_5, ptr %sp8_5, align 4
+  %sx8_6 = add i64 %sc, 48
+  %sp8_6 = getelementptr float, ptr %shared, i64 %sx8_6
+  store float %f8_6, ptr %sp8_6, align 4
+  %sx8_7 = add i64 %sc, 56
+  %sp8_7 = getelementptr float, ptr %shared, i64 %sx8_7
+  store float %f8_7, ptr %sp8_7, align 4
+  br label %reduce
+
+reduce:                                           ; preds = %sums8, %sums4, %sums2, %sums1
+  call void @__tslang_gpu_barrier()
+  br label %add0
+
+add0:                                             ; preds = %reduce
+  %x0 = add i64 %tid, 0
+  %mine0 = icmp ult i64 %x0, 64
+  br i1 %mine0, label %sum0, label %done
+
+sum0:                                             ; preds = %add0
+  %lx0_0 = add i64 %x0, 0
+  %lp0_0 = getelementptr float, ptr %shared, i64 %lx0_0
+  %l0_0 = load float, ptr %lp0_0, align 4
+  %lx0_1 = add i64 %x0, 64
+  %lp0_1 = getelementptr float, ptr %shared, i64 %lx0_1
+  %l0_1 = load float, ptr %lp0_1, align 4
+  %v0_1 = fadd float %l0_0, %l0_1
+  %lx0_2 = add i64 %x0, 128
+  %lp0_2 = getelementptr float, ptr %shared, i64 %lx0_2
+  %l0_2 = load float, ptr %lp0_2, align 4
+  %v0_2 = fadd float %v0_1, %l0_2
+  %lx0_3 = add i64 %x0, 192
+  %lp0_3 = getelementptr float, ptr %shared, i64 %lx0_3
+  %l0_3 = load float, ptr %lp0_3, align 4
+  %v0_3 = fadd float %v0_2, %l0_3
+  %lx0_4 = add i64 %x0, 256
+  %lp0_4 = getelementptr float, ptr %shared, i64 %lx0_4
+  %l0_4 = load float, ptr %lp0_4, align 4
+  %v0_4 = fadd float %v0_3, %l0_4
+  %lx0_5 = add i64 %x0, 320
+  %lp0_5 = getelementptr float, ptr %shared, i64 %lx0_5
+  %l0_5 = load float, ptr %lp0_5, align 4
+  %v0_5 = fadd float %v0_4, %l0_5
+  %lx0_6 = add i64 %x0, 384
+  %lp0_6 = getelementptr float, ptr %shared, i64 %lx0_6
+  %l0_6 = load float, ptr %lp0_6, align 4
+  %v0_6 = fadd float %v0_5, %l0_6
+  %lx0_7 = add i64 %x0, 448
+  %lp0_7 = getelementptr float, ptr %shared, i64 %lx0_7
+  %l0_7 = load float, ptr %lp0_7, align 4
+  %v0_7 = fadd float %v0_6, %l0_7
+  %lx0_8 = add i64 %x0, 512
+  %lp0_8 = getelementptr float, ptr %shared, i64 %lx0_8
+  %l0_8 = load float, ptr %lp0_8, align 4
+  %v0_8 = fadd float %v0_7, %l0_8
+  %lx0_9 = add i64 %x0, 576
+  %lp0_9 = getelementptr float, ptr %shared, i64 %lx0_9
+  %l0_9 = load float, ptr %lp0_9, align 4
+  %v0_9 = fadd float %v0_8, %l0_9
+  %lx0_10 = add i64 %x0, 640
+  %lp0_10 = getelementptr float, ptr %shared, i64 %lx0_10
+  %l0_10 = load float, ptr %lp0_10, align 4
+  %v0_10 = fadd float %v0_9, %l0_10
+  %lx0_11 = add i64 %x0, 704
+  %lp0_11 = getelementptr float, ptr %shared, i64 %lx0_11
+  %l0_11 = load float, ptr %lp0_11, align 4
+  %v0_11 = fadd float %v0_10, %l0_11
+  %lx0_12 = add i64 %x0, 768
+  %lp0_12 = getelementptr float, ptr %shared, i64 %lx0_12
+  %l0_12 = load float, ptr %lp0_12, align 4
+  %v0_12 = fadd float %v0_11, %l0_12
+  %lx0_13 = add i64 %x0, 832
+  %lp0_13 = getelementptr float, ptr %shared, i64 %lx0_13
+  %l0_13 = load float, ptr %lp0_13, align 4
+  %v0_13 = fadd float %v0_12, %l0_13
+  %lx0_14 = add i64 %x0, 896
+  %lp0_14 = getelementptr float, ptr %shared, i64 %lx0_14
+  %l0_14 = load float, ptr %lp0_14, align 4
+  %v0_14 = fadd float %v0_13, %l0_14
+  %lx0_15 = add i64 %x0, 960
+  %lp0_15 = getelementptr float, ptr %shared, i64 %lx0_15
+  %l0_15 = load float, ptr %lp0_15, align 4
+  %v0_15 = fadd float %v0_14, %l0_15
+  %lx0_16 = add i64 %x0, 1024
+  %lp0_16 = getelementptr float, ptr %shared, i64 %lx0_16
+  %l0_16 = load float, ptr %lp0_16, align 4
+  %v0_16 = fadd float %v0_15, %l0_16
+  %lx0_17 = add i64 %x0, 1088
+  %lp0_17 = getelementptr float, ptr %shared, i64 %lx0_17
+  %l0_17 = load float, ptr %lp0_17, align 4
+  %v0_17 = fadd float %v0_16, %l0_17
+  %lx0_18 = add i64 %x0, 1152
+  %lp0_18 = getelementptr float, ptr %shared, i64 %lx0_18
+  %l0_18 = load float, ptr %lp0_18, align 4
+  %v0_18 = fadd float %v0_17, %l0_18
+  %lx0_19 = add i64 %x0, 1216
+  %lp0_19 = getelementptr float, ptr %shared, i64 %lx0_19
+  %l0_19 = load float, ptr %lp0_19, align 4
+  %v0_19 = fadd float %v0_18, %l0_19
+  %lx0_20 = add i64 %x0, 1280
+  %lp0_20 = getelementptr float, ptr %shared, i64 %lx0_20
+  %l0_20 = load float, ptr %lp0_20, align 4
+  %v0_20 = fadd float %v0_19, %l0_20
+  %lx0_21 = add i64 %x0, 1344
+  %lp0_21 = getelementptr float, ptr %shared, i64 %lx0_21
+  %l0_21 = load float, ptr %lp0_21, align 4
+  %v0_21 = fadd float %v0_20, %l0_21
+  %lx0_22 = add i64 %x0, 1408
+  %lp0_22 = getelementptr float, ptr %shared, i64 %lx0_22
+  %l0_22 = load float, ptr %lp0_22, align 4
+  %v0_22 = fadd float %v0_21, %l0_22
+  %lx0_23 = add i64 %x0, 1472
+  %lp0_23 = getelementptr float, ptr %shared, i64 %lx0_23
+  %l0_23 = load float, ptr %lp0_23, align 4
+  %v0_23 = fadd float %v0_22, %l0_23
+  %lx0_24 = add i64 %x0, 1536
+  %lp0_24 = getelementptr float, ptr %shared, i64 %lx0_24
+  %l0_24 = load float, ptr %lp0_24, align 4
+  %v0_24 = fadd float %v0_23, %l0_24
+  %lx0_25 = add i64 %x0, 1600
+  %lp0_25 = getelementptr float, ptr %shared, i64 %lx0_25
+  %l0_25 = load float, ptr %lp0_25, align 4
+  %v0_25 = fadd float %v0_24, %l0_25
+  %lx0_26 = add i64 %x0, 1664
+  %lp0_26 = getelementptr float, ptr %shared, i64 %lx0_26
+  %l0_26 = load float, ptr %lp0_26, align 4
+  %v0_26 = fadd float %v0_25, %l0_26
+  %lx0_27 = add i64 %x0, 1728
+  %lp0_27 = getelementptr float, ptr %shared, i64 %lx0_27
+  %l0_27 = load float, ptr %lp0_27, align 4
+  %v0_27 = fadd float %v0_26, %l0_27
+  %lx0_28 = add i64 %x0, 1792
+  %lp0_28 = getelementptr float, ptr %shared, i64 %lx0_28
+  %l0_28 = load float, ptr %lp0_28, align 4
+  %v0_28 = fadd float %v0_27, %l0_28
+  %lx0_29 = add i64 %x0, 1856
+  %lp0_29 = getelementptr float, ptr %shared, i64 %lx0_29
+  %l0_29 = load float, ptr %lp0_29, align 4
+  %v0_29 = fadd float %v0_28, %l0_29
+  %lx0_30 = add i64 %x0, 1920
+  %lp0_30 = getelementptr float, ptr %shared, i64 %lx0_30
+  %l0_30 = load float, ptr %lp0_30, align 4
+  %v0_30 = fadd float %v0_29, %l0_30
+  %lx0_31 = add i64 %x0, 1984
+  %lp0_31 = getelementptr float, ptr %shared, i64 %lx0_31
+  %l0_31 = load float, ptr %lp0_31, align 4
+  %v0_31 = fadd float %v0_30, %l0_31
+  %orow0 = lshr i64 %x0, 3
+  %ocol0 = and i64 %x0, 7
+  %erow0 = add i64 %row0, %orow0
+  %ccol0 = add i64 %col0, %ocol0
+  %rok0 = icmp slt i64 %erow0, %M
+  %cok0 = icmp slt i64 %ccol0, %N
+  %ok0 = and i1 %rok0, %cok0
+  br i1 %ok0, label %put0, label %done
+
+put0:                                             ; preds = %sum0
+  %oc0 = mul i64 %erow0, %N
+  %occ0 = add i64 %oc0, %ccol0
+  %pc0 = getelementptr float, ptr %C, i64 %occ0
+  store float %v0_31, ptr %pc0, align 4
+  br label %done
+
+done:                                             ; preds = %put0, %sum0, %add0
+  ret void
+}
+
+declare ptr @"__tslang_gpu_shared|gpumm_f32_small_nt|4|2048"()
 
 define void @tslang_gpumm_f32_nt_acc(ptr %C, ptr readonly captures(address) %A, ptr readonly captures(address) %B, i32 %m, i32 %n, i32 %k) #5 {
 entry:
@@ -8626,6 +10152,424 @@ out:                                              ; preds = %put7_7, %at7_7, %at
   ret void
 }
 
+define void @tslang_gpumm_f32_small_nt_acc(ptr %C, ptr readonly captures(address) %A, ptr readonly captures(address) %B, i32 %m, i32 %n, i32 %k) {
+entry:
+  %tid32 = call i32 @__tslang_gpu_thread_index()
+  %bx32 = call i32 @__tslang_gpu_block_index()
+  %by32 = call i32 @"__tslang_gpu_block_index|1"()
+  %tid = zext i32 %tid32 to i64
+  %bx = zext i32 %bx32 to i64
+  %by = zext i32 %by32 to i64
+  %M = sext i32 %m to i64
+  %N = sext i32 %n to i64
+  %K = sext i32 %k to i64
+  %s = and i64 %tid, 31
+  %c = lshr i64 %tid, 5
+  %col0 = shl i64 %bx, 3
+  %col = add i64 %col0, %c
+  %nlast = sub i64 %N, 1
+  %colc = call i64 @llvm.smin.i64(i64 %col, i64 %nlast)
+  %row0 = shl i64 %by, 3
+  %mlast = sub i64 %M, 1
+  %r0 = add i64 %row0, 0
+  %ra0 = call i64 @llvm.smin.i64(i64 %r0, i64 %mlast)
+  %oa0 = mul i64 %ra0, %K
+  %pa0 = getelementptr float, ptr %A, i64 %oa0
+  %r1 = add i64 %row0, 1
+  %ra1 = call i64 @llvm.smin.i64(i64 %r1, i64 %mlast)
+  %oa1 = mul i64 %ra1, %K
+  %pa1 = getelementptr float, ptr %A, i64 %oa1
+  %r2 = add i64 %row0, 2
+  %ra2 = call i64 @llvm.smin.i64(i64 %r2, i64 %mlast)
+  %oa2 = mul i64 %ra2, %K
+  %pa2 = getelementptr float, ptr %A, i64 %oa2
+  %r3 = add i64 %row0, 3
+  %ra3 = call i64 @llvm.smin.i64(i64 %r3, i64 %mlast)
+  %oa3 = mul i64 %ra3, %K
+  %pa3 = getelementptr float, ptr %A, i64 %oa3
+  %r4 = add i64 %row0, 4
+  %ra4 = call i64 @llvm.smin.i64(i64 %r4, i64 %mlast)
+  %oa4 = mul i64 %ra4, %K
+  %pa4 = getelementptr float, ptr %A, i64 %oa4
+  %r5 = add i64 %row0, 5
+  %ra5 = call i64 @llvm.smin.i64(i64 %r5, i64 %mlast)
+  %oa5 = mul i64 %ra5, %K
+  %pa5 = getelementptr float, ptr %A, i64 %oa5
+  %r6 = add i64 %row0, 6
+  %ra6 = call i64 @llvm.smin.i64(i64 %r6, i64 %mlast)
+  %oa6 = mul i64 %ra6, %K
+  %pa6 = getelementptr float, ptr %A, i64 %oa6
+  %r7 = add i64 %row0, 7
+  %ra7 = call i64 @llvm.smin.i64(i64 %r7, i64 %mlast)
+  %oa7 = mul i64 %ra7, %K
+  %pa7 = getelementptr float, ptr %A, i64 %oa7
+  %ob = mul i64 %colc, %K
+  %pb = getelementptr float, ptr %B, i64 %ob
+  %header = call ptr @"__tslang_gpu_shared|gpumm_f32_small_nt_acc|4|2048"()
+  %shared = load ptr, ptr %header, align 8
+  %sbase = mul i64 %s, 64
+  %sc = add i64 %sbase, %c
+  %left = sub i64 %M, %row0
+  %kin = icmp slt i64 %s, %K
+  %fits1 = icmp sle i64 %left, 1
+  br i1 %fits1, label %rows1, label %over1
+
+over1:                                            ; preds = %entry
+  %fits2 = icmp sle i64 %left, 2
+  br i1 %fits2, label %rows2, label %over2
+
+over2:                                            ; preds = %over1
+  %fits4 = icmp sle i64 %left, 4
+  br i1 %fits4, label %rows4, label %over4
+
+over4:                                            ; preds = %over2
+  br label %rows8
+
+rows1:                                            ; preds = %entry
+  br i1 %kin, label %loop1, label %sums1
+
+loop1:                                            ; preds = %loop1, %rows1
+  %p1 = phi i64 [ %s, %rows1 ], [ %pn1, %loop1 ]
+  %s1_0 = phi float [ 0.000000e+00, %rows1 ], [ %n1_0, %loop1 ]
+  %pbs1 = mul i64 %p1, 1
+  %qb1 = getelementptr float, ptr %pb, i64 %pbs1
+  %b1 = load float, ptr %qb1, align 4
+  %pas1 = mul i64 %p1, 1
+  %qa1_0 = getelementptr float, ptr %pa0, i64 %pas1
+  %a1_0 = load float, ptr %qa1_0, align 4
+  %n1_0 = call float @llvm.fmuladd.f32(float %a1_0, float %b1, float %s1_0)
+  %pn1 = add nuw nsw i64 %p1, 32
+  %more1 = icmp slt i64 %pn1, %K
+  br i1 %more1, label %loop1, label %sums1, !llvm.loop !5
+
+sums1:                                            ; preds = %loop1, %rows1
+  %f1_0 = phi float [ 0.000000e+00, %rows1 ], [ %n1_0, %loop1 ]
+  %sx1_0 = add i64 %sc, 0
+  %sp1_0 = getelementptr float, ptr %shared, i64 %sx1_0
+  store float %f1_0, ptr %sp1_0, align 4
+  br label %reduce
+
+rows2:                                            ; preds = %over1
+  br i1 %kin, label %loop2, label %sums2
+
+loop2:                                            ; preds = %loop2, %rows2
+  %p2 = phi i64 [ %s, %rows2 ], [ %pn2, %loop2 ]
+  %s2_0 = phi float [ 0.000000e+00, %rows2 ], [ %n2_0, %loop2 ]
+  %s2_1 = phi float [ 0.000000e+00, %rows2 ], [ %n2_1, %loop2 ]
+  %pbs2 = mul i64 %p2, 1
+  %qb2 = getelementptr float, ptr %pb, i64 %pbs2
+  %b2 = load float, ptr %qb2, align 4
+  %pas2 = mul i64 %p2, 1
+  %qa2_0 = getelementptr float, ptr %pa0, i64 %pas2
+  %a2_0 = load float, ptr %qa2_0, align 4
+  %n2_0 = call float @llvm.fmuladd.f32(float %a2_0, float %b2, float %s2_0)
+  %qa2_1 = getelementptr float, ptr %pa1, i64 %pas2
+  %a2_1 = load float, ptr %qa2_1, align 4
+  %n2_1 = call float @llvm.fmuladd.f32(float %a2_1, float %b2, float %s2_1)
+  %pn2 = add nuw nsw i64 %p2, 32
+  %more2 = icmp slt i64 %pn2, %K
+  br i1 %more2, label %loop2, label %sums2, !llvm.loop !5
+
+sums2:                                            ; preds = %loop2, %rows2
+  %f2_0 = phi float [ 0.000000e+00, %rows2 ], [ %n2_0, %loop2 ]
+  %f2_1 = phi float [ 0.000000e+00, %rows2 ], [ %n2_1, %loop2 ]
+  %sx2_0 = add i64 %sc, 0
+  %sp2_0 = getelementptr float, ptr %shared, i64 %sx2_0
+  store float %f2_0, ptr %sp2_0, align 4
+  %sx2_1 = add i64 %sc, 8
+  %sp2_1 = getelementptr float, ptr %shared, i64 %sx2_1
+  store float %f2_1, ptr %sp2_1, align 4
+  br label %reduce
+
+rows4:                                            ; preds = %over2
+  br i1 %kin, label %loop4, label %sums4
+
+loop4:                                            ; preds = %loop4, %rows4
+  %p4 = phi i64 [ %s, %rows4 ], [ %pn4, %loop4 ]
+  %s4_0 = phi float [ 0.000000e+00, %rows4 ], [ %n4_0, %loop4 ]
+  %s4_1 = phi float [ 0.000000e+00, %rows4 ], [ %n4_1, %loop4 ]
+  %s4_2 = phi float [ 0.000000e+00, %rows4 ], [ %n4_2, %loop4 ]
+  %s4_3 = phi float [ 0.000000e+00, %rows4 ], [ %n4_3, %loop4 ]
+  %pbs4 = mul i64 %p4, 1
+  %qb4 = getelementptr float, ptr %pb, i64 %pbs4
+  %b4 = load float, ptr %qb4, align 4
+  %pas4 = mul i64 %p4, 1
+  %qa4_0 = getelementptr float, ptr %pa0, i64 %pas4
+  %a4_0 = load float, ptr %qa4_0, align 4
+  %n4_0 = call float @llvm.fmuladd.f32(float %a4_0, float %b4, float %s4_0)
+  %qa4_1 = getelementptr float, ptr %pa1, i64 %pas4
+  %a4_1 = load float, ptr %qa4_1, align 4
+  %n4_1 = call float @llvm.fmuladd.f32(float %a4_1, float %b4, float %s4_1)
+  %qa4_2 = getelementptr float, ptr %pa2, i64 %pas4
+  %a4_2 = load float, ptr %qa4_2, align 4
+  %n4_2 = call float @llvm.fmuladd.f32(float %a4_2, float %b4, float %s4_2)
+  %qa4_3 = getelementptr float, ptr %pa3, i64 %pas4
+  %a4_3 = load float, ptr %qa4_3, align 4
+  %n4_3 = call float @llvm.fmuladd.f32(float %a4_3, float %b4, float %s4_3)
+  %pn4 = add nuw nsw i64 %p4, 32
+  %more4 = icmp slt i64 %pn4, %K
+  br i1 %more4, label %loop4, label %sums4, !llvm.loop !5
+
+sums4:                                            ; preds = %loop4, %rows4
+  %f4_0 = phi float [ 0.000000e+00, %rows4 ], [ %n4_0, %loop4 ]
+  %f4_1 = phi float [ 0.000000e+00, %rows4 ], [ %n4_1, %loop4 ]
+  %f4_2 = phi float [ 0.000000e+00, %rows4 ], [ %n4_2, %loop4 ]
+  %f4_3 = phi float [ 0.000000e+00, %rows4 ], [ %n4_3, %loop4 ]
+  %sx4_0 = add i64 %sc, 0
+  %sp4_0 = getelementptr float, ptr %shared, i64 %sx4_0
+  store float %f4_0, ptr %sp4_0, align 4
+  %sx4_1 = add i64 %sc, 8
+  %sp4_1 = getelementptr float, ptr %shared, i64 %sx4_1
+  store float %f4_1, ptr %sp4_1, align 4
+  %sx4_2 = add i64 %sc, 16
+  %sp4_2 = getelementptr float, ptr %shared, i64 %sx4_2
+  store float %f4_2, ptr %sp4_2, align 4
+  %sx4_3 = add i64 %sc, 24
+  %sp4_3 = getelementptr float, ptr %shared, i64 %sx4_3
+  store float %f4_3, ptr %sp4_3, align 4
+  br label %reduce
+
+rows8:                                            ; preds = %over4
+  br i1 %kin, label %loop8, label %sums8
+
+loop8:                                            ; preds = %loop8, %rows8
+  %p8 = phi i64 [ %s, %rows8 ], [ %pn8, %loop8 ]
+  %s8_0 = phi float [ 0.000000e+00, %rows8 ], [ %n8_0, %loop8 ]
+  %s8_1 = phi float [ 0.000000e+00, %rows8 ], [ %n8_1, %loop8 ]
+  %s8_2 = phi float [ 0.000000e+00, %rows8 ], [ %n8_2, %loop8 ]
+  %s8_3 = phi float [ 0.000000e+00, %rows8 ], [ %n8_3, %loop8 ]
+  %s8_4 = phi float [ 0.000000e+00, %rows8 ], [ %n8_4, %loop8 ]
+  %s8_5 = phi float [ 0.000000e+00, %rows8 ], [ %n8_5, %loop8 ]
+  %s8_6 = phi float [ 0.000000e+00, %rows8 ], [ %n8_6, %loop8 ]
+  %s8_7 = phi float [ 0.000000e+00, %rows8 ], [ %n8_7, %loop8 ]
+  %pbs8 = mul i64 %p8, 1
+  %qb8 = getelementptr float, ptr %pb, i64 %pbs8
+  %b8 = load float, ptr %qb8, align 4
+  %pas8 = mul i64 %p8, 1
+  %qa8_0 = getelementptr float, ptr %pa0, i64 %pas8
+  %a8_0 = load float, ptr %qa8_0, align 4
+  %n8_0 = call float @llvm.fmuladd.f32(float %a8_0, float %b8, float %s8_0)
+  %qa8_1 = getelementptr float, ptr %pa1, i64 %pas8
+  %a8_1 = load float, ptr %qa8_1, align 4
+  %n8_1 = call float @llvm.fmuladd.f32(float %a8_1, float %b8, float %s8_1)
+  %qa8_2 = getelementptr float, ptr %pa2, i64 %pas8
+  %a8_2 = load float, ptr %qa8_2, align 4
+  %n8_2 = call float @llvm.fmuladd.f32(float %a8_2, float %b8, float %s8_2)
+  %qa8_3 = getelementptr float, ptr %pa3, i64 %pas8
+  %a8_3 = load float, ptr %qa8_3, align 4
+  %n8_3 = call float @llvm.fmuladd.f32(float %a8_3, float %b8, float %s8_3)
+  %qa8_4 = getelementptr float, ptr %pa4, i64 %pas8
+  %a8_4 = load float, ptr %qa8_4, align 4
+  %n8_4 = call float @llvm.fmuladd.f32(float %a8_4, float %b8, float %s8_4)
+  %qa8_5 = getelementptr float, ptr %pa5, i64 %pas8
+  %a8_5 = load float, ptr %qa8_5, align 4
+  %n8_5 = call float @llvm.fmuladd.f32(float %a8_5, float %b8, float %s8_5)
+  %qa8_6 = getelementptr float, ptr %pa6, i64 %pas8
+  %a8_6 = load float, ptr %qa8_6, align 4
+  %n8_6 = call float @llvm.fmuladd.f32(float %a8_6, float %b8, float %s8_6)
+  %qa8_7 = getelementptr float, ptr %pa7, i64 %pas8
+  %a8_7 = load float, ptr %qa8_7, align 4
+  %n8_7 = call float @llvm.fmuladd.f32(float %a8_7, float %b8, float %s8_7)
+  %pn8 = add nuw nsw i64 %p8, 32
+  %more8 = icmp slt i64 %pn8, %K
+  br i1 %more8, label %loop8, label %sums8, !llvm.loop !5
+
+sums8:                                            ; preds = %loop8, %rows8
+  %f8_0 = phi float [ 0.000000e+00, %rows8 ], [ %n8_0, %loop8 ]
+  %f8_1 = phi float [ 0.000000e+00, %rows8 ], [ %n8_1, %loop8 ]
+  %f8_2 = phi float [ 0.000000e+00, %rows8 ], [ %n8_2, %loop8 ]
+  %f8_3 = phi float [ 0.000000e+00, %rows8 ], [ %n8_3, %loop8 ]
+  %f8_4 = phi float [ 0.000000e+00, %rows8 ], [ %n8_4, %loop8 ]
+  %f8_5 = phi float [ 0.000000e+00, %rows8 ], [ %n8_5, %loop8 ]
+  %f8_6 = phi float [ 0.000000e+00, %rows8 ], [ %n8_6, %loop8 ]
+  %f8_7 = phi float [ 0.000000e+00, %rows8 ], [ %n8_7, %loop8 ]
+  %sx8_0 = add i64 %sc, 0
+  %sp8_0 = getelementptr float, ptr %shared, i64 %sx8_0
+  store float %f8_0, ptr %sp8_0, align 4
+  %sx8_1 = add i64 %sc, 8
+  %sp8_1 = getelementptr float, ptr %shared, i64 %sx8_1
+  store float %f8_1, ptr %sp8_1, align 4
+  %sx8_2 = add i64 %sc, 16
+  %sp8_2 = getelementptr float, ptr %shared, i64 %sx8_2
+  store float %f8_2, ptr %sp8_2, align 4
+  %sx8_3 = add i64 %sc, 24
+  %sp8_3 = getelementptr float, ptr %shared, i64 %sx8_3
+  store float %f8_3, ptr %sp8_3, align 4
+  %sx8_4 = add i64 %sc, 32
+  %sp8_4 = getelementptr float, ptr %shared, i64 %sx8_4
+  store float %f8_4, ptr %sp8_4, align 4
+  %sx8_5 = add i64 %sc, 40
+  %sp8_5 = getelementptr float, ptr %shared, i64 %sx8_5
+  store float %f8_5, ptr %sp8_5, align 4
+  %sx8_6 = add i64 %sc, 48
+  %sp8_6 = getelementptr float, ptr %shared, i64 %sx8_6
+  store float %f8_6, ptr %sp8_6, align 4
+  %sx8_7 = add i64 %sc, 56
+  %sp8_7 = getelementptr float, ptr %shared, i64 %sx8_7
+  store float %f8_7, ptr %sp8_7, align 4
+  br label %reduce
+
+reduce:                                           ; preds = %sums8, %sums4, %sums2, %sums1
+  call void @__tslang_gpu_barrier()
+  br label %add0
+
+add0:                                             ; preds = %reduce
+  %x0 = add i64 %tid, 0
+  %mine0 = icmp ult i64 %x0, 64
+  br i1 %mine0, label %sum0, label %done
+
+sum0:                                             ; preds = %add0
+  %lx0_0 = add i64 %x0, 0
+  %lp0_0 = getelementptr float, ptr %shared, i64 %lx0_0
+  %l0_0 = load float, ptr %lp0_0, align 4
+  %lx0_1 = add i64 %x0, 64
+  %lp0_1 = getelementptr float, ptr %shared, i64 %lx0_1
+  %l0_1 = load float, ptr %lp0_1, align 4
+  %v0_1 = fadd float %l0_0, %l0_1
+  %lx0_2 = add i64 %x0, 128
+  %lp0_2 = getelementptr float, ptr %shared, i64 %lx0_2
+  %l0_2 = load float, ptr %lp0_2, align 4
+  %v0_2 = fadd float %v0_1, %l0_2
+  %lx0_3 = add i64 %x0, 192
+  %lp0_3 = getelementptr float, ptr %shared, i64 %lx0_3
+  %l0_3 = load float, ptr %lp0_3, align 4
+  %v0_3 = fadd float %v0_2, %l0_3
+  %lx0_4 = add i64 %x0, 256
+  %lp0_4 = getelementptr float, ptr %shared, i64 %lx0_4
+  %l0_4 = load float, ptr %lp0_4, align 4
+  %v0_4 = fadd float %v0_3, %l0_4
+  %lx0_5 = add i64 %x0, 320
+  %lp0_5 = getelementptr float, ptr %shared, i64 %lx0_5
+  %l0_5 = load float, ptr %lp0_5, align 4
+  %v0_5 = fadd float %v0_4, %l0_5
+  %lx0_6 = add i64 %x0, 384
+  %lp0_6 = getelementptr float, ptr %shared, i64 %lx0_6
+  %l0_6 = load float, ptr %lp0_6, align 4
+  %v0_6 = fadd float %v0_5, %l0_6
+  %lx0_7 = add i64 %x0, 448
+  %lp0_7 = getelementptr float, ptr %shared, i64 %lx0_7
+  %l0_7 = load float, ptr %lp0_7, align 4
+  %v0_7 = fadd float %v0_6, %l0_7
+  %lx0_8 = add i64 %x0, 512
+  %lp0_8 = getelementptr float, ptr %shared, i64 %lx0_8
+  %l0_8 = load float, ptr %lp0_8, align 4
+  %v0_8 = fadd float %v0_7, %l0_8
+  %lx0_9 = add i64 %x0, 576
+  %lp0_9 = getelementptr float, ptr %shared, i64 %lx0_9
+  %l0_9 = load float, ptr %lp0_9, align 4
+  %v0_9 = fadd float %v0_8, %l0_9
+  %lx0_10 = add i64 %x0, 640
+  %lp0_10 = getelementptr float, ptr %shared, i64 %lx0_10
+  %l0_10 = load float, ptr %lp0_10, align 4
+  %v0_10 = fadd float %v0_9, %l0_10
+  %lx0_11 = add i64 %x0, 704
+  %lp0_11 = getelementptr float, ptr %shared, i64 %lx0_11
+  %l0_11 = load float, ptr %lp0_11, align 4
+  %v0_11 = fadd float %v0_10, %l0_11
+  %lx0_12 = add i64 %x0, 768
+  %lp0_12 = getelementptr float, ptr %shared, i64 %lx0_12
+  %l0_12 = load float, ptr %lp0_12, align 4
+  %v0_12 = fadd float %v0_11, %l0_12
+  %lx0_13 = add i64 %x0, 832
+  %lp0_13 = getelementptr float, ptr %shared, i64 %lx0_13
+  %l0_13 = load float, ptr %lp0_13, align 4
+  %v0_13 = fadd float %v0_12, %l0_13
+  %lx0_14 = add i64 %x0, 896
+  %lp0_14 = getelementptr float, ptr %shared, i64 %lx0_14
+  %l0_14 = load float, ptr %lp0_14, align 4
+  %v0_14 = fadd float %v0_13, %l0_14
+  %lx0_15 = add i64 %x0, 960
+  %lp0_15 = getelementptr float, ptr %shared, i64 %lx0_15
+  %l0_15 = load float, ptr %lp0_15, align 4
+  %v0_15 = fadd float %v0_14, %l0_15
+  %lx0_16 = add i64 %x0, 1024
+  %lp0_16 = getelementptr float, ptr %shared, i64 %lx0_16
+  %l0_16 = load float, ptr %lp0_16, align 4
+  %v0_16 = fadd float %v0_15, %l0_16
+  %lx0_17 = add i64 %x0, 1088
+  %lp0_17 = getelementptr float, ptr %shared, i64 %lx0_17
+  %l0_17 = load float, ptr %lp0_17, align 4
+  %v0_17 = fadd float %v0_16, %l0_17
+  %lx0_18 = add i64 %x0, 1152
+  %lp0_18 = getelementptr float, ptr %shared, i64 %lx0_18
+  %l0_18 = load float, ptr %lp0_18, align 4
+  %v0_18 = fadd float %v0_17, %l0_18
+  %lx0_19 = add i64 %x0, 1216
+  %lp0_19 = getelementptr float, ptr %shared, i64 %lx0_19
+  %l0_19 = load float, ptr %lp0_19, align 4
+  %v0_19 = fadd float %v0_18, %l0_19
+  %lx0_20 = add i64 %x0, 1280
+  %lp0_20 = getelementptr float, ptr %shared, i64 %lx0_20
+  %l0_20 = load float, ptr %lp0_20, align 4
+  %v0_20 = fadd float %v0_19, %l0_20
+  %lx0_21 = add i64 %x0, 1344
+  %lp0_21 = getelementptr float, ptr %shared, i64 %lx0_21
+  %l0_21 = load float, ptr %lp0_21, align 4
+  %v0_21 = fadd float %v0_20, %l0_21
+  %lx0_22 = add i64 %x0, 1408
+  %lp0_22 = getelementptr float, ptr %shared, i64 %lx0_22
+  %l0_22 = load float, ptr %lp0_22, align 4
+  %v0_22 = fadd float %v0_21, %l0_22
+  %lx0_23 = add i64 %x0, 1472
+  %lp0_23 = getelementptr float, ptr %shared, i64 %lx0_23
+  %l0_23 = load float, ptr %lp0_23, align 4
+  %v0_23 = fadd float %v0_22, %l0_23
+  %lx0_24 = add i64 %x0, 1536
+  %lp0_24 = getelementptr float, ptr %shared, i64 %lx0_24
+  %l0_24 = load float, ptr %lp0_24, align 4
+  %v0_24 = fadd float %v0_23, %l0_24
+  %lx0_25 = add i64 %x0, 1600
+  %lp0_25 = getelementptr float, ptr %shared, i64 %lx0_25
+  %l0_25 = load float, ptr %lp0_25, align 4
+  %v0_25 = fadd float %v0_24, %l0_25
+  %lx0_26 = add i64 %x0, 1664
+  %lp0_26 = getelementptr float, ptr %shared, i64 %lx0_26
+  %l0_26 = load float, ptr %lp0_26, align 4
+  %v0_26 = fadd float %v0_25, %l0_26
+  %lx0_27 = add i64 %x0, 1728
+  %lp0_27 = getelementptr float, ptr %shared, i64 %lx0_27
+  %l0_27 = load float, ptr %lp0_27, align 4
+  %v0_27 = fadd float %v0_26, %l0_27
+  %lx0_28 = add i64 %x0, 1792
+  %lp0_28 = getelementptr float, ptr %shared, i64 %lx0_28
+  %l0_28 = load float, ptr %lp0_28, align 4
+  %v0_28 = fadd float %v0_27, %l0_28
+  %lx0_29 = add i64 %x0, 1856
+  %lp0_29 = getelementptr float, ptr %shared, i64 %lx0_29
+  %l0_29 = load float, ptr %lp0_29, align 4
+  %v0_29 = fadd float %v0_28, %l0_29
+  %lx0_30 = add i64 %x0, 1920
+  %lp0_30 = getelementptr float, ptr %shared, i64 %lx0_30
+  %l0_30 = load float, ptr %lp0_30, align 4
+  %v0_30 = fadd float %v0_29, %l0_30
+  %lx0_31 = add i64 %x0, 1984
+  %lp0_31 = getelementptr float, ptr %shared, i64 %lx0_31
+  %l0_31 = load float, ptr %lp0_31, align 4
+  %v0_31 = fadd float %v0_30, %l0_31
+  %orow0 = lshr i64 %x0, 3
+  %ocol0 = and i64 %x0, 7
+  %erow0 = add i64 %row0, %orow0
+  %ccol0 = add i64 %col0, %ocol0
+  %rok0 = icmp slt i64 %erow0, %M
+  %cok0 = icmp slt i64 %ccol0, %N
+  %ok0 = and i1 %rok0, %cok0
+  br i1 %ok0, label %put0, label %done
+
+put0:                                             ; preds = %sum0
+  %oc0 = mul i64 %erow0, %N
+  %occ0 = add i64 %oc0, %ccol0
+  %pc0 = getelementptr float, ptr %C, i64 %occ0
+  %old0 = load float, ptr %pc0, align 4
+  %total0 = fadd float %old0, %v0_31
+  store float %total0, ptr %pc0, align 4
+  br label %done
+
+done:                                             ; preds = %put0, %sum0, %add0
+  ret void
+}
+
+declare ptr @"__tslang_gpu_shared|gpumm_f32_small_nt_acc|4|2048"()
+
 define void @tslang_gpumm_f32_tn(ptr %C, ptr readonly captures(address) %A, ptr readonly captures(address) %B, i32 %m, i32 %n, i32 %k) #5 {
 entry:
   %gx = call i32 @__tslang_gpu_block_index()
@@ -10512,6 +12456,542 @@ put7_7:                                           ; preds = %at7_7
 out:                                              ; preds = %put7_7, %at7_7, %at7_6, %at7_5, %at7_4, %at7_3, %at7_2, %at7_1, %in7, %next7, %next6, %next5, %next4, %next3, %next2, %next1, %store, %entry
   ret void
 }
+
+define void @tslang_gpumm_f32_small_tn(ptr %C, ptr readonly captures(address) %A, ptr readonly captures(address) %B, i32 %m, i32 %n, i32 %k) {
+entry:
+  %tid32 = call i32 @__tslang_gpu_thread_index()
+  %bx32 = call i32 @__tslang_gpu_block_index()
+  %by32 = call i32 @"__tslang_gpu_block_index|1"()
+  %tid = zext i32 %tid32 to i64
+  %bx = zext i32 %bx32 to i64
+  %by = zext i32 %by32 to i64
+  %M = sext i32 %m to i64
+  %N = sext i32 %n to i64
+  %K = sext i32 %k to i64
+  %c = and i64 %tid, 31
+  %s = lshr i64 %tid, 5
+  %col0 = shl i64 %bx, 5
+  %col = add i64 %col0, %c
+  %nlast = sub i64 %N, 1
+  %colc = call i64 @llvm.smin.i64(i64 %col, i64 %nlast)
+  %row0 = shl i64 %by, 4
+  %mlast = sub i64 %M, 1
+  %r0 = add i64 %row0, 0
+  %ra0 = call i64 @llvm.smin.i64(i64 %r0, i64 %mlast)
+  %pa0 = getelementptr float, ptr %A, i64 %ra0
+  %r1 = add i64 %row0, 1
+  %ra1 = call i64 @llvm.smin.i64(i64 %r1, i64 %mlast)
+  %pa1 = getelementptr float, ptr %A, i64 %ra1
+  %r2 = add i64 %row0, 2
+  %ra2 = call i64 @llvm.smin.i64(i64 %r2, i64 %mlast)
+  %pa2 = getelementptr float, ptr %A, i64 %ra2
+  %r3 = add i64 %row0, 3
+  %ra3 = call i64 @llvm.smin.i64(i64 %r3, i64 %mlast)
+  %pa3 = getelementptr float, ptr %A, i64 %ra3
+  %r4 = add i64 %row0, 4
+  %ra4 = call i64 @llvm.smin.i64(i64 %r4, i64 %mlast)
+  %pa4 = getelementptr float, ptr %A, i64 %ra4
+  %r5 = add i64 %row0, 5
+  %ra5 = call i64 @llvm.smin.i64(i64 %r5, i64 %mlast)
+  %pa5 = getelementptr float, ptr %A, i64 %ra5
+  %r6 = add i64 %row0, 6
+  %ra6 = call i64 @llvm.smin.i64(i64 %r6, i64 %mlast)
+  %pa6 = getelementptr float, ptr %A, i64 %ra6
+  %r7 = add i64 %row0, 7
+  %ra7 = call i64 @llvm.smin.i64(i64 %r7, i64 %mlast)
+  %pa7 = getelementptr float, ptr %A, i64 %ra7
+  %r8 = add i64 %row0, 8
+  %ra8 = call i64 @llvm.smin.i64(i64 %r8, i64 %mlast)
+  %pa8 = getelementptr float, ptr %A, i64 %ra8
+  %r9 = add i64 %row0, 9
+  %ra9 = call i64 @llvm.smin.i64(i64 %r9, i64 %mlast)
+  %pa9 = getelementptr float, ptr %A, i64 %ra9
+  %r10 = add i64 %row0, 10
+  %ra10 = call i64 @llvm.smin.i64(i64 %r10, i64 %mlast)
+  %pa10 = getelementptr float, ptr %A, i64 %ra10
+  %r11 = add i64 %row0, 11
+  %ra11 = call i64 @llvm.smin.i64(i64 %r11, i64 %mlast)
+  %pa11 = getelementptr float, ptr %A, i64 %ra11
+  %r12 = add i64 %row0, 12
+  %ra12 = call i64 @llvm.smin.i64(i64 %r12, i64 %mlast)
+  %pa12 = getelementptr float, ptr %A, i64 %ra12
+  %r13 = add i64 %row0, 13
+  %ra13 = call i64 @llvm.smin.i64(i64 %r13, i64 %mlast)
+  %pa13 = getelementptr float, ptr %A, i64 %ra13
+  %r14 = add i64 %row0, 14
+  %ra14 = call i64 @llvm.smin.i64(i64 %r14, i64 %mlast)
+  %pa14 = getelementptr float, ptr %A, i64 %ra14
+  %r15 = add i64 %row0, 15
+  %ra15 = call i64 @llvm.smin.i64(i64 %r15, i64 %mlast)
+  %pa15 = getelementptr float, ptr %A, i64 %ra15
+  %pb = getelementptr float, ptr %B, i64 %colc
+  %header = call ptr @"__tslang_gpu_shared|gpumm_f32_small_tn|4|4096"()
+  %shared = load ptr, ptr %header, align 8
+  %sbase = mul i64 %s, 512
+  %sc = add i64 %sbase, %c
+  %left = sub i64 %M, %row0
+  %kin = icmp slt i64 %s, %K
+  %fits1 = icmp sle i64 %left, 1
+  br i1 %fits1, label %rows1, label %over1
+
+over1:                                            ; preds = %entry
+  %fits2 = icmp sle i64 %left, 2
+  br i1 %fits2, label %rows2, label %over2
+
+over2:                                            ; preds = %over1
+  %fits4 = icmp sle i64 %left, 4
+  br i1 %fits4, label %rows4, label %over4
+
+over4:                                            ; preds = %over2
+  %fits8 = icmp sle i64 %left, 8
+  br i1 %fits8, label %rows8, label %over8
+
+over8:                                            ; preds = %over4
+  br label %rows16
+
+rows1:                                            ; preds = %entry
+  br i1 %kin, label %loop1, label %sums1
+
+loop1:                                            ; preds = %loop1, %rows1
+  %p1 = phi i64 [ %s, %rows1 ], [ %pn1, %loop1 ]
+  %s1_0 = phi float [ 0.000000e+00, %rows1 ], [ %n1_0, %loop1 ]
+  %pbs1 = mul i64 %p1, %N
+  %qb1 = getelementptr float, ptr %pb, i64 %pbs1
+  %b1 = load float, ptr %qb1, align 4
+  %pas1 = mul i64 %p1, %M
+  %qa1_0 = getelementptr float, ptr %pa0, i64 %pas1
+  %a1_0 = load float, ptr %qa1_0, align 4
+  %n1_0 = call float @llvm.fmuladd.f32(float %a1_0, float %b1, float %s1_0)
+  %pn1 = add nuw nsw i64 %p1, 8
+  %more1 = icmp slt i64 %pn1, %K
+  br i1 %more1, label %loop1, label %sums1, !llvm.loop !6
+
+sums1:                                            ; preds = %loop1, %rows1
+  %f1_0 = phi float [ 0.000000e+00, %rows1 ], [ %n1_0, %loop1 ]
+  %sx1_0 = add i64 %sc, 0
+  %sp1_0 = getelementptr float, ptr %shared, i64 %sx1_0
+  store float %f1_0, ptr %sp1_0, align 4
+  br label %reduce
+
+rows2:                                            ; preds = %over1
+  br i1 %kin, label %loop2, label %sums2
+
+loop2:                                            ; preds = %loop2, %rows2
+  %p2 = phi i64 [ %s, %rows2 ], [ %pn2, %loop2 ]
+  %s2_0 = phi float [ 0.000000e+00, %rows2 ], [ %n2_0, %loop2 ]
+  %s2_1 = phi float [ 0.000000e+00, %rows2 ], [ %n2_1, %loop2 ]
+  %pbs2 = mul i64 %p2, %N
+  %qb2 = getelementptr float, ptr %pb, i64 %pbs2
+  %b2 = load float, ptr %qb2, align 4
+  %pas2 = mul i64 %p2, %M
+  %qa2_0 = getelementptr float, ptr %pa0, i64 %pas2
+  %a2_0 = load float, ptr %qa2_0, align 4
+  %n2_0 = call float @llvm.fmuladd.f32(float %a2_0, float %b2, float %s2_0)
+  %qa2_1 = getelementptr float, ptr %pa1, i64 %pas2
+  %a2_1 = load float, ptr %qa2_1, align 4
+  %n2_1 = call float @llvm.fmuladd.f32(float %a2_1, float %b2, float %s2_1)
+  %pn2 = add nuw nsw i64 %p2, 8
+  %more2 = icmp slt i64 %pn2, %K
+  br i1 %more2, label %loop2, label %sums2, !llvm.loop !6
+
+sums2:                                            ; preds = %loop2, %rows2
+  %f2_0 = phi float [ 0.000000e+00, %rows2 ], [ %n2_0, %loop2 ]
+  %f2_1 = phi float [ 0.000000e+00, %rows2 ], [ %n2_1, %loop2 ]
+  %sx2_0 = add i64 %sc, 0
+  %sp2_0 = getelementptr float, ptr %shared, i64 %sx2_0
+  store float %f2_0, ptr %sp2_0, align 4
+  %sx2_1 = add i64 %sc, 32
+  %sp2_1 = getelementptr float, ptr %shared, i64 %sx2_1
+  store float %f2_1, ptr %sp2_1, align 4
+  br label %reduce
+
+rows4:                                            ; preds = %over2
+  br i1 %kin, label %loop4, label %sums4
+
+loop4:                                            ; preds = %loop4, %rows4
+  %p4 = phi i64 [ %s, %rows4 ], [ %pn4, %loop4 ]
+  %s4_0 = phi float [ 0.000000e+00, %rows4 ], [ %n4_0, %loop4 ]
+  %s4_1 = phi float [ 0.000000e+00, %rows4 ], [ %n4_1, %loop4 ]
+  %s4_2 = phi float [ 0.000000e+00, %rows4 ], [ %n4_2, %loop4 ]
+  %s4_3 = phi float [ 0.000000e+00, %rows4 ], [ %n4_3, %loop4 ]
+  %pbs4 = mul i64 %p4, %N
+  %qb4 = getelementptr float, ptr %pb, i64 %pbs4
+  %b4 = load float, ptr %qb4, align 4
+  %pas4 = mul i64 %p4, %M
+  %qa4_0 = getelementptr float, ptr %pa0, i64 %pas4
+  %a4_0 = load float, ptr %qa4_0, align 4
+  %n4_0 = call float @llvm.fmuladd.f32(float %a4_0, float %b4, float %s4_0)
+  %qa4_1 = getelementptr float, ptr %pa1, i64 %pas4
+  %a4_1 = load float, ptr %qa4_1, align 4
+  %n4_1 = call float @llvm.fmuladd.f32(float %a4_1, float %b4, float %s4_1)
+  %qa4_2 = getelementptr float, ptr %pa2, i64 %pas4
+  %a4_2 = load float, ptr %qa4_2, align 4
+  %n4_2 = call float @llvm.fmuladd.f32(float %a4_2, float %b4, float %s4_2)
+  %qa4_3 = getelementptr float, ptr %pa3, i64 %pas4
+  %a4_3 = load float, ptr %qa4_3, align 4
+  %n4_3 = call float @llvm.fmuladd.f32(float %a4_3, float %b4, float %s4_3)
+  %pn4 = add nuw nsw i64 %p4, 8
+  %more4 = icmp slt i64 %pn4, %K
+  br i1 %more4, label %loop4, label %sums4, !llvm.loop !6
+
+sums4:                                            ; preds = %loop4, %rows4
+  %f4_0 = phi float [ 0.000000e+00, %rows4 ], [ %n4_0, %loop4 ]
+  %f4_1 = phi float [ 0.000000e+00, %rows4 ], [ %n4_1, %loop4 ]
+  %f4_2 = phi float [ 0.000000e+00, %rows4 ], [ %n4_2, %loop4 ]
+  %f4_3 = phi float [ 0.000000e+00, %rows4 ], [ %n4_3, %loop4 ]
+  %sx4_0 = add i64 %sc, 0
+  %sp4_0 = getelementptr float, ptr %shared, i64 %sx4_0
+  store float %f4_0, ptr %sp4_0, align 4
+  %sx4_1 = add i64 %sc, 32
+  %sp4_1 = getelementptr float, ptr %shared, i64 %sx4_1
+  store float %f4_1, ptr %sp4_1, align 4
+  %sx4_2 = add i64 %sc, 64
+  %sp4_2 = getelementptr float, ptr %shared, i64 %sx4_2
+  store float %f4_2, ptr %sp4_2, align 4
+  %sx4_3 = add i64 %sc, 96
+  %sp4_3 = getelementptr float, ptr %shared, i64 %sx4_3
+  store float %f4_3, ptr %sp4_3, align 4
+  br label %reduce
+
+rows8:                                            ; preds = %over4
+  br i1 %kin, label %loop8, label %sums8
+
+loop8:                                            ; preds = %loop8, %rows8
+  %p8 = phi i64 [ %s, %rows8 ], [ %pn8, %loop8 ]
+  %s8_0 = phi float [ 0.000000e+00, %rows8 ], [ %n8_0, %loop8 ]
+  %s8_1 = phi float [ 0.000000e+00, %rows8 ], [ %n8_1, %loop8 ]
+  %s8_2 = phi float [ 0.000000e+00, %rows8 ], [ %n8_2, %loop8 ]
+  %s8_3 = phi float [ 0.000000e+00, %rows8 ], [ %n8_3, %loop8 ]
+  %s8_4 = phi float [ 0.000000e+00, %rows8 ], [ %n8_4, %loop8 ]
+  %s8_5 = phi float [ 0.000000e+00, %rows8 ], [ %n8_5, %loop8 ]
+  %s8_6 = phi float [ 0.000000e+00, %rows8 ], [ %n8_6, %loop8 ]
+  %s8_7 = phi float [ 0.000000e+00, %rows8 ], [ %n8_7, %loop8 ]
+  %pbs8 = mul i64 %p8, %N
+  %qb8 = getelementptr float, ptr %pb, i64 %pbs8
+  %b8 = load float, ptr %qb8, align 4
+  %pas8 = mul i64 %p8, %M
+  %qa8_0 = getelementptr float, ptr %pa0, i64 %pas8
+  %a8_0 = load float, ptr %qa8_0, align 4
+  %n8_0 = call float @llvm.fmuladd.f32(float %a8_0, float %b8, float %s8_0)
+  %qa8_1 = getelementptr float, ptr %pa1, i64 %pas8
+  %a8_1 = load float, ptr %qa8_1, align 4
+  %n8_1 = call float @llvm.fmuladd.f32(float %a8_1, float %b8, float %s8_1)
+  %qa8_2 = getelementptr float, ptr %pa2, i64 %pas8
+  %a8_2 = load float, ptr %qa8_2, align 4
+  %n8_2 = call float @llvm.fmuladd.f32(float %a8_2, float %b8, float %s8_2)
+  %qa8_3 = getelementptr float, ptr %pa3, i64 %pas8
+  %a8_3 = load float, ptr %qa8_3, align 4
+  %n8_3 = call float @llvm.fmuladd.f32(float %a8_3, float %b8, float %s8_3)
+  %qa8_4 = getelementptr float, ptr %pa4, i64 %pas8
+  %a8_4 = load float, ptr %qa8_4, align 4
+  %n8_4 = call float @llvm.fmuladd.f32(float %a8_4, float %b8, float %s8_4)
+  %qa8_5 = getelementptr float, ptr %pa5, i64 %pas8
+  %a8_5 = load float, ptr %qa8_5, align 4
+  %n8_5 = call float @llvm.fmuladd.f32(float %a8_5, float %b8, float %s8_5)
+  %qa8_6 = getelementptr float, ptr %pa6, i64 %pas8
+  %a8_6 = load float, ptr %qa8_6, align 4
+  %n8_6 = call float @llvm.fmuladd.f32(float %a8_6, float %b8, float %s8_6)
+  %qa8_7 = getelementptr float, ptr %pa7, i64 %pas8
+  %a8_7 = load float, ptr %qa8_7, align 4
+  %n8_7 = call float @llvm.fmuladd.f32(float %a8_7, float %b8, float %s8_7)
+  %pn8 = add nuw nsw i64 %p8, 8
+  %more8 = icmp slt i64 %pn8, %K
+  br i1 %more8, label %loop8, label %sums8, !llvm.loop !6
+
+sums8:                                            ; preds = %loop8, %rows8
+  %f8_0 = phi float [ 0.000000e+00, %rows8 ], [ %n8_0, %loop8 ]
+  %f8_1 = phi float [ 0.000000e+00, %rows8 ], [ %n8_1, %loop8 ]
+  %f8_2 = phi float [ 0.000000e+00, %rows8 ], [ %n8_2, %loop8 ]
+  %f8_3 = phi float [ 0.000000e+00, %rows8 ], [ %n8_3, %loop8 ]
+  %f8_4 = phi float [ 0.000000e+00, %rows8 ], [ %n8_4, %loop8 ]
+  %f8_5 = phi float [ 0.000000e+00, %rows8 ], [ %n8_5, %loop8 ]
+  %f8_6 = phi float [ 0.000000e+00, %rows8 ], [ %n8_6, %loop8 ]
+  %f8_7 = phi float [ 0.000000e+00, %rows8 ], [ %n8_7, %loop8 ]
+  %sx8_0 = add i64 %sc, 0
+  %sp8_0 = getelementptr float, ptr %shared, i64 %sx8_0
+  store float %f8_0, ptr %sp8_0, align 4
+  %sx8_1 = add i64 %sc, 32
+  %sp8_1 = getelementptr float, ptr %shared, i64 %sx8_1
+  store float %f8_1, ptr %sp8_1, align 4
+  %sx8_2 = add i64 %sc, 64
+  %sp8_2 = getelementptr float, ptr %shared, i64 %sx8_2
+  store float %f8_2, ptr %sp8_2, align 4
+  %sx8_3 = add i64 %sc, 96
+  %sp8_3 = getelementptr float, ptr %shared, i64 %sx8_3
+  store float %f8_3, ptr %sp8_3, align 4
+  %sx8_4 = add i64 %sc, 128
+  %sp8_4 = getelementptr float, ptr %shared, i64 %sx8_4
+  store float %f8_4, ptr %sp8_4, align 4
+  %sx8_5 = add i64 %sc, 160
+  %sp8_5 = getelementptr float, ptr %shared, i64 %sx8_5
+  store float %f8_5, ptr %sp8_5, align 4
+  %sx8_6 = add i64 %sc, 192
+  %sp8_6 = getelementptr float, ptr %shared, i64 %sx8_6
+  store float %f8_6, ptr %sp8_6, align 4
+  %sx8_7 = add i64 %sc, 224
+  %sp8_7 = getelementptr float, ptr %shared, i64 %sx8_7
+  store float %f8_7, ptr %sp8_7, align 4
+  br label %reduce
+
+rows16:                                           ; preds = %over8
+  br i1 %kin, label %loop16, label %sums16
+
+loop16:                                           ; preds = %loop16, %rows16
+  %p16 = phi i64 [ %s, %rows16 ], [ %pn16, %loop16 ]
+  %s16_0 = phi float [ 0.000000e+00, %rows16 ], [ %n16_0, %loop16 ]
+  %s16_1 = phi float [ 0.000000e+00, %rows16 ], [ %n16_1, %loop16 ]
+  %s16_2 = phi float [ 0.000000e+00, %rows16 ], [ %n16_2, %loop16 ]
+  %s16_3 = phi float [ 0.000000e+00, %rows16 ], [ %n16_3, %loop16 ]
+  %s16_4 = phi float [ 0.000000e+00, %rows16 ], [ %n16_4, %loop16 ]
+  %s16_5 = phi float [ 0.000000e+00, %rows16 ], [ %n16_5, %loop16 ]
+  %s16_6 = phi float [ 0.000000e+00, %rows16 ], [ %n16_6, %loop16 ]
+  %s16_7 = phi float [ 0.000000e+00, %rows16 ], [ %n16_7, %loop16 ]
+  %s16_8 = phi float [ 0.000000e+00, %rows16 ], [ %n16_8, %loop16 ]
+  %s16_9 = phi float [ 0.000000e+00, %rows16 ], [ %n16_9, %loop16 ]
+  %s16_10 = phi float [ 0.000000e+00, %rows16 ], [ %n16_10, %loop16 ]
+  %s16_11 = phi float [ 0.000000e+00, %rows16 ], [ %n16_11, %loop16 ]
+  %s16_12 = phi float [ 0.000000e+00, %rows16 ], [ %n16_12, %loop16 ]
+  %s16_13 = phi float [ 0.000000e+00, %rows16 ], [ %n16_13, %loop16 ]
+  %s16_14 = phi float [ 0.000000e+00, %rows16 ], [ %n16_14, %loop16 ]
+  %s16_15 = phi float [ 0.000000e+00, %rows16 ], [ %n16_15, %loop16 ]
+  %pbs16 = mul i64 %p16, %N
+  %qb16 = getelementptr float, ptr %pb, i64 %pbs16
+  %b16 = load float, ptr %qb16, align 4
+  %pas16 = mul i64 %p16, %M
+  %qa16_0 = getelementptr float, ptr %pa0, i64 %pas16
+  %a16_0 = load float, ptr %qa16_0, align 4
+  %n16_0 = call float @llvm.fmuladd.f32(float %a16_0, float %b16, float %s16_0)
+  %qa16_1 = getelementptr float, ptr %pa1, i64 %pas16
+  %a16_1 = load float, ptr %qa16_1, align 4
+  %n16_1 = call float @llvm.fmuladd.f32(float %a16_1, float %b16, float %s16_1)
+  %qa16_2 = getelementptr float, ptr %pa2, i64 %pas16
+  %a16_2 = load float, ptr %qa16_2, align 4
+  %n16_2 = call float @llvm.fmuladd.f32(float %a16_2, float %b16, float %s16_2)
+  %qa16_3 = getelementptr float, ptr %pa3, i64 %pas16
+  %a16_3 = load float, ptr %qa16_3, align 4
+  %n16_3 = call float @llvm.fmuladd.f32(float %a16_3, float %b16, float %s16_3)
+  %qa16_4 = getelementptr float, ptr %pa4, i64 %pas16
+  %a16_4 = load float, ptr %qa16_4, align 4
+  %n16_4 = call float @llvm.fmuladd.f32(float %a16_4, float %b16, float %s16_4)
+  %qa16_5 = getelementptr float, ptr %pa5, i64 %pas16
+  %a16_5 = load float, ptr %qa16_5, align 4
+  %n16_5 = call float @llvm.fmuladd.f32(float %a16_5, float %b16, float %s16_5)
+  %qa16_6 = getelementptr float, ptr %pa6, i64 %pas16
+  %a16_6 = load float, ptr %qa16_6, align 4
+  %n16_6 = call float @llvm.fmuladd.f32(float %a16_6, float %b16, float %s16_6)
+  %qa16_7 = getelementptr float, ptr %pa7, i64 %pas16
+  %a16_7 = load float, ptr %qa16_7, align 4
+  %n16_7 = call float @llvm.fmuladd.f32(float %a16_7, float %b16, float %s16_7)
+  %qa16_8 = getelementptr float, ptr %pa8, i64 %pas16
+  %a16_8 = load float, ptr %qa16_8, align 4
+  %n16_8 = call float @llvm.fmuladd.f32(float %a16_8, float %b16, float %s16_8)
+  %qa16_9 = getelementptr float, ptr %pa9, i64 %pas16
+  %a16_9 = load float, ptr %qa16_9, align 4
+  %n16_9 = call float @llvm.fmuladd.f32(float %a16_9, float %b16, float %s16_9)
+  %qa16_10 = getelementptr float, ptr %pa10, i64 %pas16
+  %a16_10 = load float, ptr %qa16_10, align 4
+  %n16_10 = call float @llvm.fmuladd.f32(float %a16_10, float %b16, float %s16_10)
+  %qa16_11 = getelementptr float, ptr %pa11, i64 %pas16
+  %a16_11 = load float, ptr %qa16_11, align 4
+  %n16_11 = call float @llvm.fmuladd.f32(float %a16_11, float %b16, float %s16_11)
+  %qa16_12 = getelementptr float, ptr %pa12, i64 %pas16
+  %a16_12 = load float, ptr %qa16_12, align 4
+  %n16_12 = call float @llvm.fmuladd.f32(float %a16_12, float %b16, float %s16_12)
+  %qa16_13 = getelementptr float, ptr %pa13, i64 %pas16
+  %a16_13 = load float, ptr %qa16_13, align 4
+  %n16_13 = call float @llvm.fmuladd.f32(float %a16_13, float %b16, float %s16_13)
+  %qa16_14 = getelementptr float, ptr %pa14, i64 %pas16
+  %a16_14 = load float, ptr %qa16_14, align 4
+  %n16_14 = call float @llvm.fmuladd.f32(float %a16_14, float %b16, float %s16_14)
+  %qa16_15 = getelementptr float, ptr %pa15, i64 %pas16
+  %a16_15 = load float, ptr %qa16_15, align 4
+  %n16_15 = call float @llvm.fmuladd.f32(float %a16_15, float %b16, float %s16_15)
+  %pn16 = add nuw nsw i64 %p16, 8
+  %more16 = icmp slt i64 %pn16, %K
+  br i1 %more16, label %loop16, label %sums16, !llvm.loop !6
+
+sums16:                                           ; preds = %loop16, %rows16
+  %f16_0 = phi float [ 0.000000e+00, %rows16 ], [ %n16_0, %loop16 ]
+  %f16_1 = phi float [ 0.000000e+00, %rows16 ], [ %n16_1, %loop16 ]
+  %f16_2 = phi float [ 0.000000e+00, %rows16 ], [ %n16_2, %loop16 ]
+  %f16_3 = phi float [ 0.000000e+00, %rows16 ], [ %n16_3, %loop16 ]
+  %f16_4 = phi float [ 0.000000e+00, %rows16 ], [ %n16_4, %loop16 ]
+  %f16_5 = phi float [ 0.000000e+00, %rows16 ], [ %n16_5, %loop16 ]
+  %f16_6 = phi float [ 0.000000e+00, %rows16 ], [ %n16_6, %loop16 ]
+  %f16_7 = phi float [ 0.000000e+00, %rows16 ], [ %n16_7, %loop16 ]
+  %f16_8 = phi float [ 0.000000e+00, %rows16 ], [ %n16_8, %loop16 ]
+  %f16_9 = phi float [ 0.000000e+00, %rows16 ], [ %n16_9, %loop16 ]
+  %f16_10 = phi float [ 0.000000e+00, %rows16 ], [ %n16_10, %loop16 ]
+  %f16_11 = phi float [ 0.000000e+00, %rows16 ], [ %n16_11, %loop16 ]
+  %f16_12 = phi float [ 0.000000e+00, %rows16 ], [ %n16_12, %loop16 ]
+  %f16_13 = phi float [ 0.000000e+00, %rows16 ], [ %n16_13, %loop16 ]
+  %f16_14 = phi float [ 0.000000e+00, %rows16 ], [ %n16_14, %loop16 ]
+  %f16_15 = phi float [ 0.000000e+00, %rows16 ], [ %n16_15, %loop16 ]
+  %sx16_0 = add i64 %sc, 0
+  %sp16_0 = getelementptr float, ptr %shared, i64 %sx16_0
+  store float %f16_0, ptr %sp16_0, align 4
+  %sx16_1 = add i64 %sc, 32
+  %sp16_1 = getelementptr float, ptr %shared, i64 %sx16_1
+  store float %f16_1, ptr %sp16_1, align 4
+  %sx16_2 = add i64 %sc, 64
+  %sp16_2 = getelementptr float, ptr %shared, i64 %sx16_2
+  store float %f16_2, ptr %sp16_2, align 4
+  %sx16_3 = add i64 %sc, 96
+  %sp16_3 = getelementptr float, ptr %shared, i64 %sx16_3
+  store float %f16_3, ptr %sp16_3, align 4
+  %sx16_4 = add i64 %sc, 128
+  %sp16_4 = getelementptr float, ptr %shared, i64 %sx16_4
+  store float %f16_4, ptr %sp16_4, align 4
+  %sx16_5 = add i64 %sc, 160
+  %sp16_5 = getelementptr float, ptr %shared, i64 %sx16_5
+  store float %f16_5, ptr %sp16_5, align 4
+  %sx16_6 = add i64 %sc, 192
+  %sp16_6 = getelementptr float, ptr %shared, i64 %sx16_6
+  store float %f16_6, ptr %sp16_6, align 4
+  %sx16_7 = add i64 %sc, 224
+  %sp16_7 = getelementptr float, ptr %shared, i64 %sx16_7
+  store float %f16_7, ptr %sp16_7, align 4
+  %sx16_8 = add i64 %sc, 256
+  %sp16_8 = getelementptr float, ptr %shared, i64 %sx16_8
+  store float %f16_8, ptr %sp16_8, align 4
+  %sx16_9 = add i64 %sc, 288
+  %sp16_9 = getelementptr float, ptr %shared, i64 %sx16_9
+  store float %f16_9, ptr %sp16_9, align 4
+  %sx16_10 = add i64 %sc, 320
+  %sp16_10 = getelementptr float, ptr %shared, i64 %sx16_10
+  store float %f16_10, ptr %sp16_10, align 4
+  %sx16_11 = add i64 %sc, 352
+  %sp16_11 = getelementptr float, ptr %shared, i64 %sx16_11
+  store float %f16_11, ptr %sp16_11, align 4
+  %sx16_12 = add i64 %sc, 384
+  %sp16_12 = getelementptr float, ptr %shared, i64 %sx16_12
+  store float %f16_12, ptr %sp16_12, align 4
+  %sx16_13 = add i64 %sc, 416
+  %sp16_13 = getelementptr float, ptr %shared, i64 %sx16_13
+  store float %f16_13, ptr %sp16_13, align 4
+  %sx16_14 = add i64 %sc, 448
+  %sp16_14 = getelementptr float, ptr %shared, i64 %sx16_14
+  store float %f16_14, ptr %sp16_14, align 4
+  %sx16_15 = add i64 %sc, 480
+  %sp16_15 = getelementptr float, ptr %shared, i64 %sx16_15
+  store float %f16_15, ptr %sp16_15, align 4
+  br label %reduce
+
+reduce:                                           ; preds = %sums16, %sums8, %sums4, %sums2, %sums1
+  call void @__tslang_gpu_barrier()
+  br label %add0
+
+add0:                                             ; preds = %reduce
+  %x0 = add i64 %tid, 0
+  %mine0 = icmp ult i64 %x0, 512
+  br i1 %mine0, label %sum0, label %done
+
+sum0:                                             ; preds = %add0
+  %lx0_0 = add i64 %x0, 0
+  %lp0_0 = getelementptr float, ptr %shared, i64 %lx0_0
+  %l0_0 = load float, ptr %lp0_0, align 4
+  %lx0_1 = add i64 %x0, 512
+  %lp0_1 = getelementptr float, ptr %shared, i64 %lx0_1
+  %l0_1 = load float, ptr %lp0_1, align 4
+  %v0_1 = fadd float %l0_0, %l0_1
+  %lx0_2 = add i64 %x0, 1024
+  %lp0_2 = getelementptr float, ptr %shared, i64 %lx0_2
+  %l0_2 = load float, ptr %lp0_2, align 4
+  %v0_2 = fadd float %v0_1, %l0_2
+  %lx0_3 = add i64 %x0, 1536
+  %lp0_3 = getelementptr float, ptr %shared, i64 %lx0_3
+  %l0_3 = load float, ptr %lp0_3, align 4
+  %v0_3 = fadd float %v0_2, %l0_3
+  %lx0_4 = add i64 %x0, 2048
+  %lp0_4 = getelementptr float, ptr %shared, i64 %lx0_4
+  %l0_4 = load float, ptr %lp0_4, align 4
+  %v0_4 = fadd float %v0_3, %l0_4
+  %lx0_5 = add i64 %x0, 2560
+  %lp0_5 = getelementptr float, ptr %shared, i64 %lx0_5
+  %l0_5 = load float, ptr %lp0_5, align 4
+  %v0_5 = fadd float %v0_4, %l0_5
+  %lx0_6 = add i64 %x0, 3072
+  %lp0_6 = getelementptr float, ptr %shared, i64 %lx0_6
+  %l0_6 = load float, ptr %lp0_6, align 4
+  %v0_6 = fadd float %v0_5, %l0_6
+  %lx0_7 = add i64 %x0, 3584
+  %lp0_7 = getelementptr float, ptr %shared, i64 %lx0_7
+  %l0_7 = load float, ptr %lp0_7, align 4
+  %v0_7 = fadd float %v0_6, %l0_7
+  %orow0 = lshr i64 %x0, 5
+  %ocol0 = and i64 %x0, 31
+  %erow0 = add i64 %row0, %orow0
+  %ccol0 = add i64 %col0, %ocol0
+  %rok0 = icmp slt i64 %erow0, %M
+  %cok0 = icmp slt i64 %ccol0, %N
+  %ok0 = and i1 %rok0, %cok0
+  br i1 %ok0, label %put0, label %add1
+
+put0:                                             ; preds = %sum0
+  %oc0 = mul i64 %erow0, %N
+  %occ0 = add i64 %oc0, %ccol0
+  %pc0 = getelementptr float, ptr %C, i64 %occ0
+  store float %v0_7, ptr %pc0, align 4
+  br label %add1
+
+add1:                                             ; preds = %put0, %sum0
+  %x1 = add i64 %tid, 256
+  %mine1 = icmp ult i64 %x1, 512
+  br i1 %mine1, label %sum1, label %done
+
+sum1:                                             ; preds = %add1
+  %lx1_0 = add i64 %x1, 0
+  %lp1_0 = getelementptr float, ptr %shared, i64 %lx1_0
+  %l1_0 = load float, ptr %lp1_0, align 4
+  %lx1_1 = add i64 %x1, 512
+  %lp1_1 = getelementptr float, ptr %shared, i64 %lx1_1
+  %l1_1 = load float, ptr %lp1_1, align 4
+  %v1_1 = fadd float %l1_0, %l1_1
+  %lx1_2 = add i64 %x1, 1024
+  %lp1_2 = getelementptr float, ptr %shared, i64 %lx1_2
+  %l1_2 = load float, ptr %lp1_2, align 4
+  %v1_2 = fadd float %v1_1, %l1_2
+  %lx1_3 = add i64 %x1, 1536
+  %lp1_3 = getelementptr float, ptr %shared, i64 %lx1_3
+  %l1_3 = load float, ptr %lp1_3, align 4
+  %v1_3 = fadd float %v1_2, %l1_3
+  %lx1_4 = add i64 %x1, 2048
+  %lp1_4 = getelementptr float, ptr %shared, i64 %lx1_4
+  %l1_4 = load float, ptr %lp1_4, align 4
+  %v1_4 = fadd float %v1_3, %l1_4
+  %lx1_5 = add i64 %x1, 2560
+  %lp1_5 = getelementptr float, ptr %shared, i64 %lx1_5
+  %l1_5 = load float, ptr %lp1_5, align 4
+  %v1_5 = fadd float %v1_4, %l1_5
+  %lx1_6 = add i64 %x1, 3072
+  %lp1_6 = getelementptr float, ptr %shared, i64 %lx1_6
+  %l1_6 = load float, ptr %lp1_6, align 4
+  %v1_6 = fadd float %v1_5, %l1_6
+  %lx1_7 = add i64 %x1, 3584
+  %lp1_7 = getelementptr float, ptr %shared, i64 %lx1_7
+  %l1_7 = load float, ptr %lp1_7, align 4
+  %v1_7 = fadd float %v1_6, %l1_7
+  %orow1 = lshr i64 %x1, 5
+  %ocol1 = and i64 %x1, 31
+  %erow1 = add i64 %row0, %orow1
+  %ccol1 = add i64 %col0, %ocol1
+  %rok1 = icmp slt i64 %erow1, %M
+  %cok1 = icmp slt i64 %ccol1, %N
+  %ok1 = and i1 %rok1, %cok1
+  br i1 %ok1, label %put1, label %done
+
+put1:                                             ; preds = %sum1
+  %oc1 = mul i64 %erow1, %N
+  %occ1 = add i64 %oc1, %ccol1
+  %pc1 = getelementptr float, ptr %C, i64 %occ1
+  store float %v1_7, ptr %pc1, align 4
+  br label %done
+
+done:                                             ; preds = %put1, %sum1, %add1, %add0
+  ret void
+}
+
+declare ptr @"__tslang_gpu_shared|gpumm_f32_small_tn|4|4096"()
 
 define void @tslang_gpumm_f32_tn_acc(ptr %C, ptr readonly captures(address) %A, ptr readonly captures(address) %B, i32 %m, i32 %n, i32 %k) #5 {
 entry:
@@ -12616,6 +15096,546 @@ out:                                              ; preds = %put7_7, %at7_7, %at
   ret void
 }
 
+define void @tslang_gpumm_f32_small_tn_acc(ptr %C, ptr readonly captures(address) %A, ptr readonly captures(address) %B, i32 %m, i32 %n, i32 %k) {
+entry:
+  %tid32 = call i32 @__tslang_gpu_thread_index()
+  %bx32 = call i32 @__tslang_gpu_block_index()
+  %by32 = call i32 @"__tslang_gpu_block_index|1"()
+  %tid = zext i32 %tid32 to i64
+  %bx = zext i32 %bx32 to i64
+  %by = zext i32 %by32 to i64
+  %M = sext i32 %m to i64
+  %N = sext i32 %n to i64
+  %K = sext i32 %k to i64
+  %c = and i64 %tid, 31
+  %s = lshr i64 %tid, 5
+  %col0 = shl i64 %bx, 5
+  %col = add i64 %col0, %c
+  %nlast = sub i64 %N, 1
+  %colc = call i64 @llvm.smin.i64(i64 %col, i64 %nlast)
+  %row0 = shl i64 %by, 4
+  %mlast = sub i64 %M, 1
+  %r0 = add i64 %row0, 0
+  %ra0 = call i64 @llvm.smin.i64(i64 %r0, i64 %mlast)
+  %pa0 = getelementptr float, ptr %A, i64 %ra0
+  %r1 = add i64 %row0, 1
+  %ra1 = call i64 @llvm.smin.i64(i64 %r1, i64 %mlast)
+  %pa1 = getelementptr float, ptr %A, i64 %ra1
+  %r2 = add i64 %row0, 2
+  %ra2 = call i64 @llvm.smin.i64(i64 %r2, i64 %mlast)
+  %pa2 = getelementptr float, ptr %A, i64 %ra2
+  %r3 = add i64 %row0, 3
+  %ra3 = call i64 @llvm.smin.i64(i64 %r3, i64 %mlast)
+  %pa3 = getelementptr float, ptr %A, i64 %ra3
+  %r4 = add i64 %row0, 4
+  %ra4 = call i64 @llvm.smin.i64(i64 %r4, i64 %mlast)
+  %pa4 = getelementptr float, ptr %A, i64 %ra4
+  %r5 = add i64 %row0, 5
+  %ra5 = call i64 @llvm.smin.i64(i64 %r5, i64 %mlast)
+  %pa5 = getelementptr float, ptr %A, i64 %ra5
+  %r6 = add i64 %row0, 6
+  %ra6 = call i64 @llvm.smin.i64(i64 %r6, i64 %mlast)
+  %pa6 = getelementptr float, ptr %A, i64 %ra6
+  %r7 = add i64 %row0, 7
+  %ra7 = call i64 @llvm.smin.i64(i64 %r7, i64 %mlast)
+  %pa7 = getelementptr float, ptr %A, i64 %ra7
+  %r8 = add i64 %row0, 8
+  %ra8 = call i64 @llvm.smin.i64(i64 %r8, i64 %mlast)
+  %pa8 = getelementptr float, ptr %A, i64 %ra8
+  %r9 = add i64 %row0, 9
+  %ra9 = call i64 @llvm.smin.i64(i64 %r9, i64 %mlast)
+  %pa9 = getelementptr float, ptr %A, i64 %ra9
+  %r10 = add i64 %row0, 10
+  %ra10 = call i64 @llvm.smin.i64(i64 %r10, i64 %mlast)
+  %pa10 = getelementptr float, ptr %A, i64 %ra10
+  %r11 = add i64 %row0, 11
+  %ra11 = call i64 @llvm.smin.i64(i64 %r11, i64 %mlast)
+  %pa11 = getelementptr float, ptr %A, i64 %ra11
+  %r12 = add i64 %row0, 12
+  %ra12 = call i64 @llvm.smin.i64(i64 %r12, i64 %mlast)
+  %pa12 = getelementptr float, ptr %A, i64 %ra12
+  %r13 = add i64 %row0, 13
+  %ra13 = call i64 @llvm.smin.i64(i64 %r13, i64 %mlast)
+  %pa13 = getelementptr float, ptr %A, i64 %ra13
+  %r14 = add i64 %row0, 14
+  %ra14 = call i64 @llvm.smin.i64(i64 %r14, i64 %mlast)
+  %pa14 = getelementptr float, ptr %A, i64 %ra14
+  %r15 = add i64 %row0, 15
+  %ra15 = call i64 @llvm.smin.i64(i64 %r15, i64 %mlast)
+  %pa15 = getelementptr float, ptr %A, i64 %ra15
+  %pb = getelementptr float, ptr %B, i64 %colc
+  %header = call ptr @"__tslang_gpu_shared|gpumm_f32_small_tn_acc|4|4096"()
+  %shared = load ptr, ptr %header, align 8
+  %sbase = mul i64 %s, 512
+  %sc = add i64 %sbase, %c
+  %left = sub i64 %M, %row0
+  %kin = icmp slt i64 %s, %K
+  %fits1 = icmp sle i64 %left, 1
+  br i1 %fits1, label %rows1, label %over1
+
+over1:                                            ; preds = %entry
+  %fits2 = icmp sle i64 %left, 2
+  br i1 %fits2, label %rows2, label %over2
+
+over2:                                            ; preds = %over1
+  %fits4 = icmp sle i64 %left, 4
+  br i1 %fits4, label %rows4, label %over4
+
+over4:                                            ; preds = %over2
+  %fits8 = icmp sle i64 %left, 8
+  br i1 %fits8, label %rows8, label %over8
+
+over8:                                            ; preds = %over4
+  br label %rows16
+
+rows1:                                            ; preds = %entry
+  br i1 %kin, label %loop1, label %sums1
+
+loop1:                                            ; preds = %loop1, %rows1
+  %p1 = phi i64 [ %s, %rows1 ], [ %pn1, %loop1 ]
+  %s1_0 = phi float [ 0.000000e+00, %rows1 ], [ %n1_0, %loop1 ]
+  %pbs1 = mul i64 %p1, %N
+  %qb1 = getelementptr float, ptr %pb, i64 %pbs1
+  %b1 = load float, ptr %qb1, align 4
+  %pas1 = mul i64 %p1, %M
+  %qa1_0 = getelementptr float, ptr %pa0, i64 %pas1
+  %a1_0 = load float, ptr %qa1_0, align 4
+  %n1_0 = call float @llvm.fmuladd.f32(float %a1_0, float %b1, float %s1_0)
+  %pn1 = add nuw nsw i64 %p1, 8
+  %more1 = icmp slt i64 %pn1, %K
+  br i1 %more1, label %loop1, label %sums1, !llvm.loop !7
+
+sums1:                                            ; preds = %loop1, %rows1
+  %f1_0 = phi float [ 0.000000e+00, %rows1 ], [ %n1_0, %loop1 ]
+  %sx1_0 = add i64 %sc, 0
+  %sp1_0 = getelementptr float, ptr %shared, i64 %sx1_0
+  store float %f1_0, ptr %sp1_0, align 4
+  br label %reduce
+
+rows2:                                            ; preds = %over1
+  br i1 %kin, label %loop2, label %sums2
+
+loop2:                                            ; preds = %loop2, %rows2
+  %p2 = phi i64 [ %s, %rows2 ], [ %pn2, %loop2 ]
+  %s2_0 = phi float [ 0.000000e+00, %rows2 ], [ %n2_0, %loop2 ]
+  %s2_1 = phi float [ 0.000000e+00, %rows2 ], [ %n2_1, %loop2 ]
+  %pbs2 = mul i64 %p2, %N
+  %qb2 = getelementptr float, ptr %pb, i64 %pbs2
+  %b2 = load float, ptr %qb2, align 4
+  %pas2 = mul i64 %p2, %M
+  %qa2_0 = getelementptr float, ptr %pa0, i64 %pas2
+  %a2_0 = load float, ptr %qa2_0, align 4
+  %n2_0 = call float @llvm.fmuladd.f32(float %a2_0, float %b2, float %s2_0)
+  %qa2_1 = getelementptr float, ptr %pa1, i64 %pas2
+  %a2_1 = load float, ptr %qa2_1, align 4
+  %n2_1 = call float @llvm.fmuladd.f32(float %a2_1, float %b2, float %s2_1)
+  %pn2 = add nuw nsw i64 %p2, 8
+  %more2 = icmp slt i64 %pn2, %K
+  br i1 %more2, label %loop2, label %sums2, !llvm.loop !7
+
+sums2:                                            ; preds = %loop2, %rows2
+  %f2_0 = phi float [ 0.000000e+00, %rows2 ], [ %n2_0, %loop2 ]
+  %f2_1 = phi float [ 0.000000e+00, %rows2 ], [ %n2_1, %loop2 ]
+  %sx2_0 = add i64 %sc, 0
+  %sp2_0 = getelementptr float, ptr %shared, i64 %sx2_0
+  store float %f2_0, ptr %sp2_0, align 4
+  %sx2_1 = add i64 %sc, 32
+  %sp2_1 = getelementptr float, ptr %shared, i64 %sx2_1
+  store float %f2_1, ptr %sp2_1, align 4
+  br label %reduce
+
+rows4:                                            ; preds = %over2
+  br i1 %kin, label %loop4, label %sums4
+
+loop4:                                            ; preds = %loop4, %rows4
+  %p4 = phi i64 [ %s, %rows4 ], [ %pn4, %loop4 ]
+  %s4_0 = phi float [ 0.000000e+00, %rows4 ], [ %n4_0, %loop4 ]
+  %s4_1 = phi float [ 0.000000e+00, %rows4 ], [ %n4_1, %loop4 ]
+  %s4_2 = phi float [ 0.000000e+00, %rows4 ], [ %n4_2, %loop4 ]
+  %s4_3 = phi float [ 0.000000e+00, %rows4 ], [ %n4_3, %loop4 ]
+  %pbs4 = mul i64 %p4, %N
+  %qb4 = getelementptr float, ptr %pb, i64 %pbs4
+  %b4 = load float, ptr %qb4, align 4
+  %pas4 = mul i64 %p4, %M
+  %qa4_0 = getelementptr float, ptr %pa0, i64 %pas4
+  %a4_0 = load float, ptr %qa4_0, align 4
+  %n4_0 = call float @llvm.fmuladd.f32(float %a4_0, float %b4, float %s4_0)
+  %qa4_1 = getelementptr float, ptr %pa1, i64 %pas4
+  %a4_1 = load float, ptr %qa4_1, align 4
+  %n4_1 = call float @llvm.fmuladd.f32(float %a4_1, float %b4, float %s4_1)
+  %qa4_2 = getelementptr float, ptr %pa2, i64 %pas4
+  %a4_2 = load float, ptr %qa4_2, align 4
+  %n4_2 = call float @llvm.fmuladd.f32(float %a4_2, float %b4, float %s4_2)
+  %qa4_3 = getelementptr float, ptr %pa3, i64 %pas4
+  %a4_3 = load float, ptr %qa4_3, align 4
+  %n4_3 = call float @llvm.fmuladd.f32(float %a4_3, float %b4, float %s4_3)
+  %pn4 = add nuw nsw i64 %p4, 8
+  %more4 = icmp slt i64 %pn4, %K
+  br i1 %more4, label %loop4, label %sums4, !llvm.loop !7
+
+sums4:                                            ; preds = %loop4, %rows4
+  %f4_0 = phi float [ 0.000000e+00, %rows4 ], [ %n4_0, %loop4 ]
+  %f4_1 = phi float [ 0.000000e+00, %rows4 ], [ %n4_1, %loop4 ]
+  %f4_2 = phi float [ 0.000000e+00, %rows4 ], [ %n4_2, %loop4 ]
+  %f4_3 = phi float [ 0.000000e+00, %rows4 ], [ %n4_3, %loop4 ]
+  %sx4_0 = add i64 %sc, 0
+  %sp4_0 = getelementptr float, ptr %shared, i64 %sx4_0
+  store float %f4_0, ptr %sp4_0, align 4
+  %sx4_1 = add i64 %sc, 32
+  %sp4_1 = getelementptr float, ptr %shared, i64 %sx4_1
+  store float %f4_1, ptr %sp4_1, align 4
+  %sx4_2 = add i64 %sc, 64
+  %sp4_2 = getelementptr float, ptr %shared, i64 %sx4_2
+  store float %f4_2, ptr %sp4_2, align 4
+  %sx4_3 = add i64 %sc, 96
+  %sp4_3 = getelementptr float, ptr %shared, i64 %sx4_3
+  store float %f4_3, ptr %sp4_3, align 4
+  br label %reduce
+
+rows8:                                            ; preds = %over4
+  br i1 %kin, label %loop8, label %sums8
+
+loop8:                                            ; preds = %loop8, %rows8
+  %p8 = phi i64 [ %s, %rows8 ], [ %pn8, %loop8 ]
+  %s8_0 = phi float [ 0.000000e+00, %rows8 ], [ %n8_0, %loop8 ]
+  %s8_1 = phi float [ 0.000000e+00, %rows8 ], [ %n8_1, %loop8 ]
+  %s8_2 = phi float [ 0.000000e+00, %rows8 ], [ %n8_2, %loop8 ]
+  %s8_3 = phi float [ 0.000000e+00, %rows8 ], [ %n8_3, %loop8 ]
+  %s8_4 = phi float [ 0.000000e+00, %rows8 ], [ %n8_4, %loop8 ]
+  %s8_5 = phi float [ 0.000000e+00, %rows8 ], [ %n8_5, %loop8 ]
+  %s8_6 = phi float [ 0.000000e+00, %rows8 ], [ %n8_6, %loop8 ]
+  %s8_7 = phi float [ 0.000000e+00, %rows8 ], [ %n8_7, %loop8 ]
+  %pbs8 = mul i64 %p8, %N
+  %qb8 = getelementptr float, ptr %pb, i64 %pbs8
+  %b8 = load float, ptr %qb8, align 4
+  %pas8 = mul i64 %p8, %M
+  %qa8_0 = getelementptr float, ptr %pa0, i64 %pas8
+  %a8_0 = load float, ptr %qa8_0, align 4
+  %n8_0 = call float @llvm.fmuladd.f32(float %a8_0, float %b8, float %s8_0)
+  %qa8_1 = getelementptr float, ptr %pa1, i64 %pas8
+  %a8_1 = load float, ptr %qa8_1, align 4
+  %n8_1 = call float @llvm.fmuladd.f32(float %a8_1, float %b8, float %s8_1)
+  %qa8_2 = getelementptr float, ptr %pa2, i64 %pas8
+  %a8_2 = load float, ptr %qa8_2, align 4
+  %n8_2 = call float @llvm.fmuladd.f32(float %a8_2, float %b8, float %s8_2)
+  %qa8_3 = getelementptr float, ptr %pa3, i64 %pas8
+  %a8_3 = load float, ptr %qa8_3, align 4
+  %n8_3 = call float @llvm.fmuladd.f32(float %a8_3, float %b8, float %s8_3)
+  %qa8_4 = getelementptr float, ptr %pa4, i64 %pas8
+  %a8_4 = load float, ptr %qa8_4, align 4
+  %n8_4 = call float @llvm.fmuladd.f32(float %a8_4, float %b8, float %s8_4)
+  %qa8_5 = getelementptr float, ptr %pa5, i64 %pas8
+  %a8_5 = load float, ptr %qa8_5, align 4
+  %n8_5 = call float @llvm.fmuladd.f32(float %a8_5, float %b8, float %s8_5)
+  %qa8_6 = getelementptr float, ptr %pa6, i64 %pas8
+  %a8_6 = load float, ptr %qa8_6, align 4
+  %n8_6 = call float @llvm.fmuladd.f32(float %a8_6, float %b8, float %s8_6)
+  %qa8_7 = getelementptr float, ptr %pa7, i64 %pas8
+  %a8_7 = load float, ptr %qa8_7, align 4
+  %n8_7 = call float @llvm.fmuladd.f32(float %a8_7, float %b8, float %s8_7)
+  %pn8 = add nuw nsw i64 %p8, 8
+  %more8 = icmp slt i64 %pn8, %K
+  br i1 %more8, label %loop8, label %sums8, !llvm.loop !7
+
+sums8:                                            ; preds = %loop8, %rows8
+  %f8_0 = phi float [ 0.000000e+00, %rows8 ], [ %n8_0, %loop8 ]
+  %f8_1 = phi float [ 0.000000e+00, %rows8 ], [ %n8_1, %loop8 ]
+  %f8_2 = phi float [ 0.000000e+00, %rows8 ], [ %n8_2, %loop8 ]
+  %f8_3 = phi float [ 0.000000e+00, %rows8 ], [ %n8_3, %loop8 ]
+  %f8_4 = phi float [ 0.000000e+00, %rows8 ], [ %n8_4, %loop8 ]
+  %f8_5 = phi float [ 0.000000e+00, %rows8 ], [ %n8_5, %loop8 ]
+  %f8_6 = phi float [ 0.000000e+00, %rows8 ], [ %n8_6, %loop8 ]
+  %f8_7 = phi float [ 0.000000e+00, %rows8 ], [ %n8_7, %loop8 ]
+  %sx8_0 = add i64 %sc, 0
+  %sp8_0 = getelementptr float, ptr %shared, i64 %sx8_0
+  store float %f8_0, ptr %sp8_0, align 4
+  %sx8_1 = add i64 %sc, 32
+  %sp8_1 = getelementptr float, ptr %shared, i64 %sx8_1
+  store float %f8_1, ptr %sp8_1, align 4
+  %sx8_2 = add i64 %sc, 64
+  %sp8_2 = getelementptr float, ptr %shared, i64 %sx8_2
+  store float %f8_2, ptr %sp8_2, align 4
+  %sx8_3 = add i64 %sc, 96
+  %sp8_3 = getelementptr float, ptr %shared, i64 %sx8_3
+  store float %f8_3, ptr %sp8_3, align 4
+  %sx8_4 = add i64 %sc, 128
+  %sp8_4 = getelementptr float, ptr %shared, i64 %sx8_4
+  store float %f8_4, ptr %sp8_4, align 4
+  %sx8_5 = add i64 %sc, 160
+  %sp8_5 = getelementptr float, ptr %shared, i64 %sx8_5
+  store float %f8_5, ptr %sp8_5, align 4
+  %sx8_6 = add i64 %sc, 192
+  %sp8_6 = getelementptr float, ptr %shared, i64 %sx8_6
+  store float %f8_6, ptr %sp8_6, align 4
+  %sx8_7 = add i64 %sc, 224
+  %sp8_7 = getelementptr float, ptr %shared, i64 %sx8_7
+  store float %f8_7, ptr %sp8_7, align 4
+  br label %reduce
+
+rows16:                                           ; preds = %over8
+  br i1 %kin, label %loop16, label %sums16
+
+loop16:                                           ; preds = %loop16, %rows16
+  %p16 = phi i64 [ %s, %rows16 ], [ %pn16, %loop16 ]
+  %s16_0 = phi float [ 0.000000e+00, %rows16 ], [ %n16_0, %loop16 ]
+  %s16_1 = phi float [ 0.000000e+00, %rows16 ], [ %n16_1, %loop16 ]
+  %s16_2 = phi float [ 0.000000e+00, %rows16 ], [ %n16_2, %loop16 ]
+  %s16_3 = phi float [ 0.000000e+00, %rows16 ], [ %n16_3, %loop16 ]
+  %s16_4 = phi float [ 0.000000e+00, %rows16 ], [ %n16_4, %loop16 ]
+  %s16_5 = phi float [ 0.000000e+00, %rows16 ], [ %n16_5, %loop16 ]
+  %s16_6 = phi float [ 0.000000e+00, %rows16 ], [ %n16_6, %loop16 ]
+  %s16_7 = phi float [ 0.000000e+00, %rows16 ], [ %n16_7, %loop16 ]
+  %s16_8 = phi float [ 0.000000e+00, %rows16 ], [ %n16_8, %loop16 ]
+  %s16_9 = phi float [ 0.000000e+00, %rows16 ], [ %n16_9, %loop16 ]
+  %s16_10 = phi float [ 0.000000e+00, %rows16 ], [ %n16_10, %loop16 ]
+  %s16_11 = phi float [ 0.000000e+00, %rows16 ], [ %n16_11, %loop16 ]
+  %s16_12 = phi float [ 0.000000e+00, %rows16 ], [ %n16_12, %loop16 ]
+  %s16_13 = phi float [ 0.000000e+00, %rows16 ], [ %n16_13, %loop16 ]
+  %s16_14 = phi float [ 0.000000e+00, %rows16 ], [ %n16_14, %loop16 ]
+  %s16_15 = phi float [ 0.000000e+00, %rows16 ], [ %n16_15, %loop16 ]
+  %pbs16 = mul i64 %p16, %N
+  %qb16 = getelementptr float, ptr %pb, i64 %pbs16
+  %b16 = load float, ptr %qb16, align 4
+  %pas16 = mul i64 %p16, %M
+  %qa16_0 = getelementptr float, ptr %pa0, i64 %pas16
+  %a16_0 = load float, ptr %qa16_0, align 4
+  %n16_0 = call float @llvm.fmuladd.f32(float %a16_0, float %b16, float %s16_0)
+  %qa16_1 = getelementptr float, ptr %pa1, i64 %pas16
+  %a16_1 = load float, ptr %qa16_1, align 4
+  %n16_1 = call float @llvm.fmuladd.f32(float %a16_1, float %b16, float %s16_1)
+  %qa16_2 = getelementptr float, ptr %pa2, i64 %pas16
+  %a16_2 = load float, ptr %qa16_2, align 4
+  %n16_2 = call float @llvm.fmuladd.f32(float %a16_2, float %b16, float %s16_2)
+  %qa16_3 = getelementptr float, ptr %pa3, i64 %pas16
+  %a16_3 = load float, ptr %qa16_3, align 4
+  %n16_3 = call float @llvm.fmuladd.f32(float %a16_3, float %b16, float %s16_3)
+  %qa16_4 = getelementptr float, ptr %pa4, i64 %pas16
+  %a16_4 = load float, ptr %qa16_4, align 4
+  %n16_4 = call float @llvm.fmuladd.f32(float %a16_4, float %b16, float %s16_4)
+  %qa16_5 = getelementptr float, ptr %pa5, i64 %pas16
+  %a16_5 = load float, ptr %qa16_5, align 4
+  %n16_5 = call float @llvm.fmuladd.f32(float %a16_5, float %b16, float %s16_5)
+  %qa16_6 = getelementptr float, ptr %pa6, i64 %pas16
+  %a16_6 = load float, ptr %qa16_6, align 4
+  %n16_6 = call float @llvm.fmuladd.f32(float %a16_6, float %b16, float %s16_6)
+  %qa16_7 = getelementptr float, ptr %pa7, i64 %pas16
+  %a16_7 = load float, ptr %qa16_7, align 4
+  %n16_7 = call float @llvm.fmuladd.f32(float %a16_7, float %b16, float %s16_7)
+  %qa16_8 = getelementptr float, ptr %pa8, i64 %pas16
+  %a16_8 = load float, ptr %qa16_8, align 4
+  %n16_8 = call float @llvm.fmuladd.f32(float %a16_8, float %b16, float %s16_8)
+  %qa16_9 = getelementptr float, ptr %pa9, i64 %pas16
+  %a16_9 = load float, ptr %qa16_9, align 4
+  %n16_9 = call float @llvm.fmuladd.f32(float %a16_9, float %b16, float %s16_9)
+  %qa16_10 = getelementptr float, ptr %pa10, i64 %pas16
+  %a16_10 = load float, ptr %qa16_10, align 4
+  %n16_10 = call float @llvm.fmuladd.f32(float %a16_10, float %b16, float %s16_10)
+  %qa16_11 = getelementptr float, ptr %pa11, i64 %pas16
+  %a16_11 = load float, ptr %qa16_11, align 4
+  %n16_11 = call float @llvm.fmuladd.f32(float %a16_11, float %b16, float %s16_11)
+  %qa16_12 = getelementptr float, ptr %pa12, i64 %pas16
+  %a16_12 = load float, ptr %qa16_12, align 4
+  %n16_12 = call float @llvm.fmuladd.f32(float %a16_12, float %b16, float %s16_12)
+  %qa16_13 = getelementptr float, ptr %pa13, i64 %pas16
+  %a16_13 = load float, ptr %qa16_13, align 4
+  %n16_13 = call float @llvm.fmuladd.f32(float %a16_13, float %b16, float %s16_13)
+  %qa16_14 = getelementptr float, ptr %pa14, i64 %pas16
+  %a16_14 = load float, ptr %qa16_14, align 4
+  %n16_14 = call float @llvm.fmuladd.f32(float %a16_14, float %b16, float %s16_14)
+  %qa16_15 = getelementptr float, ptr %pa15, i64 %pas16
+  %a16_15 = load float, ptr %qa16_15, align 4
+  %n16_15 = call float @llvm.fmuladd.f32(float %a16_15, float %b16, float %s16_15)
+  %pn16 = add nuw nsw i64 %p16, 8
+  %more16 = icmp slt i64 %pn16, %K
+  br i1 %more16, label %loop16, label %sums16, !llvm.loop !7
+
+sums16:                                           ; preds = %loop16, %rows16
+  %f16_0 = phi float [ 0.000000e+00, %rows16 ], [ %n16_0, %loop16 ]
+  %f16_1 = phi float [ 0.000000e+00, %rows16 ], [ %n16_1, %loop16 ]
+  %f16_2 = phi float [ 0.000000e+00, %rows16 ], [ %n16_2, %loop16 ]
+  %f16_3 = phi float [ 0.000000e+00, %rows16 ], [ %n16_3, %loop16 ]
+  %f16_4 = phi float [ 0.000000e+00, %rows16 ], [ %n16_4, %loop16 ]
+  %f16_5 = phi float [ 0.000000e+00, %rows16 ], [ %n16_5, %loop16 ]
+  %f16_6 = phi float [ 0.000000e+00, %rows16 ], [ %n16_6, %loop16 ]
+  %f16_7 = phi float [ 0.000000e+00, %rows16 ], [ %n16_7, %loop16 ]
+  %f16_8 = phi float [ 0.000000e+00, %rows16 ], [ %n16_8, %loop16 ]
+  %f16_9 = phi float [ 0.000000e+00, %rows16 ], [ %n16_9, %loop16 ]
+  %f16_10 = phi float [ 0.000000e+00, %rows16 ], [ %n16_10, %loop16 ]
+  %f16_11 = phi float [ 0.000000e+00, %rows16 ], [ %n16_11, %loop16 ]
+  %f16_12 = phi float [ 0.000000e+00, %rows16 ], [ %n16_12, %loop16 ]
+  %f16_13 = phi float [ 0.000000e+00, %rows16 ], [ %n16_13, %loop16 ]
+  %f16_14 = phi float [ 0.000000e+00, %rows16 ], [ %n16_14, %loop16 ]
+  %f16_15 = phi float [ 0.000000e+00, %rows16 ], [ %n16_15, %loop16 ]
+  %sx16_0 = add i64 %sc, 0
+  %sp16_0 = getelementptr float, ptr %shared, i64 %sx16_0
+  store float %f16_0, ptr %sp16_0, align 4
+  %sx16_1 = add i64 %sc, 32
+  %sp16_1 = getelementptr float, ptr %shared, i64 %sx16_1
+  store float %f16_1, ptr %sp16_1, align 4
+  %sx16_2 = add i64 %sc, 64
+  %sp16_2 = getelementptr float, ptr %shared, i64 %sx16_2
+  store float %f16_2, ptr %sp16_2, align 4
+  %sx16_3 = add i64 %sc, 96
+  %sp16_3 = getelementptr float, ptr %shared, i64 %sx16_3
+  store float %f16_3, ptr %sp16_3, align 4
+  %sx16_4 = add i64 %sc, 128
+  %sp16_4 = getelementptr float, ptr %shared, i64 %sx16_4
+  store float %f16_4, ptr %sp16_4, align 4
+  %sx16_5 = add i64 %sc, 160
+  %sp16_5 = getelementptr float, ptr %shared, i64 %sx16_5
+  store float %f16_5, ptr %sp16_5, align 4
+  %sx16_6 = add i64 %sc, 192
+  %sp16_6 = getelementptr float, ptr %shared, i64 %sx16_6
+  store float %f16_6, ptr %sp16_6, align 4
+  %sx16_7 = add i64 %sc, 224
+  %sp16_7 = getelementptr float, ptr %shared, i64 %sx16_7
+  store float %f16_7, ptr %sp16_7, align 4
+  %sx16_8 = add i64 %sc, 256
+  %sp16_8 = getelementptr float, ptr %shared, i64 %sx16_8
+  store float %f16_8, ptr %sp16_8, align 4
+  %sx16_9 = add i64 %sc, 288
+  %sp16_9 = getelementptr float, ptr %shared, i64 %sx16_9
+  store float %f16_9, ptr %sp16_9, align 4
+  %sx16_10 = add i64 %sc, 320
+  %sp16_10 = getelementptr float, ptr %shared, i64 %sx16_10
+  store float %f16_10, ptr %sp16_10, align 4
+  %sx16_11 = add i64 %sc, 352
+  %sp16_11 = getelementptr float, ptr %shared, i64 %sx16_11
+  store float %f16_11, ptr %sp16_11, align 4
+  %sx16_12 = add i64 %sc, 384
+  %sp16_12 = getelementptr float, ptr %shared, i64 %sx16_12
+  store float %f16_12, ptr %sp16_12, align 4
+  %sx16_13 = add i64 %sc, 416
+  %sp16_13 = getelementptr float, ptr %shared, i64 %sx16_13
+  store float %f16_13, ptr %sp16_13, align 4
+  %sx16_14 = add i64 %sc, 448
+  %sp16_14 = getelementptr float, ptr %shared, i64 %sx16_14
+  store float %f16_14, ptr %sp16_14, align 4
+  %sx16_15 = add i64 %sc, 480
+  %sp16_15 = getelementptr float, ptr %shared, i64 %sx16_15
+  store float %f16_15, ptr %sp16_15, align 4
+  br label %reduce
+
+reduce:                                           ; preds = %sums16, %sums8, %sums4, %sums2, %sums1
+  call void @__tslang_gpu_barrier()
+  br label %add0
+
+add0:                                             ; preds = %reduce
+  %x0 = add i64 %tid, 0
+  %mine0 = icmp ult i64 %x0, 512
+  br i1 %mine0, label %sum0, label %done
+
+sum0:                                             ; preds = %add0
+  %lx0_0 = add i64 %x0, 0
+  %lp0_0 = getelementptr float, ptr %shared, i64 %lx0_0
+  %l0_0 = load float, ptr %lp0_0, align 4
+  %lx0_1 = add i64 %x0, 512
+  %lp0_1 = getelementptr float, ptr %shared, i64 %lx0_1
+  %l0_1 = load float, ptr %lp0_1, align 4
+  %v0_1 = fadd float %l0_0, %l0_1
+  %lx0_2 = add i64 %x0, 1024
+  %lp0_2 = getelementptr float, ptr %shared, i64 %lx0_2
+  %l0_2 = load float, ptr %lp0_2, align 4
+  %v0_2 = fadd float %v0_1, %l0_2
+  %lx0_3 = add i64 %x0, 1536
+  %lp0_3 = getelementptr float, ptr %shared, i64 %lx0_3
+  %l0_3 = load float, ptr %lp0_3, align 4
+  %v0_3 = fadd float %v0_2, %l0_3
+  %lx0_4 = add i64 %x0, 2048
+  %lp0_4 = getelementptr float, ptr %shared, i64 %lx0_4
+  %l0_4 = load float, ptr %lp0_4, align 4
+  %v0_4 = fadd float %v0_3, %l0_4
+  %lx0_5 = add i64 %x0, 2560
+  %lp0_5 = getelementptr float, ptr %shared, i64 %lx0_5
+  %l0_5 = load float, ptr %lp0_5, align 4
+  %v0_5 = fadd float %v0_4, %l0_5
+  %lx0_6 = add i64 %x0, 3072
+  %lp0_6 = getelementptr float, ptr %shared, i64 %lx0_6
+  %l0_6 = load float, ptr %lp0_6, align 4
+  %v0_6 = fadd float %v0_5, %l0_6
+  %lx0_7 = add i64 %x0, 3584
+  %lp0_7 = getelementptr float, ptr %shared, i64 %lx0_7
+  %l0_7 = load float, ptr %lp0_7, align 4
+  %v0_7 = fadd float %v0_6, %l0_7
+  %orow0 = lshr i64 %x0, 5
+  %ocol0 = and i64 %x0, 31
+  %erow0 = add i64 %row0, %orow0
+  %ccol0 = add i64 %col0, %ocol0
+  %rok0 = icmp slt i64 %erow0, %M
+  %cok0 = icmp slt i64 %ccol0, %N
+  %ok0 = and i1 %rok0, %cok0
+  br i1 %ok0, label %put0, label %add1
+
+put0:                                             ; preds = %sum0
+  %oc0 = mul i64 %erow0, %N
+  %occ0 = add i64 %oc0, %ccol0
+  %pc0 = getelementptr float, ptr %C, i64 %occ0
+  %old0 = load float, ptr %pc0, align 4
+  %total0 = fadd float %old0, %v0_7
+  store float %total0, ptr %pc0, align 4
+  br label %add1
+
+add1:                                             ; preds = %put0, %sum0
+  %x1 = add i64 %tid, 256
+  %mine1 = icmp ult i64 %x1, 512
+  br i1 %mine1, label %sum1, label %done
+
+sum1:                                             ; preds = %add1
+  %lx1_0 = add i64 %x1, 0
+  %lp1_0 = getelementptr float, ptr %shared, i64 %lx1_0
+  %l1_0 = load float, ptr %lp1_0, align 4
+  %lx1_1 = add i64 %x1, 512
+  %lp1_1 = getelementptr float, ptr %shared, i64 %lx1_1
+  %l1_1 = load float, ptr %lp1_1, align 4
+  %v1_1 = fadd float %l1_0, %l1_1
+  %lx1_2 = add i64 %x1, 1024
+  %lp1_2 = getelementptr float, ptr %shared, i64 %lx1_2
+  %l1_2 = load float, ptr %lp1_2, align 4
+  %v1_2 = fadd float %v1_1, %l1_2
+  %lx1_3 = add i64 %x1, 1536
+  %lp1_3 = getelementptr float, ptr %shared, i64 %lx1_3
+  %l1_3 = load float, ptr %lp1_3, align 4
+  %v1_3 = fadd float %v1_2, %l1_3
+  %lx1_4 = add i64 %x1, 2048
+  %lp1_4 = getelementptr float, ptr %shared, i64 %lx1_4
+  %l1_4 = load float, ptr %lp1_4, align 4
+  %v1_4 = fadd float %v1_3, %l1_4
+  %lx1_5 = add i64 %x1, 2560
+  %lp1_5 = getelementptr float, ptr %shared, i64 %lx1_5
+  %l1_5 = load float, ptr %lp1_5, align 4
+  %v1_5 = fadd float %v1_4, %l1_5
+  %lx1_6 = add i64 %x1, 3072
+  %lp1_6 = getelementptr float, ptr %shared, i64 %lx1_6
+  %l1_6 = load float, ptr %lp1_6, align 4
+  %v1_6 = fadd float %v1_5, %l1_6
+  %lx1_7 = add i64 %x1, 3584
+  %lp1_7 = getelementptr float, ptr %shared, i64 %lx1_7
+  %l1_7 = load float, ptr %lp1_7, align 4
+  %v1_7 = fadd float %v1_6, %l1_7
+  %orow1 = lshr i64 %x1, 5
+  %ocol1 = and i64 %x1, 31
+  %erow1 = add i64 %row0, %orow1
+  %ccol1 = add i64 %col0, %ocol1
+  %rok1 = icmp slt i64 %erow1, %M
+  %cok1 = icmp slt i64 %ccol1, %N
+  %ok1 = and i1 %rok1, %cok1
+  br i1 %ok1, label %put1, label %done
+
+put1:                                             ; preds = %sum1
+  %oc1 = mul i64 %erow1, %N
+  %occ1 = add i64 %oc1, %ccol1
+  %pc1 = getelementptr float, ptr %C, i64 %occ1
+  %old1 = load float, ptr %pc1, align 4
+  %total1 = fadd float %old1, %v1_7
+  store float %total1, ptr %pc1, align 4
+  br label %done
+
+done:                                             ; preds = %put1, %sum1, %add1, %add0
+  ret void
+}
+
+declare ptr @"__tslang_gpu_shared|gpumm_f32_small_tn_acc|4|4096"()
+
 define void @tslang_gpumm_f64_nn(ptr %C, ptr readonly captures(address) %A, ptr readonly captures(address) %B, i32 %m, i32 %n, i32 %k) {
 entry:
   %gx = call i32 @__tslang_gpu_block_index()
@@ -14526,6 +17546,558 @@ declare double @llvm.fmuladd.f64(double, double, double) #1
 
 ; Function Attrs: nocallback nocreateundeforpoison nofree nosync nounwind speculatable willreturn memory(none)
 declare <8 x double> @llvm.fmuladd.v8f64(<8 x double>, <8 x double>, <8 x double>) #1
+
+define void @tslang_gpumm_f64_small_nn(ptr %C, ptr readonly captures(address) %A, ptr readonly captures(address) %B, i32 %m, i32 %n, i32 %k) {
+entry:
+  %tid32 = call i32 @__tslang_gpu_thread_index()
+  %bx32 = call i32 @__tslang_gpu_block_index()
+  %by32 = call i32 @"__tslang_gpu_block_index|1"()
+  %tid = zext i32 %tid32 to i64
+  %bx = zext i32 %bx32 to i64
+  %by = zext i32 %by32 to i64
+  %M = sext i32 %m to i64
+  %N = sext i32 %n to i64
+  %K = sext i32 %k to i64
+  %c = and i64 %tid, 31
+  %s = lshr i64 %tid, 5
+  %col0 = shl i64 %bx, 5
+  %col = add i64 %col0, %c
+  %nlast = sub i64 %N, 1
+  %colc = call i64 @llvm.smin.i64(i64 %col, i64 %nlast)
+  %row0 = shl i64 %by, 4
+  %mlast = sub i64 %M, 1
+  %r0 = add i64 %row0, 0
+  %ra0 = call i64 @llvm.smin.i64(i64 %r0, i64 %mlast)
+  %oa0 = mul i64 %ra0, %K
+  %pa0 = getelementptr double, ptr %A, i64 %oa0
+  %r1 = add i64 %row0, 1
+  %ra1 = call i64 @llvm.smin.i64(i64 %r1, i64 %mlast)
+  %oa1 = mul i64 %ra1, %K
+  %pa1 = getelementptr double, ptr %A, i64 %oa1
+  %r2 = add i64 %row0, 2
+  %ra2 = call i64 @llvm.smin.i64(i64 %r2, i64 %mlast)
+  %oa2 = mul i64 %ra2, %K
+  %pa2 = getelementptr double, ptr %A, i64 %oa2
+  %r3 = add i64 %row0, 3
+  %ra3 = call i64 @llvm.smin.i64(i64 %r3, i64 %mlast)
+  %oa3 = mul i64 %ra3, %K
+  %pa3 = getelementptr double, ptr %A, i64 %oa3
+  %r4 = add i64 %row0, 4
+  %ra4 = call i64 @llvm.smin.i64(i64 %r4, i64 %mlast)
+  %oa4 = mul i64 %ra4, %K
+  %pa4 = getelementptr double, ptr %A, i64 %oa4
+  %r5 = add i64 %row0, 5
+  %ra5 = call i64 @llvm.smin.i64(i64 %r5, i64 %mlast)
+  %oa5 = mul i64 %ra5, %K
+  %pa5 = getelementptr double, ptr %A, i64 %oa5
+  %r6 = add i64 %row0, 6
+  %ra6 = call i64 @llvm.smin.i64(i64 %r6, i64 %mlast)
+  %oa6 = mul i64 %ra6, %K
+  %pa6 = getelementptr double, ptr %A, i64 %oa6
+  %r7 = add i64 %row0, 7
+  %ra7 = call i64 @llvm.smin.i64(i64 %r7, i64 %mlast)
+  %oa7 = mul i64 %ra7, %K
+  %pa7 = getelementptr double, ptr %A, i64 %oa7
+  %r8 = add i64 %row0, 8
+  %ra8 = call i64 @llvm.smin.i64(i64 %r8, i64 %mlast)
+  %oa8 = mul i64 %ra8, %K
+  %pa8 = getelementptr double, ptr %A, i64 %oa8
+  %r9 = add i64 %row0, 9
+  %ra9 = call i64 @llvm.smin.i64(i64 %r9, i64 %mlast)
+  %oa9 = mul i64 %ra9, %K
+  %pa9 = getelementptr double, ptr %A, i64 %oa9
+  %r10 = add i64 %row0, 10
+  %ra10 = call i64 @llvm.smin.i64(i64 %r10, i64 %mlast)
+  %oa10 = mul i64 %ra10, %K
+  %pa10 = getelementptr double, ptr %A, i64 %oa10
+  %r11 = add i64 %row0, 11
+  %ra11 = call i64 @llvm.smin.i64(i64 %r11, i64 %mlast)
+  %oa11 = mul i64 %ra11, %K
+  %pa11 = getelementptr double, ptr %A, i64 %oa11
+  %r12 = add i64 %row0, 12
+  %ra12 = call i64 @llvm.smin.i64(i64 %r12, i64 %mlast)
+  %oa12 = mul i64 %ra12, %K
+  %pa12 = getelementptr double, ptr %A, i64 %oa12
+  %r13 = add i64 %row0, 13
+  %ra13 = call i64 @llvm.smin.i64(i64 %r13, i64 %mlast)
+  %oa13 = mul i64 %ra13, %K
+  %pa13 = getelementptr double, ptr %A, i64 %oa13
+  %r14 = add i64 %row0, 14
+  %ra14 = call i64 @llvm.smin.i64(i64 %r14, i64 %mlast)
+  %oa14 = mul i64 %ra14, %K
+  %pa14 = getelementptr double, ptr %A, i64 %oa14
+  %r15 = add i64 %row0, 15
+  %ra15 = call i64 @llvm.smin.i64(i64 %r15, i64 %mlast)
+  %oa15 = mul i64 %ra15, %K
+  %pa15 = getelementptr double, ptr %A, i64 %oa15
+  %pb = getelementptr double, ptr %B, i64 %colc
+  %header = call ptr @"__tslang_gpu_shared|gpumm_f64_small_nn|8|4096"()
+  %shared = load ptr, ptr %header, align 8
+  %sbase = mul i64 %s, 512
+  %sc = add i64 %sbase, %c
+  %left = sub i64 %M, %row0
+  %kin = icmp slt i64 %s, %K
+  %fits1 = icmp sle i64 %left, 1
+  br i1 %fits1, label %rows1, label %over1
+
+over1:                                            ; preds = %entry
+  %fits2 = icmp sle i64 %left, 2
+  br i1 %fits2, label %rows2, label %over2
+
+over2:                                            ; preds = %over1
+  %fits4 = icmp sle i64 %left, 4
+  br i1 %fits4, label %rows4, label %over4
+
+over4:                                            ; preds = %over2
+  %fits8 = icmp sle i64 %left, 8
+  br i1 %fits8, label %rows8, label %over8
+
+over8:                                            ; preds = %over4
+  br label %rows16
+
+rows1:                                            ; preds = %entry
+  br i1 %kin, label %loop1, label %sums1
+
+loop1:                                            ; preds = %loop1, %rows1
+  %p1 = phi i64 [ %s, %rows1 ], [ %pn1, %loop1 ]
+  %s1_0 = phi double [ 0.000000e+00, %rows1 ], [ %n1_0, %loop1 ]
+  %pbs1 = mul i64 %p1, %N
+  %qb1 = getelementptr double, ptr %pb, i64 %pbs1
+  %b1 = load double, ptr %qb1, align 8
+  %pas1 = mul i64 %p1, 1
+  %qa1_0 = getelementptr double, ptr %pa0, i64 %pas1
+  %a1_0 = load double, ptr %qa1_0, align 8
+  %n1_0 = call double @llvm.fmuladd.f64(double %a1_0, double %b1, double %s1_0)
+  %pn1 = add nuw nsw i64 %p1, 8
+  %more1 = icmp slt i64 %pn1, %K
+  br i1 %more1, label %loop1, label %sums1, !llvm.loop !8
+
+sums1:                                            ; preds = %loop1, %rows1
+  %f1_0 = phi double [ 0.000000e+00, %rows1 ], [ %n1_0, %loop1 ]
+  %sx1_0 = add i64 %sc, 0
+  %sp1_0 = getelementptr double, ptr %shared, i64 %sx1_0
+  store double %f1_0, ptr %sp1_0, align 8
+  br label %reduce
+
+rows2:                                            ; preds = %over1
+  br i1 %kin, label %loop2, label %sums2
+
+loop2:                                            ; preds = %loop2, %rows2
+  %p2 = phi i64 [ %s, %rows2 ], [ %pn2, %loop2 ]
+  %s2_0 = phi double [ 0.000000e+00, %rows2 ], [ %n2_0, %loop2 ]
+  %s2_1 = phi double [ 0.000000e+00, %rows2 ], [ %n2_1, %loop2 ]
+  %pbs2 = mul i64 %p2, %N
+  %qb2 = getelementptr double, ptr %pb, i64 %pbs2
+  %b2 = load double, ptr %qb2, align 8
+  %pas2 = mul i64 %p2, 1
+  %qa2_0 = getelementptr double, ptr %pa0, i64 %pas2
+  %a2_0 = load double, ptr %qa2_0, align 8
+  %n2_0 = call double @llvm.fmuladd.f64(double %a2_0, double %b2, double %s2_0)
+  %qa2_1 = getelementptr double, ptr %pa1, i64 %pas2
+  %a2_1 = load double, ptr %qa2_1, align 8
+  %n2_1 = call double @llvm.fmuladd.f64(double %a2_1, double %b2, double %s2_1)
+  %pn2 = add nuw nsw i64 %p2, 8
+  %more2 = icmp slt i64 %pn2, %K
+  br i1 %more2, label %loop2, label %sums2, !llvm.loop !8
+
+sums2:                                            ; preds = %loop2, %rows2
+  %f2_0 = phi double [ 0.000000e+00, %rows2 ], [ %n2_0, %loop2 ]
+  %f2_1 = phi double [ 0.000000e+00, %rows2 ], [ %n2_1, %loop2 ]
+  %sx2_0 = add i64 %sc, 0
+  %sp2_0 = getelementptr double, ptr %shared, i64 %sx2_0
+  store double %f2_0, ptr %sp2_0, align 8
+  %sx2_1 = add i64 %sc, 32
+  %sp2_1 = getelementptr double, ptr %shared, i64 %sx2_1
+  store double %f2_1, ptr %sp2_1, align 8
+  br label %reduce
+
+rows4:                                            ; preds = %over2
+  br i1 %kin, label %loop4, label %sums4
+
+loop4:                                            ; preds = %loop4, %rows4
+  %p4 = phi i64 [ %s, %rows4 ], [ %pn4, %loop4 ]
+  %s4_0 = phi double [ 0.000000e+00, %rows4 ], [ %n4_0, %loop4 ]
+  %s4_1 = phi double [ 0.000000e+00, %rows4 ], [ %n4_1, %loop4 ]
+  %s4_2 = phi double [ 0.000000e+00, %rows4 ], [ %n4_2, %loop4 ]
+  %s4_3 = phi double [ 0.000000e+00, %rows4 ], [ %n4_3, %loop4 ]
+  %pbs4 = mul i64 %p4, %N
+  %qb4 = getelementptr double, ptr %pb, i64 %pbs4
+  %b4 = load double, ptr %qb4, align 8
+  %pas4 = mul i64 %p4, 1
+  %qa4_0 = getelementptr double, ptr %pa0, i64 %pas4
+  %a4_0 = load double, ptr %qa4_0, align 8
+  %n4_0 = call double @llvm.fmuladd.f64(double %a4_0, double %b4, double %s4_0)
+  %qa4_1 = getelementptr double, ptr %pa1, i64 %pas4
+  %a4_1 = load double, ptr %qa4_1, align 8
+  %n4_1 = call double @llvm.fmuladd.f64(double %a4_1, double %b4, double %s4_1)
+  %qa4_2 = getelementptr double, ptr %pa2, i64 %pas4
+  %a4_2 = load double, ptr %qa4_2, align 8
+  %n4_2 = call double @llvm.fmuladd.f64(double %a4_2, double %b4, double %s4_2)
+  %qa4_3 = getelementptr double, ptr %pa3, i64 %pas4
+  %a4_3 = load double, ptr %qa4_3, align 8
+  %n4_3 = call double @llvm.fmuladd.f64(double %a4_3, double %b4, double %s4_3)
+  %pn4 = add nuw nsw i64 %p4, 8
+  %more4 = icmp slt i64 %pn4, %K
+  br i1 %more4, label %loop4, label %sums4, !llvm.loop !8
+
+sums4:                                            ; preds = %loop4, %rows4
+  %f4_0 = phi double [ 0.000000e+00, %rows4 ], [ %n4_0, %loop4 ]
+  %f4_1 = phi double [ 0.000000e+00, %rows4 ], [ %n4_1, %loop4 ]
+  %f4_2 = phi double [ 0.000000e+00, %rows4 ], [ %n4_2, %loop4 ]
+  %f4_3 = phi double [ 0.000000e+00, %rows4 ], [ %n4_3, %loop4 ]
+  %sx4_0 = add i64 %sc, 0
+  %sp4_0 = getelementptr double, ptr %shared, i64 %sx4_0
+  store double %f4_0, ptr %sp4_0, align 8
+  %sx4_1 = add i64 %sc, 32
+  %sp4_1 = getelementptr double, ptr %shared, i64 %sx4_1
+  store double %f4_1, ptr %sp4_1, align 8
+  %sx4_2 = add i64 %sc, 64
+  %sp4_2 = getelementptr double, ptr %shared, i64 %sx4_2
+  store double %f4_2, ptr %sp4_2, align 8
+  %sx4_3 = add i64 %sc, 96
+  %sp4_3 = getelementptr double, ptr %shared, i64 %sx4_3
+  store double %f4_3, ptr %sp4_3, align 8
+  br label %reduce
+
+rows8:                                            ; preds = %over4
+  br i1 %kin, label %loop8, label %sums8
+
+loop8:                                            ; preds = %loop8, %rows8
+  %p8 = phi i64 [ %s, %rows8 ], [ %pn8, %loop8 ]
+  %s8_0 = phi double [ 0.000000e+00, %rows8 ], [ %n8_0, %loop8 ]
+  %s8_1 = phi double [ 0.000000e+00, %rows8 ], [ %n8_1, %loop8 ]
+  %s8_2 = phi double [ 0.000000e+00, %rows8 ], [ %n8_2, %loop8 ]
+  %s8_3 = phi double [ 0.000000e+00, %rows8 ], [ %n8_3, %loop8 ]
+  %s8_4 = phi double [ 0.000000e+00, %rows8 ], [ %n8_4, %loop8 ]
+  %s8_5 = phi double [ 0.000000e+00, %rows8 ], [ %n8_5, %loop8 ]
+  %s8_6 = phi double [ 0.000000e+00, %rows8 ], [ %n8_6, %loop8 ]
+  %s8_7 = phi double [ 0.000000e+00, %rows8 ], [ %n8_7, %loop8 ]
+  %pbs8 = mul i64 %p8, %N
+  %qb8 = getelementptr double, ptr %pb, i64 %pbs8
+  %b8 = load double, ptr %qb8, align 8
+  %pas8 = mul i64 %p8, 1
+  %qa8_0 = getelementptr double, ptr %pa0, i64 %pas8
+  %a8_0 = load double, ptr %qa8_0, align 8
+  %n8_0 = call double @llvm.fmuladd.f64(double %a8_0, double %b8, double %s8_0)
+  %qa8_1 = getelementptr double, ptr %pa1, i64 %pas8
+  %a8_1 = load double, ptr %qa8_1, align 8
+  %n8_1 = call double @llvm.fmuladd.f64(double %a8_1, double %b8, double %s8_1)
+  %qa8_2 = getelementptr double, ptr %pa2, i64 %pas8
+  %a8_2 = load double, ptr %qa8_2, align 8
+  %n8_2 = call double @llvm.fmuladd.f64(double %a8_2, double %b8, double %s8_2)
+  %qa8_3 = getelementptr double, ptr %pa3, i64 %pas8
+  %a8_3 = load double, ptr %qa8_3, align 8
+  %n8_3 = call double @llvm.fmuladd.f64(double %a8_3, double %b8, double %s8_3)
+  %qa8_4 = getelementptr double, ptr %pa4, i64 %pas8
+  %a8_4 = load double, ptr %qa8_4, align 8
+  %n8_4 = call double @llvm.fmuladd.f64(double %a8_4, double %b8, double %s8_4)
+  %qa8_5 = getelementptr double, ptr %pa5, i64 %pas8
+  %a8_5 = load double, ptr %qa8_5, align 8
+  %n8_5 = call double @llvm.fmuladd.f64(double %a8_5, double %b8, double %s8_5)
+  %qa8_6 = getelementptr double, ptr %pa6, i64 %pas8
+  %a8_6 = load double, ptr %qa8_6, align 8
+  %n8_6 = call double @llvm.fmuladd.f64(double %a8_6, double %b8, double %s8_6)
+  %qa8_7 = getelementptr double, ptr %pa7, i64 %pas8
+  %a8_7 = load double, ptr %qa8_7, align 8
+  %n8_7 = call double @llvm.fmuladd.f64(double %a8_7, double %b8, double %s8_7)
+  %pn8 = add nuw nsw i64 %p8, 8
+  %more8 = icmp slt i64 %pn8, %K
+  br i1 %more8, label %loop8, label %sums8, !llvm.loop !8
+
+sums8:                                            ; preds = %loop8, %rows8
+  %f8_0 = phi double [ 0.000000e+00, %rows8 ], [ %n8_0, %loop8 ]
+  %f8_1 = phi double [ 0.000000e+00, %rows8 ], [ %n8_1, %loop8 ]
+  %f8_2 = phi double [ 0.000000e+00, %rows8 ], [ %n8_2, %loop8 ]
+  %f8_3 = phi double [ 0.000000e+00, %rows8 ], [ %n8_3, %loop8 ]
+  %f8_4 = phi double [ 0.000000e+00, %rows8 ], [ %n8_4, %loop8 ]
+  %f8_5 = phi double [ 0.000000e+00, %rows8 ], [ %n8_5, %loop8 ]
+  %f8_6 = phi double [ 0.000000e+00, %rows8 ], [ %n8_6, %loop8 ]
+  %f8_7 = phi double [ 0.000000e+00, %rows8 ], [ %n8_7, %loop8 ]
+  %sx8_0 = add i64 %sc, 0
+  %sp8_0 = getelementptr double, ptr %shared, i64 %sx8_0
+  store double %f8_0, ptr %sp8_0, align 8
+  %sx8_1 = add i64 %sc, 32
+  %sp8_1 = getelementptr double, ptr %shared, i64 %sx8_1
+  store double %f8_1, ptr %sp8_1, align 8
+  %sx8_2 = add i64 %sc, 64
+  %sp8_2 = getelementptr double, ptr %shared, i64 %sx8_2
+  store double %f8_2, ptr %sp8_2, align 8
+  %sx8_3 = add i64 %sc, 96
+  %sp8_3 = getelementptr double, ptr %shared, i64 %sx8_3
+  store double %f8_3, ptr %sp8_3, align 8
+  %sx8_4 = add i64 %sc, 128
+  %sp8_4 = getelementptr double, ptr %shared, i64 %sx8_4
+  store double %f8_4, ptr %sp8_4, align 8
+  %sx8_5 = add i64 %sc, 160
+  %sp8_5 = getelementptr double, ptr %shared, i64 %sx8_5
+  store double %f8_5, ptr %sp8_5, align 8
+  %sx8_6 = add i64 %sc, 192
+  %sp8_6 = getelementptr double, ptr %shared, i64 %sx8_6
+  store double %f8_6, ptr %sp8_6, align 8
+  %sx8_7 = add i64 %sc, 224
+  %sp8_7 = getelementptr double, ptr %shared, i64 %sx8_7
+  store double %f8_7, ptr %sp8_7, align 8
+  br label %reduce
+
+rows16:                                           ; preds = %over8
+  br i1 %kin, label %loop16, label %sums16
+
+loop16:                                           ; preds = %loop16, %rows16
+  %p16 = phi i64 [ %s, %rows16 ], [ %pn16, %loop16 ]
+  %s16_0 = phi double [ 0.000000e+00, %rows16 ], [ %n16_0, %loop16 ]
+  %s16_1 = phi double [ 0.000000e+00, %rows16 ], [ %n16_1, %loop16 ]
+  %s16_2 = phi double [ 0.000000e+00, %rows16 ], [ %n16_2, %loop16 ]
+  %s16_3 = phi double [ 0.000000e+00, %rows16 ], [ %n16_3, %loop16 ]
+  %s16_4 = phi double [ 0.000000e+00, %rows16 ], [ %n16_4, %loop16 ]
+  %s16_5 = phi double [ 0.000000e+00, %rows16 ], [ %n16_5, %loop16 ]
+  %s16_6 = phi double [ 0.000000e+00, %rows16 ], [ %n16_6, %loop16 ]
+  %s16_7 = phi double [ 0.000000e+00, %rows16 ], [ %n16_7, %loop16 ]
+  %s16_8 = phi double [ 0.000000e+00, %rows16 ], [ %n16_8, %loop16 ]
+  %s16_9 = phi double [ 0.000000e+00, %rows16 ], [ %n16_9, %loop16 ]
+  %s16_10 = phi double [ 0.000000e+00, %rows16 ], [ %n16_10, %loop16 ]
+  %s16_11 = phi double [ 0.000000e+00, %rows16 ], [ %n16_11, %loop16 ]
+  %s16_12 = phi double [ 0.000000e+00, %rows16 ], [ %n16_12, %loop16 ]
+  %s16_13 = phi double [ 0.000000e+00, %rows16 ], [ %n16_13, %loop16 ]
+  %s16_14 = phi double [ 0.000000e+00, %rows16 ], [ %n16_14, %loop16 ]
+  %s16_15 = phi double [ 0.000000e+00, %rows16 ], [ %n16_15, %loop16 ]
+  %pbs16 = mul i64 %p16, %N
+  %qb16 = getelementptr double, ptr %pb, i64 %pbs16
+  %b16 = load double, ptr %qb16, align 8
+  %pas16 = mul i64 %p16, 1
+  %qa16_0 = getelementptr double, ptr %pa0, i64 %pas16
+  %a16_0 = load double, ptr %qa16_0, align 8
+  %n16_0 = call double @llvm.fmuladd.f64(double %a16_0, double %b16, double %s16_0)
+  %qa16_1 = getelementptr double, ptr %pa1, i64 %pas16
+  %a16_1 = load double, ptr %qa16_1, align 8
+  %n16_1 = call double @llvm.fmuladd.f64(double %a16_1, double %b16, double %s16_1)
+  %qa16_2 = getelementptr double, ptr %pa2, i64 %pas16
+  %a16_2 = load double, ptr %qa16_2, align 8
+  %n16_2 = call double @llvm.fmuladd.f64(double %a16_2, double %b16, double %s16_2)
+  %qa16_3 = getelementptr double, ptr %pa3, i64 %pas16
+  %a16_3 = load double, ptr %qa16_3, align 8
+  %n16_3 = call double @llvm.fmuladd.f64(double %a16_3, double %b16, double %s16_3)
+  %qa16_4 = getelementptr double, ptr %pa4, i64 %pas16
+  %a16_4 = load double, ptr %qa16_4, align 8
+  %n16_4 = call double @llvm.fmuladd.f64(double %a16_4, double %b16, double %s16_4)
+  %qa16_5 = getelementptr double, ptr %pa5, i64 %pas16
+  %a16_5 = load double, ptr %qa16_5, align 8
+  %n16_5 = call double @llvm.fmuladd.f64(double %a16_5, double %b16, double %s16_5)
+  %qa16_6 = getelementptr double, ptr %pa6, i64 %pas16
+  %a16_6 = load double, ptr %qa16_6, align 8
+  %n16_6 = call double @llvm.fmuladd.f64(double %a16_6, double %b16, double %s16_6)
+  %qa16_7 = getelementptr double, ptr %pa7, i64 %pas16
+  %a16_7 = load double, ptr %qa16_7, align 8
+  %n16_7 = call double @llvm.fmuladd.f64(double %a16_7, double %b16, double %s16_7)
+  %qa16_8 = getelementptr double, ptr %pa8, i64 %pas16
+  %a16_8 = load double, ptr %qa16_8, align 8
+  %n16_8 = call double @llvm.fmuladd.f64(double %a16_8, double %b16, double %s16_8)
+  %qa16_9 = getelementptr double, ptr %pa9, i64 %pas16
+  %a16_9 = load double, ptr %qa16_9, align 8
+  %n16_9 = call double @llvm.fmuladd.f64(double %a16_9, double %b16, double %s16_9)
+  %qa16_10 = getelementptr double, ptr %pa10, i64 %pas16
+  %a16_10 = load double, ptr %qa16_10, align 8
+  %n16_10 = call double @llvm.fmuladd.f64(double %a16_10, double %b16, double %s16_10)
+  %qa16_11 = getelementptr double, ptr %pa11, i64 %pas16
+  %a16_11 = load double, ptr %qa16_11, align 8
+  %n16_11 = call double @llvm.fmuladd.f64(double %a16_11, double %b16, double %s16_11)
+  %qa16_12 = getelementptr double, ptr %pa12, i64 %pas16
+  %a16_12 = load double, ptr %qa16_12, align 8
+  %n16_12 = call double @llvm.fmuladd.f64(double %a16_12, double %b16, double %s16_12)
+  %qa16_13 = getelementptr double, ptr %pa13, i64 %pas16
+  %a16_13 = load double, ptr %qa16_13, align 8
+  %n16_13 = call double @llvm.fmuladd.f64(double %a16_13, double %b16, double %s16_13)
+  %qa16_14 = getelementptr double, ptr %pa14, i64 %pas16
+  %a16_14 = load double, ptr %qa16_14, align 8
+  %n16_14 = call double @llvm.fmuladd.f64(double %a16_14, double %b16, double %s16_14)
+  %qa16_15 = getelementptr double, ptr %pa15, i64 %pas16
+  %a16_15 = load double, ptr %qa16_15, align 8
+  %n16_15 = call double @llvm.fmuladd.f64(double %a16_15, double %b16, double %s16_15)
+  %pn16 = add nuw nsw i64 %p16, 8
+  %more16 = icmp slt i64 %pn16, %K
+  br i1 %more16, label %loop16, label %sums16, !llvm.loop !8
+
+sums16:                                           ; preds = %loop16, %rows16
+  %f16_0 = phi double [ 0.000000e+00, %rows16 ], [ %n16_0, %loop16 ]
+  %f16_1 = phi double [ 0.000000e+00, %rows16 ], [ %n16_1, %loop16 ]
+  %f16_2 = phi double [ 0.000000e+00, %rows16 ], [ %n16_2, %loop16 ]
+  %f16_3 = phi double [ 0.000000e+00, %rows16 ], [ %n16_3, %loop16 ]
+  %f16_4 = phi double [ 0.000000e+00, %rows16 ], [ %n16_4, %loop16 ]
+  %f16_5 = phi double [ 0.000000e+00, %rows16 ], [ %n16_5, %loop16 ]
+  %f16_6 = phi double [ 0.000000e+00, %rows16 ], [ %n16_6, %loop16 ]
+  %f16_7 = phi double [ 0.000000e+00, %rows16 ], [ %n16_7, %loop16 ]
+  %f16_8 = phi double [ 0.000000e+00, %rows16 ], [ %n16_8, %loop16 ]
+  %f16_9 = phi double [ 0.000000e+00, %rows16 ], [ %n16_9, %loop16 ]
+  %f16_10 = phi double [ 0.000000e+00, %rows16 ], [ %n16_10, %loop16 ]
+  %f16_11 = phi double [ 0.000000e+00, %rows16 ], [ %n16_11, %loop16 ]
+  %f16_12 = phi double [ 0.000000e+00, %rows16 ], [ %n16_12, %loop16 ]
+  %f16_13 = phi double [ 0.000000e+00, %rows16 ], [ %n16_13, %loop16 ]
+  %f16_14 = phi double [ 0.000000e+00, %rows16 ], [ %n16_14, %loop16 ]
+  %f16_15 = phi double [ 0.000000e+00, %rows16 ], [ %n16_15, %loop16 ]
+  %sx16_0 = add i64 %sc, 0
+  %sp16_0 = getelementptr double, ptr %shared, i64 %sx16_0
+  store double %f16_0, ptr %sp16_0, align 8
+  %sx16_1 = add i64 %sc, 32
+  %sp16_1 = getelementptr double, ptr %shared, i64 %sx16_1
+  store double %f16_1, ptr %sp16_1, align 8
+  %sx16_2 = add i64 %sc, 64
+  %sp16_2 = getelementptr double, ptr %shared, i64 %sx16_2
+  store double %f16_2, ptr %sp16_2, align 8
+  %sx16_3 = add i64 %sc, 96
+  %sp16_3 = getelementptr double, ptr %shared, i64 %sx16_3
+  store double %f16_3, ptr %sp16_3, align 8
+  %sx16_4 = add i64 %sc, 128
+  %sp16_4 = getelementptr double, ptr %shared, i64 %sx16_4
+  store double %f16_4, ptr %sp16_4, align 8
+  %sx16_5 = add i64 %sc, 160
+  %sp16_5 = getelementptr double, ptr %shared, i64 %sx16_5
+  store double %f16_5, ptr %sp16_5, align 8
+  %sx16_6 = add i64 %sc, 192
+  %sp16_6 = getelementptr double, ptr %shared, i64 %sx16_6
+  store double %f16_6, ptr %sp16_6, align 8
+  %sx16_7 = add i64 %sc, 224
+  %sp16_7 = getelementptr double, ptr %shared, i64 %sx16_7
+  store double %f16_7, ptr %sp16_7, align 8
+  %sx16_8 = add i64 %sc, 256
+  %sp16_8 = getelementptr double, ptr %shared, i64 %sx16_8
+  store double %f16_8, ptr %sp16_8, align 8
+  %sx16_9 = add i64 %sc, 288
+  %sp16_9 = getelementptr double, ptr %shared, i64 %sx16_9
+  store double %f16_9, ptr %sp16_9, align 8
+  %sx16_10 = add i64 %sc, 320
+  %sp16_10 = getelementptr double, ptr %shared, i64 %sx16_10
+  store double %f16_10, ptr %sp16_10, align 8
+  %sx16_11 = add i64 %sc, 352
+  %sp16_11 = getelementptr double, ptr %shared, i64 %sx16_11
+  store double %f16_11, ptr %sp16_11, align 8
+  %sx16_12 = add i64 %sc, 384
+  %sp16_12 = getelementptr double, ptr %shared, i64 %sx16_12
+  store double %f16_12, ptr %sp16_12, align 8
+  %sx16_13 = add i64 %sc, 416
+  %sp16_13 = getelementptr double, ptr %shared, i64 %sx16_13
+  store double %f16_13, ptr %sp16_13, align 8
+  %sx16_14 = add i64 %sc, 448
+  %sp16_14 = getelementptr double, ptr %shared, i64 %sx16_14
+  store double %f16_14, ptr %sp16_14, align 8
+  %sx16_15 = add i64 %sc, 480
+  %sp16_15 = getelementptr double, ptr %shared, i64 %sx16_15
+  store double %f16_15, ptr %sp16_15, align 8
+  br label %reduce
+
+reduce:                                           ; preds = %sums16, %sums8, %sums4, %sums2, %sums1
+  call void @__tslang_gpu_barrier()
+  br label %add0
+
+add0:                                             ; preds = %reduce
+  %x0 = add i64 %tid, 0
+  %mine0 = icmp ult i64 %x0, 512
+  br i1 %mine0, label %sum0, label %done
+
+sum0:                                             ; preds = %add0
+  %lx0_0 = add i64 %x0, 0
+  %lp0_0 = getelementptr double, ptr %shared, i64 %lx0_0
+  %l0_0 = load double, ptr %lp0_0, align 8
+  %lx0_1 = add i64 %x0, 512
+  %lp0_1 = getelementptr double, ptr %shared, i64 %lx0_1
+  %l0_1 = load double, ptr %lp0_1, align 8
+  %v0_1 = fadd double %l0_0, %l0_1
+  %lx0_2 = add i64 %x0, 1024
+  %lp0_2 = getelementptr double, ptr %shared, i64 %lx0_2
+  %l0_2 = load double, ptr %lp0_2, align 8
+  %v0_2 = fadd double %v0_1, %l0_2
+  %lx0_3 = add i64 %x0, 1536
+  %lp0_3 = getelementptr double, ptr %shared, i64 %lx0_3
+  %l0_3 = load double, ptr %lp0_3, align 8
+  %v0_3 = fadd double %v0_2, %l0_3
+  %lx0_4 = add i64 %x0, 2048
+  %lp0_4 = getelementptr double, ptr %shared, i64 %lx0_4
+  %l0_4 = load double, ptr %lp0_4, align 8
+  %v0_4 = fadd double %v0_3, %l0_4
+  %lx0_5 = add i64 %x0, 2560
+  %lp0_5 = getelementptr double, ptr %shared, i64 %lx0_5
+  %l0_5 = load double, ptr %lp0_5, align 8
+  %v0_5 = fadd double %v0_4, %l0_5
+  %lx0_6 = add i64 %x0, 3072
+  %lp0_6 = getelementptr double, ptr %shared, i64 %lx0_6
+  %l0_6 = load double, ptr %lp0_6, align 8
+  %v0_6 = fadd double %v0_5, %l0_6
+  %lx0_7 = add i64 %x0, 3584
+  %lp0_7 = getelementptr double, ptr %shared, i64 %lx0_7
+  %l0_7 = load double, ptr %lp0_7, align 8
+  %v0_7 = fadd double %v0_6, %l0_7
+  %orow0 = lshr i64 %x0, 5
+  %ocol0 = and i64 %x0, 31
+  %erow0 = add i64 %row0, %orow0
+  %ccol0 = add i64 %col0, %ocol0
+  %rok0 = icmp slt i64 %erow0, %M
+  %cok0 = icmp slt i64 %ccol0, %N
+  %ok0 = and i1 %rok0, %cok0
+  br i1 %ok0, label %put0, label %add1
+
+put0:                                             ; preds = %sum0
+  %oc0 = mul i64 %erow0, %N
+  %occ0 = add i64 %oc0, %ccol0
+  %pc0 = getelementptr double, ptr %C, i64 %occ0
+  store double %v0_7, ptr %pc0, align 8
+  br label %add1
+
+add1:                                             ; preds = %put0, %sum0
+  %x1 = add i64 %tid, 256
+  %mine1 = icmp ult i64 %x1, 512
+  br i1 %mine1, label %sum1, label %done
+
+sum1:                                             ; preds = %add1
+  %lx1_0 = add i64 %x1, 0
+  %lp1_0 = getelementptr double, ptr %shared, i64 %lx1_0
+  %l1_0 = load double, ptr %lp1_0, align 8
+  %lx1_1 = add i64 %x1, 512
+  %lp1_1 = getelementptr double, ptr %shared, i64 %lx1_1
+  %l1_1 = load double, ptr %lp1_1, align 8
+  %v1_1 = fadd double %l1_0, %l1_1
+  %lx1_2 = add i64 %x1, 1024
+  %lp1_2 = getelementptr double, ptr %shared, i64 %lx1_2
+  %l1_2 = load double, ptr %lp1_2, align 8
+  %v1_2 = fadd double %v1_1, %l1_2
+  %lx1_3 = add i64 %x1, 1536
+  %lp1_3 = getelementptr double, ptr %shared, i64 %lx1_3
+  %l1_3 = load double, ptr %lp1_3, align 8
+  %v1_3 = fadd double %v1_2, %l1_3
+  %lx1_4 = add i64 %x1, 2048
+  %lp1_4 = getelementptr double, ptr %shared, i64 %lx1_4
+  %l1_4 = load double, ptr %lp1_4, align 8
+  %v1_4 = fadd double %v1_3, %l1_4
+  %lx1_5 = add i64 %x1, 2560
+  %lp1_5 = getelementptr double, ptr %shared, i64 %lx1_5
+  %l1_5 = load double, ptr %lp1_5, align 8
+  %v1_5 = fadd double %v1_4, %l1_5
+  %lx1_6 = add i64 %x1, 3072
+  %lp1_6 = getelementptr double, ptr %shared, i64 %lx1_6
+  %l1_6 = load double, ptr %lp1_6, align 8
+  %v1_6 = fadd double %v1_5, %l1_6
+  %lx1_7 = add i64 %x1, 3584
+  %lp1_7 = getelementptr double, ptr %shared, i64 %lx1_7
+  %l1_7 = load double, ptr %lp1_7, align 8
+  %v1_7 = fadd double %v1_6, %l1_7
+  %orow1 = lshr i64 %x1, 5
+  %ocol1 = and i64 %x1, 31
+  %erow1 = add i64 %row0, %orow1
+  %ccol1 = add i64 %col0, %ocol1
+  %rok1 = icmp slt i64 %erow1, %M
+  %cok1 = icmp slt i64 %ccol1, %N
+  %ok1 = and i1 %rok1, %cok1
+  br i1 %ok1, label %put1, label %done
+
+put1:                                             ; preds = %sum1
+  %oc1 = mul i64 %erow1, %N
+  %occ1 = add i64 %oc1, %ccol1
+  %pc1 = getelementptr double, ptr %C, i64 %occ1
+  store double %v1_7, ptr %pc1, align 8
+  br label %done
+
+done:                                             ; preds = %put1, %sum1, %add1, %add0
+  ret void
+}
+
+declare ptr @"__tslang_gpu_shared|gpumm_f64_small_nn|8|4096"()
 
 define void @tslang_gpumm_f64_nn_acc(ptr %C, ptr readonly captures(address) %A, ptr readonly captures(address) %B, i32 %m, i32 %n, i32 %k) {
 entry:
@@ -16647,6 +20219,562 @@ put7_7:                                           ; preds = %at7_7
 out:                                              ; preds = %put7_7, %at7_7, %at7_6, %at7_5, %at7_4, %at7_3, %at7_2, %at7_1, %in7, %next7, %next6, %next5, %next4, %next3, %next2, %next1, %store, %entry
   ret void
 }
+
+define void @tslang_gpumm_f64_small_nn_acc(ptr %C, ptr readonly captures(address) %A, ptr readonly captures(address) %B, i32 %m, i32 %n, i32 %k) {
+entry:
+  %tid32 = call i32 @__tslang_gpu_thread_index()
+  %bx32 = call i32 @__tslang_gpu_block_index()
+  %by32 = call i32 @"__tslang_gpu_block_index|1"()
+  %tid = zext i32 %tid32 to i64
+  %bx = zext i32 %bx32 to i64
+  %by = zext i32 %by32 to i64
+  %M = sext i32 %m to i64
+  %N = sext i32 %n to i64
+  %K = sext i32 %k to i64
+  %c = and i64 %tid, 31
+  %s = lshr i64 %tid, 5
+  %col0 = shl i64 %bx, 5
+  %col = add i64 %col0, %c
+  %nlast = sub i64 %N, 1
+  %colc = call i64 @llvm.smin.i64(i64 %col, i64 %nlast)
+  %row0 = shl i64 %by, 4
+  %mlast = sub i64 %M, 1
+  %r0 = add i64 %row0, 0
+  %ra0 = call i64 @llvm.smin.i64(i64 %r0, i64 %mlast)
+  %oa0 = mul i64 %ra0, %K
+  %pa0 = getelementptr double, ptr %A, i64 %oa0
+  %r1 = add i64 %row0, 1
+  %ra1 = call i64 @llvm.smin.i64(i64 %r1, i64 %mlast)
+  %oa1 = mul i64 %ra1, %K
+  %pa1 = getelementptr double, ptr %A, i64 %oa1
+  %r2 = add i64 %row0, 2
+  %ra2 = call i64 @llvm.smin.i64(i64 %r2, i64 %mlast)
+  %oa2 = mul i64 %ra2, %K
+  %pa2 = getelementptr double, ptr %A, i64 %oa2
+  %r3 = add i64 %row0, 3
+  %ra3 = call i64 @llvm.smin.i64(i64 %r3, i64 %mlast)
+  %oa3 = mul i64 %ra3, %K
+  %pa3 = getelementptr double, ptr %A, i64 %oa3
+  %r4 = add i64 %row0, 4
+  %ra4 = call i64 @llvm.smin.i64(i64 %r4, i64 %mlast)
+  %oa4 = mul i64 %ra4, %K
+  %pa4 = getelementptr double, ptr %A, i64 %oa4
+  %r5 = add i64 %row0, 5
+  %ra5 = call i64 @llvm.smin.i64(i64 %r5, i64 %mlast)
+  %oa5 = mul i64 %ra5, %K
+  %pa5 = getelementptr double, ptr %A, i64 %oa5
+  %r6 = add i64 %row0, 6
+  %ra6 = call i64 @llvm.smin.i64(i64 %r6, i64 %mlast)
+  %oa6 = mul i64 %ra6, %K
+  %pa6 = getelementptr double, ptr %A, i64 %oa6
+  %r7 = add i64 %row0, 7
+  %ra7 = call i64 @llvm.smin.i64(i64 %r7, i64 %mlast)
+  %oa7 = mul i64 %ra7, %K
+  %pa7 = getelementptr double, ptr %A, i64 %oa7
+  %r8 = add i64 %row0, 8
+  %ra8 = call i64 @llvm.smin.i64(i64 %r8, i64 %mlast)
+  %oa8 = mul i64 %ra8, %K
+  %pa8 = getelementptr double, ptr %A, i64 %oa8
+  %r9 = add i64 %row0, 9
+  %ra9 = call i64 @llvm.smin.i64(i64 %r9, i64 %mlast)
+  %oa9 = mul i64 %ra9, %K
+  %pa9 = getelementptr double, ptr %A, i64 %oa9
+  %r10 = add i64 %row0, 10
+  %ra10 = call i64 @llvm.smin.i64(i64 %r10, i64 %mlast)
+  %oa10 = mul i64 %ra10, %K
+  %pa10 = getelementptr double, ptr %A, i64 %oa10
+  %r11 = add i64 %row0, 11
+  %ra11 = call i64 @llvm.smin.i64(i64 %r11, i64 %mlast)
+  %oa11 = mul i64 %ra11, %K
+  %pa11 = getelementptr double, ptr %A, i64 %oa11
+  %r12 = add i64 %row0, 12
+  %ra12 = call i64 @llvm.smin.i64(i64 %r12, i64 %mlast)
+  %oa12 = mul i64 %ra12, %K
+  %pa12 = getelementptr double, ptr %A, i64 %oa12
+  %r13 = add i64 %row0, 13
+  %ra13 = call i64 @llvm.smin.i64(i64 %r13, i64 %mlast)
+  %oa13 = mul i64 %ra13, %K
+  %pa13 = getelementptr double, ptr %A, i64 %oa13
+  %r14 = add i64 %row0, 14
+  %ra14 = call i64 @llvm.smin.i64(i64 %r14, i64 %mlast)
+  %oa14 = mul i64 %ra14, %K
+  %pa14 = getelementptr double, ptr %A, i64 %oa14
+  %r15 = add i64 %row0, 15
+  %ra15 = call i64 @llvm.smin.i64(i64 %r15, i64 %mlast)
+  %oa15 = mul i64 %ra15, %K
+  %pa15 = getelementptr double, ptr %A, i64 %oa15
+  %pb = getelementptr double, ptr %B, i64 %colc
+  %header = call ptr @"__tslang_gpu_shared|gpumm_f64_small_nn_acc|8|4096"()
+  %shared = load ptr, ptr %header, align 8
+  %sbase = mul i64 %s, 512
+  %sc = add i64 %sbase, %c
+  %left = sub i64 %M, %row0
+  %kin = icmp slt i64 %s, %K
+  %fits1 = icmp sle i64 %left, 1
+  br i1 %fits1, label %rows1, label %over1
+
+over1:                                            ; preds = %entry
+  %fits2 = icmp sle i64 %left, 2
+  br i1 %fits2, label %rows2, label %over2
+
+over2:                                            ; preds = %over1
+  %fits4 = icmp sle i64 %left, 4
+  br i1 %fits4, label %rows4, label %over4
+
+over4:                                            ; preds = %over2
+  %fits8 = icmp sle i64 %left, 8
+  br i1 %fits8, label %rows8, label %over8
+
+over8:                                            ; preds = %over4
+  br label %rows16
+
+rows1:                                            ; preds = %entry
+  br i1 %kin, label %loop1, label %sums1
+
+loop1:                                            ; preds = %loop1, %rows1
+  %p1 = phi i64 [ %s, %rows1 ], [ %pn1, %loop1 ]
+  %s1_0 = phi double [ 0.000000e+00, %rows1 ], [ %n1_0, %loop1 ]
+  %pbs1 = mul i64 %p1, %N
+  %qb1 = getelementptr double, ptr %pb, i64 %pbs1
+  %b1 = load double, ptr %qb1, align 8
+  %pas1 = mul i64 %p1, 1
+  %qa1_0 = getelementptr double, ptr %pa0, i64 %pas1
+  %a1_0 = load double, ptr %qa1_0, align 8
+  %n1_0 = call double @llvm.fmuladd.f64(double %a1_0, double %b1, double %s1_0)
+  %pn1 = add nuw nsw i64 %p1, 8
+  %more1 = icmp slt i64 %pn1, %K
+  br i1 %more1, label %loop1, label %sums1, !llvm.loop !9
+
+sums1:                                            ; preds = %loop1, %rows1
+  %f1_0 = phi double [ 0.000000e+00, %rows1 ], [ %n1_0, %loop1 ]
+  %sx1_0 = add i64 %sc, 0
+  %sp1_0 = getelementptr double, ptr %shared, i64 %sx1_0
+  store double %f1_0, ptr %sp1_0, align 8
+  br label %reduce
+
+rows2:                                            ; preds = %over1
+  br i1 %kin, label %loop2, label %sums2
+
+loop2:                                            ; preds = %loop2, %rows2
+  %p2 = phi i64 [ %s, %rows2 ], [ %pn2, %loop2 ]
+  %s2_0 = phi double [ 0.000000e+00, %rows2 ], [ %n2_0, %loop2 ]
+  %s2_1 = phi double [ 0.000000e+00, %rows2 ], [ %n2_1, %loop2 ]
+  %pbs2 = mul i64 %p2, %N
+  %qb2 = getelementptr double, ptr %pb, i64 %pbs2
+  %b2 = load double, ptr %qb2, align 8
+  %pas2 = mul i64 %p2, 1
+  %qa2_0 = getelementptr double, ptr %pa0, i64 %pas2
+  %a2_0 = load double, ptr %qa2_0, align 8
+  %n2_0 = call double @llvm.fmuladd.f64(double %a2_0, double %b2, double %s2_0)
+  %qa2_1 = getelementptr double, ptr %pa1, i64 %pas2
+  %a2_1 = load double, ptr %qa2_1, align 8
+  %n2_1 = call double @llvm.fmuladd.f64(double %a2_1, double %b2, double %s2_1)
+  %pn2 = add nuw nsw i64 %p2, 8
+  %more2 = icmp slt i64 %pn2, %K
+  br i1 %more2, label %loop2, label %sums2, !llvm.loop !9
+
+sums2:                                            ; preds = %loop2, %rows2
+  %f2_0 = phi double [ 0.000000e+00, %rows2 ], [ %n2_0, %loop2 ]
+  %f2_1 = phi double [ 0.000000e+00, %rows2 ], [ %n2_1, %loop2 ]
+  %sx2_0 = add i64 %sc, 0
+  %sp2_0 = getelementptr double, ptr %shared, i64 %sx2_0
+  store double %f2_0, ptr %sp2_0, align 8
+  %sx2_1 = add i64 %sc, 32
+  %sp2_1 = getelementptr double, ptr %shared, i64 %sx2_1
+  store double %f2_1, ptr %sp2_1, align 8
+  br label %reduce
+
+rows4:                                            ; preds = %over2
+  br i1 %kin, label %loop4, label %sums4
+
+loop4:                                            ; preds = %loop4, %rows4
+  %p4 = phi i64 [ %s, %rows4 ], [ %pn4, %loop4 ]
+  %s4_0 = phi double [ 0.000000e+00, %rows4 ], [ %n4_0, %loop4 ]
+  %s4_1 = phi double [ 0.000000e+00, %rows4 ], [ %n4_1, %loop4 ]
+  %s4_2 = phi double [ 0.000000e+00, %rows4 ], [ %n4_2, %loop4 ]
+  %s4_3 = phi double [ 0.000000e+00, %rows4 ], [ %n4_3, %loop4 ]
+  %pbs4 = mul i64 %p4, %N
+  %qb4 = getelementptr double, ptr %pb, i64 %pbs4
+  %b4 = load double, ptr %qb4, align 8
+  %pas4 = mul i64 %p4, 1
+  %qa4_0 = getelementptr double, ptr %pa0, i64 %pas4
+  %a4_0 = load double, ptr %qa4_0, align 8
+  %n4_0 = call double @llvm.fmuladd.f64(double %a4_0, double %b4, double %s4_0)
+  %qa4_1 = getelementptr double, ptr %pa1, i64 %pas4
+  %a4_1 = load double, ptr %qa4_1, align 8
+  %n4_1 = call double @llvm.fmuladd.f64(double %a4_1, double %b4, double %s4_1)
+  %qa4_2 = getelementptr double, ptr %pa2, i64 %pas4
+  %a4_2 = load double, ptr %qa4_2, align 8
+  %n4_2 = call double @llvm.fmuladd.f64(double %a4_2, double %b4, double %s4_2)
+  %qa4_3 = getelementptr double, ptr %pa3, i64 %pas4
+  %a4_3 = load double, ptr %qa4_3, align 8
+  %n4_3 = call double @llvm.fmuladd.f64(double %a4_3, double %b4, double %s4_3)
+  %pn4 = add nuw nsw i64 %p4, 8
+  %more4 = icmp slt i64 %pn4, %K
+  br i1 %more4, label %loop4, label %sums4, !llvm.loop !9
+
+sums4:                                            ; preds = %loop4, %rows4
+  %f4_0 = phi double [ 0.000000e+00, %rows4 ], [ %n4_0, %loop4 ]
+  %f4_1 = phi double [ 0.000000e+00, %rows4 ], [ %n4_1, %loop4 ]
+  %f4_2 = phi double [ 0.000000e+00, %rows4 ], [ %n4_2, %loop4 ]
+  %f4_3 = phi double [ 0.000000e+00, %rows4 ], [ %n4_3, %loop4 ]
+  %sx4_0 = add i64 %sc, 0
+  %sp4_0 = getelementptr double, ptr %shared, i64 %sx4_0
+  store double %f4_0, ptr %sp4_0, align 8
+  %sx4_1 = add i64 %sc, 32
+  %sp4_1 = getelementptr double, ptr %shared, i64 %sx4_1
+  store double %f4_1, ptr %sp4_1, align 8
+  %sx4_2 = add i64 %sc, 64
+  %sp4_2 = getelementptr double, ptr %shared, i64 %sx4_2
+  store double %f4_2, ptr %sp4_2, align 8
+  %sx4_3 = add i64 %sc, 96
+  %sp4_3 = getelementptr double, ptr %shared, i64 %sx4_3
+  store double %f4_3, ptr %sp4_3, align 8
+  br label %reduce
+
+rows8:                                            ; preds = %over4
+  br i1 %kin, label %loop8, label %sums8
+
+loop8:                                            ; preds = %loop8, %rows8
+  %p8 = phi i64 [ %s, %rows8 ], [ %pn8, %loop8 ]
+  %s8_0 = phi double [ 0.000000e+00, %rows8 ], [ %n8_0, %loop8 ]
+  %s8_1 = phi double [ 0.000000e+00, %rows8 ], [ %n8_1, %loop8 ]
+  %s8_2 = phi double [ 0.000000e+00, %rows8 ], [ %n8_2, %loop8 ]
+  %s8_3 = phi double [ 0.000000e+00, %rows8 ], [ %n8_3, %loop8 ]
+  %s8_4 = phi double [ 0.000000e+00, %rows8 ], [ %n8_4, %loop8 ]
+  %s8_5 = phi double [ 0.000000e+00, %rows8 ], [ %n8_5, %loop8 ]
+  %s8_6 = phi double [ 0.000000e+00, %rows8 ], [ %n8_6, %loop8 ]
+  %s8_7 = phi double [ 0.000000e+00, %rows8 ], [ %n8_7, %loop8 ]
+  %pbs8 = mul i64 %p8, %N
+  %qb8 = getelementptr double, ptr %pb, i64 %pbs8
+  %b8 = load double, ptr %qb8, align 8
+  %pas8 = mul i64 %p8, 1
+  %qa8_0 = getelementptr double, ptr %pa0, i64 %pas8
+  %a8_0 = load double, ptr %qa8_0, align 8
+  %n8_0 = call double @llvm.fmuladd.f64(double %a8_0, double %b8, double %s8_0)
+  %qa8_1 = getelementptr double, ptr %pa1, i64 %pas8
+  %a8_1 = load double, ptr %qa8_1, align 8
+  %n8_1 = call double @llvm.fmuladd.f64(double %a8_1, double %b8, double %s8_1)
+  %qa8_2 = getelementptr double, ptr %pa2, i64 %pas8
+  %a8_2 = load double, ptr %qa8_2, align 8
+  %n8_2 = call double @llvm.fmuladd.f64(double %a8_2, double %b8, double %s8_2)
+  %qa8_3 = getelementptr double, ptr %pa3, i64 %pas8
+  %a8_3 = load double, ptr %qa8_3, align 8
+  %n8_3 = call double @llvm.fmuladd.f64(double %a8_3, double %b8, double %s8_3)
+  %qa8_4 = getelementptr double, ptr %pa4, i64 %pas8
+  %a8_4 = load double, ptr %qa8_4, align 8
+  %n8_4 = call double @llvm.fmuladd.f64(double %a8_4, double %b8, double %s8_4)
+  %qa8_5 = getelementptr double, ptr %pa5, i64 %pas8
+  %a8_5 = load double, ptr %qa8_5, align 8
+  %n8_5 = call double @llvm.fmuladd.f64(double %a8_5, double %b8, double %s8_5)
+  %qa8_6 = getelementptr double, ptr %pa6, i64 %pas8
+  %a8_6 = load double, ptr %qa8_6, align 8
+  %n8_6 = call double @llvm.fmuladd.f64(double %a8_6, double %b8, double %s8_6)
+  %qa8_7 = getelementptr double, ptr %pa7, i64 %pas8
+  %a8_7 = load double, ptr %qa8_7, align 8
+  %n8_7 = call double @llvm.fmuladd.f64(double %a8_7, double %b8, double %s8_7)
+  %pn8 = add nuw nsw i64 %p8, 8
+  %more8 = icmp slt i64 %pn8, %K
+  br i1 %more8, label %loop8, label %sums8, !llvm.loop !9
+
+sums8:                                            ; preds = %loop8, %rows8
+  %f8_0 = phi double [ 0.000000e+00, %rows8 ], [ %n8_0, %loop8 ]
+  %f8_1 = phi double [ 0.000000e+00, %rows8 ], [ %n8_1, %loop8 ]
+  %f8_2 = phi double [ 0.000000e+00, %rows8 ], [ %n8_2, %loop8 ]
+  %f8_3 = phi double [ 0.000000e+00, %rows8 ], [ %n8_3, %loop8 ]
+  %f8_4 = phi double [ 0.000000e+00, %rows8 ], [ %n8_4, %loop8 ]
+  %f8_5 = phi double [ 0.000000e+00, %rows8 ], [ %n8_5, %loop8 ]
+  %f8_6 = phi double [ 0.000000e+00, %rows8 ], [ %n8_6, %loop8 ]
+  %f8_7 = phi double [ 0.000000e+00, %rows8 ], [ %n8_7, %loop8 ]
+  %sx8_0 = add i64 %sc, 0
+  %sp8_0 = getelementptr double, ptr %shared, i64 %sx8_0
+  store double %f8_0, ptr %sp8_0, align 8
+  %sx8_1 = add i64 %sc, 32
+  %sp8_1 = getelementptr double, ptr %shared, i64 %sx8_1
+  store double %f8_1, ptr %sp8_1, align 8
+  %sx8_2 = add i64 %sc, 64
+  %sp8_2 = getelementptr double, ptr %shared, i64 %sx8_2
+  store double %f8_2, ptr %sp8_2, align 8
+  %sx8_3 = add i64 %sc, 96
+  %sp8_3 = getelementptr double, ptr %shared, i64 %sx8_3
+  store double %f8_3, ptr %sp8_3, align 8
+  %sx8_4 = add i64 %sc, 128
+  %sp8_4 = getelementptr double, ptr %shared, i64 %sx8_4
+  store double %f8_4, ptr %sp8_4, align 8
+  %sx8_5 = add i64 %sc, 160
+  %sp8_5 = getelementptr double, ptr %shared, i64 %sx8_5
+  store double %f8_5, ptr %sp8_5, align 8
+  %sx8_6 = add i64 %sc, 192
+  %sp8_6 = getelementptr double, ptr %shared, i64 %sx8_6
+  store double %f8_6, ptr %sp8_6, align 8
+  %sx8_7 = add i64 %sc, 224
+  %sp8_7 = getelementptr double, ptr %shared, i64 %sx8_7
+  store double %f8_7, ptr %sp8_7, align 8
+  br label %reduce
+
+rows16:                                           ; preds = %over8
+  br i1 %kin, label %loop16, label %sums16
+
+loop16:                                           ; preds = %loop16, %rows16
+  %p16 = phi i64 [ %s, %rows16 ], [ %pn16, %loop16 ]
+  %s16_0 = phi double [ 0.000000e+00, %rows16 ], [ %n16_0, %loop16 ]
+  %s16_1 = phi double [ 0.000000e+00, %rows16 ], [ %n16_1, %loop16 ]
+  %s16_2 = phi double [ 0.000000e+00, %rows16 ], [ %n16_2, %loop16 ]
+  %s16_3 = phi double [ 0.000000e+00, %rows16 ], [ %n16_3, %loop16 ]
+  %s16_4 = phi double [ 0.000000e+00, %rows16 ], [ %n16_4, %loop16 ]
+  %s16_5 = phi double [ 0.000000e+00, %rows16 ], [ %n16_5, %loop16 ]
+  %s16_6 = phi double [ 0.000000e+00, %rows16 ], [ %n16_6, %loop16 ]
+  %s16_7 = phi double [ 0.000000e+00, %rows16 ], [ %n16_7, %loop16 ]
+  %s16_8 = phi double [ 0.000000e+00, %rows16 ], [ %n16_8, %loop16 ]
+  %s16_9 = phi double [ 0.000000e+00, %rows16 ], [ %n16_9, %loop16 ]
+  %s16_10 = phi double [ 0.000000e+00, %rows16 ], [ %n16_10, %loop16 ]
+  %s16_11 = phi double [ 0.000000e+00, %rows16 ], [ %n16_11, %loop16 ]
+  %s16_12 = phi double [ 0.000000e+00, %rows16 ], [ %n16_12, %loop16 ]
+  %s16_13 = phi double [ 0.000000e+00, %rows16 ], [ %n16_13, %loop16 ]
+  %s16_14 = phi double [ 0.000000e+00, %rows16 ], [ %n16_14, %loop16 ]
+  %s16_15 = phi double [ 0.000000e+00, %rows16 ], [ %n16_15, %loop16 ]
+  %pbs16 = mul i64 %p16, %N
+  %qb16 = getelementptr double, ptr %pb, i64 %pbs16
+  %b16 = load double, ptr %qb16, align 8
+  %pas16 = mul i64 %p16, 1
+  %qa16_0 = getelementptr double, ptr %pa0, i64 %pas16
+  %a16_0 = load double, ptr %qa16_0, align 8
+  %n16_0 = call double @llvm.fmuladd.f64(double %a16_0, double %b16, double %s16_0)
+  %qa16_1 = getelementptr double, ptr %pa1, i64 %pas16
+  %a16_1 = load double, ptr %qa16_1, align 8
+  %n16_1 = call double @llvm.fmuladd.f64(double %a16_1, double %b16, double %s16_1)
+  %qa16_2 = getelementptr double, ptr %pa2, i64 %pas16
+  %a16_2 = load double, ptr %qa16_2, align 8
+  %n16_2 = call double @llvm.fmuladd.f64(double %a16_2, double %b16, double %s16_2)
+  %qa16_3 = getelementptr double, ptr %pa3, i64 %pas16
+  %a16_3 = load double, ptr %qa16_3, align 8
+  %n16_3 = call double @llvm.fmuladd.f64(double %a16_3, double %b16, double %s16_3)
+  %qa16_4 = getelementptr double, ptr %pa4, i64 %pas16
+  %a16_4 = load double, ptr %qa16_4, align 8
+  %n16_4 = call double @llvm.fmuladd.f64(double %a16_4, double %b16, double %s16_4)
+  %qa16_5 = getelementptr double, ptr %pa5, i64 %pas16
+  %a16_5 = load double, ptr %qa16_5, align 8
+  %n16_5 = call double @llvm.fmuladd.f64(double %a16_5, double %b16, double %s16_5)
+  %qa16_6 = getelementptr double, ptr %pa6, i64 %pas16
+  %a16_6 = load double, ptr %qa16_6, align 8
+  %n16_6 = call double @llvm.fmuladd.f64(double %a16_6, double %b16, double %s16_6)
+  %qa16_7 = getelementptr double, ptr %pa7, i64 %pas16
+  %a16_7 = load double, ptr %qa16_7, align 8
+  %n16_7 = call double @llvm.fmuladd.f64(double %a16_7, double %b16, double %s16_7)
+  %qa16_8 = getelementptr double, ptr %pa8, i64 %pas16
+  %a16_8 = load double, ptr %qa16_8, align 8
+  %n16_8 = call double @llvm.fmuladd.f64(double %a16_8, double %b16, double %s16_8)
+  %qa16_9 = getelementptr double, ptr %pa9, i64 %pas16
+  %a16_9 = load double, ptr %qa16_9, align 8
+  %n16_9 = call double @llvm.fmuladd.f64(double %a16_9, double %b16, double %s16_9)
+  %qa16_10 = getelementptr double, ptr %pa10, i64 %pas16
+  %a16_10 = load double, ptr %qa16_10, align 8
+  %n16_10 = call double @llvm.fmuladd.f64(double %a16_10, double %b16, double %s16_10)
+  %qa16_11 = getelementptr double, ptr %pa11, i64 %pas16
+  %a16_11 = load double, ptr %qa16_11, align 8
+  %n16_11 = call double @llvm.fmuladd.f64(double %a16_11, double %b16, double %s16_11)
+  %qa16_12 = getelementptr double, ptr %pa12, i64 %pas16
+  %a16_12 = load double, ptr %qa16_12, align 8
+  %n16_12 = call double @llvm.fmuladd.f64(double %a16_12, double %b16, double %s16_12)
+  %qa16_13 = getelementptr double, ptr %pa13, i64 %pas16
+  %a16_13 = load double, ptr %qa16_13, align 8
+  %n16_13 = call double @llvm.fmuladd.f64(double %a16_13, double %b16, double %s16_13)
+  %qa16_14 = getelementptr double, ptr %pa14, i64 %pas16
+  %a16_14 = load double, ptr %qa16_14, align 8
+  %n16_14 = call double @llvm.fmuladd.f64(double %a16_14, double %b16, double %s16_14)
+  %qa16_15 = getelementptr double, ptr %pa15, i64 %pas16
+  %a16_15 = load double, ptr %qa16_15, align 8
+  %n16_15 = call double @llvm.fmuladd.f64(double %a16_15, double %b16, double %s16_15)
+  %pn16 = add nuw nsw i64 %p16, 8
+  %more16 = icmp slt i64 %pn16, %K
+  br i1 %more16, label %loop16, label %sums16, !llvm.loop !9
+
+sums16:                                           ; preds = %loop16, %rows16
+  %f16_0 = phi double [ 0.000000e+00, %rows16 ], [ %n16_0, %loop16 ]
+  %f16_1 = phi double [ 0.000000e+00, %rows16 ], [ %n16_1, %loop16 ]
+  %f16_2 = phi double [ 0.000000e+00, %rows16 ], [ %n16_2, %loop16 ]
+  %f16_3 = phi double [ 0.000000e+00, %rows16 ], [ %n16_3, %loop16 ]
+  %f16_4 = phi double [ 0.000000e+00, %rows16 ], [ %n16_4, %loop16 ]
+  %f16_5 = phi double [ 0.000000e+00, %rows16 ], [ %n16_5, %loop16 ]
+  %f16_6 = phi double [ 0.000000e+00, %rows16 ], [ %n16_6, %loop16 ]
+  %f16_7 = phi double [ 0.000000e+00, %rows16 ], [ %n16_7, %loop16 ]
+  %f16_8 = phi double [ 0.000000e+00, %rows16 ], [ %n16_8, %loop16 ]
+  %f16_9 = phi double [ 0.000000e+00, %rows16 ], [ %n16_9, %loop16 ]
+  %f16_10 = phi double [ 0.000000e+00, %rows16 ], [ %n16_10, %loop16 ]
+  %f16_11 = phi double [ 0.000000e+00, %rows16 ], [ %n16_11, %loop16 ]
+  %f16_12 = phi double [ 0.000000e+00, %rows16 ], [ %n16_12, %loop16 ]
+  %f16_13 = phi double [ 0.000000e+00, %rows16 ], [ %n16_13, %loop16 ]
+  %f16_14 = phi double [ 0.000000e+00, %rows16 ], [ %n16_14, %loop16 ]
+  %f16_15 = phi double [ 0.000000e+00, %rows16 ], [ %n16_15, %loop16 ]
+  %sx16_0 = add i64 %sc, 0
+  %sp16_0 = getelementptr double, ptr %shared, i64 %sx16_0
+  store double %f16_0, ptr %sp16_0, align 8
+  %sx16_1 = add i64 %sc, 32
+  %sp16_1 = getelementptr double, ptr %shared, i64 %sx16_1
+  store double %f16_1, ptr %sp16_1, align 8
+  %sx16_2 = add i64 %sc, 64
+  %sp16_2 = getelementptr double, ptr %shared, i64 %sx16_2
+  store double %f16_2, ptr %sp16_2, align 8
+  %sx16_3 = add i64 %sc, 96
+  %sp16_3 = getelementptr double, ptr %shared, i64 %sx16_3
+  store double %f16_3, ptr %sp16_3, align 8
+  %sx16_4 = add i64 %sc, 128
+  %sp16_4 = getelementptr double, ptr %shared, i64 %sx16_4
+  store double %f16_4, ptr %sp16_4, align 8
+  %sx16_5 = add i64 %sc, 160
+  %sp16_5 = getelementptr double, ptr %shared, i64 %sx16_5
+  store double %f16_5, ptr %sp16_5, align 8
+  %sx16_6 = add i64 %sc, 192
+  %sp16_6 = getelementptr double, ptr %shared, i64 %sx16_6
+  store double %f16_6, ptr %sp16_6, align 8
+  %sx16_7 = add i64 %sc, 224
+  %sp16_7 = getelementptr double, ptr %shared, i64 %sx16_7
+  store double %f16_7, ptr %sp16_7, align 8
+  %sx16_8 = add i64 %sc, 256
+  %sp16_8 = getelementptr double, ptr %shared, i64 %sx16_8
+  store double %f16_8, ptr %sp16_8, align 8
+  %sx16_9 = add i64 %sc, 288
+  %sp16_9 = getelementptr double, ptr %shared, i64 %sx16_9
+  store double %f16_9, ptr %sp16_9, align 8
+  %sx16_10 = add i64 %sc, 320
+  %sp16_10 = getelementptr double, ptr %shared, i64 %sx16_10
+  store double %f16_10, ptr %sp16_10, align 8
+  %sx16_11 = add i64 %sc, 352
+  %sp16_11 = getelementptr double, ptr %shared, i64 %sx16_11
+  store double %f16_11, ptr %sp16_11, align 8
+  %sx16_12 = add i64 %sc, 384
+  %sp16_12 = getelementptr double, ptr %shared, i64 %sx16_12
+  store double %f16_12, ptr %sp16_12, align 8
+  %sx16_13 = add i64 %sc, 416
+  %sp16_13 = getelementptr double, ptr %shared, i64 %sx16_13
+  store double %f16_13, ptr %sp16_13, align 8
+  %sx16_14 = add i64 %sc, 448
+  %sp16_14 = getelementptr double, ptr %shared, i64 %sx16_14
+  store double %f16_14, ptr %sp16_14, align 8
+  %sx16_15 = add i64 %sc, 480
+  %sp16_15 = getelementptr double, ptr %shared, i64 %sx16_15
+  store double %f16_15, ptr %sp16_15, align 8
+  br label %reduce
+
+reduce:                                           ; preds = %sums16, %sums8, %sums4, %sums2, %sums1
+  call void @__tslang_gpu_barrier()
+  br label %add0
+
+add0:                                             ; preds = %reduce
+  %x0 = add i64 %tid, 0
+  %mine0 = icmp ult i64 %x0, 512
+  br i1 %mine0, label %sum0, label %done
+
+sum0:                                             ; preds = %add0
+  %lx0_0 = add i64 %x0, 0
+  %lp0_0 = getelementptr double, ptr %shared, i64 %lx0_0
+  %l0_0 = load double, ptr %lp0_0, align 8
+  %lx0_1 = add i64 %x0, 512
+  %lp0_1 = getelementptr double, ptr %shared, i64 %lx0_1
+  %l0_1 = load double, ptr %lp0_1, align 8
+  %v0_1 = fadd double %l0_0, %l0_1
+  %lx0_2 = add i64 %x0, 1024
+  %lp0_2 = getelementptr double, ptr %shared, i64 %lx0_2
+  %l0_2 = load double, ptr %lp0_2, align 8
+  %v0_2 = fadd double %v0_1, %l0_2
+  %lx0_3 = add i64 %x0, 1536
+  %lp0_3 = getelementptr double, ptr %shared, i64 %lx0_3
+  %l0_3 = load double, ptr %lp0_3, align 8
+  %v0_3 = fadd double %v0_2, %l0_3
+  %lx0_4 = add i64 %x0, 2048
+  %lp0_4 = getelementptr double, ptr %shared, i64 %lx0_4
+  %l0_4 = load double, ptr %lp0_4, align 8
+  %v0_4 = fadd double %v0_3, %l0_4
+  %lx0_5 = add i64 %x0, 2560
+  %lp0_5 = getelementptr double, ptr %shared, i64 %lx0_5
+  %l0_5 = load double, ptr %lp0_5, align 8
+  %v0_5 = fadd double %v0_4, %l0_5
+  %lx0_6 = add i64 %x0, 3072
+  %lp0_6 = getelementptr double, ptr %shared, i64 %lx0_6
+  %l0_6 = load double, ptr %lp0_6, align 8
+  %v0_6 = fadd double %v0_5, %l0_6
+  %lx0_7 = add i64 %x0, 3584
+  %lp0_7 = getelementptr double, ptr %shared, i64 %lx0_7
+  %l0_7 = load double, ptr %lp0_7, align 8
+  %v0_7 = fadd double %v0_6, %l0_7
+  %orow0 = lshr i64 %x0, 5
+  %ocol0 = and i64 %x0, 31
+  %erow0 = add i64 %row0, %orow0
+  %ccol0 = add i64 %col0, %ocol0
+  %rok0 = icmp slt i64 %erow0, %M
+  %cok0 = icmp slt i64 %ccol0, %N
+  %ok0 = and i1 %rok0, %cok0
+  br i1 %ok0, label %put0, label %add1
+
+put0:                                             ; preds = %sum0
+  %oc0 = mul i64 %erow0, %N
+  %occ0 = add i64 %oc0, %ccol0
+  %pc0 = getelementptr double, ptr %C, i64 %occ0
+  %old0 = load double, ptr %pc0, align 8
+  %total0 = fadd double %old0, %v0_7
+  store double %total0, ptr %pc0, align 8
+  br label %add1
+
+add1:                                             ; preds = %put0, %sum0
+  %x1 = add i64 %tid, 256
+  %mine1 = icmp ult i64 %x1, 512
+  br i1 %mine1, label %sum1, label %done
+
+sum1:                                             ; preds = %add1
+  %lx1_0 = add i64 %x1, 0
+  %lp1_0 = getelementptr double, ptr %shared, i64 %lx1_0
+  %l1_0 = load double, ptr %lp1_0, align 8
+  %lx1_1 = add i64 %x1, 512
+  %lp1_1 = getelementptr double, ptr %shared, i64 %lx1_1
+  %l1_1 = load double, ptr %lp1_1, align 8
+  %v1_1 = fadd double %l1_0, %l1_1
+  %lx1_2 = add i64 %x1, 1024
+  %lp1_2 = getelementptr double, ptr %shared, i64 %lx1_2
+  %l1_2 = load double, ptr %lp1_2, align 8
+  %v1_2 = fadd double %v1_1, %l1_2
+  %lx1_3 = add i64 %x1, 1536
+  %lp1_3 = getelementptr double, ptr %shared, i64 %lx1_3
+  %l1_3 = load double, ptr %lp1_3, align 8
+  %v1_3 = fadd double %v1_2, %l1_3
+  %lx1_4 = add i64 %x1, 2048
+  %lp1_4 = getelementptr double, ptr %shared, i64 %lx1_4
+  %l1_4 = load double, ptr %lp1_4, align 8
+  %v1_4 = fadd double %v1_3, %l1_4
+  %lx1_5 = add i64 %x1, 2560
+  %lp1_5 = getelementptr double, ptr %shared, i64 %lx1_5
+  %l1_5 = load double, ptr %lp1_5, align 8
+  %v1_5 = fadd double %v1_4, %l1_5
+  %lx1_6 = add i64 %x1, 3072
+  %lp1_6 = getelementptr double, ptr %shared, i64 %lx1_6
+  %l1_6 = load double, ptr %lp1_6, align 8
+  %v1_6 = fadd double %v1_5, %l1_6
+  %lx1_7 = add i64 %x1, 3584
+  %lp1_7 = getelementptr double, ptr %shared, i64 %lx1_7
+  %l1_7 = load double, ptr %lp1_7, align 8
+  %v1_7 = fadd double %v1_6, %l1_7
+  %orow1 = lshr i64 %x1, 5
+  %ocol1 = and i64 %x1, 31
+  %erow1 = add i64 %row0, %orow1
+  %ccol1 = add i64 %col0, %ocol1
+  %rok1 = icmp slt i64 %erow1, %M
+  %cok1 = icmp slt i64 %ccol1, %N
+  %ok1 = and i1 %rok1, %cok1
+  br i1 %ok1, label %put1, label %done
+
+put1:                                             ; preds = %sum1
+  %oc1 = mul i64 %erow1, %N
+  %occ1 = add i64 %oc1, %ccol1
+  %pc1 = getelementptr double, ptr %C, i64 %occ1
+  %old1 = load double, ptr %pc1, align 8
+  %total1 = fadd double %old1, %v1_7
+  store double %total1, ptr %pc1, align 8
+  br label %done
+
+done:                                             ; preds = %put1, %sum1, %add1, %add0
+  ret void
+}
+
+declare ptr @"__tslang_gpu_shared|gpumm_f64_small_nn_acc|8|4096"()
 
 define void @tslang_gpumm_f64_nt(ptr %C, ptr readonly captures(address) %A, ptr readonly captures(address) %B, i32 %m, i32 %n, i32 %k) {
 entry:
@@ -18827,6 +22955,422 @@ put7_7:                                           ; preds = %at7_7
 out:                                              ; preds = %put7_7, %at7_7, %at7_6, %at7_5, %at7_4, %at7_3, %at7_2, %at7_1, %in7, %next7, %next6, %next5, %next4, %next3, %next2, %next1, %store, %entry
   ret void
 }
+
+define void @tslang_gpumm_f64_small_nt(ptr %C, ptr readonly captures(address) %A, ptr readonly captures(address) %B, i32 %m, i32 %n, i32 %k) {
+entry:
+  %tid32 = call i32 @__tslang_gpu_thread_index()
+  %bx32 = call i32 @__tslang_gpu_block_index()
+  %by32 = call i32 @"__tslang_gpu_block_index|1"()
+  %tid = zext i32 %tid32 to i64
+  %bx = zext i32 %bx32 to i64
+  %by = zext i32 %by32 to i64
+  %M = sext i32 %m to i64
+  %N = sext i32 %n to i64
+  %K = sext i32 %k to i64
+  %s = and i64 %tid, 31
+  %c = lshr i64 %tid, 5
+  %col0 = shl i64 %bx, 3
+  %col = add i64 %col0, %c
+  %nlast = sub i64 %N, 1
+  %colc = call i64 @llvm.smin.i64(i64 %col, i64 %nlast)
+  %row0 = shl i64 %by, 3
+  %mlast = sub i64 %M, 1
+  %r0 = add i64 %row0, 0
+  %ra0 = call i64 @llvm.smin.i64(i64 %r0, i64 %mlast)
+  %oa0 = mul i64 %ra0, %K
+  %pa0 = getelementptr double, ptr %A, i64 %oa0
+  %r1 = add i64 %row0, 1
+  %ra1 = call i64 @llvm.smin.i64(i64 %r1, i64 %mlast)
+  %oa1 = mul i64 %ra1, %K
+  %pa1 = getelementptr double, ptr %A, i64 %oa1
+  %r2 = add i64 %row0, 2
+  %ra2 = call i64 @llvm.smin.i64(i64 %r2, i64 %mlast)
+  %oa2 = mul i64 %ra2, %K
+  %pa2 = getelementptr double, ptr %A, i64 %oa2
+  %r3 = add i64 %row0, 3
+  %ra3 = call i64 @llvm.smin.i64(i64 %r3, i64 %mlast)
+  %oa3 = mul i64 %ra3, %K
+  %pa3 = getelementptr double, ptr %A, i64 %oa3
+  %r4 = add i64 %row0, 4
+  %ra4 = call i64 @llvm.smin.i64(i64 %r4, i64 %mlast)
+  %oa4 = mul i64 %ra4, %K
+  %pa4 = getelementptr double, ptr %A, i64 %oa4
+  %r5 = add i64 %row0, 5
+  %ra5 = call i64 @llvm.smin.i64(i64 %r5, i64 %mlast)
+  %oa5 = mul i64 %ra5, %K
+  %pa5 = getelementptr double, ptr %A, i64 %oa5
+  %r6 = add i64 %row0, 6
+  %ra6 = call i64 @llvm.smin.i64(i64 %r6, i64 %mlast)
+  %oa6 = mul i64 %ra6, %K
+  %pa6 = getelementptr double, ptr %A, i64 %oa6
+  %r7 = add i64 %row0, 7
+  %ra7 = call i64 @llvm.smin.i64(i64 %r7, i64 %mlast)
+  %oa7 = mul i64 %ra7, %K
+  %pa7 = getelementptr double, ptr %A, i64 %oa7
+  %ob = mul i64 %colc, %K
+  %pb = getelementptr double, ptr %B, i64 %ob
+  %header = call ptr @"__tslang_gpu_shared|gpumm_f64_small_nt|8|2048"()
+  %shared = load ptr, ptr %header, align 8
+  %sbase = mul i64 %s, 64
+  %sc = add i64 %sbase, %c
+  %left = sub i64 %M, %row0
+  %kin = icmp slt i64 %s, %K
+  %fits1 = icmp sle i64 %left, 1
+  br i1 %fits1, label %rows1, label %over1
+
+over1:                                            ; preds = %entry
+  %fits2 = icmp sle i64 %left, 2
+  br i1 %fits2, label %rows2, label %over2
+
+over2:                                            ; preds = %over1
+  %fits4 = icmp sle i64 %left, 4
+  br i1 %fits4, label %rows4, label %over4
+
+over4:                                            ; preds = %over2
+  br label %rows8
+
+rows1:                                            ; preds = %entry
+  br i1 %kin, label %loop1, label %sums1
+
+loop1:                                            ; preds = %loop1, %rows1
+  %p1 = phi i64 [ %s, %rows1 ], [ %pn1, %loop1 ]
+  %s1_0 = phi double [ 0.000000e+00, %rows1 ], [ %n1_0, %loop1 ]
+  %pbs1 = mul i64 %p1, 1
+  %qb1 = getelementptr double, ptr %pb, i64 %pbs1
+  %b1 = load double, ptr %qb1, align 8
+  %pas1 = mul i64 %p1, 1
+  %qa1_0 = getelementptr double, ptr %pa0, i64 %pas1
+  %a1_0 = load double, ptr %qa1_0, align 8
+  %n1_0 = call double @llvm.fmuladd.f64(double %a1_0, double %b1, double %s1_0)
+  %pn1 = add nuw nsw i64 %p1, 32
+  %more1 = icmp slt i64 %pn1, %K
+  br i1 %more1, label %loop1, label %sums1, !llvm.loop !10
+
+sums1:                                            ; preds = %loop1, %rows1
+  %f1_0 = phi double [ 0.000000e+00, %rows1 ], [ %n1_0, %loop1 ]
+  %sx1_0 = add i64 %sc, 0
+  %sp1_0 = getelementptr double, ptr %shared, i64 %sx1_0
+  store double %f1_0, ptr %sp1_0, align 8
+  br label %reduce
+
+rows2:                                            ; preds = %over1
+  br i1 %kin, label %loop2, label %sums2
+
+loop2:                                            ; preds = %loop2, %rows2
+  %p2 = phi i64 [ %s, %rows2 ], [ %pn2, %loop2 ]
+  %s2_0 = phi double [ 0.000000e+00, %rows2 ], [ %n2_0, %loop2 ]
+  %s2_1 = phi double [ 0.000000e+00, %rows2 ], [ %n2_1, %loop2 ]
+  %pbs2 = mul i64 %p2, 1
+  %qb2 = getelementptr double, ptr %pb, i64 %pbs2
+  %b2 = load double, ptr %qb2, align 8
+  %pas2 = mul i64 %p2, 1
+  %qa2_0 = getelementptr double, ptr %pa0, i64 %pas2
+  %a2_0 = load double, ptr %qa2_0, align 8
+  %n2_0 = call double @llvm.fmuladd.f64(double %a2_0, double %b2, double %s2_0)
+  %qa2_1 = getelementptr double, ptr %pa1, i64 %pas2
+  %a2_1 = load double, ptr %qa2_1, align 8
+  %n2_1 = call double @llvm.fmuladd.f64(double %a2_1, double %b2, double %s2_1)
+  %pn2 = add nuw nsw i64 %p2, 32
+  %more2 = icmp slt i64 %pn2, %K
+  br i1 %more2, label %loop2, label %sums2, !llvm.loop !10
+
+sums2:                                            ; preds = %loop2, %rows2
+  %f2_0 = phi double [ 0.000000e+00, %rows2 ], [ %n2_0, %loop2 ]
+  %f2_1 = phi double [ 0.000000e+00, %rows2 ], [ %n2_1, %loop2 ]
+  %sx2_0 = add i64 %sc, 0
+  %sp2_0 = getelementptr double, ptr %shared, i64 %sx2_0
+  store double %f2_0, ptr %sp2_0, align 8
+  %sx2_1 = add i64 %sc, 8
+  %sp2_1 = getelementptr double, ptr %shared, i64 %sx2_1
+  store double %f2_1, ptr %sp2_1, align 8
+  br label %reduce
+
+rows4:                                            ; preds = %over2
+  br i1 %kin, label %loop4, label %sums4
+
+loop4:                                            ; preds = %loop4, %rows4
+  %p4 = phi i64 [ %s, %rows4 ], [ %pn4, %loop4 ]
+  %s4_0 = phi double [ 0.000000e+00, %rows4 ], [ %n4_0, %loop4 ]
+  %s4_1 = phi double [ 0.000000e+00, %rows4 ], [ %n4_1, %loop4 ]
+  %s4_2 = phi double [ 0.000000e+00, %rows4 ], [ %n4_2, %loop4 ]
+  %s4_3 = phi double [ 0.000000e+00, %rows4 ], [ %n4_3, %loop4 ]
+  %pbs4 = mul i64 %p4, 1
+  %qb4 = getelementptr double, ptr %pb, i64 %pbs4
+  %b4 = load double, ptr %qb4, align 8
+  %pas4 = mul i64 %p4, 1
+  %qa4_0 = getelementptr double, ptr %pa0, i64 %pas4
+  %a4_0 = load double, ptr %qa4_0, align 8
+  %n4_0 = call double @llvm.fmuladd.f64(double %a4_0, double %b4, double %s4_0)
+  %qa4_1 = getelementptr double, ptr %pa1, i64 %pas4
+  %a4_1 = load double, ptr %qa4_1, align 8
+  %n4_1 = call double @llvm.fmuladd.f64(double %a4_1, double %b4, double %s4_1)
+  %qa4_2 = getelementptr double, ptr %pa2, i64 %pas4
+  %a4_2 = load double, ptr %qa4_2, align 8
+  %n4_2 = call double @llvm.fmuladd.f64(double %a4_2, double %b4, double %s4_2)
+  %qa4_3 = getelementptr double, ptr %pa3, i64 %pas4
+  %a4_3 = load double, ptr %qa4_3, align 8
+  %n4_3 = call double @llvm.fmuladd.f64(double %a4_3, double %b4, double %s4_3)
+  %pn4 = add nuw nsw i64 %p4, 32
+  %more4 = icmp slt i64 %pn4, %K
+  br i1 %more4, label %loop4, label %sums4, !llvm.loop !10
+
+sums4:                                            ; preds = %loop4, %rows4
+  %f4_0 = phi double [ 0.000000e+00, %rows4 ], [ %n4_0, %loop4 ]
+  %f4_1 = phi double [ 0.000000e+00, %rows4 ], [ %n4_1, %loop4 ]
+  %f4_2 = phi double [ 0.000000e+00, %rows4 ], [ %n4_2, %loop4 ]
+  %f4_3 = phi double [ 0.000000e+00, %rows4 ], [ %n4_3, %loop4 ]
+  %sx4_0 = add i64 %sc, 0
+  %sp4_0 = getelementptr double, ptr %shared, i64 %sx4_0
+  store double %f4_0, ptr %sp4_0, align 8
+  %sx4_1 = add i64 %sc, 8
+  %sp4_1 = getelementptr double, ptr %shared, i64 %sx4_1
+  store double %f4_1, ptr %sp4_1, align 8
+  %sx4_2 = add i64 %sc, 16
+  %sp4_2 = getelementptr double, ptr %shared, i64 %sx4_2
+  store double %f4_2, ptr %sp4_2, align 8
+  %sx4_3 = add i64 %sc, 24
+  %sp4_3 = getelementptr double, ptr %shared, i64 %sx4_3
+  store double %f4_3, ptr %sp4_3, align 8
+  br label %reduce
+
+rows8:                                            ; preds = %over4
+  br i1 %kin, label %loop8, label %sums8
+
+loop8:                                            ; preds = %loop8, %rows8
+  %p8 = phi i64 [ %s, %rows8 ], [ %pn8, %loop8 ]
+  %s8_0 = phi double [ 0.000000e+00, %rows8 ], [ %n8_0, %loop8 ]
+  %s8_1 = phi double [ 0.000000e+00, %rows8 ], [ %n8_1, %loop8 ]
+  %s8_2 = phi double [ 0.000000e+00, %rows8 ], [ %n8_2, %loop8 ]
+  %s8_3 = phi double [ 0.000000e+00, %rows8 ], [ %n8_3, %loop8 ]
+  %s8_4 = phi double [ 0.000000e+00, %rows8 ], [ %n8_4, %loop8 ]
+  %s8_5 = phi double [ 0.000000e+00, %rows8 ], [ %n8_5, %loop8 ]
+  %s8_6 = phi double [ 0.000000e+00, %rows8 ], [ %n8_6, %loop8 ]
+  %s8_7 = phi double [ 0.000000e+00, %rows8 ], [ %n8_7, %loop8 ]
+  %pbs8 = mul i64 %p8, 1
+  %qb8 = getelementptr double, ptr %pb, i64 %pbs8
+  %b8 = load double, ptr %qb8, align 8
+  %pas8 = mul i64 %p8, 1
+  %qa8_0 = getelementptr double, ptr %pa0, i64 %pas8
+  %a8_0 = load double, ptr %qa8_0, align 8
+  %n8_0 = call double @llvm.fmuladd.f64(double %a8_0, double %b8, double %s8_0)
+  %qa8_1 = getelementptr double, ptr %pa1, i64 %pas8
+  %a8_1 = load double, ptr %qa8_1, align 8
+  %n8_1 = call double @llvm.fmuladd.f64(double %a8_1, double %b8, double %s8_1)
+  %qa8_2 = getelementptr double, ptr %pa2, i64 %pas8
+  %a8_2 = load double, ptr %qa8_2, align 8
+  %n8_2 = call double @llvm.fmuladd.f64(double %a8_2, double %b8, double %s8_2)
+  %qa8_3 = getelementptr double, ptr %pa3, i64 %pas8
+  %a8_3 = load double, ptr %qa8_3, align 8
+  %n8_3 = call double @llvm.fmuladd.f64(double %a8_3, double %b8, double %s8_3)
+  %qa8_4 = getelementptr double, ptr %pa4, i64 %pas8
+  %a8_4 = load double, ptr %qa8_4, align 8
+  %n8_4 = call double @llvm.fmuladd.f64(double %a8_4, double %b8, double %s8_4)
+  %qa8_5 = getelementptr double, ptr %pa5, i64 %pas8
+  %a8_5 = load double, ptr %qa8_5, align 8
+  %n8_5 = call double @llvm.fmuladd.f64(double %a8_5, double %b8, double %s8_5)
+  %qa8_6 = getelementptr double, ptr %pa6, i64 %pas8
+  %a8_6 = load double, ptr %qa8_6, align 8
+  %n8_6 = call double @llvm.fmuladd.f64(double %a8_6, double %b8, double %s8_6)
+  %qa8_7 = getelementptr double, ptr %pa7, i64 %pas8
+  %a8_7 = load double, ptr %qa8_7, align 8
+  %n8_7 = call double @llvm.fmuladd.f64(double %a8_7, double %b8, double %s8_7)
+  %pn8 = add nuw nsw i64 %p8, 32
+  %more8 = icmp slt i64 %pn8, %K
+  br i1 %more8, label %loop8, label %sums8, !llvm.loop !10
+
+sums8:                                            ; preds = %loop8, %rows8
+  %f8_0 = phi double [ 0.000000e+00, %rows8 ], [ %n8_0, %loop8 ]
+  %f8_1 = phi double [ 0.000000e+00, %rows8 ], [ %n8_1, %loop8 ]
+  %f8_2 = phi double [ 0.000000e+00, %rows8 ], [ %n8_2, %loop8 ]
+  %f8_3 = phi double [ 0.000000e+00, %rows8 ], [ %n8_3, %loop8 ]
+  %f8_4 = phi double [ 0.000000e+00, %rows8 ], [ %n8_4, %loop8 ]
+  %f8_5 = phi double [ 0.000000e+00, %rows8 ], [ %n8_5, %loop8 ]
+  %f8_6 = phi double [ 0.000000e+00, %rows8 ], [ %n8_6, %loop8 ]
+  %f8_7 = phi double [ 0.000000e+00, %rows8 ], [ %n8_7, %loop8 ]
+  %sx8_0 = add i64 %sc, 0
+  %sp8_0 = getelementptr double, ptr %shared, i64 %sx8_0
+  store double %f8_0, ptr %sp8_0, align 8
+  %sx8_1 = add i64 %sc, 8
+  %sp8_1 = getelementptr double, ptr %shared, i64 %sx8_1
+  store double %f8_1, ptr %sp8_1, align 8
+  %sx8_2 = add i64 %sc, 16
+  %sp8_2 = getelementptr double, ptr %shared, i64 %sx8_2
+  store double %f8_2, ptr %sp8_2, align 8
+  %sx8_3 = add i64 %sc, 24
+  %sp8_3 = getelementptr double, ptr %shared, i64 %sx8_3
+  store double %f8_3, ptr %sp8_3, align 8
+  %sx8_4 = add i64 %sc, 32
+  %sp8_4 = getelementptr double, ptr %shared, i64 %sx8_4
+  store double %f8_4, ptr %sp8_4, align 8
+  %sx8_5 = add i64 %sc, 40
+  %sp8_5 = getelementptr double, ptr %shared, i64 %sx8_5
+  store double %f8_5, ptr %sp8_5, align 8
+  %sx8_6 = add i64 %sc, 48
+  %sp8_6 = getelementptr double, ptr %shared, i64 %sx8_6
+  store double %f8_6, ptr %sp8_6, align 8
+  %sx8_7 = add i64 %sc, 56
+  %sp8_7 = getelementptr double, ptr %shared, i64 %sx8_7
+  store double %f8_7, ptr %sp8_7, align 8
+  br label %reduce
+
+reduce:                                           ; preds = %sums8, %sums4, %sums2, %sums1
+  call void @__tslang_gpu_barrier()
+  br label %add0
+
+add0:                                             ; preds = %reduce
+  %x0 = add i64 %tid, 0
+  %mine0 = icmp ult i64 %x0, 64
+  br i1 %mine0, label %sum0, label %done
+
+sum0:                                             ; preds = %add0
+  %lx0_0 = add i64 %x0, 0
+  %lp0_0 = getelementptr double, ptr %shared, i64 %lx0_0
+  %l0_0 = load double, ptr %lp0_0, align 8
+  %lx0_1 = add i64 %x0, 64
+  %lp0_1 = getelementptr double, ptr %shared, i64 %lx0_1
+  %l0_1 = load double, ptr %lp0_1, align 8
+  %v0_1 = fadd double %l0_0, %l0_1
+  %lx0_2 = add i64 %x0, 128
+  %lp0_2 = getelementptr double, ptr %shared, i64 %lx0_2
+  %l0_2 = load double, ptr %lp0_2, align 8
+  %v0_2 = fadd double %v0_1, %l0_2
+  %lx0_3 = add i64 %x0, 192
+  %lp0_3 = getelementptr double, ptr %shared, i64 %lx0_3
+  %l0_3 = load double, ptr %lp0_3, align 8
+  %v0_3 = fadd double %v0_2, %l0_3
+  %lx0_4 = add i64 %x0, 256
+  %lp0_4 = getelementptr double, ptr %shared, i64 %lx0_4
+  %l0_4 = load double, ptr %lp0_4, align 8
+  %v0_4 = fadd double %v0_3, %l0_4
+  %lx0_5 = add i64 %x0, 320
+  %lp0_5 = getelementptr double, ptr %shared, i64 %lx0_5
+  %l0_5 = load double, ptr %lp0_5, align 8
+  %v0_5 = fadd double %v0_4, %l0_5
+  %lx0_6 = add i64 %x0, 384
+  %lp0_6 = getelementptr double, ptr %shared, i64 %lx0_6
+  %l0_6 = load double, ptr %lp0_6, align 8
+  %v0_6 = fadd double %v0_5, %l0_6
+  %lx0_7 = add i64 %x0, 448
+  %lp0_7 = getelementptr double, ptr %shared, i64 %lx0_7
+  %l0_7 = load double, ptr %lp0_7, align 8
+  %v0_7 = fadd double %v0_6, %l0_7
+  %lx0_8 = add i64 %x0, 512
+  %lp0_8 = getelementptr double, ptr %shared, i64 %lx0_8
+  %l0_8 = load double, ptr %lp0_8, align 8
+  %v0_8 = fadd double %v0_7, %l0_8
+  %lx0_9 = add i64 %x0, 576
+  %lp0_9 = getelementptr double, ptr %shared, i64 %lx0_9
+  %l0_9 = load double, ptr %lp0_9, align 8
+  %v0_9 = fadd double %v0_8, %l0_9
+  %lx0_10 = add i64 %x0, 640
+  %lp0_10 = getelementptr double, ptr %shared, i64 %lx0_10
+  %l0_10 = load double, ptr %lp0_10, align 8
+  %v0_10 = fadd double %v0_9, %l0_10
+  %lx0_11 = add i64 %x0, 704
+  %lp0_11 = getelementptr double, ptr %shared, i64 %lx0_11
+  %l0_11 = load double, ptr %lp0_11, align 8
+  %v0_11 = fadd double %v0_10, %l0_11
+  %lx0_12 = add i64 %x0, 768
+  %lp0_12 = getelementptr double, ptr %shared, i64 %lx0_12
+  %l0_12 = load double, ptr %lp0_12, align 8
+  %v0_12 = fadd double %v0_11, %l0_12
+  %lx0_13 = add i64 %x0, 832
+  %lp0_13 = getelementptr double, ptr %shared, i64 %lx0_13
+  %l0_13 = load double, ptr %lp0_13, align 8
+  %v0_13 = fadd double %v0_12, %l0_13
+  %lx0_14 = add i64 %x0, 896
+  %lp0_14 = getelementptr double, ptr %shared, i64 %lx0_14
+  %l0_14 = load double, ptr %lp0_14, align 8
+  %v0_14 = fadd double %v0_13, %l0_14
+  %lx0_15 = add i64 %x0, 960
+  %lp0_15 = getelementptr double, ptr %shared, i64 %lx0_15
+  %l0_15 = load double, ptr %lp0_15, align 8
+  %v0_15 = fadd double %v0_14, %l0_15
+  %lx0_16 = add i64 %x0, 1024
+  %lp0_16 = getelementptr double, ptr %shared, i64 %lx0_16
+  %l0_16 = load double, ptr %lp0_16, align 8
+  %v0_16 = fadd double %v0_15, %l0_16
+  %lx0_17 = add i64 %x0, 1088
+  %lp0_17 = getelementptr double, ptr %shared, i64 %lx0_17
+  %l0_17 = load double, ptr %lp0_17, align 8
+  %v0_17 = fadd double %v0_16, %l0_17
+  %lx0_18 = add i64 %x0, 1152
+  %lp0_18 = getelementptr double, ptr %shared, i64 %lx0_18
+  %l0_18 = load double, ptr %lp0_18, align 8
+  %v0_18 = fadd double %v0_17, %l0_18
+  %lx0_19 = add i64 %x0, 1216
+  %lp0_19 = getelementptr double, ptr %shared, i64 %lx0_19
+  %l0_19 = load double, ptr %lp0_19, align 8
+  %v0_19 = fadd double %v0_18, %l0_19
+  %lx0_20 = add i64 %x0, 1280
+  %lp0_20 = getelementptr double, ptr %shared, i64 %lx0_20
+  %l0_20 = load double, ptr %lp0_20, align 8
+  %v0_20 = fadd double %v0_19, %l0_20
+  %lx0_21 = add i64 %x0, 1344
+  %lp0_21 = getelementptr double, ptr %shared, i64 %lx0_21
+  %l0_21 = load double, ptr %lp0_21, align 8
+  %v0_21 = fadd double %v0_20, %l0_21
+  %lx0_22 = add i64 %x0, 1408
+  %lp0_22 = getelementptr double, ptr %shared, i64 %lx0_22
+  %l0_22 = load double, ptr %lp0_22, align 8
+  %v0_22 = fadd double %v0_21, %l0_22
+  %lx0_23 = add i64 %x0, 1472
+  %lp0_23 = getelementptr double, ptr %shared, i64 %lx0_23
+  %l0_23 = load double, ptr %lp0_23, align 8
+  %v0_23 = fadd double %v0_22, %l0_23
+  %lx0_24 = add i64 %x0, 1536
+  %lp0_24 = getelementptr double, ptr %shared, i64 %lx0_24
+  %l0_24 = load double, ptr %lp0_24, align 8
+  %v0_24 = fadd double %v0_23, %l0_24
+  %lx0_25 = add i64 %x0, 1600
+  %lp0_25 = getelementptr double, ptr %shared, i64 %lx0_25
+  %l0_25 = load double, ptr %lp0_25, align 8
+  %v0_25 = fadd double %v0_24, %l0_25
+  %lx0_26 = add i64 %x0, 1664
+  %lp0_26 = getelementptr double, ptr %shared, i64 %lx0_26
+  %l0_26 = load double, ptr %lp0_26, align 8
+  %v0_26 = fadd double %v0_25, %l0_26
+  %lx0_27 = add i64 %x0, 1728
+  %lp0_27 = getelementptr double, ptr %shared, i64 %lx0_27
+  %l0_27 = load double, ptr %lp0_27, align 8
+  %v0_27 = fadd double %v0_26, %l0_27
+  %lx0_28 = add i64 %x0, 1792
+  %lp0_28 = getelementptr double, ptr %shared, i64 %lx0_28
+  %l0_28 = load double, ptr %lp0_28, align 8
+  %v0_28 = fadd double %v0_27, %l0_28
+  %lx0_29 = add i64 %x0, 1856
+  %lp0_29 = getelementptr double, ptr %shared, i64 %lx0_29
+  %l0_29 = load double, ptr %lp0_29, align 8
+  %v0_29 = fadd double %v0_28, %l0_29
+  %lx0_30 = add i64 %x0, 1920
+  %lp0_30 = getelementptr double, ptr %shared, i64 %lx0_30
+  %l0_30 = load double, ptr %lp0_30, align 8
+  %v0_30 = fadd double %v0_29, %l0_30
+  %lx0_31 = add i64 %x0, 1984
+  %lp0_31 = getelementptr double, ptr %shared, i64 %lx0_31
+  %l0_31 = load double, ptr %lp0_31, align 8
+  %v0_31 = fadd double %v0_30, %l0_31
+  %orow0 = lshr i64 %x0, 3
+  %ocol0 = and i64 %x0, 7
+  %erow0 = add i64 %row0, %orow0
+  %ccol0 = add i64 %col0, %ocol0
+  %rok0 = icmp slt i64 %erow0, %M
+  %cok0 = icmp slt i64 %ccol0, %N
+  %ok0 = and i1 %rok0, %cok0
+  br i1 %ok0, label %put0, label %done
+
+put0:                                             ; preds = %sum0
+  %oc0 = mul i64 %erow0, %N
+  %occ0 = add i64 %oc0, %ccol0
+  %pc0 = getelementptr double, ptr %C, i64 %occ0
+  store double %v0_31, ptr %pc0, align 8
+  br label %done
+
+done:                                             ; preds = %put0, %sum0, %add0
+  ret void
+}
+
+declare ptr @"__tslang_gpu_shared|gpumm_f64_small_nt|8|2048"()
 
 define void @tslang_gpumm_f64_nt_acc(ptr %C, ptr readonly captures(address) %A, ptr readonly captures(address) %B, i32 %m, i32 %n, i32 %k) {
 entry:
@@ -21224,6 +25768,424 @@ out:                                              ; preds = %put7_7, %at7_7, %at
   ret void
 }
 
+define void @tslang_gpumm_f64_small_nt_acc(ptr %C, ptr readonly captures(address) %A, ptr readonly captures(address) %B, i32 %m, i32 %n, i32 %k) {
+entry:
+  %tid32 = call i32 @__tslang_gpu_thread_index()
+  %bx32 = call i32 @__tslang_gpu_block_index()
+  %by32 = call i32 @"__tslang_gpu_block_index|1"()
+  %tid = zext i32 %tid32 to i64
+  %bx = zext i32 %bx32 to i64
+  %by = zext i32 %by32 to i64
+  %M = sext i32 %m to i64
+  %N = sext i32 %n to i64
+  %K = sext i32 %k to i64
+  %s = and i64 %tid, 31
+  %c = lshr i64 %tid, 5
+  %col0 = shl i64 %bx, 3
+  %col = add i64 %col0, %c
+  %nlast = sub i64 %N, 1
+  %colc = call i64 @llvm.smin.i64(i64 %col, i64 %nlast)
+  %row0 = shl i64 %by, 3
+  %mlast = sub i64 %M, 1
+  %r0 = add i64 %row0, 0
+  %ra0 = call i64 @llvm.smin.i64(i64 %r0, i64 %mlast)
+  %oa0 = mul i64 %ra0, %K
+  %pa0 = getelementptr double, ptr %A, i64 %oa0
+  %r1 = add i64 %row0, 1
+  %ra1 = call i64 @llvm.smin.i64(i64 %r1, i64 %mlast)
+  %oa1 = mul i64 %ra1, %K
+  %pa1 = getelementptr double, ptr %A, i64 %oa1
+  %r2 = add i64 %row0, 2
+  %ra2 = call i64 @llvm.smin.i64(i64 %r2, i64 %mlast)
+  %oa2 = mul i64 %ra2, %K
+  %pa2 = getelementptr double, ptr %A, i64 %oa2
+  %r3 = add i64 %row0, 3
+  %ra3 = call i64 @llvm.smin.i64(i64 %r3, i64 %mlast)
+  %oa3 = mul i64 %ra3, %K
+  %pa3 = getelementptr double, ptr %A, i64 %oa3
+  %r4 = add i64 %row0, 4
+  %ra4 = call i64 @llvm.smin.i64(i64 %r4, i64 %mlast)
+  %oa4 = mul i64 %ra4, %K
+  %pa4 = getelementptr double, ptr %A, i64 %oa4
+  %r5 = add i64 %row0, 5
+  %ra5 = call i64 @llvm.smin.i64(i64 %r5, i64 %mlast)
+  %oa5 = mul i64 %ra5, %K
+  %pa5 = getelementptr double, ptr %A, i64 %oa5
+  %r6 = add i64 %row0, 6
+  %ra6 = call i64 @llvm.smin.i64(i64 %r6, i64 %mlast)
+  %oa6 = mul i64 %ra6, %K
+  %pa6 = getelementptr double, ptr %A, i64 %oa6
+  %r7 = add i64 %row0, 7
+  %ra7 = call i64 @llvm.smin.i64(i64 %r7, i64 %mlast)
+  %oa7 = mul i64 %ra7, %K
+  %pa7 = getelementptr double, ptr %A, i64 %oa7
+  %ob = mul i64 %colc, %K
+  %pb = getelementptr double, ptr %B, i64 %ob
+  %header = call ptr @"__tslang_gpu_shared|gpumm_f64_small_nt_acc|8|2048"()
+  %shared = load ptr, ptr %header, align 8
+  %sbase = mul i64 %s, 64
+  %sc = add i64 %sbase, %c
+  %left = sub i64 %M, %row0
+  %kin = icmp slt i64 %s, %K
+  %fits1 = icmp sle i64 %left, 1
+  br i1 %fits1, label %rows1, label %over1
+
+over1:                                            ; preds = %entry
+  %fits2 = icmp sle i64 %left, 2
+  br i1 %fits2, label %rows2, label %over2
+
+over2:                                            ; preds = %over1
+  %fits4 = icmp sle i64 %left, 4
+  br i1 %fits4, label %rows4, label %over4
+
+over4:                                            ; preds = %over2
+  br label %rows8
+
+rows1:                                            ; preds = %entry
+  br i1 %kin, label %loop1, label %sums1
+
+loop1:                                            ; preds = %loop1, %rows1
+  %p1 = phi i64 [ %s, %rows1 ], [ %pn1, %loop1 ]
+  %s1_0 = phi double [ 0.000000e+00, %rows1 ], [ %n1_0, %loop1 ]
+  %pbs1 = mul i64 %p1, 1
+  %qb1 = getelementptr double, ptr %pb, i64 %pbs1
+  %b1 = load double, ptr %qb1, align 8
+  %pas1 = mul i64 %p1, 1
+  %qa1_0 = getelementptr double, ptr %pa0, i64 %pas1
+  %a1_0 = load double, ptr %qa1_0, align 8
+  %n1_0 = call double @llvm.fmuladd.f64(double %a1_0, double %b1, double %s1_0)
+  %pn1 = add nuw nsw i64 %p1, 32
+  %more1 = icmp slt i64 %pn1, %K
+  br i1 %more1, label %loop1, label %sums1, !llvm.loop !11
+
+sums1:                                            ; preds = %loop1, %rows1
+  %f1_0 = phi double [ 0.000000e+00, %rows1 ], [ %n1_0, %loop1 ]
+  %sx1_0 = add i64 %sc, 0
+  %sp1_0 = getelementptr double, ptr %shared, i64 %sx1_0
+  store double %f1_0, ptr %sp1_0, align 8
+  br label %reduce
+
+rows2:                                            ; preds = %over1
+  br i1 %kin, label %loop2, label %sums2
+
+loop2:                                            ; preds = %loop2, %rows2
+  %p2 = phi i64 [ %s, %rows2 ], [ %pn2, %loop2 ]
+  %s2_0 = phi double [ 0.000000e+00, %rows2 ], [ %n2_0, %loop2 ]
+  %s2_1 = phi double [ 0.000000e+00, %rows2 ], [ %n2_1, %loop2 ]
+  %pbs2 = mul i64 %p2, 1
+  %qb2 = getelementptr double, ptr %pb, i64 %pbs2
+  %b2 = load double, ptr %qb2, align 8
+  %pas2 = mul i64 %p2, 1
+  %qa2_0 = getelementptr double, ptr %pa0, i64 %pas2
+  %a2_0 = load double, ptr %qa2_0, align 8
+  %n2_0 = call double @llvm.fmuladd.f64(double %a2_0, double %b2, double %s2_0)
+  %qa2_1 = getelementptr double, ptr %pa1, i64 %pas2
+  %a2_1 = load double, ptr %qa2_1, align 8
+  %n2_1 = call double @llvm.fmuladd.f64(double %a2_1, double %b2, double %s2_1)
+  %pn2 = add nuw nsw i64 %p2, 32
+  %more2 = icmp slt i64 %pn2, %K
+  br i1 %more2, label %loop2, label %sums2, !llvm.loop !11
+
+sums2:                                            ; preds = %loop2, %rows2
+  %f2_0 = phi double [ 0.000000e+00, %rows2 ], [ %n2_0, %loop2 ]
+  %f2_1 = phi double [ 0.000000e+00, %rows2 ], [ %n2_1, %loop2 ]
+  %sx2_0 = add i64 %sc, 0
+  %sp2_0 = getelementptr double, ptr %shared, i64 %sx2_0
+  store double %f2_0, ptr %sp2_0, align 8
+  %sx2_1 = add i64 %sc, 8
+  %sp2_1 = getelementptr double, ptr %shared, i64 %sx2_1
+  store double %f2_1, ptr %sp2_1, align 8
+  br label %reduce
+
+rows4:                                            ; preds = %over2
+  br i1 %kin, label %loop4, label %sums4
+
+loop4:                                            ; preds = %loop4, %rows4
+  %p4 = phi i64 [ %s, %rows4 ], [ %pn4, %loop4 ]
+  %s4_0 = phi double [ 0.000000e+00, %rows4 ], [ %n4_0, %loop4 ]
+  %s4_1 = phi double [ 0.000000e+00, %rows4 ], [ %n4_1, %loop4 ]
+  %s4_2 = phi double [ 0.000000e+00, %rows4 ], [ %n4_2, %loop4 ]
+  %s4_3 = phi double [ 0.000000e+00, %rows4 ], [ %n4_3, %loop4 ]
+  %pbs4 = mul i64 %p4, 1
+  %qb4 = getelementptr double, ptr %pb, i64 %pbs4
+  %b4 = load double, ptr %qb4, align 8
+  %pas4 = mul i64 %p4, 1
+  %qa4_0 = getelementptr double, ptr %pa0, i64 %pas4
+  %a4_0 = load double, ptr %qa4_0, align 8
+  %n4_0 = call double @llvm.fmuladd.f64(double %a4_0, double %b4, double %s4_0)
+  %qa4_1 = getelementptr double, ptr %pa1, i64 %pas4
+  %a4_1 = load double, ptr %qa4_1, align 8
+  %n4_1 = call double @llvm.fmuladd.f64(double %a4_1, double %b4, double %s4_1)
+  %qa4_2 = getelementptr double, ptr %pa2, i64 %pas4
+  %a4_2 = load double, ptr %qa4_2, align 8
+  %n4_2 = call double @llvm.fmuladd.f64(double %a4_2, double %b4, double %s4_2)
+  %qa4_3 = getelementptr double, ptr %pa3, i64 %pas4
+  %a4_3 = load double, ptr %qa4_3, align 8
+  %n4_3 = call double @llvm.fmuladd.f64(double %a4_3, double %b4, double %s4_3)
+  %pn4 = add nuw nsw i64 %p4, 32
+  %more4 = icmp slt i64 %pn4, %K
+  br i1 %more4, label %loop4, label %sums4, !llvm.loop !11
+
+sums4:                                            ; preds = %loop4, %rows4
+  %f4_0 = phi double [ 0.000000e+00, %rows4 ], [ %n4_0, %loop4 ]
+  %f4_1 = phi double [ 0.000000e+00, %rows4 ], [ %n4_1, %loop4 ]
+  %f4_2 = phi double [ 0.000000e+00, %rows4 ], [ %n4_2, %loop4 ]
+  %f4_3 = phi double [ 0.000000e+00, %rows4 ], [ %n4_3, %loop4 ]
+  %sx4_0 = add i64 %sc, 0
+  %sp4_0 = getelementptr double, ptr %shared, i64 %sx4_0
+  store double %f4_0, ptr %sp4_0, align 8
+  %sx4_1 = add i64 %sc, 8
+  %sp4_1 = getelementptr double, ptr %shared, i64 %sx4_1
+  store double %f4_1, ptr %sp4_1, align 8
+  %sx4_2 = add i64 %sc, 16
+  %sp4_2 = getelementptr double, ptr %shared, i64 %sx4_2
+  store double %f4_2, ptr %sp4_2, align 8
+  %sx4_3 = add i64 %sc, 24
+  %sp4_3 = getelementptr double, ptr %shared, i64 %sx4_3
+  store double %f4_3, ptr %sp4_3, align 8
+  br label %reduce
+
+rows8:                                            ; preds = %over4
+  br i1 %kin, label %loop8, label %sums8
+
+loop8:                                            ; preds = %loop8, %rows8
+  %p8 = phi i64 [ %s, %rows8 ], [ %pn8, %loop8 ]
+  %s8_0 = phi double [ 0.000000e+00, %rows8 ], [ %n8_0, %loop8 ]
+  %s8_1 = phi double [ 0.000000e+00, %rows8 ], [ %n8_1, %loop8 ]
+  %s8_2 = phi double [ 0.000000e+00, %rows8 ], [ %n8_2, %loop8 ]
+  %s8_3 = phi double [ 0.000000e+00, %rows8 ], [ %n8_3, %loop8 ]
+  %s8_4 = phi double [ 0.000000e+00, %rows8 ], [ %n8_4, %loop8 ]
+  %s8_5 = phi double [ 0.000000e+00, %rows8 ], [ %n8_5, %loop8 ]
+  %s8_6 = phi double [ 0.000000e+00, %rows8 ], [ %n8_6, %loop8 ]
+  %s8_7 = phi double [ 0.000000e+00, %rows8 ], [ %n8_7, %loop8 ]
+  %pbs8 = mul i64 %p8, 1
+  %qb8 = getelementptr double, ptr %pb, i64 %pbs8
+  %b8 = load double, ptr %qb8, align 8
+  %pas8 = mul i64 %p8, 1
+  %qa8_0 = getelementptr double, ptr %pa0, i64 %pas8
+  %a8_0 = load double, ptr %qa8_0, align 8
+  %n8_0 = call double @llvm.fmuladd.f64(double %a8_0, double %b8, double %s8_0)
+  %qa8_1 = getelementptr double, ptr %pa1, i64 %pas8
+  %a8_1 = load double, ptr %qa8_1, align 8
+  %n8_1 = call double @llvm.fmuladd.f64(double %a8_1, double %b8, double %s8_1)
+  %qa8_2 = getelementptr double, ptr %pa2, i64 %pas8
+  %a8_2 = load double, ptr %qa8_2, align 8
+  %n8_2 = call double @llvm.fmuladd.f64(double %a8_2, double %b8, double %s8_2)
+  %qa8_3 = getelementptr double, ptr %pa3, i64 %pas8
+  %a8_3 = load double, ptr %qa8_3, align 8
+  %n8_3 = call double @llvm.fmuladd.f64(double %a8_3, double %b8, double %s8_3)
+  %qa8_4 = getelementptr double, ptr %pa4, i64 %pas8
+  %a8_4 = load double, ptr %qa8_4, align 8
+  %n8_4 = call double @llvm.fmuladd.f64(double %a8_4, double %b8, double %s8_4)
+  %qa8_5 = getelementptr double, ptr %pa5, i64 %pas8
+  %a8_5 = load double, ptr %qa8_5, align 8
+  %n8_5 = call double @llvm.fmuladd.f64(double %a8_5, double %b8, double %s8_5)
+  %qa8_6 = getelementptr double, ptr %pa6, i64 %pas8
+  %a8_6 = load double, ptr %qa8_6, align 8
+  %n8_6 = call double @llvm.fmuladd.f64(double %a8_6, double %b8, double %s8_6)
+  %qa8_7 = getelementptr double, ptr %pa7, i64 %pas8
+  %a8_7 = load double, ptr %qa8_7, align 8
+  %n8_7 = call double @llvm.fmuladd.f64(double %a8_7, double %b8, double %s8_7)
+  %pn8 = add nuw nsw i64 %p8, 32
+  %more8 = icmp slt i64 %pn8, %K
+  br i1 %more8, label %loop8, label %sums8, !llvm.loop !11
+
+sums8:                                            ; preds = %loop8, %rows8
+  %f8_0 = phi double [ 0.000000e+00, %rows8 ], [ %n8_0, %loop8 ]
+  %f8_1 = phi double [ 0.000000e+00, %rows8 ], [ %n8_1, %loop8 ]
+  %f8_2 = phi double [ 0.000000e+00, %rows8 ], [ %n8_2, %loop8 ]
+  %f8_3 = phi double [ 0.000000e+00, %rows8 ], [ %n8_3, %loop8 ]
+  %f8_4 = phi double [ 0.000000e+00, %rows8 ], [ %n8_4, %loop8 ]
+  %f8_5 = phi double [ 0.000000e+00, %rows8 ], [ %n8_5, %loop8 ]
+  %f8_6 = phi double [ 0.000000e+00, %rows8 ], [ %n8_6, %loop8 ]
+  %f8_7 = phi double [ 0.000000e+00, %rows8 ], [ %n8_7, %loop8 ]
+  %sx8_0 = add i64 %sc, 0
+  %sp8_0 = getelementptr double, ptr %shared, i64 %sx8_0
+  store double %f8_0, ptr %sp8_0, align 8
+  %sx8_1 = add i64 %sc, 8
+  %sp8_1 = getelementptr double, ptr %shared, i64 %sx8_1
+  store double %f8_1, ptr %sp8_1, align 8
+  %sx8_2 = add i64 %sc, 16
+  %sp8_2 = getelementptr double, ptr %shared, i64 %sx8_2
+  store double %f8_2, ptr %sp8_2, align 8
+  %sx8_3 = add i64 %sc, 24
+  %sp8_3 = getelementptr double, ptr %shared, i64 %sx8_3
+  store double %f8_3, ptr %sp8_3, align 8
+  %sx8_4 = add i64 %sc, 32
+  %sp8_4 = getelementptr double, ptr %shared, i64 %sx8_4
+  store double %f8_4, ptr %sp8_4, align 8
+  %sx8_5 = add i64 %sc, 40
+  %sp8_5 = getelementptr double, ptr %shared, i64 %sx8_5
+  store double %f8_5, ptr %sp8_5, align 8
+  %sx8_6 = add i64 %sc, 48
+  %sp8_6 = getelementptr double, ptr %shared, i64 %sx8_6
+  store double %f8_6, ptr %sp8_6, align 8
+  %sx8_7 = add i64 %sc, 56
+  %sp8_7 = getelementptr double, ptr %shared, i64 %sx8_7
+  store double %f8_7, ptr %sp8_7, align 8
+  br label %reduce
+
+reduce:                                           ; preds = %sums8, %sums4, %sums2, %sums1
+  call void @__tslang_gpu_barrier()
+  br label %add0
+
+add0:                                             ; preds = %reduce
+  %x0 = add i64 %tid, 0
+  %mine0 = icmp ult i64 %x0, 64
+  br i1 %mine0, label %sum0, label %done
+
+sum0:                                             ; preds = %add0
+  %lx0_0 = add i64 %x0, 0
+  %lp0_0 = getelementptr double, ptr %shared, i64 %lx0_0
+  %l0_0 = load double, ptr %lp0_0, align 8
+  %lx0_1 = add i64 %x0, 64
+  %lp0_1 = getelementptr double, ptr %shared, i64 %lx0_1
+  %l0_1 = load double, ptr %lp0_1, align 8
+  %v0_1 = fadd double %l0_0, %l0_1
+  %lx0_2 = add i64 %x0, 128
+  %lp0_2 = getelementptr double, ptr %shared, i64 %lx0_2
+  %l0_2 = load double, ptr %lp0_2, align 8
+  %v0_2 = fadd double %v0_1, %l0_2
+  %lx0_3 = add i64 %x0, 192
+  %lp0_3 = getelementptr double, ptr %shared, i64 %lx0_3
+  %l0_3 = load double, ptr %lp0_3, align 8
+  %v0_3 = fadd double %v0_2, %l0_3
+  %lx0_4 = add i64 %x0, 256
+  %lp0_4 = getelementptr double, ptr %shared, i64 %lx0_4
+  %l0_4 = load double, ptr %lp0_4, align 8
+  %v0_4 = fadd double %v0_3, %l0_4
+  %lx0_5 = add i64 %x0, 320
+  %lp0_5 = getelementptr double, ptr %shared, i64 %lx0_5
+  %l0_5 = load double, ptr %lp0_5, align 8
+  %v0_5 = fadd double %v0_4, %l0_5
+  %lx0_6 = add i64 %x0, 384
+  %lp0_6 = getelementptr double, ptr %shared, i64 %lx0_6
+  %l0_6 = load double, ptr %lp0_6, align 8
+  %v0_6 = fadd double %v0_5, %l0_6
+  %lx0_7 = add i64 %x0, 448
+  %lp0_7 = getelementptr double, ptr %shared, i64 %lx0_7
+  %l0_7 = load double, ptr %lp0_7, align 8
+  %v0_7 = fadd double %v0_6, %l0_7
+  %lx0_8 = add i64 %x0, 512
+  %lp0_8 = getelementptr double, ptr %shared, i64 %lx0_8
+  %l0_8 = load double, ptr %lp0_8, align 8
+  %v0_8 = fadd double %v0_7, %l0_8
+  %lx0_9 = add i64 %x0, 576
+  %lp0_9 = getelementptr double, ptr %shared, i64 %lx0_9
+  %l0_9 = load double, ptr %lp0_9, align 8
+  %v0_9 = fadd double %v0_8, %l0_9
+  %lx0_10 = add i64 %x0, 640
+  %lp0_10 = getelementptr double, ptr %shared, i64 %lx0_10
+  %l0_10 = load double, ptr %lp0_10, align 8
+  %v0_10 = fadd double %v0_9, %l0_10
+  %lx0_11 = add i64 %x0, 704
+  %lp0_11 = getelementptr double, ptr %shared, i64 %lx0_11
+  %l0_11 = load double, ptr %lp0_11, align 8
+  %v0_11 = fadd double %v0_10, %l0_11
+  %lx0_12 = add i64 %x0, 768
+  %lp0_12 = getelementptr double, ptr %shared, i64 %lx0_12
+  %l0_12 = load double, ptr %lp0_12, align 8
+  %v0_12 = fadd double %v0_11, %l0_12
+  %lx0_13 = add i64 %x0, 832
+  %lp0_13 = getelementptr double, ptr %shared, i64 %lx0_13
+  %l0_13 = load double, ptr %lp0_13, align 8
+  %v0_13 = fadd double %v0_12, %l0_13
+  %lx0_14 = add i64 %x0, 896
+  %lp0_14 = getelementptr double, ptr %shared, i64 %lx0_14
+  %l0_14 = load double, ptr %lp0_14, align 8
+  %v0_14 = fadd double %v0_13, %l0_14
+  %lx0_15 = add i64 %x0, 960
+  %lp0_15 = getelementptr double, ptr %shared, i64 %lx0_15
+  %l0_15 = load double, ptr %lp0_15, align 8
+  %v0_15 = fadd double %v0_14, %l0_15
+  %lx0_16 = add i64 %x0, 1024
+  %lp0_16 = getelementptr double, ptr %shared, i64 %lx0_16
+  %l0_16 = load double, ptr %lp0_16, align 8
+  %v0_16 = fadd double %v0_15, %l0_16
+  %lx0_17 = add i64 %x0, 1088
+  %lp0_17 = getelementptr double, ptr %shared, i64 %lx0_17
+  %l0_17 = load double, ptr %lp0_17, align 8
+  %v0_17 = fadd double %v0_16, %l0_17
+  %lx0_18 = add i64 %x0, 1152
+  %lp0_18 = getelementptr double, ptr %shared, i64 %lx0_18
+  %l0_18 = load double, ptr %lp0_18, align 8
+  %v0_18 = fadd double %v0_17, %l0_18
+  %lx0_19 = add i64 %x0, 1216
+  %lp0_19 = getelementptr double, ptr %shared, i64 %lx0_19
+  %l0_19 = load double, ptr %lp0_19, align 8
+  %v0_19 = fadd double %v0_18, %l0_19
+  %lx0_20 = add i64 %x0, 1280
+  %lp0_20 = getelementptr double, ptr %shared, i64 %lx0_20
+  %l0_20 = load double, ptr %lp0_20, align 8
+  %v0_20 = fadd double %v0_19, %l0_20
+  %lx0_21 = add i64 %x0, 1344
+  %lp0_21 = getelementptr double, ptr %shared, i64 %lx0_21
+  %l0_21 = load double, ptr %lp0_21, align 8
+  %v0_21 = fadd double %v0_20, %l0_21
+  %lx0_22 = add i64 %x0, 1408
+  %lp0_22 = getelementptr double, ptr %shared, i64 %lx0_22
+  %l0_22 = load double, ptr %lp0_22, align 8
+  %v0_22 = fadd double %v0_21, %l0_22
+  %lx0_23 = add i64 %x0, 1472
+  %lp0_23 = getelementptr double, ptr %shared, i64 %lx0_23
+  %l0_23 = load double, ptr %lp0_23, align 8
+  %v0_23 = fadd double %v0_22, %l0_23
+  %lx0_24 = add i64 %x0, 1536
+  %lp0_24 = getelementptr double, ptr %shared, i64 %lx0_24
+  %l0_24 = load double, ptr %lp0_24, align 8
+  %v0_24 = fadd double %v0_23, %l0_24
+  %lx0_25 = add i64 %x0, 1600
+  %lp0_25 = getelementptr double, ptr %shared, i64 %lx0_25
+  %l0_25 = load double, ptr %lp0_25, align 8
+  %v0_25 = fadd double %v0_24, %l0_25
+  %lx0_26 = add i64 %x0, 1664
+  %lp0_26 = getelementptr double, ptr %shared, i64 %lx0_26
+  %l0_26 = load double, ptr %lp0_26, align 8
+  %v0_26 = fadd double %v0_25, %l0_26
+  %lx0_27 = add i64 %x0, 1728
+  %lp0_27 = getelementptr double, ptr %shared, i64 %lx0_27
+  %l0_27 = load double, ptr %lp0_27, align 8
+  %v0_27 = fadd double %v0_26, %l0_27
+  %lx0_28 = add i64 %x0, 1792
+  %lp0_28 = getelementptr double, ptr %shared, i64 %lx0_28
+  %l0_28 = load double, ptr %lp0_28, align 8
+  %v0_28 = fadd double %v0_27, %l0_28
+  %lx0_29 = add i64 %x0, 1856
+  %lp0_29 = getelementptr double, ptr %shared, i64 %lx0_29
+  %l0_29 = load double, ptr %lp0_29, align 8
+  %v0_29 = fadd double %v0_28, %l0_29
+  %lx0_30 = add i64 %x0, 1920
+  %lp0_30 = getelementptr double, ptr %shared, i64 %lx0_30
+  %l0_30 = load double, ptr %lp0_30, align 8
+  %v0_30 = fadd double %v0_29, %l0_30
+  %lx0_31 = add i64 %x0, 1984
+  %lp0_31 = getelementptr double, ptr %shared, i64 %lx0_31
+  %l0_31 = load double, ptr %lp0_31, align 8
+  %v0_31 = fadd double %v0_30, %l0_31
+  %orow0 = lshr i64 %x0, 3
+  %ocol0 = and i64 %x0, 7
+  %erow0 = add i64 %row0, %orow0
+  %ccol0 = add i64 %col0, %ocol0
+  %rok0 = icmp slt i64 %erow0, %M
+  %cok0 = icmp slt i64 %ccol0, %N
+  %ok0 = and i1 %rok0, %cok0
+  br i1 %ok0, label %put0, label %done
+
+put0:                                             ; preds = %sum0
+  %oc0 = mul i64 %erow0, %N
+  %occ0 = add i64 %oc0, %ccol0
+  %pc0 = getelementptr double, ptr %C, i64 %occ0
+  %old0 = load double, ptr %pc0, align 8
+  %total0 = fadd double %old0, %v0_31
+  store double %total0, ptr %pc0, align 8
+  br label %done
+
+done:                                             ; preds = %put0, %sum0, %add0
+  ret void
+}
+
+declare ptr @"__tslang_gpu_shared|gpumm_f64_small_nt_acc|8|2048"()
+
 define void @tslang_gpumm_f64_tn(ptr %C, ptr readonly captures(address) %A, ptr readonly captures(address) %B, i32 %m, i32 %n, i32 %k) {
 entry:
   %gx = call i32 @__tslang_gpu_block_index()
@@ -23110,6 +28072,542 @@ put7_7:                                           ; preds = %at7_7
 out:                                              ; preds = %put7_7, %at7_7, %at7_6, %at7_5, %at7_4, %at7_3, %at7_2, %at7_1, %in7, %next7, %next6, %next5, %next4, %next3, %next2, %next1, %store, %entry
   ret void
 }
+
+define void @tslang_gpumm_f64_small_tn(ptr %C, ptr readonly captures(address) %A, ptr readonly captures(address) %B, i32 %m, i32 %n, i32 %k) {
+entry:
+  %tid32 = call i32 @__tslang_gpu_thread_index()
+  %bx32 = call i32 @__tslang_gpu_block_index()
+  %by32 = call i32 @"__tslang_gpu_block_index|1"()
+  %tid = zext i32 %tid32 to i64
+  %bx = zext i32 %bx32 to i64
+  %by = zext i32 %by32 to i64
+  %M = sext i32 %m to i64
+  %N = sext i32 %n to i64
+  %K = sext i32 %k to i64
+  %c = and i64 %tid, 31
+  %s = lshr i64 %tid, 5
+  %col0 = shl i64 %bx, 5
+  %col = add i64 %col0, %c
+  %nlast = sub i64 %N, 1
+  %colc = call i64 @llvm.smin.i64(i64 %col, i64 %nlast)
+  %row0 = shl i64 %by, 4
+  %mlast = sub i64 %M, 1
+  %r0 = add i64 %row0, 0
+  %ra0 = call i64 @llvm.smin.i64(i64 %r0, i64 %mlast)
+  %pa0 = getelementptr double, ptr %A, i64 %ra0
+  %r1 = add i64 %row0, 1
+  %ra1 = call i64 @llvm.smin.i64(i64 %r1, i64 %mlast)
+  %pa1 = getelementptr double, ptr %A, i64 %ra1
+  %r2 = add i64 %row0, 2
+  %ra2 = call i64 @llvm.smin.i64(i64 %r2, i64 %mlast)
+  %pa2 = getelementptr double, ptr %A, i64 %ra2
+  %r3 = add i64 %row0, 3
+  %ra3 = call i64 @llvm.smin.i64(i64 %r3, i64 %mlast)
+  %pa3 = getelementptr double, ptr %A, i64 %ra3
+  %r4 = add i64 %row0, 4
+  %ra4 = call i64 @llvm.smin.i64(i64 %r4, i64 %mlast)
+  %pa4 = getelementptr double, ptr %A, i64 %ra4
+  %r5 = add i64 %row0, 5
+  %ra5 = call i64 @llvm.smin.i64(i64 %r5, i64 %mlast)
+  %pa5 = getelementptr double, ptr %A, i64 %ra5
+  %r6 = add i64 %row0, 6
+  %ra6 = call i64 @llvm.smin.i64(i64 %r6, i64 %mlast)
+  %pa6 = getelementptr double, ptr %A, i64 %ra6
+  %r7 = add i64 %row0, 7
+  %ra7 = call i64 @llvm.smin.i64(i64 %r7, i64 %mlast)
+  %pa7 = getelementptr double, ptr %A, i64 %ra7
+  %r8 = add i64 %row0, 8
+  %ra8 = call i64 @llvm.smin.i64(i64 %r8, i64 %mlast)
+  %pa8 = getelementptr double, ptr %A, i64 %ra8
+  %r9 = add i64 %row0, 9
+  %ra9 = call i64 @llvm.smin.i64(i64 %r9, i64 %mlast)
+  %pa9 = getelementptr double, ptr %A, i64 %ra9
+  %r10 = add i64 %row0, 10
+  %ra10 = call i64 @llvm.smin.i64(i64 %r10, i64 %mlast)
+  %pa10 = getelementptr double, ptr %A, i64 %ra10
+  %r11 = add i64 %row0, 11
+  %ra11 = call i64 @llvm.smin.i64(i64 %r11, i64 %mlast)
+  %pa11 = getelementptr double, ptr %A, i64 %ra11
+  %r12 = add i64 %row0, 12
+  %ra12 = call i64 @llvm.smin.i64(i64 %r12, i64 %mlast)
+  %pa12 = getelementptr double, ptr %A, i64 %ra12
+  %r13 = add i64 %row0, 13
+  %ra13 = call i64 @llvm.smin.i64(i64 %r13, i64 %mlast)
+  %pa13 = getelementptr double, ptr %A, i64 %ra13
+  %r14 = add i64 %row0, 14
+  %ra14 = call i64 @llvm.smin.i64(i64 %r14, i64 %mlast)
+  %pa14 = getelementptr double, ptr %A, i64 %ra14
+  %r15 = add i64 %row0, 15
+  %ra15 = call i64 @llvm.smin.i64(i64 %r15, i64 %mlast)
+  %pa15 = getelementptr double, ptr %A, i64 %ra15
+  %pb = getelementptr double, ptr %B, i64 %colc
+  %header = call ptr @"__tslang_gpu_shared|gpumm_f64_small_tn|8|4096"()
+  %shared = load ptr, ptr %header, align 8
+  %sbase = mul i64 %s, 512
+  %sc = add i64 %sbase, %c
+  %left = sub i64 %M, %row0
+  %kin = icmp slt i64 %s, %K
+  %fits1 = icmp sle i64 %left, 1
+  br i1 %fits1, label %rows1, label %over1
+
+over1:                                            ; preds = %entry
+  %fits2 = icmp sle i64 %left, 2
+  br i1 %fits2, label %rows2, label %over2
+
+over2:                                            ; preds = %over1
+  %fits4 = icmp sle i64 %left, 4
+  br i1 %fits4, label %rows4, label %over4
+
+over4:                                            ; preds = %over2
+  %fits8 = icmp sle i64 %left, 8
+  br i1 %fits8, label %rows8, label %over8
+
+over8:                                            ; preds = %over4
+  br label %rows16
+
+rows1:                                            ; preds = %entry
+  br i1 %kin, label %loop1, label %sums1
+
+loop1:                                            ; preds = %loop1, %rows1
+  %p1 = phi i64 [ %s, %rows1 ], [ %pn1, %loop1 ]
+  %s1_0 = phi double [ 0.000000e+00, %rows1 ], [ %n1_0, %loop1 ]
+  %pbs1 = mul i64 %p1, %N
+  %qb1 = getelementptr double, ptr %pb, i64 %pbs1
+  %b1 = load double, ptr %qb1, align 8
+  %pas1 = mul i64 %p1, %M
+  %qa1_0 = getelementptr double, ptr %pa0, i64 %pas1
+  %a1_0 = load double, ptr %qa1_0, align 8
+  %n1_0 = call double @llvm.fmuladd.f64(double %a1_0, double %b1, double %s1_0)
+  %pn1 = add nuw nsw i64 %p1, 8
+  %more1 = icmp slt i64 %pn1, %K
+  br i1 %more1, label %loop1, label %sums1, !llvm.loop !12
+
+sums1:                                            ; preds = %loop1, %rows1
+  %f1_0 = phi double [ 0.000000e+00, %rows1 ], [ %n1_0, %loop1 ]
+  %sx1_0 = add i64 %sc, 0
+  %sp1_0 = getelementptr double, ptr %shared, i64 %sx1_0
+  store double %f1_0, ptr %sp1_0, align 8
+  br label %reduce
+
+rows2:                                            ; preds = %over1
+  br i1 %kin, label %loop2, label %sums2
+
+loop2:                                            ; preds = %loop2, %rows2
+  %p2 = phi i64 [ %s, %rows2 ], [ %pn2, %loop2 ]
+  %s2_0 = phi double [ 0.000000e+00, %rows2 ], [ %n2_0, %loop2 ]
+  %s2_1 = phi double [ 0.000000e+00, %rows2 ], [ %n2_1, %loop2 ]
+  %pbs2 = mul i64 %p2, %N
+  %qb2 = getelementptr double, ptr %pb, i64 %pbs2
+  %b2 = load double, ptr %qb2, align 8
+  %pas2 = mul i64 %p2, %M
+  %qa2_0 = getelementptr double, ptr %pa0, i64 %pas2
+  %a2_0 = load double, ptr %qa2_0, align 8
+  %n2_0 = call double @llvm.fmuladd.f64(double %a2_0, double %b2, double %s2_0)
+  %qa2_1 = getelementptr double, ptr %pa1, i64 %pas2
+  %a2_1 = load double, ptr %qa2_1, align 8
+  %n2_1 = call double @llvm.fmuladd.f64(double %a2_1, double %b2, double %s2_1)
+  %pn2 = add nuw nsw i64 %p2, 8
+  %more2 = icmp slt i64 %pn2, %K
+  br i1 %more2, label %loop2, label %sums2, !llvm.loop !12
+
+sums2:                                            ; preds = %loop2, %rows2
+  %f2_0 = phi double [ 0.000000e+00, %rows2 ], [ %n2_0, %loop2 ]
+  %f2_1 = phi double [ 0.000000e+00, %rows2 ], [ %n2_1, %loop2 ]
+  %sx2_0 = add i64 %sc, 0
+  %sp2_0 = getelementptr double, ptr %shared, i64 %sx2_0
+  store double %f2_0, ptr %sp2_0, align 8
+  %sx2_1 = add i64 %sc, 32
+  %sp2_1 = getelementptr double, ptr %shared, i64 %sx2_1
+  store double %f2_1, ptr %sp2_1, align 8
+  br label %reduce
+
+rows4:                                            ; preds = %over2
+  br i1 %kin, label %loop4, label %sums4
+
+loop4:                                            ; preds = %loop4, %rows4
+  %p4 = phi i64 [ %s, %rows4 ], [ %pn4, %loop4 ]
+  %s4_0 = phi double [ 0.000000e+00, %rows4 ], [ %n4_0, %loop4 ]
+  %s4_1 = phi double [ 0.000000e+00, %rows4 ], [ %n4_1, %loop4 ]
+  %s4_2 = phi double [ 0.000000e+00, %rows4 ], [ %n4_2, %loop4 ]
+  %s4_3 = phi double [ 0.000000e+00, %rows4 ], [ %n4_3, %loop4 ]
+  %pbs4 = mul i64 %p4, %N
+  %qb4 = getelementptr double, ptr %pb, i64 %pbs4
+  %b4 = load double, ptr %qb4, align 8
+  %pas4 = mul i64 %p4, %M
+  %qa4_0 = getelementptr double, ptr %pa0, i64 %pas4
+  %a4_0 = load double, ptr %qa4_0, align 8
+  %n4_0 = call double @llvm.fmuladd.f64(double %a4_0, double %b4, double %s4_0)
+  %qa4_1 = getelementptr double, ptr %pa1, i64 %pas4
+  %a4_1 = load double, ptr %qa4_1, align 8
+  %n4_1 = call double @llvm.fmuladd.f64(double %a4_1, double %b4, double %s4_1)
+  %qa4_2 = getelementptr double, ptr %pa2, i64 %pas4
+  %a4_2 = load double, ptr %qa4_2, align 8
+  %n4_2 = call double @llvm.fmuladd.f64(double %a4_2, double %b4, double %s4_2)
+  %qa4_3 = getelementptr double, ptr %pa3, i64 %pas4
+  %a4_3 = load double, ptr %qa4_3, align 8
+  %n4_3 = call double @llvm.fmuladd.f64(double %a4_3, double %b4, double %s4_3)
+  %pn4 = add nuw nsw i64 %p4, 8
+  %more4 = icmp slt i64 %pn4, %K
+  br i1 %more4, label %loop4, label %sums4, !llvm.loop !12
+
+sums4:                                            ; preds = %loop4, %rows4
+  %f4_0 = phi double [ 0.000000e+00, %rows4 ], [ %n4_0, %loop4 ]
+  %f4_1 = phi double [ 0.000000e+00, %rows4 ], [ %n4_1, %loop4 ]
+  %f4_2 = phi double [ 0.000000e+00, %rows4 ], [ %n4_2, %loop4 ]
+  %f4_3 = phi double [ 0.000000e+00, %rows4 ], [ %n4_3, %loop4 ]
+  %sx4_0 = add i64 %sc, 0
+  %sp4_0 = getelementptr double, ptr %shared, i64 %sx4_0
+  store double %f4_0, ptr %sp4_0, align 8
+  %sx4_1 = add i64 %sc, 32
+  %sp4_1 = getelementptr double, ptr %shared, i64 %sx4_1
+  store double %f4_1, ptr %sp4_1, align 8
+  %sx4_2 = add i64 %sc, 64
+  %sp4_2 = getelementptr double, ptr %shared, i64 %sx4_2
+  store double %f4_2, ptr %sp4_2, align 8
+  %sx4_3 = add i64 %sc, 96
+  %sp4_3 = getelementptr double, ptr %shared, i64 %sx4_3
+  store double %f4_3, ptr %sp4_3, align 8
+  br label %reduce
+
+rows8:                                            ; preds = %over4
+  br i1 %kin, label %loop8, label %sums8
+
+loop8:                                            ; preds = %loop8, %rows8
+  %p8 = phi i64 [ %s, %rows8 ], [ %pn8, %loop8 ]
+  %s8_0 = phi double [ 0.000000e+00, %rows8 ], [ %n8_0, %loop8 ]
+  %s8_1 = phi double [ 0.000000e+00, %rows8 ], [ %n8_1, %loop8 ]
+  %s8_2 = phi double [ 0.000000e+00, %rows8 ], [ %n8_2, %loop8 ]
+  %s8_3 = phi double [ 0.000000e+00, %rows8 ], [ %n8_3, %loop8 ]
+  %s8_4 = phi double [ 0.000000e+00, %rows8 ], [ %n8_4, %loop8 ]
+  %s8_5 = phi double [ 0.000000e+00, %rows8 ], [ %n8_5, %loop8 ]
+  %s8_6 = phi double [ 0.000000e+00, %rows8 ], [ %n8_6, %loop8 ]
+  %s8_7 = phi double [ 0.000000e+00, %rows8 ], [ %n8_7, %loop8 ]
+  %pbs8 = mul i64 %p8, %N
+  %qb8 = getelementptr double, ptr %pb, i64 %pbs8
+  %b8 = load double, ptr %qb8, align 8
+  %pas8 = mul i64 %p8, %M
+  %qa8_0 = getelementptr double, ptr %pa0, i64 %pas8
+  %a8_0 = load double, ptr %qa8_0, align 8
+  %n8_0 = call double @llvm.fmuladd.f64(double %a8_0, double %b8, double %s8_0)
+  %qa8_1 = getelementptr double, ptr %pa1, i64 %pas8
+  %a8_1 = load double, ptr %qa8_1, align 8
+  %n8_1 = call double @llvm.fmuladd.f64(double %a8_1, double %b8, double %s8_1)
+  %qa8_2 = getelementptr double, ptr %pa2, i64 %pas8
+  %a8_2 = load double, ptr %qa8_2, align 8
+  %n8_2 = call double @llvm.fmuladd.f64(double %a8_2, double %b8, double %s8_2)
+  %qa8_3 = getelementptr double, ptr %pa3, i64 %pas8
+  %a8_3 = load double, ptr %qa8_3, align 8
+  %n8_3 = call double @llvm.fmuladd.f64(double %a8_3, double %b8, double %s8_3)
+  %qa8_4 = getelementptr double, ptr %pa4, i64 %pas8
+  %a8_4 = load double, ptr %qa8_4, align 8
+  %n8_4 = call double @llvm.fmuladd.f64(double %a8_4, double %b8, double %s8_4)
+  %qa8_5 = getelementptr double, ptr %pa5, i64 %pas8
+  %a8_5 = load double, ptr %qa8_5, align 8
+  %n8_5 = call double @llvm.fmuladd.f64(double %a8_5, double %b8, double %s8_5)
+  %qa8_6 = getelementptr double, ptr %pa6, i64 %pas8
+  %a8_6 = load double, ptr %qa8_6, align 8
+  %n8_6 = call double @llvm.fmuladd.f64(double %a8_6, double %b8, double %s8_6)
+  %qa8_7 = getelementptr double, ptr %pa7, i64 %pas8
+  %a8_7 = load double, ptr %qa8_7, align 8
+  %n8_7 = call double @llvm.fmuladd.f64(double %a8_7, double %b8, double %s8_7)
+  %pn8 = add nuw nsw i64 %p8, 8
+  %more8 = icmp slt i64 %pn8, %K
+  br i1 %more8, label %loop8, label %sums8, !llvm.loop !12
+
+sums8:                                            ; preds = %loop8, %rows8
+  %f8_0 = phi double [ 0.000000e+00, %rows8 ], [ %n8_0, %loop8 ]
+  %f8_1 = phi double [ 0.000000e+00, %rows8 ], [ %n8_1, %loop8 ]
+  %f8_2 = phi double [ 0.000000e+00, %rows8 ], [ %n8_2, %loop8 ]
+  %f8_3 = phi double [ 0.000000e+00, %rows8 ], [ %n8_3, %loop8 ]
+  %f8_4 = phi double [ 0.000000e+00, %rows8 ], [ %n8_4, %loop8 ]
+  %f8_5 = phi double [ 0.000000e+00, %rows8 ], [ %n8_5, %loop8 ]
+  %f8_6 = phi double [ 0.000000e+00, %rows8 ], [ %n8_6, %loop8 ]
+  %f8_7 = phi double [ 0.000000e+00, %rows8 ], [ %n8_7, %loop8 ]
+  %sx8_0 = add i64 %sc, 0
+  %sp8_0 = getelementptr double, ptr %shared, i64 %sx8_0
+  store double %f8_0, ptr %sp8_0, align 8
+  %sx8_1 = add i64 %sc, 32
+  %sp8_1 = getelementptr double, ptr %shared, i64 %sx8_1
+  store double %f8_1, ptr %sp8_1, align 8
+  %sx8_2 = add i64 %sc, 64
+  %sp8_2 = getelementptr double, ptr %shared, i64 %sx8_2
+  store double %f8_2, ptr %sp8_2, align 8
+  %sx8_3 = add i64 %sc, 96
+  %sp8_3 = getelementptr double, ptr %shared, i64 %sx8_3
+  store double %f8_3, ptr %sp8_3, align 8
+  %sx8_4 = add i64 %sc, 128
+  %sp8_4 = getelementptr double, ptr %shared, i64 %sx8_4
+  store double %f8_4, ptr %sp8_4, align 8
+  %sx8_5 = add i64 %sc, 160
+  %sp8_5 = getelementptr double, ptr %shared, i64 %sx8_5
+  store double %f8_5, ptr %sp8_5, align 8
+  %sx8_6 = add i64 %sc, 192
+  %sp8_6 = getelementptr double, ptr %shared, i64 %sx8_6
+  store double %f8_6, ptr %sp8_6, align 8
+  %sx8_7 = add i64 %sc, 224
+  %sp8_7 = getelementptr double, ptr %shared, i64 %sx8_7
+  store double %f8_7, ptr %sp8_7, align 8
+  br label %reduce
+
+rows16:                                           ; preds = %over8
+  br i1 %kin, label %loop16, label %sums16
+
+loop16:                                           ; preds = %loop16, %rows16
+  %p16 = phi i64 [ %s, %rows16 ], [ %pn16, %loop16 ]
+  %s16_0 = phi double [ 0.000000e+00, %rows16 ], [ %n16_0, %loop16 ]
+  %s16_1 = phi double [ 0.000000e+00, %rows16 ], [ %n16_1, %loop16 ]
+  %s16_2 = phi double [ 0.000000e+00, %rows16 ], [ %n16_2, %loop16 ]
+  %s16_3 = phi double [ 0.000000e+00, %rows16 ], [ %n16_3, %loop16 ]
+  %s16_4 = phi double [ 0.000000e+00, %rows16 ], [ %n16_4, %loop16 ]
+  %s16_5 = phi double [ 0.000000e+00, %rows16 ], [ %n16_5, %loop16 ]
+  %s16_6 = phi double [ 0.000000e+00, %rows16 ], [ %n16_6, %loop16 ]
+  %s16_7 = phi double [ 0.000000e+00, %rows16 ], [ %n16_7, %loop16 ]
+  %s16_8 = phi double [ 0.000000e+00, %rows16 ], [ %n16_8, %loop16 ]
+  %s16_9 = phi double [ 0.000000e+00, %rows16 ], [ %n16_9, %loop16 ]
+  %s16_10 = phi double [ 0.000000e+00, %rows16 ], [ %n16_10, %loop16 ]
+  %s16_11 = phi double [ 0.000000e+00, %rows16 ], [ %n16_11, %loop16 ]
+  %s16_12 = phi double [ 0.000000e+00, %rows16 ], [ %n16_12, %loop16 ]
+  %s16_13 = phi double [ 0.000000e+00, %rows16 ], [ %n16_13, %loop16 ]
+  %s16_14 = phi double [ 0.000000e+00, %rows16 ], [ %n16_14, %loop16 ]
+  %s16_15 = phi double [ 0.000000e+00, %rows16 ], [ %n16_15, %loop16 ]
+  %pbs16 = mul i64 %p16, %N
+  %qb16 = getelementptr double, ptr %pb, i64 %pbs16
+  %b16 = load double, ptr %qb16, align 8
+  %pas16 = mul i64 %p16, %M
+  %qa16_0 = getelementptr double, ptr %pa0, i64 %pas16
+  %a16_0 = load double, ptr %qa16_0, align 8
+  %n16_0 = call double @llvm.fmuladd.f64(double %a16_0, double %b16, double %s16_0)
+  %qa16_1 = getelementptr double, ptr %pa1, i64 %pas16
+  %a16_1 = load double, ptr %qa16_1, align 8
+  %n16_1 = call double @llvm.fmuladd.f64(double %a16_1, double %b16, double %s16_1)
+  %qa16_2 = getelementptr double, ptr %pa2, i64 %pas16
+  %a16_2 = load double, ptr %qa16_2, align 8
+  %n16_2 = call double @llvm.fmuladd.f64(double %a16_2, double %b16, double %s16_2)
+  %qa16_3 = getelementptr double, ptr %pa3, i64 %pas16
+  %a16_3 = load double, ptr %qa16_3, align 8
+  %n16_3 = call double @llvm.fmuladd.f64(double %a16_3, double %b16, double %s16_3)
+  %qa16_4 = getelementptr double, ptr %pa4, i64 %pas16
+  %a16_4 = load double, ptr %qa16_4, align 8
+  %n16_4 = call double @llvm.fmuladd.f64(double %a16_4, double %b16, double %s16_4)
+  %qa16_5 = getelementptr double, ptr %pa5, i64 %pas16
+  %a16_5 = load double, ptr %qa16_5, align 8
+  %n16_5 = call double @llvm.fmuladd.f64(double %a16_5, double %b16, double %s16_5)
+  %qa16_6 = getelementptr double, ptr %pa6, i64 %pas16
+  %a16_6 = load double, ptr %qa16_6, align 8
+  %n16_6 = call double @llvm.fmuladd.f64(double %a16_6, double %b16, double %s16_6)
+  %qa16_7 = getelementptr double, ptr %pa7, i64 %pas16
+  %a16_7 = load double, ptr %qa16_7, align 8
+  %n16_7 = call double @llvm.fmuladd.f64(double %a16_7, double %b16, double %s16_7)
+  %qa16_8 = getelementptr double, ptr %pa8, i64 %pas16
+  %a16_8 = load double, ptr %qa16_8, align 8
+  %n16_8 = call double @llvm.fmuladd.f64(double %a16_8, double %b16, double %s16_8)
+  %qa16_9 = getelementptr double, ptr %pa9, i64 %pas16
+  %a16_9 = load double, ptr %qa16_9, align 8
+  %n16_9 = call double @llvm.fmuladd.f64(double %a16_9, double %b16, double %s16_9)
+  %qa16_10 = getelementptr double, ptr %pa10, i64 %pas16
+  %a16_10 = load double, ptr %qa16_10, align 8
+  %n16_10 = call double @llvm.fmuladd.f64(double %a16_10, double %b16, double %s16_10)
+  %qa16_11 = getelementptr double, ptr %pa11, i64 %pas16
+  %a16_11 = load double, ptr %qa16_11, align 8
+  %n16_11 = call double @llvm.fmuladd.f64(double %a16_11, double %b16, double %s16_11)
+  %qa16_12 = getelementptr double, ptr %pa12, i64 %pas16
+  %a16_12 = load double, ptr %qa16_12, align 8
+  %n16_12 = call double @llvm.fmuladd.f64(double %a16_12, double %b16, double %s16_12)
+  %qa16_13 = getelementptr double, ptr %pa13, i64 %pas16
+  %a16_13 = load double, ptr %qa16_13, align 8
+  %n16_13 = call double @llvm.fmuladd.f64(double %a16_13, double %b16, double %s16_13)
+  %qa16_14 = getelementptr double, ptr %pa14, i64 %pas16
+  %a16_14 = load double, ptr %qa16_14, align 8
+  %n16_14 = call double @llvm.fmuladd.f64(double %a16_14, double %b16, double %s16_14)
+  %qa16_15 = getelementptr double, ptr %pa15, i64 %pas16
+  %a16_15 = load double, ptr %qa16_15, align 8
+  %n16_15 = call double @llvm.fmuladd.f64(double %a16_15, double %b16, double %s16_15)
+  %pn16 = add nuw nsw i64 %p16, 8
+  %more16 = icmp slt i64 %pn16, %K
+  br i1 %more16, label %loop16, label %sums16, !llvm.loop !12
+
+sums16:                                           ; preds = %loop16, %rows16
+  %f16_0 = phi double [ 0.000000e+00, %rows16 ], [ %n16_0, %loop16 ]
+  %f16_1 = phi double [ 0.000000e+00, %rows16 ], [ %n16_1, %loop16 ]
+  %f16_2 = phi double [ 0.000000e+00, %rows16 ], [ %n16_2, %loop16 ]
+  %f16_3 = phi double [ 0.000000e+00, %rows16 ], [ %n16_3, %loop16 ]
+  %f16_4 = phi double [ 0.000000e+00, %rows16 ], [ %n16_4, %loop16 ]
+  %f16_5 = phi double [ 0.000000e+00, %rows16 ], [ %n16_5, %loop16 ]
+  %f16_6 = phi double [ 0.000000e+00, %rows16 ], [ %n16_6, %loop16 ]
+  %f16_7 = phi double [ 0.000000e+00, %rows16 ], [ %n16_7, %loop16 ]
+  %f16_8 = phi double [ 0.000000e+00, %rows16 ], [ %n16_8, %loop16 ]
+  %f16_9 = phi double [ 0.000000e+00, %rows16 ], [ %n16_9, %loop16 ]
+  %f16_10 = phi double [ 0.000000e+00, %rows16 ], [ %n16_10, %loop16 ]
+  %f16_11 = phi double [ 0.000000e+00, %rows16 ], [ %n16_11, %loop16 ]
+  %f16_12 = phi double [ 0.000000e+00, %rows16 ], [ %n16_12, %loop16 ]
+  %f16_13 = phi double [ 0.000000e+00, %rows16 ], [ %n16_13, %loop16 ]
+  %f16_14 = phi double [ 0.000000e+00, %rows16 ], [ %n16_14, %loop16 ]
+  %f16_15 = phi double [ 0.000000e+00, %rows16 ], [ %n16_15, %loop16 ]
+  %sx16_0 = add i64 %sc, 0
+  %sp16_0 = getelementptr double, ptr %shared, i64 %sx16_0
+  store double %f16_0, ptr %sp16_0, align 8
+  %sx16_1 = add i64 %sc, 32
+  %sp16_1 = getelementptr double, ptr %shared, i64 %sx16_1
+  store double %f16_1, ptr %sp16_1, align 8
+  %sx16_2 = add i64 %sc, 64
+  %sp16_2 = getelementptr double, ptr %shared, i64 %sx16_2
+  store double %f16_2, ptr %sp16_2, align 8
+  %sx16_3 = add i64 %sc, 96
+  %sp16_3 = getelementptr double, ptr %shared, i64 %sx16_3
+  store double %f16_3, ptr %sp16_3, align 8
+  %sx16_4 = add i64 %sc, 128
+  %sp16_4 = getelementptr double, ptr %shared, i64 %sx16_4
+  store double %f16_4, ptr %sp16_4, align 8
+  %sx16_5 = add i64 %sc, 160
+  %sp16_5 = getelementptr double, ptr %shared, i64 %sx16_5
+  store double %f16_5, ptr %sp16_5, align 8
+  %sx16_6 = add i64 %sc, 192
+  %sp16_6 = getelementptr double, ptr %shared, i64 %sx16_6
+  store double %f16_6, ptr %sp16_6, align 8
+  %sx16_7 = add i64 %sc, 224
+  %sp16_7 = getelementptr double, ptr %shared, i64 %sx16_7
+  store double %f16_7, ptr %sp16_7, align 8
+  %sx16_8 = add i64 %sc, 256
+  %sp16_8 = getelementptr double, ptr %shared, i64 %sx16_8
+  store double %f16_8, ptr %sp16_8, align 8
+  %sx16_9 = add i64 %sc, 288
+  %sp16_9 = getelementptr double, ptr %shared, i64 %sx16_9
+  store double %f16_9, ptr %sp16_9, align 8
+  %sx16_10 = add i64 %sc, 320
+  %sp16_10 = getelementptr double, ptr %shared, i64 %sx16_10
+  store double %f16_10, ptr %sp16_10, align 8
+  %sx16_11 = add i64 %sc, 352
+  %sp16_11 = getelementptr double, ptr %shared, i64 %sx16_11
+  store double %f16_11, ptr %sp16_11, align 8
+  %sx16_12 = add i64 %sc, 384
+  %sp16_12 = getelementptr double, ptr %shared, i64 %sx16_12
+  store double %f16_12, ptr %sp16_12, align 8
+  %sx16_13 = add i64 %sc, 416
+  %sp16_13 = getelementptr double, ptr %shared, i64 %sx16_13
+  store double %f16_13, ptr %sp16_13, align 8
+  %sx16_14 = add i64 %sc, 448
+  %sp16_14 = getelementptr double, ptr %shared, i64 %sx16_14
+  store double %f16_14, ptr %sp16_14, align 8
+  %sx16_15 = add i64 %sc, 480
+  %sp16_15 = getelementptr double, ptr %shared, i64 %sx16_15
+  store double %f16_15, ptr %sp16_15, align 8
+  br label %reduce
+
+reduce:                                           ; preds = %sums16, %sums8, %sums4, %sums2, %sums1
+  call void @__tslang_gpu_barrier()
+  br label %add0
+
+add0:                                             ; preds = %reduce
+  %x0 = add i64 %tid, 0
+  %mine0 = icmp ult i64 %x0, 512
+  br i1 %mine0, label %sum0, label %done
+
+sum0:                                             ; preds = %add0
+  %lx0_0 = add i64 %x0, 0
+  %lp0_0 = getelementptr double, ptr %shared, i64 %lx0_0
+  %l0_0 = load double, ptr %lp0_0, align 8
+  %lx0_1 = add i64 %x0, 512
+  %lp0_1 = getelementptr double, ptr %shared, i64 %lx0_1
+  %l0_1 = load double, ptr %lp0_1, align 8
+  %v0_1 = fadd double %l0_0, %l0_1
+  %lx0_2 = add i64 %x0, 1024
+  %lp0_2 = getelementptr double, ptr %shared, i64 %lx0_2
+  %l0_2 = load double, ptr %lp0_2, align 8
+  %v0_2 = fadd double %v0_1, %l0_2
+  %lx0_3 = add i64 %x0, 1536
+  %lp0_3 = getelementptr double, ptr %shared, i64 %lx0_3
+  %l0_3 = load double, ptr %lp0_3, align 8
+  %v0_3 = fadd double %v0_2, %l0_3
+  %lx0_4 = add i64 %x0, 2048
+  %lp0_4 = getelementptr double, ptr %shared, i64 %lx0_4
+  %l0_4 = load double, ptr %lp0_4, align 8
+  %v0_4 = fadd double %v0_3, %l0_4
+  %lx0_5 = add i64 %x0, 2560
+  %lp0_5 = getelementptr double, ptr %shared, i64 %lx0_5
+  %l0_5 = load double, ptr %lp0_5, align 8
+  %v0_5 = fadd double %v0_4, %l0_5
+  %lx0_6 = add i64 %x0, 3072
+  %lp0_6 = getelementptr double, ptr %shared, i64 %lx0_6
+  %l0_6 = load double, ptr %lp0_6, align 8
+  %v0_6 = fadd double %v0_5, %l0_6
+  %lx0_7 = add i64 %x0, 3584
+  %lp0_7 = getelementptr double, ptr %shared, i64 %lx0_7
+  %l0_7 = load double, ptr %lp0_7, align 8
+  %v0_7 = fadd double %v0_6, %l0_7
+  %orow0 = lshr i64 %x0, 5
+  %ocol0 = and i64 %x0, 31
+  %erow0 = add i64 %row0, %orow0
+  %ccol0 = add i64 %col0, %ocol0
+  %rok0 = icmp slt i64 %erow0, %M
+  %cok0 = icmp slt i64 %ccol0, %N
+  %ok0 = and i1 %rok0, %cok0
+  br i1 %ok0, label %put0, label %add1
+
+put0:                                             ; preds = %sum0
+  %oc0 = mul i64 %erow0, %N
+  %occ0 = add i64 %oc0, %ccol0
+  %pc0 = getelementptr double, ptr %C, i64 %occ0
+  store double %v0_7, ptr %pc0, align 8
+  br label %add1
+
+add1:                                             ; preds = %put0, %sum0
+  %x1 = add i64 %tid, 256
+  %mine1 = icmp ult i64 %x1, 512
+  br i1 %mine1, label %sum1, label %done
+
+sum1:                                             ; preds = %add1
+  %lx1_0 = add i64 %x1, 0
+  %lp1_0 = getelementptr double, ptr %shared, i64 %lx1_0
+  %l1_0 = load double, ptr %lp1_0, align 8
+  %lx1_1 = add i64 %x1, 512
+  %lp1_1 = getelementptr double, ptr %shared, i64 %lx1_1
+  %l1_1 = load double, ptr %lp1_1, align 8
+  %v1_1 = fadd double %l1_0, %l1_1
+  %lx1_2 = add i64 %x1, 1024
+  %lp1_2 = getelementptr double, ptr %shared, i64 %lx1_2
+  %l1_2 = load double, ptr %lp1_2, align 8
+  %v1_2 = fadd double %v1_1, %l1_2
+  %lx1_3 = add i64 %x1, 1536
+  %lp1_3 = getelementptr double, ptr %shared, i64 %lx1_3
+  %l1_3 = load double, ptr %lp1_3, align 8
+  %v1_3 = fadd double %v1_2, %l1_3
+  %lx1_4 = add i64 %x1, 2048
+  %lp1_4 = getelementptr double, ptr %shared, i64 %lx1_4
+  %l1_4 = load double, ptr %lp1_4, align 8
+  %v1_4 = fadd double %v1_3, %l1_4
+  %lx1_5 = add i64 %x1, 2560
+  %lp1_5 = getelementptr double, ptr %shared, i64 %lx1_5
+  %l1_5 = load double, ptr %lp1_5, align 8
+  %v1_5 = fadd double %v1_4, %l1_5
+  %lx1_6 = add i64 %x1, 3072
+  %lp1_6 = getelementptr double, ptr %shared, i64 %lx1_6
+  %l1_6 = load double, ptr %lp1_6, align 8
+  %v1_6 = fadd double %v1_5, %l1_6
+  %lx1_7 = add i64 %x1, 3584
+  %lp1_7 = getelementptr double, ptr %shared, i64 %lx1_7
+  %l1_7 = load double, ptr %lp1_7, align 8
+  %v1_7 = fadd double %v1_6, %l1_7
+  %orow1 = lshr i64 %x1, 5
+  %ocol1 = and i64 %x1, 31
+  %erow1 = add i64 %row0, %orow1
+  %ccol1 = add i64 %col0, %ocol1
+  %rok1 = icmp slt i64 %erow1, %M
+  %cok1 = icmp slt i64 %ccol1, %N
+  %ok1 = and i1 %rok1, %cok1
+  br i1 %ok1, label %put1, label %done
+
+put1:                                             ; preds = %sum1
+  %oc1 = mul i64 %erow1, %N
+  %occ1 = add i64 %oc1, %ccol1
+  %pc1 = getelementptr double, ptr %C, i64 %occ1
+  store double %v1_7, ptr %pc1, align 8
+  br label %done
+
+done:                                             ; preds = %put1, %sum1, %add1, %add0
+  ret void
+}
+
+declare ptr @"__tslang_gpu_shared|gpumm_f64_small_tn|8|4096"()
 
 define void @tslang_gpumm_f64_tn_acc(ptr %C, ptr readonly captures(address) %A, ptr readonly captures(address) %B, i32 %m, i32 %n, i32 %k) {
 entry:
@@ -25214,6 +30712,546 @@ out:                                              ; preds = %put7_7, %at7_7, %at
   ret void
 }
 
+define void @tslang_gpumm_f64_small_tn_acc(ptr %C, ptr readonly captures(address) %A, ptr readonly captures(address) %B, i32 %m, i32 %n, i32 %k) {
+entry:
+  %tid32 = call i32 @__tslang_gpu_thread_index()
+  %bx32 = call i32 @__tslang_gpu_block_index()
+  %by32 = call i32 @"__tslang_gpu_block_index|1"()
+  %tid = zext i32 %tid32 to i64
+  %bx = zext i32 %bx32 to i64
+  %by = zext i32 %by32 to i64
+  %M = sext i32 %m to i64
+  %N = sext i32 %n to i64
+  %K = sext i32 %k to i64
+  %c = and i64 %tid, 31
+  %s = lshr i64 %tid, 5
+  %col0 = shl i64 %bx, 5
+  %col = add i64 %col0, %c
+  %nlast = sub i64 %N, 1
+  %colc = call i64 @llvm.smin.i64(i64 %col, i64 %nlast)
+  %row0 = shl i64 %by, 4
+  %mlast = sub i64 %M, 1
+  %r0 = add i64 %row0, 0
+  %ra0 = call i64 @llvm.smin.i64(i64 %r0, i64 %mlast)
+  %pa0 = getelementptr double, ptr %A, i64 %ra0
+  %r1 = add i64 %row0, 1
+  %ra1 = call i64 @llvm.smin.i64(i64 %r1, i64 %mlast)
+  %pa1 = getelementptr double, ptr %A, i64 %ra1
+  %r2 = add i64 %row0, 2
+  %ra2 = call i64 @llvm.smin.i64(i64 %r2, i64 %mlast)
+  %pa2 = getelementptr double, ptr %A, i64 %ra2
+  %r3 = add i64 %row0, 3
+  %ra3 = call i64 @llvm.smin.i64(i64 %r3, i64 %mlast)
+  %pa3 = getelementptr double, ptr %A, i64 %ra3
+  %r4 = add i64 %row0, 4
+  %ra4 = call i64 @llvm.smin.i64(i64 %r4, i64 %mlast)
+  %pa4 = getelementptr double, ptr %A, i64 %ra4
+  %r5 = add i64 %row0, 5
+  %ra5 = call i64 @llvm.smin.i64(i64 %r5, i64 %mlast)
+  %pa5 = getelementptr double, ptr %A, i64 %ra5
+  %r6 = add i64 %row0, 6
+  %ra6 = call i64 @llvm.smin.i64(i64 %r6, i64 %mlast)
+  %pa6 = getelementptr double, ptr %A, i64 %ra6
+  %r7 = add i64 %row0, 7
+  %ra7 = call i64 @llvm.smin.i64(i64 %r7, i64 %mlast)
+  %pa7 = getelementptr double, ptr %A, i64 %ra7
+  %r8 = add i64 %row0, 8
+  %ra8 = call i64 @llvm.smin.i64(i64 %r8, i64 %mlast)
+  %pa8 = getelementptr double, ptr %A, i64 %ra8
+  %r9 = add i64 %row0, 9
+  %ra9 = call i64 @llvm.smin.i64(i64 %r9, i64 %mlast)
+  %pa9 = getelementptr double, ptr %A, i64 %ra9
+  %r10 = add i64 %row0, 10
+  %ra10 = call i64 @llvm.smin.i64(i64 %r10, i64 %mlast)
+  %pa10 = getelementptr double, ptr %A, i64 %ra10
+  %r11 = add i64 %row0, 11
+  %ra11 = call i64 @llvm.smin.i64(i64 %r11, i64 %mlast)
+  %pa11 = getelementptr double, ptr %A, i64 %ra11
+  %r12 = add i64 %row0, 12
+  %ra12 = call i64 @llvm.smin.i64(i64 %r12, i64 %mlast)
+  %pa12 = getelementptr double, ptr %A, i64 %ra12
+  %r13 = add i64 %row0, 13
+  %ra13 = call i64 @llvm.smin.i64(i64 %r13, i64 %mlast)
+  %pa13 = getelementptr double, ptr %A, i64 %ra13
+  %r14 = add i64 %row0, 14
+  %ra14 = call i64 @llvm.smin.i64(i64 %r14, i64 %mlast)
+  %pa14 = getelementptr double, ptr %A, i64 %ra14
+  %r15 = add i64 %row0, 15
+  %ra15 = call i64 @llvm.smin.i64(i64 %r15, i64 %mlast)
+  %pa15 = getelementptr double, ptr %A, i64 %ra15
+  %pb = getelementptr double, ptr %B, i64 %colc
+  %header = call ptr @"__tslang_gpu_shared|gpumm_f64_small_tn_acc|8|4096"()
+  %shared = load ptr, ptr %header, align 8
+  %sbase = mul i64 %s, 512
+  %sc = add i64 %sbase, %c
+  %left = sub i64 %M, %row0
+  %kin = icmp slt i64 %s, %K
+  %fits1 = icmp sle i64 %left, 1
+  br i1 %fits1, label %rows1, label %over1
+
+over1:                                            ; preds = %entry
+  %fits2 = icmp sle i64 %left, 2
+  br i1 %fits2, label %rows2, label %over2
+
+over2:                                            ; preds = %over1
+  %fits4 = icmp sle i64 %left, 4
+  br i1 %fits4, label %rows4, label %over4
+
+over4:                                            ; preds = %over2
+  %fits8 = icmp sle i64 %left, 8
+  br i1 %fits8, label %rows8, label %over8
+
+over8:                                            ; preds = %over4
+  br label %rows16
+
+rows1:                                            ; preds = %entry
+  br i1 %kin, label %loop1, label %sums1
+
+loop1:                                            ; preds = %loop1, %rows1
+  %p1 = phi i64 [ %s, %rows1 ], [ %pn1, %loop1 ]
+  %s1_0 = phi double [ 0.000000e+00, %rows1 ], [ %n1_0, %loop1 ]
+  %pbs1 = mul i64 %p1, %N
+  %qb1 = getelementptr double, ptr %pb, i64 %pbs1
+  %b1 = load double, ptr %qb1, align 8
+  %pas1 = mul i64 %p1, %M
+  %qa1_0 = getelementptr double, ptr %pa0, i64 %pas1
+  %a1_0 = load double, ptr %qa1_0, align 8
+  %n1_0 = call double @llvm.fmuladd.f64(double %a1_0, double %b1, double %s1_0)
+  %pn1 = add nuw nsw i64 %p1, 8
+  %more1 = icmp slt i64 %pn1, %K
+  br i1 %more1, label %loop1, label %sums1, !llvm.loop !13
+
+sums1:                                            ; preds = %loop1, %rows1
+  %f1_0 = phi double [ 0.000000e+00, %rows1 ], [ %n1_0, %loop1 ]
+  %sx1_0 = add i64 %sc, 0
+  %sp1_0 = getelementptr double, ptr %shared, i64 %sx1_0
+  store double %f1_0, ptr %sp1_0, align 8
+  br label %reduce
+
+rows2:                                            ; preds = %over1
+  br i1 %kin, label %loop2, label %sums2
+
+loop2:                                            ; preds = %loop2, %rows2
+  %p2 = phi i64 [ %s, %rows2 ], [ %pn2, %loop2 ]
+  %s2_0 = phi double [ 0.000000e+00, %rows2 ], [ %n2_0, %loop2 ]
+  %s2_1 = phi double [ 0.000000e+00, %rows2 ], [ %n2_1, %loop2 ]
+  %pbs2 = mul i64 %p2, %N
+  %qb2 = getelementptr double, ptr %pb, i64 %pbs2
+  %b2 = load double, ptr %qb2, align 8
+  %pas2 = mul i64 %p2, %M
+  %qa2_0 = getelementptr double, ptr %pa0, i64 %pas2
+  %a2_0 = load double, ptr %qa2_0, align 8
+  %n2_0 = call double @llvm.fmuladd.f64(double %a2_0, double %b2, double %s2_0)
+  %qa2_1 = getelementptr double, ptr %pa1, i64 %pas2
+  %a2_1 = load double, ptr %qa2_1, align 8
+  %n2_1 = call double @llvm.fmuladd.f64(double %a2_1, double %b2, double %s2_1)
+  %pn2 = add nuw nsw i64 %p2, 8
+  %more2 = icmp slt i64 %pn2, %K
+  br i1 %more2, label %loop2, label %sums2, !llvm.loop !13
+
+sums2:                                            ; preds = %loop2, %rows2
+  %f2_0 = phi double [ 0.000000e+00, %rows2 ], [ %n2_0, %loop2 ]
+  %f2_1 = phi double [ 0.000000e+00, %rows2 ], [ %n2_1, %loop2 ]
+  %sx2_0 = add i64 %sc, 0
+  %sp2_0 = getelementptr double, ptr %shared, i64 %sx2_0
+  store double %f2_0, ptr %sp2_0, align 8
+  %sx2_1 = add i64 %sc, 32
+  %sp2_1 = getelementptr double, ptr %shared, i64 %sx2_1
+  store double %f2_1, ptr %sp2_1, align 8
+  br label %reduce
+
+rows4:                                            ; preds = %over2
+  br i1 %kin, label %loop4, label %sums4
+
+loop4:                                            ; preds = %loop4, %rows4
+  %p4 = phi i64 [ %s, %rows4 ], [ %pn4, %loop4 ]
+  %s4_0 = phi double [ 0.000000e+00, %rows4 ], [ %n4_0, %loop4 ]
+  %s4_1 = phi double [ 0.000000e+00, %rows4 ], [ %n4_1, %loop4 ]
+  %s4_2 = phi double [ 0.000000e+00, %rows4 ], [ %n4_2, %loop4 ]
+  %s4_3 = phi double [ 0.000000e+00, %rows4 ], [ %n4_3, %loop4 ]
+  %pbs4 = mul i64 %p4, %N
+  %qb4 = getelementptr double, ptr %pb, i64 %pbs4
+  %b4 = load double, ptr %qb4, align 8
+  %pas4 = mul i64 %p4, %M
+  %qa4_0 = getelementptr double, ptr %pa0, i64 %pas4
+  %a4_0 = load double, ptr %qa4_0, align 8
+  %n4_0 = call double @llvm.fmuladd.f64(double %a4_0, double %b4, double %s4_0)
+  %qa4_1 = getelementptr double, ptr %pa1, i64 %pas4
+  %a4_1 = load double, ptr %qa4_1, align 8
+  %n4_1 = call double @llvm.fmuladd.f64(double %a4_1, double %b4, double %s4_1)
+  %qa4_2 = getelementptr double, ptr %pa2, i64 %pas4
+  %a4_2 = load double, ptr %qa4_2, align 8
+  %n4_2 = call double @llvm.fmuladd.f64(double %a4_2, double %b4, double %s4_2)
+  %qa4_3 = getelementptr double, ptr %pa3, i64 %pas4
+  %a4_3 = load double, ptr %qa4_3, align 8
+  %n4_3 = call double @llvm.fmuladd.f64(double %a4_3, double %b4, double %s4_3)
+  %pn4 = add nuw nsw i64 %p4, 8
+  %more4 = icmp slt i64 %pn4, %K
+  br i1 %more4, label %loop4, label %sums4, !llvm.loop !13
+
+sums4:                                            ; preds = %loop4, %rows4
+  %f4_0 = phi double [ 0.000000e+00, %rows4 ], [ %n4_0, %loop4 ]
+  %f4_1 = phi double [ 0.000000e+00, %rows4 ], [ %n4_1, %loop4 ]
+  %f4_2 = phi double [ 0.000000e+00, %rows4 ], [ %n4_2, %loop4 ]
+  %f4_3 = phi double [ 0.000000e+00, %rows4 ], [ %n4_3, %loop4 ]
+  %sx4_0 = add i64 %sc, 0
+  %sp4_0 = getelementptr double, ptr %shared, i64 %sx4_0
+  store double %f4_0, ptr %sp4_0, align 8
+  %sx4_1 = add i64 %sc, 32
+  %sp4_1 = getelementptr double, ptr %shared, i64 %sx4_1
+  store double %f4_1, ptr %sp4_1, align 8
+  %sx4_2 = add i64 %sc, 64
+  %sp4_2 = getelementptr double, ptr %shared, i64 %sx4_2
+  store double %f4_2, ptr %sp4_2, align 8
+  %sx4_3 = add i64 %sc, 96
+  %sp4_3 = getelementptr double, ptr %shared, i64 %sx4_3
+  store double %f4_3, ptr %sp4_3, align 8
+  br label %reduce
+
+rows8:                                            ; preds = %over4
+  br i1 %kin, label %loop8, label %sums8
+
+loop8:                                            ; preds = %loop8, %rows8
+  %p8 = phi i64 [ %s, %rows8 ], [ %pn8, %loop8 ]
+  %s8_0 = phi double [ 0.000000e+00, %rows8 ], [ %n8_0, %loop8 ]
+  %s8_1 = phi double [ 0.000000e+00, %rows8 ], [ %n8_1, %loop8 ]
+  %s8_2 = phi double [ 0.000000e+00, %rows8 ], [ %n8_2, %loop8 ]
+  %s8_3 = phi double [ 0.000000e+00, %rows8 ], [ %n8_3, %loop8 ]
+  %s8_4 = phi double [ 0.000000e+00, %rows8 ], [ %n8_4, %loop8 ]
+  %s8_5 = phi double [ 0.000000e+00, %rows8 ], [ %n8_5, %loop8 ]
+  %s8_6 = phi double [ 0.000000e+00, %rows8 ], [ %n8_6, %loop8 ]
+  %s8_7 = phi double [ 0.000000e+00, %rows8 ], [ %n8_7, %loop8 ]
+  %pbs8 = mul i64 %p8, %N
+  %qb8 = getelementptr double, ptr %pb, i64 %pbs8
+  %b8 = load double, ptr %qb8, align 8
+  %pas8 = mul i64 %p8, %M
+  %qa8_0 = getelementptr double, ptr %pa0, i64 %pas8
+  %a8_0 = load double, ptr %qa8_0, align 8
+  %n8_0 = call double @llvm.fmuladd.f64(double %a8_0, double %b8, double %s8_0)
+  %qa8_1 = getelementptr double, ptr %pa1, i64 %pas8
+  %a8_1 = load double, ptr %qa8_1, align 8
+  %n8_1 = call double @llvm.fmuladd.f64(double %a8_1, double %b8, double %s8_1)
+  %qa8_2 = getelementptr double, ptr %pa2, i64 %pas8
+  %a8_2 = load double, ptr %qa8_2, align 8
+  %n8_2 = call double @llvm.fmuladd.f64(double %a8_2, double %b8, double %s8_2)
+  %qa8_3 = getelementptr double, ptr %pa3, i64 %pas8
+  %a8_3 = load double, ptr %qa8_3, align 8
+  %n8_3 = call double @llvm.fmuladd.f64(double %a8_3, double %b8, double %s8_3)
+  %qa8_4 = getelementptr double, ptr %pa4, i64 %pas8
+  %a8_4 = load double, ptr %qa8_4, align 8
+  %n8_4 = call double @llvm.fmuladd.f64(double %a8_4, double %b8, double %s8_4)
+  %qa8_5 = getelementptr double, ptr %pa5, i64 %pas8
+  %a8_5 = load double, ptr %qa8_5, align 8
+  %n8_5 = call double @llvm.fmuladd.f64(double %a8_5, double %b8, double %s8_5)
+  %qa8_6 = getelementptr double, ptr %pa6, i64 %pas8
+  %a8_6 = load double, ptr %qa8_6, align 8
+  %n8_6 = call double @llvm.fmuladd.f64(double %a8_6, double %b8, double %s8_6)
+  %qa8_7 = getelementptr double, ptr %pa7, i64 %pas8
+  %a8_7 = load double, ptr %qa8_7, align 8
+  %n8_7 = call double @llvm.fmuladd.f64(double %a8_7, double %b8, double %s8_7)
+  %pn8 = add nuw nsw i64 %p8, 8
+  %more8 = icmp slt i64 %pn8, %K
+  br i1 %more8, label %loop8, label %sums8, !llvm.loop !13
+
+sums8:                                            ; preds = %loop8, %rows8
+  %f8_0 = phi double [ 0.000000e+00, %rows8 ], [ %n8_0, %loop8 ]
+  %f8_1 = phi double [ 0.000000e+00, %rows8 ], [ %n8_1, %loop8 ]
+  %f8_2 = phi double [ 0.000000e+00, %rows8 ], [ %n8_2, %loop8 ]
+  %f8_3 = phi double [ 0.000000e+00, %rows8 ], [ %n8_3, %loop8 ]
+  %f8_4 = phi double [ 0.000000e+00, %rows8 ], [ %n8_4, %loop8 ]
+  %f8_5 = phi double [ 0.000000e+00, %rows8 ], [ %n8_5, %loop8 ]
+  %f8_6 = phi double [ 0.000000e+00, %rows8 ], [ %n8_6, %loop8 ]
+  %f8_7 = phi double [ 0.000000e+00, %rows8 ], [ %n8_7, %loop8 ]
+  %sx8_0 = add i64 %sc, 0
+  %sp8_0 = getelementptr double, ptr %shared, i64 %sx8_0
+  store double %f8_0, ptr %sp8_0, align 8
+  %sx8_1 = add i64 %sc, 32
+  %sp8_1 = getelementptr double, ptr %shared, i64 %sx8_1
+  store double %f8_1, ptr %sp8_1, align 8
+  %sx8_2 = add i64 %sc, 64
+  %sp8_2 = getelementptr double, ptr %shared, i64 %sx8_2
+  store double %f8_2, ptr %sp8_2, align 8
+  %sx8_3 = add i64 %sc, 96
+  %sp8_3 = getelementptr double, ptr %shared, i64 %sx8_3
+  store double %f8_3, ptr %sp8_3, align 8
+  %sx8_4 = add i64 %sc, 128
+  %sp8_4 = getelementptr double, ptr %shared, i64 %sx8_4
+  store double %f8_4, ptr %sp8_4, align 8
+  %sx8_5 = add i64 %sc, 160
+  %sp8_5 = getelementptr double, ptr %shared, i64 %sx8_5
+  store double %f8_5, ptr %sp8_5, align 8
+  %sx8_6 = add i64 %sc, 192
+  %sp8_6 = getelementptr double, ptr %shared, i64 %sx8_6
+  store double %f8_6, ptr %sp8_6, align 8
+  %sx8_7 = add i64 %sc, 224
+  %sp8_7 = getelementptr double, ptr %shared, i64 %sx8_7
+  store double %f8_7, ptr %sp8_7, align 8
+  br label %reduce
+
+rows16:                                           ; preds = %over8
+  br i1 %kin, label %loop16, label %sums16
+
+loop16:                                           ; preds = %loop16, %rows16
+  %p16 = phi i64 [ %s, %rows16 ], [ %pn16, %loop16 ]
+  %s16_0 = phi double [ 0.000000e+00, %rows16 ], [ %n16_0, %loop16 ]
+  %s16_1 = phi double [ 0.000000e+00, %rows16 ], [ %n16_1, %loop16 ]
+  %s16_2 = phi double [ 0.000000e+00, %rows16 ], [ %n16_2, %loop16 ]
+  %s16_3 = phi double [ 0.000000e+00, %rows16 ], [ %n16_3, %loop16 ]
+  %s16_4 = phi double [ 0.000000e+00, %rows16 ], [ %n16_4, %loop16 ]
+  %s16_5 = phi double [ 0.000000e+00, %rows16 ], [ %n16_5, %loop16 ]
+  %s16_6 = phi double [ 0.000000e+00, %rows16 ], [ %n16_6, %loop16 ]
+  %s16_7 = phi double [ 0.000000e+00, %rows16 ], [ %n16_7, %loop16 ]
+  %s16_8 = phi double [ 0.000000e+00, %rows16 ], [ %n16_8, %loop16 ]
+  %s16_9 = phi double [ 0.000000e+00, %rows16 ], [ %n16_9, %loop16 ]
+  %s16_10 = phi double [ 0.000000e+00, %rows16 ], [ %n16_10, %loop16 ]
+  %s16_11 = phi double [ 0.000000e+00, %rows16 ], [ %n16_11, %loop16 ]
+  %s16_12 = phi double [ 0.000000e+00, %rows16 ], [ %n16_12, %loop16 ]
+  %s16_13 = phi double [ 0.000000e+00, %rows16 ], [ %n16_13, %loop16 ]
+  %s16_14 = phi double [ 0.000000e+00, %rows16 ], [ %n16_14, %loop16 ]
+  %s16_15 = phi double [ 0.000000e+00, %rows16 ], [ %n16_15, %loop16 ]
+  %pbs16 = mul i64 %p16, %N
+  %qb16 = getelementptr double, ptr %pb, i64 %pbs16
+  %b16 = load double, ptr %qb16, align 8
+  %pas16 = mul i64 %p16, %M
+  %qa16_0 = getelementptr double, ptr %pa0, i64 %pas16
+  %a16_0 = load double, ptr %qa16_0, align 8
+  %n16_0 = call double @llvm.fmuladd.f64(double %a16_0, double %b16, double %s16_0)
+  %qa16_1 = getelementptr double, ptr %pa1, i64 %pas16
+  %a16_1 = load double, ptr %qa16_1, align 8
+  %n16_1 = call double @llvm.fmuladd.f64(double %a16_1, double %b16, double %s16_1)
+  %qa16_2 = getelementptr double, ptr %pa2, i64 %pas16
+  %a16_2 = load double, ptr %qa16_2, align 8
+  %n16_2 = call double @llvm.fmuladd.f64(double %a16_2, double %b16, double %s16_2)
+  %qa16_3 = getelementptr double, ptr %pa3, i64 %pas16
+  %a16_3 = load double, ptr %qa16_3, align 8
+  %n16_3 = call double @llvm.fmuladd.f64(double %a16_3, double %b16, double %s16_3)
+  %qa16_4 = getelementptr double, ptr %pa4, i64 %pas16
+  %a16_4 = load double, ptr %qa16_4, align 8
+  %n16_4 = call double @llvm.fmuladd.f64(double %a16_4, double %b16, double %s16_4)
+  %qa16_5 = getelementptr double, ptr %pa5, i64 %pas16
+  %a16_5 = load double, ptr %qa16_5, align 8
+  %n16_5 = call double @llvm.fmuladd.f64(double %a16_5, double %b16, double %s16_5)
+  %qa16_6 = getelementptr double, ptr %pa6, i64 %pas16
+  %a16_6 = load double, ptr %qa16_6, align 8
+  %n16_6 = call double @llvm.fmuladd.f64(double %a16_6, double %b16, double %s16_6)
+  %qa16_7 = getelementptr double, ptr %pa7, i64 %pas16
+  %a16_7 = load double, ptr %qa16_7, align 8
+  %n16_7 = call double @llvm.fmuladd.f64(double %a16_7, double %b16, double %s16_7)
+  %qa16_8 = getelementptr double, ptr %pa8, i64 %pas16
+  %a16_8 = load double, ptr %qa16_8, align 8
+  %n16_8 = call double @llvm.fmuladd.f64(double %a16_8, double %b16, double %s16_8)
+  %qa16_9 = getelementptr double, ptr %pa9, i64 %pas16
+  %a16_9 = load double, ptr %qa16_9, align 8
+  %n16_9 = call double @llvm.fmuladd.f64(double %a16_9, double %b16, double %s16_9)
+  %qa16_10 = getelementptr double, ptr %pa10, i64 %pas16
+  %a16_10 = load double, ptr %qa16_10, align 8
+  %n16_10 = call double @llvm.fmuladd.f64(double %a16_10, double %b16, double %s16_10)
+  %qa16_11 = getelementptr double, ptr %pa11, i64 %pas16
+  %a16_11 = load double, ptr %qa16_11, align 8
+  %n16_11 = call double @llvm.fmuladd.f64(double %a16_11, double %b16, double %s16_11)
+  %qa16_12 = getelementptr double, ptr %pa12, i64 %pas16
+  %a16_12 = load double, ptr %qa16_12, align 8
+  %n16_12 = call double @llvm.fmuladd.f64(double %a16_12, double %b16, double %s16_12)
+  %qa16_13 = getelementptr double, ptr %pa13, i64 %pas16
+  %a16_13 = load double, ptr %qa16_13, align 8
+  %n16_13 = call double @llvm.fmuladd.f64(double %a16_13, double %b16, double %s16_13)
+  %qa16_14 = getelementptr double, ptr %pa14, i64 %pas16
+  %a16_14 = load double, ptr %qa16_14, align 8
+  %n16_14 = call double @llvm.fmuladd.f64(double %a16_14, double %b16, double %s16_14)
+  %qa16_15 = getelementptr double, ptr %pa15, i64 %pas16
+  %a16_15 = load double, ptr %qa16_15, align 8
+  %n16_15 = call double @llvm.fmuladd.f64(double %a16_15, double %b16, double %s16_15)
+  %pn16 = add nuw nsw i64 %p16, 8
+  %more16 = icmp slt i64 %pn16, %K
+  br i1 %more16, label %loop16, label %sums16, !llvm.loop !13
+
+sums16:                                           ; preds = %loop16, %rows16
+  %f16_0 = phi double [ 0.000000e+00, %rows16 ], [ %n16_0, %loop16 ]
+  %f16_1 = phi double [ 0.000000e+00, %rows16 ], [ %n16_1, %loop16 ]
+  %f16_2 = phi double [ 0.000000e+00, %rows16 ], [ %n16_2, %loop16 ]
+  %f16_3 = phi double [ 0.000000e+00, %rows16 ], [ %n16_3, %loop16 ]
+  %f16_4 = phi double [ 0.000000e+00, %rows16 ], [ %n16_4, %loop16 ]
+  %f16_5 = phi double [ 0.000000e+00, %rows16 ], [ %n16_5, %loop16 ]
+  %f16_6 = phi double [ 0.000000e+00, %rows16 ], [ %n16_6, %loop16 ]
+  %f16_7 = phi double [ 0.000000e+00, %rows16 ], [ %n16_7, %loop16 ]
+  %f16_8 = phi double [ 0.000000e+00, %rows16 ], [ %n16_8, %loop16 ]
+  %f16_9 = phi double [ 0.000000e+00, %rows16 ], [ %n16_9, %loop16 ]
+  %f16_10 = phi double [ 0.000000e+00, %rows16 ], [ %n16_10, %loop16 ]
+  %f16_11 = phi double [ 0.000000e+00, %rows16 ], [ %n16_11, %loop16 ]
+  %f16_12 = phi double [ 0.000000e+00, %rows16 ], [ %n16_12, %loop16 ]
+  %f16_13 = phi double [ 0.000000e+00, %rows16 ], [ %n16_13, %loop16 ]
+  %f16_14 = phi double [ 0.000000e+00, %rows16 ], [ %n16_14, %loop16 ]
+  %f16_15 = phi double [ 0.000000e+00, %rows16 ], [ %n16_15, %loop16 ]
+  %sx16_0 = add i64 %sc, 0
+  %sp16_0 = getelementptr double, ptr %shared, i64 %sx16_0
+  store double %f16_0, ptr %sp16_0, align 8
+  %sx16_1 = add i64 %sc, 32
+  %sp16_1 = getelementptr double, ptr %shared, i64 %sx16_1
+  store double %f16_1, ptr %sp16_1, align 8
+  %sx16_2 = add i64 %sc, 64
+  %sp16_2 = getelementptr double, ptr %shared, i64 %sx16_2
+  store double %f16_2, ptr %sp16_2, align 8
+  %sx16_3 = add i64 %sc, 96
+  %sp16_3 = getelementptr double, ptr %shared, i64 %sx16_3
+  store double %f16_3, ptr %sp16_3, align 8
+  %sx16_4 = add i64 %sc, 128
+  %sp16_4 = getelementptr double, ptr %shared, i64 %sx16_4
+  store double %f16_4, ptr %sp16_4, align 8
+  %sx16_5 = add i64 %sc, 160
+  %sp16_5 = getelementptr double, ptr %shared, i64 %sx16_5
+  store double %f16_5, ptr %sp16_5, align 8
+  %sx16_6 = add i64 %sc, 192
+  %sp16_6 = getelementptr double, ptr %shared, i64 %sx16_6
+  store double %f16_6, ptr %sp16_6, align 8
+  %sx16_7 = add i64 %sc, 224
+  %sp16_7 = getelementptr double, ptr %shared, i64 %sx16_7
+  store double %f16_7, ptr %sp16_7, align 8
+  %sx16_8 = add i64 %sc, 256
+  %sp16_8 = getelementptr double, ptr %shared, i64 %sx16_8
+  store double %f16_8, ptr %sp16_8, align 8
+  %sx16_9 = add i64 %sc, 288
+  %sp16_9 = getelementptr double, ptr %shared, i64 %sx16_9
+  store double %f16_9, ptr %sp16_9, align 8
+  %sx16_10 = add i64 %sc, 320
+  %sp16_10 = getelementptr double, ptr %shared, i64 %sx16_10
+  store double %f16_10, ptr %sp16_10, align 8
+  %sx16_11 = add i64 %sc, 352
+  %sp16_11 = getelementptr double, ptr %shared, i64 %sx16_11
+  store double %f16_11, ptr %sp16_11, align 8
+  %sx16_12 = add i64 %sc, 384
+  %sp16_12 = getelementptr double, ptr %shared, i64 %sx16_12
+  store double %f16_12, ptr %sp16_12, align 8
+  %sx16_13 = add i64 %sc, 416
+  %sp16_13 = getelementptr double, ptr %shared, i64 %sx16_13
+  store double %f16_13, ptr %sp16_13, align 8
+  %sx16_14 = add i64 %sc, 448
+  %sp16_14 = getelementptr double, ptr %shared, i64 %sx16_14
+  store double %f16_14, ptr %sp16_14, align 8
+  %sx16_15 = add i64 %sc, 480
+  %sp16_15 = getelementptr double, ptr %shared, i64 %sx16_15
+  store double %f16_15, ptr %sp16_15, align 8
+  br label %reduce
+
+reduce:                                           ; preds = %sums16, %sums8, %sums4, %sums2, %sums1
+  call void @__tslang_gpu_barrier()
+  br label %add0
+
+add0:                                             ; preds = %reduce
+  %x0 = add i64 %tid, 0
+  %mine0 = icmp ult i64 %x0, 512
+  br i1 %mine0, label %sum0, label %done
+
+sum0:                                             ; preds = %add0
+  %lx0_0 = add i64 %x0, 0
+  %lp0_0 = getelementptr double, ptr %shared, i64 %lx0_0
+  %l0_0 = load double, ptr %lp0_0, align 8
+  %lx0_1 = add i64 %x0, 512
+  %lp0_1 = getelementptr double, ptr %shared, i64 %lx0_1
+  %l0_1 = load double, ptr %lp0_1, align 8
+  %v0_1 = fadd double %l0_0, %l0_1
+  %lx0_2 = add i64 %x0, 1024
+  %lp0_2 = getelementptr double, ptr %shared, i64 %lx0_2
+  %l0_2 = load double, ptr %lp0_2, align 8
+  %v0_2 = fadd double %v0_1, %l0_2
+  %lx0_3 = add i64 %x0, 1536
+  %lp0_3 = getelementptr double, ptr %shared, i64 %lx0_3
+  %l0_3 = load double, ptr %lp0_3, align 8
+  %v0_3 = fadd double %v0_2, %l0_3
+  %lx0_4 = add i64 %x0, 2048
+  %lp0_4 = getelementptr double, ptr %shared, i64 %lx0_4
+  %l0_4 = load double, ptr %lp0_4, align 8
+  %v0_4 = fadd double %v0_3, %l0_4
+  %lx0_5 = add i64 %x0, 2560
+  %lp0_5 = getelementptr double, ptr %shared, i64 %lx0_5
+  %l0_5 = load double, ptr %lp0_5, align 8
+  %v0_5 = fadd double %v0_4, %l0_5
+  %lx0_6 = add i64 %x0, 3072
+  %lp0_6 = getelementptr double, ptr %shared, i64 %lx0_6
+  %l0_6 = load double, ptr %lp0_6, align 8
+  %v0_6 = fadd double %v0_5, %l0_6
+  %lx0_7 = add i64 %x0, 3584
+  %lp0_7 = getelementptr double, ptr %shared, i64 %lx0_7
+  %l0_7 = load double, ptr %lp0_7, align 8
+  %v0_7 = fadd double %v0_6, %l0_7
+  %orow0 = lshr i64 %x0, 5
+  %ocol0 = and i64 %x0, 31
+  %erow0 = add i64 %row0, %orow0
+  %ccol0 = add i64 %col0, %ocol0
+  %rok0 = icmp slt i64 %erow0, %M
+  %cok0 = icmp slt i64 %ccol0, %N
+  %ok0 = and i1 %rok0, %cok0
+  br i1 %ok0, label %put0, label %add1
+
+put0:                                             ; preds = %sum0
+  %oc0 = mul i64 %erow0, %N
+  %occ0 = add i64 %oc0, %ccol0
+  %pc0 = getelementptr double, ptr %C, i64 %occ0
+  %old0 = load double, ptr %pc0, align 8
+  %total0 = fadd double %old0, %v0_7
+  store double %total0, ptr %pc0, align 8
+  br label %add1
+
+add1:                                             ; preds = %put0, %sum0
+  %x1 = add i64 %tid, 256
+  %mine1 = icmp ult i64 %x1, 512
+  br i1 %mine1, label %sum1, label %done
+
+sum1:                                             ; preds = %add1
+  %lx1_0 = add i64 %x1, 0
+  %lp1_0 = getelementptr double, ptr %shared, i64 %lx1_0
+  %l1_0 = load double, ptr %lp1_0, align 8
+  %lx1_1 = add i64 %x1, 512
+  %lp1_1 = getelementptr double, ptr %shared, i64 %lx1_1
+  %l1_1 = load double, ptr %lp1_1, align 8
+  %v1_1 = fadd double %l1_0, %l1_1
+  %lx1_2 = add i64 %x1, 1024
+  %lp1_2 = getelementptr double, ptr %shared, i64 %lx1_2
+  %l1_2 = load double, ptr %lp1_2, align 8
+  %v1_2 = fadd double %v1_1, %l1_2
+  %lx1_3 = add i64 %x1, 1536
+  %lp1_3 = getelementptr double, ptr %shared, i64 %lx1_3
+  %l1_3 = load double, ptr %lp1_3, align 8
+  %v1_3 = fadd double %v1_2, %l1_3
+  %lx1_4 = add i64 %x1, 2048
+  %lp1_4 = getelementptr double, ptr %shared, i64 %lx1_4
+  %l1_4 = load double, ptr %lp1_4, align 8
+  %v1_4 = fadd double %v1_3, %l1_4
+  %lx1_5 = add i64 %x1, 2560
+  %lp1_5 = getelementptr double, ptr %shared, i64 %lx1_5
+  %l1_5 = load double, ptr %lp1_5, align 8
+  %v1_5 = fadd double %v1_4, %l1_5
+  %lx1_6 = add i64 %x1, 3072
+  %lp1_6 = getelementptr double, ptr %shared, i64 %lx1_6
+  %l1_6 = load double, ptr %lp1_6, align 8
+  %v1_6 = fadd double %v1_5, %l1_6
+  %lx1_7 = add i64 %x1, 3584
+  %lp1_7 = getelementptr double, ptr %shared, i64 %lx1_7
+  %l1_7 = load double, ptr %lp1_7, align 8
+  %v1_7 = fadd double %v1_6, %l1_7
+  %orow1 = lshr i64 %x1, 5
+  %ocol1 = and i64 %x1, 31
+  %erow1 = add i64 %row0, %orow1
+  %ccol1 = add i64 %col0, %ocol1
+  %rok1 = icmp slt i64 %erow1, %M
+  %cok1 = icmp slt i64 %ccol1, %N
+  %ok1 = and i1 %rok1, %cok1
+  br i1 %ok1, label %put1, label %done
+
+put1:                                             ; preds = %sum1
+  %oc1 = mul i64 %erow1, %N
+  %occ1 = add i64 %oc1, %ccol1
+  %pc1 = getelementptr double, ptr %C, i64 %occ1
+  %old1 = load double, ptr %pc1, align 8
+  %total1 = fadd double %old1, %v1_7
+  store double %total1, ptr %pc1, align 8
+  br label %done
+
+done:                                             ; preds = %put1, %sum1, %add1, %add0
+  ret void
+}
+
+declare ptr @"__tslang_gpu_shared|gpumm_f64_small_tn_acc|8|4096"()
+
 attributes #0 = { "tslang-amd-waves-per-eu"="1,4" }
 attributes #1 = { nocallback nocreateundeforpoison nofree nosync nounwind speculatable willreturn memory(none) }
 attributes #2 = { nocallback nofree nosync nounwind willreturn memory(inaccessiblemem: write) }
@@ -25224,3 +31262,16 @@ attributes #5 = { "tslang-amd-waves-per-eu"="1,6" }
 !llvm.module.flags = !{!0}
 
 !0 = !{i32 2, !"Debug Info Version", i32 3}
+!1 = distinct !{!1, !2}
+!2 = !{!"llvm.loop.unroll.count", i32 4}
+!3 = distinct !{!3, !2}
+!4 = distinct !{!4, !2}
+!5 = distinct !{!5, !2}
+!6 = distinct !{!6, !2}
+!7 = distinct !{!7, !2}
+!8 = distinct !{!8, !2}
+!9 = distinct !{!9, !2}
+!10 = distinct !{!10, !2}
+!11 = distinct !{!11, !2}
+!12 = distinct !{!12, !2}
+!13 = distinct !{!13, !2}

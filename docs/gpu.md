@@ -858,16 +858,33 @@ For scale, on the RTX 5080: a 16 x 16 shared-memory kernel written in tslang (th
 64-bit arithmetic, a small fraction of its `float` rate on these consumer cards. `a·bᵀ` reads `b` across its rows
 and is the slowest form.
 
-**Small batches are slow.** With `m` (or `n`) under 64 every tile is an edge tile, and there are only
-`ceil(n / 64)` blocks, each summing all of `k` alone: the GPU is mostly idle. On the RTX 5080, `float` a·b of
-1 x 4096 x 4096 (one input through a 4096-wide layer) takes 0.69 ms (0.05 TFLOPS), 32 x 1024 x 1024 0.18 ms
-(0.38), 32 x 4096 x 4096 1.2 ms (0.89), a·bᵀ 0.52, 0.13 and 0.70 ms; on the RX 7900 XTX 1.08, 0.29 and 1.23 ms
-(a·bᵀ 0.53, 0.16 and 0.52). Reading the 64 MB of `b` once would take under 0.1 ms. A kernel for few rows is
-future work.
+**Small batches** (one input, or a few, through a layer) have a kernel of their own. On the tiles, a product with
+`m` under 64 has only `ceil(n / 64)` blocks, each summing all of `k` alone, and the GPU is mostly idle. So when `m`
+is under 64, and is 16 at most or `n` is 4096 at most, `gpuMatMul` launches the small kernel instead:
+- Each block of 256 threads computes 32 columns by 16 rows of `c` (a·bᵀ: 8 by 8).
+- Its threads split `k` 8 ways (a·bᵀ: 32 ways, with a warp's lanes along `b`'s rows), each summing its share for its
+  column and the block's rows.
+- The block then adds the parts up in shared memory, always in the same order, so a product gives the same result
+  every run.
+- A block with fewer rows left runs a loop for that many, rounded up to a power of two.
+
+`tslang/test/gpu/gpu_matmul_bench.ts`, in ms:
+
+| GPU | `float` a·b: 1 x 4096², 32 x 1024², 32 x 4096² | a·bᵀ: the same | on the tiles before (a·b) |
+| --- | --- | --- | --- |
+| RTX 5080 | 0.061, 0.023, 0.31 | 0.034, 0.022, 0.27 | 0.69, 0.18, 1.2 |
+| RX 7900 XTX | 0.066, 0.048, 0.37 | 0.050, 0.032, 0.19 | 1.13, 0.17, 1.26 |
+
+`b` of 4096² is 64 MB, and reading it once takes about 0.07 ms on these cards. With more rows the small kernel
+reads `b` once per 16 rows (a·bᵀ: once per 8), so wider products with 17 to 63 rows stay on the tiles. For
+example, on the RTX 5080 `float` a·bᵀ of 63 x 16384 x 1024 takes 0.28 ms on the tiles and 0.50 on the small
+kernel (`check.py time`). A product with few columns and many rows (`n` small, `m` large) stays on the tiles too.
 
 - `tslang/test/gpu/gpu_matmul.ts` checks every form and `accumulate`, of floats and numbers, at sizes from 1 x 1 x 1
-  to 1024³ that do and do not fill the tiles, `GpuArray`s, a `Float32Array`, two products in a `gpuBatch`, the
-  sizes of 0 and an `m` of more than 65535 tiles (a CUDA grid's y limit); it passes on the RTX 5080, Intel's integrated GPU and the RX 7900 XTX.
+  to 1024³ that do and do not fill the tiles, and of few rows on either side of where the small kernel gives way
+  to the tiles. It also checks `GpuArray`s, a `Float32Array`, two products in a `gpuBatch`, the sizes of 0 and an
+  `m` of more than 65535 tiles (a CUDA grid's y limit). It passes on the RTX 5080, Intel's integrated GPU and the
+  RX 7900 XTX.
 
 ## Callbacks: `gpuMap`, `gpuFilter`, `gpuFold`, sorting by a compare
 
