@@ -3901,9 +3901,160 @@ namespace mlirgen
         return true;
     }
 
+    // -mm=own, `throw e` of a generator's variable (mlirGen(ThrowStatement)): may the throw take what `e` holds, leaving
+    // the variable a number? Yes when nothing can read it afterwards: the throw is in no `try` of the generator, which
+    // it then ends, or the generator names `e` nowhere else but to assign it (`e = x`, its declaration) and no loop
+    // brings the throw round again with the same variable (a loop around the throw is around the declaration too).
+    // The names are compared as text, whatever they are (a property, a variable of a closure), and a throw the
+    // compiler made is not in the body: a "no" too many leaves the throw as it was.
+    static bool throwMayTakeGeneratorVariable(Node functionBody, ThrowStatement throwStatementAST, const std::string &name)
+    {
+        auto isName = [&](Node node) {
+            return node == SyntaxKind::Identifier && MLIRHelper::getName(node.as<Identifier>()) == name;
+        };
+
+        auto found = false;
+        auto foundInTry = false;
+        auto read = false;
+        auto tryDepth = 0;
+        // the loops around the node visited, and those around the declaration last met
+        llvm::SmallVector<Node, 4> loops;
+        llvm::SmallVector<Node, 4> declarationLoops;
+        auto declared = false;
+        auto loopsShared = false;
+        std::function<void(Node)> visit;
+        ts::FuncT<> visitNode = [&](Node child) -> Node {
+            visit(child);
+            return undefined;
+        };
+        ts::ArrayFuncT<> visitArray = [&](NodeArray<Node> array) -> Node {
+            for (auto child : array)
+            {
+                visit(child);
+            }
+
+            return undefined;
+        };
+        visit = [&](Node node) {
+            if (!node)
+            {
+                return;
+            }
+
+            if (node == throwStatementAST)
+            {
+                found = true;
+                foundInTry = tryDepth > 0;
+                loopsShared = declared && loops.size() <= declarationLoops.size() &&
+                              std::equal(loops.begin(), loops.end(), declarationLoops.begin());
+                return;
+            }
+
+            if (isName(node))
+            {
+                read = true;
+                return;
+            }
+
+            if (node == SyntaxKind::BinaryExpression)
+            {
+                auto binary = node.as<BinaryExpression>();
+                if (binary->operatorToken == SyntaxKind::EqualsToken && isName(binary->left))
+                {
+                    visit(binary->right);
+                    return;
+                }
+            }
+
+            if (node == SyntaxKind::VariableDeclaration)
+            {
+                auto declaration = node.as<VariableDeclaration>();
+                if (isName(declaration->name))
+                {
+                    declared = true;
+                    declarationLoops = loops;
+                    visit(declaration->initializer);
+                    return;
+                }
+            }
+
+            auto isTry = node == SyntaxKind::TryStatement;
+            auto isLoop = node == SyntaxKind::ForStatement || node == SyntaxKind::ForInStatement ||
+                          node == SyntaxKind::ForOfStatement || node == SyntaxKind::WhileStatement ||
+                          node == SyntaxKind::DoStatement;
+            tryDepth += isTry ? 1 : 0;
+            if (isLoop)
+            {
+                loops.push_back(node);
+            }
+
+            ts::forEachChild(node, visitNode, visitArray);
+            if (isLoop)
+            {
+                loops.pop_back();
+            }
+
+            tryDepth -= isTry ? 1 : 0;
+        };
+        visit(functionBody);
+        return found && (!foundInTry || (!read && loopsShared));
+    }
+
     mlir::LogicalResult MLIRGenImpl::mlirGen(ThrowStatement throwStatementAST, const GenContext &genContext)
     {
         auto location = loc(throwStatementAST);
+
+        // -mm=own: `throw e` of a generator's own variable holding an `any` (`catch (x) { e = x; } yield 1; throw e;`).
+        // The variable is a field of the generator, and a throw can't take what a field holds: it took a copy, which
+        // own can't make of an `any` holding an object ("cannot copy an 'any' that holds an object" at run time). The
+        // value is exchanged into a local of next() first, which the throw moves, as a function's local is moved:
+        // `{ let T: any = <any>0; [T, e] = [e, T]; throw T; }` - where nothing can read `e` after the throw
+        // (throwMayTakeGeneratorVariable). A parameter or an outer function's variable is not a field of this kind
+        if (auto thrown = stripParentheses(throwStatementAST->expression);
+            compileOptions.memoryModel == MemoryModelOwn && genContext.allocateVarsInContextThis && thrown == SyntaxKind::Identifier)
+        {
+            auto name = MLIRHelper::getName(thrown.as<Identifier>());
+            auto storage = symbolTable.count(name) ? symbolTable.lookup(name).first : mlir::Value();
+            auto storageType = storage ? dyn_cast<mlir_ts::RefType>(storage.getType()) : mlir_ts::RefType();
+            if (storageType && isa<mlir_ts::AnyType>(storageType.getElementType()) && storage.getDefiningOp<mlir_ts::PropertyRefOp>() &&
+                enclosingFunction(storage) == enclosingFunction(builder.getInsertionBlock()) &&
+                throwMayTakeGeneratorVariable(genContext.functionBody, throwStatementAST, name))
+            {
+                NodeFactory nf(NodeFactoryFlags::None);
+                auto placed = [&](auto node) {
+                    node->pos = throwStatementAST->pos;
+                    node->_end = throwStatementAST->_end;
+                    return node;
+                };
+                auto takenName = ".thrown" + std::to_string(throwStatementAST->pos);
+                auto taken = [&]() { return nf.createIdentifier(stows(takenName)); };
+                auto variable = [&]() { return nf.createIdentifier(stows(name)); };
+                auto anyType = [&]() { return nf.createToken(SyntaxKind::AnyKeyword).as<TypeNode>(); };
+
+                auto takenDeclaration = nf.createVariableDeclaration(
+                    taken(), undefined, anyType(),
+                    nf.createTypeAssertion(anyType(), nf.createNumericLiteral(S("0"), TokenFlags::None)));
+                takenDeclaration->internalFlags |= InternalFlags::StackLocal;
+                NodeArray<VariableDeclaration> takenDeclarations;
+                takenDeclarations.push_back(takenDeclaration);
+
+                NodeArray<Expression> targets;
+                targets.push_back(taken());
+                targets.push_back(variable());
+                NodeArray<Expression> values;
+                values.push_back(variable());
+                values.push_back(taken());
+
+                NodeArray<Statement> statements;
+                statements.push_back(
+                    placed(nf.createVariableStatement(undefined, nf.createVariableDeclarationList(takenDeclarations, NodeFlags::Let))));
+                statements.push_back(placed(nf.createExpressionStatement(nf.createBinaryExpression(
+                    nf.createArrayLiteralExpression(targets, false), nf.createToken(SyntaxKind::EqualsToken),
+                    nf.createArrayLiteralExpression(values, false)))));
+                statements.push_back(placed(nf.createThrowStatement(taken())));
+                return mlirGen(placed(nf.createBlock(statements, false)).as<Statement>(), genContext);
+            }
+        }
 
         auto result = mlirGen(throwStatementAST->expression, genContext);
         EXIT_IF_FAILED_OR_NO_VALUE(result)
@@ -4666,6 +4817,10 @@ namespace mlirgen
 
                 // (in front of the enclosing unwind scope's TryOp, whose cleanup releases it too)
                 GenContext declarationGenContext(clauseGenContext);
+                // a local of the frame in a generator's next() too, as `.caught` is: the clause runs in one turn (a
+                // yield in it is an error). As a field of the generator, `e = x` of a generator's `e` read one field
+                // into another - a copy, which -mm=own can't make of an `any` holding an object - where a local is moved
+                declarationGenContext.allocateVarsInContextThis = false;
                 if (unwindScope)
                 {
                     declarationGenContext.currentOperation = unwindScope->unwindCleanupOp;
