@@ -30,8 +30,11 @@ elseif (CMAKE_SYSTEM_NAME STREQUAL "Linux")
 
   add_library(TypeScriptMimalloc STATIC "${MIMALLOC_DIR}/src/static.c")
   target_include_directories(TypeScriptMimalloc PUBLIC "${MIMALLOC_DIR}/include")
-  # malloc, free, calloc, realloc, posix_memalign, aligned_alloc, malloc_usable_size... defined by it
-  target_compile_definitions(TypeScriptMimalloc PRIVATE MI_SECURE=0 MI_MALLOC_OVERRIDE)
+  target_include_directories(TypeScriptMimalloc PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../include")
+  # malloc, free, calloc, realloc, posix_memalign, aligned_alloc, malloc_usable_size... defined by it;
+  # TSLANG_LARGE_BLOCKS: its malloc, calloc and realloc place large blocks apart in a page, as the
+  # Windows entry points do (TypeScript/MimallocLargeBlocks.h, GitHub #1153)
+  target_compile_definitions(TypeScriptMimalloc PRIVATE MI_SECURE=0 MI_MALLOC_OVERRIDE TSLANG_LARGE_BLOCKS)
   # an executable tslang links may be position independent (-pie)
   set_target_properties(TypeScriptMimalloc PROPERTIES POSITION_INDEPENDENT_CODE ON)
   # upstream's own code; its warnings are not ours to fix
