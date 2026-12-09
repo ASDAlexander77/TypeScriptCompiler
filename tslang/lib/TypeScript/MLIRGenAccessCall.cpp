@@ -156,6 +156,9 @@ namespace mlirgen
         auto name = cl.getName();
         auto argument = cl.getArgument();
         auto actualType = objectValue.getType();
+        // an access that failed with an error of its own (a class's member that isn't there) needs no
+        // "Can't resolve property" after it
+        auto errorsBefore = errorsSaid(genContext);
 
         LLVM_DEBUG(llvm::dbgs() << "\n\tResolving property '" << name << "' of type " << objectValue.getType(););
 
@@ -786,7 +789,7 @@ namespace mlirgen
                 return mlir::success();
             }
 
-            if (!cl.isAccessDenied() && !accessDeniedAt(location))
+            if (!cl.isAccessDenied() && !accessDeniedAt(location) && errorsSaid(genContext) == errorsBefore)
             {
                 emitError(location, "Can't resolve property '") << name << "' of type " << to_print(objectValue.getType());
             }
@@ -980,9 +983,10 @@ namespace mlirgen
             return mlir::Value();
         }
 
-        // static field access
+        // static field access (a member that failed with an error of its own needs no second one)
+        auto errorsBefore = errorsSaid(genContext);
         auto value = ClassMembersAccess(location, thisValue, classInfo, name, baseClass, argument, accessingFromLevel, genContext);
-        if (!value && !accessDeniedAt(location))
+        if (!value && !accessDeniedAt(location) && errorsSaid(genContext) == errorsBefore)
         {
             emitError(location, "Class member '") << name << "' can't be found";
         }

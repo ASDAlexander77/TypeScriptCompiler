@@ -2849,10 +2849,14 @@ class MLIRGenImpl
 
             typeAndInitResolved = true;
 
+            // an initializer that failed with an error of its own (`let a: string = 5`, an unknown name, a
+            // bad call) needs no "Can't resolve variable" after it
+            auto errorsBefore = errorsSaid(genContext);
+
             auto [type, init, typeProvided] = func(location, genContext);
             if (!type)
             {
-                if (!genContext.allowPartialResolve)
+                if (!genContext.allowPartialResolve && errorsSaid(genContext) == errorsBefore)
                 {
                     emitError(location) << "Can't resolve variable '" << variableName << "' type";
                 }
@@ -4622,6 +4626,22 @@ class MLIRGenImpl
     // they hid a mistake - "x" became 0. So does `n = flag` with `n: number` (it became 1) and
     // `flag = 5`. `any` or an enum on either side is left to the cast; a union given is checked a
     // member at a time (isUnionMemberMismatch).
+    // The errors said so far. What failed with an error of its own needs no second one from its caller,
+    // which would say the same in other words ("Can't resolve variable 'a' type" after `let a: string = 5`'s
+    // own, "Class member 'nope' can't be found" after "can't resolve property/field/base 'nope'"): the
+    // caller compares the count before and after the call, as processStatements does for "failed statement".
+    static size_t errorsSaid(const GenContext &genContext)
+    {
+        if (!genContext.postponedMessages)
+        {
+            return 0;
+        }
+
+        return llvm::count_if(*genContext.postponedMessages, [](const std::unique_ptr<mlir::Diagnostic> &diag) {
+            return diag->getSeverity() == mlir::DiagnosticSeverity::Error;
+        });
+    }
+
     mlir::LogicalResult checkStringNumberAssignment(mlir::Location location, mlir::Type valueType, mlir::Type destType,
                                                     const GenContext &genContext)
     {
@@ -6449,6 +6469,43 @@ class MLIRGenImpl
         return mlir::Type();
     }
 
+    // `return "s"` from a function that returns a number, as an assignment of one to the other (TS2322). Not in a
+    // helper the compiler makes (`.unbox<T>` returns an `any` narrowed to a string as the number asked for, which
+    // converts it): its code is at the lines of HELPER_SOURCE_FILE_NAME (parsePartialSource), as no program's is -
+    // somewhere in the location, which may name the place it is called from first (-mm=own, the default library's
+    // `<string>child`). (Not told by its name: `.x` names an arrow, `.f_main..afL3C15`, as well.)
+    mlir::LogicalResult checkReturnedType(mlir::Location location, mlir::Type valueType, mlir::Type returnType,
+                                          const GenContext &genContext)
+    {
+        auto inHelper = false;
+        auto findHelperSource = [&](mlir::Location where) {
+            where->walk([&](mlir::Location child) {
+                if (auto fileLineColLoc = mlir::dyn_cast<mlir::FileLineColLoc>(child);
+                    fileLineColLoc && fileLineColLoc.getFilename().getValue() == HELPER_SOURCE_FILE_NAME)
+                {
+                    inHelper = true;
+                    return mlir::WalkResult::interrupt();
+                }
+
+                return mlir::WalkResult::advance();
+            });
+        };
+
+        findHelperSource(location);
+        mlir_ts::FuncOp funcOp = genContext.funcOp;
+        if (!inHelper && funcOp)
+        {
+            findHelperSource(funcOp.getLoc());
+        }
+
+        if (inHelper)
+        {
+            return mlir::success();
+        }
+
+        return checkStringNumberAssignment(location, valueType, returnType, genContext);
+    }
+
     // Casts `expressionValue` in place to the function's declared return type, if it has one
     // and the value is not already of it. Nothing to do when the return type is being inferred:
     // there is no declared type to convert to, and mlirGenReturnValue's own cast below is then
@@ -6463,6 +6520,11 @@ class MLIRGenImpl
         if (!returnType || !expressionValue || returnType == expressionValue.getType())
         {
             return mlir::success();
+        }
+
+        if (mlir::failed(checkReturnedType(location, expressionValue.getType(), returnType, genContext)))
+        {
+            return mlir::failure();
         }
 
         CAST_A(castValue, location, returnType, expressionValue, genContext);
@@ -6490,6 +6552,11 @@ class MLIRGenImpl
             }
             else if (returnType != expressionValue.getType())
             {
+                if (mlir::failed(checkReturnedType(location, expressionValue.getType(), returnType, genContext)))
+                {
+                    return mlir::failure();
+                }
+
                 CAST_A(castValue, location, returnType, expressionValue, genContext);
                 expressionValue = castValue;
             }
