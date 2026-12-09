@@ -64,6 +64,24 @@ function* nested(code: number) {
     yield outer();
 }
 
+// an object literal's method reading the generator's variable
+function* objectMethod(code: number) {
+    let text = "abc" + code;
+    const o = { size() { return text.length; } };
+    yield o.size();
+    text = text + "!";
+    yield o.size();
+}
+
+// a generator made in the generator, reading its variable
+function* innerGenerator(code: number) {
+    let text = "abc" + code;
+    function* inner() { yield text.length; yield text.length + 1; }
+    for (const v of inner()) yield v;
+    text = text + "!";
+    for (const v of inner()) yield v;
+}
+
 function main() {
     let seen = "";
     for (const v of inGenerator(6)) seen += v;
@@ -89,6 +107,14 @@ function main() {
     seen = "";
     for (const v of nested(7)) seen += v;
     assert(seen == "35", "a generator's local read by an arrow in an arrow");
+
+    seen = "";
+    for (const v of objectMethod(7)) seen += v;
+    assert(seen == "45", "a generator's local read by an object literal's method");
+
+    seen = "";
+    for (const v of innerGenerator(7)) seen += v;
+    assert(seen == "4556", "a generator's local read by a generator made in it");
 
     print("done.");
 }

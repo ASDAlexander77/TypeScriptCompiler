@@ -19734,8 +19734,7 @@ class MLIRGenImpl
     mlir::LogicalResult mlirGenResolveCapturedVars(mlir::Location location,
                                                    llvm::StringMap<ts::VariableDeclarationDOM::TypePtr> captureVars,
                                                    SmallVector<mlir::Value> &capturedValues,
-                                                   const GenContext &genContext,
-                                                   SmallVector<int32_t> *borrowedFields = nullptr);
+                                                   const GenContext &genContext);
 
     ValueOrLogicalResult mlirGenCreateCapture(mlir::Location location, mlir::Type capturedType,
                                               SmallVector<mlir::Value> capturedValues, const GenContext &genContext);
