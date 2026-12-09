@@ -3901,6 +3901,49 @@ namespace mlirgen
         return true;
     }
 
+    // Does a function inside `node` name `name`? Compared as text: a "yes" too many costs a local.
+    static bool closureNames(Node node, const std::string &name)
+    {
+        auto found = false;
+        auto depth = 0;
+        std::function<void(Node)> visit;
+        ts::FuncT<> visitNode = [&](Node child) -> Node {
+            visit(child);
+            return undefined;
+        };
+        ts::ArrayFuncT<> visitArray = [&](NodeArray<Node> array) -> Node {
+            for (auto child : array)
+            {
+                visit(child);
+            }
+
+            return undefined;
+        };
+        visit = [&](Node child) {
+            if (!child || found)
+            {
+                return;
+            }
+
+            if (depth > 0 && child == SyntaxKind::Identifier && MLIRHelper::getName(child.as<Identifier>()) == name)
+            {
+                found = true;
+                return;
+            }
+
+            auto function = child == SyntaxKind::ArrowFunction || child == SyntaxKind::FunctionExpression ||
+                            child == SyntaxKind::FunctionDeclaration || child == SyntaxKind::MethodDeclaration ||
+                            child == SyntaxKind::GetAccessor || child == SyntaxKind::SetAccessor ||
+                            child == SyntaxKind::Constructor || child == SyntaxKind::ClassExpression ||
+                            child == SyntaxKind::ClassDeclaration;
+            depth += function ? 1 : 0;
+            ts::forEachChild(child, visitNode, visitArray);
+            depth -= function ? 1 : 0;
+        };
+        visit(node);
+        return found;
+    }
+
     // -mm=own, `throw e` of a generator's variable (mlirGen(ThrowStatement)): may the throw take what `e` holds, leaving
     // the variable a number? Yes when nothing can read it afterwards: the throw is in no `try` of the generator, which
     // it then ends, or the generator names `e` nowhere else but to assign it (`e = x`, its declaration) and no loop
@@ -4554,6 +4597,19 @@ namespace mlirgen
 
         auto ownsCaught = compileOptions.tracksOwnership() && catchClause && catchClause->block &&
                           (!unwindScope || (unwindScope->ownedVars != nullptr && unwindScope->unwindCleanupOp != nullptr));
+        // A catch variable a closure of the clause reads is a cell of the heap, not a slot of the frame: `catch (x) {
+        // const f = () => x.code; f(); }`. Without ownership tracking the handler fills the variable itself, which
+        // takes a slot, and the closure read something else ("Can't cast from any type"). Under rc and own the cell
+        // was released where the clause ends and again by the cleanup of a `try` around it - a slot is emptied by its
+        // release, a cell can't be (a crash on wasm). The variable is then declared by the clause's block, as a
+        // pattern's names are: `let x = <holder>;`, and the block gives it back
+        if (!catchPattern && catchClause && catchClause->block && catchClause->variableDeclaration &&
+            catchClause->variableDeclaration->name == SyntaxKind::Identifier &&
+            closureNames(catchClause->block, MLIRHelper::getName(catchClause->variableDeclaration->name)))
+        {
+            catchPattern = catchClause->variableDeclaration->name;
+        }
+
         mlir::Value caughtSlot;
         auto caughtOwned = std::make_unique<SmallVector<mlir::Value>>();
         auto caughtUsing = std::make_unique<SmallVector<ts::VariableDeclarationDOM::TypePtr>>();
