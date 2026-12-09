@@ -404,6 +404,7 @@ namespace own_inference
         lentResultsCounted.clear();
         deferredReleases.clear();
         usedDeferrals.clear();
+        foldedReadsLeft.clear();
         mergeShareRetains.clear();
         uninitializedLets.clear();
         adapterCaptures.clear();
@@ -541,10 +542,15 @@ namespace own_inference
             trialRun = false;
             dryRun = false;
             failureSignalled = false;
+            // (the real run decides its deferrals again, with what is held now)
+            deferredReleases.clear();
+            usedDeferrals.clear();
             if (!passed)
             {
                 holdRefusedBorrows(trialErase);
             }
+
+            foldedReadsLeft.clear();
 
             for (auto &[op, name] : dryRunAttrs)
             {
@@ -2798,6 +2804,15 @@ namespace own_inference
         };
 
         auto held = false;
+        // a `const` folded into its read that the repair could not count where it is used (countFoldedConstRead), where
+        // the trial has a report to show for it (one it only counted, by design, is no reason to hold: plain own
+        // accepts such a function)
+        for (auto *read : dryRunCapture.empty() ? llvm::ArrayRef<mlir::Operation *>() : llvm::ArrayRef<mlir::Operation *>(foldedReadsLeft))
+        {
+            held = holdReadUntilExit(read) || held;
+        }
+
+        foldedReadsLeft.clear();
         for (auto &[subject, recorded] : dryRunCapture)
         {
             auto unit = countedUnitOf(subject);
@@ -3087,9 +3102,11 @@ namespace own_inference
 
         if (!usable || lastUseIn.empty())
         {
-            if (!copied)
+            // --own-fallback=count: where the real run still refuses the function, the read is held (holdRefusedBorrows).
+            // Not here: the real run may accept it as it is (a deferred release), and then the flag changes nothing
+            if (!copied && countsFallback)
             {
-                holdReadUntilExit(read);
+                foldedReadsLeft.push_back(read);
             }
 
             return;
@@ -3202,9 +3219,11 @@ namespace own_inference
 
         if (leaves)
         {
-            if (!copied)
+            // --own-fallback=count: where the real run still refuses the function, the read is held (holdRefusedBorrows).
+            // Not here: the real run may accept it as it is (a deferred release), and then the flag changes nothing
+            if (!copied && countsFallback)
             {
-                holdReadUntilExit(read);
+                foldedReadsLeft.push_back(read);
             }
 
             return;

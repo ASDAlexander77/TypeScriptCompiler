@@ -220,6 +220,8 @@ class OwnershipInferencePass
     bool dryRun = false;
     // the second trial run of --own-fallback=count: a dry run that classifies the borrowing `let`s as the real run does
     bool trialRun = false;
+    // --own-fallback=count: the folded `const` reads countFoldedConstRead left as they are, held if the trial fails
+    llvm::SmallVector<mlir::Operation *, 4> foldedReadsLeft;
     unsigned failures = 0;
     // attributes the dry run set on ops that did not have them, taken off again after it
     llvm::SmallVector<std::pair<mlir::Operation *, mlir::StringAttr>> dryRunAttrs;

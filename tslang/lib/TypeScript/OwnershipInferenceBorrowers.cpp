@@ -1390,7 +1390,7 @@ namespace own_inference
             auto pending = values.pop_back_val();
             // a counted read (--own-fallback=count) holds a count of its own from its read on: what
             // uses it no longer borrows what it was read out of
-            if (!dryRun && pending.value != start && pending.value.getDefiningOp<mlir_ts::LoadOp>() &&
+            if ((!dryRun || trialRun) && pending.value != start && pending.value.getDefiningOp<mlir_ts::LoadOp>() &&
                 countedValues.contains(countedUnitOf(pending.value)))
             {
                 continue;

@@ -7737,6 +7737,23 @@ foreach(fallback_test own_fallback_take_from_fresh_union own_fallback_let_holder
                      "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/own/${fallback_test}.ts"
                      -P "${CMAKE_CURRENT_SOURCE_DIR}/own-fallback.cmake")
 endforeach()
+# ...and what own accepts by a repair of its own or in its real run only is decided the same with the flag: a
+# borrow counted across the call that may free it, to the last use of a result that is that argument (TSLANG 240:
+# with the flag it was released right after the call, and `r` read a freed object), a release deferred to the
+# function's exit, a `let` that borrows each value it is given, a value already counted.
+foreach(fallback_test tests/00tslang_issue_240_fuzz tests/00tslang_issue_240 tests/00tslang_issue_240_temps
+                      tests/00tslang_issue_235_own tests/00tslang_issue_235_own_deferred
+                      tests/00generator_yield_star_parameter tests/00const_field_read
+                      own/own_counted_const_alias_drops own/own_counted_shared_borrow_push_call
+                      own/own_counted_callback_field_drops own/own_counted_callback_captured_drops
+                      own/own_deferred_field_alias own/own_deferred_list_lookahead_cut own/own_deferred_union_moved
+                      own/own_deferred_borrowed_result_outlives own/own_deferred_lends_outlives)
+    get_filename_component(fallback_name "${fallback_test}" NAME)
+    add_test(NAME test-own-fallback-same-${fallback_name}
+             COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang> -DMODE=SAME
+                     "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/${fallback_test}.ts"
+                     -P "${CMAKE_CURRENT_SOURCE_DIR}/own-fallback.cmake")
+endforeach()
 # A counted object is never put on the stack: its kept retain is an escape (StackPromotionPass).
 add_test(NAME test-own-fallback-ir-own_fallback_not_promoted
          COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang> -DMODE=IR -DCOUNTED=1 -DHEAP_AT=11:13

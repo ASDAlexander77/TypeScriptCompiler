@@ -2057,7 +2057,8 @@ namespace own_inference
                     // a release of a field's old value by this function's own assignment (`a.next = null`): the real
                     // run defers it to the function's exit where it may be (deferrableRelease), after every use a
                     // borrow makes here; the dry run still fails on it, so a repair (a count, TSLANG 219) comes first
-                    if (!dryRun)
+                    // (the trial of the real run sees it as the real run will: what is deferred is not held)
+                    if (!dryRun || trialRun)
                     {
                         auto [known, inserted] = deferredReleases.try_emplace(drop, false);
                         if (inserted)
@@ -2088,7 +2089,11 @@ namespace own_inference
                     }
                     // ...and, with --own-fallback=count, a read that cannot be copied: given a count
                     // of its own for the call, as a handle is, when the repair counts it
+                    // (not an object or an array: plain own counts those itself, to the last use of a result that
+                    // borrows the argument - `const r = g(h, h.n)` of a `g` that returns its `p`, TSLANG 240 - and a
+                    // count for the call alone ended before `r` was read)
                     else if (dryRun && countsFallback && use.op == drop && !copiesInto(drop, result) &&
+                             !mlir::isa<mlir_ts::ClassType, mlir_ts::ArrayType>(result.getType()) &&
                              !isCopyableValueAt(drop, result.getType()) && !isHandle(result) &&
                              !mlir::isa<mlir_ts::InvokeOp>(drop) &&
                              llvm::count_if(drop->getOperands(), [&](mlir::Value operand) { return rootOf(operand) == result; }) == 1)
