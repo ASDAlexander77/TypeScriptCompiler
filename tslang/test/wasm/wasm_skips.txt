@@ -30,6 +30,7 @@ process.ts emscripten           # (default library) process.chdir and the rest c
 00async_result_types.ts emscripten # async under --no-default-lib: Emscripten's async runtime is in the default library
 00await_throw_caught.ts emscripten # async under --no-default-lib: Emscripten's async runtime is in the default library
 00await_throw_caught_values.ts emscripten # async under --no-default-lib: Emscripten's async runtime is in the default library
+00own_rethrow_caught_object.ts emscripten # awaits, under --no-default-lib: Emscripten's async runtime is in the default library
 00await_void.ts emscripten      # async under --no-default-lib: Emscripten's async runtime is in the default library
 00for_await_control.ts emscripten # async under --no-default-lib: Emscripten's async runtime is in the default library
 00for_await_sequential.ts emscripten # async under --no-default-lib: Emscripten's async runtime is in the default library
@@ -46,5 +47,4 @@ process.ts emscripten           # (default library) process.chdir and the rest c
 00global_interface_initializer.ts own # asserts "a field read" (native own: the same assert)
 00to_string_forms_any.ts own    # an object in an `any` made a string throws under -mm=own by design (it reads no any by key); the file starts "// not own", which marks only default-library tests
 00let_without_initializer_owns.ts own # copies an `any` holding an object, which -mm=own refuses at run time by design (native own: the same assert)
-00await_throw_caught.ts own     # throws objects through awaits, which -mm=own stops at run time by design, as `catch (x) { throw x; }` (native: not run under own; 00await_throw_caught_values.ts is)
 00generator_yield_in_finally_values.ts own # a string or an object returned through a finally that yields, and a yield* of a Generator<T>, are errors under -mm=own yet (TSLANG 153)

@@ -1703,6 +1703,12 @@ class OwnershipInferencePass
     // before it stores the new value (an assignment, and a `var` declaration met again).
     static llvm::SmallVector<mlir::Operation *> slotAssignments(mlir::Value slot);
 
+    // The store that empties a catch variable's slot right after its release (CAUGHT_VALUE_ATTR_NAME: so that a
+    // release made again on another way out of the clause frees nothing). Part of the release, not an assignment:
+    // counted as one, `throw x` and `e = x` of a caught value read the slot before the slot was "given another
+    // value", and were copies - which -mm=own can't make of an `any` holding an object
+    static bool isSlotClear(mlir::Operation *op, mlir::Value slot);
+
     // A use of what `read` returned - directly or through casts - that the move at `taker` can
     // reach, other than the move's own retain and taker. None if there is none. A path back
     // through `read` itself reaches a use of a value read again: the read, met after the move,

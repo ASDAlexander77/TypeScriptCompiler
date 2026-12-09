@@ -2080,7 +2080,8 @@ namespace own_inference
 
         for (auto *use : slot.getUsers())
         {
-            if (mlir::isa<mlir_ts::ReleaseSlotOp>(use))
+            // (a catch variable's slot emptied after a release is that release's: isSlotClear)
+            if (mlir::isa<mlir_ts::ReleaseSlotOp>(use) || isSlotClear(use, slot))
             {
                 continue;
             }
@@ -2135,6 +2136,26 @@ namespace own_inference
 
             if (someMoved)
             {
+                // ...a catch variable's release that every way from the move reaches past a store emptying the
+                // slot (isSlotClear: `throw x` empties it, then the clause's unwind cleanup releases it again):
+                // it frees nothing there, and stays for the ways that did not move the value
+                if (varOp && varOp->hasAttr(CAUGHT_VALUE_ATTR_NAME))
+                {
+                    llvm::SmallVector<mlir::Operation *> clears;
+                    for (auto *user : slot.getUsers())
+                    {
+                        if (isSlotClear(user, slot))
+                        {
+                            clears.push_back(user);
+                        }
+                    }
+
+                    if (!clears.empty() && !reachableAfter(acquire, use, clears))
+                    {
+                        continue;
+                    }
+                }
+
                 // ...the scope's release on the unwind leg, reached from before the move and after
                 // it: the slot is emptied at the move, and the release stays for the paths that
                 // did not move it

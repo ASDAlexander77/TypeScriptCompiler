@@ -1,6 +1,6 @@
 // An exception out of an awaited expression is caught by a `try` around the `await` (00await_throw_caught.ts), in
-// every memory model, -mm=own included: a number or a string thrown, an owned result kept. (Under -mm=own an object
-// thrown through an await stops as `catch (x) { throw x; }` does: the `any` that carries it can't be copied.)
+// every memory model: a number or a string thrown, an owned result kept (objects: 00await_throw_caught.ts,
+// 00own_rethrow_caught_object.ts)
 async function failsWithNumber(): Promise<number> { throw 5; }
 async function failsWithString() { throw "bad" + 1; }
 async function label(s: string) { return s + "!"; }

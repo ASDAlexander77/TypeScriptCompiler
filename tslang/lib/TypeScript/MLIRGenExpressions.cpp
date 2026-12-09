@@ -802,9 +802,22 @@ namespace mlirgen
                 // in a generator, where a local is kept across a yield - it was the task's argument, and on Windows
                 // a catch pad's variable must be a local of the function the pad is in ("Argument operand must be
                 // alloca or constant"). Nothing in a task yields
+                // The task is a function of its own: no scope around it is one of its scopes. A `try` around the
+                // await put the catch's slot (`.caught`) in front of itself, out of the task - the task's argument,
+                // which -mm=own can't move out of (`$e = $x` was a copy, "cannot copy an 'any' that holds an
+                // object") - and its cleanup released that slot of the task's
                 GenContext taskGenContext(carryGenContext);
                 taskGenContext.allocateVarsOutsideOfOperation = false;
                 taskGenContext.allocateVarsInContextThis = false;
+                taskGenContext.allocateScopeOwnedVarsOutsideOfOperation = false;
+                taskGenContext.currentOperation = nullptr;
+                taskGenContext.parentBlockContext = nullptr;
+                taskGenContext.isUnwindCleanupScope = false;
+                taskGenContext.unwindCleanupOp = nullptr;
+                auto taskUsingVars = std::make_unique<SmallVector<ts::VariableDeclarationDOM::TypePtr>>();
+                taskGenContext.usingVars = taskUsingVars.get();
+                auto taskOwnedVars = std::make_unique<SmallVector<mlir::Value>>();
+                taskGenContext.ownedVars = taskOwnedVars.get();
 
                 awaitTryStatement = tryStatement;
                 awaitTryBody = awaitedExpression;
@@ -812,6 +825,7 @@ namespace mlirgen
                 awaitTryStatement = TryStatement();
                 awaitTryBody = nullptr;
                 EXIT_IF_FAILED(generated)
+                EXIT_IF_FAILED(mlirGenScopeExit(location, DisposeDepth::CurrentScope, {}, &taskGenContext));
             }
             else
             {
