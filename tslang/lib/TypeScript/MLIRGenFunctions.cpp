@@ -4041,7 +4041,8 @@ namespace mlirgen
     mlir::LogicalResult MLIRGenImpl::mlirGenResolveCapturedVars(mlir::Location location,
                                                    llvm::StringMap<ts::VariableDeclarationDOM::TypePtr> captureVars,
                                                    SmallVector<mlir::Value> &capturedValues,
-                                                   const GenContext &genContext)
+                                                   const GenContext &genContext,
+                                                   SmallVector<int32_t> *borrowedFields)
     {
         MLIRCodeLogic mcl(builder, compileOptions);
         for (auto &item : captureVars)
@@ -4090,8 +4091,19 @@ namespace mlirgen
             else if (refValue)
             {
                 capturedValues.push_back(refValue);
+                // A generator's variable is a field of the generator object, and its address is what the box
+                // holds: no cell, nothing to count. The box's routines released it as a cell all the same when
+                // the closure went - a count taken off the word in front of the field, and the field freed when
+                // that reached nothing (a bad free on wasm32, unnoticed natively). The box borrows the field and
+                // is told so (BORROWED_CAPTURE_FIELDS_ATTR_NAME); the closure must not outlive its generator
+                // (a closure inside that closure has the address from the box it was made with, and borrows too)
+                if (borrowedFields && item.second && item.second->getGeneratorField() &&
+                    (refValue.getDefiningOp<mlir_ts::PropertyRefOp>() || isCapturedCellSlot(refValue)))
+                {
+                    borrowedFields->push_back(static_cast<int32_t>(capturedValues.size() - 1));
+                }
                 // set var as captures
-                if (auto varOp = refValue.getDefiningOp<mlir_ts::VariableOp>())
+                else if (auto varOp = refValue.getDefiningOp<mlir_ts::VariableOp>())
                 {
                     varOp.setCapturedAttr(builder.getBoolAttr(true));
                     // the box about to be built is a further owner of this variable's cell
@@ -4314,7 +4326,9 @@ namespace mlirgen
                                     << " ], \n\tfunc name: " << name << " \n\tfunc type: " << funcType << "\n");
 
             SmallVector<mlir::Value> capturedValues;
-            if (mlir::failed(mlirGenResolveCapturedVars(location, captureVars->getValue(), capturedValues, genContext)))
+            SmallVector<int32_t> borrowedFields;
+            if (mlir::failed(mlirGenResolveCapturedVars(location, captureVars->getValue(), capturedValues, genContext,
+                                                        &borrowedFields)))
             {
                 return mlir::Value();
             }
@@ -4332,6 +4346,11 @@ namespace mlirgen
             // dropped - `apply(v => v.x + base.x, v)` - is released at the end of the block that
             // made it (§9.30), which is what gives the box back.
             boundFuncVal->setAttr(OWNS_CAPTURE_ATTR_NAME, builder.getUnitAttr());
+            if (!borrowedFields.empty())
+            {
+                boundFuncVal->setAttr(BORROWED_CAPTURE_FIELDS_ATTR_NAME, builder.getDenseI32ArrayAttr(borrowedFields));
+            }
+
             if (compileOptions.memoryModel == MemoryModelOwn)
             {
                 if (auto captureUses = getCaptureUsesMap().find(name); captureUses != getCaptureUsesMap().end())

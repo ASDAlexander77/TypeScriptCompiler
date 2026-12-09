@@ -38,6 +38,7 @@ class VariableDeclarationDOM
     // a `const` declared before its initializer is given (a function in it reads the const): a variable that
     // is assigned once, by the declaration, and refuses any other assignment
     bool constAssignedOnce = false;
+    bool generatorField = false;
 
   public:
     using TypePtr = std::shared_ptr<VariableDeclarationDOM>;
@@ -98,6 +99,17 @@ class VariableDeclarationDOM
     void setCaptureByValue(bool value = true)
     {
         captureByValue = value;
+    }
+
+    // A generator's variable: a field of the generator object, kept between its turns. A closure that
+    // captures it by reference holds the field's address, not a cell's.
+    bool getGeneratorField() const
+    {
+        return generatorField;
+    }
+    void setGeneratorField(bool value = true)
+    {
+        generatorField = value;
     }
 
     bool getConstAssignedOnce() const

@@ -12,7 +12,6 @@ internals.ts                    # inline_asm with x86 instructions
 fetch.ts                        # (default library) fetch(): the host has no network, so the request throws
 json.ts none                    # (default library) builds a 100000-character string a character at a time: -mm=none frees none of the ~5 GB, more than a wasm memory holds
 00weak_field.ts rc              # @weak fields are an error under rc by design (own spec 93), as WeakRef is
-00catch_variable_closure_generator.ts rc # a closure over a block's local in a generator frees it wrongly under rc when the generator goes (no try needed): not run natively under rc either
 
 # Emscripten (--triple=emscripten): a standalone program, one thread, stdio only
 thread_spawn.ts emscripten      # (default library) threads: Emscripten's library is built without pthreads

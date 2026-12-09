@@ -2898,6 +2898,7 @@ class MLIRGenImpl
         VariableDeclarationDOM::TypePtr createVariableDeclaration(mlir::Location location, const GenContext &genContext)
         {
             auto varDecl = std::make_shared<VariableDeclarationDOM>(fullName, type, location);
+            varDecl->setGeneratorField(allocateInContextThis);
             // readWriteAccess really means "this binding has real RefType storage that
             // must be loaded through / can be captured by reference" -- it is not a
             // const-reassignment check (this codebase doesn't enforce one at this
@@ -19729,7 +19730,8 @@ class MLIRGenImpl
     mlir::LogicalResult mlirGenResolveCapturedVars(mlir::Location location,
                                                    llvm::StringMap<ts::VariableDeclarationDOM::TypePtr> captureVars,
                                                    SmallVector<mlir::Value> &capturedValues,
-                                                   const GenContext &genContext);
+                                                   const GenContext &genContext,
+                                                   SmallVector<int32_t> *borrowedFields = nullptr);
 
     ValueOrLogicalResult mlirGenCreateCapture(mlir::Location location, mlir::Type capturedType,
                                               SmallVector<mlir::Value> capturedValues, const GenContext &genContext);

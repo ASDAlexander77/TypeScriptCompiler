@@ -1,6 +1,7 @@
 // A catch variable read by a closure of its clause, in a generator (00catch_variable_closure.ts for a function).
-// The default memory model only: -mm=own refuses a generator's variable that a closure captures, and under -mm=rc a
-// closure over a block's local in a generator frees it wrongly when the generator goes (with no `try` at all).
+// Not under -mm=own, which refuses a generator's variable that a closure captures. Under -mm=rc the closure's box
+// holds the address of the generator's field, and released it as a cell of the heap when the closure went (a bad
+// free on wasm32): with no `try` at all, as blockLocal and functionLocal show.
 class Failure {
     constructor(public code: number, public text: string) {}
 }
@@ -33,6 +34,36 @@ function* afterYield(code: number) {
     yield n;
 }
 
+function* blockLocal(code: number) {
+    let n = 0;
+    {
+        let text = "a" + code;
+        const read = () => text.length;
+        n = read();
+    }
+
+    yield n;
+}
+
+function* functionLocal(code: number) {
+    let count: number = 1;
+    let text = "abc" + code;
+    const read = () => text.length + count;
+    yield read();
+    text = text + "!";
+    count = 10;
+    yield read();
+}
+
+// a closure in a closure, both reading the generator's variable
+function* nested(code: number) {
+    let text = "n" + code;
+    const outer = () => { const inner = () => text.length; return inner() + 1; };
+    yield outer();
+    text = text + "..";
+    yield outer();
+}
+
 function main() {
     let seen = "";
     for (const v of inGenerator(6)) seen += v;
@@ -46,6 +77,18 @@ function main() {
     for (const v of inGeneratorNestedTry(3)) seen += v;
     for (const v of afterYield(7)) seen += v;
     assert(seen == "3419", "read by an arrow in a generator, thrown after a yield");
+
+    seen = "";
+    for (const v of blockLocal(6)) seen += v;
+    assert(seen == "2", "a block's local read by an arrow in a generator");
+
+    seen = "";
+    for (const v of functionLocal(6)) seen += v;
+    assert(seen == "515", "a generator's local read by an arrow, and written between its calls");
+
+    seen = "";
+    for (const v of nested(7)) seen += v;
+    assert(seen == "35", "a generator's local read by an arrow in an arrow");
 
     print("done.");
 }
