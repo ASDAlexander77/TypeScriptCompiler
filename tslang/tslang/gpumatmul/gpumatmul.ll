@@ -1,6 +1,6 @@
 ; gpuMatMul's kernels: made by generate.py from MLIR's linalg.matmul (schedule.mlir.in). Do not edit;
 ; rerun generate.py.
-define void @tslang_gpumm_f32_nn(ptr %C, ptr readonly captures(address) %A, ptr readonly captures(address) %B, i32 %m, i32 %n, i32 %k) {
+define void @tslang_gpumm_f32_nn(ptr %C, ptr readonly captures(address) %A, ptr readonly captures(address) %B, i32 %m, i32 %n, i32 %k) #0 {
 entry:
   %gx = call i32 @__tslang_gpu_block_index()
   %gy = call i32 @"__tslang_gpu_block_index|1"()
@@ -75,13 +75,13 @@ declare i32 @"__tslang_gpu_block_index|1"()
 declare i32 @"__tslang_gpu_block_index|2"()
 
 ; Function Attrs: nocallback nocreateundeforpoison nofree nosync nounwind speculatable willreturn memory(none)
-declare i64 @llvm.smin.i64(i64, i64) #0
+declare i64 @llvm.smin.i64(i64, i64) #1
 
 ; Function Attrs: nocallback nofree nosync nounwind willreturn memory(inaccessiblemem: write)
-declare void @llvm.assume(i1 noundef) #1
+declare void @llvm.assume(i1 noundef) #2
 
 ; Function Attrs: alwaysinline nounwind
-define internal void @.gpumm.f32_nn.full(ptr readonly captures(none) %0, ptr readonly captures(none) %1, i64 %2, i64 %3, i64 %4, i64 %5, i64 %6, ptr %7, ptr %8, i64 %9, i64 %10, i64 %11, i64 %12, i64 %13, ptr readonly captures(none) %14, ptr readonly captures(none) %15, i64 %16, i64 %17, i64 %18, i64 %19, i64 %20) #2 {
+define internal void @.gpumm.f32_nn.full(ptr readonly captures(none) %0, ptr readonly captures(none) %1, i64 %2, i64 %3, i64 %4, i64 %5, i64 %6, ptr %7, ptr %8, i64 %9, i64 %10, i64 %11, i64 %12, i64 %13, ptr readonly captures(none) %14, ptr readonly captures(none) %15, i64 %16, i64 %17, i64 %18, i64 %19, i64 %20) #3 {
   %22 = call range(i32 0, 8) i32 @__tslang_gpu_thread_index()
   %23 = sext i32 %22 to i64
   %24 = call range(i32 0, 8) i32 @"__tslang_gpu_thread_index|1"()
@@ -1918,18 +1918,18 @@ out:                                              ; preds = %put7_7, %at7_7, %at
 }
 
 ; Function Attrs: nofree nosync nounwind speculatable willreturn memory(none)
-declare noundef range(i32 0, 1024) i32 @__tslang_gpu_thread_index() #3
+declare noundef range(i32 0, 1024) i32 @__tslang_gpu_thread_index() #4
 
 ; Function Attrs: nofree nosync nounwind speculatable willreturn memory(none)
-declare noundef range(i32 0, 1024) i32 @"__tslang_gpu_thread_index|1"() #3
+declare noundef range(i32 0, 1024) i32 @"__tslang_gpu_thread_index|1"() #4
 
 ; Function Attrs: nocallback nocreateundeforpoison nofree nosync nounwind speculatable willreturn memory(none)
-declare float @llvm.fmuladd.f32(float, float, float) #0
+declare float @llvm.fmuladd.f32(float, float, float) #1
 
 ; Function Attrs: nocallback nocreateundeforpoison nofree nosync nounwind speculatable willreturn memory(none)
-declare <8 x float> @llvm.fmuladd.v8f32(<8 x float>, <8 x float>, <8 x float>) #0
+declare <8 x float> @llvm.fmuladd.v8f32(<8 x float>, <8 x float>, <8 x float>) #1
 
-define void @tslang_gpumm_f32_nn_acc(ptr %C, ptr readonly captures(address) %A, ptr readonly captures(address) %B, i32 %m, i32 %n, i32 %k) {
+define void @tslang_gpumm_f32_nn_acc(ptr %C, ptr readonly captures(address) %A, ptr readonly captures(address) %B, i32 %m, i32 %n, i32 %k) #0 {
 entry:
   %gx = call i32 @__tslang_gpu_block_index()
   %gy = call i32 @"__tslang_gpu_block_index|1"()
@@ -1998,7 +1998,7 @@ done:                                             ; preds = %edge, %full4, %full
 }
 
 ; Function Attrs: alwaysinline nounwind
-define internal void @.gpumm.f32_nn_acc.full(ptr readonly captures(none) %0, ptr readonly captures(none) %1, i64 %2, i64 %3, i64 %4, i64 %5, i64 %6, ptr %7, ptr %8, i64 %9, i64 %10, i64 %11, i64 %12, i64 %13, ptr readonly captures(none) %14, ptr readonly captures(none) %15, i64 %16, i64 %17, i64 %18, i64 %19, i64 %20) #2 {
+define internal void @.gpumm.f32_nn_acc.full(ptr readonly captures(none) %0, ptr readonly captures(none) %1, i64 %2, i64 %3, i64 %4, i64 %5, i64 %6, ptr %7, ptr %8, i64 %9, i64 %10, i64 %11, i64 %12, i64 %13, ptr readonly captures(none) %14, ptr readonly captures(none) %15, i64 %16, i64 %17, i64 %18, i64 %19, i64 %20) #3 {
   %22 = call range(i32 0, 8) i32 @__tslang_gpu_thread_index()
   %23 = sext i32 %22 to i64
   %24 = call range(i32 0, 8) i32 @"__tslang_gpu_thread_index|1"()
@@ -4050,7 +4050,7 @@ out:                                              ; preds = %put7_7, %at7_7, %at
   ret void
 }
 
-define void @tslang_gpumm_f32_nt(ptr %C, ptr readonly captures(address) %A, ptr readonly captures(address) %B, i32 %m, i32 %n, i32 %k) {
+define void @tslang_gpumm_f32_nt(ptr %C, ptr readonly captures(address) %A, ptr readonly captures(address) %B, i32 %m, i32 %n, i32 %k) #5 {
 entry:
   %gx = call i32 @__tslang_gpu_block_index()
   %gy = call i32 @"__tslang_gpu_block_index|1"()
@@ -4119,7 +4119,7 @@ done:                                             ; preds = %edge, %full4, %full
 }
 
 ; Function Attrs: alwaysinline nounwind
-define internal void @.gpumm.f32_nt.full(ptr readonly captures(none) %0, ptr readonly captures(none) %1, i64 %2, i64 %3, i64 %4, i64 %5, i64 %6, ptr %7, ptr %8, i64 %9, i64 %10, i64 %11, i64 %12, i64 %13, ptr readonly captures(none) %14, ptr readonly captures(none) %15, i64 %16, i64 %17, i64 %18, i64 %19, i64 %20) #2 {
+define internal void @.gpumm.f32_nt.full(ptr readonly captures(none) %0, ptr readonly captures(none) %1, i64 %2, i64 %3, i64 %4, i64 %5, i64 %6, ptr %7, ptr %8, i64 %9, i64 %10, i64 %11, i64 %12, i64 %13, ptr readonly captures(none) %14, ptr readonly captures(none) %15, i64 %16, i64 %17, i64 %18, i64 %19, i64 %20) #3 {
   %22 = call range(i32 0, 8) i32 @__tslang_gpu_thread_index()
   %23 = sext i32 %22 to i64
   %24 = call range(i32 0, 8) i32 @"__tslang_gpu_thread_index|1"()
@@ -6230,7 +6230,7 @@ out:                                              ; preds = %put7_7, %at7_7, %at
   ret void
 }
 
-define void @tslang_gpumm_f32_nt_acc(ptr %C, ptr readonly captures(address) %A, ptr readonly captures(address) %B, i32 %m, i32 %n, i32 %k) {
+define void @tslang_gpumm_f32_nt_acc(ptr %C, ptr readonly captures(address) %A, ptr readonly captures(address) %B, i32 %m, i32 %n, i32 %k) #5 {
 entry:
   %gx = call i32 @__tslang_gpu_block_index()
   %gy = call i32 @"__tslang_gpu_block_index|1"()
@@ -6299,7 +6299,7 @@ done:                                             ; preds = %edge, %full4, %full
 }
 
 ; Function Attrs: alwaysinline nounwind
-define internal void @.gpumm.f32_nt_acc.full(ptr readonly captures(none) %0, ptr readonly captures(none) %1, i64 %2, i64 %3, i64 %4, i64 %5, i64 %6, ptr %7, ptr %8, i64 %9, i64 %10, i64 %11, i64 %12, i64 %13, ptr readonly captures(none) %14, ptr readonly captures(none) %15, i64 %16, i64 %17, i64 %18, i64 %19, i64 %20) #2 {
+define internal void @.gpumm.f32_nt_acc.full(ptr readonly captures(none) %0, ptr readonly captures(none) %1, i64 %2, i64 %3, i64 %4, i64 %5, i64 %6, ptr %7, ptr %8, i64 %9, i64 %10, i64 %11, i64 %12, i64 %13, ptr readonly captures(none) %14, ptr readonly captures(none) %15, i64 %16, i64 %17, i64 %18, i64 %19, i64 %20) #3 {
   %22 = call range(i32 0, 8) i32 @__tslang_gpu_thread_index()
   %23 = sext i32 %22 to i64
   %24 = call range(i32 0, 8) i32 @"__tslang_gpu_thread_index|1"()
@@ -8626,7 +8626,7 @@ out:                                              ; preds = %put7_7, %at7_7, %at
   ret void
 }
 
-define void @tslang_gpumm_f32_tn(ptr %C, ptr readonly captures(address) %A, ptr readonly captures(address) %B, i32 %m, i32 %n, i32 %k) {
+define void @tslang_gpumm_f32_tn(ptr %C, ptr readonly captures(address) %A, ptr readonly captures(address) %B, i32 %m, i32 %n, i32 %k) #5 {
 entry:
   %gx = call i32 @__tslang_gpu_block_index()
   %gy = call i32 @"__tslang_gpu_block_index|1"()
@@ -8695,7 +8695,7 @@ done:                                             ; preds = %edge, %full4, %full
 }
 
 ; Function Attrs: alwaysinline nounwind
-define internal void @.gpumm.f32_tn.full(ptr readonly captures(none) %0, ptr readonly captures(none) %1, i64 %2, i64 %3, i64 %4, i64 %5, i64 %6, ptr %7, ptr %8, i64 %9, i64 %10, i64 %11, i64 %12, i64 %13, ptr readonly captures(none) %14, ptr readonly captures(none) %15, i64 %16, i64 %17, i64 %18, i64 %19, i64 %20) #2 {
+define internal void @.gpumm.f32_tn.full(ptr readonly captures(none) %0, ptr readonly captures(none) %1, i64 %2, i64 %3, i64 %4, i64 %5, i64 %6, ptr %7, ptr %8, i64 %9, i64 %10, i64 %11, i64 %12, i64 %13, ptr readonly captures(none) %14, ptr readonly captures(none) %15, i64 %16, i64 %17, i64 %18, i64 %19, i64 %20) #3 {
   %22 = call range(i32 0, 8) i32 @__tslang_gpu_thread_index()
   %23 = sext i32 %22 to i64
   %24 = call range(i32 0, 8) i32 @"__tslang_gpu_thread_index|1"()
@@ -10513,7 +10513,7 @@ out:                                              ; preds = %put7_7, %at7_7, %at
   ret void
 }
 
-define void @tslang_gpumm_f32_tn_acc(ptr %C, ptr readonly captures(address) %A, ptr readonly captures(address) %B, i32 %m, i32 %n, i32 %k) {
+define void @tslang_gpumm_f32_tn_acc(ptr %C, ptr readonly captures(address) %A, ptr readonly captures(address) %B, i32 %m, i32 %n, i32 %k) #5 {
 entry:
   %gx = call i32 @__tslang_gpu_block_index()
   %gy = call i32 @"__tslang_gpu_block_index|1"()
@@ -10582,7 +10582,7 @@ done:                                             ; preds = %edge, %full4, %full
 }
 
 ; Function Attrs: alwaysinline nounwind
-define internal void @.gpumm.f32_tn_acc.full(ptr readonly captures(none) %0, ptr readonly captures(none) %1, i64 %2, i64 %3, i64 %4, i64 %5, i64 %6, ptr %7, ptr %8, i64 %9, i64 %10, i64 %11, i64 %12, i64 %13, ptr readonly captures(none) %14, ptr readonly captures(none) %15, i64 %16, i64 %17, i64 %18, i64 %19, i64 %20) #2 {
+define internal void @.gpumm.f32_tn_acc.full(ptr readonly captures(none) %0, ptr readonly captures(none) %1, i64 %2, i64 %3, i64 %4, i64 %5, i64 %6, ptr %7, ptr %8, i64 %9, i64 %10, i64 %11, i64 %12, i64 %13, ptr readonly captures(none) %14, ptr readonly captures(none) %15, i64 %16, i64 %17, i64 %18, i64 %19, i64 %20) #3 {
   %22 = call range(i32 0, 8) i32 @__tslang_gpu_thread_index()
   %23 = sext i32 %22 to i64
   %24 = call range(i32 0, 8) i32 @"__tslang_gpu_thread_index|1"()
@@ -12685,7 +12685,7 @@ done:                                             ; preds = %edge, %full4, %full
 }
 
 ; Function Attrs: alwaysinline nounwind
-define internal void @.gpumm.f64_nn.full(ptr readonly captures(none) %0, ptr readonly captures(none) %1, i64 %2, i64 %3, i64 %4, i64 %5, i64 %6, ptr %7, ptr %8, i64 %9, i64 %10, i64 %11, i64 %12, i64 %13, ptr readonly captures(none) %14, ptr readonly captures(none) %15, i64 %16, i64 %17, i64 %18, i64 %19, i64 %20) #2 {
+define internal void @.gpumm.f64_nn.full(ptr readonly captures(none) %0, ptr readonly captures(none) %1, i64 %2, i64 %3, i64 %4, i64 %5, i64 %6, ptr %7, ptr %8, i64 %9, i64 %10, i64 %11, i64 %12, i64 %13, ptr readonly captures(none) %14, ptr readonly captures(none) %15, i64 %16, i64 %17, i64 %18, i64 %19, i64 %20) #3 {
   %22 = call range(i32 0, 8) i32 @__tslang_gpu_thread_index()
   %23 = sext i32 %22 to i64
   %24 = call range(i32 0, 8) i32 @"__tslang_gpu_thread_index|1"()
@@ -14522,10 +14522,10 @@ out:                                              ; preds = %put7_7, %at7_7, %at
 }
 
 ; Function Attrs: nocallback nocreateundeforpoison nofree nosync nounwind speculatable willreturn memory(none)
-declare double @llvm.fmuladd.f64(double, double, double) #0
+declare double @llvm.fmuladd.f64(double, double, double) #1
 
 ; Function Attrs: nocallback nocreateundeforpoison nofree nosync nounwind speculatable willreturn memory(none)
-declare <8 x double> @llvm.fmuladd.v8f64(<8 x double>, <8 x double>, <8 x double>) #0
+declare <8 x double> @llvm.fmuladd.v8f64(<8 x double>, <8 x double>, <8 x double>) #1
 
 define void @tslang_gpumm_f64_nn_acc(ptr %C, ptr readonly captures(address) %A, ptr readonly captures(address) %B, i32 %m, i32 %n, i32 %k) {
 entry:
@@ -14596,7 +14596,7 @@ done:                                             ; preds = %edge, %full4, %full
 }
 
 ; Function Attrs: alwaysinline nounwind
-define internal void @.gpumm.f64_nn_acc.full(ptr readonly captures(none) %0, ptr readonly captures(none) %1, i64 %2, i64 %3, i64 %4, i64 %5, i64 %6, ptr %7, ptr %8, i64 %9, i64 %10, i64 %11, i64 %12, i64 %13, ptr readonly captures(none) %14, ptr readonly captures(none) %15, i64 %16, i64 %17, i64 %18, i64 %19, i64 %20) #2 {
+define internal void @.gpumm.f64_nn_acc.full(ptr readonly captures(none) %0, ptr readonly captures(none) %1, i64 %2, i64 %3, i64 %4, i64 %5, i64 %6, ptr %7, ptr %8, i64 %9, i64 %10, i64 %11, i64 %12, i64 %13, ptr readonly captures(none) %14, ptr readonly captures(none) %15, i64 %16, i64 %17, i64 %18, i64 %19, i64 %20) #3 {
   %22 = call range(i32 0, 8) i32 @__tslang_gpu_thread_index()
   %23 = sext i32 %22 to i64
   %24 = call range(i32 0, 8) i32 @"__tslang_gpu_thread_index|1"()
@@ -16717,7 +16717,7 @@ done:                                             ; preds = %edge, %full4, %full
 }
 
 ; Function Attrs: alwaysinline nounwind
-define internal void @.gpumm.f64_nt.full(ptr readonly captures(none) %0, ptr readonly captures(none) %1, i64 %2, i64 %3, i64 %4, i64 %5, i64 %6, ptr %7, ptr %8, i64 %9, i64 %10, i64 %11, i64 %12, i64 %13, ptr readonly captures(none) %14, ptr readonly captures(none) %15, i64 %16, i64 %17, i64 %18, i64 %19, i64 %20) #2 {
+define internal void @.gpumm.f64_nt.full(ptr readonly captures(none) %0, ptr readonly captures(none) %1, i64 %2, i64 %3, i64 %4, i64 %5, i64 %6, ptr %7, ptr %8, i64 %9, i64 %10, i64 %11, i64 %12, i64 %13, ptr readonly captures(none) %14, ptr readonly captures(none) %15, i64 %16, i64 %17, i64 %18, i64 %19, i64 %20) #3 {
   %22 = call range(i32 0, 8) i32 @__tslang_gpu_thread_index()
   %23 = sext i32 %22 to i64
   %24 = call range(i32 0, 8) i32 @"__tslang_gpu_thread_index|1"()
@@ -18897,7 +18897,7 @@ done:                                             ; preds = %edge, %full4, %full
 }
 
 ; Function Attrs: alwaysinline nounwind
-define internal void @.gpumm.f64_nt_acc.full(ptr readonly captures(none) %0, ptr readonly captures(none) %1, i64 %2, i64 %3, i64 %4, i64 %5, i64 %6, ptr %7, ptr %8, i64 %9, i64 %10, i64 %11, i64 %12, i64 %13, ptr readonly captures(none) %14, ptr readonly captures(none) %15, i64 %16, i64 %17, i64 %18, i64 %19, i64 %20) #2 {
+define internal void @.gpumm.f64_nt_acc.full(ptr readonly captures(none) %0, ptr readonly captures(none) %1, i64 %2, i64 %3, i64 %4, i64 %5, i64 %6, ptr %7, ptr %8, i64 %9, i64 %10, i64 %11, i64 %12, i64 %13, ptr readonly captures(none) %14, ptr readonly captures(none) %15, i64 %16, i64 %17, i64 %18, i64 %19, i64 %20) #3 {
   %22 = call range(i32 0, 8) i32 @__tslang_gpu_thread_index()
   %23 = sext i32 %22 to i64
   %24 = call range(i32 0, 8) i32 @"__tslang_gpu_thread_index|1"()
@@ -21293,7 +21293,7 @@ done:                                             ; preds = %edge, %full4, %full
 }
 
 ; Function Attrs: alwaysinline nounwind
-define internal void @.gpumm.f64_tn.full(ptr readonly captures(none) %0, ptr readonly captures(none) %1, i64 %2, i64 %3, i64 %4, i64 %5, i64 %6, ptr %7, ptr %8, i64 %9, i64 %10, i64 %11, i64 %12, i64 %13, ptr readonly captures(none) %14, ptr readonly captures(none) %15, i64 %16, i64 %17, i64 %18, i64 %19, i64 %20) #2 {
+define internal void @.gpumm.f64_tn.full(ptr readonly captures(none) %0, ptr readonly captures(none) %1, i64 %2, i64 %3, i64 %4, i64 %5, i64 %6, ptr %7, ptr %8, i64 %9, i64 %10, i64 %11, i64 %12, i64 %13, ptr readonly captures(none) %14, ptr readonly captures(none) %15, i64 %16, i64 %17, i64 %18, i64 %19, i64 %20) #3 {
   %22 = call range(i32 0, 8) i32 @__tslang_gpu_thread_index()
   %23 = sext i32 %22 to i64
   %24 = call range(i32 0, 8) i32 @"__tslang_gpu_thread_index|1"()
@@ -23180,7 +23180,7 @@ done:                                             ; preds = %edge, %full4, %full
 }
 
 ; Function Attrs: alwaysinline nounwind
-define internal void @.gpumm.f64_tn_acc.full(ptr readonly captures(none) %0, ptr readonly captures(none) %1, i64 %2, i64 %3, i64 %4, i64 %5, i64 %6, ptr %7, ptr %8, i64 %9, i64 %10, i64 %11, i64 %12, i64 %13, ptr readonly captures(none) %14, ptr readonly captures(none) %15, i64 %16, i64 %17, i64 %18, i64 %19, i64 %20) #2 {
+define internal void @.gpumm.f64_tn_acc.full(ptr readonly captures(none) %0, ptr readonly captures(none) %1, i64 %2, i64 %3, i64 %4, i64 %5, i64 %6, ptr %7, ptr %8, i64 %9, i64 %10, i64 %11, i64 %12, i64 %13, ptr readonly captures(none) %14, ptr readonly captures(none) %15, i64 %16, i64 %17, i64 %18, i64 %19, i64 %20) #3 {
   %22 = call range(i32 0, 8) i32 @__tslang_gpu_thread_index()
   %23 = sext i32 %22 to i64
   %24 = call range(i32 0, 8) i32 @"__tslang_gpu_thread_index|1"()
@@ -25214,10 +25214,12 @@ out:                                              ; preds = %put7_7, %at7_7, %at
   ret void
 }
 
-attributes #0 = { nocallback nocreateundeforpoison nofree nosync nounwind speculatable willreturn memory(none) }
-attributes #1 = { nocallback nofree nosync nounwind willreturn memory(inaccessiblemem: write) }
-attributes #2 = { alwaysinline nounwind }
-attributes #3 = { nofree nosync nounwind speculatable willreturn memory(none) }
+attributes #0 = { "tslang-amd-waves-per-eu"="1,4" }
+attributes #1 = { nocallback nocreateundeforpoison nofree nosync nounwind speculatable willreturn memory(none) }
+attributes #2 = { nocallback nofree nosync nounwind willreturn memory(inaccessiblemem: write) }
+attributes #3 = { alwaysinline nounwind }
+attributes #4 = { nofree nosync nounwind speculatable willreturn memory(none) }
+attributes #5 = { "tslang-amd-waves-per-eu"="1,6" }
 
 !llvm.module.flags = !{!0}
 

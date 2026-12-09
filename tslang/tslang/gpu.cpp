@@ -1600,6 +1600,38 @@ llvm::Error linkMatMulLibrary(llvm::Module &device)
     return llvm::Error::success();
 }
 
+// The waves per AMD SIMD a kernel's code asks for: gpuMatMul's kernels (gpumatmul.ll) say it in
+// "tslang-amd-waves-per-eu" (the fewest wanted, then the most). LLVM otherwise packs the registers for as many waves
+// as fit, and with fewer registers to choose from pairs fewer multiply-adds into RDNA's two-at-once instructions
+// (v_dual_fmac): a·b ran at 60% speed on an RX 7900 XTX. Empty when no function the kernel reaches says it.
+std::string amdWavesPerEu(llvm::Function *kernel)
+{
+    llvm::SmallVector<llvm::Function *> work{kernel};
+    llvm::SmallPtrSet<llvm::Function *, 16> seen{kernel};
+    while (!work.empty())
+    {
+        auto function = work.pop_back_val();
+        if (auto waves = function->getFnAttribute("tslang-amd-waves-per-eu"); waves.isStringAttribute())
+        {
+            return waves.getValueAsString().str();
+        }
+
+        for (auto &instruction : llvm::instructions(*function))
+        {
+            if (auto call = llvm::dyn_cast<llvm::CallBase>(&instruction))
+            {
+                auto callee = call->getCalledFunction();
+                if (callee && !callee->isDeclaration() && seen.insert(callee).second)
+                {
+                    work.push_back(callee);
+                }
+            }
+        }
+    }
+
+    return {};
+}
+
 // Whether an integer only reaches comparisons, through bitwise and arithmetic operations (never back to a pointer)
 bool onlyCompared(llvm::Value *integer)
 {
@@ -5951,13 +5983,18 @@ llvm::Expected<std::string> compileForTarget(const llvm::Module &prepared,
     }
 
     // a kernel's entry is the GPU's kind of function
-    auto makeEntry = [&](llvm::Function *entry, unsigned threads) {
+    // (code: the kernel's own function, which the entry, made empty, is to call)
+    auto makeEntry = [&](llvm::Function *entry, unsigned threads, llvm::Function *code) {
         switch (target.kind)
         {
         case GpuTarget::Amd:
             entry->setCallingConv(llvm::CallingConv::AMDGPU_KERNEL);
             // the runtime launches blocks of the kernel's threads (256 unless it says)
             entry->addFnAttr("amdgpu-flat-work-group-size", "1," + std::to_string(threads));
+            if (auto waves = amdWavesPerEu(code); !waves.empty())
+            {
+                entry->addFnAttr("amdgpu-waves-per-eu", waves);
+            }
             break;
         case GpuTarget::Intel:
             entry->setCallingConv(llvm::CallingConv::SPIR_KERNEL);
@@ -6044,7 +6081,7 @@ llvm::Expected<std::string> compileForTarget(const llvm::Module &prepared,
             hiddenEntries.push_back({entry, variables, random});
         }
         auto shape = kernelBlock(kernel);
-        makeEntry(entry, shape.threads());
+        makeEntry(entry, shape.threads(), kernel);
 
         auto entryBlock = llvm::BasicBlock::Create(context, "entry", entry);
         auto runBlock = llvm::BasicBlock::Create(context, "run", entry);
@@ -6165,7 +6202,7 @@ llvm::Expected<std::string> compileForTarget(const llvm::Module &prepared,
         {
             hiddenEntries.push_back({entry, variables, random});
         }
-        makeEntry(entry, gpuBlockThreads);
+        makeEntry(entry, gpuBlockThreads, kernel);
 
         // the block's sums, in shared memory
         auto tileType = llvm::ArrayType::get(valueType, gpuBlockThreads);
