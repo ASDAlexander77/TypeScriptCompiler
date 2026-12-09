@@ -849,22 +849,21 @@ x k, `number`s 1e-12 x k.
 
 | GPU | `float` 1024³: a·b / a·bᵀ / aᵀ·b | `float` 4096³: a·b / a·bᵀ / aᵀ·b | `number` 1024³ / 4096³ |
 | --- | --- | --- | --- |
-| RTX 5080 | 21.6 / 8.4 / 15.3 | 18.7 / 13.4 / 26.9 | 0.75 / 0.97 |
-| RX 7900 XTX | 12 to 17 / 6 to 9 / 12.5 to 18 | 18 to 20 / 9 / 19 to 20 | 0.6 / 0.95 |
+| RTX 5080 | 25.3 / 26.1 / 26.7 | 34.9 / 30.7 / 33.0 | 0.70 / 0.98 |
+| RX 7900 XTX, linalg's tiles | 12 to 17 / 6 to 9 / 12.5 to 18 | 18 to 20 / 9 / 19 to 20 | 0.6 / 0.95 |
 
-(Before the 16-byte loads and the clamped edges, the RTX 5080 did 10.2 / 6.8 / 13.0 and 12.6 / 8.9 / 16.9, and
-the RX 7900 XTX 12 to 13 / 3 / 18 and 17.5 / 3.5 to 4.5 / 20 to 22.) On AMD's GPUs the `float` kernels ask for at
-most 4 waves per SIMD (a·b) or 6 (the others): left to itself, LLVM keeps their registers few enough for 7, and
-with fewer registers to choose from pairs fewer of the multiply-adds into RDNA's two-at-once instruction
-(`v_dual_fmac`), so a·b ran at 8 to 10 and 11 to 14 TFLOPS. The 7900 XTX's times vary by as much as a third from
-run to run. Sizes that do not fill the tiles gained
-the most: on the RTX 5080 `float` a·b of 1000³ went from 1.3 to 8.5 TFLOPS and 4095³ from 4.4 to 13.9 (`check.py`,
-outside tslang).
+On the RTX 5080 linalg's tiles (before the shared-memory ones) did 21.6 / 8.4 / 15.3 at 1024³ and 18.7 / 13.4 /
+26.9 at 4096³: reading `b` across its rows (a·bᵀ) or `a` across its rows (a·b) from global memory was what held
+them back. The shared-memory tiles have not been timed on the RX 7900 XTX yet; they pass `gpu_matmul.ts` there. On
+AMD's GPUs the `float` kernels ask for at most 4 waves per SIMD (a·b) or 6 (the others), tuned for linalg's tiles:
+left to itself, LLVM kept those tiles' registers few enough for 7, and with fewer registers to choose from paired
+fewer of the multiply-adds into RDNA's two-at-once instruction (`v_dual_fmac`). The 7900 XTX's times vary by as
+much as a third from run to run. On Intel's integrated GPU (Core Ultra 9 285K) gpuMatMul runs at only 10 to 20
+GFLOPS, with either kind of tile.
 
 For scale, on the RTX 5080: a 16 x 16 shared-memory kernel written in tslang (the tiled product above) does about
 3 TFLOPS, and cuBLAS's `float` product (no TF32) 27 at 1024³ and 42 at 4096³. `number`s are bounded by the GPU's
-64-bit arithmetic, a small fraction of its `float` rate on these consumer cards. `a·bᵀ` reads `b` across its rows
-and is the slowest form.
+64-bit arithmetic, a small fraction of its `float` rate on these consumer cards.
 
 **Small batches** (one input, or a few, through a layer) have a kernel of their own. On the tiles, a product with
 `m` under 64 has only `ceil(n / 64)` blocks, each summing all of `k` alone, and the GPU is mostly idle. So when `m`

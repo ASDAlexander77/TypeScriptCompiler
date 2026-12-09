@@ -1,12 +1,15 @@
-"""gpuMatMul's kernels (docs/gpu.md), made from MLIR's linalg.matmul and checked in as gpumatmul.ll, which tslang
-carries (embed.cmake) and gpu.cpp links into a kernel that calls gpuMatMul. Run by hand, with the MLIR tools of the
-LLVM tslang builds with (no NVPTX backend needed: this writes LLVM IR):
+"""gpuMatMul's kernels (docs/gpu.md), written here in LLVM IR (and for the forms not in STAGED made from MLIR's
+linalg.matmul) and checked in as gpumatmul.ll, which tslang carries (embed.cmake) and gpu.cpp links into a kernel
+that calls gpuMatMul. Run by hand, with the tools of the LLVM tslang builds with (no NVPTX backend needed: this
+writes LLVM IR; llvm-link, and mlir-opt and mlir-translate for linalg's tiles):
 
     python generate.py <llvm bin dir>        e.g. python generate.py I:/TypeScriptCompiler/3rdParty/llvm/x64/release/bin
 
 Per element type (f32, f64), form (nn: A·B, nt: A·Bᵀ, tn: Aᵀ·B) and accumulate (C += A·B) or not (C = A·B):
 
-  1. a linalg function on a block's whole tile of C, `full` (64 x 64), tiled, vectorized and mapped to 8 x 8
+  0. for STAGED's forms (all of them), staged(): a block's whole 64 x 64 tile of C through shared memory, in place
+     of 1 and 2's `full`;
+  1. otherwise a linalg function on a block's whole tile of C, `full` (64 x 64), tiled, vectorized and mapped to 8 x 8
      threads by schedule.mlir.in, bufferized, its vectors lowered, outlined as a GPU kernel and converted to NVVM,
      then to LLVM IR;
   2. the kernel made a device function of the variant's own (internal), its thread ids tslang's stubs
