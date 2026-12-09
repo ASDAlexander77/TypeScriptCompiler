@@ -3262,7 +3262,11 @@ class MLIRGenImpl
                  isa<mlir_ts::ClassType, mlir_ts::StringType>(type) && !blockIsInsideCatchOrFinally()))
             && !variableDeclarationInfo.isConst &&
             !variableDeclarationInfo.isGlobal && !genContext.declaringCatchVariable && genContext.ownedVars != nullptr &&
-            !isa<mlir_ts::OptionalType>(type) && mth.ownsHeapMemory(location, mth.wideStorageType(type)))
+            !isa<mlir_ts::OptionalType>(type) && mth.ownsHeapMemory(location, mth.wideStorageType(type)) &&
+            // not a generator's `var` declared for the whole function (declareFunctionVar): it is a field of the
+            // generator, which starts out null, and its declaration is in front of the generator's switch - the
+            // store ran on every turn, and after a yield the `var` read null
+            !(genContext.declareIntoScope && variableDeclarationInfo.allocateInContextThis))
         {
             // -mm=own, a string (USER RULING 2026-11-30): it starts as the empty string - a literal, which no release
             // frees - and owns what it is given; left owning nothing, `let s: string; { const m = "v" + n; s = m; }`
