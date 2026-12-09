@@ -330,6 +330,13 @@ class OwnershipInferencePass
     // The repair of letsUsedAfterCalls, under plain own and the flag alike
     void countLetsUsedAfterCalls(llvm::SetVector<mlir::Operation *> &erased);
     void countFoldedConstRead(mlir::Operation *read);
+    // --own-fallback=count, where countFoldedConstRead can't say where the read's count goes back (a use in
+    // another region, a return before its last use, a holder that keeps it): the read is given a count and held in a
+    // hidden local until the read runs again (a loop) or the function's exits, which give it back - the object lives
+    // longer than its last use through the read, never shorter (the fallback's invariant); what else keeps it has
+    // rc's own count, which stays (countedValues). True when held; a string, an `any`, a function with a `try` are not.
+    bool holdReadUntilExit(mlir::Operation *read, bool warn = true);
+    void holdRefusedBorrows(const llvm::SetVector<mlir::Operation *> &erased);
     // `c.next = (c = c.next, null)` of a counted `c`: the object whose field is stored into, held across the
     // store into `c` (after the analysis, runOnFunction).
     void holdFieldObjectsAcrossReassign();
@@ -445,6 +452,9 @@ class OwnershipInferencePass
     // reference of its own - a copy of a string or an `any`, else a count of the object (USER RULING 11-27, TSLANG
     // 219): countLetsUsedAfterCalls
     llvm::SetVector<mlir::Operation *> letsUsedAfterCalls;
+    // --own-fallback=count: the calls whose lent result a `let` keeps past its lender, given a count of its own right
+    // after the call (countLetsUsedAfterCalls) - born owning a share from there, as a fresh result is
+    llvm::DenseSet<mlir::Operation *> lentResultsCounted;
     // A release of a field's old value by this function's own assignment (`a.next = null`) that a borrow outlives:
     // whether the real run may defer it (deferrableRelease, asked once each), and those it deferred - the old value
     // is kept in a temporary and released at the function's exit (applyDeferredReleases)

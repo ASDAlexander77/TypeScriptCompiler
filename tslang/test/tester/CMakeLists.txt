@@ -7566,6 +7566,38 @@ add_test(NAME test-own-string-copy-in-store-block
                  "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/own/own_string_copy_branch.ts"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/own-string-copy-block.cmake")
 
+# -mm=own --own-fallback=count is a general rule (USER RULING 2026-12-09): what own refuses, the fallback leaves to rc,
+# in every case. These are refused without the flag (the own_err list below) and run with it. A read whose count
+# can't be given back at its last use, or that is kept past what it is read from, and a call's result its callee lends,
+# are counted and held until they are made again or the function returns (holdReadUntilExit, holdRefusedBorrows).
+if(WIN32)
+    foreach(fallback_general_test own_err_alias_read_popped own_err_any_unboxed_outlives
+                                  own_err_borrowed_result_let_outlives own_err_borrowed_result_stored
+                                  own_err_borrowing_object_owner_popped own_err_call_result_bounded
+                                  own_err_callback_result_argument own_err_fill_after_call own_err_fill_other_field
+                                  own_err_global_outer_holder own_err_global_outer_holder_static
+                                  own_err_global_record_static own_err_iface_field_result
+                                  own_err_interface_result_outlives own_err_kept_array_filled_after_pop
+                                  own_err_kept_by_constructor_reset own_err_kept_local_array_popped
+                                  own_err_let_field_captured own_err_let_field_read_again
+                                  own_err_local_object_field_popped own_err_merged_borrowing_calls_reset
+                                  own_err_named_field_borrow_after own_err_named_field_method_after
+                                  own_err_named_field_object_moved own_err_named_field_read_again
+                                  own_err_object_array_emptied own_err_object_array_emptied_callee
+                                  own_err_object_literal_counted_read own_err_pushed_or_null_popped
+                                  own_err_pushed_then_popped own_err_read_after_move_global
+                                  own_err_result_places_holder_replaced own_err_result_places_popped
+                                  own_err_result_places_reassigned own_err_self_assign_through_borrow
+                                  own_err_value_record_place_dropped own_fallback_lent_chain)
+        add_test(NAME test-own-fallback-run-${fallback_general_test}
+                 COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own --own-fallback=count
+                         "${PROJECT_SOURCE_DIR}/test/tester/own/${fallback_general_test}.ts")
+        set_tests_properties(test-own-fallback-run-${fallback_general_test} PROPERTIES
+                             PASS_REGULAR_EXPRESSION "warning: -mm=own counts this object here"
+                             FAIL_REGULAR_EXPRESSION "error:|assertion failed")
+    endforeach()
+endif()
+
 # -mm=own --own-fallback=count: a value that reads a variable of its generator and leaves the generator is an error
 # without the fallback (own_err_generator_closure_*, above) and left to rc with it, with a warning (USER RULING
 # 2026-12-09: what own refuses, the fallback leaves to rc, in every case). These use the value while the generator lives.
@@ -7623,7 +7655,7 @@ foreach(fallback_test own/own_fallback_result_borrow_stays_error own/own_err_sha
                       own/own_err_param_kept_exported own/own_fallback_view_stays_error
                       own/own_fallback_borrowed_element_stays_error own/own_fallback_take_from_result_union_stays_error
                       own/own_fallback_take_through_id_stays_error own/own_fallback_value_closure_stays_error
-                      own/own_fallback_lent_chain_stays_error own/own_fallback_cycle_beside_error)
+                      own/own_fallback_cycle_beside_error)
     get_filename_component(fallback_name "${fallback_test}" NAME)
     add_test(NAME test-own-fallback-ir-${fallback_name}
              COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang> -DMODE=EXPECT_ERROR

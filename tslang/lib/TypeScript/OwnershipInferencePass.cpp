@@ -401,6 +401,7 @@ namespace own_inference
         dryRunCapture.clear();
         countedErrors.clear();
         letsUsedAfterCalls.clear();
+        lentResultsCounted.clear();
         deferredReleases.clear();
         usedDeferrals.clear();
         mergeShareRetains.clear();
@@ -466,6 +467,7 @@ namespace own_inference
         }
 
         // the dry run (spec 22.3): does today's analysis pass as it is?
+        auto dryRunFailed = false;
         {
             llvm::SetVector<mlir::Operation *> toErase;
             dryRun = true;
@@ -516,6 +518,29 @@ namespace own_inference
             }
 
             splitLetCandidates.clear();
+
+            for (auto &[op, name] : dryRunAttrs)
+            {
+                op->removeAttr(name);
+            }
+
+            dryRunAttrs.clear();
+            dryRunFailed = !passed;
+        }
+
+        // --own-fallback=count: what the repairs left refused, seen by a second trial run, is held (holdRefusedBorrows)
+        if (countsFallback && dryRunFailed)
+        {
+            dryRunCapture.clear();
+            llvm::SetVector<mlir::Operation *> trialErase;
+            dryRun = true;
+            auto passed = analyze(trialErase);
+            dryRun = false;
+            failureSignalled = false;
+            if (!passed)
+            {
+                holdRefusedBorrows(trialErase);
+            }
 
             for (auto &[op, name] : dryRunAttrs)
             {
@@ -2370,7 +2395,8 @@ namespace own_inference
 
             if (isCall(rootDef))
             {
-                return isFresh(root);
+                // (a lent result given a count right after its call by the fallback: countLetsUsedAfterCalls)
+                return isFresh(root) || lentResultsCounted.contains(rootDef);
             }
 
             // (a mortal global's read, as a place's: rc retains it for the local it declares - TSLANG 225)
@@ -2610,6 +2636,41 @@ namespace own_inference
                 }
             }
 
+            // --own-fallback=count: a `let` declared from a call's result that the callee lends (`let b = h.first()`,
+            // used after `h` is given a new value) has no retain of its own - rc's is the callee's, which own's callee
+            // does not make. It is taken here, right after the call, and the `let`'s own releases give it back, as
+            // under rc.
+            auto lentResult = false;
+            if (!retain && countsFallback && !assigned && !isCopyableValueAt(varOp, type) &&
+                mlir::isa<mlir_ts::ClassType, mlir_ts::ArrayType>(type))
+            {
+                auto initializer = varOp.getInitializer();
+                auto *call = initializer.getDefiningOp();
+                if (call && isCall(call) && borrowingCall(initializer) == call && !mlir::isa<mlir_ts::InvokeOp>(call))
+                {
+                    // (with the count taken here the result is born owning a share, as a fresh call's is: countable)
+                    lentResultsCounted.insert(call);
+                    llvm::SetVector<mlir::Value> group;
+                    if (!countedGroup(slot, group))
+                    {
+                        lentResultsCounted.erase(call);
+                    }
+                    else
+                    {
+                        mlir::OpBuilder builder(&getContext());
+                        setInsertionPointAfterOp(builder, call);
+                        builder.create<mlir_ts::RetainOp>(call->getLoc(), initializer);
+                        countedValues.insert(group.begin(), group.end());
+                        countedValues.insert(countedUnitOf(initializer));
+                        mlir::emitWarning(varOp->getLoc(),
+                                          "-mm=own counts this object here (--own-fallback=count): it is lent by the "
+                                          "call that returns it, and is still used after what lends it may be released "
+                                          "or overwritten; a cycle through it is never freed");
+                        lentResult = true;
+                    }
+                }
+            }
+
             if (!retain)
             {
                 continue;
@@ -2655,6 +2716,137 @@ namespace own_inference
     // (below). A value chosen from it (`c ? e : o`: an `arith.select`, or a block's argument where the read's block
     // dominates the block) is a use of it. (A loop's `break` and `continue` are branches by now: the affine lowering
     // made them.)
+    // --own-fallback=count is a general rule (USER RULING 2026-12-09): what own refuses is left to rc. What is still
+    // refused after the repairs (a second trial run says: a program plain own accepts is decided as without the flag)
+    // and is about a value with no rc op to keep - a read of a place, a call's result its callee lends: a borrow, which
+    // holds no share in rc's IR as own shapes it - is given a share of its own: a count where it is made, held until it
+    // is made again or the function returns (holdReadUntilExit). It then lives at least as long as its uses here, and
+    // whatever else keeps it has rc's own count. In the order of the reports, for the same code each time.
+    void OwnershipInferencePass::holdRefusedBorrows(const llvm::SetVector<mlir::Operation *> &erased)
+    {
+        // rc's store of a value into a place whose release of the old value the trial erased for another value
+        // (`p.v = p.v; p.v = p.v`, countRefusedValues' claimed stores): counted, the value's retain would stand
+        // while that release stays erased. Not held: the error stays.
+        auto claimed = [&](mlir::Value unit) {
+            auto found = false;
+            getFunction()->walk([&](mlir::Operation *op) {
+                if (found || !mlir::isa<mlir_ts::RetainOp, mlir_ts::RetainSlotOp>(op) || erased.contains(op))
+                {
+                    return;
+                }
+
+                auto release = mlir::dyn_cast_or_null<mlir_ts::ReleaseSlotOp>(op->getNextNode());
+                auto storeOp = release ? mlir::dyn_cast_or_null<mlir_ts::StoreOp>(release->getNextNode()) : mlir_ts::StoreOp();
+                found = countedUnitOfOp(op) == unit && storeOp && storeOp.getReference() == release.getSlot() &&
+                        !release.getSlot().getDefiningOp<mlir_ts::VariableOp>() && countedUnitOf(storeOp.getValue()) == unit &&
+                        erased.contains(release);
+            });
+            return found;
+        };
+
+        auto held = false;
+        for (auto &[subject, recorded] : dryRunCapture)
+        {
+            auto unit = countedUnitOf(subject);
+            auto *def = unit ? unit.getDefiningOp() : nullptr;
+            if (!def || countedValues.contains(unit) || claimed(unit))
+            {
+                continue;
+            }
+
+            auto borrowed = (mlir::isa<mlir_ts::LoadOp>(def) && placeReadOf(unit) == def) ||
+                            (isCall(def) && !mlir::isa<mlir_ts::InvokeOp>(def) && borrowingCall(unit) == def);
+            if (borrowed && holdReadUntilExit(def, /*warn=*/false))
+            {
+                countedOrder.push_back(unit);
+                dryRunDiagnostics.try_emplace(unit, recorded);
+                held = true;
+
+                // A call's result arrives, in rc's IR, owning the count rc's callee took for the return: rc releases it
+                // where its statement ends (the temporary), or hands it on - to a `let`, to what keeps it (a push).
+                // Own's callee lends it and takes none. Counted, rc's ops for it stay, so that count is taken here.
+                // (`ys.push(id(id(xs[0])))`: the inner result was freed while the array held it, and the outer one
+                // went into the array with no count for the array.)
+                if (isCall(def))
+                {
+                    mlir::OpBuilder builder(&getContext());
+                    setInsertionPointAfterOp(builder, def);
+                    builder.create<mlir_ts::RetainOp>(def->getLoc(), unit);
+                }
+            }
+        }
+
+        // ...and a counted value given to a call that keeps it gets the count the keeper takes over
+        if (held)
+        {
+            retainKeptCountedArguments();
+        }
+    }
+
+    bool OwnershipInferencePass::holdReadUntilExit(mlir::Operation *read, bool warn)
+    {
+        if (!countsFallback || read->getNumResults() != 1)
+        {
+            return false;
+        }
+
+        auto value = read->getResult(0);
+        auto type = value.getType();
+        if (!mlir::isa<mlir_ts::ClassType, mlir_ts::ArrayType>(type) || countedValues.contains(countedUnitOf(value)))
+        {
+            return false;
+        }
+
+        // every exit gives the local back: none on an unwind leg yet, so a function with a `try` keeps its error
+        llvm::SmallVector<mlir_ts::ReturnInternalOp> exits;
+        auto tries = false;
+        getFunction().walk([&](mlir::Operation *op) {
+            if (auto returnOp = mlir::dyn_cast<mlir_ts::ReturnInternalOp>(op))
+            {
+                exits.push_back(returnOp);
+            }
+
+            tries = tries || mlir::isa<mlir_ts::InvokeOp, mlir_ts::LandingPadOp>(op);
+        });
+        if (exits.empty() || tries)
+        {
+            return false;
+        }
+
+        auto location = read->getLoc();
+        auto refType = mlir_ts::RefType::get(type);
+        mlir::OpBuilder builder(&getContext());
+        builder.setInsertionPointToStart(&getFunction().getFunctionBody().front());
+        auto empty = builder.create<mlir_ts::DefaultOp>(location, type);
+        auto holder = builder.create<mlir_ts::VariableOp>(location, refType, empty, builder.getBoolAttr(false),
+                                                          mlir::IntegerAttr());
+        holder->setAttr(OWNED_LOCAL_ATTR_NAME, builder.getUnitAttr());
+
+        // the count, then what the local held from the read's last run (a loop round the read), then the local
+        setInsertionPointAfterOp(builder, read);
+        builder.create<mlir_ts::RetainOp>(location, value);
+        builder.create<mlir_ts::ReleaseSlotOp>(location, holder);
+        builder.create<mlir_ts::StoreOp>(location, value, holder);
+        countedValues.insert(countedUnitOf(value));
+
+        for (auto exit : exits)
+        {
+            builder.setInsertionPoint(exit);
+            builder.create<mlir_ts::ReleaseSlotOp>(location, holder);
+        }
+
+        if (!warn)
+        {
+            // (the report that led here is its warning's note: warnCounted)
+            return true;
+        }
+
+        mlir::emitWarning(location, "-mm=own counts this object here and holds it until it is read again or the function returns "
+                                    "(--own-fallback=count): it is read out of a place that may be released or "
+                                    "overwritten while it is still used; a cycle through it is never freed");
+        return true;
+    }
+
     void OwnershipInferencePass::countFoldedConstRead(mlir::Operation *read)
     {
         auto value = read->getResult(0);
@@ -2841,6 +3033,11 @@ namespace own_inference
 
         if (!usable || lastUseIn.empty())
         {
+            if (!copied)
+            {
+                holdReadUntilExit(read);
+            }
+
             return;
         }
 
@@ -2951,6 +3148,11 @@ namespace own_inference
 
         if (leaves)
         {
+            if (!copied)
+            {
+                holdReadUntilExit(read);
+            }
+
             return;
         }
 
