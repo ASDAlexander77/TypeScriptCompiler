@@ -760,8 +760,9 @@ namespace own_inference
     void OwnershipInferencePass::classifyLocalBorrowingLets()
     {
         localBorrowingLets.clear();
-        // only in the real run, and only a `let` the dry run refused (noteLocalLetCandidate)
-        if (dryRun || localLetCandidates.empty())
+        // only in the real run (and the trial of it, holdRefusedBorrows), and only a `let` the dry run refused
+        // (noteLocalLetCandidate)
+        if ((dryRun && !trialRun) || localLetCandidates.empty())
         {
             return;
         }

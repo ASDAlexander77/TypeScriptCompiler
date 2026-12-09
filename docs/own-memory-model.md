@@ -536,7 +536,9 @@ print(b.x);             // counted: `b` holds it
 ```
 
 Such a value is given a count where it is made and held until it is made again (a loop) or the
-function returns, so it may live a little longer than under `-mm=rc`, never shorter. Not every
+function returns, so it may live a little longer than under `-mm=rc`, never shorter. The value may
+be one that can be missing (`Node | null`, `Node | undefined`, an optional field), as in a walk of a
+list whose links are cut on the way (`for (let q = head; q; q = q.next) { ...; q.next = null; }`). Not every
 refusal is covered yet; the list below says which still are errors.
 
 **What is still an error.**

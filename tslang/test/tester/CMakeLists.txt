@@ -7590,7 +7590,15 @@ if(WIN32)
                                   own_err_result_places_reassigned own_err_self_assign_through_borrow
                                   own_err_value_record_place_dropped own_fallback_lent_chain
                                   own_fallback_lent_part_let own_fallback_lent_itself_let
-                                  own_fallback_lent_itself_assigned own_fallback_lent_itself_held)
+                                  own_fallback_lent_itself_assigned own_fallback_lent_itself_held own_fallback_result_stored_nullable
+                                  own_err_deferred_release_in_loop own_err_element_field_moved_replaced
+                                  own_err_fill_in_loop own_err_list_pop_used_after own_err_list_unlink_walk
+                                  own_err_list_walk_up own_err_literal_temp_merge_stored
+                                  own_err_local_stored_element_reset own_err_merge_moved_twice
+                                  own_err_moved_field_overwritten own_err_pushed_object_field_popped
+                                  own_err_read_after_move_call own_err_read_after_move_view own_err_walk_alias_cut
+                                  own_err_walk_const_head_cleared own_err_walk_const_head_cut own_err_walk_copy_cut
+                                  own_err_walk_local_head_cut)
         add_test(NAME test-own-fallback-run-${fallback_general_test}
                  COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own --own-fallback=count
                          "${PROJECT_SOURCE_DIR}/test/tester/own/${fallback_general_test}.ts")
@@ -7643,8 +7651,7 @@ foreach(fallback_case own_fallback_second_owner:2:link:@Node:3 own_fallback_move
                      "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/own/${fallback_test}.ts"
                      -P "${CMAKE_CURRENT_SOURCE_DIR}/own-fallback.cmake")
 endforeach()
-# ...and what stays an error with the flag: a shape with nothing to keep (a borrow of a call's
-# result), a refusal by design (a Shared<T> in an owning union), an error about a value not counted
+# ...and what stays an error with the flag: a refusal by design (a Shared<T> in an owning union), an error about a value not counted
 # at the place of one that is, and refusals beyond tier 1: a closure that escapes with what it
 # captured still used (user ruling 11-13), a parameter its exported function's callers cannot be told
 # it keeps; and a value whose rc ops a site commits as a borrow: a view of an array read after a
@@ -7652,7 +7659,7 @@ endforeach()
 # field, which is never counted (nothing gives the payload an owner under own), so its second owner
 # stays an error, and a @value value whose object has a closure field (a count of the value would be
 # one of the object)
-foreach(fallback_test own/own_fallback_result_borrow_stays_error own/own_err_shared_union_owned
+foreach(fallback_test own/own_err_shared_union_owned
                       own/own_fallback_uncounted_error_same_place tests/own_escaping_capture_used_after_error
                       own/own_err_param_kept_exported own/own_fallback_view_stays_error
                       own/own_fallback_borrowed_element_stays_error own/own_fallback_take_from_result_union_stays_error

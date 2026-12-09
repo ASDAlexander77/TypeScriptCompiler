@@ -534,7 +534,11 @@ namespace own_inference
             dryRunCapture.clear();
             llvm::SetVector<mlir::Operation *> trialErase;
             dryRun = true;
+            // (it sees a `let` that borrows each value it is given as the real run will: what plain own accepts
+            // that way reports nothing here, and is never held)
+            trialRun = true;
             auto passed = analyze(trialErase);
+            trialRun = false;
             dryRun = false;
             failureSignalled = false;
             if (!passed)
@@ -2734,6 +2738,43 @@ namespace own_inference
     // holds no share in rc's IR as own shapes it - is given a share of its own: a count where it is made, held until it
     // is made again or the function returns (holdReadUntilExit). It then lives at least as long as its uses here, and
     // whatever else keeps it has rc's own count. In the order of the reports, for the same code each time.
+    // A value the fallback can give a count of its own: an object or an array, or one that may be missing (`C | null`,
+    // `C | undefined`, an optional `C`) - a pointer or none, which a retain and a release take as they are. Not a
+    // string or an `any` (own copies those), nor a union of several shapes (its payload is behind a tag).
+    static bool holdable(mlir::Type type)
+    {
+        auto block = [](mlir::Type inner) { return mlir::isa<mlir_ts::ClassType, mlir_ts::ArrayType>(inner); };
+        if (block(type))
+        {
+            return true;
+        }
+
+        if (auto optionalType = mlir::dyn_cast<mlir_ts::OptionalType>(type))
+        {
+            return block(optionalType.getElementType());
+        }
+
+        if (auto unionType = mlir::dyn_cast<mlir_ts::UnionType>(type))
+        {
+            auto blocks = 0;
+            for (auto member : unionType.getTypes())
+            {
+                if (block(member))
+                {
+                    ++blocks;
+                }
+                else if (!mlir::isa<mlir_ts::NullType, mlir_ts::UndefinedType>(member))
+                {
+                    return false;
+                }
+            }
+
+            return blocks == 1;
+        }
+
+        return false;
+    }
+
     void OwnershipInferencePass::holdRefusedBorrows(const llvm::SetVector<mlir::Operation *> &erased)
     {
         // rc's store of a value into a place whose release of the old value the trial erased for another value
@@ -2805,7 +2846,7 @@ namespace own_inference
 
         auto value = read->getResult(0);
         auto type = value.getType();
-        if (!mlir::isa<mlir_ts::ClassType, mlir_ts::ArrayType>(type) || countedValues.contains(countedUnitOf(value)))
+        if (!holdable(type) || countedValues.contains(countedUnitOf(value)))
         {
             return false;
         }
@@ -3754,7 +3795,7 @@ namespace own_inference
             }
 
             auto result = op->getResult(0);
-            if (borrowingCall(result) != op || !mlir::isa<mlir_ts::ClassType, mlir_ts::ArrayType>(result.getType()))
+            if (borrowingCall(result) != op || !holdable(result.getType()))
             {
                 return;
             }
