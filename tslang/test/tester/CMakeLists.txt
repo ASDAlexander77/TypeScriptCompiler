@@ -1021,6 +1021,7 @@ tslang_add_test(NAME test-compile-rc-00-catch-variable-closure COMMAND test-runn
 tslang_add_test(NAME test-compile-own-00-catch-variable-closure COMMAND test-runner -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00catch_variable_closure.ts")
 tslang_add_test(NAME test-compile-00-catch-variable-closure-generator COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00catch_variable_closure_generator.ts")
 tslang_add_test(NAME test-compile-rc-00-catch-variable-closure-generator COMMAND test-runner -mm=rc "${PROJECT_SOURCE_DIR}/test/tester/tests/00catch_variable_closure_generator.ts")
+tslang_add_test(NAME test-compile-own-00-catch-variable-closure-generator COMMAND test-runner -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00catch_variable_closure_generator.ts")
 tslang_add_test(NAME test-compile-00-generator-var-after-yield COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00generator_var_after_yield.ts")
 tslang_add_test(NAME test-compile-rc-00-generator-var-after-yield COMMAND test-runner -mm=rc "${PROJECT_SOURCE_DIR}/test/tester/tests/00generator_var_after_yield.ts")
 tslang_add_test(NAME test-compile-own-00-generator-var-after-yield COMMAND test-runner -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00generator_var_after_yield.ts")
@@ -2121,6 +2122,7 @@ tslang_add_test(NAME test-jit-rc-00-catch-variable-closure COMMAND test-runner -
 tslang_add_test(NAME test-jit-own-00-catch-variable-closure COMMAND test-runner -jit -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00catch_variable_closure.ts")
 tslang_add_test(NAME test-jit-00-catch-variable-closure-generator COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00catch_variable_closure_generator.ts")
 tslang_add_test(NAME test-jit-rc-00-catch-variable-closure-generator COMMAND test-runner -jit -mm=rc "${PROJECT_SOURCE_DIR}/test/tester/tests/00catch_variable_closure_generator.ts")
+tslang_add_test(NAME test-jit-own-00-catch-variable-closure-generator COMMAND test-runner -jit -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00catch_variable_closure_generator.ts")
 tslang_add_test(NAME test-jit-00-generator-var-after-yield COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00generator_var_after_yield.ts")
 tslang_add_test(NAME test-jit-rc-00-generator-var-after-yield COMMAND test-runner -jit -mm=rc "${PROJECT_SOURCE_DIR}/test/tester/tests/00generator_var_after_yield.ts")
 tslang_add_test(NAME test-jit-own-00-generator-var-after-yield COMMAND test-runner -jit -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00generator_var_after_yield.ts")
@@ -7564,6 +7566,21 @@ add_test(NAME test-own-string-copy-in-store-block
                  "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/own/own_string_copy_branch.ts"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/own-string-copy-block.cmake")
 
+# -mm=own --own-fallback=count: a value that reads a variable of its generator and leaves the generator is an error
+# without the fallback (own_err_generator_closure_*, above) and left to rc with it, with a warning (USER RULING
+# 2026-12-09: what own refuses, the fallback leaves to rc, in every case). These use the value while the generator lives.
+if(WIN32)
+    foreach(generator_leaves_test own_err_generator_closure_global own_err_generator_closure_kept
+                                  own_err_generator_closure_later_turn)
+        add_test(NAME test-own-fallback-run-${generator_leaves_test}
+                 COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own --own-fallback=count
+                         "${PROJECT_SOURCE_DIR}/test/tester/own/${generator_leaves_test}.ts")
+        set_tests_properties(test-own-fallback-run-${generator_leaves_test} PROPERTIES
+                             PASS_REGULAR_EXPRESSION "lets this value leave the generator.*done[.]"
+                             FAIL_REGULAR_EXPRESSION "error:|assertion failed")
+    endforeach()
+endif()
+
 # -mm=own --own-fallback=count: what inference refuses keeps rc's count, with a warning. Inference
 # only so far: the IR is read - the warning, how many retains are kept marked `__own_counted`, and
 # how many releases of the counted type the function under test makes (each test's counts are rc's
@@ -8378,6 +8395,9 @@ set(own_error_cases
     "own_err_borrowed_result_family|an override in its class family disagrees"
     "own_err_param_kept_used|:19:11: error: '[^']*' is used here after its value was moved"
     "own_err_kept_object_cycle|:14:5: error: ownership cycle: 'bb' is moved into 'b.inner', inside an object it already owns"
+    "own_err_generator_closure_global|:9:12: error: a value that reads a variable of the generator it was made in cannot leave the generator"
+    "own_err_generator_closure_kept|:11:12: error: a value that reads a variable of the generator it was made in cannot leave the generator"
+    "own_err_generator_closure_later_turn|:9:12: error: a value that reads a variable of the generator it was made in cannot leave the generator"
     "own_err_kept_object_cycle_let|:11:5: error: ownership cycle: 'bb' is moved into 'b.list', inside an object it already owns"
     "own_err_self_cycle|:9:5: error: ownership cycle: 'a' is moved into 'a.self', a place in itself"
     "own_err_ring_cycle|:14:5: error: ownership cycle: 'b' is moved into 'a.inner', inside an object it already owns"

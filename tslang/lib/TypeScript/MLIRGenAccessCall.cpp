@@ -2893,12 +2893,22 @@ namespace mlirgen
     // the arrays' lengths and launches a kernel of its own per element type, form and accumulate, made once here
     // (gpuMatMulKernelSource), on blocks of 8 x 8 threads, each block 64 x 64 of c. Its threads call `.gpuMatMulCall`,
     // whose stub tslang/gpu.cpp makes a call of the kernels generated from MLIR's linalg (tslang/gpumatmul/).
+    // A product of few rows (gpuMatMulSmall) goes to the small kernel instead (form `small_<form>`): blocks of 256
+    // threads, each block gpuMatMulSmallShape's columns x rows of c, its threads splitting k.
     static std::string gpuMatMulKernelSource(const std::string &type, const std::string &form, bool accumulate)
     {
         auto name = "__gpu_matmul_" + type + "_" + form + (accumulate ? "_1" : "_0");
-        return "@kernel({ block: [8, 8, 1] })\nfunction " + name + "(__x: int, __y: int, __z: int, __c: " + type + "[], __a: " +
-               type + "[], __b: " + type + "[], __m: int, __n: int, __k: int) {\n    __gpuMatMulCall(__c, __a, __b, "
-               "__m, __n, __k, \"" + form + "\", " + (accumulate ? "1" : "0") + ");\n}\n";
+        auto block = form.rfind("small_", 0) == 0 ? "[256, 1, 1]" : "[8, 8, 1]";
+        return std::string("@kernel({ block: ") + block + " })\nfunction " + name + "(__x: int, __y: int, __z: int, __c: " +
+               type + "[], __a: " + type + "[], __b: " + type + "[], __m: int, __n: int, __k: int) {\n    "
+               "__gpuMatMulCall(__c, __a, __b, __m, __n, __k, \"" + form + "\", " + (accumulate ? "1" : "0") + ");\n}\n";
+    }
+
+    // The small kernel's block, as log2 of its columns and of its rows of c: gpumatmul/generate.py's SMALL (a·b and
+    // aᵀ·b 32 x 16, a·bᵀ 8 x 8)
+    static std::pair<int, int> gpuMatMulSmallShape(const std::string &form)
+    {
+        return form == "nt" ? std::make_pair(3, 3) : std::make_pair(5, 4);
     }
 
     ValueOrLogicalResult MLIRGenImpl::mlirGenGpuMatMul(mlir::Location location, CallExpression callExpression,
@@ -3032,14 +3042,18 @@ namespace mlirgen
         auto type = elementNames[0];
         auto form = transposeA ? std::string("tn") : transposeB ? std::string("nt") : std::string("nn");
         auto kernelName = "gpu_matmul_" + type + "_" + form + (accumulate ? "_1" : "_0");
+        auto smallName = "gpu_matmul_" + type + "_small_" + form + (accumulate ? "_1" : "_0");
         // not generic (launched by name): made again in each of the module's passes
-        if (!theModule.lookupSymbol<mlir_ts::FuncOp>("." + kernelName))
+        for (auto [name, kernelForm] : {std::make_pair(kernelName, form), std::make_pair(smallName, "small_" + form)})
         {
-            MLIRLocationGuard vgLoc(overwriteLoc);
-            overwriteLoc = location;
-            if (mlir::failed(parsePartialStatements(stows(gpuMatMulKernelSource(type, form, accumulate)))))
+            if (!theModule.lookupSymbol<mlir_ts::FuncOp>("." + name))
             {
-                return mlir::failure();
+                MLIRLocationGuard vgLoc(overwriteLoc);
+                overwriteLoc = location;
+                if (mlir::failed(parsePartialStatements(stows(gpuMatMulKernelSource(type, kernelForm, accumulate)))))
+                {
+                    return mlir::failure();
+                }
             }
         }
 
@@ -3061,12 +3075,23 @@ namespace mlirgen
         // C's 64 x 64 tiles: x over its columns, y over its rows, and past 65535 rows of tiles (a CUDA grid's y
         // limit, z's too) z over slabs of 65535 of them: the kernel's row of tiles is z * 65535 + y (no division:
         // one in the tile's numbering cost a·b a quarter of its speed on NVIDIA and over half on AMD)
+        // Few rows (under 64, and 16 at most or c 4096 columns at most, 64 tiles): the tiles would leave the GPU
+        // mostly idle, each block summing all of k alone, so the small kernel: blocks of its columns x rows of c,
+        // over ceil(n / columns) x ceil(m / rows) (on an RTX 5080, float a·b of 1 x 4096 x 4096 takes 0.04 ms instead
+        // of 0.8; wider products of more rows read b too many times and stay on the tiles)
+        auto [smallColumns, smallRows] = gpuMatMulSmallShape(form);
         text += "if (__m > 0 && __n > 0) {\n"
+                "  if (__m < 64 && (__m <= 16 || __n <= 4096)) {\n"
+                "    const __sx: int = ((__n - 1) >> " + std::to_string(smallColumns) + ") + 1;\n"
+                "    const __sy: int = ((__m - 1) >> " + std::to_string(smallRows) + ") + 1;\n"
+                "    gpuLaunch(__" + smallName + ", [__sx * 256, __sy, 1], __c, __a, __b, __m, __n, __k);\n"
+                "  } else {\n"
                 "    const __tm: int = ((__m - 1) >> 6) + 1;\n"
                 "    const __tn: int = ((__n - 1) >> 6) + 1;\n"
                 "    const __ty: int = __tm < 65535 ? __tm : 65535;\n"
                 "    const __tz: int = (((__tm - 1) / 65535) | 0) + 1;\n"
-                "    gpuLaunch(__" + kernelName + ", [__tn * 8, __ty * 8, __tz], __c, __a, __b, __m, __n, __k);\n}\n";
+                "    gpuLaunch(__" + kernelName + ", [__tn * 8, __ty * 8, __tz], __c, __a, __b, __m, __n, __k);\n"
+                "  }\n}\n";
 
         SmallVector<Expression> holes(arguments.begin(), arguments.begin() + 6);
         return mlirGenGpuSnippet(location, callExpression, text, holes, {}, genContext);

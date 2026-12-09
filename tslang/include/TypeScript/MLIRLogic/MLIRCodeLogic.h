@@ -290,9 +290,14 @@ class MLIRCodeLogic
         for (auto &varInfo : capturedVars)
         {
             auto &value = varInfo.getValue();
+            // (a generator's variable captured by reference is a field of the generator, which the box borrows:
+            // named so in the box, GENERATOR_FIELD_CAPTURE_SUFFIX)
+            auto borrowsGeneratorField = value->getGeneratorField() && value->getCaptureByReference();
             fields.push_back(
                 mlir_ts::FieldInfo{
-                    MLIRHelper::TupleFieldName(value->getName(), context),
+                    MLIRHelper::TupleFieldName(
+                        borrowsGeneratorField ? (value->getName() + GENERATOR_FIELD_CAPTURE_SUFFIX).str() : value->getName().str(),
+                        context),
                     value->getCaptureByReference()
                         ? mlir_ts::RefType::get(value->getType())
                         : value->getType(),

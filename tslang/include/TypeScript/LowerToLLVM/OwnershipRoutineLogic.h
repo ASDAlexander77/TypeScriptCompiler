@@ -504,12 +504,9 @@ class OwnershipRoutineLogic
     // They are keyed by the capture's own `ref<tuple<..>>` type rather than by the box's
     // `object<tuple<..>>`, so that the descriptor and the routines cannot collide with the
     // generic ones for an object of the same shape.
-    // `borrowedFields`: the fields holding the address of a generator's variable, which is no cell
-    // (BORROWED_CAPTURE_FIELDS_ATTR_NAME) - a routine of its own, which gives nothing back for them.
-    std::string getOrCreateCaptureBoxReleaseRoutine(mlir_ts::RefType captureRefType, ArrayRef<int32_t> borrowedFields = {})
+    std::string getOrCreateCaptureBoxReleaseRoutine(mlir_ts::RefType captureRefType)
     {
-        return buildCaptureBoxRoutine(captureRefType, "tsrelcb_", /*retaining=*/false, /*holdsNothing=*/false,
-                                      /*borrowsContents=*/false, borrowedFields);
+        return buildCaptureBoxRoutine(captureRefType, "tsrelcb_", /*retaining=*/false);
     }
 
     // -mm=own's box of a closure that does not escape (OWN_BORROWS_CAPTURES_ATTR_NAME): it borrows
@@ -822,7 +819,7 @@ class OwnershipRoutineLogic
     // The share routine of a closure's capture box: the box, each captured variable's cell and what
     // the cell holds, and what each field captured by value holds. Keyed by the capture's
     // `ref<tuple<..>>`, as the box's release routine is.
-    std::string getOrCreateCaptureBoxShareRoutine(mlir_ts::RefType captureRefType, ArrayRef<int32_t> borrowedFields = {})
+    std::string getOrCreateCaptureBoxShareRoutine(mlir_ts::RefType captureRefType)
     {
         if (!sharesBlocks())
         {
@@ -831,11 +828,6 @@ class OwnershipRoutineLogic
 
         std::stringstream nameStream;
         nameStream << "tsshrbox_" << MLIRHelper::hashOfType(captureRefType);
-        for (auto field : borrowedFields)
-        {
-            nameStream << "g" << field;
-        }
-
         auto name = nameStream.str();
 
         auto parentModule = op->getParentOfType<ModuleOp>();
@@ -873,7 +865,8 @@ class OwnershipRoutineLogic
                 }
 
                 // nor is a generator's variable: a field of the generator object, which the box borrows
-                if (llvm::is_contained(borrowedFields, static_cast<int32_t>(index)))
+                if (captureTupleType &&
+                    MLIRTypeHelper::isGeneratorFieldCapture(captureTupleType.getFields()[index].id, fieldType))
                 {
                     continue;
                 }
@@ -2552,16 +2545,10 @@ class OwnershipRoutineLogic
     // every other routine, so each begins by loading the box out of it. A box that holds nothing
     // of its own frees the block and stops there.
     std::string buildCaptureBoxRoutine(mlir_ts::RefType captureRefType, StringRef prefix, bool retaining,
-                                       bool holdsNothing = false, bool borrowsContents = false,
-                                       ArrayRef<int32_t> borrowedFields = {})
+                                       bool holdsNothing = false, bool borrowsContents = false)
     {
         std::stringstream nameStream;
         nameStream << prefix.str() << MLIRHelper::hashOfType(captureRefType);
-        for (auto field : borrowedFields)
-        {
-            nameStream << "g" << field;
-        }
-
         auto name = nameStream.str();
 
         auto parentModule = op->getParentOfType<ModuleOp>();
@@ -2593,7 +2580,7 @@ class OwnershipRoutineLogic
             emitIfLastReference(boxValue, [&]() {
                 if (!holdsNothing)
                 {
-                    releaseCapturedFields(captureRefType.getElementType(), boxValue, borrowsContents, borrowedFields);
+                    releaseCapturedFields(captureRefType.getElementType(), boxValue, borrowsContents);
                 }
 
                 emitFreeBlock(boxValue);
@@ -2608,8 +2595,7 @@ class OwnershipRoutineLogic
 
     // Gives back what a dying box holds: one owner of each captured cell, and the contents of
     // each field captured by value. A box that borrows its contents frees its cells only.
-    void releaseCapturedFields(mlir::Type tupleType, mlir::Value boxPtr, bool borrowsContents = false,
-                               ArrayRef<int32_t> borrowedFields = {})
+    void releaseCapturedFields(mlir::Type tupleType, mlir::Value boxPtr, bool borrowsContents = false)
     {
         TypeHelper th(rewriter);
         TypeConverterHelper tch(typeConverter);
@@ -2637,8 +2623,9 @@ class OwnershipRoutineLogic
             }
 
             // nor does it for a generator's variable, a field of the generator object
-            // (BORROWED_CAPTURE_FIELDS_ATTR_NAME)
-            if (llvm::is_contained(borrowedFields, static_cast<int32_t>(index)))
+            // (GENERATOR_FIELD_CAPTURE_SUFFIX)
+            if (captureTupleType &&
+                MLIRTypeHelper::isGeneratorFieldCapture(captureTupleType.getFields()[index].id, fieldType))
             {
                 continue;
             }

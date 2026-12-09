@@ -1480,7 +1480,8 @@ llvm::Error linkMathLibrary(llvm::Module &device)
 #define GPUMATMUL_PREFIX ".gpumm."
 
 // gpuMatMul's kernels (MATMUL_STUB_PREFIX): each call of a stub `__tslang_gpu_matmul|<T>|<form>|<acc>(c, a, b, m, n,
-// k)` becomes a call of the generated kernel `tslang_gpumm_<T>_<form>[_acc](C, A, B, m, n, k)` (gpumatmul/), given
+// k)` becomes a call of the generated kernel `tslang_gpumm_<T>_<form>[_acc](C, A, B, m, n, k)` (gpumatmul/; a form
+// small_<form> is the kernel for few rows, which waits at the block's barrier and has shared memory), given
 // the arrays' data pointers (an array header's first field); then gpumatmul.ll is linked in, only what is called,
 // under names of its own. The generated code takes its thread and block ids from the block builtins' stubs, which
 // lowerBlockBuiltins makes the GPU's own for each kind of GPU, as for the kernels' own code.
@@ -1508,8 +1509,11 @@ llvm::Error linkMatMulLibrary(llvm::Module &device)
     {
         llvm::SmallVector<llvm::StringRef> parts;
         stub->getName().split(parts, '|');
+        // the form: nn, nt or tn, or small_ and one of them (the kernel for few rows of C)
+        auto form = parts.size() == 4 ? parts[2] : llvm::StringRef();
+        form.consume_front("small_");
         if (parts.size() != 4 || (parts[1] != "f32" && parts[1] != "f64") ||
-            (parts[2] != "nn" && parts[2] != "nt" && parts[2] != "tn") || (parts[3] != "0" && parts[3] != "1") ||
+            (form != "nn" && form != "nt" && form != "tn") || (parts[3] != "0" && parts[3] != "1") ||
             stub->arg_size() != 6)
         {
             return makeError("bad gpuMatMul stub " + stub->getName());

@@ -235,6 +235,15 @@ class MLIRTypeHelper
     // borrows it: nothing counts it in or out (MLIRGenImpl::mlirGenResolveCapturedVars,
     // OwnershipRoutineLogic::releaseCapturedFields), and a closure holding it may only be called
     // inside the constructor (MLIRGenImpl::checkValueConstructorClosures).
+    // A generator's variable captured by reference: the address of a field of the generator object, named
+    // `<variable>.gen` in the capture box (GENERATOR_FIELD_CAPTURE_SUFFIX). Not a cell: the box borrows it.
+    static bool isGeneratorFieldCapture(mlir::Attribute name, mlir::Type type)
+    {
+        auto nameAttr = dyn_cast_or_null<mlir::StringAttr>(name);
+        return nameAttr && nameAttr.getValue().ends_with(GENERATOR_FIELD_CAPTURE_SUFFIX) &&
+               isa_and_nonnull<mlir_ts::RefType>(type);
+    }
+
     static bool isValueConstructorThisCapture(mlir::Attribute name, mlir::Type type)
     {
         auto nameAttr = dyn_cast_or_null<mlir::StringAttr>(name);

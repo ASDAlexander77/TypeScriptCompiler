@@ -4,7 +4,11 @@ SDK headers), C compared with the CPU.
 
   python check.py <llvm bin with NVPTX> <variant> <m> <n> <k>      e.g. f32_nn 65 63 129
   python check.py <llvm bin with NVPTX> all                        every variant at the sizes below
-  python check.py <llvm bin with NVPTX> time <variant> <n> <reps>  TFLOPS of n x n x n
+  python check.py <llvm bin with NVPTX> time <variant[,variant...]> <n> <reps>   TFLOPS of n x n x n
+  python check.py <llvm bin with NVPTX> time <variant[,variant...]> <m> <n> <k> <reps>
+
+A variant is <T>_<form>[_acc] (the tiles) or <T>_small_<form>[_acc] (the kernel for few rows). Times are the best
+of 5 rounds after a second of warming up.
 
 A variant without `_acc` is given C full of 12345 (it must not read C); one with `_acc` C full of known values, which
 the product is added to. Every element is compared when m·n·k is small, else rows and columns at the edges and a
@@ -18,6 +22,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 from array import array
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -26,6 +31,11 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 SIZES = [(1, 1, 1), (7, 5, 3), (64, 64, 64), (65, 63, 129), (300, 96, 37), (128, 128, 36), (128, 128, 37),
          (128, 128, 64, 1), (1, 70, 5), (70, 3, 9), (66, 66, 0), (1024, 1024, 1024)]
 VARIANTS = ["%s_%s%s" % (t, f, a) for t in ("f32", "f64") for f in ("nn", "nt", "tn") for a in ("", "_acc")]
+# the small kernels (m below 64): sizes with n not a multiple of a block's columns, k below and not a multiple of
+# its slices, k = 0
+SMALL_SIZES = [(1, 1, 1), (1, 70, 5), (7, 5, 3), (8, 33, 31), (9, 64, 64), (63, 97, 129), (32, 1024, 1024),
+               (1, 4096, 4096), (5, 40, 0), (3, 64, 64, 1)]
+SMALL_VARIANTS = ["%s_small_%s%s" % (t, f, a) for t in ("f32", "f64") for f in ("nn", "nt", "tn") for a in ("", "_acc")]
 
 STUBS = """
 define i32 @__tslang_gpu_thread_index() { %r = call i32 @llvm.nvvm.read.ptx.sreg.tid.x() ret i32 %r }
@@ -38,7 +48,24 @@ declare i32 @llvm.nvvm.read.ptx.sreg.tid.y()
 declare i32 @llvm.nvvm.read.ptx.sreg.ctaid.x()
 declare i32 @llvm.nvvm.read.ptx.sreg.ctaid.y()
 declare i32 @llvm.nvvm.read.ptx.sreg.ctaid.z()
+define void @__tslang_gpu_barrier() { call void @llvm.nvvm.barrier.cta.sync.all(i32 0) ret void }
+declare void @llvm.nvvm.barrier.cta.sync.all(i32)
 """
+# the small kernels' grid (generate.py's SMALL: columns, rows of C per block) and block
+SMALL = {"nn": (32, 16), "tn": (32, 16), "nt": (8, 8)}
+SMALL_THREADS = 256
+
+
+def shared_stubs(text):
+    """`__tslang_gpu_shared|<place>|<size>|<count>`: an array header whose data is the block's shared memory (each
+    thread writes the same generic address into it before reading it)"""
+    out = []
+    for i, (name, size, count) in enumerate(sorted(set(re.findall(r'@"(__tslang_gpu_shared\|[^|"]+\|(\d+)\|(\d+))"', text)))):
+        out.append("@sh%d = internal addrspace(3) global [%d x i8] undef, align 16" % (i, int(size) * int(count)))
+        out.append("@hd%d = internal global { ptr, i64, i64 } zeroinitializer" % i)
+        out.append('define ptr @"%s"() {\n  %%g = addrspacecast ptr addrspace(3) @sh%d to ptr\n'
+                   '  store ptr %%g, ptr @hd%d\n  ret ptr @hd%d\n}' % (name, i, i, i))
+    return "\n".join(out) + "\n"
 
 
 def build_ptx(bin_dir, variants):
@@ -46,7 +73,8 @@ def build_ptx(bin_dir, variants):
     work = tempfile.mkdtemp(prefix="gpumm-check-")
     test = os.path.join(work, "test.ll")
     with open(test, "w") as f:
-        f.write('target triple = "nvptx64-nvidia-cuda"\n' + STUBS)
+        f.write('target triple = "nvptx64-nvidia-cuda"\n' + STUBS +
+                shared_stubs(open(os.path.join(HERE, "gpumatmul.ll")).read()))
         for v in variants:
             f.write("declare void @tslang_gpumm_%s(ptr, ptr, ptr, i32, i32, i32)\n" % v)
             f.write("define ptx_kernel void @k_%s(ptr %%c, ptr %%a, ptr %%b, i32 %%m, i32 %%n, i32 %%k) {\n"
@@ -112,19 +140,23 @@ def launcher(mod, variant, c, a, b, m, n, k):
     values = [ctypes.c_uint64(c.value), ctypes.c_uint64(a.value), ctypes.c_uint64(b.value),
               ctypes.c_int32(m), ctypes.c_int32(n), ctypes.c_int32(k)]
     params = (ctypes.c_void_p * 6)(*[ctypes.cast(ctypes.byref(v), ctypes.c_void_p) for v in values])
-    tm = (m + 63) // 64
-    gx, gy, gz = (n + 63) // 64, min(tm, 65535), (tm + 65534) // 65535
+    if "_small_" in variant:
+        cw, rw = SMALL[variant.split("_")[2]]
+        gx, gy, gz, bx, by = (n + cw - 1) // cw, (m + rw - 1) // rw, 1, SMALL_THREADS, 1
+    else:
+        tm = (m + 63) // 64
+        gx, gy, gz, bx, by = (n + 63) // 64, min(tm, 65535), (tm + 65534) // 65535, 8, 8
 
     def launch():
         if gx and gy:
-            ck(cuda.cuLaunchKernel(fn, gx, gy, gz, 8, 8, 1, 0, None, params, None), "cuLaunchKernel")
+            ck(cuda.cuLaunchKernel(fn, gx, gy, gz, bx, by, 1, 0, None, params, None), "cuLaunchKernel")
     launch.keep = (values, params)
     return launch
 
 
 def operands(variant, m, n, k):
     code = "f" if variant.startswith("f32") else "d"
-    form = variant[4:6]
+    form = [p for p in variant.split("_") if p in ("nn", "nt", "tn")][0]
     a = array(code, (((i * 7) % 13) / 13.0 - 0.5 for i in range(m * k)))
     b = array(code, (((i * 5) % 11) / 11.0 - 0.5 for i in range(k * n)))
     acc = variant.endswith("_acc")
@@ -166,25 +198,34 @@ def check(mod, variant, m, n, k, shift=0):
     return True
 
 
-def timing(mod, variant, n, reps):
-    code, a, b, c0, *_ = operands(variant, n, n, n)
+def timing(mod, variant, m, n, k, reps):
+    code, a, b, c0, *_ = operands(variant, m, n, k)
     dc, da, db = device(c0), device(a), device(b)
-    launch = launcher(mod, variant, dc, da, db, n, n, n)
+    launch = launcher(mod, variant, dc, da, db, m, n, k)
     start, stop = ctypes.c_void_p(), ctypes.c_void_p()
     ck(cuda.cuEventCreate(ctypes.byref(start), 0), "cuEventCreate")
     ck(cuda.cuEventCreate(ctypes.byref(stop), 0), "cuEventCreate")
-    for _ in range(3):
-        launch()
-    ck(cuda.cuCtxSynchronize(), "warmup")
-    ck(cuda.cuEventRecord(start, None), "cuEventRecord")
-    for _ in range(reps):
-        launch()
-    ck(cuda.cuEventRecord(stop, None), "cuEventRecord")
-    ck(cuda.cuEventSynchronize(stop), "cuEventSynchronize")
-    ms = ctypes.c_float()
-    ck(cuda.cuEventElapsedTime(ctypes.byref(ms), start, stop), "cuEventElapsedTime")
-    per = ms.value / reps
-    print("%s n=%d: %.3f ms, %.2f TFLOPS" % (variant, n, per, 2.0 * n ** 3 / (per / 1000.0) / 1e12))
+    # warm up (the GPU's clock rises under load), then the best of 5 rounds of reps
+    until = time.time() + 1.0
+    while time.time() < until:
+        for _ in range(reps):
+            launch()
+        ck(cuda.cuCtxSynchronize(), "warmup")
+    per = None
+    for _ in range(5):
+        ck(cuda.cuEventRecord(start, None), "cuEventRecord")
+        for _ in range(reps):
+            launch()
+        ck(cuda.cuEventRecord(stop, None), "cuEventRecord")
+        ck(cuda.cuEventSynchronize(stop), "cuEventSynchronize")
+        ms = ctypes.c_float()
+        ck(cuda.cuEventElapsedTime(ctypes.byref(ms), start, stop), "cuEventElapsedTime")
+        per = ms.value / reps if per is None else min(per, ms.value / reps)
+    # GB/s of B read once: a small product's bound
+    print("%s %dx%dx%d: %.3f ms, %.2f TFLOPS, b once %.0f GB/s" % (
+        variant, m, n, k, per, 2.0 * m * n * k / (per / 1000.0) / 1e12, k * n * a.itemsize / (per / 1000.0) / 1e9))
+    for d in (dc, da, db):
+        free(d)
 
 
 def main():
@@ -192,12 +233,18 @@ def main():
         sys.exit(__doc__)
     bin_dir, what = sys.argv[1], sys.argv[2]
     if what == "time":
-        mod = init(build_ptx(bin_dir, [sys.argv[3]]))
-        timing(mod, sys.argv[3], int(sys.argv[4]), int(sys.argv[5]))
+        # time <variant[,variant...]> <n> <reps>, or <m> <n> <k> <reps>
+        variants = sys.argv[3].split(",")
+        mod = init(build_ptx(bin_dir, variants))
+        sizes = [int(x) for x in sys.argv[4:]]
+        m, n, k, reps = sizes if len(sizes) == 4 else (sizes[0], sizes[0], sizes[0], sizes[1])
+        for v in variants:
+            timing(mod, v, m, n, k, reps)
         return
     if what == "all":
-        mod = init(build_ptx(bin_dir, VARIANTS))
+        mod = init(build_ptx(bin_dir, VARIANTS + SMALL_VARIANTS))
         results = [check(mod, v, *s) for v in VARIANTS for s in SIZES]
+        results += [check(mod, v, *s) for v in SMALL_VARIANTS for s in SMALL_SIZES]
     else:
         mod = init(build_ptx(bin_dir, [what]))
         results = [check(mod, what, int(sys.argv[3]), int(sys.argv[4]), int(sys.argv[5]))]

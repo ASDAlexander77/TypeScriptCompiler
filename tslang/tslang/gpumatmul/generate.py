@@ -19,7 +19,9 @@ Per element type (f32, f64), form (nn: A·B, nt: A·Bᵀ, tn: Aᵀ·B) and accum
      calls `full` or `edge` on it. (No division there: one cost a·b a quarter of its speed on NVIDIA and over half
      on AMD.) `full` is called in two places: where every row of the three tiles starts 16 bytes aligned (the data
      aligned so, the row strides multiples of 16 bytes), told so, which makes its rows loads of 16 bytes (on the RTX
-     5080 a·b 17 -> 24 TFLOPS at 4096³), and otherwise.
+     5080 a·b 17 -> 24 TFLOPS at 4096³), and otherwise;
+  4. the entry point `tslang_gpumm_<T>_small_<form>[_acc]`, for C of few rows (small()): blocks of 256 threads
+     that split k between them and add their sums up in shared memory, written here in LLVM IR.
 
 The variants are linked into one module, with no target: gpumatmul.ll. Rerunning on the same LLVM writes the same file.
 """
@@ -38,6 +40,15 @@ FORMS = ["nn", "nt", "tn"]
 # and aT·b gain at up to 6 (7.5 / 8.8 and 16.7 / 19.2 from 5.7 / 7.4 and 12 / 17) and lose half at 4. numbers do not
 # change.
 AMD_WAVES = {("f32", "nn"): "1,4", ("f32", "nt"): "1,6", ("f32", "tn"): "1,6"}
+# The small kernel (small()), which gpuMatMul launches for few rows of C (MLIRGenAccessCall.cpp, whose
+# gpuMatMulSmallShape has the columns and rows): per form, its block's (k slices, columns, rows of C, lanes along k),
+# slices x columns = SMALL_THREADS. Measured on an RTX 5080 (check.py time): 16 rows beat 8 and 32 for a·b and aT·b,
+# 8 for a·bT; its loop unrolled 4 times (2 and 8 were slower)
+SMALL_THREADS = 256
+SMALL = {"nn": (8, 32, 16, False), "tn": (8, 32, 16, False), "nt": (32, 8, 8, True)}
+SMALL_UNROLL = 4
+# the loop's metadata, numbered past the MLIR part's
+SMALL_LOOP_MD = 9000
 
 # the operands' indexing maps per form (d0: C's row, d1: C's column, d2: k)
 MAPS = {
@@ -310,6 +321,158 @@ def edge(variant, form, acc, name):
     return "\n".join(L) + "\n"
 
 
+def small_name(variant):
+    """`small_<form>` for the variant `<T>_<form>[_acc]`"""
+    t, rest = variant.split("_", 1)
+    return "%s_small_%s" % (t, rest)
+
+
+def small(variant, form, acc):
+    """The entry point `tslang_gpumm_<T>_small_<form>[_acc]` for C of few rows (m below 64, where the tiles leave
+    the GPU mostly idle): blocks of SMALL_THREADS threads on a grid of ceil(n / columns) x ceil(m / rows), each
+    block `rows` rows by `columns` columns of C, its threads `columns` x `slices`: each thread sums every
+    `slices`-th step of k from its slice's first, for its column and the block's rows (clamped, as edge()'s), then
+    the block adds its slices' sums up in shared memory, in the slices' order (the same result every run), and
+    writes the elements that are in C."""
+    t = "float" if variant.startswith("f32") else "double"
+    size = 4 if t == "float" else 8
+    fma = "@llvm.fmuladd.%s" % ("f32" if t == "float" else "f64")
+    # (a·bT: a warp's lanes along k, which b's rows are along; else along C's columns)
+    S, CW, RW, along_k = SMALL[form]
+    assert S * CW == SMALL_THREADS
+    log = lambda x: x.bit_length() - 1
+    rows = range(RW)
+    count = S * RW * CW
+    shared = '@"__tslang_gpu_shared|gpumm_%s|%d|%d"' % (small_name(variant), size, count)
+    L = []
+    e = L.append
+    e("define void @tslang_gpumm_%s(ptr %%C, ptr readonly captures(address) %%A, ptr readonly captures(address) %%B, "
+      "i32 %%m, i32 %%n, i32 %%k) {" % small_name(variant))
+    e("entry:")
+    e("  %tid32 = call i32 @__tslang_gpu_thread_index()")
+    e("  %bx32 = call i32 @__tslang_gpu_block_index()")
+    e('  %by32 = call i32 @"__tslang_gpu_block_index|1"()')
+    e("  %tid = zext i32 %tid32 to i64")
+    e("  %bx = zext i32 %bx32 to i64")
+    e("  %by = zext i32 %by32 to i64")
+    e("  %M = sext i32 %m to i64")
+    e("  %N = sext i32 %n to i64")
+    e("  %K = sext i32 %k to i64")
+    if along_k:
+        e("  %%s = and i64 %%tid, %d" % (S - 1))
+        e("  %%c = lshr i64 %%tid, %d" % log(S))
+    else:
+        e("  %%c = and i64 %%tid, %d" % (CW - 1))
+        e("  %%s = lshr i64 %%tid, %d" % log(CW))
+    e("  %%col0 = shl i64 %%bx, %d" % log(CW))
+    e("  %col = add i64 %col0, %c")
+    e("  %nlast = sub i64 %N, 1")
+    e("  %colc = call i64 @llvm.smin.i64(i64 %col, i64 %nlast)")
+    e("  %%row0 = shl i64 %%by, %d" % log(RW))
+    e("  %mlast = sub i64 %M, 1")
+    for r in rows:
+        e("  %%r%d = add i64 %%row0, %d" % (r, r))
+        e("  %%ra%d = call i64 @llvm.smin.i64(i64 %%r%d, i64 %%mlast)" % (r, r))
+        if form == "tn":
+            e("  %%pa%d = getelementptr %s, ptr %%A, i64 %%ra%d" % (r, t, r))
+        else:
+            e("  %%oa%d = mul i64 %%ra%d, %%K" % (r, r))
+            e("  %%pa%d = getelementptr %s, ptr %%A, i64 %%oa%d" % (r, t, r))
+    if form == "nt":
+        e("  %ob = mul i64 %colc, %K")
+        e("  %%pb = getelementptr %s, ptr %%B, i64 %%ob" % t)
+    else:
+        e("  %%pb = getelementptr %s, ptr %%B, i64 %%colc" % t)
+    sa = "%M" if form == "tn" else "1"
+    sb = "1" if form == "nt" else "%N"
+    # the rows the block has (M - row0, at most RW), rounded up to a power of two: a loop for that many (rows past
+    # M add nothing up: with number's slow arithmetic, 16 rows for a 1-row product took 10 times as long)
+    widths = [1 << i for i in range(log(RW) + 1)]
+    e("  %%header = call ptr %s()" % shared)
+    e("  %shared = load ptr, ptr %header")
+    e("  %%sbase = mul i64 %%s, %d" % (RW * CW))
+    e("  %sc = add i64 %sbase, %c")
+    e("  %left = sub i64 %M, %row0")
+    e("  %kin = icmp slt i64 %s, %K")
+    for w in widths[:-1]:
+        e("  %%fits%d = icmp sle i64 %%left, %d" % (w, w))
+        e("  br i1 %%fits%d, label %%rows%d, label %%over%d" % (w, w, w))
+        e("over%d:" % w)
+    e("  br label %%rows%d" % RW)
+    for w in widths:
+        e("rows%d:" % w)
+        e("  br i1 %%kin, label %%loop%d, label %%sums%d" % (w, w))
+        e("loop%d:" % w)
+        e("  %%p%d = phi i64 [ %%s, %%rows%d ], [ %%pn%d, %%loop%d ]" % (w, w, w, w))
+        for r in range(w):
+            e("  %%s%d_%d = phi %s [ 0.0, %%rows%d ], [ %%n%d_%d, %%loop%d ]" % (w, r, t, w, w, r, w))
+        e("  %%pbs%d = mul i64 %%p%d, %s" % (w, w, sb))
+        e("  %%qb%d = getelementptr %s, ptr %%pb, i64 %%pbs%d" % (w, t, w))
+        e("  %%b%d = load %s, ptr %%qb%d, align %d" % (w, t, w, size))
+        e("  %%pas%d = mul i64 %%p%d, %s" % (w, w, sa))
+        for r in range(w):
+            e("  %%qa%d_%d = getelementptr %s, ptr %%pa%d, i64 %%pas%d" % (w, r, t, r, w))
+            e("  %%a%d_%d = load %s, ptr %%qa%d_%d, align %d" % (w, r, t, w, r, size))
+            e("  %%n%d_%d = call %s %s(%s %%a%d_%d, %s %%b%d, %s %%s%d_%d)" % (w, r, t, fma, t, w, r, t, w, t, w, r))
+        e("  %%pn%d = add nuw nsw i64 %%p%d, %d" % (w, w, S))
+        e("  %%more%d = icmp slt i64 %%pn%d, %%K" % (w, w))
+        e("  br i1 %%more%d, label %%loop%d, label %%sums%d, !llvm.loop !%d" % (w, w, w, SMALL_LOOP_MD))
+        # the thread's sums in shared memory: slice s's at s * rows * columns + row * columns + column
+        e("sums%d:" % w)
+        for r in range(w):
+            e("  %%f%d_%d = phi %s [ 0.0, %%rows%d ], [ %%n%d_%d, %%loop%d ]" % (w, r, t, w, w, r, w))
+        for r in range(w):
+            e("  %%sx%d_%d = add i64 %%sc, %d" % (w, r, r * CW))
+            e("  %%sp%d_%d = getelementptr %s, ptr %%shared, i64 %%sx%d_%d" % (w, r, t, w, r))
+            e("  store %s %%f%d_%d, ptr %%sp%d_%d, align %d" % (t, w, r, w, r, size))
+        e("  br label %reduce")
+    e("reduce:")
+    e("  call void @__tslang_gpu_barrier()")
+    # element `row * columns + column` of the block's: thread (element mod SMALL_THREADS) adds up its slices, in order
+    elements = RW * CW
+    rounds = (elements + SMALL_THREADS - 1) // SMALL_THREADS
+    e("  br label %add0")
+    for j in range(rounds):
+        e("add%d:" % j)
+        e("  %%x%d = add i64 %%tid, %d" % (j, j * SMALL_THREADS))
+        e("  %%mine%d = icmp ult i64 %%x%d, %d" % (j, j, elements))
+        e("  br i1 %%mine%d, label %%sum%d, label %%done" % (j, j))
+        e("sum%d:" % j)
+        for s in range(S):
+            e("  %%lx%d_%d = add i64 %%x%d, %d" % (j, s, j, s * elements))
+            e("  %%lp%d_%d = getelementptr %s, ptr %%shared, i64 %%lx%d_%d" % (j, s, t, j, s))
+            e("  %%l%d_%d = load %s, ptr %%lp%d_%d, align %d" % (j, s, t, j, s, size))
+            if s:
+                e("  %%v%d_%d = fadd %s %s, %%l%d_%d" % (j, s, t, "%%v%d_%d" % (j, s - 1) if s > 1 else "%%l%d_0" % j, j, s))
+        e("  %%orow%d = lshr i64 %%x%d, %d" % (j, j, log(CW)))
+        e("  %%ocol%d = and i64 %%x%d, %d" % (j, j, CW - 1))
+        e("  %%erow%d = add i64 %%row0, %%orow%d" % (j, j))
+        e("  %%ccol%d = add i64 %%col0, %%ocol%d" % (j, j))
+        e("  %%rok%d = icmp slt i64 %%erow%d, %%M" % (j, j))
+        e("  %%cok%d = icmp slt i64 %%ccol%d, %%N" % (j, j))
+        e("  %%ok%d = and i1 %%rok%d, %%cok%d" % (j, j, j))
+        after = "add%d" % (j + 1) if j + 1 < rounds else "done"
+        e("  br i1 %%ok%d, label %%put%d, label %%%s" % (j, j, after))
+        e("put%d:" % j)
+        e("  %%oc%d = mul i64 %%erow%d, %%N" % (j, j))
+        e("  %%occ%d = add i64 %%oc%d, %%ccol%d" % (j, j, j))
+        e("  %%pc%d = getelementptr %s, ptr %%C, i64 %%occ%d" % (j, t, j))
+        last = "%%v%d_%d" % (j, S - 1) if S > 1 else "%%l%d_0" % j
+        if acc:
+            e("  %%old%d = load %s, ptr %%pc%d, align %d" % (j, t, j, size))
+            e("  %%total%d = fadd %s %%old%d, %s" % (j, t, j, last))
+            last = "%%total%d" % j
+        e("  store %s %s, ptr %%pc%d, align %d" % (t, last, j, size))
+        e("  br label %%%s" % after)
+    e("done:")
+    e("  ret void")
+    e("}")
+    e("declare ptr %s()" % shared)
+    e("!%d = distinct !{!%d, !%d}" % (SMALL_LOOP_MD, SMALL_LOOP_MD, SMALL_LOOP_MD + 1))
+    e('!%d = !{!"llvm.loop.unroll.count", i32 %d}' % (SMALL_LOOP_MD + 1, SMALL_UNROLL))
+    return "\n".join(L) + "\n"
+
+
 def neutral(ll, variant, orders):
     """The NVVM kernels as device functions of the variant's own, their thread ids tslang's stubs, A's and B's
     pointers only read (so tslang copies a and b to the GPU and not back)"""
@@ -374,8 +537,10 @@ def main():
                 edge_name = ".gpumm.%s.edge" % variant
                 ll += "\n" + wrapper(variant, form, orders, names["full_kernel"], edge_name)
                 ll += "\n" + edge(variant, form, acc, edge_name)
+                ll += "\n" + small(variant, form, acc)
                 ll += ('\ndeclare i32 @__tslang_gpu_block_index()\ndeclare i32 @"__tslang_gpu_block_index|1"()\n'
-                       'declare i32 @"__tslang_gpu_block_index|2"()\ndeclare void @llvm.assume(i1 noundef)\n')
+                       'declare i32 @"__tslang_gpu_block_index|2"()\ndeclare void @llvm.assume(i1 noundef)\n'
+                       'declare void @__tslang_gpu_barrier()\n')
                 with open(base + ".n.ll", "w", encoding="utf-8") as f:
                     f.write(ll)
                 parts.append(base + ".n.ll")

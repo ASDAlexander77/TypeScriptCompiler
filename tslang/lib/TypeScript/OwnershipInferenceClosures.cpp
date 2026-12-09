@@ -8,6 +8,8 @@
 namespace own_inference
 {
 
+    static bool fillsGeneratorField(int64_t index, mlir_ts::StoreOp fill);
+
     // A closure stored into a field of the object it captures (spec 70; isBackReferenceBox)
     bool OwnershipInferencePass::isBackReference(Closure &closure)
     {
@@ -2057,6 +2059,8 @@ namespace own_inference
 
     void OwnershipInferencePass::decideClosures(llvm::SetVector<mlir::Operation *> &toErase)
     {
+        checkGeneratorBorrowers();
+
         for (auto &box : literalBoxes)
         {
             toErase.insert(box->retains.begin(), box->retains.end());
@@ -2155,6 +2159,10 @@ namespace own_inference
                                 ends.push_back(user);
                             }
                         }
+                    }
+                    else if (fillsGeneratorField(fill.first, fill.second))
+                    {
+                        continue;
                     }
                     else if (!isLoadedCell(value))
                     {
@@ -2265,6 +2273,236 @@ namespace own_inference
         return found != closureOf.end() && found->second->escape;
     }
 
+    // The box field a store fills holds the address of a generator's variable (`<variable>.gen`,
+    // GENERATOR_FIELD_CAPTURE_SUFFIX): the box borrows it, whether the closure escapes into the generator or
+    // not (checkGeneratorBorrowers keeps it there).
+    static bool fillsGeneratorField(int64_t index, mlir_ts::StoreOp fill)
+    {
+        auto field = fill.getReference().getDefiningOp<mlir_ts::PropertyRefOp>();
+        auto boxType = field ? mlir::dyn_cast<mlir_ts::RefType>(field.getObjectRef().getType()) : mlir_ts::RefType();
+        auto tupleType = boxType ? mlir::dyn_cast<mlir_ts::TupleType>(boxType.getElementType()) : mlir_ts::TupleType();
+        return tupleType && index >= 0 && static_cast<size_t>(index) < tupleType.getFields().size() &&
+               MLIRTypeHelper::isGeneratorFieldCapture(tupleType.getFields()[index].id, fill.getValue().getType());
+    }
+
+    // Does a value of this type borrow a generator's variable: a closure whose box holds one's address, or an
+    // object (an object literal with methods, a generator's state) whose `.captured` box does?
+    static bool borrowsGeneratorField(mlir::Type type)
+    {
+        auto boxBorrows = [](mlir::Type boxType) {
+            auto refType = mlir::dyn_cast_or_null<mlir_ts::RefType>(boxType);
+            auto tupleType = refType ? mlir::dyn_cast<mlir_ts::TupleType>(refType.getElementType()) : mlir_ts::TupleType();
+            return tupleType && llvm::any_of(tupleType.getFields(), [](const mlir_ts::FieldInfo &field) {
+                return MLIRTypeHelper::isGeneratorFieldCapture(field.id, field.type);
+            });
+        };
+
+        if (auto boundType = mlir::dyn_cast_or_null<mlir_ts::BoundFunctionType>(type))
+        {
+            return boundType.getNumInputs() > 0 && boxBorrows(boundType.getInput(0));
+        }
+
+        if (auto objectType = mlir::dyn_cast_or_null<mlir_ts::ObjectType>(type))
+        {
+            type = objectType.getStorageType();
+        }
+
+        llvm::ArrayRef<mlir_ts::FieldInfo> fields;
+        if (auto storageType = mlir::dyn_cast_or_null<mlir_ts::ObjectStorageType>(type))
+        {
+            fields = storageType.getFields();
+        }
+        else if (auto tupleType = mlir::dyn_cast_or_null<mlir_ts::TupleType>(type))
+        {
+            fields = tupleType.getFields();
+        }
+
+        return llvm::any_of(fields, [&](const mlir_ts::FieldInfo &field) {
+            auto id = mlir::dyn_cast_or_null<mlir::StringAttr>(field.id);
+            return id && id.getValue() == CAPTURED_NAME && boxBorrows(field.type);
+        });
+    }
+
+    mlir::Operation *OwnershipInferencePass::leavesGenerator(mlir::Value value)
+    {
+        llvm::SmallVector<mlir::Value> values{value};
+        llvm::SmallPtrSet<mlir::Value, 8> seen;
+        mlir::Operation *leaves = nullptr;
+        auto followSlot = [&](mlir::Value slot) {
+            for (auto *slotUser : slot.getUsers())
+            {
+                if (mlir::isa<mlir_ts::RetainSlotOp, mlir_ts::ReleaseSlotOp, mlir_ts::DebugVariableOp>(slotUser))
+                {
+                    continue;
+                }
+
+                if (auto loadOp = mlir::dyn_cast<mlir_ts::LoadOp>(slotUser))
+                {
+                    values.push_back(loadOp.getResult());
+                }
+                else if (auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(slotUser); !storeOp || storeOp.getReference() != slot)
+                {
+                    leaves = leaves ? leaves : slotUser;
+                }
+            }
+        };
+
+        while (!values.empty() && !leaves)
+        {
+            auto used = values.pop_back_val();
+            if (!seen.insert(used).second)
+            {
+                continue;
+            }
+
+            for (auto &use : used.getUses())
+            {
+                auto *user = use.getOwner();
+                if (leaves)
+                {
+                    break;
+                }
+
+                if (mlir::isa<mlir_ts::RetainOp, mlir_ts::ReleaseOp, mlir_ts::DebugVariableOp>(user))
+                {
+                    continue;
+                }
+
+                // seen as another type, the same value
+                if (mlir::isa<mlir_ts::CastOp>(user))
+                {
+                    values.push_back(user->getResult(0));
+                    continue;
+                }
+
+                // called, or given to a call that does not keep it
+                if (isCall(user))
+                {
+                    if (!isCalleeOperand(use) && isKeptArgument(user, used))
+                    {
+                        leaves = user;
+                    }
+
+                    continue;
+                }
+
+                // the function and the box of a call through a closure; a member of an object read or called
+                if (mlir::isa<mlir_ts::GetThisOp, mlir_ts::GetMethodOp, mlir_ts::ThisSymbolRefOp, mlir_ts::PropertyRefOp,
+                              mlir_ts::ExtractPropertyOp>(user))
+                {
+                    for (auto *partUser : user->getResult(0).getUsers())
+                    {
+                        if (mlir::isa<mlir_ts::GetThisOp, mlir_ts::GetMethodOp, mlir_ts::LoadOp>(partUser))
+                        {
+                            // (what is read out of it is a value of its own: a closure among it is checked as one)
+                            for (auto *callUser : partUser->getResult(0).getUsers())
+                            {
+                                if (isCall(callUser) && isKeptArgument(callUser, partUser->getResult(0)) &&
+                                    borrowsGeneratorField(partUser->getResult(0).getType()))
+                                {
+                                    leaves = leaves ? leaves : callUser;
+                                }
+                            }
+
+                            continue;
+                        }
+
+                        if (isCall(partUser) && isKeptArgument(partUser, user->getResult(0)))
+                        {
+                            leaves = leaves ? leaves : partUser;
+                        }
+                    }
+
+                    continue;
+                }
+
+                // the block an object is built in (`ts.New`), written and read as storage
+                if (auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(user); storeOp && storeOp.getReference() == used)
+                {
+                    continue;
+                }
+
+                if (auto loadOp = mlir::dyn_cast<mlir_ts::LoadOp>(user); loadOp && loadOp.getReference() == used)
+                {
+                    continue;
+                }
+
+                // returned as what it is: the caller sees a value of this type, and is checked for it. (A generator's
+                // next() returns a { value, done } made of what it yields, which is no such return.)
+                if (mlir::isa<mlir_ts::ReturnValOp, mlir_ts::ReturnInternalOp>(user) && borrowsGeneratorField(used.getType()))
+                {
+                    continue;
+                }
+
+                mlir::Value slot;
+                if (auto varOp = mlir::dyn_cast<mlir_ts::VariableOp>(user))
+                {
+                    slot = varOp.getResult();
+                }
+                else if (auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(user); storeOp && storeOp.getValue() == used)
+                {
+                    slot = storeOp.getReference();
+                }
+
+                // a local of this turn: its reads are the value
+                auto slotVar = slot ? slot.getDefiningOp<mlir_ts::VariableOp>() : mlir_ts::VariableOp();
+                if (slotVar && !slotVar.getCaptured().value_or(false))
+                {
+                    followSlot(slot);
+                    continue;
+                }
+
+                // the block of the object it is a part of: the object is the value from there
+                if (slot && slot.getDefiningOp<mlir_ts::NewOp>())
+                {
+                    values.push_back(slot);
+                    continue;
+                }
+
+                // a variable of the generator: it goes when the generator does
+                if (auto fieldOp = slot ? slot.getDefiningOp<mlir_ts::PropertyRefOp>() : mlir_ts::PropertyRefOp();
+                    fieldOp && isRunningGeneratorStateField(fieldOp))
+                {
+                    continue;
+                }
+
+                leaves = user;
+            }
+        }
+
+        return leaves;
+    }
+
+    void OwnershipInferencePass::checkGeneratorBorrowers()
+    {
+        llvm::SmallVector<mlir::Operation *> made;
+        getOperation()->walk([&](mlir::Operation *op) {
+            // (a cast is the value it casts; what is read out of the generator's variable is the value again)
+            if (!mlir::isa<mlir_ts::CastOp>(op) &&
+                llvm::any_of(op->getResultTypes(), [](mlir::Type type) { return borrowsGeneratorField(type); }))
+            {
+                made.push_back(op);
+            }
+        });
+
+        for (auto *op : made)
+        {
+            for (auto result : op->getResults())
+            {
+                if (!borrowsGeneratorField(result.getType()))
+                {
+                    continue;
+                }
+
+                if (auto *leaves = leavesGenerator(result))
+                {
+                    reportLeavesGenerator(op, leaves);
+                    return;
+                }
+            }
+        }
+    }
+
     void OwnershipInferencePass::decideEscaping(Closure &closure, llvm::SetVector<mlir::Operation *> &toErase)
     {
         auto ok = true;
@@ -2273,6 +2511,11 @@ namespace own_inference
             auto value = fill.second.getValue();
             mlir::Operation *move = fill.second;
             if (!mlir::isa<mlir_ts::RefType>(value.getType()))
+            {
+                continue;
+            }
+
+            if (fillsGeneratorField(fill.first, fill.second))
             {
                 continue;
             }
