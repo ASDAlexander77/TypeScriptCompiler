@@ -523,11 +523,27 @@ through a local, `let t = a[i]; a[i] = a[j]; a[j] = t`, compiles with two warnin
 read lent to a call that may free it. Values `-mm=own` already copies (strings, `any`, arrays in
 `@copies` functions) are still copied, not counted.
 
+The flag is meant as a general rule: what `-mm=own` refuses is left to `-mm=rc`'s counting. Besides
+the cases above, a borrow with no count of its own is counted too - an object read out of a field
+or an element, or a call's result that the callee only lends, used or kept after what it was read
+from may have been released or overwritten:
+
+```typescript
+let h = new H();
+let b = h.first();      // lent by `first`: it returns `this.c`
+h = new H();            // the old H goes, and its `c` with it
+print(b.x);             // counted: `b` holds it
+```
+
+Such a value is given a count where it is made and held until it is made again (a loop) or the
+function returns, so it may live a little longer than under `-mm=rc`, never shorter. Not every
+refusal is covered yet; the list below says which still are errors.
+
 **What is still an error.**
 
-- A borrow used after its owner let go where no variable holds a count of its own
-  (`const first = h.node; h.node = new Node(1); print(first.value)`), and a borrow of a call's
-  result: rc takes that count inside the callee.
+- A borrow used after its owner let go in a function with a `try`, of a string or an `any` that
+  cannot be copied there, or where the report is about the owner and not the borrow (a borrowing
+  object or record whose source changes, a value moved while it is borrowed).
 - A closure that escapes and whose captured variable is still used.
 - A local given a literal and then a second owner.
 - An object that may have a field held through a type descriptor: a tagged union (`Node | string`)
