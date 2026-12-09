@@ -7571,7 +7571,7 @@ add_test(NAME test-own-string-copy-in-store-block
 # can't be given back at its last use, or that is kept past what it is read from, and a call's result its callee lends,
 # are counted and held until they are made again or the function returns (holdReadUntilExit, holdRefusedBorrows).
 if(WIN32)
-    foreach(fallback_general_test own_err_alias_read_popped own_err_any_unboxed_outlives
+    foreach(fallback_general_test own_err_any_unboxed_outlives
                                   own_err_borrowed_result_let_outlives own_err_borrowed_result_stored
                                   own_err_borrowing_object_owner_popped own_err_call_result_bounded
                                   own_err_callback_result_argument own_err_fill_after_call own_err_fill_other_field
@@ -7591,14 +7591,14 @@ if(WIN32)
                                   own_err_value_record_place_dropped own_fallback_lent_chain
                                   own_fallback_lent_part_let own_fallback_lent_itself_let
                                   own_fallback_lent_itself_assigned own_fallback_lent_itself_held own_fallback_result_stored_nullable
-                                  own_err_deferred_release_in_loop own_err_element_field_moved_replaced
-                                  own_err_fill_in_loop own_err_list_pop_used_after own_err_list_unlink_walk
+                                  own_err_element_field_moved_replaced
+                                  own_err_fill_in_loop own_err_list_pop_used_after
                                   own_err_list_walk_up own_err_literal_temp_merge_stored
                                   own_err_local_stored_element_reset own_err_merge_moved_twice
                                   own_err_moved_field_overwritten own_err_pushed_object_field_popped
-                                  own_err_read_after_move_call own_err_read_after_move_view own_err_walk_alias_cut
-                                  own_err_walk_const_head_cleared own_err_walk_const_head_cut own_err_walk_copy_cut
-                                  own_err_walk_local_head_cut)
+                                  own_err_read_after_move_call own_err_read_after_move_view
+                                  own_err_walk_const_head_cleared
+                                 )
         add_test(NAME test-own-fallback-run-${fallback_general_test}
                  COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own --own-fallback=count
                          "${PROJECT_SOURCE_DIR}/test/tester/own/${fallback_general_test}.ts")

@@ -2803,13 +2803,70 @@ namespace own_inference
             return found;
         };
 
+        // rc's retain of a held value for its store into a local `let` that only borrows what it is given (`node =
+        // node.next`): the trial erased the `let`'s releases. Counted, the retain stays (a counted value keeps rc's
+        // ops) while those releases, which are the `let`'s and not the value's, still go: each value the
+        // `let` was given kept a count nothing gave back (a list walked while it is cut leaked every node). The hidden
+        // local holds the value; the `let` goes on borrowing.
+        auto borrowerRetainsOf = [&](mlir::Value unit) {
+            llvm::SmallVector<mlir::Operation *> retains;
+            for (auto *user : unit.getUsers())
+            {
+                auto retainOp = mlir::dyn_cast<mlir_ts::RetainOp>(user);
+                // (the retain itself the trial left: it is what the report is about)
+                if (!retainOp || user->hasAttr(OWN_LENT_COUNT_ATTR_NAME))
+                {
+                    continue;
+                }
+
+                auto storeOp = storeAfterRetain(retainOp);
+                auto slot = storeOp ? storeOp.getReference().getDefiningOp<mlir_ts::VariableOp>() : mlir_ts::VariableOp();
+                auto releases = 0;
+                auto kept = 0;
+                if (slot)
+                {
+                    for (auto *slotUser : slot->getUsers())
+                    {
+                        if (mlir::isa<mlir_ts::ReleaseSlotOp>(slotUser))
+                        {
+                            ++releases;
+                            kept += erased.contains(slotUser) ? 0 : 1;
+                        }
+                    }
+                }
+
+                if (releases > 0 && kept == 0)
+                {
+                    retains.push_back(user);
+                }
+            }
+
+            return retains;
+        };
+
+        auto hold = [&](mlir::Operation *read, bool warn) {
+            auto unit = read->getNumResults() == 1 ? countedUnitOf(read->getResult(0)) : mlir::Value();
+            auto retains = unit ? borrowerRetainsOf(unit) : llvm::SmallVector<mlir::Operation *>();
+            if (!holdReadUntilExit(read, warn))
+            {
+                return false;
+            }
+
+            for (auto *retain : retains)
+            {
+                retain->erase();
+            }
+
+            return true;
+        };
+
         auto held = false;
         // a `const` folded into its read that the repair could not count where it is used (countFoldedConstRead), where
         // the trial has a report to show for it (one it only counted, by design, is no reason to hold: plain own
         // accepts such a function)
         for (auto *read : dryRunCapture.empty() ? llvm::ArrayRef<mlir::Operation *>() : llvm::ArrayRef<mlir::Operation *>(foldedReadsLeft))
         {
-            held = holdReadUntilExit(read) || held;
+            held = hold(read, /*warn=*/true) || held;
         }
 
         foldedReadsLeft.clear();
@@ -2824,7 +2881,7 @@ namespace own_inference
 
             auto borrowed = (mlir::isa<mlir_ts::LoadOp>(def) && placeReadOf(unit) == def) ||
                             (isCall(def) && !mlir::isa<mlir_ts::InvokeOp>(def) && borrowingCall(unit) == def);
-            if (borrowed && holdReadUntilExit(def, /*warn=*/false))
+            if (borrowed && hold(def, /*warn=*/false))
             {
                 countedOrder.push_back(unit);
                 dryRunDiagnostics.try_emplace(unit, recorded);
@@ -2878,6 +2935,74 @@ namespace own_inference
             tries = tries || mlir::isa<mlir_ts::InvokeOp, mlir_ts::LandingPadOp>(op);
         });
         if (exits.empty() || tries)
+        {
+            return false;
+        }
+
+        // The local gives back what it held when the read runs again. In a loop that is sound only while nothing
+        // carries the last round's value into this one: a variable given it does (`const p = q; q = q.next; p.next =
+        // null` - `p` is the node the read's last run made, used after this run let it go), and so does a block's
+        // argument. Such a read stays an error; a value used where it is read, or stored into a field or an array
+        // (rc's count for that stays), is dead before the read runs again.
+        auto inLoop = [&]() {
+            llvm::SmallPtrSet<mlir::Block *, 16> seen;
+            llvm::SmallVector<mlir::Block *> pending(read->getBlock()->succ_begin(), read->getBlock()->succ_end());
+            while (!pending.empty())
+            {
+                auto *block = pending.pop_back_val();
+                if (block == read->getBlock())
+                {
+                    return true;
+                }
+
+                if (seen.insert(block).second)
+                {
+                    pending.append(block->succ_begin(), block->succ_end());
+                }
+            }
+
+            return false;
+        };
+
+        auto carried = [&]() {
+            auto unit = countedUnitOf(value);
+            llvm::SmallVector<mlir::Value> values{value};
+            llvm::SmallPtrSet<mlir::Operation *, 16> seen;
+            while (!values.empty())
+            {
+                auto current = values.pop_back_val();
+                for (auto &use : current.getUses())
+                {
+                    auto *user = use.getOwner();
+                    if (mlir::isa<mlir_ts::VariableOp>(user) || user->hasTrait<mlir::OpTrait::IsTerminator>())
+                    {
+                        return true;
+                    }
+
+                    if (auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(user);
+                        storeOp && storeOp.getValue() == current && storeOp.getReference().getDefiningOp<mlir_ts::VariableOp>())
+                    {
+                        return true;
+                    }
+
+                    // (the same block under another type: a cast, the value of an optional)
+                    if (seen.insert(user).second)
+                    {
+                        for (auto result : user->getResults())
+                        {
+                            if (countedUnitOf(result) == unit)
+                            {
+                                values.push_back(result);
+                            }
+                        }
+                    }
+                }
+            }
+
+            return false;
+        };
+
+        if (inLoop() && carried())
         {
             return false;
         }
