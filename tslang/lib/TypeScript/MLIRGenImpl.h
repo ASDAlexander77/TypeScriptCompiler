@@ -22209,6 +22209,20 @@ class MLIRGenImpl
         return tempEntryBlock;
     }
 
+    // Erases a function that was generated, its body with it. What `evaluate` made on the way (the type of an
+    // expression of the body, asked for while the body was generated) stays in the scratch function until
+    // clearTempModule, and reads what the body made - a parameter, a local. Those uses go first, as a dummy function's
+    // do (GenContext::cleanFuncOp): left in place they pointed into the freed function, and clearTempModule wrote
+    // through them, into whatever had that memory by then. With the allocator of the prebuilt LLVM, which gives a
+    // freed block out again at once, that was a global's declaration: an access violation where the module's globals
+    // are given back (00any_to_interface.ts, on every Windows leg of the CI).
+    static void eraseGeneratedFunction(mlir::Operation *funcOp)
+    {
+        funcOp->dropAllDefinedValueUses();
+        funcOp->dropAllReferences();
+        funcOp->erase();
+    }
+
     void clearTempModule()
     {
         if (tempEntryBlock)

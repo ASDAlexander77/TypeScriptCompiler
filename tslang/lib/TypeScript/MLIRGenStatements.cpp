@@ -3813,7 +3813,7 @@ namespace mlirgen
         auto result = cast(location, target, value, thunkGenContext);
         if (result.failed_or_no_value())
         {
-            funcOp.erase();
+            eraseGeneratedFunction(funcOp);
             return mlir::failure();
         }
 

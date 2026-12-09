@@ -4934,7 +4934,7 @@ namespace mlirgen
                                                       args, destResults,
                                                       hasResult ? entryOp.getReference() : mlir::Value(), genContext)))
             {
-                funcOp.erase();
+                eraseGeneratedFunction(funcOp);
                 return mlir::Value();
             }
 
@@ -4945,7 +4945,7 @@ namespace mlirgen
             // k > 2)` at module level, GitHub #1144 item 4). The run that keeps its IR makes it again.
             if (genContext.dummyRun)
             {
-                funcOp.erase();
+                eraseGeneratedFunction(funcOp);
             }
             else
             {
@@ -5103,7 +5103,7 @@ namespace mlirgen
                                                       args, destResults,
                                                       hasResult ? entryOp.getReference() : mlir::Value(), genContext)))
             {
-                funcOp.erase();
+                eraseGeneratedFunction(funcOp);
                 return mlir::Value();
             }
 
@@ -5249,7 +5249,7 @@ namespace mlirgen
                     auto castResult = cast(noLocation, paramType, argument, genContext);
                     if (castResult.failed_or_no_value())
                     {
-                        funcOp.erase();
+                        eraseGeneratedFunction(funcOp);
                         return mlir::Value();
                     }
 
@@ -6037,7 +6037,12 @@ namespace mlirgen
             GenContext lateGenContext(genContext);
             auto result = castAnyToInterface(location, cast.interfaceType, cast.interfaceInfo, anyValue, lateGenContext, true);
             auto callee = result && V(result) ? calleeOfCall(V(result)).str() : std::string();
-            holder->erase();
+            // What the cast evaluated on the way (evaluate) is in the scratch function, and may read what the holder
+            // made: those uses go first, as a dummy function's do (GenContext::cleanFuncOp). Left in place, they
+            // pointed into the freed holder, and clearTempModule wrote through them - into whatever had that memory
+            // by then (a global's declaration: an access violation where the module's globals are given back, with
+            // the allocator of the prebuilt LLVM, which gives freed blocks out again at once)
+            eraseGeneratedFunction(holder);
             if (callee.empty() || callee == cast.callee)
             {
                 continue;
@@ -6051,7 +6056,7 @@ namespace mlirgen
             remade[cast.callee] = callee;
             if (mlir::SymbolTable::symbolKnownUseEmpty(oldFunc, theModule))
             {
-                oldFunc->erase();
+                eraseGeneratedFunction(oldFunc);
             }
         }
     }
