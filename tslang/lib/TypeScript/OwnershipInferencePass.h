@@ -330,6 +330,12 @@ class OwnershipInferencePass
     // The repair of letsUsedAfterCalls, under plain own and the flag alike
     void countLetsUsedAfterCalls(llvm::SetVector<mlir::Operation *> &erased);
     void countFoldedConstRead(mlir::Operation *read);
+    // --own-fallback=count, where countFoldedConstRead can't say where the read's count goes back (a use in
+    // another region, a return before its last use, a holder that keeps it): the read is given a count and held in a
+    // hidden local until the read runs again (a loop) or the function's exits, which give it back - the object lives
+    // longer than its last use through the read, never shorter (the fallback's invariant); what else keeps it has
+    // rc's own count, which stays (countedValues). True when held; a string, an `any`, a function with a `try` are not.
+    bool holdReadUntilExit(mlir::Operation *read);
     // `c.next = (c = c.next, null)` of a counted `c`: the object whose field is stored into, held across the
     // store into `c` (after the analysis, runOnFunction).
     void holdFieldObjectsAcrossReassign();

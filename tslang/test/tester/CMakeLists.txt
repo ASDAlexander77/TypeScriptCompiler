@@ -7552,6 +7552,21 @@ add_test(NAME test-own-string-copy-in-store-block
                  "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/own/own_string_copy_branch.ts"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/own-string-copy-block.cmake")
 
+# -mm=own --own-fallback=count is a general rule (USER RULING 2026-12-09): what own refuses, the fallback leaves to rc,
+# in every case. These are refused without the flag (the own_err list below) and run with it. A read whose count
+# can't be given back at its last use is held until it is read again or the function returns (holdReadUntilExit).
+if(WIN32)
+    foreach(fallback_general_test own_err_global_outer_holder own_err_global_record_static
+                                  own_err_object_literal_counted_read)
+        add_test(NAME test-own-fallback-run-${fallback_general_test}
+                 COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own --own-fallback=count
+                         "${PROJECT_SOURCE_DIR}/test/tester/own/${fallback_general_test}.ts")
+        set_tests_properties(test-own-fallback-run-${fallback_general_test} PROPERTIES
+                             PASS_REGULAR_EXPRESSION "warning: -mm=own counts this object here"
+                             FAIL_REGULAR_EXPRESSION "error:|assertion failed")
+    endforeach()
+endif()
+
 # -mm=own --own-fallback=count: what inference refuses keeps rc's count, with a warning. Inference
 # only so far: the IR is read - the warning, how many retains are kept marked `__own_counted`, and
 # how many releases of the counted type the function under test makes (each test's counts are rc's

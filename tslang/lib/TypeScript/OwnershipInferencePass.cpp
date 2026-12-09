@@ -2655,6 +2655,64 @@ namespace own_inference
     // (below). A value chosen from it (`c ? e : o`: an `arith.select`, or a block's argument where the read's block
     // dominates the block) is a use of it. (A loop's `break` and `continue` are branches by now: the affine lowering
     // made them.)
+    bool OwnershipInferencePass::holdReadUntilExit(mlir::Operation *read)
+    {
+        if (!countsFallback || read->getNumResults() != 1)
+        {
+            return false;
+        }
+
+        auto value = read->getResult(0);
+        auto type = value.getType();
+        if (!mlir::isa<mlir_ts::ClassType, mlir_ts::ArrayType>(type) || countedValues.contains(countedUnitOf(value)))
+        {
+            return false;
+        }
+
+        // every exit gives the local back: none on an unwind leg yet, so a function with a `try` keeps its error
+        llvm::SmallVector<mlir_ts::ReturnInternalOp> exits;
+        auto tries = false;
+        getFunction().walk([&](mlir::Operation *op) {
+            if (auto returnOp = mlir::dyn_cast<mlir_ts::ReturnInternalOp>(op))
+            {
+                exits.push_back(returnOp);
+            }
+
+            tries = tries || mlir::isa<mlir_ts::InvokeOp, mlir_ts::LandingPadOp>(op);
+        });
+        if (exits.empty() || tries)
+        {
+            return false;
+        }
+
+        auto location = read->getLoc();
+        auto refType = mlir_ts::RefType::get(type);
+        mlir::OpBuilder builder(&getContext());
+        builder.setInsertionPointToStart(&getFunction().getFunctionBody().front());
+        auto empty = builder.create<mlir_ts::DefaultOp>(location, type);
+        auto holder = builder.create<mlir_ts::VariableOp>(location, refType, empty, builder.getBoolAttr(false),
+                                                          mlir::IntegerAttr());
+        holder->setAttr(OWNED_LOCAL_ATTR_NAME, builder.getUnitAttr());
+
+        // the count, then what the local held from the read's last run (a loop round the read), then the local
+        setInsertionPointAfterOp(builder, read);
+        builder.create<mlir_ts::RetainOp>(location, value);
+        builder.create<mlir_ts::ReleaseSlotOp>(location, holder);
+        builder.create<mlir_ts::StoreOp>(location, value, holder);
+        countedValues.insert(countedUnitOf(value));
+
+        for (auto exit : exits)
+        {
+            builder.setInsertionPoint(exit);
+            builder.create<mlir_ts::ReleaseSlotOp>(location, holder);
+        }
+
+        mlir::emitWarning(location, "-mm=own counts this object here and holds it until it is read again or the function returns "
+                                    "(--own-fallback=count): it is read out of a place that may be released or "
+                                    "overwritten while it is still used; a cycle through it is never freed");
+        return true;
+    }
+
     void OwnershipInferencePass::countFoldedConstRead(mlir::Operation *read)
     {
         auto value = read->getResult(0);
@@ -2841,6 +2899,11 @@ namespace own_inference
 
         if (!usable || lastUseIn.empty())
         {
+            if (!copied)
+            {
+                holdReadUntilExit(read);
+            }
+
             return;
         }
 
@@ -2951,6 +3014,11 @@ namespace own_inference
 
         if (leaves)
         {
+            if (!copied)
+            {
+                holdReadUntilExit(read);
+            }
+
             return;
         }
 
