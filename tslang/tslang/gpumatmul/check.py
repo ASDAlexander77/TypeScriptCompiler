@@ -21,7 +21,10 @@ import tempfile
 from array import array
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-SIZES = [(1, 1, 1), (7, 5, 3), (64, 64, 64), (65, 63, 129), (300, 96, 37), (1024, 1024, 1024)]
+# (m, n, k[, shift]): shift > 0 places the matrices that many elements past an aligned address (the full tiles' path
+# for rows that are not 16-byte aligned); 128 x 128 x 36 and x 37 take the aligned path and not, by k
+SIZES = [(1, 1, 1), (7, 5, 3), (64, 64, 64), (65, 63, 129), (300, 96, 37), (128, 128, 36), (128, 128, 37),
+         (128, 128, 64, 1), (1, 70, 5), (70, 3, 9), (66, 66, 0), (1024, 1024, 1024)]
 VARIANTS = ["%s_%s%s" % (t, f, a) for t in ("f32", "f64") for f in ("nn", "nt", "tn") for a in ("", "_acc")]
 
 STUBS = """
@@ -84,13 +87,23 @@ def init(ptx):
     return mod
 
 
-def device(host):
+def device(host, shift=0):
+    """host's elements on the GPU, `shift` elements past the allocation's (aligned) start; returns their address"""
     d = ctypes.c_uint64()
     size = max(len(host) * host.itemsize, 8)
-    ck(cuda.cuMemAlloc_v2(ctypes.byref(d), ctypes.c_size_t(size)), "cuMemAlloc")
+    ck(cuda.cuMemAlloc_v2(ctypes.byref(d), ctypes.c_size_t(size + shift * host.itemsize)), "cuMemAlloc")
+    allocations[d.value + shift * host.itemsize] = d.value
+    d = ctypes.c_uint64(d.value + shift * host.itemsize)
     if len(host):
         ck(cuda.cuMemcpyHtoD_v2(d, ctypes.c_void_p(host.buffer_info()[0]), ctypes.c_size_t(size)), "cuMemcpyHtoD")
     return d
+
+
+allocations = {}
+
+
+def free(d):
+    cuda.cuMemFree_v2(ctypes.c_uint64(allocations.pop(d.value)))
 
 
 def launcher(mod, variant, c, a, b, m, n, k):
@@ -121,9 +134,9 @@ def operands(variant, m, n, k):
     return code, a, b, c0, at, bt, acc
 
 
-def check(mod, variant, m, n, k):
+def check(mod, variant, m, n, k, shift=0):
     code, a, b, c0, at, bt, acc = operands(variant, m, n, k)
-    dc, da, db = device(c0), device(a), device(b)
+    dc, da, db = device(c0, shift), device(a, shift), device(b, shift)
     launcher(mod, variant, dc, da, db, m, n, k)()
     ck(cuda.cuCtxSynchronize(), "launch %s %dx%dx%d" % (variant, m, n, k))
     c = array(code, bytes(m * n * c0.itemsize))
@@ -131,7 +144,7 @@ def check(mod, variant, m, n, k):
         ck(cuda.cuMemcpyDtoH_v2(ctypes.c_void_p(c.buffer_info()[0]), dc, ctypes.c_size_t(m * n * c0.itemsize)),
            "cuMemcpyDtoH")
     for d in (dc, da, db):
-        cuda.cuMemFree_v2(d)
+        free(d)
     if m * n * k <= 3_000_000:
         places = [(i, j) for i in range(m) for j in range(n)]
     else:
@@ -147,9 +160,9 @@ def check(mod, variant, m, n, k):
         err = abs(c[i * n + j] - want) / scale
         worst = max(worst, err)
         if err > tol or c[i * n + j] != c[i * n + j]:
-            print("FAIL %s %dx%dx%d: c[%d,%d] = %r, want %r" % (variant, m, n, k, i, j, c[i * n + j], want))
+            print("FAIL %s %dx%dx%d%s: c[%d,%d] = %r, want %r" % (variant, m, n, k, " +%d" % shift if shift else "", i, j, c[i * n + j], want))
             return False
-    print("ok   %s %dx%dx%d (worst %.1e, %d elements)" % (variant, m, n, k, worst, len(places)))
+    print("ok   %s %dx%dx%d%s (worst %.1e, %d elements)" % (variant, m, n, k, " +%d" % shift if shift else "", worst, len(places)))
     return True
 
 

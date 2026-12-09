@@ -824,14 +824,17 @@ gpuMatMul(c, a, b, m, n, k, { accumulate: true });            // c += a·b     (
 The kernels are made from MLIR's `linalg.matmul` by `tslang/tslang/gpumatmul/generate.py`, run by hand with the
 MLIR tools and checked in as one LLVM IR file that tslang carries; tslang links them into a program that calls
 `gpuMatMul`. Each block of 8 x 8 threads computes 64 x 64 of `c`, each thread 8 x 8 in registers, `k` in steps of
-16; a tile at `c`'s right or bottom edge is the same with masked loads and stores. The grid's x is over `c`'s
-columns of tiles and y over its rows, with rows past 65535 tiles (CUDA's limit for y) in z, so `m` and `n` are
-limited only by memory. The same kernels run on NVIDIA, AMD and Intel GPUs.
+16 and the rest of `k` one at a time. When the three arrays' data and their rows start 16-byte aligned (every
+`float` matrix whose row lengths are multiples of 4, every `number` one whose are even, as the GPU allocates
+arrays) the rows are read in 16-byte loads. A tile at `c`'s right or bottom edge is a loop of its own, written in
+LLVM IR by the generator: each thread's rows of `a` and columns of `b` clamped to the matrix (so no load is masked)
+and only the stores of elements in `c`. The grid's x is over `c`'s columns of tiles and y over its rows, with rows
+past 65535 tiles (CUDA's limit for y) in z, so `m` and `n` are limited only by memory. The same kernels run on
+NVIDIA, AMD and Intel GPUs.
 
-Unlike the rest of tslang's GPU code, these kernels **may fuse multiply-adds**: a full tile's steps are
-`llvm.fmuladd`, one rounding where the GPU fuses them (NVIDIA does); edge tiles and the last steps of `k` multiply
-and then add. A product differs from a loop on the CPU in its last bits (the sums are in another order as well),
-and can differ between GPU families the same way. `tslang/test/gpu/gpu_matmul.ts` compares to a relative tolerance: `float`s 1e-5
+Unlike the rest of tslang's GPU code, these kernels **may fuse multiply-adds**: every step is `llvm.fmuladd`, one
+rounding where the GPU fuses them (NVIDIA does). A product differs from a loop on the CPU in its last bits (the sums
+are in another order as well), and can differ between GPU families the same way. `tslang/test/gpu/gpu_matmul.ts` compares to a relative tolerance: `float`s 1e-5
 x k, `number`s 1e-12 x k.
 
 `tslang/test/gpu/gpu_matmul_bench.ts`, in TFLOPS, operands in `GpuArray`s, `gpuTime` per product:

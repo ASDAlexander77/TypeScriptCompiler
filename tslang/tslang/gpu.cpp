@@ -1600,6 +1600,38 @@ llvm::Error linkMatMulLibrary(llvm::Module &device)
     return llvm::Error::success();
 }
 
+// Whether an integer only reaches comparisons, through bitwise and arithmetic operations (never back to a pointer)
+bool onlyCompared(llvm::Value *integer)
+{
+    llvm::SmallVector<llvm::Value *> work{integer};
+    llvm::SmallPtrSet<llvm::Value *, 8> seen;
+    while (!work.empty())
+    {
+        auto value = work.pop_back_val();
+        if (!seen.insert(value).second)
+        {
+            continue;
+        }
+
+        for (auto user : value->users())
+        {
+            if (llvm::isa<llvm::ICmpInst>(user))
+            {
+                continue;
+            }
+
+            if (!llvm::isa<llvm::BinaryOperator, llvm::TruncInst, llvm::ZExtInst, llvm::SExtInst>(user))
+            {
+                return false;
+            }
+
+            work.push_back(user);
+        }
+    }
+
+    return true;
+}
+
 // Whether a kernel may write the elements of the array its parameter `header` points at: what its code does with
 // the header and with the data pointer read from it, after optimization (so through its locals and the helpers
 // inlined into it). Anything this does not follow (a call it passes either to, a store of either somewhere, a
@@ -1644,6 +1676,10 @@ bool mayWriteElements(llvm::Argument *header)
             else if (llvm::isa<llvm::ICmpInst>(user))
             {
                 // compared (with null, with another pointer): neither read nor written
+            }
+            else if (llvm::isa<llvm::PtrToIntInst>(user) && onlyCompared(user))
+            {
+                // its address only tested (gpuMatMul's kernels: whether the rows are 16-byte aligned)
             }
             else if (auto call = llvm::dyn_cast<llvm::CallBase>(user);
                      call && level == Elements && !llvm::isa<llvm::IntrinsicInst>(user) &&

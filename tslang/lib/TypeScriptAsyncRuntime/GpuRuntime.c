@@ -698,7 +698,9 @@ static GpuResult levelZeroAlloc(GpuPtr *ptr, size_t bytes)
 {
     ze_device_mem_alloc_desc_t desc = {ZE_STRUCTURE_TYPE_DEVICE_MEM_ALLOC_DESC, NULL, 0, 0};
     void *p = NULL;
-    GpuResult r = ze.zeMemAllocDevice(ze.context, &desc, bytes, 8, ze.device, &p);
+    // 64-byte aligned, as CUDA's and HIP's are (256): gpuMatMul's kernels read rows that start 16-byte aligned in
+    // wide loads
+    GpuResult r = ze.zeMemAllocDevice(ze.context, &desc, bytes, 64, ze.device, &p);
     *ptr = (GpuPtr)(uintptr_t)p;
     return r;
 }
