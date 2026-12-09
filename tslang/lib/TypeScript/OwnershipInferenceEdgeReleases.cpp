@@ -754,6 +754,36 @@ namespace own_inference
         return last;
     }
 
+    mlir::Operation *OwnershipInferencePass::clearsAtThrow(mlir_ts::VariableOp varOp, mlir_ts::LoadOp load,
+                                                           mlir::Operation *acquire, mlir::Operation *taker)
+    {
+        if (!varOp || !mlir::isa<mlir_ts::ThrowOp, mlir_ts::ThrowUnwindOp, mlir_ts::ThrowCallOp>(taker) ||
+            varOp.getCaptured().value_or(false))
+        {
+            return nullptr;
+        }
+
+        // the read, the throw and rc's retain in one block, with nothing between that could unwind with the value
+        // read but not yet thrown (the throw's releases of the scopes it leaves can't)
+        auto *block = load->getBlock();
+        if (taker->getBlock() != block || acquire->getBlock() != block || !load->isBeforeInBlock(taker) ||
+            acquire->isBeforeInBlock(load))
+        {
+            return nullptr;
+        }
+
+        auto *last = taker->isBeforeInBlock(acquire) ? acquire : taker;
+        for (auto *op = load->getNextNode(); op && op != last; op = op->getNextNode())
+        {
+            if (isCall(op) || op->hasTrait<mlir::OpTrait::IsTerminator>())
+            {
+                return nullptr;
+            }
+        }
+
+        return load;
+    }
+
     bool OwnershipInferencePass::isSlotClear(mlir::Operation *op, mlir::Value slot)
     {
         auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(op);

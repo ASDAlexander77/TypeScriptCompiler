@@ -31,6 +31,7 @@ process.ts emscripten           # (default library) process.chdir and the rest c
 00await_throw_caught.ts emscripten # async under --no-default-lib: Emscripten's async runtime is in the default library
 00await_throw_caught_values.ts emscripten # async under --no-default-lib: Emscripten's async runtime is in the default library
 00own_rethrow_caught_object.ts emscripten # awaits, under --no-default-lib: Emscripten's async runtime is in the default library
+00own_rethrow_kept_object.ts emscripten # awaits, under --no-default-lib: Emscripten's async runtime is in the default library
 00await_void.ts emscripten      # async under --no-default-lib: Emscripten's async runtime is in the default library
 00for_await_control.ts emscripten # async under --no-default-lib: Emscripten's async runtime is in the default library
 00for_await_sequential.ts emscripten # async under --no-default-lib: Emscripten's async runtime is in the default library

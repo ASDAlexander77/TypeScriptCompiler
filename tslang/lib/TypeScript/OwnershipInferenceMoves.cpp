@@ -2161,6 +2161,15 @@ namespace own_inference
                 // did not move it
                 if (placeReleases)
                 {
+                    // (the move a throw: a `catch` around it goes on to the release, in a handler or not, and the
+                    // slot is emptied at the read, as nothing comes back from the throw - one place for every
+                    // release the throw reaches)
+                    if (auto *after = clearsAtThrow(varOp, load, acquire, taker))
+                    {
+                        clearAfter = after;
+                        continue;
+                    }
+
                     if (!handler)
                     {
                         handler = handlerBlocks();
