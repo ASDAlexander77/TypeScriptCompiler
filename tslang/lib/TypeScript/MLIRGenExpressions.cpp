@@ -590,6 +590,24 @@ namespace mlirgen
     ValueOrLogicalResult MLIRGenImpl::mlirGen(AwaitExpression awaitExpressionAST, const GenContext &genContext)
     {
 #ifdef ENABLE_ASYNC
+        // An await inside another's awaited expression (`await f(await g())`) is already in a task, in the `try`
+        // that carries what the task throws (below): it runs there. As a task of its own, its await was in that
+        // `try`'s region, where MLIR's async lowering can not suspend the outlined task ("reference to block defined
+        // in another region"); and what it throws reaches that `try` as it is
+        for (auto *parent = builder.getInsertionBlock() ? builder.getInsertionBlock()->getParentOp() : nullptr; parent;
+             parent = parent->getParentOp())
+        {
+            if (isa<mlir_ts::FuncOp>(parent))
+            {
+                break;
+            }
+
+            if (isa<mlir::async::ExecuteOp>(parent))
+            {
+                return mlirGen(awaitExpressionAST->expression, genContext);
+            }
+        }
+
         // TODO: due to cloning code into next function, it is not fixing scope properly
         auto location = stripMetadata(loc(awaitExpressionAST));
 
@@ -621,8 +639,15 @@ namespace mlirgen
             // local's does (allocateScopeOwnedVarsOutsideOfOperation), or the cleanup region
             // names a slot the body declares
             mlir::OpBuilder::InsertionGuard insertGuard(builder);
-            if (genContext.allocateScopeOwnedVarsOutsideOfOperation && genContext.currentOperation &&
-                compileOptions.tracksOwnership() && mth.ownsHeapMemory(location, resultType))
+            auto slotOwns = compileOptions.tracksOwnership() && mth.ownsHeapMemory(location, resultType);
+            if (slotOwns && genContext.generatorSwitchOperation)
+            {
+                // in a generator's next(), in front of its switch, as a hoisted local is (registerVariable): the
+                // scope's release of the slot is also on the way out of a turn resumed past the await (an async
+                // generator's `yield await f()` under rc and own: "operand #0 does not dominate this use")
+                builder.setInsertionPoint(genContext.generatorSwitchOperation);
+            }
+            else if (slotOwns && genContext.allocateScopeOwnedVarsOutsideOfOperation && genContext.currentOperation)
             {
                 builder.setInsertionPoint(genContext.currentOperation);
             }
@@ -632,57 +657,182 @@ namespace mlirgen
                                                              builder.getIndexAttr(0));
         }
 
+        // The task is outlined into a function of its own and run on the runtime's thread pool: an exception out of
+        // the awaited expression left the task, not the awaiting function, so no `try` around the `await` caught
+        // it - it ended the program (std::terminate, or MLIR's "awaited operand is in error state"), or with --opt
+        // was lost and the code after the await ran. It is caught in the task and thrown again in the awaiting
+        // function, after the await:
+        //
+        //     let $m = 0, $e: any = <any>0;
+        //     async.execute { try { <the expression, into the slot> } catch ($x) { $e = $x; $m = 1; } }
+        //     async.await
+        //     if ($m === 1) throw $e;
+        //
+        // As a YieldingFinally keeps what it throws through it (mlirGenTryWithYieldingFinally): the catch variable
+        // owns what was caught, and the throw takes it, as for `catch (x) { e = x; } ... throw e;` written out.
+        // Not while only the expression's type is asked for (evaluate, in tempFuncOp): the slots it declares are
+        // released at the end of the function being generated, and those of the temporary function are gone by then
+        auto carriesException = genContext.funcOp && genContext.funcOp != tempFuncOp;
+
+        NodeFactory nf(NodeFactoryFlags::None);
+        auto base = std::string("$aw") + std::to_string(awaitLocals++);
+        auto modeName = base + "_m";
+        auto errorName = base + "_e";
+        auto caughtName = base + "_x";
+        auto ident = [&](const std::string &name) { return nf.createIdentifier(stows(name)); };
+        auto number = [&](int value) { return nf.createNumericLiteral(stows(std::to_string(value)), TokenFlags::None); };
+        auto placed = [&](auto node) {
+            node->pos = awaitExpressionAST->pos;
+            node->_end = awaitExpressionAST->_end;
+            return node;
+        };
+
+        // `$m` and `$e` are a scope's of their own, which ends after the throw below: in an async generator the
+        // function's scope ends after its yields, and `$e` - an `any`, owned under rc and own - was kept past a yield
+        // that left the turn ("this slot takes a reference that some path out of the function never gives back").
+        // Made as mlirGen(Block) makes one; the slot is the awaiting scope's, as it was
+        SymbolTableScopeT carryScope(symbolTable);
+        GenContext carryGenContext(genContext);
+        carryGenContext.parentBlockContext = &genContext;
+        carryGenContext.isLoopBodyScope = false;
+        carryGenContext.labelledScopeLabel.clear();
+        carryGenContext.isSwitchScope = false;
+        carryGenContext.isUnwindCleanupScope = false;
+        carryGenContext.isLoop = false;
+        auto carryUsingVars = std::make_unique<SmallVector<ts::VariableDeclarationDOM::TypePtr>>();
+        carryGenContext.usingVars = carryUsingVars.get();
+        auto carryOwnedVars = std::make_unique<SmallVector<mlir::Value>>();
+        carryGenContext.ownedVars = carryOwnedVars.get();
+
+        if (carriesException)
+        {
+            auto declare = [&](const std::string &name, Expression init) {
+                NodeArray<VariableDeclaration> declarations;
+                declarations.push_back(nf.createVariableDeclaration(ident(name), undefined, undefined, init));
+                return placed(nf.createVariableStatement(undefined, nf.createVariableDeclarationList(declarations, NodeFlags::Let)));
+            };
+
+            // locals of the frame, as the slot is: in a generator's next() they were fields of the generator object,
+            // and an `any` field owned under -mm=own was given back wrongly (an async generator's `await` between two
+            // yields crashed). Nothing yields between the await and the throw after it. (Still put in front of the
+            // code as a generator's locals are, where each resume of it jumps past them)
+            GenContext localGenContext(carryGenContext);
+            localGenContext.allocateVarsInContextThis = false;
+
+            EXIT_IF_FAILED(mlirGen(declare(modeName, number(0)), localGenContext));
+            // (a number in it, not `<any>undefined`, as a YieldingFinally's)
+            EXIT_IF_FAILED(mlirGen(declare(errorName, nf.createTypeAssertion(nf.createToken(SyntaxKind::AnyKeyword).as<TypeNode>(), number(0))),
+                                   localGenContext));
+        }
+
         ValueOrLogicalResult result(mlir::failure());
         auto slotOwnsResult = false;
-        auto asyncExecOp = builder.create<mlir::async::ExecuteOp>(
-            location, mlir::TypeRange(), mlir::ValueRange{},
-            mlir::ValueRange{}, [&](mlir::OpBuilder &builder, mlir::Location location, mlir::ValueRange values) {
-                DITableScopeT debugAsyncCodeScope(debugScope);
-                MLIRDebugInfoHelper mdi(builder, debugScope);
+        auto awaitedExpression = [&](const GenContext &bodyGenContext) -> mlir::LogicalResult {
+            result = mlirGen(awaitExpressionAST->expression, bodyGenContext);
+            if (!result)
+            {
+                return mlir::failure();
+            }
 
-                // TODO: temp hack to break wrong chain on scopes because 'await' create extra function wrap
-                mdi.clearDebugScope();
-                mdi.setLexicalBlock(location);
-
-                result = mlirGen(awaitExpressionAST->expression, genContext);
-                if (result)
+            auto value = V(result);
+            // No cast: `resultType` is what `evaluate` said this same expression produces,
+            // and the yield that used to carry it had to match the execute's result type
+            // for the op to verify at all.
+            if (value && resultSlot)
+            {
+                // Under reference counting the slot is what keeps the result alive across
+                // the await. Everything the awaited expression produced is a temporary of
+                // the region's own block, so without this the value is released the moment
+                // the region ends - before the awaiting function has read the slot. It read
+                // correctly at -O0 and garbage at -O3, which is only ever a matter of what
+                // reused the block first.
+                //
+                // Same two cases as a local's declaration: a value that already carries a
+                // reference hands it over, anything else is retained. Either way the slot
+                // is the owner from here, and the awaiting scope gives that reference back.
+                if (compileOptions.tracksOwnership() && mth.ownsHeapMemory(location, resultType))
                 {
-                    auto value = V(result);
-                    // No cast: `resultType` is what `evaluate` said this same expression produces,
-                    // and the yield that used to carry it had to match the execute's result type
-                    // for the op to verify at all.
-                    if (value && resultSlot)
+                    if (producesOwnedReference(value))
                     {
-                        // Under reference counting the slot is what keeps the result alive across
-                        // the await. Everything the awaited expression produced is a temporary of
-                        // the region's own block, so without this the value is released the moment
-                        // the region ends - before the awaiting function has read the slot. It read
-                        // correctly at -O0 and garbage at -O3, which is only ever a matter of what
-                        // reused the block first.
-                        //
-                        // Same two cases as a local's declaration: a value that already carries a
-                        // reference hands it over, anything else is retained. Either way the slot
-                        // is the owner from here, and the awaiting scope gives that reference back.
-                        if (compileOptions.tracksOwnership() && mth.ownsHeapMemory(location, resultType))
-                        {
-                            if (producesOwnedReference(value))
-                            {
-                                consumeOwnedReference(value);
-                            }
-                            else
-                            {
-                                builder.create<mlir_ts::RetainOp>(location, value);
-                            }
-
-                            slotOwnsResult = true;
-                        }
-
-                        builder.create<mlir_ts::StoreOp>(location, value, resultSlot);
+                        consumeOwnedReference(value);
+                    }
+                    else
+                    {
+                        builder.create<mlir_ts::RetainOp>(location, value);
                     }
 
-                    builder.create<mlir::async::YieldOp>(location, mlir::ValueRange{});
+                    slotOwnsResult = true;
                 }
-            });
+
+                builder.create<mlir_ts::StoreOp>(location, value, resultSlot);
+            }
+
+            return mlir::success();
+        };
+
+        // the body is generated once the op is in the function, not by the op's builder: while it builds, the body's
+        // region belongs to no op, and walking up the regions from the code in it crashed
+        auto asyncExecOp = builder.create<mlir::async::ExecuteOp>(location, mlir::TypeRange(), mlir::ValueRange{},
+                                                                  mlir::ValueRange{}, nullptr);
+        {
+            mlir::OpBuilder::InsertionGuard guard(builder);
+            // (in front of the async.yield the op is built with when given no body)
+            builder.setInsertionPoint(asyncExecOp.getBodyRegion().front().getTerminator());
+
+            DITableScopeT debugAsyncCodeScope(debugScope);
+            MLIRDebugInfoHelper mdi(builder, debugScope);
+
+            // TODO: temp hack to break wrong chain on scopes because 'await' create extra function wrap
+            mdi.clearDebugScope();
+            mdi.setLexicalBlock(location);
+
+            if (carriesException)
+            {
+                NodeArray<Statement> caughtStatements;
+                caughtStatements.push_back(placed(nf.createExpressionStatement(
+                    nf.createBinaryExpression(ident(errorName), nf.createToken(SyntaxKind::EqualsToken), ident(caughtName)))));
+                caughtStatements.push_back(placed(nf.createExpressionStatement(
+                    nf.createBinaryExpression(ident(modeName), nf.createToken(SyntaxKind::EqualsToken), number(1)))));
+                auto catchAll = nf.createCatchClause(nf.createVariableDeclaration(ident(caughtName), undefined, undefined, undefined),
+                                                     placed(nf.createBlock(caughtStatements, false)));
+                auto tryStatement = placed(nf.createTryStatement(placed(nf.createBlock(NodeArray<Statement>(), false)), catchAll, undefined));
+
+                // the try's body is the expression into the slot, generated in the body's own scope (awaitTryBody)
+                // its locals are the task's, the catch variable in particular: put out of the op where the code is -
+                // in a generator, where a local is kept across a yield - it was the task's argument, and on Windows
+                // a catch pad's variable must be a local of the function the pad is in ("Argument operand must be
+                // alloca or constant"). Nothing in a task yields
+                // The task is a function of its own: no scope around it is one of its scopes. A `try` around the
+                // await put the catch's slot (`.caught`) in front of itself, out of the task - the task's argument,
+                // which -mm=own can't move out of (`$e = $x` was a copy, "cannot copy an 'any' that holds an
+                // object") - and its cleanup released that slot of the task's
+                GenContext taskGenContext(carryGenContext);
+                taskGenContext.allocateVarsOutsideOfOperation = false;
+                taskGenContext.allocateVarsInContextThis = false;
+                taskGenContext.allocateScopeOwnedVarsOutsideOfOperation = false;
+                taskGenContext.currentOperation = nullptr;
+                taskGenContext.parentBlockContext = nullptr;
+                taskGenContext.isUnwindCleanupScope = false;
+                taskGenContext.unwindCleanupOp = nullptr;
+                auto taskUsingVars = std::make_unique<SmallVector<ts::VariableDeclarationDOM::TypePtr>>();
+                taskGenContext.usingVars = taskUsingVars.get();
+                auto taskOwnedVars = std::make_unique<SmallVector<mlir::Value>>();
+                taskGenContext.ownedVars = taskOwnedVars.get();
+
+                awaitTryStatement = tryStatement;
+                awaitTryBody = awaitedExpression;
+                auto generated = mlirGen(tryStatement, taskGenContext);
+                awaitTryStatement = TryStatement();
+                awaitTryBody = nullptr;
+                EXIT_IF_FAILED(generated)
+                EXIT_IF_FAILED(mlirGenScopeExit(location, DisposeDepth::CurrentScope, {}, &taskGenContext));
+            }
+            else
+            {
+                EXIT_IF_FAILED(awaitedExpression(genContext))
+            }
+        }
+
         // a call to a void function succeeds with no value, and is awaited all the same: leaving
         // here dropped the token, so nothing waited for the task and `await f()` went straight
         // on (#440)
@@ -701,6 +851,14 @@ namespace mlirgen
         }
 
         builder.create<mlir::async::AwaitOp>(location, asyncExecOp.getToken());
+
+        if (carriesException)
+        {
+            auto modeIsThrown = nf.createBinaryExpression(ident(modeName), nf.createToken(SyntaxKind::EqualsEqualsEqualsToken), number(1));
+            EXIT_IF_FAILED(mlirGen(placed(nf.createIfStatement(modeIsThrown, placed(nf.createThrowStatement(ident(errorName))), undefined)),
+                                   carryGenContext));
+            EXIT_IF_FAILED(mlirGenScopeExit(location, DisposeDepth::CurrentScope, {}, &carryGenContext));
+        }
 
         if (resultSlot)
         {

@@ -7389,6 +7389,34 @@ struct ThrowUnwindOpLowering : public TsLlvmPattern<mlir_ts::ThrowUnwindOp>
     }
 };
 
+// A landing pad in a function the TypeScript lowering did not make, so it has no personality: the body of an
+// `async.execute` that MLIR's async lowering outlined into a func.func - the task an `await` runs, which catches
+// what its expression throws to throw it again after the await (mlirGen(AwaitExpression)). It gets the one a
+// ts.Func with a `try` gets (FuncOpLowering): "llvm.landingpad needs to be in a function with a personality".
+static void ensurePersonality(mlir::Operation *op, ConversionPatternRewriter &rewriter, const TypeConverter *typeConverter,
+                              CompileOptions &compileOptions)
+{
+    if (auto funcOp = op->getParentOfType<mlir::func::FuncOp>())
+    {
+        if (!funcOp->hasAttr("llvm.personality"))
+        {
+            LLVMRTTIHelperVC rttih(funcOp, rewriter, typeConverter, compileOptions);
+            rttih.setPersonality(funcOp);
+        }
+
+        return;
+    }
+
+    if (auto llvmFuncOp = op->getParentOfType<LLVM::LLVMFuncOp>(); llvmFuncOp && !llvmFuncOp.getPersonality())
+    {
+        TypeHelper th(rewriter);
+        LLVMCodeHelper ch(op, rewriter, typeConverter, compileOptions);
+        auto name = compileOptions.isWindows ? "__CxxFrameHandler3" : "__gxx_personality_v0";
+        ch.getOrInsertFunction(name, th.getFunctionType(th.getI32Type(), {}, true));
+        llvmFuncOp.setPersonalityAttr(FlatSymbolRefAttr::get(rewriter.getContext(), name));
+    }
+}
+
 namespace windows {
 
 struct LandingPadOpLowering : public TsLlvmPattern<mlir_ts::LandingPadOp>
@@ -7399,6 +7427,7 @@ struct LandingPadOpLowering : public TsLlvmPattern<mlir_ts::LandingPadOp>
                                   ConversionPatternRewriter &rewriter) const final
     {
         Location loc = landingPadOp.getLoc();
+        ensurePersonality(landingPadOp, rewriter, getTypeConverter(), tsLlvmContext->compileOptions);
 
         // the funclet nesting TryOpLowering worked out, for Win32ExceptionPass: a call right
         // after the pad, ts.internal.eh_pad(this catch pad's id, id of the catch it is nested
@@ -7625,9 +7654,8 @@ struct LandingPadOpLowering : public TsLlvmPattern<mlir_ts::LandingPadOp>
     LogicalResult matchAndRewrite(mlir_ts::LandingPadOp landingPadOp, Adaptor transformed,
                                   ConversionPatternRewriter &rewriter) const final
     {
-        
-
         Location loc = landingPadOp.getLoc();
+        ensurePersonality(landingPadOp, rewriter, getTypeConverter(), tsLlvmContext->compileOptions);
 
         TypeHelper th(rewriter);
 

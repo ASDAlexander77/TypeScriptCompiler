@@ -754,6 +754,22 @@ namespace own_inference
         return last;
     }
 
+    bool OwnershipInferencePass::isSlotClear(mlir::Operation *op, mlir::Value slot)
+    {
+        auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(op);
+        auto varOp = slot.getDefiningOp<mlir_ts::VariableOp>();
+        auto defaultOp = storeOp ? storeOp.getValue().getDefiningOp<mlir_ts::DefaultOp>() : mlir_ts::DefaultOp();
+        if (!defaultOp || !varOp || !varOp->hasAttr(CAUGHT_VALUE_ATTR_NAME) || storeOp.getReference() != slot)
+        {
+            return false;
+        }
+
+        // (`ts.ReleaseSlot; %d = ts.Default; ts.Store %d`: the empty value is made between the two)
+        auto *before = storeOp->getPrevNode() == defaultOp.getOperation() ? defaultOp->getPrevNode() : storeOp->getPrevNode();
+        auto releaseOp = mlir::dyn_cast_or_null<mlir_ts::ReleaseSlotOp>(before);
+        return releaseOp && releaseOp.getSlot() == slot;
+    }
+
     llvm::SmallVector<mlir::Operation *> OwnershipInferencePass::slotAssignments(mlir::Value slot)
     {
         llvm::SmallVector<mlir::Operation *> assignments;
@@ -762,7 +778,7 @@ namespace own_inference
             auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(user);
             auto releaseOp = storeOp ? mlir::dyn_cast_or_null<mlir_ts::ReleaseSlotOp>(storeOp->getPrevNode())
                                      : mlir_ts::ReleaseSlotOp();
-            if (releaseOp && storeOp.getReference() == slot && releaseOp.getSlot() == slot)
+            if (releaseOp && storeOp.getReference() == slot && releaseOp.getSlot() == slot && !isSlotClear(storeOp, slot))
             {
                 assignments.push_back(storeOp);
             }
