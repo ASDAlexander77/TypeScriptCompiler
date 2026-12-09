@@ -1,5 +1,6 @@
 // gpuMatMul (docs/gpu.md) checked against the CPU: c = a·b, a·bᵀ and aᵀ·b, and c += each, of floats and of numbers,
-// at sizes that fill the GPU's tiles and sizes that do not (1 x 1 x 1 to 1024 cubed); from GpuArrays and a
+// at sizes that fill the GPU's tiles and sizes that do not (1 x 1 x 1 to 1024 cubed), and of few rows (the kernel
+// for those, and the sizes where it gives way to the tiles); from GpuArrays and a
 // Float32Array; two products in a gpuBatch, the first's c the second's a; m, n or k of 0; and an m of more than
 // 65535 tiles (a CUDA grid's y limit). Results are compared
 // to a relative tolerance (the kernels fuse multiply-adds and sum in their own order): floats 1e-5 x k, numbers
@@ -181,6 +182,13 @@ function tall() {
 function main() {
     sizes(1, 1, 1);
     sizes(7, 5, 3);
+    // the kernel for few rows (m under 64, and at most 16 or n at most 4096), and on either side of where it ends
+    sizes(1, 70, 5);
+    sizes(16, 4100, 9);
+    sizes(17, 4100, 3);
+    sizes(33, 97, 129);
+    sizes(63, 4096, 2);
+    sizes(63, 4097, 2);
     sizes(64, 64, 64);
     sizes(65, 63, 129);
     sizes(300, 96, 37);
