@@ -13,6 +13,32 @@ fetch.ts                        # (default library) fetch(): the host has no net
 json.ts none                    # (default library) builds a 100000-character string a character at a time: -mm=none frees none of the ~5 GB, more than a wasm memory holds
 00weak_field.ts rc              # @weak fields are an error under rc by design (own spec 93), as WeakRef is
 
+# Emscripten (--triple=emscripten): a standalone program, one thread, stdio only
+thread_spawn.ts emscripten      # (default library) threads: Emscripten's library is built without pthreads
+thread_move.ts emscripten       # (default library) threads: Emscripten's library is built without pthreads
+worker_echo.ts emscripten       # (default library) Worker is a thread: no pthreads
+worker_errors.ts emscripten     # (default library) Worker is a thread: no pthreads
+worker_objects.ts emscripten    # (default library) Worker is a thread: no pthreads
+worker_terminate.ts emscripten  # (default library) Worker is a thread: no pthreads
+message_queue.ts emscripten     # (default library) its messages come from a thread: no pthreads
+shared_array_buffer.ts emscripten # (default library) shares the buffer with a thread: no pthreads
+atomics_wait.ts emscripten      # (default library) waits for a thread: no pthreads
+fs.ts emscripten                # (default library) a standalone Emscripten program has no file system (stdio only)
+process.ts emscripten           # (default library) process.chdir and the rest call the file system, which a standalone program has none of
+00async_await.ts emscripten     # async under --no-default-lib: Emscripten's async runtime is in the default library
+00async_gc_threading.ts emscripten # async under --no-default-lib: Emscripten's async runtime is in the default library
+00async_result_types.ts emscripten # async under --no-default-lib: Emscripten's async runtime is in the default library
+00await_void.ts emscripten      # async under --no-default-lib: Emscripten's async runtime is in the default library
+00for_await_control.ts emscripten # async under --no-default-lib: Emscripten's async runtime is in the default library
+00for_await_sequential.ts emscripten # async under --no-default-lib: Emscripten's async runtime is in the default library
+00for_await_yield.ts emscripten # async under --no-default-lib: Emscripten's async runtime is in the default library
+00jsx_default_factory.tsx emscripten # awaits, under --no-default-lib: Emscripten's async runtime is in the default library
+00own_move_in_unwound_scope.ts emscripten # awaits, under --no-default-lib: Emscripten's async runtime is in the default library
+00own_throw_param_await_borrow.ts emscripten # awaits, under --no-default-lib: Emscripten's async runtime is in the default library
+00owned_async.ts emscripten     # async under --no-default-lib: Emscripten's async runtime is in the default library
+00param_assigned_owned.ts emscripten # awaits, under --no-default-lib: Emscripten's async runtime is in the default library
+00promise_type.ts emscripten    # async under --no-default-lib: Emscripten's async runtime is in the default library
+
 # fails natively under the same model too (not run natively under it by ctest)
 01tuple.ts own                  # frees a block it does not own (native own: the program does not finish either)
 00global_interface_initializer.ts own # asserts "a field read" (native own: the same assert)

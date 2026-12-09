@@ -10,7 +10,11 @@
 //                                            linked with the wasm default library, as its tests.ps1 runs
 //                                            them: a test passes when it prints "ALL DONE", writes
 //                                            nothing to stderr and exits with 0.
-//   --triple=wasm32,wasm64     targets (default: both)
+//   --triple=wasm32,wasm64     targets (default: both). `emscripten` too, not by default: wasm32-pc-emscripten,
+//                              linked by tslang itself into a standalone program (Emscripten's sysroot and the
+//                              default library's scripts/build_emscripten.* build) and run under Node's WASI
+//                              (run_wasi.mjs). Needs --emsdk-sysroot or EMSDK.
+//   --emsdk-sysroot=<dir>      Emscripten's sysroot (default: $EMSDK/upstream/emscripten/cache/sysroot)
 //   --mm=none,rc,own           memory models (default: all three; gc has no wasm build)
 //   --debug                    --di --opt_level=0 programs and the debug default library (default: --opt)
 //   --tslang=<path>            tslang (default: the release build tree, else tslang on PATH)
@@ -53,6 +57,7 @@ for (const arg of process.argv.slice(2))
     else if ((m = /^--mm=(.+)$/.exec(arg))) options.mm = m[1].split(",");
     else if (arg === "--debug") options.debug = true;
     else if ((m = /^--tslang=(.+)$/.exec(arg))) options.tslang = m[1];
+    else if ((m = /^--emsdk-sysroot=(.+)$/.exec(arg))) options.emsdkSysroot = m[1];
     else if ((m = /^--default-lib-repo=(.+)$/.exec(arg))) options.defaultLibRepo = path.resolve(m[1]);
     else if ((m = /^-j(\d+)$/.exec(arg))) options.jobs = Number(m[1]);
     else if ((m = /^--out=(.+)$/.exec(arg))) options.out = path.resolve(m[1]);
@@ -76,7 +81,22 @@ options.tslang ??= [
 options.defaultLibRepo ??= path.resolve(repo, "../TypeScriptCompilerDefaultLib");
 const defaultLibPath = path.join(options.defaultLibRepo, "__build");
 
-const skips = loadSkips(path.join(here, "wasm_skips.txt"), (x) => x.startsWith("wasm"));
+for (const triple of options.triple)
+{
+    if (!["wasm32", "wasm64", "emscripten"].includes(triple)) { console.error(`unknown triple ${triple}: wasm32, wasm64 or emscripten`); process.exit(2); }
+}
+
+if (options.triple.includes("emscripten"))
+{
+    options.emsdkSysroot ??= process.env.EMSDK ? path.join(process.env.EMSDK, "upstream/emscripten/cache/sysroot") : undefined;
+    if (!options.emsdkSysroot || !fs.existsSync(options.emsdkSysroot))
+    {
+        console.error(`emscripten: Emscripten's sysroot not found (${options.emsdkSysroot ?? "set EMSDK or --emsdk-sysroot"})`);
+        process.exit(2);
+    }
+}
+
+const skips = loadSkips(path.join(here, "wasm_skips.txt"), (x) => x.startsWith("wasm") || x === "emscripten");
 const suites = makeSuites(options.defaultLibRepo);
 
 // the environment the compiler looks the default library up in, and nothing of the user's own lib paths
@@ -114,14 +134,17 @@ for (const leg of legs)
 const nodeMajor = Number(process.versions.node.split(".")[0]);
 const nodeFlags = nodeMajor < 24 ? ["--experimental-wasm-memory64"] : [];
 const canRun = (leg) => leg.triple !== "wasm64" || nodeMajor >= 24;
-const runner = path.join(here, "run.mjs");
+const runnerOf = (leg) => path.join(here, leg.triple === "emscripten" ? "run_wasi.mjs" : "run.mjs");
+const targetArgs = (leg) => leg.triple === "emscripten"
+    ? ["-mtriple=wasm32-pc-emscripten", `--emsdk-sysroot-path=${options.emsdkSysroot}`]
+    : [`-mtriple=${leg.triple}-unknown-unknown`];
 
 const runOne = async ({ leg, file, outDir }) =>
 {
     const source = path.join(leg.suite.dir, file);
     const wasm = path.join(outDir, file.replace(/\.ts$/, ".wasm"));
     fs.rmSync(wasm, { force: true });
-    const compiled = await runProcess(options.tslang, ["--emit=exe", `-mm=${leg.mm}`, `-mtriple=${leg.triple}-unknown-unknown`,
+    const compiled = await runProcess(options.tslang, ["--emit=exe", `-mm=${leg.mm}`, ...targetArgs(leg),
         ...buildArgs, ...leg.suite.compileArgs, `-o=${wasm}`, source], { env: compileEnv, timeout: 300 });
     if (compiled.code !== 0 || !fs.existsSync(wasm))
     {
@@ -144,7 +167,7 @@ const runOne = async ({ leg, file, outDir }) =>
 
     const stdinFile = source.replace(/\.ts$/, ".stdin");
     const input = fs.existsSync(stdinFile) ? fs.readFileSync(stdinFile) : undefined;
-    const run = await runProcess(process.execPath, ["--no-warnings", ...nodeFlags, runner, wasm],
+    const run = await runProcess(process.execPath, ["--no-warnings", ...nodeFlags, runnerOf(leg), wasm],
         { timeout: options.timeout, cwd: leg.suite.cwd, input });
     if (run.timedOut) return { leg: leg.name, file, status: "TIMEOUT", detail: lastLines(run.stdout + run.stderr, 6) };
     const failure = leg.suite.passed(run);

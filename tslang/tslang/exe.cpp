@@ -443,16 +443,17 @@ static const char *emscriptenBuiltinsLib(const std::string &sysroot)
 }
 
 // Emscripten's C++ runtime, which a program's catches are decided by (WasmExceptionPass): libc++abi and libunwind
-// built for the wasm exception handling tslang emits - try/catch, Emscripten's "legacyexcept" - where it has them
+// built for the wasm exception handling tslang emits - try/catch, Emscripten's "legacyexcept" - where it has them.
+// And libc++, which the default library's C++ wrappers are built on (std::string, std::regex, ...).
 static llvm::SmallVector<const char *> emscriptenCxxRuntimeLibs(const std::string &sysroot)
 {
-    if (!sysroot.empty() && emscriptenHasLib(sysroot, "libc++abi-legacyexcept.a") &&
-        emscriptenHasLib(sysroot, "libunwind-legacyexcept.a"))
+    if (!sysroot.empty() && emscriptenHasLib(sysroot, "libc++-legacyexcept.a") &&
+        emscriptenHasLib(sysroot, "libc++abi-legacyexcept.a") && emscriptenHasLib(sysroot, "libunwind-legacyexcept.a"))
     {
-        return {"-lc++abi-legacyexcept", "-lunwind-legacyexcept"};
+        return {"-lc++-legacyexcept", "-lc++abi-legacyexcept", "-lunwind-legacyexcept"};
     }
 
-    return {"-lc++abi", "-lunwind"};
+    return {"-lc++", "-lc++abi", "-lunwind"};
 }
 
 std::string getAndroidNDKPath()
@@ -660,6 +661,34 @@ void addCommandArgs(clang::driver::Compilation *c, llvm::ArrayRef<const char*> c
         for (auto newCmdArg : cmdParts)
         {
             newArgs.push_back(newCmdArg);
+        }
+
+        job.replaceArguments(newArgs);
+        break;
+    }
+}
+
+// `cmdParts` put ahead of the first argument that is exactly `before`, or at the end without one
+void insertCommandArgsBefore(clang::driver::Compilation *c, llvm::StringRef before, llvm::ArrayRef<const char *> cmdParts)
+{
+    for (auto &job : c->getJobs())
+    {
+        llvm::opt::ArgStringList newArgs;
+        auto inserted = false;
+        for (auto arg : job.getArguments())
+        {
+            if (!inserted && before == arg)
+            {
+                newArgs.append(cmdParts.begin(), cmdParts.end());
+                inserted = true;
+            }
+
+            newArgs.push_back(arg);
+        }
+
+        if (!inserted)
+        {
+            newArgs.append(cmdParts.begin(), cmdParts.end());
         }
 
         job.replaceArguments(newArgs);
@@ -1483,8 +1512,18 @@ int linkBinary(const char *argv0, const LinkRequest &request, CompileOptions &co
             // Emscripten 7 calls libclang_rt.builtins.a (GitHub #1144: "unable to find library -lcompiler_rt").
             // After the removal, which would take that name out too.
             removeCommandArgs(c.get(), {"clang_rt.builtins"});
+            // the standalone library ahead of libc, as emcc -sSTANDALONE_WASM orders them: its time functions
+            // (tzset, localtime_r, mktime, ...) are the ones taken, not libc's, which call Emscripten's JavaScript
+            // (_tzset_js ...), which a standalone program has none of. The default library calls them.
+            // Its memgrow build grows the memory as malloc needs it (emcc's -sALLOW_MEMORY_GROWTH): the plain one
+            // keeps the memory the link gave, 128 KB for a small program, and the next malloc fails.
             auto sysroot = getEMSDKSysRootPath();
-            llvm::SmallVector<const char *> libs{"-ldlmalloc", "-lstandalonewasm", emscriptenBuiltinsLib(sysroot)};
+            insertCommandArgsBefore(c.get(), "-lc",
+                                    {sysroot.empty() || emscriptenHasLib(sysroot, "libstandalonewasm-memgrow.a")
+                                         ? "-lstandalonewasm-memgrow"
+                                         : "-lstandalonewasm",
+                                     "-lstubs"});
+            llvm::SmallVector<const char *> libs{"-ldlmalloc", emscriptenBuiltinsLib(sysroot)};
             libs.append(emscriptenCxxRuntimeLibs(sysroot));
             addCommandArgs(c.get(), libs);
         }

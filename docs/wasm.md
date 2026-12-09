@@ -18,22 +18,42 @@ wasm is built by `scripts\build_wasm.bat` / `scripts/build_wasm.sh` in the
 
 An object for `wasm32-pc-emscripten` links with C code under Emscripten. Its `try`/`catch` is wasm
 exception handling, decided by Emscripten's C++ runtime (libc++abi), so link it with `em++` - which
-brings that runtime - and `-fwasm-exceptions`:
+brings that runtime - and `-fwasm-exceptions`.
+
+The default library has a build for Emscripten (the default library's `scripts\build_emscripten.bat`
+/ `scripts/build_emscripten.sh`). Unlike the `wasm32-unknown-unknown` one, it is the whole library:
+its C++ wrappers (strings, `RegExp` on `std::regex`, dates, `process`) are built with `em++`, and it
+holds a single-thread async runtime. Link the program with it and nothing else, no JavaScript host
+and no C stand-ins:
 
 ```bat
-tslang --emit=obj --entry-point -mm=none -mtriple=wasm32-pc-emscripten -o game.o game.ts
-em++ game.o -fwasm-exceptions -o game.js
+tslang --emit=obj --entry-point -mm=none -mtriple=wasm32-pc-emscripten --default-lib-path=<...>\__build -o game.o game.ts
+em++ game.o <...>\__build\defaultlib\lib\wasm32\pc\emscripten\unknown\release\none\libTypeScriptDefaultLib.a -fwasm-exceptions -o game.js
 node game.js
 ```
 
 tslang can also link a standalone WASI program itself, with Emscripten's sysroot (dlmalloc, the
-standalone-wasm C library, the builtins, and the wasm-exceptions libc++abi/libunwind):
+standalone-wasm C library with memory growth, libc++, the builtins, and the wasm-exceptions
+libc++abi/libunwind) and the default library:
 
 ```bat
-tslang --emit=exe -mm=none -mtriple=wasm32-pc-emscripten --emsdk-sysroot-path=<emsdk>/upstream/emscripten/cache/sysroot -o game.wasm game.ts
+tslang --emit=exe -mm=none -mtriple=wasm32-pc-emscripten --emsdk-sysroot-path=<emsdk>/upstream/emscripten/cache/sysroot --default-lib-path=<...>\__build -o game.wasm game.ts
+node tslang\test\wasm\run_wasi.mjs game.wasm
 ```
 
 It imports only `wasi_snapshot_preview1`, so any WASI runtime runs it (node's `wasi` module, wasmtime).
+`node tslang\test\wasm\run_tests.mjs --triple=emscripten` runs the test corpus this way.
+
+What differs from the native targets:
+
+- **One thread.** `async` and `await` work: an `await` runs the queued tasks until what it waits for
+  is ready. `Thread.spawn` and `Worker` fail at run time (no pthreads).
+- **No file system in a standalone program.** Emscripten's standalone C library has stdio only, so
+  `fs` calls fail; under `em++` the program has Emscripten's own file system.
+- **No network.** `fetch` fails.
+- **An `Error`'s `stack` has no frames.** A wasm program cannot walk its own call stack.
+- **`--no-default-lib` has no async runtime.** It lives in the default library for this target, so
+  such a program cannot use `async`.
 
 ## Minimal loader without the default library (older recipe)
 

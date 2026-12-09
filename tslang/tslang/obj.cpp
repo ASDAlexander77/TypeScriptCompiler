@@ -477,13 +477,16 @@ static void fixEmscriptenCLibrarySignatures(llvm::Module &module)
     std::pair<llvm::StringRef, llvm::FunctionType *> fixes[] = {
         {"puts", llvm::FunctionType::get(llvm::Type::getInt32Ty(context), {ptrTy}, false)},
         {"time", llvm::FunctionType::get(llvm::Type::getInt64Ty(context), {ptrTy}, false)},
+        // `declare function printf(format: string)`, which a program may write
+        {"printf", llvm::FunctionType::get(llvm::Type::getInt32Ty(context), {ptrTy}, true)},
     };
 
     for (auto &[name, cType] : fixes)
     {
         auto *declared = module.getFunction(name);
         if (!declared || !declared->isDeclaration() || declared->getFunctionType() == cType ||
-            !declared->getReturnType()->isVoidTy() || declared->arg_size() != cType->getNumParams())
+            !declared->getReturnType()->isVoidTy() || declared->arg_size() != cType->getNumParams() ||
+            declared->isVarArg() != cType->isVarArg())
         {
             continue;
         }
@@ -524,6 +527,42 @@ static void fixEmscriptenCLibrarySignatures(llvm::Module &module)
             declared->eraseFromParent();
         }
     }
+}
+
+// A standalone Emscripten program (--emit=exe, exe.cpp) links the C library that grows the memory as malloc
+// needs it, which then calls emscripten_notify_memory_growth: in an Emscripten JavaScript runtime, the hook that
+// renews its views of the memory. A standalone program has none, and an import of it would keep a WASI runtime
+// from instantiating the program, so it is defined here, doing nothing. Weak, and only for an executable tslang
+// links itself: an object linked by em++ keeps the JavaScript runtime's.
+static void defineEmscriptenMemoryGrowthHook(llvm::Module &module)
+{
+    constexpr llvm::StringLiteral name = "emscripten_notify_memory_growth";
+    if (auto *existing = module.getFunction(name); existing && !existing->isDeclaration())
+    {
+        return;
+    }
+
+    auto &context = module.getContext();
+    auto *type = llvm::FunctionType::get(llvm::Type::getVoidTy(context),
+                                         {module.getDataLayout().getIntPtrType(context)}, false);
+    auto callee = module.getOrInsertFunction(name, type);
+    auto *hook = llvm::cast<llvm::Function>(callee.getCallee());
+    hook->setLinkage(llvm::GlobalValue::WeakAnyLinkage);
+    llvm::IRBuilder<> builder(llvm::BasicBlock::Create(context, "entry", hook));
+    builder.CreateRetVoid();
+}
+
+// Emscripten: a `main(argc, argv)` is named `__main_argc_argv`, as clang names it on wasm. Emscripten's C runtime
+// calls that name (__main_void calls __main_argc_argv), and a standalone link failed with "undefined symbol: main".
+static void renameEmscriptenMainWithArguments(llvm::Module &module)
+{
+    auto *main = module.getFunction("main");
+    if (!main || main->isDeclaration() || main->arg_size() != 2 || module.getFunction("__main_argc_argv"))
+    {
+        return;
+    }
+
+    main->setName("__main_argc_argv");
 }
 
 mlir::TimingScope &compileTiming();
@@ -667,6 +706,11 @@ int dumpObjOrAssembly(int argc, char **argv, enum Action emitAction, std::string
     else if (triple.isOSEmscripten())
     {
         fixEmscriptenCLibrarySignatures(*llvmModule);
+        renameEmscriptenMainWithArguments(*llvmModule);
+        if (::emitAction == Action::BuildExe)
+        {
+            defineEmscriptenMemoryGrowthHook(*llvmModule);
+        }
     }
 
     //
