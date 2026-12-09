@@ -14,7 +14,11 @@ enum Action
     DumpAssembly,
     BuildExe,
     BuildDll,
-    RunJIT
+    RunJIT,
+    // --emit=check: every error and warning a build reports (the MLIR passes run down to the LLVM
+    // dialect, where the ownership passes and LowerToLLVM report theirs), and nothing written. Last,
+    // so that `>= DumpMLIRLLVM` lowers it all the way and `<= DumpMLIRLLVM` does not dump it.
+    Check
 };
 
 // How compiled code reclaims heap memory. There have always been three of these - the flag

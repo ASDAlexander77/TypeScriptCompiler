@@ -1,5 +1,6 @@
 # What's new
 
+- `--emit=check` reports the errors and warnings a build would and writes nothing, for an editor to run on save ([running](running.md#checking-a-file-without-building-it)). `--emit=mlir` stops before `-mm=own`'s ownership passes and missed their errors. The build tasks of a project `tslang --new` writes put tslang's errors in VS Code's Problems panel: their problem matcher was the Microsoft compiler's, `file(line,col)`, which none matched
 - `gpuMatMul` is faster. On the RTX 5080, `float` a·b at 4096³ went from 12.6 to 18.7 TFLOPS, aᵀ·b from 16.9 to 26.9 and a·bᵀ from 8.9 to 13.4. Sizes that don't fill the 64 x 64 tiles gained most: 1000³ went from 1.3 to 8.5 TFLOPS, and a 1 x 4096 x 4096 product from 2.6 to 0.7 ms. On the RX 7900 XTX, a·bᵀ about doubled and small batches run 4 to 6 times faster, but a·b and aᵀ·b of full tiles are 10 to 20% slower. Three changes:
   - The steps of `k` past the last 16 no longer spill registers.
   - Rows that start 16-byte aligned are read in 16-byte loads.

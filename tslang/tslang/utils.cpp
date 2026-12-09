@@ -26,6 +26,7 @@ std::string getDefaultExt(enum Action emitAction)
     {
         case ActionNotSet:
         case RunJIT:
+        case Check:
             break;
         case DumpAST:
             ext = "txt";
@@ -194,6 +195,7 @@ std::string getDefaultOutputFileName(enum Action emitAction)
 
             break;
         case RunJIT:
+        case Check:
             fileNameResult = "-";
             break;
     }

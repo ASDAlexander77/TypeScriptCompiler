@@ -758,6 +758,19 @@ add_test(NAME test-generic-class-inference-no-default-specialization
 set_tests_properties(test-generic-class-inference-no-default-specialization
                      PROPERTIES PASS_REGULAR_EXPRESSION "Pairs<!ts[.]string,si32>[.]constructor"
                                 FAIL_REGULAR_EXPRESSION "Pairs<!ts[.]any|error:|Stack dump")
+# --emit=check: the errors a build reports, those of the ownership passes after MLIR generation
+# included (--emit=mlir misses them), and nothing written for a file without errors
+add_test(NAME test-check-own-pass-error
+         COMMAND $<TARGET_FILE:tslang> --emit=check --no-default-lib -mm=own
+                 "${PROJECT_SOURCE_DIR}/test/tester/tests/own_for_let_assigned_after_closure_error.ts")
+set_tests_properties(test-check-own-pass-error
+                     PROPERTIES PASS_REGULAR_EXPRESSION "own_for_let_assigned_after_closure_error[.]ts:7:23: error: 'i' is moved inside a loop"
+                                FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed")
+add_test(NAME test-check-clean-writes-nothing
+         COMMAND $<TARGET_FILE:tslang> --emit=check --no-default-lib
+                 "${PROJECT_SOURCE_DIR}/test/tester/tests/00generic_class_constructor_inference.ts")
+set_tests_properties(test-check-clean-writes-nothing
+                     PROPERTIES FAIL_REGULAR_EXPRESSION "module|llvm[.]func|error:|Stack dump")
 tslang_add_test(NAME test-compile-00-generic-ref-inference COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00generic_ref_inference.ts")
 tslang_add_test(NAME test-compile-00-generator-done-value-zero COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00generator_done_value_zero.ts")
 tslang_add_test(NAME test-compile-00-generator-yield-value COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00generator_yield_value.ts")
