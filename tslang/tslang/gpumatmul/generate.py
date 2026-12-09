@@ -32,6 +32,12 @@ import tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 TYPES = ["f32", "f64"]
 FORMS = ["nn", "nt", "tn"]
+# Waves per SIMD for AMD's GPUs (the fewest, the most), which gpu.cpp puts on the kernel: LLVM otherwise keeps the
+# registers few enough for 7 waves, and pairs fewer multiply-adds into v_dual_fmac. Measured on an RX 7900 XTX
+# (gfx1100), floats in TFLOPS at 1024^3 / 4096^3: a·b 8-9 / 12.5 as LLVM picks, 14 / 19.5 at up to 4 waves; a·bT
+# and aT·b gain at up to 6 (7.5 / 8.8 and 16.7 / 19.2 from 5.7 / 7.4 and 12 / 17) and lose half at 4. numbers do not
+# change.
+AMD_WAVES = {("f32", "nn"): "1,4", ("f32", "nt"): "1,6", ("f32", "tn"): "1,6"}
 
 # the operands' indexing maps per form (d0: C's row, d1: C's column, d2: k)
 MAPS = {
@@ -122,9 +128,10 @@ def wrapper(variant, form, orders, full_name, edge_name):
          "tn": ("add i64 %col0, 0", "%K", "%cols", "%N"),
          "nt": ("mul i64 %col0, %K", "%cols", "%K", "%K")}[form]
     size = 4 if variant.startswith("f32") else 8
+    waves = AMD_WAVES.get((variant[:3], form))
     lines = [
         "define void @tslang_gpumm_%s(ptr %%C, ptr readonly captures(address) %%A, ptr readonly captures(address) %%B, "
-        "i32 %%m, i32 %%n, i32 %%k) {" % variant,
+        "i32 %%m, i32 %%n, i32 %%k)%s {" % (variant, ' "tslang-amd-waves-per-eu"="%s"' % waves if waves else ""),
         "entry:",
         "  %gx = call i32 @__tslang_gpu_block_index()",
         '  %gy = call i32 @"__tslang_gpu_block_index|1"()',
