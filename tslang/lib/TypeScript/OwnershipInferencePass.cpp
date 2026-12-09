@@ -3177,7 +3177,7 @@ namespace own_inference
         if (!copied && isCall(read) && borrowingCall(value) == read && rootOf(value) == value &&
             llvm::any_of(value.getUsers(), [](mlir::Operation *user) { return mlir::isa<mlir_ts::ReleaseOp>(user); }))
         {
-            builder.create<mlir_ts::RetainOp>(read->getLoc(), value);
+            builder.create<mlir_ts::RetainOp>(read->getLoc(), value)->setAttr(OWN_LENT_COUNT_ATTR_NAME, builder.getUnitAttr());
             countedValues.insert(countedUnitOf(value));
             return;
         }
@@ -3763,11 +3763,13 @@ namespace own_inference
             auto taken = false;
             // rc's release of it that stays: the temporary's, or those of the `let` declared from it
             auto released = false;
-            // (any retain of it that stays: rc's own for another holder, or the count taken already - then whoever
-            // decided the releases decided them with it)
+            // (the count taken already: by the repairs, marked so. Any other retain of it is some holder's own -
+            // rc's for a store, the hidden local's that holds it (holdReadUntilExit) - and that holder gives it
+            // back: `k.self()` held and released as a temporary lost `k` one count each round, mm_fuzz 700204)
             for (auto *user : result.getUsers())
             {
-                taken = taken || (mlir::isa<mlir_ts::RetainOp>(user) && !toErase.contains(user));
+                taken = taken || (mlir::isa<mlir_ts::RetainOp>(user) && !toErase.contains(user) &&
+                                  user->hasAttr(OWN_LENT_COUNT_ATTR_NAME));
                 // A release of a lent result that stays is rc's, of the count own's callee never took - whether the
                 // result is in a counted value's group, or is read off a counted value and so was not looked at by
                 // the check that erases the release of a borrow (`let n = k.at(i)` of a counted `k`)
