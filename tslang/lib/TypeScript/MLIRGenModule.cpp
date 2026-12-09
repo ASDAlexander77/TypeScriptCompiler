@@ -1295,7 +1295,36 @@ namespace mlirgen
     {
         auto key = fileKey(includeFile);
         importRecordStack.push_back(importUnits[key].recorded ? std::string() : key);
+
+        // A program's `/// <reference>`d file's top-level code (`wgf_presentation_set(...)`, `print("a")`) runs
+        // when the program starts, from a global constructor of its own after the file's variables are
+        // initialized, as an imported module's does (generateModuleInitCode). Generated with its declarations it
+        // was left at module level, outside any function, and the compiler crashed translating it to LLVM IR
+        // (GitHub #1144 item 7). The default library's files are left as they are.
+        SmallVector<Statement> heldCode;
+        if (!declarationMode && !defaultLibFiles.contains(key))
+        {
+            for (auto statement : includeFile->statements)
+            {
+                if (isCodeStatment(statement) && !statement->processed)
+                {
+                    statement->processed = true;
+                    heldCode.push_back(statement);
+                }
+            }
+        }
+
         auto result = mlirGen(includeFile->statements, genContext);
+        for (auto statement : heldCode)
+        {
+            statement->processed = false;
+        }
+
+        if (mlir::succeeded(result) && !heldCode.empty())
+        {
+            result = generateModuleInitCode(loc(includeFile), includeFile->statements, genContext);
+        }
+
         auto recorded = importRecordStack.back();
         importRecordStack.pop_back();
         if (!recorded.empty())

@@ -3197,6 +3197,52 @@ class MLIRGenImpl
         return literalType && isa<mlir::IntegerType>(literalType.getElementType());
     }
 
+    // Is the class field this reference addresses one whose type was inferred from an integer literal,
+    // in the class that declares it or a base class? Its name if so, else empty.
+    StringRef fieldInferredFromIntegerLiteral(mlir_ts::PropertyRefOp propertyRefOp)
+    {
+        // `this.n` of the class's own field: the object; of a base class's field (`n` of A written in B): a reference
+        // to the base's storage in the object
+        auto objectType = propertyRefOp.getObjectRef().getType();
+        mlir_ts::ClassStorageType storageType;
+        if (auto classType = dyn_cast<mlir_ts::ClassType>(objectType))
+        {
+            storageType = dyn_cast<mlir_ts::ClassStorageType>(classType.getStorageType());
+        }
+        else if (auto refType = dyn_cast<mlir_ts::RefType>(objectType))
+        {
+            storageType = dyn_cast<mlir_ts::ClassStorageType>(refType.getElementType());
+        }
+
+        auto position = propertyRefOp.getPosition();
+        if (!storageType || position >= storageType.getFields().size())
+        {
+            return StringRef();
+        }
+
+        auto fieldId = dyn_cast_or_null<mlir::StringAttr>(storageType.getFields()[position].id);
+        if (!fieldId)
+        {
+            return StringRef();
+        }
+
+        std::function<bool(ClassInfo::TypePtr)> declaredInferred = [&](ClassInfo::TypePtr classInfo) {
+            if (!classInfo)
+            {
+                return false;
+            }
+
+            if (classInfo->declaredFields.count(fieldId.getValue()))
+            {
+                return classInfo->fieldsFromIntegerLiterals.contains(fieldId.getValue());
+            }
+
+            return llvm::any_of(classInfo->baseClasses, declaredInferred);
+        };
+
+        return declaredInferred(getClassInfoByFullName(storageType.getName().getValue())) ? fieldId.getValue() : StringRef();
+    }
+
     // Storing a fraction into a variable whose type was inferred from an integer literal drops the
     // fraction without a word: `let s = 0; s += 1.5` leaves 1, `let a = 0; a += values[i]` sums
     // whole parts, where TypeScript keeps them. The inference stays (integer literals are s32);
@@ -3234,6 +3280,20 @@ class MLIRGenImpl
         {
             auto globalOp = lookupModuleSymbol<mlir_ts::GlobalOp>(addressOfOp.getGlobalName());
             inferred = globalOp && globalOp->hasAttr(INTEGER_LITERAL_INFERRED_ATTR_NAME);
+        }
+
+        // a class field typed by its initializer (`safe = 2`): `this.safe -= dt` (GitHub #1144 item 1)
+        if (auto propertyRefOp = dyn_cast_or_null<mlir_ts::PropertyRefOp>(definingOp))
+        {
+            if (auto fieldName = fieldInferredFromIntegerLiteral(propertyRefOp); !fieldName.empty())
+            {
+                emitWarning(location) << "a '" << to_print(valueType) << "' is stored in the '" << to_print(destType)
+                                      << "' field '" << fieldName << "', so any fraction is dropped: the field's type was "
+                                      << "inferred from an integer literal. Declare it 'number' (e.g. `" << fieldName
+                                      << ": number = ...`) to keep fractions";
+            }
+
+            return;
         }
 
         if (!inferred)
@@ -19294,6 +19354,23 @@ class MLIRGenImpl
                     itemValue = builder.create<mlir_ts::UndefOp>(location, receiverElementType);
                 }
 
+                // ...of a class value (a Map's values() of `new (a: number) => Base`, GitHub #1144 item 5): no class,
+                // its parts all null. Not a class, undefined is refused as one (castToClassValue): the generator's
+                // last result was, and the generator with it ("Class member 'iterValue' can't be found").
+                if (!!(propertyAssignment->initializer->internalFlags & InternalFlags::GeneratorDoneValue)
+                    && isa_and_nonnull<mlir_ts::ClassValueType>(receiverElementType)
+                    && isa<mlir_ts::UndefinedType>(itemValue.getType()))
+                {
+                    auto nullOpaque = [&]() -> mlir::Value {
+                        return builder.create<mlir_ts::CastOp>(location, getOpaqueType(),
+                                                               builder.create<mlir_ts::NullOp>(location, getNullType()));
+                    };
+                    auto storage = builder.create<mlir_ts::CreateTupleOp>(
+                        location, MLIRTypeHelper::getClassValueStorageType(builder.getContext()),
+                        mlir::ValueRange{nullOpaque(), nullOpaque(), nullOpaque(), nullOpaque()});
+                    itemValue = builder.create<mlir_ts::CastOp>(location, receiverElementType, storage);
+                }
+
                 // in case of Union type
                 if (oli.receiverType && !receiverElementType)
                 {
@@ -20551,7 +20628,7 @@ class MLIRGenImpl
     }
 
     std::pair<mlir::Type, bool> mlirGenClassDataFieldType(mlir::Location location, PropertyDeclaration propertyDeclaration,
-                                                          const GenContext &genContext);
+                                                          const GenContext &genContext, bool *fromIntegerLiteral = nullptr);
 
     mlir::LogicalResult mlirGenClassRetypeFields(ClassInfo::TypePtr newClassPtr, const GenContext &genContext, bool last);
     bool readsOnlyTypedFields(Node initializer, ArrayRef<mlir_ts::FieldInfo> fields, const llvm::StringSet<> &untyped);

@@ -2774,6 +2774,17 @@ foreach(github1144_mm gc rc none own)
     tslang_add_test(NAME test-jit-00github_1144_const_literal_global-${github1144_mm} COMMAND test-runner -jit -mm=${github1144_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00github_1144_const_literal_global.ts")
     tslang_add_test(NAME test-compile-00github_1144_const_literal_global-${github1144_mm} COMMAND test-runner -mm=${github1144_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00github_1144_const_literal_global.ts")
 endforeach()
+# GitHub #1144 (Asteroids port): items 4, 5, 6 - a module-level arrow holding an arrow given to a library method, a
+# Map of class constructors, a module variable whose type names a class declared later; item 7 - a referenced
+# file's top-level code. Not the first under -mm=own, whose Map holds no class or closure (use Shared<T>).
+foreach(github1144_mm gc rc none)
+    tslang_add_test(NAME test-jit-00github_1144_game_port-${github1144_mm} COMMAND test-runner -jit -mm=${github1144_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00github_1144_game_port.ts")
+    tslang_add_test(NAME test-compile-00github_1144_game_port-${github1144_mm} COMMAND test-runner -mm=${github1144_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00github_1144_game_port.ts")
+endforeach()
+foreach(github1144_mm gc rc none own)
+    tslang_add_test(NAME test-jit-00github_1144_reference_code-${github1144_mm} COMMAND test-runner -jit -mm=${github1144_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00github_1144_reference_code.ts")
+    tslang_add_test(NAME test-compile-00github_1144_reference_code-${github1144_mm} COMMAND test-runner -mm=${github1144_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00github_1144_reference_code.ts")
+endforeach()
 # TSLANG_ISSUES 263: an array given for a string is an error (it became its comma-joined text); a template or
 # `+` with a string still converts arrays and classes
 foreach(issue263_mm gc rc none own)
@@ -6049,7 +6060,8 @@ set_tests_properties(test-compile-diagnostic-location-break-label
 
 # Storing a fraction into a variable whose type was inferred from an integer literal (`let s = 0`
 # is an s32) drops it, and is warned about; the inference itself stays.
-foreach(truncation_case "global|3:1" "local|5:9")
+# A class field typed by an integer literal is warned of the same way, naming the field (GitHub #1144 item 1).
+foreach(truncation_case "global|3:1" "local|5:9" "field|7:9" "base_field|7:9")
     string(REPLACE "|" ";" truncation_parts "${truncation_case}")
     list(GET truncation_parts 0 truncation_name)
     list(GET truncation_parts 1 truncation_position)
@@ -6058,7 +6070,7 @@ foreach(truncation_case "global|3:1" "local|5:9")
                      "${PROJECT_SOURCE_DIR}/test/tester/integer-literal-truncation/${truncation_name}.ts"
                      -o "${CMAKE_CURRENT_BINARY_DIR}/integer-literal-truncation-${truncation_name}.obj")
     set_tests_properties(test-compile-integer-literal-truncation-${truncation_name}
-                         PROPERTIES PASS_REGULAR_EXPRESSION "${truncation_name}\\.ts:${truncation_position}: warning: a 'number' is stored in a 's32', so any fraction is dropped"
+                         PROPERTIES PASS_REGULAR_EXPRESSION "${truncation_name}\\.ts:${truncation_position}: warning: a 'number' is stored in (a|the) 's32'( field '[a-z]+')?, so any fraction is dropped"
                                     FAIL_REGULAR_EXPRESSION "error:|Stack dump|Assertion failed")
 endforeach()
 add_test(NAME test-compile-integer-literal-truncation-quiet

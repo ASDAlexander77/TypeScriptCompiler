@@ -514,6 +514,40 @@ namespace mlirgen
         diagnostic << " type arguments, but got " << argsCount;
     }
 
+    // Does a function type in this type (its own, or one it is made of) have a result that could not be made
+    // (getSignature under partial resolve: a class not declared yet)?
+    static bool hasUnresolvedFunctionResult(mlir::Type type, int depth = 0)
+    {
+        if (!type)
+        {
+            return true;
+        }
+
+        if (depth > 8)
+        {
+            return false;
+        }
+
+        auto anyUnresolved = [&](mlir::ArrayRef<mlir::Type> types) {
+            return llvm::any_of(types, [&](mlir::Type item) { return hasUnresolvedFunctionResult(item, depth + 1); });
+        };
+
+        return llvm::TypeSwitch<mlir::Type, bool>(type)
+            .Case<mlir_ts::FunctionType>([&](auto funcType) {
+                return anyUnresolved(funcType.getResults()) || anyUnresolved(funcType.getInputs());
+            })
+            .Case<mlir_ts::HybridFunctionType, mlir_ts::BoundFunctionType>([&](auto funcType) {
+                return anyUnresolved(funcType.getResults()) || anyUnresolved(funcType.getInputs());
+            })
+            .Case<mlir_ts::ArrayType, mlir_ts::OptionalType>([&](auto wrapped) {
+                return hasUnresolvedFunctionResult(wrapped.getElementType(), depth + 1);
+            })
+            .Case<mlir_ts::UnionType>([&](auto unionType) { return anyUnresolved(unionType.getTypes()); })
+            // (not an object type's fields: `Box<{ make: (a: number) => Base }>` before Base, made once Base is, took
+            // an arrow given for `make` as a method of the object, and called it without one; it stays refused)
+            .Default([](mlir::Type) { return false; });
+    }
+
     std::tuple<mlir::LogicalResult, IsGeneric> MLIRGenImpl::zipTypeParametersWithArguments(
         mlir::Location location, llvm::ArrayRef<TypeParameterDOM::TypePtr> typeParams, NodeArray<TypeNode> typeArgs,
         llvm::StringMap<std::pair<TypeParameterDOM::TypePtr, mlir::Type>> &pairs, const GenContext &genContext)
@@ -527,6 +561,13 @@ namespace mlirgen
             if (index < argsCount)
             {
                 type = getType(typeArgs[index], genContext);
+                // `Map<string, (a: number) => Base>` before `class Base` is declared: under partial resolve the
+                // function type is made with no result, and an instance made of it would be kept so (GitHub #1144
+                // item 6). Not resolved yet: the declaration is tried again once Base is.
+                if (type && hasUnresolvedFunctionResult(type))
+                {
+                    type = mlir::Type();
+                }
             }
             else
             {

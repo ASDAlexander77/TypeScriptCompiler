@@ -2646,7 +2646,7 @@ namespace mlirgen
     }
 
     std::pair<mlir::Type, bool> MLIRGenImpl::mlirGenClassDataFieldType(mlir::Location location, PropertyDeclaration propertyDeclaration,
-                                                                     const GenContext &genContext)
+                                                                     const GenContext &genContext, bool *fromIntegerLiteral)
     {
         // a field's initializer is code of its own in the constructor: a place for a debugger to stop
         if (propertyDeclaration->initializer)
@@ -2655,6 +2655,12 @@ namespace mlirgen
         }
 
         auto [type, init, typeProvided] = evaluateTypeAndInit(propertyDeclaration, genContext);
+        if (fromIntegerLiteral)
+        {
+            auto literalType = dyn_cast_or_null<mlir_ts::LiteralType>(type);
+            *fromIntegerLiteral = init && !typeProvided && literalType && isa<mlir::IntegerType>(literalType.getElementType());
+        }
+
         // the initializer's type is widened (`x = "a"` is a string); a declared one is kept (`type: "bar" = "bar"`
         // implements an interface's `type: "bar"`), as a parameter property's is
         if (init && !typeProvided)
@@ -3007,11 +3013,17 @@ namespace mlirgen
         // and an arrow reading it be kept as returning void
         auto readsThis = !propertyDeclaration->type && propertyDeclaration->initializer &&
                          !readsOnlyTypedFields(propertyDeclaration->initializer, {}, {});
+        auto fromIntegerLiteral = false;
         auto [type, init] = readsThis ? std::pair<mlir::Type, bool>{mlir::Type(), true}
-                                      : mlirGenClassDataFieldType(location, propertyDeclaration, genContext);
+                                      : mlirGenClassDataFieldType(location, propertyDeclaration, genContext, &fromIntegerLiteral);
         if (init)
         {
             newClassPtr->hasInitializers = true;
+        }
+
+        if (fromIntegerLiteral && !isAccessor)
+        {
+            newClassPtr->fieldsFromIntegerLiterals.insert(MLIRHelper::getName(propertyDeclaration->name));
         }
 
         // `Hello2 = Hello1`: an enum named as a value is its members at compile time, with nothing at run time a
