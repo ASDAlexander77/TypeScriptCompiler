@@ -1699,6 +1699,15 @@ class OwnershipInferencePass
                                     mlir::Operation *taker, mlir::Operation *release,
                                     const llvm::SmallPtrSet<mlir::Block *, 8> &handler);
 
+    // The move out of `varOp` is a `throw` (`catch (x) { e = x; } ... throw e;`, a YieldingFinally's `throw E`), and a
+    // release of it - the scope's, at the end of the function or on an unwind leg - is reached past it as well as on paths
+    // that did not move the value: a `catch` around the throw goes on to it. Nothing comes back from a throw, so the
+    // slot is emptied right after its read and the release frees nothing on the ways past the throw. The op to put the
+    // clear after (the read), or null when the slot is captured or the throw could unwind before it takes the value (a
+    // call between the read and the throw).
+    mlir::Operation *clearsAtThrow(mlir_ts::VariableOp varOp, mlir_ts::LoadOp load, mlir::Operation *acquire,
+                                   mlir::Operation *taker);
+
     // The stores of the assignments to an owning local: rc releases what the slot holds right
     // before it stores the new value (an assignment, and a `var` declaration met again).
     static llvm::SmallVector<mlir::Operation *> slotAssignments(mlir::Value slot);

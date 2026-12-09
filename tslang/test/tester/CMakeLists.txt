@@ -971,6 +971,12 @@ tslang_add_test(NAME test-compile-own-00-await-throw-caught COMMAND test-runner 
 tslang_add_test(NAME test-compile-00-own-rethrow-caught-object COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00own_rethrow_caught_object.ts")
 tslang_add_test(NAME test-compile-rc-00-own-rethrow-caught-object COMMAND test-runner -mm=rc "${PROJECT_SOURCE_DIR}/test/tester/tests/00own_rethrow_caught_object.ts")
 tslang_add_test(NAME test-compile-own-00-own-rethrow-caught-object COMMAND test-runner -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00own_rethrow_caught_object.ts")
+tslang_add_test(NAME test-compile-00-own-rethrow-kept-object COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00own_rethrow_kept_object.ts")
+tslang_add_test(NAME test-compile-rc-00-own-rethrow-kept-object COMMAND test-runner -mm=rc "${PROJECT_SOURCE_DIR}/test/tester/tests/00own_rethrow_kept_object.ts")
+tslang_add_test(NAME test-compile-own-00-own-rethrow-kept-object COMMAND test-runner -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00own_rethrow_kept_object.ts")
+tslang_add_test(NAME test-compile-00-own-rethrow-generator-object COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00own_rethrow_generator_object.ts")
+tslang_add_test(NAME test-compile-rc-00-own-rethrow-generator-object COMMAND test-runner -mm=rc "${PROJECT_SOURCE_DIR}/test/tester/tests/00own_rethrow_generator_object.ts")
+tslang_add_test(NAME test-compile-own-00-own-rethrow-generator-object COMMAND test-runner -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00own_rethrow_generator_object.ts")
 tslang_add_test(NAME test-compile-00-async-result-types COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00async_result_types.ts")
 tslang_add_test(NAME test-compile-00-async-gc-threading COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00async_gc_threading.ts")
 tslang_add_test(NAME test-compile-00-for-await COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00for_await.ts")
@@ -2057,6 +2063,12 @@ tslang_add_test(NAME test-jit-own-00-await-throw-caught-values COMMAND test-runn
 tslang_add_test(NAME test-jit-own-00-await-throw-caught COMMAND test-runner -jit -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00await_throw_caught.ts")
 tslang_add_test(NAME test-jit-00-own-rethrow-caught-object COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00own_rethrow_caught_object.ts")
 tslang_add_test(NAME test-jit-own-00-own-rethrow-caught-object COMMAND test-runner -jit -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00own_rethrow_caught_object.ts")
+tslang_add_test(NAME test-jit-00-own-rethrow-kept-object COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00own_rethrow_kept_object.ts")
+tslang_add_test(NAME test-jit-rc-00-own-rethrow-kept-object COMMAND test-runner -jit -mm=rc "${PROJECT_SOURCE_DIR}/test/tester/tests/00own_rethrow_kept_object.ts")
+tslang_add_test(NAME test-jit-own-00-own-rethrow-kept-object COMMAND test-runner -jit -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00own_rethrow_kept_object.ts")
+tslang_add_test(NAME test-jit-00-own-rethrow-generator-object COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00own_rethrow_generator_object.ts")
+tslang_add_test(NAME test-jit-rc-00-own-rethrow-generator-object COMMAND test-runner -jit -mm=rc "${PROJECT_SOURCE_DIR}/test/tester/tests/00own_rethrow_generator_object.ts")
+tslang_add_test(NAME test-jit-own-00-own-rethrow-generator-object COMMAND test-runner -jit -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00own_rethrow_generator_object.ts")
 tslang_add_test(NAME test-jit-00-async-result-types COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00async_result_types.ts")
 tslang_add_test(NAME test-jit-00-async-gc-threading COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00async_gc_threading.ts")
 tslang_add_test(NAME test-jit-00-for-await COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00for_await.ts")
@@ -5435,44 +5447,6 @@ add_test(NAME test-compile-diagnostic-location-generator-return-through-yielding
                  -o "${CMAKE_CURRENT_BINARY_DIR}/diagnostic-location-generator-return-through-yielding-finally-own.obj")
 set_tests_properties(test-compile-diagnostic-location-generator-return-through-yielding-finally-own
                      PROPERTIES PASS_REGULAR_EXPRESSION "generator_return_through_yielding_finally_own\\.ts:6:9: error: -mm=own: a value of type 'string' returned through a finally block that yields is not supported yet"
-                                FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed")
-
-# -mm=own: an object thrown through a finally block that yields is an error at the throw (kept in an `any` there, which
-# can't hold a copy of an object); caught inside the try, or a string or number, it works.
-add_test(NAME test-compile-diagnostic-location-generator-throw-object-through-yielding-finally-own
-         COMMAND $<TARGET_FILE:tslang> --emit=obj --no-default-lib -mm=own
-                 "${PROJECT_SOURCE_DIR}/test/tester/diagnostic-location/generator_throw_object_through_yielding_finally_own.ts"
-                 -o "${CMAKE_CURRENT_BINARY_DIR}/diagnostic-location-generator-throw-object-through-yielding-finally-own.obj")
-set_tests_properties(test-compile-diagnostic-location-generator-throw-object-through-yielding-finally-own
-                     PROPERTIES PASS_REGULAR_EXPRESSION "generator_throw_object_through_yielding_finally_own\\.ts:10:20: error: -mm=own: an object of type 'Failure' thrown through a finally block that yields is not supported"
-                                FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed")
-
-# -mm=own: a call in such a try of a function that throws an object out of itself, or through one it calls, is an error
-# at the call (TSLANG 180)
-add_test(NAME test-compile-diagnostic-location-generator-call-throwing-object-through-yielding-finally-own
-         COMMAND $<TARGET_FILE:tslang> --emit=obj --no-default-lib -mm=own
-                 "${PROJECT_SOURCE_DIR}/test/tester/diagnostic-location/generator_call_throwing_object_through_yielding_finally_own.ts"
-                 -o "${CMAKE_CURRENT_BINARY_DIR}/diagnostic-location-generator-call-throwing-object-through-yielding-finally-own.obj")
-set_tests_properties(test-compile-diagnostic-location-generator-call-throwing-object-through-yielding-finally-own
-                     PROPERTIES PASS_REGULAR_EXPRESSION "generator_call_throwing_object_through_yielding_finally_own\\.ts:10:9: error: -mm=own: 'viaMid' throws an object of type 'Failure', and thrown through a finally block that yields it is not supported"
-                                FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed")
-
-# -mm=own: a method so called is checked too (TSLANG 181)
-add_test(NAME test-compile-diagnostic-location-generator-method-throwing-object-through-yielding-finally-own
-         COMMAND $<TARGET_FILE:tslang> --emit=obj --no-default-lib -mm=own
-                 "${PROJECT_SOURCE_DIR}/test/tester/diagnostic-location/generator_method_throwing_object_through_yielding_finally_own.ts"
-                 -o "${CMAKE_CURRENT_BINARY_DIR}/diagnostic-location-generator-method-throwing-object-through-yielding-finally-own.obj")
-set_tests_properties(test-compile-diagnostic-location-generator-method-throwing-object-through-yielding-finally-own
-                     PROPERTIES PASS_REGULAR_EXPRESSION "generator_method_throwing_object_through_yielding_finally_own\\.ts:16:9: error: -mm=own: 'W[.]boom' throws an object of type 'Failure'"
-                                FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed")
-
-# ...and one whose override in a subclass throws, called through the base class (TSLANG 185)
-add_test(NAME test-compile-diagnostic-location-generator-override-throwing-object-through-yielding-finally-own
-         COMMAND $<TARGET_FILE:tslang> --emit=obj --no-default-lib -mm=own
-                 "${PROJECT_SOURCE_DIR}/test/tester/diagnostic-location/generator_override_throwing_object_through_yielding_finally_own.ts"
-                 -o "${CMAKE_CURRENT_BINARY_DIR}/diagnostic-location-generator-override-throwing-object-through-yielding-finally-own.obj")
-set_tests_properties(test-compile-diagnostic-location-generator-override-throwing-object-through-yielding-finally-own
-                     PROPERTIES PASS_REGULAR_EXPRESSION "generator_override_throwing_object_through_yielding_finally_own\\.ts:22:9: error: -mm=own: 'W[.]boom' throws an object of type 'Failure'"
                                 FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed")
 
 # -mm=own: an object sent by next() is an error at the yield that reads it, pointing at Shared<T>.

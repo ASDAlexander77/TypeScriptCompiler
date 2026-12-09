@@ -2627,11 +2627,14 @@ namespace own_inference
     {
         // a read of a field or an element, of any object: what the place held goes to the taker, the
         // place is given another value before that, and its release then frees nothing anyone keeps.
-        // Not a string, which is copied where it is kept (spec 22), nor a handle, which is counted.
+        // Not a string, which is copied where it is kept (spec 22), nor a handle, which is counted. An `any` is
+        // handed over too: it may hold an object, which own can't copy (`[t, this.e] = [this.e, t]` of an `any`
+        // stopped the program, "cannot copy an 'any' that holds an object")
         auto loadOp = mlir::dyn_cast<mlir_ts::LoadOp>(read);
         auto place = loadOp ? loadOp.getReference() : mlir::Value();
         if (!place || !mlir::isa_and_nonnull<mlir_ts::PropertyRefOp, mlir_ts::ElementRefOp>(place.getDefiningOp()) ||
-            isCopyableValueAt(read, loadOp.getType()) || isHandle(loadOp.getResult()))
+            (isCopyableValueAt(read, loadOp.getType()) && !mlir::isa<mlir_ts::AnyType>(loadOp.getType())) ||
+            isHandle(loadOp.getResult()))
         {
             return false;
         }
