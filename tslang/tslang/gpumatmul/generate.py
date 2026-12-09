@@ -1,12 +1,15 @@
-"""gpuMatMul's kernels (docs/gpu.md), made from MLIR's linalg.matmul and checked in as gpumatmul.ll, which tslang
-carries (embed.cmake) and gpu.cpp links into a kernel that calls gpuMatMul. Run by hand, with the MLIR tools of the
-LLVM tslang builds with (no NVPTX backend needed: this writes LLVM IR):
+"""gpuMatMul's kernels (docs/gpu.md), written here in LLVM IR (and for the forms not in STAGED made from MLIR's
+linalg.matmul) and checked in as gpumatmul.ll, which tslang carries (embed.cmake) and gpu.cpp links into a kernel
+that calls gpuMatMul. Run by hand, with the tools of the LLVM tslang builds with (no NVPTX backend needed: this
+writes LLVM IR; llvm-link, and mlir-opt and mlir-translate for linalg's tiles):
 
     python generate.py <llvm bin dir>        e.g. python generate.py I:/TypeScriptCompiler/3rdParty/llvm/x64/release/bin
 
 Per element type (f32, f64), form (nn: A·B, nt: A·Bᵀ, tn: Aᵀ·B) and accumulate (C += A·B) or not (C = A·B):
 
-  1. a linalg function on a block's whole tile of C, `full` (64 x 64), tiled, vectorized and mapped to 8 x 8
+  0. for STAGED's forms (all of them), staged(): a block's whole 64 x 64 tile of C through shared memory, in place
+     of 1 and 2's `full`;
+  1. otherwise a linalg function on a block's whole tile of C, `full` (64 x 64), tiled, vectorized and mapped to 8 x 8
      threads by schedule.mlir.in, bufferized, its vectors lowered, outlined as a GPU kernel and converted to NVVM,
      then to LLVM IR;
   2. the kernel made a device function of the variant's own (internal), its thread ids tslang's stubs
@@ -49,6 +52,12 @@ SMALL = {"nn": (8, 32, 16, False), "tn": (8, 32, 16, False), "nt": (32, 8, 8, Tr
 SMALL_UNROLL = 4
 # the loop's metadata, numbered past the MLIR part's
 SMALL_LOOP_MD = 9000
+# The staged tile kernel (staged()), a block's whole 64 x 64 tile in place of linalg's `full` for these variants:
+# steps of STAGE_K of k, A's and B's for the step copied to shared memory by the whole block, laid out along C's rows
+# and columns, which the threads then read
+STAGED = {(t, form) for t in TYPES for form in FORMS}
+STAGE_K = 16
+STAGED_LOOP_MD = 9002
 
 # the operands' indexing maps per form (d0: C's row, d1: C's column, d2: k)
 MAPS = {
@@ -129,9 +138,10 @@ def kernel_orders(text):
     return orders
 
 
-def wrapper(variant, form, orders, full_name, edge_name):
+def wrapper(variant, form, orders, full_name, edge_name, staged_name=None):
     """The entry point: the block's tile of C, A and B as memref descriptors (allocated, aligned, offset, 2 sizes,
-    2 strides), and a call of `full` when the tile is 64 x 64, else `edge`"""
+    2 strides), and a call of `full` when the tile is 64 x 64 (of staged()'s `staged_name`16 or 4 for STAGED's
+    variants), else `edge`"""
     a = {"nn": ("mul i64 %row0, %K", "%rows", "%K", "%K"),
          "nt": ("mul i64 %row0, %K", "%rows", "%K", "%K"),
          "tn": ("add i64 %row0, 0", "%K", "%rows", "%M")}[form]
@@ -204,8 +214,12 @@ def wrapper(variant, form, orders, full_name, edge_name):
             2: "ptr %%C, ptr %%C, i64 %%coff, i64 %%rows, i64 %%cols, i64 %%N%s, i64 1" % s,
         }
     for label, s in (("", "16"), ("full4", "")):
-        args = ", ".join(desc(s)[i] for i in orders["full_kernel"])
-        lines += (["%s:" % label] if label else []) + ["  call void @\"%s\"(%s)" % (full_name, args), "  br label %done"]
+        if staged_name:
+            call = ("  call void @\"%s%s\"(ptr %%C, ptr %%A, ptr %%B, i64 %%M, i64 %%N, i64 %%K, i64 %%row0, i64 %%col0)"
+                    % (staged_name, s or "4"))
+        else:
+            call = "  call void @\"%s\"(%s)" % (full_name, ", ".join(desc(s)[i] for i in orders["full_kernel"]))
+        lines += (["%s:" % label] if label else []) + [call, "  br label %done"]
     lines += ["edge:",
               "  call void @\"%s\"(ptr %%C, ptr %%A, ptr %%B, i64 %%M, i64 %%N, i64 %%K, i64 %%row0, i64 %%col0)"
               % edge_name,
@@ -319,6 +333,243 @@ def edge(variant, form, acc, name):
     e("  ret void")
     e("}")
     return "\n".join(L) + "\n"
+
+
+def staged(variant, form, acc, name):
+    """A block's whole 64 x 64 tile of C, written here (STAGED's variants, in place of `full`): `name`16, whose rows
+    all start 16 bytes aligned, and `name`4, any. k in steps of STAGE_K: the block copies the step's 64 x STAGE_K of A
+    and of B to shared memory, each along C's rows and columns (an operand along k transposed: a·bT's B, a·b's and
+    a·bT's A), in loads of 16 bytes that cover whole 32-byte sectors, then each thread reads its 8 rows and 8 columns
+    there and adds the products to its 8 x 8 of C in registers; two buffers, the next step's loads made before the
+    products and stored after them, one barrier a step. The rest of k (below a step), one at a time from A and B."""
+    t = "float" if variant.startswith("f32") else "double"
+    size = 4 if t == "float" else 8
+    fma = "@llvm.fmuladd.%s" % ("f32" if t == "float" else "f64")
+    V = 16 // size                 # elements in 16 bytes
+    G = 8 // V                     # a thread's vectors over its 8 rows (columns)
+    KT = STAGE_K
+    SR = 64 + V                    # a shared row: 64 elements, then padding (rows stay 16-byte aligned)
+    tile = KT * SR
+    count = 4 * tile               # two buffers of A's and B's
+    log = lambda x: x.bit_length() - 1
+    vt = "<%d x %s>" % (V, t)
+    shared = '@"__tslang_gpu_shared|gpumm_staged_%s|%d|%d"' % (variant, size, count)
+    R = range(8)
+    # a thread's rows (columns) of the tile: vector g of its 8, element e: g * 8V + (ty or tx) * V + e (8 threads
+    # reading 16 bytes each meet every bank once)
+    offs = [(i // V, i % V) for i in R]
+    # per operand: along k (rows of the operand are along k), its matrix's row stride, the tile's first row
+    # (column) of C
+    ops = {
+        "a": (form != "tn", "%M" if form == "tn" else "%K", "%row0", "%A"),
+        "b": (form == "nt", "%K" if form == "nt" else "%N", "%col0", "%B"),
+    }
+    NVT = KT // V                  # vectors a thread copies per operand and step (64 * KT / V / 64)
+    out = []
+    for aligned in (True, False):
+        ga = 16 if aligned else size
+        L = []
+        e = L.append
+        e('define internal void @"%s%s"(ptr %%C, ptr readonly captures(none) %%A, ptr readonly captures(none) %%B, '
+          'i64 %%M, i64 %%N, i64 %%K, i64 %%row0, i64 %%col0) {' % (name, "16" if aligned else "4"))
+        e("entry:")
+        e("  %tx32 = call i32 @__tslang_gpu_thread_index()")
+        e('  %ty32 = call i32 @"__tslang_gpu_thread_index|1"()')
+        e("  %tx = zext i32 %tx32 to i64")
+        e("  %ty = zext i32 %ty32 to i64")
+        e("  %ty8 = shl i64 %ty, 3")
+        e("  %t = add i64 %ty8, %tx")
+        e("  %%txv = mul i64 %%tx, %d" % V)
+        e("  %%tyv = mul i64 %%ty, %d" % V)
+        e("  %%header = call ptr %s()" % shared)
+        e("  %shared = load ptr, ptr %header")
+        # the copy: thread t's vectors i, v = t + 64 i of the step's 64 * KT / V
+        for x, (along_k, ld, base, ptr) in ops.items():
+            if along_k:
+                # KT / V vectors per row of the operand (a row or column of C's), q its row, kq its vector along k
+                VR = KT // V
+                e("  %%%s_kq = and i64 %%t, %d" % (x, VR - 1))
+                e("  %%%s_q0 = lshr i64 %%t, %d" % (x, log(VR)))
+                e("  %%%s_kqv = mul i64 %%%s_kq, %d" % (x, x, V))
+                for i in range(NVT):
+                    e("  %%%s_q%d = add i64 %%%s_q0, %d" % (x, i + 1, x, 64 * i // VR))
+                    e("  %%%s_r%d = add i64 %s, %%%s_q%d" % (x, i, base, x, i + 1))
+                    e("  %%%s_o%d = mul i64 %%%s_r%d, %s" % (x, i, x, i, ld))
+                    e("  %%%s_oo%d = add i64 %%%s_o%d, %%%s_kqv" % (x, i, x, i, x))
+                    e("  %%%s_g%d = getelementptr %s, ptr %s, i64 %%%s_oo%d" % (x, i, t, ptr, x, i))
+                    for v in range(V):
+                        # shared (kq V + v) SR + q
+                        e("  %%%s_k%d_%d = add i64 %%%s_kqv, %d" % (x, i, v, x, v))
+                        e("  %%%s_ks%d_%d = mul i64 %%%s_k%d_%d, %d" % (x, i, v, x, i, v, SR))
+                        e("  %%%s_s%d_%d = add i64 %%%s_ks%d_%d, %%%s_q%d" % (x, i, v, x, i, v, x, i + 1))
+                e("  %%%s_step = add i64 0, %d" % (x, KT))
+            else:
+                # 64 / V vectors per row of k, kr its row, cq its vector along C's rows (columns)
+                VC = 64 // V
+                e("  %%%s_cq = and i64 %%t, %d" % (x, VC - 1))
+                e("  %%%s_kr0 = lshr i64 %%t, %d" % (x, log(VC)))
+                e("  %%%s_cqv = mul i64 %%%s_cq, %d" % (x, x, V))
+                e("  %%%s_c = add i64 %s, %%%s_cqv" % (x, base, x))
+                for i in range(NVT):
+                    e("  %%%s_kr%d = add i64 %%%s_kr0, %d" % (x, i + 1, x, 64 * i // VC))
+                    e("  %%%s_o%d = mul i64 %%%s_kr%d, %s" % (x, i, x, i + 1, ld))
+                    e("  %%%s_oo%d = add i64 %%%s_o%d, %%%s_c" % (x, i, x, i, x))
+                    e("  %%%s_g%d = getelementptr %s, ptr %s, i64 %%%s_oo%d" % (x, i, t, ptr, x, i))
+                    e("  %%%s_ks%d = mul i64 %%%s_kr%d, %d" % (x, i, x, i + 1, SR))
+                    e("  %%%s_s%d = add i64 %%%s_ks%d, %%%s_cqv" % (x, i, x, i, x))
+                e("  %%%s_step = mul i64 %s, %d" % (x, ld, KT))
+        # the thread's 8 rows of A and columns of B for the rest of k, and its rows and columns of C
+        for i in R:
+            g, v = offs[i]
+            e("  %%ro%d = add i64 %%tyv, %d" % (i, g * 8 * V + v))
+            e("  %%co%d = add i64 %%txv, %d" % (i, g * 8 * V + v))
+            e("  %%ri%d = add i64 %%row0, %%ro%d" % (i, i))
+            e("  %%ci%d = add i64 %%col0, %%co%d" % (i, i))
+            if form == "tn":
+                e("  %%pa%d = getelementptr %s, ptr %%A, i64 %%ri%d" % (i, t, i))
+            else:
+                e("  %%oa%d = mul i64 %%ri%d, %%K" % (i, i))
+                e("  %%pa%d = getelementptr %s, ptr %%A, i64 %%oa%d" % (i, t, i))
+            if form == "nt":
+                e("  %%ob%d = mul i64 %%ci%d, %%K" % (i, i))
+                e("  %%pb%d = getelementptr %s, ptr %%B, i64 %%ob%d" % (i, t, i))
+            else:
+                e("  %%pb%d = getelementptr %s, ptr %%B, i64 %%ci%d" % (i, t, i))
+        for i in R:
+            e("  %%cr%d = mul i64 %%ri%d, %%N" % (i, i))
+            for g in range(G):
+                e("  %%cc%d_%d = add i64 %%cr%d, %%ci%d" % (i, g, i, g * V))
+                e("  %%pc%d_%d = getelementptr %s, ptr %%C, i64 %%cc%d_%d" % (i, g, t, i, g))
+        if acc:
+            for i in R:
+                for g in range(G):
+                    e("  %%ic%d_%d = load %s, ptr %%pc%d_%d, align %d" % (i, g, vt, i, g, ga))
+                    for v in range(V):
+                        e("  %%i%d_%d = extractelement %s %%ic%d_%d, i64 %d" % (i, g * V + v, vt, i, g, v))
+        init = (lambda i, j: "%%i%d_%d" % (i, j)) if acc else (lambda i, j: "0.0")
+
+        def copy_load(tag, kt):
+            """the step kt's vectors loaded"""
+            for x, (along_k, ld, base, ptr) in ops.items():
+                e("  %%%s_d%s = mul i64 %s, %%%s_step" % (x, tag, kt, x))
+                for i in range(NVT):
+                    e("  %%%s_p%s_%d = getelementptr %s, ptr %%%s_g%d, i64 %%%s_d%s" % (x, tag, i, t, x, i, x, tag))
+                    e("  %%%s_v%s_%d = load %s, ptr %%%s_p%s_%d, align %d" % (x, tag, i, vt, x, tag, i, ga))
+
+        def copy_store(tag, buffer):
+            """the vectors loaded stored to shared memory, buffer's (an i64 0 or 1)"""
+            e("  %%sb%s = mul i64 %s, %d" % (tag, buffer, 2 * tile))
+            for x, (along_k, ld, base, ptr) in ops.items():
+                e("  %%%s_sb%s = add i64 %%sb%s, %d" % (x, tag, tag, 0 if x == "a" else tile))
+                for i in range(NVT):
+                    if along_k:
+                        for v in range(V):
+                            e("  %%%s_e%s_%d_%d = extractelement %s %%%s_v%s_%d, i64 %d" % (x, tag, i, v, vt, x, tag, i, v))
+                            e("  %%%s_x%s_%d_%d = add i64 %%%s_sb%s, %%%s_s%d_%d" % (x, tag, i, v, x, tag, x, i, v))
+                            e("  %%%s_y%s_%d_%d = getelementptr %s, ptr %%shared, i64 %%%s_x%s_%d_%d"
+                              % (x, tag, i, v, t, x, tag, i, v))
+                            e("  store %s %%%s_e%s_%d_%d, ptr %%%s_y%s_%d_%d, align %d" % (t, x, tag, i, v, x, tag, i, v, size))
+                    else:
+                        e("  %%%s_x%s_%d = add i64 %%%s_sb%s, %%%s_s%d" % (x, tag, i, x, tag, x, i))
+                        e("  %%%s_y%s_%d = getelementptr %s, ptr %%shared, i64 %%%s_x%s_%d" % (x, tag, i, t, x, tag, i))
+                        e("  store %s %%%s_v%s_%d, ptr %%%s_y%s_%d, align 16" % (vt, x, tag, i, x, tag, i))
+
+        e("  %%T = lshr i64 %%K, %d" % log(KT))
+        e("  %Tlast = add i64 %T, -1")
+        e("  %tpos = icmp sgt i64 %T, 0")
+        e("  br i1 %tpos, label %first, label %rest")
+        e("first:")
+        copy_load("f", "0")
+        copy_store("f", "0")
+        e("  call void @__tslang_gpu_barrier()")
+        e("  br label %step")
+        # a step: the next step's loads (the last step loads itself again: no branch), the products from this
+        # step's buffer, the loads stored to the other, the barrier
+        e("step:")
+        e("  %kt = phi i64 [ 0, %first ], [ %ktn, %stepped ]")
+        for i in R:
+            for j in R:
+                e("  %%s%d_%d = phi %s [ %s, %%first ], [ %%n%d_%d, %%stepped ]" % (i, j, t, init(i, j), i, j))
+        e("  %ktn = add nuw nsw i64 %kt, 1")
+        e("  %knext = call i64 @llvm.smin.i64(i64 %ktn, i64 %Tlast)")
+        copy_load("n", "%knext")
+        e("  %buf = and i64 %kt, 1")
+        e("  %%abase = mul i64 %%buf, %d" % (2 * tile))
+        e("  %%bbase = add i64 %%abase, %d" % tile)
+        e("  %ab = add i64 %abase, %tyv")
+        e("  %bb = add i64 %bbase, %txv")
+        e("  br label %inner")
+        e("inner:")
+        e("  %kk = phi i64 [ 0, %step ], [ %kkn, %inner ]")
+        for i in R:
+            for j in R:
+                e("  %%k%d_%d = phi %s [ %%s%d_%d, %%step ], [ %%n%d_%d, %%inner ]" % (i, j, t, i, j, i, j))
+        e("  %%kks = mul i64 %%kk, %d" % SR)
+        for x, b in (("a", "%ab"), ("b", "%bb")):
+            e("  %%%sk = add i64 %s, %%kks" % (x, b))
+            for g in range(G):
+                e("  %%%sx%d = add i64 %%%sk, %d" % (x, g, x, g * 8 * V))
+                e("  %%%sy%d = getelementptr %s, ptr %%shared, i64 %%%sx%d" % (x, g, t, x, g))
+                e("  %%%sw%d = load %s, ptr %%%sy%d, align 16" % (x, g, vt, x, g))
+                for v in range(V):
+                    e("  %%%s%d = extractelement %s %%%sw%d, i64 %d" % (x, g * V + v, vt, x, g, v))
+        for i in R:
+            for j in R:
+                e("  %%n%d_%d = call %s %s(%s %%a%d, %s %%b%d, %s %%k%d_%d)" % (i, j, t, fma, t, i, t, j, t, i, j))
+        e("  %kkn = add nuw nsw i64 %kk, 1")
+        e("  %%kmore = icmp ult i64 %%kkn, %d" % KT)
+        e("  br i1 %%kmore, label %%inner, label %%stepped, !llvm.loop !%d" % STAGED_LOOP_MD)
+        e("stepped:")
+        e("  %nbuf = xor i64 %buf, 1")
+        copy_store("n", "%nbuf")
+        e("  call void @__tslang_gpu_barrier()")
+        e("  %tmore = icmp slt i64 %ktn, %T")
+        e("  br i1 %tmore, label %step, label %rest")
+        # the rest of k, one at a time
+        e("rest:")
+        for i in R:
+            for j in R:
+                e("  %%u%d_%d = phi %s [ %s, %%entry ], [ %%n%d_%d, %%stepped ]" % (i, j, t, init(i, j), i, j))
+        e("  %%k0 = shl i64 %%T, %d" % log(KT))
+        e("  %kleft = icmp slt i64 %k0, %K")
+        e("  br i1 %kleft, label %one, label %store")
+        e("one:")
+        e("  %p = phi i64 [ %k0, %rest ], [ %pn, %one ]")
+        for i in R:
+            for j in R:
+                e("  %%w%d_%d = phi %s [ %%u%d_%d, %%rest ], [ %%m%d_%d, %%one ]" % (i, j, t, i, j, i, j))
+        e("  %%pas = mul i64 %%p, %s" % ("%M" if form == "tn" else "1"))
+        e("  %%pbs = mul i64 %%p, %s" % ("1" if form == "nt" else "%N"))
+        for i in R:
+            e("  %%qa%d = getelementptr %s, ptr %%pa%d, i64 %%pas" % (i, t, i))
+            e("  %%oa_%d = load %s, ptr %%qa%d, align %d" % (i, t, i, size))
+            e("  %%qb%d = getelementptr %s, ptr %%pb%d, i64 %%pbs" % (i, t, i))
+            e("  %%ob_%d = load %s, ptr %%qb%d, align %d" % (i, t, i, size))
+        for i in R:
+            for j in R:
+                e("  %%m%d_%d = call %s %s(%s %%oa_%d, %s %%ob_%d, %s %%w%d_%d)" % (i, j, t, fma, t, i, t, j, t, i, j))
+        e("  %pn = add nuw nsw i64 %p, 1")
+        e("  %pmore = icmp slt i64 %pn, %K")
+        e("  br i1 %pmore, label %one, label %store")
+        e("store:")
+        for i in R:
+            for j in R:
+                e("  %%f%d_%d = phi %s [ %%u%d_%d, %%rest ], [ %%m%d_%d, %%one ]" % (i, j, t, i, j, i, j))
+        for i in R:
+            for g in range(G):
+                prev = "poison"
+                for v in range(V):
+                    e("  %%z%d_%d_%d = insertelement %s %s, %s %%f%d_%d, i64 %d"
+                      % (i, g, v, vt, prev, t, i, g * V + v, v))
+                    prev = "%%z%d_%d_%d" % (i, g, v)
+                e("  store %s %s, ptr %%pc%d_%d, align %d" % (vt, prev, i, g, ga))
+        e("  ret void")
+        e("}")
+        out.append("\n".join(L))
+    out.append("declare ptr %s()" % shared)
+    out.append("!%d = distinct !{!%d, !%d}" % (STAGED_LOOP_MD, STAGED_LOOP_MD, STAGED_LOOP_MD + 1))
+    out.append('!%d = !{!"llvm.loop.unroll.full"}' % (STAGED_LOOP_MD + 1))
+    return "\n".join(out) + "\n"
 
 
 def small_name(variant):
@@ -512,30 +763,18 @@ def main():
             for acc in (False, True):
                 variant = "%s_%s%s" % (t, form, "_acc" if acc else "")
                 base = os.path.join(work, variant)
-                with open(base + ".mlir", "w", encoding="utf-8") as f:
-                    f.write("module attributes {gpu.container_module, transform.with_named_sequence} {\n")
-                    f.write(payload(t, form, acc) + "\n\n" + schedule(acc) + "\n}\n")
-                run([tool("mlir-opt"), base + ".mlir", "--transform-interpreter", "--canonicalize",
-                     "--one-shot-bufferize=bufferize-function-boundaries "
-                     "function-boundary-type-conversion=identity-layout-map",
-                     "--canonicalize", "--transform-interpreter=entry-point=map_gpu", "--cse", "--canonicalize",
-                     "--lower-vector-mask", "--cse", "--canonicalize",
-                     "--transform-interpreter=entry-point=lower_vectors", "--lower-vector-multi-reduction",
-                     "--cse", "--canonicalize", "--transform-interpreter=entry-point=lower_vectors", "--cse",
-                     "--canonicalize", "-o", base + ".v.mlir"])
-                pipeline = ("builtin.module(lower-affine,canonicalize,gpu-launch-sink-index-computations,"
-                            "gpu-kernel-outlining,gpu.module(convert-vector-to-scf{full-unroll=true},"
-                            "convert-scf-to-cf,expand-strided-metadata,lower-affine,convert-vector-to-llvm,"
-                            "convert-gpu-to-nvvm,canonicalize,cse,reconcile-unrealized-casts))")
-                run([tool("mlir-opt"), base + ".v.mlir", "--pass-pipeline=" + pipeline, "-o", base + ".k.mlir"])
-                kernels = open(base + ".k.mlir", encoding="utf-8").read()
-                orders = kernel_orders(kernels)
-                with open(base + ".kernel.mlir", "w", encoding="utf-8") as f:
-                    f.write(gpu_modules(kernels))
-                run([tool("mlir-translate"), "--mlir-to-llvmir", base + ".kernel.mlir", "-o", base + ".ll"])
-                ll, names = neutral(open(base + ".ll", encoding="utf-8").read(), variant, orders)
                 edge_name = ".gpumm.%s.edge" % variant
-                ll += "\n" + wrapper(variant, form, orders, names["full_kernel"], edge_name)
+                if (t, form) in STAGED:
+                    staged_name = ".gpumm.%s.staged" % variant
+                    ll = wrapper(variant, form, None, None, edge_name, staged_name)
+                    ll += "\n" + staged(variant, form, acc, staged_name)
+                    # (what linalg's part declares otherwise)
+                    ty = "float" if t == "f32" else "double"
+                    ll += ('\ndeclare i32 @__tslang_gpu_thread_index()\ndeclare i32 @"__tslang_gpu_thread_index|1"()\n'
+                           'declare i64 @llvm.smin.i64(i64, i64)\ndeclare %s @llvm.fmuladd.%s(%s, %s, %s)\n'
+                           % (ty, t, ty, ty, ty))
+                else:
+                    ll = linalg_full(tool, base, variant, t, form, acc, edge_name)
                 ll += "\n" + edge(variant, form, acc, edge_name)
                 ll += "\n" + small(variant, form, acc)
                 ll += ('\ndeclare i32 @__tslang_gpu_block_index()\ndeclare i32 @"__tslang_gpu_block_index|1"()\n'
@@ -549,11 +788,38 @@ def main():
     run([tool("llvm-link"), "-S", "-o", linked] + parts)
     text = open(linked, encoding="utf-8").read()
     text = "\n".join(l for l in text.split("\n") if not l.startswith(("; ModuleID", "source_filename", "target ")))
-    header = ("; gpuMatMul's kernels: made by generate.py from MLIR's linalg.matmul (schedule.mlir.in). Do not edit;\n"
-              "; rerun generate.py.\n")
+    header = ("; gpuMatMul's kernels: made by generate.py (staged tiles, edge tiles and the small kernel written there,\n"
+              "; other tiles from MLIR's linalg.matmul, schedule.mlir.in). Do not edit; rerun generate.py.\n")
     with open(os.path.join(HERE, "gpumatmul.ll"), "w", encoding="utf-8", newline="\n") as f:
         f.write(header + text.lstrip("\n"))
     print("wrote", os.path.join(HERE, "gpumatmul.ll"), "from", work)
+
+
+def linalg_full(tool, base, variant, t, form, acc, edge_name):
+    """The variant's entry point whose full tiles are linalg's `full` (schedule.mlir.in), as LLVM IR"""
+    with open(base + ".mlir", "w", encoding="utf-8") as f:
+        f.write("module attributes {gpu.container_module, transform.with_named_sequence} {\n")
+        f.write(payload(t, form, acc) + "\n\n" + schedule(acc) + "\n}\n")
+    run([tool("mlir-opt"), base + ".mlir", "--transform-interpreter", "--canonicalize",
+         "--one-shot-bufferize=bufferize-function-boundaries "
+         "function-boundary-type-conversion=identity-layout-map",
+         "--canonicalize", "--transform-interpreter=entry-point=map_gpu", "--cse", "--canonicalize",
+         "--lower-vector-mask", "--cse", "--canonicalize",
+         "--transform-interpreter=entry-point=lower_vectors", "--lower-vector-multi-reduction",
+         "--cse", "--canonicalize", "--transform-interpreter=entry-point=lower_vectors", "--cse",
+         "--canonicalize", "-o", base + ".v.mlir"])
+    pipeline = ("builtin.module(lower-affine,canonicalize,gpu-launch-sink-index-computations,"
+                "gpu-kernel-outlining,gpu.module(convert-vector-to-scf{full-unroll=true},"
+                "convert-scf-to-cf,expand-strided-metadata,lower-affine,convert-vector-to-llvm,"
+                "convert-gpu-to-nvvm,canonicalize,cse,reconcile-unrealized-casts))")
+    run([tool("mlir-opt"), base + ".v.mlir", "--pass-pipeline=" + pipeline, "-o", base + ".k.mlir"])
+    kernels = open(base + ".k.mlir", encoding="utf-8").read()
+    orders = kernel_orders(kernels)
+    with open(base + ".kernel.mlir", "w", encoding="utf-8") as f:
+        f.write(gpu_modules(kernels))
+    run([tool("mlir-translate"), "--mlir-to-llvmir", base + ".kernel.mlir", "-o", base + ".ll"])
+    ll, names = neutral(open(base + ".ll", encoding="utf-8").read(), variant, orders)
+    return ll + "\n" + wrapper(variant, form, orders, names["full_kernel"], edge_name)
 
 
 if __name__ == "__main__":
