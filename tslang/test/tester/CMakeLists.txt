@@ -771,6 +771,20 @@ add_test(NAME test-check-clean-writes-nothing
                  "${PROJECT_SOURCE_DIR}/test/tester/tests/00generic_class_constructor_inference.ts")
 set_tests_properties(test-check-clean-writes-nothing
                      PROPERTIES FAIL_REGULAR_EXPRESSION "module|llvm[.]func|error:|Stack dump")
+# An error shows once, at its cause: no "Can't resolve variable" after the initializer's own error, and
+# no second error at the place of one shown before
+add_test(NAME test-check-follow-on-variable
+         COMMAND $<TARGET_FILE:tslang> --emit=check --no-default-lib
+                 "${PROJECT_SOURCE_DIR}/test/tester/diagnostic-location/follow_on_variable.ts")
+set_tests_properties(test-check-follow-on-variable
+                     PROPERTIES PASS_REGULAR_EXPRESSION "follow_on_variable[.]ts:3:21: error: type '5' is not assignable to type 'string'"
+                                FAIL_REGULAR_EXPRESSION "Can't resolve variable|Stack dump|Assertion failed")
+add_test(NAME test-check-follow-on-property
+         COMMAND $<TARGET_FILE:tslang> --emit=check --no-default-lib
+                 "${PROJECT_SOURCE_DIR}/test/tester/diagnostic-location/follow_on_property.ts")
+set_tests_properties(test-check-follow-on-property
+                     PROPERTIES PASS_REGULAR_EXPRESSION "follow_on_property[.]ts:6:15: error: can't resolve property/field/base 'nope' of class 'C'"
+                                FAIL_REGULAR_EXPRESSION "can't be found|of type C|Can't resolve variable|Stack dump|Assertion failed")
 tslang_add_test(NAME test-compile-00-generic-ref-inference COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00generic_ref_inference.ts")
 tslang_add_test(NAME test-compile-00-generator-done-value-zero COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00generator_done_value_zero.ts")
 tslang_add_test(NAME test-compile-00-generator-yield-value COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00generator_yield_value.ts")
@@ -3369,6 +3383,22 @@ add_test(NAME test-compile-argument-string-to-number-error
          COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/argument_string_to_number_error.ts")
 set_tests_properties(test-compile-argument-string-to-number-error PROPERTIES PASS_REGULAR_EXPRESSION "argument of type '\"7\"' is not assignable to parameter of type 'number'"
                                                                            FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed")
+# ...and so is one returned where the function returns the other (a function, a method, an arrow's body)
+set(return_string_number_cases
+    "return_string_from_number_error|return_string_from_number_error[.]ts:4:5: error: type '\"s\"' is not assignable to type 'number'"
+    "return_number_from_string_error|return_number_from_string_error[.]ts:4:9: error: type '5' is not assignable to type 'string'"
+    "return_arrow_body_string_error|return_arrow_body_string_error[.]ts:3:29: error: type '\"s\"' is not assignable to type 'number'")
+foreach(return_case ${return_string_number_cases})
+    string(REPLACE "|" ";" return_case_parts "${return_case}")
+    list(GET return_case_parts 0 return_case_name)
+    list(GET return_case_parts 1 return_case_error)
+    add_test(NAME test-check-${return_case_name}
+             COMMAND $<TARGET_FILE:tslang> --emit=check --no-default-lib
+                     "${PROJECT_SOURCE_DIR}/test/tester/tests/${return_case_name}.ts")
+    set_tests_properties(test-check-${return_case_name}
+                         PROPERTIES PASS_REGULAR_EXPRESSION "${return_case_error}"
+                                    FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed")
+endforeach()
 # ...and so is a boolean given to a number or a string, or a number to a boolean
 add_test(NAME test-compile-assign-boolean-to-number-error
          COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/assign_boolean_to_number_error.ts")

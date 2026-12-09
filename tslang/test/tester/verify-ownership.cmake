@@ -91,6 +91,10 @@ set(not_compilable_alone
     type_as_value_error.ts
     # an error by design (test-compile-mixin-runtime-base-error)
     mixin_runtime_base_error.ts
+    # errors by design (test-check-return-*: a string returned where a number is, and back)
+    return_string_from_number_error.ts
+    return_number_from_string_error.ts
+    return_arrow_body_string_error.ts
     # an error by design (test-compile-ref-element-layout-error)
     ref_element_layout_error.ts
     # errors by design (test-compile-assign-string-to-number-error, test-compile-assign-number-to-string-error)
