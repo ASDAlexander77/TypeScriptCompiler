@@ -5,6 +5,14 @@ on:
 #    branches: [ main ]
   pull_request:
     branches: [ main ]
+    # A pull request that changes only documents builds and tests nothing: none of these is read
+    # by the build or the tests. Any other file changed (code, tests, scripts, workflows) runs it.
+    paths-ignore:
+      - '**/*.md'
+      - 'docs/**'
+      - 'tslang/docs/**'
+      - 'LICENSE'
+      - '.github/ISSUE_TEMPLATE/**'
   workflow_dispatch:
   # create-release.yml runs the debug-program legs before it publishes a release
   workflow_call:

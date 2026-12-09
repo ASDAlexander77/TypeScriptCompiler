@@ -51,6 +51,27 @@ A struct is a named tuple with its fields where C puts them; tslang lays a neste
 
 Include the result with `/// <reference path="simple.ts" />`, not `import`. Name it `.ts`, not `.d.ts`: a `.d.ts` file is read as declarations only, so its constants would have no value.
 
+## Passing an array's elements to a `T*` parameter
+
+A C function that reads or fills a buffer, `int pop_events(int32_t *out, int count)`, is bound with a `Reference<T>` parameter (`| null` if C accepts `NULL`). Give it a reference to the first element: the elements are one block, so C reaches them all through it.
+
+- **A typed array** (`Int32Array`, `Float32Array`, ...): `buf.__elementRef(0)`. `Ref(buf[0])` is refused ("Are you trying to get reference of constant object or variable?"): `buf[0]` reads the element out as a value, so there is no place to refer to. `__elementRef(i)` throws a `RangeError` for an index outside the array, so check an empty one first. On a `subarray`, index 0 is the window's first element.
+- **A plain array** (`number[]`, `s32[]`): `Ref(a[0])`. A `push` or anything else that grows the array may move its elements to a new block, so take the reference after the array has its final length, and don't keep it past the call.
+
+```typescript
+@linkname("pop_events") declare function __pop_events(out_: Reference<s32> | null, count: s32): s32;
+
+function popEvents(out_: Int32Array): number {
+    return __pop_events(out_.length > 0 ? out_.__elementRef(0) : null, out_.length);
+}
+
+declare function sum_doubles(values: Reference<number>, count: s32): number;
+const values: number[] = [1.5, 2.5, 3];
+print(sum_doubles(Ref(values[0]), values.length));
+```
+
+C writes into the elements themselves: after the call, `out_[i]` and `values[i]` read what C wrote. (`ReferenceOf` is the older name of `Ref`.)
+
 ## When nothing is emitted
 
 - **Declarations from `#include`d headers are emitted only with `--filter`.** Without it, only what the input file itself declares is printed; a file that only includes headers prints nothing but the warning `nothing to emit`. Pick what you need by name:

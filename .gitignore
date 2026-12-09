@@ -13,6 +13,9 @@ node_modules
 gc-*
 libatomic_ops-*
 *.log
+# scratch text at the top of the checkout (build output, commit message drafts); not *.txt
+# everywhere, which would ignore new CMakeLists.txt files and the tests' skip lists and expected output
+/*.txt
 
 # the JIT cache (tslang --emit=jit)
 __jit*/
