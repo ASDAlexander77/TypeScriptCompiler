@@ -821,14 +821,22 @@ gpuMatMul(c, a, b, m, n, k, { accumulate: true });            // c += a·b     (
   between them run with no copies.
 - `-mm=gc` only, as `gpuLaunch`.
 
-The kernels are made from MLIR's `linalg.matmul` by `tslang/tslang/gpumatmul/generate.py`, run by hand with the
-MLIR tools and checked in as one LLVM IR file that tslang carries; tslang links them into a program that calls
-`gpuMatMul`. Each block of 8 x 8 threads computes 64 x 64 of `c`, each thread 8 x 8 in registers, `k` in steps of
-16 and the rest of `k` one at a time. When the three arrays' data and their rows start 16-byte aligned (every
-`float` matrix whose row lengths are multiples of 4, every `number` one whose are even, as the GPU allocates
-arrays) the rows are read in 16-byte loads. A tile at `c`'s right or bottom edge is a loop of its own, written in
-LLVM IR by the generator: each thread's rows of `a` and columns of `b` clamped to the matrix (so no load is masked)
-and only the stores of elements in `c`. The grid's x is over `c`'s columns of tiles and y over its rows, with rows
+The kernels are written in LLVM IR by `tslang/tslang/gpumatmul/generate.py`, run by hand, and checked in as one
+file that tslang carries; tslang links them into a program that calls `gpuMatMul`. Each block of 8 x 8 threads
+computes 64 x 64 of `c`, each thread 8 x 8 in registers:
+- `k` goes in steps of 16. For each step the block copies its 64 x 16 of `a` and of `b` to shared memory, laid out
+  along `c`'s rows and columns whatever the form (an operand stored along `k`, as `b` in a·bᵀ and `a` in a·b and
+  a·bᵀ, is transposed on the way), so every form then reads shared memory the same way.
+- There are two buffers: the next step's loads are made before this step's products and stored after them, with one
+  barrier a step. The rest of `k`, under 16, is read one step at a time.
+- When the three arrays' data and their rows start 16-byte aligned (every `float` matrix whose row lengths are
+  multiples of 4, every `number` one whose are even, as the GPU allocates arrays) `a` and `b` are read, and `c`
+  written, in 16-byte loads and stores; otherwise one element at a time.
+- A tile at `c`'s right or bottom edge is a loop of its own: each thread's rows of `a` and columns of `b` clamped
+  to the matrix (so no load is masked), and only the stores of elements in `c`.
+
+The generator can still build a form's full tiles from MLIR's `linalg.matmul` (its `STAGED` set,
+`schedule.mlir.in`), which is what gpuMatMul used before the shared-memory tiles. The grid's x is over `c`'s columns of tiles and y over its rows, with rows
 past 65535 tiles (CUDA's limit for y) in z, so `m` and `n` are limited only by memory. The same kernels run on
 NVIDIA, AMD and Intel GPUs.
 

@@ -5533,7 +5533,8 @@ llvm::Error lowerBlockBuiltins(llvm::Module &device, const GpuTarget &target, un
                     shared = new llvm::GlobalVariable(device, arrayType, false, llvm::GlobalValue::InternalLinkage,
                                                       llvm::UndefValue::get(arrayType), "__gpu_shared_" + parts[1], nullptr,
                                                       llvm::GlobalValue::NotThreadLocal, 3);
-                    shared->setAlignment(llvm::Align(8));
+                    // (16: gpuMatMul's staged tiles read it in vectors of 16 bytes)
+                    shared->setAlignment(llvm::Align(16));
                 }
 
                 // the array's header { data, length, capacity }, a local of the function, in the generic address
