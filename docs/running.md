@@ -167,6 +167,19 @@ tslang
   `tslang` in the new folder runs the project and `tslang --emit=exe` builds it. A `--cmake`
   project gets none: CMake passes the options there.
 
+## Checking a file without building it
+
+`tslang --emit=check file.ts` reports the errors and warnings a build of the file would, and
+writes nothing: the file is compiled and its MLIR lowered as far as the LLVM dialect, which is
+where the last of them are found (those of `-mm=own`'s ownership passes among them), and no code
+is made. It exits with 0 when there is no error. Give it the options the build has (`-mm=own`,
+`--strict-null-checks`, a `tsconfig.json`), since its errors depend on them. It checks the file
+given; a module it imports is read for its declarations and checked when it is given itself.
+`--emit=mlir` stops before the ownership passes and misses their errors.
+
+Each message is `file:line:column: error: text` (or `warning:`), the form the VS Code projects
+`tslang --new` writes match in their build tasks, and an editor can run it on save.
+
 ## Debugging JIT code with GDB (Linux)
 
 JIT-compiled TypeScript can be debugged at source level with GDB — breakpoints on `.ts` lines,

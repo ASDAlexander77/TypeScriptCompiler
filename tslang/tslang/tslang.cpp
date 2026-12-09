@@ -150,7 +150,8 @@ cl::opt<enum Action> emitAction("emit", cl::desc("Select the kind of output desi
 #else                                       
                                        cl::values(clEnumValN(BuildDll, "dll", "build Shared library (.so/.dylib) file")),
 #endif
-                                       cl::values(clEnumValN(RunJIT, "jit", "JIT code and run it by invoking main function")), 
+                                       cl::values(clEnumValN(RunJIT, "jit", "JIT code and run it by invoking main function")),
+                                       cl::values(clEnumValN(Check, "check", "check the file: report the errors and warnings a build would, and write nothing (for editors)")),
                                        cl::init(RunJIT),
                                        cl::cat(TypeScriptCompilerCategory));
 
@@ -837,6 +838,12 @@ int main(int argc, char **argv)
     if (auto error = runMLIRPasses(mlirContext, sourceMgr, module, compileOptions))
     {
         return error;
+    }
+
+    // --emit=check: the passes printed what they found; no code is made from the module
+    if (emitAction == Action::Check)
+    {
+        return 0;
     }
 
     // If we aren't exporting to non-mlir, then we are done.
