@@ -3783,6 +3783,17 @@ namespace own_inference
                         taken = taken || (mlir::isa<mlir_ts::RetainSlotOp>(slotUser) && !toErase.contains(slotUser));
                     }
                 }
+                // ...or of the local it is assigned to (`p = g(GA[0], p.v)` of a `g` that hands back its first
+                // argument: the local's releases gave back a count nothing had taken, and the element was freed
+                // under the array - mm_fuzz --deep --own-fallback, 660293)
+                else if (auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(user);
+                         storeOp && storeOp.getValue() == result && storeOp.getReference().getDefiningOp<mlir_ts::VariableOp>())
+                {
+                    for (auto *slotUser : storeOp.getReference().getUsers())
+                    {
+                        released = released || (mlir::isa<mlir_ts::ReleaseSlotOp>(slotUser) && !toErase.contains(slotUser));
+                    }
+                }
             }
 
             if (released && !taken)

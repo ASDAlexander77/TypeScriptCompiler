@@ -7589,7 +7589,8 @@ if(WIN32)
                                   own_err_result_places_holder_replaced own_err_result_places_popped
                                   own_err_result_places_reassigned own_err_self_assign_through_borrow
                                   own_err_value_record_place_dropped own_fallback_lent_chain
-                                  own_fallback_lent_part_let own_fallback_lent_itself_let)
+                                  own_fallback_lent_part_let own_fallback_lent_itself_let
+                                  own_fallback_lent_itself_assigned)
         add_test(NAME test-own-fallback-run-${fallback_general_test}
                  COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own --own-fallback=count
                          "${PROJECT_SOURCE_DIR}/test/tester/own/${fallback_general_test}.ts")
