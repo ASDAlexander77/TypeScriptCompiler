@@ -79,7 +79,10 @@ export const loadSkips = (file, isTarget) =>
         const m = /^\s*([^#\s]+)(?:\s+([\w,-]+))?\s*(?:#\s*(.*))?$/.exec(line);
         if (!m) continue;
         const only = m[2] ? m[2].split(",") : [];
-        skips.set(m[1], {
+        // a file may be listed more than once, for legs of different reasons (each line's targets and models are
+        // the legs it skips together)
+        if (!skips.has(m[1])) skips.set(m[1], []);
+        skips.get(m[1]).push({
             targets: only.filter(isTarget),
             models: only.filter((x) => !isTarget(x)),
             reason: m[3] ?? `listed in ${path.basename(file)}`,
@@ -92,8 +95,9 @@ export const loadSkips = (file, isTarget) =>
 // leg: { target, mm, ... }
 export const skipReason = (skips, suite, file, source, leg) =>
 {
-    const skip = skips.get(file);
-    if (skip && (!skip.targets.length || skip.targets.includes(leg.target)) && (!skip.models.length || skip.models.includes(leg.mm)))
+    const skip = (skips.get(file) ?? []).find((s) =>
+        (!s.targets.length || s.targets.includes(leg.target)) && (!s.models.length || s.models.includes(leg.mm)));
+    if (skip)
     {
         return skip.reason;
     }

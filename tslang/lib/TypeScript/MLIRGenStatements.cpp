@@ -4528,8 +4528,18 @@ namespace mlirgen
             tryBodyGenContext.ownedVars = ownedVars.get();
             takeLoopBodyCells(tryGenContext, tryBodyGenContext);
 
-            auto result = mlirGenNoScopeVarsAndDisposable(tryStatementAST->tryBlock, tryBodyGenContext);
-            EXIT_IF_FAILED(result)
+            // an await's: its body is the awaited expression (mlirGen(AwaitExpression))
+            if (awaitTryBody && tryStatementAST == awaitTryStatement)
+            {
+                auto awaitedExpression = std::move(awaitTryBody);
+                awaitTryBody = nullptr;
+                EXIT_IF_FAILED(awaitedExpression(tryBodyGenContext))
+            }
+            else
+            {
+                auto result = mlirGenNoScopeVarsAndDisposable(tryStatementAST->tryBlock, tryBodyGenContext);
+                EXIT_IF_FAILED(result)
+            }
 
             EXIT_IF_FAILED(mlirGenScopeExit(location, DisposeDepth::CurrentScopeKeepAfterUse, {}, &tryBodyGenContext));
 

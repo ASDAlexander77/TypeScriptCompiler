@@ -15,6 +15,22 @@
 namespace own_inference
 {
 
+    // Right after `op` in the code: an invoke - a call in a try's body, in a function whose try was lowered already
+    // (the task of an `await`, outlined) - ends its block, so what follows it is at the start of its normal
+    // destination; inserted after it, the op was after the block's terminator ("operation with block successors
+    // must terminate its parent block")
+    static void setInsertionPointAfterOp(mlir::OpBuilder &builder, mlir::Operation *op)
+    {
+        if (auto invokeOp = mlir::dyn_cast<mlir_ts::InvokeOp>(op))
+        {
+            builder.setInsertionPointToStart(invokeOp.getNormalDest());
+            return;
+        }
+
+        builder.setInsertionPointAfter(op);
+    }
+
+
     void OwnershipInferencePass::runOnOperation()
     {
         if (getFunction().isExternal())
@@ -362,7 +378,7 @@ namespace own_inference
             mlir::OpBuilder builder(propertyRefOp->getContext());
             builder.setInsertionPointAfter(propertyRefOp);
             builder.create<mlir_ts::RetainOp>(propertyRefOp->getLoc(), object)->setAttr(OWN_COUNTED_ATTR_NAME, unit);
-            builder.setInsertionPointAfter(lastUse);
+            setInsertionPointAfterOp(builder, lastUse);
             builder.create<mlir_ts::ReleaseOp>(propertyRefOp->getLoc(), object)->setAttr(OWN_COUNTED_ATTR_NAME, unit);
         }
     }
@@ -680,7 +696,7 @@ namespace own_inference
             if (staysInBlock(loadOp.getResult(), loadOp->getBlock(), last) && last &&
                 !last->hasTrait<mlir::OpTrait::IsTerminator>())
             {
-                builder.setInsertionPointAfter(last);
+                setInsertionPointAfterOp(builder, last);
                 release(last);
                 continue;
             }
@@ -1930,7 +1946,7 @@ namespace own_inference
                 // store into a field gives back what the field held first, which may be what the result borrows)
                 if (isCall(read))
                 {
-                    builder.setInsertionPointAfter(read);
+                    setInsertionPointAfterOp(builder, read);
                 }
 
                 if (isHandle(value) || counted)
@@ -1951,7 +1967,7 @@ namespace own_inference
                 mlir::OpBuilder builder(call);
                 if (isCall(read))
                 {
-                    builder.setInsertionPointAfter(read);
+                    setInsertionPointAfterOp(builder, read);
                 }
 
                 markLent(builder.create<mlir_ts::RetainOp>(call->getLoc(), value));
@@ -1963,7 +1979,7 @@ namespace own_inference
                 mlir::OpBuilder builder(call);
                 if (isCall(read))
                 {
-                    builder.setInsertionPointAfter(read);
+                    setInsertionPointAfterOp(builder, read);
                 }
 
                 auto copy = builder.create<mlir_ts::StringCopyOp>(call->getLoc(), value.getType(), value);
@@ -1992,7 +2008,7 @@ namespace own_inference
                 markLent(builder.create<mlir_ts::RetainOp>(call->getLoc(), value));
                 if (!kept)
                 {
-                    builder.setInsertionPointAfter(call);
+                    setInsertionPointAfterOp(builder, call);
                     builder.create<mlir_ts::ReleaseOp>(call->getLoc(), value);
                 }
 
@@ -2010,7 +2026,7 @@ namespace own_inference
 
             if (!kept)
             {
-                builder.setInsertionPointAfter(call);
+                setInsertionPointAfterOp(builder, call);
                 builder.create<mlir_ts::ReleaseOp>(call->getLoc(), copy);
             }
         }
@@ -2939,7 +2955,7 @@ namespace own_inference
         }
 
         mlir::OpBuilder builder(read->getContext());
-        builder.setInsertionPointAfter(read);
+        setInsertionPointAfterOp(builder, read);
 
         // a call's result lent by an argument, no name holding it (`k.add(k.first())`, TSLANG 240): rc's release of
         // the temporary, where its statement ends, gives back the count taken here - as rc's callee's count would be
@@ -2971,7 +2987,7 @@ namespace own_inference
             if (place.after)
             {
                 // (after the read itself is after the copy or the retain just made)
-                builder.setInsertionPointAfter(place.op == read ? acquired : place.op);
+                setInsertionPointAfterOp(builder, place.op == read ? acquired : place.op);
             }
             else
             {
