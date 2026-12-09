@@ -5229,7 +5229,7 @@ function __gpu_sort_T(__a: T[]) {
                     auto inspected = mlirGenInspectString(noLocation, value, false, printContext);
                     if (inspected.failed_or_no_value())
                     {
-                        funcOp.erase();
+                        eraseGeneratedFunction(funcOp);
                         return mlir::failure();
                     }
                     value = V(inspected);

@@ -4665,7 +4665,7 @@ genContext);
             if (vtableAccess.failed_or_no_value())
             {
                 emitError(location) << "class '" << newClassPtr->fullName << "' missing 'virtual table'";
-                funcOp.erase();
+                eraseGeneratedFunction(funcOp);
                 return mlir::Value();
             }
 
@@ -4750,7 +4750,7 @@ genContext);
                         auto castResult = cast(noLocation, paramType, argument, genContext);
                         if (castResult.failed_or_no_value())
                         {
-                            funcOp.erase();
+                            eraseGeneratedFunction(funcOp);
                             return mlir::Value();
                         }
 

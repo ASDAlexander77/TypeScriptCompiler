@@ -2898,6 +2898,7 @@ class MLIRGenImpl
         VariableDeclarationDOM::TypePtr createVariableDeclaration(mlir::Location location, const GenContext &genContext)
         {
             auto varDecl = std::make_shared<VariableDeclarationDOM>(fullName, type, location);
+            varDecl->setGeneratorField(allocateInContextThis);
             // readWriteAccess really means "this binding has real RefType storage that
             // must be loaded through / can be captured by reference" -- it is not a
             // const-reassignment check (this codebase doesn't enforce one at this
@@ -3261,7 +3262,11 @@ class MLIRGenImpl
                  isa<mlir_ts::ClassType, mlir_ts::StringType>(type) && !blockIsInsideCatchOrFinally()))
             && !variableDeclarationInfo.isConst &&
             !variableDeclarationInfo.isGlobal && !genContext.declaringCatchVariable && genContext.ownedVars != nullptr &&
-            !isa<mlir_ts::OptionalType>(type) && mth.ownsHeapMemory(location, mth.wideStorageType(type)))
+            !isa<mlir_ts::OptionalType>(type) && mth.ownsHeapMemory(location, mth.wideStorageType(type)) &&
+            // not a generator's `var` declared for the whole function (declareFunctionVar): it is a field of the
+            // generator, which starts out null, and its declaration is in front of the generator's switch - the
+            // store ran on every turn, and after a yield the `var` read null
+            !(genContext.declareIntoScope && variableDeclarationInfo.allocateInContextThis))
         {
             // -mm=own, a string (USER RULING 2026-11-30): it starts as the empty string - a literal, which no release
             // frees - and owns what it is given; left owning nothing, `let s: string; { const m = "v" + n; s = m; }`
@@ -19729,7 +19734,8 @@ class MLIRGenImpl
     mlir::LogicalResult mlirGenResolveCapturedVars(mlir::Location location,
                                                    llvm::StringMap<ts::VariableDeclarationDOM::TypePtr> captureVars,
                                                    SmallVector<mlir::Value> &capturedValues,
-                                                   const GenContext &genContext);
+                                                   const GenContext &genContext,
+                                                   SmallVector<int32_t> *borrowedFields = nullptr);
 
     ValueOrLogicalResult mlirGenCreateCapture(mlir::Location location, mlir::Type capturedType,
                                               SmallVector<mlir::Value> capturedValues, const GenContext &genContext);
@@ -22201,6 +22207,20 @@ class MLIRGenImpl
         tempEntryBlock = tempFuncOp.addEntryBlock();
 
         return tempEntryBlock;
+    }
+
+    // Erases a function that was generated, its body with it. What `evaluate` made on the way (the type of an
+    // expression of the body, asked for while the body was generated) stays in the scratch function until
+    // clearTempModule, and reads what the body made - a parameter, a local. Those uses go first, as a dummy function's
+    // do (GenContext::cleanFuncOp): left in place they pointed into the freed function, and clearTempModule wrote
+    // through them, into whatever had that memory by then. With the allocator of the prebuilt LLVM, which gives a
+    // freed block out again at once, that was a global's declaration: an access violation where the module's globals
+    // are given back (00any_to_interface.ts, on every Windows leg of the CI).
+    static void eraseGeneratedFunction(mlir::Operation *funcOp)
+    {
+        funcOp->dropAllDefinedValueUses();
+        funcOp->dropAllReferences();
+        funcOp->erase();
     }
 
     void clearTempModule()
