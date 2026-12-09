@@ -78,6 +78,9 @@
 // `ts.Retain` / `ts.RetainSlot` inference kept: the object is counted from then on, an owner beyond
 // the first (own rc fallback design, section 3). A retain left behind without it is an error.
 #define OWN_COUNTED_ATTR_NAME "__own_counted"
+// --own-fallback=count: the count rc's callee would take for a result it returns, taken by the caller right after
+// a call whose callee lends its result under own (OwnershipInferencePass::addLentResultCounts)
+#define OWN_LENT_COUNT_ATTR_NAME "__own_lent_count"
 
 // -mm=own only, set by OwnershipInferencePass for UnwindReleasePass. On a parameter's slot the function keeps on
 // every path it returns by (moved into a field, an array, a keeping call): it owns the value until the move. On the op

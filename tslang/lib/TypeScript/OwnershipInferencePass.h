@@ -337,6 +337,12 @@ class OwnershipInferencePass
     // rc's own count, which stays (countedValues). True when held; a string, an `any`, a function with a `try` are not.
     bool holdReadUntilExit(mlir::Operation *read, bool warn = true);
     void holdRefusedBorrows(const llvm::SetVector<mlir::Operation *> &erased);
+    // A call's result arrives, in rc's IR, owning the count rc's callee took for the return: rc gives it back
+    // where the statement ends, or where the `let` declared from it does. Own's callee lends the result and takes
+    // none. Where the result is a counted value's (its rc ops stay, lentRootOf) and one of those releases stays,
+    // the count is taken right after the call: left out, a `let` given `k.at(i)` of a counted `k` released the
+    // element once more than anything had counted it (mm_fuzz --deep, --own-fallback).
+    void addLentResultCounts(const llvm::SetVector<mlir::Operation *> &toErase);
     // `c.next = (c = c.next, null)` of a counted `c`: the object whose field is stored into, held across the
     // store into `c` (after the analysis, runOnFunction).
     void holdFieldObjectsAcrossReassign();

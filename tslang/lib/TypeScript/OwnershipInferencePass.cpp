@@ -983,6 +983,8 @@ namespace own_inference
         if (!countedValues.empty())
         {
             toErase.remove_if([&](mlir::Operation *op) { return touchesCounted(op); });
+            // (once what stays is known)
+            addLentResultCounts(toErase);
         }
 
         if (!dryRun)
@@ -2354,6 +2356,15 @@ namespace own_inference
                 break;
             }
 
+            // Only a call that hands back the argument itself (`id(x)`, OWN_RESULT_ITSELF_ATTR_NAME): its result is
+            // that value. One that lends a part of it (`k.cur` returning `this.arr[0]`, `k.at(i)`) hands back another
+            // object: taken for the counted `k`, it was left out of own's checks as `k` is, and a call that replaced
+            // `k.arr` freed it while it was still used (mm_fuzz --deep, --own-fallback).
+            if (!lender->hasAttr(OWN_RESULT_ITSELF_ATTR_NAME))
+            {
+                break;
+            }
+
             auto borrows = resultBorrowsAll(lender);
             auto args = callArgs(lender);
             if (borrows.size() != 1 || borrows.front() < 0 || static_cast<size_t>(borrows.front()) >= args.size())
@@ -2659,7 +2670,8 @@ namespace own_inference
                     {
                         mlir::OpBuilder builder(&getContext());
                         setInsertionPointAfterOp(builder, call);
-                        builder.create<mlir_ts::RetainOp>(call->getLoc(), initializer);
+                        builder.create<mlir_ts::RetainOp>(call->getLoc(), initializer)
+                            ->setAttr(OWN_LENT_COUNT_ATTR_NAME, builder.getUnitAttr());
                         countedValues.insert(group.begin(), group.end());
                         countedValues.insert(countedUnitOf(initializer));
                         mlir::emitWarning(varOp->getLoc(),
@@ -2771,7 +2783,8 @@ namespace own_inference
                 {
                     mlir::OpBuilder builder(&getContext());
                     setInsertionPointAfterOp(builder, def);
-                    builder.create<mlir_ts::RetainOp>(def->getLoc(), unit);
+                    builder.create<mlir_ts::RetainOp>(def->getLoc(), unit)
+                        ->setAttr(OWN_LENT_COUNT_ATTR_NAME, builder.getUnitAttr());
                 }
             }
         }
@@ -3724,6 +3737,69 @@ namespace own_inference
                 }
             }
         });
+    }
+
+    void OwnershipInferencePass::addLentResultCounts(const llvm::SetVector<mlir::Operation *> &toErase)
+    {
+        if (countedValues.empty())
+        {
+            return;
+        }
+
+        llvm::SmallVector<mlir::Operation *> calls;
+        getFunction()->walk([&](mlir::Operation *op) {
+            if (!isCall(op) || mlir::isa<mlir_ts::InvokeOp>(op) || op->getNumResults() != 1)
+            {
+                return;
+            }
+
+            auto result = op->getResult(0);
+            if (borrowingCall(result) != op || !mlir::isa<mlir_ts::ClassType, mlir_ts::ArrayType>(result.getType()))
+            {
+                return;
+            }
+
+            // taken already (holdRefusedBorrows, countLetsUsedAfterCalls)
+            auto taken = false;
+            // rc's release of it that stays: the temporary's, or those of the `let` declared from it
+            auto released = false;
+            // (any retain of it that stays: rc's own for another holder, or the count taken already - then whoever
+            // decided the releases decided them with it)
+            for (auto *user : result.getUsers())
+            {
+                taken = taken || (mlir::isa<mlir_ts::RetainOp>(user) && !toErase.contains(user));
+                // A release of a lent result that stays is rc's, of the count own's callee never took - whether the
+                // result is in a counted value's group, or is read off a counted value and so was not looked at by
+                // the check that erases the release of a borrow (`let n = k.at(i)` of a counted `k`)
+                if (mlir::isa<mlir_ts::ReleaseOp>(user))
+                {
+                    released = released || !toErase.contains(user);
+                }
+                else if (auto varOp = mlir::dyn_cast<mlir_ts::VariableOp>(user); varOp && varOp.getInitializer() == result)
+                {
+                    for (auto *slotUser : varOp.getResult().getUsers())
+                    {
+                        released = released || (mlir::isa<mlir_ts::ReleaseSlotOp>(slotUser) && !toErase.contains(slotUser));
+                        taken = taken || (mlir::isa<mlir_ts::RetainSlotOp>(slotUser) && !toErase.contains(slotUser));
+                    }
+                }
+            }
+
+            if (released && !taken)
+            {
+                calls.push_back(op);
+            }
+        });
+
+        for (auto *call : calls)
+        {
+            mlir::OpBuilder builder(&getContext());
+            setInsertionPointAfterOp(builder, call);
+            auto retain = builder.create<mlir_ts::RetainOp>(call->getLoc(), call->getResult(0));
+            retain->setAttr(OWN_LENT_COUNT_ATTR_NAME, builder.getUnitAttr());
+            // (a kept count, as a counted value's: the lowering takes it)
+            retain->setAttr(OWN_COUNTED_ATTR_NAME, builder.getUnitAttr());
+        }
     }
 
     void OwnershipInferencePass::keepCountedOps(llvm::SetVector<mlir::Operation *> &toErase)
