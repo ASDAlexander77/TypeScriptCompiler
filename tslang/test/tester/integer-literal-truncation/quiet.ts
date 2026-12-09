@@ -14,3 +14,18 @@ function quiet() {
 }
 
 print(quiet());
+
+// fields: a declared number, a float literal, whole numbers into an s32 field - no warning
+class Fields {
+    typed: number = 0;
+    float = 0.0;
+    count = 0;
+    step(d: number): void {
+        this.typed += d;
+        this.float += d;
+        this.count += 1;
+    }
+}
+const fields = new Fields();
+fields.step(0.5);
+print(fields.typed, fields.float, fields.count);

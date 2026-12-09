@@ -4940,7 +4940,17 @@ namespace mlirgen
 
             builder.create<mlir_ts::ExitOp>(noLocation, hasResult ? entryOp.getReference() : mlir::Value());
 
-            pushFunction(funcOp);
+            // a dummy run (a type being evaluated) keeps none of the functions it makes, the callee among them:
+            // an adapter kept from it named a function no module had (`const f = (a: number[]) => a.some((k) =>
+            // k > 2)` at module level, GitHub #1144 item 4). The run that keeps its IR makes it again.
+            if (genContext.dummyRun)
+            {
+                funcOp.erase();
+            }
+            else
+            {
+                pushFunction(funcOp);
+            }
         }
 
         if (boundOp)
