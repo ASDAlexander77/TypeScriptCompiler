@@ -1,7 +1,8 @@
 // A catch variable read by a closure of its clause, in a generator (00catch_variable_closure.ts for a function).
-// Not under -mm=own, which refuses a generator's variable that a closure captures. Under -mm=rc the closure's box
-// holds the address of the generator's field, and released it as a cell of the heap when the closure went (a bad
-// free on wasm32): with no `try` at all, as blockLocal and functionLocal show.
+// A generator's variable is a field of the generator object, and what reads it from a closure, an object literal's
+// method or a generator made in the generator holds the field's address, which it borrows. Under -mm=rc that address
+// was released as a cell of the heap (a bad free on wasm32); under -mm=own it was a compile error, and is accepted
+// now for a value that stays in its generator (own_err_generator_closure_*.ts for the ones that leave).
 class Failure {
     constructor(public code: number, public text: string) {}
 }

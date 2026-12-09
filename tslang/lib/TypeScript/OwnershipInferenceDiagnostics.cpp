@@ -1223,6 +1223,20 @@ namespace own_inference
         signalPassFailure();
     }
 
+    void OwnershipInferencePass::reportLeavesGenerator(mlir::Operation *made, mlir::Operation *leaves)
+    {
+        if (!reporting())
+        {
+            return;
+        }
+
+        auto diag = made->emitError("a value that reads a variable of the generator it was made in cannot leave the "
+                                    "generator: -mm=own has it borrow the variable. It can be called, kept in a "
+                                    "variable of the generator, or given to a function that does not keep it");
+        diag.attachNote(leaves->getLoc()) << "it leaves the generator here";
+        signalPassFailure();
+    }
+
     void OwnershipInferencePass::reportCapturedParamAssigned(mlir::Operation *op, llvm::StringRef name)
     {
         if (!reportingUncounted())
