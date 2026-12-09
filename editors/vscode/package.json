@@ -1,0 +1,92 @@
+{
+    "name": "tslang",
+    "displayName": "tslang",
+    "description": "tslang's errors and warnings while you type: runs `tslang --emit=check` on the open TypeScript file",
+    "version": "0.1.0",
+    "publisher": "tslang",
+    "license": "MIT",
+    "repository": {
+        "type": "git",
+        "url": "https://github.com/ASDAlexander77/TypeScriptCompiler"
+    },
+    "engines": {
+        "vscode": "^1.75.0"
+    },
+    "categories": [
+        "Programming Languages",
+        "Linters"
+    ],
+    "main": "./extension.js",
+    "activationEvents": [
+        "onLanguage:typescript",
+        "onLanguage:typescriptreact"
+    ],
+    "contributes": {
+        "commands": [
+            {
+                "command": "tslang.check",
+                "title": "Check This File",
+                "category": "tslang"
+            },
+            {
+                "command": "tslang.showOutput",
+                "title": "Show Output",
+                "category": "tslang"
+            }
+        ],
+        "configuration": {
+            "title": "tslang",
+            "properties": {
+                "tslang.enable": {
+                    "type": "boolean",
+                    "default": true,
+                    "description": "Check TypeScript files with tslang."
+                },
+                "tslang.path": {
+                    "type": "string",
+                    "default": "tslang",
+                    "description": "The compiler to run: a full path to tslang.exe, or a name found on PATH."
+                },
+                "tslang.args": {
+                    "type": "array",
+                    "items": { "type": "string" },
+                    "default": [],
+                    "description": "More options for the compiler, such as \"-mm=own\" or \"--strict-null-checks\". The options in the nearest tsconfig.json are read too (see tslang.useProjectFile); these win over them."
+                },
+                "tslang.env": {
+                    "type": "object",
+                    "additionalProperties": { "type": "string" },
+                    "default": {},
+                    "description": "Environment variables for the compiler, such as DEFAULT_LIB_PATH when the editor was not started from a shell that has them."
+                },
+                "tslang.checkOn": {
+                    "type": "string",
+                    "enum": ["type", "save"],
+                    "enumDescriptions": [
+                        "While you type, after a pause (tslang.delay), unsaved text included.",
+                        "When the file is saved (and opened)."
+                    ],
+                    "default": "type",
+                    "description": "When to check a file."
+                },
+                "tslang.delay": {
+                    "type": "number",
+                    "default": 500,
+                    "minimum": 0,
+                    "description": "Milliseconds after the last keystroke before a check, when tslang.checkOn is \"type\"."
+                },
+                "tslang.useProjectFile": {
+                    "type": "boolean",
+                    "default": true,
+                    "description": "Read the options in the nearest tsconfig.json above the file (its \"tslang\" section and strict), as `tslang -p` does."
+                },
+                "tslang.timeout": {
+                    "type": "number",
+                    "default": 30000,
+                    "minimum": 1000,
+                    "description": "Milliseconds a check may take before it is stopped."
+                }
+            }
+        }
+    }
+}

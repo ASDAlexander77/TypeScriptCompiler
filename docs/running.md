@@ -180,6 +180,10 @@ given; a module it imports is read for its declarations and checked when it is g
 Each message is `file:line:column: error: text` (or `warning:`), the form the VS Code projects
 `tslang --new` writes match in their build tasks, and an editor can run it on save.
 
+The VS Code extension in [`editors/vscode`](../editors/vscode/README.md) runs it while you type,
+on the file's unsaved text (`tslang --emit=check -` reads the program from stdin), with the options
+of the nearest `tsconfig.json`, and shows the messages in the editor and the Problems panel.
+
 ## Debugging JIT code with GDB (Linux)
 
 JIT-compiled TypeScript can be debugged at source level with GDB — breakpoints on `.ts` lines,

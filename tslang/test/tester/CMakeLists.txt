@@ -785,6 +785,18 @@ add_test(NAME test-check-follow-on-property
 set_tests_properties(test-check-follow-on-property
                      PROPERTIES PASS_REGULAR_EXPRESSION "follow_on_property[.]ts:6:15: error: can't resolve property/field/base 'nope' of class 'C'"
                                 FAIL_REGULAR_EXPRESSION "can't be found|of type C|Can't resolve variable|Stack dump|Assertion failed")
+# The VS Code extension (editors/vscode): its reading of --emit=check's output, and the extension
+# itself run against this tslang with a stand-in for the VS Code API
+find_program(TSLANG_TEST_NODE NAMES node)
+if(TSLANG_TEST_NODE)
+    add_test(NAME test-vscode-extension-parse
+             COMMAND "${TSLANG_TEST_NODE}" "${PROJECT_SOURCE_DIR}/../editors/vscode/test/parse.test.js")
+    set_tests_properties(test-vscode-extension-parse PROPERTIES FAIL_REGULAR_EXPRESSION "FAIL")
+    add_test(NAME test-vscode-extension-smoke
+             COMMAND "${TSLANG_TEST_NODE}" "${PROJECT_SOURCE_DIR}/../editors/vscode/test/extension.smoke.js"
+                     $<TARGET_FILE:tslang> --no-default-lib)
+    set_tests_properties(test-vscode-extension-smoke PROPERTIES FAIL_REGULAR_EXPRESSION "FAIL" TIMEOUT 300)
+endif()
 tslang_add_test(NAME test-compile-00-generic-ref-inference COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00generic_ref_inference.ts")
 tslang_add_test(NAME test-compile-00-generator-done-value-zero COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00generator_done_value_zero.ts")
 tslang_add_test(NAME test-compile-00-generator-yield-value COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00generator_yield_value.ts")
