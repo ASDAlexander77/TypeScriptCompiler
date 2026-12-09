@@ -7089,39 +7089,6 @@ function __gpu_sort_T(__a: T[]) {
                 }
             }
         }
-        if (compileOptions.memoryModel == MemoryModelOwn && calleeName &&
-            mlir::isa<mlir_ts::SymbolRefOp, mlir_ts::ThisSymbolRefOp, mlir_ts::ThisVirtualSymbolRefOp,
-                      mlir_ts::VirtualSymbolRefOp>(calleeOp))
-        {
-            auto callee = calleeName.getValue();
-            {
-                // (a call of a function the callee is generated before: what it throws is known later, so the calls
-                // out of a function are remembered, and walked when a call is in such a try)
-                if (!genContext.throwCaughtInFunction && genContext.funcOp)
-                {
-                    uncaughtCalls[mlir_ts::FuncOp(genContext.funcOp).getName()].insert(callee);
-                }
-
-                if (auto *yieldingFinally = yieldingFinallyOf(genContext);
-                    !genContext.throwCaughtBeforeYieldingFinally && yieldingFinally)
-                {
-                    auto thrownType = ownThrownObjectType(callee);
-                    if (!thrownType.empty())
-                    {
-                        emitError(location) << ownThrownThroughYieldingFinallyMessage(callee, thrownType, !yieldingFinally->inGenerator);
-                        return mlir::failure();
-                    }
-
-                    // the callee, or one it calls, may not be generated yet: asked again when the module is
-                    // (checkOwnCallsThroughYieldingFinally)
-                    if (!genContext.dummyRun)
-                    {
-                        pendingOwnYieldingFinallyCalls.push_back({callee.str(), location, !yieldingFinally->inGenerator});
-                    }
-                }
-            }
-        }
-
         ValueOrLogicalResult value(mlir::failure());
         mlir::TypeSwitch<mlir::Type>(funcRefValue.getType())
             .Case<mlir_ts::FunctionType>([&](auto calledFuncType) {

@@ -3908,9 +3908,6 @@ namespace mlirgen
         auto result = mlirGen(throwStatementAST->expression, genContext);
         EXIT_IF_FAILED_OR_NO_VALUE(result)
         auto exception = V(result);
-        // what was thrown, before it is boxed below: what -mm=own's checks are about
-        auto thrownType = exception.getType();
-
         // an object shape, an array, an interface... (`throw { code: 1 }`, `throw e` of a `{ foo } & { baz }`) has no
         // exception record of its own ("Not supported type in throw"): it is thrown boxed, as an `any` - what a
         // catch variable is
@@ -3929,28 +3926,6 @@ namespace mlirgen
             auto boxed = cast(location, getAnyType(), exception, genContext);
             EXIT_IF_FAILED_OR_NO_VALUE(boxed)
             exception = V(boxed);
-        }
-
-        // -mm=own: a YieldingFinally keeps what is thrown through it in an `any` (to throw it again after the finally),
-        // and an `any` that holds an object can't be copied there - it stopped at run time. Said here where the
-        // thrown value's type is known (an object a called function throws still stops there).
-        // A function that throws such an object out of itself is remembered: a call of it in such a try is the same
-        // throw (mlirGenOwnCallThrowingObject).
-        auto throwsObject = compileOptions.memoryModel == MemoryModelOwn &&
-                            !own_facts::isCopyableValue(thrownType) &&
-                            mth.ownsHeapMemory(location, thrownType);
-        if (throwsObject && !genContext.throwCaughtInFunction && genContext.funcOp)
-        {
-            functionsThrowingObjects.try_emplace(mlir_ts::FuncOp(genContext.funcOp).getName(), to_print(thrownType));
-        }
-
-        if (auto *yieldingFinally = yieldingFinallyOf(genContext);
-            throwsObject && !genContext.throwCaughtBeforeYieldingFinally && yieldingFinally)
-        {
-            emitError(location) << "-mm=own: an object of type '" << to_print(thrownType)
-                                << "' thrown through a finally block that " << (yieldingFinally->inGenerator ? "yields" : "awaits")
-                                << " is not supported: catch it inside the try statement, or throw a string";
-            return mlir::failure();
         }
 
         // The exception leaves every scope from here out to the nearest TryOp body, and those
@@ -4121,8 +4096,24 @@ namespace mlirgen
         }
 
         // what they throw, kept for after the finally
+        // (-mm=own in a generator, where E is a field of the generator, exchanged with the catch variable: `E = X` took
+        // a copy of what X holds, which own can't make of an `any` holding an object; X gets E's number, and its
+        // release frees nothing)
+        auto ownGeneratorFields = yieldingFinally.inGenerator && compileOptions.memoryModel == MemoryModelOwn;
+        auto exchange = [&](const std::string &left, const std::string &right) {
+            NodeArray<Expression> targets;
+            targets.push_back(ident(left));
+            targets.push_back(ident(right));
+            NodeArray<Expression> values;
+            values.push_back(ident(right));
+            values.push_back(ident(left));
+            return placed(nf.createExpressionStatement(nf.createBinaryExpression(
+                nf.createArrayLiteralExpression(targets, false), nf.createToken(SyntaxKind::EqualsToken),
+                nf.createArrayLiteralExpression(values, false))));
+        };
+
         NodeArray<Statement> caughtStatements;
-        caughtStatements.push_back(assign(excName, ident(caughtName)));
+        caughtStatements.push_back(ownGeneratorFields ? exchange(excName, caughtName) : assign(excName, ident(caughtName)));
         caughtStatements.push_back(assign(yieldingFinally.mode, number(1)));
         auto catchAll = nf.createCatchClause(nf.createVariableDeclaration(ident(caughtName), undefined, undefined, undefined),
                                              placed(nf.createBlock(caughtStatements, false)));
@@ -4135,16 +4126,36 @@ namespace mlirgen
         {
             GenContext bodyGenContext(genContext);
             bodyGenContext.yieldingFinally = &yieldingFinally;
-            bodyGenContext.throwCaughtBeforeYieldingFinally = false;
             EXIT_IF_FAILED(mlirGen(labelled, bodyGenContext));
         }
 
         // the finally, once, where a yield can resume
         EXIT_IF_FAILED(mlirGen(tryStatementAST->finallyBlock, genContext));
 
-        // then the way out the try took
-        EXIT_IF_FAILED(mlirGen(placed(nf.createIfStatement(modeIs(1), placed(nf.createThrowStatement(ident(excName))), undefined)),
-                               genContext));
+        // then the way out the try took. -mm=own: in a generator E is a field of the generator, and the throw can't
+        // take what a field holds (an `any` holding an object was copied, which stopped the program): it is exchanged
+        // into a local of next() first, `{ let T: any = <any>0; [T, E] = [E, T]; throw T; }`, as the generator's own
+        // `this.thrown` is (mlirGenGeneratorResumeChecks). A local E is moved by the throw itself
+        Statement throwCaught = placed(nf.createThrowStatement(ident(excName)));
+        if (ownGeneratorFields)
+        {
+            auto takenName = base + "_t";
+            auto anyType = [&]() { return nf.createToken(SyntaxKind::AnyKeyword).as<TypeNode>(); };
+            auto takenDeclaration =
+                nf.createVariableDeclaration(ident(takenName), undefined, anyType(), nf.createTypeAssertion(anyType(), number(0)));
+            takenDeclaration->internalFlags |= InternalFlags::StackLocal;
+            NodeArray<VariableDeclaration> takenDeclarations;
+            takenDeclarations.push_back(takenDeclaration);
+
+            NodeArray<Statement> takeStatements;
+            takeStatements.push_back(
+                placed(nf.createVariableStatement(undefined, nf.createVariableDeclarationList(takenDeclarations, NodeFlags::Let))));
+            takeStatements.push_back(exchange(takenName, excName));
+            takeStatements.push_back(placed(nf.createThrowStatement(ident(takenName))));
+            throwCaught = placed(nf.createBlock(takeStatements, false));
+        }
+
+        EXIT_IF_FAILED(mlirGen(placed(nf.createIfStatement(modeIs(1), throwCaught, undefined)), genContext));
 
         for (auto [index, exit] : llvm::enumerate(yieldingFinally.exits))
         {
@@ -4513,14 +4524,6 @@ namespace mlirgen
             tryBodyGenContext.isUnwindCleanupScope = true;
             tryBodyGenContext.unwindCleanupOp = tryOp;
             tryBodyGenContext.isLoop = false;
-            // a catch clause of the code's own, not the one a YieldingFinally puts around its body
-            if (catchClause && !(catchClause->variableDeclaration &&
-                                 StringRef(MLIRHelper::getName(catchClause->variableDeclaration->name)).starts_with("$fin")))
-            {
-                tryBodyGenContext.throwCaughtBeforeYieldingFinally = true;
-                tryBodyGenContext.throwCaughtInFunction = true;
-            }
-
             auto usingVars = std::make_unique<SmallVector<ts::VariableDeclarationDOM::TypePtr>>();
             tryBodyGenContext.usingVars = usingVars.get();
 

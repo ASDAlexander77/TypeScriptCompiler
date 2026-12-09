@@ -3329,12 +3329,6 @@ namespace mlirgen
 
         notResolved += takeExcessiveInstantiationError();
 
-        // -mm=own: a call in a try whose finally yields of a function found to throw an object after the call was made
-        if (notResolved == 0)
-        {
-            notResolved += checkOwnCallsThroughYieldingFinally();
-        }
-
         if (notResolved ? (outputDiagnosticsOnFailure(), true) : failed(outputDiagnostics(postponedMessages, 0)))
         {
             return mlir::failure();
