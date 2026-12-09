@@ -1,7 +1,8 @@
 // A catch variable read by a closure of its clause, in a generator (00catch_variable_closure.ts for a function).
-// Not under -mm=own, which refuses a generator's variable that a closure captures. Under -mm=rc the closure's box
-// holds the address of the generator's field, and released it as a cell of the heap when the closure went (a bad
-// free on wasm32): with no `try` at all, as blockLocal and functionLocal show.
+// A generator's variable is a field of the generator object, and what reads it from a closure, an object literal's
+// method or a generator made in the generator holds the field's address, which it borrows. Under -mm=rc that address
+// was released as a cell of the heap (a bad free on wasm32); under -mm=own it was a compile error, and is accepted
+// now for a value that stays in its generator (own_err_generator_closure_*.ts for the ones that leave).
 class Failure {
     constructor(public code: number, public text: string) {}
 }
@@ -64,6 +65,24 @@ function* nested(code: number) {
     yield outer();
 }
 
+// an object literal's method reading the generator's variable
+function* objectMethod(code: number) {
+    let text = "abc" + code;
+    const o = { size() { return text.length; } };
+    yield o.size();
+    text = text + "!";
+    yield o.size();
+}
+
+// a generator made in the generator, reading its variable
+function* innerGenerator(code: number) {
+    let text = "abc" + code;
+    function* inner() { yield text.length; yield text.length + 1; }
+    for (const v of inner()) yield v;
+    text = text + "!";
+    for (const v of inner()) yield v;
+}
+
 function main() {
     let seen = "";
     for (const v of inGenerator(6)) seen += v;
@@ -89,6 +108,14 @@ function main() {
     seen = "";
     for (const v of nested(7)) seen += v;
     assert(seen == "35", "a generator's local read by an arrow in an arrow");
+
+    seen = "";
+    for (const v of objectMethod(7)) seen += v;
+    assert(seen == "45", "a generator's local read by an object literal's method");
+
+    seen = "";
+    for (const v of innerGenerator(7)) seen += v;
+    assert(seen == "4556", "a generator's local read by a generator made in it");
 
     print("done.");
 }

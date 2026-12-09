@@ -3529,10 +3529,14 @@ namespace mlirgen
             auto varItem = capturedVar.getValue();
             auto variableInfo = varItem;
             auto name = variableInfo->getName();
+            // (a generator's variable captured by reference is named `<variable>.gen` in the box:
+            // MLIRCodeLogic::CaptureTypeStorage)
+            auto borrowsGeneratorField = variableInfo->getGeneratorField() && variableInfo->getCaptureByReference();
 
             // load this.<var name>
             auto _captured = nf.createIdentifier(stows(CAPTURED_NAME));
-            auto _name = nf.createIdentifier(stows(std::string(name)));
+            auto _name = nf.createIdentifier(
+                stows(borrowsGeneratorField ? std::string(name) + GENERATOR_FIELD_CAPTURE_SUFFIX : std::string(name)));
             auto _captured_name = nf.createPropertyAccessExpression(_captured, _name);
             auto result = mlirGen(_captured_name, genContext);
             EXIT_IF_FAILED_OR_NO_VALUE(result)
@@ -3543,6 +3547,8 @@ namespace mlirgen
             if (isa<mlir_ts::RefType>(capturedVarValue.getType()))
             {
                 capturedParam->setReadWriteAccess();
+                // a closure made in this one borrows the generator's field too
+                capturedParam->setGeneratorField(borrowsGeneratorField);
             }
 
             LLVM_DEBUG(dbgs() << "\n!! captured '\".captured\"->" << name << "' [ " << capturedVarValue
@@ -4041,8 +4047,7 @@ namespace mlirgen
     mlir::LogicalResult MLIRGenImpl::mlirGenResolveCapturedVars(mlir::Location location,
                                                    llvm::StringMap<ts::VariableDeclarationDOM::TypePtr> captureVars,
                                                    SmallVector<mlir::Value> &capturedValues,
-                                                   const GenContext &genContext,
-                                                   SmallVector<int32_t> *borrowedFields)
+                                                   const GenContext &genContext)
     {
         MLIRCodeLogic mcl(builder, compileOptions);
         for (auto &item : captureVars)
@@ -4094,13 +4099,12 @@ namespace mlirgen
                 // A generator's variable is a field of the generator object, and its address is what the box
                 // holds: no cell, nothing to count. The box's routines released it as a cell all the same when
                 // the closure went - a count taken off the word in front of the field, and the field freed when
-                // that reached nothing (a bad free on wasm32, unnoticed natively). The box borrows the field and
-                // is told so (BORROWED_CAPTURE_FIELDS_ATTR_NAME); the closure must not outlive its generator
-                // (a closure inside that closure has the address from the box it was made with, and borrows too)
-                if (borrowedFields && item.second && item.second->getGeneratorField() &&
-                    (refValue.getDefiningOp<mlir_ts::PropertyRefOp>() || isCapturedCellSlot(refValue)))
+                // that reached nothing (a bad free on wasm32, unnoticed natively). The box borrows the field, and
+                // its type says so (MLIRCodeLogic::CaptureTypeStorage, GENERATOR_FIELD_CAPTURE_SUFFIX): a closure's
+                // box, an object literal's, a generator's made in the generator. It must not outlive the generator.
+                // (A closure inside that closure has the address from the box it was made with, and borrows too.)
+                if (item.second && item.second->getGeneratorField())
                 {
-                    borrowedFields->push_back(static_cast<int32_t>(capturedValues.size() - 1));
                 }
                 // set var as captures
                 else if (auto varOp = refValue.getDefiningOp<mlir_ts::VariableOp>())
@@ -4326,9 +4330,7 @@ namespace mlirgen
                                     << " ], \n\tfunc name: " << name << " \n\tfunc type: " << funcType << "\n");
 
             SmallVector<mlir::Value> capturedValues;
-            SmallVector<int32_t> borrowedFields;
-            if (mlir::failed(mlirGenResolveCapturedVars(location, captureVars->getValue(), capturedValues, genContext,
-                                                        &borrowedFields)))
+            if (mlir::failed(mlirGenResolveCapturedVars(location, captureVars->getValue(), capturedValues, genContext)))
             {
                 return mlir::Value();
             }
@@ -4346,11 +4348,6 @@ namespace mlirgen
             // dropped - `apply(v => v.x + base.x, v)` - is released at the end of the block that
             // made it (§9.30), which is what gives the box back.
             boundFuncVal->setAttr(OWNS_CAPTURE_ATTR_NAME, builder.getUnitAttr());
-            if (!borrowedFields.empty())
-            {
-                boundFuncVal->setAttr(BORROWED_CAPTURE_FIELDS_ATTR_NAME, builder.getDenseI32ArrayAttr(borrowedFields));
-            }
-
             if (compileOptions.memoryModel == MemoryModelOwn)
             {
                 if (auto captureUses = getCaptureUsesMap().find(name); captureUses != getCaptureUsesMap().end())

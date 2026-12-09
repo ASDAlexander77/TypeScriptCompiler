@@ -689,6 +689,17 @@ class OwnershipInferencePass
     // nothing to move. And nothing may call through the box once the closure has gone.
     void decideEscaping(Closure &closure, llvm::SetVector<mlir::Operation *> &toErase);
 
+    // A closure that reads a generator's variable holds the address of a field of the generator, which it
+    // borrows (GENERATOR_FIELD_CAPTURE_SUFFIX) - as do an object literal whose methods read one, and a
+    // generator made in the generator. Such a value stays in the generator (USER RULING 2026-12-09): it is
+    // called, kept in a variable of the generator, or given to a function that does not keep it. Anything
+    // else - stored elsewhere, given to a keeper, yielded, returned - could run after the generator is
+    // gone, and is an error.
+    void checkGeneratorBorrowers();
+    // The first use by which `value` leaves the generator, or null.
+    mlir::Operation *leavesGenerator(mlir::Value value);
+    void reportLeavesGenerator(mlir::Operation *made, mlir::Operation *leaves);
+
     // A closure that escapes owns what it took a copy of as well: the object a `const` names moves
     // into its box, which gives it back when the closure goes (`c.onTick = null`). A use of the
     // object after the capture read it freed once the closure was gone, so it is an error, as a use
@@ -1214,6 +1225,8 @@ class OwnershipInferencePass
     // `Generator` interface the call may be any generator's `next()`, this one's too (TSLANG 189).
     // Not `next`, `return`, `throw`, which the interface lets anyone assign, nor the captured box.
     static bool readsRunningGeneratorState(mlir::Operation *read);
+    // ...and is `field` such a field, of the state the method runs on?
+    static bool isRunningGeneratorStateField(mlir_ts::PropertyRefOp field);
 
     // A read out of a container is a borrow of it (spec 2.3), and so is a `let` declared from one:
     // its retain and releases go when the check passes, as for any borrowing `let` (phase 2).

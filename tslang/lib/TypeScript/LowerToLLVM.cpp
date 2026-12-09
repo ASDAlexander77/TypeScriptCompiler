@@ -8829,31 +8829,18 @@ struct CreateBoundFunctionOpLowering : public TsLlvmPattern<mlir_ts::CreateBound
         OwnershipRoutineLogic orl(createBoundFunctionOp, rewriter, getTypeConverter(), tsLlvmContext->compileOptions);
         auto borrows = tsLlvmContext->compileOptions.memoryModel == MemoryModelOwn &&
                        createBoundFunctionOp->hasAttr(OWN_BORROWS_CAPTURES_ATTR_NAME);
-        // A box that holds the address of a generator's variable borrows that field (rc:
-        // BORROWED_CAPTURE_FIELDS_ATTR_NAME): its routines leave it alone, and are its own
-        llvm::SmallVector<int32_t> borrowedFields;
-        std::string variant = borrows ? "b" : "";
-        if (auto borrowedAttr = createBoundFunctionOp->getAttrOfType<mlir::DenseI32ArrayAttr>(BORROWED_CAPTURE_FIELDS_ATTR_NAME);
-            borrowedAttr && tsLlvmContext->compileOptions.isRefCounted())
-        {
-            borrowedFields.append(borrowedAttr.asArrayRef().begin(), borrowedAttr.asArrayRef().end());
-            for (auto field : borrowedFields)
-            {
-                variant += "g" + std::to_string(field);
-            }
-        }
-
         auto releaseRoutineName = borrows ? orl.getOrCreateCaptureBoxFreeRoutine(captureRefType)
-                                          : orl.getOrCreateCaptureBoxReleaseRoutine(captureRefType, borrowedFields);
+                                          : orl.getOrCreateCaptureBoxReleaseRoutine(captureRefType);
         // under own nothing retains: see TypeDescriptorOpLowering
         auto retainRoutineName = tsLlvmContext->compileOptions.memoryModel == MemoryModelOwn
                                      ? std::string()
                                      : orl.getOrCreateCaptureBoxRetainRoutine(captureRefType);
-        auto shareRoutineName = orl.getOrCreateCaptureBoxShareRoutine(captureRefType, borrowedFields);
+        auto shareRoutineName = orl.getOrCreateCaptureBoxShareRoutine(captureRefType);
 
         LLVMCodeHelper ch(createBoundFunctionOp, rewriter, getTypeConverter(), tsLlvmContext->compileOptions);
         return ch.getOrCreateTypeDescriptorName(captureRefType, name, TypeOfOpHelper::typeKindFromName(name),
-                                                releaseRoutineName, retainRoutineName, shareRoutineName, variant);
+                                                releaseRoutineName, retainRoutineName, shareRoutineName,
+                                                borrows ? "b" : "");
     }
 
     // Under rc, a method bound to a class object counts that object like an interface over it does
