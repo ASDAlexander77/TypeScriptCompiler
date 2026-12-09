@@ -1220,6 +1220,11 @@ namespace own_inference
     {
         auto loadOp = mlir::dyn_cast_or_null<mlir_ts::LoadOp>(read);
         auto field = loadOp ? loadOp.getReference().getDefiningOp<mlir_ts::PropertyRefOp>() : mlir_ts::PropertyRefOp();
+        return field && isRunningGeneratorStateField(field);
+    }
+
+    bool OwnershipInferencePass::isRunningGeneratorStateField(mlir_ts::PropertyRefOp field)
+    {
         auto stateLoad = field ? field.getObjectRef().getDefiningOp<mlir_ts::LoadOp>() : mlir_ts::LoadOp();
         // (the state's parameter, or the local MLIRGen keeps it in, which nothing assigns)
         auto stateRef = stateLoad ? stateLoad.getReference() : mlir::Value();

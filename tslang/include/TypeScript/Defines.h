@@ -177,10 +177,11 @@
 // On such a closure, under -mm=own: a dictionary from each captured variable's name to where the
 // closure's body first uses it, which is where an error about the capture points.
 #define CAPTURE_USES_ATTR_NAME "__capture_uses"
-// The fields of a closure's capture box that hold the address of a generator's variable - a field of
-// the generator object, not a cell: the box borrows them, and counts nothing in or out for them
-// (MLIRGenImpl::mlirGenResolveCapturedVars, OwnershipRoutineLogic::releaseCapturedFields).
-#define BORROWED_CAPTURE_FIELDS_ATTR_NAME "__borrowed_capture_fields"
+// A field of a capture box that holds the address of a generator's variable - a field of the generator
+// object, not a cell - is named `<variable>.gen`: the box borrows it, and counts nothing in or out for it
+// (MLIRTypeHelper::isGeneratorFieldCapture). In the box's type, so every routine made for the type knows:
+// a closure's box, an object literal's `.captured`, a generator's inside the generator.
+#define GENERATOR_FIELD_CAPTURE_SUFFIX ".gen"
 
 // On a `ts.CreateBoundFunction` that binds a method to an object: the object's type, which the
 // lowering casts `this` away from. Under rc the bound value counts the object through that type's
