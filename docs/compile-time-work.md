@@ -443,3 +443,92 @@ one: `40generics.ts` with `--di`, whose debug info had two `DISubprogram`s for e
 with the namespace, made by a discovery pass making the instance again) and has one now. golden_line's 59 cold
 objects identical. A golden_line edit is not changed: its program has none of these arrows, and its dry runs were
 8% already.
+
+## 11. Parsing on a cold run (2026-12-10)
+
+Section 10 left parsing as the largest share where whole modules compile (46% of a cold golden_line run). Timed per
+file (a temporary print around each `parseSourceFile`, not kept), golden_line_sound.ts's compile parsed 108 files,
+57 of them distinct: every module reached through its imports, and every file those reference, was parsed twice.
+
+**The second parse.** `libraryHoldingModule` (does a shared library hold this import? asked before the import is
+read) walks every module reached through the imports and reads their `import` statements. It parsed each one itself
+(`loadIncludeFile`, with its referenced files), and the import parsed it again. It now takes the import's own parse
+from `parsedImports`, or makes it there (`loadImportFile`), so the import finds it: one parse per file. Only read: a
+parse already made may be one being generated (an import cycle), so it is not marked unprocessed. A module's
+imports are now named from that module's directory, as generating it names them (`SourceFileScope`), not from the
+importer's: the path each is parsed by is then the path its import gives (`moduleImportPaths`), and a parse shared so
+has the same file name in its locations and debug info. A module only a cached module's manifest lists (no import
+names it in this compile) is parsed on its own as before. `test-parse-once`: a main file, a module in a
+subdirectory importing a sibling that references a `.d.ts` - four files, `filesParsed=4` (it was 7).
+
+**Parsing was quadratic in a file's size.** Profiling `--emit=ast` on concatenated sources: 2.4 MB took 2.8 s,
+9.4 MB 26 s, `memcpy` most of it. Every `(` of an expression is first tried as an arrow function's parameters; when
+that fails the parser reports a diagnostic it then drops (`parseErrorAtPosition`), and `createDetachedDiagnostic`
+took the source text by value: a copy of the whole file per failed try. By reference now: 9.4 MB in 5.7 s, the AST
+dump identical. For golden_line's files (up to 190 KB) this is a few percent; it is what made large files slow. The
+other copies of the text left (`safe_string(sourceText)`) are on syntax-error paths only. The profile is flat after
+it: heap allocation of the nodes (`shared_ptr` each), nothing else above 3%.
+
+| | before | after |
+| --- | --- | --- |
+| golden_line_sound.ts alone: files parsed / parse seconds (`TSLANG_MLIRGEN_STATS=1`) | 108 / 0.38 s | 57 / 0.22 s |
+| golden_line_sound.ts alone: MLIR generation, best of 7 single-threaded (`mlirgen-min.ps1`, two rounds) | 0.788-0.794 s | 0.645-0.646 s |
+| golden_line's 66 modules each compiled to an object, 16 at a time: files parsed / parse seconds summed | 5,396 / 19-30 s | 2,915 / 11-17 s |
+
+(The parse seconds summed move with the machine's load, which other work changed between runs; each pair was
+taken alternately.) The golden_line JIT run itself is timed in section 12.
+
+Objects: golden_line's 66 modules under gc, plain and `--di`, and the 32 that compile under own with `--di`,
+identical to the compiler before; every test file under gc and own with `--di` (2,315 compiled), identical.
+
+**What is left of parsing on a cold run** is each compile parsing its imports from source: 2,915 parses for 66 files,
+44 per compile. Parsing each file once per run needs either a parse shared between the compiles (they run on
+threads of one process, each with its own MLIRContext; MLIRGen writes into the tree - `processed`, accessor members,
+internal flags - so a shared tree must be copied or kept unwritten), or importers reading a module's declarations
+instead of its source (the declarations-text route of the JIT parallel compile work, dropped once as slower cold).
+
+## 12. One parse per file in a JIT run: the parses shared (2026-12-10)
+
+USER DECISION (2026-12-10): of section 11's two ways, the parse shared between the compiles, not importers reading
+declarations.
+
+The JIT cache compiles each file on a thread of one process, each in its own MLIRContext with its own MLIRGenImpl.
+`MLIRGenImpl::parseSourceText` (both places a whole file is parsed, `loadSourceBuf` and its referenced files) takes a
+parse from a pool of the process when one is free: keyed by the file name the parse is made with and its text (size
+and xxh3), so the top of a cached module (`loadImportReferences`, a different text) and a file changed are other
+keys. A compile owns what it took until it ends: `~MLIRGenImpl` gives every parse it took or made back. A parse in use
+is not in the pool, so two compiles never share a tree at once; at most as many copies of a file as compiles that
+needed it at the same moment (16 jobs: up to 16).
+
+Why a tree used by another compile is the tree this one would parse: MLIRGen writes into it as it generates it, and
+those writes were already reused - by the next module of one compile, which takes an import parsed for an earlier
+one (`loadImportFile`). The marks of what was generated are cleared (`markUnprocessed`); the rest (a class's computed
+members made a static block, accessors, internal flags) comes of the tree alone and is made once. What reading a file
+records outside the tree (`lowerDefaultExports`: its default export, its `export =`, the ambient modules it declares)
+is kept with the pooled parse (`ReadFacts`) and recorded again in the compile that takes it; reading is not repeated,
+as the tree is lowered already. Disabling that replay makes `test-parse-pool` fail (pool_b.ts imports pool_c.ts's
+default under another name).
+
+Only under the JIT cache (`compileOptions.jitCache`): no other compile shares a process. `TSLANG_NO_PARSE_POOL=1`
+parses as before, to compare. `TSLANG_MLIRGEN_STATS` prints `parsesReused`. The pool is never freed (the run ends
+after the program; a tree's parent links keep it anyway).
+
+`test-parse-pool`: pool_main.ts imports pool_a.ts and pool_b.ts, both importing pool_c.ts, `--jit-jobs=1`: the four
+compiles parse nothing (the run's first read of the program parsed the four files, and prints no stats line) and take
+9 parses; without the pool they parse 9. `test-jit-cache-references` counts a file parsed or taken parsed.
+
+golden_line, JIT cold, 16 jobs, shared libraries from `I:\powder_sandbox\external\native_ts_graphics\build-own\bin`
+(native_ts_graphics' own were not built), three rounds each alternated:
+
+| | wall | MLIR generation |
+| --- | --- | --- |
+| the compiler before section 11 | 11.4-11.8 s | 4.6-5.6 s |
+| sections 11 and 12, `TSLANG_NO_PARSE_POOL=1` | 10.0-10.5 s | 4.0-4.1 s |
+| sections 11 and 12 | 9.2-9.6 s | 3.2-3.5 s |
+| one job: without the pool / with | 77.4 s / 68.4 s | 26.0 s / 18.1 s |
+
+Objects: the 74 `.deps` `object` hashes the same with and without the pool at 1 and 16 jobs, and the same as the
+compiler before section 11's.
+
+What is left of a cold run's MLIR generation is each compile's own: discovery and the dry runs of its imports' bodies
+(section 10), now with the parsing gone.

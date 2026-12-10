@@ -27,6 +27,7 @@
 #include "llvm/Support/ToolOutputFile.h"
 
 #include <set>
+#include <mutex>
 
 namespace typescript
 {
@@ -621,6 +622,10 @@ namespace mlirgen
             {
                 defaultExport = exported.str();
                 defaultExportByFile[canonicalPath] = defaultExport;
+                if (readFacts)
+                {
+                    readFacts->defaultExport = defaultExport;
+                }
             }
         };
 
@@ -804,6 +809,10 @@ namespace mlirgen
                 }
 
                 exportEqualsByFile[canonicalPath] = exportedName;
+                if (readFacts)
+                {
+                    readFacts->exportEquals = exportedName;
+                }
                 found(exportedName);
             }
         }
@@ -926,6 +935,125 @@ namespace mlirgen
 
     static void markUnprocessed(SourceFile sourceFile);
 
+    // The parses the compiles of this process share (parseSourceText), free ones by file name and text. Never freed:
+    // the JIT process that fills it ends after the program, and a tree's parent links keep it alive anyway.
+    namespace
+    {
+    struct ParsePool
+    {
+        std::mutex mutex;
+        llvm::StringMap<std::vector<MLIRGenImpl::PooledParse>> free;
+    };
+
+    ParsePool &parsePool()
+    {
+        static auto *pool = new ParsePool();
+        return *pool;
+    }
+    } // namespace
+
+    // Only the JIT cache compiles several files in one process; TSLANG_NO_PARSE_POOL=1 parses every file in each
+    // compile, as before (to compare).
+    static bool usesParsePool(const CompileOptions &compileOptions)
+    {
+        static const bool disabled = [] {
+            auto value = getenv("TSLANG_NO_PARSE_POOL");
+            return value && *value && *value != '0';
+        }();
+        return compileOptions.jitCache && !disabled;
+    }
+
+    SourceFile MLIRGenImpl::parseSourceText(const std::wstring &fileName, StringRef text, StringRef canonicalPath, bool count)
+    {
+        // A parse taken from the pool is that file's text parsed and read as this would parse and read it: the same
+        // name and text (the key), the same canonical path (it comes of the name). MLIRGen writes into a tree as it
+        // generates it: the marks of what it generated are cleared (markUnprocessed), and the rest is the same
+        // every time, as it already was for a parse used again by the next module of one compile (loadImportFile).
+        // One compile at a time uses a parse: one in use is not in the pool.
+        std::string key;
+        auto pooled = usesParsePool(compileOptions);
+        if (pooled)
+        {
+            key = (convertWideToUTF8(fileName) + "\n" + std::to_string(text.size()) + "\n" +
+                   std::to_string(llvm::xxh3_64bits(text)));
+            std::optional<PooledParse> taken;
+            {
+                auto &pool = parsePool();
+                std::lock_guard<std::mutex> lock(pool.mutex);
+                auto found = pool.free.find(key);
+                if (found != pool.free.end() && !found->second.empty())
+                {
+                    taken = std::move(found->second.back());
+                    found->second.pop_back();
+                }
+            }
+
+            if (taken)
+            {
+                markUnprocessed(taken->file);
+                auto &facts = taken->facts;
+                for (auto &[name, exportEquals] : facts.ambientModules)
+                {
+                    ambientModuleExportEquals[name] = exportEquals;
+                }
+
+                if (facts.defaultExport)
+                {
+                    defaultExportByFile[facts.canonicalPath] = *facts.defaultExport;
+                }
+
+                if (facts.exportEquals)
+                {
+                    exportEqualsByFile[facts.canonicalPath] = *facts.exportEquals;
+                }
+
+                if (count)
+                {
+                    stats.parsesReused++;
+                }
+                auto file = taken->file;
+                pooledParses.emplace_back(std::move(key), std::move(*taken));
+                return file;
+            }
+        }
+
+        if (count)
+        {
+            stats.filesParsed++;
+        }
+
+        Parser parser;
+        auto sourceFile = parser.parseSourceFile(fileName, decodeSourceText(text), ScriptTarget::Latest);
+        sourceFile->resolvedPath = convertUTF8toWide(canonicalPath.str());
+
+        ReadFacts facts;
+        facts.canonicalPath = canonicalPath.str();
+        MLIRValueGuard<ReadFacts *> factsGuard(readFacts);
+        readFacts = &facts;
+        lowerDefaultExports(sourceFile, canonicalPath);
+        if (pooled)
+        {
+            pooledParses.emplace_back(std::move(key), PooledParse{sourceFile, std::move(facts)});
+        }
+
+        return sourceFile;
+    }
+
+    MLIRGenImpl::~MLIRGenImpl()
+    {
+        if (pooledParses.empty())
+        {
+            return;
+        }
+
+        auto &pool = parsePool();
+        std::lock_guard<std::mutex> lock(pool.mutex);
+        for (auto &[key, parse] : pooledParses)
+        {
+            pool.free[key].push_back(std::move(parse));
+        }
+    }
+
     std::pair<SourceFile, std::vector<SourceFile>> MLIRGenImpl::loadSourceBuf(mlir::Location location, const llvm::MemoryBuffer *sourceBuf, bool isMain)
     {
         StatsModeScope parseTime(stats, 2);
@@ -944,15 +1072,8 @@ namespace mlirgen
 
         auto fullPathW = stows(fullPath.str().str());
 
-        Parser parser;
-        stats.filesParsed++;
-        auto sourceFile = parser.parseSourceFile(
-            fullPathW,
-            decodeSourceText(sourceBuf->getBuffer()),
-            ScriptTarget::Latest);
         auto sourceFilePath = canonicalFilePath(fullPath);
-        sourceFile->resolvedPath = convertUTF8toWide(sourceFilePath);
-        lowerDefaultExports(sourceFile, sourceFilePath);
+        auto sourceFile = parseSourceText(fullPathW, sourceBuf->getBuffer(), sourceFilePath, countTopParse);
 
         // add default lib
         if (isMain)
@@ -1100,15 +1221,7 @@ namespace mlirgen
 
             auto actualFilePathW = convertUTF8toWide(fullPath.str().str());
 
-            Parser parser;
-            stats.filesParsed++;
-            includeFile =
-                parser.parseSourceFile(
-                    actualFilePathW,
-                    decodeSourceText(sourceBuf->getBuffer()),
-                    ScriptTarget::Latest);
-            includeFile->resolvedPath = convertUTF8toWide(includeFilePath);
-            lowerDefaultExports(includeFile, includeFilePath);
+            includeFile = parseSourceText(actualFilePathW, sourceBuf->getBuffer(), includeFilePath, true);
             if (skipEmittedReferences && !referencesInProgress.contains(includeFilePath))
             {
                 parsedReferences[includeFilePath] = includeFile;
@@ -1275,10 +1388,10 @@ namespace mlirgen
 
         MLIRValueGuard<bool> skipGuard(skipEmittedReferences);
         skipEmittedReferences = true;
-        auto loaded = loadSourceBuf(sourceFileLoc, sourceBuf);
-        // what the parse counted: the file's top, not the file
-        stats.filesParsed--;
-        return loaded;
+        // the file's top, not the file: not counted
+        MLIRValueGuard<bool> countGuard(countTopParse);
+        countTopParse = false;
+        return loadSourceBuf(sourceFileLoc, sourceBuf);
     }
 
     MLIRGenImpl::ImportUnit *MLIRGenImpl::recordingImportUnit()
@@ -3778,6 +3891,10 @@ namespace mlirgen
         }
 
         ambientModuleExportEquals[name] = exportEquals;
+        if (readFacts)
+        {
+            readFacts->ambientModules.push_back({name, exportEquals});
+        }
     }
 
     mlir::LogicalResult MLIRGenImpl::mlirGenNamespace(ModuleDeclaration moduleDeclarationAST, const GenContext &genContext)
@@ -4746,6 +4863,8 @@ namespace mlirgen
         // every source module reached through imports, each read once (moduleImportsCache)
         llvm::StringSet<> visited;
         SmallVector<std::string> pending{canonicalFilePath(fullPath)};
+        auto &importPaths = moduleImportPaths;
+        importPaths.try_emplace(pending.front(), fullPath.str());
         while (!pending.empty())
         {
             auto file = pending.pop_back_val();
@@ -4772,7 +4891,33 @@ namespace mlirgen
                 // a file that does not open is the import's to report
                 else if (sys::fs::exists(file) && !StringRef(file).ends_with(".d.ts"))
                 {
-                    auto [source, includeFiles] = loadIncludeFile(location, file);
+                    // The parse the import itself uses (parsedImports): read here first, it was parsed a second time
+                    // when the module was imported, every module reached so, in every compile. Only read: one already
+                    // parsed may be being generated (an import cycle), so it is not marked unprocessed. A file
+                    // named by no import seen here (a module the JIT cache declares lists it) is parsed on its own,
+                    // under its canonical path, as before. The file's own imports are named from its directory, as
+                    // generating it names them (SourceFileScope), so each is the path its import will parse it by.
+                    SourceFile source;
+                    MLIRValueGuard<llvm::StringRef> fileNameGuard(mainSourceFileName);
+                    auto importPath = importPaths.find(file);
+                    auto namedFromOwnDirectory = importPath != importPaths.end();
+                    if (namedFromOwnDirectory)
+                    {
+                        auto parsed = parsedImports.find(file);
+                        source = parsed != parsedImports.end() ? parsed->second.first
+                                                               : loadImportFile(location, importPath->second, file).first;
+                        // as SourceFileScope names it; after the parse, which looks for referenced files beside the
+                        // main file too
+                        if (source)
+                        {
+                            mainSourceFileName = llvm::StringRef(convertWideToUTF8(source->fileName)).copy(stringAllocator);
+                        }
+                    }
+                    else
+                    {
+                        source = loadIncludeFile(location, file).first;
+                    }
+
                     if (source)
                     {
                         for (auto statement : source->statements)
@@ -4796,7 +4941,15 @@ namespace mlirgen
                             }
                             else
                             {
-                                imports.sources.push_back(canonicalFilePath(includeFilePath(specifier)));
+                                auto sourcePath = includeFilePath(specifier);
+                                auto canonical = canonicalFilePath(sourcePath);
+                                // (a path named from another file's directory is not the one its import parses by)
+                                if (namedFromOwnDirectory)
+                                {
+                                    importPaths.try_emplace(canonical, sourcePath);
+                                }
+
+                                imports.sources.push_back(canonical);
                             }
                         }
                     }

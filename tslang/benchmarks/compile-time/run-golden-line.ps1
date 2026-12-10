@@ -28,7 +28,8 @@ $process = Start-Process -FilePath $Exe -ArgumentList $arguments -WorkingDirecto
 $done = $false
 while (-not $process.HasExited -and $watch.Elapsed.TotalSeconds -lt $TimeoutSeconds) {
     Start-Sleep -Milliseconds 50
-    if ((Test-Path $log) -and (Select-String -Path $log -Pattern '\(100\.0%\)\s+Total' -Quiet)) {
+    # (a run that compiled nothing prints a report of no time: "(-nan(ind)%)  Total")
+    if ((Test-Path $log) -and (Select-String -Path $log -Pattern '\((100\.0|-nan\(ind\))%\)\s+Total' -Quiet)) {
         $done = $true
         break
     }
