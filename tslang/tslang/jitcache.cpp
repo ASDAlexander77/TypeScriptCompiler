@@ -71,6 +71,7 @@ extern cl::opt<std::string> mainFuncName;
 extern cl::opt<bool> verifyOwnership;
 extern cl::opt<bool> ownSkipInference;
 extern cl::opt<bool> noStackPromotion;
+extern cl::opt<bool> noStringAppendBuilder;
 extern cl::opt<unsigned> stackPromotionMaxObject;
 extern cl::opt<unsigned> stackPromotionMaxFrame;
 extern cl::opt<std::string> jitCacheDir;
@@ -1065,6 +1066,7 @@ class JitUnitBuilder
            << " verify-ownership=" << verifyOwnership.getValue() << " own-skip-inference=" << ownSkipInference.getValue()
            << " own-fallback=" << static_cast<int>(compileOptions.ownFallback)
            << " no-stack-promotion=" << noStackPromotion.getValue()
+           << " no-string-append-builder=" << noStringAppendBuilder.getValue()
            << " stack-promotion-max-object=" << stackPromotionMaxObject.getValue()
            << " stack-promotion-max-frame=" << stackPromotionMaxFrame.getValue()
            << "\n";

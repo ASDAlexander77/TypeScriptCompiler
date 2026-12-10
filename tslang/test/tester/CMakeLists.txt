@@ -10194,3 +10194,22 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
         set_tests_properties(test-compile-${sanitize_model}-sanitize-address-leaks-more-di PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
     endforeach()
 endif()
+
+# String append builder (docs/superpowers/specs/2026-12-10-string-append-builder-design.md): `s += x` on a local
+# string appends in place; the text every reader sees is as before, in every model
+foreach(strappend_mm gc rc none own)
+    tslang_add_test(NAME test-jit-00string_append_builder-${strappend_mm} COMMAND test-runner -jit -mm=${strappend_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00string_append_builder.ts")
+    tslang_add_test(NAME test-compile-00string_append_builder-${strappend_mm} COMMAND test-runner -mm=${strappend_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00string_append_builder.ts")
+endforeach()
+add_test(NAME test-compile-string-append-builder-ir
+         COMMAND $<TARGET_FILE:tslang> --emit=mlir-affine --no-default-lib -mm=rc
+                 "${PROJECT_SOURCE_DIR}/test/tester/tests/00string_append_builder.ts" -o -)
+set_tests_properties(test-compile-string-append-builder-ir
+                     PROPERTIES PASS_REGULAR_EXPRESSION "ts.StringAppend"
+                                FAIL_REGULAR_EXPRESSION "error:|Stack dump|Assertion failed")
+add_test(NAME test-compile-string-append-builder-off-ir
+         COMMAND $<TARGET_FILE:tslang> --emit=mlir-affine --no-default-lib -mm=rc --no-string-append-builder
+                 "${PROJECT_SOURCE_DIR}/test/tester/tests/00string_append_builder.ts" -o -)
+set_tests_properties(test-compile-string-append-builder-off-ir
+                     PROPERTIES PASS_REGULAR_EXPRESSION "ts.StringConcat|ts.ArithmeticBinary"
+                                FAIL_REGULAR_EXPRESSION "ts.StringAppend|error:|Stack dump|Assertion failed")

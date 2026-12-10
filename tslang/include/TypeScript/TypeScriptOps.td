@@ -2571,6 +2571,22 @@ def TypeScript_StringConcatOp : TypeScript_Op<"StringConcat"> {
   let results = (outs Res<TypeScript_String, "", [MemAlloc]>:$result);
 }
 
+// `s += x` on a local string, in place (StringAppendBuilderPass; docs/superpowers/specs/
+// 2026-12-10-string-append-builder-design.md). $slot is the string variable, $lengthSlot and $capacitySlot
+// two hidden index variables of the builder: the text's length and its buffer's size, the capacity 0 while
+// the buffer is not the builder's.
+//   capacity 0: a fresh buffer of max(16, 2 * (n + k + 1)) bytes takes the text (a null string as "null")
+//     and the parts; the old value is released, when $releaseOld, as the `ts.ReleaseSlot` the pass replaced
+//     would have released it; when $retainNew, the new buffer is retained for the slot, as the `ts.Retain` of
+//     the concatenation's result the pass replaced would have (rc: a new block's count starts at 0).
+//   fits: the parts are copied after the text, nothing allocated or released.
+//   full: the buffer grows to max(2 * capacity, n + k + 1) (MemoryRealloc), then as above.
+// A part that is the buffer itself (`s += s`) is copied from where the buffer is after it grew.
+def TypeScript_StringAppendOp : TypeScript_Op<"StringAppend"> {
+  let arguments = (ins TypeScript_Ref:$slot, TypeScript_Ref:$lengthSlot, TypeScript_Ref:$capacitySlot,
+                       Variadic<TypeScript_String>:$parts, UnitAttr:$releaseOld, UnitAttr:$retainNew);
+}
+
 // A copy of a string: a new block holding the same text, null when `in` is null (or, for an
 // optional, when it holds no value). Made by -mm=own's inference pass only, where a second
 // reference to a string cannot be proven a move or a borrow (spec 22); it lowers under every

@@ -1534,6 +1534,163 @@ class StringConcatOpLowering : public TsLlvmPattern<mlir_ts::StringConcatOp>
     }
 };
 
+// `s += parts` in place (see TypeScript_StringAppendOp; StringAppendBuilderPass). The text and its buffer's size
+// are the builder's two hidden variables; the capacity is 0 while the buffer is not the builder's - it is then
+// copied into one that is. The old value goes only after every part is copied: a part may be that very text
+// (`s += s`), read from where the buffer is now.
+class StringAppendOpLowering : public TsLlvmPattern<mlir_ts::StringAppendOp>
+{
+  public:
+    using TsLlvmPattern<mlir_ts::StringAppendOp>::TsLlvmPattern;
+
+    // the length of a part that is a literal, known here; -1 when it is not
+    static int64_t literalLength(mlir::Value part)
+    {
+        if (auto cast = part.getDefiningOp<mlir_ts::CastOp>())
+        {
+            part = cast.getIn();
+        }
+
+        if (auto constant = part.getDefiningOp<mlir_ts::ConstantOp>())
+        {
+            // up to a NUL, as strlen would read it
+            if (auto text = dyn_cast<mlir::StringAttr>(constant.getValue()); text && !text.getValue().contains('\0'))
+            {
+                return static_cast<int64_t>(text.getValue().size());
+            }
+        }
+
+        return -1;
+    }
+
+    LogicalResult matchAndRewrite(mlir_ts::StringAppendOp op, Adaptor transformed,
+                                  ConversionPatternRewriter &rewriter) const final
+    {
+        TypeHelper th(rewriter);
+        CodeLogicHelper clh(op, rewriter);
+        LLVMCodeHelper ch(op, rewriter, getTypeConverter(), tsLlvmContext->compileOptions);
+        TypeConverterHelper tch(getTypeConverter());
+
+        auto loc = op->getLoc();
+        auto i8PtrTy = th.getPtrType();
+        auto llvmIndexType = tch.convertType(th.getIndexType());
+        auto strlenFuncOp = ch.getOrInsertFunction("strlen", th.getFunctionType(llvmIndexType, {i8PtrTy}));
+
+        auto constant = [&](int64_t value) { return clh.createIndexConstantOf(llvmIndexType, value); };
+        auto maxOf = [&](mlir::Value a, mlir::Value b) -> mlir::Value {
+            auto greater = rewriter.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::ugt, a, b);
+            return rewriter.create<LLVM::SelectOp>(loc, greater, a, b);
+        };
+        auto add = [&](mlir::Value a, mlir::Value b) -> mlir::Value {
+            return rewriter.create<LLVM::AddOp>(loc, llvmIndexType, ValueRange{a, b});
+        };
+
+        auto slot = transformed.getSlot();
+        auto lengthSlot = transformed.getLengthSlot();
+        auto capacitySlot = transformed.getCapacitySlot();
+
+        mlir::Value text = rewriter.create<LLVM::LoadOp>(loc, i8PtrTy, slot);
+        mlir::Value length = rewriter.create<LLVM::LoadOp>(loc, llvmIndexType, lengthSlot);
+        mlir::Value capacity = rewriter.create<LLVM::LoadOp>(loc, llvmIndexType, capacitySlot);
+
+        // the parts, a null one as "null" (as ts.StringConcat takes it), and their lengths
+        SmallVector<mlir::Value> parts;
+        SmallVector<mlir::Value> partLengths;
+        mlir::Value added = constant(0);
+        for (auto [part, original] : llvm::zip(transformed.getParts(), op.getParts()))
+        {
+            auto partText = nullStringAsText(loc, part, rewriter, tch);
+            auto known = literalLength(original);
+            mlir::Value partLength = known >= 0 ? constant(known)
+                                                : rewriter.create<LLVM::CallOp>(loc, strlenFuncOp, partText).getResult();
+            parts.push_back(partText);
+            partLengths.push_back(partLength);
+            added = add(added, partLength);
+        }
+
+        auto zero = constant(0);
+        auto fresh = rewriter.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::eq, capacity, zero);
+
+        // the buffer to append into, the text's length in it and its size (kept here: a ValueRange the branch
+        // builders return must outlive them)
+        SmallVector<mlir::Value, 3> freshValues, grownValues, keptValues;
+        auto buffer = clh.conditionalBlocksLowering(
+            TypeRange{i8PtrTy, llvmIndexType, llvmIndexType}, fresh,
+            [&](OpBuilder &, Location) -> ValueRange {
+                // not the builder's: a buffer of its own, twice what is needed
+                auto oldText = nullStringAsText(loc, text, rewriter, tch);
+                mlir::Value oldLength = rewriter.create<LLVM::CallOp>(loc, strlenFuncOp, oldText).getResult();
+                auto needed = add(add(oldLength, added), constant(1));
+                auto size = maxOf(constant(16), rewriter.create<LLVM::MulOp>(loc, llvmIndexType, ValueRange{needed, constant(2)}));
+                mlir::Value newBuffer = ch.MemoryAlloc(size);
+                ch.MemoryCopy(newBuffer, size, oldText, oldLength);
+                // the slot's reference, as the ts.Retain of the `+` result the builder replaced took it
+                if (op.getRetainNew() && tsLlvmContext->compileOptions.isRefCounted())
+                {
+                    OwnershipRoutineLogic orl(op, rewriter, getTypeConverter(), tsLlvmContext->compileOptions);
+                    orl.emitRetainValue(mlir_ts::StringType::get(rewriter.getContext()), newBuffer);
+                }
+
+                freshValues = {newBuffer, oldLength, size};
+                return ValueRange(freshValues);
+            },
+            [&](OpBuilder &, Location) -> ValueRange {
+                auto needed = add(add(length, added), constant(1));
+                auto full = rewriter.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::ugt, needed, capacity);
+                return clh.conditionalBlocksLowering(
+                    TypeRange{i8PtrTy, llvmIndexType, llvmIndexType}, full,
+                    [&](OpBuilder &, Location) -> ValueRange {
+                        auto size = maxOf(rewriter.create<LLVM::MulOp>(loc, llvmIndexType, ValueRange{capacity, constant(2)}), needed);
+                        mlir::Value grown = ch.MemoryRealloc(text, size);
+                        grownValues = {grown, length, size};
+                        return ValueRange(grownValues);
+                    },
+                    [&](OpBuilder &, Location) -> ValueRange {
+                        keptValues = {text, length, capacity};
+                        return ValueRange(keptValues);
+                    });
+            });
+
+        mlir::Value newText = buffer[0];
+        mlir::Value offset = buffer[1];
+        mlir::Value size = buffer[2];
+
+        for (auto [part, partLength] : llvm::zip(parts, partLengths))
+        {
+            // the text itself (`s += s`) is read from where it is now: the buffer may have moved or been copied
+            auto isText = rewriter.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::eq, part, text);
+            mlir::Value source = rewriter.create<LLVM::SelectOp>(loc, isText, newText, part);
+            auto dest = rewriter.create<LLVM::GEPOp>(loc, i8PtrTy, th.getI8Type(), newText, ValueRange{offset});
+            auto left = rewriter.create<LLVM::SubOp>(loc, llvmIndexType, ValueRange{size, offset});
+            ch.MemoryCopy(dest, left, source, partLength);
+            offset = add(offset, partLength);
+        }
+
+        auto end = rewriter.create<LLVM::GEPOp>(loc, i8PtrTy, th.getI8Type(), newText, ValueRange{offset});
+        rewriter.create<LLVM::StoreOp>(loc, clh.createI8ConstantOf(0), end);
+
+        // the old value, copied from, goes as the ts.ReleaseSlot the builder replaced would have let it go
+        if (op.getReleaseOld() && tsLlvmContext->compileOptions.tracksOwnership())
+        {
+            clh.conditionalBlocksLowering(
+                fresh,
+                [&](OpBuilder &, Location) -> ValueRange {
+                    OwnershipRoutineLogic orl(op, rewriter, getTypeConverter(), tsLlvmContext->compileOptions);
+                    orl.emitReleaseSlot(mlir_ts::StringType::get(rewriter.getContext()), slot);
+                    return ValueRange{};
+                },
+                [&](OpBuilder &, Location) -> ValueRange { return ValueRange{}; });
+        }
+
+        rewriter.create<LLVM::StoreOp>(loc, newText, slot);
+        rewriter.create<LLVM::StoreOp>(loc, offset, lengthSlot);
+        rewriter.create<LLVM::StoreOp>(loc, size, capacitySlot);
+
+        rewriter.eraseOp(op);
+        return success();
+    }
+};
+
 // A copy of a string: `strlen + 1` bytes, from the allocator `ts.StringConcat` uses. A null string
 // stays null and allocates nothing. An optional `{ptr, i1}` is copied only when it holds a value:
 // a pointer whose flag says "none" may be anything.
@@ -11039,7 +11196,7 @@ void TypeScriptToLLVMLoweringPass::runOnOperation()
         DeconstructTupleOpLowering, CreateArrayOpLowering, NewEmptyArrayOpLowering, NewArrayOpLowering, ArrayPushOpLowering,
         ArrayPopOpLowering, ArrayUnshiftOpLowering, ArrayShiftOpLowering, ArraySpliceOpLowering, ArrayViewOpLowering, DeleteOpLowering, 
         ParseFloatOpLowering, ParseIntOpLowering, IsNaNOpLowering, PrintOpLowering, ConvertFOpLowering, StoreOpLowering, SwapOpLowering, SizeOfOpLowering, TypeDescriptorOpLowering, RetainOpLowering, ReleaseOpLowering, RetainSlotOpLowering, ReleaseSlotOpLowering, RetainCellOpLowering, ReleaseCellOpLowering, ReleaseContentsOpLowering, MakeImmortalOpLowering, MarkImmortalCellOpLowering, TakeOutOfFieldOpLowering,
-        InsertPropertyOpLowering, LengthOfOpLowering, SetLengthOfOpLowering, StringLengthOpLowering, StringResizeOpLowering, StringConcatOpLowering, StringCopyOpLowering,
+        InsertPropertyOpLowering, LengthOfOpLowering, SetLengthOfOpLowering, StringLengthOpLowering, StringResizeOpLowering, StringConcatOpLowering, StringAppendOpLowering, StringCopyOpLowering,
         SharedNewOpLowering, SharedValueRefOpLowering, SharedCountOpLowering, MarkSharedOpLowering,
         WeakRefNewOpLowering, WeakRefDerefOpLowering,
         StringCompareOpLowering, AnyCompareOpLowering, CharToStringOpLowering, UndefOpLowering, CopyStructOpLowering, MemoryCopyOpLowering, MemoryMoveOpLowering, 
