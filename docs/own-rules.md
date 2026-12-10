@@ -97,7 +97,7 @@ the repairs for what it refused, and the analysis again.
 | 2 | **Move** | Nothing reads the source after the taker, on any path; the taker is not on a loop the value was made outside of; every release of the source the taker reaches is dominated by it. | None |
 | 3 | **Borrow** | The new reference is a local, an argument or a closure that does not escape, and no event that ends the borrow is followed by a use of it. | None |
 | 4 | **Copy** | The value is a string or an `any` that can be copied there, and neither 2 nor 3 applies. | An allocation and a copy |
-| 5 | **Count, silently** | The reference is a local that borrows and is used after an event of kind 2 or 4 above (a call that may free it, a `pop`, an overwrite before the use), or a `let` given several values, or a local holding a global's value. | A count up and down |
+| 5 | **Count, with a warning** | The reference is a local that borrows and is used after an event of kind 2 or 4 above (a call that may free it, a `pop`, an overwrite before the use), or a `let` given several values, or a local holding a global's value. | A count up and down |
 | 6 | **Defer the release** | A field is given a fresh value by this function while a local still borrows the old one; the assignment runs at most once. The old value is freed at the function's exit. | A hidden local |
 | 7 | **Immortal** | The value is pushed into a keeper. | None; the block is never freed |
 | 8 | **Count, with a warning** | `--own-fallback=count` is given and one of the errors it covers would be reported. | A count up and down |
@@ -107,7 +107,9 @@ The order of rows 5, 6 and 8 is *(to verify)*: the deferral is decided in the la
 the repairs that count, and one of the 15 `own_deferred_*` tests
 (`own_deferred_walk_lent_copy_cleared`) is counted with a warning when the flag is given.
 
-Decisions 4 to 6 and 8 are made only in a function the first analysis refused. A function the
+Decision 5 prints `-mm=own counts this object here: ...` at the borrow, with notes at the call or
+overwrite and at the use after it (USER RULING 2026-12-10); `--nowarn` hides it. Decisions 4 to 6
+and 8 are made only in a function the first analysis refused. A function the
 first analysis accepts is built from decisions 1 to 3 alone. Decision 7 is made for the module,
 before any function is analysed (`OwnershipSignaturePass`).
 

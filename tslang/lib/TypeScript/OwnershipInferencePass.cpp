@@ -409,6 +409,8 @@ namespace own_inference
         countedErrors.clear();
         unheldErrors.clear();
         letsUsedAfterCalls.clear();
+        silentCountEvents.clear();
+        silentCounts.clear();
         lentResultsCounted.clear();
         deferredReleases.clear();
         usedDeferrals.clear();
@@ -496,6 +498,7 @@ namespace own_inference
                 // (the shares first: a counted slot's group leaves out what a share gives it)
                 markMergeShares();
                 countUninitializedLets();
+                collectSilentCounts();
 
                 // a closure an adapter this compiler made captures: rc's retain before the capture kept, counted, the
                 // box's extra owner of it (TSLANG 220)
@@ -581,6 +584,11 @@ namespace own_inference
         {
             // what plain own counts itself: the `let`s countLetsUsedAfterCalls gave a count
             markCountedRetains();
+            if (!functionFails)
+            {
+                warnSilentCounts();
+            }
+
             return;
         }
 
@@ -612,6 +620,7 @@ namespace own_inference
             return;
         }
 
+        warnSilentCounts();
         warnCounted();
     }
 

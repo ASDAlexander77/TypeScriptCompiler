@@ -380,6 +380,30 @@ class OwnershipInferencePass
     // lifetime without a warning - a counted retain, a string or `any` copy, a deferred release (deferredReported), a
     // value made immortal. Only for a function that is built; nothing from the dry or the trial run.
     void reportDecisions();
+
+    // USER RULING 2026-12-10: a count own makes for a borrow on its own (countLetsUsedAfterCalls, markMergeShares,
+    // countUninitializedLets) warns, as --own-fallback=count's do. collectSilentCounts reads what those repairs
+    // counted right after them (the ops may be gone after the real run); warnSilentCounts says it once the function
+    // is built, but not for a value warnCounted warns about with its report.
+    struct SilentCount
+    {
+        mlir::Location loc;
+        std::string message;
+        mlir::Value unit;
+        std::optional<std::pair<mlir::Location, mlir::Location>> event;
+    };
+    llvm::SmallVector<SilentCount> silentCounts;
+    void collectSilentCounts();
+    void warnSilentCounts();
+    // what ended a candidate's borrow, seen by the dry run where it put the candidate in letsUsedAfterCalls: the use
+    // after it, and the call or the overwrite (the warning's notes)
+    struct SilentCountEvent
+    {
+        mlir::Location use;
+        mlir::Location end;
+    };
+    llvm::DenseMap<mlir::Operation *, SilentCountEvent> silentCountEvents;
+    void noteSilentCountEvent(mlir::Operation *candidate, mlir::Operation *use, mlir::Operation *end);
     // where applyDeferredReleases moved a release to the function's exits: the release op itself is erased there
     llvm::SmallVector<mlir::Location> deferredReported;
 

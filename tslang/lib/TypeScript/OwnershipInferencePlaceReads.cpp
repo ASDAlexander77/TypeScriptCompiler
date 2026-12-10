@@ -2156,6 +2156,7 @@ namespace own_inference
                         if (assignedLet)
                         {
                             letsUsedAfterCalls.insert(assignedLet.getOperation());
+                            noteSilentCountEvent(assignedLet.getOperation(), use.op, drop);
                         }
                         else if (!assignedLet && read->getNumResults() == 1 &&
                                  (read->hasAttr(OWNED_RESULT_NAMED_ATTR_NAME) ||
@@ -2170,6 +2171,7 @@ namespace own_inference
                                    mlir::isa<mlir_ts::ClassType, mlir_ts::ArrayType>(read->getResult(0).getType()))))
                         {
                             letsUsedAfterCalls.insert(read);
+                            noteSilentCountEvent(read, use.op, drop);
                         }
                     }
                     reportPlaceBorrowOutlives(use.op, drop, name, place);

@@ -105,7 +105,9 @@ global's objects too, as `let k = G` does: `n` is counted across the call. A str
 Anything else, a closure included, gets one extra owner, counted the way
 [`--own-fallback=count`](#counted-fallback---own-fallbackcount) counts. The local gives that
 reference back after its last use on each path: before an early `return` or a `throw`, on a
-`continue` or `break` past it, and before a loop reads it again. No warning is printed.
+`continue` or `break` past it, and before a loop reads it again. A count costs at run time, so
+the compiler says where it makes one, with a warning (`--nowarn` hides it); a copy is listed by
+[`--own-report`](#code-for-one-memory-model).
 
 ```typescript
 class Item { constructor(public v: number) {} }
@@ -118,6 +120,22 @@ function main() {
     print(first.v);             // ...and `first` still holds it: 7
 }
 ```
+
+```text
+example.ts:6:19: warning: -mm=own counts this object here: it is used after it may be released or overwritten
+    const first = items[0];     // a borrow of the element
+                  ^
+example.ts:7:5: note: it may be released or overwritten here
+    new Taker(items);           // the constructor frees it from the array...
+    ^
+example.ts:8:11: note: and is used here
+    print(first.v);             // ...and `first` still holds it: 7
+          ^
+7
+```
+
+A value merged from a borrow and a value that owns (`const f = c ? first : new Item(1)`), and a `let`
+declared without a value that is given a borrow, are counted the same way, each with its warning.
 
 A value chosen from the borrow (`const f = c ? first : other`) is a use of it, and so is anything
 read or called through it: a field, a method, an interface view of it, and the uses of what is

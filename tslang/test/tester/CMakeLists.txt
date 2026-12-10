@@ -8915,11 +8915,97 @@ list(APPEND own_counted_cases
     "own_deferred_split_let_field_overwritten|^1 10 6500[\r\n]*$"
     "own_deferred_borrowed_result_holder_stored|^3 3 3000[\r\n]*$"
     "own_deferred_walk_lent_copy_cleared|^3 true 3000[\r\n]*$")
+# ...of which these count, and say so first (USER RULING 2026-12-10: a count own makes for a borrow warns); the
+# program's output follows the warning and its notes
+set(own_counted_warning_cases
+    own_counted_call_drops_indirectly
+    own_counted_call_field_drops_owner
+    own_counted_call_field_drops_under
+    own_counted_call_given_borrow
+    own_counted_call_in_try_drops
+    own_counted_call_this_borrow
+    own_counted_callback_assigns_borrowed
+    own_counted_callback_captured_drops
+    own_counted_callback_cast_field_drops
+    own_counted_callback_escapes
+    own_counted_callback_extended_drops
+    own_counted_callback_field_drops
+    own_counted_callback_forwarded_drops
+    own_counted_callback_method_overridden
+    own_counted_callback_returned_drops
+    own_counted_cell_assigned_in_closure
+    own_counted_cell_assigned_in_frame
+    own_counted_closure_assigns_captured_field
+    own_counted_const_alias_drops
+    own_counted_declared_callback
+    own_counted_declared_callback_field_reference
+    own_counted_declared_callback_global
+    own_counted_declared_callback_indirect
+    own_counted_declared_callback_intrinsic
+    own_counted_declared_callback_method
+    own_counted_declared_callback_wrapper
+    own_counted_delete_borrowed
+    own_counted_element_read_loop_pop
+    own_counted_element_read_overwritten
+    own_counted_element_read_popped
+    own_counted_field_let_global_overwritten
+    own_counted_field_let_overwritten
+    own_counted_field_read_call
+    own_counted_field_read_overwritten
+    own_counted_field_read_owner_assigned
+    own_counted_field_read_owner_moved
+    own_counted_global_let_call
+    own_counted_global_read_assigned
+    own_counted_global_read_callee_assigns
+    own_counted_global_read_callee_assigns_transitive
+    own_counted_global_value_let_assigned
+    own_counted_iface_field_call
+    own_counted_iface_field_overwritten
+    own_counted_iface_field_view_overwritten
+    own_counted_immortal_array_element_overwritten
+    own_counted_immortal_field_overwritten
+    own_counted_interface_fn_any_drops
+    own_counted_interface_fn_field_drops
+    own_counted_interface_member_class
+    own_counted_interface_member_drops
+    own_counted_interface_member_methods
+    own_counted_interface_member_types
+    own_counted_kept_param_field_overwritten
+    own_counted_kept_param_let_overwritten
+    own_counted_let_borrows_reassigned_overwritten
+    own_counted_list_cut_in_step
+    own_counted_list_walk_call_drops
+    own_counted_list_walk_dropped
+    own_counted_literal_temp_object_kept
+    own_counted_merge_root_assigned
+    own_counted_overridable_call
+    own_counted_overridable_reached
+    own_counted_param_read_call
+    own_counted_private_field_written_callback
+    own_counted_readonly_captured
+    own_counted_readonly_global
+    own_counted_readonly_reassigned
+    own_counted_readonly_redeclared
+    own_counted_record_field_after_move
+    own_counted_result_borrows_argument
+    own_counted_shared_borrow_call
+    own_counted_shared_borrow_other_type
+    own_counted_shared_borrow_push
+    own_counted_shared_borrow_push_call
+    own_counted_shared_borrow_reassigned
+    own_counted_shared_borrow_write
+    own_counted_swap_borrow_used_after
+    own_counted_swap_call_borrow_used_after
+    own_deferred_list_lookahead_cut)
 foreach(own_counted_case ${own_counted_cases})
     string(FIND "${own_counted_case}" "|" own_counted_sep)
     string(SUBSTRING "${own_counted_case}" 0 ${own_counted_sep} own_counted_name)
     math(EXPR own_counted_sep "${own_counted_sep} + 1")
     string(SUBSTRING "${own_counted_case}" ${own_counted_sep} -1 own_counted_output)
+    if(own_counted_name IN_LIST own_counted_warning_cases)
+        string(REGEX REPLACE "^\\^" "" own_counted_output "${own_counted_output}")
+        set(own_counted_output "warning: -mm=own counts this object here.*[\r\n]${own_counted_output}")
+    endif()
     add_test(NAME test-jit-own-${own_counted_name}
              COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own
                      --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
@@ -9960,6 +10046,13 @@ add_test(NAME test-own-report-refused
 set_tests_properties(test-own-report-refused
                      PROPERTIES PASS_REGULAR_EXPRESSION "error: 'b' borrows 'a'"
                                 FAIL_REGULAR_EXPRESSION "own-report:|Stack dump|Assertion failed")
+# -mm=own: a count plain own makes for a borrow warns (USER RULING 2026-12-10)
+add_test(NAME test-own-silent-count-warns
+         COMMAND $<TARGET_FILE:tslang> --emit=mlir-affine --no-default-lib -mm=own
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_report_counted.ts")
+set_tests_properties(test-own-silent-count-warns
+                     PROPERTIES PASS_REGULAR_EXPRESSION ":6:[0-9]+: warning: -mm=own counts this object here: it is used after it may be released or overwritten"
+                                FAIL_REGULAR_EXPRESSION "error:|Stack dump|Assertion failed")
 # a copy in an `await`'s continuation, a func.func of the second nest
 add_test(NAME test-own-report-await
          COMMAND $<TARGET_FILE:tslang> --emit=mlir-affine --no-default-lib -mm=own --own-report
