@@ -1996,7 +1996,7 @@ namespace own_inference
             copyForRetain(retain);
         }
 
-        // (the other calls that keep a counted value, counted with the one found: otherKeepersOf)
+        // (the calls already given a count of the value: otherKeepersOf, or listed twice)
         llvm::DenseSet<std::pair<mlir::Operation *, mlir::Value>> countedCopies;
         for (auto [read, call] : callCopies)
         {
@@ -2099,6 +2099,9 @@ namespace own_inference
             // the same
             if (isHandle(value) || counted)
             {
+                // (once: the same read and call may be listed twice, found through the call and the read - a second
+                // count leaked the object, `const n = g(k.n); f(n)` of an `f` that keeps it)
+                countedCopies.insert({call, value});
                 markLent(builder.create<mlir_ts::RetainOp>(call->getLoc(), value));
                 if (!kept)
                 {
@@ -2855,8 +2858,9 @@ namespace own_inference
     {
         // the objects the lender was read through: a local this function made, or anything else (a parameter, `this`, a
         // global), which any call that drops may reach
+        // (a read of a field or an element: chainOf walks places only - a local's or a global's read is taken as freed)
         auto *read = lender.getDefiningOp();
-        if (!read || !mlir::isa<mlir_ts::LoadOp>(read))
+        if (!read || !mlir::isa<mlir_ts::LoadOp>(read) || placeReadOf(lender) != read)
         {
             return true;
         }

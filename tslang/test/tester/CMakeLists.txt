@@ -7592,6 +7592,7 @@ if(WIN32)
                                   own_fallback_lent_part_let own_fallback_lent_itself_let
                                   own_fallback_lent_itself_assigned own_fallback_lent_itself_held own_fallback_result_stored_nullable
                                   own_fallback_kept_in_finally own_fallback_counted_value_let_assigned
+                                  own_err_closure_param_kept own_fallback_lent_pushed_in_finally
                                   own_err_element_field_moved_replaced
                                   own_err_fill_in_loop own_err_list_pop_used_after
                                   own_err_list_walk_up own_err_literal_temp_merge_stored
@@ -7620,6 +7621,14 @@ if(WIN32)
     set_tests_properties(test-own-fallback-err-own_err_lent_result_freed_in_try PROPERTIES
                          PASS_REGULAR_EXPRESSION ":28:18: error: 'n' borrows the result of 'g' and cannot be stored"
                          FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed")
+    # ...and one lent from a parameter the function gives away after (the compiler crashed: mm_fuzz 777290)
+    add_test(NAME test-own-fallback-err-own_err_lent_param_result_try
+             COMMAND $<TARGET_FILE:tslang> --emit=obj --no-default-lib -mm=own --own-fallback=count
+                     "${PROJECT_SOURCE_DIR}/test/tester/own/own_err_lent_param_result_try.ts"
+                     -o "${CMAKE_CURRENT_BINARY_DIR}/own-fallback-err-own_err_lent_param_result_try.obj")
+    set_tests_properties(test-own-fallback-err-own_err_lent_param_result_try PROPERTIES
+                         PASS_REGULAR_EXPRESSION ":19:5: error: 'G' borrows the result of 'g1'"
+                         FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed|Exception Code")
 endif()
 
 # -mm=own --own-fallback=count: a value that reads a variable of its generator and leaves the generator is an error
@@ -8471,6 +8480,8 @@ set(own_error_cases
     "own_err_generator_closure_kept|:11:12: error: a value that reads a variable of the generator it was made in cannot leave the generator"
     "own_err_generator_closure_later_turn|:9:12: error: a value that reads a variable of the generator it was made in cannot leave the generator"
     "own_err_lent_result_freed_in_try|:28:18: error: a value that borrows 'k9.n' cannot be stored, returned or captured"
+    "own_err_closure_param_kept|:13:12: error: 'f' borrows 'p', which it captures, but runs here after 'p' is released"
+    "own_err_lent_param_result_try|:19:5: error: 'G' borrows the result of 'g1' and cannot be stored, returned or captured"
     "own_err_kept_object_cycle_let|:11:5: error: ownership cycle: 'bb' is moved into 'b.list', inside an object it already owns"
     "own_err_self_cycle|:9:5: error: ownership cycle: 'a' is moved into 'a.self', a place in itself"
     "own_err_ring_cycle|:14:5: error: ownership cycle: 'b' is moved into 'a.inner', inside an object it already owns"

@@ -551,7 +551,9 @@ refusal is covered yet; the list below says which still are errors.
   object or record whose source changes, a value moved while it is borrowed). That includes a call's
   result that hands back a borrow (`const n = g(k.n)`), freed before it is used, in a function with a
   `try` or held by a `let` that a loop carries into its next round.
-- A closure that escapes and whose captured variable is still used.
+- A closure that escapes and whose captured variable is still used. A closure that does not escape and runs after
+  what it captures is released (`const f = () => p.x; keep(p); f()`) is counted: the captured value
+  is held until the function returns, except in a function with a `try`.
 - A local given a literal and then a second owner.
 - An object that may have a field held through a type descriptor: a tagged union (`Node | string`)
   or a closure. Such a field cannot be given a second owner under own.
