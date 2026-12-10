@@ -1158,7 +1158,7 @@ namespace own_inference
     bool OwnershipInferencePass::checkValueMoves(mlir::Value value, llvm::SetVector<mlir::Operation *> &toErase)
     {
         // a counted value (--own-fallback=count) keeps rc's ops: no move of it is checked or erased
-        if (!dryRun && countedValues.contains(countedUnitOf(value)))
+        if ((!dryRun || trialRun) && countedValues.contains(countedUnitOf(value)))
         {
             return false;
         }

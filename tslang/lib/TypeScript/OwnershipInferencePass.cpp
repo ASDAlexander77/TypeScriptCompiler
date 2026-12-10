@@ -404,6 +404,7 @@ namespace own_inference
         lentResultsCounted.clear();
         deferredReleases.clear();
         usedDeferrals.clear();
+        foldedReadsLeft.clear();
         mergeShareRetains.clear();
         uninitializedLets.clear();
         adapterCaptures.clear();
@@ -534,13 +535,22 @@ namespace own_inference
             dryRunCapture.clear();
             llvm::SetVector<mlir::Operation *> trialErase;
             dryRun = true;
+            // (it sees a `let` that borrows each value it is given as the real run will: what plain own accepts
+            // that way reports nothing here, and is never held)
+            trialRun = true;
             auto passed = analyze(trialErase);
+            trialRun = false;
             dryRun = false;
             failureSignalled = false;
+            // (the real run decides its deferrals again, with what is held now)
+            deferredReleases.clear();
+            usedDeferrals.clear();
             if (!passed)
             {
                 holdRefusedBorrows(trialErase);
             }
+
+            foldedReadsLeft.clear();
 
             for (auto &[op, name] : dryRunAttrs)
             {
@@ -2734,6 +2744,43 @@ namespace own_inference
     // holds no share in rc's IR as own shapes it - is given a share of its own: a count where it is made, held until it
     // is made again or the function returns (holdReadUntilExit). It then lives at least as long as its uses here, and
     // whatever else keeps it has rc's own count. In the order of the reports, for the same code each time.
+    // A value the fallback can give a count of its own: an object or an array, or one that may be missing (`C | null`,
+    // `C | undefined`, an optional `C`) - a pointer or none, which a retain and a release take as they are. Not a
+    // string or an `any` (own copies those), nor a union of several shapes (its payload is behind a tag).
+    static bool holdable(mlir::Type type)
+    {
+        auto block = [](mlir::Type inner) { return mlir::isa<mlir_ts::ClassType, mlir_ts::ArrayType>(inner); };
+        if (block(type))
+        {
+            return true;
+        }
+
+        if (auto optionalType = mlir::dyn_cast<mlir_ts::OptionalType>(type))
+        {
+            return block(optionalType.getElementType());
+        }
+
+        if (auto unionType = mlir::dyn_cast<mlir_ts::UnionType>(type))
+        {
+            auto blocks = 0;
+            for (auto member : unionType.getTypes())
+            {
+                if (block(member))
+                {
+                    ++blocks;
+                }
+                else if (!mlir::isa<mlir_ts::NullType, mlir_ts::UndefinedType>(member))
+                {
+                    return false;
+                }
+            }
+
+            return blocks == 1;
+        }
+
+        return false;
+    }
+
     void OwnershipInferencePass::holdRefusedBorrows(const llvm::SetVector<mlir::Operation *> &erased)
     {
         // rc's store of a value into a place whose release of the old value the trial erased for another value
@@ -2756,7 +2803,73 @@ namespace own_inference
             return found;
         };
 
+        // rc's retain of a held value for its store into a local `let` that only borrows what it is given (`node =
+        // node.next`): the trial erased the `let`'s releases. Counted, the retain stays (a counted value keeps rc's
+        // ops) while those releases, which are the `let`'s and not the value's, still go: each value the
+        // `let` was given kept a count nothing gave back (a list walked while it is cut leaked every node). The hidden
+        // local holds the value; the `let` goes on borrowing.
+        auto borrowerRetainsOf = [&](mlir::Value unit) {
+            llvm::SmallVector<mlir::Operation *> retains;
+            for (auto *user : unit.getUsers())
+            {
+                auto retainOp = mlir::dyn_cast<mlir_ts::RetainOp>(user);
+                // (the retain itself the trial left: it is what the report is about)
+                if (!retainOp || user->hasAttr(OWN_LENT_COUNT_ATTR_NAME))
+                {
+                    continue;
+                }
+
+                auto storeOp = storeAfterRetain(retainOp);
+                auto slot = storeOp ? storeOp.getReference().getDefiningOp<mlir_ts::VariableOp>() : mlir_ts::VariableOp();
+                auto releases = 0;
+                auto kept = 0;
+                if (slot)
+                {
+                    for (auto *slotUser : slot->getUsers())
+                    {
+                        if (mlir::isa<mlir_ts::ReleaseSlotOp>(slotUser))
+                        {
+                            ++releases;
+                            kept += erased.contains(slotUser) ? 0 : 1;
+                        }
+                    }
+                }
+
+                if (releases > 0 && kept == 0)
+                {
+                    retains.push_back(user);
+                }
+            }
+
+            return retains;
+        };
+
+        auto hold = [&](mlir::Operation *read, bool warn) {
+            auto unit = read->getNumResults() == 1 ? countedUnitOf(read->getResult(0)) : mlir::Value();
+            auto retains = unit ? borrowerRetainsOf(unit) : llvm::SmallVector<mlir::Operation *>();
+            if (!holdReadUntilExit(read, warn))
+            {
+                return false;
+            }
+
+            for (auto *retain : retains)
+            {
+                retain->erase();
+            }
+
+            return true;
+        };
+
         auto held = false;
+        // a `const` folded into its read that the repair could not count where it is used (countFoldedConstRead), where
+        // the trial has a report to show for it (one it only counted, by design, is no reason to hold: plain own
+        // accepts such a function)
+        for (auto *read : dryRunCapture.empty() ? llvm::ArrayRef<mlir::Operation *>() : llvm::ArrayRef<mlir::Operation *>(foldedReadsLeft))
+        {
+            held = hold(read, /*warn=*/true) || held;
+        }
+
+        foldedReadsLeft.clear();
         for (auto &[subject, recorded] : dryRunCapture)
         {
             auto unit = countedUnitOf(subject);
@@ -2768,7 +2881,7 @@ namespace own_inference
 
             auto borrowed = (mlir::isa<mlir_ts::LoadOp>(def) && placeReadOf(unit) == def) ||
                             (isCall(def) && !mlir::isa<mlir_ts::InvokeOp>(def) && borrowingCall(unit) == def);
-            if (borrowed && holdReadUntilExit(def, /*warn=*/false))
+            if (borrowed && hold(def, /*warn=*/false))
             {
                 countedOrder.push_back(unit);
                 dryRunDiagnostics.try_emplace(unit, recorded);
@@ -2805,7 +2918,7 @@ namespace own_inference
 
         auto value = read->getResult(0);
         auto type = value.getType();
-        if (!mlir::isa<mlir_ts::ClassType, mlir_ts::ArrayType>(type) || countedValues.contains(countedUnitOf(value)))
+        if (!holdable(type) || countedValues.contains(countedUnitOf(value)))
         {
             return false;
         }
@@ -2822,6 +2935,74 @@ namespace own_inference
             tries = tries || mlir::isa<mlir_ts::InvokeOp, mlir_ts::LandingPadOp>(op);
         });
         if (exits.empty() || tries)
+        {
+            return false;
+        }
+
+        // The local gives back what it held when the read runs again. In a loop that is sound only while nothing
+        // carries the last round's value into this one: a variable given it does (`const p = q; q = q.next; p.next =
+        // null` - `p` is the node the read's last run made, used after this run let it go), and so does a block's
+        // argument. Such a read stays an error; a value used where it is read, or stored into a field or an array
+        // (rc's count for that stays), is dead before the read runs again.
+        auto inLoop = [&]() {
+            llvm::SmallPtrSet<mlir::Block *, 16> seen;
+            llvm::SmallVector<mlir::Block *> pending(read->getBlock()->succ_begin(), read->getBlock()->succ_end());
+            while (!pending.empty())
+            {
+                auto *block = pending.pop_back_val();
+                if (block == read->getBlock())
+                {
+                    return true;
+                }
+
+                if (seen.insert(block).second)
+                {
+                    pending.append(block->succ_begin(), block->succ_end());
+                }
+            }
+
+            return false;
+        };
+
+        auto carried = [&]() {
+            auto unit = countedUnitOf(value);
+            llvm::SmallVector<mlir::Value> values{value};
+            llvm::SmallPtrSet<mlir::Operation *, 16> seen;
+            while (!values.empty())
+            {
+                auto current = values.pop_back_val();
+                for (auto &use : current.getUses())
+                {
+                    auto *user = use.getOwner();
+                    if (mlir::isa<mlir_ts::VariableOp>(user) || user->hasTrait<mlir::OpTrait::IsTerminator>())
+                    {
+                        return true;
+                    }
+
+                    if (auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(user);
+                        storeOp && storeOp.getValue() == current && storeOp.getReference().getDefiningOp<mlir_ts::VariableOp>())
+                    {
+                        return true;
+                    }
+
+                    // (the same block under another type: a cast, the value of an optional)
+                    if (seen.insert(user).second)
+                    {
+                        for (auto result : user->getResults())
+                        {
+                            if (countedUnitOf(result) == unit)
+                            {
+                                values.push_back(result);
+                            }
+                        }
+                    }
+                }
+            }
+
+            return false;
+        };
+
+        if (inLoop() && carried())
         {
             return false;
         }
@@ -3046,9 +3227,11 @@ namespace own_inference
 
         if (!usable || lastUseIn.empty())
         {
-            if (!copied)
+            // --own-fallback=count: where the real run still refuses the function, the read is held (holdRefusedBorrows).
+            // Not here: the real run may accept it as it is (a deferred release), and then the flag changes nothing
+            if (!copied && countsFallback)
             {
-                holdReadUntilExit(read);
+                foldedReadsLeft.push_back(read);
             }
 
             return;
@@ -3161,9 +3344,11 @@ namespace own_inference
 
         if (leaves)
         {
-            if (!copied)
+            // --own-fallback=count: where the real run still refuses the function, the read is held (holdRefusedBorrows).
+            // Not here: the real run may accept it as it is (a deferred release), and then the flag changes nothing
+            if (!copied && countsFallback)
             {
-                holdReadUntilExit(read);
+                foldedReadsLeft.push_back(read);
             }
 
             return;
@@ -3754,7 +3939,7 @@ namespace own_inference
             }
 
             auto result = op->getResult(0);
-            if (borrowingCall(result) != op || !mlir::isa<mlir_ts::ClassType, mlir_ts::ArrayType>(result.getType()))
+            if (borrowingCall(result) != op || !holdable(result.getType()))
             {
                 return;
             }

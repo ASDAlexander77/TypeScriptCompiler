@@ -536,7 +536,10 @@ print(b.x);             // counted: `b` holds it
 ```
 
 Such a value is given a count where it is made and held until it is made again (a loop) or the
-function returns, so it may live a little longer than under `-mm=rc`, never shorter. Not every
+function returns, so it may live a little longer than under `-mm=rc`, never shorter. The value may
+be one that can be missing (`Node | null`, `Node | undefined`, an optional field). In a loop it is
+held only where no variable carries it into the next round: `const p = q; q = q.next; p.next = null`
+uses the last round's node after this round's read, and stays an error. Not every
 refusal is covered yet; the list below says which still are errors.
 
 **What is still an error.**
