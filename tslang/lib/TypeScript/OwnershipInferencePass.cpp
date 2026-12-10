@@ -420,6 +420,7 @@ namespace own_inference
         lentResultsCounted.clear();
         overwriteChecks.clear();
         holdRetains.clear();
+        heldUnits.clear();
         sawOverwriteRefusal = false;
         foldedReadsLeft.clear();
         mergeShareRetains.clear();
@@ -934,6 +935,8 @@ namespace own_inference
 
     bool OwnershipInferencePass::analyze(llvm::SetVector<mlir::Operation *> &toErase)
     {
+        // (keyed by op: the repairs between the runs insert and erase ops)
+        overwriteChecks.clear();
         auto f = getFunction();
         mlir::DominanceInfo dominanceInfo(f);
         dominance = &dominanceInfo;
@@ -1080,10 +1083,10 @@ namespace own_inference
         // (what the steps after keepCountedOps put in, too)
         if (!countedValues.empty())
         {
-            // a borrowing record's retain of a counted value goes too: the record takes nothing (keptForCounted)
+            // a borrowing record's retain of a held value goes too: the record takes nothing (keptForCounted)
             for (auto *op : fieldBorrowRetains)
             {
-                if (touchesCounted(op))
+                if (touchesCounted(op) && heldUnits.contains(countedUnitOfOp(op)))
                 {
                     toErase.insert(op);
                 }
@@ -3190,6 +3193,7 @@ namespace own_inference
         // the count, then what the local held from the read's last run (a loop round the read), then the local
         setInsertionPointAfterOp(builder, read);
         holdRetains.insert(builder.create<mlir_ts::RetainOp>(location, value).getOperation());
+        heldUnits.insert(countedUnitOf(value));
         builder.create<mlir_ts::ReleaseSlotOp>(location, holder);
         builder.create<mlir_ts::StoreOp>(location, value, holder);
         countedValues.insert(countedUnitOf(value));
@@ -4194,13 +4198,14 @@ namespace own_inference
         toErase.remove_if([&](mlir::Operation *op) { return keptForCounted(op); });
     }
 
-    // An op of a counted value stays as rc placed it - but not the retain of a value given to a borrowing record (an
-    // array literal of fields, a box, fieldBorrowRetains): the record takes nothing, and its release, shallow, gives
-    // nothing back, so a retain kept there was never given back (`const xs = [this.a, this.b]; this.a = new Pipe()`
-    // with `this.a`'s old value held: one object a call leaked)
+    // An op of a counted value stays as rc placed it - but not the retain of a held value (holdReadUntilExit) given
+    // to a borrowing record (an array literal of fields, a box, fieldBorrowRetains): the record takes nothing, and its
+    // release, shallow, gives nothing back, so a retain kept there was never given back (`const xs = [this.a,
+    // this.b]; this.a = new Pipe()` with `this.a`'s old value held: one object a call leaked). The hold keeps the
+    // value to the function's exit. A value counted otherwise keeps it: it may be the only count the value has.
     bool OwnershipInferencePass::keptForCounted(mlir::Operation *op)
     {
-        return touchesCounted(op) && !fieldBorrowRetains.contains(op);
+        return touchesCounted(op) && !(fieldBorrowRetains.contains(op) && heldUnits.contains(countedUnitOfOp(op)));
     }
 
     void OwnershipInferencePass::markCountedRetains()
@@ -4273,8 +4278,12 @@ namespace own_inference
         void runOnOperation() override
         {
             getAnalysis<BorrowingConstructorsAnalysis>();
-            // (plain own counts too: a borrow used after this function overwrites what it borrows from)
-            getAnalysis<DescriptorObjectsAnalysis>();
+            // (not for plain own, even where it counts a borrow used after an overwrite: without the fact every value
+            // that may hold a descriptor's field is taken to, and stays an error - plain own's repairs read it too)
+            if (countsFallback)
+            {
+                getAnalysis<DescriptorObjectsAnalysis>();
+            }
 
             markAllAnalysesPreserved();
         }

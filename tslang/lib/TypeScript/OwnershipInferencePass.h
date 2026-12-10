@@ -369,6 +369,8 @@ class OwnershipInferencePass
     // the count holdReadUntilExit takes for its hidden local: never rc's retain of the value for a place that
     // borrows it (retainBefore), which would then erase the hold's count and keep rc's, never given back
     llvm::DenseSet<mlir::Operation *> holdRetains;
+    // the values holdReadUntilExit holds to the function's exit (keptForCounted)
+    llvm::DenseSet<mlir::Value> heldUnits;
     // an op toErase holds that a counted value keeps (touchesCounted), but not a borrowing record's retain
     bool keptForCounted(mlir::Operation *op);
     void markCountedRetains();
