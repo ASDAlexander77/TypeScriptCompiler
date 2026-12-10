@@ -93,6 +93,15 @@ void addJitImageStart(llvm::Module &);
 namespace
 {
 
+// What a cached object exports, beside it: <file>.ts.<hash>.d.ts for <file>.ts.<hash>.obj (or .o), declarations
+// a reader opens as any .d.ts.
+std::string declarationsPath(llvm::StringRef objectPath)
+{
+    llvm::SmallString<256> path(objectPath);
+    llvm::sys::path::replace_extension(path, ".d.ts");
+    return path.str().str();
+}
+
 std::string hashString(llvm::StringRef data)
 {
     return llvm::utohexstr(llvm::xxh3_64bits(data), /*LowerCase=*/true, /*Width=*/16);
@@ -199,6 +208,75 @@ std::string moveGlobalCtorsIntoFunction(llvm::Module &llvmModule, llvm::StringRe
 // and in every module importing it - is put in a COMDAT, and a linker keeps one of them. RTDyld
 // does that for COFF (ORC takes a COMDAT symbol for a weak one) but not for ELF, where the second
 // object loaded fails with "duplicate definition". Made weak, ORC keeps the first.
+// The functions and globals of a module in the order of their names, for its object: an import declared from its
+// source and one declared from its object's declarations (its .d.ts) lead MLIR generation to make the same functions in
+// another order (a library helper made first by one route, later by the other), and the objects were not the same.
+// Unnamed ones keep their order, after the named; the image's start stays first.
+void sortModuleSymbols(llvm::Module &llvmModule)
+{
+    // A generic's instance (`Map<si32,si32>`) is defined by every module that makes it; its functions are linkonce, and
+    // go when nothing uses them, but its size (`Map<si32,si32>..size`) stayed: made by a module declared from its source
+    // (a field's type), not by one declared from its declarations when nothing reaches it. Dropped when unused: a module
+    // using it has its own.
+    std::vector<llvm::GlobalVariable *> unusedInstanceSizes;
+    for (auto &global : llvmModule.globals())
+    {
+        auto name = global.getName();
+        if (!global.isDeclaration() && global.use_empty() && global.hasComdat() && name.contains('<') &&
+            name.ends_with("..size"))
+        {
+            unusedInstanceSizes.push_back(&global);
+        }
+    }
+
+    for (auto *global : unusedInstanceSizes)
+    {
+        global->eraseFromParent();
+    }
+
+    auto byName = [](auto *a, auto *b) {
+        if (a->hasName() != b->hasName())
+        {
+            return a->hasName();
+        }
+
+        return a->getName() < b->getName();
+    };
+
+    std::vector<llvm::Function *> functions;
+    for (auto &function : llvmModule)
+    {
+        functions.push_back(&function);
+    }
+
+    std::stable_sort(functions.begin(), functions.end(), byName);
+    for (auto *function : functions)
+    {
+        llvmModule.getFunctionList().remove(function);
+        llvmModule.getFunctionList().push_back(function);
+    }
+
+    // still first: the start of the image, below every function's unwind data (addJitImageStart)
+    if (auto *imageStart = llvmModule.getFunction("__tslang_jit_image_start"))
+    {
+        llvmModule.getFunctionList().remove(imageStart);
+        llvmModule.getFunctionList().push_front(imageStart);
+    }
+
+    std::vector<llvm::GlobalVariable *> globals;
+    for (auto &global : llvmModule.globals())
+    {
+        globals.push_back(&global);
+    }
+
+    std::stable_sort(globals.begin(), globals.end(), byName);
+    for (auto *global : globals)
+    {
+        llvmModule.removeGlobalVariable(global);
+        llvmModule.insertGlobalVariable(global);
+    }
+}
+
 void weakenComdatDefinitions(llvm::Module &llvmModule)
 {
     if (!llvmModule.getTargetTriple().isOSBinFormatELF())
@@ -232,7 +310,7 @@ struct Manifest
     // importing it as it was too, and only the module itself is compiled again.
     std::vector<std::pair<std::string, std::string>> interfaces;
     // the shared libraries it imports, and whether at run time: a module declared from its declarations
-    // (<object>.decls) imports them first
+    // (declarationsPath) imports them first
     std::vector<std::pair<std::string, bool>> libraries;
 
     std::string str() const
@@ -545,7 +623,7 @@ class JitUnitBuilder
         bool compiled = false;
         std::string objectPath;
         std::string manifestPath;
-        // what its object exports (<object>.decls)
+        // what its object exports (declarationsPath)
         std::string declarations;
         // the errors of a compile that may be tried again (compile's heldDiagnostics)
         std::string heldDiagnostics;
@@ -575,7 +653,7 @@ class JitUnitBuilder
     }
 
     // The modules in the cache now, and every one they import, from the same sources as then: what a file compiled in
-    // this run imports of them is declared from what their objects export (<object>.decls) instead of generated from
+    // this run imports of them is declared from what their objects export (declarationsPath) instead of generated from
     // their sources, which ran every body of every module it reaches. Chosen before anything is compiled, so what a
     // file is compiled against does not depend on which file was compiled first: the same cache, the same objects.
     // The program's manifest lists the modules, even when the program itself has changed since.
@@ -635,6 +713,99 @@ class JitUnitBuilder
         return cached;
     }
 
+    // On a cold run, the modules compiled earlier in this run (their objects' declarations kept in their nodes): a file
+    // compiled now declares those from what they export instead of generating them from their sources, which ran every
+    // body of every module it reaches again in each file importing it. Which modules are done depends on the order the
+    // threads finish in, and the object does not: an import declared from its source and one declared from all of its
+    // declarations (declareAllModuleDeclarations) give the same object (mlirGenClassSizeStaticField,
+    // sortModuleSymbols). Every module the file reaches (importGraph) must be done, each with every module its
+    // declarations were compiled against, or none is taken: a file that generated some from their sources and declared
+    // others made a generic's instance twice (`Map<s32,s32>..instanceOf`). None: the file compiles as before, with
+    // cachedModules. TSLANG_JIT_NO_FINISHED_DECLS=1: never.
+    std::optional<std::map<std::string, CompileOptions::ModuleDeclarations>> finishedDeclarations(llvm::StringRef path)
+    {
+        // a cold run only: with modules from the cache, which are declared only as far as the file reaches them, the
+        // object would depend on whether the others were done
+        static const bool disabled = llvm::sys::Process::GetEnv("TSLANG_JIT_NO_FINISHED_DECLS").has_value() ||
+                                     llvm::sys::Process::GetEnv("TSLANG_JIT_NO_DECLS").has_value();
+        if (disabled || !cachedModules.empty())
+        {
+            return std::nullopt;
+        }
+
+        std::map<std::string, CompileOptions::ModuleDeclarations> declarations;
+
+        // the finished modules, and the modules their declarations name
+        std::map<std::string, std::pair<CompileOptions::ModuleDeclarations, std::vector<std::string>>> finished;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            for (auto &[nodePath, node] : nodes)
+            {
+                if (node.unit.isMain || node.declarations.empty() || declarations.count(nodePath))
+                {
+                    continue;
+                }
+
+                std::vector<std::string> interfaces;
+                for (auto &interface : node.manifest.interfaces)
+                {
+                    interfaces.push_back(interface.second);
+                }
+
+                finished[nodePath] = {{node.declarations, node.imports, node.manifest.libraries}, std::move(interfaces)};
+            }
+        }
+
+        for (auto added = true; added;)
+        {
+            added = false;
+            for (auto &[finishedPath, entry] : finished)
+            {
+                if (declarations.count(finishedPath) ||
+                    !llvm::all_of(entry.second, [&](const std::string &import) { return declarations.count(import) > 0; }))
+                {
+                    continue;
+                }
+
+                declarations[finishedPath] = entry.first;
+                added = true;
+            }
+        }
+
+        // every module the file reaches, or none
+        llvm::StringSet<> reached;
+        std::vector<std::string> pending;
+        auto file = importGraph.find(path.str());
+        if (file == importGraph.end() || file->second.empty())
+        {
+            return std::nullopt;
+        }
+
+        pending = file->second;
+        while (!pending.empty())
+        {
+            auto import = pending.back();
+            pending.pop_back();
+            if (!reached.insert(import).second)
+            {
+                continue;
+            }
+
+            if (!declarations.count(import))
+            {
+                return std::nullopt;
+            }
+
+            auto found = importGraph.find(import);
+            if (found != importGraph.end())
+            {
+                pending.insert(pending.end(), found->second.begin(), found->second.end());
+            }
+        }
+
+        return declarations;
+    }
+
     // The modules the program reaches, each file's imports read from its text (directSourceImports), the files
     // read at the same time. None if they make a cycle, or if one imports the program.
     std::vector<std::string> scanImports(llvm::ThreadPoolInterface &pool)
@@ -670,6 +841,7 @@ class JitUnitBuilder
 
         visit(mainPath);
         pool.wait();
+        importGraph = graph;
 
         // a file met again on the way down is a cycle
         std::map<std::string, int> state;
@@ -1000,7 +1172,7 @@ class JitUnitBuilder
     }
 
     // true if the object is now in the cache folder
-    // what the object exports, as it was compiled (<object>.decls; none written when it exports nothing)
+    // what the object exports, as it was compiled (declarationsPath; none written when it exports nothing)
     bool loadDeclarations(llvm::StringRef objectPath, const Manifest &manifest, std::string &declarations)
     {
         declarations.clear();
@@ -1009,7 +1181,7 @@ class JitUnitBuilder
             return true;
         }
 
-        auto declarationsOrErr = llvm::MemoryBuffer::getFile(objectPath.str() + ".decls", /*IsText=*/false,
+        auto declarationsOrErr = llvm::MemoryBuffer::getFile(declarationsPath(objectPath), /*IsText=*/false,
                                                              /*RequiresNullTerminator=*/false, /*IsVolatile=*/true);
         if (!declarationsOrErr || hashString((*declarationsOrErr)->getBuffer()) != manifest.declarationsHash)
         {
@@ -1034,7 +1206,7 @@ class JitUnitBuilder
         // it is compiled again next time.
         if (llvm::sys::fs::create_directories(llvm::sys::path::parent_path(objectPath)) ||
             !writeFileAtomically(objectPath, object.getBuffer()) ||
-            (!declarations.empty() && !writeFileAtomically(objectPath.str() + ".decls", declarations)) ||
+            (!declarations.empty() && !writeFileAtomically(declarationsPath(objectPath), declarations)) ||
             !writeFileAtomically(manifestPath, manifest.str()))
         {
             LLVM_DEBUG(llvm::dbgs() << "JIT cache: could not write " << objectPath << "\n";);
@@ -1062,8 +1234,23 @@ class JitUnitBuilder
             options.generateEntryPoint = false;
         }
 
-        // the modules the cache had when the run started are declared from what their objects export (cachedModules)
-        options.moduleDeclarations = moduleDeclarations ? *moduleDeclarations : cachedModules;
+        // the modules the cache had when the run started, and those compiled earlier in this run, are declared from
+        // what their objects export (cachedModules, finishedDeclarations)
+        if (moduleDeclarations)
+        {
+            options.moduleDeclarations = *moduleDeclarations;
+        }
+        else if (auto finished = finishedDeclarations(path))
+        {
+            // all of them: what declaring only the reached statements leaves out (a class nothing names, with a
+            // field whose generic type brings the `any` helpers of Error) its source brings in
+            options.moduleDeclarations = std::move(*finished);
+            options.declareAllModuleDeclarations = true;
+        }
+        else
+        {
+            options.moduleDeclarations = cachedModules;
+        }
 
         std::unique_ptr<mlir::MLIRContext> context;
         std::unique_ptr<llvm::SourceMgr> sourceMgr;
@@ -1241,6 +1428,7 @@ class JitUnitBuilder
 
         weakenComdatDefinitions(*llvmModule);
         manifest.initFunction = moveGlobalCtorsIntoFunction(*llvmModule, JIT_INIT_PREFIX + hashString(path));
+        sortModuleSymbols(*llvmModule);
 
         llvm::orc::SimpleCompiler compiler(tm);
         auto objectOrErr = compiler(*llvmModule);
@@ -1270,6 +1458,8 @@ class JitUnitBuilder
     // the modules the cache had when the run started, by canonical path (cachedDeclarations)
     std::map<std::string, CompileOptions::ModuleDeclarations> cachedModules;
     std::map<std::string, Node> nodes;
+    // each file's imports, as the cold run read them from the texts (scanImports): none when it did not
+    std::map<std::string, std::vector<std::string>> importGraph;
     bool failed = false;
     int failure = 0;
 };

@@ -8,7 +8,7 @@
 #    compiled again - the program was compiled against what the module declares, which is the same.
 # 4. What the module declares changes (a parameter): both are compiled again.
 # 5. The program changes: only it is compiled again, the module declared from what its object
-#    exports (<object>.decls) instead of generated from its source.
+#    exports (<file>.<hash>.d.ts beside its object) instead of generated from its source.
 #
 # The sources are copied into the working directory, so the cache and the edit stay out of the
 # source tree. -mm=none and --no-default-lib keep the run to the compiler alone.
@@ -122,7 +122,7 @@ endif()
 if(NOT module_fifth STREQUAL module_fourth)
     message(FATAL_ERROR "greeting_module.ts was compiled again though only greeting.ts changed:\n${fourth}\n${fifth}")
 endif()
-file(GLOB declarations "${WORK_DIR}/__jit/greeting_module.ts.*.decls")
+file(GLOB declarations "${WORK_DIR}/__jit/greeting_module.ts.*.d.ts")
 if(NOT declarations)
     message(FATAL_ERROR "no declarations of greeting_module.ts in __jit")
 endif()

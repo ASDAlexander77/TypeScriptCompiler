@@ -26093,6 +26093,9 @@ class MLIRGenImpl
     std::optional<llvm::StringSet<>> namespaceTwinMethods;
 
     bool declarationMode;
+    // generating the declarations of a module the JIT cache compiled (the .d.ts beside its object, mlirGenIncludeDeclarations):
+    // what they declare is defined by that module's object
+    bool declaringCompiledModule = false;
 
     // 32-bit Windows: the `@stdcall` functions of another library (-shared), by the global their address is
     // kept in, and the name the library exports them under - a C function of that name, which calls them
