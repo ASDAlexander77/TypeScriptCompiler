@@ -35,6 +35,9 @@ env:
   LLVM_FULL_VERSION: "23.1.6"
   GC_VERSION: "8.2.12"
   LIBATOMIC_OPS_VERSION: "7.10.0"
+  # The Emscripten SDK the wasm32-pc-emscripten tests build the default library and link with, as
+  # create-release builds the package's
+  EMSDK_VERSION: "7.0.3"
   
 jobs:
   build:
@@ -217,5 +220,52 @@ jobs:
         node run_tests.mjs @runArgs
         $code = $LASTEXITCODE
         if ($code -ne 0) { Get-Content out\results.txt }
+        exit $code
+      shell: pwsh
+
+    # wasm32-pc-emscripten (tslang/test/wasm, docs/wasm.md): the default library built for it by this
+    # compiler with Emscripten's em++, then two legs. emscripten: the whole corpus, each program linked by
+    # tslang itself into a standalone program (Emscripten's sysroot libraries, built here first by
+    # embuilder: tslang links them directly) and run under Node's WASI. emscripten-pthread: the default
+    # library's tests linked by em++ -pthread - threads, Workers - and run under Node.
+    - name: Install Emscripten SDK
+      if: matrix.kind == 'exe'
+      working-directory: ${{github.workspace}}
+      run: |
+        git clone --depth 1 https://github.com/emscripten-core/emsdk.git __emsdk
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        & .\__emsdk\emsdk.bat install ${{ env.EMSDK_VERSION }}
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        & .\__emsdk\emsdk.bat activate ${{ env.EMSDK_VERSION }}
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        cmd /c "call __emsdk\emsdk_env.bat && embuilder build libstandalonewasm-memgrow libstubs libc libdlmalloc libclang_rt.builtins "libc++-legacyexcept" "libc++abi-legacyexcept" "libunwind-legacyexcept" crt1"
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      shell: pwsh
+
+    - name: Build Emscripten Default Library (${{ matrix.programs }})
+      if: matrix.kind == 'exe'
+      working-directory: ${{github.workspace}}/TypeScriptCompilerDefaultLib
+      env:
+        TOOL_PATH: ${{github.workspace}}/__build/tslang/msbuild/x64/release/bin
+        MODE: ${{ matrix.programs }}
+      run: |
+        cmd /c "call ${{github.workspace}}\__emsdk\emsdk_env.bat && scripts\build_emscripten.bat %MODE%"
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      shell: pwsh
+
+    - name: Test Emscripten (${{ matrix.programs }} programs)
+      if: matrix.kind == 'exe'
+      working-directory: ${{github.workspace}}/tslang/test/wasm
+      env:
+        MODE: ${{ matrix.programs }}
+      run: |
+        $env:PATH = "${{github.workspace}}\3rdParty\llvm\x64\release\bin;$env:PATH"
+        $common = "--tslang=${{github.workspace}}\__build\tslang\msbuild\x64\release\bin\tslang.exe --default-lib-repo=${{github.workspace}}\TypeScriptCompilerDefaultLib -j4"
+        if ($env:MODE -eq 'debug') { $common += ' --debug' }
+        $code = 0
+        cmd /c "call ${{github.workspace}}\__emsdk\emsdk_env.bat && node run_tests.mjs --triple=emscripten --out=out-emscripten $common"
+        if ($LASTEXITCODE -ne 0) { $code = $LASTEXITCODE; Get-Content out-emscripten\results.txt }
+        cmd /c "call ${{github.workspace}}\__emsdk\emsdk_env.bat && node run_tests.mjs --triple=emscripten-pthread --suite=defaultlib --out=out-emscripten-pthread $common"
+        if ($LASTEXITCODE -ne 0) { $code = $LASTEXITCODE; Get-Content out-emscripten-pthread\results.txt }
         exit $code
       shell: pwsh

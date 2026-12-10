@@ -33,6 +33,9 @@ env:
   LLVM_FULL_VERSION: "23.1.6"
   GC_VERSION: "8.2.12"
   LIBATOMIC_OPS_VERSION: "7.10.0"
+  # The Emscripten SDK the wasm32-pc-emscripten tests build the default library and link with, as
+  # create-release builds the package's
+  EMSDK_VERSION: "7.0.3"
 
 jobs:
   build:
@@ -213,5 +216,47 @@ jobs:
         node run_tests.mjs --tslang=${{github.workspace}}/__build/tslang/ninja/release/bin/tslang \
           --default-lib-repo=${{github.workspace}}/TypeScriptCompilerDefaultLib --require-run -j4 $debug || code=$?
         if [ $code -ne 0 ]; then cat out/results.txt; fi
+        exit $code
+
+    # wasm32-pc-emscripten, as in the Windows workflow: the default library built for it by em++, the
+    # whole corpus as standalone programs (tslang's own link, under Node's WASI) and the default
+    # library's tests linked by em++ -pthread (threads, Workers).
+    - name: Install Emscripten SDK
+      if: matrix.kind == 'exe'
+      working-directory: ${{github.workspace}}
+      shell: bash
+      run: |
+        set -e
+        git clone --depth 1 https://github.com/emscripten-core/emsdk.git __emsdk
+        ./__emsdk/emsdk install "$EMSDK_VERSION"
+        ./__emsdk/emsdk activate "$EMSDK_VERSION"
+        source ./__emsdk/emsdk_env.sh
+        embuilder build libstandalonewasm-memgrow libstubs libc libdlmalloc libclang_rt.builtins "libc++-legacyexcept" "libc++abi-legacyexcept" "libunwind-legacyexcept" crt1
+
+    - name: Build Emscripten Default Library (${{ matrix.programs }})
+      if: matrix.kind == 'exe'
+      working-directory: ${{github.workspace}}/TypeScriptCompilerDefaultLib
+      shell: bash
+      env:
+        TOOL_PATH: ${{github.workspace}}/__build/tslang/ninja/release/bin
+        MODE: ${{ matrix.programs }}
+      run: |
+        source "${{github.workspace}}/__emsdk/emsdk_env.sh"
+        bash ./scripts/build_emscripten.sh "$MODE"
+
+    - name: Test Emscripten (${{ matrix.programs }} programs)
+      if: matrix.kind == 'exe'
+      working-directory: ${{github.workspace}}/tslang/test/wasm
+      shell: bash
+      env:
+        MODE: ${{ matrix.programs }}
+      run: |
+        source "${{github.workspace}}/__emsdk/emsdk_env.sh"
+        export PATH="${{github.workspace}}/3rdParty/llvm/release/bin:$PATH"
+        debug=""; if [ "$MODE" = debug ]; then debug=--debug; fi
+        common="--tslang=${{github.workspace}}/__build/tslang/ninja/release/bin/tslang --default-lib-repo=${{github.workspace}}/TypeScriptCompilerDefaultLib -j4 $debug"
+        code=0
+        node run_tests.mjs --triple=emscripten --out=out-emscripten $common || { code=$?; cat out-emscripten/results.txt; }
+        node run_tests.mjs --triple=emscripten-pthread --suite=defaultlib --out=out-emscripten-pthread $common || { code=$?; cat out-emscripten-pthread/results.txt; }
         exit $code
       
