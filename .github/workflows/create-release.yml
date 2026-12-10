@@ -18,6 +18,9 @@ env:
   LLVM_FULL_VERSION: "23.1.6"
   GC_VERSION: "8.2.12"
   LIBATOMIC_OPS_VERSION: "7.10.0"
+  # The Emscripten SDK the wasm32-pc-emscripten default library is built with (scripts/build_emscripten
+  # in TypeScriptCompilerDefaultLib); not shipped: a program links with the user's own em++.
+  EMSDK_VERSION: "7.0.3"
 
 jobs:
   # One DefaultLib commit for the whole run: every package builds its default library from it, and
@@ -226,6 +229,31 @@ jobs:
           LLVM_AR: ${{github.workspace}}/3rdParty/llvm/x64/release/bin/llvm-ar.exe
         run: |
           .\scripts\build_wasm.bat
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        shell: pwsh
+
+      # wasm32-pc-emscripten (release and debug, -mm=rc, none and own) into the same tree:
+      # defaultlib/lib/wasm32/pc/emscripten/unknown/<mode>/<mm>. The whole library with its C++
+      # wrappers, built with em++, so the runner gets an Emscripten SDK first (not shipped).
+      - name: Install Emscripten SDK
+        continue-on-error: false
+        working-directory: ${{github.workspace}}
+        run: |
+          git clone --depth 1 https://github.com/emscripten-core/emsdk.git __emsdk
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & .\__emsdk\emsdk.bat install ${{ env.EMSDK_VERSION }}
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & .\__emsdk\emsdk.bat activate ${{ env.EMSDK_VERSION }}
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        shell: pwsh
+
+      - name: Build Emscripten Default Library
+        continue-on-error: false
+        working-directory: ${{github.workspace}}/TypeScriptCompilerDefaultLib
+        env:
+          TOOL_PATH: ${{github.workspace}}/__build/tslang/msbuild/x64/release/bin
+        run: |
+          cmd /c "call ${{github.workspace}}\__emsdk\emsdk_env.bat && scripts\build_emscripten.bat"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         shell: pwsh
 
@@ -485,6 +513,27 @@ jobs:
           TOOL_PATH: ${{github.workspace}}/__build/tslang/ninja/release/bin
           LLVM_AR: ${{github.workspace}}/3rdParty/llvm/release/bin/llvm-ar
         run: bash ./scripts/build_wasm.sh
+
+      # As on Windows: wasm32-pc-emscripten into the package's default-library tree.
+      - name: Install Emscripten SDK
+        continue-on-error: false
+        working-directory: ${{github.workspace}}
+        shell: bash
+        run: |
+          set -e
+          git clone --depth 1 https://github.com/emscripten-core/emsdk.git __emsdk
+          ./__emsdk/emsdk install "$EMSDK_VERSION"
+          ./__emsdk/emsdk activate "$EMSDK_VERSION"
+
+      - name: Build Emscripten Default Library
+        continue-on-error: false
+        working-directory: ${{github.workspace}}/TypeScriptCompilerDefaultLib
+        shell: bash
+        env:
+          TOOL_PATH: ${{github.workspace}}/__build/tslang/ninja/release/bin
+        run: |
+          source "${{github.workspace}}/__emsdk/emsdk_env.sh"
+          bash ./scripts/build_emscripten.sh
 
       - name: Download wasm-ld
         uses: actions/download-artifact@v4
