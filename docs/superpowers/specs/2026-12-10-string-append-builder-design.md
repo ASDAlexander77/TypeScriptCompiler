@@ -96,7 +96,8 @@ ts.StringAppend(slot, lenSlot, capSlot, %x1, %x2, ...)    // new op; the old Loa
 
 Let `p = *slot`, `n = *len`, `c = *cap`, and `k = sum(strlen(xi))` (a literal's length is a constant).
 
-- **c == 0** - the buffer is not the builder's: `n = strlen(p)` (null as ""), allocate `max(16, 2 * (n + k + 1))`
+- **c == 0** - the buffer is not the builder's: `n = strlen(p)`, a null `p` taken as the text "null" exactly as
+  `StringConcatOpLowering` takes it today (`nullStringAsText`: `null + "x"` is `"nullx"`), allocate `max(16, 2 * (n + k + 1))`
   bytes with `MemoryAlloc`, copy `p` then each `xi`, terminate, then **release the old value** exactly as
   `ReleaseSlot` would have (rc decrement, own's release, nothing under none/gc), store the new pointer,
   `n += k`, `c = size`.
@@ -118,10 +119,11 @@ variable that is not one of these **safe uses**:
   `LogicalBinary`, or is converted for printing in place (the builder lists the exact ops it accepts),
 - the hidden `len`/`cap` accesses,
 
-is followed by `cap = 0` (a store of 0 after the use, on its block). That covers a `Load` given to a call,
+is preceded by `cap = 0` (a store of 0 just before the use, on its block - before, not after, so a use that
+throws, a call inside a `try`, cannot leave `cap` set on the way to a catch that appends). That covers a `Load` given to a call,
 stored into a field, array or another variable, captured, returned, yielded or thrown, and any other `Store`
 to the variable (`s = "x"`): after it, the next append copies into a fresh buffer and whoever took the old
-value keeps it unchanged. Because a reset follows every unsafe use on every path, the invariant "if `cap != 0`,
+value keeps it unchanged. Because a reset precedes every unsafe use on every path, the invariant "if `cap != 0`,
 the buffer was allocated by this builder and has not been seen by anything else since" holds at every append.
 
 Under rc and own the reset is also what keeps counts right: the only reference that is ever skipped is the
@@ -129,8 +131,7 @@ slot's own, to a buffer nobody else has.
 
 ### Spare capacity
 
-A string built by the builder has up to twice its length allocated. Where the variable escapes (the reset
-points), a buffer whose spare room is more than half of it and more than 4 KB is first shrunk with
+A string built by the builder has up to twice its length allocated. At the reset points, before the use, a buffer whose spare room is more than half of it and more than 4 KB is first shrunk with
 `MemoryRealloc` to its exact size (the builder's call, not the user's; the threshold may be tuned). Short
 strings, the common case in a game's per-frame text, are never shrunk.
 
@@ -144,14 +145,19 @@ strings, the common case in a game's per-frame text, are never shrunk.
   op is not visible to inference, which has already run).
 - **wasm**: `MemoryRealloc` is `ts_realloc` there (host.mjs or Emscripten's libc); no bulk-memory ops beyond
   what `replaceWasmBulkMemory` already handles.
-- **async, generators**: the hidden variables are ordinary variables and move into the coroutine frame with `s`.
+- **async**: `s` stays a `ts.Variable` of the function (only the awaited expression is outlined into
+  `async_execute_fn`), so appends before and after an `await` are both builder sites.
+- **generators**: a generator's locals are fields of the generator object (`PropertyRef` into its tuple), which
+  this design leaves alone (fields are a non-goal): appends there stay as today, correct and not faster.
+  (Settled while writing this up, not asked of the user.)
 
 ## Testing
 
 - Correctness corpus (all four models, JIT and exe, wasm legs): appends in loops and straight-line code;
   `s = s + a + b` and template literals; `s += s`; an alias taken mid-loop (`t = s; s += "x"` - `t` unchanged);
   `s` passed to a function, pushed to an array, captured by a closure, returned, thrown; reassignment
-  (`s = "a"`) between appends; null/undefined `s`; appends inside try/catch, async functions, generators.
+  (`s = "a"`) between appends; null/undefined `s` (`"nullx"`, as today); appends inside try/catch with a
+  throwing call between them; async functions (sped up); generators (unchanged, still correct).
 - The ownership verifier and own's leak checks stay silent; the mm fuzzer (tslang/test/fuzz/mm_fuzz.py)
   with string appends added.
 - Performance: a test that appends 1,000,000 characters must finish well inside its timeout (quadratic
