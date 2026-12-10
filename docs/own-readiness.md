@@ -3,7 +3,9 @@
 Where the single-owner memory model stands, measured on `main` at `363b13ce`, 2026-11-15, with the
 Release compiler on Windows x64. The linked-list rows of [Shapes that matter](#shapes-that-matter)
 were rejected in that measurement and are fixed by the change that adds this page; the table shows
-them as they are with it. The model itself is described in
+them as they are with it. The figures were taken again on 2026-12-10 at `e8210c74`
+([Measured on 2026-12-10](#measured-on-2026-12-10)); the lines below that they change say so. The
+model itself is described in
 [own-memory-model.md](own-memory-model.md); the tiers and their exit criteria are in the
 [production-readiness plan](production-readiness-plan.md).
 
@@ -14,7 +16,8 @@ preview for porting existing TypeScript.**
 
 - Everything its design set out to build is built, and the tracker has no open defect against it.
 - Nothing unsound was found in this round of measurement.
-- It still rejects about one in five programs the other models accept. A back-reference is a
+- It still rejects about one in five programs the other models accept (15% on 2026-12-10, 12%
+  with `--own-fallback=count`). A back-reference is a
   `WeakRef<T>` (spec 84), which a module that also spawns threads with closures cannot use.
 - Memory-safety bugs were still being found in real code in the three days before this was written.
 - None of the three tier 3 exit criteria in the plan is met.
@@ -28,11 +31,11 @@ It stays in tier 3 ("experimental") in the plan's terms.
 | Design | Complete | Spec phases 0-8 and the later designs (parameter decorators, facts from object files, immortal keepers, generic containers, `WeakRef<T>`, `@weak` fields) are merged. |
 | Tracker | Clean | No open GitHub issue. The own items of `TSLANG_ISSUES.md` (31-33, 39-42, 47-85) are fixed, with one remnant: whole-program facts (item 48). |
 | Soundness | No failure found, not proven | See [Soundness](#soundness). |
-| Coverage of TypeScript | Partial | 707 of 882 corpus files (80%) compile. See [Coverage](#coverage). |
+| Coverage of TypeScript | Partial | 707 of 882 corpus files (80%) compiled; 1082 of 1276 (85%) on 2026-12-10. See [Coverage](#coverage). |
 | Default library | Nearly complete | Its `-mm=own` build passes its tests; 2 of 230 are skipped as refused by design (`array_flatMap_shared`, `map_groupBy`). |
 | Separate compilation | Works, with a cost | `--own-facts` and shared libraries carry facts. A call of a method of an exported class that is not `@final` still ends every borrow. |
 | Platforms | In the release matrix | Windows, Linux, wasm32/wasm64 and Android run the own legs in CI. Only Windows was run for this document. |
-| Tests | Broad | 560 files in `tslang/test/tester/own` (359 of them expected errors), and the general corpus runs under own in CI. |
+| Tests | Broad | 560 files in `tslang/test/tester/own` (359 of them expected errors); 852 files (381 of them expected errors) on 2026-12-10. The general corpus runs under own in CI. |
 | Real code | One program | native_ts_graphics compiles and passes 525/525 under own, after a 55-file source change. See [Real code](#real-code). |
 | Tier 3 exit criteria | 0 of 3 | See [Exit criteria](#exit-criteria). |
 
@@ -152,6 +155,64 @@ counts, each built ahead of time at -O0 and -O3, all ran without a fault and pri
 prints. Windows only: the Linux legs run on CI, where glibc reports double frees the Windows heap
 hides.
 
+### Measured on 2026-12-10
+
+`main` at `e8210c74`, Release, Windows x64, the same options as the first sweep, compile only.
+
+| Measure | 2026-12-10 | Before |
+| --- | --- | --- |
+| Corpus files own compiles, of those gc compiles | 1082 of 1276 (84.8%) | 863 of 1032 (83.6%) on 2026-11-23 |
+| The same with `--own-fallback=count` | 1117 of 1276 (87.5%), 124 warnings in 55 files | 882 of 1032 (85.5%) |
+| `own_err_*` tests that compile with the flag | 132 of 363 | 78, then 116, on 2026-12-09 |
+| Files own compiles and the flag refuses | 0 | 0 |
+| Compiler crashes in either sweep | 0 | 0 |
+
+Coverage moved by about one point in the 56 changes to own between 2026-11-25 and this
+measurement, and the corpus grew in that time with the tests those changes added. Of the 56, 15
+name a crash, a read of freed memory, a block freed twice, a leak or a wrong result in their
+titles; the latest are from 2026-12-09 and 2026-12-10.
+
+The 194 refusals have 58 different first messages. The most frequent:
+
+| Count | Message |
+| --- | --- |
+| 25 | used after its value was moved |
+| 13 | a value that borrows a place is used after it may be released or overwritten |
+| 12 | a value that borrows a place cannot be stored, returned or captured |
+| 9 | element access of an `any` is not supported under own |
+| 7 | a parameter, kept here, but the callers cannot be made to give it up |
+| 7 | captured by a closure that escapes, and still used |
+| 7 + 4 | takes a second reference; cannot prove a move or a borrow here yet |
+| 6 | a value that borrows a field cannot be stored, returned or captured |
+| 5 | moved inside a loop but made outside it |
+| 5 | borrows its generator's arguments |
+
+With the flag, "used after its value was moved" drops to 15 files and the two "borrows a place"
+messages to 3 each; kept parameters, `any` element access, escaping closures and "cannot
+prove yet" stay as they are.
+
+The fuzzer, two ranges of 120 seeds: plain from 1210000, 222 programs checked, 113 accepted by own;
+`--own-fallback --deep` from 1211000, 233 checked, 113 accepted. No failure in either. The flag
+still refuses about half of what the fuzzer generates.
+
+Ten everyday shapes, written as they would be for Node and run under the JIT with the default
+library:
+
+| Shape | own | With the flag |
+| --- | --- | --- |
+| A handler list with `on`, `off` and `emit`, the handler kept in a local too | Refused: the handler is used after it moved, and its captured variable is read | Refused |
+| `new Map<string, User>()` | Refused by design; `Shared<User>` | Refused |
+| `items.filter(...)` over class instances | Refused by design; `Shared<Item>` | Refused |
+| `this.selected = this.items.find(...) ?? null` | Refused: a borrow stored | No longer reported; not run on its own |
+| `let best = a[0]; for (...) best = s; return best` | Refused: a borrow returned | Refused |
+| A swap through a local, of elements and of two `let`s | Refused | Runs, 2 warnings |
+| An object given to a constructor's array and to another array, then pushed to a queue | Refused | Runs, 2 warnings |
+| A tree with `parent` and `children` | Refused: an ownership cycle; runs with `@weak parent` | Runs (the cycle is never freed) |
+| A global replaced, its old value pushed to a global array | Refused: the value cannot be made immortal there | Refused |
+| `await work(j)` in a `for (const j of jobs)` | Refused: `j` borrows an element | Runs, 1 warning |
+
+A single run of each says whether it compiles, not that it is sound.
+
 About 50 of the 175 say in the message that the compiler cannot prove something yet. The rest are
 the model's rules; some of those are the single-owner design working as intended, and some are the
 analysis being more careful than the program needs.
@@ -256,8 +317,15 @@ assertions-enabled CI leg, and a soak run. The first holds today; the other two 
    borrows.
 5. **The exit criteria**: a rules specification and an outside review of the messages. Variable names
    no longer need `--di`, and a value no variable holds is described by what it borrows.
-6. **Soundness evidence at scale**: fuzzing on Linux with a perturbing allocator, an AddressSanitizer
-   run of compiled own programs, a second and third outside codebase.
+6. **Soundness evidence at scale**: fuzzing on Linux with a perturbing allocator as a routine run, a
+   second and third outside codebase. `--sanitize=address` builds Linux executables under
+   AddressSanitizer since this page was written (`tslang/test/tester/sanitize`), and the corpus has
+   been run that way; it is not yet a gate.
+
+A draft of the rules is in [own-rules.md](own-rules.md) (item 5; a draft, so the exit criterion is
+still not met). Plans of 2026-12-10 for items 4 and 6, for the counted fallback, and for making the
+model's costs visible, are in `docs/superpowers/plans` (`2026-12-10-own-*.md`). None of them is for
+item 3.
 
 ## What it is ready for
 
@@ -277,5 +345,10 @@ assertions-enabled CI leg, and a soak run. The first holds today; the other two 
 - Fuzzer: `python mm_fuzz.py --jobs 4 run --count 400 --seed 915000`.
 - Probes and churn loops: small files, JIT for accept or reject, ahead-of-time builds for output and
   peak working set against gc.
+- 2026-12-10: the same sweep with the output discarded, over `tslang/test/tester/tests` under gc,
+  own and own with `--own-fallback=count`, and over `tslang/test/tester/own/own_err_*.ts` with the
+  flag; `mm_fuzz.py --jobs 4 run --count 120 --seed 1210000` and `mm_fuzz.py --jobs 4
+  --own-fallback --deep run --count 120 --seed 1211000`; the ten shapes with `--emit=jit` and the
+  default library. Nothing of 2026-11-15's other measurements was taken again.
 - Not run: the full ctest suite, the default library's tests, anything on Linux, wasm or Android.
   Those lines of the scorecard come from the CI configuration and the repository's records.

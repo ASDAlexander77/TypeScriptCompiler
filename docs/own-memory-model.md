@@ -958,13 +958,10 @@ function main() {
 3
 ```
 
-Without `@nodrops`:
-
-```text
-m6_nodrops_err.ts:7:21: error: 'this value' borrows a field but is used here after it may be released or overwritten
-        return <int>strlen(this.text);   // lends a field to a C function
-                    ^
-```
+Without `@nodrops` this was an error (`'this value' borrows a field but is used here after it may
+be released or overwritten`). It no longer is. Here `text` is a `private` field nothing writes after
+the constructor, so no call can free it and the field is lent as it is. With a field a call could
+write (`public text`), the string is copied for the call instead; `@nodrops` saves that copy.
 
 A declaration has no body to check, so this is the declaration's word. Never put it on a function
 that can run TypeScript code (one that takes a callback).
@@ -1005,18 +1002,14 @@ function main() {
 }
 ```
 
-```text
-m8_virtual_err.ts:11:16: error: 'this value' borrows a field but is used here after it may be released or overwritten
-        return `${this.color} area=${this.area()}`;
-               ^
-m8_virtual_err.ts:11:38: note: it may be released or overwritten here
-        return `${this.color} area=${this.area()}`;
-                                     ^
-m8_virtual_err.ts:11:38: note: 'S.area' may be overridden in another module by a method that does; '@final' on the method, or on its class, says it is not
-```
-
-With `@final export class S` it compiles and prints `red area=4`. Mark exported classes `@final`
-unless another module has to extend them.
+This was an error until the borrow was given a value of its own (`'this value' borrows a field but
+is used here after it may be released or overwritten`, with the note `'S.area' may be overridden in
+another module by a method that does; '@final' on the method, or on its class, says it is not`).
+It compiles now, at a cost: `this.color` is copied before the call, because `area` may free it. An
+object read the same way (`const i = this.inner; const a = this.area(); return i.x + a`) is counted
+instead (see [Owners, moves and borrows](#owners-moves-and-borrows)). With `@final export class S`
+neither happens: the field is borrowed across the call. Both forms print `red area=4`. Mark
+exported classes `@final` unless another module has to extend them.
 
 A class that other modules extend can mark single methods instead: `@final area()` may not be
 overridden (a subclass that does is an error, and an abstract method can't be `@final`), so a call
