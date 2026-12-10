@@ -2909,6 +2909,9 @@ struct ConstantOpLowering : public TsLlvmPattern<mlir_ts::ConstantOp>
     }
 };
 
+static bool isCDeclaration(Operation *op);
+static bool hasRecord(mlir::TypeRange types);
+
 struct SymbolRefOpLowering : public TsLlvmPattern<mlir_ts::SymbolRefOp>
 {
     using TsLlvmPattern<mlir_ts::SymbolRefOp>::TsLlvmPattern;
@@ -2916,6 +2919,17 @@ struct SymbolRefOpLowering : public TsLlvmPattern<mlir_ts::SymbolRefOp>
     LogicalResult matchAndRewrite(mlir_ts::SymbolRefOp symbolRefOp, Adaptor transformed,
                                   ConversionPatternRewriter &rewriter) const final
     {
+        // a declared C function taking or returning a record takes them as the C ABI passes them
+        // (CFunctionAbi), which only its direct calls do: a call through its value would pass them
+        // as tslang does
+        if (auto funcType = dyn_cast<mlir_ts::FunctionType>(symbolRefOp.getType());
+            funcType && (hasRecord(funcType.getInputs()) || hasRecord(funcType.getResults())) &&
+            isCDeclaration(symbolRefOp->getParentOfType<mlir::ModuleOp>().lookupSymbol(symbolRefOp.getIdentifierAttr().getValue())))
+        {
+            return symbolRefOp.emitError("a C function taking or returning a record by value can only be called, not used as a value: '")
+                   << symbolRefOp.getIdentifierAttr().getValue() << "'";
+        }
+
         TypeConverterHelper tch(getTypeConverter());
         rewriter.replaceOpWithNewOp<LLVM::AddressOfOp>(symbolRefOp, tch.convertType(symbolRefOp.getType()),
                                                       symbolRefOp.getIdentifierAttr());
@@ -3079,6 +3093,390 @@ static mlir::SymbolRefAttr addComdatSelector(mlir::ModuleOp module, StringRef na
                                     mlir::FlatSymbolRefAttr::get(selectorOp.getSymNameAttr()));
 }
 
+// A declared C function (`declare function`, no body; not a TypeScript module's function, which
+// its .d.ts imports, nor a C++ method) takes and returns records (tuples) by value as the target's
+// C ABI does, which is not LLVM's passing of an aggregate: CFunctionAbi says how, after clang's
+// classifications (WinX86_64ABIInfo, X86_64ABIInfo, AArch64ABIInfo, WebAssemblyABIInfo):
+// - MSVC x64: a record of 1, 2, 4 or 8 bytes as an integer of its size (floats too), argument and
+//   result; any other by a pointer to a copy, and returned through a hidden pointer (`sret`);
+// - SysV x86-64: one of up to 16 bytes in one or two eightbytes, each in a general purpose register
+//   (any integer or pointer in it) or an SSE one (`float`, `<2 x float>`, `double`), if all of them
+//   still fit (6 and 8 registers), else on the stack (`byval`); a bigger one on the stack, and
+//   returned through a hidden pointer;
+// - AAPCS64: a homogeneous record of 1 to 4 floats or doubles in floating-point registers
+//   ([N x float] as an argument, {float, ...} as a result); any other of up to 16 bytes in one or
+//   two 64-bit registers; a bigger one by a pointer to a copy, returned through X8 (`sret`);
+// - WebAssembly (Emscripten): a record of a single field as that field; any other by a pointer to
+//   a copy (`byval`), returned through a hidden pointer (`sret`).
+// The call copies a record into a zeroed slot and loads its pieces from there, and reads a result
+// back the same way (lowerCCallArgs, cCallResult). Any other target is an error, not a wrong call.
+struct CValueAbi
+{
+    enum class Kind
+    {
+        // not a record: as it is
+        Plain,
+        // in registers: the pieces, each an argument, or together the result
+        Pieces,
+        // a pointer to a copy, marked `byval` (the stack, or WebAssembly's copy)
+        ByVal,
+        // a pointer to a copy (MSVC x64, AAPCS64)
+        CopyPointer,
+        // the result, returned through a hidden pointer, the first argument (`sret`)
+        SRet
+    };
+
+    Kind kind = Kind::Plain;
+    // the record's LLVM type, its size and alignment
+    mlir::Type recordType;
+    uint64_t size = 0;
+    uint64_t align = 0;
+    SmallVector<mlir::Type> pieces;
+    // AAPCS64: a floating-point record's argument on the stack is aligned to 8
+    bool alignStack8 = false;
+};
+
+struct CFunctionAbi
+{
+    SmallVector<CValueAbi> params;
+    CValueAbi result;
+    // the LLVM function type, and its parameters' attributes
+    LLVM::LLVMFunctionType llvmType;
+    SmallVector<mlir::Attribute> argAttrs;
+};
+
+// Whether a function-like op is a declared C function, whose records CFunctionAbi passes: no body,
+// not imported from a TypeScript module (its .d.ts says @dllimport), not a C++ method, and declared
+// at the top level - one in a `declare namespace` or a `declare class` (`N.f`: a name no C symbol
+// has) is TypeScript compiled elsewhere, as MLIRGen's isForeignCall says
+static bool isCDeclaration(Operation *op)
+{
+    auto funcLike = dyn_cast_or_null<mlir::FunctionOpInterface>(op);
+    if (!funcLike || !funcLike.isExternal() || funcLike.getName().contains('.'))
+    {
+        return false;
+    }
+
+    return !op->hasAttr("import") && !op->hasAttr(DLL_IMPORT) && !op->hasAttr(CPP_METHOD_ATTR_NAME);
+}
+
+static bool hasRecord(mlir::TypeRange types)
+{
+    return llvm::any_of(types, [](mlir::Type type) { return isa<mlir_ts::TupleType>(type); });
+}
+
+// A record's scalar fields (integers, pointers, floats, doubles) at their byte offsets; false for
+// any other (a vector, a half, an integer wider than 64 bits)
+static bool flattenRecord(mlir::Type type, uint64_t offset, LLVMTypeConverterHelper &llvmtch,
+                          SmallVectorImpl<std::pair<mlir::Type, uint64_t>> &fields)
+{
+    if (auto structType = dyn_cast<LLVM::LLVMStructType>(type))
+    {
+        auto layout = llvmtch.getStructLayout(structType);
+        for (auto [index, fieldType] : llvm::enumerate(structType.getBody()))
+        {
+            if (!flattenRecord(fieldType, offset + layout->getElementOffset(index), llvmtch, fields))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    if (auto arrayType = dyn_cast<LLVM::LLVMArrayType>(type))
+    {
+        auto elementSize = llvmtch.getTypeAllocSizeInBytes(arrayType.getElementType());
+        for (unsigned index = 0; index < arrayType.getNumElements(); index++)
+        {
+            if (!flattenRecord(arrayType.getElementType(), offset + index * elementSize, llvmtch, fields))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    if (auto intType = dyn_cast<mlir::IntegerType>(type); (intType && intType.getWidth() <= 64) || isa<LLVM::LLVMPointerType>(type) ||
+                                                          type.isF32() || type.isF64())
+    {
+        fields.push_back({type, offset});
+        return true;
+    }
+
+    return false;
+}
+
+static mlir::LogicalResult classifyCRecord(Operation *op, mlir::Type tsType, bool isResult, TypeConverterHelper &tch,
+                                           LLVMTypeConverterHelper &llvmtch, TargetInfo::CRecordAbi abi, unsigned &gprs,
+                                           unsigned &sses, CValueAbi &out)
+{
+    auto *context = op->getContext();
+    auto llvmType = tch.convertType(tsType);
+    out.recordType = llvmType;
+    out.size = llvmtch.getTypeAllocSizeInBytes(llvmType);
+    out.align = llvmtch.getTypeAlignSizeInBits(llvmType) / 8;
+
+    SmallVector<std::pair<mlir::Type, uint64_t>> fields;
+    if (!flattenRecord(llvmType, 0, llvmtch, fields) || fields.empty())
+    {
+        return op->emitError("a record passed by value to or returned from a C function can hold integers, pointers, floats "
+                             "and doubles only: ")
+               << tsType;
+    }
+
+    auto isFloat = [](mlir::Type type) { return type.isF32() || type.isF64(); };
+    auto i64 = mlir::IntegerType::get(context, 64);
+    auto inMemory = [&]() {
+        out.kind = isResult ? CValueAbi::Kind::SRet : CValueAbi::Kind::ByVal;
+        return mlir::success();
+    };
+
+    switch (abi)
+    {
+    case TargetInfo::CRecordAbi::MicrosoftX64:
+        if (out.size == 1 || out.size == 2 || out.size == 4 || out.size == 8)
+        {
+            out.kind = CValueAbi::Kind::Pieces;
+            out.pieces.push_back(mlir::IntegerType::get(context, out.size * 8));
+        }
+        else
+        {
+            out.kind = isResult ? CValueAbi::Kind::SRet : CValueAbi::Kind::CopyPointer;
+        }
+
+        return mlir::success();
+    case TargetInfo::CRecordAbi::SysVX86_64:
+    {
+        if (out.size > 16)
+        {
+            return inMemory();
+        }
+
+        unsigned needGprs = 0;
+        unsigned needSses = 0;
+        for (uint64_t eightbyte = 0; eightbyte * 8 < out.size; eightbyte++)
+        {
+            auto begin = eightbyte * 8;
+            auto end = begin + 8;
+            auto anyInteger = false;
+            auto anyDouble = false;
+            auto floatAt4 = false;
+            for (auto [fieldType, offset] : fields)
+            {
+                if (offset < begin || offset >= end)
+                {
+                    continue;
+                }
+
+                anyInteger |= !isFloat(fieldType);
+                anyDouble |= fieldType.isF64();
+                floatAt4 |= fieldType.isF32() && offset == begin + 4;
+            }
+
+            if (anyInteger)
+            {
+                // the last eightbyte: an integer of the bytes left, as clang's GetINTEGERTypeAtOffset
+                out.pieces.push_back(mlir::IntegerType::get(context, std::min<uint64_t>(8, out.size - begin) * 8));
+                needGprs++;
+            }
+            else
+            {
+                auto f32 = mlir::Float32Type::get(context);
+                out.pieces.push_back(anyDouble ? mlir::Type(mlir::Float64Type::get(context))
+                                     : floatAt4 ? mlir::Type(mlir::VectorType::get({2}, f32))
+                                                : mlir::Type(f32));
+                needSses++;
+            }
+        }
+
+        // an argument goes on the stack whole if its registers don't all remain
+        if (!isResult)
+        {
+            if (gprs + needGprs > 6 || sses + needSses > 8)
+            {
+                out.pieces.clear();
+                return inMemory();
+            }
+
+            gprs += needGprs;
+            sses += needSses;
+        }
+
+        out.kind = CValueAbi::Kind::Pieces;
+        return mlir::success();
+    }
+    case TargetInfo::CRecordAbi::AAPCS64:
+    {
+        auto first = fields.front().first;
+        auto homogeneous = isFloat(first) && fields.size() <= 4 &&
+                           llvm::all_of(fields, [&](auto field) { return field.first == first; }) &&
+                           out.size == fields.size() * llvmtch.getTypeAllocSizeInBytes(first);
+        if (homogeneous)
+        {
+            out.kind = CValueAbi::Kind::Pieces;
+            if (isResult)
+            {
+                out.pieces.append(fields.size(), first);
+            }
+            else
+            {
+                out.pieces.push_back(LLVM::LLVMArrayType::get(first, fields.size()));
+                out.alignStack8 = true;
+            }
+
+            return mlir::success();
+        }
+
+        if (out.size > 16)
+        {
+            out.kind = isResult ? CValueAbi::Kind::SRet : CValueAbi::Kind::CopyPointer;
+            return mlir::success();
+        }
+
+        out.kind = CValueAbi::Kind::Pieces;
+        out.pieces.push_back(out.size <= 8 ? mlir::Type(i64) : mlir::Type(LLVM::LLVMArrayType::get(i64, 2)));
+        return mlir::success();
+    }
+    case TargetInfo::CRecordAbi::WebAssembly:
+        if (fields.size() == 1 && llvmtch.getTypeAllocSizeInBytes(fields.front().first) == out.size)
+        {
+            out.kind = CValueAbi::Kind::Pieces;
+            out.pieces.push_back(fields.front().first);
+            return mlir::success();
+        }
+
+        return inMemory();
+    case TargetInfo::CRecordAbi::None:
+        break;
+    }
+
+    return op->emitError("a record passed by value to or returned from a C function isn't supported on this target yet");
+}
+
+// How a declared C function of these parameter and result types takes and returns its records
+// (`op`, the function or a call of it, for errors)
+static mlir::LogicalResult classifyCFunctionAbi(Operation *op, mlir::TypeRange tsInputs, mlir::TypeRange tsResults, bool isCVarArg,
+                                                TypeConverterHelper &tch, LLVMTypeConverterHelper &llvmtch,
+                                                const CompileOptions &compileOptions, CFunctionAbi &out)
+{
+    auto *context = op->getContext();
+    auto abi = compileOptions.targetInfo.cRecordAbi;
+    auto name = [&](StringRef attrName) { return mlir::StringAttr::get(context, attrName); };
+    unsigned gprs = 0;
+    unsigned sses = 0;
+
+    if (isCVarArg)
+    {
+        return op->emitError("a C function with variable arguments can't take or return a record by value");
+    }
+
+    SmallVector<mlir::Type> llvmParams;
+    mlir::Type llvmResult = LLVM::LLVMVoidType::get(context);
+    auto tsResult = tsResults.empty() || isa<mlir_ts::VoidType>(tsResults.front()) ? mlir::Type() : tsResults.front();
+    if (tsResult && isa<mlir_ts::TupleType>(tsResult))
+    {
+        if (failed(classifyCRecord(op, tsResult, true, tch, llvmtch, abi, gprs, sses, out.result)))
+        {
+            return mlir::failure();
+        }
+
+        if (out.result.kind == CValueAbi::Kind::SRet)
+        {
+            llvmParams.push_back(LLVM::LLVMPointerType::get(context));
+            out.argAttrs.push_back(mlir::DictionaryAttr::get(
+                context, {mlir::NamedAttribute(name(LLVM::LLVMDialect::getStructRetAttrName()), mlir::TypeAttr::get(out.result.recordType)),
+                          mlir::NamedAttribute(name(LLVM::LLVMDialect::getAlignAttrName()),
+                                               mlir::IntegerAttr::get(mlir::IntegerType::get(context, 64), out.result.align))}));
+            // the hidden pointer takes a general purpose register
+            gprs++;
+        }
+        else
+        {
+            llvmResult = out.result.pieces.size() == 1 ? out.result.pieces.front()
+                                                       : mlir::Type(LLVM::LLVMStructType::getLiteral(context, out.result.pieces));
+        }
+    }
+    else if (tsResult)
+    {
+        llvmResult = tch.convertType(tsResult);
+    }
+
+    for (auto tsInput : tsInputs)
+    {
+        CValueAbi param;
+        if (isa<mlir_ts::TupleType>(tsInput))
+        {
+            if (failed(classifyCRecord(op, tsInput, false, tch, llvmtch, abi, gprs, sses, param)))
+            {
+                return mlir::failure();
+            }
+
+            switch (param.kind)
+            {
+            case CValueAbi::Kind::Pieces:
+                for (auto piece : param.pieces)
+                {
+                    llvmParams.push_back(piece);
+                    SmallVector<mlir::NamedAttribute> attrs;
+                    if (param.alignStack8)
+                    {
+                        attrs.push_back(mlir::NamedAttribute(name(LLVM::LLVMDialect::getStackAlignmentAttrName()),
+                                                             mlir::IntegerAttr::get(mlir::IntegerType::get(context, 64), 8)));
+                    }
+
+                    out.argAttrs.push_back(mlir::DictionaryAttr::get(context, attrs));
+                }
+                break;
+            case CValueAbi::Kind::ByVal:
+                llvmParams.push_back(LLVM::LLVMPointerType::get(context));
+                out.argAttrs.push_back(mlir::DictionaryAttr::get(
+                    context,
+                    {mlir::NamedAttribute(name(LLVM::LLVMDialect::getByValAttrName()), mlir::TypeAttr::get(param.recordType)),
+                     mlir::NamedAttribute(name(LLVM::LLVMDialect::getAlignAttrName()),
+                                          mlir::IntegerAttr::get(mlir::IntegerType::get(context, 64),
+                                                                 abi == TargetInfo::CRecordAbi::SysVX86_64 ? std::max<uint64_t>(8, param.align)
+                                                                                                           : param.align))}));
+                break;
+            case CValueAbi::Kind::CopyPointer:
+                llvmParams.push_back(LLVM::LLVMPointerType::get(context));
+                out.argAttrs.push_back(mlir::DictionaryAttr::get(context, {}));
+                break;
+            default:
+                llvm_unreachable("a record argument is in registers or memory");
+            }
+
+            out.params.push_back(param);
+            continue;
+        }
+
+        // the byte holding a `never` parameter's place (FuncOpLowering)
+        auto llvmInput = isa<mlir_ts::NeverType>(tsInput) ? mlir::Type(mlir::IntegerType::get(context, 8)) : tch.convertType(tsInput);
+        if (llvmInput.isF32() || llvmInput.isF64())
+        {
+            sses++;
+        }
+        else
+        {
+            gprs++;
+        }
+
+        SmallVector<mlir::NamedAttribute> attrs;
+        if (auto extension = getIntegerExtensionAttrName(tsInput); !extension.empty())
+        {
+            attrs.push_back(mlir::NamedAttribute(name(extension), mlir::UnitAttr::get(context)));
+        }
+
+        llvmParams.push_back(llvmInput);
+        out.argAttrs.push_back(mlir::DictionaryAttr::get(context, attrs));
+        out.params.push_back(param);
+    }
+
+    out.llvmType = LLVM::LLVMFunctionType::get(llvmResult, llvmParams);
+    return mlir::success();
+}
+
 struct FuncOpLowering : public TsLlvmPattern<mlir_ts::FuncOp>
 {
     using TsLlvmPattern<mlir_ts::FuncOp>::TsLlvmPattern;
@@ -3137,6 +3535,36 @@ struct FuncOpLowering : public TsLlvmPattern<mlir_ts::FuncOp>
         }
 
         auto convertedFuncType = rewriter.getFunctionType(signatureInputsConverter.getConvertedTypes(), signatureResultsConverter.getConvertedTypes());
+
+        // a declared C function taking or returning a record: its type as the C ABI passes them
+        // (CFunctionAbi), the arguments' attributes with it
+        auto isDeclaration = funcOp.getBody().empty();
+        auto cRecordAbi = isDeclaration && isCDeclaration(funcOp) && (hasRecord(fnType.getInputs()) || hasRecord(fnType.getResults()));
+        if (cRecordAbi)
+        {
+            TypeConverterHelper tch(typeConverter);
+            LLVMTypeConverterHelper llvmtch(static_cast<const LLVMTypeConverter *>(typeConverter));
+            CFunctionAbi abi;
+            if (failed(classifyCFunctionAbi(funcOp, fnType.getInputs(), fnType.getResults(), fnType.isCVarArg(), tch, llvmtch,
+                                            tsLlvmContext->compileOptions, abi)))
+            {
+                return failure();
+            }
+
+            SmallVector<mlir::Type> results;
+            if (!isa<LLVM::LLVMVoidType>(abi.llvmType.getReturnType()))
+            {
+                results.push_back(abi.llvmType.getReturnType());
+            }
+
+            convertedFuncType = rewriter.getFunctionType(abi.llvmType.getParams(), results);
+            argDictAttrs.clear();
+            for (auto attr : abi.argAttrs)
+            {
+                argDictAttrs.push_back(cast<mlir::DictionaryAttr>(attr));
+            }
+        }
+
         auto newFuncOp = LLVMGlobalsIndex::createSymbol<mlir::func::FuncOp>(
             tsLlvmContext->compileOptions, rewriter, location, funcOp.getName(), convertedFuncType, ArrayRef<NamedAttribute>{},
             argDictAttrs);
@@ -3148,8 +3576,7 @@ struct FuncOpLowering : public TsLlvmPattern<mlir_ts::FuncOp>
         // tslang's indirect calls carry no call-site attributes.
         // A C++ method implemented here (CPP_METHOD_ATTR_NAME) is called by C++ code, which takes
         // a narrow result as extended by the callee: so it extends its results.
-        auto isDeclaration = funcOp.getBody().empty();
-        if (isDeclaration)
+        if (isDeclaration && !cRecordAbi)
         {
             for (auto [index, type] : llvm::enumerate(fnType.getInputs()))
             {
@@ -3336,6 +3763,14 @@ static void appendCallArgs(SmallVectorImpl<mlir::Value> &args, mlir::ValueRange 
     }
 }
 
+static std::unique_ptr<CFunctionAbi> cCallAbi(Operation *op, StringRef callee, mlir::TypeRange tsArgs, mlir::TypeRange tsResults,
+                                              ConversionPatternRewriter &rewriter, const TypeConverter *typeConverter,
+                                              const CompileOptions &compileOptions, mlir::LogicalResult &result);
+static void lowerCCallArgs(Operation *op, ConversionPatternRewriter &rewriter, const CFunctionAbi &abi, mlir::ValueRange tsArgs,
+                           mlir::ValueRange llvmArgs, SmallVectorImpl<mlir::Value> &args, mlir::Value &sretSlot);
+static mlir::Value cCallResult(Operation *op, ConversionPatternRewriter &rewriter, const CFunctionAbi &abi, mlir::Value result,
+                               mlir::Value sretSlot);
+
 struct SymbolCallInternalOpLowering : public TsLlvmPattern<mlir_ts::SymbolCallInternalOp>
 {
     using TsLlvmPattern<mlir_ts::SymbolCallInternalOp>::TsLlvmPattern;
@@ -3346,6 +3781,38 @@ struct SymbolCallInternalOpLowering : public TsLlvmPattern<mlir_ts::SymbolCallIn
         auto loc = op->getLoc();
 
         TypeConverterHelper tch(getTypeConverter());
+
+        // a declared C function taking or returning a record, called as the C ABI passes them
+        mlir::LogicalResult cAbiResult = mlir::success();
+        if (auto cAbi = cCallAbi(op, op.getCallee(), op.getCallOperands().getTypes(), op.getResultTypes(), rewriter, getTypeConverter(),
+                                 tsLlvmContext->compileOptions, cAbiResult))
+        {
+            if (failed(cAbiResult))
+            {
+                return failure();
+            }
+
+            SmallVector<mlir::Value> args;
+            mlir::Value sretSlot;
+            lowerCCallArgs(op, rewriter, *cAbi, op.getCallOperands(), transformed.getCallOperands(), args, sretSlot);
+            auto callRes = rewriter.create<LLVM::CallOp>(loc, cAbi->llvmType,
+                                                         ::mlir::FlatSymbolRefAttr::get(rewriter.getContext(), op.getCallee()), args);
+            callRes.setArgAttrsAttr(mlir::ArrayAttr::get(rewriter.getContext(), cAbi->argAttrs));
+            if (cAbi->result.kind != CValueAbi::Kind::Plain)
+            {
+                rewriter.replaceOp(op, cCallResult(op, rewriter, *cAbi, callRes.getNumResults() ? callRes.getResult() : mlir::Value(), sretSlot));
+            }
+            else if (callRes.getNumResults() > 0)
+            {
+                rewriter.replaceOp(op, callRes.getResults());
+            }
+            else
+            {
+                rewriter.eraseOp(op);
+            }
+
+            return success();
+        }
 
         auto moduleOp = op->getParentOfType<mlir::ModuleOp>();
 
@@ -3647,6 +4114,104 @@ static mlir::Value recordFromRegisters(Operation *op, ConversionPatternRewriter 
     return rewriter.create<LLVM::LoadOp>(op->getLoc(), abi.recordResult, slot);
 }
 
+// A slot a record of `size` bytes is copied into, its registers read from or written to: 16 bytes or more
+static mlir::Type cRecordSlotType(ConversionPatternRewriter &rewriter, uint64_t size)
+{
+    return LLVM::LLVMArrayType::get(rewriter.getI64Type(), std::max<uint64_t>(2, (size + 7) / 8));
+}
+
+// The arguments of a call of a declared C function (CFunctionAbi): a record is copied into a zeroed
+// slot, and its pieces are loaded from there (each eightbyte's at its offset), or the slot is passed
+// (`byval`, or a copy the callee may change); first the slot a record result is returned through
+static void lowerCCallArgs(Operation *op, ConversionPatternRewriter &rewriter, const CFunctionAbi &abi, mlir::ValueRange tsArgs,
+                           mlir::ValueRange llvmArgs, SmallVectorImpl<mlir::Value> &args, mlir::Value &sretSlot)
+{
+    auto loc = op->getLoc();
+    TypeHelper th(rewriter);
+    if (abi.result.kind == CValueAbi::Kind::SRet)
+    {
+        sretSlot = spillToSlot(op, rewriter, cRecordSlotType(rewriter, abi.result.size), mlir::Value());
+        args.push_back(sretSlot);
+    }
+
+    for (auto [index, tsArg] : llvm::enumerate(tsArgs))
+    {
+        auto &param = abi.params[index];
+        auto llvmArg = llvmArgs[index];
+        if (isa<mlir_ts::NeverType>(tsArg.getType()))
+        {
+            args.push_back(rewriter.create<LLVM::ZeroOp>(loc, rewriter.getI8Type()));
+            continue;
+        }
+
+        if (param.kind == CValueAbi::Kind::Plain)
+        {
+            args.push_back(llvmArg);
+            continue;
+        }
+
+        auto slot = spillToSlot(op, rewriter, cRecordSlotType(rewriter, param.size), llvmArg);
+        if (param.kind != CValueAbi::Kind::Pieces)
+        {
+            args.push_back(slot);
+            continue;
+        }
+
+        for (auto [pieceIndex, piece] : llvm::enumerate(param.pieces))
+        {
+            mlir::Value address = slot;
+            if (pieceIndex > 0)
+            {
+                address = rewriter.create<LLVM::GEPOp>(loc, th.getPtrType(), rewriter.getI8Type(), slot,
+                                                       ArrayRef<LLVM::GEPArg>{static_cast<int32_t>(pieceIndex * 8)});
+            }
+
+            args.push_back(rewriter.create<LLVM::LoadOp>(loc, piece, address));
+        }
+    }
+}
+
+// The record a call of a declared C function returned: through its hidden pointer (sretSlot), or in
+// registers (`result`), read back through a slot
+static mlir::Value cCallResult(Operation *op, ConversionPatternRewriter &rewriter, const CFunctionAbi &abi, mlir::Value result,
+                               mlir::Value sretSlot)
+{
+    auto loc = op->getLoc();
+    if (abi.result.kind == CValueAbi::Kind::SRet)
+    {
+        return rewriter.create<LLVM::LoadOp>(loc, abi.result.recordType, sretSlot);
+    }
+
+    auto slot = spillToSlot(op, rewriter, cRecordSlotType(rewriter, abi.result.size), result);
+    return rewriter.create<LLVM::LoadOp>(loc, abi.result.recordType, slot);
+}
+
+// A call of a declared C function taking or returning a record (CFunctionAbi), by its symbol: the
+// ABI, or null if it isn't one
+static std::unique_ptr<CFunctionAbi> cCallAbi(Operation *op, StringRef callee, mlir::TypeRange tsArgs, mlir::TypeRange tsResults,
+                                              ConversionPatternRewriter &rewriter, const TypeConverter *typeConverter,
+                                              const CompileOptions &compileOptions, mlir::LogicalResult &result)
+{
+    result = mlir::success();
+    if (!hasRecord(tsArgs) && !hasRecord(tsResults))
+    {
+        return nullptr;
+    }
+
+    auto moduleOp = op->getParentOfType<mlir::ModuleOp>();
+    auto calleeOp = moduleOp.lookupSymbol(callee);
+    if (!isCDeclaration(calleeOp))
+    {
+        return nullptr;
+    }
+
+    TypeConverterHelper tch(typeConverter);
+    LLVMTypeConverterHelper llvmtch(static_cast<const LLVMTypeConverter *>(typeConverter));
+    auto abi = std::make_unique<CFunctionAbi>();
+    result = classifyCFunctionAbi(op, tsArgs, tsResults, false, tch, llvmtch, compileOptions, *abi);
+    return abi;
+}
+
 // An indirect call of a C variadic function (`@varargs`, the callee's !ts.func or
 // !ts.hybrid_func says so) is a variadic call: `var_callee_type` names the fixed parameters, and
 // the arguments after them go to `...` as the C ABI passes those (on Win64 a double goes in both
@@ -3908,8 +4473,47 @@ struct InvokeOpLowering : public TsLlvmPattern<mlir_ts::InvokeOp>
             llvmTypes.push_back(tch.convertType(type));
         }
 
-        // just replace
+        // a declared C function taking or returning a record, called as the C ABI passes them; the
+        // record result read back where the call returns to
+        mlir::LogicalResult cAbiResult = mlir::success();
+        std::unique_ptr<CFunctionAbi> cAbi;
         if (op.getCalleeAttr())
+        {
+            cAbi = cCallAbi(op, op.getCalleeAttr().getValue(), op.getCallOperands().getTypes(), op.getResultTypes(), rewriter,
+                            getTypeConverter(), tsLlvmContext->compileOptions, cAbiResult);
+            if (failed(cAbiResult))
+            {
+                return failure();
+            }
+        }
+
+        if (cAbi)
+        {
+            SmallVector<mlir::Value> args;
+            mlir::Value sretSlot;
+            lowerCCallArgs(op, rewriter, *cAbi, op.getCallOperands(), transformed.getCallOperands(), args, sretSlot);
+            SmallVector<mlir::Type> results;
+            if (!isa<LLVM::LLVMVoidType>(cAbi->llvmType.getReturnType()))
+            {
+                results.push_back(cAbi->llvmType.getReturnType());
+            }
+
+            auto invokeOp = rewriter.create<LLVM::InvokeOp>(op->getLoc(), results, op.getCalleeAttr(), args, op.getNormalDest(),
+                                                            transformed.getNormalDestOperands(), op.getUnwindDest(),
+                                                            transformed.getUnwindDestOperands());
+            invokeOp.setArgAttrsAttr(mlir::ArrayAttr::get(rewriter.getContext(), cAbi->argAttrs));
+            if (cAbi->result.kind != CValueAbi::Kind::Plain)
+            {
+                mlir::OpBuilder::InsertionGuard insertGuard(rewriter);
+                rewriter.setInsertionPointToStart(op.getNormalDest());
+                rewriter.replaceOp(op, cCallResult(op, rewriter, *cAbi, results.empty() ? mlir::Value() : invokeOp.getResult(), sretSlot));
+            }
+            else
+            {
+                rewriter.replaceOp(op, invokeOp.getResults());
+            }
+        }
+        else if (op.getCalleeAttr())
         {
             SmallVector<mlir::Value> callOperands;
             appendCallArgs(callOperands, op.getCallOperands(), transformed.getCallOperands(), rewriter, op->getLoc());

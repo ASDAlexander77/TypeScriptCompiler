@@ -60,6 +60,20 @@ struct TargetInfo
     };
     CppRecordAbi cppRecordAbi = CppRecordAbi::None;
 
+    // How the C ABI passes a record (a tuple) to a declared C function by value, and returns one
+    // (LowerToLLVM's classifyCFunctionAbi, after clang's WinX86_64ABIInfo / X86_64ABIInfo /
+    // AArch64ABIInfo / WebAssemblyABIInfo): MSVC x64, SysV x86-64, AAPCS64, WebAssembly - or none
+    // it does that for (an error).
+    enum class CRecordAbi
+    {
+        None,
+        MicrosoftX64,
+        SysVX86_64,
+        AAPCS64,
+        WebAssembly
+    };
+    CRecordAbi cRecordAbi = CRecordAbi::None;
+
     static TargetInfo fromTriple(const llvm::Triple &target, const llvm::Triple &host)
     {
         TargetInfo info;
@@ -90,6 +104,10 @@ struct TargetInfo
         info.cppRecordAbi = target.getArch() == llvm::Triple::x86_64 ? (msvc ? CppRecordAbi::MicrosoftX64 : CppRecordAbi::SysVX86_64)
                             : target.getArch() == llvm::Triple::aarch64 && !msvc ? CppRecordAbi::AAPCS64
                                                                                   : CppRecordAbi::None;
+        info.cRecordAbi = target.getArch() == llvm::Triple::x86_64 ? (target.isOSWindows() ? CRecordAbi::MicrosoftX64 : CRecordAbi::SysVX86_64)
+                          : target.getArch() == llvm::Triple::aarch64 && !target.isOSWindows() ? CRecordAbi::AAPCS64
+                          : target.isWasm()                                                     ? CRecordAbi::WebAssembly
+                                                                                                : CRecordAbi::None;
 
         return info;
     }

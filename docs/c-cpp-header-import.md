@@ -40,6 +40,17 @@ exception. These cost time in real ports because nothing reports them:
   table in section 2).
 - **A nullable `Ref<T>` field is declared `Ref<T> | null`.** Under strict null checks, `null`
   can't be assigned to a plain `Ref<T>`.
+- **A record (a tuple) passed to or returned from a C function by value travels as the target's C
+  ABI passes it** (GitHub #1190), as clang compiles `typedef struct { float x, y, z; } vec3;`:
+  on SysV x86-64 in general purpose and SSE registers (`<2 x float>`, `double`) for up to 16
+  bytes, else on the stack and through a hidden result pointer; on MSVC x64 as an integer of 1,
+  2, 4 or 8 bytes, else by a pointer to a copy and through a hidden result pointer; on AArch64
+  a record of up to four floats or doubles in floating-point registers, another of up to 16
+  bytes in one or two 64-bit registers, else by a pointer; on WebAssembly a one-field record as
+  its field, else by a pointer to a copy. This holds for a function declared at the top level
+  with `declare function` and called by name. Its fields can be integers, pointers, `f32` and
+  `f64`. On any other target (32-bit x86, 32-bit ARM), and for a call through the function's
+  value, it is a compile error rather than a wrong call.
 
 So "integration with C libraries" reduces to one missing piece: **automatically
 generating the `.d.ts` (or in-memory) declarations from headers** — a bindings

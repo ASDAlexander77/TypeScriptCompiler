@@ -85,6 +85,7 @@ C writes into the elements themselves: after the call, `out_[i]` and `values[i]`
   @varargs declare function printf(_Format: string | null): s32;
   ```
 
+- **A struct passed or returned by value** is its tuple, `vec3 scale(vec3 v, float by)` is `declare function scale(v: vec3, by: f32): vec3;`, and tslang passes it as the target's C ABI does ([c-cpp-header-import.md](c-cpp-header-import.md)), on x86-64, AArch64 (not Windows') and WebAssembly. A union, a struct with a destructor or a copy constructor, one that isn't a tuple, and any struct on another target are skipped.
 - **`static` and `static inline` functions are skipped**: there is no symbol to link against.
 - **Function-like macros and macros that are not literals are skipped.**
 

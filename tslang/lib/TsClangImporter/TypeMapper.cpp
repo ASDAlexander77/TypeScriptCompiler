@@ -396,7 +396,92 @@ TsType TypeMapper::mapRecordParameter(clang::QualType type)
     return map(type, Use::Field);
 }
 
+// The targets whose C ABI tslang passes records by value with, and returns them with
+// (TargetInfo::cRecordAbi): x86-64 (MSVC's and SysV), AArch64 but Windows', WebAssembly
+static bool hasCRecordAbi(const clang::ASTContext &context)
+{
+    const auto &triple = context.getTargetInfo().getTriple();
+    return triple.getArch() == llvm::Triple::x86_64 || (triple.getArch() == llvm::Triple::aarch64 && !triple.isOSWindows()) ||
+           triple.isWasm();
+}
+
+TsType TypeMapper::mapCRecord(clang::QualType type)
+{
+    auto *record = type.getCanonicalType()->getAsRecordDecl();
+    if (record->isUnion())
+    {
+        return TsType::skip("union passed by value");
+    }
+
+    if (!record->getDefinition() && sema)
+    {
+        sema->isCompleteType(clang::SourceLocation(), type.getCanonicalType());
+    }
+
+    auto *definition = record->getDefinition();
+    if (!definition)
+    {
+        return TsType::skip("incomplete struct passed by value");
+    }
+
+    auto *cxxDefinition = llvm::dyn_cast<clang::CXXRecordDecl>(definition);
+    if (!definition->canPassInRegisters() || (cxxDefinition && !cxxDefinition->isTriviallyCopyable()))
+    {
+        return TsType::skip("struct with a destructor or a copy constructor passed by value");
+    }
+
+    if (!hasCRecordAbi(context))
+    {
+        return TsType::skip("struct passed by value: not done for this target's C ABI");
+    }
+
+    // its fields laid out as a tuple's: the struct's own type is that tuple
+    bool nonTrivial = false;
+    auto tuple = recordTuple(type, nonTrivial);
+    if (tuple.skipped())
+    {
+        llvm::StringRef reason = tuple.skipReason;
+        reason.consume_front("record returned by value: ");
+        return TsType::skip("struct passed by value: " + reason.str());
+    }
+
+    return map(type, Use::Field);
+}
+
 TsType TypeMapper::mapRecordResult(clang::QualType type, bool &nonTrivial)
+{
+    auto tuple = recordTuple(type, nonTrivial);
+    if (tuple.skipped())
+    {
+        return tuple;
+    }
+
+    // MSVC returns any record through a hidden pointer, and so does the Itanium ABI one it can't
+    // pass in registers or of more than 16 bytes (@cppnontrivial, the pointer before `this`); a
+    // trivial one of up to 16 bytes comes back in registers, which tslang reads back as the
+    // record for integers and pointers, on x86-64 and AArch64 - not floating-point fields (SSE
+    // registers, an HFA's)
+    if (!context.getTargetInfo().getCXXABI().isMicrosoft() && !nonTrivial)
+    {
+        if (!hasCppRecordAbi(context))
+        {
+            return TsType::skip("record returned by value: not done for this target's C++ ABI");
+        }
+
+        if (context.getTypeSize(type) > 128)
+        {
+            nonTrivial = true;
+        }
+        else if (hasFloatingPoint(context, type))
+        {
+            return TsType::skip("trivial record with floating-point fields returned in registers");
+        }
+    }
+
+    return tuple;
+}
+
+TsType TypeMapper::recordTuple(clang::QualType type, bool &nonTrivial)
 {
     auto *record = type.getCanonicalType()->getAsRecordDecl();
     if (!record->getDefinition() && sema)
@@ -488,28 +573,6 @@ TsType TypeMapper::mapRecordResult(clang::QualType type, bool &nonTrivial)
     if (names.empty() || llvm::alignTo(offset, maxAlign) != static_cast<uint64_t>(context.toBits(layout.getSize())))
     {
         return TsType::skip("record returned by value: empty, packed or over-aligned");
-    }
-
-    // MSVC returns any record through a hidden pointer, and so does the Itanium ABI one it can't
-    // pass in registers or of more than 16 bytes (@cppnontrivial, the pointer before `this`); a
-    // trivial one of up to 16 bytes comes back in registers, which tslang reads back as the
-    // record for integers and pointers, on x86-64 and AArch64 - not floating-point fields (SSE
-    // registers, an HFA's)
-    if (!context.getTargetInfo().getCXXABI().isMicrosoft() && !nonTrivial)
-    {
-        if (!hasCppRecordAbi(context))
-        {
-            return TsType::skip("record returned by value: not done for this target's C++ ABI");
-        }
-
-        if (context.getTypeSize(type) > 128)
-        {
-            nonTrivial = true;
-        }
-        else if (hasFloatingPoint(context, type))
-        {
-            return TsType::skip("trivial record with floating-point fields returned in registers");
-        }
     }
 
     return TsType::tuple(std::move(names), std::move(types));

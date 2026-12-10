@@ -6458,6 +6458,60 @@ if (CMAKE_SIZEOF_VOID_P EQUAL 8 AND (MSVC OR (NOT WIN32 AND CMAKE_SYSTEM_PROCESS
     endforeach()
 endif()
 
+# Declared C functions taking and returning records by value (crecord/record_host.c, built by the
+# host's C compiler, so the records travel as its C ABI passes them; GitHub #1190), under every model
+if (CMAKE_SIZEOF_VOID_P EQUAL 8 AND (MSVC OR (NOT WIN32 AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64|aarch64|arm64)$")))
+    add_library(tslang_crecord_host SHARED crecord/record_host.c)
+    foreach(crecord_mm none rc own)
+        add_test(NAME test-jit-crecord-by-value-${crecord_mm}
+                 COMMAND $<TARGET_FILE:tslang> --emit=jit --no-default-lib -mm=${crecord_mm}
+                         --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                         --shared-libs=$<TARGET_FILE:tslang_crecord_host>
+                         "${PROJECT_SOURCE_DIR}/test/tester/crecord/record_by_value.ts")
+        set_tests_properties(test-jit-crecord-by-value-${crecord_mm}
+                             PROPERTIES PASS_REGULAR_EXPRESSION "done\\."
+                                        FAIL_REGULAR_EXPRESSION "FAIL|error:|Stack dump|Segmentation|Assertion failed")
+    endforeach()
+endif()
+
+# The same functions declared for each target whatever the host, as clang declares them: SysV
+# x86-64 eightbytes in SSE and general purpose registers, the stack when they don't all remain;
+# MSVC x64 integers of 8 bytes, else pointers to copies and a hidden result pointer; AAPCS64
+# floating-point records in their registers; WebAssembly pointers to copies
+set(crecord_triples x86_64-unknown-linux-gnu x86_64-pc-windows-msvc aarch64-unknown-linux-gnu wasm32-unknown-emscripten)
+set(crecord_expected_x86_64-unknown-linux-gnu
+    "declare \\{ <2 x float>, float \\} @rec_vec3\\(float, float, float\\).*declare i64 @rec_ivec2\\(i32, i32\\).*declare void @rec_float5\\(ptr sret\\(\\{ float, float, float, float, float \\}\\) align 4, float\\).*declare float @rec_vec3_weigh\\(<2 x float>, float\\).*declare double @rec_after_doubles\\(double, double, double, double, double, double, double, ptr byval\\(\\{ double, double \\}\\) align 8, double\\)")
+set(crecord_expected_x86_64-pc-windows-msvc
+    "declare i64 @rec_vec2\\(float, float\\).*declare void @rec_vec3\\(ptr sret\\(\\{ float, float, float \\}\\) align 4, float, float, float\\).*declare float @rec_vec2_weigh\\(i64\\).*declare float @rec_vec3_weigh\\(ptr\\)")
+set(crecord_expected_aarch64-unknown-linux-gnu
+    "declare \\{ float, float, float \\} @rec_vec3\\(float, float, float\\).*declare \\[2 x i64\\] @rec_int3\\(i32\\).*declare float @rec_vec3_weigh\\(\\[3 x float\\] alignstack\\(8\\)\\).*declare float @rec_float5_weigh\\(ptr\\)")
+set(crecord_expected_wasm32-unknown-emscripten
+    "declare void @rec_vec3\\(ptr sret\\(\\{ float, float, float \\}\\) align 4, float, float, float\\).*declare float @rec_float1\\(float\\).*declare float @rec_vec3_weigh\\(ptr byval\\(\\{ float, float, float \\}\\) align 4\\)")
+foreach(crecord_triple ${crecord_triples})
+    add_test(NAME test-compile-crecord-${crecord_triple}
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib -mm=none -mtriple=${crecord_triple}
+                     "${PROJECT_SOURCE_DIR}/test/tester/crecord/record_by_value.ts" -o -)
+    set_tests_properties(test-compile-crecord-${crecord_triple}
+                         PROPERTIES PASS_REGULAR_EXPRESSION "${crecord_expected_${crecord_triple}}"
+                                    FAIL_REGULAR_EXPRESSION "error:|Stack dump|Assertion failed")
+endforeach()
+# a call through the value of such a function would pass its records as tslang does: an error
+add_test(NAME test-compile-crecord-function-value
+         COMMAND $<TARGET_FILE:tslang> --emit=obj --no-default-lib -mm=none -mtriple=x86_64-unknown-linux-gnu
+                 "${PROJECT_SOURCE_DIR}/test/tester/crecord/record_function_value.ts"
+                 -o "${CMAKE_CURRENT_BINARY_DIR}/crecord-function-value.obj")
+set_tests_properties(test-compile-crecord-function-value
+                     PROPERTIES PASS_REGULAR_EXPRESSION "error: a C function taking or returning a record by value can only be called, not used as a value: 'rec_vec3'"
+                                FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed")
+# a target whose C ABI for records isn't done (32-bit x86): an error, not a wrong call
+add_test(NAME test-compile-crecord-unsupported-target
+         COMMAND $<TARGET_FILE:tslang> --emit=obj --no-default-lib -mm=none -mtriple=i686-pc-linux-gnu
+                 "${PROJECT_SOURCE_DIR}/test/tester/crecord/record_unsupported_target.ts"
+                 -o "${CMAKE_CURRENT_BINARY_DIR}/crecord-unsupported-target.obj")
+set_tests_properties(test-compile-crecord-unsupported-target
+                     PROPERTIES PASS_REGULAR_EXPRESSION "error: a record passed by value to or returned from a C function isn't supported on this target yet"
+                                FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed")
+
 # @virtual slots, numbered for each target whatever the host (the slots MSVC and clang give
 # abi_host.cpp's VirtualDerived): k(int) is grouped before k() under MSVC, last under the Itanium ABI
 add_test(NAME test-compile-cppvtable-virtual-slots-msvc

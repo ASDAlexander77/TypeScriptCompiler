@@ -97,6 +97,18 @@ class TypeMapper
     // targets other than MSVC x64 and the Itanium ABI on x86-64 and AArch64.
     TsType mapRecordParameter(clang::QualType type);
 
+    // A record a C function (a free function) takes or returns by value: the record's own type, a
+    // tuple, which tslang passes as the target's C ABI does (LowerToLLVM's CFunctionAbi). Skipped
+    // for a union, one C++ can't pass in registers, one whose layout isn't a tuple's, and on targets
+    // other than x86-64, AArch64 (not Windows') and WebAssembly.
+    TsType mapCRecord(clang::QualType type);
+
+  private:
+    // A record's fields, laid out as a tuple's (mapRecordResult, mapCRecord)
+    TsType recordTuple(clang::QualType type, bool &nonTrivial);
+
+  public:
+
     // clang's semantic analysis, to complete a class template specialization only ever named as a
     // result (`RefCountPtr<IBuffer> createBuffer(...)` doesn't instantiate it)
     void setSema(clang::Sema *value)
