@@ -400,6 +400,7 @@ namespace own_inference
         dryRunDiagnostics.clear();
         dryRunCapture.clear();
         countedErrors.clear();
+        unheldErrors.clear();
         letsUsedAfterCalls.clear();
         lentResultsCounted.clear();
         deferredReleases.clear();
@@ -582,6 +583,23 @@ namespace own_inference
         // program were built, counting)
         if (uncountedErrors > 0 || (failureSignalled && countedErrors.empty()))
         {
+            functionFails = true;
+            PassWrapper::signalPassFailure();
+            return;
+        }
+
+        // (a lent result the trial could not hold: holdRefusedBorrows)
+        if (!unheldErrors.empty())
+        {
+            for (auto &error : unheldErrors)
+            {
+                auto diag = mlir::emitError(error.loc) << error.message;
+                for (auto &[noteLoc, message] : error.notes)
+                {
+                    diag.attachNote(noteLoc) << message;
+                }
+            }
+
             functionFails = true;
             PassWrapper::signalPassFailure();
             return;
@@ -1924,6 +1942,38 @@ namespace own_inference
         op->setAttr(attrName, mlir::UnitAttr::get(&getContext()));
     }
 
+    llvm::SmallVector<mlir::Operation *> OwnershipInferencePass::otherKeepersOf(mlir::Operation *call, mlir::Value value)
+    {
+        // (an invoke too: the callee takes the count on entry, and its own cleanup gives it back if it throws)
+        llvm::SmallVector<mlir::Operation *> keepers;
+        getFunction()->walk([&](mlir::Operation *op) {
+            if (op == call || !isCall(op))
+            {
+                return;
+            }
+
+            auto args = callArgs(op);
+            size_t given = 0;
+            for (auto index : ownedParams(op))
+            {
+                given += static_cast<size_t>(index) < args.size() && args[index] == value ? 1 : 0;
+            }
+
+            size_t retained = 0;
+            for (auto *prev = op->getPrevNode(); prev && mlir::isa<mlir_ts::RetainOp>(prev); prev = prev->getPrevNode())
+            {
+                retained += prev->getOperand(0) == value ? 1 : 0;
+            }
+
+            for (auto i = retained; i < given; ++i)
+            {
+                keepers.push_back(op);
+            }
+        });
+
+        return keepers;
+    }
+
     void OwnershipInferencePass::makeStringCopies(const llvm::SetVector<mlir::Operation *> &erased)
     {
         llvm::SmallVector<mlir::Operation *> retains;
@@ -1946,9 +1996,16 @@ namespace own_inference
             copyForRetain(retain);
         }
 
+        // (the calls already given a count of the value: otherKeepersOf, or listed twice)
+        llvm::DenseSet<std::pair<mlir::Operation *, mlir::Value>> countedCopies;
         for (auto [read, call] : callCopies)
         {
             auto value = read->getResult(0);
+            if (countedCopies.contains({call, value}))
+            {
+                continue;
+            }
+
             // a counted read is given a count of its own, as a handle is (--own-fallback=count), through
             // the view the call is given too; any other read that cannot be copied stays the dry run's
             // error
@@ -2042,11 +2099,27 @@ namespace own_inference
             // the same
             if (isHandle(value) || counted)
             {
+                // (once: the same read and call may be listed twice, found through the call and the read - a second
+                // count leaked the object, `const n = g(k.n); f(n)` of an `f` that keeps it)
+                countedCopies.insert({call, value});
                 markLent(builder.create<mlir_ts::RetainOp>(call->getLoc(), value));
                 if (!kept)
                 {
                     setInsertionPointAfterOp(builder, call);
                     builder.create<mlir_ts::ReleaseOp>(call->getLoc(), value);
+                }
+                else if (counted)
+                {
+                    // ...and so does each other call that keeps it. The read is found kept by one call only, and
+                    // counted, nothing checks it after: a `finally` is built twice, for the normal way out and the
+                    // unwinding one, and the callee of the other copy released a count it was never given (mm_fuzz
+                    // --classes --own-fallback 760261); one in a `try` inside it is an invoke, which is never the one found
+                    for (auto *copy : otherKeepersOf(call, value))
+                    {
+                        countedCopies.insert({copy, value});
+                        mlir::OpBuilder copyBuilder(copy);
+                        markLent(copyBuilder.create<mlir_ts::RetainOp>(copy->getLoc(), value));
+                    }
                 }
 
                 continue;
@@ -2781,6 +2854,57 @@ namespace own_inference
         return false;
     }
 
+    bool OwnershipInferencePass::mayFreeLentAfter(mlir::Operation *call, mlir::Value lender)
+    {
+        // the objects the lender was read through: a local this function made, or anything else (a parameter, `this`, a
+        // global), which any call that drops may reach
+        // (a read of a field or an element: chainOf walks places only - a local's or a global's read is taken as freed)
+        auto *read = lender.getDefiningOp();
+        if (!read || !mlir::isa<mlir_ts::LoadOp>(read) || placeReadOf(lender) != read)
+        {
+            return true;
+        }
+
+        auto chain = chainOf(read);
+        llvm::SmallPtrSet<mlir::Value, 4> roots;
+        auto localOnly = !chain.anyPlace && !chain.roots.empty();
+        for (auto [root, kind] : chain.roots)
+        {
+            roots.insert(root);
+            localOnly = localOnly && kind != Chain::NotOwned;
+        }
+
+        auto reaches = [&](mlir::Value value) {
+            return roots.contains(rootOf(value)) || roots.contains(rootOf(lentRootOf(value)));
+        };
+
+        auto frees = false;
+        getFunction()->walk([&](mlir::Operation *op) {
+            if (frees || op == call || !reachableAfter(call, op, llvm::ArrayRef<mlir::Operation *>()))
+            {
+                return;
+            }
+
+            // a call that may drop something it reaches: what it is given, or anything when the lender's object is
+            // not this function's own
+            if (isCall(op) && !op->hasAttr(OWN_NO_DROPS_ATTR_NAME))
+            {
+                frees = !localOnly || llvm::any_of(callArgs(op), reaches);
+                return;
+            }
+
+            // ...and an overwrite of a field or an element under those objects
+            if (auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(op))
+            {
+                auto *place = storeOp.getReference().getDefiningOp();
+                frees = mlir::isa_and_nonnull<mlir_ts::PropertyRefOp, mlir_ts::ElementRefOp>(place) &&
+                        reaches(place->getOperand(0));
+            }
+        });
+
+        return frees;
+    }
+
     void OwnershipInferencePass::holdRefusedBorrows(const llvm::SetVector<mlir::Operation *> &erased)
     {
         // rc's store of a value into a place whose release of the old value the trial erased for another value
@@ -2881,7 +3005,19 @@ namespace own_inference
 
             auto borrowed = (mlir::isa<mlir_ts::LoadOp>(def) && placeReadOf(unit) == def) ||
                             (isCall(def) && !mlir::isa<mlir_ts::InvokeOp>(def) && borrowingCall(unit) == def);
-            if (borrowed && hold(def, /*warn=*/false))
+            auto heldHere = borrowed && hold(def, /*warn=*/false);
+            // A call's result lent from a counted value that cannot be held (a function with a `try`, where nothing gives the
+            // hidden local back on an unwind leg yet, or a `let` in a loop that carries it into the next round) is what
+            // the real run takes as counted with its lender and leaves unchecked, so its error would go unsaid and the
+            // borrow dangle (`n = g(k.n); k.self().swapIn(); ... finally { f(n) }`, mm_fuzz --classes --own-fallback
+            // 760261). Its error stays.
+            if (borrowed && !heldHere && isCall(def) && countedValues.contains(countedUnitOf(lentRootOf(unit))) &&
+                mayFreeLentAfter(def, lentRootOf(unit)))
+            {
+                unheldErrors.push_back(recorded);
+            }
+
+            if (heldHere)
             {
                 countedOrder.push_back(unit);
                 dryRunDiagnostics.try_emplace(unit, recorded);

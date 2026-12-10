@@ -2190,7 +2190,21 @@ namespace own_inference
                     auto root = rootOf(value);
                     captured = ownerName(root);
                     Chain chain;
-                    if (holdsNoBlock(value) || placeReadOf(root) || borrowedParam(root) >= 0 ||
+                    // a parameter the function owns (kept: given to a call or a place that keeps it) is its slot's, as
+                    // an owning local's: the move ends it, and the closure must not run after (`const f = () =>
+                    // p.x; g(p); f()` of a `g` that keeps `p` read the node `g` freed, mm_fuzz --classes 775138)
+                    auto rootLoad = root.getDefiningOp<mlir_ts::LoadOp>();
+                    auto readsSlotItself = rootLoad && rootLoad.getReference().getDefiningOp<mlir_ts::VariableOp>();
+                    auto paramIndex = mlir::isa<mlir::BlockArgument>(root) || readsSlotItself ? borrowedParam(root) : -1;
+                    auto paramSlot = paramIndex >= 0 && llvm::is_contained(ownedParams(getFunction()), paramIndex)
+                                         ? parameterSlot(paramIndex)
+                                         : mlir_ts::VariableOp();
+                    if (paramSlot)
+                    {
+                        chain.roots.push_back({paramSlot.getResult(), Chain::Slot});
+                        captured = varName(paramSlot);
+                    }
+                    else if (holdsNoBlock(value) || placeReadOf(root) || borrowedParam(root) >= 0 ||
                         (isHandle(root) && !fill.second->hasAttr(OWN_CAPTURE_BORROW_ATTR_NAME)))
                     {
                         // nothing to own, a read the read's check bounds, a parameter, or a handle,
@@ -2214,17 +2228,45 @@ namespace own_inference
                     ends = rootEnds(chain);
                 }
 
+                // --own-fallback=count: the value read for the box is held with a count of its own until it is read again
+                // or the function returns (holdReadUntilExit), so what the closure borrows outlives the release; where
+                // it cannot be held (a function with a `try`, a value a loop carries on), the error
+                // stays (USER RULING 2026-12-09: what own refuses, the flag leaves to counting)
+                auto held = false;
                 for (auto *end : ends)
                 {
-                    if (captureRetains.contains(end) || captureStores.count(end))
+                    if (held || captureRetains.contains(end) || captureStores.count(end))
                     {
                         continue; // a box's own copy, this one's or another borrowing closure's
                     }
 
                     for (auto *use : closure->uses)
                     {
-                        if (ok && reachableAfter(end, use, boundOp))
+                        if (ok && !held && reachableAfter(end, use, boundOp))
                         {
+                            auto *read = mlir::isa<mlir_ts::RefType>(value.getType()) ? nullptr : value.getDefiningOp();
+                            if (countsFallback && !dryRun && read &&
+                                holdReadUntilExit(read, /*warn=*/true))
+                            {
+                                // (rc's retain of a slot's read for the box's copy, which a counted value keeps, has no
+                                // release under own, whose box only borrows: the hidden local's count is the one that holds
+                                // it. A fresh value's is its move into the box, and stays)
+                                auto unit = countedUnitOf(value);
+                                llvm::erase_if(closure->retains, [&](mlir::Operation *retain) {
+                                    if (!mlir::isa<mlir_ts::LoadOp>(read) || countedUnitOfOp(retain) != unit)
+                                    {
+                                        return false;
+                                    }
+
+                                    captureRetains.erase(retain);
+                                    toErase.remove(retain);
+                                    retain->erase();
+                                    return true;
+                                });
+                                held = true;
+                                continue;
+                            }
+
                             reportClosureOutlives(use, end, name, captured);
                             ok = false;
                         }

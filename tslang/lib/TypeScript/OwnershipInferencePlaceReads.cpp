@@ -731,6 +731,38 @@ namespace own_inference
                 else if (slotValue)
                 {
                     chain.roots.push_back({slotValue, Chain::Slot});
+
+                    // ...and an owning one given a global's value as well (`let k = new K(); k = G`; a parameter's or a
+                    // field's is refused at the store), or a value --own-fallback=count counts (`k = k7` of a `k7` moved
+                    // in a loop): what is read through it may be that value's too, which a call that reaches the global
+                    // or is given the value frees. Taken for the `let`'s own alone, `const n = k.arr[0]; G.swapIn();
+                    // n.x` read a freed element (mm_fuzz --classes 760009)
+                    if (auto owningLet = slotValue.getDefiningOp<mlir_ts::VariableOp>())
+                    {
+                        auto addSharedValue = [&](mlir::Value given) {
+                            auto givenRoot = given ? rootOf(given) : mlir::Value();
+                            if (!givenRoot)
+                            {
+                                return;
+                            }
+
+                            auto givenLoad = givenRoot.getDefiningOp<mlir_ts::LoadOp>();
+                            if ((givenLoad && givenLoad.getReference().getDefiningOp<mlir_ts::AddressOfOp>()) ||
+                                countedValues.contains(countedUnitOf(givenRoot)))
+                            {
+                                bases.push_back(givenRoot);
+                            }
+                        };
+
+                        addSharedValue(owningLet.getInitializer());
+                        for (auto *user : slotValue.getUsers())
+                        {
+                            if (isAssignmentOf(user, owningLet))
+                            {
+                                addSharedValue(mlir::cast<mlir_ts::StoreOp>(user).getValue());
+                            }
+                        }
+                    }
                 }
                 else
                 {

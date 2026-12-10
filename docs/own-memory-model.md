@@ -99,7 +99,9 @@ of where it is unlinked. A cut on every turn of a loop is still an error.
 A local that borrows out of a container and is still used after a call that may free what it borrows
 takes a reference of its own instead of being an error. The same holds when this function frees it
 itself (`items.pop()`, `items[0] = other` before the use), and for a local assigned again: it is
-counted together with every value it is given. A string or an `any` is copied into it.
+counted together with every value it is given. A local that owns what it was made with and is then
+given a global's value (`let k = new K(); k = G; const n = k.arr[0]; G.swapIn(); print(n.x)`) reads the
+global's objects too, as `let k = G` does: `n` is counted across the call. A string or an `any` is copied into it.
 Anything else, a closure included, gets one extra owner, counted the way
 [`--own-fallback=count`](#counted-fallback---own-fallbackcount) counts. The local gives that
 reference back after its last use on each path: before an early `return` or a `throw`, on a
@@ -546,8 +548,12 @@ refusal is covered yet; the list below says which still are errors.
 
 - A borrow used after its owner let go in a function with a `try`, of a string or an `any` that
   cannot be copied there, or where the report is about the owner and not the borrow (a borrowing
-  object or record whose source changes, a value moved while it is borrowed).
-- A closure that escapes and whose captured variable is still used.
+  object or record whose source changes, a value moved while it is borrowed). That includes a call's
+  result that hands back a borrow (`const n = g(k.n)`), freed before it is used, in a function with a
+  `try` or held by a `let` that a loop carries into its next round.
+- A closure that escapes and whose captured variable is still used. A closure that does not escape and runs after
+  what it captures is released (`const f = () => p.x; keep(p); f()`) is counted: the captured value
+  is held until the function returns, except in a function with a `try`.
 - A local given a literal and then a second owner.
 - An object that may have a field held through a type descriptor: a tagged union (`Node | string`)
   or a closure. Such a field cannot be given a second owner under own.
