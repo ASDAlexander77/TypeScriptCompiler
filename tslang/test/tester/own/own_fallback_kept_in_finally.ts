@@ -14,7 +14,7 @@ function f(p: IX, kept: N): number { kept = mk(5); return p.v.x; }
 function g(k: K, p: N): N { return p; }
 
 function main() {
-    let s = 0;
+    let s: number = 0;
     const k9 = new K();
     const k10 = new K();
     const n: N = g(k10, k9.n);

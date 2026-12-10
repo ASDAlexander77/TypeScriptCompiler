@@ -15,7 +15,7 @@ class K {
 }
 
 function main() {
-    let s = 0;
+    let s: number = 0;
     const k7 = new K();
     for (let i = 0; i < 3; i++) {
         let k: K = new K();

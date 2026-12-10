@@ -17,7 +17,7 @@ const G = new K();
 let g: K = new K();
 
 function main() {
-    let s = 0;
+    let s: number = 0;
     for (let i = 0; i < 3; i++) {
         let k: K = new K();
         k = G;

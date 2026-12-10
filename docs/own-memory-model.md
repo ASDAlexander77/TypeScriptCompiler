@@ -548,7 +548,9 @@ refusal is covered yet; the list below says which still are errors.
 
 - A borrow used after its owner let go in a function with a `try`, of a string or an `any` that
   cannot be copied there, or where the report is about the owner and not the borrow (a borrowing
-  object or record whose source changes, a value moved while it is borrowed).
+  object or record whose source changes, a value moved while it is borrowed). That includes a call's
+  result that hands back a borrow (`const n = g(k.n)`), freed before it is used, in a function with a
+  `try` or held by a `let` that a loop carries into its next round.
 - A closure that escapes and whose captured variable is still used.
 - A local given a literal and then a second owner.
 - An object that may have a field held through a type descriptor: a tagged union (`Node | string`)

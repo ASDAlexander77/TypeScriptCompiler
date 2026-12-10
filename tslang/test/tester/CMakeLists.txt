@@ -7609,6 +7609,19 @@ if(WIN32)
     endforeach()
 endif()
 
+# -mm=own --own-fallback=count: a borrow lent by a call from a counted value, freed before it is used, that the fallback
+# cannot hold (a function with a `try`: nothing gives the hidden local back on an unwind leg yet) stays an error with
+# the flag. It was built with no count and read freed memory (mm_fuzz --classes --own-fallback 760261).
+if(WIN32)
+    add_test(NAME test-own-fallback-err-own_err_lent_result_freed_in_try
+             COMMAND $<TARGET_FILE:tslang> --emit=obj --no-default-lib -mm=own --own-fallback=count
+                     "${PROJECT_SOURCE_DIR}/test/tester/own/own_err_lent_result_freed_in_try.ts"
+                     -o "${CMAKE_CURRENT_BINARY_DIR}/own-fallback-err-own_err_lent_result_freed_in_try.obj")
+    set_tests_properties(test-own-fallback-err-own_err_lent_result_freed_in_try PROPERTIES
+                         PASS_REGULAR_EXPRESSION ":28:18: error: 'n' borrows the result of 'g' and cannot be stored"
+                         FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed")
+endif()
+
 # -mm=own --own-fallback=count: a value that reads a variable of its generator and leaves the generator is an error
 # without the fallback (own_err_generator_closure_*, above) and left to rc with it, with a warning (USER RULING
 # 2026-12-09: what own refuses, the fallback leaves to rc, in every case). These use the value while the generator lives.
@@ -8457,6 +8470,7 @@ set(own_error_cases
     "own_err_generator_closure_global|:9:12: error: a value that reads a variable of the generator it was made in cannot leave the generator"
     "own_err_generator_closure_kept|:11:12: error: a value that reads a variable of the generator it was made in cannot leave the generator"
     "own_err_generator_closure_later_turn|:9:12: error: a value that reads a variable of the generator it was made in cannot leave the generator"
+    "own_err_lent_result_freed_in_try|:28:18: error: a value that borrows 'k9.n' cannot be stored, returned or captured"
     "own_err_kept_object_cycle_let|:11:5: error: ownership cycle: 'bb' is moved into 'b.list', inside an object it already owns"
     "own_err_self_cycle|:9:5: error: ownership cycle: 'a' is moved into 'a.self', a place in itself"
     "own_err_ring_cycle|:14:5: error: ownership cycle: 'b' is moved into 'a.inner', inside an object it already owns"

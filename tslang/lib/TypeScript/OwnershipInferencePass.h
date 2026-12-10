@@ -259,6 +259,8 @@ class OwnershipInferencePass
     llvm::SmallVector<std::pair<mlir::Value, RecordedDiagnostic>> dryRunCapture;
     // the errors the real run raised about a counted value: notes of its warning, not errors, in order
     llvm::SmallVector<std::pair<mlir::Value, RecordedDiagnostic>> countedErrors;
+    // the errors of lent call results holdRefusedBorrows could not hold: they stay errors
+    llvm::SmallVector<RecordedDiagnostic> unheldErrors;
 
     // The value the check running now is about (SubjectScope), given to the report a `reporting()`
     // arms: an error is linked to a value only so, never by where it is. A report outside a check
@@ -341,6 +343,9 @@ class OwnershipInferencePass
     // rc's own count, which stays (countedValues). True when held; a string, an `any`, a function with a `try` are not.
     bool holdReadUntilExit(mlir::Operation *read, bool warn = true);
     void holdRefusedBorrows(const llvm::SetVector<mlir::Operation *> &erased);
+    // May something after `call` - a call that drops, given the objects `lender` was read through (any such call,
+    // when those are not this function's own), or an overwrite under them - free what `lender` reads?
+    bool mayFreeLentAfter(mlir::Operation *call, mlir::Value lender);
     // A call's result arrives, in rc's IR, owning the count rc's callee took for the return: rc gives it back
     // where the statement ends, or where the `let` declared from it does. Own's callee lends the result and takes
     // none. Where the result is a counted value's (its rc ops stay, lentRootOf) and one of those releases stays,
