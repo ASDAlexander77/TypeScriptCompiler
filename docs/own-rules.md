@@ -18,6 +18,7 @@ the two disagree, the compiler is right and this page is wrong.
 - [The three base rules](#the-three-base-rules)
 - [What ends a borrow](#what-ends-a-borrow)
 - [The decision order](#the-decision-order)
+- [The boundary of decision 5](#the-boundary-of-decision-5)
 - [Conditions that switch a rule off](#conditions-that-switch-a-rule-off)
 - [Facts about functions](#facts-about-functions)
 - [What runs at run time](#what-runs-at-run-time)
@@ -115,6 +116,32 @@ before any function is analysed (`OwnershipSignaturePass`).
 Three more mechanisms are chosen by the program, not by the compiler: `Shared<T>` (a counted handle),
 `WeakRef<T>` and `@weak` (a reference that owns nothing and is checked when read).
 
+## The boundary of decision 5
+
+Decision 5 is made only where the first analysis refused the function. It counts a borrow in
+these cases, read from the repairs that make it (`countLetsUsedAfterCalls`, `markMergeShares`,
+`countUninitializedLets`, and the overwrite count of `overwriteCounts`):
+
+- **Used after an event that may end it.** A local (or a `const` the compiler folded into its
+  read) given a read of a place - a field, an element, a global, a call's lent result - and used
+  after a call that may free what it reads, after this function frees it itself (`pop`, an
+  element or field written), or after the global is given a new value. A string or an `any` is
+  copied instead (decision 4). A local assigned again is counted with every value it is given.
+- **Used after this function overwrites its field once.** The borrow's root field is given a fresh
+  value (`null`, a literal, `new`), the assignment runs at most once (not in a loop), and the
+  function has one exit and no `try`.
+- **Merged with a value that owns.** `c ? e : new B()` of a borrow `e`: the merge takes a share of
+  `e`.
+- **A `let` declared without a value**, given a borrow later.
+
+In every case the count is refused, and the error stays, for a value whose block a count cannot
+carry: a captured variable's cell, a `Shared<T>` handle, a tagged union's payload, a closure, an
+object that may have a field of one of those, and a value made from a literal. These are a list
+of shapes, not one property of the borrow: the property they share is "a local that borrows and
+whose owner may let go before its last use", but which events are seen depends on the analysis
+that reports them (a place read, a global read, a merge). That list is the next thing to simplify
+(open question 1).
+
 ## Conditions that switch a rule off
 
 | Condition | Effect |
@@ -202,9 +229,8 @@ the flag covers is not tabulated here: the fallback plan's first task makes that
 These are places where the compiler's behaviour is not yet a rule someone could predict from this
 page. Each needs either a rule written here or a change in the compiler.
 
-1. Decision 5 has no stated boundary: which borrows are counted silently and which are errors is
-   decided by a list of shapes (`countLetsUsedAfterCalls`, `markMergeShares`,
-   `countUninitializedLets`), not by a property of the borrow.
+1. Decision 5's boundary is a list of shapes ([The boundary of decision 5](#the-boundary-of-decision-5)),
+   not a property of the borrow.
 2. *(Closed 2026-12-10: decision 6 is removed; such a borrow is counted.)*
 3. "Not classified" errors are not part of the model. The corpus has 11 files that stop at one.
 4. The effect of `try` is stated per repair in the code, not as one rule.
