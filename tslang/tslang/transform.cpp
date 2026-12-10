@@ -106,6 +106,7 @@ extern cl::opt<bool> verifyOwnership;
 extern cl::opt<bool> ownSkipInference;
 extern cl::opt<std::string> mainFuncName;
 extern cl::opt<bool> noStackPromotion;
+extern cl::opt<bool> noStringAppendBuilder;
 extern cl::opt<bool> noBorrowFactsExport;
 extern cl::opt<unsigned> stackPromotionMaxObject;
 extern cl::opt<unsigned> stackPromotionMaxFrame;
@@ -206,6 +207,15 @@ int runMLIRPasses(mlir::MLIRContext &context, llvm::SourceMgr &sourceMgr, mlir::
             pm.nest<mlir::typescript::FuncOp>().addPass(mlir::typescript::createOwnershipInferencePass(compileOptions.ownCountsFallback()));
             // an `await`'s continuation and a `for await` body, outlined by the async lowering
             pm.nest<mlir::func::FuncOp>().addPass(mlir::typescript::createOwnershipInferencePass(compileOptions.ownCountsFallback()));
+        }
+
+        // `s += x` on a local string in place (docs/superpowers/specs/2026-12-10-string-append-builder-design.md):
+        // after ownership inference, which settles the Retain/ReleaseSlot around an append, and before stack
+        // promotion, which could put a concatenation on the stack, where it could not grow. Every model.
+        if (!noStringAppendBuilder)
+        {
+            pm.nest<mlir::typescript::FuncOp>().addPass(mlir::typescript::createStringAppendBuilderPass());
+            pm.nest<mlir::func::FuncOp>().addPass(mlir::typescript::createStringAppendBuilderPass());
         }
 
         // What this module promises importers about its parameters, whether or not it promotes

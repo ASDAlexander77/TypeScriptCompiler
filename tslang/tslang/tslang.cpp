@@ -198,6 +198,7 @@ cl::opt<OwnFallback> ownFallbackOpt("own-fallback", cl::desc("-mm=own: where inf
                                     cl::values(clEnumValN(OwnFallback::Error, "error", "report an error (default)")),
                                     cl::values(clEnumValN(OwnFallback::Count, "count", "keep rc's count for that object, with a warning")),
                                     cl::init(OwnFallback::Error), cl::cat(TypeScriptCompilerCategory));
+cl::opt<bool> noStringAppendBuilder("no-string-append-builder", cl::desc("Keep every `s += x` a new string; by default an append to a local string goes in place, into spare room"), cl::cat(TypeScriptCompilerCategory));
 cl::opt<bool> noStackPromotion("no-stack-promotion", cl::desc("Keep every allocation on the heap; by default one that provably never outlives its function goes on the stack"), cl::cat(TypeScriptCompilerCategory));
 cl::opt<unsigned> stackPromotionMaxObject("stack-promotion-max-object", cl::desc("The most bytes one object may take on the stack"), cl::init(256), cl::cat(TypeScriptCompilerCategory));
 cl::opt<unsigned> stackPromotionMaxFrame("stack-promotion-max-frame", cl::desc("The most bytes one function may put on the stack through promotion"), cl::init(4096), cl::cat(TypeScriptCompilerCategory));

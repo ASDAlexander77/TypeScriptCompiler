@@ -113,6 +113,24 @@ its last bits from the program's order, from one CPU to another, and between `--
 executable. Only those sums change: a product summed keeps its order, and nothing else gets
 `--fast-math`'s freedoms (contraction into FMA, reciprocals, approximate math functions).
 
+## Building a string
+
+A string is a NUL-terminated `char*` with no stored length, so `s += x` used to measure `s`, allocate the
+whole result, copy both parts and let the old string go: a string built a piece at a time took time
+quadratic in its length (a million one-character appends: 20 s under `-mm=rc`, 128 s under `-mm=none`).
+Now an append to a local `string` variable goes in place: the compiler keeps the text's length and its
+buffer's size beside the variable, and `s += x`, `s = s + a + b` and `` s = `${s}...` `` copy only the
+new parts, the buffer growing by doubling. The same million appends take under 0.2 s in every model, and
+the default library's JSON test on wasm64 went from 1.3 s to 0.11 s.
+
+What it does not cover: a field (`this.s += x`), a variable a closure captures, a generator's variables
+(they live in its state object), a concatenation where the variable is not first (`s = x + s`), and in an
+async function a variable an `await` reads (`await g(s)`) or `s += await h()` - these copy as before. A value read from the variable and kept (copied to another variable, pushed, passed,
+returned) is never written again: the next append copies into a new buffer, and a buffer with more than
+4096 bytes and more than a quarter of its text's length spare is first shrunk to its text. A read that keeps nothing
+(`s.length`, a comparison, `print`) leaves the buffer the builder's. `--no-string-append-builder` turns it
+off. The design is in [superpowers/specs/2026-12-10-string-append-builder-design.md](superpowers/specs/2026-12-10-string-append-builder-design.md).
+
 ## Compile time
 
 `--mlir-timing` prints where a compilation spent its time when the compiler exits: MLIR

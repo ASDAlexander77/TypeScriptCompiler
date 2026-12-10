@@ -26,6 +26,9 @@ std::unique_ptr<mlir::Pass> createLowerToLLVMPass(CompileOptions&);
 // TODO: should you process, switch satate in createLowerToAffinePass to resolve issue?
 std::unique_ptr<mlir::Pass> createRelocateConstantPass();
 
+// `s += x` on a non-captured local string appends in place (ts.StringAppend; StringAppendBuilderPass.cpp)
+std::unique_ptr<mlir::Pass> createStringAppendBuilderPass();
+
 /// Checks that a slot which takes a reference gives it back on every path out of the function,
 /// unwind paths included. Runs at the affine level, where unwind paths are ordinary CFG edges,
 /// and in every memory model - the ownership ops survive to there regardless of model.

@@ -683,11 +683,23 @@ class Gen:
             kinds.append(("return", 1))
         if self.classes and ctx.vars(lambda v: v.ty == "K"):
             kinds.append(("kcall", 12))
+        if self.extended and ctx.vars(lambda v: v.ty == "S" and v.mutable):
+            kinds.append(("sappend", 14))
+        elif self.extended:
+            kinds.append(("sdecl", 8))
         kind = self.r.choices([k for k, _ in kinds], [w for _, w in kinds])[0]
         acc = ctx.acc
 
         if kind == "kcall":
             return self.kcall(ctx, sp)
+
+        if kind == "sappend":
+            return self.sappend(ctx, sp)
+
+        if kind == "sdecl":
+            e = self.expr(ctx, "S", 0.6, 2) if self.chance(0.5) else '""'
+            v = ctx.declare("S", True)
+            return ["%slet %s: string = %s;" % (sp, v.name, e)]
 
         if kind == "decl":
             types, weights = ["N", "V", "NA", "IX", "IY", "IG", "FN", "SV"], [6, 4, 3, 2, 1, 1, 3, 1]
@@ -810,6 +822,25 @@ class Gen:
             return ["%sif (%s) { return %s; }" % (sp, self.cond(ctx), self.expr(ctx, "N", 0.3))]
 
         raise ValueError(kind)
+
+    # -- appends to a local string (the string append builder: StringAppendBuilderPass), with the value taken,
+    # kept and read between them
+    def sappend(self, ctx, sp):
+        v = self.pick(ctx.vars(lambda v: v.ty == "S" and v.mutable))
+        # parts without a branch: a conditional splits the block, and the builder takes only an append whose read
+        # and `+` share one
+        part = lambda: self.pick([lambda: "\"s\" + %s" % self.num_k(ctx), lambda: "`t${%s}`" % self.num_read(ctx),
+                                  lambda: "ms(%s)" % self.num_k(ctx)])()
+        opts = [lambda: ["%s%s += %s;" % (sp, v.name, part())],
+                lambda: ["%s%s = %s + %s + %s;" % (sp, v.name, v.name, part(), part())],
+                lambda: ["%s%s = `${%s}<${%s}>`;" % (sp, v.name, v.name, self.num_read(ctx))],
+                lambda: ["%s%s += %s.length;" % (sp, ctx.acc, v.name)]]
+        if ctx.vars(lambda a: a.ty == "SA"):
+            opts.append(lambda: ["%s%s.push(%s);" % (sp, self.pick(ctx.vars(lambda a: a.ty == "SA")).name, v.name)])
+        if self.chance(0.3):
+            alias = ctx.declare("S", False)
+            return ["%sconst %s: string = %s;" % (sp, alias.name, v.name), "%s%s += %s;" % (sp, v.name, part())]
+        return self.pick(opts)()
 
     # -- calls of K's methods (--classes)
 
@@ -1772,7 +1803,7 @@ def cmd_run(args, tc, recheck):
         return gc.status == "ok" and gc.run_code == 0 and res["own"].status == "rejected"
 
     def one(seed):
-        text = Gen(seed, avoid=args.avoid, classes=args.classes, deep=args.deep).program()
+        text = Gen(seed, avoid=args.avoid, extended=args.strings, classes=args.classes, deep=args.deep).program()
         if variant(str(seed), text, os.path.join(work_root, str(seed))) and not args.no_repair:
             # own rejected it: delete what own complains about until it accepts, and check that
             work = os.path.join(work_root, "%dr" % seed)
@@ -1898,6 +1929,8 @@ def main():
     sub = ap.add_subparsers(dest="cmd", required=True)
     r = sub.add_parser("run")
     r.add_argument("--count", type=int, default=200)
+    r.add_argument("--strings", action="store_true",
+                   help="the extended programs (strings, string arrays, appends) the leaks command makes")
     r.add_argument("--seed", type=int, default=1)
     r.add_argument("--minimize-per-signature", type=int, default=8,
                    help="minimize at most this many failures with the same model, kind and exit code")
