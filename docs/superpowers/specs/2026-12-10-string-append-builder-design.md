@@ -1,7 +1,7 @@
 # String append builder: `s += x` in place
 
 Date: 2026-12-10. Issue: GitHub ASDAlexander77/TypeScriptCompiler#1144 (the game port) and string-heavy programs
-in general. Status: design, awaiting approval.
+in general. Status: design, approved 2026-12-10.
 
 ## Intent
 
