@@ -22,9 +22,9 @@ brings that runtime - and `-fwasm-exceptions`.
 
 The default library has a build for Emscripten (the default library's `scripts\build_emscripten.bat`
 / `scripts/build_emscripten.sh`). Unlike the `wasm32-unknown-unknown` one, it is the whole library:
-its C++ wrappers (strings, `RegExp` on `std::regex`, dates, `process`) are built with `em++`, and it
-holds a single-thread async runtime. Link the program with it and nothing else, no JavaScript host
-and no C stand-ins:
+its C++ wrappers (strings, `RegExp` on `std::regex`, dates, `process`) are built with `em++ -pthread`,
+and it holds an async runtime whose tasks run on the thread that started them. Link the program with
+it and nothing else, no JavaScript host and no C stand-ins:
 
 ```bat
 tslang --emit=obj --entry-point -mm=none -mtriple=wasm32-pc-emscripten --default-lib-path=<...>\__build -o game.o game.ts
@@ -44,12 +44,42 @@ node tslang\test\wasm\run_wasi.mjs game.wasm
 It imports only `wasi_snapshot_preview1`, so any WASI runtime runs it (node's `wasi` module, wasmtime).
 `node tslang\test\wasm\run_tests.mjs --triple=emscripten` runs the test corpus this way.
 
+### Threads
+
+A program linked with `em++ -pthread` has threads: `Thread.spawn`, `Worker` and `Atomics.wait` run on
+Emscripten's pthreads, each a Web Worker (a `worker_threads` worker under Node) on the program's
+shared memory. tslang's objects for this target always have the `atomics` and `bulk-memory` features
+a shared memory needs, and the default library is built with `-pthread`, so the same objects and
+archive link with or without it.
+
+```bat
+em++ game.o <...>\libTypeScriptDefaultLib.a -pthread -fwasm-exceptions -sPROXY_TO_PTHREAD -sEXIT_RUNTIME=1 -sALLOW_MEMORY_GROWTH -o game.js
+node game.js
+```
+
+- `-sPROXY_TO_PTHREAD` runs `main` on a thread of its own. A browser's main thread cannot block, and
+  Emscripten starts a new thread's worker from it, so a `main` that joins a thread or waits in
+  `Atomics.wait` on the main thread itself never sees the thread start. (Or start the workers ahead of
+  time with `-sPTHREAD_POOL_SIZE=<n>`, at least as many as run at once.)
+- `-sEXIT_RUNTIME=1` ends the program, with `main`'s exit code, when `main` returns.
+- In a browser, a shared memory needs a cross-origin isolated page: serve it with
+  `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp`.
+- `async` stays on its thread: an async function called on a thread runs its tasks on that thread,
+  and an `await` waits for them there.
+
+A program linked without `-pthread`, or by `tslang --emit=exe` (a standalone program has no
+JavaScript to start a worker with), has one thread: `Thread.spawn` and `new Worker` throw there.
+`node tslang\test\wasm\run_tests.mjs --triple=emscripten-pthread` compiles the test corpus to objects,
+links each with `em++ -pthread` (and `-sNODERAWFS=1`: Node's file system) and runs it under Node.
+
 What differs from the native targets:
 
-- **One thread.** `async` and `await` work: an `await` runs the queued tasks until what it waits for
-  is ready. `Thread.spawn` and `Worker` fail at run time (no pthreads).
+- **Threads only with `em++ -pthread`** (see above). `async` and `await` work either way: an `await`
+  runs the queued tasks until what it waits for is ready.
 - **No file system in a standalone program.** Emscripten's standalone C library has stdio only, so
-  `fs` calls fail; under `em++` the program has Emscripten's own file system.
+  `fs` calls fail. Under `em++` the program has Emscripten's file system, but the default library's
+  `fs` and `process` tests do not pass there yet, with or without `-pthread` (`-sNODERAWFS=1`: an
+  exception escapes `fs.ts`; `process.ts` stops on an assertion that `argv` has the program's name).
 - **No network.** `fetch` fails.
 - **An `Error`'s `stack` has no frames.** A wasm program cannot walk its own call stack.
 - **`--no-default-lib` has no async runtime.** It lives in the default library for this target, so

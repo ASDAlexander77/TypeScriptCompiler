@@ -251,12 +251,11 @@ int setupTargetTriple(llvm::Module *llvmModule, std::unique_ptr<llvm::TargetMach
 
         // Threads share the module's memory: a program that starts one is linked with a shared memory
         // (see exe.cpp), which every object in it - the default library's too - must allow, by having
-        // real atomics and passive data segments. Atomics work on an unshared memory as well. Not
-        // Emscripten's: its libraries for a program without threads are built without them.
-        if (!TheTriple.isOSEmscripten())
-        {
-            FeaturesStr += ",+atomics,+bulk-memory";
-        }
+        // real atomics and passive data segments. Atomics work on an unshared memory as well.
+        // Emscripten's too: a program linked with `em++ -pthread` has a shared memory, which wasm-ld
+        // refuses an object without them ("--shared-memory is disallowed"), and one linked without
+        // takes them as well (its default library is built with -pthread, either way).
+        FeaturesStr += ",+atomics,+bulk-memory";
     }
 
     llvm::CodeGenOptLevel OLvl;
