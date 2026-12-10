@@ -93,6 +93,66 @@ static bool appendedParts(mlir::Value value, mlir::Value slot, mlir_ts::LoadOp &
     return true;
 }
 
+// true when no op strictly between `from` and `to` (one block) uses `slot`, nested regions included
+static bool slotUntouchedBetween(mlir::Operation *from, mlir::Operation *to, mlir::Value slot)
+{
+    if (from->getBlock() != to->getBlock() || !from->isBeforeInBlock(to))
+    {
+        return false;
+    }
+
+    for (auto *op = from->getNextNode(); op && op != to; op = op->getNextNode())
+    {
+        auto usesSlot = op->walk([&](mlir::Operation *inner) {
+                              return llvm::is_contained(inner->getOperands(), slot) ? mlir::WalkResult::interrupt()
+                                                                                     : mlir::WalkResult::advance();
+                          }).wasInterrupted();
+        if (usesSlot)
+        {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+// A read of the slot that keeps nothing: its value goes only to a length, a comparison or a print, in its block
+// and before the slot is used again - the buffer it reads is still where it was, and nothing holds it after. It
+// needs no reset.
+static bool isSafeRead(mlir::Operation *use, mlir::Value slot)
+{
+    auto load = mlir::dyn_cast<mlir_ts::LoadOp>(use);
+    if (!load || load.getReference() != slot)
+    {
+        return false;
+    }
+
+    for (auto *user : load.getResult().getUsers())
+    {
+        auto keepsNothing = false;
+        if (mlir::isa<mlir_ts::StringLengthOp, mlir_ts::StringCompareOp>(user))
+        {
+            keepsNothing = true;
+        }
+        else if (auto logical = mlir::dyn_cast<mlir_ts::LogicalBinaryOp>(user))
+        {
+            keepsNothing = mlir::isa<mlir_ts::StringType>(logical.getOperand1().getType()) &&
+                           mlir::isa<mlir_ts::StringType>(logical.getOperand2().getType());
+        }
+        else if (mlir::isa<mlir_ts::PrintOp>(user))
+        {
+            keepsNothing = true;
+        }
+
+        if (!keepsNothing || !slotUntouchedBetween(load, user, slot))
+        {
+            return false;
+        }
+    }
+
+    return true;
+}
+
 static bool matchSite(mlir_ts::StoreOp store, mlir::Value slot, AppendSite &site)
 {
     if (store.getReference() != slot)
@@ -263,7 +323,10 @@ class StringAppendBuilderPass
                 return;
             }
 
-            resetBefore.push_back(user);
+            if (!isSafeRead(user, slot))
+            {
+                resetBefore.push_back(user);
+            }
         }
 
         auto loc = variable.getLoc();

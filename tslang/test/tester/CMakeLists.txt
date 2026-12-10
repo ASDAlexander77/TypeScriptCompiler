@@ -10213,3 +10213,19 @@ add_test(NAME test-compile-string-append-builder-off-ir
 set_tests_properties(test-compile-string-append-builder-off-ir
                      PROPERTIES PASS_REGULAR_EXPRESSION "ts.StringConcat|ts.ArithmeticBinary"
                                 FAIL_REGULAR_EXPRESSION "ts.StringAppend|error:|Stack dump|Assertion failed")
+# a read that keeps nothing (s.length, ==, print) gets no capacity reset: none before a load s.length reads
+foreach(strappend_mm gc rc none own)
+    add_test(NAME test-jit-00string_append_builder_reads-${strappend_mm}
+             COMMAND $<TARGET_FILE:tslang> --emit=jit --no-default-lib -mm=${strappend_mm}
+                     --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                     "${PROJECT_SOURCE_DIR}/test/tester/tests/00string_append_builder_reads.ts")
+    set_tests_properties(test-jit-00string_append_builder_reads-${strappend_mm}
+                         PROPERTIES PASS_REGULAR_EXPRESSION "done[.]"
+                                    FAIL_REGULAR_EXPRESSION "assert|error:|Stack dump|Assertion failed")
+endforeach()
+add_test(NAME test-compile-string-append-builder-reads-ir
+         COMMAND $<TARGET_FILE:tslang> --emit=mlir-affine --no-default-lib -mm=rc
+                 "${PROJECT_SOURCE_DIR}/test/tester/tests/00string_append_builder_reads.ts" -o -)
+set_tests_properties(test-compile-string-append-builder-reads-ir
+                     PROPERTIES PASS_REGULAR_EXPRESSION "ts.StringAppend"
+                                FAIL_REGULAR_EXPRESSION "ts.Store.[(]%c0[^\n]*\n[^\n]*ts.Load[^\n]*-> !ts.string\n[^\n]*ts.StringLength|error:|Stack dump|Assertion failed")

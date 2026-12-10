@@ -100,7 +100,96 @@ function nulLiteral() {
     assert(s == "abc" && s.length == 3, "nulLiteral");
 }
 
-function main() {
+// a copy taken between appends keeps the text it had
+function aliasUnchanged() {
+    let s = "a";
+    s += "b";
+    const t = s;
+    s += "c";
+    assert(t == "ab" && s == "abc", "aliasUnchanged");
+}
+
+// each value given away keeps its text while the variable grows
+function passedToKeeper() {
+    const keep: string[] = [];
+    let s = "";
+    for (let i = 0; i < 5; i++) {
+        s += "x";
+        keep.push(s);
+    }
+    assert(keep[0] == "x" && keep[4] == "xxxxx", "passedToKeeper");
+}
+
+// a captured variable is not the builder's: as without it
+function capturedRead() {
+    let s = "";
+    s += "a";
+    const f = () => s.length;
+    s += "b";
+    assert(f() == 2 && s == "ab", "capturedRead");
+}
+
+function reassignBetween() {
+    let s = "a";
+    s += "b";
+    const old = s;
+    s = "z";
+    s += "y";
+    assert(old == "ab" && s == "zy", "reassignBetween");
+}
+
+const kept: string[] = [];
+// keeps a copy: -mm=own refuses a local given to a callee that keeps it for good
+function keepAndThrow(v: string) {
+    kept.push(v + "");
+    throw "kept";
+}
+
+// a value given to a call that throws: the catch appends into a fresh buffer
+function throwBetweenAppends() {
+    let s = "";
+    s += "a";
+    try {
+        keepAndThrow(s);
+    } catch {
+        s += "b";
+    }
+    assert(kept[kept.length - 1] == "a" && s == "ab", "throwBetweenAppends");
+}
+
+function compareBetween() {
+    let s = "";
+    let hit = false;
+    for (let i = 0; i < 6; i++) {
+        if (s == "xxx") hit = true;
+        s += "x";
+    }
+    assert(hit && s.length == 6, "compareBetween");
+}
+
+async function asyncAppend() {
+    let s = "";
+    s += "a";
+    await 1;
+    for (let i = 0; i < 3; i++) s += "b";
+    return s;
+}
+
+function* generatorAppend() {
+    let s = "";
+    for (let i = 0; i < 3; i++) {
+        s += "g";
+        yield s;
+    }
+}
+
+function generatorValues() {
+    const seen: string[] = [];
+    for (const v of generatorAppend()) seen.push(v);
+    assert(seen.length == 3 && seen[0] == "g" && seen[1] == "gg" && seen[2] == "ggg", "generatorAppend");
+}
+
+async function main() {
     loopAppend();
     straightLine();
     selfAppend();
@@ -112,5 +201,14 @@ function main() {
     nestedAssign();
     runtimeStart();
     nulLiteral();
+    aliasUnchanged();
+    passedToKeeper();
+    capturedRead();
+    reassignBetween();
+    throwBetweenAppends();
+    compareBetween();
+    generatorValues();
+    const v = await asyncAppend();
+    assert(v == "abbb", "asyncAppend");
     print("done.");
 }
