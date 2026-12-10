@@ -51,8 +51,25 @@ struct AppendSite
     bool retainNew = false;
 };
 
-// The parts after `s` of an append to `slot`, when `value` is one: `Load(slot) + x` (string `+`) or
-// StringConcat(Load(slot), x...) (not on the stack), the load used only there.
+// an empty string literal (a template's head when it starts with `${s}`): adds nothing
+static bool isEmptyLiteral(mlir::Value value)
+{
+    if (auto cast = value.getDefiningOp<mlir_ts::CastOp>())
+    {
+        value = cast.getIn();
+    }
+
+    auto constant = value.getDefiningOp<mlir_ts::ConstantOp>();
+    auto text = constant ? mlir::dyn_cast<mlir::StringAttr>(constant.getValue()) : mlir::StringAttr();
+    return text && text.getValue().empty();
+}
+
+// The parts after `s` of an append to `slot`, when `value` is one, the load used only there. The shapes MLIRGen
+// gives:
+//   s += x, s = s + x               ts.ArithmeticBinary `+` (Load(slot), x)
+//   s = s + a + b                   ts.StringConcat(Load(slot), a, b) - a chain of `+` is one concatenation
+//   s = `${s}<${i}>`                ts.StringConcat("", Load(slot), "<", i, ">") - the template's empty head
+// A concatenation on the stack is not one: its result cannot grow.
 static bool appendedParts(mlir::Value value, mlir::Value slot, mlir_ts::LoadOp &load, llvm::SmallVector<mlir::Value> &parts)
 {
     auto *op = value.getDefiningOp();
@@ -83,13 +100,28 @@ static bool appendedParts(mlir::Value value, mlir::Value slot, mlir_ts::LoadOp &
         return false;
     }
 
-    load = operands.front().getDefiningOp<mlir_ts::LoadOp>();
+    auto first = operands.begin();
+    while (first != operands.end() && isEmptyLiteral(*first))
+    {
+        ++first;
+    }
+
+    if (first == operands.end())
+    {
+        return false;
+    }
+
+    load = (*first).getDefiningOp<mlir_ts::LoadOp>();
     if (!load || load.getReference() != slot || !load->hasOneUse())
     {
         return false;
     }
 
-    parts.assign(std::next(operands.begin()), operands.end());
+    parts.assign(std::next(first), operands.end());
+    if (parts.empty())
+    {
+        return false;
+    }
     return true;
 }
 

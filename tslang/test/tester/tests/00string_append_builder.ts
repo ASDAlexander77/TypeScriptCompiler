@@ -189,6 +189,26 @@ function generatorValues() {
     assert(seen.length == 3 && seen[0] == "g" && seen[1] == "gg" && seen[2] == "ggg", "generatorAppend");
 }
 
+// run-time parts (literals would fold into one): one append of both
+function multiPart(a: string, b: string) {
+    let s = "";
+    for (let i = 0; i < 3; i++) s = s + a + b;
+    assert(s == "ababab", "multiPart");
+}
+
+function templatePart() {
+    let s = "";
+    for (let i = 0; i < 3; i++) s = `${s}<${i}>`;
+    assert(s == "<0><1><2>", "templatePart");
+}
+
+// the variable not first: not an append, still right
+function notFirst() {
+    let s = "";
+    for (let i = 0; i < 3; i++) s = "p" + s;
+    assert(s == "ppp", "notFirst");
+}
+
 async function main() {
     loopAppend();
     straightLine();
@@ -208,6 +228,9 @@ async function main() {
     throwBetweenAppends();
     compareBetween();
     generatorValues();
+    multiPart("a", "b");
+    templatePart();
+    notFirst();
     const v = await asyncAppend();
     assert(v == "abbb", "asyncAppend");
     print("done.");

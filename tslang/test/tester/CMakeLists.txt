@@ -10229,3 +10229,14 @@ add_test(NAME test-compile-string-append-builder-reads-ir
 set_tests_properties(test-compile-string-append-builder-reads-ir
                      PROPERTIES PASS_REGULAR_EXPRESSION "ts.StringAppend"
                                 FAIL_REGULAR_EXPRESSION "ts.Store.[(]%c0[^\n]*\n[^\n]*ts.Load[^\n]*-> !ts.string\n[^\n]*ts.StringLength|error:|Stack dump|Assertion failed")
+# s = s + a + b: one append of two parts; `${s}<${i}>`: one append of the template's other three parts (the empty head dropped)
+foreach(strappend_case "two-parts;ts.StringAppend.[(]%[0-9a-z]+, %[0-9a-z]+, %[0-9a-z]+, %[0-9a-z]+, %[0-9a-z]+[)]" "template;ts.StringAppend.[(]%[0-9a-z]+, %[0-9a-z]+, %[0-9a-z]+, %[0-9a-z]+, %[0-9a-z]+, %[0-9a-z]+[)]")
+    list(GET strappend_case 0 strappend_name)
+    list(GET strappend_case 1 strappend_regex)
+    add_test(NAME test-compile-string-append-builder-${strappend_name}-ir
+             COMMAND $<TARGET_FILE:tslang> --emit=mlir-affine --no-default-lib -mm=rc
+                     "${PROJECT_SOURCE_DIR}/test/tester/tests/00string_append_builder.ts" -o -)
+    set_tests_properties(test-compile-string-append-builder-${strappend_name}-ir
+                         PROPERTIES PASS_REGULAR_EXPRESSION "${strappend_regex}"
+                                    FAIL_REGULAR_EXPRESSION "error:|Stack dump|Assertion failed")
+endforeach()
