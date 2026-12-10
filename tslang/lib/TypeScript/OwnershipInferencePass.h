@@ -371,6 +371,9 @@ class OwnershipInferencePass
     // Strings as values (spec 22.3): each string retain the dry run did not erase is rewritten, where
     // its one use can be found, into a copy for that use.
     void makeStringCopies(const llvm::SetVector<mlir::Operation *> &erased);
+    // The calls other than `call` that keep `value` in a parameter, each once for every count they are given it in less
+    // the retains of it right before them.
+    llvm::SmallVector<mlir::Operation *> otherKeepersOf(mlir::Operation *call, mlir::Value value);
     // `let dir = this.dir; if (turn) dir = rotate(dir); this.dir = normalize(dir);` (TSLANG 66): a `let`
     // borrowing a field, then given a fresh value, the dry run found it could not be assigned. The fresh
     // values go into an owning slot of their own (its holder), released where the `let` is, and the

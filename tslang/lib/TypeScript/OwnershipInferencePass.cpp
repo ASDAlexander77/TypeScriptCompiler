@@ -1924,6 +1924,38 @@ namespace own_inference
         op->setAttr(attrName, mlir::UnitAttr::get(&getContext()));
     }
 
+    llvm::SmallVector<mlir::Operation *> OwnershipInferencePass::otherKeepersOf(mlir::Operation *call, mlir::Value value)
+    {
+        // (an invoke too: the callee takes the count on entry, and its own cleanup gives it back if it throws)
+        llvm::SmallVector<mlir::Operation *> keepers;
+        getFunction()->walk([&](mlir::Operation *op) {
+            if (op == call || !isCall(op))
+            {
+                return;
+            }
+
+            auto args = callArgs(op);
+            size_t given = 0;
+            for (auto index : ownedParams(op))
+            {
+                given += static_cast<size_t>(index) < args.size() && args[index] == value ? 1 : 0;
+            }
+
+            size_t retained = 0;
+            for (auto *prev = op->getPrevNode(); prev && mlir::isa<mlir_ts::RetainOp>(prev); prev = prev->getPrevNode())
+            {
+                retained += prev->getOperand(0) == value ? 1 : 0;
+            }
+
+            for (auto i = retained; i < given; ++i)
+            {
+                keepers.push_back(op);
+            }
+        });
+
+        return keepers;
+    }
+
     void OwnershipInferencePass::makeStringCopies(const llvm::SetVector<mlir::Operation *> &erased)
     {
         llvm::SmallVector<mlir::Operation *> retains;
@@ -1946,9 +1978,16 @@ namespace own_inference
             copyForRetain(retain);
         }
 
+        // (the other calls that keep a counted value, counted with the one found: otherKeepersOf)
+        llvm::DenseSet<std::pair<mlir::Operation *, mlir::Value>> countedCopies;
         for (auto [read, call] : callCopies)
         {
             auto value = read->getResult(0);
+            if (countedCopies.contains({call, value}))
+            {
+                continue;
+            }
+
             // a counted read is given a count of its own, as a handle is (--own-fallback=count), through
             // the view the call is given too; any other read that cannot be copied stays the dry run's
             // error
@@ -2047,6 +2086,19 @@ namespace own_inference
                 {
                     setInsertionPointAfterOp(builder, call);
                     builder.create<mlir_ts::ReleaseOp>(call->getLoc(), value);
+                }
+                else if (counted)
+                {
+                    // ...and so does each other call that keeps it. The read is found kept by one call only, and
+                    // counted, nothing checks it after: a `finally` is built twice, for the normal way out and the
+                    // unwinding one, and the callee of the other copy released a count it was never given (mm_fuzz
+                    // --classes --own-fallback 760261); one in a `try` inside it is an invoke, which is never the one found
+                    for (auto *copy : otherKeepersOf(call, value))
+                    {
+                        countedCopies.insert({copy, value});
+                        mlir::OpBuilder copyBuilder(copy);
+                        markLent(copyBuilder.create<mlir_ts::RetainOp>(copy->getLoc(), value));
+                    }
                 }
 
                 continue;

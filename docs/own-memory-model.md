@@ -99,7 +99,9 @@ of where it is unlinked. A cut on every turn of a loop is still an error.
 A local that borrows out of a container and is still used after a call that may free what it borrows
 takes a reference of its own instead of being an error. The same holds when this function frees it
 itself (`items.pop()`, `items[0] = other` before the use), and for a local assigned again: it is
-counted together with every value it is given. A string or an `any` is copied into it.
+counted together with every value it is given. A local that owns what it was made with and is then
+given a global's value (`let k = new K(); k = G; const n = k.arr[0]; G.swapIn(); print(n.x)`) reads the
+global's objects too, as `let k = G` does: `n` is counted across the call. A string or an `any` is copied into it.
 Anything else, a closure included, gets one extra owner, counted the way
 [`--own-fallback=count`](#counted-fallback---own-fallbackcount) counts. The local gives that
 reference back after its last use on each path: before an early `return` or a `throw`, on a

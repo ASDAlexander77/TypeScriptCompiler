@@ -7591,6 +7591,7 @@ if(WIN32)
                                   own_err_value_record_place_dropped own_fallback_lent_chain
                                   own_fallback_lent_part_let own_fallback_lent_itself_let
                                   own_fallback_lent_itself_assigned own_fallback_lent_itself_held own_fallback_result_stored_nullable
+                                  own_fallback_kept_in_finally own_fallback_counted_value_let_assigned
                                   own_err_element_field_moved_replaced
                                   own_err_fill_in_loop own_err_list_pop_used_after
                                   own_err_list_walk_up own_err_literal_temp_merge_stored
@@ -8811,6 +8812,7 @@ set(own_counted_cases
     "own_counted_field_read_owner_assigned|^0"
     "own_counted_field_read_owner_moved|^0"
     "own_counted_global_read_assigned|^0"
+    "own_counted_global_value_let_assigned|^14"
     "own_counted_merge_root_assigned|^69"
     "own_counted_field_let_overwritten|^0"
     "own_counted_kept_param_let_overwritten|^501500"
