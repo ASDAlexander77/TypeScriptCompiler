@@ -41,6 +41,7 @@ namespace own_inference
         // the pass runs on one function after another: nothing said or decided about the last one carries over
         cycleWarnings.clear();
         functionFails = false;
+        deferredReported.clear();
 
         // a move that closes an ownership cycle (OWN_CYCLE_MOVE_ATTR_NAME: an object stored into itself, or
         // into what it keeps) is an error under plain own, there, whatever the checks below would say
@@ -79,6 +80,12 @@ namespace own_inference
         if (countsFallback && !functionFails)
         {
             warnCycles();
+        }
+
+        // (after runOnFunction's own exit steps: copyRepeatedTupleStrings makes copies too)
+        if (report && !functionFails)
+        {
+            reportDecisions();
         }
     }
 
@@ -616,6 +623,7 @@ namespace own_inference
             return;
         }
 
+        functionFails = true;
         PassWrapper::signalPassFailure();
     }
 
@@ -1141,6 +1149,8 @@ namespace own_inference
             auto temporary = builder.create<mlir_ts::VariableOp>(location, refType, empty, builder.getBoolAttr(false),
                                                                  mlir::IntegerAttr());
             temporary->setAttr(OWNED_LOCAL_ATTR_NAME, builder.getUnitAttr());
+
+            deferredReported.push_back(location);
 
             builder.setInsertionPoint(end);
             auto old = builder.create<mlir_ts::LoadOp>(location, refType.getElementType(), field);

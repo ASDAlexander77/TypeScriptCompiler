@@ -1289,4 +1289,42 @@ namespace own_inference
         signalPassFailure();
     }
 
+    void OwnershipInferencePass::reportDecisions()
+    {
+        if (!report)
+        {
+            return;
+        }
+
+        getFunction()->walk([&](mlir::Operation *op) {
+            if (mlir::isa<mlir_ts::RetainOp, mlir_ts::RetainSlotOp>(op) && op->hasAttr(OWN_COUNTED_ATTR_NAME))
+            {
+                mlir::emitRemark(op->getLoc()) << "own-report: counted";
+            }
+            // (every copy own makes - a string's, an `any`'s, a declared-copies array's - is a ts.StringCopy, and
+            // so is one MLIRGen made)
+            else if (mlir::isa<mlir_ts::StringCopyOp>(op))
+            {
+                mlir::emitRemark(op->getLoc()) << "own-report: copied";
+            }
+            // (an `assumed` one marks nothing: its callers made the value immortal, and are reported there)
+            else if (auto makeImmortalOp = mlir::dyn_cast<mlir_ts::MakeImmortalOp>(op))
+            {
+                if (!makeImmortalOp.getAssumed())
+                {
+                    mlir::emitRemark(op->getLoc()) << "own-report: immortal";
+                }
+            }
+            else if (mlir::isa<mlir_ts::MarkImmortalCellOp>(op))
+            {
+                mlir::emitRemark(op->getLoc()) << "own-report: immortal";
+            }
+        });
+
+        for (auto loc : deferredReported)
+        {
+            mlir::emitRemark(loc) << "own-report: deferred";
+        }
+    }
+
 } // namespace own_inference

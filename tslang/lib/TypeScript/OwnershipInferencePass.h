@@ -372,8 +372,16 @@ class OwnershipInferencePass
     // is built, as warnCounted's are; emptied once given
     llvm::SmallVector<mlir::Location> cycleWarnings;
     void warnCycles();
-    // with the flag: the function fails after its real run (an error nobody counted), so none of its counts is said
+    // the function fails after its real run (with the flag: an error nobody counted; under plain own: any error), so
+    // none of its counts is said
     bool functionFails = false;
+
+    // --own-report: a remark for each decision the function's real run left that costs at run time or changes a
+    // lifetime without a warning - a counted retain, a string or `any` copy, a deferred release (deferredReported), a
+    // value made immortal. Only for a function that is built; nothing from the dry or the trial run.
+    void reportDecisions();
+    // where applyDeferredReleases moved a release to the function's exits: the release op itself is erased there
+    llvm::SmallVector<mlir::Location> deferredReported;
 
     // `op->setAttr(name, unit)`, undone after the dry run when the op did not have it
     void setAttrTracked(mlir::Operation *op, llvm::StringRef name);

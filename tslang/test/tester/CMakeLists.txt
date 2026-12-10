@@ -9923,6 +9923,57 @@ add_test(NAME test-own-report-option-accepted
 set_tests_properties(test-own-report-option-accepted
                      PROPERTIES PASS_REGULAR_EXPRESSION "ts\\.Func"
                                 FAIL_REGULAR_EXPRESSION "Unknown command line argument|Stack dump|Assertion failed")
+add_test(NAME test-own-report-counted
+         COMMAND $<TARGET_FILE:tslang> --emit=mlir-affine --no-default-lib -mm=own --own-report
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_report_counted.ts")
+set_tests_properties(test-own-report-counted
+                     PROPERTIES PASS_REGULAR_EXPRESSION ":6:[0-9]+: remark: own-report: counted"
+                                FAIL_REGULAR_EXPRESSION "error:|Stack dump|Assertion failed")
+add_test(NAME test-own-report-copied
+         COMMAND $<TARGET_FILE:tslang> --emit=mlir-affine --no-default-lib -mm=own --own-report
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_report_copied.ts")
+set_tests_properties(test-own-report-copied
+                     PROPERTIES PASS_REGULAR_EXPRESSION ":6:[0-9]+: remark: own-report: copied"
+                                FAIL_REGULAR_EXPRESSION "error:|Stack dump|Assertion failed")
+add_test(NAME test-own-report-deferred
+         COMMAND $<TARGET_FILE:tslang> --emit=mlir-affine --no-default-lib -mm=own --own-report
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_report_deferred.ts")
+set_tests_properties(test-own-report-deferred
+                     PROPERTIES PASS_REGULAR_EXPRESSION "remark: own-report: deferred"
+                                FAIL_REGULAR_EXPRESSION "error:|Stack dump|Assertion failed")
+add_test(NAME test-own-report-immortal
+         COMMAND $<TARGET_FILE:tslang> --emit=mlir-affine --no-default-lib -mm=own --own-report
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_report_immortal.ts")
+set_tests_properties(test-own-report-immortal
+                     PROPERTIES PASS_REGULAR_EXPRESSION "remark: own-report: immortal"
+                                FAIL_REGULAR_EXPRESSION "error:|Stack dump|Assertion failed")
+add_test(NAME test-own-report-none
+         COMMAND $<TARGET_FILE:tslang> --emit=mlir-affine --no-default-lib -mm=own --own-report
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_report_none.ts")
+set_tests_properties(test-own-report-none
+                     PROPERTIES PASS_REGULAR_EXPRESSION "ts\\.Func"
+                                FAIL_REGULAR_EXPRESSION "own-report:|error:|Stack dump|Assertion failed")
+# a function own refuses is not built: nothing of it is reported, not even the copy it would have made
+add_test(NAME test-own-report-refused
+         COMMAND $<TARGET_FILE:tslang> --emit=mlir-affine --no-default-lib -mm=own --own-report
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_report_refused.ts")
+set_tests_properties(test-own-report-refused
+                     PROPERTIES PASS_REGULAR_EXPRESSION "error: 'b' borrows 'a'"
+                                FAIL_REGULAR_EXPRESSION "own-report:|Stack dump|Assertion failed")
+# a copy in an `await`'s continuation, a func.func of the second nest
+add_test(NAME test-own-report-await
+         COMMAND $<TARGET_FILE:tslang> --emit=mlir-affine --no-default-lib -mm=own --own-report
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_report_await.ts")
+set_tests_properties(test-own-report-await
+                     PROPERTIES PASS_REGULAR_EXPRESSION ":8:[0-9]+: remark: own-report: copied"
+                                FAIL_REGULAR_EXPRESSION "error:|Stack dump|Assertion failed")
+# --own-fallback=count: the counted object has its warning and its remarks
+add_test(NAME test-own-report-fallback
+         COMMAND $<TARGET_FILE:tslang> --emit=mlir-affine --no-default-lib -mm=own --own-fallback=count --own-report
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_report_fallback.ts")
+set_tests_properties(test-own-report-fallback
+                     PROPERTIES PASS_REGULAR_EXPRESSION "warning: -mm=own counts this object here.*:10:[0-9]+: remark: own-report: counted"
+                                FAIL_REGULAR_EXPRESSION "error:|Stack dump|Assertion failed")
 tslang_add_test(NAME test-jit-gc-stack-off-class-call COMMAND test-runner -jit -mm=gc -no-stack-promotion "${PROJECT_SOURCE_DIR}/test/tester/stack-promotion/class_call_same_as_new.ts")
 
 # Decision tests: `<file>|<regex>`; the remark at the allocation site says stack, or heap and why.
