@@ -77,7 +77,9 @@ What differs from the native targets:
 - **Threads only with `em++ -pthread`** (see above). `async` and `await` work either way: an `await`
   runs the queued tasks until what it waits for is ready.
 - **No file system in a standalone program.** Emscripten's standalone C library has stdio only, so
-  `fs` calls fail; under `em++` the program has Emscripten's own file system.
+  `fs` calls fail. Under `em++` the program has Emscripten's file system, but the default library's
+  `fs` and `process` tests do not pass there yet, with or without `-pthread` (`-sNODERAWFS=1`: an
+  exception escapes `fs.ts`; `process.ts` stops on an assertion that `argv` has the program's name).
 - **No network.** `fetch` fails.
 - **An `Error`'s `stack` has no frames.** A wasm program cannot walk its own call stack.
 - **`--no-default-lib` has no async runtime.** It lives in the default library for this target, so
