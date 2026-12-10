@@ -14,6 +14,10 @@
 //                              linked by tslang itself into a standalone program (Emscripten's sysroot and the
 //                              default library's scripts/build_emscripten.* build) and run under Node's WASI
 //                              (run_wasi.mjs). Needs --emsdk-sysroot or EMSDK.
+//                              `emscripten-pthread`, not by default either: wasm32-pc-emscripten compiled to an
+//                              object and linked by `em++ -pthread` into a JavaScript program with threads
+//                              (Thread.spawn, Worker) and Node's file system (-sNODERAWFS), run as `node x.js`.
+//                              Needs EMSDK (or em++ on PATH).
 //   --emsdk-sysroot=<dir>      Emscripten's sysroot (default: $EMSDK/upstream/emscripten/cache/sysroot)
 //   --mm=none,rc,own           memory models (default: all three; gc has no wasm build)
 //   --debug                    --di --opt_level=0 programs and the debug default library (default: --opt)
@@ -83,8 +87,20 @@ const defaultLibPath = path.join(options.defaultLibRepo, "__build");
 
 for (const triple of options.triple)
 {
-    if (!["wasm32", "wasm64", "emscripten"].includes(triple)) { console.error(`unknown triple ${triple}: wasm32, wasm64 or emscripten`); process.exit(2); }
+    if (!["wasm32", "wasm64", "emscripten", "emscripten-pthread"].includes(triple)) { console.error(`unknown triple ${triple}: wasm32, wasm64, emscripten or emscripten-pthread`); process.exit(2); }
 }
+
+// em++: Emscripten's own, or the one on PATH. On Windows Emscripten 7 has em++.exe, older ones em++.bat,
+// which Node runs only through cmd (as it does a bare name, looked up on PATH).
+const emxx = (() =>
+{
+    const names = process.platform === "win32" ? ["em++.exe", "em++.bat"] : ["em++"];
+    const dir = process.env.EMSDK ? path.join(process.env.EMSDK, "upstream/emscripten") : undefined;
+    return (dir && names.map((n) => path.join(dir, n)).find((p) => fs.existsSync(p))) ?? "em++";
+})();
+const runEmxx = (args, options) => process.platform === "win32" && !emxx.endsWith(".exe")
+    ? runProcess(process.env.ComSpec ?? "cmd.exe", ["/d", "/c", emxx, ...args], options)
+    : runProcess(emxx, args, options);
 
 if (options.triple.includes("emscripten"))
 {
@@ -96,7 +112,7 @@ if (options.triple.includes("emscripten"))
     }
 }
 
-const skips = loadSkips(path.join(here, "wasm_skips.txt"), (x) => x.startsWith("wasm") || x === "emscripten");
+const skips = loadSkips(path.join(here, "wasm_skips.txt"), (x) => x.startsWith("wasm") || x.startsWith("emscripten"));
 const suites = makeSuites(options.defaultLibRepo);
 
 // the environment the compiler looks the default library up in, and nothing of the user's own lib paths
@@ -139,8 +155,63 @@ const targetArgs = (leg) => leg.triple === "emscripten"
     ? ["-mtriple=wasm32-pc-emscripten", `--emsdk-sysroot-path=${options.emsdkSysroot}`]
     : [`-mtriple=${leg.triple}-unknown-unknown`];
 
+// emscripten-pthread: the default library's archive for a leg, where tslang looks it up
+const archives = new Map();
+const archiveOf = async (leg) =>
+{
+    if (leg.suite.compileArgs.includes("--no-default-lib")) return null;
+    const key = leg.mm;
+    if (!archives.has(key))
+    {
+        const printed = await runProcess(options.tslang, ["--print-default-lib-dir=lib", "-mtriple=wasm32-pc-emscripten",
+            ...buildArgs, `-mm=${leg.mm}`], { env: compileEnv, timeout: 60 });
+        archives.set(key, path.join(defaultLibPath, printed.stdout.trim(), "libTypeScriptDefaultLib.a"));
+    }
+
+    return archives.get(key);
+};
+
+// compiled by tslang to an object, linked by em++ -pthread (a JavaScript program with threads), run under Node
+const runOneEmscriptenPthread = async ({ leg, file, outDir }) =>
+{
+    const source = path.join(leg.suite.dir, file);
+    const obj = path.join(outDir, file.replace(/\.tsx?$/, ".o"));
+    const js = path.join(outDir, file.replace(/\.tsx?$/, ".js"));
+    fs.rmSync(js, { force: true });
+    const compiled = await runProcess(options.tslang, ["--emit=obj", "--entry-point", `-mm=${leg.mm}`,
+        "-mtriple=wasm32-pc-emscripten", ...buildArgs, ...leg.suite.compileArgs, `-o=${obj}`, source],
+        { env: compileEnv, timeout: 300 });
+    if (compiled.code !== 0 || !fs.existsSync(obj))
+    {
+        return { leg: leg.name, file, status: "COMPILE", detail: firstLines(compiled.stderr + compiled.stdout, 6) };
+    }
+
+    // PROXY_TO_PTHREAD: main runs on a thread of its own, so it can block (join, Atomics.wait) while the
+    // browser's - here Node's - main thread starts the workers; EXIT_RUNTIME: the exit code is main's
+    const archive = await archiveOf(leg);
+    const linked = await runEmxx([obj, ...(archive ? [archive] : []), "-pthread", "-fwasm-exceptions",
+        "-sPROXY_TO_PTHREAD", "-sEXIT_RUNTIME=1", "-sALLOW_MEMORY_GROWTH", "-sSTACK_SIZE=1048576",
+        "-sNODERAWFS=1", "-Wno-pthreads-mem-growth", ...(options.debug ? ["-g"] : ["-O2"]), "-o", js],
+        { timeout: 300 });
+    fs.rmSync(obj, { force: true });
+    if (linked.code !== 0 || !fs.existsSync(js))
+    {
+        return { leg: leg.name, file, status: "COMPILE", detail: "em++: " + firstLines(linked.stderr + linked.stdout, 6) };
+    }
+
+    const stdinFile = source.replace(/\.tsx?$/, ".stdin");
+    const input = fs.existsSync(stdinFile) ? fs.readFileSync(stdinFile) : undefined;
+    const run = await runProcess(process.execPath, ["--no-warnings", js], { timeout: options.timeout, cwd: leg.suite.cwd, input });
+    if (run.timedOut) return { leg: leg.name, file, status: "TIMEOUT", detail: lastLines(run.stdout + run.stderr, 6) };
+    const failure = leg.suite.passed(run);
+    if (failure) return { leg: leg.name, file, status: "FAIL", detail: `${failure}\n` + lastLines(run.stdout + run.stderr, 8) };
+    return { leg: leg.name, file, status: "PASS" };
+};
+
 const runOne = async ({ leg, file, outDir }) =>
 {
+    if (leg.triple === "emscripten-pthread") return runOneEmscriptenPthread({ leg, file, outDir });
+
     const source = path.join(leg.suite.dir, file);
     const wasm = path.join(outDir, file.replace(/\.ts$/, ".wasm"));
     fs.rmSync(wasm, { force: true });

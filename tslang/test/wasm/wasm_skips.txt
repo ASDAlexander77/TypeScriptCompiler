@@ -13,35 +13,38 @@ fetch.ts                        # (default library) fetch(): the host has no net
 json.ts none                    # (default library) builds a 100000-character string a character at a time: -mm=none frees none of the ~5 GB, more than a wasm memory holds
 00weak_field.ts rc              # @weak fields are an error under rc by design (own spec 93), as WeakRef is
 
-# Emscripten (--triple=emscripten): a standalone program, one thread, stdio only
-thread_spawn.ts emscripten      # (default library) threads: Emscripten's library is built without pthreads
-thread_move.ts emscripten       # (default library) threads: Emscripten's library is built without pthreads
-worker_echo.ts emscripten       # (default library) Worker is a thread: no pthreads
-worker_errors.ts emscripten     # (default library) Worker is a thread: no pthreads
-worker_objects.ts emscripten    # (default library) Worker is a thread: no pthreads
-worker_terminate.ts emscripten  # (default library) Worker is a thread: no pthreads
-message_queue.ts emscripten     # (default library) its messages come from a thread: no pthreads
-shared_array_buffer.ts emscripten # (default library) shares the buffer with a thread: no pthreads
-atomics_wait.ts emscripten      # (default library) waits for a thread: no pthreads
+# Emscripten (--triple=emscripten): a standalone program, one thread, stdio only. Linked by em++ -pthread
+# (--triple=emscripten-pthread) it has threads and Node's file system
+thread_spawn.ts emscripten      # (default library) starts threads: a standalone program cannot start a thread (em++ -pthread: emscripten-pthread)
+thread_move.ts emscripten       # (default library) starts threads: a standalone program cannot start a thread (em++ -pthread: emscripten-pthread)
+worker_echo.ts emscripten       # (default library) Worker is a thread: a standalone program cannot start a thread (em++ -pthread: emscripten-pthread)
+worker_errors.ts emscripten     # (default library) Worker is a thread: a standalone program cannot start a thread (em++ -pthread: emscripten-pthread)
+worker_objects.ts emscripten    # (default library) Worker is a thread: a standalone program cannot start a thread (em++ -pthread: emscripten-pthread)
+worker_terminate.ts emscripten  # (default library) Worker is a thread: a standalone program cannot start a thread (em++ -pthread: emscripten-pthread)
+message_queue.ts emscripten     # (default library) its messages come from a thread: a standalone program cannot start a thread (em++ -pthread: emscripten-pthread)
+shared_array_buffer.ts emscripten # (default library) shares the buffer with a thread: a standalone program cannot start a thread (em++ -pthread: emscripten-pthread)
+atomics_wait.ts emscripten      # (default library) waits for a thread: a standalone program cannot start a thread (em++ -pthread: emscripten-pthread)
 fs.ts emscripten                # (default library) a standalone Emscripten program has no file system (stdio only)
 process.ts emscripten           # (default library) process.chdir and the rest call the file system, which a standalone program has none of
-00async_await.ts emscripten     # async under --no-default-lib: Emscripten's async runtime is in the default library
-00async_gc_threading.ts emscripten # async under --no-default-lib: Emscripten's async runtime is in the default library
-00async_result_types.ts emscripten # async under --no-default-lib: Emscripten's async runtime is in the default library
-00await_throw_caught.ts emscripten # async under --no-default-lib: Emscripten's async runtime is in the default library
-00await_throw_caught_values.ts emscripten # async under --no-default-lib: Emscripten's async runtime is in the default library
-00own_rethrow_caught_object.ts emscripten # awaits, under --no-default-lib: Emscripten's async runtime is in the default library
-00own_rethrow_kept_object.ts emscripten # awaits, under --no-default-lib: Emscripten's async runtime is in the default library
-00await_void.ts emscripten      # async under --no-default-lib: Emscripten's async runtime is in the default library
-00for_await_control.ts emscripten # async under --no-default-lib: Emscripten's async runtime is in the default library
-00for_await_sequential.ts emscripten # async under --no-default-lib: Emscripten's async runtime is in the default library
-00for_await_yield.ts emscripten # async under --no-default-lib: Emscripten's async runtime is in the default library
-00jsx_default_factory.tsx emscripten # awaits, under --no-default-lib: Emscripten's async runtime is in the default library
-00own_move_in_unwound_scope.ts emscripten # awaits, under --no-default-lib: Emscripten's async runtime is in the default library
-00own_throw_param_await_borrow.ts emscripten # awaits, under --no-default-lib: Emscripten's async runtime is in the default library
-00owned_async.ts emscripten     # async under --no-default-lib: Emscripten's async runtime is in the default library
-00param_assigned_owned.ts emscripten # awaits, under --no-default-lib: Emscripten's async runtime is in the default library
-00promise_type.ts emscripten    # async under --no-default-lib: Emscripten's async runtime is in the default library
+fs.ts emscripten-pthread        # (default library) fails linked by em++ with or without -pthread (-sNODERAWFS): an exception escapes, not a thread matter
+process.ts emscripten-pthread   # (default library) fails linked by em++ with or without -pthread: argv has no program name (an assertion), not a thread matter
+00async_await.ts emscripten,emscripten-pthread # async under --no-default-lib: Emscripten's async runtime is in the default library
+00async_gc_threading.ts emscripten,emscripten-pthread # async under --no-default-lib: Emscripten's async runtime is in the default library
+00async_result_types.ts emscripten,emscripten-pthread # async under --no-default-lib: Emscripten's async runtime is in the default library
+00await_throw_caught.ts emscripten,emscripten-pthread # async under --no-default-lib: Emscripten's async runtime is in the default library
+00await_throw_caught_values.ts emscripten,emscripten-pthread # async under --no-default-lib: Emscripten's async runtime is in the default library
+00own_rethrow_caught_object.ts emscripten,emscripten-pthread # awaits, under --no-default-lib: Emscripten's async runtime is in the default library
+00own_rethrow_kept_object.ts emscripten,emscripten-pthread # awaits, under --no-default-lib: Emscripten's async runtime is in the default library
+00await_void.ts emscripten,emscripten-pthread # async under --no-default-lib: Emscripten's async runtime is in the default library
+00for_await_control.ts emscripten,emscripten-pthread # async under --no-default-lib: Emscripten's async runtime is in the default library
+00for_await_sequential.ts emscripten,emscripten-pthread # async under --no-default-lib: Emscripten's async runtime is in the default library
+00for_await_yield.ts emscripten,emscripten-pthread # async under --no-default-lib: Emscripten's async runtime is in the default library
+00jsx_default_factory.tsx emscripten,emscripten-pthread # awaits, under --no-default-lib: Emscripten's async runtime is in the default library
+00own_move_in_unwound_scope.ts emscripten,emscripten-pthread # awaits, under --no-default-lib: Emscripten's async runtime is in the default library
+00own_throw_param_await_borrow.ts emscripten,emscripten-pthread # awaits, under --no-default-lib: Emscripten's async runtime is in the default library
+00owned_async.ts emscripten,emscripten-pthread # async under --no-default-lib: Emscripten's async runtime is in the default library
+00param_assigned_owned.ts emscripten,emscripten-pthread # awaits, under --no-default-lib: Emscripten's async runtime is in the default library
+00promise_type.ts emscripten,emscripten-pthread # async under --no-default-lib: Emscripten's async runtime is in the default library
 
 # fails natively under the same model too (not run natively under it by ctest)
 01tuple.ts own                  # frees a block it does not own (native own: the program does not finish either)

@@ -332,6 +332,14 @@ add_test(NAME test-compile-emscripten-catch
 set_tests_properties(test-compile-emscripten-catch
                      PROPERTIES PASS_REGULAR_EXPRESSION "catch[ \t]+__cpp_exception.*call[ \t]+_Unwind_CallPersonality.*call[ \t]+__cxa_begin_catch"
                                 FAIL_REGULAR_EXPRESSION "error:|Stack dump|Assertion failed")
+# Emscripten threads: a wasm32-pc-emscripten object has the atomics and bulk-memory features, which a program
+# linked with `em++ -pthread` (a shared memory) needs of every object ("--shared-memory is disallowed by ...")
+add_test(NAME test-compile-emscripten-shared-memory-features
+         COMMAND $<TARGET_FILE:tslang> --emit=asm --no-default-lib -mm=none --entry-point -mtriple=wasm32-pc-emscripten
+                 "${PROJECT_SOURCE_DIR}/test/tester/tests/00emscripten_catch.ts" -o -)
+set_tests_properties(test-compile-emscripten-shared-memory-features
+                     PROPERTIES PASS_REGULAR_EXPRESSION "target_features.*\"atomics\".*\"bulk-memory\""
+                                FAIL_REGULAR_EXPRESSION "error:|Stack dump|Assertion failed")
 # GitHub #1144 item 3b: for wasm32-pc-emscripten, puts and time are declared with their C results (they returned
 # nothing, and wasm-ld made each call a trap)
 add_test(NAME test-compile-emscripten-c-signatures
