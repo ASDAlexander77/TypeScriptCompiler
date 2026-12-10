@@ -111,6 +111,7 @@ extern cl::opt<bool> noBorrowFactsExport;
 extern cl::opt<unsigned> stackPromotionMaxObject;
 extern cl::opt<unsigned> stackPromotionMaxFrame;
 extern cl::opt<bool> stackPromotionReport;
+extern cl::opt<bool> ownReport;
 
 mlir::TimingScope &compileTiming();
 
@@ -204,9 +205,11 @@ int runMLIRPasses(mlir::MLIRContext &context, llvm::SourceMgr &sourceMgr, mlir::
             // merge), so it stays cached for both
             pm.addPass(mlir::typescript::createOwnershipModuleFactsPass(compileOptions.ownCountsFallback()));
 
-            pm.nest<mlir::typescript::FuncOp>().addPass(mlir::typescript::createOwnershipInferencePass(compileOptions.ownCountsFallback()));
+            pm.nest<mlir::typescript::FuncOp>().addPass(
+                mlir::typescript::createOwnershipInferencePass(compileOptions.ownCountsFallback(), ownReport));
             // an `await`'s continuation and a `for await` body, outlined by the async lowering
-            pm.nest<mlir::func::FuncOp>().addPass(mlir::typescript::createOwnershipInferencePass(compileOptions.ownCountsFallback()));
+            pm.nest<mlir::func::FuncOp>().addPass(
+                mlir::typescript::createOwnershipInferencePass(compileOptions.ownCountsFallback(), ownReport));
         }
 
         // `s += x` on a local string in place (docs/superpowers/specs/2026-12-10-string-append-builder-design.md):

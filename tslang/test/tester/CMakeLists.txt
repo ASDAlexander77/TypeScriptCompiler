@@ -9910,6 +9910,19 @@ add_test(NAME test-stack-promotion-off
 set_tests_properties(test-stack-promotion-off
                      PROPERTIES PASS_REGULAR_EXPRESSION "ts\\.Func"
                                 FAIL_REGULAR_EXPRESSION "stack-promotion:|Stack dump|Assertion failed")
+# --own-report: one remark for each place -mm=own counts, copies, releases later or makes immortal without a warning
+add_test(NAME test-own-report-off-by-default
+         COMMAND $<TARGET_FILE:tslang> --emit=mlir-affine --no-default-lib -mm=own
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_report_counted.ts")
+set_tests_properties(test-own-report-off-by-default
+                     PROPERTIES PASS_REGULAR_EXPRESSION "ts\\.Func"
+                                FAIL_REGULAR_EXPRESSION "own-report:|Stack dump|Assertion failed")
+add_test(NAME test-own-report-option-accepted
+         COMMAND $<TARGET_FILE:tslang> --emit=mlir-affine --no-default-lib -mm=own --own-report
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_report_counted.ts")
+set_tests_properties(test-own-report-option-accepted
+                     PROPERTIES PASS_REGULAR_EXPRESSION "ts\\.Func"
+                                FAIL_REGULAR_EXPRESSION "Unknown command line argument|Stack dump|Assertion failed")
 tslang_add_test(NAME test-jit-gc-stack-off-class-call COMMAND test-runner -jit -mm=gc -no-stack-promotion "${PROJECT_SOURCE_DIR}/test/tester/stack-promotion/class_call_same_as_new.ts")
 
 # Decision tests: `<file>|<regex>`; the remark at the allocation site says stack, or heap and why.

@@ -4244,9 +4244,9 @@ namespace own_inference
 
 #undef DEBUG_TYPE
 
-std::unique_ptr<mlir::Pass> mlir_ts::createOwnershipInferencePass(bool countsFallback)
+std::unique_ptr<mlir::Pass> mlir_ts::createOwnershipInferencePass(bool countsFallback, bool report)
 {
-    return std::make_unique<own_inference::OwnershipInferencePass>(countsFallback);
+    return std::make_unique<own_inference::OwnershipInferencePass>(countsFallback, report);
 }
 
 std::unique_ptr<mlir::Pass> mlir_ts::createOwnershipModuleFactsPass(bool countsFallback)

@@ -119,13 +119,14 @@ class OwnershipInferencePass
   public:
     MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(OwnershipInferencePass)
 
-    explicit OwnershipInferencePass(bool countsFallback = false) : countsFallback(countsFallback)
+    explicit OwnershipInferencePass(bool countsFallback = false, bool report = false)
+        : countsFallback(countsFallback), report(report)
     {
     }
 
     OwnershipInferencePass(const OwnershipInferencePass &other)
         : mlir::PassWrapper<OwnershipInferencePass, mlir::InterfacePass<mlir::FunctionOpInterface>>(other),
-          countsFallback(other.countsFallback)
+          countsFallback(other.countsFallback), report(other.report)
     {
     }
 
@@ -239,6 +240,10 @@ class OwnershipInferencePass
     // lives at least as long as own's analysis assumes, never shorter - every fact derived
     // elsewhere stays true.
     bool countsFallback = false;
+
+    // --own-report: after the real run of a function that is built, a remark for each counted retain, string or
+    // `any` copy, deferred release and value made immortal (reportDecisions)
+    bool report = false;
 
     // A diagnostic a report site emitted, kept to be the counted value's warning's notes.
     struct RecordedDiagnostic
