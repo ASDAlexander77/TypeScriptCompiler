@@ -19,3 +19,4 @@ libatomic_ops-*
 
 # the JIT cache (tslang --emit=jit)
 __jit*/
+editors/vscode/tslang-*.vsix

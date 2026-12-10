@@ -10,7 +10,6 @@
 #include "llvm/Support/Path.h"
 #include "llvm/Support/WithColor.h"
 #include "llvm/Support/MemoryBuffer.h"
-#include "llvm/Support/TargetSelect.h"
 #include "llvm/Support/ToolOutputFile.h"
 
 #include "TypeScript/TypeScriptCompiler/Defines.h"
@@ -60,7 +59,7 @@ int createVSCodeFolder(int argc, char **argv)
 
     SmallString<256> fullFilePath(projectName);
     path::replace_extension(fullFilePath, ".ts");   
-    if (auto error_code = create_file_base(fullFilePath.str(), R"(print("Hello World!");)"))
+    if (auto error_code = create_file_base(fullFilePath.str(), R"(console.log("Hello World!");)"))
     {
         return -1;
     }
