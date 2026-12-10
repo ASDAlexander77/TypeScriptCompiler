@@ -41,7 +41,6 @@ namespace own_inference
         // the pass runs on one function after another: nothing said or decided about the last one carries over
         cycleWarnings.clear();
         functionFails = false;
-        deferredReported.clear();
 
         // a move that closes an ownership cycle (OWN_CYCLE_MOVE_ATTR_NAME: an object stored into itself, or
         // into what it keeps) is an error under plain own, there, whatever the checks below would say
@@ -75,7 +74,14 @@ namespace own_inference
             });
         }
 
-        runOnFunction();
+        if (!runOnFunction())
+        {
+            overwriteCounts = true;
+            runOnFunction();
+        }
+
+        // (the next function decides again)
+        overwriteCounts = false;
 
         if (countsFallback && !functionFails)
         {
@@ -390,7 +396,7 @@ namespace own_inference
         }
     }
 
-    void OwnershipInferencePass::runOnFunction()
+    bool OwnershipInferencePass::runOnFunction()
     {
         // (after the analysis has decided rc's ops: the copy is then the repeat's own reference, which nothing else gives it)
         auto copyRepeats = llvm::make_scope_exit([&]() {
@@ -412,8 +418,9 @@ namespace own_inference
         silentCountEvents.clear();
         silentCounts.clear();
         lentResultsCounted.clear();
-        deferredReleases.clear();
-        usedDeferrals.clear();
+        overwriteChecks.clear();
+        holdRetains.clear();
+        sawOverwriteRefusal = false;
         foldedReadsLeft.clear();
         mergeShareRetains.clear();
         uninitializedLets.clear();
@@ -428,8 +435,7 @@ namespace own_inference
         // its warning, and any other stays an error. Only this thread's: the pass runs on the
         // module's functions at once, and a handler is the context's.
         std::optional<mlir::ScopedDiagnosticHandler> fallbackHandler;
-        if (countsFallback)
-        {
+        auto installFallbackHandler = [&]() {
             auto thread = std::this_thread::get_id();
             fallbackHandler.emplace(&getContext(), [this, thread](mlir::Diagnostic &diag) -> mlir::LogicalResult {
                 if (std::this_thread::get_id() != thread || diag.getSeverity() != mlir::DiagnosticSeverity::Error)
@@ -441,8 +447,9 @@ namespace own_inference
                 auto subject = armedSubject;
                 armedSubject = {};
 
-                // a refusal by design is no reason to count, and is never a counted value's note
-                if (refusingByDesign > 0)
+                // a refusal by design is no reason to count, and is never a counted value's note; nor, in a function
+                // plain own counts for an overwrite (overwriteCounts), a report of any other shape
+                if (refusingByDesign > 0 || (overwriteCounts && overwriteReport == 0))
                 {
                     if (dryRun)
                     {
@@ -475,6 +482,10 @@ namespace own_inference
                 ++uncountedErrors;
                 return mlir::failure();
             });
+        };
+        if (countingMode())
+        {
+            installFallbackHandler();
         }
 
         // the dry run (spec 22.3): does today's analysis pass as it is?
@@ -487,6 +498,22 @@ namespace own_inference
             dryRun = false;
             // (what a report signalled under the flag is not this function's failure: the real run decides)
             failureSignalled = false;
+
+            // plain own refused a borrow used after this function overwrites what it borrows from: the function is
+            // run again, counting it (overwriteCounts). Nothing of this run is kept: its attributes go, and the
+            // steps at the exit run in that run.
+            if (!passed && !countingMode() && sawOverwriteRefusal)
+            {
+                for (auto &[op, name] : dryRunAttrs)
+                {
+                    op->removeAttr(name);
+                }
+
+                dryRunAttrs.clear();
+                splitLetCandidates.clear();
+                copyRepeats.release();
+                return false;
+            }
             // The copies are judged with the dry run's facts still set: a store into a borrowing
             // closure's box, or a borrowing field's, is a borrow only by its
             // `__own_capture_borrow`. They are taken off after, before the real run sets its own.
@@ -509,7 +536,7 @@ namespace own_inference
 
                 // the values the reports name, counted where they can be (the copies leave their
                 // retains alone)
-                if (countsFallback)
+                if (countingMode())
                 {
                     countRefusedValues(toErase);
                 }
@@ -540,8 +567,36 @@ namespace own_inference
             dryRunFailed = !passed;
         }
 
+        // plain own: a function the repairs leave refused, where the refusal is a borrow used after this function
+        // overwrites what it borrows from (countableOverwrite, seen by a probe run that classifies the borrowing `let`s
+        // as the real run will), counts from here as --own-fallback=count does, those values only (overwriteCounts)
+        if (!countingMode() && dryRunFailed)
+        {
+            llvm::SetVector<mlir::Operation *> probeErase;
+            sawOverwriteRefusal = false;
+            dryRun = true;
+            trialRun = true;
+            failures = 0;
+            analyze(probeErase);
+            trialRun = false;
+            dryRun = false;
+            failureSignalled = false;
+            foldedReadsLeft.clear();
+            for (auto &[op, name] : dryRunAttrs)
+            {
+                op->removeAttr(name);
+            }
+
+            dryRunAttrs.clear();
+            if (sawOverwriteRefusal)
+            {
+                overwriteCounts = true;
+                installFallbackHandler();
+            }
+        }
+
         // --own-fallback=count: what the repairs left refused, seen by a second trial run, is held (holdRefusedBorrows)
-        if (countsFallback && dryRunFailed)
+        if (countingMode() && dryRunFailed)
         {
             dryRunCapture.clear();
             llvm::SetVector<mlir::Operation *> trialErase;
@@ -553,9 +608,6 @@ namespace own_inference
             trialRun = false;
             dryRun = false;
             failureSignalled = false;
-            // (the real run decides its deferrals again, with what is held now)
-            deferredReleases.clear();
-            usedDeferrals.clear();
             if (!passed)
             {
                 holdRefusedBorrows(trialErase);
@@ -580,7 +632,7 @@ namespace own_inference
             --refusingByDesign;
         }
 
-        if (!countsFallback)
+        if (!countingMode())
         {
             // what plain own counts itself: the `let`s countLetsUsedAfterCalls gave a count
             markCountedRetains();
@@ -589,7 +641,7 @@ namespace own_inference
                 warnSilentCounts();
             }
 
-            return;
+            return true;
         }
 
         markCountedRetains();
@@ -600,7 +652,7 @@ namespace own_inference
         {
             functionFails = true;
             PassWrapper::signalPassFailure();
-            return;
+            return true;
         }
 
         // (a lent result the trial could not hold: holdRefusedBorrows)
@@ -617,16 +669,17 @@ namespace own_inference
 
             functionFails = true;
             PassWrapper::signalPassFailure();
-            return;
+            return true;
         }
 
         warnSilentCounts();
         warnCounted();
+        return true;
     }
 
     void OwnershipInferencePass::signalPassFailure()
     {
-        if (countsFallback)
+        if (countingMode())
         {
             failureSignalled = true;
             return;
@@ -1027,14 +1080,18 @@ namespace own_inference
         // (what the steps after keepCountedOps put in, too)
         if (!countedValues.empty())
         {
-            toErase.remove_if([&](mlir::Operation *op) { return touchesCounted(op); });
+            // a borrowing record's retain of a counted value goes too: the record takes nothing (keptForCounted)
+            for (auto *op : fieldBorrowRetains)
+            {
+                if (touchesCounted(op))
+                {
+                    toErase.insert(op);
+                }
+            }
+
+            toErase.remove_if([&](mlir::Operation *op) { return keptForCounted(op); });
             // (once what stays is known)
             addLentResultCounts(toErase);
-        }
-
-        if (!dryRun)
-        {
-            applyDeferredReleases(toErase);
         }
 
         for (auto *op : toErase)
@@ -1047,10 +1104,11 @@ namespace own_inference
     }
 
     // A release of a field's old value made by this function's own assignment (`a.next = null`, rc's ReleaseSlot right
-    // before the store) that a local borrow outlives (`let q = a; q = q.next; a.next = null; q.i`): it may be deferred
-    // when it runs at most once (no loop round it), the function has one exit and no `try` (a throw past the exit's
-    // release would leak the value, never free it early - refused all the same, for now)
-    bool OwnershipInferencePass::deferrableRelease(mlir::Operation *end)
+    // before the store) that a local borrow outlives (`let q = a; q = q.next; a.next = null; q.i`): the borrow is
+    // counted (overwriteCounts) when the release runs at most once (no loop round it), the new value is a fresh one,
+    // the function has one exit and no `try` - the conditions the deferred release it replaces had (USER RULING
+    // 2026-12-10); anywhere else it stays an error
+    bool OwnershipInferencePass::countableOverwrite(mlir::Operation *end)
     {
         auto releaseSlotOp = mlir::dyn_cast_or_null<mlir_ts::ReleaseSlotOp>(end);
         auto storeOp = releaseSlotOp ? mlir::dyn_cast_or_null<mlir_ts::StoreOp>(end->getNextNode()) : mlir_ts::StoreOp();
@@ -1130,48 +1188,6 @@ namespace own_inference
             tries = tries || mlir::isa<mlir_ts::InvokeOp, mlir_ts::LandingPadOp>(op);
         });
         return exits > 0 && !tries;
-    }
-
-    // The deferred releases (usedDeferrals): the old value is read into a temporary right before the store that
-    // replaces it, in place of rc's release, and the temporary is released at the function's exit - after every use
-    // a borrow of it may make here. It holds one value: the release runs once (deferrableRelease).
-    void OwnershipInferencePass::applyDeferredReleases(llvm::SetVector<mlir::Operation *> &toErase)
-    {
-        if (usedDeferrals.empty())
-        {
-            return;
-        }
-
-        auto &entry = getFunction().getFunctionBody().front();
-        llvm::SmallVector<mlir_ts::ReturnInternalOp> exits;
-        getFunction().walk([&](mlir_ts::ReturnInternalOp returnOp) { exits.push_back(returnOp); });
-        for (auto *end : usedDeferrals)
-        {
-            auto releaseSlotOp = mlir::cast<mlir_ts::ReleaseSlotOp>(end);
-            auto field = releaseSlotOp.getSlot();
-            auto refType = mlir::cast<mlir_ts::RefType>(field.getType());
-            auto location = end->getLoc();
-
-            mlir::OpBuilder builder(&getContext());
-            builder.setInsertionPointToStart(&entry);
-            auto empty = builder.create<mlir_ts::DefaultOp>(location, refType.getElementType());
-            auto temporary = builder.create<mlir_ts::VariableOp>(location, refType, empty, builder.getBoolAttr(false),
-                                                                 mlir::IntegerAttr());
-            temporary->setAttr(OWNED_LOCAL_ATTR_NAME, builder.getUnitAttr());
-
-            deferredReported.push_back(location);
-
-            builder.setInsertionPoint(end);
-            auto old = builder.create<mlir_ts::LoadOp>(location, refType.getElementType(), field);
-            builder.create<mlir_ts::StoreOp>(location, old, temporary);
-            toErase.insert(end);
-
-            for (auto exit : exits)
-            {
-                builder.setInsertionPoint(exit);
-                builder.create<mlir_ts::ReleaseSlotOp>(location, temporary);
-            }
-        }
     }
 
     void OwnershipInferencePass::resetFunctionState()
@@ -1937,7 +1953,7 @@ namespace own_inference
             ++failures;
             // with --own-fallback=count the dry run's report is emitted and recorded (dryRunCapture),
             // never shown: what it names may be counted
-            return countsFallback;
+            return countingMode();
         }
 
         return true;
@@ -3066,7 +3082,7 @@ namespace own_inference
 
     bool OwnershipInferencePass::holdReadUntilExit(mlir::Operation *read, bool warn)
     {
-        if (!countsFallback || read->getNumResults() != 1)
+        if (!countingMode() || read->getNumResults() != 1)
         {
             return false;
         }
@@ -3173,7 +3189,7 @@ namespace own_inference
 
         // the count, then what the local held from the read's last run (a loop round the read), then the local
         setInsertionPointAfterOp(builder, read);
-        builder.create<mlir_ts::RetainOp>(location, value);
+        holdRetains.insert(builder.create<mlir_ts::RetainOp>(location, value).getOperation());
         builder.create<mlir_ts::ReleaseSlotOp>(location, holder);
         builder.create<mlir_ts::StoreOp>(location, value, holder);
         countedValues.insert(countedUnitOf(value));
@@ -3383,7 +3399,7 @@ namespace own_inference
         if (!usable || lastUseIn.empty())
         {
             // --own-fallback=count: where the real run still refuses the function, the read is held (holdRefusedBorrows).
-            // Not here: the real run may accept it as it is (a deferred release), and then the flag changes nothing
+            // Not here: the real run may accept it as it is, and then the flag changes nothing
             if (!copied && countsFallback)
             {
                 foldedReadsLeft.push_back(read);
@@ -3500,7 +3516,7 @@ namespace own_inference
         if (leaves)
         {
             // --own-fallback=count: where the real run still refuses the function, the read is held (holdRefusedBorrows).
-            // Not here: the real run may accept it as it is (a deferred release), and then the flag changes nothing
+            // Not here: the real run may accept it as it is, and then the flag changes nothing
             if (!copied && countsFallback)
             {
                 foldedReadsLeft.push_back(read);
@@ -4175,7 +4191,16 @@ namespace own_inference
             auto selectOp = mlir::cast<mlir::arith::SelectOp>(op);
             return counted(selectOp.getTrueValue()) || counted(selectOp.getFalseValue());
         });
-        toErase.remove_if([&](mlir::Operation *op) { return touchesCounted(op); });
+        toErase.remove_if([&](mlir::Operation *op) { return keptForCounted(op); });
+    }
+
+    // An op of a counted value stays as rc placed it - but not the retain of a value given to a borrowing record (an
+    // array literal of fields, a box, fieldBorrowRetains): the record takes nothing, and its release, shallow, gives
+    // nothing back, so a retain kept there was never given back (`const xs = [this.a, this.b]; this.a = new Pipe()`
+    // with `this.a`'s old value held: one object a call leaked)
+    bool OwnershipInferencePass::keptForCounted(mlir::Operation *op)
+    {
+        return touchesCounted(op) && !fieldBorrowRetains.contains(op);
     }
 
     void OwnershipInferencePass::markCountedRetains()
@@ -4220,8 +4245,8 @@ namespace own_inference
             }
 
             auto loc = recorded.empty() ? unit.getLoc() : recorded.front()->loc;
-            auto diag = mlir::emitWarning(loc, "-mm=own counts this object here (--own-fallback=count); a cycle through "
-                                               "it is never freed");
+            auto diag = mlir::emitWarning(loc, "-mm=own counts this object here" + fallbackTag().str() +
+                                                   "; a cycle through it is never freed");
             for (auto *error : recorded)
             {
                 diag.attachNote(error->loc) << error->message;
@@ -4248,10 +4273,8 @@ namespace own_inference
         void runOnOperation() override
         {
             getAnalysis<BorrowingConstructorsAnalysis>();
-            if (countsFallback)
-            {
-                getAnalysis<DescriptorObjectsAnalysis>();
-            }
+            // (plain own counts too: a borrow used after this function overwrites what it borrows from)
+            getAnalysis<DescriptorObjectsAnalysis>();
 
             markAllAnalysesPreserved();
         }

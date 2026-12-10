@@ -1,5 +1,5 @@
-// -mm=own: accepted since deferred releases (TSLANG 247): the assignment's release of the field's old value,
-// which a local still uses, is kept in a temporary and freed at the function's exit. Was own_err_weakref_after_release:
+// -mm=own rejects (accepted by the deferred release from TSLANG 247 until USER RULING 2026-12-10 removed it; a
+// count cannot hold it - the local reads it through the WeakRef, it owns nothing):
 // a WeakRef's object, read through `deref()`, whose owner field is cleared before the read.
 
 function churn(): int {

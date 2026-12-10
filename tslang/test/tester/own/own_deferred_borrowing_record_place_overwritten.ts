@@ -1,5 +1,5 @@
-// -mm=own: accepted since deferred releases (TSLANG 247): the assignment's release of the field's old value,
-// which a local still uses, is kept in a temporary and freed at the function's exit. Was own_err_borrowing_record_place_overwritten:
+// -mm=own: accepted since deferred releases (TSLANG 247), and since USER RULING 2026-12-10 (the deferred release
+// removed) the local that still uses the field's old value is counted, with a warning. Was own_err_borrowing_record_place_overwritten:
 // the literal borrows the field `c.pos`, which is given a new value before the literal is read.
 
 function churn(): int {

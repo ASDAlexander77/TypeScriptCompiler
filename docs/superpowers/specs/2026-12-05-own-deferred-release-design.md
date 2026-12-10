@@ -1,5 +1,7 @@
 # `-mm=own` deferred releases: free after the borrow ends instead of refusing
 
+> **Withdrawn 2026-12-10** (USER RULING; plan `docs/superpowers/plans/2026-12-10-own-fewer-strategies.md`): the deferred release is removed, and the borrows it covered are counted, with a warning. The text below is the record.
+
 Date: 2026-12-05. Status: a first part is built (see "What is built"); the rest is a draft for discussion.
 
 ## What is built

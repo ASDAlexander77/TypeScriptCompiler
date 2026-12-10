@@ -1435,11 +1435,6 @@ namespace own_inference
                 mlir::emitRemark(op->getLoc()) << "own-report: immortal";
             }
         });
-
-        for (auto loc : deferredReported)
-        {
-            mlir::emitRemark(loc) << "own-report: deferred";
-        }
     }
 
 } // namespace own_inference

@@ -37,8 +37,8 @@ std::unique_ptr<mlir::Pass> createOwnershipVerifierPass();
 /// Ownership inference for -mm=own: erases the retains it can prove are a fresh value's single
 /// acquisition and reports every other one. Runs at the affine level under own only.
 /// `countsFallback` (--own-fallback=count): a value it would report keeps rc's count instead, with a
-/// warning. `report` (--own-report): a remark for each place the function is counted, copied, released
-/// later or made immortal without a warning.
+/// warning. `report` (--own-report): a remark for each place the function is counted, copied or made
+/// immortal without a warning.
 std::unique_ptr<mlir::Pass> createOwnershipInferencePass(bool countsFallback = false, bool report = false);
 
 /// --own-fallback=count only: what OwnershipInferencePass asks of the whole module, computed once

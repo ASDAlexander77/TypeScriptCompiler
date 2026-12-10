@@ -93,8 +93,8 @@ from a `const` head too (`const a = new L(0); for (let q: L | null = a; q; q = q
 step through a call that gives back the node it is given (`q = nn(q).next`).
 Giving the head up while the walk still reads it is an error. Cutting the list in the same function
 (`q = q.next; a.next = null; print(q.i)`) is allowed when the cut runs at most once (not inside a loop,
-not in a function with a `try` that may throw): the part cut off is freed at the function's exit instead
-of where it is unlinked. A cut on every turn of a loop is still an error.
+not in a function with a `try` that may throw): `q` is counted, with a warning, and the part cut off
+lives until `q`'s last use. A cut on every turn of a loop is still an error.
 
 A local that borrows out of a container and is still used after a call that may free what it borrows
 takes a reference of its own instead of being an error. The same holds when this function frees it
@@ -282,11 +282,12 @@ not errors:
 - **A local the compiler can count** takes a reference of its own (see below): `const first = h.node; h.node = new Node(1); print(first.value)` prints the old
   `Node`'s value.
 - **A field given a fresh value in this function while a local still uses the old one** (`= null`,
-  `= new Node(1)`, a literal): the old value is kept in a hidden local and freed when the function
-  returns, instead of where it is overwritten. This holds when the assignment runs at most once
-  (not inside a loop) and the function has no `try` that may throw. A walking local is the usual case
-  (`let q = a; q = q.next; a.next = null; print(q.i)`). The value the field is given has to be
-  fresh: `this.head = h.next` gives it a part of the old value, which stays an error as above.
+  `= new Node(1)`, a literal): the local is counted, with a warning, and the old value lives until the
+  local's last use. This holds when the assignment runs at most once (not inside a loop) and the
+  function has no `try` that may throw. A walking local is the usual case (`let q = a; q = q.next;
+  a.next = null; print(q.i)`). The value the field is given has to be fresh: `this.head = h.next`
+  gives it a part of the old value, which stays an error as above. So does a value read through a
+  `WeakRef` (`const o = w.deref(); h.node = null; print(o.v)`): it owns nothing a count could keep.
 
 A call can free things too. A call of a function that may overwrite or free what the caller
 borrows ends the borrow, and the note then points at the call. A call of a function the compiler
@@ -1126,9 +1127,8 @@ and `process.arch` name them.
 a reference gives it back on every path out of a function.
 
 `--own-report` lists what `-mm=own` does without a warning that costs at run time or changes a
-lifetime: a reference it counts (`counted`), a string or `any` it copies (`copied`), an old value
-whose release it moves to the function's end (`deferred`), and a value it makes immortal
-(`immortal`). Each is a remark at its place; the generated code is the same with or without it,
+lifetime: a reference it counts (`counted`), a string or `any` it copies (`copied`), and a value it
+makes immortal (`immortal`). Each is a remark at its place; the generated code is the same with or without it,
 and a function that has an error reports nothing. With `--own-fallback=count` a counted value has
 its warning and its remark. For the program below, where `Taker` may free what `first` borrows:
 
