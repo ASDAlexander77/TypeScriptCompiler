@@ -33,7 +33,7 @@ if ("NVPTX" IN_LIST LLVM_TARGETS_TO_BUILD)
     add_test(NAME test-gpu-compile-shared-nvidia
              COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib --gpu-arch=sm_75 "${gpu_compile_dir}/shared.ts" -o -)
     set_tests_properties(test-gpu-compile-shared-nvidia PROPERTIES
-                         PASS_REGULAR_EXPRESSION "\\.shared \\.align 8 \\.b8 __gpu_shared_[0-9A-F]+\\[2048\\].*barrier\\.sync"
+                         PASS_REGULAR_EXPRESSION "\\.shared \\.align 16 \\.b8 __gpu_shared_[0-9A-F]+\\[2048\\].*barrier\\.sync"
                          FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}" TIMEOUT 120)
     # kernels on 2D and 3D grids: an entry each, the extents passed first, and an array only read still not
     # copied back (b, 0x10000 over 4), and one written at y * w + x not copied in when w is the grid's width (a:
@@ -1099,7 +1099,7 @@ if (gpu_any_backend)
         add_test(NAME test-gpu-compile-matmul-f64-nvidia
                  COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib --gpu-arch=sm_75 "${gpu_compile_dir}/matmul_f64.ts" -o -)
         set_tests_properties(test-gpu-compile-matmul-f64-nvidia PROPERTIES
-                             PASS_REGULAR_EXPRESSION "[.]entry [^(]*gpu_matmul_number_tn_1[^(]*[(].*fma[.]rn[.]f64"
+                             PASS_REGULAR_EXPRESSION "[.]func [^(]*tslang_gpumm_f64_tn_acc[^(]*[(].*fma[.]rn[.]f64.*[.]entry [^(]*gpu_matmul_number_tn_1"
                              FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}" TIMEOUT 300)
         add_test(NAME test-gpu-compile-matmul-closure
                  COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib --gpu-arch=sm_75 "${gpu_compile_dir}/matmul_closure.ts" -o -)
