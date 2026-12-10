@@ -25766,6 +25766,9 @@ class MLIRGenImpl
         std::vector<ImportedLibrary> libraries;
     };
     llvm::StringMap<ModuleImports> moduleImportsCache;
+    // The path an import names each file libraryHoldingModule reached by (includeFilePath): the file's parse there is
+    // the one the import makes (parsedImports).
+    llvm::StringMap<std::string> moduleImportPaths;
 
     // The declaration symbols each library libraryHoldingModule looked into exports.
     llvm::StringMap<llvm::StringSet<>> libraryDeclSymbolsCache;

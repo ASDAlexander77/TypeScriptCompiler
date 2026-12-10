@@ -9154,6 +9154,13 @@ add_test(NAME test-jit-cache-references
                  "-DSOURCE_DIR=${jit_cache_dir}"
                  "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/jit-cache-references"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/jit-cache-references.cmake")
+# Each file a compile reads is parsed once, imports and the files they reference too (parse-once.cmake).
+add_test(NAME test-parse-once
+         COMMAND ${CMAKE_COMMAND}
+                 "-DTSLANG=$<TARGET_FILE:tslang>"
+                 "-DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}/parse-once"
+                 "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/parse-once"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/parse-once.cmake")
 # A module declared from the cache is declared once, before discovery, for both passes (jit-cache-predeclare.cmake).
 add_test(NAME test-jit-cache-predeclare
          COMMAND ${CMAKE_COMMAND}

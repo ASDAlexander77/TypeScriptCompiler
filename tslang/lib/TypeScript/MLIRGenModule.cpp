@@ -4746,6 +4746,8 @@ namespace mlirgen
         // every source module reached through imports, each read once (moduleImportsCache)
         llvm::StringSet<> visited;
         SmallVector<std::string> pending{canonicalFilePath(fullPath)};
+        auto &importPaths = moduleImportPaths;
+        importPaths.try_emplace(pending.front(), fullPath.str());
         while (!pending.empty())
         {
             auto file = pending.pop_back_val();
@@ -4772,7 +4774,33 @@ namespace mlirgen
                 // a file that does not open is the import's to report
                 else if (sys::fs::exists(file) && !StringRef(file).ends_with(".d.ts"))
                 {
-                    auto [source, includeFiles] = loadIncludeFile(location, file);
+                    // The parse the import itself uses (parsedImports): read here first, it was parsed a second time
+                    // when the module was imported, every module reached so, in every compile. Only read: one already
+                    // parsed may be being generated (an import cycle), so it is not marked unprocessed. A file
+                    // named by no import seen here (a module the JIT cache declares lists it) is parsed on its own,
+                    // under its canonical path, as before. The file's own imports are named from its directory, as
+                    // generating it names them (SourceFileScope), so each is the path its import will parse it by.
+                    SourceFile source;
+                    MLIRValueGuard<llvm::StringRef> fileNameGuard(mainSourceFileName);
+                    auto importPath = importPaths.find(file);
+                    auto namedFromOwnDirectory = importPath != importPaths.end();
+                    if (namedFromOwnDirectory)
+                    {
+                        auto parsed = parsedImports.find(file);
+                        source = parsed != parsedImports.end() ? parsed->second.first
+                                                               : loadImportFile(location, importPath->second, file).first;
+                        // as SourceFileScope names it; after the parse, which looks for referenced files beside the
+                        // main file too
+                        if (source)
+                        {
+                            mainSourceFileName = llvm::StringRef(convertWideToUTF8(source->fileName)).copy(stringAllocator);
+                        }
+                    }
+                    else
+                    {
+                        source = loadIncludeFile(location, file).first;
+                    }
+
                     if (source)
                     {
                         for (auto statement : source->statements)
@@ -4796,7 +4824,15 @@ namespace mlirgen
                             }
                             else
                             {
-                                imports.sources.push_back(canonicalFilePath(includeFilePath(specifier)));
+                                auto sourcePath = includeFilePath(specifier);
+                                auto canonical = canonicalFilePath(sourcePath);
+                                // (a path named from another file's directory is not the one its import parses by)
+                                if (namedFromOwnDirectory)
+                                {
+                                    importPaths.try_emplace(canonical, sourcePath);
+                                }
+
+                                imports.sources.push_back(canonical);
                             }
                         }
                     }

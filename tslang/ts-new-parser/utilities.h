@@ -143,7 +143,9 @@ static auto getLocaleSpecificMessage(DiagnosticMessage message) -> string
     return string(message->message);
 }
 
-static auto createDetachedDiagnostic(string fileName, string sourceText, number start, number length, DiagnosticMessage message)
+// The texts by reference: a speculative parse that fails (each `(` tried as an arrow function's parameters) reports a
+// diagnostic it then drops, and a copy of the source text for each made parsing a file quadratic in its size.
+static auto createDetachedDiagnostic(const string &fileName, const string &sourceText, number start, number length, DiagnosticMessage message)
     -> DiagnosticWithDetachedLocation
 {
     assertDiagnosticLocation(/*file*/ SourceFile(), start, length);
@@ -189,7 +191,7 @@ static auto formatStringFromArgs(int& replaceIndex, string text, string arg0, st
 }
 
 // TODO: finish sourceText
-static auto createDetachedDiagnostic(string fileName, string sourceText, number start, number length, DiagnosticMessage message, string arg0, string arg1 = S(""))
+static auto createDetachedDiagnostic(const string &fileName, const string &sourceText, number start, number length, DiagnosticMessage message, const string &arg0, const string &arg1 = S(""))
     -> DiagnosticWithDetachedLocation
 {
     if ((start + length) > sourceText.size()) {
