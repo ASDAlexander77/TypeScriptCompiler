@@ -48,6 +48,8 @@ struct AppendSite
     llvm::SmallVector<mlir::Value> parts;
     // erased with the site: a Retain of the result and the ReleaseSlot of the old value before the store
     llvm::SmallVector<mlir::Operation *> companions;
+    // reads of the slot that are parts of this very `+` (`s += s`): kept, the append's operands
+    llvm::SmallVector<mlir::Operation *> partLoads;
     bool releaseOld = false;
     bool retainNew = false;
 };
@@ -186,6 +188,15 @@ static bool isSafeRead(mlir::Operation *use, mlir::Value slot)
     return true;
 }
 
+// true when `op` or an op nested in it has `slot` as an operand
+static bool usesSlot(mlir::Operation *op, mlir::Value slot)
+{
+    return op->walk([&](mlir::Operation *inner) {
+                 return llvm::is_contained(inner->getOperands(), slot) ? mlir::WalkResult::interrupt()
+                                                                        : mlir::WalkResult::advance();
+             }).wasInterrupted();
+}
+
 static bool matchSite(mlir_ts::StoreOp store, mlir::Value slot, AppendSite &site)
 {
     if (store.getReference() != slot)
@@ -232,30 +243,92 @@ static bool matchSite(mlir_ts::StoreOp store, mlir::Value slot, AppendSite &site
     site.store = store;
     site.concat = value.getDefiningOp();
 
-    // the load, the `+` and the store in one block, the slot not used between them but by the release of the
-    // old value: the append reads the slot where the `+` was, and must read what the load read (`s += (s += "a")`
-    // writes the slot in between)
+    // The append reads the slot where the `+` was, and must read what the load read: the slot is not used on the
+    // way from the load to the store (`s += (s += "a")` writes it), but by the release of the old value and by
+    // reads that are parts of this `+` (`s += s`). The `+` and the store are in one block; the load may be in an
+    // earlier one (`s += c ? a : b` branches between), the slot untouched on every path from it to the `+`.
     auto *block = store->getBlock();
-    if (site.load->getBlock() != block || site.concat->getBlock() != block)
+    if (site.concat->getBlock() != block)
     {
         return false;
     }
 
+    auto clean = [&](mlir::Operation *op) {
+        if (llvm::is_contained(site.companions, op))
+        {
+            return true;
+        }
+
+        if (auto partLoad = mlir::dyn_cast<mlir_ts::LoadOp>(op);
+            partLoad && partLoad != site.load && partLoad.getReference() == slot && !partLoad->use_empty() &&
+            llvm::all_of(partLoad->getUsers(), [&](mlir::Operation *user) { return user == site.concat; }))
+        {
+            site.partLoads.push_back(op);
+            return true;
+        }
+
+        return !usesSlot(op, slot);
+    };
+
+    auto *loadBlock = site.load->getBlock();
     for (auto *op = site.load->getNextNode(); op && op != store.getOperation(); op = op->getNextNode())
     {
-        if (llvm::is_contained(site.companions, op))
+        if (!clean(op))
+        {
+            return false;
+        }
+    }
+
+    if (loadBlock == block)
+    {
+        return true;
+    }
+
+    for (auto &op : *block)
+    {
+        if (&op == store.getOperation())
+        {
+            break;
+        }
+
+        if (!clean(&op))
+        {
+            return false;
+        }
+    }
+
+    // the blocks on a path from the load's block to the `+`'s: none uses the slot, and none is reached from the
+    // `+` again without the load (a loop around the `+` alone would append to what the load read once)
+    llvm::SmallPtrSet<mlir::Block *, 8> seen;
+    llvm::SmallVector<mlir::Block *> work(block->getPredecessors().begin(), block->getPredecessors().end());
+    while (!work.empty())
+    {
+        auto *pred = work.pop_back_val();
+        if (pred == block)
+        {
+            return false;
+        }
+
+        if (pred == loadBlock || !seen.insert(pred).second)
         {
             continue;
         }
 
-        auto usesSlot = op->walk([&](mlir::Operation *inner) {
-                              return llvm::is_contained(inner->getOperands(), slot) ? mlir::WalkResult::interrupt()
-                                                                                     : mlir::WalkResult::advance();
-                          }).wasInterrupted();
-        if (usesSlot)
+        for (auto &op : *pred)
         {
+            if (!clean(&op))
+            {
+                return false;
+            }
+        }
+
+        if (pred->hasNoPredecessors())
+        {
+            // the entry block reached without passing the load: the load does not dominate the `+`
             return false;
         }
+
+        work.append(pred->getPredecessors().begin(), pred->getPredecessors().end());
     }
 
     return true;
@@ -344,6 +417,11 @@ class StringAppendBuilderPass
             {
                 taken.insert(companion);
             }
+
+            for (auto *partLoad : site.partLoads)
+            {
+                taken.insert(partLoad);
+            }
         }
 
         // a use other than a read, a store or a count of the slot (its reference given away) could write the
@@ -364,7 +442,9 @@ class StringAppendBuilderPass
                 return;
             }
 
-            if (!isSafeRead(user, slot))
+            // the count the slot takes of its initial value, right after the variable: the capacity is 0 there
+            auto initialCount = mlir::isa<mlir_ts::RetainSlotOp>(user) && user->getPrevNode() == variable.getOperation();
+            if (!initialCount && !isSafeRead(user, slot))
             {
                 resetBefore.push_back(user);
             }

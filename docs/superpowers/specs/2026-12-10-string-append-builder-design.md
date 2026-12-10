@@ -146,7 +146,11 @@ strings, the common case in a game's per-frame text, are never shrunk.
 - **wasm**: `MemoryRealloc` is `ts_realloc` there (host.mjs or Emscripten's libc); no bulk-memory ops beyond
   what `replaceWasmBulkMemory` already handles.
 - **async**: `s` stays a `ts.Variable` of the function (only the awaited expression is outlined into
-  `async_execute_fn`), so appends before and after an `await` are both builder sites.
+\1
+  *As built:* an `await` whose expression reads `s` (`await g(s)`) hands the variable's storage to the
+  outlined function, which turns the builder off for `s` in that function; `s += await h()` reads `s` before
+  the suspension and adds after it, which is not one site. Both copy as before - correct, not faster.
+  Carrying the builder into the continuation is a design of its own.
 - **generators**: a generator's locals are fields of the generator object (`PropertyRef` into its tuple), which
   this design leaves alone (fields are a non-goal): appends there stay as today, correct and not faster.
   (Settled while writing this up, not asked of the user.)

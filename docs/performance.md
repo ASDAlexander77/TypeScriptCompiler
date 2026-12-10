@@ -124,8 +124,8 @@ new parts, the buffer growing by doubling. The same million appends take under 0
 the default library's JSON test on wasm64 went from 1.3 s to 0.11 s.
 
 What it does not cover: a field (`this.s += x`), a variable a closure captures, a generator's variables
-(they live in its state object), and a concatenation where the variable is not first (`s = x + s`) - these
-copy as before. A value read from the variable and kept (copied to another variable, pushed, passed,
+(they live in its state object), a concatenation where the variable is not first (`s = x + s`), and in an
+async function a variable an `await` reads (`await g(s)`) or `s += await h()` - these copy as before. A value read from the variable and kept (copied to another variable, pushed, passed,
 returned) is never written again: the next append copies into a new buffer, and a buffer with more than
 4096 bytes and more than a quarter of its text's length spare is first shrunk to its text. A read that keeps nothing
 (`s.length`, a comparison, `print`) leaves the buffer the builder's. `--no-string-append-builder` turns it

@@ -10213,6 +10213,20 @@ tslang_add_test(NAME test-jit-00string_append_builder_async-none COMMAND test-ru
 tslang_add_test(NAME test-compile-00string_append_builder_async-none COMMAND test-runner -mm=none "${PROJECT_SOURCE_DIR}/test/tester/tests/00string_append_builder_async.ts")
 tslang_add_test(NAME test-jit-00string_append_builder_async-own COMMAND test-runner -jit -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00string_append_builder_async.ts")
 tslang_add_test(NAME test-compile-00string_append_builder_async-own COMMAND test-runner -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00string_append_builder_async.ts")
+tslang_add_test(NAME test-jit-00string_append_builder_sites-gc COMMAND test-runner -jit -mm=gc "${PROJECT_SOURCE_DIR}/test/tester/tests/00string_append_builder_sites.ts")
+tslang_add_test(NAME test-compile-00string_append_builder_sites-gc COMMAND test-runner -mm=gc "${PROJECT_SOURCE_DIR}/test/tester/tests/00string_append_builder_sites.ts")
+tslang_add_test(NAME test-jit-00string_append_builder_sites-rc COMMAND test-runner -jit -mm=rc "${PROJECT_SOURCE_DIR}/test/tester/tests/00string_append_builder_sites.ts")
+tslang_add_test(NAME test-compile-00string_append_builder_sites-rc COMMAND test-runner -mm=rc "${PROJECT_SOURCE_DIR}/test/tester/tests/00string_append_builder_sites.ts")
+tslang_add_test(NAME test-jit-00string_append_builder_sites-none COMMAND test-runner -jit -mm=none "${PROJECT_SOURCE_DIR}/test/tester/tests/00string_append_builder_sites.ts")
+tslang_add_test(NAME test-compile-00string_append_builder_sites-none COMMAND test-runner -mm=none "${PROJECT_SOURCE_DIR}/test/tester/tests/00string_append_builder_sites.ts")
+tslang_add_test(NAME test-jit-00string_append_builder_sites-own COMMAND test-runner -jit -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00string_append_builder_sites.ts")
+tslang_add_test(NAME test-compile-00string_append_builder_sites-own COMMAND test-runner -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00string_append_builder_sites.ts")
+tslang_add_test(NAME test-jit-00string_append_builder_kept-gc COMMAND test-runner -jit -mm=gc "${PROJECT_SOURCE_DIR}/test/tester/tests/00string_append_builder_kept.ts")
+tslang_add_test(NAME test-compile-00string_append_builder_kept-gc COMMAND test-runner -mm=gc "${PROJECT_SOURCE_DIR}/test/tester/tests/00string_append_builder_kept.ts")
+tslang_add_test(NAME test-jit-00string_append_builder_kept-rc COMMAND test-runner -jit -mm=rc "${PROJECT_SOURCE_DIR}/test/tester/tests/00string_append_builder_kept.ts")
+tslang_add_test(NAME test-compile-00string_append_builder_kept-rc COMMAND test-runner -mm=rc "${PROJECT_SOURCE_DIR}/test/tester/tests/00string_append_builder_kept.ts")
+tslang_add_test(NAME test-jit-00string_append_builder_kept-none COMMAND test-runner -jit -mm=none "${PROJECT_SOURCE_DIR}/test/tester/tests/00string_append_builder_kept.ts")
+tslang_add_test(NAME test-compile-00string_append_builder_kept-none COMMAND test-runner -mm=none "${PROJECT_SOURCE_DIR}/test/tester/tests/00string_append_builder_kept.ts")
 add_test(NAME test-compile-string-append-builder-ir
          COMMAND $<TARGET_FILE:tslang> --emit=mlir-affine --no-default-lib -mm=rc
                  "${PROJECT_SOURCE_DIR}/test/tester/tests/00string_append_builder.ts" -o -)
@@ -10286,3 +10300,10 @@ add_test(NAME test-compile-string-append-builder-di-ir
 set_tests_properties(test-compile-string-append-builder-di-ir
                      PROPERTIES PASS_REGULAR_EXPRESSION "DILocalVariable[(]name: .s."
                                 FAIL_REGULAR_EXPRESSION "DILocalVariable[(]name: .s.,.*DILocalVariable[(]name: .s.,|error:|Stack dump|Assertion failed")
+# s += s and s += c ? a : b are append sites; no reset before the RetainSlot after a variable's initializer
+add_test(NAME test-compile-string-append-builder-sites-ir
+         COMMAND $<TARGET_FILE:tslang> --emit=mlir-affine --no-default-lib -mm=rc
+                 "${PROJECT_SOURCE_DIR}/test/tester/tests/00string_append_builder_sites.ts" -o -)
+set_tests_properties(test-compile-string-append-builder-sites-ir
+                     PROPERTIES PASS_REGULAR_EXPRESSION "ts.StringAppend.*ts.StringAppend"
+                                FAIL_REGULAR_EXPRESSION "ts.Store.[(]%c0[^\n]*\n[^\n]*ts.RetainSlot|error:|Stack dump|Assertion failed")
