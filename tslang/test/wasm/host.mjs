@@ -206,7 +206,8 @@ export function createHost(options = {})
     const writeBytes = options.writeBytes ?? ((fd, bytes) => write(fd, utf8Decoder.decode(bytes)));
     const utf8Encoder = new TextEncoder();
 
-    const cstrEnd = (p) => { const m = u8(); while (m[p] !== 0) p++; return p; };
+    // the typed array's own search for the 0, not a loop in JavaScript (strlen, on every concatenation)
+    const cstrEnd = (p) => { const m = u8(); const end = m.indexOf(0, p); return end < 0 ? m.length : end; };
     const bytesOf = (p, n) => u8().slice(p, p + n);
     // a browser's TextDecoder takes no view of a SharedArrayBuffer: a copy of the bytes then
     const readStr = (p) => { p = N(p); if (p === 0) return ""; const view = u8().subarray(p, cstrEnd(p)); return utf8Decoder.decode(sharedMemory ? view.slice() : view); };
@@ -260,8 +261,13 @@ export function createHost(options = {})
     {
         const have = buffer().byteLength;
         if (end <= have) return;
-        const pages = Math.ceil((end - have) / 65536);
-        memory.grow(is64 ? BigInt(pages) : pages);
+        // at least a quarter more each time: a heap that keeps growing (a string appended to a character at a
+        // time, json.ts) grew a few pages per call, and memory.grow was most of the run; just what is needed
+        // when that much is more than the memory's maximum
+        const needed = Math.ceil((end - have) / 65536);
+        const pages = Math.max(needed, Math.ceil(have / 65536 / 4));
+        try { memory.grow(is64 ? BigInt(pages) : pages); }
+        catch (e) { if (pages === needed) throw e; memory.grow(is64 ? BigInt(needed) : needed); }
     };
 
     // run() makes the heap of a program; a thread's host only finds it
@@ -294,8 +300,10 @@ export function createHost(options = {})
         }
         else
         {
-            // first fit, among the large blocks no more than twice the size
-            for (let link = headAt(size), q = d.getFloat64(link, true); q; link = q - 8, q = d.getFloat64(q - 8, true))
+            // first fit, among the large blocks no more than twice the size, and among the first 64 of the list:
+            // blocks that fit nothing (a string's every shorter version, appended to a character at a time) pile
+            // up on it, and every allocation walked them all
+            for (let link = headAt(size), q = d.getFloat64(link, true), seen = 0; q && seen < 64; link = q - 8, q = d.getFloat64(q - 8, true), seen++)
             {
                 const has = d.getUint32(q - HEADER + 4, true) * ALIGN;
                 if (has >= size && has <= 2 * size)
