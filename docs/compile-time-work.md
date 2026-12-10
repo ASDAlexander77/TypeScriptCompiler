@@ -476,8 +476,7 @@ it: heap allocation of the nodes (`shared_ptr` each), nothing else above 3%.
 | golden_line's 66 modules each compiled to an object, 16 at a time: files parsed / parse seconds summed | 5,396 / 19-30 s | 2,915 / 11-17 s |
 
 (The parse seconds summed move with the machine's load, which other work changed between runs; each pair was
-taken alternately.) The golden_line JIT run itself (`jit-golden-line.ps1`) was not timed: the shared libraries it
-loads (native_ts_graphics' `build-release-own\bin`) were not there.
+taken alternately.) The golden_line JIT run itself is timed in section 12.
 
 Objects: golden_line's 66 modules under gc, plain and `--di`, and the 32 that compile under own with `--di`,
 identical to the compiler before; every test file under gc and own with `--di` (2,315 compiled), identical.
@@ -487,3 +486,49 @@ identical to the compiler before; every test file under gc and own with `--di` (
 threads of one process, each with its own MLIRContext; MLIRGen writes into the tree - `processed`, accessor members,
 internal flags - so a shared tree must be copied or kept unwritten), or importers reading a module's declarations
 instead of its source (the declarations-text route of the JIT parallel compile work, dropped once as slower cold).
+
+## 12. One parse per file in a JIT run: the parses shared (2026-12-10)
+
+USER DECISION (2026-12-10): of section 11's two ways, the parse shared between the compiles, not importers reading
+declarations.
+
+The JIT cache compiles each file on a thread of one process, each in its own MLIRContext with its own MLIRGenImpl.
+`MLIRGenImpl::parseSourceText` (both places a whole file is parsed, `loadSourceBuf` and its referenced files) takes a
+parse from a pool of the process when one is free: keyed by the file name the parse is made with and its text (size
+and xxh3), so the top of a cached module (`loadImportReferences`, a different text) and a file changed are other
+keys. A compile owns what it took until it ends: `~MLIRGenImpl` gives every parse it took or made back. A parse in use
+is not in the pool, so two compiles never share a tree at once; at most as many copies of a file as compiles that
+needed it at the same moment (16 jobs: up to 16).
+
+Why a tree used by another compile is the tree this one would parse: MLIRGen writes into it as it generates it, and
+those writes were already reused - by the next module of one compile, which takes an import parsed for an earlier
+one (`loadImportFile`). The marks of what was generated are cleared (`markUnprocessed`); the rest (a class's computed
+members made a static block, accessors, internal flags) comes of the tree alone and is made once. What reading a file
+records outside the tree (`lowerDefaultExports`: its default export, its `export =`, the ambient modules it declares)
+is kept with the pooled parse (`ReadFacts`) and recorded again in the compile that takes it; reading is not repeated,
+as the tree is lowered already. Disabling that replay makes `test-parse-pool` fail (pool_b.ts imports pool_c.ts's
+default under another name).
+
+Only under the JIT cache (`compileOptions.jitCache`): no other compile shares a process. `TSLANG_NO_PARSE_POOL=1`
+parses as before, to compare. `TSLANG_MLIRGEN_STATS` prints `parsesReused`. The pool is never freed (the run ends
+after the program; a tree's parent links keep it anyway).
+
+`test-parse-pool`: pool_main.ts imports pool_a.ts and pool_b.ts, both importing pool_c.ts, `--jit-jobs=1`: the four
+compiles parse nothing (the run's first read of the program parsed the four files, and prints no stats line) and take
+9 parses; without the pool they parse 9. `test-jit-cache-references` counts a file parsed or taken parsed.
+
+golden_line, JIT cold, 16 jobs, shared libraries from `I:\powder_sandbox\external\native_ts_graphics\build-own\bin`
+(native_ts_graphics' own were not built), three rounds each alternated:
+
+| | wall | MLIR generation |
+| --- | --- | --- |
+| the compiler before section 11 | 11.4-11.8 s | 4.6-5.6 s |
+| sections 11 and 12, `TSLANG_NO_PARSE_POOL=1` | 10.0-10.5 s | 4.0-4.1 s |
+| sections 11 and 12 | 9.2-9.6 s | 3.2-3.5 s |
+| one job: without the pool / with | 77.4 s / 68.4 s | 26.0 s / 18.1 s |
+
+Objects: the 74 `.deps` `object` hashes the same with and without the pool at 1 and 16 jobs, and the same as the
+compiler before section 11's.
+
+What is left of a cold run's MLIR generation is each compile's own: discovery and the dry runs of its imports' bodies
+(section 10), now with the parsing gone.

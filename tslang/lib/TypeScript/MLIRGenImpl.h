@@ -200,6 +200,9 @@ class MLIRGenImpl
         const_cast<llvm::SourceMgr &>(sourceMgr).setIncludeDirs(includeDirs);
     }
 
+    // gives the parses this compile used back to the pool (parseSourceText)
+    ~MLIRGenImpl();
+
     // RAII scope switching the current source file and file name (used for locations and debug info).
     class SourceFileScope
     {
@@ -232,6 +235,32 @@ class MLIRGenImpl
     std::pair<SourceFile, std::vector<SourceFile>> loadSourceFile(SMLoc loc);
 
     std::pair<SourceFile, std::vector<SourceFile>> loadSourceBuf(mlir::Location location, const llvm::MemoryBuffer *sourceBuf, bool isMain = false);
+
+    // What reading a file records beside its tree (lowerDefaultExports): its default export, its `export =`, the
+    // ambient modules it declares. Kept with a pooled parse, and recorded again when another compile takes it.
+    struct ReadFacts
+    {
+        std::string canonicalPath;
+        std::optional<std::string> defaultExport;
+        std::optional<std::string> exportEquals;
+        std::vector<std::pair<std::string, std::string>> ambientModules;
+    };
+    ReadFacts *readFacts = nullptr;
+
+    struct PooledParse
+    {
+        SourceFile file;
+        ReadFacts facts;
+    };
+
+    // A file's text parsed, and read (lowerDefaultExports). The compiles of the JIT cache (several in one process, on
+    // threads) share their parses: a parse no other compile is using is taken from the pool (parsePool), and every
+    // parse a compile took or made goes back to it when the compile ends (~MLIRGenImpl). `count`: in filesParsed.
+    SourceFile parseSourceText(const std::wstring &fileName, StringRef text, StringRef canonicalPath, bool count);
+    // the parses this compile took from the pool or made for it, with their pool keys
+    std::vector<std::pair<std::string, PooledParse>> pooledParses;
+    // loadImportReferences: the top of a file, not the file, is not counted in filesParsed
+    bool countTopParse = true;
 
     // A source import and the files it references, parsed the first time it is imported and
     // reused after that (parsedImports).
@@ -304,6 +333,11 @@ class MLIRGenImpl
                      << " discoveryBodies=" << stats.discoveryBodies << " loopWriteWalks=" << stats.loopWriteWalks
                      << " locComputed=" << stats.locComputed << " locCacheHits=" << stats.locCacheHits
                      << " filesParsed=" << stats.filesParsed;
+        if (stats.parsesReused)
+        {
+            llvm::errs() << " parsesReused=" << stats.parsesReused;
+        }
+
         if (stats.dryRunSkipsChecked)
         {
             llvm::errs() << " dryRunSkipsChecked=" << stats.dryRunSkipsChecked;
@@ -343,6 +377,8 @@ class MLIRGenImpl
         uint64_t locCacheHits = 0;
         // the source files parsed whole (loadSourceBuf): not the top of a module the JIT cache declares
         uint64_t filesParsed = 0;
+        // the files a compile took parsed from the pool, another compile's parse (parseSourceText)
+        uint64_t parsesReused = 0;
         // the dry runs skipped that TSLANG_CHECK_DRY_RUN_SKIP=1 had after all, to compare
         uint64_t dryRunSkipsChecked = 0;
         // the arrows whose captures were found by a scan of their names, not a dry run (scanArrowCaptures)

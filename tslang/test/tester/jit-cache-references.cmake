@@ -3,7 +3,7 @@
 #
 # 1. The first run compiles refs_main.ts and refs_module.ts, which references refs_shape.d.ts.
 # 2. refs_main.ts changes: it alone is compiled again, refs_module.ts declared from the cache.
-#    TSLANG_MLIRGEN_STATS=1 counts the files parsed: refs_main.ts and refs_shape.d.ts, once each -
+#    TSLANG_MLIRGEN_STATS=1 counts the files parsed (or reused): refs_main.ts and refs_shape.d.ts, once each -
 #    refs_module.ts's own text (which was parsed whole, twice) is not.
 #
 # The sources are copied into the working directory. -mm=none and --no-default-lib keep the run to
@@ -46,11 +46,18 @@ list(LENGTH lines count)
 if(NOT count EQUAL 1)
     message(FATAL_ERROR "expected refs_main.ts alone compiled again (one mlirgen-stats line):\n${second}")
 endif()
+# (a file parsed, or taken parsed from another compile of the run: parsesReused)
 if(NOT lines MATCHES "filesParsed=([0-9]+)")
     message(FATAL_ERROR "no filesParsed in:\n${second}")
 endif()
-if(NOT CMAKE_MATCH_1 EQUAL 2)
-    message(FATAL_ERROR "filesParsed ${CMAKE_MATCH_1}, expected 2 (refs_main.ts, refs_shape.d.ts):\n${second}")
+set(parsed ${CMAKE_MATCH_1})
+set(reused 0)
+if(lines MATCHES "parsesReused=([0-9]+)")
+    set(reused ${CMAKE_MATCH_1})
+endif()
+math(EXPR files "${parsed} + ${reused}")
+if(NOT files EQUAL 2)
+    message(FATAL_ERROR "files parsed ${parsed} + reused ${reused}, expected 2 (refs_main.ts, refs_shape.d.ts):\n${second}")
 endif()
 
 message(STATUS "a cached module's references are read from the top of its text")
