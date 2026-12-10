@@ -28,6 +28,7 @@ fs.ts emscripten                # (default library) a standalone Emscripten prog
 process.ts emscripten           # (default library) process.chdir and the rest call the file system, which a standalone program has none of
 fs.ts emscripten-pthread        # (default library) fails linked by em++ with or without -pthread (-sNODERAWFS): an exception escapes, not a thread matter
 process.ts emscripten-pthread   # (default library) fails linked by em++ with or without -pthread: argv has no program name (an assertion), not a thread matter
+00stack_test.ts emscripten-pthread # prints 2,000,000 lines, each handed from main's thread to Node's (PROXY_TO_PTHREAD): passes in ~95 s, past the timeout
 00async_await.ts emscripten,emscripten-pthread # async under --no-default-lib: Emscripten's async runtime is in the default library
 00async_gc_threading.ts emscripten,emscripten-pthread # async under --no-default-lib: Emscripten's async runtime is in the default library
 00async_result_types.ts emscripten,emscripten-pthread # async under --no-default-lib: Emscripten's async runtime is in the default library

@@ -155,6 +155,20 @@ const targetArgs = (leg) => leg.triple === "emscripten"
     ? ["-mtriple=wasm32-pc-emscripten", `--emsdk-sysroot-path=${options.emsdkSysroot}`]
     : [`-mtriple=${leg.triple}-unknown-unknown`];
 
+// A test that does not compile for wasm under -mm=own: compiled once more for the host, and listed apart
+// (NATIVE) when that fails too - see the top of the file
+const compileFailure = async ({ leg, file, outDir }, source, detail) =>
+{
+    if (leg.mm !== "own") return { leg: leg.name, file, status: "COMPILE", detail };
+
+    const obj = path.join(outDir, file.replace(/\.tsx?$/, ".native.o"));
+    const native = await runProcess(options.tslang, ["--emit=obj", `-mm=${leg.mm}`, ...buildArgs, ...leg.suite.compileArgs,
+        `-o=${obj}`, source], { env: compileEnv, timeout: 300 });
+    fs.rmSync(obj, { force: true });
+    if (native.code === 0) return { leg: leg.name, file, status: "COMPILE", detail };
+    return { leg: leg.name, file, status: "NATIVE", detail: "native: " + firstLines(native.stderr + native.stdout, 4) };
+};
+
 // emscripten-pthread: the default library's archive for a leg, where tslang looks it up
 const archives = new Map();
 const archiveOf = async (leg) =>
@@ -183,7 +197,7 @@ const runOneEmscriptenPthread = async ({ leg, file, outDir }) =>
         { env: compileEnv, timeout: 300 });
     if (compiled.code !== 0 || !fs.existsSync(obj))
     {
-        return { leg: leg.name, file, status: "COMPILE", detail: firstLines(compiled.stderr + compiled.stdout, 6) };
+        return compileFailure({ leg, file, outDir }, source, firstLines(compiled.stderr + compiled.stdout, 6));
     }
 
     // PROXY_TO_PTHREAD: main runs on a thread of its own, so it can block (join, Atomics.wait) while the
@@ -219,15 +233,7 @@ const runOne = async ({ leg, file, outDir }) =>
         ...buildArgs, ...leg.suite.compileArgs, `-o=${wasm}`, source], { env: compileEnv, timeout: 300 });
     if (compiled.code !== 0 || !fs.existsSync(wasm))
     {
-        const detail = firstLines(compiled.stderr + compiled.stdout, 6);
-        if (leg.mm !== "own") return { leg: leg.name, file, status: "COMPILE", detail };
-
-        const obj = path.join(outDir, file.replace(/\.ts$/, ".native.o"));
-        const native = await runProcess(options.tslang, ["--emit=obj", `-mm=${leg.mm}`, ...buildArgs, ...leg.suite.compileArgs,
-            `-o=${obj}`, source], { env: compileEnv, timeout: 300 });
-        fs.rmSync(obj, { force: true });
-        if (native.code === 0) return { leg: leg.name, file, status: "COMPILE", detail };
-        return { leg: leg.name, file, status: "NATIVE", detail: "native: " + firstLines(native.stderr + native.stdout, 4) };
+        return compileFailure({ leg, file, outDir }, source, firstLines(compiled.stderr + compiled.stdout, 6));
     }
 
     if (!canRun(leg))
