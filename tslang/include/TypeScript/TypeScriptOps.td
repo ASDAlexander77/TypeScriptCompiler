@@ -2587,6 +2587,13 @@ def TypeScript_StringAppendOp : TypeScript_Op<"StringAppend"> {
                        Variadic<TypeScript_String>:$parts, UnitAttr:$releaseOld, UnitAttr:$retainNew);
 }
 
+// The builder's buffer about to be seen by others (StringAppendBuilderPass, before a read of the variable that may
+// keep it): its capacity back to 0, and when the spare room is more than half the buffer and more than 4096
+// bytes, the buffer first shrunk to its text (MemoryRealloc), the slot given where it is now.
+def TypeScript_StringAppendResetOp : TypeScript_Op<"StringAppendReset"> {
+  let arguments = (ins TypeScript_Ref:$slot, TypeScript_Ref:$lengthSlot, TypeScript_Ref:$capacitySlot);
+}
+
 // A copy of a string: a new block holding the same text, null when `in` is null (or, for an
 // optional, when it holds no value). Made by -mm=own's inference pass only, where a second
 // reference to a string cannot be proven a move or a borrow (spec 22); it lowers under every

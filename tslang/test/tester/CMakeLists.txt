@@ -10228,7 +10228,7 @@ add_test(NAME test-compile-string-append-builder-reads-ir
                  "${PROJECT_SOURCE_DIR}/test/tester/tests/00string_append_builder_reads.ts" -o -)
 set_tests_properties(test-compile-string-append-builder-reads-ir
                      PROPERTIES PASS_REGULAR_EXPRESSION "ts.StringAppend"
-                                FAIL_REGULAR_EXPRESSION "ts.Store.[(]%c0[^\n]*\n[^\n]*ts.Load[^\n]*-> !ts.string\n[^\n]*ts.StringLength|error:|Stack dump|Assertion failed")
+                                FAIL_REGULAR_EXPRESSION "(ts.Store.[(]%c0|ts.StringAppendReset)[^\n]*\n[^\n]*ts.Load[^\n]*-> !ts.string\n[^\n]*ts.StringLength|error:|Stack dump|Assertion failed")
 # s = s + a + b: one append of two parts; `${s}<${i}>`: one append of the template's other three parts (the empty head dropped)
 foreach(strappend_case "two-parts;ts.StringAppend.[(]%[0-9a-z]+, %[0-9a-z]+, %[0-9a-z]+, %[0-9a-z]+, %[0-9a-z]+[)]" "template;ts.StringAppend.[(]%[0-9a-z]+, %[0-9a-z]+, %[0-9a-z]+, %[0-9a-z]+, %[0-9a-z]+, %[0-9a-z]+[)]")
     list(GET strappend_case 0 strappend_name)
@@ -10240,3 +10240,19 @@ foreach(strappend_case "two-parts;ts.StringAppend.[(]%[0-9a-z]+, %[0-9a-z]+, %[0
                          PROPERTIES PASS_REGULAR_EXPRESSION "${strappend_regex}"
                                     FAIL_REGULAR_EXPRESSION "error:|Stack dump|Assertion failed")
 endforeach()
+# a built string leaving its function is shrunk: a second realloc beside the growth's
+foreach(strappend_mm gc rc none own)
+    add_test(NAME test-jit-00string_append_builder_shrink-${strappend_mm}
+             COMMAND $<TARGET_FILE:tslang> --emit=jit --no-default-lib -mm=${strappend_mm}
+                     --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                     "${PROJECT_SOURCE_DIR}/test/tester/tests/00string_append_builder_shrink.ts")
+    set_tests_properties(test-jit-00string_append_builder_shrink-${strappend_mm}
+                         PROPERTIES PASS_REGULAR_EXPRESSION "done[.]"
+                                    FAIL_REGULAR_EXPRESSION "assert|error:|Stack dump|Assertion failed")
+endforeach()
+add_test(NAME test-compile-string-append-builder-shrink-ir
+         COMMAND $<TARGET_FILE:tslang> --emit=mlir-llvm --no-default-lib -mm=rc
+                 "${PROJECT_SOURCE_DIR}/test/tester/tests/00string_append_builder_shrink.ts" -o -)
+set_tests_properties(test-compile-string-append-builder-shrink-ir
+                     PROPERTIES PASS_REGULAR_EXPRESSION "llvm.call @[a-z_]*realloc.*llvm.call @[a-z_]*realloc"
+                                FAIL_REGULAR_EXPRESSION "error:|Stack dump|Assertion failed")

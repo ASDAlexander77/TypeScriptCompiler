@@ -294,11 +294,19 @@ class StringAppendBuilderPass
         }
     }
 
-    // The capacity of `slot`'s builder back to 0, before a use: the buffer may be seen by others from there on.
-    // (The text and its length are what a shrinking reset needs.)
-    static void insertReset(mlir::OpBuilder &builder, mlir::Location loc, mlir::Value slot, mlir::Value lengthSlot,
+    // The capacity of `slot`'s builder back to 0, before `use`: the buffer may be seen by others from there on.
+    // Before a read, which may keep it, the buffer is also shrunk when it is mostly spare (ts.StringAppendReset);
+    // before a store or a release of the slot the old buffer is let go, and a plain 0 does.
+    static void insertReset(mlir::OpBuilder &builder, mlir::Operation *use, mlir::Value slot, mlir::Value lengthSlot,
                             mlir::Value capacitySlot)
     {
+        auto loc = use->getLoc();
+        if (mlir::isa<mlir_ts::LoadOp>(use))
+        {
+            builder.create<mlir_ts::StringAppendResetOp>(loc, slot, lengthSlot, capacitySlot);
+            return;
+        }
+
         auto zero = builder.create<mlir::arith::ConstantIndexOp>(loc, 0);
         builder.create<mlir_ts::StoreOp>(loc, zero, capacitySlot);
     }
@@ -375,7 +383,7 @@ class StringAppendBuilderPass
         for (auto *use : resetBefore)
         {
             builder.setInsertionPoint(use);
-            insertReset(builder, use->getLoc(), slot, lengthSlot, capacitySlot);
+            insertReset(builder, use, slot, lengthSlot, capacitySlot);
         }
 
         for (auto &site : sites)

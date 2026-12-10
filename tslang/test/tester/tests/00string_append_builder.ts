@@ -209,6 +209,18 @@ function notFirst() {
     assert(s == "ppp", "notFirst");
 }
 
+// 100000 appends leave up to twice the room; the returned text is intact after the shrink
+function grownAndReturned() {
+    let s = "";
+    for (let i = 0; i < 100000; i++) s += "x";
+    return s;
+}
+
+function shrinkOnReturn() {
+    const s = grownAndReturned();
+    assert(s.length == 100000 && s[0] == "x" && s[50000] == "x" && s[99999] == "x", "shrinkOnReturn");
+}
+
 async function main() {
     loopAppend();
     straightLine();
@@ -231,6 +243,7 @@ async function main() {
     multiPart("a", "b");
     templatePart();
     notFirst();
+    shrinkOnReturn();
     const v = await asyncAppend();
     assert(v == "abbb", "asyncAppend");
     print("done.");

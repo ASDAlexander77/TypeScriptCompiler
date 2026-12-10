@@ -1691,6 +1691,52 @@ class StringAppendOpLowering : public TsLlvmPattern<mlir_ts::StringAppendOp>
     }
 };
 
+// Before a read that may keep the builder's buffer (TypeScript_StringAppendResetOp): shrink it when more than half
+// of it and more than 4096 bytes are spare, then capacity 0.
+class StringAppendResetOpLowering : public TsLlvmPattern<mlir_ts::StringAppendResetOp>
+{
+  public:
+    using TsLlvmPattern<mlir_ts::StringAppendResetOp>::TsLlvmPattern;
+
+    LogicalResult matchAndRewrite(mlir_ts::StringAppendResetOp op, Adaptor transformed,
+                                  ConversionPatternRewriter &rewriter) const final
+    {
+        TypeHelper th(rewriter);
+        CodeLogicHelper clh(op, rewriter);
+        LLVMCodeHelper ch(op, rewriter, getTypeConverter(), tsLlvmContext->compileOptions);
+        TypeConverterHelper tch(getTypeConverter());
+
+        auto loc = op->getLoc();
+        auto llvmIndexType = tch.convertType(th.getIndexType());
+        auto slot = transformed.getSlot();
+        auto capacitySlot = transformed.getCapacitySlot();
+
+        mlir::Value capacity = rewriter.create<LLVM::LoadOp>(loc, llvmIndexType, capacitySlot);
+        mlir::Value length = rewriter.create<LLVM::LoadOp>(loc, llvmIndexType, transformed.getLengthSlot());
+        auto used = rewriter.create<LLVM::AddOp>(loc, llvmIndexType, ValueRange{length, clh.createIndexConstantOf(llvmIndexType, 1)});
+        // capacity 0 (not the builder's) gives a spare of 0 - 1 - len: compared signed, never shrunk
+        auto spare = rewriter.create<LLVM::SubOp>(loc, llvmIndexType, ValueRange{capacity, used});
+        auto half = rewriter.create<LLVM::UDivOp>(loc, llvmIndexType, ValueRange{capacity, clh.createIndexConstantOf(llvmIndexType, 2)});
+        auto overHalf = rewriter.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::sgt, spare, half);
+        auto overPage = rewriter.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::sgt, spare, clh.createIndexConstantOf(llvmIndexType, 4096));
+        auto shrink = rewriter.create<LLVM::AndOp>(loc, overHalf, overPage);
+
+        clh.conditionalBlocksLowering(
+            shrink,
+            [&](OpBuilder &, Location) -> ValueRange {
+                mlir::Value text = rewriter.create<LLVM::LoadOp>(loc, th.getPtrType(), slot);
+                mlir::Value shrunk = ch.MemoryRealloc(text, used);
+                rewriter.create<LLVM::StoreOp>(loc, shrunk, slot);
+                return ValueRange{};
+            },
+            [&](OpBuilder &, Location) -> ValueRange { return ValueRange{}; });
+
+        rewriter.create<LLVM::StoreOp>(loc, clh.createIndexConstantOf(llvmIndexType, 0), capacitySlot);
+        rewriter.eraseOp(op);
+        return success();
+    }
+};
+
 // A copy of a string: `strlen + 1` bytes, from the allocator `ts.StringConcat` uses. A null string
 // stays null and allocates nothing. An optional `{ptr, i1}` is copied only when it holds a value:
 // a pointer whose flag says "none" may be anything.
@@ -11196,7 +11242,7 @@ void TypeScriptToLLVMLoweringPass::runOnOperation()
         DeconstructTupleOpLowering, CreateArrayOpLowering, NewEmptyArrayOpLowering, NewArrayOpLowering, ArrayPushOpLowering,
         ArrayPopOpLowering, ArrayUnshiftOpLowering, ArrayShiftOpLowering, ArraySpliceOpLowering, ArrayViewOpLowering, DeleteOpLowering, 
         ParseFloatOpLowering, ParseIntOpLowering, IsNaNOpLowering, PrintOpLowering, ConvertFOpLowering, StoreOpLowering, SwapOpLowering, SizeOfOpLowering, TypeDescriptorOpLowering, RetainOpLowering, ReleaseOpLowering, RetainSlotOpLowering, ReleaseSlotOpLowering, RetainCellOpLowering, ReleaseCellOpLowering, ReleaseContentsOpLowering, MakeImmortalOpLowering, MarkImmortalCellOpLowering, TakeOutOfFieldOpLowering,
-        InsertPropertyOpLowering, LengthOfOpLowering, SetLengthOfOpLowering, StringLengthOpLowering, StringResizeOpLowering, StringConcatOpLowering, StringAppendOpLowering, StringCopyOpLowering,
+        InsertPropertyOpLowering, LengthOfOpLowering, SetLengthOfOpLowering, StringLengthOpLowering, StringResizeOpLowering, StringConcatOpLowering, StringAppendOpLowering, StringAppendResetOpLowering, StringCopyOpLowering,
         SharedNewOpLowering, SharedValueRefOpLowering, SharedCountOpLowering, MarkSharedOpLowering,
         WeakRefNewOpLowering, WeakRefDerefOpLowering,
         StringCompareOpLowering, AnyCompareOpLowering, CharToStringOpLowering, UndefOpLowering, CopyStructOpLowering, MemoryCopyOpLowering, MemoryMoveOpLowering, 
