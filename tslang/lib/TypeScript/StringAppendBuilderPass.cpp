@@ -16,6 +16,7 @@
 // `ts.Func`, and the `func.func` the async lowering outlines a continuation into.
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
+#include "mlir/Dialect/LLVMIR/LLVMAttrs.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/Interfaces/FunctionInterfaces.h"
 #include "mlir/Pass/Pass.h"
@@ -369,7 +370,21 @@ class StringAppendBuilderPass
             }
         }
 
+        // the variable's location without its debug local: the hidden variables are not debug locals named `s`
         auto loc = variable.getLoc();
+        // (the debug info step makes a local of a variable whose location is a name in a scope)
+        if (auto scoped = mlir::dyn_cast<mlir::FusedLocWith<mlir::LLVM::DIScopeAttr>>(loc))
+        {
+            if (auto named = mlir::dyn_cast<mlir::NameLoc>(scoped.getLocations().front()))
+            {
+                loc = named.getChildLoc();
+            }
+        }
+        else if (auto named = mlir::dyn_cast<mlir::NameLoc>(loc))
+        {
+            loc = named.getChildLoc();
+        }
+
         mlir::OpBuilder builder(variable->getContext());
         builder.setInsertionPointAfter(variable);
         auto indexType = builder.getIndexType();

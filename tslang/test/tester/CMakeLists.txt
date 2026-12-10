@@ -10252,7 +10252,8 @@ foreach(strappend_case "two-parts;ts.StringAppend.[(]%[0-9a-z]+, %[0-9a-z]+, %[0
                          PROPERTIES PASS_REGULAR_EXPRESSION "${strappend_regex}"
                                     FAIL_REGULAR_EXPRESSION "error:|Stack dump|Assertion failed")
 endforeach()
-# a built string leaving its function is shrunk: a second realloc beside the growth's
+# a built string leaving its function is shrunk: under -mm=none, which frees nothing else, the shrink's free of
+# the old buffer is the one free (the memory itself: 1000 kept 70000-character strings, rc, 193 MB -> 129 MB)
 foreach(strappend_mm gc rc none own)
     add_test(NAME test-jit-00string_append_builder_shrink-${strappend_mm}
              COMMAND $<TARGET_FILE:tslang> --emit=jit --no-default-lib -mm=${strappend_mm}
@@ -10263,10 +10264,10 @@ foreach(strappend_mm gc rc none own)
                                     FAIL_REGULAR_EXPRESSION "assert|error:|Stack dump|Assertion failed")
 endforeach()
 add_test(NAME test-compile-string-append-builder-shrink-ir
-         COMMAND $<TARGET_FILE:tslang> --emit=mlir-llvm --no-default-lib -mm=rc
+         COMMAND $<TARGET_FILE:tslang> --emit=mlir-llvm --no-default-lib -mm=none
                  "${PROJECT_SOURCE_DIR}/test/tester/tests/00string_append_builder_shrink.ts" -o -)
 set_tests_properties(test-compile-string-append-builder-shrink-ir
-                     PROPERTIES PASS_REGULAR_EXPRESSION "llvm.call @[a-z_]*realloc.*llvm.call @[a-z_]*realloc"
+                     PROPERTIES PASS_REGULAR_EXPRESSION "llvm.call @[a-z_]*free[(]"
                                 FAIL_REGULAR_EXPRESSION "error:|Stack dump|Assertion failed")
 # a million appends: seconds at most with the builder (minutes without)
 tslang_add_test(NAME test-jit-00string_append_million-gc COMMAND test-runner -jit -mm=gc "${PROJECT_SOURCE_DIR}/test/tester/tests/00string_append_million.ts")
@@ -10278,3 +10279,10 @@ tslang_add_test(NAME test-compile-00string_append_million-none COMMAND test-runn
 tslang_add_test(NAME test-jit-00string_append_million-own COMMAND test-runner -jit -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00string_append_million.ts")
 tslang_add_test(NAME test-compile-00string_append_million-own COMMAND test-runner -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00string_append_million.ts")
 set_tests_properties(test-jit-00string_append_million-gc test-compile-00string_append_million-gc test-jit-00string_append_million-rc test-compile-00string_append_million-rc test-jit-00string_append_million-none test-compile-00string_append_million-none test-jit-00string_append_million-own test-compile-00string_append_million-own PROPERTIES TIMEOUT 30)
+# --di: one debug local `s`, the string; the builder's length and capacity are not
+add_test(NAME test-compile-string-append-builder-di-ir
+         COMMAND $<TARGET_FILE:tslang> --emit=llvm --di --no-default-lib -mm=rc
+                 "${PROJECT_SOURCE_DIR}/test/tester/tests/00string_append_builder_di.ts" -o -)
+set_tests_properties(test-compile-string-append-builder-di-ir
+                     PROPERTIES PASS_REGULAR_EXPRESSION "DILocalVariable[(]name: .s."
+                                FAIL_REGULAR_EXPRESSION "DILocalVariable[(]name: .s.,.*DILocalVariable[(]name: .s.,|error:|Stack dump|Assertion failed")

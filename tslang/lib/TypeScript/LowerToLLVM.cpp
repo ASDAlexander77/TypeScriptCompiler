@@ -1617,11 +1617,11 @@ class StringAppendOpLowering : public TsLlvmPattern<mlir_ts::StringAppendOp>
         auto buffer = clh.conditionalBlocksLowering(
             TypeRange{i8PtrTy, llvmIndexType, llvmIndexType}, fresh,
             [&](OpBuilder &, Location) -> ValueRange {
-                // not the builder's: a buffer of its own, twice what is needed
+                // not the builder's: a buffer of its own, of just what is needed - a value handed off after every
+                // append (`s += x; f(s)`) costs one copy, as without the builder; growth doubles
                 auto oldText = nullStringAsText(loc, text, rewriter, tch);
                 mlir::Value oldLength = rewriter.create<LLVM::CallOp>(loc, strlenFuncOp, oldText).getResult();
-                auto needed = add(add(oldLength, added), constant(1));
-                auto size = maxOf(constant(16), rewriter.create<LLVM::MulOp>(loc, llvmIndexType, ValueRange{needed, constant(2)}));
+                mlir::Value size = add(add(oldLength, added), constant(1));
                 mlir::Value newBuffer = ch.MemoryAlloc(size);
                 ch.MemoryCopy(newBuffer, size, oldText, oldLength);
                 // the slot's reference, as the ts.Retain of the `+` result the builder replaced took it
@@ -1691,8 +1691,9 @@ class StringAppendOpLowering : public TsLlvmPattern<mlir_ts::StringAppendOp>
     }
 };
 
-// Before a read that may keep the builder's buffer (TypeScript_StringAppendResetOp): shrink it when more than half
-// of it and more than 4096 bytes are spare, then capacity 0.
+// Before a read that may keep the builder's buffer (TypeScript_StringAppendResetOp): shrink it when more than 4096
+// bytes and more than a quarter of the text's length are spare (growth doubles, so up to the text's length may be),
+// then capacity 0.
 class StringAppendResetOpLowering : public TsLlvmPattern<mlir_ts::StringAppendResetOp>
 {
   public:
@@ -1716,16 +1717,25 @@ class StringAppendResetOpLowering : public TsLlvmPattern<mlir_ts::StringAppendRe
         auto used = rewriter.create<LLVM::AddOp>(loc, llvmIndexType, ValueRange{length, clh.createIndexConstantOf(llvmIndexType, 1)});
         // capacity 0 (not the builder's) gives a spare of 0 - 1 - len: compared signed, never shrunk
         auto spare = rewriter.create<LLVM::SubOp>(loc, llvmIndexType, ValueRange{capacity, used});
-        auto half = rewriter.create<LLVM::UDivOp>(loc, llvmIndexType, ValueRange{capacity, clh.createIndexConstantOf(llvmIndexType, 2)});
-        auto overHalf = rewriter.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::sgt, spare, half);
+        auto quarter = rewriter.create<LLVM::UDivOp>(loc, llvmIndexType, ValueRange{used, clh.createIndexConstantOf(llvmIndexType, 4)});
+        auto overQuarter = rewriter.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::sgt, spare, quarter);
         auto overPage = rewriter.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::sgt, spare, clh.createIndexConstantOf(llvmIndexType, 4096));
-        auto shrink = rewriter.create<LLVM::AndOp>(loc, overHalf, overPage);
+        auto shrink = rewriter.create<LLVM::AndOp>(loc, overQuarter, overPage);
 
         clh.conditionalBlocksLowering(
             shrink,
             [&](OpBuilder &, Location) -> ValueRange {
+                // a new block of the text's size: an allocator keeps a block shrunk by less than half where it is
+                // (realloc gives nothing back); the header word (an rc count) goes with the text
                 mlir::Value text = rewriter.create<LLVM::LoadOp>(loc, th.getPtrType(), slot);
-                mlir::Value shrunk = ch.MemoryRealloc(text, used);
+                mlir::Value shrunk = ch.MemoryAlloc(used);
+                auto headerBytes = clh.createIndexConstantOf(llvmIndexType, -static_cast<int64_t>(ch.getHeapBlockHeaderSize()));
+                auto oldBlock = rewriter.create<LLVM::GEPOp>(loc, th.getPtrType(), th.getI8Type(), text, ValueRange{headerBytes});
+                auto newBlock = rewriter.create<LLVM::GEPOp>(loc, th.getPtrType(), th.getI8Type(), shrunk, ValueRange{headerBytes});
+                mlir::Value word = rewriter.create<LLVM::LoadOp>(loc, llvmIndexType, oldBlock);
+                rewriter.create<LLVM::StoreOp>(loc, word, newBlock);
+                ch.MemoryCopy(shrunk, used, text, used);
+                ch.MemoryFree(text);
                 rewriter.create<LLVM::StoreOp>(loc, shrunk, slot);
                 return ValueRange{};
             },

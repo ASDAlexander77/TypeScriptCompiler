@@ -1,6 +1,6 @@
-// String append builder: a built string that leaves the function is shrunk to its text when the buffer's spare
-// room is more than half of it and more than 4096 bytes (the IR test looks for the second realloc: the shrink's,
-// beside the growth's).
+// String append builder: a built string that leaves the function is shrunk to its text when more than 4096 bytes
+// and more than a quarter of its length are spare: a new block of its size, the old one freed (the IR test looks
+// for that free under -mm=none, which frees nothing else).
 
 function shrinkOnReturn() {
     let s = "";

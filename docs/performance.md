@@ -127,7 +127,7 @@ What it does not cover: a field (`this.s += x`), a variable a closure captures, 
 (they live in its state object), and a concatenation where the variable is not first (`s = x + s`) - these
 copy as before. A value read from the variable and kept (copied to another variable, pushed, passed,
 returned) is never written again: the next append copies into a new buffer, and a buffer with more than
-half of it and more than 4096 bytes spare is first shrunk to its text. A read that keeps nothing
+4096 bytes and more than a quarter of its text's length spare is first shrunk to its text. A read that keeps nothing
 (`s.length`, a comparison, `print`) leaves the buffer the builder's. `--no-string-append-builder` turns it
 off. The design is in [superpowers/specs/2026-12-10-string-append-builder-design.md](superpowers/specs/2026-12-10-string-append-builder-design.md).
 

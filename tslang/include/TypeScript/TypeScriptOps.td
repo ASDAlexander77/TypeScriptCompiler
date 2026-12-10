@@ -2575,7 +2575,7 @@ def TypeScript_StringConcatOp : TypeScript_Op<"StringConcat"> {
 // 2026-12-10-string-append-builder-design.md). $slot is the string variable, $lengthSlot and $capacitySlot
 // two hidden index variables of the builder: the text's length and its buffer's size, the capacity 0 while
 // the buffer is not the builder's.
-//   capacity 0: a fresh buffer of max(16, 2 * (n + k + 1)) bytes takes the text (a null string as "null")
+//   capacity 0: a fresh buffer of n + k + 1 bytes takes the text (a null string as "null")
 //     and the parts; the old value is released, when $releaseOld, as the `ts.ReleaseSlot` the pass replaced
 //     would have released it; when $retainNew, the new buffer is retained for the slot, as the `ts.Retain` of
 //     the concatenation's result the pass replaced would have (rc: a new block's count starts at 0).
@@ -2588,8 +2588,8 @@ def TypeScript_StringAppendOp : TypeScript_Op<"StringAppend"> {
 }
 
 // The builder's buffer about to be seen by others (StringAppendBuilderPass, before a read of the variable that may
-// keep it): its capacity back to 0, and when the spare room is more than half the buffer and more than 4096
-// bytes, the buffer first shrunk to its text (MemoryRealloc), the slot given where it is now.
+// keep it): its capacity back to 0, and when the spare room is more than 4096 bytes and more than a quarter
+// of the text's length, the buffer first shrunk to its text (MemoryRealloc), the slot given where it is now.
 def TypeScript_StringAppendResetOp : TypeScript_Op<"StringAppendReset"> {
   let arguments = (ins TypeScript_Ref:$slot, TypeScript_Ref:$lengthSlot, TypeScript_Ref:$capacitySlot);
 }
