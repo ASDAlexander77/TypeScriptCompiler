@@ -216,6 +216,9 @@ const runOneEmscriptenPthread = async ({ leg, file, outDir }) =>
     const stdinFile = source.replace(/\.tsx?$/, ".stdin");
     const input = fs.existsSync(stdinFile) ? fs.readFileSync(stdinFile) : undefined;
     const run = await runProcess(process.execPath, ["--no-warnings", js], { timeout: options.timeout, cwd: leg.suite.cwd, input });
+    // a debug link has Emscripten's assertions, one of which reports, at exit, a message from a worker the
+    // runtime has just terminated: not the program's output
+    run.stderr = run.stderr.replace(/^received "[^"]*" command from terminated worker: \d+\r?\n?/gm, "");
     if (run.timedOut) return { leg: leg.name, file, status: "TIMEOUT", detail: lastLines(run.stdout + run.stderr, 6) };
     const failure = leg.suite.passed(run);
     if (failure) return { leg: leg.name, file, status: "FAIL", detail: `${failure}\n` + lastLines(run.stdout + run.stderr, 8) };

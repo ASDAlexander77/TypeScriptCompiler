@@ -238,7 +238,7 @@ jobs:
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         & .\__emsdk\emsdk.bat activate ${{ env.EMSDK_VERSION }}
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-        cmd /c "call __emsdk\emsdk_env.bat && embuilder build libstandalonewasm-memgrow libstubs libc libdlmalloc libclang_rt.builtins "libc++-legacyexcept" "libc++abi-legacyexcept" "libunwind-legacyexcept" crt1"
+        cmd /c "call __emsdk\emsdk_env.bat && embuilder build libstandalonewasm-memgrow libstubs libc libdlmalloc libclang_rt.builtins libc++-legacyexcept libc++abi-legacyexcept libunwind-legacyexcept crt1"
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       shell: pwsh
 
