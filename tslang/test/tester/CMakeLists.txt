@@ -5067,6 +5067,7 @@ add_test(NAME test-tsconfig-project
          COMMAND ${CMAKE_COMMAND}
                  "-DTSLANG=$<TARGET_FILE:tslang>"
                  "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/tsconfig-project"
+                 "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build;${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/tsconfig-project.cmake")
 
 # Compiling and linking for Android - see android-link.cmake. `codegen` needs no NDK and always
