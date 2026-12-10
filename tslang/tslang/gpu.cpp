@@ -1604,20 +1604,23 @@ llvm::Error linkMatMulLibrary(llvm::Module &device)
     return llvm::Error::success();
 }
 
-// The waves per AMD SIMD a kernel's code asks for: gpuMatMul's kernels (gpumatmul.ll) say it in
-// "tslang-amd-waves-per-eu" (the fewest wanted, then the most). LLVM otherwise packs the registers for as many waves
-// as fit, and with fewer registers to choose from pairs fewer multiply-adds into RDNA's two-at-once instructions
-// (v_dual_fmac): a·b ran at 60% speed on an RX 7900 XTX. Empty when no function the kernel reaches says it.
-std::string amdWavesPerEu(llvm::Function *kernel)
+// What a kernel's code asks of the GPU in the string attribute `name` (gpuMatMul's kernels, gpumatmul.ll), from the
+// first function the kernel reaches that says it; empty when none does:
+// - "tslang-amd-waves-per-eu": the waves per AMD SIMD (the fewest wanted, then the most). LLVM otherwise packs the
+//   registers for as many waves as fit, and with fewer registers to choose from pairs fewer multiply-adds into
+//   RDNA's two-at-once instructions (v_dual_fmac): a·b ran at 60% speed on an RX 7900 XTX.
+// - "tslang-intel-sub-group-size": the subgroup of an Intel kernel (8 instead of 16): a value of each lane takes one
+//   of a thread's 128 registers at 8 and two at 16, and the tiles' 64 sums spilled to memory at 16.
+std::string kernelCodeAttribute(llvm::Function *kernel, llvm::StringRef name)
 {
     llvm::SmallVector<llvm::Function *> work{kernel};
     llvm::SmallPtrSet<llvm::Function *, 16> seen{kernel};
     while (!work.empty())
     {
         auto function = work.pop_back_val();
-        if (auto waves = function->getFnAttribute("tslang-amd-waves-per-eu"); waves.isStringAttribute())
+        if (auto value = function->getFnAttribute(name); value.isStringAttribute())
         {
-            return waves.getValueAsString().str();
+            return value.getValueAsString().str();
         }
 
         for (auto &instruction : llvm::instructions(*function))
@@ -5996,19 +5999,27 @@ llvm::Expected<std::string> compileForTarget(const llvm::Module &prepared,
             entry->setCallingConv(llvm::CallingConv::AMDGPU_KERNEL);
             // the runtime launches blocks of the kernel's threads (256 unless it says)
             entry->addFnAttr("amdgpu-flat-work-group-size", "1," + std::to_string(threads));
-            if (auto waves = amdWavesPerEu(code); !waves.empty())
+            if (auto waves = kernelCodeAttribute(code, "tslang-amd-waves-per-eu"); !waves.empty())
             {
                 entry->addFnAttr("amdgpu-waves-per-eu", waves);
             }
             break;
-        case GpuTarget::Intel:
+        case GpuTarget::Intel: {
             entry->setCallingConv(llvm::CallingConv::SPIR_KERNEL);
             // the driver picks a subgroup (warp) of 8, 16 or 32 per kernel, so one kernel's gpuWarpSize() could
-            // be another's half (an int kernel 32, a number one 16): each is 16, which every Intel GPU has
+            // be another's half (an int kernel 32, a number one 16): each is 16, which every Intel GPU has; but
+            // gpuMatMul's tiles (which use no warp builtins) ask for 8
+            unsigned subGroup = INTEL_SUBGROUP_SIZE;
+            if (auto size = kernelCodeAttribute(code, "tslang-intel-sub-group-size"); !size.empty())
+            {
+                llvm::StringRef(size).getAsInteger(10, subGroup);
+            }
+
             entry->setMetadata("intel_reqd_sub_group_size",
                                llvm::MDNode::get(context, {llvm::ConstantAsMetadata::get(
-                                                              llvm::ConstantInt::get(i32, INTEL_SUBGROUP_SIZE))}));
+                                                              llvm::ConstantInt::get(i32, subGroup))}));
             break;
+        }
         default:
             entry->setCallingConv(llvm::CallingConv::PTX_Kernel);
             break;
@@ -6330,6 +6341,38 @@ llvm::Expected<std::string> compileForTarget(const llvm::Module &prepared,
         if (!function.isIntrinsic())
         {
             function.addFnAttr(llvm::Attribute::Convergent);
+        }
+    }
+
+    // a function that says "tslang-intel-loop-unroll" (gpuMatMul's tiles) has its loops unrolled that many times on
+    // Intel's GPUs instead of as their metadata asks (fully): Intel's compiler loads the shared memory of all of a
+    // full unroll's steps ahead, and spills its registers to memory
+    if (target.intel())
+    {
+        for (auto &function : *device)
+        {
+            auto unroll = function.getFnAttribute("tslang-intel-loop-unroll");
+            unsigned count = 0;
+            if (!unroll.isStringAttribute() || unroll.getValueAsString().getAsInteger(10, count))
+            {
+                continue;
+            }
+
+            for (auto &block : function)
+            {
+                auto terminator = block.getTerminator();
+                if (!terminator || !terminator->getMetadata(llvm::LLVMContext::MD_loop))
+                {
+                    continue;
+                }
+
+                auto countNode = llvm::MDNode::get(
+                    context, {llvm::MDString::get(context, "llvm.loop.unroll.count"),
+                              llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(llvm::Type::getInt32Ty(context), count))});
+                auto loop = llvm::MDNode::getDistinct(context, {nullptr, countNode});
+                loop->replaceOperandWith(0, loop);
+                terminator->setMetadata(llvm::LLVMContext::MD_loop, loop);
+            }
         }
     }
 

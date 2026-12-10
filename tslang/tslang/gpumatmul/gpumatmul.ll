@@ -80,7 +80,7 @@ declare i64 @llvm.smin.i64(i64, i64) #1
 ; Function Attrs: nocallback nofree nosync nounwind willreturn memory(inaccessiblemem: write)
 declare void @llvm.assume(i1 noundef) #2
 
-define internal void @.gpumm.f32_nn.staged16(ptr %C, ptr readonly captures(none) %A, ptr readonly captures(none) %B, i64 %M, i64 %N, i64 %K, i64 %row0, i64 %col0) {
+define internal void @.gpumm.f32_nn.staged16(ptr %C, ptr readonly captures(none) %A, ptr readonly captures(none) %B, i64 %M, i64 %N, i64 %K, i64 %row0, i64 %col0) #3 {
 entry:
   %tx32 = call i32 @__tslang_gpu_thread_index()
   %ty32 = call i32 @"__tslang_gpu_thread_index|1"()
@@ -1123,7 +1123,7 @@ store:                                            ; preds = %one, %rest
   ret void
 }
 
-define internal void @.gpumm.f32_nn.staged4(ptr %C, ptr readonly captures(none) %A, ptr readonly captures(none) %B, i64 %M, i64 %N, i64 %K, i64 %row0, i64 %col0) {
+define internal void @.gpumm.f32_nn.staged4(ptr %C, ptr readonly captures(none) %A, ptr readonly captures(none) %B, i64 %M, i64 %N, i64 %K, i64 %row0, i64 %col0) #3 {
 entry:
   %tx32 = call i32 @__tslang_gpu_thread_index()
   %ty32 = call i32 @"__tslang_gpu_thread_index|1"()
@@ -3790,7 +3790,7 @@ done:                                             ; preds = %edge, %full4, %full
   ret void
 }
 
-define internal void @.gpumm.f32_nn_acc.staged16(ptr %C, ptr readonly captures(none) %A, ptr readonly captures(none) %B, i64 %M, i64 %N, i64 %K, i64 %row0, i64 %col0) {
+define internal void @.gpumm.f32_nn_acc.staged16(ptr %C, ptr readonly captures(none) %A, ptr readonly captures(none) %B, i64 %M, i64 %N, i64 %K, i64 %row0, i64 %col0) #3 {
 entry:
   %tx32 = call i32 @__tslang_gpu_thread_index()
   %ty32 = call i32 @"__tslang_gpu_thread_index|1"()
@@ -4913,7 +4913,7 @@ store:                                            ; preds = %one, %rest
   ret void
 }
 
-define internal void @.gpumm.f32_nn_acc.staged4(ptr %C, ptr readonly captures(none) %A, ptr readonly captures(none) %B, i64 %M, i64 %N, i64 %K, i64 %row0, i64 %col0) {
+define internal void @.gpumm.f32_nn_acc.staged4(ptr %C, ptr readonly captures(none) %A, ptr readonly captures(none) %B, i64 %M, i64 %N, i64 %K, i64 %row0, i64 %col0) #3 {
 entry:
   %tx32 = call i32 @__tslang_gpu_thread_index()
   %ty32 = call i32 @"__tslang_gpu_thread_index|1"()
@@ -7787,7 +7787,7 @@ done:                                             ; preds = %put1, %sum1, %add1,
 
 declare ptr @"__tslang_gpu_shared|gpumm_f32_small_nn_acc|4|4096"()
 
-define void @tslang_gpumm_f32_nt(ptr %C, ptr readonly captures(address) %A, ptr readonly captures(address) %B, i32 %m, i32 %n, i32 %k) #3 {
+define void @tslang_gpumm_f32_nt(ptr %C, ptr readonly captures(address) %A, ptr readonly captures(address) %B, i32 %m, i32 %n, i32 %k) #4 {
 entry:
   %gx = call i32 @__tslang_gpu_block_index()
   %gy = call i32 @"__tslang_gpu_block_index|1"()
@@ -7855,7 +7855,7 @@ done:                                             ; preds = %edge, %full4, %full
   ret void
 }
 
-define internal void @.gpumm.f32_nt.staged16(ptr %C, ptr readonly captures(none) %A, ptr readonly captures(none) %B, i64 %M, i64 %N, i64 %K, i64 %row0, i64 %col0) {
+define internal void @.gpumm.f32_nt.staged16(ptr %C, ptr readonly captures(none) %A, ptr readonly captures(none) %B, i64 %M, i64 %N, i64 %K, i64 %row0, i64 %col0) #3 {
 entry:
   %tx32 = call i32 @__tslang_gpu_thread_index()
   %ty32 = call i32 @"__tslang_gpu_thread_index|1"()
@@ -9053,7 +9053,7 @@ store:                                            ; preds = %one, %rest
   ret void
 }
 
-define internal void @.gpumm.f32_nt.staged4(ptr %C, ptr readonly captures(none) %A, ptr readonly captures(none) %B, i64 %M, i64 %N, i64 %K, i64 %row0, i64 %col0) {
+define internal void @.gpumm.f32_nt.staged4(ptr %C, ptr readonly captures(none) %A, ptr readonly captures(none) %B, i64 %M, i64 %N, i64 %K, i64 %row0, i64 %col0) #3 {
 entry:
   %tx32 = call i32 @__tslang_gpu_thread_index()
   %ty32 = call i32 @"__tslang_gpu_thread_index|1"()
@@ -11670,7 +11670,7 @@ done:                                             ; preds = %put0, %sum0, %add0
 
 declare ptr @"__tslang_gpu_shared|gpumm_f32_small_nt|4|2048"()
 
-define void @tslang_gpumm_f32_nt_acc(ptr %C, ptr readonly captures(address) %A, ptr readonly captures(address) %B, i32 %m, i32 %n, i32 %k) #3 {
+define void @tslang_gpumm_f32_nt_acc(ptr %C, ptr readonly captures(address) %A, ptr readonly captures(address) %B, i32 %m, i32 %n, i32 %k) #4 {
 entry:
   %gx = call i32 @__tslang_gpu_block_index()
   %gy = call i32 @"__tslang_gpu_block_index|1"()
@@ -11738,7 +11738,7 @@ done:                                             ; preds = %edge, %full4, %full
   ret void
 }
 
-define internal void @.gpumm.f32_nt_acc.staged16(ptr %C, ptr readonly captures(none) %A, ptr readonly captures(none) %B, i64 %M, i64 %N, i64 %K, i64 %row0, i64 %col0) {
+define internal void @.gpumm.f32_nt_acc.staged16(ptr %C, ptr readonly captures(none) %A, ptr readonly captures(none) %B, i64 %M, i64 %N, i64 %K, i64 %row0, i64 %col0) #3 {
 entry:
   %tx32 = call i32 @__tslang_gpu_thread_index()
   %ty32 = call i32 @"__tslang_gpu_thread_index|1"()
@@ -13016,7 +13016,7 @@ store:                                            ; preds = %one, %rest
   ret void
 }
 
-define internal void @.gpumm.f32_nt_acc.staged4(ptr %C, ptr readonly captures(none) %A, ptr readonly captures(none) %B, i64 %M, i64 %N, i64 %K, i64 %row0, i64 %col0) {
+define internal void @.gpumm.f32_nt_acc.staged4(ptr %C, ptr readonly captures(none) %A, ptr readonly captures(none) %B, i64 %M, i64 %N, i64 %K, i64 %row0, i64 %col0) #3 {
 entry:
   %tx32 = call i32 @__tslang_gpu_thread_index()
   %ty32 = call i32 @"__tslang_gpu_thread_index|1"()
@@ -15915,7 +15915,7 @@ done:                                             ; preds = %put0, %sum0, %add0
 
 declare ptr @"__tslang_gpu_shared|gpumm_f32_small_nt_acc|4|2048"()
 
-define void @tslang_gpumm_f32_tn(ptr %C, ptr readonly captures(address) %A, ptr readonly captures(address) %B, i32 %m, i32 %n, i32 %k) #3 {
+define void @tslang_gpumm_f32_tn(ptr %C, ptr readonly captures(address) %A, ptr readonly captures(address) %B, i32 %m, i32 %n, i32 %k) #4 {
 entry:
   %gx = call i32 @__tslang_gpu_block_index()
   %gy = call i32 @"__tslang_gpu_block_index|1"()
@@ -15983,7 +15983,7 @@ done:                                             ; preds = %edge, %full4, %full
   ret void
 }
 
-define internal void @.gpumm.f32_tn.staged16(ptr %C, ptr readonly captures(none) %A, ptr readonly captures(none) %B, i64 %M, i64 %N, i64 %K, i64 %row0, i64 %col0) {
+define internal void @.gpumm.f32_tn.staged16(ptr %C, ptr readonly captures(none) %A, ptr readonly captures(none) %B, i64 %M, i64 %N, i64 %K, i64 %row0, i64 %col0) #3 {
 entry:
   %tx32 = call i32 @__tslang_gpu_thread_index()
   %ty32 = call i32 @"__tslang_gpu_thread_index|1"()
@@ -16871,7 +16871,7 @@ store:                                            ; preds = %one, %rest
   ret void
 }
 
-define internal void @.gpumm.f32_tn.staged4(ptr %C, ptr readonly captures(none) %A, ptr readonly captures(none) %B, i64 %M, i64 %N, i64 %K, i64 %row0, i64 %col0) {
+define internal void @.gpumm.f32_tn.staged4(ptr %C, ptr readonly captures(none) %A, ptr readonly captures(none) %B, i64 %M, i64 %N, i64 %K, i64 %row0, i64 %col0) #3 {
 entry:
   %tx32 = call i32 @__tslang_gpu_thread_index()
   %ty32 = call i32 @"__tslang_gpu_thread_index|1"()
@@ -19282,7 +19282,7 @@ done:                                             ; preds = %put1, %sum1, %add1,
 
 declare ptr @"__tslang_gpu_shared|gpumm_f32_small_tn|4|4096"()
 
-define void @tslang_gpumm_f32_tn_acc(ptr %C, ptr readonly captures(address) %A, ptr readonly captures(address) %B, i32 %m, i32 %n, i32 %k) #3 {
+define void @tslang_gpumm_f32_tn_acc(ptr %C, ptr readonly captures(address) %A, ptr readonly captures(address) %B, i32 %m, i32 %n, i32 %k) #4 {
 entry:
   %gx = call i32 @__tslang_gpu_block_index()
   %gy = call i32 @"__tslang_gpu_block_index|1"()
@@ -19350,7 +19350,7 @@ done:                                             ; preds = %edge, %full4, %full
   ret void
 }
 
-define internal void @.gpumm.f32_tn_acc.staged16(ptr %C, ptr readonly captures(none) %A, ptr readonly captures(none) %B, i64 %M, i64 %N, i64 %K, i64 %row0, i64 %col0) {
+define internal void @.gpumm.f32_tn_acc.staged16(ptr %C, ptr readonly captures(none) %A, ptr readonly captures(none) %B, i64 %M, i64 %N, i64 %K, i64 %row0, i64 %col0) #3 {
 entry:
   %tx32 = call i32 @__tslang_gpu_thread_index()
   %ty32 = call i32 @"__tslang_gpu_thread_index|1"()
@@ -20318,7 +20318,7 @@ store:                                            ; preds = %one, %rest
   ret void
 }
 
-define internal void @.gpumm.f32_tn_acc.staged4(ptr %C, ptr readonly captures(none) %A, ptr readonly captures(none) %B, i64 %M, i64 %N, i64 %K, i64 %row0, i64 %col0) {
+define internal void @.gpumm.f32_tn_acc.staged4(ptr %C, ptr readonly captures(none) %A, ptr readonly captures(none) %B, i64 %M, i64 %N, i64 %K, i64 %row0, i64 %col0) #3 {
 entry:
   %tx32 = call i32 @__tslang_gpu_thread_index()
   %ty32 = call i32 @"__tslang_gpu_thread_index|1"()
@@ -23013,7 +23013,7 @@ done:                                             ; preds = %put1, %sum1, %add1,
 
 declare ptr @"__tslang_gpu_shared|gpumm_f32_small_tn_acc|4|4096"()
 
-define void @tslang_gpumm_f64_nn(ptr %C, ptr readonly captures(address) %A, ptr readonly captures(address) %B, i32 %m, i32 %n, i32 %k) {
+define void @tslang_gpumm_f64_nn(ptr %C, ptr readonly captures(address) %A, ptr readonly captures(address) %B, i32 %m, i32 %n, i32 %k) #5 {
 entry:
   %gx = call i32 @__tslang_gpu_block_index()
   %gy = call i32 @"__tslang_gpu_block_index|1"()
@@ -23081,7 +23081,7 @@ done:                                             ; preds = %edge, %full4, %full
   ret void
 }
 
-define internal void @.gpumm.f64_nn.staged16(ptr %C, ptr readonly captures(none) %A, ptr readonly captures(none) %B, i64 %M, i64 %N, i64 %K, i64 %row0, i64 %col0) {
+define internal void @.gpumm.f64_nn.staged16(ptr %C, ptr readonly captures(none) %A, ptr readonly captures(none) %B, i64 %M, i64 %N, i64 %K, i64 %row0, i64 %col0) #3 {
 entry:
   %tx32 = call i32 @__tslang_gpu_thread_index()
   %ty32 = call i32 @"__tslang_gpu_thread_index|1"()
@@ -24284,7 +24284,7 @@ store:                                            ; preds = %one, %rest
   ret void
 }
 
-define internal void @.gpumm.f64_nn.staged4(ptr %C, ptr readonly captures(none) %A, ptr readonly captures(none) %B, i64 %M, i64 %N, i64 %K, i64 %row0, i64 %col0) {
+define internal void @.gpumm.f64_nn.staged4(ptr %C, ptr readonly captures(none) %A, ptr readonly captures(none) %B, i64 %M, i64 %N, i64 %K, i64 %row0, i64 %col0) #3 {
 entry:
   %tx32 = call i32 @__tslang_gpu_thread_index()
   %ty32 = call i32 @"__tslang_gpu_thread_index|1"()
@@ -27037,7 +27037,7 @@ done:                                             ; preds = %put1, %sum1, %add1,
 
 declare ptr @"__tslang_gpu_shared|gpumm_f64_small_nn|8|4096"()
 
-define void @tslang_gpumm_f64_nn_acc(ptr %C, ptr readonly captures(address) %A, ptr readonly captures(address) %B, i32 %m, i32 %n, i32 %k) {
+define void @tslang_gpumm_f64_nn_acc(ptr %C, ptr readonly captures(address) %A, ptr readonly captures(address) %B, i32 %m, i32 %n, i32 %k) #5 {
 entry:
   %gx = call i32 @__tslang_gpu_block_index()
   %gy = call i32 @"__tslang_gpu_block_index|1"()
@@ -27105,7 +27105,7 @@ done:                                             ; preds = %edge, %full4, %full
   ret void
 }
 
-define internal void @.gpumm.f64_nn_acc.staged16(ptr %C, ptr readonly captures(none) %A, ptr readonly captures(none) %B, i64 %M, i64 %N, i64 %K, i64 %row0, i64 %col0) {
+define internal void @.gpumm.f64_nn_acc.staged16(ptr %C, ptr readonly captures(none) %A, ptr readonly captures(none) %B, i64 %M, i64 %N, i64 %K, i64 %row0, i64 %col0) #3 {
 entry:
   %tx32 = call i32 @__tslang_gpu_thread_index()
   %ty32 = call i32 @"__tslang_gpu_thread_index|1"()
@@ -28404,7 +28404,7 @@ store:                                            ; preds = %one, %rest
   ret void
 }
 
-define internal void @.gpumm.f64_nn_acc.staged4(ptr %C, ptr readonly captures(none) %A, ptr readonly captures(none) %B, i64 %M, i64 %N, i64 %K, i64 %row0, i64 %col0) {
+define internal void @.gpumm.f64_nn_acc.staged4(ptr %C, ptr readonly captures(none) %A, ptr readonly captures(none) %B, i64 %M, i64 %N, i64 %K, i64 %row0, i64 %col0) #3 {
 entry:
   %tx32 = call i32 @__tslang_gpu_thread_index()
   %ty32 = call i32 @"__tslang_gpu_thread_index|1"()
@@ -31454,7 +31454,7 @@ done:                                             ; preds = %put1, %sum1, %add1,
 
 declare ptr @"__tslang_gpu_shared|gpumm_f64_small_nn_acc|8|4096"()
 
-define void @tslang_gpumm_f64_nt(ptr %C, ptr readonly captures(address) %A, ptr readonly captures(address) %B, i32 %m, i32 %n, i32 %k) {
+define void @tslang_gpumm_f64_nt(ptr %C, ptr readonly captures(address) %A, ptr readonly captures(address) %B, i32 %m, i32 %n, i32 %k) #5 {
 entry:
   %gx = call i32 @__tslang_gpu_block_index()
   %gy = call i32 @"__tslang_gpu_block_index|1"()
@@ -31522,7 +31522,7 @@ done:                                             ; preds = %edge, %full4, %full
   ret void
 }
 
-define internal void @.gpumm.f64_nt.staged16(ptr %C, ptr readonly captures(none) %A, ptr readonly captures(none) %B, i64 %M, i64 %N, i64 %K, i64 %row0, i64 %col0) {
+define internal void @.gpumm.f64_nt.staged16(ptr %C, ptr readonly captures(none) %A, ptr readonly captures(none) %B, i64 %M, i64 %N, i64 %K, i64 %row0, i64 %col0) #3 {
 entry:
   %tx32 = call i32 @__tslang_gpu_thread_index()
   %ty32 = call i32 @"__tslang_gpu_thread_index|1"()
@@ -32852,7 +32852,7 @@ store:                                            ; preds = %one, %rest
   ret void
 }
 
-define internal void @.gpumm.f64_nt.staged4(ptr %C, ptr readonly captures(none) %A, ptr readonly captures(none) %B, i64 %M, i64 %N, i64 %K, i64 %row0, i64 %col0) {
+define internal void @.gpumm.f64_nt.staged4(ptr %C, ptr readonly captures(none) %A, ptr readonly captures(none) %B, i64 %M, i64 %N, i64 %K, i64 %row0, i64 %col0) #3 {
 entry:
   %tx32 = call i32 @__tslang_gpu_thread_index()
   %ty32 = call i32 @"__tslang_gpu_thread_index|1"()
@@ -35601,7 +35601,7 @@ done:                                             ; preds = %put0, %sum0, %add0
 
 declare ptr @"__tslang_gpu_shared|gpumm_f64_small_nt|8|2048"()
 
-define void @tslang_gpumm_f64_nt_acc(ptr %C, ptr readonly captures(address) %A, ptr readonly captures(address) %B, i32 %m, i32 %n, i32 %k) {
+define void @tslang_gpumm_f64_nt_acc(ptr %C, ptr readonly captures(address) %A, ptr readonly captures(address) %B, i32 %m, i32 %n, i32 %k) #5 {
 entry:
   %gx = call i32 @__tslang_gpu_block_index()
   %gy = call i32 @"__tslang_gpu_block_index|1"()
@@ -35669,7 +35669,7 @@ done:                                             ; preds = %edge, %full4, %full
   ret void
 }
 
-define internal void @.gpumm.f64_nt_acc.staged16(ptr %C, ptr readonly captures(none) %A, ptr readonly captures(none) %B, i64 %M, i64 %N, i64 %K, i64 %row0, i64 %col0) {
+define internal void @.gpumm.f64_nt_acc.staged16(ptr %C, ptr readonly captures(none) %A, ptr readonly captures(none) %B, i64 %M, i64 %N, i64 %K, i64 %row0, i64 %col0) #3 {
 entry:
   %tx32 = call i32 @__tslang_gpu_thread_index()
   %ty32 = call i32 @"__tslang_gpu_thread_index|1"()
@@ -37095,7 +37095,7 @@ store:                                            ; preds = %one, %rest
   ret void
 }
 
-define internal void @.gpumm.f64_nt_acc.staged4(ptr %C, ptr readonly captures(none) %A, ptr readonly captures(none) %B, i64 %M, i64 %N, i64 %K, i64 %row0, i64 %col0) {
+define internal void @.gpumm.f64_nt_acc.staged4(ptr %C, ptr readonly captures(none) %A, ptr readonly captures(none) %B, i64 %M, i64 %N, i64 %K, i64 %row0, i64 %col0) #3 {
 entry:
   %tx32 = call i32 @__tslang_gpu_thread_index()
   %ty32 = call i32 @"__tslang_gpu_thread_index|1"()
@@ -40142,7 +40142,7 @@ done:                                             ; preds = %put0, %sum0, %add0
 
 declare ptr @"__tslang_gpu_shared|gpumm_f64_small_nt_acc|8|2048"()
 
-define void @tslang_gpumm_f64_tn(ptr %C, ptr readonly captures(address) %A, ptr readonly captures(address) %B, i32 %m, i32 %n, i32 %k) {
+define void @tslang_gpumm_f64_tn(ptr %C, ptr readonly captures(address) %A, ptr readonly captures(address) %B, i32 %m, i32 %n, i32 %k) #5 {
 entry:
   %gx = call i32 @__tslang_gpu_block_index()
   %gy = call i32 @"__tslang_gpu_block_index|1"()
@@ -40210,7 +40210,7 @@ done:                                             ; preds = %edge, %full4, %full
   ret void
 }
 
-define internal void @.gpumm.f64_tn.staged16(ptr %C, ptr readonly captures(none) %A, ptr readonly captures(none) %B, i64 %M, i64 %N, i64 %K, i64 %row0, i64 %col0) {
+define internal void @.gpumm.f64_tn.staged16(ptr %C, ptr readonly captures(none) %A, ptr readonly captures(none) %B, i64 %M, i64 %N, i64 %K, i64 %row0, i64 %col0) #3 {
 entry:
   %tx32 = call i32 @__tslang_gpu_thread_index()
   %ty32 = call i32 @"__tslang_gpu_thread_index|1"()
@@ -41286,7 +41286,7 @@ store:                                            ; preds = %one, %rest
   ret void
 }
 
-define internal void @.gpumm.f64_tn.staged4(ptr %C, ptr readonly captures(none) %A, ptr readonly captures(none) %B, i64 %M, i64 %N, i64 %K, i64 %row0, i64 %col0) {
+define internal void @.gpumm.f64_tn.staged4(ptr %C, ptr readonly captures(none) %A, ptr readonly captures(none) %B, i64 %M, i64 %N, i64 %K, i64 %row0, i64 %col0) #3 {
 entry:
   %tx32 = call i32 @__tslang_gpu_thread_index()
   %ty32 = call i32 @"__tslang_gpu_thread_index|1"()
@@ -43885,7 +43885,7 @@ done:                                             ; preds = %put1, %sum1, %add1,
 
 declare ptr @"__tslang_gpu_shared|gpumm_f64_small_tn|8|4096"()
 
-define void @tslang_gpumm_f64_tn_acc(ptr %C, ptr readonly captures(address) %A, ptr readonly captures(address) %B, i32 %m, i32 %n, i32 %k) {
+define void @tslang_gpumm_f64_tn_acc(ptr %C, ptr readonly captures(address) %A, ptr readonly captures(address) %B, i32 %m, i32 %n, i32 %k) #5 {
 entry:
   %gx = call i32 @__tslang_gpu_block_index()
   %gy = call i32 @"__tslang_gpu_block_index|1"()
@@ -43953,7 +43953,7 @@ done:                                             ; preds = %edge, %full4, %full
   ret void
 }
 
-define internal void @.gpumm.f64_tn_acc.staged16(ptr %C, ptr readonly captures(none) %A, ptr readonly captures(none) %B, i64 %M, i64 %N, i64 %K, i64 %row0, i64 %col0) {
+define internal void @.gpumm.f64_tn_acc.staged16(ptr %C, ptr readonly captures(none) %A, ptr readonly captures(none) %B, i64 %M, i64 %N, i64 %K, i64 %row0, i64 %col0) #3 {
 entry:
   %tx32 = call i32 @__tslang_gpu_thread_index()
   %ty32 = call i32 @"__tslang_gpu_thread_index|1"()
@@ -45125,7 +45125,7 @@ store:                                            ; preds = %one, %rest
   ret void
 }
 
-define internal void @.gpumm.f64_tn_acc.staged4(ptr %C, ptr readonly captures(none) %A, ptr readonly captures(none) %B, i64 %M, i64 %N, i64 %K, i64 %row0, i64 %col0) {
+define internal void @.gpumm.f64_tn_acc.staged4(ptr %C, ptr readonly captures(none) %A, ptr readonly captures(none) %B, i64 %M, i64 %N, i64 %K, i64 %row0, i64 %col0) #3 {
 entry:
   %tx32 = call i32 @__tslang_gpu_thread_index()
   %ty32 = call i32 @"__tslang_gpu_thread_index|1"()
@@ -48024,10 +48024,12 @@ done:                                             ; preds = %put1, %sum1, %add1,
 
 declare ptr @"__tslang_gpu_shared|gpumm_f64_small_tn_acc|8|4096"()
 
-attributes #0 = { "tslang-amd-waves-per-eu"="1,4" }
+attributes #0 = { "tslang-amd-waves-per-eu"="1,4" "tslang-intel-sub-group-size"="8" }
 attributes #1 = { nocallback nocreateundeforpoison nofree nosync nounwind speculatable willreturn memory(none) }
 attributes #2 = { nocallback nofree nosync nounwind willreturn memory(inaccessiblemem: write) }
-attributes #3 = { "tslang-amd-waves-per-eu"="1,6" }
+attributes #3 = { "tslang-intel-loop-unroll"="2" }
+attributes #4 = { "tslang-amd-waves-per-eu"="1,6" "tslang-intel-sub-group-size"="8" }
+attributes #5 = { "tslang-intel-sub-group-size"="8" }
 
 !0 = distinct !{!0, !1}
 !1 = !{!"llvm.loop.unroll.full"}
