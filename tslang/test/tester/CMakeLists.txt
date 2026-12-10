@@ -10197,10 +10197,22 @@ endif()
 
 # String append builder (docs/superpowers/specs/2026-12-10-string-append-builder-design.md): `s += x` on a local
 # string appends in place; the text every reader sees is as before, in every model
-foreach(strappend_mm gc rc none own)
-    tslang_add_test(NAME test-jit-00string_append_builder-${strappend_mm} COMMAND test-runner -jit -mm=${strappend_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00string_append_builder.ts")
-    tslang_add_test(NAME test-compile-00string_append_builder-${strappend_mm} COMMAND test-runner -mm=${strappend_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00string_append_builder.ts")
-endforeach()
+tslang_add_test(NAME test-jit-00string_append_builder-gc COMMAND test-runner -jit -mm=gc "${PROJECT_SOURCE_DIR}/test/tester/tests/00string_append_builder.ts")
+tslang_add_test(NAME test-compile-00string_append_builder-gc COMMAND test-runner -mm=gc "${PROJECT_SOURCE_DIR}/test/tester/tests/00string_append_builder.ts")
+tslang_add_test(NAME test-jit-00string_append_builder-rc COMMAND test-runner -jit -mm=rc "${PROJECT_SOURCE_DIR}/test/tester/tests/00string_append_builder.ts")
+tslang_add_test(NAME test-compile-00string_append_builder-rc COMMAND test-runner -mm=rc "${PROJECT_SOURCE_DIR}/test/tester/tests/00string_append_builder.ts")
+tslang_add_test(NAME test-jit-00string_append_builder-none COMMAND test-runner -jit -mm=none "${PROJECT_SOURCE_DIR}/test/tester/tests/00string_append_builder.ts")
+tslang_add_test(NAME test-compile-00string_append_builder-none COMMAND test-runner -mm=none "${PROJECT_SOURCE_DIR}/test/tester/tests/00string_append_builder.ts")
+tslang_add_test(NAME test-jit-00string_append_builder-own COMMAND test-runner -jit -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00string_append_builder.ts")
+tslang_add_test(NAME test-compile-00string_append_builder-own COMMAND test-runner -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00string_append_builder.ts")
+tslang_add_test(NAME test-jit-00string_append_builder_async-gc COMMAND test-runner -jit -mm=gc "${PROJECT_SOURCE_DIR}/test/tester/tests/00string_append_builder_async.ts")
+tslang_add_test(NAME test-compile-00string_append_builder_async-gc COMMAND test-runner -mm=gc "${PROJECT_SOURCE_DIR}/test/tester/tests/00string_append_builder_async.ts")
+tslang_add_test(NAME test-jit-00string_append_builder_async-rc COMMAND test-runner -jit -mm=rc "${PROJECT_SOURCE_DIR}/test/tester/tests/00string_append_builder_async.ts")
+tslang_add_test(NAME test-compile-00string_append_builder_async-rc COMMAND test-runner -mm=rc "${PROJECT_SOURCE_DIR}/test/tester/tests/00string_append_builder_async.ts")
+tslang_add_test(NAME test-jit-00string_append_builder_async-none COMMAND test-runner -jit -mm=none "${PROJECT_SOURCE_DIR}/test/tester/tests/00string_append_builder_async.ts")
+tslang_add_test(NAME test-compile-00string_append_builder_async-none COMMAND test-runner -mm=none "${PROJECT_SOURCE_DIR}/test/tester/tests/00string_append_builder_async.ts")
+tslang_add_test(NAME test-jit-00string_append_builder_async-own COMMAND test-runner -jit -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00string_append_builder_async.ts")
+tslang_add_test(NAME test-compile-00string_append_builder_async-own COMMAND test-runner -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00string_append_builder_async.ts")
 add_test(NAME test-compile-string-append-builder-ir
          COMMAND $<TARGET_FILE:tslang> --emit=mlir-affine --no-default-lib -mm=rc
                  "${PROJECT_SOURCE_DIR}/test/tester/tests/00string_append_builder.ts" -o -)
@@ -10256,3 +10268,13 @@ add_test(NAME test-compile-string-append-builder-shrink-ir
 set_tests_properties(test-compile-string-append-builder-shrink-ir
                      PROPERTIES PASS_REGULAR_EXPRESSION "llvm.call @[a-z_]*realloc.*llvm.call @[a-z_]*realloc"
                                 FAIL_REGULAR_EXPRESSION "error:|Stack dump|Assertion failed")
+# a million appends: seconds at most with the builder (minutes without)
+tslang_add_test(NAME test-jit-00string_append_million-gc COMMAND test-runner -jit -mm=gc "${PROJECT_SOURCE_DIR}/test/tester/tests/00string_append_million.ts")
+tslang_add_test(NAME test-compile-00string_append_million-gc COMMAND test-runner -mm=gc "${PROJECT_SOURCE_DIR}/test/tester/tests/00string_append_million.ts")
+tslang_add_test(NAME test-jit-00string_append_million-rc COMMAND test-runner -jit -mm=rc "${PROJECT_SOURCE_DIR}/test/tester/tests/00string_append_million.ts")
+tslang_add_test(NAME test-compile-00string_append_million-rc COMMAND test-runner -mm=rc "${PROJECT_SOURCE_DIR}/test/tester/tests/00string_append_million.ts")
+tslang_add_test(NAME test-jit-00string_append_million-none COMMAND test-runner -jit -mm=none "${PROJECT_SOURCE_DIR}/test/tester/tests/00string_append_million.ts")
+tslang_add_test(NAME test-compile-00string_append_million-none COMMAND test-runner -mm=none "${PROJECT_SOURCE_DIR}/test/tester/tests/00string_append_million.ts")
+tslang_add_test(NAME test-jit-00string_append_million-own COMMAND test-runner -jit -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00string_append_million.ts")
+tslang_add_test(NAME test-compile-00string_append_million-own COMMAND test-runner -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00string_append_million.ts")
+set_tests_properties(test-jit-00string_append_million-gc test-compile-00string_append_million-gc test-jit-00string_append_million-rc test-compile-00string_append_million-rc test-jit-00string_append_million-none test-compile-00string_append_million-none test-jit-00string_append_million-own test-compile-00string_append_million-own PROPERTIES TIMEOUT 30)

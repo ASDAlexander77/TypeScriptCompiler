@@ -167,14 +167,6 @@ function compareBetween() {
     assert(hit && s.length == 6, "compareBetween");
 }
 
-async function asyncAppend() {
-    let s = "";
-    s += "a";
-    await 1;
-    for (let i = 0; i < 3; i++) s += "b";
-    return s;
-}
-
 function* generatorAppend() {
     let s = "";
     for (let i = 0; i < 3; i++) {
@@ -221,7 +213,7 @@ function shrinkOnReturn() {
     assert(s.length == 100000 && s[0] == "x" && s[50000] == "x" && s[99999] == "x", "shrinkOnReturn");
 }
 
-async function main() {
+function main() {
     loopAppend();
     straightLine();
     selfAppend();
@@ -244,7 +236,5 @@ async function main() {
     templatePart();
     notFirst();
     shrinkOnReturn();
-    const v = await asyncAppend();
-    assert(v == "abbb", "asyncAppend");
     print("done.");
 }
