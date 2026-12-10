@@ -858,8 +858,14 @@ them back. The shared-memory tiles have not been timed on the RX 7900 XTX yet; t
 AMD's GPUs the `float` kernels ask for at most 4 waves per SIMD (a·b) or 6 (the others), tuned for linalg's tiles:
 left to itself, LLVM kept those tiles' registers few enough for 7, and with fewer registers to choose from paired
 fewer of the multiply-adds into RDNA's two-at-once instruction (`v_dual_fmac`). The 7900 XTX's times vary by as
-much as a third from run to run. On Intel's integrated GPU (Core Ultra 9 285K) gpuMatMul runs at only 10 to 20
-GFLOPS, with either kind of tile.
+much as a third from run to run.
+
+On Intel's GPUs the tiles run in subgroups of 8 (tslang's other kernels: 16), and their loop over a step's 16
+products is unrolled 2 times, not fully. A thread has 128 registers, and a value of each of its lanes takes one of
+them at 8 and two at 16: at 16, and with all 16 products' loads made ahead, the 64 sums spilled 10 to 12 KB a thread
+to memory. On a Core Ultra 9 285K's integrated GPU `float` products of 1024³ and 2048³ went from 0.01 to 0.02
+TFLOPS to 0.11 to 0.13 (a·b 0.13, a·bᵀ 0.11, aᵀ·b 0.13). For scale, a kernel of 8 chains of separate multiplies
+and adds does 0.27 TFLOPS on that GPU.
 
 For scale, on the RTX 5080: a 16 x 16 shared-memory kernel written in tslang (the tiled product above) does about
 3 TFLOPS, and cuBLAS's `float` product (no TF32) 27 at 1024³ and 42 at 4096³. `number`s are bounded by the GPU's

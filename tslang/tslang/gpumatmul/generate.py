@@ -58,6 +58,13 @@ SMALL_LOOP_MD = 9000
 STAGED = {(t, form) for t in TYPES for form in FORMS}
 STAGE_K = 16
 STAGED_LOOP_MD = 9002
+# the step's loop over its STAGE_K products is unrolled fully, but this many times on Intel's GPUs (gpu.cpp,
+# "tslang-intel-loop-unroll"): fully unrolled, Intel's compiler loads the shared memory of all 16 ahead and spills
+# (a Core Ultra 9 285K's GPU 0.06 TFLOPS, 0.12 at 2); on the RTX 5080 2 is 4-9% slower at 1024^3
+INTEL_STAGE_UNROLL = 2
+# the tiles' subgroup on Intel's GPUs (gpu.cpp, "tslang-intel-sub-group-size"): at tslang's 16 a value of each lane
+# takes two of a thread's 128 registers, and the tiles' 64 sums spilled to memory (0.01 TFLOPS); at 8, one
+INTEL_SUB_GROUP = 8
 
 # the operands' indexing maps per form (d0: C's row, d1: C's column, d2: k)
 MAPS = {
@@ -152,7 +159,8 @@ def wrapper(variant, form, orders, full_name, edge_name, staged_name=None):
     waves = AMD_WAVES.get((variant[:3], form))
     lines = [
         "define void @tslang_gpumm_%s(ptr %%C, ptr readonly captures(address) %%A, ptr readonly captures(address) %%B, "
-        "i32 %%m, i32 %%n, i32 %%k)%s {" % (variant, ' "tslang-amd-waves-per-eu"="%s"' % waves if waves else ""),
+        "i32 %%m, i32 %%n, i32 %%k)%s \"tslang-intel-sub-group-size\"=\"%d\" {"
+        % (variant, ' "tslang-amd-waves-per-eu"="%s"' % waves if waves else "", INTEL_SUB_GROUP),
         "entry:",
         "  %gx = call i32 @__tslang_gpu_block_index()",
         '  %gy = call i32 @"__tslang_gpu_block_index|1"()',
@@ -371,7 +379,8 @@ def staged(variant, form, acc, name):
         L = []
         e = L.append
         e('define internal void @"%s%s"(ptr %%C, ptr readonly captures(none) %%A, ptr readonly captures(none) %%B, '
-          'i64 %%M, i64 %%N, i64 %%K, i64 %%row0, i64 %%col0) {' % (name, "16" if aligned else "4"))
+          'i64 %%M, i64 %%N, i64 %%K, i64 %%row0, i64 %%col0) "tslang-intel-loop-unroll"="%d" {'
+          % (name, "16" if aligned else "4", INTEL_STAGE_UNROLL))
         e("entry:")
         e("  %tx32 = call i32 @__tslang_gpu_thread_index()")
         e('  %ty32 = call i32 @"__tslang_gpu_thread_index|1"()')
