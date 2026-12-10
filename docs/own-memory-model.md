@@ -1107,6 +1107,32 @@ and `process.arch` name them.
 `--verify-ownership` is a debugging aid for the compiler itself: it checks that every slot taking
 a reference gives it back on every path out of a function.
 
+`--own-report` lists what `-mm=own` does without a warning that costs at run time or changes a
+lifetime: a reference it counts (`counted`), a string or `any` it copies (`copied`), an old value
+whose release it moves to the function's end (`deferred`), and a value it makes immortal
+(`immortal`). Each is a remark at its place; the generated code is the same with or without it,
+and a function that has an error reports nothing. With `--own-fallback=count` a counted value has
+its warning and its remark. For the program below, where `Taker` may free what `first` borrows:
+
+```typescript
+class Item { constructor(public v: number) {} }
+class Taker { constructor(items: Item[]) { items.pop(); } }
+
+function main() {
+    const items = [new Item(7)];
+    const first = items[0];
+    new Taker(items);
+    print(first.v);
+}
+```
+
+```text
+$ tslang -mm=own --own-report --emit=check example.ts
+example.ts:6:19: remark: own-report: counted
+    const first = items[0];
+                  ^
+```
+
 ## Current limits
 
 `-mm=own` is still in development, and some valid TypeScript does not compile under it yet.

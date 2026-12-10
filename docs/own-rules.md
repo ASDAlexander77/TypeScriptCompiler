@@ -159,6 +159,10 @@ lose: a caller that does not know it only ends more borrows.
 - A read of a `@weak` field checks that its target is alive and stops the program if it is not.
 - A string copy allocates.
 
+`--own-report` names, with a remark, each place of a program where decisions 4 to 7 put one of
+these costs or make a value immortal without a warning, and each count of decision 8 beside its
+warning ([the guide](own-memory-model.md#code-for-one-memory-model)).
+
 ## The errors
 
 Each error is pinned by at least one test: `own_error_cases` in
