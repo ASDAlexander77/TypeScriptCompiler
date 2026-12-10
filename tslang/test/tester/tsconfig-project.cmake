@@ -3,7 +3,7 @@
 #
 # --print-default-lib-dir prints what -mm, --di and -mtriple came to, so it shows which options a
 # project file set without compiling anything. The JIT runs use --no-default-lib, so no default
-# library is needed.
+# library is needed, except by the `tslang --new` project (see below).
 
 cmake_minimum_required(VERSION 3.17.3)
 
@@ -149,8 +149,28 @@ string(FIND "${newConfig}" "\"entry\": \"hello.ts\"" at)
 if(at EQUAL -1)
     message(FATAL_ERROR "tslang --new: no 'tslang.entry' in tsconfig.json:\n${newConfig}")
 endif()
-check("" "${WORK_DIR}/new/hello" --emit=mlir --no-default-lib)
-check("" "${WORK_DIR}/new" -p hello --emit=mlir --no-default-lib)
+# the new project's hello.ts calls console.log, which the default library declares: these two
+# compile with it, and are skipped when none has been built (TSLANG_REQUIRE_DEFAULT_LIB=1 refuses that)
+run("${WORK_DIR}/new/hello" --print-default-lib-dir=lib)
+if(NOT status EQUAL 0 OR out STREQUAL "")
+    message(FATAL_ERROR "tslang --print-default-lib-dir=lib (in ${WORK_DIR}/new/hello): exit ${status}\n${err}")
+endif()
+set(default_lib_subdir "${out}")
+set(default_lib "")
+foreach(candidate "$ENV{DEFAULT_LIB_PATH}" ${DEFAULT_LIB_CANDIDATES})
+    if(NOT candidate STREQUAL "" AND IS_DIRECTORY "${candidate}/${default_lib_subdir}")
+        set(default_lib "${candidate}")
+        break()
+    endif()
+endforeach()
+if(NOT default_lib STREQUAL "")
+    check("" "${WORK_DIR}/new/hello" --emit=mlir "--default-lib-path=${default_lib}")
+    check("" "${WORK_DIR}/new" -p hello --emit=mlir "--default-lib-path=${default_lib}")
+elseif("$ENV{TSLANG_REQUIRE_DEFAULT_LIB}" STREQUAL "1")
+    message(FATAL_ERROR "tslang --new: no default library built in ${default_lib_subdir} under DEFAULT_LIB_PATH='$ENV{DEFAULT_LIB_PATH}'")
+else()
+    message("tslang --new: the compile checks skipped, no default library built in ${default_lib_subdir}")
+endif()
 
 # --- errors ----------------------------------------------------------------------------------
 
