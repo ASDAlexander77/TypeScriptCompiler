@@ -2984,7 +2984,7 @@ namespace mlirgen
         reachedDeclarations.reset();
         parsedDeclarationTexts.clear();
         predeclaredReferences.clear();
-        if (getenv("TSLANG_JIT_DECLS_ALL"))
+        if (getenv("TSLANG_JIT_DECLS_ALL") || compileOptions.declareAllModuleDeclarations)
         {
             return;
         }
@@ -4369,6 +4369,9 @@ namespace mlirgen
                 auto preparsed = parsed != parsedDeclarationTexts.end();
                 auto source = preparsed ? parsed->second
                                         : parsePartialSource(convertUTF8toWide(item.text), !item.isGenericClassDecl);
+                // the module's own declarations: what it defines is in its object (mlirGenClassSizeStaticField)
+                MLIRValueGuard<bool> ownedGuard(declaringCompiledModule);
+                declaringCompiledModule = true;
                 if (mlir::failed(parsePartialStatements(source, genContext, false, true, false, true, preparsed)))
                 {
                     notDeclaredYet.push_back(item);

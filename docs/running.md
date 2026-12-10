@@ -89,7 +89,7 @@ recompiled only when what it declares changed (a signature, a class's fields or 
 not for a change inside a body, an initializer or a default value.
 
 A file that is recompiled while the modules it imports are in the cache reads those modules from
-what their objects export (`.decls`) instead of compiling their sources again, so an edit to the
+what their objects export (a `.d.ts` beside each object) instead of compiling their sources again, so an edit to the
 program's own file does not run every body of every module it imports. Which modules are read that
 way is decided before anything is compiled, so the same cache always gives the same objects.
 `TSLANG_JIT_NO_DECLS=1` turns this off.
@@ -98,7 +98,7 @@ way is decided before anything is compiled, so the same cache always gives the s
 hello.ts
 __jit/hello.ts.<hash>.o        the object
 __jit/hello.ts.<hash>.o.deps   what it was compiled from
-__jit/hello.ts.<hash>.o.decls  what it exports, read by the files importing it
+__jit/hello.ts.<hash>.d.ts     what it exports, read by the files importing it
 ```
 
 The files that have to be compiled are compiled at the same time, one thread each, the biggest

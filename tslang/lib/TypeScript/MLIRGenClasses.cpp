@@ -4276,7 +4276,25 @@ genContext);
             varClass.isExport = newClassPtr->isExport;
             varClass.isImport = newClassPtr->isImport;
             varClass.isPublic = true;
-            if (!newClassPtr->isImport)
+            // A class of a module imported as source (declared: generated in declaration mode; not ambient - `declare`,
+            // in a `declare namespace` - nor of a .d.ts) has its size defined by that module's own object, as every other global of the module: declared
+            // here, as reading the module's declarations declares it (the JIT cache's .d.ts beside its object). Defined in every
+            // importer too, the objects compiled against the source and against the declarations were not the same.
+            // The same for a class of a module the JIT cache declares from its object's declarations, which are read
+            // as a .d.ts (declaringCompiledModule).
+            // Not a generic's instance (`Map<si32,si32>`, its declaration a copy without type parameters): each module
+            // that uses one defines it for itself (linkonce).
+            auto ownedByImportedModule = declarationMode && !newClassPtr->isImport &&
+                                         !StringRef(newClassPtr->fullName).contains('<') &&
+                                         (declaringCompiledModule ||
+                                          (!hasModifier(classDeclarationAST, SyntaxKind::DeclareKeyword) &&
+                                           (classDeclarationAST->flags & NodeFlags::Ambient) != NodeFlags::Ambient &&
+                                           !mainSourceFileName.ends_with(".d.ts")));
+            if (ownedByImportedModule)
+            {
+                varClass.type = VariableType::External;
+            }
+            else if (!newClassPtr->isImport)
             {                           
                 declarationMode = false;
                 // decided by the target, not the host: ELF only supports Any (and NoDeduplicate)

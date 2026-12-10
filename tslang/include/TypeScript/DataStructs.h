@@ -128,6 +128,9 @@ struct CompileOptions
         std::vector<std::pair<std::string, bool>> libraries;
     };
     std::map<std::string, ModuleDeclarations> moduleDeclarations;
+    // every statement of those declarations generated, not only what the program reaches (findReachedDeclarations):
+    // the modules compiled earlier in a JIT cache run, whose object must be the one their sources would give
+    bool declareAllModuleDeclarations = false;
     // The module's exported declarations, taken out of its LLVM IR to be written beside the
     // library (TypeScript/LibraryDeclarations.h); empty when it exports nothing.
     std::string libraryDeclarations;

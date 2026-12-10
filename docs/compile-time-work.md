@@ -532,3 +532,46 @@ compiler before section 11's.
 
 What is left of a cold run's MLIR generation is each compile's own: discovery and the dry runs of its imports' bodies
 (section 10), now with the parsing gone.
+
+## 13. A cold run declares the modules finished earlier in it (2026-12-10)
+
+USER DECISION (2026-12-10): after section 12, importers in a cold run read the declarations of a module compiled earlier
+in the same run instead of generating it from its source - first making the two routes give the same object.
+
+**The gate.** golden_line_sound.ts, the same source, compiled with its imports generated from their sources (a cold
+run) and declared from their objects' declarations (an edit): the objects were not the same. Each function's code was
+(llvm-objdump, relocation offsets aside); what differed:
+
+- **The order of the functions.** The routes make the library helpers and instances at other moments. The JIT cache
+  now puts a module's functions and globals in the order of their names before it emits the object
+  (`sortModuleSymbols`, jitcache.cpp; unnamed ones after, in their order). JIT cache objects only. `__tslang_jit_image_start`
+  stays first: it marks where the image starts for the unwind data, and moved, 37 JIT tests of exceptions crashed.
+- **`<Class>..size` of the imported classes.** Generated from source, every class of an imported module had its size
+  defined in the importer (a comdat), where the module's own object defines it; declared from the declarations,
+  external. Now external in both (`mlirGenClassSizeStaticField`: a class generated in declaration mode, not ambient,
+  not of a .d.ts; or of a module's declarations, `declaringCompiledModule`). Not a generic's instance (a name with
+  `<`): each module that makes one defines it.
+- **An instance's size nothing uses.** Generated from source, a class the importer never reaches still makes the
+  instances its fields name (`Map<si32,si32>`), whose functions are linkonce and go, but whose size stayed. Dropped
+  before the object is emitted when unused (`sortModuleSymbols`): a module that uses it has its own.
+- **What only the source brings.** Declared from its declarations, a module gives only what the program reaches
+  (section 9); from its source, everything - and a class nothing names, with a `Map<s32, s32>` field, brings the `any`
+  helpers of `Error` (`.any_keys<Error>`, section 9's finding again). A file declared from finished modules has all of
+  their declarations generated (`CompileOptions::declareAllModuleDeclarations`).
+
+With those, golden_line's 74 objects are the same with the finished modules declared or not, at 1, 4, 8 and 16 jobs.
+
+**The rule** (jitcache.cpp `finishedDeclarations`). On a cold run only (no module from the cache: those are declared
+as far as the file reaches them, so a file mixing both would depend on the timing): a file whose every reached module
+(the import graph the run read from the texts, `importGraph`) is done, each with the modules its declarations were
+compiled against, declares them all from their objects' declarations; otherwise it compiles as before. All or none:
+a file that declared some and generated others from their sources made a generic's instance twice
+(`redefinition of symbol named 'Map<si32,si32>..instanceOf'`). `TSLANG_JIT_NO_FINISHED_DECLS=1` turns it off.
+`test-jit-finished-decls`: three files at one job, objects the same with and without, a module declared.
+
+**The declarations file is `<file>.ts.<hash>.d.ts`** (was `<object>.decls`, `declarationsPath`): its text is
+declarations, read as any .d.ts.
+
+**What it gives, as expected small:** golden_line cold at 16 jobs, 20 of the 73 compiles declare their imports
+(the others start before their imports are done: the biggest first); dry runs summed 12.6 -> 11.6 s, wall 8.3 ->
+8.2 s. The program's compile, the longest, starts first and gains nothing.

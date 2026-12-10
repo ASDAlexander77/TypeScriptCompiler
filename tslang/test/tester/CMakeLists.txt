@@ -9170,6 +9170,13 @@ add_test(NAME test-parse-once
                  "-DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}/parse-once"
                  "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/parse-once"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/parse-once.cmake")
+# A cold JIT run declares imports compiled earlier in the run from their .d.ts, the objects the same (finished-decls.cmake).
+add_test(NAME test-jit-finished-decls
+         COMMAND ${CMAKE_COMMAND}
+                 "-DTSLANG=$<TARGET_FILE:tslang>"
+                 "-DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}/finished-decls"
+                 "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/finished-decls"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/finished-decls.cmake")
 # The JIT cache's compiles share their parses: each file parsed once in a cold run (parse-pool.cmake).
 add_test(NAME test-parse-pool
          COMMAND ${CMAKE_COMMAND}
