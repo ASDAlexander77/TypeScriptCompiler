@@ -1427,7 +1427,7 @@ namespace mlirgen
             }
         }
 
-        // the file's code runs the code of its namespaces where they are (#1193)
+        // the file's code, run by global constructors, is cut where its namespaces are (#1193)
         NamespaceCodeContainer fileContainer;
         fileContainer.runsCode = !heldCode.empty();
         auto *savedContainer = namespaceCodeContainer;
@@ -2575,7 +2575,8 @@ namespace mlirgen
         return false;
     }
 
-    void MLIRGenImpl::addGlobalConstructor(mlir::Location location, StringRef funcName, bool afterGlobals)
+    void MLIRGenImpl::addGlobalConstructor(mlir::Location location, StringRef funcName, bool afterGlobals,
+                                           std::optional<int64_t> reservedPriority)
     {
         mlir::OpBuilder::InsertionGuard insertGuard(builder);
         MLIRCodeLogicHelper mclh(builder, location, compileOptions);
@@ -2615,7 +2616,7 @@ namespace mlirgen
 
         // each one after every one before it: LLVM leaves the order of equal priorities undefined,
         // and a global's initializer may read one made before it (#446)
-        auto priority = reserveGlobalConstructorPriority();
+        auto priority = reservedPriority ? *reservedPriority : reserveGlobalConstructorPriority();
 
         builder.create<mlir_ts::GlobalConstructorOp>(
             location, mlir::FlatSymbolRefAttr::get(builder.getContext(), funcName), builder.getIndexAttr(priority));
@@ -2744,7 +2745,6 @@ namespace mlirgen
                         }
                     }
 
-                    callNamespaceInit(loc(statement), statement);
                 }
 
                 return mlir::success();
@@ -2765,10 +2765,11 @@ namespace mlirgen
     // when the program starts, from a global constructor of their own, after the module's variables
     // are initialized. They were generated at the importer's module level, outside any function,
     // which LLVM rejected ("Global is referenced by parentless instruction", #447).
-    // calledByContainerFor: the namespace declaration whose code this is, when the code around it calls it there
-    // (NamespaceCodeContainer): then it has no global constructor of its own
+    // The code is cut where a namespace in it reserved the priority of the code before it (NamespaceCodeContainer,
+    // #1193): each part is a function of its own, run by a constructor with that priority; the last part takes the
+    // next priority.
     mlir::LogicalResult MLIRGenImpl::generateModuleInitCode(mlir::Location location, NodeArray<Statement> statements,
-                          const GenContext &genContext, void *calledByContainerFor)
+                          const GenContext &genContext)
     {
         mlir::OpBuilder::InsertionGuard insertGuard(builder);
 
@@ -2780,85 +2781,72 @@ namespace mlirgen
             return mlir::success();
         }
 
+        auto isCode = [&](Statement statement) { return isCodeStatment(statement) || isRepeatedVarStatement(statement); };
+        auto *module = theModule.getOperation();
         auto funcType = getFunctionType({}, {}, false);
-        if (mlir::failed(mlirGenFunctionBody(location, name, fullName, funcType,
-            [&](mlir::Location location, const GenContext &genContext) {
-                for (auto &statement : statements)
-                {
-                    if ((isCodeStatment(statement) || isRepeatedVarStatement(statement)) && failed(mlirGen(statement, genContext)))
+        auto generatePart = [&](size_t begin, size_t end, mlir::Location partLocation, StringRef partName,
+                                std::optional<int64_t> priority) {
+            auto partFullName = getFullNamespaceName(partName);
+            if (mlir::failed(mlirGenFunctionBody(partLocation, partName, partFullName, funcType,
+                [&](mlir::Location location, const GenContext &genContext) {
+                    for (auto index = begin; index < end; index++)
                     {
-                        emitError(loc(statement), "failed statement");
-                        return mlir::failure();
+                        auto statement = statements[index];
+                        if (isCode(statement) && failed(mlirGen(statement, genContext)))
+                        {
+                            emitError(loc(statement), "failed statement");
+                            return mlir::failure();
+                        }
                     }
 
-                    callNamespaceInit(loc(statement), statement);
-                }
+                    return mlir::success();
+                }, genContext, 0, true)))
+            {
+                return mlir::failure();
+            }
 
-                return mlir::success();
-            }, genContext, 0, true)))
-        {
-            return mlir::failure();
-        }
-
-        if (calledByContainerFor)
-        {
-            namespaceInitsCalledByContainer[calledByContainerFor] = fullName.str();
+            addGlobalConstructor(partLocation, partFullName, false, priority);
             return mlir::success();
-        }
+        };
 
-        addGlobalConstructor(location, fullName);
-        return mlir::success();
-    }
-
-    // whether a namespace's statements run code: its own, or that of a namespace in it, which its code calls
-    // (NamespaceCodeContainer, #1193)
-    bool MLIRGenImpl::namespaceRunsCode(NodeArray<Statement> statements)
-    {
-        if (hasGlobalCode(statements))
+        // the parts before the namespaces that cut the code; the first keeps the name of the whole
+        size_t begin = 0;
+        auto first = true;
+        for (size_t index = 0; index < statements.size(); index++)
         {
-            return true;
-        }
-
-        for (auto &statement : statements)
-        {
+            auto statement = statements[index];
             if (statement != SyntaxKind::ModuleDeclaration)
             {
                 continue;
             }
 
-            Node body = statement.as<ModuleDeclaration>()->body;
-            while (body == SyntaxKind::ModuleDeclaration)
+            auto found = namespaceCodeBeforePriority.find((void *)statement.operator->());
+            if (found == namespaceCodeBeforePriority.end() || found->second.first != module)
             {
-                body = body.as<ModuleDeclaration>()->body;
+                continue;
             }
 
-            if (body == SyntaxKind::ModuleBlock && namespaceRunsCode(body.as<ModuleBlock>()->statements))
+            auto anyCode = llvm::any_of(llvm::seq(begin, index), [&](size_t at) { return isCode(statements[at]); });
+            if (first || anyCode)
             {
-                return true;
+                auto partLocation = first ? location : loc(statements[begin]);
+                auto partName = first ? name : MLIRHelper::getAnonymousName(partLocation, ".init", "");
+                EXIT_IF_FAILED(generatePart(begin, index, partLocation, partName, found->second.second))
+                first = false;
             }
+
+            begin = index + 1;
         }
 
-        return false;
-    }
-
-    // `namespace N { ... }` among the statements of code being generated: N's code runs here (NamespaceCodeContainer)
-    void MLIRGenImpl::callNamespaceInit(mlir::Location location, Statement statement)
-    {
-        if (statement != SyntaxKind::ModuleDeclaration)
+        // the rest, after every namespace in it
+        auto partLocation = first || begin >= statements.size() ? location : loc(statements[begin]);
+        auto partName = first ? name : MLIRHelper::getAnonymousName(partLocation, ".init", "");
+        if (!first && !llvm::any_of(llvm::seq(begin, statements.size()), [&](size_t at) { return isCode(statements[at]); }))
         {
-            return;
+            return mlir::success();
         }
 
-        auto found = namespaceInitsCalledByContainer.find((void *)statement.operator->());
-        if (found == namespaceInitsCalledByContainer.end())
-        {
-            return;
-        }
-
-        if (auto initFunc = theModule.lookupSymbol<mlir_ts::FuncOp>(found->second))
-        {
-            builder.create<mlir_ts::CallOp>(location, initFunc, mlir::ValueRange{});
-        }
+        return generatePart(begin, statements.size(), partLocation, partName, std::nullopt);
     }
 
     mlir::LogicalResult MLIRGenImpl::outputDiagnostics(mlir::SmallVector<std::unique_ptr<mlir::Diagnostic>> &postponedMessages,
@@ -3506,9 +3494,10 @@ namespace mlirgen
         }
 
         auto anyGlobalCode = hasGlobalCode(module->statements);
-        // the file's code, generated after its statements, runs the code of its namespaces where they are (#1193)
+        // an imported file's code, run by global constructors, is cut where its namespaces are (#1193); the main file's
+        // runs in its entry point, after every global's initializer and every constructor
         NamespaceCodeContainer fileContainer;
-        fileContainer.runsCode = anyGlobalCode && (isMain || !declarationMode);
+        fileContainer.runsCode = !isMain && anyGlobalCode && !declarationMode;
         auto *savedContainer = namespaceCodeContainer;
         namespaceCodeContainer = &fileContainer;
         // An imported module's top-level code is never generated at this module's level: read as
@@ -4042,13 +4031,23 @@ namespace mlirgen
             }
         }
 
-        // the code around this namespace, which runs this namespace's code where it is, if it is generated and has not
-        // been yet (#1193); the namespaces in this one see this one's
+        // The code around this namespace, if it is generated and not yet, is cut where this namespace is: its part before
+        // the namespace takes a priority reserved now, before any of this namespace's (NamespaceCodeContainer, #1193).
+        // The namespaces in this one see this one's code.
         auto *container = namespaceCodeContainer;
         // `namespace A.B { ... }`: B is where A is (its key in the code around A)
         auto *declarationKey =
             namespaceDeclarationKey ? namespaceDeclarationKey : (void *)moduleDeclarationAST.operator->();
         namespaceDeclarationKey = nullptr;
+        if (container && container->runsCode && !container->initGenerated)
+        {
+            auto &before = namespaceCodeBeforePriority[declarationKey];
+            if (before.first != theModule.getOperation())
+            {
+                before = {theModule.getOperation(), reserveGlobalConstructorPriority()};
+            }
+        }
+
         NamespaceCodeContainer ownContainer;
         auto restoreContainer = llvm::make_scope_exit([&]() {
             namespaceCodeContainer = container;
@@ -4063,21 +4062,10 @@ namespace mlirgen
             namespaceCodeContainer = &ownContainer;
         }
 
-        auto initOfThis = [&](NodeArray<Statement> statements) {
-            ownContainer.initGenerated = true;
-            if (container && container->runsCode && !container->initGenerated)
-            {
-                return generateModuleInitCode(location, statements, genContext, declarationKey);
-            }
-
-            namespaceInitsCalledByContainer.erase(declarationKey);
-            return generateModuleInitCode(location, statements, genContext);
-        };
-
         if (!genContext.funcOp && body == SyntaxKind::ModuleBlock)
         {
             auto statements = body.as<ModuleBlock>()->statements;
-            if (namespaceRunsCode(statements))
+            if (hasGlobalCode(statements))
             {
                 ownContainer.runsCode = !declarationMode;
                 for (auto &statement : statements)
@@ -4093,9 +4081,13 @@ namespace mlirgen
                 // a `var` the code declares in a block (`for (var i = 0; ...)`, `if (c) { var i = 3; }`) is the
                 // namespace's, declared when the code is generated: a function of the namespace reading it failed
                 // with "can't resolve name: i" (TSLANG 173). The code goes first, then what failed is tried again.
-                if (mlir::failed(result) && !declarationMode && mlir::succeeded(initOfThis(statements)))
+                if (mlir::failed(result) && !declarationMode)
                 {
-                    result = mlirGen(statements, genContext);
+                    ownContainer.initGenerated = true;
+                    if (mlir::succeeded(generateModuleInitCode(location, statements, genContext)))
+                    {
+                        result = mlirGen(statements, genContext);
+                    }
                 }
 
                 clearState(statements);
@@ -4106,7 +4098,7 @@ namespace mlirgen
                     return mlir::success();
                 }
 
-                return initOfThis(statements);
+                return generateModuleInitCode(location, statements, genContext);
             }
         }
 
