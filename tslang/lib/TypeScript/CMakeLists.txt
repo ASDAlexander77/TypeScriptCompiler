@@ -50,6 +50,7 @@ add_mlir_dialect_library(MLIRTypeScript
     OwnershipSignaturePass.cpp
     OwnershipSignatureCallbacks.cpp
     OwnershipSignatureClosedWorld.cpp
+    ProgramClassFacts.cpp
     OwnershipSignatureFieldLocals.cpp
     OwnershipSignatureGenerators.cpp
     OwnershipSignatureGlobals.cpp

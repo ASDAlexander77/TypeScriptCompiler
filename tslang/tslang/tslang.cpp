@@ -3,6 +3,7 @@
 #include "TypeScript/TypeScriptDialect.h"
 #include "TypeScript/TypeScriptOps.h"
 #include "TypeScript/MLIRGen.h"
+#include "TypeScript/ProgramClassFacts.h"
 
 #include "mlir/Conversion/ArithToLLVM/ArithToLLVM.h"
 #include "mlir/Conversion/ControlFlowToLLVM/ControlFlowToLLVM.h"
@@ -531,13 +532,20 @@ static void initializeTargets()
 // declarations beside it) is not linked again; a DLL declares what its modules export as well as its own.
 //
 // `importDeclarations` gets their declarations, for the program's (once its object is written: writing it sets them).
-// `ownFacts`, when given: the own facts of each import, compiled before, handed to each later one and returned for
-// the program's module (plan own-whole-program-facts Task 2).
-static int compileImportedModules(int argc, char **argv, const std::vector<std::string> &imports,
-                                  const CompileOptions &baseOptions, std::string &importDeclarations,
-                                  std::vector<std::string> &importObjects, std::string *ownFacts = nullptr)
+// Two steps, so that a program build under own sees every module before any is compiled (plan
+// own-whole-program-facts Task 3): generateImportedModules, then finishImportedModules.
+struct GeneratedImport
 {
-    std::vector<std::string> ownFactsFiles;
+    std::string import;
+    std::unique_ptr<mlir::MLIRContext> context;
+    std::unique_ptr<llvm::SourceMgr> sourceMgr;
+    mlir::OwningOpRef<mlir::ModuleOp> module;
+    CompileOptions options;
+};
+
+static int generateImportedModules(const std::vector<std::string> &imports, const CompileOptions &baseOptions,
+                                   std::vector<std::unique_ptr<GeneratedImport>> &generated)
+{
     for (auto &import : imports)
     {
         auto stem = llvm::sys::path::stem(import);
@@ -546,33 +554,53 @@ static int compileImportedModules(int argc, char **argv, const std::vector<std::
             continue;
         }
 
-        auto options = baseOptions;
-        options.generateEntryPoint = false;
-        options.sourceImports.clear();
-        options.sharedLibraryImports.clear();
-        if (ownFacts)
-        {
-            options.importedOwnFacts += *ownFacts;
-        }
-
-        auto context = createMLIRContext();
-        llvm::SourceMgr sourceMgr;
-        mlir::OwningOpRef<mlir::ModuleOp> module;
+        // (where generation left it: what it set up may hold the options' or the source manager's address)
+        generated.push_back(std::make_unique<GeneratedImport>());
+        auto &entry = *generated.back();
+        entry.import = import;
+        entry.options = baseOptions;
+        entry.options.generateEntryPoint = false;
+        entry.options.sourceImports.clear();
+        entry.options.sharedLibraryImports.clear();
+        entry.context = createMLIRContext();
+        entry.sourceMgr = std::make_unique<llvm::SourceMgr>();
         {
             auto generationTiming = compileTiming().nest("MLIR generation");
-            if (auto error = compileTypeScriptFileIntoMLIR(*context, import, sourceMgr, module, options))
+            if (auto error = compileTypeScriptFileIntoMLIR(*entry.context, import, *entry.sourceMgr, entry.module, entry.options))
             {
                 return error;
             }
         }
+    }
 
-        if (auto error = runMLIRPasses(*context, sourceMgr, module, options))
+    return 0;
+}
+
+// `ownFacts`, when given: the own facts of each import, compiled before, put on each later one and returned for the
+// program's module (plan own-whole-program-facts Task 2).
+static int finishImportedModules(int argc, char **argv, std::vector<std::unique_ptr<GeneratedImport>> &generated,
+                                 std::string &importDeclarations, std::vector<std::string> &importObjects,
+                                 std::string *ownFacts = nullptr)
+{
+    std::vector<std::string> ownFactsFiles;
+    for (auto &entryPtr : generated)
+    {
+        auto &entry = *entryPtr;
+        auto &options = entry.options;
+        if (ownFacts && !ownFacts->empty())
+        {
+            options.importedOwnFacts += *ownFacts;
+            typescript::addImportedOwnFactsToModule(*entry.module, options.importedOwnFacts);
+        }
+
+        if (auto error = runMLIRPasses(*entry.context, *entry.sourceMgr, entry.module, options))
         {
             return error;
         }
 
+        auto stem = llvm::sys::path::stem(entry.import);
         auto objectFile = GetTemporaryPath(stem, getDefaultExt(Action::DumpObj));
-        if (auto error = dumpObjOrAssembly(argc, argv, Action::DumpObj, objectFile, *module, options))
+        if (auto error = dumpObjOrAssembly(argc, argv, Action::DumpObj, objectFile, *entry.module, options))
         {
             return error;
         }
@@ -591,6 +619,28 @@ static int compileImportedModules(int argc, char **argv, const std::vector<std::
         if (ownFacts)
         {
             addOwnFactsOfObject(*ownFacts, ownFactsFiles, objectFile);
+        }
+    }
+
+    return 0;
+}
+
+static int compileImportedModules(int argc, char **argv, const std::vector<std::string> &imports,
+                                  const CompileOptions &baseOptions, std::string &importDeclarations,
+                                  std::vector<std::string> &importObjects)
+{
+    // one at a time, as before: each module's context is let go before the next is generated
+    for (auto &import : imports)
+    {
+        std::vector<std::unique_ptr<GeneratedImport>> generated;
+        if (auto error = generateImportedModules({import}, baseOptions, generated))
+        {
+            return error;
+        }
+
+        if (auto error = finishImportedModules(argc, argv, generated, importDeclarations, importObjects))
+        {
+            return error;
         }
     }
 
@@ -860,9 +910,45 @@ int main(int argc, char **argv)
     auto importsCompiled = false;
     if (compileOptions.memoryModel == MemoryModelOwn && (emitAction == Action::BuildExe || emitAction == Action::BuildDll))
     {
+        std::vector<std::unique_ptr<GeneratedImport>> generated;
+        if (auto error = generateImportedModules(compileOptions.sourceImports, importOptions, generated))
+        {
+            return error;
+        }
+
+        // ...and every class no module of a program extends from another is taken as extended by none (Task 3): only
+        // an executable (a DLL's classes are extended by whatever loads it), built from source alone
+        auto programClosed = emitAction == Action::BuildExe && objs.empty() && libs.empty() && ownFacts.empty() &&
+                             compileOptions.sharedLibraryImports.empty() && !compileOptions.importsSharedLibrary &&
+                             !compileOptions.importCycle;
+        llvm::StringSet<> extendedOutside;
+        programClosed = programClosed && mlir::typescript::collectClassesExtendedOutside(*module, extendedOutside);
+        for (auto &entry : generated)
+        {
+            programClosed = programClosed && !entry->options.importCycle &&
+                            mlir::typescript::collectClassesExtendedOutside(*entry->module, extendedOutside);
+        }
+
+        if (programClosed)
+        {
+            std::vector<std::string> names;
+            for (auto &entry : extendedOutside)
+            {
+                names.push_back(entry.getKey().str());
+            }
+
+            llvm::sort(names);
+            compileOptions.programClosed = true;
+            compileOptions.classesExtendedOutside = names;
+            for (auto &entry : generated)
+            {
+                entry->options.programClosed = true;
+                entry->options.classesExtendedOutside = names;
+            }
+        }
+
         std::string importFacts;
-        if (auto error = compileImportedModules(argc, argv, compileOptions.sourceImports, importOptions, importDeclarations,
-                                                importObjects, &importFacts))
+        if (auto error = finishImportedModules(argc, argv, generated, importDeclarations, importObjects, &importFacts))
         {
             return error;
         }
