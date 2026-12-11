@@ -104,9 +104,12 @@ TEST(NamespacedStruct, DerivedAndSpecializationFields)
     EXPECT_THAT(out, HasSubstr("declare function use(d: Reference<Derived> | null, h: Reference<Holder> | null): void;"));
 }
 
-// A struct passed by value is still left out: each ABI passes one its own way
-TEST(NamespacedStruct, ByValueStaysSkipped)
+// A trivially copyable struct passed by value to a C function is its tuple, which tslang passes as
+// the C ABI does (GitHub #1190); one with a copy constructor is still left out
+TEST(NamespacedStruct, ByValue)
 {
-    auto out = cpp(std::string(gfx) + "extern \"C\" void fill(gfx::Color color);\n");
-    EXPECT_THAT(out, HasSubstr("// skipped: fill \xE2\x80\x94 parameter 'color': struct passed by value"));
+    auto out = cpp(std::string(gfx) + "struct Held { Held(const Held &); int n; };\n"
+                                      "extern \"C\" void fill(gfx::Color color);\nextern \"C\" void hold(Held held);\n");
+    EXPECT_THAT(out, HasSubstr("declare function fill(color: Color): void;"));
+    EXPECT_THAT(out, HasSubstr("// skipped: hold \xE2\x80\x94 parameter 'held': struct with a destructor or a copy constructor passed by value"));
 }

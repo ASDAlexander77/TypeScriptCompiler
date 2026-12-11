@@ -640,7 +640,9 @@ class Collector : public clang::RecursiveASTVisitor<Collector>
             auto *parameter = function->getParamDecl(index);
             auto parameterName = parameter->getName().empty() ? "p" + std::to_string(index)
                                                               : escapeReserved(parameter->getName().str());
-            auto type = mapper.map(parameter->getType(), TypeMapper::Use::Parameter);
+            // a record by value: as the C ABI passes it (TypeMapper::mapCRecord)
+            auto isRecord = parameter->getType().getCanonicalType()->getAsRecordDecl() != nullptr;
+            auto type = isRecord ? mapper.mapCRecord(parameter->getType()) : mapper.map(parameter->getType(), TypeMapper::Use::Parameter);
             if (type.skipped())
             {
                 decl.skipReason = "parameter '" + parameterName + "': " + type.skipReason;
@@ -650,7 +652,9 @@ class Collector : public clang::RecursiveASTVisitor<Collector>
             decl.fields.push_back({parameterName, type});
         }
 
-        decl.type = mapper.map(function->getReturnType(), TypeMapper::Use::Result);
+        auto resultIsRecord = function->getReturnType().getCanonicalType()->getAsRecordDecl() != nullptr;
+        decl.type = resultIsRecord ? mapper.mapCRecord(function->getReturnType())
+                                   : mapper.map(function->getReturnType(), TypeMapper::Use::Result);
         if (decl.type.skipped())
         {
             decl.skipReason = "result: " + decl.type.skipReason;

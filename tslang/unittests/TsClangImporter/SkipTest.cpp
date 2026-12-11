@@ -46,12 +46,26 @@ TEST(Skip, LongDouble)
                 HasSubstr("// skipped: f \xE2\x80\x94 parameter 'x': long double"));
 }
 
+// A struct passed by value is its tuple, which tslang passes as the target's C ABI does (GitHub
+// #1190); a union, and a struct on a target whose C ABI isn't done (32-bit x86), are left out
 TEST(Skip, StructByValue)
 {
-    auto out = text("struct Point { int x; int y; };\nstruct Point make(int x);\nint sum(struct Point p);\n");
-    EXPECT_THAT(out, HasSubstr("type Point = [x: s32, y: s32];"));
-    EXPECT_THAT(out, HasSubstr("// skipped: make \xE2\x80\x94 result: struct passed by value"));
-    EXPECT_THAT(out, HasSubstr("// skipped: sum \xE2\x80\x94 parameter 'p': struct passed by value"));
+    const char *header = "struct Point { int x; int y; };\ntypedef struct { float x, y, z; } vec3;\n"
+                         "struct Point make(int x);\nint sum(struct Point p);\nvec3 scale(vec3 v, float by);\n"
+                         "union Bits { int i; float f; };\nint bits(union Bits b);\n";
+    for (auto target : {windowsTarget, linuxTarget, "aarch64-linux-gnu", "wasm32-unknown-emscripten"})
+    {
+        auto out = text(header, target);
+        EXPECT_THAT(out, HasSubstr("type Point = [x: s32, y: s32];")) << target;
+        EXPECT_THAT(out, HasSubstr("declare function make(x: s32): Point;")) << target;
+        EXPECT_THAT(out, HasSubstr("declare function sum(p: Point): s32;")) << target;
+        EXPECT_THAT(out, HasSubstr("declare function scale(v: vec3, by: f32): vec3;")) << target;
+        EXPECT_THAT(out, HasSubstr("// skipped: bits \xE2\x80\x94 parameter 'b': union passed by value")) << target;
+    }
+
+    auto out = text(header, "i686-linux-gnu");
+    EXPECT_THAT(out, HasSubstr("// skipped: make \xE2\x80\x94 result: struct passed by value: not done for this target's C ABI"));
+    EXPECT_THAT(out, HasSubstr("// skipped: sum \xE2\x80\x94 parameter 'p': struct passed by value: not done for this target's C ABI"));
 }
 
 TEST(Skip, FunctionLikeAndNonLiteralMacros)
