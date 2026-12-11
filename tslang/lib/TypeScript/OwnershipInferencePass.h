@@ -302,6 +302,10 @@ class OwnershipInferencePass
     // After a failed dry run: the values its leftover retains and lent reads belong to, which its
     // reports name, counted (the repair, runOnFunction).
     void countRefusedValues(const llvm::SetVector<mlir::Operation *> &erased);
+    // #1245: a call's result handed only to `let`s whose every release the dry run erased (they borrow it)
+    bool takenOnlyByLetsReleasingNothing(mlir::Value result, const llvm::SetVector<mlir::Operation *> &erased);
+    // the store of a held value into the hidden local holdReadUntilExit made for it
+    bool isHoldStore(mlir_ts::StoreOp storeOp);
     // --own-fallback=count (#1201): a refused group whose locals are declared from or given results calls lend
     // (`let e = nn(p); e = nn(q)`): each such call's result is given a count right after the call, and the group is
     // counted. False, with nothing changed, where the group is refused for any other reason.
