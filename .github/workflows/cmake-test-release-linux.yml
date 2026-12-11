@@ -5,14 +5,15 @@ on:
 #    branches: [ main ]
   pull_request:
     branches: [ main ]
-    # A pull request that changes only documents builds and tests nothing: none of these is read
-    # by the build or the tests. Any other file changed (code, tests, scripts, workflows) runs it.
+    # A pull request that changes only documents or the .github folder (workflows included) builds
+    # and tests nothing: none of these is read by the build or the tests. Any other file changed
+    # (code, tests, scripts) runs it. A workflow change is tried with workflow_dispatch on its branch.
     paths-ignore:
       - '**/*.md'
       - 'docs/**'
       - 'tslang/docs/**'
       - 'LICENSE'
-      - '.github/ISSUE_TEMPLATE/**'
+      - '.github/**'
   workflow_dispatch:
   # create-release.yml runs the debug-program legs before it publishes a release
   workflow_call:
@@ -36,24 +37,22 @@ env:
   # The Emscripten SDK the wasm32-pc-emscripten tests build the default library and link with, as
   # create-release builds the package's
   EMSDK_VERSION: "7.0.3"
+  # The build tree the build job hands to the test jobs (bin, the runtime libraries, test-runner, the
+  # CTest files) with the Boehm library it was built against
+  BUILD_DIR: __build/tslang/ninja/release
+  BUILD_ARTIFACT: tslang-build-linux
 
+# As in the Windows workflow: the compiler is built once, by the build job, and the test jobs then run
+# side by side, each on its own runner with that build - ctest (release or debug programs, built to an
+# executable or run under the JIT) and the wasm legs (wasm32, wasm64, and wasm32-pc-emscripten under
+# each memory model). The checkout is at the same path on every runner, so the paths CMake wrote into
+# the CTest files and test-runner still hold.
 jobs:
   build:
-    # One job per kind of test program, side by side, as on Windows: release or debug programs
-    # (TSLANG_TEST_PROGRAMS - test-runner), built to an executable or run under the JIT.
-    name: Build and test (Ubuntu 22.04, ${{ matrix.programs }} programs, ${{ matrix.kind }})
-    strategy:
-      fail-fast: false
-      matrix:
-        programs: ${{ fromJSON(inputs.programs || '["release", "debug"]') }}
-        kind: [exe, jit]
+    name: Build (Ubuntu 22.04)
     runs-on: ubuntu-22.04
 
     steps:
-#    - name: check disk space
-#      run: Get-PSDrive
-#      shell: pwsh
-
     - uses: actions/checkout@v4
 
     # No 3rdParty cache: the LLVM prefix is about 9.6 GB, too big for the cache, and downloading it
@@ -113,11 +112,6 @@ jobs:
         done
         exit 1
 
-#    - name: Install Clang 12
-#      continue-on-error: false
-#      shell: sh
-#      run: sudo apt install clang-12
-
     - name: Configure GC
       continue-on-error: false
       working-directory: ${{github.workspace}}/__build/gc/ninja/release
@@ -166,7 +160,72 @@ jobs:
       shell: sh
       run: cmake --build . --config ${{ env.BUILD_TYPE }} -j 4
 
-    # The JIT tests are the ones named test-jit-*; every other test is the exe leg's.
+    # One tar, not the tree itself: an artifact loses the files' executable bits, and one of thousands
+    # of small files uploads slowly. The object files are left out; nothing the tests run reads them.
+    - name: Pack the build for the test jobs
+      shell: sh
+      run: |
+        tar -cf build.tar --exclude='*.o' "$BUILD_DIR" 3rdParty/gc/release
+        ls -lh build.tar
+
+    - name: Upload the build
+      uses: actions/upload-artifact@v4
+      with:
+        name: ${{ env.BUILD_ARTIFACT }}
+        path: build.tar
+        retention-days: 3
+        compression-level: 1
+        # "Re-run all jobs" uploads it once more
+        overwrite: true
+
+  test:
+    # ctest: the JIT tests are the ones named test-jit-*; every other test is the exe leg's.
+    name: Test (Ubuntu 22.04, ${{ matrix.programs }} programs, ${{ matrix.kind }})
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        programs: ${{ fromJSON(inputs.programs || '["release", "debug"]') }}
+        kind: [exe, jit]
+    runs-on: ubuntu-22.04
+
+    steps:
+    - uses: actions/checkout@v4
+
+    # LLVM's tools and libraries, which test-runner links the test programs with
+    - name: Install 3rd party - LLVM ${{ env.LLVM_FULL_VERSION }}
+      shell: sh
+      run: sh ./scripts/install_llvm_prebuilt_release.sh ${{ env.LLVM_FULL_VERSION }}
+
+    # The libraries tslang was linked against, as the build job installs them (see there)
+    - name: Install LLVM's link dependencies
+      shell: sh
+      run: |
+        printf 'nameserver 8.8.8.8\nnameserver 1.1.1.1\n' | sudo tee /etc/resolv.conf > /dev/null
+        for i in 1 2 3 4 5; do
+          sudo apt-get -o Acquire::Retries=3 update && sudo apt-get -o Acquire::Retries=3 install -y zlib1g-dev libzstd-dev libxml2-dev && exit 0
+          echo "apt-get failed (attempt $i), retrying in 30 s"; sleep 30
+        done
+        exit 1
+
+    - name: Download the build
+      uses: actions/download-artifact@v4
+      with:
+        name: ${{ env.BUILD_ARTIFACT }}
+
+    - name: Unpack the build
+      shell: sh
+      run: tar -xf build.tar && rm build.tar
+
+    # The tests ran with the build job's 8 GB of swap before they had jobs of their own; ctest -j8 on
+    # the 16 GB runner keeps it
+    - name: Add swap
+      continue-on-error: true
+      shell: sh
+      run: |
+        sudo fallocate -l 8G /swapfile_build && sudo chmod 600 /swapfile_build && sudo mkswap /swapfile_build && sudo swapon /swapfile_build
+        free -h
+
     - name: Test (Ubuntu 22.04, ${{ matrix.programs }} programs, ${{ matrix.kind }})
       continue-on-error: false
       working-directory: ${{github.workspace}}/__build/tslang/ninja/release
@@ -175,54 +234,93 @@ jobs:
       # See https://cmake.org/cmake/help/latest/manual/ctest.1.html for more detail
       run: |
         if [ "$KIND" = jit ]; then filter=-R; else filter=-E; fi
-        ctest -j8 -C ${{ env.BUILD_TYPE }} $filter '^test-jit' -T test --output-on-failure
+        ctest -j8 -C ${{ env.BUILD_TYPE }} $filter '^test-jit' -T test --output-on-failure --no-tests=error
       env:
         LLVM_SYMBOLIZER_PATH: ${{github.workspace}}/3rdParty/llvm/release/bin
         TSLANG_TEST_PROGRAMS: ${{ matrix.programs }}
         KIND: ${{ matrix.kind }}
 
-    # wasm32 and wasm64, as in the Windows workflow: the exe legs only, each with its kind of program,
-    # against the wasm default library built here by this compiler.
-    - name: Set up Node (wasm tests)
-      if: matrix.kind == 'exe'
+  wasm:
+    # As in the Windows workflow: wasm32 and wasm64 against the wasm default library built here by this
+    # compiler, and wasm32-pc-emscripten one job per memory model - the default library built for it by
+    # em++, the whole corpus as standalone programs (tslang's own link, under Node's WASI) and the default
+    # library's tests linked by em++ -pthread (threads, Workers). Each with its kind of program.
+    name: Test (Ubuntu 22.04, ${{ matrix.programs }} programs, ${{ matrix.leg }})
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        programs: ${{ fromJSON(inputs.programs || '["release", "debug"]') }}
+        leg: [wasm32, wasm64, emscripten-none, emscripten-rc, emscripten-own]
+    runs-on: ubuntu-22.04
+
+    steps:
+    - uses: actions/checkout@v4
+
+    # wasm-ld, which tslang links a wasm program with, and llvm-ar for the wasm default library
+    - name: Install 3rd party - LLVM ${{ env.LLVM_FULL_VERSION }}
+      shell: sh
+      run: sh ./scripts/install_llvm_prebuilt_release.sh ${{ env.LLVM_FULL_VERSION }}
+
+    - name: Install LLVM's link dependencies
+      shell: sh
+      run: |
+        printf 'nameserver 8.8.8.8\nnameserver 1.1.1.1\n' | sudo tee /etc/resolv.conf > /dev/null
+        for i in 1 2 3 4 5; do
+          sudo apt-get -o Acquire::Retries=3 update && sudo apt-get -o Acquire::Retries=3 install -y zlib1g-dev libzstd-dev libxml2-dev && exit 0
+          echo "apt-get failed (attempt $i), retrying in 30 s"; sleep 30
+        done
+        exit 1
+
+    - name: Download the build
+      uses: actions/download-artifact@v4
+      with:
+        name: ${{ env.BUILD_ARTIFACT }}
+
+    - name: Unpack the build
+      shell: sh
+      run: tar -xf build.tar && rm build.tar
+
+    - name: Set up Node
       uses: actions/setup-node@v4
       with:
         node-version: 24
 
-    - name: Build wasm Default Library (${{ matrix.programs }})
-      if: matrix.kind == 'exe'
+    - name: Clone the Default Library
+      working-directory: ${{github.workspace}}
+      shell: bash
+      run: git clone --depth 1 https://github.com/ASDAlexander77/TypeScriptCompilerDefaultLib.git
+
+    - name: Build wasm Default Library (${{ matrix.leg }}, ${{ matrix.programs }})
+      if: ${{ !startsWith(matrix.leg, 'emscripten') }}
       working-directory: ${{github.workspace}}
       shell: bash
       env:
         TOOL_PATH: ${{github.workspace}}/__build/tslang/ninja/release/bin
         LLVM_AR: ${{github.workspace}}/3rdParty/llvm/release/bin/llvm-ar
         MODE: ${{ matrix.programs }}
-      run: |
-        set -e
-        git clone --depth 1 https://github.com/ASDAlexander77/TypeScriptCompilerDefaultLib.git
-        bash ./TypeScriptCompilerDefaultLib/scripts/build_wasm.sh "wasm32 wasm64" "$MODE"
+        LEG: ${{ matrix.leg }}
+      run: bash ./TypeScriptCompilerDefaultLib/scripts/build_wasm.sh "$LEG" "$MODE"
 
-    - name: Test wasm32 and wasm64 (${{ matrix.programs }} programs)
-      if: matrix.kind == 'exe'
+    - name: Test ${{ matrix.leg }} (${{ matrix.programs }} programs)
+      if: ${{ !startsWith(matrix.leg, 'emscripten') }}
       working-directory: ${{github.workspace}}/tslang/test/wasm
       shell: bash
       env:
         MODE: ${{ matrix.programs }}
+        LEG: ${{ matrix.leg }}
       run: |
         # wasm-ld, which tslang links a wasm program with
         export PATH="${{github.workspace}}/3rdParty/llvm/release/bin:$PATH"
         debug=""; if [ "$MODE" = debug ]; then debug=--debug; fi
         code=0
         node run_tests.mjs --tslang=${{github.workspace}}/__build/tslang/ninja/release/bin/tslang \
-          --default-lib-repo=${{github.workspace}}/TypeScriptCompilerDefaultLib --require-run -j4 $debug || code=$?
+          --default-lib-repo=${{github.workspace}}/TypeScriptCompilerDefaultLib --triple="$LEG" --require-run -j4 $debug || code=$?
         if [ $code -ne 0 ]; then cat out/results.txt; fi
         exit $code
 
-    # wasm32-pc-emscripten, as in the Windows workflow: the default library built for it by em++, the
-    # whole corpus as standalone programs (tslang's own link, under Node's WASI) and the default
-    # library's tests linked by em++ -pthread (threads, Workers).
     - name: Install Emscripten SDK
-      if: matrix.kind == 'exe'
+      if: ${{ startsWith(matrix.leg, 'emscripten') }}
       working-directory: ${{github.workspace}}
       shell: bash
       run: |
@@ -234,7 +332,7 @@ jobs:
         embuilder build libstandalonewasm-memgrow libstubs libc libdlmalloc libclang_rt.builtins "libc++-legacyexcept" "libc++abi-legacyexcept" "libunwind-legacyexcept" crt1
 
     - name: Build Emscripten Default Library (${{ matrix.programs }})
-      if: matrix.kind == 'exe'
+      if: ${{ startsWith(matrix.leg, 'emscripten') }}
       working-directory: ${{github.workspace}}/TypeScriptCompilerDefaultLib
       shell: bash
       env:
@@ -244,19 +342,20 @@ jobs:
         source "${{github.workspace}}/__emsdk/emsdk_env.sh"
         bash ./scripts/build_emscripten.sh "$MODE"
 
-    - name: Test Emscripten (${{ matrix.programs }} programs)
-      if: matrix.kind == 'exe'
+    - name: Test ${{ matrix.leg }} (${{ matrix.programs }} programs)
+      if: ${{ startsWith(matrix.leg, 'emscripten') }}
       working-directory: ${{github.workspace}}/tslang/test/wasm
       shell: bash
       env:
         MODE: ${{ matrix.programs }}
+        LEG: ${{ matrix.leg }}
       run: |
         source "${{github.workspace}}/__emsdk/emsdk_env.sh"
         export PATH="${{github.workspace}}/3rdParty/llvm/release/bin:$PATH"
         debug=""; if [ "$MODE" = debug ]; then debug=--debug; fi
-        common="--tslang=${{github.workspace}}/__build/tslang/ninja/release/bin/tslang --default-lib-repo=${{github.workspace}}/TypeScriptCompilerDefaultLib -j4 $debug"
+        mm="${LEG#emscripten-}"
+        common="--tslang=${{github.workspace}}/__build/tslang/ninja/release/bin/tslang --default-lib-repo=${{github.workspace}}/TypeScriptCompilerDefaultLib --mm=$mm -j4 $debug"
         code=0
         node run_tests.mjs --triple=emscripten --out=out-emscripten $common || { code=$?; cat out-emscripten/results.txt; }
         node run_tests.mjs --triple=emscripten-pthread --suite=defaultlib --out=out-emscripten-pthread $common || { code=$?; cat out-emscripten-pthread/results.txt; }
         exit $code
-      

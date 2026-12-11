@@ -5,14 +5,15 @@ on:
 #    branches: [ main ]
   pull_request:
     branches: [ main ]
-    # A pull request that changes only documents builds and tests nothing: none of these is read
-    # by the build or the tests. Any other file changed (code, tests, scripts, workflows) runs it.
+    # A pull request that changes only documents or the .github folder (workflows included) builds
+    # and tests nothing: none of these is read by the build or the tests. Any other file changed
+    # (code, tests, scripts) runs it. A workflow change is tried with workflow_dispatch on its branch.
     paths-ignore:
       - '**/*.md'
       - 'docs/**'
       - 'tslang/docs/**'
       - 'LICENSE'
-      - '.github/ISSUE_TEMPLATE/**'
+      - '.github/**'
   workflow_dispatch:
   # create-release.yml runs the debug-program legs before it publishes a release
   workflow_call:
@@ -38,25 +39,24 @@ env:
   # The Emscripten SDK the wasm32-pc-emscripten tests build the default library and link with, as
   # create-release builds the package's
   EMSDK_VERSION: "7.0.3"
-  
+  # The build tree the build job hands to the test jobs (bin, the runtime libraries, test-runner, the
+  # CTest files) with the Boehm libraries it was built against
+  BUILD_DIR: __build/tslang/msbuild/x64/release
+  BUILD_ARTIFACT: tslang-build-windows
+
+# The compiler is built once, by the build job; the test jobs then run side by side, each on its own
+# runner with that build: ctest (release or debug programs, built to an executable or run under the
+# JIT) and the wasm legs (wasm32, wasm64, and wasm32-pc-emscripten under each memory model). The test
+# programs (TSLANG_TEST_PROGRAMS, --debug) are chosen when the tests run, not when the compiler is
+# built, so every leg tests the same compiler. Each test job finds the build where the build job left
+# it: the checkout is at the same path on every runner, and the paths CMake wrote into the CTest files
+# and test-runner still hold.
 jobs:
   build:
-    # One job per kind of test program, side by side: optimized (release) or with debug info and no
-    # optimization (debug, TSLANG_TEST_PROGRAMS - test-runner), and built to an executable or run
-    # under the JIT. Each job builds the compiler itself; its tests are a quarter of the suite.
-    name: Build and test (Windows, ${{ matrix.programs }} programs, ${{ matrix.kind }})
-    strategy:
-      fail-fast: false
-      matrix:
-        programs: ${{ fromJSON(inputs.programs || '["release", "debug"]') }}
-        kind: [exe, jit]
+    name: Build (Windows)
     runs-on: windows-latest
 
     steps:
-#    - name: check disk space
-#      run: Get-PSDrive
-#      shell: pwsh
-
     - uses: actions/checkout@v4
 
     - name: Cache 3rd Party binaries
@@ -166,7 +166,73 @@ jobs:
       run: cmake --build . --config ${{ env.BUILD_TYPE }} -j 8
       shell: pwsh
 
-    # The JIT tests are the ones named test-jit-*; every other test is the exe leg's.
+    # One tar, not the tree itself: an artifact of thousands of small files uploads slowly. The
+    # object files and the linker's incremental files are left out; nothing the tests run reads them.
+    - name: Pack the build for the test jobs
+      # IMAGE_VERSION: test-runner has the MSVC and Windows SDK library paths of this runner's image
+      # written in; a test job on another image (during a rollout) warns about it - see there.
+      # Windows' own bsdtar by its path: `tar` on the runner's PATH can be Git's GNU tar. The program
+      # databases are left out too: the compiler's PDB server can still hold them open, and the tests
+      # do not read them. tar's stderr goes to the log with its exit code.
+      run: |
+        "image: $env:ImageVersion"
+        "$env:ImageVersion" | Set-Content "$env:BUILD_DIR/IMAGE_VERSION"
+        $tar = "$env:SystemRoot\System32\tar.exe"
+        & $tar -cf build.tar --exclude=*.obj --exclude=*.ilk --exclude=*.tlog --exclude=*.iobj --exclude=*.ipdb --exclude=*.idb --exclude=*.pdb --exclude=*.PDB `
+          $env:BUILD_DIR 3rdParty/gc/x64/release 3rdParty/gcdll/x64/release 2>&1 | ForEach-Object { "$_" }
+        $code = $LASTEXITCODE
+        "tar exit code: $code"
+        if ($code -ne 0) { exit $code }
+        "{0:N0} MB" -f ((Get-Item build.tar).Length / 1MB)
+      shell: pwsh
+
+    - name: Upload the build
+      uses: actions/upload-artifact@v4
+      with:
+        name: ${{ env.BUILD_ARTIFACT }}
+        path: build.tar
+        retention-days: 3
+        compression-level: 1
+        # "Re-run all jobs" uploads it once more
+        overwrite: true
+
+  test:
+    # ctest: the JIT tests are the ones named test-jit-*; every other test is the exe leg's.
+    name: Test (Windows, ${{ matrix.programs }} programs, ${{ matrix.kind }})
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        programs: ${{ fromJSON(inputs.programs || '["release", "debug"]') }}
+        kind: [exe, jit]
+    runs-on: windows-latest
+
+    steps:
+    - uses: actions/checkout@v4
+
+    # LLVM's tools and libraries, which test-runner links the test programs with
+    - name: Restore 3rd Party binaries
+      uses: actions/cache/restore@v4
+      with:
+        path: 3rdParty
+        key: ${{ runner.os }}-3rd-party-${{ env.LLVM_FULL_VERSION }}-${{ env.CACHE_VERSION }}-${{ hashFiles('scripts/install_llvm_prebuilt_release.ps1', 'scripts/llvm_prebuilt_common.ps1') }}
+
+    - name: Install 3rd party - LLVM ${{ env.LLVM_FULL_VERSION }} + MLIR
+      run: ./scripts/install_llvm_prebuilt_release.ps1 -Version ${{ env.LLVM_FULL_VERSION }}
+      shell: pwsh
+
+    - name: Download the build
+      uses: actions/download-artifact@v4
+      with:
+        name: ${{ env.BUILD_ARTIFACT }}
+
+    - name: Unpack the build
+      run: |
+        & "$env:SystemRoot\System32\tar.exe" -xf build.tar; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; Remove-Item build.tar
+        $built = Get-Content "$env:BUILD_DIR/IMAGE_VERSION"
+        if ($built -ne $env:ImageVersion) { "::warning::the build was made on runner image $built, this job runs on $env:ImageVersion: if every test fails to link (test-runner's MSVC/SDK paths), rerun all jobs" }
+      shell: pwsh
+
     - name: Test (Windows, ${{ matrix.programs }} programs, ${{ matrix.kind }})
       working-directory: ${{github.workspace}}/__build/tslang/msbuild/x64/release
       env:
@@ -176,46 +242,89 @@ jobs:
       # See https://cmake.org/cmake/help/latest/manual/ctest.1.html for more detail
       run: |
         $filter = if ($env:KIND -eq 'jit') { '-R' } else { '-E' }
-        ctest -j8 -C ${{ env.BUILD_TYPE }} $filter '^test-jit' -T test --output-on-failure
+        ctest -j8 -C ${{ env.BUILD_TYPE }} $filter '^test-jit' -T test --output-on-failure --no-tests=error
       shell: pwsh
 
+  wasm:
     # wasm32 and wasm64 (tslang/test/wasm): the tester's tests and the default library's, under
-    # -mm=none, rc and own, each program run under Node with the JavaScript host. The exe legs only,
-    # each with its kind of program (release: --opt; debug: --di --opt_level=0), against the wasm
-    # default library built here by this compiler from TypeScriptCompilerDefaultLib's main.
-    # wasm64 needs Node 24 (64-bit tables); --require-run fails a test that is only compiled.
-    - name: Set up Node (wasm tests)
-      if: matrix.kind == 'exe'
+    # -mm=none, rc and own, each program run under Node with the JavaScript host, against the wasm
+    # default library built here by this compiler from TypeScriptCompilerDefaultLib's main. wasm64
+    # needs Node 24 (64-bit tables); --require-run fails a test that is only compiled.
+    #
+    # wasm32-pc-emscripten (docs/wasm.md), one job per memory model: the default library built for it
+    # by this compiler with Emscripten's em++, then two legs. emscripten: the whole corpus, each program
+    # linked by tslang itself into a standalone program (Emscripten's sysroot libraries, built here first
+    # by embuilder: tslang links them directly) and run under Node's WASI. emscripten-pthread: the default
+    # library's tests linked by em++ -pthread - threads, Workers - and run under Node.
+    #
+    # Each with its kind of program (release: --opt; debug: --di --opt_level=0).
+    name: Test (Windows, ${{ matrix.programs }} programs, ${{ matrix.leg }})
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        programs: ${{ fromJSON(inputs.programs || '["release", "debug"]') }}
+        leg: [wasm32, wasm64, emscripten-none, emscripten-rc, emscripten-own]
+    runs-on: windows-latest
+
+    steps:
+    - uses: actions/checkout@v4
+
+    # wasm-ld, which tslang links a wasm program with, and llvm-ar for the wasm default library
+    - name: Restore 3rd Party binaries
+      uses: actions/cache/restore@v4
+      with:
+        path: 3rdParty
+        key: ${{ runner.os }}-3rd-party-${{ env.LLVM_FULL_VERSION }}-${{ env.CACHE_VERSION }}-${{ hashFiles('scripts/install_llvm_prebuilt_release.ps1', 'scripts/llvm_prebuilt_common.ps1') }}
+
+    - name: Install 3rd party - LLVM ${{ env.LLVM_FULL_VERSION }} + MLIR
+      run: ./scripts/install_llvm_prebuilt_release.ps1 -Version ${{ env.LLVM_FULL_VERSION }}
+      shell: pwsh
+
+    - name: Download the build
+      uses: actions/download-artifact@v4
+      with:
+        name: ${{ env.BUILD_ARTIFACT }}
+
+    - name: Unpack the build
+      run: |
+        & "$env:SystemRoot\System32\tar.exe" -xf build.tar; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; Remove-Item build.tar
+      shell: pwsh
+
+    - name: Set up Node
       uses: actions/setup-node@v4
       with:
         node-version: 24
 
-    - name: Build wasm Default Library (${{ matrix.programs }})
-      if: matrix.kind == 'exe'
+    - name: Clone the Default Library
+      working-directory: ${{github.workspace}}
+      run: git clone --depth 1 https://github.com/ASDAlexander77/TypeScriptCompilerDefaultLib.git
+      shell: pwsh
+
+    - name: Build wasm Default Library (${{ matrix.leg }}, ${{ matrix.programs }})
+      if: ${{ !startsWith(matrix.leg, 'emscripten') }}
       working-directory: ${{github.workspace}}
       env:
         TOOL_PATH: ${{github.workspace}}/__build/tslang/msbuild/x64/release/bin
         LLVM_AR: ${{github.workspace}}/3rdParty/llvm/x64/release/bin/llvm-ar.exe
         MODE: ${{ matrix.programs }}
+        LEG: ${{ matrix.leg }}
       run: |
-        git clone --depth 1 https://github.com/ASDAlexander77/TypeScriptCompilerDefaultLib.git
+        & .\TypeScriptCompilerDefaultLib\scripts\build_wasm.bat $env:LEG $env:MODE
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-        foreach ($arch in 'wasm32', 'wasm64') {
-          & .\TypeScriptCompilerDefaultLib\scripts\build_wasm.bat $arch $env:MODE
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-        }
       shell: pwsh
 
-    - name: Test wasm32 and wasm64 (${{ matrix.programs }} programs)
-      if: matrix.kind == 'exe'
+    - name: Test ${{ matrix.leg }} (${{ matrix.programs }} programs)
+      if: ${{ !startsWith(matrix.leg, 'emscripten') }}
       working-directory: ${{github.workspace}}/tslang/test/wasm
       env:
         MODE: ${{ matrix.programs }}
+        LEG: ${{ matrix.leg }}
       run: |
         # wasm-ld, which tslang links a wasm program with
         $env:PATH = "${{github.workspace}}\3rdParty\llvm\x64\release\bin;$env:PATH"
         $runArgs = @("--tslang=${{github.workspace}}\__build\tslang\msbuild\x64\release\bin\tslang.exe",
-                     "--default-lib-repo=${{github.workspace}}\TypeScriptCompilerDefaultLib", "--require-run", "-j4")
+                     "--default-lib-repo=${{github.workspace}}\TypeScriptCompilerDefaultLib", "--triple=$env:LEG", "--require-run", "-j4")
         if ($env:MODE -eq 'debug') { $runArgs += '--debug' }
         node run_tests.mjs @runArgs
         $code = $LASTEXITCODE
@@ -223,13 +332,8 @@ jobs:
         exit $code
       shell: pwsh
 
-    # wasm32-pc-emscripten (tslang/test/wasm, docs/wasm.md): the default library built for it by this
-    # compiler with Emscripten's em++, then two legs. emscripten: the whole corpus, each program linked by
-    # tslang itself into a standalone program (Emscripten's sysroot libraries, built here first by
-    # embuilder: tslang links them directly) and run under Node's WASI. emscripten-pthread: the default
-    # library's tests linked by em++ -pthread - threads, Workers - and run under Node.
     - name: Install Emscripten SDK
-      if: matrix.kind == 'exe'
+      if: ${{ startsWith(matrix.leg, 'emscripten') }}
       working-directory: ${{github.workspace}}
       run: |
         git clone --depth 1 https://github.com/emscripten-core/emsdk.git __emsdk
@@ -243,7 +347,7 @@ jobs:
       shell: pwsh
 
     - name: Build Emscripten Default Library (${{ matrix.programs }})
-      if: matrix.kind == 'exe'
+      if: ${{ startsWith(matrix.leg, 'emscripten') }}
       working-directory: ${{github.workspace}}/TypeScriptCompilerDefaultLib
       env:
         TOOL_PATH: ${{github.workspace}}/__build/tslang/msbuild/x64/release/bin
@@ -253,14 +357,16 @@ jobs:
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       shell: pwsh
 
-    - name: Test Emscripten (${{ matrix.programs }} programs)
-      if: matrix.kind == 'exe'
+    - name: Test ${{ matrix.leg }} (${{ matrix.programs }} programs)
+      if: ${{ startsWith(matrix.leg, 'emscripten') }}
       working-directory: ${{github.workspace}}/tslang/test/wasm
       env:
         MODE: ${{ matrix.programs }}
+        LEG: ${{ matrix.leg }}
       run: |
         $env:PATH = "${{github.workspace}}\3rdParty\llvm\x64\release\bin;$env:PATH"
-        $common = "--tslang=${{github.workspace}}\__build\tslang\msbuild\x64\release\bin\tslang.exe --default-lib-repo=${{github.workspace}}\TypeScriptCompilerDefaultLib -j4"
+        $mm = $env:LEG -replace '^emscripten-', ''
+        $common = "--tslang=${{github.workspace}}\__build\tslang\msbuild\x64\release\bin\tslang.exe --default-lib-repo=${{github.workspace}}\TypeScriptCompilerDefaultLib --mm=$mm -j4"
         if ($env:MODE -eq 'debug') { $common += ' --debug' }
         $code = 0
         cmd /c "call ${{github.workspace}}\__emsdk\emsdk_env.bat && node run_tests.mjs --triple=emscripten --out=out-emscripten $common"

@@ -551,8 +551,6 @@ class MLIRGenImpl
     void renameNamespaceBlockLocals(ModuleBlock block, StringRef namespaceFullName);
     // "<namespace>|<name>" -> the block of the namespace that declared the name, not exported, first
     llvm::StringMap<std::string> namespaceBlockNames;
-    // the functions given the count of their arguments -> the position of ARGUMENT_COUNT_NAME (TSLANG 186)
-    llvm::StringMap<unsigned> functionsCountingArguments;
     // A namespace's code runs where the namespace is in the code around it - an imported file's or another
     // namespace's - as in JavaScript (#1193). Each runs from a global constructor, whose priority orders it among the
     // others and the globals' initializers, reserved in the order of the source (reserveGlobalConstructorPriority). The
@@ -4922,12 +4920,6 @@ class MLIRGenImpl
         if (mlir::failed(result))
         {
             return std::make_tuple(FunctionPrototypeDOM::TypePtr(nullptr), funcType, SmallVector<mlir::Type>{});
-        }
-
-        // a call by the function's name gives it the count of its arguments (mlirGenParameters, mlirGenCall)
-        if (!params.empty() && params.back()->getName() == ARGUMENT_COUNT_NAME)
-        {
-            functionsCountingArguments[fullName] = params.size() - 1;
         }
 
         SmallVector<mlir::Type> argTypes;
