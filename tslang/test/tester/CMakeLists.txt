@@ -7777,7 +7777,7 @@ if(WIN32)
                                   own_err_closure_param_kept own_fallback_lent_pushed_in_finally
                                   own_err_closure_reassigned_captured_call
                                   own_err_fallback_held_result_borrowing_let
-                                  own_err_global_method_optional_chain own_err_global_method_interface
+                                  own_err_global_method_optional_chain own_err_global_method_interface own_err_global_return_field_shared
                                   own_err_borrowing_record_cell own_err_borrowing_record_field_written own_err_borrowing_record_kept_arg
                                   own_err_borrowing_record_kept_param own_err_borrowing_record_let_outlives own_err_record_field_overwritten
                                   own_err_record_literal_let_field own_err_value_record_field_stored own_err_value_record_global
@@ -8707,6 +8707,7 @@ set(own_error_cases
     "own_err_borrowed_result_family|an override in its class family disagrees"
     "own_err_global_method_optional_chain|:29:40: error: a value read out of the global 'G' is lent to a call that may release or overwrite it"
     "own_err_global_method_interface|:35:40: error: a value read out of the global 'G' is lent to a call that may release or overwrite it"
+    "own_err_global_return_field_shared|:19:5: error: a value that borrows 'HG[.]n' cannot be stored, returned or captured"
     "own_err_fallback_held_result_borrowing_let|:26:13: error: a value that borrows 'h[.]g' cannot be stored, returned or captured"
     "own_err_param_kept_used|:19:11: error: '[^']*' is used here after its value was moved"
     "own_err_fallback_lent_results|:41:5: error: 'e' borrows 'h[.]f' and cannot be stored, returned or captured"
