@@ -723,7 +723,7 @@ namespace own_inference
         }
 
         // an `any` box made of it only to be cast back and read (classifyBorrowingBoxes, spec 92)
-        if (mlir::isa<mlir_ts::CastOp>(user) && user->hasAttr(OWN_BORROWING_BOX_ATTR_NAME))
+        if (mlir::isa<mlir_ts::CastOp>(user) && hasFact(user, OWN_BORROWING_BOX_ATTR_NAME))
         {
             return true;
         }
@@ -739,7 +739,7 @@ namespace own_inference
         }
 
         // an array a rest parameter is given that borrows its elements (classifyArgumentArrays)
-        if (mlir::isa<mlir_ts::CreateArrayOp>(user) && user->hasAttr(OWN_BORROWING_ARRAY_ATTR_NAME))
+        if (mlir::isa<mlir_ts::CreateArrayOp>(user) && hasFact(user, OWN_BORROWING_ARRAY_ATTR_NAME))
         {
             return true;
         }
@@ -938,7 +938,7 @@ namespace own_inference
 
         // the box of a closure that borrows what it captures holds a copy that owns nothing; the
         // closure's own uses are the borrow's (walkBorrowed, decideClosures)
-        if (mlir::isa<mlir_ts::StoreOp>(user) && user->hasAttr(OWN_CAPTURE_BORROW_ATTR_NAME))
+        if (mlir::isa<mlir_ts::StoreOp>(user) && hasFact(user, OWN_CAPTURE_BORROW_ATTR_NAME))
         {
             return true;
         }
@@ -969,7 +969,7 @@ namespace own_inference
 
         // rc's retain of the tuple for an array it goes into is that array's count, which an array
         // that borrows its elements drops (classifyArgumentArrays)
-        auto readsOnly = [](mlir::Value read) {
+        auto readsOnly = [this](mlir::Value read) {
             auto reads = 0;
             auto borrowed = llvm::all_of(read.getUses(), [&](mlir::OpOperand &use) {
                 if (mlir::isa<mlir_ts::RetainOp>(use.getOwner()))
@@ -1424,7 +1424,7 @@ namespace own_inference
                     return;
                 }
 
-                if (mlir::isa<mlir_ts::CreateArrayOp>(user) && user->hasAttr(OWN_BORROWING_ARRAY_ATTR_NAME))
+                if (mlir::isa<mlir_ts::CreateArrayOp>(user) && hasFact(user, OWN_BORROWING_ARRAY_ATTR_NAME))
                 {
                     reads.push_back(user);
                     forEachUse(user->getResult(0), [&](mlir::Operation *arrayUser, mlir::Value) { reads.push_back(arrayUser); });
@@ -1664,7 +1664,7 @@ namespace own_inference
         // as a second item (`[n, n]`, `a.push(n, n)`) is a second owner, and the array would free it
         // twice (fuzz 953312)
         auto pushOp = mlir::dyn_cast<mlir_ts::ArrayPushOp>(taker);
-        if (pushOp || (mlir::isa<mlir_ts::CreateArrayOp>(taker) && !taker->hasAttr(OWN_BORROWING_ARRAY_ATTR_NAME)))
+        if (pushOp || (mlir::isa<mlir_ts::CreateArrayOp>(taker) && !hasFact(taker, OWN_BORROWING_ARRAY_ATTR_NAME)))
         {
             auto items = pushOp ? mlir::ValueRange(pushOp.getItems()) : mlir::ValueRange(taker->getOperands());
             auto movedRoot = rootOf(moved);

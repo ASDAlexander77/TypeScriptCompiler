@@ -215,8 +215,6 @@ class OwnershipInferencePass
     // the second trial run of --own-fallback=count: a dry run that classifies the borrowing `let`s as the real run does
     bool trialRun = false;
     unsigned failures = 0;
-    // attributes the dry run set on ops that did not have them, taken off again after it
-    llvm::SmallVector<std::pair<mlir::Operation *, mlir::StringAttr>> dryRunAttrs;
 
     // Whether a report is to be emitted: not under `quietly`'s trial, and not in the dry run, which
     // only counts it - or, with --own-fallback=count, records it (dryRunCapture).
@@ -374,6 +372,8 @@ class OwnershipInferencePass
 
     // `op->setAttr(name, unit)`, undone after the dry run when the op did not have it
     void setAttrTracked(mlir::Operation *op, llvm::StringRef name);
+    // the op carries the attribute, or this run decided it (setAttrTracked in a dry or trial run)
+    bool hasFact(mlir::Operation *op, llvm::StringRef name) const;
 
     // Strings as values (spec 22.3): each string retain the dry run did not erase is rewritten, where
     // its one use can be found, into a copy for that use.
@@ -860,7 +860,7 @@ class OwnershipInferencePass
     // somewhere that is replaced - a block argument, a local - `renewedAt` gets what replaces it:
     // the block's entry, the local's declaration (when it has an initializer: `let l!: V` stores
     // nothing, and in a loop the slot keeps the last round's value) and assignments.
-    static bool passesOn(mlir::OpOperand &use, llvm::SmallVectorImpl<mlir::Value> &values,
+    bool passesOn(mlir::OpOperand &use, llvm::SmallVectorImpl<mlir::Value> &values,
                          llvm::SmallVectorImpl<mlir::Operation *> *renewedAt = nullptr);
 
     // Where a borrowed value goes. Every use of it, and of what it produces that may still point
@@ -1072,7 +1072,7 @@ class OwnershipInferencePass
         bool borrowed;
     };
 
-    static HandleReadUses handleReadUses(mlir::Value value);
+    HandleReadUses handleReadUses(mlir::Value value);
 
     // A handle read out of a place that rc gives a count of its own is a counted copy, not a borrow
     // (spec 23.3) - but only when every use of it is one rc counts (Ruling 7), and a use that is
@@ -1080,7 +1080,7 @@ class OwnershipInferencePass
     // well (`f(p, q, q.child = p.child)`), or that keeps it with no count (`[(q.child = p.child),
     // 1]`), is a borrow, and that use is tenure-checked; the counted uses are copies
     // (checkPlaceRead).
-    static bool isCountedHandleRead(mlir::Value value);
+    bool isCountedHandleRead(mlir::Value value);
 
     // A use that gives a handle an owner rc counts, with rc's retain for that very use: rc's
     // retain itself, a store into a field, an element, a global, an owning local or the result
@@ -1107,7 +1107,7 @@ class OwnershipInferencePass
     // The releases of the old value that rc's counted stores of a handle read make: `ts.Retain` of
     // the value, `ts.ReleaseSlot` of the slot, `ts.Store` of the value into it, in a row. Seen
     // through the read's casts, merges and locals that own nothing, as handleReadUses sees it.
-    static void collectCountedStoreReleases(mlir::Value value, llvm::SmallPtrSetImpl<mlir::Operation *> &releases);
+    void collectCountedStoreReleases(mlir::Value value, llvm::SmallPtrSetImpl<mlir::Operation *> &releases);
 
     // rc's retain for a store of a value, when it made one: `ts.Retain` of the value right before
     // the store, or before the `ts.ReleaseSlot` of the old value right before it -
@@ -1441,11 +1441,11 @@ class OwnershipInferencePass
 
     // A use that reads the value without keeping it. Kept deliberately short: anything not listed
     // is treated as taking the value, which can only turn a program into an error.
-    static bool isBorrow(mlir::Operation *user, mlir::Value value);
+    bool isBorrow(mlir::Operation *user, mlir::Value value);
 
     // A field of a tuple literal built in place (a local with no owner of its own, filled field by
     // field) whose tuple is only read whole into uses that borrow it.
-    static bool isBorrowedTupleLiteralField(mlir::Value fieldRef);
+    bool isBorrowedTupleLiteralField(mlir::Value fieldRef);
 
     // `ts.CreateBoundFunction(ts.Cast(object), method)` split straight back into `ts.GetThis` and
     // `ts.GetMethod` for a call: a method of another module's class - its constructor, when it is
@@ -1537,7 +1537,7 @@ class OwnershipInferencePass
 
     // The use that takes `value` for this retain: the declaration a `ts.RetainSlot` belongs to,
     // or the one use of the value, or of a view of it, after a `ts.Retain` that is not a read.
-    static mlir::Operation *takerOf(mlir::Operation *retain, mlir::Value value);
+    mlir::Operation *takerOf(mlir::Operation *retain, mlir::Value value);
 
     // rc reads a place twice for one copy - `.map(f)` boxes its array so - and retains the first
     // read, whose only use is that retain: the read of the same place that follows it in its block,
@@ -1736,7 +1736,7 @@ class OwnershipInferencePass
     // through it, a comparison or arithmetic, a print, an assert, a test, or an argument the callee
     // borrows. Anything else - a store, an owning `let`, a keeping call, a return - would be a second
     // owner.
-    static bool isReadAfterMove(mlir::Operation *user, mlir::Value value);
+    bool isReadAfterMove(mlir::Operation *user, mlir::Value value);
 
     // The place a taker moves its value into, as a chain checkPlaceRead would read it: an owning
     // local (a declaration, or an assignment), or a field or element - of a local or a parameter
@@ -1896,13 +1896,13 @@ class OwnershipInferencePass
     // - failures: the errors of the run in progress, set to 0 by `runOnFunction` before the runs that read it.
     // - dominance: the dominance of the function being analysed, set at the start of `analyze` and of the repairs
     //   that need it.
-    // - dryRunAttrs: the attributes the dry run set on ops, taken off by `runOnFunction` (Task 3 of the plan
-    //   2026-12-10-own-inference-driver removes it).
     // - splitLetCandidates: decided between the runs (`splitBorrowingLets`), cleared by `runOnFunction` itself.
     // - cycleWarnings, functionFails: the result of one function, said and cleared by `runOnOperation` around it.
     // - exitReleases, takenOps, joinedUse: scratch of one step of a run, cleared by that step before it starts.
     struct RunState
     {
+        // what a dry or trial run decided about an op (setAttrTracked): the op and the attribute's name (hasFact)
+        llvm::DenseSet<std::pair<mlir::Operation *, const void *>> facts;
         // What in this function may destroy a value held by a field or an element: an overwrite of a
         // field or an element, an array op that removes elements, a call.
         llvm::SmallVector<mlir::Operation *> drops;

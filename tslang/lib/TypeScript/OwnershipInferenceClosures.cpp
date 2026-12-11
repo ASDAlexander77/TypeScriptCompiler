@@ -636,7 +636,7 @@ namespace own_inference
             // parameter - and only read: its length and its elements. It borrows its elements as the
             // array a rest parameter is given does (spec 49), for as long as it is used.
             auto result = arrayOp.getResult();
-            if (arrayOp->getNumOperands() == 0 || arrayOp->hasAttr(OWN_BORROWING_ARRAY_ATTR_NAME) || result.use_empty())
+            if (arrayOp->getNumOperands() == 0 || hasFact(arrayOp, OWN_BORROWING_ARRAY_ATTR_NAME) || result.use_empty())
             {
                 return;
             }
@@ -2227,7 +2227,7 @@ namespace own_inference
                         captured = varName(paramSlot);
                     }
                     else if (holdsNoBlock(value) || placeReadOf(root) || borrowedParam(root) >= 0 ||
-                        (isHandle(root) && !fill.second->hasAttr(OWN_CAPTURE_BORROW_ATTR_NAME)))
+                        (isHandle(root) && !hasFact(fill.second, OWN_CAPTURE_BORROW_ATTR_NAME)))
                     {
                         // nothing to own, a read the read's check bounds, a parameter, or a handle,
                         // whose copy in the box is counted (spec 23.2) - unless the box borrows it

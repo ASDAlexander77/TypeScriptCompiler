@@ -482,19 +482,13 @@ namespace own_inference
             // steps at the exit run in that run.
             if (!passed && !countingMode() && fn.sawOverwriteRefusal)
             {
-                for (auto &[op, name] : dryRunAttrs)
-                {
-                    op->removeAttr(name);
-                }
-
-                dryRunAttrs.clear();
                 splitLetCandidates.clear();
                 copyRepeats.release();
                 return false;
             }
             // The copies are judged with the dry run's facts still set: a store into a borrowing
             // closure's box, or a borrowing field's, is a borrow only by its
-            // `__own_capture_borrow`. They are taken off after, before the real run sets its own.
+            // `__own_capture_borrow`, a fact of the dry run's (`run.facts`, hasFact) until the next run starts.
             // makeStringCopies erases only retains, which the dry run sets no attribute on.
             if (!passed)
             {
@@ -536,12 +530,6 @@ namespace own_inference
 
             splitLetCandidates.clear();
 
-            for (auto &[op, name] : dryRunAttrs)
-            {
-                op->removeAttr(name);
-            }
-
-            dryRunAttrs.clear();
             dryRunFailed = !passed;
         }
 
@@ -560,12 +548,6 @@ namespace own_inference
             dryRun = false;
             fn.failureSignalled = false;
             fn.foldedReadsLeft.clear();
-            for (auto &[op, name] : dryRunAttrs)
-            {
-                op->removeAttr(name);
-            }
-
-            dryRunAttrs.clear();
             if (fn.sawOverwriteRefusal)
             {
                 overwriteCounts = true;
@@ -595,12 +577,6 @@ namespace own_inference
 
             fn.foldedReadsLeft.clear();
 
-            for (auto &[op, name] : dryRunAttrs)
-            {
-                op->removeAttr(name);
-            }
-
-            dryRunAttrs.clear();
         }
 
         llvm::SetVector<mlir::Operation *> toErase;
@@ -1963,15 +1939,25 @@ namespace own_inference
         return result;
     }
 
+    // A fact a run decides about an op: in the real run, the op's attribute, for good; in a dry or trial run, an entry of
+    // `run.facts` only, so the IR stays the function's own - gone when the next run starts (`run = RunState()`), after
+    // the repairs between the runs have read it.
     void OwnershipInferencePass::setAttrTracked(mlir::Operation *op, llvm::StringRef name)
     {
         auto attrName = mlir::StringAttr::get(&getContext(), name);
-        if (dryRun && !op->hasAttr(attrName))
+        if (dryRun)
         {
-            dryRunAttrs.push_back({op, attrName});
+            run.facts.insert({op, attrName.getAsOpaquePointer()});
+            return;
         }
 
         op->setAttr(attrName, mlir::UnitAttr::get(&getContext()));
+    }
+
+    bool OwnershipInferencePass::hasFact(mlir::Operation *op, llvm::StringRef name) const
+    {
+        auto attrName = mlir::StringAttr::get(op->getContext(), name);
+        return op->hasAttr(attrName) || run.facts.contains({op, attrName.getAsOpaquePointer()});
     }
 
     llvm::SmallVector<mlir::Operation *> OwnershipInferencePass::otherKeepersOf(mlir::Operation *call, mlir::Value value)
