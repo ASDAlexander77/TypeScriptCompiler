@@ -12,7 +12,7 @@ namespace own_inference
     {
         auto slot = mlir::cast<mlir_ts::RetainSlotOp>(op).getSlot();
         auto varOp = slot.getDefiningOp<mlir_ts::VariableOp>();
-        if (!varOp || !varOp.getInitializer() || isCellVariable(slot) || varOp->getBlock() != op->getBlock())
+        if (!varOp || !varOp.getInitializer() || varOp->getBlock() != op->getBlock())
         {
             return false;
         }
