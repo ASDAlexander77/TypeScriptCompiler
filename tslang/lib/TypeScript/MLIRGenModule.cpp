@@ -2524,6 +2524,64 @@ namespace mlirgen
         return any;
     }
 
+    bool MLIRGenImpl::callsMainAtTopLevel(NodeArray<Statement> statements)
+    {
+        // a call written in the top-level code itself (`main();`, `main().then(...)`, `await main();`, `if (x)
+        // main();`), not one in a function, a class or a namespace, which may never run
+        auto found = false;
+        ts::FuncT<> visitNode;
+        ts::ArrayFuncT<> visitArray;
+        visitNode = [&](Node node) -> Node {
+            if (!node || found)
+            {
+                return undefined;
+            }
+
+            switch ((SyntaxKind)node)
+            {
+            case SyntaxKind::FunctionDeclaration:
+            case SyntaxKind::FunctionExpression:
+            case SyntaxKind::ArrowFunction:
+            case SyntaxKind::ClassDeclaration:
+            case SyntaxKind::ClassExpression:
+            case SyntaxKind::ModuleDeclaration:
+            case SyntaxKind::InterfaceDeclaration:
+            case SyntaxKind::TypeAliasDeclaration:
+                return undefined;
+            default:
+                break;
+            }
+
+            if (node == SyntaxKind::CallExpression)
+            {
+                auto callee = node.as<CallExpression>()->expression;
+                if (callee == SyntaxKind::Identifier && MLIRHelper::getName(callee.as<Identifier>()) == MAIN_ENTRY_NAME)
+                {
+                    found = true;
+                    return undefined;
+                }
+            }
+
+            ts::forEachChild(node, visitNode, visitArray);
+            return undefined;
+        };
+        visitArray = [&](NodeArray<Node> array) -> Node {
+            for (auto node : array)
+            {
+                visitNode(node);
+            }
+
+            return undefined;
+        };
+
+        for (auto statement : statements)
+        {
+            visitNode(statement);
+        }
+
+        return found;
+    }
+
     bool MLIRGenImpl::hasGlobalCode(NodeArray<Statement> statements) {
         // `var v = 1; var v = 2;`: the second is an assignment to the first, which has to run somewhere - the
         // module's code (see mlirGen(VariableDeclarationList))
@@ -3494,6 +3552,8 @@ namespace mlirgen
         }
 
         auto anyGlobalCode = hasGlobalCode(module->statements);
+        // `function main() {} ... main();`: the file runs its `main` itself, once (#1215)
+        mainCalledByFile = isMain && anyGlobalCode && callsMainAtTopLevel(module->statements);
         // an imported file's code, run by global constructors, is cut where its namespaces are (#1193); the main file's
         // runs in its entry point, after every global's initializer and every constructor
         NamespaceCodeContainer fileContainer;

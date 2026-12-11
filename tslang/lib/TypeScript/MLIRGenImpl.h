@@ -465,6 +465,8 @@ class MLIRGenImpl
                           bool skipCode = false);
 
     bool hasGlobalCode(NodeArray<Statement> statements);
+    // the file's own top-level code calls `main()` (#1215)
+    bool callsMainAtTopLevel(NodeArray<Statement> statements);
     bool isRepeatedVarStatement(Statement statement);
 
     bool hasGlobalInitialization(NodeArray<Statement> statements);
@@ -5502,8 +5504,9 @@ class MLIRGenImpl
             addAttr(DECLARED_OWNED_RESULT_ATTR_NAME, mlir::UnitAttr::get(builder.getContext()));
         }
 
-        // add modifiers
-        auto dllExport = !suppressExport
+        // add modifiers. The main file's `main` that its code runs itself (`.u.main`, #1215) is the program's own:
+        // `export function main()` exported it as `.u.main`, which the linker refuses as a name
+        auto dllExport = !suppressExport && !(mainCalledByFile && fullName == ".u." MAIN_ENTRY_NAME)
             && (getExportModifier(functionLikeDeclarationBaseAST)
                 || ((functionLikeDeclarationBaseAST->internalFlags & InternalFlags::DllExport) == InternalFlags::DllExport));
         // a declaration has no body to export: `export declare function` only makes it visible
@@ -25703,6 +25706,10 @@ class MLIRGenImpl
     // ...and the names the program's functions have taken so: the program's code calls its own by them
     // (resolveIdentifierInNamespace)
     llvm::StringSet<> shadowedLibraryFunctionNames;
+    // the main file's top-level code calls `main()` itself (`function main() {} ... main();`, #1215): its `main` is
+    // a function of its own, `.u.main`, which that call runs, and the program's entry point is the top-level code.
+    // As the entry point too, `main` ran twice.
+    bool mainCalledByFile = false;
 
     // whether the code being generated is the default library's: one of its files, or a generic of it being
     // instantiated (SourceFileScope)
