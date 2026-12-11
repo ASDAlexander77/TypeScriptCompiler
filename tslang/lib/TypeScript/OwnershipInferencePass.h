@@ -314,6 +314,9 @@ class OwnershipInferencePass
     // rc's own count, which stays (countedValues). True when held; a string, an `any`, a function with a `try` are not.
     bool holdReadUntilExit(mlir::Operation *read, bool warn = true);
     void holdRefusedBorrows(const llvm::SetVector<mlir::Operation *> &erased);
+    // The real run: a call the signature pass left to inference (OWN_GLOBAL_ARGUMENT_LENT_ATTR_NAME) whose read of a
+    // global is not counted across it is refused, with the signature pass's error
+    void refuseGlobalArgumentsLent();
     // May something after `call` - a call that drops, given the objects `lender` was read through (any such call,
     // when those are not this function's own), or an overwrite under them - free what `lender` reads?
     bool mayFreeLentAfter(mlir::Operation *call, mlir::Value lender);

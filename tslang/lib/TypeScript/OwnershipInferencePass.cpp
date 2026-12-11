@@ -1574,6 +1574,10 @@ namespace own_inference
         }
 
         checkArgumentsAssigned();
+        if (!dryRun)
+        {
+            refuseGlobalArgumentsLent();
+        }
 
         return proven;
     }
@@ -2921,6 +2925,45 @@ namespace own_inference
         });
 
         return frees;
+    }
+
+    void OwnershipInferencePass::refuseGlobalArgumentsLent()
+    {
+        getFunction()->walk([&](mlir::Operation *op) {
+            if (!op->hasAttr(OWN_GLOBAL_ARGUMENT_LENT_ATTR_NAME))
+            {
+                return;
+            }
+
+            op->removeAttr(OWN_GLOBAL_ARGUMENT_LENT_ATTR_NAME);
+            for (auto argument : callArgs(op))
+            {
+                // (a method's object: `this` of the method bound to it, as the signature pass reads it)
+                if (auto getThisOp = argument.getDefiningOp<mlir_ts::GetThisOp>())
+                {
+                    auto *boundOp = getThisOp->getOperand(0).getDefiningOp();
+                    if (mlir::isa_and_nonnull<mlir_ts::ThisSymbolRefOp, mlir_ts::ThisVirtualSymbolRefOp>(boundOp))
+                    {
+                        argument = boundOp->getOperand(0);
+                    }
+                }
+
+                auto loadOp = rootOf(argument).getDefiningOp<mlir_ts::LoadOp>();
+                auto global = loadOp ? loadOp.getReference().getDefiningOp<mlir_ts::AddressOfOp>() : mlir_ts::AddressOfOp();
+                if (!global || fn.countedValues.contains(countedUnitOf(loadOp.getResult())))
+                {
+                    continue;
+                }
+
+                if (reportingUncounted())
+                {
+                    op->emitError("a value read out of the global '")
+                        << global.getGlobalName()
+                        << "' is lent to a call that may release or overwrite it; -mm=own cannot prove it outlives the call";
+                    signalPassFailure();
+                }
+            }
+        });
     }
 
     void OwnershipInferencePass::holdRefusedBorrows(const llvm::SetVector<mlir::Operation *> &erased)

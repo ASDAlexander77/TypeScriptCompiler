@@ -7777,6 +7777,12 @@ if(WIN32)
                                   own_err_moved_field_overwritten own_err_pushed_object_field_popped
                                   own_err_read_after_move_call own_err_read_after_move_view
                                   own_err_walk_const_head_cleared
+                                  own_err_callback_interface_field own_err_callback_interface_param
+                                  own_err_callback_interface_slot_drops own_err_callback_interface_slot_targets
+                                  own_err_global_argument_assigned own_err_global_argument_field_let
+                                  own_err_global_argument_indirect own_err_global_argument_transitive
+                                  own_err_global_method_assigns own_err_global_method_transitive
+                                  own_err_global_this_field_move
                                  )
         add_test(NAME test-own-fallback-run-${fallback_general_test}
                  COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own --own-fallback=count
@@ -8919,6 +8925,7 @@ set(own_error_cases
     "own_err_weakref_thread|:14:15: error: -mm=own cannot make a WeakRef to a 'Node' in a program that shares what may hold one with another thread"
     "own_err_literal_let_used_after|:5:11: error: '[^']*' is used here after its value was moved"
     "own_err_literal_let_twice|:4:12: error: '[^']*' is used here after its value was moved"
+    "own_err_global_argument_in_try|:6:75: error: a value read out of the global 'G' is lent to a call that may release or overwrite it"
     "own_err_select_used_after|:11:11: error: '[^']*' is used here after its value was moved"
     "own_err_select_in_loop|:9:18: error: '[^']*' is moved inside a loop but was made outside it"
     "own_err_method_value_twice|:18:5: error: '[^']*' is used here after its value was moved"
@@ -10948,3 +10955,26 @@ add_test(NAME test-jit-own-err-fallback-held-read-record-field
 set_tests_properties(test-jit-own-err-fallback-held-read-record-field
                      PROPERTIES PASS_REGULAR_EXPRESSION "error: a value that borrows 'n11[.]items\\[\\]' is used here after it may be released or overwritten"
                                 FAIL_REGULAR_EXPRESSION "Stack dump|Exception Code|left a retain behind")
+# -mm=own --own-fallback=count: a value read out of a global, lent to a call that gives the global a new value, counted
+# across the call (checkGlobalRead, countFoldedConstRead), looped; and one in a `try`, which stays an error
+add_test(NAME test-jit-own-fallback-global-method-replaces-loop
+         COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own --own-fallback=count
+                 --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_global_method_replaces_loop.ts")
+set_tests_properties(test-jit-own-fallback-global-method-replaces-loop
+                     PROPERTIES PASS_REGULAR_EXPRESSION "510015000 30001"
+                                FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
+add_test(NAME test-jit-own-fallback-global-argument-order-loop
+         COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own --own-fallback=count
+                 --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_global_argument_order_loop.ts")
+set_tests_properties(test-jit-own-fallback-global-argument-order-loop
+                     PROPERTIES PASS_REGULAR_EXPRESSION "60089999 2"
+                                FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
+add_test(NAME test-own-fallback-err-own_err_global_argument_in_try
+         COMMAND $<TARGET_FILE:tslang> --emit=obj --no-default-lib -mm=own --own-fallback=count
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_err_global_argument_in_try.ts"
+                 -o "${CMAKE_CURRENT_BINARY_DIR}/own-fallback-err-own_err_global_argument_in_try.obj")
+set_tests_properties(test-own-fallback-err-own_err_global_argument_in_try PROPERTIES
+                     PASS_REGULAR_EXPRESSION ":6:75: error: a value read out of the global 'G' is lent to a call that may release or overwrite it"
+                     FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed")
