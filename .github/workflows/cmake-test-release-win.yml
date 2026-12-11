@@ -43,6 +43,9 @@ env:
   # CTest files) with the Boehm libraries it was built against
   BUILD_DIR: __build/tslang/msbuild/x64/release
   BUILD_ARTIFACT: tslang-build-windows
+  # The tar that packs and unpacks it: Git's GNU tar (Windows' own crashes on the build tree, see the
+  # pack step)
+  GNU_TAR: C:\Program Files\Git\usr\bin\tar.exe
 
 # The compiler is built once, by the build job; the test jobs then run side by side, each on its own
 # runner with that build: ctest (release or debug programs, built to an executable or run under the
@@ -171,18 +174,21 @@ jobs:
     - name: Pack the build for the test jobs
       # IMAGE_VERSION: test-runner has the MSVC and Windows SDK library paths of this runner's image
       # written in; a test job on another image (during a rollout) warns about it - see there.
-      # Windows' own bsdtar by its path: `tar` on the runner's PATH can be Git's GNU tar. The program
+      # Git's GNU tar (GNU_TAR), not Windows' own bsdtar: bsdtar crashes (0xC0000005) on a file name
+      # outside the ANSI code page, and the tester's CMakeLists writes one into the build tree
+      # (crash-errors-①Ⅻㄨ.ts, for test-compile-crash-errors-unicode-file-name). The program
       # databases are left out too: the compiler's PDB server can still hold them open, and the tests
-      # do not read them. tar's stderr goes to the log with its exit code.
+      # do not read them. tar's stderr goes to the log with its exit code; 1 is GNU tar's "a file
+      # changed while it was read", a warning.
       run: |
         "image: $env:ImageVersion"
         "$env:ImageVersion" | Set-Content "$env:BUILD_DIR/IMAGE_VERSION"
-        $tar = "$env:SystemRoot\System32\tar.exe"
-        & $tar -cf build.tar --exclude=*.obj --exclude=*.ilk --exclude=*.tlog --exclude=*.iobj --exclude=*.ipdb --exclude=*.idb --exclude=*.pdb --exclude=*.PDB `
+        if (!(Test-Path $env:GNU_TAR)) { "::error::GNU tar not found at $env:GNU_TAR"; exit 1 }
+        & $env:GNU_TAR -cf build.tar --exclude='*.obj' --exclude='*.ilk' --exclude='*.tlog' --exclude='*.iobj' --exclude='*.ipdb' --exclude='*.idb' --exclude='*.pdb' --exclude='*.PDB' `
           $env:BUILD_DIR 3rdParty/gc/x64/release 3rdParty/gcdll/x64/release 2>&1 | ForEach-Object { "$_" }
         $code = $LASTEXITCODE
         "tar exit code: $code"
-        if ($code -ne 0) { exit $code }
+        if ($code -gt 1) { exit $code }
         "{0:N0} MB" -f ((Get-Item build.tar).Length / 1MB)
       shell: pwsh
 
@@ -228,7 +234,7 @@ jobs:
 
     - name: Unpack the build
       run: |
-        & "$env:SystemRoot\System32\tar.exe" -xf build.tar; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; Remove-Item build.tar
+        & $env:GNU_TAR -xf build.tar; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; Remove-Item build.tar
         $built = Get-Content "$env:BUILD_DIR/IMAGE_VERSION"
         if ($built -ne $env:ImageVersion) { "::warning::the build was made on runner image $built, this job runs on $env:ImageVersion: if every test fails to link (test-runner's MSVC/SDK paths), rerun all jobs" }
       shell: pwsh
@@ -288,7 +294,7 @@ jobs:
 
     - name: Unpack the build
       run: |
-        & "$env:SystemRoot\System32\tar.exe" -xf build.tar; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; Remove-Item build.tar
+        & $env:GNU_TAR -xf build.tar; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; Remove-Item build.tar
       shell: pwsh
 
     - name: Set up Node
