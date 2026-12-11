@@ -3825,7 +3825,8 @@ namespace mlirgen
             auto arrayType = dyn_cast<mlir_ts::ArrayType>(thisSymbolRefOp.getThisVal().getType());
             // ...and an array literal pushed into an array of tuples (`r.push([k, d[k]])` of a `[string, number][]`) is
             // that tuple, as tsc types it: made on its own, elements of different types are an array of their union
-            auto elementIsTuple = arrayType && isa<mlir_ts::TupleType>(mth.stripOptionalType(arrayType.getElementType()));
+            // (an object type as its tuple: object-literal references)
+            auto elementIsTuple = arrayType && isa<mlir_ts::TupleType>(objectTypesAsTuples(mth.stripOptionalType(arrayType.getElementType())));
             if (calleeName && arrayType && (mth.isAnyFunctionType(arrayType.getElementType()) || elementIsTuple)
                 && (calleeName.getValue() == "__array_push" || calleeName.getValue() == "__array_unshift" ||
                     (elementIsTuple && calleeName.getValue() == "__array_splice")))
