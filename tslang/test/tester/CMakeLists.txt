@@ -10833,3 +10833,13 @@ add_test(NAME test-jit-own-fallback-held-call-result-returned
 set_tests_properties(test-jit-own-fallback-held-call-result-returned
                      PROPERTIES PASS_REGULAR_EXPRESSION "c2 0"
                                 FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
+# -mm=own --own-fallback=count: a read held until the exit and stored into a field its record only borrows, the
+# record given to a call that overwrites the field (mm_fuzz --own-fallback --classes 1410210): not held - plain own's
+# error stays
+add_test(NAME test-jit-own-err-fallback-held-read-record-field
+         COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own --own-fallback=count
+                 --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_err_fallback_held_read_record_field.ts")
+set_tests_properties(test-jit-own-err-fallback-held-read-record-field
+                     PROPERTIES PASS_REGULAR_EXPRESSION "error: a value that borrows 'n11[.]items\\[\\]' is used here after it may be released or overwritten"
+                                FAIL_REGULAR_EXPRESSION "Stack dump|Exception Code|left a retain behind")
