@@ -7,15 +7,12 @@ name: Build - wasm-ld
 # that its C library is old enough for every one of them.
 #
 # create-release.yml calls it; a run on main (workflow_dispatch) leaves the build in the cache,
-# where a release's run finds it. A pull request that changes this file builds it once.
+# where a release's run finds it. A pull request runs nothing here (a change to the .github folder
+# triggers no CI): a change to this file is tried with workflow_dispatch on its branch.
 
 on:
   workflow_call:
   workflow_dispatch:
-  pull_request:
-    branches: [ main ]
-    paths:
-      - '.github/workflows/build-wasm-ld.yml'
 
 env:
   # the LLVM the compiler is built with (LLVM_FULL_VERSION in create-release.yml)
