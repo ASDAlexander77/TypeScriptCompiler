@@ -328,6 +328,9 @@ class OwnershipInferencePass
     // rc's own count, which stays (countedValues). True when held; a string, an `any`, a function with a `try` are not.
     bool holdReadUntilExit(mlir::Operation *read, bool warn = true);
     void holdRefusedBorrows(const llvm::SetVector<mlir::Operation *> &erased);
+    // The real run: a call the signature pass left to inference (OWN_GLOBAL_ARGUMENT_LENT_ATTR_NAME) whose read of a
+    // global is not counted across it is refused, with the signature pass's error
+    void refuseGlobalArgumentsLent();
     // --own-fallback=count, after the trial run: a `let` that only borrows (classifyLocalBorrowingLets) given a read the
     // trial refused, in a loop that carries it into the next round (a walk of a list cut while it is walked), is
     // counted with its group - rc's ops kept, no borrower made of it. True when one was: the trial runs again.

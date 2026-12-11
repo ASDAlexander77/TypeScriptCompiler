@@ -134,6 +134,10 @@ constexpr int64_t OWN_CAPTURED_CELL_POSITION = -5;
 // (OWN_ASSIGNS_ANY_GLOBAL_ATTR_NAME). A read of a global ends at such a call (checkGlobalRead).
 #define OWN_ASSIGNS_GLOBALS_ATTR_NAME "__own_assigns_globals"
 #define OWN_ASSIGNS_ANY_GLOBAL_ATTR_NAME "__own_assigns_any_global"
+// --own-fallback=count: a call given a value read out of a global it may give a new value
+// (OwnershipSignaturePass::rejectGlobalArgumentsDropped), left to inference instead of refused: the read is
+// counted across the call (checkGlobalRead, countFoldedConstRead), or the signature pass's error is given there.
+#define OWN_GLOBAL_ARGUMENT_LENT_ATTR_NAME "__own_global_argument_lent"
 // An immortal global (spec 25): a class-typed global of this module, not exported, whose only
 // write is its initializer, which gives it an object made there (not a call's result) or another
 // immortal global's. Like a

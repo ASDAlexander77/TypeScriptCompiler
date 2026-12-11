@@ -609,8 +609,10 @@ refusal is covered yet; the list below says which still are errors.
 - Everything that is not an inference error: errors that point at `Shared<T>` (`new Map<string,
   Node>()`, `new Array<Node>()`, `filter` over class instances, `reduce` with no initial value),
   a missing `@keeps` or `@lends` on an exported function, parameters assigned or kept where the
-  callers cannot give them up, a value read out of a global and lent to a call that may replace the
-  global, element access of `any`, and the other errors of this page.
+  callers cannot give them up, element access of `any`, and the other errors of this page.
+- A value read out of a global and lent to a call that may replace the global, where the call is in a
+  `try`, or outside a function (a global's initializer). Elsewhere it is counted from where it is read
+  to after the call (`run(G)` of a `run` that sets `G`, `G.m()` of an `m` that does), as under `-mm=rc`.
 
 **Every own build honors a count.** A release under `-mm=own` tests the header word against 0
 (one owner: free it), then for an immortal block (do nothing), then for extra owners (one fewer),
