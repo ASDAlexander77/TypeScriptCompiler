@@ -170,6 +170,9 @@ namespace mlirgen
             {
                 objectValue = builder.create<mlir_ts::LoadOp>(location, elementType, objectValue);
                 actualType = objectValue.getType();
+                // ...and the access reads through what was loaded (`Ref(es[i]).k` of an object type: a field of
+                // the reference itself failed the verifier)
+                cl.setExpression(objectValue);
             }
         }
 

@@ -1530,9 +1530,16 @@ namespace mlirgen
                     return V(builder.create<mlir_ts::CastOp>(location, type, value));
                 }
 
-                emitWarning(location, "") << "Cloned object is used: the fields of '" << to_print(valueType)
-                                          << "' are copied into a new '" << to_print(type)
-                                          << "', and a change through either is not seen through the other";
+                // (not for a literal boxed right here, `ps.push({ x: 1, bump() {...} })` of a type whose `bump` is a function
+                // field: nothing else holds it to see a change through either)
+                auto castOp = value.getDefiningOp<mlir_ts::CastOp>();
+                auto freshLiteral = castOp && castOp->getOperand(0).getDefiningOp<mlir_ts::NewOp>();
+                if (!freshLiteral)
+                {
+                    emitWarning(location, "") << "Cloned object is used: the fields of '" << to_print(valueType)
+                                              << "' are copied into a new '" << to_print(type)
+                                              << "', and a change through either is not seen through the other";
+                }
                 CAST_A(tupleValue, location, storageTuple, value, genContext);
                 return V(boxTupleAsObject(location, tupleValue));
             }
