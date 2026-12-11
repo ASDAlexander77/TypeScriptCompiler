@@ -10581,3 +10581,70 @@ add_test(NAME test-own-program-facts-exe
                  "-DLLVM_LIB=${LLVM_LIBRARY_DIR}"
                  "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/own-exe-run.cmake")
+# A class no module of a program extends is closed (plan own-whole-program-facts Task 4); one another module extends
+# stays open, and the borrow across the overridable call stays counted
+add_test(NAME test-own-program-closed-exe
+         COMMAND ${CMAKE_COMMAND}
+                 "-DTSLANG=$<TARGET_FILE:tslang>"
+                 "-DSOURCE=${PROJECT_SOURCE_DIR}/test/tester/own/own_program_closed_main.ts"
+                 "-DEXPECT=7"
+                 "-DEXTRA=--own-report"
+                 "-DREJECT=own-report: counted|warning: -mm=own counts"
+                 "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/own-program-closed"
+                 "-DLLVM_LIB=${LLVM_LIBRARY_DIR}"
+                 "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/own-exe-run.cmake")
+add_test(NAME test-own-program-extended-exe
+         COMMAND ${CMAKE_COMMAND}
+                 "-DTSLANG=$<TARGET_FILE:tslang>"
+                 "-DSOURCE=${PROJECT_SOURCE_DIR}/test/tester/own/own_program_extended_main.ts"
+                 "-DEXPECT=4"
+                 "-DEXTRA=--own-report"
+                 "-DREQUIRE=own-report: counted"
+                 "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/own-program-extended"
+                 "-DLLVM_LIB=${LLVM_LIBRARY_DIR}"
+                 "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/own-exe-run.cmake")
+# ...but not where the program extends a class through an alias of it, links an object the driver did not compile
+# from source, or has an import cycle: the count stays (Review Focus)
+add_test(NAME test-own-program-alias-exe
+         COMMAND ${CMAKE_COMMAND}
+                 "-DTSLANG=$<TARGET_FILE:tslang>"
+                 "-DSOURCE=${PROJECT_SOURCE_DIR}/test/tester/own/own_program_alias_main.ts"
+                 "-DEXPECT=4"
+                 "-DEXTRA=--own-report"
+                 "-DREQUIRE=own-report: counted"
+                 "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/own-program-alias"
+                 "-DLLVM_LIB=${LLVM_LIBRARY_DIR}"
+                 "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/own-exe-run.cmake")
+add_test(NAME test-own-program-cycle-closed-exe
+         COMMAND ${CMAKE_COMMAND}
+                 "-DTSLANG=$<TARGET_FILE:tslang>"
+                 "-DSOURCE=${PROJECT_SOURCE_DIR}/test/tester/own/own_program_cycle_closed_main.ts"
+                 "-DEXPECT=7"
+                 "-DEXTRA=--own-report"
+                 "-DREQUIRE=own-report: counted"
+                 "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/own-program-cycle-closed"
+                 "-DLLVM_LIB=${LLVM_LIBRARY_DIR}"
+                 "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/own-exe-run.cmake")
+add_test(NAME test-own-program-trivial-obj
+         COMMAND $<TARGET_FILE:tslang> --emit=obj -mm=own --no-default-lib
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_program_trivial_obj.ts"
+                 -o "${CMAKE_CURRENT_BINARY_DIR}/own_program_trivial_obj.obj")
+set_tests_properties(test-own-program-trivial-obj PROPERTIES FIXTURES_SETUP own_program_trivial_obj
+                     FAIL_REGULAR_EXPRESSION "error:|Stack dump|Assertion failed")
+add_test(NAME test-own-program-closed-obj-exe
+         COMMAND ${CMAKE_COMMAND}
+                 "-DTSLANG=$<TARGET_FILE:tslang>"
+                 "-DSOURCE=${PROJECT_SOURCE_DIR}/test/tester/own/own_program_closed_main.ts"
+                 "-DEXPECT=7"
+                 "-DEXTRA=--own-report"
+                 "-DEXTRA2=--obj=${CMAKE_CURRENT_BINARY_DIR}/own_program_trivial_obj.obj"
+                 "-DREQUIRE=own-report: counted"
+                 "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/own-program-closed-obj"
+                 "-DLLVM_LIB=${LLVM_LIBRARY_DIR}"
+                 "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/own-exe-run.cmake")
+set_tests_properties(test-own-program-closed-obj-exe PROPERTIES FIXTURES_REQUIRED own_program_trivial_obj)

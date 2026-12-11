@@ -709,8 +709,11 @@ namespace own_signature
 
         // (a program's exported function is called by no other module: its calls here are all there are, and they are
         // told what meetFacts decides for it - closesByExport - or, open, nothing, as before)
-        callees.known = callees.known &&
-                        llvm::all_of(callees.funcs, [&](mlir_ts::FuncOp funcOp) { return !callableFromOutside(funcOp, exportsClosed); });
+        // ...and in a program built whole, a member no other module overrides (overriddenOnlyHere): callable from
+        // another module, but its family is the members here
+        callees.known = callees.known && llvm::all_of(callees.funcs, [&](mlir_ts::FuncOp funcOp) {
+                            return !callableFromOutside(funcOp, exportsClosed) || overriddenOnlyHere(funcOp);
+                        });
     }
 
     bool OwnershipSignaturePass::isInstanceOfSlot(mlir::Operation *def)

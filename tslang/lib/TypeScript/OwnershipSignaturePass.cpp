@@ -3357,8 +3357,9 @@ namespace own_signature
 #undef DEBUG_TYPE
 
 std::unique_ptr<mlir::Pass> mlir_ts::createOwnershipSignaturePass(bool executable, std::string objectFactsSymbol, bool countsFallback,
-                                                                 bool exportsClosed)
+                                                                 bool exportsClosed, bool programClosed,
+                                                                 const std::vector<std::string> &extendedOutside)
 {
     return std::make_unique<own_signature::OwnershipSignaturePass>(executable, std::move(objectFactsSymbol), countsFallback,
-                                                                     exportsClosed);
+                                                                     exportsClosed, programClosed, extendedOutside);
 }

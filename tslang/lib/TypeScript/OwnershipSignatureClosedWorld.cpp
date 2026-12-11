@@ -8,6 +8,80 @@
 namespace own_signature
 {
 
+    llvm::StringRef OwnershipSignaturePass::ownerClassOf(llvm::StringRef symbol)
+    {
+        // the longest own class name that prefixes the symbol
+        llvm::StringRef owner;
+        for (auto &entry : ownClasses)
+        {
+            auto name = entry.getKey();
+            if (name.size() > owner.size() && symbol.size() > name.size() && symbol.starts_with(name) && symbol[name.size()] == '.')
+            {
+                owner = name;
+            }
+        }
+
+        return owner;
+    }
+
+    // A program built whole by one command (programClosed) knows the classes another of its modules extends
+    // (extendedOutside); no other module can override a method of a class of this module's that is not one of them nor
+    // a base of one. A method of a class whose base is another module's is that module's family too: open.
+    bool OwnershipSignaturePass::overriddenOnlyHere(mlir_ts::FuncOp funcOp)
+    {
+        if (!programClosed || funcOp.isDeclaration() || funcOp->hasAttr(DLL_EXPORT))
+        {
+            return false;
+        }
+
+        auto owner = ownerClassOf(funcOp.getSymName());
+        if (owner.empty())
+        {
+            return false;
+        }
+
+        // the classes on a class's chain, itself first: false when a storage or a base is not this module's
+        auto chainOf = [&](llvm::StringRef name, llvm::SmallVectorImpl<llvm::StringRef> &chain) {
+            auto storage = classStorages.lookup(name);
+            for (auto depth = 0; storage && depth < 64; ++depth)
+            {
+                auto storageName = storage.getName().getValue();
+                if (!ownClasses.contains(storageName))
+                {
+                    return false;
+                }
+
+                chain.push_back(storageName);
+                auto fields = storage.getFields();
+                storage = fields.empty() ? mlir_ts::ClassStorageType() : mlir::dyn_cast<mlir_ts::ClassStorageType>(fields.front().type);
+            }
+
+            return !chain.empty() && !storage;
+        };
+
+        llvm::SmallVector<llvm::StringRef> ownerChain;
+        if (!chainOf(owner, ownerChain))
+        {
+            return false;
+        }
+
+        for (auto &entry : extendedOutside)
+        {
+            if (!ownClasses.contains(entry.getKey()))
+            {
+                continue;
+            }
+
+            llvm::SmallVector<llvm::StringRef> chain;
+            if (!chainOf(entry.getKey(), chain) || llvm::is_contained(chain, owner))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
     bool OwnershipSignaturePass::callableFromOutside(mlir_ts::FuncOp funcOp, bool exportOpensNothing)
     {
         // exportOpensNothing: `export` in a program's entry module, which no other module of the program imports
@@ -21,15 +95,7 @@ namespace own_signature
 
         // its class: the longest own class name that prefixes its symbol
         auto symbol = funcOp.getSymName();
-        llvm::StringRef owner;
-        for (auto &entry : ownClasses)
-        {
-            auto name = entry.getKey();
-            if (name.size() > owner.size() && symbol.size() > name.size() && symbol.starts_with(name) && symbol[name.size()] == '.')
-            {
-                owner = name;
-            }
-        }
+        auto owner = ownerClassOf(symbol);
 
         if (owner.empty())
         {
