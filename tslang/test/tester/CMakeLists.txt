@@ -3251,8 +3251,8 @@ foreach(unionlet_mm gc rc none own)
         tslang_add_test(NAME test-compile-${unionlet_test}-${unionlet_mm} COMMAND test-runner -mm=${unionlet_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${unionlet_test}.ts")
     endforeach()
 endforeach()
-# ...and read in a closure (-mm=own refuses the capture, as it does a class's)
-foreach(unionlet_mm gc rc none)
+# ...and read in a closure (-mm=own takes the capture since #1200)
+foreach(unionlet_mm gc rc none own)
     tslang_add_test(NAME test-jit-00union_let_closure-${unionlet_mm} COMMAND test-runner -jit -mm=${unionlet_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00union_let_closure.ts")
     tslang_add_test(NAME test-compile-00union_let_closure-${unionlet_mm} COMMAND test-runner -mm=${unionlet_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00union_let_closure.ts")
 endforeach()
@@ -7730,6 +7730,7 @@ if(WIN32)
                                   own_fallback_lent_itself_assigned own_fallback_lent_itself_held own_fallback_result_stored_nullable
                                   own_fallback_kept_in_finally own_fallback_counted_value_let_assigned
                                   own_err_closure_param_kept own_fallback_lent_pushed_in_finally
+                                  own_err_closure_reassigned_captured_call
                                   own_err_element_field_moved_replaced
                                   own_err_fill_in_loop own_err_list_pop_used_after
                                   own_err_list_walk_up own_err_literal_temp_merge_stored

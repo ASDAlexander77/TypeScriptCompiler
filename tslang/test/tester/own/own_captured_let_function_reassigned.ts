@@ -14,6 +14,16 @@ function call(h: () => string) {
     return h();
 }
 
+// the closure escapes; the captured `let` is never given another value
+function make() {
+    let g = () => 10;
+    return () => g();
+}
+
+class Holder {
+    fn: () => number = () => 0;
+}
+
 function main() {
     // the issue's shape: an arrow, captured, then replaced
     let g = () => 10;
@@ -47,5 +57,39 @@ function main() {
     }
 
     assert(total == 13890, "total");
+
+    // a closure gives the captured `let` a closure that owns a string
+    let written = 0;
+    for (let i = 0; i < 3000; i++) {
+        const k = "k" + i;
+        let g5 = () => "z";
+        const set = () => {
+            g5 = () => k;
+        };
+        set();
+        written += g5().length;
+    }
+
+    assert(written == 13890, "written by a closure");
+
+    // returned, stored in a field and in an array, called after the function returned
+    let made = 0;
+    const h = new Holder();
+    const kept: (() => number)[] = [];
+    for (let i = 0; i < 3000; i++) {
+        const f5 = make();
+        made += f5();
+        h.fn = make();
+        made += h.fn();
+        if (kept.length < 4) {
+            kept.push(make());
+        }
+    }
+
+    for (const k of kept) {
+        made += k();
+    }
+
+    assert(made == 60040, "made");
     print("done.");
 }
