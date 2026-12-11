@@ -16,9 +16,6 @@ on:
         default: ''
   schedule:
     - cron:  '30 20 * * 1'
-  # TRIAL ONLY (removed before review): run on this branch, 50 programs, and a gate leg that must go red
-  push:
-    branches: [ own-linux-sanitizer-fuzz ]
 
 permissions:
   contents: read
@@ -45,8 +42,6 @@ jobs:
             options: '--deep'
           - mode: fallback-deep
             options: '--own-fallback --deep'
-          - mode: gate
-            options: ''
     runs-on: ubuntu-22.04
     timeout-minutes: 240
 
@@ -188,15 +183,9 @@ jobs:
       shell: bash
       run: |
         seed="${{ inputs.seed }}"; [ -n "$seed" ] || seed=$(( ${{ github.run_number }} * 1000 ))
-        count="${{ inputs.count || '50' }}"
+        count="${{ inputs.count || '300' }}"
         echo "seed $seed, count $count, mode ${{ matrix.mode }}"
         set -o pipefail
-        if [ "${{ matrix.mode }}" = gate ]; then
-          python3 tslang/test/fuzz/mm_fuzz.py --jobs 1 --sanitize $FUZZ_PATHS --out fuzz-out \
-            replay tslang/test/fuzz/seeds/sanitize/sanitize_double_free.ts | tee fuzz.log || true
-          mkdir -p fuzz-out/failures && cp -r fuzz-out/work/* fuzz-out/failures/
-          grep -q "^failures: 0 " fuzz.log
-        fi
         python3 tslang/test/fuzz/mm_fuzz.py --jobs 4 --sanitize ${{ matrix.options }} $FUZZ_PATHS \
           --out fuzz-out run --count "$count" --seed "$seed" | tee fuzz.log || true
         grep -q "^failures: 0 " fuzz.log
