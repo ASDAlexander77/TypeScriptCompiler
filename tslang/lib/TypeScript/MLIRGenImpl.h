@@ -11632,7 +11632,10 @@ class MLIRGenImpl
             stripParentheses(rightExpression) == SyntaxKind::ArrayLiteralExpression ? Node(arrayLiteralExpression) : Node();
         auto result = mlirGen(rightExpression, rightGenContext);
         EXIT_IF_FAILED_OR_NO_VALUE(result)
-        return mlirGenSaveLogicArray(location, arrayLiteralExpression, V(result), genContext);
+        auto rightValue = V(result);
+        EXIT_IF_FAILED(mlirGenSaveLogicArray(location, arrayLiteralExpression, rightValue, genContext))
+        // the value of `[a, b] = src` is src (#1194)
+        return rightValue;
     }
 
     // a target that is a pattern itself (`[[a, b]] = ...`, `{ p: { a } } = ...`) is destructured from its value
@@ -12038,7 +12041,10 @@ class MLIRGenImpl
     {
         auto result = mlirGen(rightExpression, genContext);
         EXIT_IF_FAILED_OR_NO_VALUE(result)
-        return mlirGenSaveLogicObject(location, objectLiteralExpression, V(result), genContext);
+        auto rightValue = V(result);
+        EXIT_IF_FAILED(mlirGenSaveLogicObject(location, objectLiteralExpression, rightValue, genContext))
+        // the value of `{ a } = src` is src (#1194)
+        return rightValue;
     }
 
     ValueOrLogicalResult mlirGenSaveLogicObject(mlir::Location location,
