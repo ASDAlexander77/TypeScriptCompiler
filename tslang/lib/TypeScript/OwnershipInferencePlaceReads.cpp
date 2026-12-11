@@ -1869,8 +1869,12 @@ namespace own_inference
             {
                 if (!dryRun)
                 {
-                    // (right after the read: rc's retain of it is erased with the bookkeeping)
-                    auto *at = take.emptyAtRead ? read->getNextNode() : take.release;
+                    // (right after the read: rc's retain of it is erased with the bookkeeping). An object
+                    // that may have other owners gives the value its owner right at the read too: the
+                    // taker may drop the value before the temporary's release (`new Shared<V>(g().v)`
+                    // made in a loop's body and never read is released at once, #1260), and a count
+                    // added after that would be added to a freed block.
+                    auto *at = take.emptyAtRead || byTakeOp ? read->getNextNode() : take.release;
                     mlir::OpBuilder builder(at);
                     if (byTakeOp)
                     {
