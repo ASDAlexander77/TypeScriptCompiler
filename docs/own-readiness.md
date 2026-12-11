@@ -314,7 +314,9 @@ assertions-enabled CI leg, and a soak run. The first holds today; the other two 
 3. **The "not yet" messages.** Second references the compiler cannot classify, values merged from
    branches, object literals that hold owned values.
 4. **Whole-program facts**, so a class nobody extends does not need `@final` to keep its callers'
-   borrows.
+   borrows. Built for `--emit=exe` of a program whose modules the compiler builds itself
+   (2026-12-10); left for the JIT, whose cache would have to rebuild a base's module when a new
+   subclass appears.
 5. **The exit criteria**: a rules specification and an outside review of the messages. Variable names
    no longer need `--di`, and a value no variable holds is described by what it borrows.
 6. **Soundness evidence at scale**: fuzzing on Linux with a perturbing allocator as a routine run, a

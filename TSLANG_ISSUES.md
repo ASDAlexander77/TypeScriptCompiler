@@ -185,9 +185,11 @@ checked for drops (`!releasesNothing(...) && a || b` read as `(... && a) || b`).
 `tests/final_method_override_error.ts` and `final_method_abstract_error.ts`.
 
 Still open from 48:
-- Whole-program facts: a method that no module of the program overrides is still taken as overridable
-  when its class is exported. `--own-facts` reads the facts of the modules a module imports, not of the
-  ones that import it, so the base's module can't know its subclasses. `@final` is the way to say it.
+- Whole-program facts: closed 2026-12-10 for a program built by one `--emit=exe` command (plan
+  `own-whole-program-facts`): the driver compiles the imports first and hands their facts on, and tells
+  each module which of its classes another module extends; a method of any other class is not taken as
+  overridable. Still `@final` for a library, a program linked with objects it did not build, an import
+  cycle, and the JIT (its cache compiles modules one by one).
 - `@final` on an accessor (`get`/`set`) works now, as on a method: a direct call, an error for an
   override ("accessor 'x' overrides the @final accessor of 'Base'"), and the declaration printer writes
   it.

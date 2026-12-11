@@ -1038,8 +1038,19 @@ another module by a method that does; '@final' on the method, or on its class, s
 It compiles now, at a cost: `this.color` is copied before the call, because `area` may free it. An
 object read the same way (`const i = this.inner; const a = this.area(); return i.x + a`) is counted
 instead (see [Owners, moves and borrows](#owners-moves-and-borrows)). With `@final export class S`
-neither happens: the field is borrowed across the call. Both forms print `red area=4`. Mark
-exported classes `@final` unless another module has to extend them.
+neither happens: the field is borrowed across the call. Both forms print `red area=4`.
+
+A program built by one `tslang --emit=exe -mm=own main.ts` command needs no `@final` for this: the
+compiler builds every module the program imports, sees which classes a module extends that another
+defines, and takes every other class as extended by none - a call of its method runs one of the
+methods it sees. `@final` is still needed where the compiler cannot see the whole program:
+
+- a library (`--emit=obj`, `--emit=dll`): whatever links it may extend its classes;
+- a program linked with an object or library it did not build from source (`--obj`, `--lib`,
+  `--own-facts`, a shared library), or whose imports lead back to it (an import cycle);
+- the JIT, which compiles and caches a program's modules one by one;
+- a class another module of the program does extend, for a method that subclass does not override:
+  `@final area()` says the call still runs this body.
 
 A class that other modules extend can mark single methods instead: `@final area()` may not be
 overridden (a subclass that does is an error, and an abstract method can't be `@final`), so a call
@@ -1103,6 +1114,12 @@ not touch:
 tslang --emit=obj -mm=own camera.ts -o camera.obj
 tslang --emit=exe -mm=own --own-facts=camera.obj --obj=camera.obj main.ts -o main.exe
 ```
+
+A program built by one command (`--emit=exe` or `--emit=dll` of `main.ts`, the imported `.ts`
+modules compiled by the same command) needs no `--own-facts`: the compiler builds the modules it
+imports first, each after those it imports, and gives the program and each later module their
+facts. Under `--emit=exe` it also sees which classes are extended from another module, and takes
+every other class as extended by none (see [`@final`](#final)).
 
 A shared library built under `-mm=own` carries the same facts, which an importer reads from the
 loaded library. A module built under another memory model is unknown to `-mm=own`, and objects
