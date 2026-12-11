@@ -1034,6 +1034,7 @@ tslang_add_test(NAME test-compile-00-generator-var-after-yield COMMAND test-runn
 tslang_add_test(NAME test-compile-rc-00-generator-var-after-yield COMMAND test-runner -mm=rc "${PROJECT_SOURCE_DIR}/test/tester/tests/00generator_var_after_yield.ts")
 tslang_add_test(NAME test-compile-own-00-generator-var-after-yield COMMAND test-runner -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00generator_var_after_yield.ts")
 tslang_add_test(NAME test-compile-00-async-result-types COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00async_result_types.ts")
+tslang_add_test(NAME test-compile-00-async-await-never COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00async_await_never.ts")
 tslang_add_test(NAME test-compile-00-async-gc-threading COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00async_gc_threading.ts")
 tslang_add_test(NAME test-compile-00-for-await COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00for_await.ts")
 
@@ -2135,6 +2136,7 @@ tslang_add_test(NAME test-jit-00-generator-var-after-yield COMMAND test-runner -
 tslang_add_test(NAME test-jit-rc-00-generator-var-after-yield COMMAND test-runner -jit -mm=rc "${PROJECT_SOURCE_DIR}/test/tester/tests/00generator_var_after_yield.ts")
 tslang_add_test(NAME test-jit-own-00-generator-var-after-yield COMMAND test-runner -jit -mm=own "${PROJECT_SOURCE_DIR}/test/tester/tests/00generator_var_after_yield.ts")
 tslang_add_test(NAME test-jit-00-async-result-types COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00async_result_types.ts")
+tslang_add_test(NAME test-jit-00-async-await-never COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00async_await_never.ts")
 tslang_add_test(NAME test-jit-00-async-gc-threading COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00async_gc_threading.ts")
 tslang_add_test(NAME test-jit-00-for-await COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00for_await.ts")
 tslang_add_test(NAME test-jit-00-for-await-yield COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00for_await_yield.ts")
@@ -4156,6 +4158,7 @@ set(TSLANG_CORPUS
     00async_await.ts
     00async_gc_threading.ts
     00async_result_types.ts
+    00async_await_never.ts
     00bool_arith_ops.ts
     00int64_shift_bitwise.ts
     00int64_mul_literal.ts

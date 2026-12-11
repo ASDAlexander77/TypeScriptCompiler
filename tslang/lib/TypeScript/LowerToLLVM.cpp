@@ -4470,8 +4470,29 @@ struct InvokeOpLowering : public TsLlvmPattern<mlir_ts::InvokeOp>
         SmallVector<mlir::Type> llvmTypes;
         for (auto type : op.getResultTypes())
         {
+            // a `never` result (a call of a function that doesn't return: `await fail()`, the
+            // body of an async function being in a try) is no value, as a call's is
+            // (SymbolCallInternalOpLowering): an invoke can't produce a `void` (GitHub #1204)
+            if (isa<mlir_ts::VoidType, mlir_ts::NeverType>(type))
+            {
+                continue;
+            }
+
             llvmTypes.push_back(tch.convertType(type));
         }
+
+        // the op's results: the invoke's, or none for a `never` one, whose uses (a store of it)
+        // go too
+        auto replaceWithInvoke = [&](LLVM::InvokeOp invokeOp) {
+            if (invokeOp.getNumResults() == 0 && op->getNumResults() > 0)
+            {
+                rewriter.eraseOp(op);
+            }
+            else
+            {
+                rewriter.replaceOp(op, invokeOp.getResults());
+            }
+        };
 
         // a declared C function taking or returning a record, called as the C ABI passes them; the
         // record result read back where the call returns to
@@ -4510,7 +4531,7 @@ struct InvokeOpLowering : public TsLlvmPattern<mlir_ts::InvokeOp>
             }
             else
             {
-                rewriter.replaceOp(op, invokeOp.getResults());
+                replaceWithInvoke(invokeOp);
             }
         }
         else if (op.getCalleeAttr())
@@ -4518,9 +4539,9 @@ struct InvokeOpLowering : public TsLlvmPattern<mlir_ts::InvokeOp>
             SmallVector<mlir::Value> callOperands;
             appendCallArgs(callOperands, op.getCallOperands(), transformed.getCallOperands(), rewriter, op->getLoc());
 
-            rewriter.replaceOpWithNewOp<LLVM::InvokeOp>(op, llvmTypes, op.getCalleeAttr(), callOperands,
+            replaceWithInvoke(rewriter.create<LLVM::InvokeOp>(op->getLoc(), llvmTypes, op.getCalleeAttr(), callOperands,
                 op.getNormalDest(), transformed.getNormalDestOperands(), op.getUnwindDest(),
-                transformed.getUnwindDestOperands());
+                transformed.getUnwindDestOperands()));
         }
         else
         {
@@ -4561,7 +4582,7 @@ struct InvokeOpLowering : public TsLlvmPattern<mlir_ts::InvokeOp>
             }
             else
             {
-                rewriter.replaceOp(op, invokeOp.getResults());
+                replaceWithInvoke(invokeOp);
             }
         }
 
@@ -4586,6 +4607,12 @@ struct InvokeHybridOpLowering : public TsLlvmPattern<mlir_ts::InvokeHybridOp>
         SmallVector<mlir::Type> llvmTypes;
         for (auto type : op.getResultTypes())
         {
+            // a `never` result is no value: an invoke can't produce a `void` (GitHub #1204)
+            if (isa<mlir_ts::VoidType, mlir_ts::NeverType>(type))
+            {
+                continue;
+            }
+
             llvmTypes.push_back(tch.convertType(type));
         }
 
@@ -4603,7 +4630,7 @@ struct InvokeHybridOpLowering : public TsLlvmPattern<mlir_ts::InvokeHybridOp>
             SmallVector<mlir::Type, 4> results;
             for (auto &resultType : hybridFuncType.getResults())
             {
-                if (isa<mlir_ts::VoidType>(resultType))
+                if (isa<mlir_ts::VoidType, mlir_ts::NeverType>(resultType))
                 {
                     continue;
                 }
@@ -5291,6 +5318,13 @@ struct VariableOpLowering : public TsLlvmPattern<mlir_ts::VariableOp>
 
         auto referenceType = varOp.getType();
         auto storageType = tch.convertType(referenceType.getElementType());
+        // a `never` variable (the result of `await fail()`) holds nothing, which is stored and read
+        // nowhere (StoreOpLowering, LoadOpLowering): a byte holds its place, as for a `never`
+        // parameter - LLVM can't allocate a `void` (GitHub #1204)
+        if (isa<mlir_ts::NeverType>(referenceType.getElementType()))
+        {
+            storageType = rewriter.getI8Type();
+        }
 
 #ifdef ALLOC_ALL_VARS_IN_HEAP
         auto isCaptured = true;
