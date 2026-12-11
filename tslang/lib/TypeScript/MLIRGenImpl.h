@@ -550,8 +550,6 @@ class MLIRGenImpl
     void renameNamespaceBlockLocals(ModuleBlock block, StringRef namespaceFullName);
     // "<namespace>|<name>" -> the block of the namespace that declared the name, not exported, first
     llvm::StringMap<std::string> namespaceBlockNames;
-    // the functions given the count of their arguments -> the position of ARGUMENT_COUNT_NAME (TSLANG 186)
-    llvm::StringMap<unsigned> functionsCountingArguments;
     mlir::LogicalResult mlirGenInclude(mlir::Location location, StringRef filePath, const GenContext &genContext);
 
     mlir::LogicalResult mlirGenImportSharedLib(mlir::Location location, StringRef filePath, bool dynamic, const GenContext &genContext);
@@ -4903,12 +4901,6 @@ class MLIRGenImpl
         if (mlir::failed(result))
         {
             return std::make_tuple(FunctionPrototypeDOM::TypePtr(nullptr), funcType, SmallVector<mlir::Type>{});
-        }
-
-        // a call by the function's name gives it the count of its arguments (mlirGenParameters, mlirGenCall)
-        if (!params.empty() && params.back()->getName() == ARGUMENT_COUNT_NAME)
-        {
-            functionsCountingArguments[fullName] = params.size() - 1;
         }
 
         SmallVector<mlir::Type> argTypes;
