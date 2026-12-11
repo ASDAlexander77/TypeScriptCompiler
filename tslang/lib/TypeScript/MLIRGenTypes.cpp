@@ -61,9 +61,17 @@ namespace mlirgen
         }
         else if (kind == SyntaxKind::TypeLiteral)
         {
-            // TODO: review it, I think it should be ObjectType
-            // return getObjectType(getTupleType(typeReferenceAST.as<TypeLiteralNode>(), genContext));
-            return getTupleType(typeReferenceAST.as<TypeLiteralNode>(), genContext);
+            // an object type is a reference to an object, as in JavaScript: `!ts.object<!ts.tuple<...>>`
+            // (docs/superpowers/specs/2026-12-11-object-literal-references-design.md); a tuple type
+            // (`[x: number]`) stays a value. The other forms a type literal resolves to (a dictionary, a
+            // function type, an array) are what they are.
+            auto type = getTupleType(typeReferenceAST.as<TypeLiteralNode>(), genContext);
+            if (type && isa<mlir_ts::TupleType>(type) && objectTypesAreReferences)
+            {
+                return getObjectType(type);
+            }
+
+            return type;
         }
         else if (kind == SyntaxKind::ArrayType)
         {

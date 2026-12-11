@@ -25959,6 +25959,10 @@ class MLIRGenImpl
     // those of them declared outside any namespace: C functions, unless a definition follows (isForeignCall)
     llvm::StringSet<> rootDeclaredFunctions;
 
+    // TEMPORARY (object-literal-references development): TSLANG_OBJECT_VALUES=1 keeps object types as value
+    // tuples, to compare the old and new behaviour on one build. Removed before the PR.
+    bool objectTypesAreReferences = std::getenv("TSLANG_OBJECT_VALUES") == nullptr;
+
     // Set while an imported source file is generated (mlirGenInclude): the errors of the file go
     // here instead of being printed, and the import hands them to the importer, whose
     // processStatements tries a failed import again and prints only what the last attempt left.
