@@ -575,6 +575,10 @@ refusal is covered yet; the list below says which still are errors.
 - A closure that escapes and whose captured variable is still used. A closure that does not escape and runs after
   what it captures is released (`const f = () => p.x; keep(p); f()`) is counted: the captured value
   is held until the function returns, except in a function with a `try`.
+- A value used after it was moved, except where the move is into a select (`const r = set ? n : m;
+  print(n.name)`: `n`, `m` and the select are counted together). A value moved into a field, a record,
+  a method value or a closure and then used stays an error, as does one moved inside a loop or on some
+  paths only.
 - A local given a literal and then a second owner.
 - An object that may have a field held through a type descriptor: a tagged union (`Node | string`)
   or a closure. Such a field cannot be given a second owner under own.

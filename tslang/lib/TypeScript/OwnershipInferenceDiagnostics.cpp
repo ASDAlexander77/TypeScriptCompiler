@@ -942,6 +942,11 @@ namespace own_inference
             return;
         }
 
+        if (dryRun && countsFallback && armedSubject)
+        {
+            usedAfterMoves.insert(armedSubject);
+        }
+
         auto useSite = captureSiteOf(use);
         auto moveSite = captureSiteOf(move);
         auto named = namedByCapture(name, useSite, moveSite);

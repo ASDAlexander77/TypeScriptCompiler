@@ -407,6 +407,7 @@ namespace own_inference
         // what the real run may do that the dry run did not: only where the dry run failed, so a
         // function today's analysis accepts is decided as it was
         localLetCandidates.clear();
+        usedAfterMoves.clear();
         countedValues.clear();
         countedOrder.clear();
         moduleHoldsDescriptorObjects.reset();
@@ -2682,6 +2683,13 @@ namespace own_inference
             return bornRoot(initUnit);
         }
 
+        // a select of two values (countedGroup counts both with it): rc's retain of what it selects is its share
+        if (auto selectOp = mlir::dyn_cast<mlir::arith::SelectOp>(def))
+        {
+            return ownsHeap(unit) && !isHandle(unit) && countable(countedUnitOf(selectOp.getTrueValue())) &&
+                   countable(countedUnitOf(selectOp.getFalseValue()));
+        }
+
         // (a string copyForRetain refused counts as an object does; `any` and `@copies` arrays stay copies)
         if ((isCopyableValueAt(def, unit.getType()) && !isCopyableString(unit.getType())) || !bornRoot(unit))
         {
@@ -3963,6 +3971,30 @@ namespace own_inference
             }
         });
 
+        // a value used after its move: the second taker keeps rc's retain, counted (the first's was erased as the move)
+        // (not a value the repair copies - a string, `any`: plain own accepts it with its copy, and a program plain
+        // own accepts is never counted)
+        for (auto subject : usedAfterMoves)
+        {
+            auto unit = countedUnitOf(subject);
+            auto *def = unit ? unit.getDefiningOp() : nullptr;
+            if (!def)
+            {
+                continue;
+            }
+
+            auto type = unit.getType();
+            if (auto refType = mlir::dyn_cast<mlir_ts::RefType>(type); refType && mlir::isa<mlir_ts::VariableOp>(def))
+            {
+                type = refType.getElementType();
+            }
+
+            if (!isCopyableValueAt(def, type))
+            {
+                refused.insert(unit);
+            }
+        }
+
         for (auto unit : refused)
         {
             if (!unit || countedValues.contains(unit))
@@ -4132,6 +4164,25 @@ namespace own_inference
             if (auto partner = fieldReadPartner(member))
             {
                 group.insert(partner);
+            }
+
+            // A select of the member (`set ? n : m`): rc retains what it selects where it is taken and releases both
+            // values where the statement ends, and own decides the select as a move of both (selectMoves). Counted, the
+            // member keeps its release while the select's retain goes - the value selected and returned freed (the
+            // looped own_err_select_used_after). The select and its other value are counted with it: rc's ops whole.
+            if (auto selectOp = member.getDefiningOp<mlir::arith::SelectOp>())
+            {
+                add(selectOp.getTrueValue());
+                add(selectOp.getFalseValue());
+            }
+
+            for (auto *user : member.getUsers())
+            {
+                if (auto selectOp = mlir::dyn_cast<mlir::arith::SelectOp>(user);
+                    selectOp && selectOp.getCondition() != member)
+                {
+                    group.insert(selectOp.getResult());
+                }
             }
 
             forEachUse(member, [&](mlir::Operation *user, mlir::Value used) {

@@ -7737,6 +7737,7 @@ if(WIN32)
                                   own_err_moved_field_overwritten own_err_pushed_object_field_popped
                                   own_err_read_after_move_call own_err_read_after_move_view
                                   own_err_walk_const_head_cleared
+                                  own_err_select_used_after
                                  )
         add_test(NAME test-own-fallback-run-${fallback_general_test}
                  COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own --own-fallback=count
@@ -10908,3 +10909,20 @@ add_test(NAME test-jit-own-err-fallback-held-read-record-field
 set_tests_properties(test-jit-own-err-fallback-held-read-record-field
                      PROPERTIES PASS_REGULAR_EXPRESSION "error: a value that borrows 'n11[.]items\\[\\]' is used here after it may be released or overwritten"
                                 FAIL_REGULAR_EXPRESSION "Stack dump|Exception Code|left a retain behind")
+# -mm=own --own-fallback=count: a value used after its move into a select, looped - the select and its other value are
+# counted with it (countedGroup); it crashed when the select's retain was still erased as a move
+add_test(NAME test-jit-own-fallback-select-used-after-loop
+         COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own --own-fallback=count
+                 --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_select_used_after_loop.ts")
+set_tests_properties(test-jit-own-fallback-select-used-after-loop
+                     PROPERTIES PASS_REGULAR_EXPRESSION "6945 13890"
+                                FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
+# -mm=own: a `let` declared without a value, given a select, is counted with the select and both its values
+add_test(NAME test-jit-own-uninit-let-select
+         COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own
+                 --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_uninit_let_select.ts")
+set_tests_properties(test-jit-own-uninit-let-select
+                     PROPERTIES PASS_REGULAR_EXPRESSION "360000"
+                                FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
