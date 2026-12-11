@@ -7788,6 +7788,7 @@ if(WIN32)
                                   own_err_closure_param_kept own_fallback_lent_pushed_in_finally
                                   own_err_closure_reassigned_captured_call
                                   own_err_fallback_held_result_borrowing_let
+                                  own_err_global_method_optional_chain own_err_global_method_interface
                                   own_err_borrowing_record_cell own_err_borrowing_record_field_written own_err_borrowing_record_kept_arg
                                   own_err_borrowing_record_kept_param own_err_borrowing_record_let_outlives own_err_record_field_overwritten
                                   own_err_record_literal_let_field own_err_value_record_field_stored own_err_value_record_global
@@ -7801,6 +7802,9 @@ if(WIN32)
                                   own_err_moved_field_overwritten own_err_pushed_object_field_popped
                                   own_err_read_after_move_call own_err_read_after_move_view
                                   own_err_walk_const_head_cleared
+                                  own_err_callback_disagrees
+                                  own_err_interface_family_disagrees own_err_interface_fn_any_param
+                                  own_err_interface_fn_any_result own_err_interface_from_interface
                                   own_err_callback_interface_field own_err_callback_interface_param
                                   own_err_callback_interface_slot_drops own_err_callback_interface_slot_targets
                                   own_err_global_argument_assigned own_err_global_argument_field_let
@@ -8712,6 +8716,8 @@ set(own_error_cases
     "own_err_borrowed_result_let_outlives|borrows the result of 'H.first' but is used here after it may be released or overwritten"
     "own_err_borrowed_result_escapes|could return a borrow or keep a parameter, but it is used other than by a call"
     "own_err_borrowed_result_family|an override in its class family disagrees"
+    "own_err_global_method_optional_chain|:29:40: error: a value read out of the global 'G' is lent to a call that may release or overwrite it"
+    "own_err_global_method_interface|:35:40: error: a value read out of the global 'G' is lent to a call that may release or overwrite it"
     "own_err_fallback_held_result_borrowing_let|:26:13: error: a value that borrows 'h[.]g' cannot be stored, returned or captured"
     "own_err_param_kept_used|:19:11: error: '[^']*' is used here after its value was moved"
     "own_err_fallback_lent_results|:41:5: error: 'e' borrows 'h[.]f' and cannot be stored, returned or captured"
@@ -11068,3 +11074,31 @@ add_test(NAME test-jit-own-fallback-walk-head-replaced-loop
 set_tests_properties(test-jit-own-fallback-walk-head-replaced-loop
                      PROPERTIES PASS_REGULAR_EXPRESSION "4050000"
                                 FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
+# -mm=own --own-fallback=count: a parameter returned whose callers cannot be told the result borrows it keeps rc's retain for
+# the return (counted), looped
+add_test(NAME test-jit-own-fallback-returned-param-reduce-loop
+         COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own --own-fallback=count
+                 --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_returned_param_reduce_loop.ts")
+set_tests_properties(test-jit-own-fallback-returned-param-reduce-loop
+                     PROPERTIES PASS_REGULAR_EXPRESSION "449985000"
+                                FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
+add_test(NAME test-jit-own-fallback-returned-param-family-loop
+         COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own --own-fallback=count
+                 --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_returned_param_family_loop.ts")
+set_tests_properties(test-jit-own-fallback-returned-param-family-loop
+                     PROPERTIES PASS_REGULAR_EXPRESSION "449985000"
+                                FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
+# -mm=own --own-fallback=count: the same for a function or method another module may call (an exported one, or through an
+# exported interface) - refused when the exports stay open (--emit=obj; JIT closes them), counted with the flag
+foreach(fallback_obj_test own_err_interface_borrow_param own_err_interface_public_exported
+                          own_err_interface_public_reachable own_err_param_returned_exported)
+    add_test(NAME test-own-fallback-obj-${fallback_obj_test}
+             COMMAND $<TARGET_FILE:tslang> --emit=obj --no-default-lib -mm=own --own-fallback=count
+                     "${PROJECT_SOURCE_DIR}/test/tester/own/${fallback_obj_test}.ts"
+                     -o "${CMAKE_CURRENT_BINARY_DIR}/own-fallback-obj-${fallback_obj_test}.obj")
+    set_tests_properties(test-own-fallback-obj-${fallback_obj_test} PROPERTIES
+                         PASS_REGULAR_EXPRESSION "warning: -mm=own counts this object here"
+                         FAIL_REGULAR_EXPRESSION "error:|Stack dump|Assertion failed")
+endforeach()
