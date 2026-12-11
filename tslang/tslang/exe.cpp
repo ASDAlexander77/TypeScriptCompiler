@@ -17,6 +17,7 @@
 #include "llvm/Support/CommandLine.h"
 #include "llvm/Support/InitLLVM.h"
 #include "llvm/Support/Process.h"
+#include "llvm/Support/Program.h"
 #include "llvm/Support/VirtualFileSystem.h"
 #include "llvm/Support/Path.h"
 #include "llvm/Support/FileSystem.h"
@@ -694,6 +695,65 @@ void insertCommandArgsBefore(clang::driver::Compilation *c, llvm::StringRef befo
         job.replaceArguments(newArgs);
         break;
     }
+}
+
+// A Windows program linked by lld-link when there is none, on PATH or next to tslang (#1216): tslang's package
+// has wasm-ld next to tslang, which is the same lld, and `-flavor link` makes it lld-link. The link failed with
+// "unable to execute command: program not executable". Returns false, having said so, when there is no lld either.
+bool useWasmLdAsLldLink(clang::driver::Compilation *c)
+{
+    for (auto &job : c->getJobs())
+    {
+        llvm::StringRef executable(job.getExecutable());
+        if (!llvm::sys::path::stem(executable).equals_insensitive("lld-link") || llvm::sys::fs::can_execute(executable))
+        {
+            continue;
+        }
+
+        llvm::SmallVector<std::string> dirs;
+        auto self = llvm::sys::fs::getMainExecutable(nullptr, nullptr);
+        if (!self.empty())
+        {
+            dirs.push_back(llvm::sys::path::parent_path(self).str());
+        }
+
+        llvm::SmallVector<llvm::StringRef> dirRefs(dirs.begin(), dirs.end());
+        std::optional<std::string> lld;
+        for (auto name : {"wasm-ld", "lld"})
+        {
+            if (auto found = llvm::sys::findProgramByName(name, dirRefs))
+            {
+                lld = *found;
+                break;
+            }
+
+            if (auto found = llvm::sys::findProgramByName(name))
+            {
+                lld = *found;
+                break;
+            }
+        }
+
+        if (!lld)
+        {
+            llvm::WithColor::error(llvm::errs(), "tslang")
+                << "the linker lld-link was not found: install LLVM, or put lld-link on PATH or next to tslang "
+                   "(tslang's wasm-ld is the same lld: a copy of it named lld-link.exe works)\n";
+            return false;
+        }
+
+        // `-flavor` has to come first
+        llvm::opt::ArgStringList newArgs{"-flavor", "link"};
+        for (auto arg : job.getArguments())
+        {
+            newArgs.push_back(arg);
+        }
+
+        job.replaceExecutable(c->getArgs().MakeArgString(*lld));
+        job.replaceArguments(newArgs);
+    }
+
+    return true;
 }
 
 void removeCommandArgs(clang::driver::Compilation *c, llvm::ArrayRef<const char*> cmdParts)
@@ -1560,6 +1620,11 @@ int linkBinary(const char *argv0, const LinkRequest &request, CompileOptions &co
     }
 
     llvm::SmallVector<std::pair<int, const clang::driver::Command *>, 4> failingCommands;
+
+    if (!useWasmLdAsLldLink(c.get()))
+    {
+        return 1;
+    }
 
     if (verbose.getValue())
         c->getJobs().Print(llvm::errs(), "\n", /*Quote=*/false);

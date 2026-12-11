@@ -94,7 +94,8 @@ A local class used as a value (`return Counter`) carries its captures. Its value
 
 ## 4. Non-goals
 
-- `abstract new () => A` construct signatures, and values of a construct-signature type (`const B: new () => {} = A; new B()`). Mixins as the handbook writes them work without them (§6).
+- `abstract new () => A` construct signatures. Values of a construct-signature type whose result is not one class
+  (`new () => I` of an interface) are supported since #1195, as functions (§5, "Constructor types").
 - `typeof` on a class value returning `"function"` as in JavaScript: tslang's `typeof` reports its own kind names. Decide when class values land.
 
 ## 5. What is implemented
@@ -143,6 +144,19 @@ between the value and that tuple, or to the value of a base class, lowers to not
   type, takes over the base's slot (`ClassInfo::getVirtualTable`), so it is the field of the class the
   value holds; the compiler's own (`.rtti`, `.size`) keep a slot each.
 - Any other member through a value is an error.
+
+**Constructor types (#1195).** `new (...) => A` of a class `A` is the class value `typeof A`. One whose result
+is anything else (`new (s: number) => Shape` of an interface) holds a function:
+- **Making one** (`mlirGenConstructorFactory`): a class named where the type is expected (a parameter, a typed
+  variable, a return) becomes `C..new_as.<hash>`, a function made once per class and constructor type. It makes a `C`
+  of its arguments through C's class value (`NewClassInstanceFromClassValue`) and returns it as a `return`
+  statement would, cast to the type's result. Each module makes its own (internal linkage). A constructor taking
+  fewer parameters than the type gives (or none) is passed only those. An abstract class, a class whose instance
+  is not the result, or a constructor taking other parameters is an error where the class is given.
+- **`new c(args)`:** a call of that function.
+- **Not yet:** only a class named there is made into one. A class value (`typeof C`), a conditional of classes, or an
+  array literal of classes given for the type is still an error ("a value of the constructor type ... is not
+  supported").
 
 **Ownership:** the value owns nothing (its parts are static data and functions). The instance `new` makes
 through it is a fresh owned result.

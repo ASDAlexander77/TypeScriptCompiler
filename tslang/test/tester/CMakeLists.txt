@@ -1,5 +1,12 @@
 message(STATUS ">>> test >>> runner")
 
+# Only the Visual Studio generators set CMAKE_VS_WINDOWS_TARGET_PLATFORM_VERSION. Under Ninja (the CI
+# build, so that sccache can cache it) the SDK is the one the MSVC developer environment chose:
+# WindowsSDKVersion, which vcvars sets with a trailing backslash ("10.0.28000.0\").
+if (WIN32 AND "${CMAKE_VS_WINDOWS_TARGET_PLATFORM_VERSION}" STREQUAL "" AND NOT "$ENV{WindowsSDKVersion}" STREQUAL "")
+    string(REGEX REPLACE "[\\\\/]+$" "" CMAKE_VS_WINDOWS_TARGET_PLATFORM_VERSION "$ENV{WindowsSDKVersion}")
+endif()
+
 message(STATUS ">>> CMAKE_VS_WINDOWS_TARGET_PLATFORM_VERSION >>> ${CMAKE_VS_WINDOWS_TARGET_PLATFORM_VERSION}")
 message(STATUS ">>> CMAKE_CXX_COMPILER >>> ${CMAKE_CXX_COMPILER}")
 
@@ -2603,11 +2610,16 @@ foreach(tuple_for_of_mm gc rc none own)
 endforeach()
 tslang_add_test(NAME test-compile-00-tuple-for-of COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00tuple_for_of.ts")
 # blocks of the module's code declaring one name each read their own (two module-level `for (let { ... } of ...)`,
-# GitHub #1202); not under own: a module-level `for...of` with a pattern is refused there on main too (#1208)
-foreach(module_block_let_mm gc rc none)
+# GitHub #1202), under own too since #1208
+foreach(module_block_let_mm gc rc none own)
     tslang_add_test(NAME test-jit-00-module-block-let-shadow-${module_block_let_mm} COMMAND test-runner -jit -mm=${module_block_let_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00module_block_let_shadow.ts")
 endforeach()
 tslang_add_test(NAME test-compile-00-module-block-let-shadow COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00module_block_let_shadow.ts")
+# a `for...of` with a pattern over a global array whose body writes another global (GitHub #1208)
+foreach(for_of_pattern_mm gc rc none own)
+    tslang_add_test(NAME test-jit-00-for-of-pattern-global-write-${for_of_pattern_mm} COMMAND test-runner -jit -mm=${for_of_pattern_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00for_of_pattern_global_write.ts")
+endforeach()
+tslang_add_test(NAME test-compile-00-for-of-pattern-global-write COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00for_of_pattern_global_write.ts")
 # a class's instance, an interface, an array and an object satisfy `K extends object` (GitHub #1210)
 foreach(extends_object_mm gc rc none own)
     tslang_add_test(NAME test-jit-00-generic-extends-object-${extends_object_mm} COMMAND test-runner -jit -mm=${extends_object_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00generic_extends_object.ts")
@@ -2623,11 +2635,29 @@ foreach(namespace_order_mm gc rc none own)
     tslang_add_test(NAME test-jit-00-namespace-code-order-${namespace_order_mm} COMMAND test-runner -jit -mm=${namespace_order_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00namespace_code_order.ts")
 endforeach()
 tslang_add_test(NAME test-compile-00-namespace-code-order COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00namespace_code_order.ts")
+# a class given for a constructor type whose result is an interface, and `new` of one (GitHub #1195)
+foreach(ctor_type_mm gc rc none own)
+    tslang_add_test(NAME test-jit-00-constructor-type-interface-${ctor_type_mm} COMMAND test-runner -jit -mm=${ctor_type_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00constructor_type_interface.ts")
+endforeach()
+tslang_add_test(NAME test-compile-00-constructor-type-interface COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00constructor_type_interface.ts")
 # a nested namespace names the outer one's variables, functions and types unqualified (GitHub #1218)
 foreach(namespace_outer_mm gc rc none own)
     tslang_add_test(NAME test-jit-00-namespace-outer-names-${namespace_outer_mm} COMMAND test-runner -jit -mm=${namespace_outer_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00namespace_outer_names.ts")
 endforeach()
 tslang_add_test(NAME test-compile-00-namespace-outer-names COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00namespace_outer_names.ts")
+# a file whose top-level code calls main() runs it once; one calling it only in a function keeps the automatic call (GitHub #1215)
+foreach(main_once_mm gc rc none own)
+    tslang_add_test(NAME test-jit-00-main-called-by-file-${main_once_mm} COMMAND test-runner -jit -mm=${main_once_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00main_called_by_file.ts")
+endforeach()
+tslang_add_test(NAME test-compile-00-main-called-by-file COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00main_called_by_file.ts")
+foreach(main_once_mm gc rc none own)
+    tslang_add_test(NAME test-jit-00-main-called-by-file-async-${main_once_mm} COMMAND test-runner -jit -mm=${main_once_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00main_called_by_file_async.ts")
+endforeach()
+tslang_add_test(NAME test-compile-00-main-called-by-file-async COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00main_called_by_file_async.ts")
+foreach(main_once_mm gc rc none own)
+    tslang_add_test(NAME test-jit-00-main-called-in-function-${main_once_mm} COMMAND test-runner -jit -mm=${main_once_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00main_called_in_function.ts")
+endforeach()
+tslang_add_test(NAME test-compile-00-main-called-in-function COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00main_called_in_function.ts")
 # `let x = null` / `let x = undefined` is an `any`, so a later `x = 5` holds a number; print(null) prints null (GitHub #1197)
 foreach(let_null_any_mm gc rc none own)
     tslang_add_test(NAME test-jit-00-let-null-init-any-${let_null_any_mm} COMMAND test-runner -jit -mm=${let_null_any_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00let_null_init_any.ts")
@@ -5632,15 +5662,15 @@ set_tests_properties(test-compile-diagnostic-location-new-on-any
                      PROPERTIES PASS_REGULAR_EXPRESSION "new_on_any\.ts:3:9: error: 'new' on a value of type 'any' is not supported"
                                 FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed|ts\.New")
 
-# A class given to a constructor type (`new () => A`) is an error: it was a bare class reference with
-# nothing to lower to ("failed to legalize operation 'ts.ClassRef'").
+# A class given to a constructor type of an interface (`new () => I`) compiles: it is a function that makes one
+# (#1195). It was an error, and before that a bare class reference with nothing to lower to ("failed to legalize
+# operation 'ts.ClassRef'").
 add_test(NAME test-compile-diagnostic-location-constructor-type-value
          COMMAND $<TARGET_FILE:tslang> --emit=obj --no-default-lib -mm=none
                  "${PROJECT_SOURCE_DIR}/test/tester/diagnostic-location/constructor_type_value.ts"
                  -o "${CMAKE_CURRENT_BINARY_DIR}/diagnostic-location-constructor-type-value.obj")
 set_tests_properties(test-compile-diagnostic-location-constructor-type-value
-                     PROPERTIES PASS_REGULAR_EXPRESSION "constructor_type_value\.ts:6:1: error: a value of the constructor type"
-                                FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed|legalize")
+                     PROPERTIES FAIL_REGULAR_EXPRESSION "error:|Stack dump|Assertion failed|legalize")
 
 # A rest parameter of a number, string or boolean type is an error at the parameter: it reached the
 # MLIR verifier, which failed the module at 1:1.

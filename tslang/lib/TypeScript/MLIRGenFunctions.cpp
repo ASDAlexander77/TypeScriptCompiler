@@ -764,6 +764,17 @@ namespace mlirgen
             }
         }
 
+        // the main file's `main` its top-level code calls itself (`function main() {} ... main();`, #1215) is a function
+        // of its own, `.u.main`, run by that call (resolveIdentifierInNamespace), so not the program's entry point,
+        // which is the top-level code (generateGlobalEntryCode): `main` ran twice, as the entry point after the code
+        if (mainCalledByFile && signatureDeclarationBaseAST == SyntaxKind::FunctionDeclaration
+            && signatureDeclarationBaseAST.as<FunctionDeclaration>()->body && currentNamespace == rootNamespace
+            && name == MAIN_ENTRY_NAME)
+        {
+            shadowedLibraryFunctionNames.insert(name);
+            name = ".u." + name;
+        }
+
         auto fullName = concatFullNamespaceName(name);
 
         // a named function expression held by a variable of its name (`namespace N { export let f = function f() {} }`,
