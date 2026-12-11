@@ -7746,6 +7746,9 @@ if(WIN32)
                                   own_fallback_kept_in_finally own_fallback_counted_value_let_assigned
                                   own_err_closure_param_kept own_fallback_lent_pushed_in_finally
                                   own_err_element_field_moved_replaced
+                                  own_fallback_linked_merge_sort own_err_conditional_move_catch own_err_conditional_move_field_borrow
+                                  own_err_conditional_move_outer own_err_conditional_move_read own_err_conditional_move_read_after_join
+                                  own_err_conditional_move_view own_err_read_after_move_after_loop own_err_read_after_move_loop
                                   own_err_fill_in_loop own_err_list_pop_used_after
                                   own_err_list_walk_up own_err_literal_temp_merge_stored
                                   own_err_local_stored_element_reset own_err_merge_moved_twice
