@@ -306,6 +306,12 @@ class OwnershipInferencePass
     bool takenOnlyByLetsReleasingNothing(mlir::Value result, const llvm::SetVector<mlir::Operation *> &erased);
     // the store of a held value into the hidden local holdReadUntilExit made for it
     bool isHoldStore(mlir_ts::StoreOp storeOp);
+    // --own-fallback=count (USER RULING 12-11, docs/superpowers/specs/2026-12-11-own-fallback-records-design.md): a
+    // borrowing record made here (spec 32's box) that the dry run refused for outliving what it borrows is rc's record:
+    // its reports are notes of a warning, and ownCountedRecords gives the box a count of each field it borrowed
+    void countRefusedRecords();
+    void ownCountedRecords();
+    void useOrdinaryVTable(mlir_ts::NewInterfaceOp newInterfaceOp);
     // --own-fallback=count (#1201): a refused group whose locals are declared from or given results calls lend
     // (`let e = nn(p); e = nn(q)`): each such call's result is given a count right after the call, and the group is
     // counted. False, with nothing changed, where the group is refused for any other reason.
@@ -1030,7 +1036,8 @@ class OwnershipInferencePass
     {
         None,    // no unboxed record
         Unboxed, // unboxed records only, or values that hold no block
-        Mixed    // an unboxed record beside a value that owns a block
+        Mixed,   // an unboxed record beside a value that owns a block, or a counted one beside one that is not
+        Counted  // unboxed records --own-fallback=count counts as rc's (countRefusedRecords) only: rc's counts kept
     };
 
     // What `value` is, through its views, merges and the owning locals that hold it.
@@ -1989,6 +1996,13 @@ class OwnershipInferencePass
         // or the slot of a local or a parameter whose reads it is - in the order they were found.
         llvm::DenseSet<mlir::Value> countedValues;
         llvm::SmallVector<mlir::Value> countedOrder;
+        // the boxes of the borrowing records counted as rc's (countRefusedRecords), and the stores of the fields they
+        // borrowed, each given a count after the real run (ownCountedRecords)
+        llvm::SetVector<mlir::Operation *> countedRecordBoxes;
+        llvm::SmallVector<mlir_ts::StoreOp> countedRecordStores;
+        // the locals unboxed records counted as rc's are built in (countRefusedRecords): what flows only from them
+        // keeps rc's retains and releases (UnboxedFlow::Counted)
+        llvm::SmallPtrSet<mlir::Operation *, 4> countedUnboxedLocals;
         // ...DescriptorObjectsAnalysis's answer, read once per function, when first asked
         std::optional<bool> moduleHoldsDescriptorObjects;
         // the error each counted value's dry run would have reported (the warning's notes)

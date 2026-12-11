@@ -554,6 +554,12 @@ nothing gives such a count back on an unwind path yet. A `let` declared `null` o
 (`let tail: Node | null = null`) holds nothing, as one declared without a value, and is counted with what
 it is given.
 
+A record (an object literal whose fields borrow what they hold, boxed or a `@value` tuple) kept, stored
+or used past what it borrows is counted as `-mm=rc` counts it: it takes a count of each field it
+borrowed, and its release gives every field back. `s.take({ start: this.pos, dir: new V(1) })` and
+`h.r = { s: n, k: 1 }` compile so, with a warning. A record returned past what it borrows, one made by
+another function, or one captured by a closure, stays an error. So does a record in a function with a `try`.
+
 The flag is meant as a general rule: what `-mm=own` refuses is left to `-mm=rc`'s counting. Besides
 the cases above, a borrow with no count of its own is counted too - an object read out of a field
 or an element, or a call's result that the callee only lends, used or kept after what it was read

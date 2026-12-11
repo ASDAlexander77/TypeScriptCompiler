@@ -1,6 +1,8 @@
-# `--own-fallback=count` for records: a refused record counts its fields, as under `-mm=rc` (draft for a ruling)
+# `--own-fallback=count` for records: a refused record counts its fields, as under `-mm=rc`
 
-2026-12-11. Status: **draft, waiting for the user's ruling** on the three questions at the end.
+2026-12-11. Status: **approved as proposed** (USER RULING 2026-12-11): a refused record is counted as rc's
+record; boxed and unboxed records in one change; records returned or made by another function are left
+to the signature-pass family.
 
 ## What is refused today
 
@@ -140,6 +142,38 @@ What does not change:
 Shapes A, B and C: 7 of the 14 record tests (A: 1, B: 4, C: 2). The 6 `fallback_held_read_*` tests and the closure,
 `Shared<T>` and `@weak` refusals are unrelated and stay as they are. Shapes A' and D (6 tests) wait for
 the signature-pass family.
+
+## As built (2026-12-11)
+
+Two points differ from the proposal above, both found while building it:
+
+- **Boxed: a retain per borrowed field, not the whole-tuple retain.** The whole-tuple retain also counts
+  the record's fresh fields, which own moves into the box with no release of their own, so keeping it
+  leaked each fresh field once. Instead, the real run decides the record as plain own does, with its
+  reports tied to the box (`checkBorrowingRecords`' subject), so they become notes of the warning.
+  After the real run, `ownCountedRecords` makes three changes:
+  - It adds a counted `ts.Retain` of each borrowed field's value right before its store into the literal.
+  - It removes `__own_record_borrowed_fields` from the box and the interfaces made of it.
+  - It points each interface back at the object literal's ordinary vtable (`useOrdinaryVTable`), in place
+    of the copy whose tag names the routine that skips borrowed fields. The box's release then releases
+    every field.
+- **Unboxed: `UnboxedFlow::Counted`.** A value whose flow reaches only counted records' locals, through
+  casts and optionals (`h.r = { s: n, k: 1 }` into a `Rec | null` field), keeps rc's retains and releases:
+  `dropUnboxedRecordCounts` and `decideRetains` leave them. Its retains are marked counted. A counted
+  record meeting an uncounted one, or an owning value, is `Mixed`, an error as before.
+
+**Not covered:** a record captured by a closure (`value_record_captured`) stays an error, because its
+local is a captured cell, which is the closure family's.
+
+**Result:** 10 programs the flag refused now compile with its warning, each printing what gc prints:
+- the 9 `own_err` tests `borrowing_record_cell`, `_field_written`, `_kept_arg`, `_kept_param`,
+  `_let_outlives`, `record_field_overwritten`, `record_literal_let_field`, `value_record_field_stored`
+  and `value_record_global`, now in `fallback_general_test`;
+- the corpus file `00const_object_literal_field`.
+
+Looped 30000 times with 2000-element objects, each shape peaks at rc's memory (44-46 MB). Plain own's
+diagnostics and LLVM IR are unchanged for all 2,255 own test and corpus files. With the flag, only those
+10 files' IR changes.
 
 ## Questions for the ruling
 
