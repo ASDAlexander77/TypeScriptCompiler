@@ -53,9 +53,17 @@ one and never leaks. What was checked:
   parameter): one to three million iterations each, ahead of time. Output equal to gc's, and peak
   memory flat at 5.7 MB.
 - **The corpus.** No file made the compiler crash under own.
+- **Linux, under AddressSanitizer (2026-12-11).** `mm_fuzz.py --sanitize` builds the rc and own
+  programs with `--sanitize=address`, so a read of freed memory or a double free is reported where it
+  happens instead of hoping churn reuses the block. In WSL, 300 seeds in each of the four modes
+  (plain, `--classes`, `--deep`, `--own-fallback --deep`): 2,320 programs checked, 1,164 accepted by
+  own, no failure. The first run of the weekly workflow (50 seeds a mode): 383 programs checked, 191 accepted by own, no failure, about 21 minutes a mode with the build. A double free
+  planted to check the sanitizer is seen was reported under rc and own each time; under
+  `MALLOC_PERTURB_` alone the same program hung.
 
-This is weak evidence, for three reasons. Half of what the fuzzer generates is rejected, so about
-350 programs ran. It was Windows only, and the Windows heap hides double frees that glibc reports.
+This is weak evidence, for three reasons. Half of what the fuzzer generates is rejected, so only
+the half own accepts says anything about own. Until 2026-12-11 it was Windows only, and the Windows
+heap hides double frees that glibc reports; the Linux runs are still small.
 And compiling one real codebase turned up, between 2026-11-13 and 2026-11-15, a read of freed
 memory (item 50), a double free (item 83), a fix that leaked 2.7 GB and was backed out (item 80),
 and a compiler crash in about one run in 500 (#867). All are fixed. The rate says more are there:
@@ -319,10 +327,12 @@ assertions-enabled CI leg, and a soak run. The first holds today; the other two 
    subclass appears.
 5. **The exit criteria**: a rules specification and an outside review of the messages. Variable names
    no longer need `--di`, and a value no variable holds is described by what it borrows.
-6. **Soundness evidence at scale**: fuzzing on Linux with a perturbing allocator as a routine run, a
-   second and third outside codebase. `--sanitize=address` builds Linux executables under
-   AddressSanitizer since this page was written (`tslang/test/tester/sanitize`), and the corpus has
-   been run that way; it is not yet a gate.
+6. **Soundness evidence at scale**: a second and third outside codebase, and the weekly runs' figures.
+   Fuzzing on Linux is a routine run since 2026-12-11: `.github/workflows/fuzz-own-linux.yml` runs
+   `mm_fuzz.py --sanitize` every Monday, own and rc built under AddressSanitizer, 300 programs in each
+   of four modes (see [Soundness](#soundness)); what to do with a red run is in the header of
+   `tslang/test/fuzz/mm_fuzz.py`, "The weekly run". It is not a check a pull request needs. The first
+   three scheduled runs' figures go here when they are in.
 
 A draft of the rules is in [own-rules.md](own-rules.md) (item 5; a draft, so the exit criterion is
 still not met). Plans of 2026-12-10 for items 4 and 6, for the counted fallback, and for making the
@@ -352,5 +362,8 @@ item 3.
   flag; `mm_fuzz.py --jobs 4 run --count 120 --seed 1210000` and `mm_fuzz.py --jobs 4
   --own-fallback --deep run --count 120 --seed 1211000`; the ten shapes with `--emit=jit` and the
   default library. Nothing of 2026-11-15's other measurements was taken again.
-- Not run: the full ctest suite, the default library's tests, anything on Linux, wasm or Android.
+- 2026-12-11: `mm_fuzz.py --jobs 4 --sanitize [mode] run --count 300` in WSL (Ubuntu, LLVM 23.1.6,
+  the compiler of `fc23704e`), seeds 1311000 (plain), 1312000 (`--classes`), 1313000 (`--deep`),
+  1314000 (`--own-fallback --deep`); the first run of `fuzz-own-linux.yml`, 50 seeds a mode from 1000.
+- Not run: the full ctest suite, the default library's tests, anything else on Linux, wasm or Android.
   Those lines of the scorecard come from the CI configuration and the repository's records.

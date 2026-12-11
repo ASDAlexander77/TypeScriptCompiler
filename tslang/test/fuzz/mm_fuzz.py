@@ -97,6 +97,20 @@
 # otherwise every own and rc program would be "rejected" and the run would check nothing.
 # seeds/sanitize/ holds the fuzzer's own check that the sanitizer is seen, replayed by name:
 # sanitize_double_free.ts is an "asan" failure of rc and own by design, sanitize_clean.ts is none.
+#
+# The weekly run. .github/workflows/fuzz-own-linux.yml runs `--sanitize run` on Linux every Monday
+# (and by hand, with a count and a first seed), 300 programs in each of four modes: plain, --classes,
+# --deep and --own-fallback --deep. It first replays seeds/sanitize/sanitize_double_free.ts and stops
+# if the double free is not reported. The seed is printed first: the run number times 1000. A red
+# run uploads fuzz-failures-<mode>: the minimized programs, each in a folder named
+# <seed>-<model>-<kind> with repro.ts, original.ts, each model's output and info.json. For each one:
+#   1. In WSL with a Linux build: `python3 mm_fuzz.py --sanitize [the mode's options] replay
+#      <folder>/repro.ts`, and the original.ts if the repro does not fail.
+#   2. If it fails, it is a bug in the model the folder names (own or rc), fixed like any other: the
+#      repro.ts goes into tslang/test/tester/own (own) or tests (rc) as the fix's test. A compiler
+#      crash (compiler-crash) is a bug of the compiler whatever the model.
+#   3. If it does not fail in three replays, write its seed and mode in docs/own-readiness.md
+#      ("How this was measured") and leave it.
 
 import argparse
 import concurrent.futures
