@@ -42,13 +42,15 @@ function main() {
     assert(sum(1) == 11 && sum(1, 2) == 32 && sum(1, 2, 3) == 63, "sum");
     assert(rest(1) == 1 && rest(1, 2, 3) == 3, "rest");
 
-    // an `undefined` given is given (TSLANG 186): the call by name passes the count
-    assert(h(1, undefined) == 2, "h undefined");
-    assert(d(1, undefined) == 2 && d(1, 2, undefined) == 3 && d(1, undefined, "x") == 3, "d undefined");
-    assert(words("a" + 1, undefined) == "a1undefined", "words undefined");
-    // ...through a function value it is counted as before (the count is not passed)
+    // the parameters, less one for each optional one that is undefined, given so or left out (USER RULING, #1199):
+    // the same by the function's name and through a function value
+    assert(h(1, undefined) == 1, "h undefined");
+    assert(d(1, undefined) == 1 && d(1, 2, undefined) == 2 && d(1, undefined, "x") == 2, "d undefined");
+    assert(words("a" + 1, undefined) == "a1", "words undefined");
     const hv: (a: number, b?: number) => number = h;
-    assert(hv(1) == 1 && hv(1, 2) == 2, "h value");
+    assert(hv(1) == 1 && hv(1, 2) == 2 && hv(1, undefined) == 1, "h value");
+    const call = (f: (a: number, b?: number) => number) => f(1, undefined);
+    assert(call(h) == h(1, undefined), "a call through a function value counts as one by name (#1199)");
 
     // runtime strings, left out at every other call
     let t: number = 0;
