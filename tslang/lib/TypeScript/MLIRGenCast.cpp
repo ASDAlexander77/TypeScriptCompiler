@@ -3834,6 +3834,28 @@ namespace mlirgen
                         }
                     }
 
+                    // an object (a literal with a method, boxed) given to a union of object types: the member it
+                    // extends, field by field (object-literal references)
+                    if (auto valueObjectType = dyn_cast<mlir_ts::ObjectType>(valueType);
+                        valueObjectType && isa<mlir_ts::TupleType>(valueObjectType.getStorageType()))
+                    {
+                        for (auto subType : types)
+                        {
+                            auto memberObjectType = dyn_cast<mlir_ts::ObjectType>(subType);
+                            if (!memberObjectType || !isa<mlir_ts::TupleType>(memberObjectType.getStorageType()))
+                            {
+                                continue;
+                            }
+
+                            llvm::StringMap<std::pair<ts::TypeParameterDOM::TypePtr, mlir::Type>> typeParamsWithArgs;
+                            if (mth.extendsType(location, valueType, subType, typeParamsWithArgs) == ExtendsResult::True)
+                            {
+                                CAST(value, location, subType, value, genContext);
+                                return V(builder.create<mlir_ts::CastOp>(location, type, value));
+                            }
+                        }
+                    }
+
                     // an object literal given to a union of shapes, without an optional field of the one it is
                     // (`{ label: o }` for `{ label: string; alias: string } | { label: object; alias?: string }`)
                     if (auto memberType = tupleMemberFitting(location, unionType, valueType))

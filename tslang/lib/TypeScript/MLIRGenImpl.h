@@ -9456,8 +9456,8 @@ class MLIRGenImpl
         for (auto member : unionType.getTypes())
         {
             // ...or an object shape (`"msg" in v` of `{ valid } | { valid; msg }`), told apart by the tag too: it has the
-            // key when it has the field (TSLANG 194)
-            if (auto tupleType = dyn_cast<mlir_ts::TupleType>(member))
+            // key when it has the field (TSLANG 194); an object type by its fields' tuple
+            if (auto tupleType = dyn_cast<mlir_ts::TupleType>(objectTypesAsTuples(member)))
             {
                 if (tupleType.getIndex(key) >= 0)
                 {

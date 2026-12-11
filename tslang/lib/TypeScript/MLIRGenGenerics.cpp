@@ -534,6 +534,19 @@ namespace mlirgen
             return;
         }
 
+        // an object type (object-literal references) is inferred from by its fields' tuple: given a literal (a tuple
+        // still) or another object type over a tuple
+        if (auto templateObjectType = dyn_cast<mlir_ts::ObjectType>(templateType);
+            templateObjectType && isa<mlir_ts::TupleType>(templateObjectType.getStorageType()))
+        {
+            auto concreteAsTuple = objectTypesAsTuples(concreteType);
+            if (isa<mlir_ts::TupleType, mlir_ts::ConstTupleType>(concreteAsTuple))
+            {
+                inferType(location, templateObjectType.getStorageType(), concreteAsTuple, results, genContext);
+                return;
+            }
+        }
+
         // `{ x: string } & T` given `{ x: "a", y: 1 }`: T is the argument's type, as TypeScript infers it; the other
         // members are what the argument has too
         // (the intersection getIntersectionType keeps of fields and a type parameter; T of `T & ((arg: string) => any)`
