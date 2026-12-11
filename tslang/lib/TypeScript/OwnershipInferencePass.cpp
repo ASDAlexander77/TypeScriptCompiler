@@ -3074,14 +3074,7 @@ namespace own_inference
             for (auto argument : callArgs(op))
             {
                 // (a method's object: `this` of the method bound to it, as the signature pass reads it)
-                if (auto getThisOp = argument.getDefiningOp<mlir_ts::GetThisOp>())
-                {
-                    auto *boundOp = getThisOp->getOperand(0).getDefiningOp();
-                    if (mlir::isa_and_nonnull<mlir_ts::ThisSymbolRefOp, mlir_ts::ThisVirtualSymbolRefOp>(boundOp))
-                    {
-                        argument = boundOp->getOperand(0);
-                    }
-                }
+                argument = methodObjectOf(argument);
 
                 auto loadOp = rootOf(argument).getDefiningOp<mlir_ts::LoadOp>();
                 auto global = loadOp ? loadOp.getReference().getDefiningOp<mlir_ts::AddressOfOp>() : mlir_ts::AddressOfOp();
@@ -3727,8 +3720,30 @@ namespace own_inference
         auto type = value.getType();
         auto copied = isCopyableValueAt(read, type);
         // (a closure: an extra owner of its capture box - OwnershipRoutineLogic::retainClosureBoxExtraOwner)
+        // (#1252: an interface, or an object that may be missing - `G: I`, `G: C | null` - whose method may give the
+        // global a new value, `G.m()`, `G?.m()`: counted as the object is)
+        auto objectOrMissing = [](mlir::Type type) {
+            auto isObject = [](mlir::Type member) {
+                return mlir::isa<mlir_ts::ClassType, mlir_ts::InterfaceType, mlir_ts::NullType, mlir_ts::UndefinedType>(member);
+            };
+            if (auto optionalType = mlir::dyn_cast<mlir_ts::OptionalType>(type))
+            {
+                type = optionalType.getElementType();
+            }
+
+            if (auto unionType = mlir::dyn_cast<mlir_ts::UnionType>(type))
+            {
+                return llvm::all_of(unionType.getTypes(), isObject) &&
+                       llvm::any_of(unionType.getTypes(), [](mlir::Type member) {
+                           return mlir::isa<mlir_ts::ClassType, mlir_ts::InterfaceType>(member);
+                       });
+            }
+
+            return mlir::isa<mlir_ts::InterfaceType>(type);
+        };
         if (!copied &&
-            !mlir::isa<mlir_ts::ClassType, mlir_ts::ArrayType, mlir_ts::BoundFunctionType, mlir_ts::HybridFunctionType>(type))
+            !mlir::isa<mlir_ts::ClassType, mlir_ts::ArrayType, mlir_ts::BoundFunctionType, mlir_ts::HybridFunctionType>(type) &&
+            !(fn.globalMethodReads.contains(read) && objectOrMissing(type)))
         {
             return;
         }
@@ -3760,6 +3775,17 @@ namespace own_inference
                 if (!ancestor)
                 {
                     usable = false;
+                    return;
+                }
+
+                // (#1252: a global's read whose method is called - through an interface, a virtual method - is used
+                // until the call: the method bound to it, and `this` and the function taken out of that)
+                if (fn.globalMethodReads.contains(read) &&
+                    mlir::isa<mlir_ts::InterfaceSymbolRefOp, mlir_ts::ThisSymbolRefOp, mlir_ts::ThisVirtualSymbolRefOp,
+                              mlir_ts::GetThisOp, mlir_ts::GetMethodOp>(user) &&
+                    user->getNumResults() == 1)
+                {
+                    chosen.insert(user->getResult(0));
                     return;
                 }
 
