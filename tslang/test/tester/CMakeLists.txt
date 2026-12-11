@@ -7747,7 +7747,7 @@ if(WIN32)
                                   own_err_closure_param_kept own_fallback_lent_pushed_in_finally
                                   own_err_closure_reassigned_captured_call
                                   own_err_element_field_moved_replaced
-                                  own_fallback_linked_merge_sort own_err_conditional_move_catch own_err_conditional_move_field_borrow
+                                  own_fallback_linked_merge_sort own_err_fallback_lent_results own_err_conditional_move_catch own_err_conditional_move_field_borrow
                                   own_err_conditional_move_outer own_err_conditional_move_read own_err_conditional_move_read_after_join
                                   own_err_conditional_move_view own_err_read_after_move_after_loop own_err_read_after_move_loop
                                   own_err_fill_in_loop own_err_list_pop_used_after
@@ -7784,6 +7784,15 @@ if(WIN32)
                      -o "${CMAKE_CURRENT_BINARY_DIR}/own-fallback-err-own_err_lent_param_result_try.obj")
     set_tests_properties(test-own-fallback-err-own_err_lent_param_result_try PROPERTIES
                          PASS_REGULAR_EXPRESSION ":19:5: error: 'G' borrows the result of 'g1'"
+                         FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed|Exception Code")
+    # ...and a `let` given a result a call lends inside a `try` whose call can throw: no unwind leg gives its count back
+    # yet (#1201)
+    add_test(NAME test-own-fallback-err-own_err_fallback_lent_let_try
+             COMMAND $<TARGET_FILE:tslang> --emit=obj --no-default-lib -mm=own --own-fallback=count
+                     "${PROJECT_SOURCE_DIR}/test/tester/own/own_err_fallback_lent_let_try.ts"
+                     -o "${CMAKE_CURRENT_BINARY_DIR}/own-fallback-err-own_err_fallback_lent_let_try.obj")
+    set_tests_properties(test-own-fallback-err-own_err_fallback_lent_let_try PROPERTIES
+                         PASS_REGULAR_EXPRESSION ":32:9: error: a value that borrows 'h[.]g' cannot be stored"
                          FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed|Exception Code")
 endif()
 
@@ -8648,6 +8657,8 @@ set(own_error_cases
     "own_err_borrowed_result_escapes|could return a borrow or keep a parameter, but it is used other than by a call"
     "own_err_borrowed_result_family|an override in its class family disagrees"
     "own_err_param_kept_used|:19:11: error: '[^']*' is used here after its value was moved"
+    "own_err_fallback_lent_results|:41:5: error: 'e' borrows 'h[.]f' and cannot be stored, returned or captured"
+    "own_err_fallback_lent_let_try|:32:9: error: a value that borrows 'h[.]g' cannot be stored, returned or captured"
     "own_err_kept_object_cycle|:14:5: error: ownership cycle: 'bb' is moved into 'b.inner', inside an object it already owns"
     "own_err_generator_closure_global|:9:12: error: a value that reads a variable of the generator it was made in cannot leave the generator"
     "own_err_generator_closure_kept|:11:12: error: a value that reads a variable of the generator it was made in cannot leave the generator"
