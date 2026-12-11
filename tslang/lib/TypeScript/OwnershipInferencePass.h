@@ -2060,6 +2060,9 @@ class OwnershipInferencePass
         // offered to countRefusedValues - the move's retain was erased as the move, so no leftover retain names them
         llvm::SetVector<mlir::Value> usedAfterMoves;
         mlir::Value armedSubject;
+        // reportSecondReference's subject, put aside while reportShapeOfSecondReference decides the shape: armed again for a
+        // parameter returned whose callers cannot be told the result borrows it
+        mlir::Value shapeSubject;
         // with the flag, failure is decided after the real run: signalled, and errors left as errors
         bool failureSignalled = false;
         unsigned uncountedErrors = 0;
