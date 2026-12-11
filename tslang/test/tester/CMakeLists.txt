@@ -10824,3 +10824,12 @@ add_test(NAME test-jit-own-fallback-held-let-only-read
 set_tests_properties(test-jit-own-fallback-held-let-only-read
                      PROPERTIES PASS_REGULAR_EXPRESSION "3 true 3000"
                                 FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
+# -mm=own --own-fallback=count: a held call result given to a `let` that is returned keeps the `let`'s count
+# (mm_fuzz --own-fallback --deep 1440211r)
+add_test(NAME test-jit-own-fallback-held-call-result-returned
+         COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own --own-fallback=count
+                 --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_held_call_result_returned.ts")
+set_tests_properties(test-jit-own-fallback-held-call-result-returned
+                     PROPERTIES PASS_REGULAR_EXPRESSION "c2 0"
+                                FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")

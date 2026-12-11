@@ -3163,6 +3163,9 @@ namespace own_inference
         // argument, an array or object literal, a closure's box, a return - with no count of its own: a double free
         // or a read of freed memory (`G.items[0] = v5`, `G.items.push(v5)`, `new K(v5)`, `[v5]`, `() => w.x`:
         // mm_fuzz --own-fallback 1400025r and the shapes after it). Not held, then: the error stays, as plain own's.
+        // A call's result held (`let n15 = g2(.., HG.n); return n15`) keeps its `let`'s ops as rc's: it is not a place
+        // read out of something that may free it under the `let` (mm_fuzz --own-fallback --deep 1440211r: not held, its
+        // `let`'s retain went and the result returned with no count). Place reads only (`ts.Load`).
         // (--own-fallback=count only: plain own's overwrite counts decide as they did)
         auto handsOnLet = false;
         llvm::SmallVector<mlir_ts::VariableOp> lets;
@@ -3175,7 +3178,7 @@ namespace own_inference
         };
         forEachUse(value, [&](mlir::Operation *user, mlir::Value used) {
             auto varOp = mlir::dyn_cast<mlir_ts::VariableOp>(user);
-            if (countsFallback && varOp && varOp.getInitializer() == used)
+            if (countsFallback && mlir::isa<mlir_ts::LoadOp>(read) && varOp && varOp.getInitializer() == used)
             {
                 addLet(varOp);
             }
