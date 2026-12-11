@@ -6588,6 +6588,38 @@ namespace mlirgen
     ValueOrLogicalResult MLIRGenImpl::castAnyToObjectOfTuple(mlir::Location location, mlir_ts::ObjectType objectType,
                                                              mlir::Value value, const GenContext &genContext)
     {
+        // (under -mm=own one read of the box, checked: each branch's cast of the `any` is a reference of its own, and
+        // the second was refused. A box of an object of the type is the object; anything else throws)
+        if (compileOptions.memoryModel == MemoryModelOwn)
+        {
+            auto funcName = ".check_object";
+            removeGenericFunctionMap(funcName);
+
+            stringstream ss;
+            ss << S("function __check_object<T>(sameLayout: boolean) {\n");
+            ss << S("if (!sameLayout) throw \"Can't cast from any: the value is not an object of type '")
+               << nameInGeneratedString(to_print(objectType)) << S("'\";\n}\n");
+
+            MLIRLocationGuard vgLoc(overwriteLoc);
+            overwriteLoc = location;
+            if (mlir::failed(parsePartialStatements(ss.str())))
+            {
+                return mlir::failure();
+            }
+
+            auto funcResult = resolveIdentifier(location, funcName, genContext);
+            GenContext funcCallGenContext(genContext);
+            funcCallGenContext.typeAliasMap.insert({".TYPE_ALIAS_T", objectType});
+            SmallVector<mlir::Value, 4> operands;
+            operands.push_back(builder.create<mlir_ts::IsTupleOfLayoutOp>(location, getBooleanType(), value, mlir::TypeAttr::get(objectType)));
+            NodeFactory nf(NodeFactoryFlags::None);
+            auto checked = mlirGenCallExpression(location, funcResult,
+                                                 {nf.createTypeReferenceNode(nf.createIdentifier(S(".TYPE_ALIAS_T")).as<Node>())},
+                                                 operands, funcCallGenContext);
+            EXIT_IF_FAILED(checked)
+            return V(builder.create<mlir_ts::CastOp>(location, objectType, value));
+        }
+
         // a box of an object of the type (its layout id says so, TypeOfOpHelper::layoutIdOf) is the object; anything
         // else is read as the type's tuple, checked - a class object, a number, a tuple of other fields throw
         mlir::Value holdsObject = builder.create<mlir_ts::IsTupleOfLayoutOp>(location, getBooleanType(), value,
