@@ -2630,6 +2630,11 @@ foreach(namespace_order_mm gc rc none own)
     tslang_add_test(NAME test-jit-00-namespace-code-order-${namespace_order_mm} COMMAND test-runner -jit -mm=${namespace_order_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00namespace_code_order.ts")
 endforeach()
 tslang_add_test(NAME test-compile-00-namespace-code-order COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00namespace_code_order.ts")
+# a class given for a constructor type whose result is an interface, and `new` of one (GitHub #1195)
+foreach(ctor_type_mm gc rc none own)
+    tslang_add_test(NAME test-jit-00-constructor-type-interface-${ctor_type_mm} COMMAND test-runner -jit -mm=${ctor_type_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00constructor_type_interface.ts")
+endforeach()
+tslang_add_test(NAME test-compile-00-constructor-type-interface COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00constructor_type_interface.ts")
 # a nested namespace names the outer one's variables, functions and types unqualified (GitHub #1218)
 foreach(namespace_outer_mm gc rc none own)
     tslang_add_test(NAME test-jit-00-namespace-outer-names-${namespace_outer_mm} COMMAND test-runner -jit -mm=${namespace_outer_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00namespace_outer_names.ts")
@@ -5639,15 +5644,15 @@ set_tests_properties(test-compile-diagnostic-location-new-on-any
                      PROPERTIES PASS_REGULAR_EXPRESSION "new_on_any\.ts:3:9: error: 'new' on a value of type 'any' is not supported"
                                 FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed|ts\.New")
 
-# A class given to a constructor type (`new () => A`) is an error: it was a bare class reference with
-# nothing to lower to ("failed to legalize operation 'ts.ClassRef'").
+# A class given to a constructor type of an interface (`new () => I`) compiles: it is a function that makes one
+# (#1195). It was an error, and before that a bare class reference with nothing to lower to ("failed to legalize
+# operation 'ts.ClassRef'").
 add_test(NAME test-compile-diagnostic-location-constructor-type-value
          COMMAND $<TARGET_FILE:tslang> --emit=obj --no-default-lib -mm=none
                  "${PROJECT_SOURCE_DIR}/test/tester/diagnostic-location/constructor_type_value.ts"
                  -o "${CMAKE_CURRENT_BINARY_DIR}/diagnostic-location-constructor-type-value.obj")
 set_tests_properties(test-compile-diagnostic-location-constructor-type-value
-                     PROPERTIES PASS_REGULAR_EXPRESSION "constructor_type_value\.ts:6:1: error: a value of the constructor type"
-                                FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed|legalize")
+                     PROPERTIES FAIL_REGULAR_EXPRESSION "error:|Stack dump|Assertion failed|legalize")
 
 # A rest parameter of a number, string or boolean type is an error at the parameter: it reached the
 # MLIR verifier, which failed the module at 1:1.

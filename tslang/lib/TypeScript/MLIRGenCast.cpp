@@ -1468,8 +1468,18 @@ namespace mlirgen
             return mlir::failure();
         }
 
-        // a constructor type (`new (...args: any[]) => A`) has no run-time value: a class given to one was a
-        // bare class reference with nothing to lower to ("failed to legalize operation 'ts.ClassRef'")
+        // a class given for a constructor type (`new (s: number) => Shape`): a function that makes one (#1195)
+        if (auto constructType = dyn_cast<mlir_ts::ConstructFunctionType>(type))
+        {
+            if (auto classRefOp = value.getDefiningOp<mlir_ts::ClassRefOp>())
+            {
+                return mlirGenConstructorFactory(location, mlir::cast<mlir_ts::ClassType>(classRefOp.getType()), constructType,
+                                                 genContext);
+            }
+        }
+
+        // any other value of a constructor type (`new (...args: any[]) => A`) has no run-time value: a class given to
+        // one was a bare class reference with nothing to lower to ("failed to legalize operation 'ts.ClassRef'")
         if (isa<mlir_ts::ConstructFunctionType>(type))
         {
             emitError(location) << "a value of the constructor type '" << to_print(type)

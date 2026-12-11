@@ -1,4 +1,4 @@
-// A value of a constructor type of an interface is not supported: a class given to one is an error at the call
+// A class given for a constructor type of an interface is a function that makes one (#1195); it was an error here
 // (`new () => A` with `A` a class is the class value `typeof A`, and takes `A` or a subclass).
 interface I { }
 class A implements I { }
