@@ -347,6 +347,20 @@ add_test(NAME test-compile-emscripten-shared-memory-features
 set_tests_properties(test-compile-emscripten-shared-memory-features
                      PROPERTIES PASS_REGULAR_EXPRESSION "target_features.*\"atomics\".*\"bulk-memory\""
                                 FAIL_REGULAR_EXPRESSION "error:|Stack dump|Assertion failed")
+# Tail calls (Wasm 3.0): wasm objects have the tail-call feature, and a call right before its function's return is
+# a return_call
+add_test(NAME test-compile-wasm-tail-call
+         COMMAND $<TARGET_FILE:tslang> --emit=asm --opt --no-default-lib -mm=none --entry-point -mtriple=wasm32-unknown-unknown
+                 "${PROJECT_SOURCE_DIR}/test/tester/tests/00wasm_tail_call.ts" -o -)
+set_tests_properties(test-compile-wasm-tail-call
+                     PROPERTIES PASS_REGULAR_EXPRESSION "return_call[ \t]+rand.*target_features.*\"tail-call\""
+                                FAIL_REGULAR_EXPRESSION "error:|Stack dump|Assertion failed")
+add_test(NAME test-compile-emscripten-tail-call-feature
+         COMMAND $<TARGET_FILE:tslang> --emit=asm --no-default-lib -mm=none --entry-point -mtriple=wasm32-pc-emscripten
+                 "${PROJECT_SOURCE_DIR}/test/tester/tests/00emscripten_catch.ts" -o -)
+set_tests_properties(test-compile-emscripten-tail-call-feature
+                     PROPERTIES PASS_REGULAR_EXPRESSION "target_features.*\"tail-call\""
+                                FAIL_REGULAR_EXPRESSION "error:|Stack dump|Assertion failed")
 # GitHub #1144 item 3b: for wasm32-pc-emscripten, puts and time are declared with their C results (they returned
 # nothing, and wasm-ld made each call a trap)
 add_test(NAME test-compile-emscripten-c-signatures
@@ -2640,6 +2654,16 @@ foreach(void_call_then_mm gc rc none own)
     tslang_add_test(NAME test-jit-00-void-call-then-${void_call_then_mm} COMMAND test-runner -jit -mm=${void_call_then_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00void_call_then.ts")
 endforeach()
 tslang_add_test(NAME test-compile-00-void-call-then COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00void_call_then.ts")
+# a generic interface method whose type parameter is the whole type through an alias (GitHub #1198)
+foreach(generic_alias_mm gc rc none own)
+    tslang_add_test(NAME test-jit-00-generic-interface-method-alias-${generic_alias_mm} COMMAND test-runner -jit -mm=${generic_alias_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00generic_interface_method_alias.ts")
+endforeach()
+tslang_add_test(NAME test-compile-00-generic-interface-method-alias COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00generic_interface_method_alias.ts")
+# an untyped parameter given from a rest parameter is an element of it (GitHub #1198)
+foreach(untyped_rest_mm gc rc none own)
+    tslang_add_test(NAME test-jit-00-untyped-params-from-rest-${untyped_rest_mm} COMMAND test-runner -jit -mm=${untyped_rest_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00untyped_params_from_rest.ts")
+endforeach()
+tslang_add_test(NAME test-compile-00-untyped-params-from-rest COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00untyped_params_from_rest.ts")
 # a class given for a constructor type whose result is an interface, and `new` of one (GitHub #1195)
 foreach(ctor_type_mm gc rc none own)
     tslang_add_test(NAME test-jit-00-constructor-type-interface-${ctor_type_mm} COMMAND test-runner -jit -mm=${ctor_type_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00constructor_type_interface.ts")
@@ -7747,6 +7771,9 @@ if(WIN32)
                                   own_err_closure_param_kept own_fallback_lent_pushed_in_finally
                                   own_err_closure_reassigned_captured_call
                                   own_err_element_field_moved_replaced
+                                  own_fallback_linked_merge_sort own_err_fallback_lent_results own_err_conditional_move_catch own_err_conditional_move_field_borrow
+                                  own_err_conditional_move_outer own_err_conditional_move_read own_err_conditional_move_read_after_join
+                                  own_err_conditional_move_view own_err_read_after_move_after_loop own_err_read_after_move_loop
                                   own_err_fill_in_loop own_err_list_pop_used_after
                                   own_err_list_walk_up own_err_literal_temp_merge_stored
                                   own_err_local_stored_element_reset own_err_merge_moved_twice
@@ -7754,6 +7781,10 @@ if(WIN32)
                                   own_err_read_after_move_call own_err_read_after_move_view
                                   own_err_walk_const_head_cleared
                                   own_err_select_used_after
+                                  own_err_deferred_release_in_loop own_err_named_walk_let
+                                  own_err_walk_alias_cut own_err_walk_const_head_cut
+                                  own_err_walk_copy_cut own_err_walk_local_head_assigned
+                                  own_err_walk_local_head_cut
                                  )
         add_test(NAME test-own-fallback-run-${fallback_general_test}
                  COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own --own-fallback=count
@@ -7782,6 +7813,15 @@ if(WIN32)
                      -o "${CMAKE_CURRENT_BINARY_DIR}/own-fallback-err-own_err_lent_param_result_try.obj")
     set_tests_properties(test-own-fallback-err-own_err_lent_param_result_try PROPERTIES
                          PASS_REGULAR_EXPRESSION ":19:5: error: 'G' borrows the result of 'g1'"
+                         FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed|Exception Code")
+    # ...and a `let` given a result a call lends inside a `try` whose call can throw: no unwind leg gives its count back
+    # yet (#1201)
+    add_test(NAME test-own-fallback-err-own_err_fallback_lent_let_try
+             COMMAND $<TARGET_FILE:tslang> --emit=obj --no-default-lib -mm=own --own-fallback=count
+                     "${PROJECT_SOURCE_DIR}/test/tester/own/own_err_fallback_lent_let_try.ts"
+                     -o "${CMAKE_CURRENT_BINARY_DIR}/own-fallback-err-own_err_fallback_lent_let_try.obj")
+    set_tests_properties(test-own-fallback-err-own_err_fallback_lent_let_try PROPERTIES
+                         PASS_REGULAR_EXPRESSION ":32:9: error: a value that borrows 'h[.]g' cannot be stored"
                          FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed|Exception Code")
 endif()
 
@@ -8646,6 +8686,8 @@ set(own_error_cases
     "own_err_borrowed_result_escapes|could return a borrow or keep a parameter, but it is used other than by a call"
     "own_err_borrowed_result_family|an override in its class family disagrees"
     "own_err_param_kept_used|:19:11: error: '[^']*' is used here after its value was moved"
+    "own_err_fallback_lent_results|:41:5: error: 'e' borrows 'h[.]f' and cannot be stored, returned or captured"
+    "own_err_fallback_lent_let_try|:32:9: error: a value that borrows 'h[.]g' cannot be stored, returned or captured"
     "own_err_kept_object_cycle|:14:5: error: ownership cycle: 'bb' is moved into 'b.inner', inside an object it already owns"
     "own_err_generator_closure_global|:9:12: error: a value that reads a variable of the generator it was made in cannot leave the generator"
     "own_err_generator_closure_kept|:11:12: error: a value that reads a variable of the generator it was made in cannot leave the generator"
@@ -10952,3 +10994,18 @@ add_test(NAME test-own-fallback-err-own_err_moved_into_let_one_path
 set_tests_properties(test-own-fallback-err-own_err_moved_into_let_one_path PROPERTIES
                      PASS_REGULAR_EXPRESSION ":8:189: error: 'h2' is used here after its value was moved"
                      FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed")
+# -mm=own --own-fallback=count: a walking `let` cut while it walks, counted with its group (countWalkingLets), looped
+add_test(NAME test-jit-own-fallback-walk-cut-loop
+         COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own --own-fallback=count
+                 --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_walk_cut_loop.ts")
+set_tests_properties(test-jit-own-fallback-walk-cut-loop
+                     PROPERTIES PASS_REGULAR_EXPRESSION "121095000"
+                                FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
+add_test(NAME test-jit-own-fallback-walk-head-replaced-loop
+         COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own --own-fallback=count
+                 --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_walk_head_replaced_loop.ts")
+set_tests_properties(test-jit-own-fallback-walk-head-replaced-loop
+                     PROPERTIES PASS_REGULAR_EXPRESSION "4050000"
+                                FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")

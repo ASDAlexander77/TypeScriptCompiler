@@ -14,6 +14,12 @@ node run.mjs hello.wasm
 wasm is built by `scripts\build_wasm.bat` / `scripts/build_wasm.sh` in the
 [Default Library repo](https://github.com/ASDAlexander77/TypeScriptCompilerDefaultLib/).
 
+Every wasm object has, besides LLVM's default features, `exception-handling` (`try`/`catch`),
+`tail-call` (a call right before its function's return is a `return_call`), and `atomics` and
+`bulk-memory` (threads). They are in every current browser and in Node 20 and later.
+`-mattr=-tail-call` leaves tail calls out. Exceptions are in the legacy encoding (`try`/`catch`
+instructions, LLVM's default), not Wasm 3.0's `exnref`.
+
 ## Emscripten
 
 An object for `wasm32-pc-emscripten` links with C code under Emscripten. Its `try`/`catch` is wasm

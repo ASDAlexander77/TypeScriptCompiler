@@ -546,6 +546,14 @@ through a local, `let t = a[i]; a[i] = a[j]; a[j] = t`, compiles with two warnin
 read lent to a call that may free it. Values `-mm=own` already copies (strings, `any`, arrays in
 `@copies` functions) are still copied, not counted.
 
+A `let` declared from a call's result that the callee only lends, and given such results again, is
+counted too: each result gets a count right after its call, as `-mm=rc`'s callee would give it, and the
+`let`'s releases give it back. A linked list re-linked through a helper that hands back its argument
+(`let e = nn(p); ... e = nn(q); tail.nextZ = e`) compiles so. A function with a `try` keeps the error:
+nothing gives such a count back on an unwind path yet. A `let` declared `null` or `undefined`
+(`let tail: Node | null = null`) holds nothing, as one declared without a value, and is counted with what
+it is given.
+
 The flag is meant as a general rule: what `-mm=own` refuses is left to `-mm=rc`'s counting. Besides
 the cases above, a borrow with no count of its own is counted too - an object read out of a field
 or an element, or a call's result that the callee only lends, used or kept after what it was read
@@ -561,8 +569,10 @@ print(b.x);             // counted: `b` holds it
 Such a value is given a count where it is made and held until it is made again (a loop) or the
 function returns, so it may live a little longer than under `-mm=rc`, never shorter. The value may
 be one that can be missing (`Node | null`, `Node | undefined`, an optional field). In a loop it is
-held only where no variable carries it into the next round: `const p = q; q = q.next; p.next = null`
-uses the last round's node after this round's read, and stays an error. Not every
+held only where no variable carries it into the next round. A `let` that walks a list cut while it
+walks (`while (node) { if (node.value == 2) head.next = undefined; node = node.next }`) is counted
+itself, as under `-mm=rc`: each node it is given is held until it is given the next. `const p = q;
+q = q.next; p.next = null` uses the last round's node after this round's read, and stays an error. Not every
 refusal is covered yet; the list below says which still are errors.
 
 **What is still an error.**

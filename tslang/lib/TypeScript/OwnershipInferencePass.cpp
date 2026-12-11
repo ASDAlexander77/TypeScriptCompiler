@@ -570,6 +570,22 @@ namespace own_inference
             trialRun = false;
             dryRun = false;
             fn.failureSignalled = false;
+            // A walking `let` the trial refused, counted here, is no borrower in the real run: the trial runs again with
+            // it counted, so the holds are placed by a run that decides as the real run will (a hold placed by a run
+            // that disagreed with the real one crashed: the inference driver's Stage 2 experiment)
+            if (!passed && countWalkingLets())
+            {
+                fn.dryRunCapture.clear();
+                trialErase.clear();
+                dryRun = true;
+                trialRun = true;
+                failures = 0;
+                passed = analyze(trialErase);
+                trialRun = false;
+                dryRun = false;
+                fn.failureSignalled = false;
+            }
+
             if (!passed)
             {
                 holdRefusedBorrows(trialErase);
@@ -2610,6 +2626,19 @@ namespace own_inference
                 return true;
             }
 
+            // ...and so does one declared `null` or `undefined` (`let tail: N | null = null`): the same default, given by hand
+            // (#1201). Only those: a string literal or a function holds no block either, but is a value of its own.
+            auto declaredEmpty = init;
+            while (auto castOp = declaredEmpty.getDefiningOp<mlir_ts::CastOp>())
+            {
+                declaredEmpty = castOp.getIn();
+            }
+
+            if (declaredEmpty.getDefiningOp<mlir_ts::NullOp>() || declaredEmpty.getDefiningOp<mlir_ts::UndefOp>())
+            {
+                return true;
+            }
+
             auto initUnit = countedUnitOf(init);
             if (auto initVar = initUnit.getDefiningOp<mlir_ts::VariableOp>())
             {
@@ -2819,6 +2848,95 @@ namespace own_inference
         }
     }
 
+    // --own-fallback=count (#1201): a `let` declared from a call's result that the callee lends and given such results again
+    // (`let e = nn(p); ... e = nn(q)` of a list walked through `nn(n: N | null): N { return n!; }`): under rc each result
+    // is born owning one share, the callee's retain for the return, which own's callee does not make. Its group is refused
+    // only for that (countable: a lent result is no born root). Each such call reached by the group - a local's
+    // initializer, a value stored into a local, a member itself - is given that share right after it, as
+    // countLetsUsedAfterCalls gives one to a `let` never assigned again, and the group is decided again, until it is
+    // counted or nothing more is lent. Where it still fails, nothing is changed and the error stays.
+    bool OwnershipInferencePass::countedGroupWithLentResults(mlir::Value unit, llvm::SetVector<mlir::Value> &group)
+    {
+        // the counts are given back by the locals' own releases, which no unwind leg makes yet: a function with a `try`
+        // keeps its error, as holdReadUntilExit's does
+        auto tries = false;
+        getFunction().walk([&](mlir::Operation *op) { tries = tries || mlir::isa<mlir_ts::InvokeOp, mlir_ts::LandingPadOp, mlir_ts::TryOp>(op); });
+        if (tries)
+        {
+            return false;
+        }
+
+        llvm::SmallVector<mlir::Operation *, 4> lentCalls;
+        auto lend = [&](mlir::Value value) {
+            if (!value)
+            {
+                return;
+            }
+
+            auto root = rootOf(value);
+            auto *call = borrowingCall(root);
+            if (!call || mlir::isa<mlir_ts::InvokeOp>(call) || call->getNumResults() != 1 || fn.lentResultsCounted.contains(call) ||
+                !mlir::isa<mlir_ts::ClassType, mlir_ts::ArrayType>(root.getType()) || isCopyableValueAt(call, root.getType()))
+            {
+                return;
+            }
+
+            fn.lentResultsCounted.insert(call);
+            lentCalls.push_back(call);
+        };
+
+        for (;;)
+        {
+            auto before = lentCalls.size();
+            for (auto member : group)
+            {
+                if (auto varOp = member.getDefiningOp<mlir_ts::VariableOp>())
+                {
+                    lend(varOp.getInitializer());
+                    for (auto *user : member.getUsers())
+                    {
+                        if (auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(user); storeOp && storeOp.getReference() == member)
+                        {
+                            lend(storeOp.getValue());
+                        }
+                    }
+
+                    continue;
+                }
+
+                lend(member);
+            }
+
+            if (lentCalls.size() == before)
+            {
+                break;
+            }
+
+            group.clear();
+            if (countedGroup(unit, group))
+            {
+                mlir::OpBuilder builder(&getContext());
+                for (auto *call : lentCalls)
+                {
+                    setInsertionPointAfterOp(builder, call);
+                    builder.create<mlir_ts::RetainOp>(call->getLoc(), call->getResult(0))
+                        ->setAttr(OWN_LENT_COUNT_ATTR_NAME, builder.getUnitAttr());
+                    fn.countedValues.insert(countedUnitOf(call->getResult(0)));
+                }
+
+                return true;
+            }
+        }
+
+        for (auto *call : lentCalls)
+        {
+            fn.lentResultsCounted.erase(call);
+        }
+
+        group.clear();
+        return false;
+    }
+
     // An op whose result reaches into its operand's block: a place in it, a method or `this` of it, a view of it. A
     // use of the result is a use of the block.
     static bool derivesFrom(mlir::Operation *op)
@@ -2928,6 +3046,79 @@ namespace own_inference
         });
 
         return frees;
+    }
+
+    bool OwnershipInferencePass::countWalkingLets()
+    {
+        // does `block` reach itself: a loop runs it again
+        auto inLoop = [](mlir::Block *block) {
+            llvm::SmallPtrSet<mlir::Block *, 16> seen;
+            llvm::SmallVector<mlir::Block *> work(block->getSuccessors().begin(), block->getSuccessors().end());
+            while (!work.empty())
+            {
+                auto *next = work.pop_back_val();
+                if (next == block)
+                {
+                    return true;
+                }
+
+                if (seen.insert(next).second)
+                {
+                    work.append(next->getSuccessors().begin(), next->getSuccessors().end());
+                }
+            }
+
+            return false;
+        };
+
+        auto counted = false;
+        for (auto &[subject, recorded] : fn.dryRunCapture)
+        {
+            // a read of a place (`node.next`) the trial refused...
+            auto unit = countedUnitOf(subject);
+            auto *def = unit ? unit.getDefiningOp() : nullptr;
+            if (!def || !mlir::isa<mlir_ts::LoadOp>(def) || placeReadOf(unit) != def)
+            {
+                continue;
+            }
+
+            // ...stored, in a loop, into a `let` the trial made a borrower of (`node = node.next`)
+            mlir_ts::VariableOp walker;
+            forEachUse(unit, [&](mlir::Operation *user, mlir::Value used) {
+                auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(user);
+                auto slot = storeOp && storeOp.getValue() == used ? storeOp.getReference().getDefiningOp<mlir_ts::VariableOp>()
+                                                                 : mlir_ts::VariableOp();
+                if (slot && run.localBorrowingLets.contains(slot) && inLoop(storeOp->getBlock()))
+                {
+                    walker = slot;
+                }
+            });
+            if (!walker || fn.countedValues.contains(walker.getResult()) ||
+                isCopyableValueAt(walker, mlir::cast<mlir_ts::RefType>(walker.getType()).getElementType()))
+            {
+                continue;
+            }
+
+            // counted with its group (what it is declared from and given: the head, each `node.next`), or not at all
+            llvm::SetVector<mlir::Value> group;
+            if (!countedGroup(walker.getResult(), group))
+            {
+                continue;
+            }
+
+            fn.countedValues.insert(group.begin(), group.end());
+            fn.countedOrder.push_back(walker.getResult());
+            fn.dryRunDiagnostics.try_emplace(walker.getResult(), recorded);
+            counted = true;
+        }
+
+        // (a counted value given to a call that keeps it: the count the keeper takes over)
+        if (counted)
+        {
+            retainKeptCountedArguments();
+        }
+
+        return counted;
     }
 
     void OwnershipInferencePass::holdRefusedBorrows(const llvm::SetVector<mlir::Operation *> &erased)
@@ -3942,7 +4133,7 @@ namespace own_inference
             // counted with its group, or not at all: when a report is about one of the group;
             // warned once, with that report
             llvm::SetVector<mlir::Value> group;
-            auto okGroup = countedGroup(unit, group);
+            auto okGroup = countedGroup(unit, group) || countedGroupWithLentResults(unit, group);
             if (getenv("OWNDBG"))
             {
                 llvm::errs() << "DBGCNT unit=" << unit << " group=" << okGroup << " size=" << group.size()
