@@ -30,6 +30,11 @@ class MLIRPrinter
     // value would disagree with the library on its layout. Off for diagnostics.
     bool printBoxedObjectTypes = false;
 
+    // object-literal references (TEMPORARY switch while it is developed): `{...}` reads back as an object type, so an
+    // object type over a tuple prints as `{...}` and a value tuple of named fields as `[x: number, ...]` - but an
+    // iterator's result and a construct signature's tuple, which `{...}` still reads back as tuples
+    bool objectTypesAreReferences = false;
+
     // print a field name that is not an identifier (an internal one such as a generator's
     // `.step`) quoted, `".step": s32`: unquoted it is a syntax error, and the importer dropped
     // the whole declaration. Off for diagnostics.
@@ -312,9 +317,35 @@ class MLIRPrinter
         });
     }
 
+    // the tuples `{...}` still reads back as, under object-literal references: an iterator's result (`{ value, done }`)
+    // and a type literal with a construct signature (its `.new_ctor`)
+    template <typename TPL>
+    bool readsBackAsTuple(TPL t)
+    {
+        auto fields = t.getFields();
+        auto name = [](auto &field) {
+            auto id = dyn_cast_or_null<mlir::StringAttr>(field.id);
+            return id ? id.getValue() : llvm::StringRef();
+        };
+        if (llvm::any_of(fields, [&](auto &field) { return name(field) == ".new_ctor"; }))
+        {
+            return true;
+        }
+
+        return fields.size() <= 2 && llvm::all_of(fields, [&](auto &field) { return name(field) == "value" || name(field) == "done"; })
+            && llvm::any_of(fields, [&](auto &field) { return name(field) == "done"; });
+    }
+
     template <typename T, typename TPL>
     void printTupleOrObjectType(T &out, TPL t)
     {
+        // a value tuple of named fields: tuple syntax, as `{...}` is an object type now
+        if (objectTypesAreReferences && isObjectShapedTuple(t) && !readsBackAsTuple(t))
+        {
+            printTupleType(out, t);
+            return;
+        }
+
         if (isObjectShapedTuple(t))
         {
             printObjectType(out, t);
@@ -599,6 +630,12 @@ class MLIRPrinter
                 auto storageType = t.getStorageType();
                 auto isBoxedShape = isa<mlir_ts::TupleType>(storageType) || isa<mlir_ts::ConstTupleType>(storageType)
                     || isa<mlir_ts::ObjectStorageType>(storageType);
+                // (an object type is what `{...}` reads back as, under object-literal references)
+                if (objectTypesAreReferences)
+                {
+                    isBoxedShape = false;
+                }
+
                 if (isBoxedShape && printBoxedObjectTypes)
                 {
                     out << "BoxedObject<";
