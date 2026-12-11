@@ -3716,7 +3716,8 @@ namespace mlirgen
     std::optional<ValueOrLogicalResult> MLIRGenImpl::castOptionalFieldToUnionMember(mlir::Location location, mlir_ts::UnionType unionType,
                                                                                     mlir::Value value, const GenContext &genContext)
     {
-        auto srcTuple = dyn_cast<mlir_ts::TupleType>(mth.removeConstType(value.getType()));
+        // (an object, and members of object types, by their tuples: object-literal references)
+        auto srcTuple = dyn_cast<mlir_ts::TupleType>(objectTypesAsTuples(mth.removeConstType(value.getType())));
         if (!srcTuple)
         {
             return std::nullopt;
@@ -3732,10 +3733,10 @@ namespace mlirgen
                 continue;
             }
 
-            auto findMember = [&](std::function<bool(mlir::Type)> fieldFits) -> mlir_ts::TupleType {
+            auto findMember = [&](std::function<bool(mlir::Type)> fieldFits) -> mlir::Type {
                 for (auto subType : unionType.getTypes())
                 {
-                    auto memberTuple = dyn_cast<mlir_ts::TupleType>(subType);
+                    auto memberTuple = dyn_cast<mlir_ts::TupleType>(objectTypesAsTuples(subType));
                     if (!memberTuple || memberTuple.size() != srcTuple.size())
                     {
                         continue;
@@ -3758,11 +3759,11 @@ namespace mlirgen
 
                     if (fits)
                     {
-                        return memberTuple;
+                        return subType;
                     }
                 }
 
-                return mlir_ts::TupleType();
+                return mlir::Type();
             };
 
             auto elementType = optType.getElementType();
@@ -3793,7 +3794,8 @@ namespace mlirgen
                                                                   builder.getDenseI64ArrayAttr({(int64_t)fieldIndex}));
             };
 
-            auto makeMember = [&](mlir_ts::TupleType member, bool hasValue) -> ValueOrLogicalResult {
+            auto makeMember = [&](mlir::Type memberType, bool hasValue) -> ValueOrLogicalResult {
+                auto member = mlir::cast<mlir_ts::TupleType>(objectTypesAsTuples(memberType));
                 SmallVector<mlir::Value> values;
                 for (auto [memberIndex, memberField] : llvm::enumerate(member.getFields()))
                 {
@@ -3819,6 +3821,13 @@ namespace mlirgen
                 }
 
                 auto created = builder.create<mlir_ts::CreateTupleOp>(location, member, values);
+                if (memberType != member)
+                {
+                    // (a member of an object type: the tuple made an object of it)
+                    CAST_A(memberValue, location, memberType, created, genContext);
+                    return cast(location, unionType, memberValue, genContext);
+                }
+
                 return V(builder.create<mlir_ts::CastOp>(location, unionType, created));
             };
 

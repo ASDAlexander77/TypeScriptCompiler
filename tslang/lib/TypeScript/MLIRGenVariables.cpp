@@ -1335,15 +1335,28 @@ namespace mlirgen
         if (auto optType = dyn_cast<mlir_ts::OptionalType>(init.getType()))
         {
             auto hasValue = builder.create<mlir_ts::HasValueOp>(location, getBooleanType(), init);
-            auto ifOp = builder.create<mlir_ts::IfOp>(location, optType.getElementType(), hasValue, true);
+            auto restType = objectTypesAsTuples(optType.getElementType());
+            auto ifOp = builder.create<mlir_ts::IfOp>(location, restType, hasValue, true);
             {
                 mlir::OpBuilder::InsertionGuard guard(builder);
                 builder.setInsertionPointToStart(&ifOp.getThenRegion().front());
-                auto value = builder.create<mlir_ts::ValueOp>(location, optType.getElementType(), init);
+                mlir::Value value = builder.create<mlir_ts::ValueOp>(location, optType.getElementType(), init);
+                // (an object's fields as a tuple: an object's default is no object, whose fields were read; object-literal references)
+                if (value.getType() != restType)
+                {
+                    auto asTuple = cast(location, restType, value, genContext);
+                    if (asTuple.failed_or_no_value())
+                    {
+                        return mlir::failure();
+                    }
+
+                    value = V(asTuple);
+                }
+
                 builder.create<mlir_ts::ResultOp>(location, mlir::ValueRange{value});
 
                 builder.setInsertionPointToStart(&ifOp.getElseRegion().front());
-                auto defaultValue = builder.create<mlir_ts::DefaultOp>(location, optType.getElementType());
+                auto defaultValue = builder.create<mlir_ts::DefaultOp>(location, restType);
                 builder.create<mlir_ts::ResultOp>(location, mlir::ValueRange{defaultValue});
             }
 
@@ -1419,6 +1432,41 @@ namespace mlirgen
         if (!init)
         {
             return mlir::failure();
+        }
+
+        // a `T | undefined` of an object type (object-literal references): T's fields as a tuple, their defaults where it
+        // has no value - as for a tuple's optional, whose empty value is a zeroed tuple; read through the object, a field
+        // was read from no object
+        if (auto optType = dyn_cast<mlir_ts::OptionalType>(init.getType()))
+        {
+            auto restType = objectTypesAsTuples(optType.getElementType());
+            if (restType != optType.getElementType())
+            {
+                auto hasValue = builder.create<mlir_ts::HasValueOp>(location, getBooleanType(), init);
+                auto ifOp = builder.create<mlir_ts::IfOp>(location, restType, hasValue, true);
+                {
+                    mlir::OpBuilder::InsertionGuard guard(builder);
+                    builder.setInsertionPointToStart(&ifOp.getThenRegion().front());
+                    mlir::Value value = builder.create<mlir_ts::ValueOp>(location, optType.getElementType(), init);
+                    auto asTuple = cast(location, restType, value, genContext);
+                    if (asTuple.failed_or_no_value())
+                    {
+                        return mlir::failure();
+                    }
+
+                    builder.create<mlir_ts::ResultOp>(location, mlir::ValueRange{V(asTuple)});
+                    builder.setInsertionPointToStart(&ifOp.getElseRegion().front());
+                    auto defaultValue = builder.create<mlir_ts::DefaultOp>(location, restType);
+                    builder.create<mlir_ts::ResultOp>(location, mlir::ValueRange{defaultValue});
+                }
+
+                if (type == init.getType())
+                {
+                    type = restType;
+                }
+
+                init = ifOp.getResult(0);
+            }
         }
 
         for (auto objectBindingElement : objectBindingPattern->elements)

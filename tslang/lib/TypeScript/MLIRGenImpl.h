@@ -12159,14 +12159,27 @@ class MLIRGenImpl
                 if (auto optType = dyn_cast<mlir_ts::OptionalType>(restSource.getType()))
                 {
                     auto hasValue = builder.create<mlir_ts::HasValueOp>(location, getBooleanType(), restSource);
-                    auto ifOp = builder.create<mlir_ts::IfOp>(location, optType.getElementType(), hasValue, true);
+                    auto restType = objectTypesAsTuples(optType.getElementType());
+                    auto ifOp = builder.create<mlir_ts::IfOp>(location, restType, hasValue, true);
                     {
                         mlir::OpBuilder::InsertionGuard guard(builder);
                         builder.setInsertionPointToStart(&ifOp.getThenRegion().front());
-                        auto value = builder.create<mlir_ts::ValueOp>(location, optType.getElementType(), restSource);
+                        mlir::Value value = builder.create<mlir_ts::ValueOp>(location, optType.getElementType(), restSource);
+                        // (an object's fields as a tuple: an object's default is no object, whose fields were read; object-literal references)
+                        if (value.getType() != restType)
+                        {
+                            auto asTuple = cast(location, restType, value, genContext);
+                            if (asTuple.failed_or_no_value())
+                            {
+                                return mlir::failure();
+                            }
+
+                            value = V(asTuple);
+                        }
+
                         builder.create<mlir_ts::ResultOp>(location, mlir::ValueRange{value});
                         builder.setInsertionPointToStart(&ifOp.getElseRegion().front());
-                        auto defaultValue = builder.create<mlir_ts::DefaultOp>(location, optType.getElementType());
+                        auto defaultValue = builder.create<mlir_ts::DefaultOp>(location, restType);
                         builder.create<mlir_ts::ResultOp>(location, mlir::ValueRange{defaultValue});
                     }
 
