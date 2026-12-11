@@ -34,7 +34,9 @@ about it, and `Shared<T>` gives opt-in shared ownership.
 - [Current limits](#current-limits)
 
 Every example below compiles (or fails, where it says so) with
-`tslang -mm=own --emit=jit example.ts`, and the output shown is the compiler's.
+`tslang -mm=own --emit=jit example.ts`, and the output shown is the compiler's. The exception is
+the errors of a function another module can call ([Decorators](#decorators)): those are what a
+library gets (`--emit=obj`), not a program.
 
 ## Owners, moves and borrows
 
@@ -630,6 +632,13 @@ another module can call - an exported function, a method of an exported class - 
 code that sees only its declaration, so what its callers rely on has to be in its signature.
 The compiler says so when it is missing, and checks the body against what the signature says.
 
+A program's own module is an exception (`--emit=exe`, or the module the JIT runs): no other module
+of the program imports it, so its exported functions, methods and constructors need none of
+`@keeps`, `@lends`, `@record` or `@immortalizes` - the compiler sees every caller. This holds
+for the module the program starts from, not for the modules it imports, and not when the
+imports lead back to it (an import cycle, under `--emit=exe`). A method that overrides one of a
+class another module defines is still called from there, and still needs them.
+
 The other memory models ignore `@keeps`, `@lends`, `@record`, `@borrows`, `@immortalizes` and
 `@nodrops`, so the same source compiles under all of them. A method that overrides another has to
 say the same `@keeps`, `@borrows`, `@lends` and `@record` as the method it overrides.
@@ -641,7 +650,8 @@ Each takes the names of parameters, as strings; `"this"` names the receiver.
 `@keeps("p")`: the function keeps parameter `p` - stores it in a field, an element or a
 global - so its callers move the argument in and may not use it afterwards.
 
-Without it, an exported constructor that stores its parameter is an error:
+Without it, an exported constructor that stores its parameter is an error in a library
+(`--emit=obj`; in a program it is not, see above):
 
 ```typescript
 export class Tag { constructor(public name: string) {} }
@@ -734,7 +744,8 @@ returned or captured past it.
 `@lends("p")`: the result is a borrow of parameter `p` (or of `"this"`): the caller owns
 nothing, and may use the result only while `p`'s owner keeps it.
 
-Without it, returning a field of an argument from an exported function is an error:
+Without it, returning a field of an argument from an exported function is an error in a
+library:
 
 ```typescript
 export class Node { constructor(public v: number) {} }
@@ -943,7 +954,7 @@ function main() {
 3
 ```
 
-Without it, the exported function is an error:
+Without it, the exported function is an error in a library:
 
 ```text
 m5_immortal_err.ts:4:1: error: 'onTick' keeps '#0' for good, but -mm=own cannot tell its callers in other modules; '@immortalizes' would say it in its signature

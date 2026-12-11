@@ -707,7 +707,10 @@ namespace own_signature
             callees.known = addDefined(member, callees) && callees.known;
         }
 
-        callees.known = callees.known && llvm::all_of(callees.funcs, [&](mlir_ts::FuncOp funcOp) { return !callableFromOutside(funcOp); });
+        // (a program's exported function is called by no other module: its calls here are all there are, and they are
+        // told what meetFacts decides for it - closesByExport - or, open, nothing, as before)
+        callees.known = callees.known &&
+                        llvm::all_of(callees.funcs, [&](mlir_ts::FuncOp funcOp) { return !callableFromOutside(funcOp, exportsClosed); });
     }
 
     bool OwnershipSignaturePass::isInstanceOfSlot(mlir::Operation *def)

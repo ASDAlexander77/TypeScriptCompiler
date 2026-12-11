@@ -51,8 +51,9 @@ std::unique_ptr<mlir::Pass> createOwnershipModuleFactsPass(bool countsFallback =
 /// built into a program (an executable, or the JIT's entry module), whose exports no other module
 /// sees; false when unknown. `objectFactsSymbol`: the name of the char array that tells a module
 /// linking this one's object which exported functions destroy nothing; empty for none.
+/// `exportsClosed`: no other module calls this one's exported functions (a program's entry module).
 std::unique_ptr<mlir::Pass> createOwnershipSignaturePass(bool executable = false, std::string objectFactsSymbol = "",
-                                                         bool countsFallback = false);
+                                                         bool countsFallback = false, bool exportsClosed = false);
 
 /// Lets a call take over the reference its callee returned instead of retaining a second one.
 /// Runs on the whole module, after MLIRGen, because deciding which callees retain their result

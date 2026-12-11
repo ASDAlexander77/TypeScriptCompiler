@@ -199,7 +199,11 @@ int runMLIRPasses(mlir::MLIRContext &context, llvm::SourceMgr &sourceMgr, mlir::
             pm.addPass(mlir::typescript::createOwnershipSignaturePass(
                 compileOptions.isExecutable || compileOptions.isJit,
                 linkedByOthers ? SHARED_LIB_OWN_OBJECT_FACTS + typescript::moduleSymbolSuffix(moduleFile) : "",
-                compileOptions.ownCountsFallback()));
+                compileOptions.ownCountsFallback(),
+                // the program's own module (not a module --emit=exe compiles beside it: generateEntryPoint), with no
+                // import cycle that --emit=exe would compile part by part (the JIT makes a cycle one module)
+                compileOptions.generateEntryPoint &&
+                    (compileOptions.isJit || (compileOptions.isExecutable && !compileOptions.importCycle))));
             // what the function passes below ask of the whole module, computed once, here, for them to
             // read: they run on several threads at once. The two nests are one adaptor (adjacent ones
             // merge), so it stays cached for both

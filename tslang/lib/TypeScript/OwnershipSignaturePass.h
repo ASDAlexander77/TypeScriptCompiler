@@ -62,14 +62,22 @@ class OwnershipSignaturePass : public mlir::PassWrapper<OwnershipSignaturePass, 
     // empty when no other module links its object (the JIT's)
     // `countsFallback`: --own-fallback=count, a global's initializer that reads a value another owner keeps
     // counts it instead of being an error (USER RULING 2026-11-30)
-    explicit OwnershipSignaturePass(bool executable = false, std::string objectFactsSymbol = "", bool countsFallback = false)
-        : executable(executable), objectFactsSymbol(std::move(objectFactsSymbol)), countsFallback(countsFallback)
+    // `exportsClosed`: an exported function, method or constructor of this module is called by no other module
+    // (callableFromOutside; USER RULING 2026-12-10) - the JIT's entry module (a cycle makes it one module with its
+    // imports), or a program's with no import cycle (--emit=exe compiles each module of a cycle by itself)
+    explicit OwnershipSignaturePass(bool executable = false, std::string objectFactsSymbol = "", bool countsFallback = false,
+                                    bool exportsClosed = false)
+        : executable(executable), objectFactsSymbol(std::move(objectFactsSymbol)), countsFallback(countsFallback),
+          exportsClosed(exportsClosed)
     {
     }
 
     bool executable = false;
     std::string objectFactsSymbol;
     bool countsFallback = false;
+    bool exportsClosed = false;
+    // the functions open only by their `export` in a program (findOpen, closesByExport)
+    llvm::DenseSet<mlir_ts::FuncOp> openByExport;
 
     // A global is a root (rc 5ai): what its initializer makes moves into it, and nothing gives it
     // back. rc retains a fresh value for its `ts.GlobalResult`, and that retain is the move: it
@@ -865,7 +873,7 @@ class OwnershipSignaturePass : public mlir::PassWrapper<OwnershipSignaturePass, 
     // the declaration `__decls` gives it (controller ruling, spec 31). But a method of a class that
     // extends a class another module can name, or one another module defines, yes, private or not:
     // that module calls it through the base's vtable.
-    bool callableFromOutside(mlir_ts::FuncOp funcOp);
+    bool callableFromOutside(mlir_ts::FuncOp funcOp, bool exportOpensNothing = false);
 
     // Can foreign code learn of a function of this module, to call it back during a call of a
     // scalar declaration (scalarDeclaration)? It can only through the module's foreign surface, or
@@ -1172,6 +1180,7 @@ class OwnershipSignaturePass : public mlir::PassWrapper<OwnershipSignaturePass, 
     void computeFacts();
 
     void meetFacts();
+    bool closesByExport(mlir::Operation *funcOp, const Facts &facts);
 
     Facts callFacts(const Callees &callees);
 

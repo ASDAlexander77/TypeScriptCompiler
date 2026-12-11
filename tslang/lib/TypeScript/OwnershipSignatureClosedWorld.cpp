@@ -8,9 +8,13 @@
 namespace own_signature
 {
 
-    bool OwnershipSignaturePass::callableFromOutside(mlir_ts::FuncOp funcOp)
+    bool OwnershipSignaturePass::callableFromOutside(mlir_ts::FuncOp funcOp, bool exportOpensNothing)
     {
-        if (!funcOp.isPrivate() && (funcOp.isDeclaration() || funcOp->hasAttr("export") || funcOp->hasAttr(DLL_EXPORT)))
+        // exportOpensNothing: `export` in a program's entry module, which no other module of the program imports
+        // (exportsClosed). A declaration's body is another module's, and a dllexport is called by whatever loads
+        // the program; an override of a base another module calls stays open below.
+        auto exportOpens = !exportOpensNothing && funcOp->hasAttr("export");
+        if (!funcOp.isPrivate() && (funcOp.isDeclaration() || exportOpens || funcOp->hasAttr(DLL_EXPORT)))
         {
             return true;
         }
@@ -29,7 +33,8 @@ namespace own_signature
 
         if (owner.empty())
         {
-            return !funcOp.isPrivate();
+            // (a program's function with a body: public only because it is exported, which opens nothing)
+            return !funcOp.isPrivate() && !(exportOpensNothing && !funcOp.isDeclaration());
         }
 
         auto nameable = [&](llvm::StringRef name) {
@@ -370,6 +375,12 @@ namespace own_signature
         {
             if (callableFromOutside(entry.second))
             {
+                // open only by its `export` in a program: meetFacts closes it where being open is an error
+                if (exportsClosed && !callableFromOutside(entry.second, true))
+                {
+                    openByExport.insert(entry.second);
+                }
+
                 open.try_emplace(entry.second, "it can be called from another module; '@" LENDS_DECORATOR "' or '@" KEEPS_DECORATOR
                                                "' would say it in its signature");
             }

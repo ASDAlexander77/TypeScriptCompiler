@@ -8994,8 +8994,6 @@ set(own_counted_warning_cases
     own_counted_list_walk_dropped
     own_counted_literal_temp_object_kept
     own_counted_merge_root_assigned
-    own_counted_overridable_call
-    own_counted_overridable_reached
     own_counted_param_read_call
     own_counted_private_field_written_callback
     own_counted_readonly_captured
@@ -10487,3 +10485,80 @@ add_test(NAME test-compile-string-append-builder-sites-ir
 set_tests_properties(test-compile-string-append-builder-sites-ir
                      PROPERTIES PASS_REGULAR_EXPRESSION "ts.StringAppend.*ts.StringAppend"
                                 FAIL_REGULAR_EXPRESSION "ts.Store.[(]%c0[^\n]*\n[^\n]*ts.RetainSlot|error:|Stack dump|Assertion failed")
+
+# -mm=own: a program's exports are closed (USER RULING 2026-12-10, plan own-whole-program-facts Task 1): the
+# exported constructor of the entry module stores its parameter without @keeps; built as a library, the error stays
+add_test(NAME test-jit-own-program-export-kept
+         COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own
+                 --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_program_export_kept.ts")
+set_tests_properties(test-jit-own-program-export-kept
+                     PROPERTIES PASS_REGULAR_EXPRESSION "^a[\r\n]"
+                                FAIL_REGULAR_EXPRESSION "error:|warning:|Stack dump|Exception Code|Assertion failed")
+add_test(NAME test-own-library-export-kept
+         COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib -mm=own
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_program_export_kept.ts" -o -)
+set_tests_properties(test-own-library-export-kept
+                     PROPERTIES PASS_REGULAR_EXPRESSION "is a parameter, kept here, but -mm=own cannot make the callers of"
+                                FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed")
+add_test(NAME test-own-exe-program-export-functions
+         COMMAND ${CMAKE_COMMAND}
+                 "-DTSLANG=$<TARGET_FILE:tslang>"
+                 "-DSOURCE=${PROJECT_SOURCE_DIR}/test/tester/own/own_program_export_functions.ts"
+                 "-DEXPECT=b"
+                 "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/own-program-export-functions"
+                 "-DLLVM_LIB=${LLVM_LIBRARY_DIR}"
+                 "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/own-exe-run.cmake")
+# ...but not an imported module's exports, which the program calls, nor a program in an import cycle
+add_test(NAME test-own-exe-program-import-keeps
+         COMMAND $<TARGET_FILE:tslang> --emit=exe --no-default-lib -mm=own
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_program_import_keeps_main.ts"
+                 -o "${CMAKE_CURRENT_BINARY_DIR}/own-program-import-keeps.exe")
+set_tests_properties(test-own-exe-program-import-keeps
+                     PROPERTIES PASS_REGULAR_EXPRESSION "own_program_import_keeps_lib.ts:[0-9]+:[0-9]+: error: 't' is a parameter, kept here, but -mm=own cannot make the callers of 'keepIt'"
+                                FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed")
+add_test(NAME test-own-exe-program-cycle
+         COMMAND $<TARGET_FILE:tslang> --emit=exe --no-default-lib -mm=own
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_program_cycle_a.ts"
+                 -o "${CMAKE_CURRENT_BINARY_DIR}/own-program-cycle.exe")
+set_tests_properties(test-own-exe-program-cycle
+                     PROPERTIES PASS_REGULAR_EXPRESSION "error: 't' is a parameter, kept here, but -mm=own cannot make the callers of 'keepIt'"
+                                FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed")
+add_test(NAME test-jit-own-program-cycle
+         COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own
+                 --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_program_cycle_a.ts")
+set_tests_properties(test-jit-own-program-cycle
+                     PROPERTIES PASS_REGULAR_EXPRESSION "own_program_cycle_b.ts:[0-9]+:[0-9]+: error: 't' is used here after its value was moved"
+                                FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed")
+add_test(NAME test-jit-own-program-export-immortalizes
+         COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own
+                 --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_program_export_immortalizes.ts")
+set_tests_properties(test-jit-own-program-export-immortalizes
+                     PROPERTIES PASS_REGULAR_EXPRESSION "^1[\r\n]+3[\r\n]"
+                                FAIL_REGULAR_EXPRESSION "error:|warning:|Stack dump|Exception Code|Assertion failed")
+add_test(NAME test-own-library-export-immortalizes
+         COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib -mm=own
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_program_export_immortalizes.ts" -o -)
+set_tests_properties(test-own-library-export-immortalizes
+                     PROPERTIES PASS_REGULAR_EXPRESSION "'onTick' keeps '#0' for good, but -mm=own cannot tell its callers in other modules"
+                                FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed")
+add_test(NAME test-jit-own-program-export-method-loop
+         COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own
+                 --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_program_export_method_loop.ts")
+set_tests_properties(test-jit-own-program-export-method-loop
+                     PROPERTIES PASS_REGULAR_EXPRESSION "^168890[\r\n]"
+                                FAIL_REGULAR_EXPRESSION "error:|warning:|Stack dump|Exception Code|Assertion failed")
+# The two above, in a program, have their calls resolved (a program's exported class: USER RULING 2026-12-10) and
+# count nothing; built as a library, the class may be extended elsewhere and the borrow across the call is counted
+foreach(own_overridable_name own_counted_overridable_call own_counted_overridable_reached)
+    add_test(NAME test-own-library-${own_overridable_name}
+             COMMAND $<TARGET_FILE:tslang> --emit=mlir-affine --no-default-lib -mm=own
+                     "${PROJECT_SOURCE_DIR}/test/tester/own/${own_overridable_name}.ts")
+    set_tests_properties(test-own-library-${own_overridable_name}
+                         PROPERTIES PASS_REGULAR_EXPRESSION "warning: -mm=own counts this object here.*__own_counted"
+                                    FAIL_REGULAR_EXPRESSION "error:|Stack dump|Assertion failed")
+endforeach()
