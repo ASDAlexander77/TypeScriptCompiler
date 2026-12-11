@@ -543,8 +543,10 @@ repairs (its new values go into a holder of their own), is repaired with the fla
 **What it covers.** The errors of inference where rc would keep a retain: a second owner, a value
 used after it was moved, a borrow stored, returned or captured, an element's borrow stored (a swap
 through a local, `let t = a[i]; a[i] = a[j]; a[j] = t`, compiles with two warnings), and a field
-read lent to a call that may free it. Values `-mm=own` already copies (strings, `any`, arrays in
-`@copies` functions) are still copied, not counted.
+read lent to a call that may free it. A parameter returned where the callers cannot be told the result
+borrows it (a method reached through an interface, a callback, an exported function) keeps rc's retain for
+the return, so every caller owns what it is given. Values `-mm=own` already copies (strings, `any`,
+arrays in `@copies` functions) are still copied, not counted.
 
 A `let` declared from a call's result that the callee only lends, and given such results again, is
 counted too: each result gets a count right after its call, as `-mm=rc`'s callee would give it, and the

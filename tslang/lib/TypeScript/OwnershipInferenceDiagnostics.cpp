@@ -347,9 +347,12 @@ namespace own_inference
         }
 
         // a shape beyond tier 1 (a parameter its callers cannot be told about, a closure that escapes,
-        // a method read through an interface) is not a counted value's report
+        // a method read through an interface) is not a counted value's report - but for the one reportShapeOfSecondReference
+        // arms again (a parameter returned: shapeSubject)
         auto subject = fn.armedSubject;
         disarmReport();
+        fn.shapeSubject = subject;
+        auto shapeSubjectGone = llvm::make_scope_exit([&]() { fn.shapeSubject = {}; });
         if (!value || !reportShapeOfSecondReference(op, rootOf(value), name))
         {
             fn.armedSubject = subject;
@@ -443,6 +446,14 @@ namespace own_inference
 
                 diag << " into it: its value is the caller's";
                 return true;
+            }
+
+            // --own-fallback=count: a parameter returned whose callers cannot be told the result borrows it is counted - rc's
+            // retain of it for the return is kept, so each caller is given the count it releases, as under rc (USER RULING
+            // 2026-12-09: the fallback is a general rule). The report is about the value the check is (reportSecondReference).
+            if (isReturned(root))
+            {
+                fn.armedSubject = fn.shapeSubject;
             }
 
             auto diag = op->emitError("'") << (name == "this value" ? paramName(param) : name);

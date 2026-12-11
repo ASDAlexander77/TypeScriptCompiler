@@ -7784,6 +7784,9 @@ if(WIN32)
                                   own_err_moved_field_overwritten own_err_pushed_object_field_popped
                                   own_err_read_after_move_call own_err_read_after_move_view
                                   own_err_walk_const_head_cleared
+                                  own_err_callback_disagrees
+                                  own_err_interface_family_disagrees own_err_interface_fn_any_param
+                                  own_err_interface_fn_any_result own_err_interface_from_interface
                                   own_err_select_used_after
                                   own_err_deferred_release_in_loop own_err_named_walk_let
                                   own_err_walk_alias_cut own_err_walk_const_head_cut
@@ -11014,3 +11017,31 @@ add_test(NAME test-jit-own-fallback-walk-head-replaced-loop
 set_tests_properties(test-jit-own-fallback-walk-head-replaced-loop
                      PROPERTIES PASS_REGULAR_EXPRESSION "4050000"
                                 FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
+# -mm=own --own-fallback=count: a parameter returned whose callers cannot be told the result borrows it keeps rc's retain for
+# the return (counted), looped
+add_test(NAME test-jit-own-fallback-returned-param-reduce-loop
+         COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own --own-fallback=count
+                 --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_returned_param_reduce_loop.ts")
+set_tests_properties(test-jit-own-fallback-returned-param-reduce-loop
+                     PROPERTIES PASS_REGULAR_EXPRESSION "449985000"
+                                FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
+add_test(NAME test-jit-own-fallback-returned-param-family-loop
+         COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own --own-fallback=count
+                 --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_returned_param_family_loop.ts")
+set_tests_properties(test-jit-own-fallback-returned-param-family-loop
+                     PROPERTIES PASS_REGULAR_EXPRESSION "449985000"
+                                FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
+# -mm=own --own-fallback=count: the same for a function or method another module may call (an exported one, or through an
+# exported interface) - refused when the exports stay open (--emit=obj; JIT closes them), counted with the flag
+foreach(fallback_obj_test own_err_interface_borrow_param own_err_interface_public_exported
+                          own_err_interface_public_reachable own_err_param_returned_exported)
+    add_test(NAME test-own-fallback-obj-${fallback_obj_test}
+             COMMAND $<TARGET_FILE:tslang> --emit=obj --no-default-lib -mm=own --own-fallback=count
+                     "${PROJECT_SOURCE_DIR}/test/tester/own/${fallback_obj_test}.ts"
+                     -o "${CMAKE_CURRENT_BINARY_DIR}/own-fallback-obj-${fallback_obj_test}.obj")
+    set_tests_properties(test-own-fallback-obj-${fallback_obj_test} PROPERTIES
+                         PASS_REGULAR_EXPRESSION "warning: -mm=own counts this object here"
+                         FAIL_REGULAR_EXPRESSION "error:|Stack dump|Assertion failed")
+endforeach()
