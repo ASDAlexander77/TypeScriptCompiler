@@ -470,7 +470,8 @@ class MLIRGenImpl
     bool hasGlobalInitialization(NodeArray<Statement> statements);
 
     // appends GlobalConstructorOp after the last one in the module; LAST priority so it runs after CRT init
-    void addGlobalConstructor(mlir::Location location, StringRef funcName, bool afterGlobals = false);
+    void addGlobalConstructor(mlir::Location location, StringRef funcName, bool afterGlobals = false,
+                              std::optional<int64_t> reservedPriority = std::nullopt);
 
     mlir::LogicalResult generateGlobalEntryCode(mlir::Location location, NodeArray<Statement> statements,
                           bool hasDeferredStatements, const GenContext &genContext);
@@ -550,6 +551,24 @@ class MLIRGenImpl
     void renameNamespaceBlockLocals(ModuleBlock block, StringRef namespaceFullName);
     // "<namespace>|<name>" -> the block of the namespace that declared the name, not exported, first
     llvm::StringMap<std::string> namespaceBlockNames;
+    // A namespace's code runs where the namespace is in the code around it - an imported file's or another
+    // namespace's - as in JavaScript (#1193). Each runs from a global constructor, whose priority orders it among the
+    // others and the globals' initializers, reserved in the order of the source (reserveGlobalConstructorPriority). The
+    // code around a namespace is cut where the namespace is: the part before it takes a priority reserved when the
+    // namespace starts, before the namespace's own; the rest, one reserved after. All of it was one constructor,
+    // reserved last, which ran a nested namespace's code before the statements of its parent that came earlier.
+    struct NamespaceCodeContainer
+    {
+        // the code around it is generated (generateModuleInitCode)
+        bool runsCode = false;
+        // ...already (a namespace's code made before its declarations are tried again, mlirGenNamespace): it is not cut
+        bool initGenerated = false;
+    };
+    NamespaceCodeContainer *namespaceCodeContainer = nullptr;
+    // a namespace declaration -> the priority of the code before it in the code around it, in that module
+    llvm::DenseMap<void *, std::pair<mlir::Operation *, int64_t>> namespaceCodeBeforePriority;
+    // `namespace A.B { ... }`: A's declaration, for B, which is where A is
+    void *namespaceDeclarationKey = nullptr;
     mlir::LogicalResult mlirGenInclude(mlir::Location location, StringRef filePath, const GenContext &genContext);
 
     mlir::LogicalResult mlirGenImportSharedLib(mlir::Location location, StringRef filePath, bool dynamic, const GenContext &genContext);
