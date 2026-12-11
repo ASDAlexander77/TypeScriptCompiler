@@ -5,6 +5,21 @@ an object literal never find it) and #1206 (a method's change through one refere
 USER RULING 2026-12-11: TSLANG_ISSUES item 268's value copy is a bug, so JavaScript's reference semantics apply to
 object literals. Status: **design, approved 2026-12-11** with the four recommendations below (USER RULINGS).
 
+**Progress (2026-12-11):** stage 2 is built: a type literal's object type is a reference under `-mm=gc`, `-mm=rc` and
+`-mm=none`. USER RULINGS made while building it:
+
+- `-mm=own` keeps object types as values until stage 4; teaching its move inference that a variable's record recomposed
+  into an object moves out of the variable is stage 4's work.
+- An object given for an object type whose fields are a leading prefix of its own, of the same types, is the same
+  object. Any other layout (`{ y; x }` for `{ x }`, a literal's method for a function field) is a copy of the fields,
+  with a "Cloned object is used" warning.
+- `typeof` of a typed object is `"object"`, of an untyped literal still `"tuple"` until stage 3.
+- The iterator result `{ value, done }` stays a tuple (speed).
+
+Not yet: stage 3 (every literal boxed) needs stack promotion of literal boxes first; a trial of it grew memory without
+end in loops. Declarations print an object type as `{...}`, a named value tuple as `[x: T]`, and one whose names are
+no identifiers as `ValueTuple<{...}>`.
+
 ## Intent
 
 In JavaScript an object literal is one object, and every variable, array element, field or argument that holds it
