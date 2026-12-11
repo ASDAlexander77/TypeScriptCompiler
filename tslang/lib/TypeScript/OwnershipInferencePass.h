@@ -263,6 +263,10 @@ class OwnershipInferencePass
     // what the dry run's report sites emitted, in order, swallowed (the flag only), each with the
     // value it concerns (reportSubject at its `reporting()`), or null
     llvm::SmallVector<std::pair<mlir::Value, RecordedDiagnostic>> dryRunCapture;
+    // the first dry run's errors under --own-fallback=count (plain own's), before the trial run records its own
+    llvm::SmallVector<std::pair<mlir::Value, RecordedDiagnostic>> plainOwnErrors;
+    // the places of reads held until the exit with a warning of their own, said by warnCounted
+    llvm::SmallVector<mlir::Location> heldWarnings;
     // the errors the real run raised about a counted value: notes of its warning, not errors, in order
     llvm::SmallVector<std::pair<mlir::Value, RecordedDiagnostic>> countedErrors;
     // the errors of lent call results holdRefusedBorrows could not hold: they stay errors
@@ -339,6 +343,8 @@ class OwnershipInferencePass
     // After a failed dry run: the values its leftover retains and lent reads belong to, which its
     // reports name, counted (the repair, runOnFunction).
     void countRefusedValues(const llvm::SetVector<mlir::Operation *> &erased);
+    // a retain LowerToLLVM would refuse under own (neither erased nor `__own_counted`, no handle's, or a cell's)
+    mlir::Operation *leftUncountedRetain();
     // The repair of letsUsedAfterCalls, under plain own and the flag alike
     void countLetsUsedAfterCalls(llvm::SetVector<mlir::Operation *> &erased);
     void countFoldedConstRead(mlir::Operation *read);

@@ -412,6 +412,8 @@ namespace own_inference
         moduleHoldsDescriptorObjects.reset();
         dryRunDiagnostics.clear();
         dryRunCapture.clear();
+        plainOwnErrors.clear();
+        heldWarnings.clear();
         countedErrors.clear();
         unheldErrors.clear();
         letsUsedAfterCalls.clear();
@@ -599,6 +601,8 @@ namespace own_inference
         // --own-fallback=count: what the repairs left refused, seen by a second trial run, is held (holdRefusedBorrows)
         if (countingMode() && dryRunFailed)
         {
+            // (the dry run's errors are plain own's: kept for a function the repairs cannot leave whole)
+            plainOwnErrors = dryRunCapture;
             dryRunCapture.clear();
             llvm::SetVector<mlir::Operation *> trialErase;
             dryRun = true;
@@ -651,6 +655,44 @@ namespace own_inference
         // program were built, counting)
         if (uncountedErrors > 0 || (failureSignalled && countedErrors.empty()))
         {
+            functionFails = true;
+            PassWrapper::signalPassFailure();
+            return true;
+        }
+
+        // A retain the real run neither erased nor counted is one lowering refuses ("ownership inference left a
+        // retain behind"): the repairs left this value's ops part own's and part rc's (a read held until the exit,
+        // counted alone, given to a `let` whose group cannot be counted - `let a = h.a; a = [..]`, `let [a] =
+        // pair`). Not built, then, and not counted: the function gives plain own's errors, the ones the dry run
+        // recorded, as a site that cannot keep its value's ops whole does.
+        if (auto *left = countsFallback ? leftUncountedRetain() : nullptr)
+        {
+            auto &errors = plainOwnErrors.empty() ? dryRunCapture : plainOwnErrors;
+            llvm::SmallVector<std::pair<mlir::Location, std::string>> said;
+            for (auto &[subject, recorded] : errors)
+            {
+                auto again = llvm::any_of(said, [&](auto &other) {
+                    return other.first == recorded.loc && other.second == recorded.message;
+                });
+                if (again)
+                {
+                    continue;
+                }
+
+                said.push_back({recorded.loc, recorded.message});
+                auto diag = mlir::emitError(recorded.loc) << recorded.message;
+                for (auto &[noteLoc, message] : recorded.notes)
+                {
+                    diag.attachNote(noteLoc) << message;
+                }
+            }
+
+            // (never a failure without a message: none recorded, the place the count could not be kept)
+            if (said.empty())
+            {
+                mlir::emitError(left->getLoc()) << "-mm=own cannot count this value here, even with --own-fallback=count";
+            }
+
             functionFails = true;
             PassWrapper::signalPassFailure();
             return true;
@@ -3113,6 +3155,194 @@ namespace own_inference
             return false;
         }
 
+        // A `let` declared from the read (`let v5 = G.v`) takes it with rc's retain of its own slot, which is the
+        // `let`'s and not the read's: counted alone, the read keeps its ops while the `let`'s are decided as own's,
+        // and own's give nothing the `let` hands the value to a count. So the `let`s declared from the read, and
+        // each local given one of them after (`let w = v5`), may only read it: a field or an element of it, a
+        // comparison, a test, a print. Anything else hands it on - a store into a field, an element or a global, a call's
+        // argument, an array or object literal, a closure's box, a return - with no count of its own: a double free
+        // or a read of freed memory (`G.items[0] = v5`, `G.items.push(v5)`, `new K(v5)`, `[v5]`, `() => w.x`:
+        // mm_fuzz --own-fallback 1400025r and the shapes after it). Not held, then: the error stays, as plain own's.
+        // A call's result held (`let n15 = g2(.., HG.n); return n15`) keeps its `let`'s ops as rc's: it is not a place
+        // read out of something that may free it under the `let` (mm_fuzz --own-fallback --deep 1440211r: not held, its
+        // `let`'s retain went and the result returned with no count). Place reads only (`ts.Load`).
+        // (--own-fallback=count only: plain own's overwrite counts decide as they did)
+        auto handsOnLet = false;
+        llvm::SmallVector<mlir_ts::VariableOp> lets;
+        llvm::SmallPtrSet<mlir::Operation *, 8> seenLets;
+        auto addLet = [&](mlir_ts::VariableOp varOp) {
+            if (varOp && isOwningVariable(varOp) && seenLets.insert(varOp).second)
+            {
+                lets.push_back(varOp);
+            }
+        };
+        forEachUse(value, [&](mlir::Operation *user, mlir::Value used) {
+            auto varOp = mlir::dyn_cast<mlir_ts::VariableOp>(user);
+            if (countsFallback && mlir::isa<mlir_ts::LoadOp>(read) && varOp && varOp.getInitializer() == used)
+            {
+                addLet(varOp);
+            }
+        });
+        for (size_t i = 0; i < lets.size() && !handsOnLet; ++i)
+        {
+            for (auto *slotUser : lets[i]->getUsers())
+            {
+                // (the slot itself handed on - a captured `let`'s cell, stored into a closure's box - hands on what
+                // it holds)
+                auto loadOp = mlir::dyn_cast<mlir_ts::LoadOp>(slotUser);
+                if (!loadOp || loadOp.getReference() != lets[i].getResult())
+                {
+                    auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(slotUser);
+                    auto intoSlot = storeOp && storeOp.getReference() == lets[i].getResult() &&
+                                    storeOp.getValue() != lets[i].getResult();
+                    handsOnLet = handsOnLet || !(intoSlot || mlir::isa<mlir_ts::RetainSlotOp, mlir_ts::ReleaseSlotOp>(slotUser));
+                    continue;
+                }
+
+                forEachUse(loadOp.getResult(), [&](mlir::Operation *user, mlir::Value read) {
+                    if (auto varOp = mlir::dyn_cast<mlir_ts::VariableOp>(user); varOp && varOp.getInitializer() == read)
+                    {
+                        addLet(varOp);
+                        handsOnLet = handsOnLet || !isOwningVariable(varOp);
+                        return;
+                    }
+
+                    if (auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(user))
+                    {
+                        auto slot = storeOp.getValue() == read ? storeOp.getReference().getDefiningOp<mlir_ts::VariableOp>()
+                                                               : mlir_ts::VariableOp();
+                        addLet(slot);
+                        handsOnLet = handsOnLet || (storeOp.getValue() == read && !(slot && isOwningVariable(slot)));
+                        return;
+                    }
+
+                    // (a test of it, `z ? z.i : -1`: its cast to a boolean)
+                    auto tested = mlir::isa<mlir_ts::CastOp>(user) && user->getNumResults() == 1 &&
+                                  mlir::isa<mlir_ts::BooleanType>(user->getResult(0).getType());
+                    auto readsIt = tested || mlir::isa<mlir_ts::PropertyRefOp, mlir_ts::ElementRefOp, mlir_ts::LogicalBinaryOp,
+                                                       mlir_ts::PrintOp, mlir_ts::RetainOp, mlir_ts::ReleaseOp>(user);
+                    handsOnLet = handsOnLet || !readsIt;
+                });
+            }
+        }
+        // ...and a field of a record that only borrows it (`{ v: n11.items[0], .. }`, OWN_RECORD_BORROWED_FIELDS_ATTR_NAME)
+        // given to a function that writes its parameter's fields (`p3.v = p2.v`, a store plain own refuses and the flag
+        // counts): the write releases the field's old value - the hold's count, given back again at the exit
+        // (mm_fuzz --own-fallback --classes 1410210: the element freed while its array still held it). Plain own keeps
+        // such a record off a field write (a write through a borrowing record keeps it); with the store counted no
+        // caller learns of it. A function that only reads the field (own_err_object_literal_counted_read) leaves the
+        // hold sound. A call through a value is not known: as a write.
+        auto writesParamFields = [&](mlir::Operation *call, unsigned argIndex) {
+            auto callOp = mlir::dyn_cast<mlir_ts::SymbolCallInternalOp>(call);
+            auto funcOp = callOp ? mlir::SymbolTable::lookupNearestSymbolFrom<mlir_ts::FuncOp>(call, callOp.getCalleeAttr())
+                                 : mlir_ts::FuncOp();
+            if (!funcOp || funcOp.getBody().empty() || argIndex >= funcOp.getBody().front().getNumArguments())
+            {
+                return true;
+            }
+
+            auto writes = false;
+            llvm::SmallVector<mlir::Value> work{funcOp.getBody().front().getArgument(argIndex)};
+            llvm::SmallPtrSet<mlir::Value, 8> seen;
+            while (!work.empty() && !writes)
+            {
+                auto next = work.pop_back_val();
+                if (!seen.insert(next).second)
+                {
+                    continue;
+                }
+
+                for (auto *user : next.getUsers())
+                {
+                    if (auto varOp = mlir::dyn_cast<mlir_ts::VariableOp>(user))
+                    {
+                        work.push_back(varOp.getResult());
+                    }
+                    else if (auto loadOp = mlir::dyn_cast<mlir_ts::LoadOp>(user); loadOp && loadOp.getReference() == next)
+                    {
+                        work.push_back(loadOp.getResult());
+                    }
+                    else if (mlir::isa<mlir_ts::InterfaceSymbolRefOp, mlir_ts::PropertyRefOp>(user))
+                    {
+                        for (auto *fieldUser : user->getResult(0).getUsers())
+                        {
+                            auto fieldStore = mlir::dyn_cast<mlir_ts::StoreOp>(fieldUser);
+                            writes = writes || mlir::isa<mlir_ts::ReleaseSlotOp>(fieldUser) ||
+                                     (fieldStore && fieldStore.getReference() == user->getResult(0));
+                        }
+                    }
+                }
+            }
+
+            return writes;
+        };
+        auto intoBorrowedField = [&](mlir_ts::StoreOp storeOp) {
+            auto propertyRefOp = storeOp.getReference().getDefiningOp<mlir_ts::PropertyRefOp>();
+            auto aggregate = propertyRefOp ? propertyRefOp.getObjectRef().getDefiningOp<mlir_ts::VariableOp>() : mlir_ts::VariableOp();
+            if (!aggregate)
+            {
+                return false;
+            }
+
+            auto position = static_cast<int32_t>(propertyRefOp.getPosition());
+            auto borrows = [&](mlir::Operation *op) {
+                auto attr = op ? op->getAttrOfType<mlir::DenseI32ArrayAttr>(OWN_RECORD_BORROWED_FIELDS_ATTR_NAME) : mlir::DenseI32ArrayAttr();
+                return attr && llvm::is_contained(attr.asArrayRef(), position);
+            };
+            auto written = false;
+            auto givenToWriter = [&](mlir::Value record) {
+                forEachUse(record, [&](mlir::Operation *user, mlir::Value used) {
+                    if (!isCall(user))
+                    {
+                        return;
+                    }
+
+                    auto args = callArgs(user);
+                    for (auto index = 0u; index < args.size(); index++)
+                    {
+                        written = written || (args[index] == used && writesParamFields(user, index));
+                    }
+                });
+            };
+            for (auto *aggregateUser : aggregate->getUsers())
+            {
+                auto loadOp = mlir::dyn_cast<mlir_ts::LoadOp>(aggregateUser);
+                if (!loadOp || loadOp.getReference() != aggregate.getResult())
+                {
+                    continue;
+                }
+
+                // the box the literal is stored into (`ts.New`), and each record made of it (`ts.NewInterface`)
+                forEachUse(loadOp.getResult(), [&](mlir::Operation *user, mlir::Value) {
+                    auto record = mlir::dyn_cast<mlir_ts::StoreOp>(user);
+                    auto *box = record ? record.getReference().getDefiningOp() : nullptr;
+                    if (!borrows(box))
+                    {
+                        return;
+                    }
+
+                    givenToWriter(box->getResult(0));
+                    forEachUse(box->getResult(0), [&](mlir::Operation *boxUser, mlir::Value) {
+                        if (borrows(boxUser) && boxUser->getNumResults() == 1)
+                        {
+                            givenToWriter(boxUser->getResult(0));
+                        }
+                    });
+                });
+            }
+
+            return written;
+        };
+        forEachUse(value, [&](mlir::Operation *user, mlir::Value used) {
+            auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(user);
+            handsOnLet = handsOnLet || (countsFallback && storeOp && storeOp.getValue() == used && intoBorrowedField(storeOp));
+        });
+
+        if (handsOnLet)
+        {
+            return false;
+        }
+
         // The local gives back what it held when the read runs again. In a loop that is sound only while nothing
         // carries the last round's value into this one: a variable given it does (`const p = q; q = q.next; p.next =
         // null` - `p` is the node the read's last run made, used after this run let it go), and so does a block's
@@ -3210,9 +3440,8 @@ namespace own_inference
             return true;
         }
 
-        mlir::emitWarning(location, "-mm=own counts this object here and holds it until it is read again or the function returns "
-                                    "(--own-fallback=count): it is read out of a place that may be released or "
-                                    "overwritten while it is still used; a cycle through it is never freed");
+        // (said once the function is known to be built: warnCounted - never beside the errors of one that fails)
+        heldWarnings.push_back(location);
         return true;
     }
 
@@ -4224,8 +4453,49 @@ namespace own_inference
         });
     }
 
+    mlir::Operation *OwnershipInferencePass::leftUncountedRetain()
+    {
+        // what LowerToLLVM refuses under own: a retain of a value (or of the value a slot holds) that is no handle,
+        // with no `__own_counted`, and any retain of a cell
+        mlir::Operation *found = nullptr;
+        getFunction()->walk([&](mlir::Operation *op) {
+            if (found)
+            {
+                return;
+            }
+
+            auto left = false;
+            if (auto retainOp = mlir::dyn_cast<mlir_ts::RetainOp>(op))
+            {
+                left = !op->hasAttr(OWN_COUNTED_ATTR_NAME) &&
+                       !MLIRTypeHelper::isSharedHandleType(retainOp.getReference().getType());
+            }
+            else if (auto retainSlotOp = mlir::dyn_cast<mlir_ts::RetainSlotOp>(op))
+            {
+                auto elementType = mlir::cast<mlir_ts::RefType>(retainSlotOp.getSlot().getType()).getElementType();
+                left = !op->hasAttr(OWN_COUNTED_ATTR_NAME) && !MLIRTypeHelper::isSharedHandleType(elementType);
+            }
+            else
+            {
+                left = mlir::isa<mlir_ts::RetainCellOp>(op);
+            }
+
+            found = left ? op : nullptr;
+        });
+        return found;
+    }
+
     void OwnershipInferencePass::warnCounted()
     {
+        for (auto location : heldWarnings)
+        {
+            mlir::emitWarning(location, "-mm=own counts this object here and holds it until it is read again or the function "
+                                        "returns (--own-fallback=count): it is read out of a place that may be released or "
+                                        "overwritten while it is still used; a cycle through it is never freed");
+        }
+
+        heldWarnings.clear();
+
         // first, in the order they were before
         warnCycles();
 
