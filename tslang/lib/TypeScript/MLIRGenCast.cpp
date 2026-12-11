@@ -4712,8 +4712,15 @@ namespace mlirgen
             convertsInput = convertsInput || srcInput != destInput;
             // (and an `any` the caller gives where the function takes a type of its own - `(v: string) => string`
             // given as `(v: any) => string`, as TypeScript allows: the adapter casts it, checked at run time)
+            // (and a value tuple the caller gives where the function takes an object type - `inventory.find(isCherries)` of an
+            // untyped literal's elements and `isCherries(fruit: { name: string })`: the adapter makes it an object, object-literal
+            // references)
+            auto objectInput = dyn_cast<mlir_ts::ObjectType>(srcInput);
+            auto boxesInput = objectInput && isa<mlir_ts::TupleType>(objectInput.getStorageType())
+                              && isa<mlir_ts::TupleType, mlir_ts::ConstTupleType>(destInput);
             if (srcInput != destInput && !(isa<mlir_ts::NumberType>(srcInput) && isa<mlir::IntegerType>(destInput))
-                && !(isa<mlir_ts::AnyType>(destInput) && !isa<mlir_ts::AnyType>(srcInput)))
+                && !(isa<mlir_ts::AnyType>(destInput) && !isa<mlir_ts::AnyType>(srcInput))
+                && !boxesInput)
             {
                 return false;
             }

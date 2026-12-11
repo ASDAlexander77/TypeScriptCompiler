@@ -2858,6 +2858,8 @@ endforeach()
 # a value of an object type is one object every holder shares. Not under own, which keeps object types as values until
 # the design's stage 4 (USER RULING 2026-12-11)
 foreach(identity_mm gc rc none)
+    tslang_add_test(NAME test-jit-00object_type_callback_adapter-${identity_mm} COMMAND test-runner -jit -mm=${identity_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00object_type_callback_adapter.ts")
+    tslang_add_test(NAME test-compile-00object_type_callback_adapter-${identity_mm} COMMAND test-runner -mm=${identity_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00object_type_callback_adapter.ts")
     tslang_add_test(NAME test-jit-00object_type_element_ref-${identity_mm} COMMAND test-runner -jit -mm=${identity_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00object_type_element_ref.ts")
     tslang_add_test(NAME test-compile-00object_type_element_ref-${identity_mm} COMMAND test-runner -mm=${identity_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00object_type_element_ref.ts")
     tslang_add_test(NAME test-jit-00object_literal_identity-${identity_mm} COMMAND test-runner -jit -mm=${identity_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00object_literal_identity.ts")
