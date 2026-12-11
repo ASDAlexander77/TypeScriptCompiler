@@ -1370,7 +1370,8 @@ class OwnershipInferencePass
     // the declaration (takeOwnershipOfLocal), and nothing between the two may write the slot: in
     // their block, no op is given the slot, no call runs, and no op has regions (a store could hide
     // in them). What is stored into the slot later is decided at its own store; this retain takes
-    // only the initializer. No closure captures it.
+    // only the initializer. A captured `let` (a cell) is no different: a closure reaches the cell through
+    // `ts.Capture`, which is given the slot, so no closure made before the retain can write it (#1200).
     static bool slotHoldsInitializerAt(mlir::Operation *op);
 
     // The value a retain acquires: a Retain's operand, or a RetainSlot's variable's initializer,
