@@ -2062,6 +2062,13 @@ class OwnershipInferencePass
         // --own-fallback=count: the values the dry run reported used after a move into a select (reportUseAfterMove),
         // offered to countRefusedValues - the move's retain was erased as the move, so no leftover retain names them
         llvm::SetVector<mlir::Value> usedAfterMoves;
+        // --own-fallback=count: a `let` lent to a call and given a new value before the call takes it (checkArgumentsAssigned):
+        // the read, the call and the value given - the `let` is counted, and the value is given a count of its own right
+        // after the read, given back after the call (rc's retain and release there); the calls given one
+        llvm::SmallVector<std::tuple<mlir::Operation *, mlir::Operation *, mlir::Value>> reassignedArguments;
+        llvm::DenseSet<mlir::Operation *> countedReassignedCalls;
+        // (...and how many of those counts each call keeps, per root: retainKeptCountedArguments gives no more)
+        llvm::DenseMap<std::pair<mlir::Operation *, mlir::Value>, size_t> reassignedKeptCounts;
         mlir::Value armedSubject;
         // reportSecondReference's subject, put aside while reportShapeOfSecondReference decides the shape: armed again for a
         // parameter returned whose callers cannot be told the result borrows it

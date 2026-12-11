@@ -70,6 +70,18 @@ namespace own_inference
                     continue;
                 }
 
+                // --own-fallback=count: given its count right after the read (makeStringCopies), the value outlives the
+                // new one: no report in the real run
+                if (write != call && !dryRun && fn.countedReassignedCalls.contains(call))
+                {
+                    continue;
+                }
+
+                if (write != call && dryRun && countsFallback)
+                {
+                    fn.reassignedArguments.push_back({read, call, argument});
+                }
+
                 if (reporting() && write == call)
                 {
                     auto name = varName(local);
@@ -79,8 +91,9 @@ namespace own_inference
                                          << "' a new value; -mm=own cannot prove it outlives the call";
                     signalPassFailure();
                 }
-                else if (reporting())
+                else if (SubjectScope subject(*this, local.getResult()); reporting())
                 {
+                    // (--own-fallback=count: the `let` is the report's subject - counted, USER RULING 2026-12-09)
                     auto name = varName(local);
                     auto callee = calleeName(call);
                     auto diag = call->emitError("'")
@@ -89,6 +102,12 @@ namespace own_inference
                                    "it outlives the call";
                     diag.attachNote(write->getLoc()) << "'" << name << "' is given a new value here";
                     signalPassFailure();
+                }
+
+                // (the counting dry run goes on: each such call is recorded)
+                if (write != call && dryRun && countsFallback)
+                {
+                    continue;
                 }
 
                 return mlir::WalkResult::interrupt();

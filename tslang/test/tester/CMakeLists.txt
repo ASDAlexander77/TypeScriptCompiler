@@ -7791,6 +7791,10 @@ if(WIN32)
                                   own_err_moved_field_overwritten own_err_pushed_object_field_popped
                                   own_err_read_after_move_call own_err_read_after_move_view
                                   own_err_walk_const_head_cleared
+                                  own_err_argument_assigned own_err_argument_assigned_conditional
+                                  own_err_interface_arg_assigned_in_call own_err_kept_and_borrowed_arg_assigned_in_call
+                                  own_err_kept_arg_assigned_in_and own_err_kept_arg_assigned_in_call
+                                  own_err_kept_arg_assigned_on_arm
                                   own_err_callback_disagrees
                                   own_err_interface_family_disagrees own_err_interface_fn_any_param
                                   own_err_interface_fn_any_result own_err_interface_from_interface
@@ -11091,3 +11095,19 @@ foreach(fallback_obj_test own_err_interface_borrow_param own_err_interface_publi
                          PASS_REGULAR_EXPRESSION "warning: -mm=own counts this object here"
                          FAIL_REGULAR_EXPRESSION "error:|Stack dump|Assertion failed")
 endforeach()
+# -mm=own --own-fallback=count: a `let` lent to a call and given a new value before the call takes it - counted, each read given
+# rc's count right after it (kept by a callee that keeps it, else given back after the call), looped
+add_test(NAME test-jit-own-fallback-lent-reassigned-kept-loop
+         COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own --own-fallback=count
+                 --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_lent_reassigned_kept_loop.ts")
+set_tests_properties(test-jit-own-fallback-lent-reassigned-kept-loop
+                     PROPERTIES PASS_REGULAR_EXPRESSION "900000000 4"
+                                FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
+add_test(NAME test-jit-own-fallback-lent-reassigned-twice-loop
+         COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own --own-fallback=count
+                 --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_lent_reassigned_twice_loop.ts")
+set_tests_properties(test-jit-own-fallback-lent-reassigned-twice-loop
+                     PROPERTIES PASS_REGULAR_EXPRESSION "1349985000 4"
+                                FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
