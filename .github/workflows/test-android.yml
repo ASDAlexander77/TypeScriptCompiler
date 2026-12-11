@@ -25,7 +25,7 @@ on:
     paths:
       - 'tslang/test/android/**'
       - 'tslang/test/suites.mjs'
-      - '.github/workflows/test-android.yml'
+      # not this file: a change to the .github folder triggers no CI (workflow_dispatch tries it)
   workflow_dispatch:
 
 jobs:
