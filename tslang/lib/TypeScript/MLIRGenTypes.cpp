@@ -69,7 +69,10 @@ namespace mlirgen
             // ...except an iterator's result, `{ value: T, done: boolean }`: a value on purpose, made on every step
             // of a for-of, a spread or a generator (USER RULING 2026-12-11)
             if (type && isa<mlir_ts::TupleType>(type) && objectTypesAreReferences
-                && !isIteratorResultShape(mlir::cast<mlir_ts::TupleType>(type).getFields()))
+                && !isIteratorResultShape(mlir::cast<mlir_ts::TupleType>(type).getFields())
+                && !hasConstructSignature(mlir::cast<mlir_ts::TupleType>(type).getFields())
+                // `{}`: any value but null and undefined (`T extends {}`), not an object's type
+                && !mlir::cast<mlir_ts::TupleType>(type).getFields().empty())
             {
                 return getObjectType(type);
             }

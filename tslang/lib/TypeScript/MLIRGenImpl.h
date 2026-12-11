@@ -26006,6 +26006,17 @@ class MLIRGenImpl
         return type;
     }
 
+    // A type literal with a construct signature (`{ new (x: number): B }`): a class's value is given for it, as a
+    // tuple of the `.new_ctor` it makes (castClassToConstructorObject) - not an object literal's type, so it stays that
+    // tuple under object-literal references
+    static bool hasConstructSignature(mlir::ArrayRef<mlir_ts::FieldInfo> fields)
+    {
+        return llvm::any_of(fields, [](const mlir_ts::FieldInfo &field) {
+            auto id = dyn_cast_or_null<mlir::StringAttr>(field.id);
+            return id && id.getValue() == NEW_CTOR_METHOD_NAME;
+        });
+    }
+
     // An iterator's result, `{ value, done }` (or `{ done }`): it stays a value tuple, not an object, for speed
     // (USER RULING 2026-12-11) - a for-of, a spread and a generator make one on every step
     static bool isIteratorResultShape(mlir::ArrayRef<mlir_ts::FieldInfo> fields)

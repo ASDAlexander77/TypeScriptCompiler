@@ -3588,6 +3588,20 @@ class MLIRTypeHelper
             return std::find_if(types.begin(), types.end(), pred) != types.end() ? ExtendsResult::True : falseResult;
         }
 
+        // an object type (object-literal references, `T extends { next(): ... }`): its fields, as a tuple's are matched
+        if (auto objectExtendType = dyn_cast<mlir_ts::ObjectType>(extendType))
+        {
+            if (auto storageTuple = dyn_cast<mlir_ts::TupleType>(objectExtendType.getStorageType()))
+            {
+                if (srcType == extendType)
+                {
+                    return ExtendsResult::True;
+                }
+
+                return extendsType(location, srcType, storageTuple, typeParamsWithArgs);
+            }
+        }
+
         if (auto tupleType = dyn_cast<mlir_ts::TupleType>(extendType))
         {
             auto falseResult = ExtendsResult::False;
