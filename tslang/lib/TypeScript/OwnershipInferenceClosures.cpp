@@ -113,10 +113,31 @@ namespace own_inference
                 // not escape borrows it as it borrows a parameter (TSLANG 238; it moved into the first box)
                 auto ownedByNamedConst = [&](mlir::Value value) {
                     auto root = rootOf(value);
-                    auto *def = root.getDefiningOp();
+                    if (!root.getDefiningOp() || !isFresh(root))
+                    {
+                        return false;
+                    }
+
                     // (a call made direct keeps it as OWNED_RESULT_NAMED_CALL_ATTR_NAME: `const B = mk()`, TSLANG 246)
-                    return def && isFresh(root) &&
-                           (def->hasAttr(OWNED_RESULT_NAMED_ATTR_NAME) || def->hasAttr(OWNED_RESULT_NAMED_CALL_ATTR_NAME));
+                    // ...on the value or a cast on the way to it: `const k: K = new KS()` names the upcast, not the
+                    // `new` (mm_fuzz --deep 1235187r: taken for a value made for the box, the closure went unchecked,
+                    // and a call through its box after `let c14 = c13; c14 = ...` read the freed box)
+                    for (auto current = value;;)
+                    {
+                        auto *def = current.getDefiningOp();
+                        if (def && (def->hasAttr(OWNED_RESULT_NAMED_ATTR_NAME) || def->hasAttr(OWNED_RESULT_NAMED_CALL_ATTR_NAME)))
+                        {
+                            return true;
+                        }
+
+                        auto castOp = mlir::dyn_cast_or_null<mlir_ts::CastOp>(def);
+                        if (!castOp || current == root)
+                        {
+                            return false;
+                        }
+
+                        current = castOp.getIn();
+                    }
                 };
                 // ...and another closure that does not escape (cabLimb's `cap` calling its `ring`): its own frees it
                 auto noneFresh = llvm::none_of(closure->fills, [&](auto &fill) {

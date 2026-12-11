@@ -7598,7 +7598,7 @@ if(WIN32)
                                   own_err_result_places_holder_replaced own_err_result_places_popped
                                   own_err_result_places_reassigned own_err_self_assign_through_borrow
                                   own_err_value_record_place_dropped own_fallback_lent_chain
-                                  own_fallback_lent_part_let own_fallback_lent_itself_let
+                                  own_fallback_lent_itself_let
                                   own_fallback_lent_itself_assigned own_fallback_lent_itself_held own_fallback_result_stored_nullable
                                   own_fallback_kept_in_finally own_fallback_counted_value_let_assigned
                                   own_err_closure_param_kept own_fallback_lent_pushed_in_finally
@@ -10663,3 +10663,36 @@ add_test(NAME test-jit-own-program-export-bound
 set_tests_properties(test-jit-own-program-export-bound
                      PROPERTIES PASS_REGULAR_EXPRESSION "^13890[\r\n]"
                                 FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code|Assertion failed")
+# A closure over a const holding an upcast object, called through its box after the closure value is released
+# (mm_fuzz --deep 1235187r): the error a closure over a plain const gets, not a read of the freed box
+foreach(own_upcast_mode "" "--own-fallback=count")
+    if(own_upcast_mode STREQUAL "")
+        set(own_upcast_name test-jit-own-err-closure-upcast-const-released)
+    else()
+        set(own_upcast_name test-jit-own-err-closure-upcast-const-released-fallback)
+    endif()
+    add_test(NAME ${own_upcast_name}
+             COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own ${own_upcast_mode}
+                     --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                     "${PROJECT_SOURCE_DIR}/test/tester/own/own_err_closure_upcast_const_released.ts")
+    set_tests_properties(${own_upcast_name}
+                         PROPERTIES PASS_REGULAR_EXPRESSION "error: 'c13' borrows 'c13', which it captures, but runs here after 'c13' is released"
+                                    FAIL_REGULAR_EXPRESSION "Stack dump|Exception Code|Assertion failed|c4 ")
+endforeach()
+# own_fallback_lent_part_let, once counted with the flag only (its closure over the upcast `const k15: K = new KS()` was
+# taken for a box owning a value made for it), is accepted by plain own since that const is seen as one (mm_fuzz
+# 1235187r), and counted by neither: run under both, its asserts check no element is freed under its array
+foreach(own_part_mode "" "--own-fallback=count")
+    if(own_part_mode STREQUAL "")
+        set(own_part_name test-jit-own-own_fallback_lent_part_let)
+    else()
+        set(own_part_name test-own-fallback-run-own_fallback_lent_part_let)
+    endif()
+    add_test(NAME ${own_part_name}
+             COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own ${own_part_mode}
+                     --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                     "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_lent_part_let.ts")
+    set_tests_properties(${own_part_name}
+                         PROPERTIES PASS_REGULAR_EXPRESSION "done\\."
+                                    FAIL_REGULAR_EXPRESSION "error:|warning:|assertion failed|Stack dump|Exception Code")
+endforeach()

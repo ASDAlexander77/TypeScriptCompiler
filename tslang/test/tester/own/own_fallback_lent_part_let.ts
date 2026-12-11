@@ -3,7 +3,8 @@
 // out of own's checks and kept rc's release at the end of its scope, of a count own's `at` never took: the element
 // was freed under the array that held it (mm_fuzz --deep --own-fallback, 640063). A lent result is the value it was
 // lent from only when the call hands back its argument itself (lentRootOf), and a release of one that stays gets the
-// count rc's callee would have taken (addLentResultCounts). Refused without the flag (the closure).
+// count rc's callee would have taken (addLentResultCounts). Without the flag the closure borrows `k15`, a
+// named const (it was refused until the upcast was seen as one, mm_fuzz 1235187r).
 class W { x: number; constructor(x: number) { this.x = x; } }
 class V { x: number; w: W; a: number[]; constructor(x: number) { this.x = x; this.w = new W(x); this.a = [x]; } get(): number { return this.x; } }
 class N { v: V; items: V[]; constructor(v: V) { this.items = [new V(v.x)]; this.v = v; } }
