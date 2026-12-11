@@ -347,6 +347,20 @@ add_test(NAME test-compile-emscripten-shared-memory-features
 set_tests_properties(test-compile-emscripten-shared-memory-features
                      PROPERTIES PASS_REGULAR_EXPRESSION "target_features.*\"atomics\".*\"bulk-memory\""
                                 FAIL_REGULAR_EXPRESSION "error:|Stack dump|Assertion failed")
+# Tail calls (Wasm 3.0): wasm objects have the tail-call feature, and a call right before its function's return is
+# a return_call
+add_test(NAME test-compile-wasm-tail-call
+         COMMAND $<TARGET_FILE:tslang> --emit=asm --opt --no-default-lib -mm=none --entry-point -mtriple=wasm32-unknown-unknown
+                 "${PROJECT_SOURCE_DIR}/test/tester/tests/00wasm_tail_call.ts" -o -)
+set_tests_properties(test-compile-wasm-tail-call
+                     PROPERTIES PASS_REGULAR_EXPRESSION "return_call[ \t]+rand.*target_features.*\"tail-call\""
+                                FAIL_REGULAR_EXPRESSION "error:|Stack dump|Assertion failed")
+add_test(NAME test-compile-emscripten-tail-call-feature
+         COMMAND $<TARGET_FILE:tslang> --emit=asm --no-default-lib -mm=none --entry-point -mtriple=wasm32-pc-emscripten
+                 "${PROJECT_SOURCE_DIR}/test/tester/tests/00emscripten_catch.ts" -o -)
+set_tests_properties(test-compile-emscripten-tail-call-feature
+                     PROPERTIES PASS_REGULAR_EXPRESSION "target_features.*\"tail-call\""
+                                FAIL_REGULAR_EXPRESSION "error:|Stack dump|Assertion failed")
 # GitHub #1144 item 3b: for wasm32-pc-emscripten, puts and time are declared with their C results (they returned
 # nothing, and wasm-ld made each call a trap)
 add_test(NAME test-compile-emscripten-c-signatures
