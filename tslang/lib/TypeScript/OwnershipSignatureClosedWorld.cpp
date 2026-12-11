@@ -8,15 +8,9 @@
 namespace own_signature
 {
 
-    bool OwnershipSignaturePass::callableFromOutside(mlir_ts::FuncOp funcOp)
+    llvm::StringRef OwnershipSignaturePass::ownerClassOf(llvm::StringRef symbol)
     {
-        if (!funcOp.isPrivate() && (funcOp.isDeclaration() || funcOp->hasAttr("export") || funcOp->hasAttr(DLL_EXPORT)))
-        {
-            return true;
-        }
-
-        // its class: the longest own class name that prefixes its symbol
-        auto symbol = funcOp.getSymName();
+        // the longest own class name that prefixes the symbol
         llvm::StringRef owner;
         for (auto &entry : ownClasses)
         {
@@ -27,9 +21,86 @@ namespace own_signature
             }
         }
 
+        return owner;
+    }
+
+    // A program built whole by one command (programClosed) knows the classes another of its modules extends
+    // (extendedOutside); no other module can override a method of a class of this module's that is not one of them nor
+    // a base of one. A method of a class whose base is another module's is that module's family too: open.
+    bool OwnershipSignaturePass::overriddenOnlyHere(mlir_ts::FuncOp funcOp)
+    {
+        if (!programClosed || funcOp.isDeclaration() || funcOp->hasAttr(DLL_EXPORT))
+        {
+            return false;
+        }
+
+        auto owner = ownerClassOf(funcOp.getSymName());
         if (owner.empty())
         {
-            return !funcOp.isPrivate();
+            return false;
+        }
+
+        // the classes on a class's chain, itself first: false when a storage or a base is not this module's
+        auto chainOf = [&](llvm::StringRef name, llvm::SmallVectorImpl<llvm::StringRef> &chain) {
+            auto storage = classStorages.lookup(name);
+            for (auto depth = 0; storage && depth < 64; ++depth)
+            {
+                auto storageName = storage.getName().getValue();
+                if (!ownClasses.contains(storageName))
+                {
+                    return false;
+                }
+
+                chain.push_back(storageName);
+                auto fields = storage.getFields();
+                storage = fields.empty() ? mlir_ts::ClassStorageType() : mlir::dyn_cast<mlir_ts::ClassStorageType>(fields.front().type);
+            }
+
+            return !chain.empty() && !storage;
+        };
+
+        llvm::SmallVector<llvm::StringRef> ownerChain;
+        if (!chainOf(owner, ownerChain))
+        {
+            return false;
+        }
+
+        for (auto &entry : extendedOutside)
+        {
+            if (!ownClasses.contains(entry.getKey()))
+            {
+                continue;
+            }
+
+            llvm::SmallVector<llvm::StringRef> chain;
+            if (!chainOf(entry.getKey(), chain) || llvm::is_contained(chain, owner))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    bool OwnershipSignaturePass::callableFromOutside(mlir_ts::FuncOp funcOp, bool exportOpensNothing)
+    {
+        // exportOpensNothing: `export` in a program's entry module, which no other module of the program imports
+        // (exportsClosed). A declaration's body is another module's, and a dllexport is called by whatever loads
+        // the program; an override of a base another module calls stays open below.
+        auto exportOpens = !exportOpensNothing && funcOp->hasAttr("export");
+        if (!funcOp.isPrivate() && (funcOp.isDeclaration() || exportOpens || funcOp->hasAttr(DLL_EXPORT)))
+        {
+            return true;
+        }
+
+        // its class: the longest own class name that prefixes its symbol
+        auto symbol = funcOp.getSymName();
+        auto owner = ownerClassOf(symbol);
+
+        if (owner.empty())
+        {
+            // (a program's function with a body: public only because it is exported, which opens nothing)
+            return !funcOp.isPrivate() && !(exportOpensNothing && !funcOp.isDeclaration());
         }
 
         auto nameable = [&](llvm::StringRef name) {
@@ -370,6 +441,12 @@ namespace own_signature
         {
             if (callableFromOutside(entry.second))
             {
+                // open only by its `export` in a program: meetFacts closes it where being open is an error
+                if (exportsClosed && !callableFromOutside(entry.second, true))
+                {
+                    openByExport.insert(entry.second);
+                }
+
                 open.try_emplace(entry.second, "it can be called from another module; '@" LENDS_DECORATOR "' or '@" KEEPS_DECORATOR
                                                "' would say it in its signature");
             }
@@ -383,6 +460,7 @@ namespace own_signature
             for (auto &entry : functions)
             {
                 open.try_emplace(entry.second, "its callers cannot all be found");
+                openByExport.erase(entry.second);
             }
 
             return;
@@ -451,7 +529,10 @@ namespace own_signature
                 continue;
             }
 
+            // (open for a reason of its own, not only its `export`: closesByExport must not close it - a call through a
+            // value is told nothing)
             open.try_emplace(funcOp, "it is used other than by a call");
+            openByExport.erase(funcOp);
             if (index >= 0)
             {
                 openFamily(index, symbol, "it is used other than by a call");
@@ -466,6 +547,7 @@ namespace own_signature
             if (auto memberOp = functions.lookup(member.getValue()))
             {
                 open.try_emplace(memberOp, why);
+                openByExport.erase(memberOp);
             }
         }
     }

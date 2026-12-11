@@ -485,7 +485,9 @@ namespace own_signature
                                          "called through a value";
                 failed = true;
             }
-            else if (!declared && open.contains(funcOp))
+            // (a program's exported function is called by no other module: its callers here are told - USER RULING
+            // 2026-12-10, closesByExport)
+            else if (!declared && open.contains(funcOp) && !openByExport.contains(funcOp))
             {
                 funcOp.emitError(named) << " keeps " << describe(funcOp, computed)
                                       << " for good, but -mm=own cannot tell its callers in other modules; '@" IMMORTALIZES_DECORATOR

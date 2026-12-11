@@ -173,7 +173,16 @@ signature.
 A function has the keep and borrow facts only when every call that can reach it is one the compiler
 resolved (the closed world). A function another module can call, one used as a value, and a member
 of a virtual family another module may add to are open: for them a kept parameter or a borrowed
-result must be in the signature, and its absence is an error. `__own_no_drops` alone is safe to
+result must be in the signature, and its absence is an error.
+
+A program is a closed world in two more ways (USER RULING 2026-12-10, plan
+`own-whole-program-facts`). Its own module (`--emit=exe`, or the module the JIT runs) is called by
+no other: an exported function, method or constructor there whose open form would be an error (a
+kept or lent parameter that cannot be copied) has its facts, and its calls are resolved. And a
+program built whole by one `--emit=exe` command - every module compiled from source, no import
+cycle - knows the classes one of its modules extends from another: a virtual family of any other
+class is the members its module defines, as `@final` would say. A module the program imports keeps
+its exports open: the program calls them. `__own_no_drops` alone is safe to
 lose: a caller that does not know it only ends more borrows.
 
 ## What runs at run time

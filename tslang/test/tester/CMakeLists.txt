@@ -7661,7 +7661,7 @@ if(WIN32)
                                   own_err_result_places_holder_replaced own_err_result_places_popped
                                   own_err_result_places_reassigned own_err_self_assign_through_borrow
                                   own_err_value_record_place_dropped own_fallback_lent_chain
-                                  own_fallback_lent_part_let own_fallback_lent_itself_let
+                                  own_fallback_lent_itself_let
                                   own_fallback_lent_itself_assigned own_fallback_lent_itself_held own_fallback_result_stored_nullable
                                   own_fallback_kept_in_finally own_fallback_counted_value_let_assigned
                                   own_err_closure_param_kept own_fallback_lent_pushed_in_finally
@@ -9057,8 +9057,6 @@ set(own_counted_warning_cases
     own_counted_list_walk_dropped
     own_counted_literal_temp_object_kept
     own_counted_merge_root_assigned
-    own_counted_overridable_call
-    own_counted_overridable_reached
     own_counted_param_read_call
     own_counted_private_field_written_callback
     own_counted_readonly_captured
@@ -10550,3 +10548,214 @@ add_test(NAME test-compile-string-append-builder-sites-ir
 set_tests_properties(test-compile-string-append-builder-sites-ir
                      PROPERTIES PASS_REGULAR_EXPRESSION "ts.StringAppend.*ts.StringAppend"
                                 FAIL_REGULAR_EXPRESSION "ts.Store.[(]%c0[^\n]*\n[^\n]*ts.RetainSlot|error:|Stack dump|Assertion failed")
+
+# -mm=own: a program's exports are closed (USER RULING 2026-12-10, plan own-whole-program-facts Task 1): the
+# exported constructor of the entry module stores its parameter without @keeps; built as a library, the error stays
+add_test(NAME test-jit-own-program-export-kept
+         COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own
+                 --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_program_export_kept.ts")
+set_tests_properties(test-jit-own-program-export-kept
+                     PROPERTIES PASS_REGULAR_EXPRESSION "^a[\r\n]"
+                                FAIL_REGULAR_EXPRESSION "error:|warning:|Stack dump|Exception Code|Assertion failed")
+add_test(NAME test-own-library-export-kept
+         COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib -mm=own
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_program_export_kept.ts" -o -)
+set_tests_properties(test-own-library-export-kept
+                     PROPERTIES PASS_REGULAR_EXPRESSION "is a parameter, kept here, but -mm=own cannot make the callers of"
+                                FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed")
+add_test(NAME test-own-exe-program-export-functions
+         COMMAND ${CMAKE_COMMAND}
+                 "-DTSLANG=$<TARGET_FILE:tslang>"
+                 "-DSOURCE=${PROJECT_SOURCE_DIR}/test/tester/own/own_program_export_functions.ts"
+                 "-DEXPECT=b"
+                 "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/own-program-export-functions"
+                 "-DLLVM_LIB=${LLVM_LIBRARY_DIR}"
+                 "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/own-exe-run.cmake")
+# ...but not an imported module's exports, which the program calls, nor a program in an import cycle
+add_test(NAME test-own-exe-program-import-keeps
+         COMMAND $<TARGET_FILE:tslang> --emit=exe --no-default-lib -mm=own
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_program_import_keeps_main.ts"
+                 -o "${CMAKE_CURRENT_BINARY_DIR}/own-program-import-keeps.exe")
+set_tests_properties(test-own-exe-program-import-keeps
+                     PROPERTIES PASS_REGULAR_EXPRESSION "own_program_import_keeps_lib.ts:[0-9]+:[0-9]+: error: 't' is a parameter, kept here, but -mm=own cannot make the callers of 'keepIt'"
+                                FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed")
+add_test(NAME test-own-exe-program-cycle
+         COMMAND $<TARGET_FILE:tslang> --emit=exe --no-default-lib -mm=own
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_program_cycle_a.ts"
+                 -o "${CMAKE_CURRENT_BINARY_DIR}/own-program-cycle.exe")
+set_tests_properties(test-own-exe-program-cycle
+                     PROPERTIES PASS_REGULAR_EXPRESSION "error: 't' is a parameter, kept here, but -mm=own cannot make the callers of 'keepIt'"
+                                FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed")
+add_test(NAME test-jit-own-program-cycle
+         COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own
+                 --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_program_cycle_a.ts")
+set_tests_properties(test-jit-own-program-cycle
+                     PROPERTIES PASS_REGULAR_EXPRESSION "own_program_cycle_b.ts:[0-9]+:[0-9]+: error: 't' is used here after its value was moved"
+                                FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed")
+add_test(NAME test-jit-own-program-export-immortalizes
+         COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own
+                 --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_program_export_immortalizes.ts")
+set_tests_properties(test-jit-own-program-export-immortalizes
+                     PROPERTIES PASS_REGULAR_EXPRESSION "^1[\r\n]+3[\r\n]"
+                                FAIL_REGULAR_EXPRESSION "error:|warning:|Stack dump|Exception Code|Assertion failed")
+add_test(NAME test-own-library-export-immortalizes
+         COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib -mm=own
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_program_export_immortalizes.ts" -o -)
+set_tests_properties(test-own-library-export-immortalizes
+                     PROPERTIES PASS_REGULAR_EXPRESSION "'onTick' keeps '#0' for good, but -mm=own cannot tell its callers in other modules"
+                                FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed")
+add_test(NAME test-jit-own-program-export-method-loop
+         COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own
+                 --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_program_export_method_loop.ts")
+set_tests_properties(test-jit-own-program-export-method-loop
+                     PROPERTIES PASS_REGULAR_EXPRESSION "^168890[\r\n]"
+                                FAIL_REGULAR_EXPRESSION "error:|warning:|Stack dump|Exception Code|Assertion failed")
+# The two above, in a program, have their calls resolved (a program's exported class: USER RULING 2026-12-10) and
+# count nothing; built as a library, the class may be extended elsewhere and the borrow across the call is counted
+foreach(own_overridable_name own_counted_overridable_call own_counted_overridable_reached)
+    add_test(NAME test-own-library-${own_overridable_name}
+             COMMAND $<TARGET_FILE:tslang> --emit=mlir-affine --no-default-lib -mm=own
+                     "${PROJECT_SOURCE_DIR}/test/tester/own/${own_overridable_name}.ts")
+    set_tests_properties(test-own-library-${own_overridable_name}
+                         PROPERTIES PASS_REGULAR_EXPRESSION "warning: -mm=own counts this object here.*__own_counted"
+                                    FAIL_REGULAR_EXPRESSION "error:|Stack dump|Assertion failed")
+endforeach()
+# The facts of a program's imports, compiled by the same --emit=exe command, are handed to the program (plan
+# own-whole-program-facts Task 2): alone, the call into the import may free anything and the borrow is counted
+add_test(NAME test-own-program-facts-ir
+         COMMAND $<TARGET_FILE:tslang> --emit=mlir-affine --no-default-lib -mm=own
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_program_facts_main.ts")
+set_tests_properties(test-own-program-facts-ir
+                     PROPERTIES PASS_REGULAR_EXPRESSION "__own_counted"
+                                FAIL_REGULAR_EXPRESSION "error:|Stack dump|Assertion failed")
+add_test(NAME test-own-program-facts-exe
+         COMMAND ${CMAKE_COMMAND}
+                 "-DTSLANG=$<TARGET_FILE:tslang>"
+                 "-DSOURCE=${PROJECT_SOURCE_DIR}/test/tester/own/own_program_facts_main.ts"
+                 "-DEXPECT=5"
+                 "-DEXTRA=--own-report"
+                 "-DREJECT=own-report: counted|warning: -mm=own counts"
+                 "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/own-program-facts"
+                 "-DLLVM_LIB=${LLVM_LIBRARY_DIR}"
+                 "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/own-exe-run.cmake")
+# A class no module of a program extends is closed (plan own-whole-program-facts Task 4); one another module extends
+# stays open, and the borrow across the overridable call stays counted
+add_test(NAME test-own-program-closed-exe
+         COMMAND ${CMAKE_COMMAND}
+                 "-DTSLANG=$<TARGET_FILE:tslang>"
+                 "-DSOURCE=${PROJECT_SOURCE_DIR}/test/tester/own/own_program_closed_main.ts"
+                 "-DEXPECT=7"
+                 "-DEXTRA=--own-report"
+                 "-DREJECT=own-report: counted|warning: -mm=own counts"
+                 "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/own-program-closed"
+                 "-DLLVM_LIB=${LLVM_LIBRARY_DIR}"
+                 "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/own-exe-run.cmake")
+add_test(NAME test-own-program-extended-exe
+         COMMAND ${CMAKE_COMMAND}
+                 "-DTSLANG=$<TARGET_FILE:tslang>"
+                 "-DSOURCE=${PROJECT_SOURCE_DIR}/test/tester/own/own_program_extended_main.ts"
+                 "-DEXPECT=4"
+                 "-DEXTRA=--own-report"
+                 "-DREQUIRE=own-report: counted"
+                 "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/own-program-extended"
+                 "-DLLVM_LIB=${LLVM_LIBRARY_DIR}"
+                 "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/own-exe-run.cmake")
+# ...but not where the program extends a class through an alias of it, links an object the driver did not compile
+# from source, or has an import cycle: the count stays (Review Focus)
+add_test(NAME test-own-program-alias-exe
+         COMMAND ${CMAKE_COMMAND}
+                 "-DTSLANG=$<TARGET_FILE:tslang>"
+                 "-DSOURCE=${PROJECT_SOURCE_DIR}/test/tester/own/own_program_alias_main.ts"
+                 "-DEXPECT=4"
+                 "-DEXTRA=--own-report"
+                 "-DREQUIRE=own-report: counted"
+                 "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/own-program-alias"
+                 "-DLLVM_LIB=${LLVM_LIBRARY_DIR}"
+                 "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/own-exe-run.cmake")
+add_test(NAME test-own-program-cycle-closed-exe
+         COMMAND ${CMAKE_COMMAND}
+                 "-DTSLANG=$<TARGET_FILE:tslang>"
+                 "-DSOURCE=${PROJECT_SOURCE_DIR}/test/tester/own/own_program_cycle_closed_main.ts"
+                 "-DEXPECT=7"
+                 "-DEXTRA=--own-report"
+                 "-DREQUIRE=own-report: counted"
+                 "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/own-program-cycle-closed"
+                 "-DLLVM_LIB=${LLVM_LIBRARY_DIR}"
+                 "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/own-exe-run.cmake")
+add_test(NAME test-own-program-trivial-obj
+         COMMAND $<TARGET_FILE:tslang> --emit=obj -mm=own --no-default-lib
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_program_trivial_obj.ts"
+                 -o "${CMAKE_CURRENT_BINARY_DIR}/own_program_trivial_obj.obj")
+set_tests_properties(test-own-program-trivial-obj PROPERTIES FIXTURES_SETUP own_program_trivial_obj
+                     FAIL_REGULAR_EXPRESSION "error:|Stack dump|Assertion failed")
+add_test(NAME test-own-program-closed-obj-exe
+         COMMAND ${CMAKE_COMMAND}
+                 "-DTSLANG=$<TARGET_FILE:tslang>"
+                 "-DSOURCE=${PROJECT_SOURCE_DIR}/test/tester/own/own_program_closed_main.ts"
+                 "-DEXPECT=7"
+                 "-DEXTRA=--own-report"
+                 "-DEXTRA2=--obj=${CMAKE_CURRENT_BINARY_DIR}/own_program_trivial_obj.obj"
+                 "-DREQUIRE=own-report: counted"
+                 "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/own-program-closed-obj"
+                 "-DLLVM_LIB=${LLVM_LIBRARY_DIR}"
+                 "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/own-exe-run.cmake")
+set_tests_properties(test-own-program-closed-obj-exe PROPERTIES FIXTURES_REQUIRED own_program_trivial_obj)
+# A program's exported function also used as a value stays open (review of plan own-whole-program-facts)
+add_test(NAME test-jit-own-program-export-value
+         COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own
+                 --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_program_export_value.ts")
+set_tests_properties(test-jit-own-program-export-value
+                     PROPERTIES PASS_REGULAR_EXPRESSION "error: 't' is a parameter, kept here, but -mm=own cannot make the callers of 'store'"
+                                FAIL_REGULAR_EXPRESSION "Stack dump|Exception Code|Assertion failed")
+add_test(NAME test-jit-own-program-export-bound
+         COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own
+                 --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_program_export_bound.ts")
+set_tests_properties(test-jit-own-program-export-bound
+                     PROPERTIES PASS_REGULAR_EXPRESSION "^13890[\r\n]"
+                                FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code|Assertion failed")
+# A closure over a const holding an upcast object, called through its box after the closure value is released
+# (mm_fuzz --deep 1235187r): the error a closure over a plain const gets, not a read of the freed box
+foreach(own_upcast_mode "" "--own-fallback=count")
+    if(own_upcast_mode STREQUAL "")
+        set(own_upcast_name test-jit-own-err-closure-upcast-const-released)
+    else()
+        set(own_upcast_name test-jit-own-err-closure-upcast-const-released-fallback)
+    endif()
+    add_test(NAME ${own_upcast_name}
+             COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own ${own_upcast_mode}
+                     --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                     "${PROJECT_SOURCE_DIR}/test/tester/own/own_err_closure_upcast_const_released.ts")
+    set_tests_properties(${own_upcast_name}
+                         PROPERTIES PASS_REGULAR_EXPRESSION "error: 'c13' borrows 'c13', which it captures, but runs here after 'c13' is released"
+                                    FAIL_REGULAR_EXPRESSION "Stack dump|Exception Code|Assertion failed|c4 ")
+endforeach()
+# own_fallback_lent_part_let, once counted with the flag only (its closure over the upcast `const k15: K = new KS()` was
+# taken for a box owning a value made for it), is accepted by plain own since that const is seen as one (mm_fuzz
+# 1235187r), and counted by neither: run under both, its asserts check no element is freed under its array
+foreach(own_part_mode "" "--own-fallback=count")
+    if(own_part_mode STREQUAL "")
+        set(own_part_name test-jit-own-own_fallback_lent_part_let)
+    else()
+        set(own_part_name test-own-fallback-run-own_fallback_lent_part_let)
+    endif()
+    add_test(NAME ${own_part_name}
+             COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own ${own_part_mode}
+                     --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                     "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_lent_part_let.ts")
+    set_tests_properties(${own_part_name}
+                         PROPERTIES PASS_REGULAR_EXPRESSION "done\\."
+                                    FAIL_REGULAR_EXPRESSION "error:|warning:|assertion failed|Stack dump|Exception Code")
+endforeach()

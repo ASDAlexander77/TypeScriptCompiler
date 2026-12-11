@@ -34,7 +34,9 @@ about it, and `Shared<T>` gives opt-in shared ownership.
 - [Current limits](#current-limits)
 
 Every example below compiles (or fails, where it says so) with
-`tslang -mm=own --emit=jit example.ts`, and the output shown is the compiler's.
+`tslang -mm=own --emit=jit example.ts`, and the output shown is the compiler's. The exception is
+the errors of a function another module can call ([Decorators](#decorators)): those are what a
+library gets (`--emit=obj`), not a program.
 
 ## Owners, moves and borrows
 
@@ -630,6 +632,13 @@ another module can call - an exported function, a method of an exported class - 
 code that sees only its declaration, so what its callers rely on has to be in its signature.
 The compiler says so when it is missing, and checks the body against what the signature says.
 
+A program's own module is an exception (`--emit=exe`, or the module the JIT runs): no other module
+of the program imports it, so its exported functions, methods and constructors need none of
+`@keeps`, `@lends`, `@record` or `@immortalizes` - the compiler sees every caller. This holds
+for the module the program starts from, not for the modules it imports, and not when the
+imports lead back to it (an import cycle, under `--emit=exe`). A method that overrides one of a
+class another module defines is still called from there, and still needs them.
+
 The other memory models ignore `@keeps`, `@lends`, `@record`, `@borrows`, `@immortalizes` and
 `@nodrops`, so the same source compiles under all of them. A method that overrides another has to
 say the same `@keeps`, `@borrows`, `@lends` and `@record` as the method it overrides.
@@ -641,7 +650,8 @@ Each takes the names of parameters, as strings; `"this"` names the receiver.
 `@keeps("p")`: the function keeps parameter `p` - stores it in a field, an element or a
 global - so its callers move the argument in and may not use it afterwards.
 
-Without it, an exported constructor that stores its parameter is an error:
+Without it, an exported constructor that stores its parameter is an error in a library
+(`--emit=obj`; in a program it is not, see above):
 
 ```typescript
 export class Tag { constructor(public name: string) {} }
@@ -734,7 +744,8 @@ returned or captured past it.
 `@lends("p")`: the result is a borrow of parameter `p` (or of `"this"`): the caller owns
 nothing, and may use the result only while `p`'s owner keeps it.
 
-Without it, returning a field of an argument from an exported function is an error:
+Without it, returning a field of an argument from an exported function is an error in a
+library:
 
 ```typescript
 export class Node { constructor(public v: number) {} }
@@ -943,7 +954,7 @@ function main() {
 3
 ```
 
-Without it, the exported function is an error:
+Without it, the exported function is an error in a library:
 
 ```text
 m5_immortal_err.ts:4:1: error: 'onTick' keeps '#0' for good, but -mm=own cannot tell its callers in other modules; '@immortalizes' would say it in its signature
@@ -1027,8 +1038,19 @@ another module by a method that does; '@final' on the method, or on its class, s
 It compiles now, at a cost: `this.color` is copied before the call, because `area` may free it. An
 object read the same way (`const i = this.inner; const a = this.area(); return i.x + a`) is counted
 instead (see [Owners, moves and borrows](#owners-moves-and-borrows)). With `@final export class S`
-neither happens: the field is borrowed across the call. Both forms print `red area=4`. Mark
-exported classes `@final` unless another module has to extend them.
+neither happens: the field is borrowed across the call. Both forms print `red area=4`.
+
+A program built by one `tslang --emit=exe -mm=own main.ts` command needs no `@final` for this: the
+compiler builds every module the program imports, sees which classes a module extends that another
+defines, and takes every other class as extended by none - a call of its method runs one of the
+methods it sees. `@final` is still needed where the compiler cannot see the whole program:
+
+- a library (`--emit=obj`, `--emit=dll`): whatever links it may extend its classes;
+- a program linked with an object or library it did not build from source (`--obj`, `--lib`,
+  `--own-facts`, a shared library), or whose imports lead back to it (an import cycle);
+- the JIT, which compiles and caches a program's modules one by one;
+- a class another module of the program does extend, for a method that subclass does not override:
+  `@final area()` says the call still runs this body.
 
 A class that other modules extend can mark single methods instead: `@final area()` may not be
 overridden (a subclass that does is an error, and an abstract method can't be `@final`), so a call
@@ -1092,6 +1114,12 @@ not touch:
 tslang --emit=obj -mm=own camera.ts -o camera.obj
 tslang --emit=exe -mm=own --own-facts=camera.obj --obj=camera.obj main.ts -o main.exe
 ```
+
+A program built by one command (`--emit=exe` or `--emit=dll` of `main.ts`, the imported `.ts`
+modules compiled by the same command) needs no `--own-facts`: the compiler builds the modules it
+imports first, each after those it imports, and gives the program and each later module their
+facts. Under `--emit=exe` it also sees which classes are extended from another module, and takes
+every other class as extended by none (see [`@final`](#final)).
 
 A shared library built under `-mm=own` carries the same facts, which an importer reads from the
 loaded library. A module built under another memory model is unknown to `-mm=own`, and objects

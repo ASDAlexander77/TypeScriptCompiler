@@ -469,6 +469,29 @@ namespace own_signature
 
             call.op->removeAttr(OWN_DROP_FIELDS_ATTR_NAME);
             call.op->removeAttr(OWN_DROP_FIELD_OWNERS_ATTR_NAME);
+            // a call through a method's vtable slot, or an accessor's: the slot's ref op, the method's identifier, its index
+            auto virtualSlot = [&](mlir::Operation *op) -> std::tuple<mlir::Operation *, mlir::FlatSymbolRefAttr, int64_t> {
+                auto callee = mlir::isa<mlir_ts::CallInternalOp, mlir_ts::CallIndirectOp, mlir_ts::InvokeOp>(op) ? calleeValue(op)
+                                                                                                                 : mlir::Value();
+                if (auto getMethodOp = callee ? callee.getDefiningOp<mlir_ts::GetMethodOp>() : mlir_ts::GetMethodOp())
+                {
+                    callee = getMethodOp.getBoundFunc();
+                }
+
+                auto *refDef = callee ? callee.getDefiningOp() : nullptr;
+                if (auto methodRef = mlir::dyn_cast_or_null<mlir_ts::ThisVirtualSymbolRefOp>(refDef))
+                {
+                    return {methodRef.getOperation(), methodRef.getIdentifierAttr(), static_cast<int64_t>(methodRef.getIndex())};
+                }
+
+                if (auto accessorRef = mlir::dyn_cast_or_null<mlir_ts::VirtualSymbolRefOp>(refDef))
+                {
+                    return {accessorRef.getOperation(), accessorRef.getIdentifierAttr(), static_cast<int64_t>(accessorRef.getIndex())};
+                }
+
+                return {nullptr, mlir::FlatSymbolRefAttr(), -1};
+            };
+
             if (!call.callees.known)
             {
                 // the allocator of a class value (`new c(a[0])` of `c: new (...args: any[]) => T`, a `typeof C`): its
@@ -482,23 +505,7 @@ namespace own_signature
 
                 // a method of a class another module may extend, called through its vtable: say so
                 // where a borrow ends at the call (TSLANG 48)
-                auto callee = mlir::isa<mlir_ts::CallInternalOp, mlir_ts::CallIndirectOp, mlir_ts::InvokeOp>(call.op)
-                                  ? calleeValue(call.op)
-                                  : mlir::Value();
-                if (auto getMethodOp = callee ? callee.getDefiningOp<mlir_ts::GetMethodOp>() : mlir_ts::GetMethodOp())
-                {
-                    callee = getMethodOp.getBoundFunc();
-                }
-
-                // a method's slot, or an accessor's
-                auto *refDef = callee ? callee.getDefiningOp() : nullptr;
-                auto methodRef = mlir::dyn_cast_or_null<mlir_ts::ThisVirtualSymbolRefOp>(refDef);
-                auto accessorRef = mlir::dyn_cast_or_null<mlir_ts::VirtualSymbolRefOp>(refDef);
-                auto *refOp = methodRef ? methodRef.getOperation() : accessorRef ? accessorRef.getOperation() : nullptr;
-                auto identifier = methodRef ? methodRef.getIdentifierAttr() : accessorRef ? accessorRef.getIdentifierAttr()
-                                                                                         : mlir::FlatSymbolRefAttr();
-                int64_t slotIndex = methodRef ? static_cast<int64_t>(methodRef.getIndex())
-                                  : accessorRef ? static_cast<int64_t>(accessorRef.getIndex()) : -1;
+                auto [refOp, identifier, slotIndex] = virtualSlot(call.op);
                 if (refOp && !refOp->hasAttr(FINAL_RECEIVER_ATTR_NAME))
                 {
                     call.op->setAttr(OWN_OVERRIDABLE_CALL_ATTR_NAME, identifier);
@@ -514,6 +521,24 @@ namespace own_signature
                 }
 
                 continue;
+            }
+
+            // ...and through the vtable of a family this module knows whole, the same: the result is the caller's when
+            // every member returns its own (a program's exported class, whose calls are resolved - closesByExport; a
+            // class with a subclass here). Unmarked, the result was taken for a borrow, and moving it was refused.
+            if (call.op->getNumResults() == 1 && !isRecordResult(call.op) && !call.callees.funcs.empty())
+            {
+                // (the callees resolved, each with a body: not the family's declarations familyResultsFresh lets pass)
+                auto [refOp, identifier, slotIndex] = virtualSlot(call.op);
+                auto calleesFresh = llvm::all_of(call.callees.funcs, [&](mlir_ts::FuncOp funcOp) {
+                    return !funcOp.isDeclaration() && !funcOp->hasAttr(OWN_DECLARED_LENDS_ATTR_NAME) &&
+                           !funcOp->hasAttr(OWN_DECLARED_BORROWS_ATTR_NAME) && !funcOp->hasAttr(OWN_DECLARED_RECORD_ATTR_NAME) &&
+                           !funcOp->hasAttr(OWN_IMPLIED_LENDS_ATTR_NAME) && returnsFresh(funcOp);
+                });
+                if (refOp && calleesFresh)
+                {
+                    call.op->setAttr(OWN_FRESH_RESULT_ATTR_NAME, mlir::UnitAttr::get(&getContext()));
+                }
             }
 
             if (call.callees.instanceOf || (call.callees.imported && !call.callees.importedOverwrites) ||
@@ -1741,12 +1766,36 @@ namespace own_signature
         pinFacts(llvm::DenseMap<mlir::Operation *, Facts>());
     }
 
+    // A program's exported function (openByExport) is closed (USER RULING 2026-12-10: no other module calls it) where
+    // its facts keep or lend a parameter -mm=own cannot copy: open, with those facts lost, it is an error (a parameter
+    // kept or lent that the callers are not told to give up). Elsewhere it stays open, as before - closed it may be
+    // refused where open it was not (a string stored on one path only is copied when open, a move on some paths only
+    // when closed), and a program accepted before is built as before.
+    bool OwnershipSignaturePass::closesByExport(mlir::Operation *funcOp, const Facts &facts)
+    {
+        auto ownFunc = mlir::dyn_cast<mlir_ts::FuncOp>(funcOp);
+        if (!ownFunc || !openByExport.contains(ownFunc) || ownFunc.getBody().empty())
+        {
+            return false;
+        }
+
+        auto &entryBlock = ownFunc.getBody().front();
+        auto uncopyable = [&](int32_t index) {
+            return index >= 0 && index < static_cast<int32_t>(entryBlock.getNumArguments()) &&
+                   !own_facts::isCopyableValueAt(entryBlock.empty() ? nullptr : &entryBlock.front(),
+                                                 entryBlock.getArgument(index).getType());
+        };
+
+        return llvm::any_of(facts.owned, uncopyable) || llvm::any_of(facts.borrows, uncopyable);
+    }
+
     void OwnershipSignaturePass::meetFacts()
     {
         factsEffective.clear();
         for (auto &[funcOp, facts] : factsLocal)
         {
-            if (!facts.empty() && !open.contains(funcOp) && !factsThroughInterface(funcOp, facts))
+            if (!facts.empty() && (!open.contains(funcOp) || closesByExport(funcOp, facts)) &&
+                !factsThroughInterface(funcOp, facts))
             {
                 factsEffective[funcOp] = facts;
             }
@@ -3313,7 +3362,10 @@ namespace own_signature
 
 #undef DEBUG_TYPE
 
-std::unique_ptr<mlir::Pass> mlir_ts::createOwnershipSignaturePass(bool executable, std::string objectFactsSymbol, bool countsFallback)
+std::unique_ptr<mlir::Pass> mlir_ts::createOwnershipSignaturePass(bool executable, std::string objectFactsSymbol, bool countsFallback,
+                                                                 bool exportsClosed, bool programClosed,
+                                                                 const std::vector<std::string> &extendedOutside)
 {
-    return std::make_unique<own_signature::OwnershipSignaturePass>(executable, std::move(objectFactsSymbol), countsFallback);
+    return std::make_unique<own_signature::OwnershipSignaturePass>(executable, std::move(objectFactsSymbol), countsFallback,
+                                                                     exportsClosed, programClosed, extendedOutside);
 }

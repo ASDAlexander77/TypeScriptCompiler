@@ -148,6 +148,11 @@ struct CompileOptions
     // an import led back to a file still being generated: the modules in the cycle cannot be
     // compiled one by one (the JIT cache then compiles the program as one module)
     bool importCycle = false;
+    // -mm=own, a program build (plan own-whole-program-facts Task 3): the driver compiled every module of the program
+    // from source in this run (no --obj, --lib, --own-facts or shared library, no import cycle, --emit=exe), and
+    // these are the classes a module of it extends that another defines. Every other class is extended by none.
+    bool programClosed = false;
+    std::vector<std::string> classesExtendedOutside;
     // Not null: the diagnostics the passes report are written here, not printed - a module the JIT cache may compile
     // again once what it imports is compiled, whose first errors may not be its last (TSLANG 259)
     std::string *heldPassDiagnostics = nullptr;

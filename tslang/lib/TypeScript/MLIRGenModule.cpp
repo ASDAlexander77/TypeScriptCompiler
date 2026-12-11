@@ -2085,7 +2085,21 @@ namespace mlirgen
     // The facts of the objects --own-facts names (SHARED_LIB_OWN_OBJECT_FACTS): a function's name
     // alone joins the imported no-drops ones; one with places goes to SHARED_LIB_OWN_DROP_FIELDS_ATTR_NAME.
     // A line whose slot type does not parse here gives that function no facts at all.
+    void addImportedOwnNoDropsTo(mlir::OpBuilder &builder, mlir::ModuleOp theModule, StringRef factsText);
+    void addImportedOwnObjectFactsTo(mlir::OpBuilder &builder, mlir::ModuleOp theModule, StringRef factsText);
+
     void MLIRGenImpl::addImportedOwnObjectFacts(StringRef factsText)
+    {
+        addImportedOwnObjectFactsTo(builder, theModule, factsText);
+    }
+
+    void MLIRGenImpl::addImportedOwnNoDrops(StringRef factsText)
+    {
+        addImportedOwnNoDropsTo(builder, theModule, factsText);
+    }
+
+    // (free of MLIRGenImpl: the driver also calls it on a module already generated - addImportedOwnFactsToModule)
+    void addImportedOwnObjectFactsTo(mlir::OpBuilder &builder, mlir::ModuleOp theModule, StringRef factsText)
     {
         std::string noDrops;
         llvm::SmallVector<mlir::NamedAttribute> dropFields;
@@ -2176,7 +2190,7 @@ namespace mlirgen
             }
         }
 
-        addImportedOwnNoDrops(noDrops);
+        addImportedOwnNoDropsTo(builder, theModule, noDrops);
         if (!dropFields.empty())
         {
             theModule->setAttr(SHARED_LIB_OWN_DROP_FIELDS_ATTR_NAME, builder.getDictionaryAttr(dropFields));
@@ -2300,7 +2314,7 @@ namespace mlirgen
 
     // The names in a library's SHARED_LIB_OWN_FACTS text, one per line, added to the ones this
     // module already has from other libraries.
-    void MLIRGenImpl::addImportedOwnNoDrops(StringRef factsText)
+    void addImportedOwnNoDropsTo(mlir::OpBuilder &builder, mlir::ModuleOp theModule, StringRef factsText)
     {
         llvm::SmallVector<mlir::Attribute> names;
         llvm::StringSet<> seen;

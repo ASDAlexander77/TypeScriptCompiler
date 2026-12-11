@@ -225,6 +225,8 @@ void readBorrowFacts(CompileOptions &compileOptions)
 // the modules this one imports, which the build links with it - so, like a library's borrow facts,
 // they describe the code that runs. A file that is missing (with a warning) or holds none gives no
 // facts.
+void addOwnFactsOfObject(std::string &facts, std::vector<std::string> &files, const std::string &objectFile);
+
 void readOwnFacts(CompileOptions &compileOptions)
 {
     if (compileOptions.memoryModel != MemoryModelOwn)
@@ -274,16 +276,22 @@ void readOwnFacts(CompileOptions &compileOptions)
             continue;
         }
 
-        // a JIT cache entry depends on what they said
-        compileOptions.importedOwnFactsFiles.push_back(file);
+        addOwnFactsOfObject(compileOptions.importedOwnFacts, compileOptions.importedOwnFactsFiles, file);
+    }
+}
 
-        for (auto &[symbol, text] : Dump::readCStringSymbols(file, SHARED_LIB_OWN_OBJECT_FACTS))
+// The own facts an object says (its SHARED_LIB_OWN_OBJECT_FACTS texts), appended to `facts`, and the file to `files`
+// (a JIT cache entry depends on what they said): --own-facts' objects, and those of a program's imports the driver
+// compiles itself (tslang.cpp, compileImportedModules).
+void addOwnFactsOfObject(std::string &facts, std::vector<std::string> &files, const std::string &objectFile)
+{
+    files.push_back(objectFile);
+    for (auto &[symbol, text] : Dump::readCStringSymbols(objectFile, SHARED_LIB_OWN_OBJECT_FACTS))
+    {
+        facts += text;
+        if (!text.empty() && text.back() != '\n')
         {
-            compileOptions.importedOwnFacts += text;
-            if (!text.empty() && text.back() != '\n')
-            {
-                compileOptions.importedOwnFacts += "\n";
-            }
+            facts += "\n";
         }
     }
 }
