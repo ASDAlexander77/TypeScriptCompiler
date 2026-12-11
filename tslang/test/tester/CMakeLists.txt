@@ -2601,7 +2601,7 @@ foreach(tuple_for_of_mm gc rc none own)
 endforeach()
 tslang_add_test(NAME test-compile-00-tuple-for-of COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00tuple_for_of.ts")
 # blocks of the module's code declaring one name each read their own (two module-level `for (let { ... } of ...)`,
-# GitHub #1202); not under own: a module-level `for...of` with a pattern is refused there on main too (own borrow check)
+# GitHub #1202); not under own: a module-level `for...of` with a pattern is refused there on main too (#1208)
 foreach(module_block_let_mm gc rc none)
     tslang_add_test(NAME test-jit-00-module-block-let-shadow-${module_block_let_mm} COMMAND test-runner -jit -mm=${module_block_let_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00module_block_let_shadow.ts")
 endforeach()
