@@ -3,7 +3,7 @@
 Date: 2026-12-11. Issues: GitHub ASDAlexander77/TypeScriptCompiler#1205 (`o === o` is false; `Map`/`Set` keyed by
 an object literal never find it) and #1206 (a method's change through one reference isn't seen through another).
 USER RULING 2026-12-11: TSLANG_ISSUES item 268's value copy is a bug, so JavaScript's reference semantics apply to
-object literals. Status: **design, awaiting approval.**
+object literals. Status: **design, approved 2026-12-11** with the four recommendations below (USER RULINGS).
 
 ## Intent
 
@@ -167,7 +167,7 @@ Stage 1's identity test under every model, JIT and exe; the existing `00object_r
 `00object_boxed_infra.ts`; `crecord` (#1190) with an object-type parameter; `gpu_structs.ts`; the tsc sweep
 diffed before and after (object-type tests should only improve); the own readiness corpus; benchmarks above.
 
-## Open questions (need a ruling)
+## Rulings (2026-12-11: each recommendation approved)
 
 1. **GPU arrays of object types:** (a) copy each element into a packed buffer at launch and back after, as GPU
    class arguments are copied in and back (USER RULING 12-02), or (b) require a tuple element type and make
