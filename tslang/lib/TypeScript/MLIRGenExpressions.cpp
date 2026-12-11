@@ -6190,14 +6190,6 @@ namespace mlirgen
             }
         }
 
-        // TEMPORARY (object-literal-references development): TSLANG_BOX_LITERALS=1 boxes every object literal
-        // (stage 3), to measure stages 2 and 3 together. Removed before the PR.
-        if (!boxAsObject && objectTypesAreReferences && std::getenv("TSLANG_BOX_LITERALS") != nullptr
-            && !isIteratorResultShape(oli.fieldInfos))
-        {
-            boxAsObject = true;
-        }
-
         // A literal built in a slot (a field known only at run time, or boxed) starts from the
         // constant below, and an array kept in it would be a static header over constant data,
         // which `push`, `pop` and element writes change (#479): such a field is set in the slot as a

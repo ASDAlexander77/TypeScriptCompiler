@@ -25987,10 +25987,10 @@ class MLIRGenImpl
     // those of them declared outside any namespace: C functions, unless a definition follows (isForeignCall)
     llvm::StringSet<> rootDeclaredFunctions;
 
-    // TEMPORARY (object-literal-references development): TSLANG_OBJECT_VALUES=1 keeps object types as value
-    // tuples, to compare the old and new behaviour on one build. Removed before the PR.
-    // (not under -mm=own until stage 4 of the design: own keeps object types as values - USER RULING 2026-12-11)
-    bool objectTypesAreReferences = std::getenv("TSLANG_OBJECT_VALUES") == nullptr && compileOptions.memoryModel != MemoryModelOwn;
+    // Object types are references (docs/superpowers/specs/2026-12-11-object-literal-references-design.md, #1205/#1206):
+    // a type literal `{ x: number }` is `!ts.object<!ts.tuple<...>>`, a block every holder shares. Not under -mm=own
+    // until the design's stage 4: own keeps object types as values (USER RULING 2026-12-11)
+    bool objectTypesAreReferences = compileOptions.memoryModel != MemoryModelOwn;
 
     // An object type over a tuple (`!ts.object<!ts.tuple<...>>`, object-literal references) as that tuple; in an
     // optional or a union, each member so. Any other type as it is.

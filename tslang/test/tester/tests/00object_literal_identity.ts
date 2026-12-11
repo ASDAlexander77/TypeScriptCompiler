@@ -1,6 +1,7 @@
 // Object literals are references (docs/superpowers/specs/2026-12-11-object-literal-references-design.md,
 // GitHub #1205, #1206): a pure-data object literal and a value of an object type are one object, which every
-// holder refers to - as in JavaScript. Tuples (`[x: number]`) stay values.
+// holder refers to - as in JavaScript. Tuples (`[x: number]`) stay values. Stage 2: a literal given an object type is the
+// object (an untyped literal stays a tuple until stage 3); -mm=own keeps object types as values until stage 4.
 
 type P = { x: number };
 
@@ -22,12 +23,13 @@ class Holder {
 
 function main() {
     // identity
-    const o = { a: 1 };
+    const o: { a: number } = { a: 1 };
     assert(o === o);
     const o2 = o;
     assert(o2 === o);
     assert(!(o !== o2));
-    assert({ a: 1 } !== { a: 1 } as any);
+    const o3: { a: number } = { a: 1 };
+    assert(o3 !== o);
 
     // aliasing through locals
     const q: P = { x: 2 };
@@ -65,8 +67,8 @@ function main() {
     assert(bs[2].x == 12);
 
     // spread makes a new object
-    const copy = { ...q };
-    assert(copy !== q as any);
+    const copy: P = { ...q };
+    assert(copy !== q);
     copy.x = 99;
     assert(q.x == 30);
 

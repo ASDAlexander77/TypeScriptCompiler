@@ -2830,6 +2830,13 @@ foreach(issues_mm gc rc none own)
         tslang_add_test(NAME test-compile-${issue_test}-${issues_mm} COMMAND test-runner -mm=${issues_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${issue_test}.ts")
     endforeach()
 endforeach()
+# Object literals are references (#1205, #1206; docs/superpowers/specs/2026-12-11-object-literal-references-design.md):
+# a value of an object type is one object every holder shares. Not under own, which keeps object types as values until
+# the design's stage 4 (USER RULING 2026-12-11)
+foreach(identity_mm gc rc none)
+    tslang_add_test(NAME test-jit-00object_literal_identity-${identity_mm} COMMAND test-runner -jit -mm=${identity_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00object_literal_identity.ts")
+    tslang_add_test(NAME test-compile-00object_literal_identity-${identity_mm} COMMAND test-runner -mm=${identity_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00object_literal_identity.ts")
+endforeach()
 # TSLANG_ISSUES 112 (shapes whose same-named fields differ in type) and 165 (`<Shape>` of an `any`, `<object>` of
 # an object literal): not under own (the test files say why)
 foreach(issues_mm gc rc none)
