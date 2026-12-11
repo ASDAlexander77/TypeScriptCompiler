@@ -1,6 +1,8 @@
-# `--own-fallback=count` for records: a refused record counts its fields, as under `-mm=rc` (draft for a ruling)
+# `--own-fallback=count` for records: a refused record counts its fields, as under `-mm=rc`
 
-2026-12-11. Status: **draft, waiting for the user's ruling** on the three questions at the end.
+2026-12-11. Status: **approved as proposed** (USER RULING 2026-12-11): a refused record is counted as rc's
+record; boxed and unboxed records in one change; records returned or made by another function are left
+to the signature-pass family.
 
 ## What is refused today
 
