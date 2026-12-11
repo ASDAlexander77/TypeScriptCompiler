@@ -2635,6 +2635,11 @@ foreach(namespace_order_mm gc rc none own)
     tslang_add_test(NAME test-jit-00-namespace-code-order-${namespace_order_mm} COMMAND test-runner -jit -mm=${namespace_order_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00namespace_code_order.ts")
 endforeach()
 tslang_add_test(NAME test-compile-00-namespace-code-order COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00namespace_code_order.ts")
+# `.then(cb)` on a call that returns nothing runs cb; a callback returning nothing is given as one returning any (GitHub #1238)
+foreach(void_call_then_mm gc rc none own)
+    tslang_add_test(NAME test-jit-00-void-call-then-${void_call_then_mm} COMMAND test-runner -jit -mm=${void_call_then_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00void_call_then.ts")
+endforeach()
+tslang_add_test(NAME test-compile-00-void-call-then COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00void_call_then.ts")
 # a generic interface method whose type parameter is the whole type through an alias (GitHub #1198)
 foreach(generic_alias_mm gc rc none own)
     tslang_add_test(NAME test-jit-00-generic-interface-method-alias-${generic_alias_mm} COMMAND test-runner -jit -mm=${generic_alias_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00generic_interface_method_alias.ts")
@@ -5681,6 +5686,16 @@ add_test(NAME test-compile-diagnostic-location-constructor-type-value
                  -o "${CMAKE_CURRENT_BINARY_DIR}/diagnostic-location-constructor-type-value.obj")
 set_tests_properties(test-compile-diagnostic-location-constructor-type-value
                      PROPERTIES FAIL_REGULAR_EXPRESSION "error:|Stack dump|Assertion failed|legalize")
+
+# A member of a call that returns nothing is an error at the call: the access and its call were left out without
+# a word (GitHub #1238).
+add_test(NAME test-compile-diagnostic-location-void-call-member
+         COMMAND $<TARGET_FILE:tslang> --emit=obj --no-default-lib -mm=none
+                 "${PROJECT_SOURCE_DIR}/test/tester/diagnostic-location/void_call_member.ts"
+                 -o "${CMAKE_CURRENT_BINARY_DIR}/diagnostic-location-void-call-member.obj")
+set_tests_properties(test-compile-diagnostic-location-void-call-member
+                     PROPERTIES PASS_REGULAR_EXPRESSION "void_call_member\\.ts:3:5: error: Can't resolve property 'foo'"
+                                FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed")
 
 # A rest parameter of a number, string or boolean type is an error at the parameter: it reached the
 # MLIR verifier, which failed the module at 1:1.

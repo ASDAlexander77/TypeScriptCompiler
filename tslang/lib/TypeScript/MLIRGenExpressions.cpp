@@ -2037,6 +2037,16 @@ namespace mlirgen
         }
 
         auto result = mlirGen(expression, genContext);
+        EXIT_IF_FAILED(result)
+        // a call that returns nothing (`f().then(cb)` of an `async function f()` returning nothing, #1238): its
+        // value is undefined, whose members are any value's - `then` the default library's, which runs `cb`. With
+        // no value the access and the call of it were left out without a word (`g().foo()` of a `void` g too).
+        // Not in a run that infers types, where no value may mean one not known yet.
+        if (!result.value && expression == SyntaxKind::CallExpression && !genContext.dummyRun && !genContext.allowPartialResolve)
+        {
+            result = V(builder.create<mlir_ts::UndefOp>(location, getUndefinedType()));
+        }
+
         EXIT_IF_FAILED_OR_NO_VALUE(result)
         auto expressionValue = V(result);
 
