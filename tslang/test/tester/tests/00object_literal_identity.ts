@@ -72,7 +72,7 @@ function main() {
 
     // a tuple stays a value
     const t: [x: number, y: number] = [1, 2];
-    const u = t;
+    let u = t;
     u[0] = 7;
     assert(t[0] == 1);
 
