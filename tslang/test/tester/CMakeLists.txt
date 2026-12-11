@@ -1,5 +1,12 @@
 message(STATUS ">>> test >>> runner")
 
+# Only the Visual Studio generators set CMAKE_VS_WINDOWS_TARGET_PLATFORM_VERSION. Under Ninja (the CI
+# build, so that sccache can cache it) the SDK is the one the MSVC developer environment chose:
+# WindowsSDKVersion, which vcvars sets with a trailing backslash ("10.0.28000.0\").
+if (WIN32 AND "${CMAKE_VS_WINDOWS_TARGET_PLATFORM_VERSION}" STREQUAL "" AND NOT "$ENV{WindowsSDKVersion}" STREQUAL "")
+    string(REGEX REPLACE "[\\\\/]+$" "" CMAKE_VS_WINDOWS_TARGET_PLATFORM_VERSION "$ENV{WindowsSDKVersion}")
+endif()
+
 message(STATUS ">>> CMAKE_VS_WINDOWS_TARGET_PLATFORM_VERSION >>> ${CMAKE_VS_WINDOWS_TARGET_PLATFORM_VERSION}")
 message(STATUS ">>> CMAKE_CXX_COMPILER >>> ${CMAKE_CXX_COMPILER}")
 

@@ -1,8 +1,17 @@
 name: Test - Release - Windows
 
 on:
-#  push:
-#    branches: [ main ]
+  # A merge to main runs the build job only (the test jobs skip a push): it leaves main's sccache
+  # cache, the one every pull request's build starts from - GitHub shares main's caches with pull
+  # requests, but not one pull request's with another.
+  push:
+    branches: [ main ]
+    paths-ignore:
+      - '**/*.md'
+      - 'docs/**'
+      - 'tslang/docs/**'
+      - 'LICENSE'
+      - '.github/**'
   pull_request:
     branches: [ main ]
     # A pull request that changes only documents or the .github folder (workflows included) builds
@@ -41,11 +50,14 @@ env:
   EMSDK_VERSION: "7.0.3"
   # The build tree the build job hands to the test jobs (bin, the runtime libraries, test-runner, the
   # CTest files) with the Boehm libraries it was built against
-  BUILD_DIR: __build/tslang/msbuild/x64/release
+  BUILD_DIR: __build/tslang/ninja/x64/release
   BUILD_ARTIFACT: tslang-build-windows
   # The tar that packs and unpacks it: Git's GNU tar (Windows' own crashes on the build tree, see the
   # pack step)
   GNU_TAR: C:\Program Files\Git\usr\bin\tar.exe
+  # The compiler cache the build job compiles through (see its Build step)
+  SCCACHE_VERSION: "0.21.0"
+  SCCACHE_CACHE_SIZE: 4G
 
 # The compiler is built once, by the build job; the test jobs then run side by side, each on its own
 # runner with that build: ctest (release or debug programs, built to an executable or run under the
@@ -71,11 +83,11 @@ jobs:
 
     - name: Delete __Build TS folders
       continue-on-error: true
-      run: if (Test-Path -Path ".\__build\tslang\msbuild\x64\release") { Remove-Item -Recurse -Force ".\__build\tslang\msbuild\x64\release" }
+      run: if (Test-Path -Path ".\__build\tslang\ninja\x64\release") { Remove-Item -Recurse -Force ".\__build\tslang\ninja\x64\release" }
       shell: pwsh
 
     - name: Create __Build Folders
-      run: if (!(Test-Path -Path ".\__build\tslang\msbuild\x64\release")) { New-Item -ItemType Directory -Force -Path ".\__build\tslang\msbuild\x64\release" }; if (!(Test-Path -Path ".\__build\gc\msbuild\x64\release")) { New-Item -ItemType Directory -Force -Path ".\__build\gc\msbuild\x64\release" };
+      run: if (!(Test-Path -Path ".\__build\tslang\ninja\x64\release")) { New-Item -ItemType Directory -Force -Path ".\__build\tslang\ninja\x64\release" }; if (!(Test-Path -Path ".\__build\gc\msbuild\x64\release")) { New-Item -ItemType Directory -Force -Path ".\__build\gc\msbuild\x64\release" };
       shell: pwsh
 
     # Downloads and unpacks the official LLVM package and the prebuilt MLIR archive - nothing is
@@ -157,21 +169,72 @@ jobs:
       run: cmake --install . --config ${{ env.BUILD_TYPE }}; dir ${{github.workspace}}/3rdParty/gcdll/x64/release/lib, ${{github.workspace}}/3rdParty/gcdll/x64/release/bin
       shell: pwsh
 
-    - name: Configure
-      continue-on-error: false
-      working-directory: ${{github.workspace}}/__build/tslang/msbuild/x64/release
-      run: cmake ../../../../../tslang -G "Visual Studio 18 2026" -A x64 -DCMAKE_BUILD_TYPE=${{ env.BUILD_TYPE }} -Wno-dev
+    # The compiler is built with Ninja and sccache: a file whose preprocessed text and flags are in
+    # the cache is not compiled again. sccache cannot sit under the Visual Studio generator (MSBuild
+    # hands cl many files at once), so this build runs in the MSVC developer environment - cl, link,
+    # the Windows SDK and Ninja on PATH - which the steps below inherit through GITHUB_ENV.
+    - name: Set up the MSVC developer environment
+      run: |
+        $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+        if (!$vs) { "::error::Visual Studio with the x64 C++ tools not found"; exit 1 }
+        cmd /d /c "`"$vs\VC\Auxiliary\Build\vcvars64.bat`" >nul && set" | ForEach-Object {
+          if ($_ -match '^([^=]+)=(.*)$') { "$($matches[1])=$($matches[2])" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8 }
+        }
       shell: pwsh
 
+    # sccache from its GitHub release, checked against the release's SHA-256
+    - name: Install sccache ${{ env.SCCACHE_VERSION }}
+      run: |
+        $name = "sccache-v$env:SCCACHE_VERSION-x86_64-pc-windows-msvc"
+        $url = "https://github.com/mozilla/sccache/releases/download/v$env:SCCACHE_VERSION/$name.zip"
+        Invoke-WebRequest $url -OutFile sccache.zip
+        Invoke-WebRequest "$url.sha256" -OutFile sccache.zip.sha256
+        $want = (Get-Content sccache.zip.sha256 -Raw).Trim().Split()[0]
+        $got = (Get-FileHash sccache.zip -Algorithm SHA256).Hash.ToLower()
+        if ($want -ne $got) { "::error::sccache.zip SHA-256 $got, the release says $want"; exit 1 }
+        Expand-Archive sccache.zip "$env:RUNNER_TEMP\sccache-bin"
+        "$env:RUNNER_TEMP\sccache-bin\$name" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+        "SCCACHE_DIR=$env:RUNNER_TEMP\sccache" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      shell: pwsh
+
+    # main's latest cache (or, before the first, nothing: the build is then a cold one). Saved below
+    # only by a run on main, so the pull requests do not fill the repository's cache space.
+    - name: Restore the sccache cache
+      uses: actions/cache/restore@v4
+      with:
+        path: ${{ runner.temp }}/sccache
+        key: sccache-windows-${{ env.LLVM_FULL_VERSION }}-${{ github.sha }}
+        restore-keys: sccache-windows-${{ env.LLVM_FULL_VERSION }}-
+
+    - name: Configure
+      continue-on-error: false
+      working-directory: ${{github.workspace}}/__build/tslang/ninja/x64/release
+      run: cmake ../../../../../tslang -G Ninja -DCMAKE_BUILD_TYPE=${{ env.BUILD_TYPE }} -Wno-dev -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache
+      shell: pwsh
+
+    # 4 compiles at a time: the runner has 4 cores and 16 GB, and an MLIR source takes 1-2 GB in cl
     - name: Build
       continue-on-error: false
-      working-directory: ${{github.workspace}}/__build/tslang/msbuild/x64/release
-      run: cmake --build . --config ${{ env.BUILD_TYPE }} -j 8
+      working-directory: ${{github.workspace}}/__build/tslang/ninja/x64/release
+      run: |
+        sccache --zero-stats | Out-Null
+        cmake --build . -j 4
+        $code = $LASTEXITCODE
+        sccache --show-stats
+        exit $code
       shell: pwsh
+
+    - name: Save the sccache cache
+      if: github.ref == 'refs/heads/main'
+      uses: actions/cache/save@v4
+      with:
+        path: ${{ runner.temp }}/sccache
+        key: sccache-windows-${{ env.LLVM_FULL_VERSION }}-${{ github.sha }}
 
     # One tar, not the tree itself: an artifact of thousands of small files uploads slowly. The
     # object files and the linker's incremental files are left out; nothing the tests run reads them.
     - name: Pack the build for the test jobs
+      if: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main') }}
       # IMAGE_VERSION: test-runner has the MSVC and Windows SDK library paths of this runner's image
       # written in; a test job on another image (during a rollout) warns about it - see there.
       # Git's GNU tar (GNU_TAR), not Windows' own bsdtar: bsdtar crashes (0xC0000005) on a file name
@@ -193,6 +256,7 @@ jobs:
       shell: pwsh
 
     - name: Upload the build
+      if: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main') }}
       uses: actions/upload-artifact@v4
       with:
         name: ${{ env.BUILD_ARTIFACT }}
@@ -206,6 +270,8 @@ jobs:
     # ctest: the JIT tests are the ones named test-jit-*; every other test is the exe leg's.
     name: Test (Windows, ${{ matrix.programs }} programs, ${{ matrix.kind }})
     needs: build
+    # a merge to main only builds (see `on: push`); a release's tag push (create-release.yml) tests
+    if: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main') }}
     strategy:
       fail-fast: false
       matrix:
@@ -240,7 +306,7 @@ jobs:
       shell: pwsh
 
     - name: Test (Windows, ${{ matrix.programs }} programs, ${{ matrix.kind }})
-      working-directory: ${{github.workspace}}/__build/tslang/msbuild/x64/release
+      working-directory: ${{github.workspace}}/__build/tslang/ninja/x64/release
       env:
         TSLANG_TEST_PROGRAMS: ${{ matrix.programs }}
         KIND: ${{ matrix.kind }}
@@ -266,6 +332,7 @@ jobs:
     # Each with its kind of program (release: --opt; debug: --di --opt_level=0).
     name: Test (Windows, ${{ matrix.programs }} programs, ${{ matrix.leg }})
     needs: build
+    if: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main') }}
     strategy:
       fail-fast: false
       matrix:
@@ -311,7 +378,7 @@ jobs:
       if: ${{ !startsWith(matrix.leg, 'emscripten') }}
       working-directory: ${{github.workspace}}
       env:
-        TOOL_PATH: ${{github.workspace}}/__build/tslang/msbuild/x64/release/bin
+        TOOL_PATH: ${{github.workspace}}/__build/tslang/ninja/x64/release/bin
         LLVM_AR: ${{github.workspace}}/3rdParty/llvm/x64/release/bin/llvm-ar.exe
         MODE: ${{ matrix.programs }}
         LEG: ${{ matrix.leg }}
@@ -329,7 +396,7 @@ jobs:
       run: |
         # wasm-ld, which tslang links a wasm program with
         $env:PATH = "${{github.workspace}}\3rdParty\llvm\x64\release\bin;$env:PATH"
-        $runArgs = @("--tslang=${{github.workspace}}\__build\tslang\msbuild\x64\release\bin\tslang.exe",
+        $runArgs = @("--tslang=${{github.workspace}}\__build\tslang\ninja\x64\release\bin\tslang.exe",
                      "--default-lib-repo=${{github.workspace}}\TypeScriptCompilerDefaultLib", "--triple=$env:LEG", "--require-run", "-j4")
         if ($env:MODE -eq 'debug') { $runArgs += '--debug' }
         node run_tests.mjs @runArgs
@@ -356,7 +423,7 @@ jobs:
       if: ${{ startsWith(matrix.leg, 'emscripten') }}
       working-directory: ${{github.workspace}}/TypeScriptCompilerDefaultLib
       env:
-        TOOL_PATH: ${{github.workspace}}/__build/tslang/msbuild/x64/release/bin
+        TOOL_PATH: ${{github.workspace}}/__build/tslang/ninja/x64/release/bin
         MODE: ${{ matrix.programs }}
       run: |
         cmd /c "call ${{github.workspace}}\__emsdk\emsdk_env.bat && scripts\build_emscripten.bat %MODE%"
@@ -372,7 +439,7 @@ jobs:
       run: |
         $env:PATH = "${{github.workspace}}\3rdParty\llvm\x64\release\bin;$env:PATH"
         $mm = $env:LEG -replace '^emscripten-', ''
-        $common = "--tslang=${{github.workspace}}\__build\tslang\msbuild\x64\release\bin\tslang.exe --default-lib-repo=${{github.workspace}}\TypeScriptCompilerDefaultLib --mm=$mm -j4"
+        $common = "--tslang=${{github.workspace}}\__build\tslang\ninja\x64\release\bin\tslang.exe --default-lib-repo=${{github.workspace}}\TypeScriptCompilerDefaultLib --mm=$mm -j4"
         if ($env:MODE -eq 'debug') { $common += ' --debug' }
         $code = 0
         cmd /c "call ${{github.workspace}}\__emsdk\emsdk_env.bat && node run_tests.mjs --triple=emscripten --out=out-emscripten $common"
