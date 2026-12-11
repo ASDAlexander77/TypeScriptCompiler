@@ -25969,6 +25969,34 @@ class MLIRGenImpl
 
     // An object type over a tuple (`!ts.object<!ts.tuple<...>>`, object-literal references) as that tuple; in an
     // optional or a union, each member so. Any other type as it is.
+    // A tuple type's fields of object types (and theirs, nested) as tuples: the layout an object literal boxed as a value
+    // has (object-literal references)
+    mlir::Type nestedObjectTypesAsTuples(mlir::Type type)
+    {
+        auto tupleType = dyn_cast<mlir_ts::TupleType>(type);
+        if (!tupleType)
+        {
+            return type;
+        }
+
+        SmallVector<mlir_ts::FieldInfo> fields;
+        auto changed = false;
+        for (auto field : tupleType.getFields())
+        {
+            auto fieldType = field.type;
+            if (auto objectType = dyn_cast_or_null<mlir_ts::ObjectType>(fieldType);
+                objectType && isa<mlir_ts::TupleType>(objectType.getStorageType()))
+            {
+                fieldType = nestedObjectTypesAsTuples(objectType.getStorageType());
+            }
+
+            changed |= fieldType != field.type;
+            fields.push_back({field.id, fieldType, field.isConditional, field.accessLevel});
+        }
+
+        return changed ? getTupleType(fields) : type;
+    }
+
     mlir::Type objectTypesAsTuples(mlir::Type type)
     {
         if (!type)

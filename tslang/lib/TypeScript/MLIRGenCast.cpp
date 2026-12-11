@@ -3434,6 +3434,19 @@ namespace mlirgen
         if (auto classType = dyn_cast<mlir_ts::ClassType>(valueType))
         {
             ::llvm::ArrayRef<::mlir::typescript::FieldInfo> fields;
+            // ...and to an object type over a tuple (object-literal references): its fields copied, as for a tuple, in
+            // an object of their own (a bare cast read the class object's vtable as the first field)
+            if (auto objectType = dyn_cast<mlir_ts::ObjectType>(type))
+            {
+                if (auto storageTupleType = dyn_cast<mlir_ts::TupleType>(objectType.getStorageType()))
+                {
+                    fields = storageTupleType.getFields();
+                    auto tupleValue = castClassToTuple(location, value, classType, fields, genContext);
+                    EXIT_IF_FAILED_OR_NO_VALUE(tupleValue)
+                    return cast(location, type, V(tupleValue), genContext);
+                }
+            }
+
             if (auto tupleType = dyn_cast<mlir_ts::TupleType>(type))
             {
                 fields = tupleType.getFields();
@@ -6533,22 +6546,51 @@ namespace mlirgen
     ValueOrLogicalResult MLIRGenImpl::castAnyToObjectOfTuple(mlir::Location location, mlir_ts::ObjectType objectType,
                                                              mlir::Value value, const GenContext &genContext)
     {
-        auto typeOfValue = builder.create<mlir_ts::TypeOfAnyOp>(location, getStringType(), value);
-        auto tupleTag = builder.create<mlir_ts::ConstantOp>(location, getStringType(), builder.getStringAttr("tuple"));
-        mlir::Value holdsTuple = builder.create<mlir_ts::StringCompareOp>(location, getBooleanType(), typeOfValue, tupleTag,
-                                                                         builder.getI32IntegerAttr((int)SyntaxKind::EqualsEqualsToken));
-        auto ifOp = builder.create<mlir_ts::IfOp>(location, mlir::TypeRange{objectType}, holdsTuple, true);
+        // a box of an object of the type (its layout id says so, TypeOfOpHelper::layoutIdOf) is the object; anything
+        // else is read as the type's tuple, checked - a class object, a number, a tuple of other fields throw
+        mlir::Value holdsObject = builder.create<mlir_ts::IsTupleOfLayoutOp>(location, getBooleanType(), value,
+                                                                            mlir::TypeAttr::get(objectType));
+        auto ifOp = builder.create<mlir_ts::IfOp>(location, mlir::TypeRange{objectType}, holdsObject, true);
 
         builder.setInsertionPointToStart(&ifOp.getThenRegion().front());
-        auto tupleValue = castAnyToTupleOfNumbers(location, objectType.getStorageType(), value, genContext);
-        EXIT_IF_FAILED_OR_NO_VALUE(tupleValue)
-        auto objectValue = cast(location, objectType, V(tupleValue), genContext);
-        EXIT_IF_FAILED_OR_NO_VALUE(objectValue)
-        builder.create<mlir_ts::ResultOp>(location, mlir::ValueRange{V(objectValue)});
-
-        builder.setInsertionPointToStart(&ifOp.getElseRegion().front());
         auto sameValue = builder.create<mlir_ts::CastOp>(location, objectType, value);
         builder.create<mlir_ts::ResultOp>(location, mlir::ValueRange{sameValue});
+
+        builder.setInsertionPointToStart(&ifOp.getElseRegion().front());
+        // (a literal boxed as a value has its nested literals as tuples too: `{ p: { n: 5 }, s: "x" }` read as
+        // `{ p: { n: number }; s: string }`, whose `p` is an object - read as the literal's layout, and converted)
+        auto storageType = objectType.getStorageType();
+        auto literalLayout = nestedObjectTypesAsTuples(storageType);
+        auto readAs = [&](mlir::Type layout) -> ValueOrLogicalResult {
+            auto tupleValue = castAnyToTupleOfNumbers(location, layout, value, genContext);
+            EXIT_IF_FAILED_OR_NO_VALUE(tupleValue)
+            return cast(location, objectType, V(tupleValue), genContext);
+        };
+
+        ValueOrLogicalResult objectValue = mlir::failure();
+        if (literalLayout == storageType)
+        {
+            objectValue = readAs(storageType);
+        }
+        else
+        {
+            mlir::Value holdsLiteral = builder.create<mlir_ts::IsTupleOfLayoutOp>(location, getBooleanType(), value,
+                                                                                 mlir::TypeAttr::get(literalLayout));
+            auto literalIfOp = builder.create<mlir_ts::IfOp>(location, mlir::TypeRange{objectType}, holdsLiteral, true);
+            builder.setInsertionPointToStart(&literalIfOp.getThenRegion().front());
+            auto fromLiteral = readAs(literalLayout);
+            EXIT_IF_FAILED_OR_NO_VALUE(fromLiteral)
+            builder.create<mlir_ts::ResultOp>(location, mlir::ValueRange{V(fromLiteral)});
+            builder.setInsertionPointToStart(&literalIfOp.getElseRegion().front());
+            auto fromTuple = readAs(storageType);
+            EXIT_IF_FAILED_OR_NO_VALUE(fromTuple)
+            builder.create<mlir_ts::ResultOp>(location, mlir::ValueRange{V(fromTuple)});
+            builder.setInsertionPointAfter(literalIfOp);
+            objectValue = V(literalIfOp.getResults().front());
+        }
+
+        EXIT_IF_FAILED_OR_NO_VALUE(objectValue)
+        builder.create<mlir_ts::ResultOp>(location, mlir::ValueRange{V(objectValue)});
 
         builder.setInsertionPointAfter(ifOp);
         return V(ifOp.getResults().front());
