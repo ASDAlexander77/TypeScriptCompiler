@@ -3256,8 +3256,8 @@ foreach(unionlet_mm gc rc none own)
         tslang_add_test(NAME test-compile-${unionlet_test}-${unionlet_mm} COMMAND test-runner -mm=${unionlet_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${unionlet_test}.ts")
     endforeach()
 endforeach()
-# ...and read in a closure (-mm=own refuses the capture, as it does a class's)
-foreach(unionlet_mm gc rc none)
+# ...and read in a closure (-mm=own takes the capture since #1200)
+foreach(unionlet_mm gc rc none own)
     tslang_add_test(NAME test-jit-00union_let_closure-${unionlet_mm} COMMAND test-runner -jit -mm=${unionlet_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00union_let_closure.ts")
     tslang_add_test(NAME test-compile-00union_let_closure-${unionlet_mm} COMMAND test-runner -mm=${unionlet_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00union_let_closure.ts")
 endforeach()
@@ -7283,7 +7283,7 @@ foreach(own_test own_fresh_string own_fresh_array own_return_new own_try_local o
                  own_rest_keeps_declared own_interface_getter_let own_callback_assigns_capture
                  own_param_capture_copies own_swap_local_field own_closure_keeps_param own_chain_returns_this own_callback_fewer_params
                  own_optional_literal_result own_merge_moves_local own_global_merge_initializer own_merge_of_constants
-                 own_moved_some_paths_break own_literal_let_fields own_select_two_locals own_literal_array_union_fields own_record_nested_tuple own_global_record_assigned own_borrowing_record_let_field own_record_literal_nested_pushed own_value_record_returned_let own_method_value_moves own_method_value_reassigned own_subclass_fields_released own_try_let_borrows own_switch_narrowed_param own_logical_assignment own_subclass_fields_freed own_array_view_borrows own_any_round_trip own_opaque_borrows own_ternary_subclasses_to_base own_new_through_value_union own_param_borrowed_or_moved own_param_borrowing_let own_param_element_then_borrow own_field_taken_through_copy own_moved_then_continue own_param_moved_then_borrow_in_loop
+                 own_moved_some_paths_break own_literal_let_fields own_select_two_locals own_literal_array_union_fields own_record_nested_tuple own_global_record_assigned own_borrowing_record_let_field own_record_literal_nested_pushed own_value_record_returned_let own_method_value_moves own_method_value_reassigned own_subclass_fields_released own_try_let_borrows own_switch_narrowed_param own_logical_assignment own_subclass_fields_freed own_array_view_borrows own_any_round_trip own_opaque_borrows own_ternary_subclasses_to_base own_new_through_value_union own_param_borrowed_or_moved own_param_borrowing_let own_param_element_then_borrow own_field_taken_through_copy own_moved_then_continue own_param_moved_then_borrow_in_loop own_captured_let_function_reassigned
                  own_literal_temp_indexed own_literal_temp_argument own_literal_temp_let_reassigned own_literal_temp_reads
                  own_literal_temp_nested own_literal_temp_mixed own_literal_temp_conditional own_literal_temp_conditional_nested
                  own_literal_temp_conditional_other own_literal_temp_conditional_sibling own_literal_temp_conditional_try own_literal_temp_merge_borrow
@@ -7329,7 +7329,7 @@ foreach(keeps_mm rc gc none)
                        own_rest_keeps_declared own_interface_getter_let own_callback_assigns_capture
                        own_param_capture_copies own_swap_local_field own_closure_keeps_param own_chain_returns_this own_callback_fewer_params
                  own_optional_literal_result own_merge_moves_local own_global_merge_initializer own_merge_of_constants
-                 own_moved_some_paths_break own_literal_let_fields own_select_two_locals own_literal_array_union_fields own_record_nested_tuple own_global_record_assigned own_borrowing_record_let_field own_record_literal_nested_pushed own_value_record_returned_let own_method_value_moves own_method_value_reassigned own_subclass_fields_released own_try_let_borrows own_switch_narrowed_param own_logical_assignment own_array_view_borrows own_any_round_trip own_opaque_borrows own_ternary_subclasses_to_base own_new_through_value_union own_param_borrowed_or_moved own_param_borrowing_let own_param_element_then_borrow own_field_taken_through_copy own_moved_then_continue own_param_moved_then_borrow_in_loop)
+                 own_moved_some_paths_break own_literal_let_fields own_select_two_locals own_literal_array_union_fields own_record_nested_tuple own_global_record_assigned own_borrowing_record_let_field own_record_literal_nested_pushed own_value_record_returned_let own_method_value_moves own_method_value_reassigned own_subclass_fields_released own_try_let_borrows own_switch_narrowed_param own_logical_assignment own_array_view_borrows own_any_round_trip own_opaque_borrows own_ternary_subclasses_to_base own_new_through_value_union own_param_borrowed_or_moved own_param_borrowing_let own_param_element_then_borrow own_field_taken_through_copy own_moved_then_continue own_param_moved_then_borrow_in_loop own_captured_let_function_reassigned)
         tslang_add_test(NAME test-jit-${keeps_mm}-${keeps_test} COMMAND test-runner -jit -mm=${keeps_mm} "${PROJECT_SOURCE_DIR}/test/tester/own/${keeps_test}.ts")
         tslang_add_test(NAME test-compile-${keeps_mm}-${keeps_test} COMMAND test-runner -mm=${keeps_mm} "${PROJECT_SOURCE_DIR}/test/tester/own/${keeps_test}.ts")
     endforeach()
@@ -7745,6 +7745,7 @@ if(WIN32)
                                   own_fallback_lent_itself_assigned own_fallback_lent_itself_held own_fallback_result_stored_nullable
                                   own_fallback_kept_in_finally own_fallback_counted_value_let_assigned
                                   own_err_closure_param_kept own_fallback_lent_pushed_in_finally
+                                  own_err_closure_reassigned_captured_call
                                   own_err_element_field_moved_replaced
                                   own_err_fill_in_loop own_err_list_pop_used_after
                                   own_err_list_walk_up own_err_literal_temp_merge_stored

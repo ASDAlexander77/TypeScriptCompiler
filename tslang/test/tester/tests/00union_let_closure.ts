@@ -1,5 +1,5 @@
 // `let v: number[] | string;` read in a closure: not a read before the assignment (TypeScript reports none in a
-// nested function), and `let v!: T` says it is assigned. -mm=own refuses the capture, as it does a class's.
+// nested function), and `let v!: T` says it is assigned. -mm=own takes the capture too (#1200).
 // (read through typeof: an assignment does not narrow the union here)
 function len(v: number[] | string): number {
     if (typeof v === "string") {
