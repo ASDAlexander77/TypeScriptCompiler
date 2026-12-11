@@ -130,10 +130,46 @@ A run could go only if a held read's hidden local could be decided without walki
 the model, not to where decisions are kept. It needs a measurement first: how often `decideSlot` reaches a hidden
 local at all.
 
+## Measurement: does the real run reach a hidden local? (2026-12-11)
+
+A scratch build (never merged) reported, in the real run, about every hidden local made between the runs
+(`holdReadUntilExit`) and every split `let`'s holder (`splitBorrowingLets`):
+- whether `decideSlot` was given its slot;
+- how many of its ops the real run erased;
+- whether the real run added uses of it.
+
+Run over every test (`tests/`, `own/`) and the corpus, 3,593 files, under `-mm=own` and under `-mm=own
+--own-fallback=count`:
+
+| | Hidden locals (held reads) | Split `let`s' holders |
+| --- | --- | --- |
+| Made, with the flag | 209, in 136 files | 12, in 7 files |
+| Made, plain own (overwrite counts) | 33, in 23 files | 9, in 6 files |
+| Given to `decideSlot` | **0** | **0** |
+| Ops erased by the real run | **0** | **0** |
+| Uses added by the real run | **0** | **0** |
+
+So the real run decides nothing about either kind of local: it leaves each as the repair made it. The first half
+of the condition above holds on everything measured.
+
+**What the measurement does not show:**
+- **Their effect on everything else.** The real run might still decide other values differently because the
+  local is there: its store is a use of the held value, and walks over that value's users see it. Answering that
+  needs the experiment itself. Make the hidden local after the real run, from `fn.heldUnits`, and compare with
+  `own_ir_identity.py`. Zero differences there would mean the local can be a decision applied at the end.
+- **Hidden locals the real run makes itself.** `decideClosures` calls `holdReadUntilExit` with `!dryRun`; those
+  locals are made during the run, not before it, and were not counted.
+- **Whether a run then goes.** Making the local late does not by itself remove the trial run: the trial run is how
+  the pass learns, before the real run, which reads the repairs left refused. Removing it would also need the real
+  run to hold such a read where it reports it, as `decideClosures` already does for one case.
+
 ## For the user
 
 The first draft of this note asked whether to build four data-only decisions, and the answer was to build them.
 Checked before building (2026-12-11), three of the four would trade an attribute, which dies with its op, for a table
 of op addresses that lives across erasures and creations of retains. That is a hazard the harness cannot see, for
-no removed run. The fourth already exists. Stage 2 stops here unless the hidden local's measurement above says
-otherwise.
+no removed run. The fourth already exists.
+
+The measurement (above) found that the real run never decides, erases or adds to a hidden local. The next step, if
+any, is the experiment it names: make the local after the real run, and compare at zero differences. Even then,
+removing the trial run would also need the real run to hold refused reads itself.
