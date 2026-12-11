@@ -7770,6 +7770,7 @@ if(WIN32)
                                   own_fallback_kept_in_finally own_fallback_counted_value_let_assigned
                                   own_err_closure_param_kept own_fallback_lent_pushed_in_finally
                                   own_err_closure_reassigned_captured_call
+                                  own_err_fallback_held_result_borrowing_let
                                   own_err_element_field_moved_replaced
                                   own_err_fill_in_loop own_err_list_pop_used_after
                                   own_err_list_walk_up own_err_literal_temp_merge_stored
@@ -8668,6 +8669,7 @@ set(own_error_cases
     "own_err_borrowed_result_let_outlives|borrows the result of 'H.first' but is used here after it may be released or overwritten"
     "own_err_borrowed_result_escapes|could return a borrow or keep a parameter, but it is used other than by a call"
     "own_err_borrowed_result_family|an override in its class family disagrees"
+    "own_err_fallback_held_result_borrowing_let|:26:13: error: a value that borrows 'h[.]g' cannot be stored, returned or captured"
     "own_err_param_kept_used|:19:11: error: '[^']*' is used here after its value was moved"
     "own_err_kept_object_cycle|:14:5: error: ownership cycle: 'bb' is moved into 'b.inner', inside an object it already owns"
     "own_err_generator_closure_global|:9:12: error: a value that reads a variable of the generator it was made in cannot leave the generator"

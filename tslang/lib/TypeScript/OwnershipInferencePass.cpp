@@ -2923,6 +2923,90 @@ namespace own_inference
         return frees;
     }
 
+    // The store of a held value into the hidden local holdReadUntilExit made for it: right after the hold's count
+    // (fn.holdRetains) and the release of what the local held before. Its releases at the exits give back that count.
+    bool OwnershipInferencePass::isHoldStore(mlir_ts::StoreOp storeOp)
+    {
+        auto varOp = storeOp.getReference().getDefiningOp<mlir_ts::VariableOp>();
+        auto *release = storeOp->getPrevNode();
+        auto *retain = release ? release->getPrevNode() : nullptr;
+        return varOp && varOp.getInitializer() && varOp.getInitializer().getDefiningOp<mlir_ts::DefaultOp>() &&
+               mlir::isa<mlir_ts::ReleaseSlotOp>(release) && retain && fn.holdRetains.contains(retain);
+    }
+
+    // A call's result whose every taker - a `let` declared from it or given it - releases nothing: each `ts.ReleaseSlot`
+    // of the `let` is erased (it borrows what it holds). Reads of it, and of those `let`s, take nothing. False for any
+    // other taker (a field, an element, a call's argument, a return, a temporary rc releases) or no `let` at all.
+    bool OwnershipInferencePass::takenOnlyByLetsReleasingNothing(mlir::Value result, const llvm::SetVector<mlir::Operation *> &erased)
+    {
+        auto lets = 0;
+        auto other = false;
+        // a `let` that borrows: it had releases, and the dry run erased each of them; and it hands nothing on - each
+        // read of it is read only (a field, an element, a test, a print). One with no release at all moved its value
+        // on (`let n15 = g2(.., HG.n); return n15`: the count is the caller's - own_fallback_held_call_result_returned)
+        auto releasesNothing = [&](mlir_ts::VariableOp varOp) {
+            if (!varOp || !isOwningVariable(varOp))
+            {
+                return false;
+            }
+
+            auto releases = 0;
+            auto handsOn = false;
+            for (auto *user : varOp->getUsers())
+            {
+                if (mlir::isa<mlir_ts::ReleaseSlotOp>(user))
+                {
+                    ++releases;
+                    handsOn = handsOn || !erased.contains(user);
+                    continue;
+                }
+
+                auto loadOp = mlir::dyn_cast<mlir_ts::LoadOp>(user);
+                if (!loadOp)
+                {
+                    // (a store into it, a retain of the slot rc made: not a hand-on of what it holds)
+                    handsOn = handsOn || !mlir::isa<mlir_ts::StoreOp, mlir_ts::RetainSlotOp>(user);
+                    continue;
+                }
+
+                forEachUse(loadOp.getResult(), [&](mlir::Operation *reader, mlir::Value) {
+                    auto tested = mlir::isa<mlir_ts::CastOp>(reader) && reader->getNumResults() == 1 &&
+                                  mlir::isa<mlir_ts::BooleanType>(reader->getResult(0).getType());
+                    handsOn = handsOn || !(tested || mlir::isa<mlir_ts::PropertyRefOp, mlir_ts::ElementRefOp, mlir_ts::PrintOp,
+                                                               mlir_ts::LogicalBinaryOp>(reader));
+                });
+            }
+
+            return releases > 0 && !handsOn;
+        };
+        forEachUse(result, [&](mlir::Operation *user, mlir::Value used) {
+            if (auto varOp = mlir::dyn_cast<mlir_ts::VariableOp>(user); varOp && varOp.getInitializer() == used)
+            {
+                other = other || !releasesNothing(varOp);
+                ++lets;
+                return;
+            }
+
+            if (auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(user); storeOp && storeOp.getValue() == used)
+            {
+                // (the hidden local a hold made for it gives back its own count: holdReadUntilExit)
+                if (isHoldStore(storeOp))
+                {
+                    return;
+                }
+
+                auto varOp = storeOp.getReference().getDefiningOp<mlir_ts::VariableOp>();
+                other = other || !releasesNothing(varOp);
+                ++lets;
+                return;
+            }
+
+            other = other || !mlir::isa<mlir_ts::PropertyRefOp, mlir_ts::ElementRefOp, mlir_ts::PrintOp, mlir_ts::RetainOp,
+                                        mlir_ts::LogicalBinaryOp>(user);
+        });
+        return lets > 0 && !other;
+    }
+
     void OwnershipInferencePass::holdRefusedBorrows(const llvm::SetVector<mlir::Operation *> &erased)
     {
         // rc's store of a value into a place whose release of the old value the trial erased for another value
@@ -3046,7 +3130,10 @@ namespace own_inference
                 // Own's callee lends it and takes none. Counted, rc's ops for it stay, so that count is taken here.
                 // (`ys.push(id(id(xs[0])))`: the inner result was freed while the array held it, and the outer one
                 // went into the array with no count for the array.)
-                if (isCall(def))
+                // Not where every taker of it is a `let` whose releases the dry run erased (`let e = id(h.f); e = nn(h.g)`:
+                // `e` borrows, and owns nothing it is given): nothing gives that count back, and the hold keeps the
+                // object alive for the `let` to its exits (#1245: one object leaked per call).
+                if (isCall(def) && !takenOnlyByLetsReleasingNothing(unit, erased))
                 {
                     mlir::OpBuilder builder(&getContext());
                     setInsertionPointAfterOp(builder, def);
@@ -4315,8 +4402,11 @@ namespace own_inference
                 // ...or of the local it is assigned to (`p = g(GA[0], p.v)` of a `g` that hands back its first
                 // argument: the local's releases gave back a count nothing had taken, and the element was freed
                 // under the array - mm_fuzz --deep --own-fallback, 660293)
+                // (not the hidden local a hold made for it: the hold took the count its releases give back - #1245, one
+                // more count taken here was never given back)
                 else if (auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(user);
-                         storeOp && storeOp.getValue() == result && storeOp.getReference().getDefiningOp<mlir_ts::VariableOp>())
+                         storeOp && storeOp.getValue() == result && storeOp.getReference().getDefiningOp<mlir_ts::VariableOp>() &&
+                         !isHoldStore(storeOp))
                 {
                     for (auto *slotUser : storeOp.getReference().getUsers())
                     {
