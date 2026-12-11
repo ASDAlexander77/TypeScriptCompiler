@@ -82,7 +82,21 @@
 # command, or after run, replay, minimize or leaks) adds --own-fallback=count to every own compile.
 #
 # On Linux, MALLOC_PERTURB_ is set for the runs: glibc then fills freed memory, so a stale read
-# gives a wrong number even when churn did not win the block, and a double free aborts.
+# gives a wrong number even when churn did not win the block. That is weak evidence: a stale read
+# of the fill value, or of a block churn did not take, passes, and a double free may abort, hang
+# (a timeout) or pass unnoticed.
+#
+# --sanitize (Linux, before the command; run, replay and minimize) builds the own and rc programs
+# with --sanitize=address, so a read of freed memory, a write past a block or a double free is
+# reported where it happens. gc, the reference, is built without it: the collector scans memory in
+# ways the sanitizer reports. A run with a report is its own failure kind, "asan", and the minimizer
+# keeps a smaller program only while the report is still there. Leak detection is off
+# (ASAN_OPTIONS=detect_leaks=0): a counted cycle or an immortal block is never freed by design, and
+# leaks are the leaks command's business. Compile and run timeouts are three times longer. A
+# compiler that finds no sanitizer runtime ends the run ("FAIL no AddressSanitizer runtime"):
+# otherwise every own and rc program would be "rejected" and the run would check nothing.
+# seeds/sanitize/ holds the fuzzer's own check that the sanitizer is seen, replayed by name:
+# sanitize_double_free.ts is an "asan" failure of rc and own by design, sanitize_clean.ts is none.
 
 import argparse
 import concurrent.futures
@@ -104,6 +118,10 @@ MODELS = ("gc", "rc", "own")
 
 COMPILE_TIMEOUT = 120
 RUN_TIMEOUT = 30
+# --sanitize: own and rc programs are built with --sanitize=address (Linux only); set by main
+SANITIZE = False
+ASAN_REPORT = "ERROR: AddressSanitizer"
+NO_ASAN_RUNTIME = "no clang resource directory with the AddressSanitizer runtime"
 
 
 # ---------------------------------------------------------------------------------------------
@@ -140,12 +158,18 @@ class Toolchain:
                "--gc-lib-path=" + self.gc_lib_path, src, "-o", exe]
         if mm == "own" and self.own_fallback:
             cmd.insert(-3, "--own-fallback=count")
+        if SANITIZE and mm != "gc":
+            # gc is the reference, built without it: the collector scans memory in ways the sanitizer reports
+            cmd.insert(-3, "--sanitize=address")
         try:
             p = subprocess.run(cmd, cwd=os.path.dirname(exe), capture_output=True,
                                timeout=COMPILE_TIMEOUT)
         except subprocess.TimeoutExpired:
             return "timeout", None, ""
         text = (p.stdout + p.stderr).decode("utf-8", "replace")
+        if SANITIZE and NO_ASAN_RUNTIME in text:
+            # the run would check nothing: every own and rc program would be "rejected"
+            sys.exit("FAIL no AddressSanitizer runtime: " + text.strip())
         if p.returncode == 0 and os.path.exists(exe):
             return "ok", 0, text
         # a diagnostic is a rejection; anything else (no message, an exception code, a link
@@ -160,6 +184,9 @@ def run_exe(exe):
     env = dict(os.environ)
     if not IS_WINDOWS:
         env["MALLOC_PERTURB_"] = "165"
+    if SANITIZE:
+        # leaks are the leaks command's business: a counted cycle or an immortal block is never freed by design
+        env["ASAN_OPTIONS"] = "detect_leaks=0:abort_on_error=0"
     try:
         p = subprocess.run([exe], cwd=os.path.dirname(exe), capture_output=True,
                            timeout=RUN_TIMEOUT, env=env)
@@ -226,6 +253,9 @@ def verdict(gc, r):
         return "compiler-" + r.status
     if r.run_code == "timeout":
         return "timeout"
+    if SANITIZE and ASAN_REPORT in r.output:
+        # its own kind, so the minimizer keeps the report and not merely some crash or wrong value
+        return "asan"
     if r.run_code != 0:
         return "crash"
     if r.output != gc.output:
@@ -1261,13 +1291,15 @@ def confirm(tc, work, mm, kind, times=3):
     n = 0
     for _ in range(times):
         code, out = run_exe(exe)
-        if kind == "crash" and code not in (0, "timeout"):
+        if kind == "asan" and ASAN_REPORT in out:
+            n += 1
+        elif kind == "crash" and code not in (0, "timeout"):
             n += 1
         elif kind == "wrong" and code == 0 and out != gc_out:
             n += 1
         elif kind == "timeout" and code == "timeout":
             n += 1
-        elif kind not in ("crash", "wrong", "timeout"):
+        elif kind not in ("asan", "crash", "wrong", "timeout"):
             n += 1
     return n
 
@@ -1293,10 +1325,10 @@ def write_failure(dest, name, original, repro, gc, res, extra):
 
 def process_failure(tc, recheck, text, work, model, kind, dest, name, do_minimize):
     info = {"model": model, "kind": kind, "tslang": tc.describe()}
-    if kind in ("crash", "wrong", "timeout"):
+    if kind in ("asan", "crash", "wrong", "timeout"):
         info["confirmed"] = "%d/3" % confirm(tc, work, model, kind)
     repro = text
-    if do_minimize and kind in ("crash", "wrong", "rejects", "timeout"):
+    if do_minimize and kind in ("asan", "crash", "wrong", "rejects", "timeout"):
         m = Minimizer(tc, model, kind, os.path.join(work, "min"))
         t0 = time.time()
         small = m.run(text)
@@ -1913,6 +1945,9 @@ def main():
     ap.add_argument("--gc-lib-path", default=gclib)
     ap.add_argument("--own-fallback", action="store_true",
                     help="compile every own program with --own-fallback=count")
+    ap.add_argument("--sanitize", action="store_true",
+                    help="Linux: build the own and rc programs with --sanitize=address (gc without), so a read of "
+                         "freed memory or a double free is reported where it happens")
     ap.add_argument("--recheck-tslang", action="append", default=[],
                     help="label=path/to/tslang[,lib-path]: also run each minimized repro with this compiler")
     ap.add_argument("--jobs", type=int, default=max(1, (os.cpu_count() or 2) // 2))
@@ -1970,6 +2005,16 @@ def main():
     if args.cmd == "show":
         sys.stdout.write(Gen(args.seed, avoid=args.avoid, extended=args.extended, classes=args.classes, deep=args.deep).program())
         return 0
+    if args.sanitize:
+        if IS_WINDOWS:
+            sys.exit("FAIL --sanitize builds Linux executables")
+        if args.cmd == "leaks":
+            # its measure is peak memory, which the sanitizer's shadow memory and quarantine swamp
+            sys.exit("FAIL --sanitize is for run, replay and minimize, not leaks")
+        global SANITIZE, COMPILE_TIMEOUT, RUN_TIMEOUT
+        SANITIZE = True
+        COMPILE_TIMEOUT *= 3
+        RUN_TIMEOUT *= 3
     own_fallback = args.own_fallback or getattr(args, "own_fallback_here", False)
     tc = Toolchain(args.tslang, args.tslang_lib_path, args.gc_lib_path, own_fallback)
     recheck = []
