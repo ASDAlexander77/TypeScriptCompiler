@@ -20,6 +20,11 @@ Not yet: stage 3 (every literal boxed) needs stack promotion of literal boxes fi
 end in loops. Declarations print an object type as `{...}`, a named value tuple as `[x: T]`, and one whose names are
 no identifiers as `ValueTuple<{...}>`.
 
+The default library's `MapEntry` and `SetEntry` are named tuples (TypeScriptCompilerDefaultLib#143): `Map` and `Set`
+keep entries as values in an array grown by `length` and written through `Ref(entries[i])`, which as objects would
+have held null. An object as a `Map`/`Set` key is not found again yet, for classes too: every cast to `object` boxes
+it in a new `any` (#1256). #1205's own example uses an untyped literal, so it waits for stage 3.
+
 ## Intent
 
 In JavaScript an object literal is one object, and every variable, array element, field or argument that holds it
