@@ -319,6 +319,32 @@ namespace own_inference
         return name == "this value" ? ownerName(value) : name;
     }
 
+    // a report noteMergedBorrow or noteUninitializedLet took: the repair counts it (markMergeShares, countUninitializedLets)
+    bool OwnershipInferencePass::resolvedByShare(mlir::Operation *op)
+    {
+        if (!op)
+        {
+            return false;
+        }
+
+        if (fn.mergeShareRetains.contains(op))
+        {
+            return true;
+        }
+
+        auto varOp = mlir::dyn_cast<mlir_ts::VariableOp>(op);
+        if (auto retainSlotOp = mlir::dyn_cast<mlir_ts::RetainSlotOp>(op))
+        {
+            varOp = retainSlotOp.getSlot().getDefiningOp<mlir_ts::VariableOp>();
+        }
+        else if (auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(op))
+        {
+            varOp = storeOp.getReference().getDefiningOp<mlir_ts::VariableOp>();
+        }
+
+        return varOp && fn.uninitializedLets.contains(varOp.getOperation());
+    }
+
     void OwnershipInferencePass::reportSecondReference(mlir::Operation *op, mlir::Value value)
     {
         noteUninitializedLet(op);
@@ -351,7 +377,9 @@ namespace own_inference
         // arms again (a parameter returned: shapeSubject)
         auto subject = fn.armedSubject;
         disarmReport();
-        fn.shapeSubject = subject;
+        // (never one a repair of plain own's resolves - a merge's share, a `let` declared without a value: there the
+        // flag decides as plain own does, and the report is not counted)
+        fn.shapeSubject = resolvedByShare(op) ? mlir::Value() : subject;
         auto shapeSubjectGone = llvm::make_scope_exit([&]() { fn.shapeSubject = {}; });
         if (!value || !reportShapeOfSecondReference(op, rootOf(value), name))
         {

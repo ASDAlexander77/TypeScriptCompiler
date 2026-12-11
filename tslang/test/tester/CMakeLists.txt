@@ -7883,15 +7883,15 @@ foreach(fallback_case own_fallback_second_owner:2:link:@Node:3 own_fallback_move
 endforeach()
 # ...and what stays an error with the flag: a refusal by design (a Shared<T> in an owning union), an error about a value not counted
 # at the place of one that is, and refusals beyond tier 1: a closure that escapes with what it
-# captured still used (user ruling 11-13), a parameter its exported function's callers cannot be told
-# it keeps; and a value whose rc ops a site commits as a borrow: a view of an array read after a
+# captured still used (user ruling 11-13) (a parameter its exported function's callers cannot be told
+# it keeps is counted since: test-own-fallback-obj-*); and a value whose rc ops a site commits as a borrow: a view of an array read after a
 # possible free, an element of an array literal that borrows it; and an object with a tagged union's
 # field, which is never counted (nothing gives the payload an owner under own), so its second owner
 # stays an error, and a @value value whose object has a closure field (a count of the value would be
 # one of the object)
 foreach(fallback_test own/own_err_shared_union_owned
                       own/own_fallback_uncounted_error_same_place tests/own_escaping_capture_used_after_error
-                      own/own_err_param_kept_exported own/own_fallback_view_stays_error
+                      own/own_fallback_view_stays_error
                       own/own_fallback_borrowed_element_stays_error own/own_fallback_take_from_result_union_stays_error
                       own/own_fallback_take_through_id_stays_error own/own_fallback_value_closure_stays_error
                       own/own_fallback_cycle_beside_error)
@@ -11086,4 +11086,17 @@ foreach(fallback_obj_test own_err_interface_borrow_param own_err_interface_publi
     set_tests_properties(test-own-fallback-obj-${fallback_obj_test} PROPERTIES
                          PASS_REGULAR_EXPRESSION "warning: -mm=own counts this object here"
                          FAIL_REGULAR_EXPRESSION "error:|Stack dump|Assertion failed")
+endforeach()
+# -mm=own --own-fallback=count: a program plain own accepts is decided as plain own decides it - a borrow merged with
+# a value that owns is the merge's share (it borrows on one path and owns on another), not a counted refusal of the
+# parameter (the report the repair resolves is never armed again: resolvedByShare)
+foreach(fallback_plain_test own/own_counted_callback_escapes tests/00generic_class_constructor_inference)
+    get_filename_component(fallback_plain_name "${fallback_plain_test}" NAME)
+    add_test(NAME test-jit-own-fallback-plain-share-${fallback_plain_name}
+             COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own --own-fallback=count
+                     --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                     "${PROJECT_SOURCE_DIR}/test/tester/${fallback_plain_test}.ts")
+    set_tests_properties(test-jit-own-fallback-plain-share-${fallback_plain_name} PROPERTIES
+                         PASS_REGULAR_EXPRESSION "borrows on one path and owns on another"
+                         FAIL_REGULAR_EXPRESSION "error:|own-fallback=count[)]|Stack dump|Exception Code")
 endforeach()
