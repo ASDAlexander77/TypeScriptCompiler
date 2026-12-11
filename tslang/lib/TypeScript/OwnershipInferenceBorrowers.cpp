@@ -215,7 +215,7 @@ namespace own_inference
         // a slot that only borrows (a walking `let`) frees nothing where it is assigned or given back: what its
         // borrowers read lasts as long as what it borrows, which its own borrow checks with their uses
         // (collectBorrowerUses follows a borrowing local declared from it)
-        if (auto varOp = slot.getDefiningOp<mlir_ts::VariableOp>(); varOp && (localBorrowingLets.contains(varOp) || borrowsOnly(varOp)))
+        if (auto varOp = slot.getDefiningOp<mlir_ts::VariableOp>(); varOp && (run.localBorrowingLets.contains(varOp) || borrowsOnly(varOp)))
         {
             return ends;
         }
@@ -358,7 +358,7 @@ namespace own_inference
         // `let layout = this.computeLayout; if (fp16) layout = this.computeLayoutFP16;` (TSLANG 56):
         // an owning `let` given only reads of places and parameters, each a borrow of its own
         // ...or reads of other owning locals (`let b = q; ... b = r`): classifyLocalBorrowingLets
-        auto localReads = localBorrowingLets.contains(varOp);
+        auto localReads = run.localBorrowingLets.contains(varOp);
         auto borrowed = [&](mlir::Value value) { return letBorrows(value) || (localReads && readsOwningLocals(value, varOp)); };
 
         if (!varOp.getInitializer() || !isOwningVariable(varOp) || varOp.getCaptured().value_or(false) ||
@@ -448,7 +448,7 @@ namespace own_inference
         // (a lending call's result, a narrowed read - `nn(q)`, SafeCast - carry the mark too: not fresh)
         auto *def = root.getDefiningOp();
         if (!named || !def || !isFresh(root) || isRecordResult(def) || isHandle(root) ||
-            countedValues.contains(countedUnitOf(root)))
+            fn.countedValues.contains(countedUnitOf(root)))
         {
             return {};
         }
@@ -482,7 +482,7 @@ namespace own_inference
 
         // (only a named `const`'s value: a read of a local's slot given to such a `let` is the slot's borrow,
         // decided by its receivers - decideSlotReceivers, own_err_let_borrows_local_moved)
-        if (!varOp || !localBorrowingLets.contains(varOp) || !namedConstValueOf(used))
+        if (!varOp || !run.localBorrowingLets.contains(varOp) || !namedConstValueOf(used))
         {
             return {};
         }
@@ -549,26 +549,26 @@ namespace own_inference
 
         if (auto varOp = storeOp ? storeOp.getReference().getDefiningOp<mlir_ts::VariableOp>() : mlir_ts::VariableOp())
         {
-            localLetCandidates.insert(varOp);
+            fn.localLetCandidates.insert(varOp);
         }
 
         if (auto retainSlotOp = mlir::dyn_cast<mlir_ts::RetainSlotOp>(op))
         {
             if (auto varOp = retainSlotOp.getSlot().getDefiningOp<mlir_ts::VariableOp>())
             {
-                localLetCandidates.insert(varOp);
+                fn.localLetCandidates.insert(varOp);
             }
         }
 
         if (auto varOp = mlir::dyn_cast<mlir_ts::VariableOp>(op))
         {
-            localLetCandidates.insert(varOp);
+            fn.localLetCandidates.insert(varOp);
         }
 
         getFunction()->walk([&](mlir_ts::VariableOp varOp) {
             if (!name.empty() && name != "this value" && varName(varOp) == name)
             {
-                localLetCandidates.insert(varOp);
+                fn.localLetCandidates.insert(varOp);
             }
         });
     }
@@ -600,8 +600,8 @@ namespace own_inference
         if (retainOp && slot && isUninitializedLet(slot) &&
             isOwningVariable(slot))
         {
-            mergeShareRetains.insert(retainOp);
-            uninitializedLets.insert(slot);
+            fn.mergeShareRetains.insert(retainOp);
+            fn.uninitializedLets.insert(slot);
             return;
         }
 
@@ -628,14 +628,14 @@ namespace own_inference
             }
         }
 
-        mergeShareRetains.insert(op);
+        fn.mergeShareRetains.insert(op);
     }
 
     void OwnershipInferencePass::markMergeShares()
     {
         // (counted for the lowering: one more owner in the header word, which the merge's release takes away)
         auto unit = mlir::UnitAttr::get(&getContext());
-        for (auto *retain : mergeShareRetains)
+        for (auto *retain : fn.mergeShareRetains)
         {
             retain->setAttr(OWN_MERGE_SHARE_ATTR_NAME, unit);
             retain->setAttr(OWN_COUNTED_ATTR_NAME, unit);
@@ -721,17 +721,17 @@ namespace own_inference
 
         if (varOp && isUninitializedLet(varOp))
         {
-            uninitializedLets.insert(varOp);
+            fn.uninitializedLets.insert(varOp);
         }
     }
 
     void OwnershipInferencePass::countUninitializedLets()
     {
-        for (auto *candidate : uninitializedLets)
+        for (auto *candidate : fn.uninitializedLets)
         {
             auto varOp = mlir::cast<mlir_ts::VariableOp>(candidate);
             auto slot = varOp.getResult();
-            if (varOp.getCaptured().value_or(false) || isCellVariable(slot) || isHandle(slot) || countedValues.contains(slot))
+            if (varOp.getCaptured().value_or(false) || isCellVariable(slot) || isHandle(slot) || fn.countedValues.contains(slot))
             {
                 continue;
             }
@@ -739,7 +739,7 @@ namespace own_inference
             llvm::SetVector<mlir::Value> group;
             if (countedGroup(slot, group))
             {
-                countedValues.insert(group.begin(), group.end());
+                fn.countedValues.insert(group.begin(), group.end());
                 continue;
             }
 
@@ -759,10 +759,10 @@ namespace own_inference
 
     void OwnershipInferencePass::classifyLocalBorrowingLets()
     {
-        localBorrowingLets.clear();
+        run.localBorrowingLets.clear();
         // only in the real run (and the trial of it, holdRefusedBorrows), and only a `let` the dry run refused
         // (noteLocalLetCandidate)
-        if ((dryRun && !trialRun) || localLetCandidates.empty())
+        if ((dryRun && !trialRun) || fn.localLetCandidates.empty())
         {
             return;
         }
@@ -772,11 +772,11 @@ namespace own_inference
         auto eligible = [&](mlir_ts::VariableOp varOp) {
             // (--own-fallback=count: a counted `let` keeps all of rc's ops, never a borrower's)
             return varOp.getInitializer() && isOwningVariable(varOp) && !varOp.getCaptured().value_or(false) &&
-                   !countedValues.contains(varOp.getResult());
+                   !fn.countedValues.contains(varOp.getResult());
         };
 
         getFunction()->walk([&](mlir_ts::VariableOp varOp) {
-            if (!localLetCandidates.contains(varOp) || !eligible(varOp))
+            if (!fn.localLetCandidates.contains(varOp) || !eligible(varOp))
             {
                 return;
             }
@@ -875,7 +875,7 @@ namespace own_inference
         // that keeps is taken out until none does
         for (auto varOp : candidates)
         {
-            localBorrowingLets.insert(varOp);
+            run.localBorrowingLets.insert(varOp);
         }
 
         for (auto changed = true; changed;)
@@ -883,7 +883,7 @@ namespace own_inference
             changed = false;
             for (auto varOp : candidates)
             {
-                if (!localBorrowingLets.contains(varOp))
+                if (!run.localBorrowingLets.contains(varOp))
                 {
                     continue;
                 }
@@ -895,11 +895,11 @@ namespace own_inference
                     return collectBorrowerUses(varOp, declaration, uses, bookkeeping) != nullptr;
                 });
                 // (a copy of a local that turned out no borrower is no borrower either)
-                auto copyLost = !localLetCandidates.contains(varOp) &&
+                auto copyLost = !fn.localLetCandidates.contains(varOp) &&
                                 !readsBorrowingLocal(varOp.getInitializer(), varOp, candidateSet);
                 if (keeps || copyLost)
                 {
-                    localBorrowingLets.erase(varOp);
+                    run.localBorrowingLets.erase(varOp);
                     candidateSet.erase(varOp);
                     changed = true;
                 }
@@ -936,7 +936,7 @@ namespace own_inference
             return false;
         }
 
-        return localBorrowingLets.contains(slot) || candidateSet.contains(slot) || borrowsOnly(slot);
+        return run.localBorrowingLets.contains(slot) || candidateSet.contains(slot) || borrowsOnly(slot);
     }
 
     mlir_ts::VariableOp OwnershipInferencePass::localBorrowerOf(mlir::Operation *acquisition, mlir::Operation *&from)
@@ -944,7 +944,7 @@ namespace own_inference
         if (auto retainSlotOp = mlir::dyn_cast<mlir_ts::RetainSlotOp>(acquisition))
         {
             auto varOp = retainSlotOp.getSlot().getDefiningOp<mlir_ts::VariableOp>();
-            if (varOp && localBorrowingLets.contains(varOp))
+            if (varOp && run.localBorrowingLets.contains(varOp))
             {
                 from = varOp;
                 return varOp;
@@ -965,7 +965,7 @@ namespace own_inference
             if (auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(next); storeOp && storeOp.getValue() == retainOp->getOperand(0))
             {
                 auto varOp = storeOp.getReference().getDefiningOp<mlir_ts::VariableOp>();
-                if (varOp && localBorrowingLets.contains(varOp))
+                if (varOp && run.localBorrowingLets.contains(varOp))
                 {
                     from = storeOp;
                     return varOp;
@@ -995,7 +995,7 @@ namespace own_inference
         auto neverAssigned = llvm::none_of(borrower.getResult().getUsers(), [&](mlir::Operation *user) { return isAssignmentOf(user, borrower); });
         // (a copy of a walking local, never assigned: its declaration in a loop gives it the value again, as an
         // assignment does)
-        if (neverAssigned && localBorrowingLets.contains(borrower) && !onlyBorrows)
+        if (neverAssigned && run.localBorrowingLets.contains(borrower) && !onlyBorrows)
         {
             kills.push_back(borrower);
         }
@@ -1100,7 +1100,7 @@ namespace own_inference
             // readsBorrowingLocal)
             auto nested = [&](mlir::Operation *nestedUser, llvm::ArrayRef<mlir::Operation *> nestedKills) {
                 auto varOp = mlir::dyn_cast<mlir_ts::VariableOp>(nestedUser);
-                if (!varOp || varOp == borrower || !localBorrowingLets.contains(varOp) || collectDepth > 8)
+                if (!varOp || varOp == borrower || !run.localBorrowingLets.contains(varOp) || collectDepth > 8)
                 {
                     return false;
                 }
@@ -1193,7 +1193,7 @@ namespace own_inference
             auto slot = varOp.getResult();
             // (--own-fallback=count: a counted `let` keeps all of rc's ops - the releases of its
             // assignments too - so it is not split; countRefusedValues counts none the split resolves)
-            if (countedValues.contains(slot))
+            if (fn.countedValues.contains(slot))
             {
                 continue;
             }
@@ -1391,7 +1391,7 @@ namespace own_inference
             // a counted read (--own-fallback=count) holds a count of its own from its read on: what
             // uses it no longer borrows what it was read out of
             if ((!dryRun || trialRun) && pending.value != start && pending.value.getDefiningOp<mlir_ts::LoadOp>() &&
-                countedValues.contains(countedUnitOf(pending.value)))
+                fn.countedValues.contains(countedUnitOf(pending.value)))
             {
                 continue;
             }
@@ -1410,7 +1410,7 @@ namespace own_inference
 
                 // rc's reference for a borrowing box's copy goes with the closure (decideClosures), and
                 // one for a borrowing field's with the field (classifyBorrowingFields)
-                if (captureRetains.contains(user) || fieldBorrowRetains.contains(user))
+                if (run.captureRetains.contains(user) || run.fieldBorrowRetains.contains(user))
                 {
                     continue;
                 }
@@ -1418,7 +1418,7 @@ namespace own_inference
                 // the store of a value taken out of the object its place holds (`this.head =
                 // this.head.next`): the value is the place's from then on, which checkPlaceRead decides
                 // for the read of it. No use of the object, which the store's release frees.
-                if (splicedTakers.contains(user))
+                if (run.splicedTakers.contains(user))
                 {
                     continue;
                 }
@@ -1439,7 +1439,7 @@ namespace own_inference
                 }
 
                 // copied into a borrowing box: whatever runs the closure reads it
-                if (auto found = captureStores.find(user); found != captureStores.end())
+                if (auto found = run.captureStores.find(user); found != run.captureStores.end())
                 {
                     for (auto *closureUse : found->second->uses)
                     {
@@ -1449,7 +1449,7 @@ namespace own_inference
 
                 // stored into a field a borrowing record borrows (spec 32): whatever uses the record
                 // reads it
-                if (auto found = recordStoreUses.find(user); found != recordStoreUses.end())
+                if (auto found = run.recordStoreUses.find(user); found != run.recordStoreUses.end())
                 {
                     for (auto &recordUse : found->second->walk.uses)
                     {
@@ -1459,7 +1459,7 @@ namespace own_inference
 
                 // given to the constructor of a borrowing object (TSLANG 228), which keeps it in a field: whatever uses
                 // the object reads it - and nothing else keeps it: the object's end leaves the field to its owner
-                if (auto found = borrowingObjectCalls.find(user); pending.borrowed && found != borrowingObjectCalls.end())
+                if (auto found = run.borrowingObjectCalls.find(user); pending.borrowed && found != run.borrowingObjectCalls.end())
                 {
                     for (auto &objectUse : found->second->walk.uses)
                     {
@@ -1471,7 +1471,7 @@ namespace own_inference
 
                 // an element of an array literal that only borrows (TSLANG 55): whatever uses the
                 // array reads it - and nothing else: its release leaves the element to its owner
-                if (auto found = arrayElementUses.find(user); found != arrayElementUses.end())
+                if (auto found = run.arrayElementUses.find(user); found != run.arrayElementUses.end())
                 {
                     for (auto &arrayUse : found->second)
                     {

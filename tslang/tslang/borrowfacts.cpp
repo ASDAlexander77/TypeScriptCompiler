@@ -57,7 +57,7 @@ static bool isStaticLinkInput(llvm::StringRef file)
 }
 
 // The default library's static library, as its facts are read: on Linux libTypeScriptDefaultLib.a is
-// a GNU ld script, `INPUT(-lTypeScriptDefaultLibCore -lcurl)` (the default library's build.sh), and
+// a GNU ld script, `INPUT(-lTypeScriptDefaultLibCore -ldl)` (the default library's build.sh), and
 // the code it links is the archive of the first `-l` it names that sits beside it. Read as the script,
 // it published nothing: an own program built with --emit=exe got no facts of the library, and every
 // call into it might destroy anything. Any other file is itself.

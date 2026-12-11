@@ -4544,7 +4544,11 @@ namespace mlirgen
 
         dropResult = !isVoidResults(srcResults) && isVoidResults(destResults);
         auto sameResults = srcResults == destResults || (isVoidResults(srcResults) && isVoidResults(destResults));
-        if (!sameResults && !dropResult
+        // ...or none given as `any` (`() => print(x)` for `onFulfilled: (value: T) => R` of an R not inferred, GitHub
+        // #1238): the adapter returns undefined, as the call of a function that returns nothing gives
+        auto undefinedAsAny = isVoidResults(srcResults) && destResults.size() == 1
+                              && isa<mlir_ts::AnyType, mlir_ts::UnknownType>(destResults.front());
+        if (!sameResults && !dropResult && !undefinedAsAny
             && (isVoidResults(srcResults) || srcResults.size() != 1 || destResults.size() != 1
                 || !resultWidensTo(srcResults.front(), destResults.front())))
         {
@@ -4715,7 +4719,10 @@ namespace mlirgen
             // union retained for the return, the call's own reference a temporary given back - a return of a
             // cast of a taken-over result is not one OwnedReturnConsumptionPass reads as returning owned, and
             // one such function in a module leaves every call through a function value there unreleased
-            mlir::Value result = callOp.getResult(0);
+            // (a function that returns nothing, given as one that returns `any`: undefined, adaptableSignature)
+            mlir::Value result = isVoidResults(srcResults)
+                                     ? mlir::Value(builder.create<mlir_ts::UndefOp>(location, getUndefinedType()))
+                                     : callOp.getResult(0);
 
             // a function that never returns: the adapter's return is never reached, and has no value of it to give
             if (isa<mlir_ts::NeverType>(result.getType()))

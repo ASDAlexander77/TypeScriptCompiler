@@ -4933,8 +4933,9 @@ Not yet:
   string, string] = [i, "a" + i, "b"]`): "a value that borrows a field cannot be stored"; `x.slice(1)` of such a
   parameter: "an element ... would have two owners".
 - Under -mm=own `make(L)` of `class L<T> { constructor(...items: T[]) }` for `new (...args: number[]) => X`: "'items'
-  is a parameter, kept here" (gc runs it); and a `let` captured by a closure and assigned after (`let g = () => 10;
-  const f = () => g(); g = () => 11;`): "takes a second reference".
+  is a parameter, kept here" (gc runs it). (A `let` captured by a closure and assigned after, `let g = () => 10;
+  const f = () => g(); g = () => 11;`, "takes a second reference": fixed by #1200, test
+  `own_captured_let_function_reassigned.ts`.)
 - The `any` dictionary of a spread record (`const d: { [k: string]: any } = { ...rec }`) leaks under -mm=own (before
   this batch too).
 - Still from the triage: 117, 131 (Object.keys of `object`, Object.defineProperty, Object.create), 128, 56, 140 `await`

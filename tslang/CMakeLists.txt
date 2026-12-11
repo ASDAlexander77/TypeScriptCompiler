@@ -195,6 +195,18 @@ add_definitions(-D_SILENCE_NONFLOATING_COMPLEX_DEPRECATION_WARNING)
 # enabling testing
 enable_testing()
 
+# Precompiled headers for lib/TypeScript (MLIRTypeScript): its 60-odd sources each parse the dialect's
+# generated ops and the MLIR/LLVM headers again. Off by default under a compiler launcher such as
+# sccache (the Windows CI build), which cannot cache an MSVC compile that uses a precompiled header
+# (/Yu, /Fp): with one, every such source would miss the cache.
+if ("${CMAKE_CXX_COMPILER_LAUNCHER}" STREQUAL "")
+    set(TSLANG_PCH_DEFAULT ON)
+else()
+    set(TSLANG_PCH_DEFAULT OFF)
+endif()
+option(TSLANG_PCH "Precompiled headers for the MLIRTypeScript library" ${TSLANG_PCH_DEFAULT})
+message(STATUS "TSLANG_PCH is ${TSLANG_PCH}")
+
 ######
 
 add_subdirectory(include)
