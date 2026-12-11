@@ -23657,6 +23657,7 @@ class MLIRGenImpl
         SmallVector<char> out;
         llvm::raw_svector_ostream ss(out);        
         MLIRDeclarationPrinter dp(ss, classSpecializationNamer());
+        dp.objectTypesAreReferences = objectTypesAreReferences;
         dp.printTypeDeclaration(name, elementNamespace, type);
 
         declExports << ss.str().str();
@@ -23679,6 +23680,7 @@ class MLIRGenImpl
         SmallVector<char> out;
         llvm::raw_svector_ostream ss(out);
         MLIRDeclarationPrinter dp(ss, classSpecializationNamer());
+        dp.objectTypesAreReferences = objectTypesAreReferences;
         dp.print(interfaceInfo);
 
         declExports << ss.str().str();
@@ -23706,6 +23708,7 @@ class MLIRGenImpl
         SmallVector<char> out;
         llvm::raw_svector_ostream ss(out);
         MLIRDeclarationPrinter dp(ss, classSpecializationNamer());
+        dp.objectTypesAreReferences = objectTypesAreReferences;
         dp.printGenericClass(interfaceInfo->elementNamespace, declText);
 
         genericDeclExports << ss.str().str();
@@ -23726,6 +23729,7 @@ class MLIRGenImpl
         SmallVector<char> out;
         llvm::raw_svector_ostream ss(out);        
         MLIRDeclarationPrinter dp(ss, classSpecializationNamer());
+        dp.objectTypesAreReferences = objectTypesAreReferences;
         dp.printEnum(name, elementNamespace, enumType.getValues());
 
         declExports << ss.str().str();        
@@ -23741,6 +23745,7 @@ class MLIRGenImpl
         SmallVector<char> out;
         llvm::raw_svector_ostream ss(out);
         MLIRDeclarationPrinter dp(ss, classSpecializationNamer());
+        dp.objectTypesAreReferences = objectTypesAreReferences;
         dp.printVariableDeclaration(name, elementNamespace, type, isConst, dllName);
 
         declExports << ss.str().str();
@@ -23757,6 +23762,7 @@ class MLIRGenImpl
         SmallVector<char> out;
         llvm::raw_svector_ostream ss(out);
         MLIRDeclarationPrinter dp(ss, classSpecializationNamer());
+        dp.objectTypesAreReferences = objectTypesAreReferences;
         auto marker = [&](StringRef name) {
             auto attr = funcOp ? funcOp->getAttrOfType<mlir::DenseI32ArrayAttr>(name) : mlir::DenseI32ArrayAttr();
             return attr ? attr.asArrayRef() : ArrayRef<int32_t>();
@@ -23853,6 +23859,7 @@ class MLIRGenImpl
         SmallVector<char> out;
         llvm::raw_svector_ostream ss(out);
         MLIRDeclarationPrinter dp(ss, classSpecializationNamer());
+        dp.objectTypesAreReferences = objectTypesAreReferences;
         dp.print(newClassPtr);
 
         declExports << ss.str().str();
@@ -23899,6 +23906,7 @@ class MLIRGenImpl
         SmallVector<char> out;
         llvm::raw_svector_ostream ss(out);
         MLIRDeclarationPrinter dp(ss, classSpecializationNamer());
+        dp.objectTypesAreReferences = objectTypesAreReferences;
         dp.printGenericClass(genericFunctionInfo->elementNamespace, declText);
 
         genericDeclExports << ss.str().str();
@@ -23944,6 +23952,7 @@ class MLIRGenImpl
         SmallVector<char> out;
         llvm::raw_svector_ostream ss(out);
         MLIRDeclarationPrinter dp(ss, classSpecializationNamer());
+        dp.objectTypesAreReferences = objectTypesAreReferences;
         dp.printGenericClass(genericClassInfo->elementNamespace, declText);
 
         genericDeclExports << ss.str().str();
@@ -23985,6 +23994,7 @@ class MLIRGenImpl
         SmallVector<char> out;
         llvm::raw_svector_ostream ss(out);
         MLIRDeclarationPrinter dp(ss, classSpecializationNamer());
+        dp.objectTypesAreReferences = objectTypesAreReferences;
         dp.printGenericClass(genericInterfaceInfo->elementNamespace, declText);
 
         genericDeclExports << ss.str().str();
@@ -24015,6 +24025,7 @@ class MLIRGenImpl
         SmallVector<char> out;
         llvm::raw_svector_ostream ss(out);
         MLIRDeclarationPrinter dp(ss, classSpecializationNamer());
+        dp.objectTypesAreReferences = objectTypesAreReferences;
         dp.printGenericClass(elementNamespace, declText);
 
         genericDeclExports << ss.str().str();
@@ -25978,7 +25989,8 @@ class MLIRGenImpl
 
     // TEMPORARY (object-literal-references development): TSLANG_OBJECT_VALUES=1 keeps object types as value
     // tuples, to compare the old and new behaviour on one build. Removed before the PR.
-    bool objectTypesAreReferences = std::getenv("TSLANG_OBJECT_VALUES") == nullptr;
+    // (not under -mm=own until stage 4 of the design: own keeps object types as values - USER RULING 2026-12-11)
+    bool objectTypesAreReferences = std::getenv("TSLANG_OBJECT_VALUES") == nullptr && compileOptions.memoryModel != MemoryModelOwn;
 
     // An object type over a tuple (`!ts.object<!ts.tuple<...>>`, object-literal references) as that tuple; in an
     // optional or a union, each member so. Any other type as it is.

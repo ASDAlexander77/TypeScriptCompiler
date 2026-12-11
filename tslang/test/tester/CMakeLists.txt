@@ -7253,7 +7253,7 @@ foreach(own_test own_fresh_string own_fresh_array own_return_new own_try_local o
                  own_string_length_borrow
                  own_closure_borrow own_closure_escape own_closure_calls_closure own_generator own_generator_loop_local own_interface_view
                  own_async own_record_return own_generator_borrow own_global_script
-                 own_global_init own_constant_data own_record_local own_record_mixed_local
+                 own_global_init own_constant_data own_record_local
                  own_nullable_view own_declared_constant own_spread_build own_interface_field_call
                  own_string_copy_field own_string_copy_after_move own_string_copy_nullable
                  own_string_copy_exported own_string_copy_written own_string_copy_mixed_return
@@ -8762,7 +8762,8 @@ set(own_error_cases
     "own_err_value_record_place_dropped|:44:11: error: a value that borrows 'p[.]child' is used here after it may be released or overwritten"
     "own_err_value_record_stored|:33:9: error: a value that borrows the result of 'mk' cannot be stored, returned or captured"
     "own_err_value_record_let_reassigned|:35:11: error: '[^']*' borrows the result of 'mk' but is used here after it may be released or overwritten"
-    "own_err_value_record_field_written|:22:11: error: 'n' is used here after its value was moved"
+    "own_err_value_record_mixed_local|:21:5: error: a value that borrows what it holds and owns nothing [(]a tuple that holds a borrow[)] meets a value that owns a block here"
+    "own_err_value_record_field_written|:20:5: error: '[^']*' borrows the result of 'mk' and cannot be stored, returned or captured"
     "own_err_value_record_param_field_kept|:8:37: error: a value that borrows a field cannot be stored, returned or captured"
     "own_err_value_record_captured|:28:11: error: '[^']*' borrows '[^']*' and cannot be stored, returned or captured"
     "own_err_value_record_field_stored|:32:5: error: a value that borrows 'n' cannot be stored, returned or captured"
@@ -8826,7 +8827,7 @@ set(own_error_cases
     "own_err_callback_result_captured|:19:45: error: '[^']*' borrows a field and cannot be stored, returned or captured"
     "own_err_callback_result_argument|:13:9: error: a value that borrows a call's result cannot be stored, returned or captured"
     "own_err_callback_forwarded_keeps|:32:18: error: this function expression keeps '#0' for good, but -mm=own cannot make every caller make it immortal: the function is called through a value"
-    "own_err_optional_record_field_kept|:15:12: error: a value that borrows a field cannot be stored, returned or captured"
+    "own_err_optional_record_field_kept|:15:12: error: '[^']*' borrows the result of 'findIn' and cannot be stored, returned or captured"
     "own_err_generator_take_used_after|:14:9: error: '[^']*' borrows a field and cannot be stored, returned or captured"
     "own_err_captured_string_drops|:20:5: error: 'name' borrows 'h[.]name' but is used here after it may be released or overwritten"
     "own_err_callback_interface_param|:34:11: error: a value read out of the global 'pool' is lent to a call that may release or overwrite it"

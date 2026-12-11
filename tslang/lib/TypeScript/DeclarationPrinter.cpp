@@ -27,7 +27,7 @@ namespace typescript
         MLIRPrinter mp{};
         mp.printBoxedObjectTypes = true;
         // TEMPORARY (object-literal references development, the switch MLIRGenImpl reads too)
-        mp.objectTypesAreReferences = std::getenv("TSLANG_OBJECT_VALUES") == nullptr;
+        mp.objectTypesAreReferences = objectTypesAreReferences;
         mp.quoteNonIdentifierFieldNames = true;
         mp.getClassSpecialization = getClassSpecialization;
         mp.printType<raw_ostream>(os, type);
@@ -437,7 +437,7 @@ namespace typescript
         auto printedType = type;
         // (an object type's variable holds the object's address, which an importer reads as the object type
         // `{...}` names under object-literal references: no @boxed)
-        if (auto objectType = dyn_cast<mlir_ts::ObjectType>(type); objectType && std::getenv("TSLANG_OBJECT_VALUES") != nullptr)
+        if (auto objectType = dyn_cast<mlir_ts::ObjectType>(type); objectType && !objectTypesAreReferences)
         {
             auto storageType = objectType.getStorageType();
             if (isa<mlir_ts::TupleType>(storageType) || isa<mlir_ts::ConstTupleType>(storageType) ||
