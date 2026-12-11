@@ -73,79 +73,67 @@ classification and checks have to read:
 
 ## 3. Can each repair be a decision?
 
-| Repair | As a decision | Applied by |
+A first draft of this section (2026-12-11) answered "yes" for four repairs. It was checked before anything was built,
+and the answer is no for three of them and "already" for the fourth. The reason is the same for all three: a decision
+that must live from the repairs to the end of the real run cannot be keyed by an op's address.
+
+**What a pointer table cannot do that an attribute does.** Stage 1's `run.facts` is safe for two reasons:
+- It lives for one run only.
+- The three names queried through it are on `ts.Store`, `ts.Cast` and `ts.CreateArray`, which nothing erases in that
+  window.
+
+A decision of the repairs must survive the trial run and the real run, and that window holds:
+- every eraser of retains: `makeStringCopies`, `joinViewRetainPairs`, `holdRefusedBorrows` (`borrowerRetainsOf`),
+  `decideClosures`, and the real run's `toErase`;
+- creators of new `ts.Retain` ops: `retainKeptCountedArguments`, `holdReadUntilExit`, `countLetsUsedAfterCalls`.
+
+An erased retain's address can be reused by a new one, and the table then answers for the wrong op, with no
+dereference to catch it. An attribute dies with its op. The identity harness cannot rule this out: zero differences
+shows only that the tests did not hit a reused address.
+
+| Repair | As a decision | Why |
 | --- | --- | --- |
 | `countRefusedValues`, `collectSilentCounts` | already are (`fn.countedValues`, `fn.silentCounts`) | - |
-| `markMergeShares`, `countUninitializedLets` | **yes**: "this retain is a merge share / counted" - a set of ops, read through `hasFact`, instead of attributes set then taken off | the real run's `markCountedRetains`, which sets `OWN_COUNTED_ATTR_NAME` today |
-| `countLetsUsedAfterCalls`, `retainKeptCountedArguments`, `addLentResultCounts` | **yes**: "a counted retain of value V right after / before op O". The analysis reads it as a counted retain that `keepCountedOps` keeps; nothing reads the retain's own operands except as V's count | the rewrite, after `toErase` |
-| `joinViewRetainPairs` | **yes**: "these pairs go" - the analysis already ignores what is in a set like `toErase` | the erasure loop |
-| `makeStringCopies` | **partly**: "the retain R becomes a copy for its use U". The analysis must then treat U's operand as a fresh value, not as R's. Today it sees the `ts.StringCopy` op. A decision needs every reader of "is this a fresh value" (`ownsHeap`, `isFresh`, the place-read checks) to ask the table. That is many readers | the rewrite |
-| `splitBorrowingLets` | **no, not cheaply**: the holder is a new slot with stores, loads and releases at the exits. The real run decides the slot like any other (`decideSlot`), which walks its users. A decided-but-absent slot would need a model of its users in every slot analysis | stays a rewrite |
-| `holdRefusedBorrows` (`holdReadUntilExit`, `countFoldedConstRead`) | **mostly not**: the same hidden local as `splitBorrowingLets`, and rc's retains of a borrowing `let`'s store erased (data). The "this read is held" part is a decision (`fn.heldUnits` already is). The local is a rewrite | stays a rewrite, with its decision as data |
+| `holdRefusedBorrows`' "this read is held" | already is (`fn.heldUnits`) | the hidden local stays a rewrite (point 4) |
+| `markMergeShares`, `countUninitializedLets` | **no** | `OWN_MERGE_SHARE_ATTR_NAME` is read by `isFreshMerge` (`OwnershipFacts.h`), a free function behind `isFresh`, which MLIRGen, the signature pass, `OwnedReturnConsumptionPass` and eight inference files call. A table in the pass is out of their reach. Nor can `countUninitializedLets` filter the shares before they are marked: it decides through `countedGroup`, which reads the shares (`isMergeShareUse`) |
+| `countLetsUsedAfterCalls`, `retainKeptCountedArguments`, `addLentResultCounts` | **no** | a retain that is not in the IR is invisible to every walk of a value's users, and the real run decides from those walks (`borrowerRetainsOf` looks for `OWN_LENT_COUNT_ATTR_NAME` on real retains). Kept as data, it would also need the pointer table above |
+| `joinViewRetainPairs` | **no gain** | the pairs it erases are retains and releases in the same window; as a set, the pointer problem again, and it removes no run |
+| `makeStringCopies` | **no** (as before) | every reader of "is this a fresh value" would have to ask a table |
+| `splitBorrowingLets` | **no** (as before) | the holder is a new slot the real run decides from its users |
 
 ## 4. The repairs that must stay rewrites between the runs
 
-Two kinds, both because the real run's slot analysis must walk the new ops:
+All of them, apart from the three that are already data. The two kinds of point 4 of the first draft stay:
+1. **New owning locals**: `splitBorrowingLets`' holder and `holdReadUntilExit`'s hidden local.
+2. **`makeStringCopies`.**
 
-1. **New owning locals**: `splitBorrowingLets`' holder and `holdReadUntilExit`'s hidden local. A slot is decided
-   from its users (`decideSlot`, `checkLetHolders`, the edge releases at its exits). One that is not in the IR has
-   no users to walk. Modelling them in a table means a second representation of a slot, which is worse than the
-   rewrite.
-2. **`makeStringCopies`**, until the "fresh value" readers ask a table. That is possible, but wide: it is the step
-   to take only if a measurement shows the copies' rewrite costs a second run that would otherwise go.
-
-Everything else can be a decision that the analysis reads and the rewrite applies once.
+To those add the marks and retains the repairs put on the IR (`markMergeShares`, `countUninitializedLets`, the added
+counted retains, `joinViewRetainPairs`). They are rewrites because the IR is where every reader, inside the pass and
+out, can see them, and where they go when their op goes.
 
 ## The target
 
-```cpp
-// what the runs of one function decide, applied once after the real run (apply)
-struct Decisions
-{
-    // units counted (today fn.countedValues, fn.countedOrder): every op of theirs keeps rc's form
-    llvm::DenseSet<mlir::Value> counted;
-    llvm::SmallVector<mlir::Value> countedOrder;
-    // rc's retains that are a merge's share / counted (today the attributes markMergeShares sets)
-    llvm::DenseMap<mlir::Operation *, mlir::Value> shareRetains;
-    // a counted retain to put after (or before) an op, of a value (countLetsUsedAfterCalls,
-    // retainKeptCountedArguments, addLentResultCounts)
-    struct AddedRetain { mlir::Operation *at; bool after; mlir::Value value; mlir::Attribute kind; };
-    llvm::SmallVector<AddedRetain> addedRetains;
-    // ops that go (today toErase, and joinViewRetainPairs' pairs)
-    llvm::SetVector<mlir::Operation *> erased;
-    // reads held until the exit (fn.heldUnits): the decision; the hidden local stays a rewrite
-    llvm::DenseSet<mlir::Value> held;
-};
-```
+No `Decisions` struct. The first draft proposed one with `shareRetains`, `addedRetains`, `erased` and `held`. The
+first three are op-pointer tables across the erasures above. The last already exists as `fn.heldUnits`.
 
-- **Filled by**: `counted`, `shareRetains`, `addedRetains` and `held` by the repairs between the runs (as now, but
-  as data); `erased` by the real run, as `toErase` is today.
-- **Read by**: the real run's analysis, through `hasFact`-style questions. `keepCountedOps` keeps an added retain as
-  it keeps a counted one; the checks see a counted unit as counted.
-- **`apply(Decisions)`**, after the real run: creates the added retains, sets `OWN_COUNTED_ATTR_NAME` and the share
-  attributes, erases `erased`. It runs where `toErase` is erased today. The steps after that (`placeEdgeReleases`,
-  the select releases, `copyRepeats`) are unchanged.
+What Stage 1 gave stays the target:
+- the state of a run and of a function in one struct each;
+- a dry or trial run's facts in `run.facts`, for one run only;
+- the identity harness, which any later change to the order of work must pass at zero differences.
 
-**What still needs a second run of the analysis.** The real run must still follow the repairs that stay rewrites
-(the split `let`s' holders, the held reads' locals, the string copies), because it decides their slots. Of the three
-runs today:
-- **The trial run** goes once `holdRefusedBorrows`' decision ("this read is held") is data and the hidden local is
-  made after the real run. The real run would then have to see the local as present, which brings back the
-  question of point 4.1. So the trial run stays unless the hidden local can be decided without its slot. That
-  needs a measurement first: how often `decideSlot` reaches a hidden local at all.
-- **The dry run** stays: it is how the analysis learns which repairs it needs. With decisions as data, the dry
-  run's job becomes "fill `Decisions`". The real run is still a second `analyze` over an IR that has the rewrites
-  of point 4.
+**The number of runs.** Nothing here removes one:
+- **The dry run** is how the analysis learns which repairs it needs.
+- **The trial run** sees what the repairs left refused.
+- **The real run** decides the slots of the locals the repairs made.
 
-So the honest gain is smaller than "one analysis, one rewrite":
-- Four repairs become data: the merge shares, the added retains, the joined pairs, the held units.
-- Their attributes no longer have to be taken off.
-- Two kinds of rewrite remain between the runs.
-- The number of runs does not change until point 4.1 has an answer.
+A run could go only if a held read's hidden local could be decided without walking its slot. That is a change to
+the model, not to where decisions are kept. It needs a measurement first: how often `decideSlot` reaches a hidden
+local at all.
 
 ## For the user
 
-This note is the plan's Step 3 stop: please read it before Task 5 is planned in detail. The question it leaves is
-whether to build the four data-only decisions (a cleaner order of work, no change in the number of runs), or to
-stop Stage 2 here. Stage 1 (state in two structs, no attributes from a dry run) has already given the safety the
-plan was for.
+The first draft of this note asked whether to build four data-only decisions, and the answer was to build them.
+Checked before building (2026-12-11), three of the four would trade an attribute, which dies with its op, for a table
+of op addresses that lives across erasures and creations of retains. That is a hazard the harness cannot see, for
+no removed run. The fourth already exists. Stage 2 stops here unless the hidden local's measurement above says
+otherwise.
