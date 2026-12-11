@@ -342,6 +342,25 @@ class MLIRPrinter
         // a value tuple of named fields: tuple syntax, as `{...}` is an object type now
         if (objectTypesAreReferences && isObjectShapedTuple(t) && !readsBackAsTuple(t))
         {
+            // (a name that is no identifier, `.this` of a closure's captured box, is no tuple label: the fields in braces,
+            // in `ValueTuple<...>`, which reads them back as the tuple)
+            auto identifierNames = llvm::all_of(t.getFields(), [](auto &field) {
+                auto id = dyn_cast_or_null<mlir::StringAttr>(field.id);
+                if (!id || id.getValue().empty() || !(isalpha((unsigned char)id.getValue().front()) || id.getValue().front() == '_' || id.getValue().front() == '$'))
+                {
+                    return false;
+                }
+
+                return llvm::all_of(id.getValue(), [](char c) { return isalnum((unsigned char)c) || c == '_' || c == '$'; });
+            });
+            if (!identifierNames)
+            {
+                out << "ValueTuple<";
+                printObjectType(out, t);
+                out << ">";
+                return;
+            }
+
             printTupleType(out, t);
             return;
         }

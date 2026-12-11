@@ -1143,6 +1143,7 @@ namespace mlirgen
             {"Reference", true }, // to support dll import
             {"Ref", true }, // alias of Reference
             {"BoxedObject", true }, // an object held by reference, see MLIRPrinter::printBoxedObjectTypes
+            {"ValueTuple", true }, // a tuple of named fields held as a value, see MLIRPrinter::objectTypesAreReferences
             {"Shared", true }, // a counted handle, own spec 23
             {"WeakRef", true }, // a reference that does not own, own spec 84
             {"GpuArray", true }, // an array on the GPU, docs/gpu.md
@@ -1238,6 +1239,7 @@ namespace mlirgen
             {"Reference", true }, // to support dll import
             {"Ref", true }, // alias of Reference
             {"BoxedObject", true }, // an object held by reference, see MLIRPrinter::printBoxedObjectTypes
+            {"ValueTuple", true }, // a tuple of named fields held as a value, see MLIRPrinter::objectTypesAreReferences
             {"Shared", true }, // a counted handle, own spec 23
             {"WeakRef", true }, // a reference that does not own, own spec 84
             {"GpuArray", true }, // an array on the GPU, docs/gpu.md
@@ -1395,7 +1397,7 @@ namespace mlirgen
     {
         enum class EmbeddedType
         {
-            None, TypeOf, Reference, BoxedObject, Shared, WeakRef, GpuArray, CVarArgs, FirstTypeArgument, NonNullable, Array, ReadonlyArray, ReturnType,
+            None, TypeOf, Reference, BoxedObject, ValueTuple, Shared, WeakRef, GpuArray, CVarArgs, FirstTypeArgument, NonNullable, Array, ReadonlyArray, ReturnType,
             Parameters, ThisParameterType, OmitThisParameter, Uppercase, Lowercase, Capitalize, Uncapitalize
         };
 
@@ -1403,6 +1405,7 @@ namespace mlirgen
             .Case("TypeOf", EmbeddedType::TypeOf)
             .Cases({"Reference", "Ref"}, EmbeddedType::Reference)
             .Case("BoxedObject", EmbeddedType::BoxedObject)
+            .Case("ValueTuple", EmbeddedType::ValueTuple)
             .Case("Shared", EmbeddedType::Shared)
             .Case("WeakRef", EmbeddedType::WeakRef)
             .Case("GpuArray", EmbeddedType::GpuArray)
@@ -1444,7 +1447,11 @@ namespace mlirgen
             case EmbeddedType::Reference:
                 return mlir_ts::RefType::get(type);
             case EmbeddedType::BoxedObject:
-                return getObjectType(type);
+                // (`{...}` is an object type already under object-literal references: not wrapped twice)
+                return type && isa<mlir_ts::ObjectType>(type) ? type : getObjectType(type);
+            case EmbeddedType::ValueTuple:
+                // `{...}` read as the tuple of its fields, a value (an object type's storage)
+                return type ? objectTypesAsTuples(type) : mlir::Type();
             case EmbeddedType::Shared:
                 return mlir_ts::SharedType::get(type);
             case EmbeddedType::WeakRef:
@@ -1509,13 +1516,14 @@ namespace mlirgen
     {
         enum class EmbeddedType
         {
-            None, TypeOf, Reference, BoxedObject, Shared, WeakRef, GpuArray, CVarArgs, ThisType, Array
+            None, TypeOf, Reference, BoxedObject, ValueTuple, Shared, WeakRef, GpuArray, CVarArgs, ThisType, Array
         };
 
         auto kind = llvm::StringSwitch<EmbeddedType>(name)
             .Case("TypeOf", EmbeddedType::TypeOf)
             .Cases({"Reference", "Ref"}, EmbeddedType::Reference)
             .Case("BoxedObject", EmbeddedType::BoxedObject)
+            .Case("ValueTuple", EmbeddedType::ValueTuple)
             .Case("Shared", EmbeddedType::Shared)
             .Case("WeakRef", EmbeddedType::WeakRef)
             .Case("GpuArray", EmbeddedType::GpuArray)
@@ -1541,7 +1549,11 @@ namespace mlirgen
             case EmbeddedType::Reference:
                 return mlir_ts::RefType::get(type);
             case EmbeddedType::BoxedObject:
-                return getObjectType(type);
+                // (`{...}` is an object type already under object-literal references: not wrapped twice)
+                return type && isa<mlir_ts::ObjectType>(type) ? type : getObjectType(type);
+            case EmbeddedType::ValueTuple:
+                // `{...}` read as the tuple of its fields, a value (an object type's storage)
+                return type ? objectTypesAsTuples(type) : mlir::Type();
             case EmbeddedType::Shared:
                 // the type argument is not checked above in this variant
                 return type ? mlir_ts::SharedType::get(type) : mlir::Type();
