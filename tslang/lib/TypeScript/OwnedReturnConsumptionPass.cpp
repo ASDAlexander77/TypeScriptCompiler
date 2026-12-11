@@ -2560,6 +2560,45 @@ class OwnedReturnConsumptionPass
                     {
                         argument = boundOp->getOperand(0);
                     }
+                    // #1252, rc: an interface's method (`G.m()` of a `G: I`): its object is the interface value's,
+                    // held as that value
+                    else if (compileOptions.isRefCounted() && mlir::isa_and_nonnull<mlir_ts::InterfaceSymbolRefOp>(boundOp))
+                    {
+                        argument = boundOp->getOperand(0);
+                    }
+                    // #1252, rc: an optional chain's call (`G?.m()`): the method is bound where the chain found an
+                    // object, in a block of its own, and taken out of the chain's optional at the call. The object
+                    // is held as the call's `this`, there: the read does not reach the call on every path.
+                    else if (compileOptions.isRefCounted())
+                    {
+                        auto object = optionalChainObject(getThisOp->getOperand(0));
+                        // (an interface's `this` is no value a count is taken of: the interface value is held, as
+                        // read before the chain, where it is seen at the call)
+                        auto heldValue = object && mth.ownsHeapMemory(op->getLoc(), getThisOp.getResult().getType())
+                                             ? getThisOp.getResult()
+                                             : mlir::Value();
+                        for (auto visible = object; object && !heldValue && visible;)
+                        {
+                            if (visible.getParentRegion()->isAncestor(op->getParentRegion()))
+                            {
+                                heldValue = mth.ownsHeapMemory(op->getLoc(), visible.getType()) ? visible : mlir::Value();
+                                break;
+                            }
+
+                            auto castOp = visible.getDefiningOp<mlir_ts::CastOp>();
+                            visible = castOp ? castOp.getIn() : mlir::Value();
+                        }
+
+                        if (heldValue && !globalOf(object, false).empty())
+                        {
+                            if (seen.insert(heldValue).second)
+                            {
+                                held.push_back({op, heldValue});
+                            }
+
+                            continue;
+                        }
+                    }
                 }
 
                 readsOf(op, argument, reads);
@@ -2733,6 +2772,95 @@ class OwnedReturnConsumptionPass
             handlerBuilder.create<mlir_ts::StoreOp>(
                 location, handlerBuilder.create<mlir_ts::DefaultOp>(location, argument.getType()), slot);
         }
+    }
+
+    // The object an optional chain's method is bound to (`G?.m()`): `bound` is the method taken out of the chain's
+    // optional (`ts.Value` of the merge of the bound method and `undefined`), and the object is the one every path
+    // that found it bound it to. Null for anything else (holdGlobalArguments, #1252).
+    static mlir::Value optionalChainObject(mlir::Value bound)
+    {
+        auto valueOp = bound.getDefiningOp<mlir_ts::ValueOp>();
+        if (!valueOp)
+        {
+            return {};
+        }
+
+        mlir::Value object;
+        // what one path gives the chain's optional: `undefined`, or the method bound to the object
+        auto take = [&](mlir::Value incoming) {
+            if (!incoming)
+            {
+                return false;
+            }
+
+            if (incoming.getDefiningOp<mlir_ts::OptionalUndefOp>())
+            {
+                return true;
+            }
+
+            auto optionalValueOp = incoming.getDefiningOp<mlir_ts::OptionalValueOp>();
+            auto *boundOp = optionalValueOp ? optionalValueOp->getOperand(0).getDefiningOp() : nullptr;
+            if (!mlir::isa_and_nonnull<mlir_ts::ThisSymbolRefOp, mlir_ts::ThisVirtualSymbolRefOp, mlir_ts::InterfaceSymbolRefOp>(
+                    boundOp) ||
+                (object && object != boundOp->getOperand(0)))
+            {
+                return false;
+            }
+
+            object = boundOp->getOperand(0);
+            return true;
+        };
+
+        // before the affine lowering, the chain is a `ts.If` whose branches give the optional
+        if (auto result = mlir::dyn_cast<mlir::OpResult>(valueOp->getOperand(0)))
+        {
+            auto ifOp = mlir::dyn_cast<mlir_ts::IfOp>(result.getOwner());
+            if (!ifOp)
+            {
+                return {};
+            }
+
+            for (auto *region : {&ifOp.getThenRegion(), &ifOp.getElseRegion()})
+            {
+                auto resultOp = region->empty() ? mlir_ts::ResultOp() : mlir::dyn_cast<mlir_ts::ResultOp>(region->front().getTerminator());
+                if (!resultOp || !take(resultOp->getOperand(result.getResultNumber())))
+                {
+                    return {};
+                }
+            }
+
+            return object;
+        }
+
+        auto merged = mlir::dyn_cast<mlir::BlockArgument>(valueOp->getOperand(0));
+        if (!merged)
+        {
+            return {};
+        }
+
+        for (auto *pred : merged.getOwner()->getPredecessors())
+        {
+            auto branch = mlir::dyn_cast<mlir::BranchOpInterface>(pred->getTerminator());
+            if (!branch)
+            {
+                return {};
+            }
+
+            for (unsigned index = 0; index < branch->getNumSuccessors(); index++)
+            {
+                if (branch->getSuccessor(index) != merged.getOwner())
+                {
+                    continue;
+                }
+
+                if (!take(branch.getSuccessorOperands(index)[merged.getArgNumber()]))
+                {
+                    return {};
+                }
+            }
+        }
+
+        return object;
     }
 
     // Whether a read of a local, `argument`, is followed by a new value given to that local (or its
