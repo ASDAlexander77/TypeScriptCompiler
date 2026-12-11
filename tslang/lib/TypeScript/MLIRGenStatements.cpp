@@ -3621,7 +3621,7 @@ namespace mlirgen
                         return isHandledByCase(member);
                     }
 
-                    if (auto tupleType = dyn_cast<mlir_ts::TupleType>(member))
+                    if (auto tupleType = dyn_cast<mlir_ts::TupleType>(objectTypesAsTuples(member)))
                     {
                         auto fieldIndex = tupleType.getIndex(fieldNameAttr);
                         return fieldIndex >= 0 && isHandledByCase(tupleType.getType(fieldIndex));

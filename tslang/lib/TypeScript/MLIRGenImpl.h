@@ -7534,7 +7534,8 @@ class MLIRGenImpl
 
                 for (auto unionSubType : unionType.getTypes())
                 {
-                    if (auto tupleType = dyn_cast<mlir_ts::TupleType>(unionSubType))
+                    // (an object type's fields are its tuple's: the member narrowed to is the object type)
+                    if (auto tupleType = dyn_cast<mlir_ts::TupleType>(objectTypesAsTuples(unionSubType)))
                     {
                         auto fieldIndex = tupleType.getIndex(fieldNameAttr);
                         if (fieldIndex < 0)
@@ -7552,7 +7553,7 @@ class MLIRGenImpl
                                 auto typeAliasName = convertUTF8toWide(typeAliasNameUTF8);
                                 // NOTE: upward mailbox: alias must stay visible for following statements - see GenContext
                                 const_cast<GenContext &>(genContext)
-                                    .typeAliasMap.insert({typeAliasNameUTF8, tupleType});
+                                    .typeAliasMap.insert({typeAliasNameUTF8, unionSubType});
 
                                 NodeFactory nf(NodeFactoryFlags::None);
                                 auto typeRef = nf.createTypeReferenceNode(nf.createIdentifier(typeAliasName));
@@ -7595,7 +7596,7 @@ class MLIRGenImpl
 
         // `s.kind === "b"` of the one member a union of them was narrowed to: it is always true, and where it is
         // false `s` is narrowed to nothing (the `else` after every kind was tested for)
-        if (auto tupleType = dyn_cast<mlir_ts::TupleType>(typeOfObject); tupleType && elseSafeCase && !inverse)
+        if (auto tupleType = dyn_cast<mlir_ts::TupleType>(objectTypesAsTuples(typeOfObject)); tupleType && elseSafeCase && !inverse)
         {
             auto constantOp = isConstValue(constVal) ? constVal.getDefiningOp<mlir_ts::ConstantOp>() : mlir_ts::ConstantOp();
             auto fieldIndex = constantOp ? tupleType.getIndex(TupleFieldName(name, genContext)) : -1;
@@ -25962,6 +25963,72 @@ class MLIRGenImpl
     // TEMPORARY (object-literal-references development): TSLANG_OBJECT_VALUES=1 keeps object types as value
     // tuples, to compare the old and new behaviour on one build. Removed before the PR.
     bool objectTypesAreReferences = std::getenv("TSLANG_OBJECT_VALUES") == nullptr;
+
+    // An object type over a tuple (`!ts.object<!ts.tuple<...>>`, object-literal references) as that tuple; in an
+    // optional or a union, each member so. Any other type as it is.
+    mlir::Type objectTypesAsTuples(mlir::Type type)
+    {
+        if (!type)
+        {
+            return type;
+        }
+
+        if (auto objectType = dyn_cast<mlir_ts::ObjectType>(type))
+        {
+            if (auto tupleType = dyn_cast<mlir_ts::TupleType>(objectType.getStorageType()))
+            {
+                return tupleType;
+            }
+
+            return type;
+        }
+
+        if (auto optionalType = dyn_cast<mlir_ts::OptionalType>(type))
+        {
+            auto element = objectTypesAsTuples(optionalType.getElementType());
+            return element == optionalType.getElementType() ? type : mlir::Type(mlir_ts::OptionalType::get(element));
+        }
+
+        if (auto unionType = dyn_cast<mlir_ts::UnionType>(type))
+        {
+            mlir::SmallVector<mlir::Type> members;
+            auto changed = false;
+            for (auto member : unionType.getTypes())
+            {
+                auto asTuple = objectTypesAsTuples(member);
+                changed = changed || asTuple != member;
+                members.push_back(asTuple);
+            }
+
+            return changed ? mlir::Type(mlir_ts::UnionType::get(type.getContext(), members)) : type;
+        }
+
+        return type;
+    }
+
+    // An iterator's result, `{ value, done }` (or `{ done }`): it stays a value tuple, not an object, for speed
+    // (USER RULING 2026-12-11) - a for-of, a spread and a generator make one on every step
+    static bool isIteratorResultShape(mlir::ArrayRef<mlir_ts::FieldInfo> fields)
+    {
+        if (fields.empty() || fields.size() > 2)
+        {
+            return false;
+        }
+
+        auto hasDone = false;
+        for (auto &field : fields)
+        {
+            auto id = dyn_cast_or_null<mlir::StringAttr>(field.id);
+            if (!id || (id.getValue() != "value" && id.getValue() != "done"))
+            {
+                return false;
+            }
+
+            hasDone = hasDone || id.getValue() == "done";
+        }
+
+        return hasDone;
+    }
 
     // Set while an imported source file is generated (mlirGenInclude): the errors of the file go
     // here instead of being printed, and the import hands them to the importer, whose

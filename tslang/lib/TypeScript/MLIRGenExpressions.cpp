@@ -5993,7 +5993,9 @@ namespace mlirgen
         ObjectLiteralInfo oli{};
         oli.objectLiteral = objectLiteral;
 
-        oli.receiverType = genContext.receiverType;
+        // an object type (object-literal references) types the literal as its fields' tuple: the literal is built as
+        // that tuple, and given to the object type it is cast to it (a union of them: tupleMemberFitting)
+        oli.receiverType = objectTypesAsTuples(genContext.receiverType);
         if (!oli.receiverType && genContext.receiverFuncType && !mth.isAnyFunctionType(genContext.receiverFuncType))
         {
             oli.memberReceiverType = mth.stripOptionalType(genContext.receiverFuncType);
@@ -6185,6 +6187,14 @@ namespace mlirgen
             {
                 return *classInstance;
             }
+        }
+
+        // TEMPORARY (object-literal-references development): TSLANG_BOX_LITERALS=1 boxes every object literal
+        // (stage 3), to measure stages 2 and 3 together. Removed before the PR.
+        if (!boxAsObject && objectTypesAreReferences && std::getenv("TSLANG_BOX_LITERALS") != nullptr
+            && !isIteratorResultShape(oli.fieldInfos))
+        {
+            boxAsObject = true;
         }
 
         // A literal built in a slot (a field known only at run time, or boxed) starts from the

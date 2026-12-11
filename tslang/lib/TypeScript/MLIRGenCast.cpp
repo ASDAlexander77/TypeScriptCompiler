@@ -3587,12 +3587,23 @@ namespace mlirgen
 
     mlir::Type MLIRGenImpl::tupleMemberFitting(mlir::Location location, mlir_ts::UnionType unionType, mlir::Type valueType)
     {
+        // an object type is an object over its fields' tuple (object-literal references): matched by those fields
+        auto objectTuple = [](mlir::Type type) -> mlir::Type {
+            if (auto objectType = dyn_cast<mlir_ts::ObjectType>(type))
+            {
+                return dyn_cast<mlir_ts::TupleType>(objectType.getStorageType());
+            }
+
+            return type;
+        };
+
+        valueType = objectTuple(valueType);
         llvm::ArrayRef<mlir_ts::FieldInfo> valueFields;
-        if (auto tupleType = dyn_cast<mlir_ts::TupleType>(valueType))
+        if (auto tupleType = dyn_cast_or_null<mlir_ts::TupleType>(valueType))
         {
             valueFields = tupleType.getFields();
         }
-        else if (auto constTupleType = dyn_cast<mlir_ts::ConstTupleType>(valueType))
+        else if (auto constTupleType = dyn_cast_or_null<mlir_ts::ConstTupleType>(valueType))
         {
             valueFields = constTupleType.getFields();
         }
@@ -3603,7 +3614,7 @@ namespace mlirgen
 
         for (auto member : unionType.getTypes())
         {
-            auto tupleType = dyn_cast<mlir_ts::TupleType>(member);
+            auto tupleType = dyn_cast_or_null<mlir_ts::TupleType>(objectTuple(member));
             if (!tupleType)
             {
                 continue;
@@ -3806,10 +3817,12 @@ namespace mlirgen
                         }
                     }
 
-                    // find which type we can cast to
+                    // find which type we can cast to (an object type as its tuple, when the value is a tuple: the cast to
+                    // the member makes the object)
                     for (auto subType : types)
                     {
-                        if (mth.canCastFromTo(location, valueType, subType))
+                        auto asTuple = isa<mlir_ts::TupleType, mlir_ts::ConstTupleType>(valueType) ? objectTypesAsTuples(subType) : subType;
+                        if (mth.canCastFromTo(location, valueType, asTuple))
                         {
                             CAST(value, location, subType, value, genContext);
                             return V(builder.create<mlir_ts::CastOp>(location, type, value));

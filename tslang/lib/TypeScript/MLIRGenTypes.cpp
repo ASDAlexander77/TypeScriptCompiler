@@ -66,7 +66,10 @@ namespace mlirgen
             // (`[x: number]`) stays a value. The other forms a type literal resolves to (a dictionary, a
             // function type, an array) are what they are.
             auto type = getTupleType(typeReferenceAST.as<TypeLiteralNode>(), genContext);
-            if (type && isa<mlir_ts::TupleType>(type) && objectTypesAreReferences)
+            // ...except an iterator's result, `{ value: T, done: boolean }`: a value on purpose, made on every step
+            // of a for-of, a spread or a generator (USER RULING 2026-12-11)
+            if (type && isa<mlir_ts::TupleType>(type) && objectTypesAreReferences
+                && !isIteratorResultShape(mlir::cast<mlir_ts::TupleType>(type).getFields()))
             {
                 return getObjectType(type);
             }
