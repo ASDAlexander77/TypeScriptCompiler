@@ -6262,6 +6262,14 @@ namespace mlirgen
             return V(tupleValue);
         }
 
+        return V(boxTupleAsObject(location, tupleValue));
+    }
+
+    // A tuple value made an object (object-literal references): a block of its own on the heap that every alias shares
+    // (the boxing of an object literal, and a tuple given for an object type)
+    mlir::Value MLIRGenImpl::boxTupleAsObject(mlir::Location location, mlir::Value tupleValue)
+    {
+        auto tupleType = mlir::cast<mlir_ts::TupleType>(tupleValue.getType());
         // this literal has mutable identity (e.g. a generator wrapper whose `step`
         // is advanced by next()) -- box it on the GC heap and hand out a
         // reference-typed ObjectType so every alias (const binding, parameter,
@@ -6298,7 +6306,7 @@ namespace mlirgen
             objValue->setAttr(OWNED_RESULT_ATTR_NAME, builder.getUnitAttr());
         }
 
-        return V(objValue);
+        return objValue;
     }
 
     ValueOrLogicalResult MLIRGenImpl::mlirGen(Identifier identifier, const GenContext &genContext)

@@ -1505,6 +1505,21 @@ namespace mlirgen
             return mlir::failure();
         }
 
+        // a tuple given for an object type (object-literal references): its fields, as the type's tuple, in a block of
+        // their own - the object every alias of it shares (a bare cast read the tuple's fields as a pointer)
+        if (auto objectType = dyn_cast<mlir_ts::ObjectType>(type); objectType
+            && isa<mlir_ts::TupleType>(objectType.getStorageType()) && isa<mlir_ts::TupleType, mlir_ts::ConstTupleType>(valueType))
+        {
+            CAST_A(tupleValue, location, objectType.getStorageType(), value, genContext);
+            auto objectValue = boxTupleAsObject(location, tupleValue);
+            if (objectValue.getType() != type)
+            {
+                return V(builder.create<mlir_ts::CastOp>(location, type, objectValue));
+            }
+
+            return objectValue;
+        }
+
         // In every model but -mm=own an `object` is an `any` box (USER RULING 2026-11-23 for rc; gc and none follow it so
         // that `object` reads the same everywhere): under rc its release then frees what the box
         // holds by the box's tag, a class object with its fields. A bare `object` said nothing of what it pointed
@@ -4382,11 +4397,19 @@ namespace mlirgen
                 return castAnyToTupleOfNumbers(location, type, value, genContext);
             }
 
+            // an object type (object-literal references): a box of a tuple (a literal boxed as a value) is read as the
+            // type's tuple, checked, and made an object; a box of an object is the object
+            if (auto objectType = dyn_cast<mlir_ts::ObjectType>(type); objectType && !genContext.allowPartialResolve
+                && isa<mlir_ts::TupleType>(objectType.getStorageType()))
+            {
+                return castAnyToObjectOfTuple(location, objectType, value, genContext);
+            }
+
             // a union of object shapes (`<Shape>a`): the shape whose layout the box's tuple has, the last
             // one checked as one tuple is (TSLANG 165; it was "can't be stored")
             if (auto unionType = dyn_cast<mlir_ts::UnionType>(type); unionType && !genContext.allowPartialResolve
                 && unionType.getTypes().size() > 1
-                && llvm::all_of(unionType.getTypes(), [](mlir::Type member) { return isa<mlir_ts::TupleType>(member); }))
+                && llvm::all_of(unionType.getTypes(), [&](mlir::Type member) { return isa<mlir_ts::TupleType>(objectTypesAsTuples(member)); }))
             {
                 return castAnyToUnionOfTuples(location, unionType, value, genContext);
             }
@@ -6407,21 +6430,59 @@ namespace mlirgen
     {
         auto members = unionType.getTypes();
 
+        // (a member of an object type, object-literal references: a box of the object is the object, a box of a tuple
+        // is read as its tuple and made an object)
         auto asMember = [&](mlir::Type member) -> ValueOrLogicalResult {
-            auto memberValue = builder.create<mlir_ts::CastOp>(location, member, value);
+            mlir::Value memberValue = builder.create<mlir_ts::CastOp>(location, objectTypesAsTuples(member), value);
+            if (member != memberValue.getType())
+            {
+                CAST(memberValue, location, member, memberValue, genContext);
+            }
+
             return cast(location, unionType, memberValue, genContext);
         };
 
-        std::function<ValueOrLogicalResult(size_t)> castOf = [&](size_t index) -> ValueOrLogicalResult {
+        // `then` where the box holds an object of the member's type, `otherwise` where it does not
+        auto ifObjectOf = [&](mlir::Type member, std::function<ValueOrLogicalResult()> otherwise) -> ValueOrLogicalResult {
+            if (!isa<mlir_ts::ObjectType>(member))
+            {
+                return otherwise();
+            }
+
+            auto holdsObject = builder.create<mlir_ts::IsTupleOfLayoutOp>(location, getBooleanType(), value, mlir::TypeAttr::get(member));
+            auto ifOp = builder.create<mlir_ts::IfOp>(location, mlir::TypeRange{unionType}, holdsObject, true);
+            builder.setInsertionPointToStart(&ifOp.getThenRegion().front());
+            auto objectValue = builder.create<mlir_ts::CastOp>(location, member, value);
+            auto inUnion = cast(location, unionType, objectValue, genContext);
+            EXIT_IF_FAILED_OR_NO_VALUE(inUnion)
+            builder.create<mlir_ts::ResultOp>(location, mlir::ValueRange{V(inUnion)});
+
+            builder.setInsertionPointToStart(&ifOp.getElseRegion().front());
+            auto elseValue = otherwise();
+            EXIT_IF_FAILED_OR_NO_VALUE(elseValue)
+            builder.create<mlir_ts::ResultOp>(location, mlir::ValueRange{V(elseValue)});
+
+            builder.setInsertionPointAfter(ifOp);
+            return V(ifOp.getResults().front());
+        };
+
+        std::function<ValueOrLogicalResult(size_t)> castOf;
+        std::function<ValueOrLogicalResult(size_t)> castOfTuple = [&](size_t index) -> ValueOrLogicalResult {
             if (index + 1 == members.size())
             {
-                auto checked = castAnyToTuple(location, members[index], value, genContext);
+                auto checked = castAnyToTuple(location, objectTypesAsTuples(members[index]), value, genContext);
                 EXIT_IF_FAILED_OR_NO_VALUE(checked)
-                return cast(location, unionType, V(checked), genContext);
+                mlir::Value memberValue = V(checked);
+                if (members[index] != memberValue.getType())
+                {
+                    CAST(memberValue, location, members[index], memberValue, genContext);
+                }
+
+                return cast(location, unionType, memberValue, genContext);
             }
 
             auto holds = builder.create<mlir_ts::IsTupleOfLayoutOp>(location, getBooleanType(), value,
-                                                                    mlir::TypeAttr::get(members[index]));
+                                                                    mlir::TypeAttr::get(objectTypesAsTuples(members[index])));
             auto ifOp = builder.create<mlir_ts::IfOp>(location, mlir::TypeRange{unionType}, holds, true);
 
             builder.setInsertionPointToStart(&ifOp.getThenRegion().front());
@@ -6438,7 +6499,38 @@ namespace mlirgen
             return V(ifOp.getResults().front());
         };
 
+        castOf = [&](size_t index) -> ValueOrLogicalResult {
+            return ifObjectOf(members[index], [&]() { return castOfTuple(index); });
+        };
+
         return castOf(0);
+    }
+
+    // `any` to an object type over a tuple (object-literal references): the box says "tuple" for a literal boxed as a
+    // value, read as the type's tuple (checked, castAnyToTupleOfNumbers) and made an object; anything else is the
+    // object's own box, read as the object as before
+    ValueOrLogicalResult MLIRGenImpl::castAnyToObjectOfTuple(mlir::Location location, mlir_ts::ObjectType objectType,
+                                                             mlir::Value value, const GenContext &genContext)
+    {
+        auto typeOfValue = builder.create<mlir_ts::TypeOfAnyOp>(location, getStringType(), value);
+        auto tupleTag = builder.create<mlir_ts::ConstantOp>(location, getStringType(), builder.getStringAttr("tuple"));
+        mlir::Value holdsTuple = builder.create<mlir_ts::StringCompareOp>(location, getBooleanType(), typeOfValue, tupleTag,
+                                                                         builder.getI32IntegerAttr((int)SyntaxKind::EqualsEqualsToken));
+        auto ifOp = builder.create<mlir_ts::IfOp>(location, mlir::TypeRange{objectType}, holdsTuple, true);
+
+        builder.setInsertionPointToStart(&ifOp.getThenRegion().front());
+        auto tupleValue = castAnyToTupleOfNumbers(location, objectType.getStorageType(), value, genContext);
+        EXIT_IF_FAILED_OR_NO_VALUE(tupleValue)
+        auto objectValue = cast(location, objectType, V(tupleValue), genContext);
+        EXIT_IF_FAILED_OR_NO_VALUE(objectValue)
+        builder.create<mlir_ts::ResultOp>(location, mlir::ValueRange{V(objectValue)});
+
+        builder.setInsertionPointToStart(&ifOp.getElseRegion().front());
+        auto sameValue = builder.create<mlir_ts::CastOp>(location, objectType, value);
+        builder.create<mlir_ts::ResultOp>(location, mlir::ValueRange{sameValue});
+
+        builder.setInsertionPointAfter(ifOp);
+        return V(ifOp.getResults().front());
     }
 
     // `any` to a union whose members the box's tag tells apart (`number | string | null`, one class at most): each

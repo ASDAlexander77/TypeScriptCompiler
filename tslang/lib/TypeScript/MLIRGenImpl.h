@@ -22718,6 +22718,9 @@ class MLIRGenImpl
     };
     SmallVector<AnyToInterfaceCast> anyToInterfaceCasts;
 
+    mlir::Value boxTupleAsObject(mlir::Location location, mlir::Value tupleValue);
+    ValueOrLogicalResult castAnyToObjectOfTuple(mlir::Location location, mlir_ts::ObjectType objectType, mlir::Value value,
+                                                    const GenContext &genContext);
     ValueOrLogicalResult castAnyToUnionOfTuples(mlir::Location location, mlir_ts::UnionType unionType, mlir::Value value,
                                                 const GenContext &genContext);
     std::optional<ValueOrLogicalResult> castAnyToUnionOfPrimitives(mlir::Location location, mlir_ts::UnionType unionType, mlir::Value value,
