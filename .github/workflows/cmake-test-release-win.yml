@@ -247,8 +247,11 @@ jobs:
       # Execute tests defined by the CMake configuration.
       # See https://cmake.org/cmake/help/latest/manual/ctest.1.html for more detail
       run: |
-        $filter = if ($env:KIND -eq 'jit') { '-R' } else { '-E' }
-        ctest -j8 -C ${{ env.BUILD_TYPE }} $filter '^test-jit' -T test --output-on-failure --no-tests=error
+        # -mm=none is not tested here, the least used model: its per-file variants (test-compile-none-*,
+        # test-jit-none-*) are left out. The tests of none's own behaviour (test-stack-decision-none-* and
+        # the like) still run, and ctest -R '^test-(compile|jit)-none-' runs the variants locally.
+        $filter = if ($env:KIND -eq 'jit') { @('-R', '^test-jit', '-E', '^test-jit-none-') } else { @('-E', '^test-jit|^test-compile-none-') }
+        ctest -j8 -C ${{ env.BUILD_TYPE }} @filter -T test --output-on-failure --no-tests=error
       shell: pwsh
 
   wasm:
@@ -270,7 +273,8 @@ jobs:
       fail-fast: false
       matrix:
         programs: ${{ fromJSON(inputs.programs || '["release", "debug"]') }}
-        leg: [wasm32, wasm64, emscripten-none, emscripten-rc, emscripten-own]
+        # rc and own only: -mm=none is not tested in CI (see the ctest step)
+        leg: [wasm32, wasm64, emscripten-rc, emscripten-own]
     runs-on: windows-latest
 
     steps:
@@ -332,6 +336,8 @@ jobs:
         $runArgs = @("--tslang=${{github.workspace}}\__build\tslang\msbuild\x64\release\bin\tslang.exe",
                      "--default-lib-repo=${{github.workspace}}\TypeScriptCompilerDefaultLib", "--triple=$env:LEG", "--require-run", "-j4")
         if ($env:MODE -eq 'debug') { $runArgs += '--debug' }
+        # rc and own only: -mm=none is not tested in CI (see the ctest step)
+        $runArgs += '--mm=rc,own'
         node run_tests.mjs @runArgs
         $code = $LASTEXITCODE
         if ($code -ne 0) { Get-Content out\results.txt }

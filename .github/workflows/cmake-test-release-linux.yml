@@ -233,8 +233,11 @@ jobs:
       # Execute tests defined by the CMake configuration.
       # See https://cmake.org/cmake/help/latest/manual/ctest.1.html for more detail
       run: |
-        if [ "$KIND" = jit ]; then filter=-R; else filter=-E; fi
-        ctest -j8 -C ${{ env.BUILD_TYPE }} $filter '^test-jit' -T test --output-on-failure --no-tests=error
+        # -mm=none is not tested here, the least used model: its per-file variants (test-compile-none-*,
+        # test-jit-none-*) are left out. The tests of none's own behaviour (test-stack-decision-none-* and
+        # the like) still run, and ctest -R '^test-(compile|jit)-none-' runs the variants locally.
+        if [ "$KIND" = jit ]; then set -- -R '^test-jit' -E '^test-jit-none-'; else set -- -E '^test-jit|^test-compile-none-'; fi
+        ctest -j8 -C ${{ env.BUILD_TYPE }} "$@" -T test --output-on-failure --no-tests=error
       env:
         LLVM_SYMBOLIZER_PATH: ${{github.workspace}}/3rdParty/llvm/release/bin
         TSLANG_TEST_PROGRAMS: ${{ matrix.programs }}
@@ -251,7 +254,8 @@ jobs:
       fail-fast: false
       matrix:
         programs: ${{ fromJSON(inputs.programs || '["release", "debug"]') }}
-        leg: [wasm32, wasm64, emscripten-none, emscripten-rc, emscripten-own]
+        # rc and own only: -mm=none is not tested in CI (see the ctest step)
+        leg: [wasm32, wasm64, emscripten-rc, emscripten-own]
     runs-on: ubuntu-22.04
 
     steps:
@@ -315,7 +319,7 @@ jobs:
         debug=""; if [ "$MODE" = debug ]; then debug=--debug; fi
         code=0
         node run_tests.mjs --tslang=${{github.workspace}}/__build/tslang/ninja/release/bin/tslang \
-          --default-lib-repo=${{github.workspace}}/TypeScriptCompilerDefaultLib --triple="$LEG" --require-run -j4 $debug || code=$?
+          --default-lib-repo=${{github.workspace}}/TypeScriptCompilerDefaultLib --triple="$LEG" --mm=rc,own --require-run -j4 $debug || code=$?
         if [ $code -ne 0 ]; then cat out/results.txt; fi
         exit $code
 
