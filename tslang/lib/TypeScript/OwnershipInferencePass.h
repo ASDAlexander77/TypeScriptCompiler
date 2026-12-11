@@ -306,6 +306,10 @@ class OwnershipInferencePass
     bool takenOnlyByLetsReleasingNothing(mlir::Value result, const llvm::SetVector<mlir::Operation *> &erased);
     // the store of a held value into the hidden local holdReadUntilExit made for it
     bool isHoldStore(mlir_ts::StoreOp storeOp);
+    // --own-fallback=count (#1201): a refused group whose locals are declared from or given results calls lend
+    // (`let e = nn(p); e = nn(q)`): each such call's result is given a count right after the call, and the group is
+    // counted. False, with nothing changed, where the group is refused for any other reason.
+    bool countedGroupWithLentResults(mlir::Value unit, llvm::SetVector<mlir::Value> &group);
     // a retain LowerToLLVM would refuse under own (neither erased nor `__own_counted`, no handle's, or a cell's)
     mlir::Operation *leftUncountedRetain();
     // The repair of letsUsedAfterCalls, under plain own and the flag alike
@@ -318,6 +322,10 @@ class OwnershipInferencePass
     // rc's own count, which stays (countedValues). True when held; a string, an `any`, a function with a `try` are not.
     bool holdReadUntilExit(mlir::Operation *read, bool warn = true);
     void holdRefusedBorrows(const llvm::SetVector<mlir::Operation *> &erased);
+    // --own-fallback=count, after the trial run: a `let` that only borrows (classifyLocalBorrowingLets) given a read the
+    // trial refused, in a loop that carries it into the next round (a walk of a list cut while it is walked), is
+    // counted with its group - rc's ops kept, no borrower made of it. True when one was: the trial runs again.
+    bool countWalkingLets();
     // May something after `call` - a call that drops, given the objects `lender` was read through (any such call,
     // when those are not this function's own), or an overwrite under them - free what `lender` reads?
     bool mayFreeLentAfter(mlir::Operation *call, mlir::Value lender);
