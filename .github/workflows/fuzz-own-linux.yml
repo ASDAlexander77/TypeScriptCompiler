@@ -16,6 +16,9 @@ on:
         default: ''
   schedule:
     - cron:  '30 20 * * 1'
+  # TRIAL ONLY (removed before review): a leg whose fuzz step runs past its limit must still upload
+  push:
+    branches: [ own-linux-sanitizer-fuzz ]
 
 permissions:
   contents: read
@@ -34,14 +37,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - mode: plain
+          - mode: timeout
             options: ''
-          - mode: classes
-            options: '--classes'
-          - mode: deep
-            options: '--deep'
-          - mode: fallback-deep
-            options: '--own-fallback --deep'
     runs-on: ubuntu-22.04
     timeout-minutes: 240
 
@@ -178,7 +175,10 @@ jobs:
           --tslang-lib-path ${{github.workspace}}/__build/tslang/ninja/release/lib
           --gc-lib-path ${{github.workspace}}/3rdParty/gc/release/lib
 
+    # Its own limit, below the job's: a step that runs out fails, so the failures found so far are uploaded (a
+    # cancelled job would skip the upload, and a run slow enough to hit the limit is the one worth reading).
     - name: Fuzz (${{ matrix.mode }})
+      timeout-minutes: ${{ matrix.mode == 'timeout' && 1 || 200 }}
       working-directory: ${{github.workspace}}
       shell: bash
       run: |
@@ -186,6 +186,10 @@ jobs:
         count="${{ inputs.count || '300' }}"
         echo "seed $seed, count $count, mode ${{ matrix.mode }}"
         set -o pipefail
+        if [ "${{ matrix.mode }}" = timeout ]; then
+          mkdir -p fuzz-out/failures && echo "found before the limit" > fuzz-out/failures/marker.txt
+          sleep 300
+        fi
         python3 tslang/test/fuzz/mm_fuzz.py --jobs 4 --sanitize ${{ matrix.options }} $FUZZ_PATHS \
           --out fuzz-out run --count "$count" --seed "$seed" | tee fuzz.log || true
         grep -q "^failures: 0 " fuzz.log
@@ -196,7 +200,7 @@ jobs:
           --gc-lib-path ${{github.workspace}}/3rdParty/gc/release/lib
 
     - name: Upload failures
-      if: failure()
+      if: failure() || cancelled()
       uses: actions/upload-artifact@v4
       with:
         name: fuzz-failures-${{ matrix.mode }}
