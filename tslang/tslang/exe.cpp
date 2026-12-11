@@ -1183,7 +1183,7 @@ int linkBinary(const char *argv0, const LinkRequest &request, CompileOptions &co
         // (borrowfacts.cpp) is the file linked, never one of that name the linker finds first,
         // such as a stray copy in the current folder. The DLL's import library is searched for.
         // Its folder is searched either way: on Linux libTypeScriptDefaultLib.a is a GNU ld
-        // script, INPUT(-lTypeScriptDefaultLibCore -lcurl), whose archive the linker looks up
+        // script, INPUT(-lTypeScriptDefaultLibCore -ldl), whose archive the linker looks up
         // there.
         if (!sharedDefaultLib && !defaultLibDir.empty())
         {
@@ -1485,42 +1485,9 @@ int linkBinary(const char *argv0, const LinkRequest &request, CompileOptions &co
             args.push_back("-lrt");
         }
 
-        // The default library's HTTP wrapper (http_linux.cpp) is implemented on
-        // top of libcurl (the Linux counterpart of WinHTTP on Windows, which is
-        // linked via a #pragma in http.cpp). Only needed when the default library
-        // is actually linked, so this is skipped under --no-default-lib. Warn
-        // early with the exact install command if the development library is not
-        // present, then still pass -lcurl so the linker error is emitted too if
-        // it really is missing.
-        if (!compileOptions.noDefaultLib && !android)
-        {
-            static const char *curlSharedLibs[] = {
-                "/usr/lib/x86_64-linux-gnu/libcurl.so",
-                "/usr/lib/aarch64-linux-gnu/libcurl.so",
-                "/usr/lib/libcurl.so",
-                "/usr/local/lib/libcurl.so",
-                "/usr/lib64/libcurl.so",
-            };
-
-            bool curlFound = false;
-            for (auto *curlLib : curlSharedLibs)
-            {
-                if (llvm::sys::fs::exists(curlLib))
-                {
-                    curlFound = true;
-                    break;
-                }
-            }
-
-            if (!curlFound)
-            {
-                llvm::WithColor::warning(llvm::errs(), "tslang")
-                    << "the curl development library was not found; the HTTP support in the default "
-                       "library needs it. Install it with: sudo apt install libcurl4-openssl-dev\n";
-            }
-
-            args.push_back("-lcurl");
-        }
+        // No -lcurl: the default library's HTTP wrapper (http_linux.cpp) loads libcurl with dlopen
+        // on the first request (GitHub #1212), so a program that never fetches doesn't depend on it.
+        // A library built before that names -lcurl in its own ld script, which the linker follows.
         //args.push_back("-rdynamic"); // do we need it?
     }
 
