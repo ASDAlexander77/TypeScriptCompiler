@@ -15,9 +15,13 @@ endforeach()
 file(REMOVE_RECURSE "${WORK_DIR}")
 file(MAKE_DIRECTORY "${WORK_DIR}")
 
+# EXTRA: more options for the build (one); REJECT: a regex the build's messages must not match
+if(NOT DEFINED EXTRA)
+    set(EXTRA "")
+endif()
 execute_process(
     COMMAND "${TSLANG}" --emit=exe -mm=own --no-default-lib --opt --opt_level=3
-            "--llvm-lib-path=${LLVM_LIB}" "--tslang-lib-path=${TSLANG_LIB}"
+            "--llvm-lib-path=${LLVM_LIB}" "--tslang-lib-path=${TSLANG_LIB}" ${EXTRA}
             "${SOURCE}" -o=program.exe
     WORKING_DIRECTORY "${WORK_DIR}"
     OUTPUT_VARIABLE out
@@ -25,6 +29,9 @@ execute_process(
     RESULT_VARIABLE status)
 if(NOT status EQUAL 0)
     message(FATAL_ERROR "--emit=exe -mm=own: exit ${status}: ${out}${err}")
+endif()
+if(DEFINED REJECT AND "${out}${err}" MATCHES "${REJECT}")
+    message(FATAL_ERROR "--emit=exe -mm=own: the build said what it must not ('${REJECT}'): ${out}${err}")
 endif()
 
 execute_process(

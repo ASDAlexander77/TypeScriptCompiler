@@ -2,6 +2,7 @@
 #include "TypeScript/Config.h"
 #include "TypeScript/TypeScriptDialect.h"
 #include "TypeScript/TypeScriptOps.h"
+#include "TypeScript/MLIRGen.h"
 
 #include "mlir/Conversion/ArithToLLVM/ArithToLLVM.h"
 #include "mlir/Conversion/ControlFlowToLLVM/ControlFlowToLLVM.h"
@@ -74,6 +75,7 @@ namespace Dump
 CompileOptions prepareOptions();
 void readBorrowFacts(CompileOptions &);
 void readOwnFacts(CompileOptions &);
+void addOwnFactsOfObject(std::string &facts, std::vector<std::string> &files, const std::string &objectFile);
 std::string getDefaultOutputFileName(enum Action);
 std::string getDefaultExt(enum Action);
 std::string getDefaultLibPath();
@@ -527,10 +529,15 @@ static void initializeTargets()
 // run from its global constructors, what it imports declared only - in `imports`, the order generation found
 // them, each after those it imports. A module already given as an object (`--obj=`, of its name or with its
 // declarations beside it) is not linked again; a DLL declares what its modules export as well as its own.
+//
+// `importDeclarations` gets their declarations, for the program's (once its object is written: writing it sets them).
+// `ownFacts`, when given: the own facts of each import, compiled before, handed to each later one and returned for
+// the program's module (plan own-whole-program-facts Task 2).
 static int compileImportedModules(int argc, char **argv, const std::vector<std::string> &imports,
-                                  const CompileOptions &baseOptions, CompileOptions &programOptions,
-                                  std::vector<std::string> &importObjects)
+                                  const CompileOptions &baseOptions, std::string &importDeclarations,
+                                  std::vector<std::string> &importObjects, std::string *ownFacts = nullptr)
 {
+    std::vector<std::string> ownFactsFiles;
     for (auto &import : imports)
     {
         auto stem = llvm::sys::path::stem(import);
@@ -543,6 +550,10 @@ static int compileImportedModules(int argc, char **argv, const std::vector<std::
         options.generateEntryPoint = false;
         options.sourceImports.clear();
         options.sharedLibraryImports.clear();
+        if (ownFacts)
+        {
+            options.importedOwnFacts += *ownFacts;
+        }
 
         auto context = createMLIRContext();
         llvm::SourceMgr sourceMgr;
@@ -576,7 +587,11 @@ static int compileImportedModules(int argc, char **argv, const std::vector<std::
         }
 
         importObjects.push_back(objectFile);
-        programOptions.libraryDeclarations += options.libraryDeclarations;
+        importDeclarations += options.libraryDeclarations;
+        if (ownFacts)
+        {
+            addOwnFactsOfObject(*ownFacts, ownFactsFiles, objectFile);
+        }
     }
 
     return 0;
@@ -837,6 +852,29 @@ int main(int argc, char **argv)
     // share that library's garbage collector, so linking needs to know. See exe.cpp.
     module->walk([&](mlir::typescript::LoadLibraryPermanentlyOp) { compileOptions.importsSharedLibrary = true; });
 
+    // Under own, a program build compiles the .ts modules it imports first, and its module gets their facts: a call
+    // into them is then known to free what it frees, as with --own-facts (plan own-whole-program-facts Task 2). They
+    // are known only once the program's module is generated (sourceImports), so the facts are put on it afterwards.
+    std::vector<std::string> importObjects;
+    std::string importDeclarations;
+    auto importsCompiled = false;
+    if (compileOptions.memoryModel == MemoryModelOwn && (emitAction == Action::BuildExe || emitAction == Action::BuildDll))
+    {
+        std::string importFacts;
+        if (auto error = compileImportedModules(argc, argv, compileOptions.sourceImports, importOptions, importDeclarations,
+                                                importObjects, &importFacts))
+        {
+            return error;
+        }
+
+        importsCompiled = true;
+        if (!importFacts.empty())
+        {
+            compileOptions.importedOwnFacts += importFacts;
+            typescript::addImportedOwnFactsToModule(*module, compileOptions.importedOwnFacts);
+        }
+    }
+
     if (auto error = runMLIRPasses(mlirContext, sourceMgr, module, compileOptions))
     {
         return error;
@@ -879,13 +917,16 @@ int main(int argc, char **argv)
             return result;
         }
 
-        std::vector<std::string> importObjects;
-        if (auto error = compileImportedModules(argc, argv, compileOptions.sourceImports, importOptions, compileOptions,
-                                                importObjects))
+        if (!importsCompiled)
         {
-            return error;
+            if (auto error = compileImportedModules(argc, argv, compileOptions.sourceImports, importOptions,
+                                                    importDeclarations, importObjects))
+            {
+                return error;
+            }
         }
 
+        compileOptions.libraryDeclarations += importDeclarations;
         return buildExe(argc, argv, tempOutputFile, compileOptions, importObjects);
     }
 

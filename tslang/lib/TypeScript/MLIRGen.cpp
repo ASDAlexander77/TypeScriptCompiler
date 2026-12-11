@@ -54,9 +54,21 @@ void SourceMgrDiagnosticHandlerEx::emit(mlir::Diagnostic &diag)
 
 namespace typescript
 {
+namespace mlirgen
+{
+void addImportedOwnObjectFactsTo(mlir::OpBuilder &builder, mlir::ModuleOp theModule, llvm::StringRef factsText);
+}
+
 ::std::string moduleSymbolSuffix(llvm::StringRef filePath)
 {
     return mlirgen::MLIRGenImpl::moduleSymbolSuffix(filePath);
+}
+
+void addImportedOwnFactsToModule(mlir::ModuleOp module, llvm::StringRef factsText)
+{
+    mlir::OpBuilder builder(module.getContext());
+    builder.setInsertionPointToStart(module.getBody());
+    mlirgen::addImportedOwnObjectFactsTo(builder, module, factsText);
 }
 
 ::std::string dumpFromSource(const llvm::StringRef &fileName, const llvm::StringRef &source)

@@ -10562,3 +10562,22 @@ foreach(own_overridable_name own_counted_overridable_call own_counted_overridabl
                          PROPERTIES PASS_REGULAR_EXPRESSION "warning: -mm=own counts this object here.*__own_counted"
                                     FAIL_REGULAR_EXPRESSION "error:|Stack dump|Assertion failed")
 endforeach()
+# The facts of a program's imports, compiled by the same --emit=exe command, are handed to the program (plan
+# own-whole-program-facts Task 2): alone, the call into the import may free anything and the borrow is counted
+add_test(NAME test-own-program-facts-ir
+         COMMAND $<TARGET_FILE:tslang> --emit=mlir-affine --no-default-lib -mm=own
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_program_facts_main.ts")
+set_tests_properties(test-own-program-facts-ir
+                     PROPERTIES PASS_REGULAR_EXPRESSION "__own_counted"
+                                FAIL_REGULAR_EXPRESSION "error:|Stack dump|Assertion failed")
+add_test(NAME test-own-program-facts-exe
+         COMMAND ${CMAKE_COMMAND}
+                 "-DTSLANG=$<TARGET_FILE:tslang>"
+                 "-DSOURCE=${PROJECT_SOURCE_DIR}/test/tester/own/own_program_facts_main.ts"
+                 "-DEXPECT=5"
+                 "-DEXTRA=--own-report"
+                 "-DREJECT=own-report: counted|warning: -mm=own counts"
+                 "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/own-program-facts"
+                 "-DLLVM_LIB=${LLVM_LIBRARY_DIR}"
+                 "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/own-exe-run.cmake")

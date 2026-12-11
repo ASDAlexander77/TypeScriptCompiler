@@ -40,6 +40,11 @@ mlir::OwningOpRef<mlir::ModuleOp> mlirGenFromSource(
 // file resolves them; no library, no ambient module, no file that is not there. Read from its text alone: an import
 // it names some other way is not in it.
 ::std::vector<::std::string> directSourceImports(const mlir::MLIRContext &, const llvm::StringRef &, CompileOptions &);
+// The own facts of objects (SHARED_LIB_OWN_OBJECT_FACTS texts, as CompileOptions::importedOwnFacts holds them) put on a
+// module already generated, as generating it with them would have: the driver of a program build compiles the
+// imports after the program's module is generated (tslang.cpp, compileImportedModules). The text replaces what the
+// module was given: pass every fact, those given before included.
+void addImportedOwnFactsToModule(mlir::ModuleOp module, llvm::StringRef factsText);
 
 } // namespace typescript
 
