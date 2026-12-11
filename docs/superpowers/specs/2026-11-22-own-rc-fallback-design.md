@@ -417,6 +417,11 @@ covers what those fixes had to repair.
        global it was stored into, a call it was given to, a literal it was put in, a closure that captured it, a
        return, or another local that did any of these (`let v5 = G.v; G.items[0] = v5`, a double free). Such a read
        is no longer held: the `let`s declared from it may only read it (`holdReadUntilExit`).
+     - A held read stored into a field of an object literal that only borrows it, the literal given to a function
+       that writes its parameter's fields (`f1({ v: n11.items[0] })`, `p3.v = p2.v` counted in `f1`): the write
+       released the hold's count (mm_fuzz --own-fallback --classes 1410210). Plain own keeps such a literal off a
+       field write; with the write counted no caller learns of it. Such a read is not held; a function that only
+       reads the field leaves it held.
      - Where the real run still leaves a retain lowering refuses, the function fails with plain own's errors
        (`leftUncountedRetain`: `let a = h.a; a = [..]`, `let [a] = pair`).
    - A repair that adds a retain adds the release on every path out, the unwind paths too. Where it cannot (a

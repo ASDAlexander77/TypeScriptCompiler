@@ -3225,6 +3225,119 @@ namespace own_inference
                 });
             }
         }
+        // ...and a field of a record that only borrows it (`{ v: n11.items[0], .. }`, OWN_RECORD_BORROWED_FIELDS_ATTR_NAME)
+        // given to a function that writes its parameter's fields (`p3.v = p2.v`, a store plain own refuses and the flag
+        // counts): the write releases the field's old value - the hold's count, given back again at the exit
+        // (mm_fuzz --own-fallback --classes 1410210: the element freed while its array still held it). Plain own keeps
+        // such a record off a field write (a write through a borrowing record keeps it); with the store counted no
+        // caller learns of it. A function that only reads the field (own_err_object_literal_counted_read) leaves the
+        // hold sound. A call through a value is not known: as a write.
+        auto writesParamFields = [&](mlir::Operation *call, unsigned argIndex) {
+            auto callOp = mlir::dyn_cast<mlir_ts::SymbolCallInternalOp>(call);
+            auto funcOp = callOp ? mlir::SymbolTable::lookupNearestSymbolFrom<mlir_ts::FuncOp>(call, callOp.getCalleeAttr())
+                                 : mlir_ts::FuncOp();
+            if (!funcOp || funcOp.getBody().empty() || argIndex >= funcOp.getBody().front().getNumArguments())
+            {
+                return true;
+            }
+
+            auto writes = false;
+            llvm::SmallVector<mlir::Value> work{funcOp.getBody().front().getArgument(argIndex)};
+            llvm::SmallPtrSet<mlir::Value, 8> seen;
+            while (!work.empty() && !writes)
+            {
+                auto next = work.pop_back_val();
+                if (!seen.insert(next).second)
+                {
+                    continue;
+                }
+
+                for (auto *user : next.getUsers())
+                {
+                    if (auto varOp = mlir::dyn_cast<mlir_ts::VariableOp>(user))
+                    {
+                        work.push_back(varOp.getResult());
+                    }
+                    else if (auto loadOp = mlir::dyn_cast<mlir_ts::LoadOp>(user); loadOp && loadOp.getReference() == next)
+                    {
+                        work.push_back(loadOp.getResult());
+                    }
+                    else if (mlir::isa<mlir_ts::InterfaceSymbolRefOp, mlir_ts::PropertyRefOp>(user))
+                    {
+                        for (auto *fieldUser : user->getResult(0).getUsers())
+                        {
+                            auto fieldStore = mlir::dyn_cast<mlir_ts::StoreOp>(fieldUser);
+                            writes = writes || mlir::isa<mlir_ts::ReleaseSlotOp>(fieldUser) ||
+                                     (fieldStore && fieldStore.getReference() == user->getResult(0));
+                        }
+                    }
+                }
+            }
+
+            return writes;
+        };
+        auto intoBorrowedField = [&](mlir_ts::StoreOp storeOp) {
+            auto propertyRefOp = storeOp.getReference().getDefiningOp<mlir_ts::PropertyRefOp>();
+            auto aggregate = propertyRefOp ? propertyRefOp.getObjectRef().getDefiningOp<mlir_ts::VariableOp>() : mlir_ts::VariableOp();
+            if (!aggregate)
+            {
+                return false;
+            }
+
+            auto position = static_cast<int32_t>(propertyRefOp.getPosition());
+            auto borrows = [&](mlir::Operation *op) {
+                auto attr = op ? op->getAttrOfType<mlir::DenseI32ArrayAttr>(OWN_RECORD_BORROWED_FIELDS_ATTR_NAME) : mlir::DenseI32ArrayAttr();
+                return attr && llvm::is_contained(attr.asArrayRef(), position);
+            };
+            auto written = false;
+            auto givenToWriter = [&](mlir::Value record) {
+                forEachUse(record, [&](mlir::Operation *user, mlir::Value used) {
+                    if (!isCall(user))
+                    {
+                        return;
+                    }
+
+                    auto args = callArgs(user);
+                    for (auto index = 0u; index < args.size(); index++)
+                    {
+                        written = written || (args[index] == used && writesParamFields(user, index));
+                    }
+                });
+            };
+            for (auto *aggregateUser : aggregate->getUsers())
+            {
+                auto loadOp = mlir::dyn_cast<mlir_ts::LoadOp>(aggregateUser);
+                if (!loadOp || loadOp.getReference() != aggregate.getResult())
+                {
+                    continue;
+                }
+
+                // the box the literal is stored into (`ts.New`), and each record made of it (`ts.NewInterface`)
+                forEachUse(loadOp.getResult(), [&](mlir::Operation *user, mlir::Value) {
+                    auto record = mlir::dyn_cast<mlir_ts::StoreOp>(user);
+                    auto *box = record ? record.getReference().getDefiningOp() : nullptr;
+                    if (!borrows(box))
+                    {
+                        return;
+                    }
+
+                    givenToWriter(box->getResult(0));
+                    forEachUse(box->getResult(0), [&](mlir::Operation *boxUser, mlir::Value) {
+                        if (borrows(boxUser) && boxUser->getNumResults() == 1)
+                        {
+                            givenToWriter(boxUser->getResult(0));
+                        }
+                    });
+                });
+            }
+
+            return written;
+        };
+        forEachUse(value, [&](mlir::Operation *user, mlir::Value used) {
+            auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(user);
+            handsOnLet = handsOnLet || (countsFallback && storeOp && storeOp.getValue() == used && intoBorrowedField(storeOp));
+        });
+
         if (handsOnLet)
         {
             return false;
