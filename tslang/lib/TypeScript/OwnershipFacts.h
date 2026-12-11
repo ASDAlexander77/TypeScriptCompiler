@@ -2859,6 +2859,110 @@ inline mlir::Value boundThis(mlir::Value value)
     return {};
 }
 
+// The object a method is called on, as an argument of the call: `this` of the method bound to it (boundThis), or of
+// the method an optional chain bound (`G?.m()`: `ts.GetThis` of the `ts.Value` taken out of the chain's optional,
+// whose every path that found an object bound the method to that one - a `ts.If` before the affine lowering, a block
+// argument after). Anything else is the argument itself (#1252: the global's read lent to the call).
+inline mlir::Value methodObjectOf(mlir::Value argument)
+{
+    if (auto object = boundThis(argument))
+    {
+        return object;
+    }
+
+    auto getThisOp = argument.getDefiningOp<mlir_ts::GetThisOp>();
+    auto valueOp = getThisOp ? getThisOp.getOperand().getDefiningOp<mlir_ts::ValueOp>() : mlir_ts::ValueOp();
+    if (!valueOp)
+    {
+        return argument;
+    }
+
+    mlir::Value object;
+    auto take = [&](mlir::Value incoming) {
+        if (!incoming)
+        {
+            return false;
+        }
+
+        if (incoming.getDefiningOp<mlir_ts::OptionalUndefOp>())
+        {
+            return true;
+        }
+
+        auto optionalValueOp = incoming.getDefiningOp<mlir_ts::OptionalValueOp>();
+        auto *bound = optionalValueOp ? optionalValueOp->getOperand(0).getDefiningOp() : nullptr;
+        mlir::Value found;
+        if (auto virtualRefOp = mlir::dyn_cast_or_null<mlir_ts::ThisVirtualSymbolRefOp>(bound))
+        {
+            found = virtualRefOp.getThisVal();
+        }
+        else if (auto thisRefOp = mlir::dyn_cast_or_null<mlir_ts::ThisSymbolRefOp>(bound))
+        {
+            found = thisRefOp.getThisVal();
+        }
+        else if (auto interfaceRefOp = mlir::dyn_cast_or_null<mlir_ts::InterfaceSymbolRefOp>(bound);
+                 interfaceRefOp && !isInterfaceField(interfaceRefOp.getResult()))
+        {
+            found = interfaceRefOp.getInterfaceVal();
+        }
+
+        if (!found || (object && rootOf(object) != rootOf(found)))
+        {
+            return false;
+        }
+
+        object = found;
+        return true;
+    };
+
+    auto optional = valueOp->getOperand(0);
+    if (auto result = mlir::dyn_cast<mlir::OpResult>(optional))
+    {
+        auto ifOp = mlir::dyn_cast<mlir_ts::IfOp>(result.getOwner());
+        if (!ifOp)
+        {
+            return argument;
+        }
+
+        for (auto *region : {&ifOp.getThenRegion(), &ifOp.getElseRegion()})
+        {
+            auto resultOp = region->empty() ? mlir_ts::ResultOp() : mlir::dyn_cast<mlir_ts::ResultOp>(region->front().getTerminator());
+            if (!resultOp || !take(resultOp->getOperand(result.getResultNumber())))
+            {
+                return argument;
+            }
+        }
+
+        return object ? object : argument;
+    }
+
+    auto merged = mlir::dyn_cast<mlir::BlockArgument>(optional);
+    if (!merged)
+    {
+        return argument;
+    }
+
+    for (auto *pred : merged.getOwner()->getPredecessors())
+    {
+        auto branch = mlir::dyn_cast<mlir::BranchOpInterface>(pred->getTerminator());
+        if (!branch)
+        {
+            return argument;
+        }
+
+        for (unsigned index = 0; index < branch->getNumSuccessors(); index++)
+        {
+            if (branch->getSuccessor(index) == merged.getOwner() &&
+                !take(branch.getSuccessorOperands(index)[merged.getArgNumber()]))
+            {
+                return argument;
+            }
+        }
+    }
+
+    return object ? object : argument;
+}
+
 // The places a call's result is read through, from the argument it borrows (OWN_RESULT_PLACES_ATTR_NAME); none when
 // the call does not say.
 inline std::optional<llvm::SmallVector<std::pair<int64_t, mlir::Type>>> resultPlaces(mlir::Operation *op)

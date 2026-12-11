@@ -631,14 +631,19 @@ namespace own_signature
 
             for (auto argument : callArgs(call.op))
             {
-                // a method's object: `this` of the method bound to it
-                if (auto getThisOp = argument.getDefiningOp<mlir_ts::GetThisOp>())
+                // a method's object: `this` of the method bound to it, by its class, an interface value or an optional
+                // chain (`G.m()`, `G?.m()`, #1252). An interface's method whose implementations are not all seen here
+                // (an object another module made) is taken to give no global a new value, as before #1252: refusing
+                // every such call refused programs that cannot (`c.inc()` of an imported object literal). Under rc the
+                // caller holds the value across it anyway (holdGlobalArguments).
+                if (auto object = methodObjectOf(argument); object != argument)
                 {
-                    auto *boundOp = getThisOp->getOperand(0).getDefiningOp();
-                    if (mlir::isa_and_nonnull<mlir_ts::ThisSymbolRefOp, mlir_ts::ThisVirtualSymbolRefOp>(boundOp))
+                    if (mlir::isa<mlir_ts::InterfaceType>(rootOf(object).getType()) && !call.callees.known)
                     {
-                        argument = boundOp->getOperand(0);
+                        continue;
                     }
+
+                    argument = object;
                 }
 
                 // an immortal global (spec 25) is written by its initializer only, and that runs once

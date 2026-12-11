@@ -294,24 +294,15 @@ namespace own_inference
             for (auto *end : ends)
             {
                 // (a method's object: `this` of the method bound to it, as the signature pass reads it - a virtual call's too)
-                auto lent = [&](mlir::Value argument) {
-                    if (auto getThisOp = argument.getDefiningOp<mlir_ts::GetThisOp>())
-                    {
-                        auto *boundOp = getThisOp->getOperand(0).getDefiningOp();
-                        if (mlir::isa_and_nonnull<mlir_ts::ThisSymbolRefOp, mlir_ts::ThisVirtualSymbolRefOp>(boundOp))
-                        {
-                            argument = boundOp->getOperand(0);
-                        }
-                    }
-
-                    return rootOf(argument) == read.getResult();
-                };
+                auto lent = [&](mlir::Value argument) { return rootOf(methodObjectOf(argument)) == read.getResult(); };
                 if (!end->hasAttr(OWN_GLOBAL_ARGUMENT_LENT_ATTR_NAME) || !llvm::any_of(callArgs(end), lent))
                 {
                     continue;
                 }
 
                 fn.letsUsedAfterCalls.insert(read.getOperation());
+                // (an interface, or an object that may be missing, is counted too here: countFoldedConstRead, #1252)
+                fn.globalMethodReads.insert(read.getOperation());
                 if (reporting())
                 {
                     end->emitError("a value read out of the global '")

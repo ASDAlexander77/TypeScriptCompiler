@@ -2001,6 +2001,9 @@ class OwnershipInferencePass
         llvm::SmallVector<mlir::Value> countedOrder;
         // the boxes of the borrowing records counted as rc's (countRefusedRecords), and the stores of the fields they
         // borrowed, each given a count after the real run (ownCountedRecords)
+        // the reads of a global lent to a call that may give it a new value (checkGlobalRead, --own-fallback=count only):
+        // counted as a folded read even as an interface or an object that may be missing (#1252)
+        llvm::SmallPtrSet<mlir::Operation *, 4> globalMethodReads;
         llvm::SetVector<mlir::Operation *> countedRecordBoxes;
         llvm::SmallVector<mlir_ts::StoreOp> countedRecordStores;
         // the locals unboxed records counted as rc's are built in (countRefusedRecords): what flows only from them
