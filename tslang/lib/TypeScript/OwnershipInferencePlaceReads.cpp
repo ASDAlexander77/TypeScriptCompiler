@@ -1361,9 +1361,22 @@ namespace own_inference
             // function does not own - `this`, a parameter, a global's or a field's value - may be
             // that very block, or under it (spec 29). A root this function made cannot. An immortal
             // global's one store is its initializer, whose old value is the empty one (spec 25).
+            // Its old value frees only what its type can hold: `text += name` of a string global frees no object
+            // of `for (let { name } of as)` borrowed from a global `as` (TSLANG 84, #1208)
             if (auto addressOfOp = slot.getDefiningOp<mlir_ts::AddressOfOp>())
             {
-                return !addressOfOp->hasAttr(OWN_IMMORTAL_GLOBAL_ATTR_NAME) && !chain.owned();
+                if (addressOfOp->hasAttr(OWN_IMMORTAL_GLOBAL_ATTR_NAME) || chain.owned())
+                {
+                    return false;
+                }
+
+                if (borrowedValue)
+                {
+                    auto globalType = mlir::cast<mlir_ts::RefType>(slot.getType()).getElementType();
+                    return typeMayHold(module, globalType, borrowedValue.getType());
+                }
+
+                return true;
             }
 
             // `x.value = ...` through any handle, of any type, may replace the payload another
