@@ -477,7 +477,7 @@ class MLIRGenImpl
 
     // an imported module's top-level statements, run from a global constructor
     mlir::LogicalResult generateModuleInitCode(mlir::Location location, NodeArray<Statement> statements,
-                          const GenContext &genContext);
+                          const GenContext &genContext, void *calledByContainerFor = nullptr);
 
     mlir::LogicalResult outputDiagnostics(mlir::SmallVector<std::unique_ptr<mlir::Diagnostic>> &postponedMessages,
                                           int notResolved);
@@ -552,6 +552,24 @@ class MLIRGenImpl
     llvm::StringMap<std::string> namespaceBlockNames;
     // the functions given the count of their arguments -> the position of ARGUMENT_COUNT_NAME (TSLANG 186)
     llvm::StringMap<unsigned> functionsCountingArguments;
+    // A namespace's code runs where the namespace is in the code around it - a file's or another namespace's - as in
+    // JavaScript (#1193): that code calls the namespace's init function, which then has no global constructor. A
+    // namespace's own constructor ran it before the statements of the code around it that came earlier.
+    struct NamespaceCodeContainer
+    {
+        // the code around it is generated, and calls the inits of the namespaces in it
+        bool runsCode = false;
+        // ...already: one made after it would not be called (a namespace's code made before its declarations are
+        // tried again, mlirGenNamespace), so it has a constructor of its own
+        bool initGenerated = false;
+    };
+    NamespaceCodeContainer *namespaceCodeContainer = nullptr;
+    // a namespace declaration -> its init function, which the code around it calls
+    llvm::DenseMap<void *, std::string> namespaceInitsCalledByContainer;
+    void callNamespaceInit(mlir::Location location, Statement statement);
+    bool namespaceRunsCode(NodeArray<Statement> statements);
+    // `namespace A.B { ... }`: A's declaration, for B, which runs where A is
+    void *namespaceDeclarationKey = nullptr;
     mlir::LogicalResult mlirGenInclude(mlir::Location location, StringRef filePath, const GenContext &genContext);
 
     mlir::LogicalResult mlirGenImportSharedLib(mlir::Location location, StringRef filePath, bool dynamic, const GenContext &genContext);
