@@ -376,10 +376,45 @@ namespace mlirgen
             if (mth.isNoneType(type) && genContext.receiverFuncType && mth.isAnyFunctionType(genContext.receiverFuncType))
             {
                 type = mth.getParamFromFuncRef(genContext.receiverFuncType, index);
+                // (past the receiver's rest parameter: an element of it, below)
+                if (!type && !isMultiArgs && mth.getVarArgFromFuncRef(genContext.receiverFuncType))
+                {
+                    auto inputs = mth.getParamsFromFuncRef(genContext.receiverFuncType);
+                    type = inputs.empty() ? mlir::Type() : inputs.back();
+                }
+
                 if (!type)
                 {
                     emitError(location) << "can't resolve type for parameter '" << namePtr << "', the receiver function has less parameters.";
                     return {mlir::failure(), isGenericTypes, params};                    
+                }
+
+                // ...a parameter given from the receiver's rest parameter (`function (a) { ... }` for
+                // `(...args: Args) => unknown`) is one of its elements, not the whole of it: Args not inferred yet
+                // is `any` each, and its constraint `Array<any>` (the library's class) made `a` that class, which
+                // inferred Args as an array of it, nested again on each pass (GitHub #1198)
+                auto receiverInputs = mth.getParamsFromFuncRef(genContext.receiverFuncType);
+                if (!isMultiArgs && mth.getVarArgFromFuncRef(genContext.receiverFuncType) && !receiverInputs.empty()
+                    && index >= receiverInputs.size() - 1)
+                {
+                    auto restIndex = index - (receiverInputs.size() - 1);
+                    if (auto arrayType = dyn_cast<mlir_ts::ArrayType>(type))
+                    {
+                        type = arrayType.getElementType();
+                    }
+                    else if (auto tupleType = dyn_cast<mlir_ts::TupleType>(type))
+                    {
+                        type = restIndex < tupleType.size() ? tupleType.getFieldInfo(restIndex).type
+                                                            : mlir::Type(getUndefinedType());
+                    }
+                    else if (auto arrayElement = libraryArrayElementType(type))
+                    {
+                        type = arrayElement;
+                    }
+                    else if (isa<mlir_ts::NamedGenericType>(type))
+                    {
+                        type = getAnyType();
+                    }
                 }
 
                 LLVM_DEBUG(dbgs() << "\n!! param " << namePtr << " mapped to type " << type << "\n");
