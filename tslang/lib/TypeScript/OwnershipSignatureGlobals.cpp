@@ -667,6 +667,14 @@ namespace own_signature
                     }
                 }
 
+                // --own-fallback=count: the read is counted across the call by inference, in the function that makes it
+                // (checkGlobalRead), or refused there with this error. Not a call outside a function: nothing infers it.
+                if (countsFallback && call.op->getParentOfType<mlir_ts::FuncOp>())
+                {
+                    call.op->setAttr(OWN_GLOBAL_ARGUMENT_LENT_ATTR_NAME, mlir::UnitAttr::get(&getContext()));
+                    continue;
+                }
+
                 call.op->emitError("a value read out of the global '")
                     << global.getGlobalName()
                     << "' is lent to a call that may release or overwrite it; -mm=own cannot prove it outlives the call";

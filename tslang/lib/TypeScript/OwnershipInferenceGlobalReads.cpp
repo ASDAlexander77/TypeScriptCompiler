@@ -285,6 +285,44 @@ namespace own_inference
             }
         });
 
+        // --own-fallback=count: the read given straight to a call that may give the global a new value
+        // (OWN_GLOBAL_ARGUMENT_LENT_ATTR_NAME, the signature pass's refusal): the dry run fails with that refusal, and
+        // the repair counts the read across the call (countLetsUsedAfterCalls, countFoldedConstRead). The real run
+        // skips a counted read; one left uncounted is refused at the end of the analysis (refuseGlobalArgumentsLent).
+        if (dryRun)
+        {
+            for (auto *end : ends)
+            {
+                // (a method's object: `this` of the method bound to it, as the signature pass reads it - a virtual call's too)
+                auto lent = [&](mlir::Value argument) {
+                    if (auto getThisOp = argument.getDefiningOp<mlir_ts::GetThisOp>())
+                    {
+                        auto *boundOp = getThisOp->getOperand(0).getDefiningOp();
+                        if (mlir::isa_and_nonnull<mlir_ts::ThisSymbolRefOp, mlir_ts::ThisVirtualSymbolRefOp>(boundOp))
+                        {
+                            argument = boundOp->getOperand(0);
+                        }
+                    }
+
+                    return rootOf(argument) == read.getResult();
+                };
+                if (!end->hasAttr(OWN_GLOBAL_ARGUMENT_LENT_ATTR_NAME) || !llvm::any_of(callArgs(end), lent))
+                {
+                    continue;
+                }
+
+                fn.letsUsedAfterCalls.insert(read.getOperation());
+                if (reporting())
+                {
+                    end->emitError("a value read out of the global '")
+                        << global << "' is lent to a call that may release or overwrite it; -mm=own cannot prove it outlives the call";
+                    signalPassFailure();
+                }
+
+                return;
+            }
+        }
+
         for (auto *end : ends)
         {
             for (auto &use : uses)

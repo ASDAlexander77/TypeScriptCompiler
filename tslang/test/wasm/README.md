@@ -35,7 +35,8 @@ instantiate.
 ## Exceptions
 
 `try`/`catch` and `finally` are wasm exception handling (the `exception-handling` feature, in every
-current browser and Node). The tslang compiler's `WasmExceptionPass` turns each landing pad into a
+current browser and Node). Objects also have the `tail-call` feature, so the host's engine must
+support `return_call` (Node 20 and later). The tslang compiler's `WasmExceptionPass` turns each landing pad into a
 catch of the C++ exception tag, `__cpp_exception`, which the module imports. The host creates the
 tag, so instantiate through `host.instantiate(bytes)`, which reads the tag's parameter type from the
 module: a pointer, i32 or i64. The host also keeps what a C++ runtime would: `__cxa_throw` throws a

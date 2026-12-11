@@ -1,5 +1,7 @@
 # What's new
 
+- wasm objects have the `tail-call` feature (Wasm 3.0): a call right before its function's return is a `return_call`, so the
+  stack does not grow by it ([wasm](wasm.md)). `-mattr=-tail-call` leaves it out.
 - A class can be given for a constructor type whose result is an interface, and `new` makes one through it:
   `function make(c: new (s: number) => Shape, s: number) { return new c(s); }` called as `make(Sq, 3)` was an error
   ("'new' on a value of type ... is not supported: it is not a class", #1195). The value is a function made for the

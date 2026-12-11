@@ -546,6 +546,20 @@ through a local, `let t = a[i]; a[i] = a[j]; a[j] = t`, compiles with two warnin
 read lent to a call that may free it. Values `-mm=own` already copies (strings, `any`, arrays in
 `@copies` functions) are still copied, not counted.
 
+A `let` declared from a call's result that the callee only lends, and given such results again, is
+counted too: each result gets a count right after its call, as `-mm=rc`'s callee would give it, and the
+`let`'s releases give it back. A linked list re-linked through a helper that hands back its argument
+(`let e = nn(p); ... e = nn(q); tail.nextZ = e`) compiles so. A function with a `try` keeps the error:
+nothing gives such a count back on an unwind path yet. A `let` declared `null` or `undefined`
+(`let tail: Node | null = null`) holds nothing, as one declared without a value, and is counted with what
+it is given.
+
+A record (an object literal whose fields borrow what they hold, boxed or a `@value` tuple) kept, stored
+or used past what it borrows is counted as `-mm=rc` counts it: it takes a count of each field it
+borrowed, and its release gives every field back. `s.take({ start: this.pos, dir: new V(1) })` and
+`h.r = { s: n, k: 1 }` compile so, with a warning. A record returned past what it borrows, one made by
+another function, or one captured by a closure, stays an error. So does a record in a function with a `try`.
+
 The flag is meant as a general rule: what `-mm=own` refuses is left to `-mm=rc`'s counting. Besides
 the cases above, a borrow with no count of its own is counted too - an object read out of a field
 or an element, or a call's result that the callee only lends, used or kept after what it was read
@@ -561,8 +575,10 @@ print(b.x);             // counted: `b` holds it
 Such a value is given a count where it is made and held until it is made again (a loop) or the
 function returns, so it may live a little longer than under `-mm=rc`, never shorter. The value may
 be one that can be missing (`Node | null`, `Node | undefined`, an optional field). In a loop it is
-held only where no variable carries it into the next round: `const p = q; q = q.next; p.next = null`
-uses the last round's node after this round's read, and stays an error. Not every
+held only where no variable carries it into the next round. A `let` that walks a list cut while it
+walks (`while (node) { if (node.value == 2) head.next = undefined; node = node.next }`) is counted
+itself, as under `-mm=rc`: each node it is given is held until it is given the next. `const p = q;
+q = q.next; p.next = null` uses the last round's node after this round's read, and stays an error. Not every
 refusal is covered yet; the list below says which still are errors.
 
 **What is still an error.**
@@ -575,6 +591,10 @@ refusal is covered yet; the list below says which still are errors.
 - A closure that escapes and whose captured variable is still used. A closure that does not escape and runs after
   what it captures is released (`const f = () => p.x; keep(p); f()`) is counted: the captured value
   is held until the function returns, except in a function with a `try`.
+- A value used after it was moved, unless the move is into a select (`const r = set ? n : m;
+  print(n.name)`: `n`, `m` and the select are counted together) or another case above counts it. A
+  value moved into a `let` on one path and used after (`if (c) { n = x } else { n = h2 }; print(h2.name)`)
+  stays an error: the `let` would keep none of rc's operations.
 - A local given a literal and then a second owner.
 - An object that may have a field held through a type descriptor: a tagged union (`Node | string`)
   or a closure. Such a field cannot be given a second owner under own.
@@ -587,8 +607,10 @@ refusal is covered yet; the list below says which still are errors.
 - Everything that is not an inference error: errors that point at `Shared<T>` (`new Map<string,
   Node>()`, `new Array<Node>()`, `filter` over class instances, `reduce` with no initial value),
   a missing `@keeps` or `@lends` on an exported function, parameters assigned or kept where the
-  callers cannot give them up, a value read out of a global and lent to a call that may replace the
-  global, element access of `any`, and the other errors of this page.
+  callers cannot give them up, element access of `any`, and the other errors of this page.
+- A value read out of a global and lent to a call that may replace the global, where the call is in a
+  `try`, or outside a function (a global's initializer). Elsewhere it is counted from where it is read
+  to after the call (`run(G)` of a `run` that sets `G`, `G.m()` of an `m` that does), as under `-mm=rc`.
 
 **Every own build honors a count.** A release under `-mm=own` tests the header word against 0
 (one owner: free it), then for an immortal block (do nothing), then for extra owners (one fewer),

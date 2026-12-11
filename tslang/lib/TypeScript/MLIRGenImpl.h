@@ -22215,10 +22215,42 @@ class MLIRGenImpl
                 return mlir::failure();
             }
 
+            // ...or a type that is `any` once they are (`Result<F, I>` of `type Result<F, A> = Targets<A>[F]`, F known:
+            // the type parameter itself through an alias, GitHub #1198 - the method was left out, in a generic interface
+            // without a word): the call unboxes its result to the type its type arguments give it all the same
+            GenContext erasedGenContext(funcGenContext);
+            for (auto &typeParam : typeParams)
+            {
+                erasedGenContext.typeParamsWithArgs[typeParam->getName()] = std::make_pair(typeParam, getAnyType());
+            }
+
+            auto [erasedProto, erasedType, erasedResults] =
+                mlirGenFunctionSignaturePrototype(methodSignature, true, erasedGenContext);
+            auto erasedAt = [&](bool input, size_t index) {
+                if (!erasedType)
+                {
+                    return false;
+                }
+
+                auto erased = input ? erasedType.getInputs() : erasedType.getResults();
+                return index < erased.size() && erased[index] && isa<mlir_ts::AnyType>(erased[index]);
+            };
+
             auto erasable = [&](mlir::Type type) {
                 return isa<mlir_ts::NamedGenericType>(type) || !mth.isGenericType(type);
             };
-            if (!llvm::all_of(templateType.getInputs(), erasable) || !llvm::all_of(templateType.getResults(), erasable))
+            auto allErasable = true;
+            for (auto [index, type] : llvm::enumerate(templateType.getInputs()))
+            {
+                allErasable = allErasable && (erasable(type) || erasedAt(true, index));
+            }
+
+            for (auto [index, type] : llvm::enumerate(templateType.getResults()))
+            {
+                allErasable = allErasable && (erasable(type) || erasedAt(false, index));
+            }
+
+            if (!allErasable)
             {
                 emitError(location) << "generic method '" << methodName
                                     << "' in an interface: a type parameter can only be the whole type of a parameter "
@@ -22788,6 +22820,8 @@ class MLIRGenImpl
     mlir::Type getFirstTypeFromTypeArguments(NodeArray<TypeNode> &typeArguments, const GenContext &genContext);
 
     mlir::Type getSecondTypeFromTypeArguments(NodeArray<TypeNode> &typeArguments, const GenContext &genContext);
+
+    mlir::Type libraryArrayElementType(mlir::Type type);
 
     Reason testConstraint(mlir::Location location, llvm::StringMap<std::pair<TypeParameterDOM::TypePtr, mlir::Type>> &pairs,
         const ts::TypeParameterDOM::TypePtr &typeParam, mlir::Type type, const GenContext &genContext,
