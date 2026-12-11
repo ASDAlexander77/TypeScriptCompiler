@@ -545,7 +545,8 @@ used after it was moved, a borrow stored, returned or captured, an element's bor
 through a local, `let t = a[i]; a[i] = a[j]; a[j] = t`, compiles with two warnings), and a field
 read lent to a call that may free it. A parameter returned where the callers cannot be told the result
 borrows it (a method reached through an interface, a callback, an exported function) keeps rc's retain for
-the return, so every caller owns what it is given. Values `-mm=own` already copies (strings, `any`,
+the return, so every caller owns what it is given; a parameter kept where the callers cannot be made to give
+it up keeps rc's retain for what keeps it, and the callers go on releasing their own. Values `-mm=own` already copies (strings, `any`,
 arrays in `@copies` functions) are still copied, not counted.
 
 A `let` declared from a call's result that the callee only lends, and given such results again, is
@@ -608,8 +609,8 @@ refusal is covered yet; the list below says which still are errors.
   These are refused at their place, with own's error.
 - Everything that is not an inference error: errors that point at `Shared<T>` (`new Map<string,
   Node>()`, `new Array<Node>()`, `filter` over class instances, `reduce` with no initial value),
-  a missing `@keeps` or `@lends` on an exported function, parameters assigned or kept where the
-  callers cannot give them up, element access of `any`, and the other errors of this page.
+  a missing `@keeps` or `@lends` on an exported function, element access of `any`, and the other
+  errors of this page.
 - A value read out of a global and lent to a call that may replace the global, where the call is in a
   `try`, or outside a function (a global's initializer). Elsewhere it is counted from where it is read
   to after the call (`run(G)` of a `run` that sets `G`, `G.m()` of an `m` that does), as under `-mm=rc`.

@@ -11072,8 +11072,13 @@ set_tests_properties(test-jit-own-fallback-returned-param-family-loop
                                 FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
 # -mm=own --own-fallback=count: the same for a function or method another module may call (an exported one, or through an
 # exported interface) - refused when the exports stay open (--emit=obj; JIT closes them), counted with the flag
+# (and a parameter kept: rc's retain for what keeps it stays, and every caller goes on releasing its own)
 foreach(fallback_obj_test own_err_interface_borrow_param own_err_interface_public_exported
-                          own_err_interface_public_reachable own_err_param_returned_exported)
+                          own_err_interface_public_reachable own_err_param_returned_exported
+                          own_err_generator_method_this own_err_interface_keeps_literal
+                          own_err_interface_keeps_param own_err_override_imported_base
+                          own_err_override_imported_class own_err_override_nameable_base
+                          own_err_param_assigned_exported own_err_param_kept_exported)
     add_test(NAME test-own-fallback-obj-${fallback_obj_test}
              COMMAND $<TARGET_FILE:tslang> --emit=obj --no-default-lib -mm=own --own-fallback=count
                      "${PROJECT_SOURCE_DIR}/test/tester/own/${fallback_obj_test}.ts"

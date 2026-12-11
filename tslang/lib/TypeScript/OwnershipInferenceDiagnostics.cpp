@@ -450,11 +450,10 @@ namespace own_inference
 
             // --own-fallback=count: a parameter returned whose callers cannot be told the result borrows it is counted - rc's
             // retain of it for the return is kept, so each caller is given the count it releases, as under rc (USER RULING
-            // 2026-12-09: the fallback is a general rule). The report is about the value the check is (reportSecondReference).
-            if (isReturned(root))
-            {
-                fn.armedSubject = fn.shapeSubject;
-            }
+            // 2026-12-09: the fallback is a general rule). So is a parameter kept whose callers cannot be made to give it
+            // up: rc's retain for what keeps it stays, and the callers go on releasing theirs. The report is about the value
+            // the check is (reportSecondReference).
+            fn.armedSubject = fn.shapeSubject;
 
             auto diag = op->emitError("'") << (name == "this value" ? paramName(param) : name);
             if (isReturned(root))
