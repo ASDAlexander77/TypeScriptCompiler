@@ -84,3 +84,26 @@ add_mlir_dialect_library(MLIRTypeScript
     # mlir::parseType: the slot types of the own facts read from an object (--own-facts)
     MLIRAsmParser
     )
+
+# Precompiled headers (TSLANG_PCH, see the top CMakeLists.txt): the headers most of these sources
+# include - the dialect and its generated ops, and the MLIR and LLVM ones under them. The sources are
+# compiled by the object library add_mlir_dialect_library makes (obj.MLIRTypeScript) when there is one.
+if (TSLANG_PCH)
+    set(mlir_typescript_pch_target MLIRTypeScript)
+    if (TARGET obj.MLIRTypeScript)
+        set(mlir_typescript_pch_target obj.MLIRTypeScript)
+    endif()
+    target_precompile_headers(${mlir_typescript_pch_target} PRIVATE
+        <llvm/ADT/SmallVector.h>
+        <llvm/ADT/ScopeExit.h>
+        <llvm/ADT/TypeSwitch.h>
+        <llvm/Support/Debug.h>
+        <mlir/IR/Builders.h>
+        <mlir/IR/BuiltinOps.h>
+        <mlir/Pass/Pass.h>
+        <mlir/Dialect/LLVMIR/LLVMDialect.h>
+        <TypeScript/TypeScriptDialect.h>
+        <TypeScript/TypeScriptOps.h>
+        <TypeScript/Passes.h>
+    )
+endif()
