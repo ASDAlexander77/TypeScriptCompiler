@@ -32,6 +32,7 @@ process.ts emscripten-pthread   # (default library) fails linked by em++ with or
 00async_await.ts emscripten,emscripten-pthread # async under --no-default-lib: Emscripten's async runtime is in the default library
 00async_gc_threading.ts emscripten,emscripten-pthread # async under --no-default-lib: Emscripten's async runtime is in the default library
 00async_result_types.ts emscripten,emscripten-pthread # async under --no-default-lib: Emscripten's async runtime is in the default library
+00async_await_never.ts emscripten,emscripten-pthread # async under --no-default-lib: Emscripten's async runtime is in the default library
 00await_throw_caught.ts emscripten,emscripten-pthread # async under --no-default-lib: Emscripten's async runtime is in the default library
 00await_throw_caught_values.ts emscripten,emscripten-pthread # async under --no-default-lib: Emscripten's async runtime is in the default library
 00own_rethrow_caught_object.ts emscripten,emscripten-pthread # awaits, under --no-default-lib: Emscripten's async runtime is in the default library
