@@ -955,6 +955,15 @@ namespace own_inference
             return;
         }
 
+        // --own-fallback=count: a value moved into a select (`set ? n : m`) and used after it is offered to
+        // countRefusedValues, which counts it with the select and the select's other value. A move into a local, a
+        // field or a call is not: the place it moved into keeps none of rc's ops for it (a `let` given it on one
+        // path only leaked what it was given on the other)
+        if (dryRun && countsFallback && fn.armedSubject && mlir::isa<mlir::arith::SelectOp>(move))
+        {
+            fn.usedAfterMoves.insert(fn.armedSubject);
+        }
+
         auto diag = named == "this value"
                         ? mlir::emitError(useSite.location) << "a value is used here after it was moved"
                         : mlir::emitError(useSite.location) << "'" << named << "' is used here after its value was moved";

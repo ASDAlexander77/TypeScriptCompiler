@@ -2039,6 +2039,9 @@ class OwnershipInferencePass
         // that names its value, one a site emits without `reporting()`, and one beyond what the fallback
         // counts (reportingUncounted, disarmReport) concern no value: they stay errors.
         mlir::Value reportSubject;
+        // --own-fallback=count: the values the dry run reported used after a move into a select (reportUseAfterMove),
+        // offered to countRefusedValues - the move's retain was erased as the move, so no leftover retain names them
+        llvm::SetVector<mlir::Value> usedAfterMoves;
         mlir::Value armedSubject;
         // with the flag, failure is decided after the real run: signalled, and errors left as errors
         bool failureSignalled = false;
