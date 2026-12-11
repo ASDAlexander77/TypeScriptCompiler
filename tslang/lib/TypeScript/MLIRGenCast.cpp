@@ -1505,9 +1505,11 @@ namespace mlirgen
             return mlir::failure();
         }
 
-        // an object given for an object type of other fields (object-literal references; `{ w, .captured }` for
-        // `{ w }`): the fields the type names, read from the object (a method stays bound to it), in an object of their
-        // own - a bare cast read one layout as the other
+        // an object given for an object type of other fields (object-literal references): the same object when the
+        // type's fields are a leading prefix of the object's, of the same types (`{ x; y }` for `{ x }`) - its block read
+        // through the shorter layout, as JavaScript shares the object. Any other layout (`{ y; x }` for `{ x }`, a
+        // literal's method for a function field) is a copy of the fields the type names, in an object of their own
+        // (USER RULING 12-11): the caller does not see a write through it, so it is said, as an interface's clone is
         if (auto objectType = dyn_cast<mlir_ts::ObjectType>(type))
         {
             auto valueObjectType = dyn_cast<mlir_ts::ObjectType>(valueType);
@@ -1517,6 +1519,20 @@ namespace mlirgen
                 : mlir_ts::TupleType();
             if (storageTuple && valueStorageTuple && storageTuple != valueStorageTuple)
             {
+                auto fields = storageTuple.getFields();
+                auto valueFields = valueStorageTuple.getFields();
+                auto isPrefix = fields.size() <= valueFields.size()
+                    && llvm::all_of(llvm::seq<size_t>(0, fields.size()), [&](size_t index) {
+                           return fields[index].id == valueFields[index].id && fields[index].type == valueFields[index].type;
+                       });
+                if (isPrefix)
+                {
+                    return V(builder.create<mlir_ts::CastOp>(location, type, value));
+                }
+
+                emitWarning(location, "") << "Cloned object is used: the fields of '" << to_print(valueType)
+                                          << "' are copied into a new '" << to_print(type)
+                                          << "', and a change through either is not seen through the other";
                 CAST_A(tupleValue, location, storageTuple, value, genContext);
                 return V(boxTupleAsObject(location, tupleValue));
             }
