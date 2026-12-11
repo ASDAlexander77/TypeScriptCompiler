@@ -2610,8 +2610,15 @@ namespace own_inference
                 return true;
             }
 
-            // ...and so does one declared `null` (`let tail: N | null = null`): the same default, given by hand (#1201)
-            if (holdsNoBlock(init))
+            // ...and so does one declared `null` or `undefined` (`let tail: N | null = null`): the same default, given by hand
+            // (#1201). Only those: a string literal or a function holds no block either, but is a value of its own.
+            auto declaredEmpty = init;
+            while (auto castOp = declaredEmpty.getDefiningOp<mlir_ts::CastOp>())
+            {
+                declaredEmpty = castOp.getIn();
+            }
+
+            if (declaredEmpty.getDefiningOp<mlir_ts::NullOp>() || declaredEmpty.getDefiningOp<mlir_ts::UndefOp>())
             {
                 return true;
             }
