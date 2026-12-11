@@ -1290,6 +1290,9 @@ workaround reverted in place and built with `-mm=own --own-fallback=error`:
 - Still failing as written: 241 (second repro), 243 (`BindingSet..missing` still defined), 245.
 - 235's two repros now fail under own ("'p' borrows 'e.next' and cannot be stored, returned or captured"),
   and run right under gc; the entry was about gc, so this may be new or may have always been so.
+  (#1201: with `--own-fallback=count` the merge sort compiles and sorts as under gc: each result `nn` lends to
+  the reassigned `e` is counted right after the call, and `let tail = null` holds nothing. Plain own still refuses
+  it. Test `own_fallback_linked_merge_sort.ts`.)
 
 247. 235's own refusals and the rest of the walk gaps (2026-12-05), fixed; and a first form of deferred releases
 (docs/superpowers/specs/2026-12-05-own-deferred-release-design.md, "What is built"):

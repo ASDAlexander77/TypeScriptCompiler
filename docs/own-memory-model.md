@@ -546,6 +546,14 @@ through a local, `let t = a[i]; a[i] = a[j]; a[j] = t`, compiles with two warnin
 read lent to a call that may free it. Values `-mm=own` already copies (strings, `any`, arrays in
 `@copies` functions) are still copied, not counted.
 
+A `let` declared from a call's result that the callee only lends, and given such results again, is
+counted too: each result gets a count right after its call, as `-mm=rc`'s callee would give it, and the
+`let`'s releases give it back. A linked list re-linked through a helper that hands back its argument
+(`let e = nn(p); ... e = nn(q); tail.nextZ = e`) compiles so. A function with a `try` keeps the error:
+nothing gives such a count back on an unwind path yet. A `let` declared `null` or `undefined`
+(`let tail: Node | null = null`) holds nothing, as one declared without a value, and is counted with what
+it is given.
+
 The flag is meant as a general rule: what `-mm=own` refuses is left to `-mm=rc`'s counting. Besides
 the cases above, a borrow with no count of its own is counted too - an object read out of a field
 or an element, or a call's result that the callee only lends, used or kept after what it was read

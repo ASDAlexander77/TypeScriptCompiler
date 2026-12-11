@@ -302,6 +302,10 @@ class OwnershipInferencePass
     // After a failed dry run: the values its leftover retains and lent reads belong to, which its
     // reports name, counted (the repair, runOnFunction).
     void countRefusedValues(const llvm::SetVector<mlir::Operation *> &erased);
+    // --own-fallback=count (#1201): a refused group whose locals are declared from or given results calls lend
+    // (`let e = nn(p); e = nn(q)`): each such call's result is given a count right after the call, and the group is
+    // counted. False, with nothing changed, where the group is refused for any other reason.
+    bool countedGroupWithLentResults(mlir::Value unit, llvm::SetVector<mlir::Value> &group);
     // a retain LowerToLLVM would refuse under own (neither erased nor `__own_counted`, no handle's, or a cell's)
     mlir::Operation *leftUncountedRetain();
     // The repair of letsUsedAfterCalls, under plain own and the flag alike
