@@ -22941,6 +22941,10 @@ class MLIRGenImpl
     ValueOrLogicalResult NewClassInstanceFromClassValue(mlir::Location location, mlir::Value classValue,
                                                         ClassInfo::TypePtr classInfo, ArrayRef<mlir::Value> operands,
                                                         const GenContext &genContext);
+    // `C` given for a constructor type (`new (s: number) => Shape`, #1195): a function made for the pair, which makes
+    // a C of its arguments and gives it as the type's result; `new c(args)` calls it
+    ValueOrLogicalResult mlirGenConstructorFactory(mlir::Location location, mlir_ts::ClassType classType,
+                                                   mlir_ts::ConstructFunctionType constructType, const GenContext &genContext);
     // Whether every member of a tagged union is a class with a method `name` taking the same parameters
     // (`o.name()` of `A | B`); their class infos in the union's order
     bool unionMethodMembers(mlir::Location location, mlir_ts::UnionType unionType, StringRef name,

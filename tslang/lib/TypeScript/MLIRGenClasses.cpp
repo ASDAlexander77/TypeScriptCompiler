@@ -6935,6 +6935,121 @@ genContext);
         return instance;
     }
 
+    // A value of a constructor type whose result is not one class (`new (s: number) => Shape` of an interface, #1195) is
+    // a function: `C..new_as.<hash>`, one per class and constructor type, made of the class value of C
+    // (mlirGenClassValue) and NewClassInstanceFromClassValue, and returning the instance cast to the type's result.
+    // The value was an error ("a value of the constructor type ... is not supported"), and `new c(s)` of one
+    // "'new' on a value of type ... is not supported: it is not a class".
+    ValueOrLogicalResult MLIRGenImpl::mlirGenConstructorFactory(mlir::Location location, mlir_ts::ClassType classType,
+                                                                mlir_ts::ConstructFunctionType constructType,
+                                                                const GenContext &genContext)
+    {
+        auto classInfo = getClassInfoByFullName(classType.getName().getValue());
+        if (!classInfo)
+        {
+            emitError(location) << "Can't find class " << to_print(classType);
+            return mlir::failure();
+        }
+
+        if (classInfo->isAbstract)
+        {
+            emitError(location) << "Cannot create an instance of an abstract class through a value of '"
+                                << to_print(constructType) << "'";
+            return mlir::failure();
+        }
+
+        auto funcType = getFunctionType(constructType.getInputs(), constructType.getResults(), constructType.isVarArg());
+
+        std::string typeText;
+        {
+            llvm::raw_string_ostream os(typeText);
+            os << constructType;
+        }
+
+        auto name = (classType.getName().getValue() + "..new_as." + llvm::utohexstr(llvm::hash_value(typeText))).str();
+
+        auto existing = lookupModuleSymbol<mlir_ts::FuncOp>(name);
+        // one a discovery run left without its body (GenContext::clean) is made again
+        if (existing && existing.isDeclaration())
+        {
+            forgetModuleSymbol(existing);
+            existing->erase();
+            existing = mlir_ts::FuncOp();
+        }
+
+        if (!existing)
+        {
+            mlir::OpBuilder::InsertionGuard guard(builder);
+            builder.setInsertionPointToStart(theModule.getBody());
+
+            // a function of its own, made wherever the class is first given: the scopes of the function that gives it
+            // are not its own
+            GenContext funcGenContext(genContext);
+            funcGenContext.clearScopeVars();
+            funcGenContext.thisType = nullptr;
+            funcGenContext.parentBlockContext = nullptr;
+            funcGenContext.finallyGuardScope = nullptr;
+            funcGenContext.finallyEscapingJumps = nullptr;
+            funcGenContext.isLoop = false;
+            funcGenContext.isLoopBodyScope = false;
+            funcGenContext.isSwitchScope = false;
+            funcGenContext.loopLabel.clear();
+            funcGenContext.loopBodyLabel.clear();
+            funcGenContext.labelledScopeLabel.clear();
+
+            auto result = mlirGenFunctionBody(
+                location, name, name, funcType,
+                [&](mlir::Location location, const GenContext &genContext) -> mlir::LogicalResult {
+                    auto funcOp = genContext.funcOp;
+                    auto arguments = funcOp.getBody().front().getArguments();
+                    auto classValue = mlirGenClassValue(location, classType, genContext);
+                    EXIT_IF_FAILED_OR_NO_VALUE(classValue)
+
+                    // a constructor may take fewer parameters than the type gives (`new (s: number) => Shape` of a class
+                    // without a constructor of its own), as TypeScript allows: the rest are not passed
+                    auto *constructorInfo = classInfo->getHasConstructor() ? classInfo->findMethod(CONSTRUCTOR_NAME) : nullptr;
+                    size_t taken = arguments.size();
+                    if (!constructorInfo)
+                    {
+                        taken = 0;
+                    }
+                    else if (!constructorInfo->funcType.isVarArg())
+                    {
+                        // its first parameter is `this`
+                        taken = std::min<size_t>(taken, constructorInfo->funcType.getInputs().size() - 1);
+                    }
+
+                    SmallVector<mlir::Value, 4> operands(arguments.begin(), arguments.begin() + taken);
+                    auto instance = NewClassInstanceFromClassValue(location, V(classValue), classInfo, operands, genContext);
+                    EXIT_IF_FAILED_OR_NO_VALUE(instance)
+
+                    // returned as a `return` statement returns it (mlirGen(ReturnStatement)): cast to the type's result,
+                    // retained for the caller, then the scope's exit
+                    mlir::Value expressionValue = V(instance);
+                    EXIT_IF_FAILED(castToDeclaredReturnType(location, expressionValue, genContext))
+                    mlirGenRetainCaptured(location, mlir::ValueRange{expressionValue}, /*atLastUse=*/true);
+                    EXIT_IF_FAILED(mlirGenScopeExit(location, DisposeDepth::FullStack, {}, &genContext));
+                    return mlirGenReturnValue(location, expressionValue, false, genContext);
+                },
+                funcGenContext);
+            if (mlir::failed(result))
+            {
+                return mlir::failure();
+            }
+
+            // each module that gives the class makes its own, so it is the module's alone: two defining it would
+            // fail to link (LNK2005), as the throwing method stubs did (TSLANG 243)
+            if (auto factoryOp = lookupModuleSymbol<mlir_ts::FuncOp>(name))
+            {
+                factoryOp->setAttr("internal_linkage", builder.getUnitAttr());
+            }
+        }
+
+        auto factory = builder.create<mlir_ts::SymbolRefOp>(location, funcType,
+                                                            mlir::FlatSymbolRefAttr::get(builder.getContext(), name));
+        return V(builder.create<mlir_ts::CastOp>(location, constructType, factory));
+    }
+
     ValueOrLogicalResult MLIRGenImpl::NewClassInstanceFromClassValueUnion(mlir::Location location, mlir::Value classValues,
                                                                           NodeArray<Expression> arguments,
                                                                           const GenContext &genContext)

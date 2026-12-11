@@ -7468,6 +7468,22 @@ function __gpu_sort_T(__a: T[]) {
             return NewClassInstanceFromClassValue(location, value, arguments, genContext);
         }
 
+        // `new c(args)` with `c: new (s: number) => Shape`: the function the class given for it was made into
+        // (mlirGenConstructorFactory, #1195)
+        if (auto constructType = dyn_cast<mlir_ts::ConstructFunctionType>(value.getType()); constructType && !suppressConstructorCall)
+        {
+            auto funcType = getFunctionType(constructType.getInputs(), constructType.getResults(), constructType.isVarArg());
+            auto factory = builder.create<mlir_ts::CastOp>(location, funcType, value);
+            SmallVector<mlir::Value, 4> operands;
+            if (mlir::failed(mlirGenOperands(arguments, operands, funcType, genContext)))
+            {
+                emitError(location) << "Call constructor: can't resolve values of all parameters";
+                return mlir::failure();
+            }
+
+            return mlirGenCallFunction(location, funcType, factory, operands, genContext);
+        }
+
         // `new c(args)` with `c: typeof A | typeof B`: whichever class the union holds. With `| null` or
         // `| undefined` too, a run-time check that a class is there (NewClassInstanceFromClassValueUnion)
         if (auto unionType = dyn_cast<mlir_ts::UnionType>(value.getType()); unionType && !suppressConstructorCall
