@@ -187,7 +187,7 @@ namespace own_inference
             }
         }
 
-        for (auto *drop : drops)
+        for (auto *drop : run.drops)
         {
             if (dropsChain(drop, chain, nullptr, value) && outlives(drop))
             {

@@ -184,7 +184,7 @@ namespace own_inference
 
             auto holder = borrowHolderOf(user);
             // (a local counted by the repair holds a reference of its own, not the global's: countLetsUsedAfterCalls)
-            if (holder && holder->path.empty() && countedValues.contains(holder->local.getResult()))
+            if (holder && holder->path.empty() && fn.countedValues.contains(holder->local.getResult()))
             {
                 return true;
             }
@@ -237,7 +237,7 @@ namespace own_inference
 
                 if (auto holder = borrowHolderOf(at); holder && holder->path.empty() && isOwningVariable(holder->local))
                 {
-                    letsUsedAfterCalls.insert(holder->local.getOperation());
+                    fn.letsUsedAfterCalls.insert(holder->local.getOperation());
                 }
             }
 
@@ -308,13 +308,13 @@ namespace own_inference
                     {
                         for (auto holderLet : holderLets)
                         {
-                            letsUsedAfterCalls.insert(holderLet.getOperation());
+                            fn.letsUsedAfterCalls.insert(holderLet.getOperation());
                             noteSilentCountEvent(holderLet.getOperation(), use.op, end);
                         }
 
                         if (holderLets.empty() && read->hasAttr(OWNED_RESULT_NAMED_ATTR_NAME))
                         {
-                            letsUsedAfterCalls.insert(read.getOperation());
+                            fn.letsUsedAfterCalls.insert(read.getOperation());
                             noteSilentCountEvent(read.getOperation(), use.op, end);
                         }
                     }
