@@ -570,6 +570,22 @@ namespace own_inference
             trialRun = false;
             dryRun = false;
             fn.failureSignalled = false;
+            // A walking `let` the trial refused, counted here, is no borrower in the real run: the trial runs again with
+            // it counted, so the holds are placed by a run that decides as the real run will (a hold placed by a run
+            // that disagreed with the real one crashed: the inference driver's Stage 2 experiment)
+            if (!passed && countWalkingLets())
+            {
+                fn.dryRunCapture.clear();
+                trialErase.clear();
+                dryRun = true;
+                trialRun = true;
+                failures = 0;
+                passed = analyze(trialErase);
+                trialRun = false;
+                dryRun = false;
+                fn.failureSignalled = false;
+            }
+
             if (!passed)
             {
                 holdRefusedBorrows(trialErase);
@@ -2921,6 +2937,79 @@ namespace own_inference
         });
 
         return frees;
+    }
+
+    bool OwnershipInferencePass::countWalkingLets()
+    {
+        // does `block` reach itself: a loop runs it again
+        auto inLoop = [](mlir::Block *block) {
+            llvm::SmallPtrSet<mlir::Block *, 16> seen;
+            llvm::SmallVector<mlir::Block *> work(block->getSuccessors().begin(), block->getSuccessors().end());
+            while (!work.empty())
+            {
+                auto *next = work.pop_back_val();
+                if (next == block)
+                {
+                    return true;
+                }
+
+                if (seen.insert(next).second)
+                {
+                    work.append(next->getSuccessors().begin(), next->getSuccessors().end());
+                }
+            }
+
+            return false;
+        };
+
+        auto counted = false;
+        for (auto &[subject, recorded] : fn.dryRunCapture)
+        {
+            // a read of a place (`node.next`) the trial refused...
+            auto unit = countedUnitOf(subject);
+            auto *def = unit ? unit.getDefiningOp() : nullptr;
+            if (!def || !mlir::isa<mlir_ts::LoadOp>(def) || placeReadOf(unit) != def)
+            {
+                continue;
+            }
+
+            // ...stored, in a loop, into a `let` the trial made a borrower of (`node = node.next`)
+            mlir_ts::VariableOp walker;
+            forEachUse(unit, [&](mlir::Operation *user, mlir::Value used) {
+                auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(user);
+                auto slot = storeOp && storeOp.getValue() == used ? storeOp.getReference().getDefiningOp<mlir_ts::VariableOp>()
+                                                                 : mlir_ts::VariableOp();
+                if (slot && run.localBorrowingLets.contains(slot) && inLoop(storeOp->getBlock()))
+                {
+                    walker = slot;
+                }
+            });
+            if (!walker || fn.countedValues.contains(walker.getResult()) ||
+                isCopyableValueAt(walker, mlir::cast<mlir_ts::RefType>(walker.getType()).getElementType()))
+            {
+                continue;
+            }
+
+            // counted with its group (what it is declared from and given: the head, each `node.next`), or not at all
+            llvm::SetVector<mlir::Value> group;
+            if (!countedGroup(walker.getResult(), group))
+            {
+                continue;
+            }
+
+            fn.countedValues.insert(group.begin(), group.end());
+            fn.countedOrder.push_back(walker.getResult());
+            fn.dryRunDiagnostics.try_emplace(walker.getResult(), recorded);
+            counted = true;
+        }
+
+        // (a counted value given to a call that keeps it: the count the keeper takes over)
+        if (counted)
+        {
+            retainKeptCountedArguments();
+        }
+
+        return counted;
     }
 
     void OwnershipInferencePass::holdRefusedBorrows(const llvm::SetVector<mlir::Operation *> &erased)

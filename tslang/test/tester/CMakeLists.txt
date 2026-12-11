@@ -7752,6 +7752,10 @@ if(WIN32)
                                   own_err_moved_field_overwritten own_err_pushed_object_field_popped
                                   own_err_read_after_move_call own_err_read_after_move_view
                                   own_err_walk_const_head_cleared
+                                  own_err_deferred_release_in_loop own_err_named_walk_let
+                                  own_err_walk_alias_cut own_err_walk_const_head_cut
+                                  own_err_walk_copy_cut own_err_walk_local_head_assigned
+                                  own_err_walk_local_head_cut
                                  )
         add_test(NAME test-own-fallback-run-${fallback_general_test}
                  COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own --own-fallback=count
@@ -10923,3 +10927,18 @@ add_test(NAME test-jit-own-err-fallback-held-read-record-field
 set_tests_properties(test-jit-own-err-fallback-held-read-record-field
                      PROPERTIES PASS_REGULAR_EXPRESSION "error: a value that borrows 'n11[.]items\\[\\]' is used here after it may be released or overwritten"
                                 FAIL_REGULAR_EXPRESSION "Stack dump|Exception Code|left a retain behind")
+# -mm=own --own-fallback=count: a walking `let` cut while it walks, counted with its group (countWalkingLets), looped
+add_test(NAME test-jit-own-fallback-walk-cut-loop
+         COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own --own-fallback=count
+                 --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_walk_cut_loop.ts")
+set_tests_properties(test-jit-own-fallback-walk-cut-loop
+                     PROPERTIES PASS_REGULAR_EXPRESSION "121095000"
+                                FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
+add_test(NAME test-jit-own-fallback-walk-head-replaced-loop
+         COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own --own-fallback=count
+                 --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_walk_head_replaced_loop.ts")
+set_tests_properties(test-jit-own-fallback-walk-head-replaced-loop
+                     PROPERTIES PASS_REGULAR_EXPRESSION "4050000"
+                                FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
