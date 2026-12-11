@@ -3304,9 +3304,17 @@ namespace mlirgen
                 && adaptableSignature(srcInputs, srcResults, destInputs, destResults, dropResult);
         };
 
+        // ...and an array of tuples given as an array of an object type over them (object-literal references): each
+        // element is made an object of its own
+        auto boxesTuples = [&]() {
+            auto objectType = dyn_cast<mlir_ts::ObjectType>(elementType);
+            return objectType && isa<mlir_ts::TupleType>(objectType.getStorageType())
+                && isa<mlir_ts::TupleType, mlir_ts::ConstTupleType>(srcElementType);
+        };
+
         if (srcElementType == elementType
             || !((isNumericSource(srcElementType) && isNumericTarget(elementType)) || boxesElements() || narrowsElements()
-                 || adaptsFunctions()))
+                 || adaptsFunctions() || boxesTuples()))
         {
             return std::nullopt;
         }
