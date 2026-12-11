@@ -3743,10 +3743,14 @@ namespace mlirgen
         {
             MLIRNamespaceGuard ng(currentNamespace);
 
-            // search in outer namespaces
-            while (currentNamespace->isFunctionNamespace)
+            // search in outer namespaces: every one around this one, a function's or not - a namespace nested in
+            // another names the outer one's variables, functions and types unqualified (#1218); it went up
+            // through functions' namespaces only, then to the root
+            auto rootSearched = false;
+            while (currentNamespace->parentNamespace)
             {
                 currentNamespace = currentNamespace->parentNamespace;
+                rootSearched |= currentNamespace == rootNamespace;
                 type = resolveTypeByNameInNamespace(location, name, genContext);
                 if (type)
                 {
@@ -3755,11 +3759,14 @@ namespace mlirgen
             }
 
             // search in root namespace
-            currentNamespace = rootNamespace;
-            type = resolveTypeByNameInNamespace(location, name, genContext);
-            if (type)
+            if (!rootSearched)
             {
-                return type;
+                currentNamespace = rootNamespace;
+                type = resolveTypeByNameInNamespace(location, name, genContext);
+                if (type)
+                {
+                    return type;
+                }
             }
         }    
 
@@ -3952,10 +3959,14 @@ namespace mlirgen
         {
             MLIRNamespaceGuard ng(currentNamespace);
 
-            // search in outer namespaces
-            while (currentNamespace->isFunctionNamespace)
+            // search in outer namespaces: every one around this one, a function's or not - a namespace nested in
+            // another names the outer one's variables, functions and types unqualified (#1218); it went up
+            // through functions' namespaces only, then to the root
+            auto rootSearched = false;
+            while (currentNamespace->parentNamespace)
             {
                 currentNamespace = currentNamespace->parentNamespace;
+                rootSearched |= currentNamespace == rootNamespace;
                 value = resolveIdentifierInNamespace(location, name, genContext);
                 if (value)
                 {
@@ -3964,11 +3975,14 @@ namespace mlirgen
             }
 
             // search in root namespace
-            currentNamespace = rootNamespace;
-            value = resolveIdentifierInNamespace(location, name, genContext);
-            if (value)
+            if (!rootSearched)
             {
-                return value;
+                currentNamespace = rootNamespace;
+                value = resolveIdentifierInNamespace(location, name, genContext);
+                if (value)
+                {
+                    return value;
+                }
             }
         }
 
