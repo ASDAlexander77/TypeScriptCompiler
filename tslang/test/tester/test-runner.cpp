@@ -358,17 +358,20 @@ std::string buildExecCommand(std::string tempOutputFileNameNoExt, std::string fi
     return ss.str();
 }
 
+// Removed here rather than by `del` / `rm -f`: each of those was one more shell started for every
+// test (about 20 ms on Windows). A file that is not there is no error, as with `rm -f`.
 void deleteFiles(std::string tempOutputFileNameNoExt)
 {
-    std::stringstream mask;
 #if WIN32
-    mask << "del " << tempOutputFileNameNoExt << ".bat " << tempOutputFileNameNoExt << ".txt " << tempOutputFileNameNoExt << ".err " << tempOutputFileNameNoExt << ".code " << tempOutputFileNameNoExt << ".exe " << tempOutputFileNameNoExt << ".obj";
+    const char *exts[] = {".bat", ".txt", ".err", ".code", ".exe", ".obj"};
 #else
-    mask << "rm -f " << tempOutputFileNameNoExt << ".sh " << tempOutputFileNameNoExt << ".txt " << tempOutputFileNameNoExt << ".err " << tempOutputFileNameNoExt << ".code " << tempOutputFileNameNoExt << " " << tempOutputFileNameNoExt << ".o";
+    const char *exts[] = {".sh", ".txt", ".err", ".code", "", ".o"};
 #endif
-
-    auto delCmd = mask.str();
-    exec(delCmd);
+    for (auto ext : exts)
+    {
+        std::error_code ec;
+        fs::remove(tempOutputFileNameNoExt + ext, ec);
+    }
 }
 
 std::string checkOutputAndCleanup(std::string tempOutputFileNameNoExt)
@@ -470,11 +473,177 @@ void checkedExecCommand(std::string batchFileCmd)
     }
 }
 
+#ifdef WIN32
+// A single-file test on Windows starts tslang, lld and the program itself, as its script did, but
+// without the script: running the .bat cost a cmd.exe for every test (about 20 ms), which with the
+// cleanup's `del` was a fifth of a typical test. What the script did is done the same way here: the
+// same command lines, run in the same order whatever the previous one returned; the same
+// environment variables set; the compiler's and linker's stdout dropped (the script's went into the
+// pipe, which nothing reads) and their stderr left to the runner's, where ctest sees it; the
+// program's output to the .txt/.err files and its exit code to .code. A JIT run is retried as exec()
+// retries the script: up to three times, a second apart, while tslang returns non-zero.
+// The -shared and multi-file tests still use their scripts.
+bool runDirectly()
+{
+    return !sharedLib;
+}
+
+// Runs a command line as cmd would have started it, without cmd: stdout to a file (the null device
+// when empty), stderr to a file or, when empty, the runner's own. Returns the exit code, -1 when the
+// program could not be started.
+int runCommand(const std::string &commandLine, const std::string &stdoutFile, const std::string &stderrFile)
+{
+    SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
+    auto openOut = [&](const std::string &name) {
+        return CreateFileA(name.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, &sa, CREATE_ALWAYS,
+                           FILE_ATTRIBUTE_NORMAL, nullptr);
+    };
+
+    auto out = openOut(stdoutFile.empty() ? std::string("NUL") : stdoutFile);
+    HANDLE err = INVALID_HANDLE_VALUE;
+    auto ownErr = !stderrFile.empty();
+    if (ownErr)
+    {
+        err = openOut(stderrFile);
+    }
+    else if (!DuplicateHandle(GetCurrentProcess(), GetStdHandle(STD_ERROR_HANDLE), GetCurrentProcess(), &err, 0, TRUE,
+                              DUPLICATE_SAME_ACCESS))
+    {
+        err = INVALID_HANDLE_VALUE;
+    }
+
+    STARTUPINFOA si{};
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESTDHANDLES;
+    si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+    si.hStdOutput = out;
+    si.hStdError = err;
+
+    std::vector<char> cmd(commandLine.begin(), commandLine.end());
+    cmd.push_back('\0');
+
+    PROCESS_INFORMATION pi{};
+    int code = -1;
+    if (CreateProcessA(nullptr, cmd.data(), nullptr, nullptr, TRUE, 0, nullptr, nullptr, &si, &pi))
+    {
+        WaitForSingleObject(pi.hProcess, INFINITE);
+        DWORD exitCode = 0;
+        GetExitCodeProcess(pi.hProcess, &exitCode);
+        // signed, as %ERRORLEVEL% printed it: a crash is -1073741819, not 3221225477
+        code = static_cast<int>(exitCode);
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+    }
+
+    if (out != INVALID_HANDLE_VALUE) CloseHandle(out);
+    if (err != INVALID_HANDLE_VALUE) CloseHandle(err);
+    return code;
+}
+
+void setScriptEnvironment()
+{
+    // the variables the compile script set, which its commands inherited
+    _putenv_s("LIBPATH", (std::string("\"") + TEST_PATH_FOR_ARCH(TEST_LIBPATH) + "\"").c_str());
+    _putenv_s("SDKPATH", (std::string("\"") + TEST_PATH_FOR_ARCH(TEST_SDKPATH) + "\"").c_str());
+    _putenv_s("UCRTPATH", (std::string("\"") + TEST_PATH_FOR_ARCH(TEST_UCRTPATH) + "\"").c_str());
+    _putenv_s("LLVMEXEPATH", TEST_LLVM_EXEPATH);
+    _putenv_s("LLVM_LIB_PATH", TEST_LLVM_LIBPATH);
+    _putenv_s("TSLANGEXEPATH", TEST_TSLANG_EXEPATH);
+    _putenv_s("TSLANG_LIB_PATH", TEST_PATH_FOR_ARCH(TEST_TSLANG_LIBPATH));
+    _putenv_s("GC_LIB_PATH", TEST_PATH_FOR_ARCH(TEST_GCPATH));
+}
+
+void runJitDirectly(const std::string &name, const std::string &file)
+{
+    _putenv_s("TSLANGEXEPATH", TEST_TSLANG_EXEPATH);
+    std::stringstream cmd;
+    cmd << TEST_TSLANG_EXEPATH << "\\tslang.exe --emit=jit " << tslang_opt << " " << tslang_opt_ext << " --shared-libs=" << TEST_TSLANG_EXEPATH
+        << "/TypeScriptRuntime.dll " << file;
+
+    for (auto attempt = 1;; attempt++)
+    {
+        auto code = runCommand(cmd.str(), name + ".txt", name + ".err");
+        if (code == 0)
+        {
+            return;
+        }
+
+        if (attempt == 3)
+        {
+            std::cerr << "Error: return code is not 0, code: " << code << " cmd: " << cmd.str() << " path: " << fs::current_path() << " output: "
+                      << std::endl;
+            return;
+        }
+
+        std::cerr << "retrying..." << std::endl;
+        sleep_ms(1000);
+    }
+}
+
+void runCompiledDirectly(const std::string &name, const std::string &file)
+{
+    setScriptEnvironment();
+
+    std::stringstream compile;
+    compile << TEST_TSLANG_EXEPATH << "\\tslang.exe --emit=obj --entry-point " << tslang_opt << " " << tslang_opt_ext << " " << file << " -o=" << name
+            << ".obj";
+    runCommand(compile.str(), std::string(), std::string());
+
+    std::stringstream link;
+    link << TEST_LLVM_EXEPATH << "\\lld.exe -flavor link " << name << ".obj " << LIBS << mimallocLib() << TYPESCRIPT_LIB << GC_LIB
+         << CMAKE_C_STANDARD_LIBRARIES << " /libpath:" << TEST_PATH_FOR_ARCH(TEST_GCPATH) << " /libpath:" << TEST_PATH_FOR_ARCH(TEST_TSLANG_LIBPATH)
+         << " /libpath:\"" << TEST_PATH_FOR_ARCH(TEST_LIBPATH) << "\" /libpath:\"" << TEST_PATH_FOR_ARCH(TEST_SDKPATH) << "\" /libpath:\""
+         << TEST_PATH_FOR_ARCH(TEST_UCRTPATH) << "\"" << machineOpt() << exeManifestOpt();
+    runCommand(link.str(), std::string(), std::string());
+
+    std::error_code ec;
+    fs::remove(name + ".obj", ec);
+
+    int code;
+    if (exists(name + ".exe"))
+    {
+        code = runCommand(".\\" + name + ".exe", name + ".txt", name + ".err");
+    }
+    else
+    {
+        // what `call .\x.exe` left when the link made nothing
+        std::ofstream(name + ".err") << "'.\\" << name << ".exe' is not recognized as an internal or external command," << std::endl
+                                     << "operable program or batch file." << std::endl;
+        std::ofstream(name + ".txt");
+        code = 1;
+    }
+
+    std::ofstream(name + ".code") << code << " " << std::endl;
+
+    for (auto ext : {".exe", ".lib", ".dll"})
+    {
+        fs::remove(name + ext, ec);
+    }
+}
+#endif
+
 void testFile(std::string file)
 {
     auto tempOutputFileNameNoExt = getTempOutputFileNameNoExt(file);
 
-    checkedExecCommand(buildExecCommand(tempOutputFileNameNoExt, file));
+#ifdef WIN32
+    if (runDirectly())
+    {
+        if (jitRun)
+        {
+            runJitDirectly(tempOutputFileNameNoExt, file);
+        }
+        else
+        {
+            runCompiledDirectly(tempOutputFileNameNoExt, file);
+        }
+    }
+    else
+#endif
+    {
+        createBatchFile();
+        checkedExecCommand(buildExecCommand(tempOutputFileNameNoExt, file));
+    }
 
     auto res = checkOutputAndCleanup(tempOutputFileNameNoExt);
     if (!res.empty())
@@ -930,7 +1099,7 @@ int main(int argc, char **argv)
         tslang_opt = programBuildOptions() + tslang_opt;
         if (files.size() == 1)
         {
-            createBatchFile();
+            // testFile writes the script when it uses one
             testFile(*files.begin());
         }
         else if (files.size() > 1)
