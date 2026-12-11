@@ -1,5 +1,5 @@
-// -mm=own: accepted since deferred releases (TSLANG 247): the assignment's release of the field's old value,
-// which a local still uses, is kept in a temporary and freed at the function's exit. Was own_err_split_let_field_overwritten:
+// -mm=own: accepted since deferred releases (TSLANG 247), and since USER RULING 2026-12-10 (the deferred release
+// removed) the local that still uses the field's old value is counted, with a warning. Was own_err_split_let_field_overwritten:
 // TSLANG_ISSUES 66: a `let` borrowing a field, given a fresh value on some paths only, the field overwritten.
 
 function churn(): int {

@@ -1289,4 +1289,152 @@ namespace own_inference
         signalPassFailure();
     }
 
+    void OwnershipInferencePass::noteSilentCountEvent(mlir::Operation *candidate, mlir::Operation *use, mlir::Operation *end)
+    {
+        if (candidate && use && end)
+        {
+            silentCountEvents.try_emplace(candidate, SilentCountEvent{use->getLoc(), end->getLoc()});
+        }
+    }
+
+    void OwnershipInferencePass::collectSilentCounts()
+    {
+        auto countedUnit = [&](mlir::Value value) -> mlir::Value {
+            if (!value)
+            {
+                return {};
+            }
+
+            auto unit = countedUnitOf(value);
+            return countedValues.contains(unit) ? unit : countedValues.contains(value) ? value : mlir::Value();
+        };
+
+        llvm::SmallPtrSet<mlir::Operation *, 8> seen;
+
+        // a `let` or a read used after a call that may free what it borrows, or after an overwrite (USER RULING 11-27)
+        for (auto *candidate : letsUsedAfterCalls)
+        {
+            // (one lent by its call is counted by --own-fallback=count, which warns there itself)
+            if (auto varOp = mlir::dyn_cast<mlir_ts::VariableOp>(candidate))
+            {
+                if (auto init = varOp.getInitializer(); init && init.getDefiningOp() &&
+                                                         lentResultsCounted.contains(init.getDefiningOp()))
+                {
+                    continue;
+                }
+            }
+
+            auto unit = candidate->getNumResults() == 1 ? countedUnit(candidate->getResult(0)) : mlir::Value();
+            if (!unit || !seen.insert(candidate).second)
+            {
+                continue;
+            }
+
+            SilentCount count{candidate->getLoc(), "-mm=own counts this object here: it is used after it may be released "
+                                                   "or overwritten", unit, std::nullopt};
+            if (auto found = silentCountEvents.find(candidate); found != silentCountEvents.end())
+            {
+                count.event = std::make_pair(found->second.end, found->second.use);
+            }
+
+            silentCounts.push_back(std::move(count));
+        }
+
+        // a `let` declared without a value, given a borrow (USER RULING 11-28)
+        for (auto *candidate : uninitializedLets)
+        {
+            auto unit = countedUnit(candidate->getResult(0));
+            if (!unit || !seen.insert(candidate).second)
+            {
+                continue;
+            }
+
+            silentCounts.push_back({candidate->getLoc(), "-mm=own counts this object here: a `let` declared without a "
+                                                         "value is given a value it cannot own", unit, std::nullopt});
+        }
+
+        // a borrow merged with a value that owns (`c ? e : new B()`, USER RULING 11-28): the merge's share
+        for (auto *retain : mergeShareRetains)
+        {
+            if (!retain->hasAttr(OWN_MERGE_SHARE_ATTR_NAME))
+            {
+                continue;
+            }
+
+            // (one given to a `let` declared without a value is that `let`'s count, said above)
+            if (auto retainOp = mlir::dyn_cast<mlir_ts::RetainOp>(retain))
+            {
+                if (auto storeOp = storeAfterRetain(retainOp))
+                {
+                    if (auto *slot = storeOp.getReference().getDefiningOp(); slot && uninitializedLets.contains(slot))
+                    {
+                        continue;
+                    }
+                }
+            }
+
+            if (!seen.insert(retain).second)
+            {
+                continue;
+            }
+
+            silentCounts.push_back({retain->getLoc(), "-mm=own counts this object here: it borrows on one path and owns "
+                                                      "on another", countedUnitOf(retain->getOperand(0)), std::nullopt});
+        }
+    }
+
+    void OwnershipInferencePass::warnSilentCounts()
+    {
+        for (auto &count : silentCounts)
+        {
+            // (a value --own-fallback=count counted for a report is warned about by warnCounted, with that report)
+            if (count.unit && llvm::is_contained(countedOrder, count.unit))
+            {
+                continue;
+            }
+
+            auto diag = mlir::emitWarning(count.loc, count.message);
+            if (count.event)
+            {
+                diag.attachNote(count.event->first) << "it may be released or overwritten here";
+                diag.attachNote(count.event->second) << "and is used here";
+            }
+        }
+
+        silentCounts.clear();
+    }
+
+    void OwnershipInferencePass::reportDecisions()
+    {
+        if (!report)
+        {
+            return;
+        }
+
+        getFunction()->walk([&](mlir::Operation *op) {
+            if (mlir::isa<mlir_ts::RetainOp, mlir_ts::RetainSlotOp>(op) && op->hasAttr(OWN_COUNTED_ATTR_NAME))
+            {
+                mlir::emitRemark(op->getLoc()) << "own-report: counted";
+            }
+            // (every copy own makes - a string's, an `any`'s, a declared-copies array's - is a ts.StringCopy, and
+            // so is one MLIRGen made)
+            else if (mlir::isa<mlir_ts::StringCopyOp>(op))
+            {
+                mlir::emitRemark(op->getLoc()) << "own-report: copied";
+            }
+            // (an `assumed` one marks nothing: its callers made the value immortal, and are reported there)
+            else if (auto makeImmortalOp = mlir::dyn_cast<mlir_ts::MakeImmortalOp>(op))
+            {
+                if (!makeImmortalOp.getAssumed())
+                {
+                    mlir::emitRemark(op->getLoc()) << "own-report: immortal";
+                }
+            }
+            else if (mlir::isa<mlir_ts::MarkImmortalCellOp>(op))
+            {
+                mlir::emitRemark(op->getLoc()) << "own-report: immortal";
+            }
+        });
+    }
+
 } // namespace own_inference

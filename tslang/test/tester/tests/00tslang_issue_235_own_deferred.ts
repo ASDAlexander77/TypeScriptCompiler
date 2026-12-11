@@ -1,8 +1,8 @@
-// -mm=own deferred releases: a field assigned in this function (`a.next = null`) while a local borrow of its old
-// value is still used (`let q = a; q = q.next; a.next = null; q.i`). The old value is kept in a function-local
-// temporary and freed at the function's exit, after the borrow's last use; a cut on one branch only frees what the
-// temporary holds, nothing where the cut did not run. Each runs as under gc and rc; the allocations after each cut
-// would reuse a block freed too early.
+// -mm=own: a field assigned in this function (`a.next = null`) while a local borrow of its old value is still used
+// (`let q = a; q = q.next; a.next = null; q.i`). The local is counted, with a warning (USER RULING 2026-12-10; a
+// deferred release covered it before): the old value lives until the local's last use; a cut on one branch only
+// frees it where the cut ran. Each runs as under gc and rc; the allocations after each cut would reuse a block freed
+// too early.
 class L {
     i: int;
     next: L | null = null;

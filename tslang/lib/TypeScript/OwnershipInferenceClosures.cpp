@@ -1802,6 +1802,7 @@ namespace own_inference
                 auto earlier = mlir::dyn_cast<mlir_ts::LoadOp>(user);
                 auto *retain = earlier ? soleUser(earlier.getResult()) : nullptr;
                 if (retain && mlir::isa<mlir_ts::RetainOp>(retain) && !captureRetains.contains(retain) &&
+                    !holdRetains.contains(retain) &&
                     twinReadAfter(retain, earlier.getResult()) == value && retain->getBlock() == store->getBlock() &&
                     retain->isBeforeInBlock(store))
                 {
@@ -1814,7 +1815,7 @@ namespace own_inference
         for (auto *user : value.getUsers())
         {
             if (!mlir::isa<mlir_ts::RetainOp, mlir_ts::RetainCellOp>(user) || user->getBlock() != store->getBlock() ||
-                !user->isBeforeInBlock(store) || captureRetains.contains(user))
+                !user->isBeforeInBlock(store) || captureRetains.contains(user) || holdRetains.contains(user))
             {
                 continue;
             }

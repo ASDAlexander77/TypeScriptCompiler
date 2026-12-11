@@ -2086,24 +2086,17 @@ namespace own_inference
             {
                 if ((use.op != drop || !use.callee) && heldAt(use, drop) && reachableAfter(drop, use.op, use.kills))
                 {
-                    // a release of a field's old value by this function's own assignment (`a.next = null`): the real
-                    // run defers it to the function's exit where it may be (deferrableRelease), after every use a
-                    // borrow makes here; the dry run still fails on it, so a repair (a count, TSLANG 219) comes first
-                    // (the trial of the real run sees it as the real run will: what is deferred is not held)
-                    if (!dryRun || trialRun)
+                    // a release of a field's old value by this function's own assignment, run once (`a.next = null`):
+                    // the borrow is counted, with a warning (USER RULING 2026-12-10, which removed the deferred release
+                    // that covered it) - the report is of that shape (countableOverwrite), and plain own counts its
+                    // value as --own-fallback=count does (overwriteCounts)
+                    auto [known, inserted] = overwriteChecks.try_emplace(drop, false);
+                    if (inserted)
                     {
-                        auto [known, inserted] = deferredReleases.try_emplace(drop, false);
-                        if (inserted)
-                        {
-                            known->second = deferrableRelease(drop);
-                        }
-
-                        if (known->second)
-                        {
-                            usedDeferrals.insert(drop);
-                            return false;
-                        }
+                        known->second = countableOverwrite(drop);
                     }
+
+                    OverwriteReportScope overwriteReport(*this, known->second);
 
                     // a string given to the very call that may release it, when the call keeps it, or
                     // is a callback - a function value, which nothing can say `@nodrops` of: the call
@@ -2156,6 +2149,7 @@ namespace own_inference
                         if (assignedLet)
                         {
                             letsUsedAfterCalls.insert(assignedLet.getOperation());
+                            noteSilentCountEvent(assignedLet.getOperation(), use.op, drop);
                         }
                         else if (!assignedLet && read->getNumResults() == 1 &&
                                  (read->hasAttr(OWNED_RESULT_NAMED_ATTR_NAME) ||
@@ -2170,6 +2164,7 @@ namespace own_inference
                                    mlir::isa<mlir_ts::ClassType, mlir_ts::ArrayType>(read->getResult(0).getType()))))
                         {
                             letsUsedAfterCalls.insert(read);
+                            noteSilentCountEvent(read, use.op, drop);
                         }
                     }
                     reportPlaceBorrowOutlives(use.op, drop, name, place);

@@ -3060,7 +3060,7 @@ foreach(issue236_n 236 237 238 239 240 240_temps 240_fuzz)
 endforeach()
 # TSLANG 245: a ternary of two borrowing calls' results borrows each; TSLANG 246: a closure in a loop borrows a const
 # holding a call's result (238's loop form); TSLANG 235 under own: list walks from a const head and through a
-# call lending its argument back; a release deferred to the function's exit; every model runs them
+# call lending its argument back; a borrow used after this function cuts the list, counted; every model runs them
 foreach(issue245_n 245 246_named_call 235_own 235_own_gaps 235_own_deferred)
     foreach(issue245_mm gc rc none own)
         tslang_add_test(NAME test-jit-00tslang_issue_${issue245_n}-${issue245_mm} COMMAND test-runner -jit -mm=${issue245_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00tslang_issue_${issue245_n}.ts")
@@ -7771,21 +7771,37 @@ foreach(fallback_test own_fallback_take_from_fresh_union own_fallback_let_holder
 endforeach()
 # ...and what own accepts by a repair of its own or in its real run only is decided the same with the flag: a
 # borrow counted across the call that may free it, to the last use of a result that is that argument (TSLANG 240:
-# with the flag it was released right after the call, and `r` read a freed object), a release deferred to the
-# function's exit, a `let` that borrows each value it is given, a value already counted.
+# with the flag it was released right after the call, and `r` read a freed object), a `let` that borrows each value
+# it is given, a value already counted.
 foreach(fallback_test tests/00tslang_issue_240_fuzz tests/00tslang_issue_240 tests/00tslang_issue_240_temps
-                      tests/00tslang_issue_235_own tests/00tslang_issue_235_own_deferred
-                      tests/00generator_yield_star_parameter tests/00const_field_read
+                      tests/00tslang_issue_235_own
+                      tests/00generator_yield_star_parameter
                       own/own_counted_const_alias_drops own/own_counted_shared_borrow_push_call
-                      own/own_counted_callback_field_drops own/own_counted_callback_captured_drops
-                      own/own_deferred_field_alias own/own_deferred_list_lookahead_cut own/own_deferred_union_moved
-                      own/own_deferred_borrowed_result_outlives own/own_deferred_lends_outlives)
+                      own/own_counted_callback_field_drops own/own_counted_callback_captured_drops)
     get_filename_component(fallback_name "${fallback_test}" NAME)
     add_test(NAME test-own-fallback-same-${fallback_name}
              COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang> -DMODE=SAME
                      "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/${fallback_test}.ts"
                      -P "${CMAKE_CURRENT_SOURCE_DIR}/own-fallback.cmake")
 endforeach()
+# ...and a borrow used after this function overwrites, once, the field it borrows from, which a deferred release
+# covered until USER RULING 2026-12-10: counted without the flag, with a warning, and run as under gc with and without it
+foreach(fallback_test tests/00tslang_issue_235_own_deferred tests/00const_field_read
+                      own/own_deferred_field_alias own/own_deferred_list_lookahead_cut own/own_deferred_union_moved
+                      own/own_deferred_borrowed_result_outlives own/own_deferred_lends_outlives)
+    get_filename_component(fallback_name "${fallback_test}" NAME)
+    add_test(NAME test-own-counted-overwrite-${fallback_name}
+             COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang> -DMODE=COUNTED
+                     "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/${fallback_test}.ts"
+                     -P "${CMAKE_CURRENT_SOURCE_DIR}/own-fallback.cmake")
+endforeach()
+# a value held for an overwrite and put into a borrowing array (`const xs = [this.a, this.b]; this.a = new Pipe()`):
+# the array takes nothing and gives nothing back, so only the hold is counted - the array's retain kept leaked one
+# object per call
+add_test(NAME test-own-counted-overwrite-own_deferred_borrowing_array_field_reset
+         COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang> -DMODE=COUNTED -DCOUNTED_RETAINS=1
+                 "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/own/own_deferred_borrowing_array_field_reset.ts"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/own-fallback.cmake")
 # A counted object is never put on the stack: its kept retain is an escape (StackPromotionPass).
 add_test(NAME test-own-fallback-ir-own_fallback_not_promoted
          COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang> -DMODE=IR -DCOUNTED=1 -DHEAP_AT=11:13
@@ -8425,6 +8441,7 @@ set_tests_properties(test-own-err-names-the-variable
 
 # Each negative program has one shape phase 0 cannot prove, and must be rejected with this text.
 set(own_error_cases
+    "own_err_weakref_after_release|a value that borrows the object a WeakRef refers to is used here after it may be released or overwritten"
     "own_err_assign_after_move|:12:16: error: '[^']*' borrows '[^']*' but is used here after '[^']*' is released or overwritten"
     "own_err_borrow_escape|:9:5: error: '[^']*' borrows '[^']*' and cannot be stored, returned or captured"
     "own_err_result_places_reassigned|:7:29: error: a value that borrows the result of 'T.get' is used here after it may be released or overwritten"
@@ -8909,17 +8926,115 @@ list(APPEND own_counted_cases
     "own_deferred_borrowing_record_place_overwritten|^49 49000[\r\n]*$"
     "own_deferred_fill_after_fill_call|^12 0 12000[\r\n]*$"
     "own_deferred_list_lookahead_cut|^3 -2 2 3000[\r\n]*$"
-    "own_deferred_weakref_after_release|^1 1000[\r\n]*$"
     "own_deferred_moved_param_field_dropped|^5 5000[\r\n]*$"
     "own_deferred_borrowing_array_field_reset|^37 37000[\r\n]*$"
     "own_deferred_split_let_field_overwritten|^1 10 6500[\r\n]*$"
     "own_deferred_borrowed_result_holder_stored|^3 3 3000[\r\n]*$"
     "own_deferred_walk_lent_copy_cleared|^3 true 3000[\r\n]*$")
+# ...of which these count, and say so first (USER RULING 2026-12-10: a count own makes for a borrow warns); the
+# program's output follows the warning and its notes
+set(own_counted_warning_cases
+    own_counted_call_drops_indirectly
+    own_counted_call_field_drops_owner
+    own_counted_call_field_drops_under
+    own_counted_call_given_borrow
+    own_counted_call_in_try_drops
+    own_counted_call_this_borrow
+    own_counted_callback_assigns_borrowed
+    own_counted_callback_captured_drops
+    own_counted_callback_cast_field_drops
+    own_counted_callback_escapes
+    own_counted_callback_extended_drops
+    own_counted_callback_field_drops
+    own_counted_callback_forwarded_drops
+    own_counted_callback_method_overridden
+    own_counted_callback_returned_drops
+    own_counted_cell_assigned_in_closure
+    own_counted_cell_assigned_in_frame
+    own_counted_closure_assigns_captured_field
+    own_counted_const_alias_drops
+    own_counted_declared_callback
+    own_counted_declared_callback_field_reference
+    own_counted_declared_callback_global
+    own_counted_declared_callback_indirect
+    own_counted_declared_callback_intrinsic
+    own_counted_declared_callback_method
+    own_counted_declared_callback_wrapper
+    own_counted_delete_borrowed
+    own_counted_element_read_loop_pop
+    own_counted_element_read_overwritten
+    own_counted_element_read_popped
+    own_counted_field_let_global_overwritten
+    own_counted_field_let_overwritten
+    own_counted_field_read_call
+    own_counted_field_read_overwritten
+    own_counted_field_read_owner_assigned
+    own_counted_field_read_owner_moved
+    own_counted_global_let_call
+    own_counted_global_read_assigned
+    own_counted_global_read_callee_assigns
+    own_counted_global_read_callee_assigns_transitive
+    own_counted_global_value_let_assigned
+    own_counted_iface_field_call
+    own_counted_iface_field_overwritten
+    own_counted_iface_field_view_overwritten
+    own_counted_immortal_array_element_overwritten
+    own_counted_immortal_field_overwritten
+    own_counted_interface_fn_any_drops
+    own_counted_interface_fn_field_drops
+    own_counted_interface_member_class
+    own_counted_interface_member_drops
+    own_counted_interface_member_methods
+    own_counted_interface_member_types
+    own_counted_kept_param_field_overwritten
+    own_counted_kept_param_let_overwritten
+    own_counted_let_borrows_reassigned_overwritten
+    own_counted_list_cut_in_step
+    own_counted_list_walk_call_drops
+    own_counted_list_walk_dropped
+    own_counted_literal_temp_object_kept
+    own_counted_merge_root_assigned
+    own_counted_overridable_call
+    own_counted_overridable_reached
+    own_counted_param_read_call
+    own_counted_private_field_written_callback
+    own_counted_readonly_captured
+    own_counted_readonly_global
+    own_counted_readonly_reassigned
+    own_counted_readonly_redeclared
+    own_counted_record_field_after_move
+    own_counted_result_borrows_argument
+    own_counted_shared_borrow_call
+    own_counted_shared_borrow_other_type
+    own_counted_shared_borrow_push
+    own_counted_shared_borrow_push_call
+    own_counted_shared_borrow_reassigned
+    own_counted_shared_borrow_write
+    own_counted_swap_borrow_used_after
+    own_counted_swap_call_borrow_used_after
+    own_deferred_borrowed_result_holder_stored
+    own_deferred_borrowed_result_outlives
+    own_deferred_borrowing_array_field_reset
+    own_deferred_borrowing_record_place_overwritten
+    own_deferred_field_alias
+    own_deferred_fill_after_fill_call
+    own_deferred_lends_outlives
+    own_deferred_list_lookahead_cut
+    own_deferred_merge_read_overwritten
+    own_deferred_moved_param_field_dropped
+    own_deferred_read_after_move_overwritten
+    own_deferred_split_let_field_overwritten
+    own_deferred_union_moved
+    own_deferred_walk_lent_copy_cleared)
 foreach(own_counted_case ${own_counted_cases})
     string(FIND "${own_counted_case}" "|" own_counted_sep)
     string(SUBSTRING "${own_counted_case}" 0 ${own_counted_sep} own_counted_name)
     math(EXPR own_counted_sep "${own_counted_sep} + 1")
     string(SUBSTRING "${own_counted_case}" ${own_counted_sep} -1 own_counted_output)
+    if(own_counted_name IN_LIST own_counted_warning_cases)
+        string(REGEX REPLACE "^\\^" "" own_counted_output "${own_counted_output}")
+        set(own_counted_output "warning: -mm=own counts this object here.*[\r\n]${own_counted_output}")
+    endif()
     add_test(NAME test-jit-own-${own_counted_name}
              COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own
                      --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
@@ -9910,6 +10025,71 @@ add_test(NAME test-stack-promotion-off
 set_tests_properties(test-stack-promotion-off
                      PROPERTIES PASS_REGULAR_EXPRESSION "ts\\.Func"
                                 FAIL_REGULAR_EXPRESSION "stack-promotion:|Stack dump|Assertion failed")
+# --own-report: one remark for each place -mm=own counts, copies or makes immortal without a warning
+add_test(NAME test-own-report-off-by-default
+         COMMAND $<TARGET_FILE:tslang> --emit=mlir-affine --no-default-lib -mm=own
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_report_counted.ts")
+set_tests_properties(test-own-report-off-by-default
+                     PROPERTIES PASS_REGULAR_EXPRESSION "ts\\.Func"
+                                FAIL_REGULAR_EXPRESSION "own-report:|Stack dump|Assertion failed")
+add_test(NAME test-own-report-option-accepted
+         COMMAND $<TARGET_FILE:tslang> --emit=mlir-affine --no-default-lib -mm=own --own-report
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_report_counted.ts")
+set_tests_properties(test-own-report-option-accepted
+                     PROPERTIES PASS_REGULAR_EXPRESSION "ts\\.Func"
+                                FAIL_REGULAR_EXPRESSION "Unknown command line argument|Stack dump|Assertion failed")
+add_test(NAME test-own-report-counted
+         COMMAND $<TARGET_FILE:tslang> --emit=mlir-affine --no-default-lib -mm=own --own-report
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_report_counted.ts")
+set_tests_properties(test-own-report-counted
+                     PROPERTIES PASS_REGULAR_EXPRESSION ":6:[0-9]+: remark: own-report: counted"
+                                FAIL_REGULAR_EXPRESSION "error:|Stack dump|Assertion failed")
+add_test(NAME test-own-report-copied
+         COMMAND $<TARGET_FILE:tslang> --emit=mlir-affine --no-default-lib -mm=own --own-report
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_report_copied.ts")
+set_tests_properties(test-own-report-copied
+                     PROPERTIES PASS_REGULAR_EXPRESSION ":6:[0-9]+: remark: own-report: copied"
+                                FAIL_REGULAR_EXPRESSION "error:|Stack dump|Assertion failed")
+add_test(NAME test-own-report-immortal
+         COMMAND $<TARGET_FILE:tslang> --emit=mlir-affine --no-default-lib -mm=own --own-report
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_report_immortal.ts")
+set_tests_properties(test-own-report-immortal
+                     PROPERTIES PASS_REGULAR_EXPRESSION "remark: own-report: immortal"
+                                FAIL_REGULAR_EXPRESSION "error:|Stack dump|Assertion failed")
+add_test(NAME test-own-report-none
+         COMMAND $<TARGET_FILE:tslang> --emit=mlir-affine --no-default-lib -mm=own --own-report
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_report_none.ts")
+set_tests_properties(test-own-report-none
+                     PROPERTIES PASS_REGULAR_EXPRESSION "ts\\.Func"
+                                FAIL_REGULAR_EXPRESSION "own-report:|error:|Stack dump|Assertion failed")
+# a function own refuses is not built: nothing of it is reported, not even the copy it would have made
+add_test(NAME test-own-report-refused
+         COMMAND $<TARGET_FILE:tslang> --emit=mlir-affine --no-default-lib -mm=own --own-report
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_report_refused.ts")
+set_tests_properties(test-own-report-refused
+                     PROPERTIES PASS_REGULAR_EXPRESSION "error: 'b' borrows 'a'"
+                                FAIL_REGULAR_EXPRESSION "own-report:|Stack dump|Assertion failed")
+# -mm=own: a count plain own makes for a borrow warns (USER RULING 2026-12-10)
+add_test(NAME test-own-silent-count-warns
+         COMMAND $<TARGET_FILE:tslang> --emit=mlir-affine --no-default-lib -mm=own
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_report_counted.ts")
+set_tests_properties(test-own-silent-count-warns
+                     PROPERTIES PASS_REGULAR_EXPRESSION ":6:[0-9]+: warning: -mm=own counts this object here: it is used after it may be released or overwritten"
+                                FAIL_REGULAR_EXPRESSION "error:|Stack dump|Assertion failed")
+# a copy in an `await`'s continuation, a func.func of the second nest
+add_test(NAME test-own-report-await
+         COMMAND $<TARGET_FILE:tslang> --emit=mlir-affine --no-default-lib -mm=own --own-report
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_report_await.ts")
+set_tests_properties(test-own-report-await
+                     PROPERTIES PASS_REGULAR_EXPRESSION ":8:[0-9]+: remark: own-report: copied"
+                                FAIL_REGULAR_EXPRESSION "error:|Stack dump|Assertion failed")
+# --own-fallback=count: the counted object has its warning and its remarks
+add_test(NAME test-own-report-fallback
+         COMMAND $<TARGET_FILE:tslang> --emit=mlir-affine --no-default-lib -mm=own --own-fallback=count --own-report
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_report_fallback.ts")
+set_tests_properties(test-own-report-fallback
+                     PROPERTIES PASS_REGULAR_EXPRESSION "warning: -mm=own counts this object here.*:10:[0-9]+: remark: own-report: counted"
+                                FAIL_REGULAR_EXPRESSION "error:|Stack dump|Assertion failed")
 tslang_add_test(NAME test-jit-gc-stack-off-class-call COMMAND test-runner -jit -mm=gc -no-stack-promotion "${PROJECT_SOURCE_DIR}/test/tester/stack-promotion/class_call_same_as_new.ts")
 
 # Decision tests: `<file>|<regex>`; the remark at the allocation site says stack, or heap and why.

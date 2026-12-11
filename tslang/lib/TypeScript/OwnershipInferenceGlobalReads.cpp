@@ -309,11 +309,13 @@ namespace own_inference
                         for (auto holderLet : holderLets)
                         {
                             letsUsedAfterCalls.insert(holderLet.getOperation());
+                            noteSilentCountEvent(holderLet.getOperation(), use.op, end);
                         }
 
                         if (holderLets.empty() && read->hasAttr(OWNED_RESULT_NAMED_ATTR_NAME))
                         {
                             letsUsedAfterCalls.insert(read.getOperation());
+                            noteSilentCountEvent(read.getOperation(), use.op, end);
                         }
                     }
 

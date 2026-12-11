@@ -18,6 +18,7 @@ the two disagree, the compiler is right and this page is wrong.
 - [The three base rules](#the-three-base-rules)
 - [What ends a borrow](#what-ends-a-borrow)
 - [The decision order](#the-decision-order)
+- [The boundary of decision 5](#the-boundary-of-decision-5)
 - [Conditions that switch a rule off](#conditions-that-switch-a-rule-off)
 - [Facts about functions](#facts-about-functions)
 - [What runs at run time](#what-runs-at-run-time)
@@ -97,29 +98,56 @@ the repairs for what it refused, and the analysis again.
 | 2 | **Move** | Nothing reads the source after the taker, on any path; the taker is not on a loop the value was made outside of; every release of the source the taker reaches is dominated by it. | None |
 | 3 | **Borrow** | The new reference is a local, an argument or a closure that does not escape, and no event that ends the borrow is followed by a use of it. | None |
 | 4 | **Copy** | The value is a string or an `any` that can be copied there, and neither 2 nor 3 applies. | An allocation and a copy |
-| 5 | **Count, silently** | The reference is a local that borrows and is used after an event of kind 2 or 4 above (a call that may free it, a `pop`, an overwrite before the use), or a `let` given several values, or a local holding a global's value. | A count up and down |
-| 6 | **Defer the release** | A field is given a fresh value by this function while a local still borrows the old one; the assignment runs at most once. The old value is freed at the function's exit. | A hidden local |
+| 5 | **Count, with a warning** | The reference is a local that borrows and is used after an event of kind 2 or 4 above (a call that may free it, a `pop`, an overwrite before the use), or a `let` given several values, or a local holding a global's value. | A count up and down |
+| 6 | *(removed 2026-12-10)* | The deferred release. A field given a fresh value by this function, at most once, while a local still borrows the old one is now decision 5: the local is counted, with a warning. | |
 | 7 | **Immortal** | The value is pushed into a keeper. | None; the block is never freed |
 | 8 | **Count, with a warning** | `--own-fallback=count` is given and one of the errors it covers would be reported. | A count up and down |
 | 9 | **Error** | None of the above. | |
 
-The order of rows 5, 6 and 8 is *(to verify)*: the deferral is decided in the last analysis, after
-the repairs that count, and one of the 15 `own_deferred_*` tests
-(`own_deferred_walk_lent_copy_cleared`) is counted with a warning when the flag is given.
-
-Decisions 4 to 6 and 8 are made only in a function the first analysis refused. A function the
+Decision 5 prints `-mm=own counts this object here: ...` at the borrow, with notes at the call or
+overwrite and at the use after it (USER RULING 2026-12-10); `--nowarn` hides it. A borrow used after
+this function overwrites, at most once and with a fresh value, the field it borrows from (what
+decision 6 covered until 2026-12-10) is counted the way decision 8 counts, for that value only and
+without the flag: plain own runs such a function again with decision 8's per-value count
+(`overwriteCounts`), and any other error in it stays an error. Decisions 4, 5 and 8 are made only in a function the first analysis refused. A function the
 first analysis accepts is built from decisions 1 to 3 alone. Decision 7 is made for the module,
 before any function is analysed (`OwnershipSignaturePass`).
 
 Three more mechanisms are chosen by the program, not by the compiler: `Shared<T>` (a counted handle),
 `WeakRef<T>` and `@weak` (a reference that owns nothing and is checked when read).
 
+## The boundary of decision 5
+
+Decision 5 is made only where the first analysis refused the function. It counts a borrow in
+these cases, read from the repairs that make it (`countLetsUsedAfterCalls`, `markMergeShares`,
+`countUninitializedLets`, and the overwrite count of `overwriteCounts`):
+
+- **Used after an event that may end it.** A local (or a `const` the compiler folded into its
+  read) given a read of a place - a field, an element, a global, a call's lent result - and used
+  after a call that may free what it reads, after this function frees it itself (`pop`, an
+  element or field written), or after the global is given a new value. A string or an `any` is
+  copied instead (decision 4). A local assigned again is counted with every value it is given.
+- **Used after this function overwrites its field once.** The borrow's root field is given a fresh
+  value (`null`, a literal, `new`), the assignment runs at most once (not in a loop), and the
+  function has one exit and no `try`.
+- **Merged with a value that owns.** `c ? e : new B()` of a borrow `e`: the merge takes a share of
+  `e`.
+- **A `let` declared without a value**, given a borrow later.
+
+In every case the count is refused, and the error stays, for a value whose block a count cannot
+carry: a captured variable's cell, a `Shared<T>` handle, a tagged union's payload, a closure, an
+object that may have a field of one of those, and a value made from a literal. These are a list
+of shapes, not one property of the borrow: the property they share is "a local that borrows and
+whose owner may let go before its last use", but which events are seen depends on the analysis
+that reports them (a place read, a global read, a merge). That list is the next thing to simplify
+(open question 1).
+
 ## Conditions that switch a rule off
 
 | Condition | Effect |
 | --- | --- |
-| The function has a `try` whose body may throw | Decision 6 is off. Decision 8 does not hold a borrow used after its owner let go. *(to verify: which parts of decision 5)* |
-| The assignment or the taker is inside a loop | Decision 6 is off. A move of a value made outside the loop is an error. |
+| The function has a `try` whose body may throw | A borrow used after an overwrite of its field is an error. Decision 8 does not hold a borrow used after its owner let go. *(to verify: which parts of decision 5)* |
+| The assignment or the taker is inside a loop | A borrow used after an overwrite of its field is an error. A move of a value made outside the loop is an error. |
 | The value is merged from a fresh value and a borrow (`c ? first : new Item(1)`) | Error: the result would own on one path and borrow on the other. |
 | The callee is in another module, or is a method of an exported class that is not `@final` | Its call may free anything, unless `--own-facts` or a decorator says otherwise. |
 | The object may have a field held through a type descriptor (a tagged union, a closure) | Decision 8 does not count it. |
@@ -159,6 +187,10 @@ lose: a caller that does not know it only ends more borrows.
 - A read of a `@weak` field checks that its target is alive and stops the program if it is not.
 - A string copy allocates.
 
+`--own-report` names, with a remark, each place of a program where decisions 4 to 7 put one of
+these costs or make a value immortal without a warning, and each count of decision 8 beside its
+warning ([the guide](own-memory-model.md#code-for-one-memory-model)).
+
 ## The errors
 
 Each error is pinned by at least one test: `own_error_cases` in
@@ -197,25 +229,23 @@ the flag covers is not tabulated here: the fallback plan's first task makes that
 These are places where the compiler's behaviour is not yet a rule someone could predict from this
 page. Each needs either a rule written here or a change in the compiler.
 
-1. Decision 5 has no stated boundary: which borrows are counted silently and which are errors is
-   decided by a list of shapes (`countLetsUsedAfterCalls`, `markMergeShares`,
-   `countUninitializedLets`), not by a property of the borrow.
-2. Decision 6 and decision 5 overlap: a borrow used after its owner's field is overwritten may be
-   counted or deferred, depending on which repair reaches it first.
+1. Decision 5's boundary is a list of shapes ([The boundary of decision 5](#the-boundary-of-decision-5)),
+   not a property of the borrow.
+2. *(Closed 2026-12-10: decision 6 is removed; such a borrow is counted.)*
 3. "Not classified" errors are not part of the model. The corpus has 11 files that stop at one.
 4. The effect of `try` is stated per repair in the code, not as one rule.
 5. Whether the dry run's acceptance is stable: a function the first analysis accepts is built from
    decisions 1 to 3, so adding one statement that the analysis refuses can change how unrelated
    values in the same function are decided.
 
-Decided by the user on 2026-12-10, and not yet built: decision 5 will print a warning under plain
-own, as decision 8 does; decision 6 will be removed, and what it covered counted; in a program's
+Decided by the user on 2026-12-10: decision 5 prints a warning under plain own, as decision 8 does,
+and decision 6 is removed, what it covered counted (both built). Not yet built: in a program's
 entry module an exported function is closed, so the kept-parameter and returned-parameter errors
 are a library's; `--own-fallback=count` stays a count of the one refused value. This page states
 the compiler as it is at `e8210c74` until those are built.
 
 Plans that act on these, all of 2026-12-10, in `docs/superpowers/plans`: `own-report` (say what is
-counted, copied, deferred or immortal), `own-fewer-strategies` (questions 1 and 2),
+counted, copied or immortal), `own-fewer-strategies` (questions 1 and 2),
 `own-structural-fallback` (decision 8, extended family by family), `own-inference-driver` (question 5),
 `own-whole-program-facts` (the facts of a program's modules), `own-linux-sanitizer-fuzz` (evidence
 for the invariant).

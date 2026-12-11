@@ -74,6 +74,7 @@ extern cl::opt<bool> noStackPromotion;
 extern cl::opt<bool> noStringAppendBuilder;
 extern cl::opt<unsigned> stackPromotionMaxObject;
 extern cl::opt<unsigned> stackPromotionMaxFrame;
+extern cl::opt<bool> ownReport;
 extern cl::opt<std::string> jitCacheDir;
 extern cl::opt<unsigned> jitJobs;
 
@@ -1064,7 +1065,7 @@ class JitUnitBuilder
            << " jsx-fragment-factory=" << compileOptions.jsxFragmentFactory
            << " embed-declarations=" << compileOptions.embedExportDeclarations
            << " verify-ownership=" << verifyOwnership.getValue() << " own-skip-inference=" << ownSkipInference.getValue()
-           << " own-fallback=" << static_cast<int>(compileOptions.ownFallback)
+           << " own-fallback=" << static_cast<int>(compileOptions.ownFallback) << " own-report=" << ownReport.getValue()
            << " no-stack-promotion=" << noStackPromotion.getValue()
            << " no-string-append-builder=" << noStringAppendBuilder.getValue()
            << " stack-promotion-max-object=" << stackPromotionMaxObject.getValue()

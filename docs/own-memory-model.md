@@ -93,8 +93,8 @@ from a `const` head too (`const a = new L(0); for (let q: L | null = a; q; q = q
 step through a call that gives back the node it is given (`q = nn(q).next`).
 Giving the head up while the walk still reads it is an error. Cutting the list in the same function
 (`q = q.next; a.next = null; print(q.i)`) is allowed when the cut runs at most once (not inside a loop,
-not in a function with a `try` that may throw): the part cut off is freed at the function's exit instead
-of where it is unlinked. A cut on every turn of a loop is still an error.
+not in a function with a `try` that may throw): `q` is counted, with a warning, and the part cut off
+lives until `q`'s last use. A cut on every turn of a loop is still an error.
 
 A local that borrows out of a container and is still used after a call that may free what it borrows
 takes a reference of its own instead of being an error. The same holds when this function frees it
@@ -105,7 +105,9 @@ global's objects too, as `let k = G` does: `n` is counted across the call. A str
 Anything else, a closure included, gets one extra owner, counted the way
 [`--own-fallback=count`](#counted-fallback---own-fallbackcount) counts. The local gives that
 reference back after its last use on each path: before an early `return` or a `throw`, on a
-`continue` or `break` past it, and before a loop reads it again. No warning is printed.
+`continue` or `break` past it, and before a loop reads it again. A count costs at run time, so
+the compiler says where it makes one, with a warning (`--nowarn` hides it); a copy is listed by
+[`--own-report`](#code-for-one-memory-model).
 
 ```typescript
 class Item { constructor(public v: number) {} }
@@ -118,6 +120,22 @@ function main() {
     print(first.v);             // ...and `first` still holds it: 7
 }
 ```
+
+```text
+example.ts:6:19: warning: -mm=own counts this object here: it is used after it may be released or overwritten
+    const first = items[0];     // a borrow of the element
+                  ^
+example.ts:7:5: note: it may be released or overwritten here
+    new Taker(items);           // the constructor frees it from the array...
+    ^
+example.ts:8:11: note: and is used here
+    print(first.v);             // ...and `first` still holds it: 7
+          ^
+7
+```
+
+A value merged from a borrow and a value that owns (`const f = c ? first : new Item(1)`), and a `let`
+declared without a value that is given a borrow, are counted the same way, each with its warning.
 
 A value chosen from the borrow (`const f = c ? first : other`) is a use of it, and so is anything
 read or called through it: a field, a method, an interface view of it, and the uses of what is
@@ -264,11 +282,12 @@ not errors:
 - **A local the compiler can count** takes a reference of its own (see below): `const first = h.node; h.node = new Node(1); print(first.value)` prints the old
   `Node`'s value.
 - **A field given a fresh value in this function while a local still uses the old one** (`= null`,
-  `= new Node(1)`, a literal): the old value is kept in a hidden local and freed when the function
-  returns, instead of where it is overwritten. This holds when the assignment runs at most once
-  (not inside a loop) and the function has no `try` that may throw. A walking local is the usual case
-  (`let q = a; q = q.next; a.next = null; print(q.i)`). The value the field is given has to be
-  fresh: `this.head = h.next` gives it a part of the old value, which stays an error as above.
+  `= new Node(1)`, a literal): the local is counted, with a warning, and the old value lives until the
+  local's last use. This holds when the assignment runs at most once (not inside a loop) and the
+  function has no `try` that may throw. A walking local is the usual case (`let q = a; q = q.next;
+  a.next = null; print(q.i)`). The value the field is given has to be fresh: `this.head = h.next`
+  gives it a part of the old value, which stays an error as above. So does a value read through a
+  `WeakRef` (`const o = w.deref(); h.node = null; print(o.v)`): it owns nothing a count could keep.
 
 A call can free things too. A call of a function that may overwrite or free what the caller
 borrows ends the borrow, and the note then points at the call. A call of a function the compiler
@@ -1106,6 +1125,31 @@ and `process.arch` name them.
 
 `--verify-ownership` is a debugging aid for the compiler itself: it checks that every slot taking
 a reference gives it back on every path out of a function.
+
+`--own-report` lists what `-mm=own` does without a warning that costs at run time or changes a
+lifetime: a reference it counts (`counted`), a string or `any` it copies (`copied`), and a value it
+makes immortal (`immortal`). Each is a remark at its place; the generated code is the same with or without it,
+and a function that has an error reports nothing. With `--own-fallback=count` a counted value has
+its warning and its remark. For the program below, where `Taker` may free what `first` borrows:
+
+```typescript
+class Item { constructor(public v: number) {} }
+class Taker { constructor(items: Item[]) { items.pop(); } }
+
+function main() {
+    const items = [new Item(7)];
+    const first = items[0];
+    new Taker(items);
+    print(first.v);
+}
+```
+
+```text
+$ tslang -mm=own --own-report --emit=check example.ts
+example.ts:6:19: remark: own-report: counted
+    const first = items[0];
+                  ^
+```
 
 ## Current limits
 

@@ -119,13 +119,14 @@ class OwnershipInferencePass
   public:
     MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(OwnershipInferencePass)
 
-    explicit OwnershipInferencePass(bool countsFallback = false) : countsFallback(countsFallback)
+    explicit OwnershipInferencePass(bool countsFallback = false, bool report = false)
+        : countsFallback(countsFallback), report(report)
     {
     }
 
     OwnershipInferencePass(const OwnershipInferencePass &other)
         : mlir::PassWrapper<OwnershipInferencePass, mlir::InterfacePass<mlir::FunctionOpInterface>>(other),
-          countsFallback(other.countsFallback)
+          countsFallback(other.countsFallback), report(other.report)
     {
     }
 
@@ -133,7 +134,8 @@ class OwnershipInferencePass
 
     mlir::FunctionOpInterface getFunction();
 
-    void runOnFunction();
+    // false: run it again, with overwriteCounts (its first dry run refused a borrow of that shape)
+    bool runOnFunction();
 
     // A read through an interface's field that a getter may have made (OWN_CELL_READ_ATTR_NAME), whose value and
     // what is borrowed from it stay in its block: a release after their last use, for the getter's path only. One
@@ -239,6 +241,10 @@ class OwnershipInferencePass
     // lives at least as long as own's analysis assumes, never shorter - every fact derived
     // elsewhere stays true.
     bool countsFallback = false;
+
+    // --own-report: after the real run of a function that is built, a remark for each counted retain, string or
+    // `any` copy and value made immortal (reportDecisions)
+    bool report = false;
 
     // A diagnostic a report site emitted, kept to be the counted value's warning's notes.
     struct RecordedDiagnostic
@@ -360,6 +366,13 @@ class OwnershipInferencePass
     void retainKeptCountedArguments();
     // The real run: every op of a counted value stays, its retains marked OWN_COUNTED_ATTR_NAME.
     void keepCountedOps(llvm::SetVector<mlir::Operation *> &toErase);
+    // the count holdReadUntilExit takes for its hidden local: never rc's retain of the value for a place that
+    // borrows it (retainBefore), which would then erase the hold's count and keep rc's, never given back
+    llvm::DenseSet<mlir::Operation *> holdRetains;
+    // the values holdReadUntilExit holds to the function's exit (keptForCounted)
+    llvm::DenseSet<mlir::Value> heldUnits;
+    // an op toErase holds that a counted value keeps (touchesCounted), but not a borrowing record's retain
+    bool keptForCounted(mlir::Operation *op);
     void markCountedRetains();
     // One warning per counted value, its recorded error and notes as notes.
     void warnCounted();
@@ -367,8 +380,37 @@ class OwnershipInferencePass
     // is built, as warnCounted's are; emptied once given
     llvm::SmallVector<mlir::Location> cycleWarnings;
     void warnCycles();
-    // with the flag: the function fails after its real run (an error nobody counted), so none of its counts is said
+    // the function fails after its real run (with the flag: an error nobody counted; under plain own: any error), so
+    // none of its counts is said
     bool functionFails = false;
+
+    // --own-report: a remark for each decision the function's real run left that costs at run time or changes a
+    // lifetime without a warning - a counted retain, a string or `any` copy, a value made immortal. Only for a function that is built; nothing from the dry or the trial run.
+    void reportDecisions();
+
+    // USER RULING 2026-12-10: a count own makes for a borrow on its own (countLetsUsedAfterCalls, markMergeShares,
+    // countUninitializedLets) warns, as --own-fallback=count's do. collectSilentCounts reads what those repairs
+    // counted right after them (the ops may be gone after the real run); warnSilentCounts says it once the function
+    // is built, but not for a value warnCounted warns about with its report.
+    struct SilentCount
+    {
+        mlir::Location loc;
+        std::string message;
+        mlir::Value unit;
+        std::optional<std::pair<mlir::Location, mlir::Location>> event;
+    };
+    llvm::SmallVector<SilentCount> silentCounts;
+    void collectSilentCounts();
+    void warnSilentCounts();
+    // what ended a candidate's borrow, seen by the dry run where it put the candidate in letsUsedAfterCalls: the use
+    // after it, and the call or the overwrite (the warning's notes)
+    struct SilentCountEvent
+    {
+        mlir::Location use;
+        mlir::Location end;
+    };
+    llvm::DenseMap<mlir::Operation *, SilentCountEvent> silentCountEvents;
+    void noteSilentCountEvent(mlir::Operation *candidate, mlir::Operation *use, mlir::Operation *end);
 
     // `op->setAttr(name, unit)`, undone after the dry run when the op did not have it
     void setAttrTracked(mlir::Operation *op, llvm::StringRef name);
@@ -474,12 +516,49 @@ class OwnershipInferencePass
     // after the call (countLetsUsedAfterCalls) - born owning a share from there, as a fresh result is
     llvm::DenseSet<mlir::Operation *> lentResultsCounted;
     // A release of a field's old value by this function's own assignment (`a.next = null`) that a borrow outlives:
-    // whether the real run may defer it (deferrableRelease, asked once each), and those it deferred - the old value
-    // is kept in a temporary and released at the function's exit (applyDeferredReleases)
-    llvm::DenseMap<mlir::Operation *, bool> deferredReleases;
-    llvm::SetVector<mlir::Operation *> usedDeferrals;
-    bool deferrableRelease(mlir::Operation *end);
-    void applyDeferredReleases(llvm::SetVector<mlir::Operation *> &toErase);
+    // whether a borrow it ends may be counted (countableOverwrite, asked once each; overwriteCounts)
+    llvm::DenseMap<mlir::Operation *, bool> overwriteChecks;
+    bool countableOverwrite(mlir::Operation *end);
+
+    // USER RULING 2026-12-10 (the deferred release removed, what it covered counted): a function whose dry run under
+    // plain own refuses a borrow used after this function overwrites, once, the field it borrows from
+    // (countableOverwrite) is run again counting as --own-fallback=count counts, per value, with a warning - but only
+    // those reports: any other stays an error (the handler takes it as a refusal by design).
+    bool overwriteCounts = false;
+    // the dry run under plain own saw a refusal of that shape (sawOverwriteRefusal), and the report being made now is
+    // one (overwriteReport, OverwriteReportScope)
+    bool sawOverwriteRefusal = false;
+    unsigned overwriteReport = 0;
+    struct OverwriteReportScope
+    {
+        OwnershipInferencePass &pass;
+        bool shaped;
+        unsigned failuresBefore;
+        OverwriteReportScope(OwnershipInferencePass &pass, bool shaped)
+            : pass(pass), shaped(shaped), failuresBefore(pass.failures)
+        {
+            pass.overwriteReport += shaped ? 1 : 0;
+        }
+        ~OverwriteReportScope()
+        {
+            pass.overwriteReport -= shaped ? 1 : 0;
+            if (shaped && pass.dryRun && pass.failures > failuresBefore)
+            {
+                pass.sawOverwriteRefusal = true;
+            }
+        }
+    };
+    // counting as --own-fallback=count does: given by the user, or for this function (overwriteCounts)
+    bool countingMode() const
+    {
+        return countsFallback || overwriteCounts;
+    }
+    // " (--own-fallback=count)" in a counted value's warning when the flag made the count
+    llvm::StringRef fallbackTag() const
+    {
+        return countsFallback ? " (--own-fallback=count)" : "";
+    }
+
     // A closure read out of a place and captured by an adapter this compiler made (the dry run's): counted, the
     // adapter's box holding an extra owner of it (TSLANG 220, capturedByAdapter)
     llvm::SetVector<mlir::Operation *> adapterCaptures;

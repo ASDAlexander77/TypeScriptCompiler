@@ -16,17 +16,22 @@
 #   MODE=SAME          the other way round: a file own accepts without the flag is accepted with it
 #                      too, with no count and no warning, and run with it (JIT) prints what it prints
 #                      under -mm=gc, with no error - the flag only ever turns an error into a count
+#   MODE=COUNTED       a file own counts without the flag (USER RULING 2026-12-10: a borrow used after this
+#                      function overwrites, once, what it borrows from): accepted without the flag, with the
+#                      plain count warning, and run without and with the flag (JIT) it prints what it
+#                      prints under -mm=gc; with COUNTED_RETAINS=N, the IR without the flag has exactly N
+#                      ops marked __own_counted (a retain kept that nothing gives back leaks)
 # Every other mode also checks that the file is refused under own without the flag: each test
 # exercises the fallback, never a shape own already accepts.
 cmake_minimum_required(VERSION 3.17.3)
 
 if(NOT DEFINED MODE)
-    message(FATAL_ERROR "MODE is not set (IR, RUN, EXPECT_ERROR or SAME)")
+    message(FATAL_ERROR "MODE is not set (IR, RUN, EXPECT_ERROR, SAME or COUNTED)")
 endif()
 
 execute_process(COMMAND "${TSLANG}" --emit=mlir-affine --no-default-lib -mm=own "${FILE}"
                 OUTPUT_VARIABLE plainOut ERROR_VARIABLE plainErr RESULT_VARIABLE plainResult)
-if(MODE STREQUAL "SAME")
+if(MODE STREQUAL "SAME" OR MODE STREQUAL "COUNTED")
     if(NOT plainResult EQUAL 0)
         message(FATAL_ERROR "${FILE} is refused under -mm=own without --own-fallback=count:
 ${plainOut}${plainErr}")
@@ -171,6 +176,31 @@ ${gcOut}")
     if(NOT counted EQUAL -1)
         message(FATAL_ERROR "own accepts it without the flag, but with --own-fallback=count it counts:\n${err}")
     endif()
+elseif(MODE STREQUAL "COUNTED")
+    string(FIND "${plainErr}" "warning: -mm=own counts this object here; a cycle through it is never freed" counted)
+    if(counted EQUAL -1)
+        message(FATAL_ERROR "own does not count it without the flag:\n${plainErr}")
+    endif()
+    if(DEFINED COUNTED_RETAINS)
+        string(REGEX MATCHALL "__own_counted" marked "${plainErr}")
+        list(LENGTH marked markedCount)
+        if(NOT markedCount EQUAL COUNTED_RETAINS)
+            message(FATAL_ERROR "${markedCount} ops marked __own_counted, expected ${COUNTED_RETAINS}:\n${plainErr}")
+        endif()
+    endif()
+    execute_process(COMMAND "${TSLANG}" --emit=jit --jit-cache=false --no-default-lib -mm=gc "${FILE}"
+                    OUTPUT_VARIABLE gcOut ERROR_VARIABLE gcErr RESULT_VARIABLE gcResult)
+    foreach(flag "" "--own-fallback=count")
+        execute_process(COMMAND "${TSLANG}" --emit=jit --jit-cache=false --no-default-lib -mm=own ${flag} "${FILE}"
+                        OUTPUT_VARIABLE out ERROR_VARIABLE err RESULT_VARIABLE result)
+        string(FIND "${out}${err}" "error:" error)
+        if(NOT result EQUAL 0 OR NOT gcResult EQUAL 0 OR NOT error EQUAL -1 OR NOT out STREQUAL gcOut)
+            message(FATAL_ERROR "-mm=own ${flag} (${result}) prints
+${out}${err}
+where under gc (${gcResult}) it prints
+${gcOut}")
+        endif()
+    endforeach()
 elseif(MODE STREQUAL "EXPECT_ERROR")
     execute_process(COMMAND "${TSLANG}" --emit=mlir-affine --no-default-lib -mm=own --own-fallback=count "${FILE}"
                     OUTPUT_VARIABLE out ERROR_VARIABLE err RESULT_VARIABLE result)
