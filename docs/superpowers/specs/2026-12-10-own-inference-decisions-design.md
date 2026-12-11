@@ -163,6 +163,36 @@ of the condition above holds on everything measured.
   the pass learns, before the real run, which reads the repairs left refused. Removing it would also need the real
   run to hold such a read where it reports it, as `decideClosures` already does for one case.
 
+## Experiment: the hidden local made after the real run (2026-12-11)
+
+A scratch build (never merged) kept `holdReadUntilExit`'s decision (`fn.heldUnits`, `fn.countedValues`) where it is
+made. Behind a switch (`TSLANG_DEFER_HOLD`), it made the hidden local's ops - the counted retain, the store, the
+releases - only after the real run's `analyze`, for the reads held before the real run.
+
+**Identity harness.** With the switch off: 0 differences, so the restructure alone changes nothing. With it on: 39
+of 2,240 files differ, every one only in where `addLentResultCounts`' retain (`__own_lent_count`) stands relative to
+the hold's ops. That is the same ops in another order, and both orders keep the counts.
+
+**Run time.** With the switch on:
+- `ctest -R own`: 3,824/3,824.
+- `mm_fuzz.py` plain, `--classes`, `--deep`, and `--own-fallback` plain: 0 failures (300 seeds each from 1470000).
+- `--own-fallback --classes`: **10 crashes**; `--own-fallback --deep`: **7 crashes**. All 17 run cleanly with the
+  switch off, on the same build.
+
+**Why.** The smallest is `k10.setN(k10.head())` in a loop, with `head()`'s result held:
+- With the hold's ops in the IR, the real run keeps three retains of the result: the lent count, the hold's own,
+  and rc's retain for `setN`, which keeps its argument.
+- Without them, it erases the third. `setN` then keeps a value nobody counted for it, and the field's next
+  overwrite frees it twice.
+
+So the hidden local, which the real run never decides itself (the measurement above), still changes how the real
+run decides **other** ops: its retain and store are uses of the held value, and the argument's retain is decided
+from those uses.
+
+**Answer.** The hidden local cannot be made after the real run. The condition for removing a run does not hold, and
+the trial run stays. The identity harness alone would not have shown this: the tests do not have the shape. Fuzzing
+did.
+
 ## For the user
 
 The first draft of this note asked whether to build four data-only decisions, and the answer was to build them.
@@ -170,6 +200,7 @@ Checked before building (2026-12-11), three of the four would trade an attribute
 of op addresses that lives across erasures and creations of retains. That is a hazard the harness cannot see, for
 no removed run. The fourth already exists.
 
-The measurement (above) found that the real run never decides, erases or adds to a hidden local. The next step, if
-any, is the experiment it names: make the local after the real run, and compare at zero differences. Even then,
-removing the trial run would also need the real run to hold refused reads itself.
+The measurement found that the real run never decides, erases or adds to a hidden local. The experiment that
+followed found that the local still shapes the real run's decisions about the held value's other uses: made late,
+17 fuzz programs crash. So no run can go, and Stage 2 stops here. Stage 1 (state in two structs, no attribute from
+a dry run, the identity harness) is what this plan delivers.
