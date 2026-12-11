@@ -3639,9 +3639,14 @@ namespace mlirgen
             }
 
             // every field the value has is the member's, of a type it can be given; every other is optional
+            // (a field that is an object type takes a literal's tuple: the cast makes the object)
+            auto fieldFits = [&](mlir::Type from, mlir::Type to) {
+                return mth.canCastFromTo(location, from, to)
+                    || (isa<mlir_ts::TupleType, mlir_ts::ConstTupleType>(from) && mth.canCastFromTo(location, from, objectTypesAsTuples(to)));
+            };
             auto fits = llvm::all_of(valueFields, [&](const mlir_ts::FieldInfo &field) {
                 auto index = tupleType.getIndex(field.id);
-                return index >= 0 && mth.canCastFromTo(location, field.type, tupleType.getFields()[index].type);
+                return index >= 0 && fieldFits(field.type, tupleType.getFields()[index].type);
             });
             // (`msg?: undefined` is a field of the type `undefined`: optional as well, absentFieldValue)
             fits = fits && llvm::all_of(tupleType.getFields(), [&](const mlir_ts::FieldInfo &field) {

@@ -3843,6 +3843,8 @@ namespace mlirgen
         auto allTupleTypesConst = true;
         auto unionTypes = false;
         auto anyWritten = false;
+        // an object type (object-literal references) among them: the fields put together are an object type too
+        auto objectMember = false;
         for (auto typeItem : intersectionTypeNode->types)
         {
             // an interface of one call signature is that signature's function type (callSignatureOnlyType), but with
@@ -3893,6 +3895,19 @@ namespace mlirgen
                 if (!baseTupleType)
                 {
                     baseTupleType = mlir_ts::TupleType::get(builder.getContext(), constTupleType.getFields());
+                }
+            }
+
+            if (auto objectType = dyn_cast<mlir_ts::ObjectType>(type); objectType && objectTypesAreReferences)
+            {
+                if (auto storageTuple = dyn_cast<mlir_ts::TupleType>(objectType.getStorageType()))
+                {
+                    objectMember = true;
+                    allTupleTypesConst = false;
+                    if (!baseTupleType)
+                    {
+                        baseTupleType = storageTuple;
+                    }
                 }
             }
 
@@ -4088,6 +4103,10 @@ namespace mlirgen
             auto resultType = allTupleTypesConst
                 ? (mlir::Type)getConstTupleType(typesForNewTuple)
                 : (mlir::Type)getTupleType(typesForNewTuple);
+            if (objectMember && !isIteratorResultShape(typesForNewTuple))
+            {
+                resultType = getObjectType(resultType);
+            }
 
             if (!genericMembers.empty())
             {
