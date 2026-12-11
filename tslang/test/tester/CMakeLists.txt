@@ -7253,7 +7253,7 @@ foreach(own_test own_fresh_string own_fresh_array own_return_new own_try_local o
                  own_string_length_borrow
                  own_closure_borrow own_closure_escape own_closure_calls_closure own_generator own_generator_loop_local own_interface_view
                  own_async own_record_return own_generator_borrow own_global_script
-                 own_global_init own_constant_data own_record_local
+                 own_global_init own_constant_data own_record_local own_record_mixed_local
                  own_nullable_view own_declared_constant own_spread_build own_interface_field_call
                  own_string_copy_field own_string_copy_after_move own_string_copy_nullable
                  own_string_copy_exported own_string_copy_written own_string_copy_mixed_return
@@ -8762,7 +8762,6 @@ set(own_error_cases
     "own_err_value_record_place_dropped|:44:11: error: a value that borrows 'p[.]child' is used here after it may be released or overwritten"
     "own_err_value_record_stored|:33:9: error: a value that borrows the result of 'mk' cannot be stored, returned or captured"
     "own_err_value_record_let_reassigned|:35:11: error: '[^']*' borrows the result of 'mk' but is used here after it may be released or overwritten"
-    "own_err_value_record_mixed_local|:21:5: error: a value that borrows what it holds and owns nothing [(]a tuple that holds a borrow[)] meets a value that owns a block here"
     "own_err_value_record_field_written|:22:11: error: 'n' is used here after its value was moved"
     "own_err_value_record_param_field_kept|:8:37: error: a value that borrows a field cannot be stored, returned or captured"
     "own_err_value_record_captured|:28:11: error: '[^']*' borrows '[^']*' and cannot be stored, returned or captured"
