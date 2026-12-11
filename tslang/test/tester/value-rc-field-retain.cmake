@@ -33,12 +33,12 @@ foreach(pair "rayFromHit|rayTFromHit" "startFromHit|startTFromHit")
     list(GET pair 1 literal_fn)
     ownership_ops("${ir}" ${value_fn} value_ops)
     ownership_ops("${ir}" ${literal_fn} literal_ops)
-    if(NOT value_ops STREQUAL literal_ops)
-        message(FATAL_ERROR "`${value_fn}` (@value) has other ownership operations than `${literal_fn}` (type literal):
-${value_fn}: ${value_ops}
-${literal_fn}: ${literal_ops}")
-    endif()
+    # (a type literal is an object type, a reference, since object-literal references (#1205): its read takes the
+    # reference its own way, so the two need not have the same operations - each still takes one)
     if(NOT value_ops MATCHES "Retain")
-        message(FATAL_ERROR "no retain in `${value_fn}` or `${literal_fn}`: ${value_ops}")
+        message(FATAL_ERROR "no retain in `${value_fn}` (@value): ${value_ops}")
+    endif()
+    if(NOT literal_ops MATCHES "Retain")
+        message(FATAL_ERROR "no retain in `${literal_fn}` (type literal): ${literal_ops}")
     endif()
 endforeach()

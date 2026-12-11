@@ -22,7 +22,9 @@ foreach(function arrayField stringField callField newField tupleField newArrayFi
         math(EXPR end "${end} + 1")
         string(SUBSTRING "${body}" 0 ${end} body)
     endif()
-    if(NOT body MATCHES "\"ts[.]ReleaseSlot\"[(]%[0-9]+[)] : [(]!ts[.]ref<!ts[.]tuple<")
+    # (a record of an object type is an object since object-literal references (#1205): released as one)
+    if(NOT body MATCHES "\"ts[.]ReleaseSlot\"[(]%[0-9]+[)] : [(]!ts[.]ref<!ts[.]tuple<"
+       AND NOT body MATCHES "\"ts[.]Release\"[(]%[0-9]+[)] : [(]!ts[.]object<!ts[.]tuple<")
         message(FATAL_ERROR "`${function}` does not release its record's slot:\n${body}")
     endif()
 endforeach()
