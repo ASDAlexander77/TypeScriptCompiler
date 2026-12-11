@@ -26,6 +26,7 @@ function main() {
     assert(g == 9, "a module-level let");
 
     printsNull();
+    hoisted();
     print("done.");
 }
 
@@ -34,4 +35,18 @@ function printsNull() {
     const c = null;
     print(c);
     print(null);
+}
+
+// declared ahead of where they are: a `let` a closure reads before it, a `var` in a block
+function hoisted() {
+    const f = () => x;
+    let x = null;
+    x = 5;
+    assert(f() == 5, "a let read before it");
+
+    if (true) {
+        var v = undefined;
+    }
+    v = 3;
+    assert(v == 3, "a var in a block");
 }

@@ -1696,6 +1696,13 @@ namespace mlirgen
                     t = getAnyType();
                 }
 
+                // `export let g = null`: an `any`, as where the module is compiled itself (#1197)
+                if (t && !p && isa<mlir_ts::NullType, mlir_ts::UndefinedType>(t)
+                    && varClass.type != VariableType::Const && varClass.type != VariableType::ConstRef)
+                {
+                    t = getAnyType();
+                }
+
                 return std::make_tuple(t, mlir::Value(), p ? TypeProvided::Yes : TypeProvided::No);
             }
 
@@ -2989,6 +2996,12 @@ namespace mlirgen
                 {
                     // as `let x = 1` holds any number
                     type = mth.wideStorageType(mth.stripLiteralType(type));
+                    // `var v = undefined` / a `let x = null` read before it: an `any`, as the one declared where it is
+                    // (#1197)
+                    if (isa<mlir_ts::NullType, mlir_ts::UndefinedType>(type))
+                    {
+                        type = getAnyType();
+                    }
                 }
             }
 
@@ -3190,6 +3203,11 @@ namespace mlirgen
             if (!typeProvided)
             {
                 type = mth.wideStorageType(mth.stripLiteralType(type));
+                // `var v = undefined`: an `any`, as a `let` declared where it is (#1197)
+                if (isa<mlir_ts::NullType, mlir_ts::UndefinedType>(type))
+                {
+                    type = getAnyType();
+                }
             }
 
             if (mlir::failed(declareFunctionVar(location, name, type, typeProvided, genContext)))
