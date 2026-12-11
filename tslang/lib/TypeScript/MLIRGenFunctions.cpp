@@ -497,43 +497,6 @@ namespace mlirgen
             }
         }
 
-        // `arguments.length` counts what the caller gave, and an `undefined` given for an optional parameter is
-        // given (`h(1, undefined)` of `h(a, b?)` is 2, TSLANG 186): the function can't tell it from one left out.
-        // So a function declaration whose body reads `arguments` and has optional parameters (not a method, not
-        // generic, not exported, no rest parameter - its array holds what is given) takes a parameter of its own
-        // after the others, ARGUMENT_COUNT_NAME, which a call by its name gives the count of its arguments
-        // (mlirGenCall); a call of it as a function value leaves it out, and the count is worked out as before
-        // (mlirGenArguments)
-        // ...and a class's method (TSLANG 187): its overrides with or without the parameter are adapted to the slot of
-        // the method they override, as one with more optional parameters or fewer is
-        auto isClassMethod = (kind == SyntaxKind::MethodDeclaration || kind == SyntaxKind::Constructor) &&
-                             parametersContextAST->parent &&
-                             (parametersContextAST->parent == SyntaxKind::ClassDeclaration ||
-                              parametersContextAST->parent == SyntaxKind::ClassExpression);
-        auto functionBody = kind == SyntaxKind::FunctionDeclaration ? parametersContextAST.as<FunctionDeclaration>()->body
-                            : isClassMethod                       ? parametersContextAST.as<FunctionLikeDeclarationBase>()->body
-                                                                  : Node();
-        if (functionBody && !hasModifier(parametersContextAST, SyntaxKind::ExportKeyword) &&
-            !hasModifier(parametersContextAST, SyntaxKind::DeclareKeyword) &&
-            llvm::none_of(params, [](auto &param) { return param->getIsMultiArgsParam(); }) &&
-            llvm::any_of(params, [](auto &param) { return param->getIsOptional(); }))
-        {
-            auto readsArguments = false;
-            FilterVisitorSkipFuncsAST<Identifier> argumentsVisitor(SyntaxKind::Identifier, [&](auto identifier) {
-                if (MLIRHelper::getName(identifier) == "arguments")
-                {
-                    readsArguments = true;
-                }
-            });
-            argumentsVisitor.visit(functionBody);
-
-            if (readsArguments)
-            {
-                params.push_back(std::make_shared<FunctionParamDOM>(ARGUMENT_COUNT_NAME, getNumberType(),
-                                                                    loc(parametersContextAST), true, false));
-            }
-        }
-
         return {mlir::success(), isGenericTypes, params};
     }
 

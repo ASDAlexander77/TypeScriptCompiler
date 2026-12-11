@@ -1696,6 +1696,13 @@ namespace mlirgen
                     t = getAnyType();
                 }
 
+                // `export let g = null`: an `any`, as where the module is compiled itself (#1197)
+                if (t && !p && isa<mlir_ts::NullType, mlir_ts::UndefinedType>(t)
+                    && varClass.type != VariableType::Const && varClass.type != VariableType::ConstRef)
+                {
+                    t = getAnyType();
+                }
+
                 return std::make_tuple(t, mlir::Value(), p ? TypeProvided::Yes : TypeProvided::No);
             }
 
@@ -1741,6 +1748,26 @@ namespace mlirgen
                 }
 
                 return std::make_tuple(V(classValue).getType(), V(classValue), TypeProvided::No);
+            }
+
+            // `let x = null` / `let x = undefined`: TypeScript declares an `any` (an implicit, evolving any), so a later
+            // `x = 5` holds a number (#1197). Typed `null`, the variable could hold nothing else: `x = 5` was refused
+            // naming 'string', and into an `undefined` it was dropped. A `const` keeps its type: it holds that value.
+            if (auto initValue = std::get<1>(typeAndInit);
+                initValue && std::get<2>(typeAndInit) == TypeProvided::No && !declarationMode
+                && varClass.type != VariableType::Const && varClass.type != VariableType::ConstRef
+                && varClass.type != VariableType::External
+                && (item->internalFlags & InternalFlags::ForceConst) != InternalFlags::ForceConst
+                && (item->internalFlags & InternalFlags::ForceConstRef) != InternalFlags::ForceConstRef
+                && isa<mlir_ts::NullType, mlir_ts::UndefinedType>(initValue.getType()))
+            {
+                auto anyValue = cast(location, getAnyType(), initValue, genContext);
+                if (anyValue.failed_or_no_value())
+                {
+                    return std::make_tuple(mlir::Type(), mlir::Value(), TypeProvided::No);
+                }
+
+                return std::make_tuple(mlir::Type(getAnyType()), V(anyValue), TypeProvided::No);
             }
 
             // `const K = Foo` of `type Foo = number` in a module: a type has no value for a global to hold (it was
@@ -2969,6 +2996,12 @@ namespace mlirgen
                 {
                     // as `let x = 1` holds any number
                     type = mth.wideStorageType(mth.stripLiteralType(type));
+                    // `var v = undefined` / a `let x = null` read before it: an `any`, as the one declared where it is
+                    // (#1197)
+                    if (isa<mlir_ts::NullType, mlir_ts::UndefinedType>(type))
+                    {
+                        type = getAnyType();
+                    }
                 }
             }
 
@@ -3170,6 +3203,11 @@ namespace mlirgen
             if (!typeProvided)
             {
                 type = mth.wideStorageType(mth.stripLiteralType(type));
+                // `var v = undefined`: an `any`, as a `let` declared where it is (#1197)
+                if (isa<mlir_ts::NullType, mlir_ts::UndefinedType>(type))
+                {
+                    type = getAnyType();
+                }
             }
 
             if (mlir::failed(declareFunctionVar(location, name, type, typeProvided, genContext)))

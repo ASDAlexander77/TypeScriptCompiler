@@ -1047,6 +1047,13 @@ namespace mlirgen
         auto type = value.getType();
         auto plainType = mth.stripLiteralType(type);
 
+        // `print(null)`: a value that can only be null prints as such (strict null mode refuses its cast to a
+        // string, which is about storing null in one - #1197)
+        if (isa<mlir_ts::NullType>(plainType))
+        {
+            return V(builder.create<mlir_ts::ConstantOp>(location, stringType, getStringAttr("null")));
+        }
+
         // a char is a string of one (`Array.from("abc")` is `[ 'a', 'b', 'c' ]`; it printed `[ a, b, c ]`)
         if (isa<mlir_ts::StringType, mlir_ts::CharType>(plainType))
         {
