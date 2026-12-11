@@ -302,6 +302,20 @@ class OwnershipInferencePass
     // After a failed dry run: the values its leftover retains and lent reads belong to, which its
     // reports name, counted (the repair, runOnFunction).
     void countRefusedValues(const llvm::SetVector<mlir::Operation *> &erased);
+    // #1245: a call's result handed only to `let`s whose every release the dry run erased (they borrow it)
+    bool takenOnlyByLetsReleasingNothing(mlir::Value result, const llvm::SetVector<mlir::Operation *> &erased);
+    // the store of a held value into the hidden local holdReadUntilExit made for it
+    bool isHoldStore(mlir_ts::StoreOp storeOp);
+    // --own-fallback=count (USER RULING 12-11, docs/superpowers/specs/2026-12-11-own-fallback-records-design.md): a
+    // borrowing record made here (spec 32's box) that the dry run refused for outliving what it borrows is rc's record:
+    // its reports are notes of a warning, and ownCountedRecords gives the box a count of each field it borrowed
+    void countRefusedRecords();
+    void ownCountedRecords();
+    void useOrdinaryVTable(mlir_ts::NewInterfaceOp newInterfaceOp);
+    // --own-fallback=count (#1201): a refused group whose locals are declared from or given results calls lend
+    // (`let e = nn(p); e = nn(q)`): each such call's result is given a count right after the call, and the group is
+    // counted. False, with nothing changed, where the group is refused for any other reason.
+    bool countedGroupWithLentResults(mlir::Value unit, llvm::SetVector<mlir::Value> &group);
     // a retain LowerToLLVM would refuse under own (neither erased nor `__own_counted`, no handle's, or a cell's)
     mlir::Operation *leftUncountedRetain();
     // The repair of letsUsedAfterCalls, under plain own and the flag alike
@@ -317,6 +331,10 @@ class OwnershipInferencePass
     // The real run: a call the signature pass left to inference (OWN_GLOBAL_ARGUMENT_LENT_ATTR_NAME) whose read of a
     // global is not counted across it is refused, with the signature pass's error
     void refuseGlobalArgumentsLent();
+    // --own-fallback=count, after the trial run: a `let` that only borrows (classifyLocalBorrowingLets) given a read the
+    // trial refused, in a loop that carries it into the next round (a walk of a list cut while it is walked), is
+    // counted with its group - rc's ops kept, no borrower made of it. True when one was: the trial runs again.
+    bool countWalkingLets();
     // May something after `call` - a call that drops, given the objects `lender` was read through (any such call,
     // when those are not this function's own), or an overwrite under them - free what `lender` reads?
     bool mayFreeLentAfter(mlir::Operation *call, mlir::Value lender);
@@ -1021,7 +1039,8 @@ class OwnershipInferencePass
     {
         None,    // no unboxed record
         Unboxed, // unboxed records only, or values that hold no block
-        Mixed    // an unboxed record beside a value that owns a block
+        Mixed,   // an unboxed record beside a value that owns a block, or a counted one beside one that is not
+        Counted  // unboxed records --own-fallback=count counts as rc's (countRefusedRecords) only: rc's counts kept
     };
 
     // What `value` is, through its views, merges and the owning locals that hold it.
@@ -1980,6 +1999,13 @@ class OwnershipInferencePass
         // or the slot of a local or a parameter whose reads it is - in the order they were found.
         llvm::DenseSet<mlir::Value> countedValues;
         llvm::SmallVector<mlir::Value> countedOrder;
+        // the boxes of the borrowing records counted as rc's (countRefusedRecords), and the stores of the fields they
+        // borrowed, each given a count after the real run (ownCountedRecords)
+        llvm::SetVector<mlir::Operation *> countedRecordBoxes;
+        llvm::SmallVector<mlir_ts::StoreOp> countedRecordStores;
+        // the locals unboxed records counted as rc's are built in (countRefusedRecords): what flows only from them
+        // keeps rc's retains and releases (UnboxedFlow::Counted)
+        llvm::SmallPtrSet<mlir::Operation *, 4> countedUnboxedLocals;
         // ...DescriptorObjectsAnalysis's answer, read once per function, when first asked
         std::optional<bool> moduleHoldsDescriptorObjects;
         // the error each counted value's dry run would have reported (the warning's notes)
@@ -2030,6 +2056,9 @@ class OwnershipInferencePass
         // that names its value, one a site emits without `reporting()`, and one beyond what the fallback
         // counts (reportingUncounted, disarmReport) concern no value: they stay errors.
         mlir::Value reportSubject;
+        // --own-fallback=count: the values the dry run reported used after a move into a select (reportUseAfterMove),
+        // offered to countRefusedValues - the move's retain was erased as the move, so no leftover retain names them
+        llvm::SetVector<mlir::Value> usedAfterMoves;
         mlir::Value armedSubject;
         // with the flag, failure is decided after the real run: signalled, and errors left as errors
         bool failureSignalled = false;

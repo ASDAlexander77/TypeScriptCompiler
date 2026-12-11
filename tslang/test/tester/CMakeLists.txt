@@ -7770,7 +7770,14 @@ if(WIN32)
                                   own_fallback_kept_in_finally own_fallback_counted_value_let_assigned
                                   own_err_closure_param_kept own_fallback_lent_pushed_in_finally
                                   own_err_closure_reassigned_captured_call
+                                  own_err_fallback_held_result_borrowing_let
+                                  own_err_borrowing_record_cell own_err_borrowing_record_field_written own_err_borrowing_record_kept_arg
+                                  own_err_borrowing_record_kept_param own_err_borrowing_record_let_outlives own_err_record_field_overwritten
+                                  own_err_record_literal_let_field own_err_value_record_field_stored own_err_value_record_global
                                   own_err_element_field_moved_replaced
+                                  own_fallback_linked_merge_sort own_err_fallback_lent_results own_err_conditional_move_catch own_err_conditional_move_field_borrow
+                                  own_err_conditional_move_outer own_err_conditional_move_read own_err_conditional_move_read_after_join
+                                  own_err_conditional_move_view own_err_read_after_move_after_loop own_err_read_after_move_loop
                                   own_err_fill_in_loop own_err_list_pop_used_after
                                   own_err_list_walk_up own_err_literal_temp_merge_stored
                                   own_err_local_stored_element_reset own_err_merge_moved_twice
@@ -7783,6 +7790,11 @@ if(WIN32)
                                   own_err_global_argument_indirect own_err_global_argument_transitive
                                   own_err_global_method_assigns own_err_global_method_transitive
                                   own_err_global_this_field_move
+                                  own_err_select_used_after
+                                  own_err_deferred_release_in_loop own_err_named_walk_let
+                                  own_err_walk_alias_cut own_err_walk_const_head_cut
+                                  own_err_walk_copy_cut own_err_walk_local_head_assigned
+                                  own_err_walk_local_head_cut
                                  )
         add_test(NAME test-own-fallback-run-${fallback_general_test}
                  COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own --own-fallback=count
@@ -7811,6 +7823,15 @@ if(WIN32)
                      -o "${CMAKE_CURRENT_BINARY_DIR}/own-fallback-err-own_err_lent_param_result_try.obj")
     set_tests_properties(test-own-fallback-err-own_err_lent_param_result_try PROPERTIES
                          PASS_REGULAR_EXPRESSION ":19:5: error: 'G' borrows the result of 'g1'"
+                         FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed|Exception Code")
+    # ...and a `let` given a result a call lends inside a `try` whose call can throw: no unwind leg gives its count back
+    # yet (#1201)
+    add_test(NAME test-own-fallback-err-own_err_fallback_lent_let_try
+             COMMAND $<TARGET_FILE:tslang> --emit=obj --no-default-lib -mm=own --own-fallback=count
+                     "${PROJECT_SOURCE_DIR}/test/tester/own/own_err_fallback_lent_let_try.ts"
+                     -o "${CMAKE_CURRENT_BINARY_DIR}/own-fallback-err-own_err_fallback_lent_let_try.obj")
+    set_tests_properties(test-own-fallback-err-own_err_fallback_lent_let_try PROPERTIES
+                         PASS_REGULAR_EXPRESSION ":32:9: error: a value that borrows 'h[.]g' cannot be stored"
                          FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed|Exception Code")
 endif()
 
@@ -8674,7 +8695,10 @@ set(own_error_cases
     "own_err_borrowed_result_let_outlives|borrows the result of 'H.first' but is used here after it may be released or overwritten"
     "own_err_borrowed_result_escapes|could return a borrow or keep a parameter, but it is used other than by a call"
     "own_err_borrowed_result_family|an override in its class family disagrees"
+    "own_err_fallback_held_result_borrowing_let|:26:13: error: a value that borrows 'h[.]g' cannot be stored, returned or captured"
     "own_err_param_kept_used|:19:11: error: '[^']*' is used here after its value was moved"
+    "own_err_fallback_lent_results|:41:5: error: 'e' borrows 'h[.]f' and cannot be stored, returned or captured"
+    "own_err_fallback_lent_let_try|:32:9: error: a value that borrows 'h[.]g' cannot be stored, returned or captured"
     "own_err_kept_object_cycle|:14:5: error: ownership cycle: 'bb' is moved into 'b.inner', inside an object it already owns"
     "own_err_generator_closure_global|:9:12: error: a value that reads a variable of the generator it was made in cannot leave the generator"
     "own_err_generator_closure_kept|:11:12: error: a value that reads a variable of the generator it was made in cannot leave the generator"
@@ -8927,6 +8951,7 @@ set(own_error_cases
     "own_err_literal_let_twice|:4:12: error: '[^']*' is used here after its value was moved"
     "own_err_global_argument_in_try|:6:75: error: a value read out of the global 'G' is lent to a call that may release or overwrite it"
     "own_err_select_used_after|:11:11: error: '[^']*' is used here after its value was moved"
+    "own_err_moved_into_let_one_path|:8:189: error: '[^']*' is used here after its value was moved"
     "own_err_select_in_loop|:9:18: error: '[^']*' is moved inside a loop but was made outside it"
     "own_err_method_value_twice|:18:5: error: '[^']*' is used here after its value was moved"
     "own_err_view_after_pop|:9:15: error: a view of an array borrows its elements"
@@ -10984,4 +11009,45 @@ add_test(NAME test-jit-own-fallback-global-virtual-method-loop
                  "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_global_virtual_method_loop.ts")
 set_tests_properties(test-jit-own-fallback-global-virtual-method-loop
                      PROPERTIES PASS_REGULAR_EXPRESSION "510015000 30001"
+                                FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
+# -mm=own --own-fallback=count: a value used after its move into a select, looped - the select and its other value are
+# counted with it (countedGroup); it crashed when the select's retain was still erased as a move
+add_test(NAME test-jit-own-fallback-select-used-after-loop
+         COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own --own-fallback=count
+                 --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_select_used_after_loop.ts")
+set_tests_properties(test-jit-own-fallback-select-used-after-loop
+                     PROPERTIES PASS_REGULAR_EXPRESSION "6945 13890"
+                                FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
+# -mm=own: a `let` declared without a value, given a select, is counted with the select and both its values
+add_test(NAME test-jit-own-uninit-let-select
+         COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own
+                 --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_uninit_let_select.ts")
+set_tests_properties(test-jit-own-uninit-let-select
+                     PROPERTIES PASS_REGULAR_EXPRESSION "360000"
+                                FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
+# -mm=own --own-fallback=count: a value used after its move into a `let` on one path stays an error with the flag; counted,
+# the `let` kept none of rc's ops and leaked what the other path gave it
+add_test(NAME test-own-fallback-err-own_err_moved_into_let_one_path
+         COMMAND $<TARGET_FILE:tslang> --emit=obj --no-default-lib -mm=own --own-fallback=count
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_err_moved_into_let_one_path.ts"
+                 -o "${CMAKE_CURRENT_BINARY_DIR}/own-fallback-err-own_err_moved_into_let_one_path.obj")
+set_tests_properties(test-own-fallback-err-own_err_moved_into_let_one_path PROPERTIES
+                     PASS_REGULAR_EXPRESSION ":8:189: error: 'h2' is used here after its value was moved"
+                     FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed")
+# -mm=own --own-fallback=count: a walking `let` cut while it walks, counted with its group (countWalkingLets), looped
+add_test(NAME test-jit-own-fallback-walk-cut-loop
+         COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own --own-fallback=count
+                 --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_walk_cut_loop.ts")
+set_tests_properties(test-jit-own-fallback-walk-cut-loop
+                     PROPERTIES PASS_REGULAR_EXPRESSION "121095000"
+                                FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
+add_test(NAME test-jit-own-fallback-walk-head-replaced-loop
+         COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own --own-fallback=count
+                 --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_walk_head_replaced_loop.ts")
+set_tests_properties(test-jit-own-fallback-walk-head-replaced-loop
+                     PROPERTIES PASS_REGULAR_EXPRESSION "4050000"
                                 FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")

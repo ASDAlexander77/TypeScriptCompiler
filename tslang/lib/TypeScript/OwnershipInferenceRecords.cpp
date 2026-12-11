@@ -181,6 +181,8 @@ namespace own_inference
         llvm::SmallPtrSet<mlir::Value, 8> seen;
         llvm::SmallPtrSet<mlir::Operation *, 4> slots;
         auto unboxed = false;
+        // (an unboxed record counted as rc's: countRefusedRecords)
+        auto counted = false;
         auto other = false;
         while (!work.empty())
         {
@@ -211,11 +213,35 @@ namespace own_inference
                 continue;
             }
 
+            // a counted record made optional (`h.r = { .. }` into a `Rec | null` field) is the record still; any other
+            // optional is what it was before the fallback counted records: a value of its own
+            if (!fn.countedUnboxedLocals.empty())
+            {
+                auto peeled = current;
+                while (auto *peeledDef = peeled.getDefiningOp())
+                {
+                    if (!mlir::isa<mlir_ts::CastOp, mlir_ts::OptionalValueOp>(peeledDef))
+                    {
+                        break;
+                    }
+
+                    peeled = peeledDef->getOperand(0);
+                }
+
+                auto peeledLoad = peeled.getDefiningOp<mlir_ts::LoadOp>();
+                auto peeledVar = peeledLoad ? slotVariableOf(peeledLoad.getReference()) : mlir_ts::VariableOp();
+                if (peeledVar && fn.countedUnboxedLocals.contains(peeledVar))
+                {
+                    counted = true;
+                    continue;
+                }
+            }
+
             auto loadOp = mlir::dyn_cast_or_null<mlir_ts::LoadOp>(def);
             auto varOp = loadOp ? slotVariableOf(loadOp.getReference()) : mlir_ts::VariableOp();
             if (varOp && !unboxedRecordFields(varOp).empty())
             {
-                unboxed = true;
+                (fn.countedUnboxedLocals.contains(varOp) ? counted : unboxed) = true;
                 continue;
             }
 
@@ -241,6 +267,11 @@ namespace own_inference
             }
 
             other = true;
+        }
+
+        if (counted)
+        {
+            return other || unboxed ? UnboxedFlow::Mixed : UnboxedFlow::Counted;
         }
 
         if (!unboxed)
@@ -283,12 +314,18 @@ namespace own_inference
         auto other = false;
         for (auto stored : values)
         {
-            switch (unboxedRecordFlow(stored))
+            switch (auto next = unboxedRecordFlow(stored))
             {
             case UnboxedFlow::Mixed:
                 return UnboxedFlow::Mixed;
             case UnboxedFlow::Unboxed:
-                flow = UnboxedFlow::Unboxed;
+            case UnboxedFlow::Counted:
+                if (flow != UnboxedFlow::None && flow != next)
+                {
+                    return UnboxedFlow::Mixed;
+                }
+
+                flow = next;
                 break;
             case UnboxedFlow::None:
                 other = other || !holdsNoBlock(stored);
@@ -296,7 +333,7 @@ namespace own_inference
             }
         }
 
-        return flow == UnboxedFlow::Unboxed && other ? UnboxedFlow::Mixed : flow;
+        return flow != UnboxedFlow::None && other ? UnboxedFlow::Mixed : flow;
     }
 
     void OwnershipInferencePass::dropUnboxedRecordCounts(llvm::SetVector<mlir::Operation *> &toErase)
@@ -329,6 +366,7 @@ namespace own_inference
                     mixed(op, rootOf(op->getOperand(0)).getDefiningOp() ? rootOf(op->getOperand(0)).getDefiningOp() : op);
                     break;
                 case UnboxedFlow::None:
+                case UnboxedFlow::Counted:
                     break;
                 }
 
@@ -360,6 +398,7 @@ namespace own_inference
                 mixed(op, varOp);
                 break;
             case UnboxedFlow::None:
+            case UnboxedFlow::Counted:
                 break;
             }
         });
@@ -653,6 +692,8 @@ namespace own_inference
                                    : record->box                ? record->box.getResult()
                                    : !record->reads.empty()     ? record->reads.front()
                                                                 : record->local.getResult());
+            // (--own-fallback=count: the report is the box's, which countRefusedRecords may count as rc's record)
+            SubjectScope subject(*this, record->box ? record->box.getResult() : record->local.getResult());
             if (record->walk.kept)
             {
                 reportPlaceBorrowEscapes(record->walk.kept, name,
@@ -676,6 +717,8 @@ namespace own_inference
                                      : -1;
                     if (param < 0 || !llvm::is_contained(run.returnsRecordOf, param))
                     {
+                        // (a record returned past what it borrows is the caller's facts: never counted here)
+                        SubjectScope none(*this, mlir::Value());
                         reportPlaceBorrowEscapes(returned, name, describeRecordSource(field));
                         ok = false;
                     }
@@ -993,6 +1036,198 @@ namespace own_inference
             run.borrowingObjectCalls[ctorCall] = object.get();
             run.borrowingObjects.push_back(std::move(object));
         });
+    }
+    void OwnershipInferencePass::countRefusedRecords()
+    {
+        // the dry run's first report about each record's box (checkBorrowingRecords' subject)
+        llvm::DenseMap<mlir::Operation *, const RecordedDiagnostic *> reportOf;
+        for (auto &[subject, recorded] : fn.dryRunCapture)
+        {
+            auto *def = subject ? subject.getDefiningOp() : nullptr;
+            auto varOp = mlir::dyn_cast_or_null<mlir_ts::VariableOp>(def);
+            if (def && ((mlir::isa<mlir_ts::NewOp>(def) && def->hasAttr(OWN_RECORD_BORROWED_FIELDS_ATTR_NAME)) ||
+                        (varOp && !unboxedRecordFields(varOp).empty())))
+            {
+                reportOf.try_emplace(def, &recorded);
+            }
+        }
+
+        if (reportOf.empty())
+        {
+            return;
+        }
+
+        // (a function with a `try`: no unwind leg gives the counts back yet, as for every repair that keeps a retain)
+        auto tries = false;
+        getFunction().walk([&](mlir::Operation *op) { tries = tries || mlir::isa<mlir_ts::InvokeOp, mlir_ts::LandingPadOp, mlir_ts::TryOp>(op); });
+        if (tries)
+        {
+            return;
+        }
+
+        for (auto &record : run.records)
+        {
+            // (a record returned is its callers' facts, decided before this pass: it stays refused)
+            auto *def = record->box ? record->box.getOperation() : record->local.getOperation();
+            auto found = reportOf.find(def);
+            if (found == reportOf.end() || !record->walk.returns.empty())
+            {
+                continue;
+            }
+
+            auto unit = def->getResult(0);
+            if (!record->box)
+            {
+                // an unboxed record keeps rc's counts (UnboxedFlow::Counted): nothing to add
+                fn.countedUnboxedLocals.insert(def);
+                fn.countedOrder.push_back(unit);
+                fn.dryRunDiagnostics.try_emplace(unit, *found->second);
+                continue;
+            }
+
+            fn.countedRecordBoxes.insert(record->box.getOperation());
+            for (auto &field : record->borrowed)
+            {
+                fn.countedRecordStores.push_back(field.store);
+            }
+
+            fn.countedOrder.push_back(unit);
+            fn.dryRunDiagnostics.try_emplace(unit, *found->second);
+        }
+    }
+
+    // The interface a counted record is seen through takes the vtable of the object literal back, in place of the copy
+    // whose tag names the routine that leaves the borrowed fields to their owners
+    // (OwnershipSignaturePass::giveBorrowingRecordsTheirVTables, whose walk to the vtable's address this repeats)
+    void OwnershipInferencePass::useOrdinaryVTable(mlir_ts::NewInterfaceOp newInterfaceOp)
+    {
+        mlir::OpOperand *sourceUse = &newInterfaceOp.getInterfaceVTableMutable();
+        while (auto castOp = sourceUse->get().getDefiningOp<mlir_ts::CastOp>())
+        {
+            sourceUse = &castOp.getInMutable();
+        }
+
+        if (auto newOp = sourceUse->get().getDefiningOp<mlir_ts::NewOp>())
+        {
+            sourceUse = nullptr;
+            for (auto *user : newOp->getUsers())
+            {
+                auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(user);
+                auto loadOp = storeOp && storeOp.getReference() == newOp.getResult()
+                                  ? storeOp.getValue().getDefiningOp<mlir_ts::LoadOp>()
+                                  : mlir_ts::LoadOp();
+                if (loadOp)
+                {
+                    sourceUse = &loadOp.getReferenceMutable();
+                }
+            }
+        }
+
+        auto addressOfOp = sourceUse ? sourceUse->get().getDefiningOp<mlir_ts::AddressOfOp>() : mlir_ts::AddressOfOp();
+        auto module = getFunction()->getParentOfType<mlir::ModuleOp>();
+        if (!addressOfOp || !module)
+        {
+            return;
+        }
+
+        // "<literal>.r<i>.r<j>..vtbl" -> "<literal>..vtbl"
+        auto attr = newInterfaceOp->getAttrOfType<mlir::DenseI32ArrayAttr>(OWN_RECORD_BORROWED_FIELDS_ATTR_NAME);
+        std::string suffix;
+        for (auto index : attr ? attr.asArrayRef() : llvm::ArrayRef<int32_t>())
+        {
+            suffix += ".r" + std::to_string(index);
+        }
+
+        suffix += "..vtbl";
+        auto name = addressOfOp.getGlobalName();
+        if (!attr || !name.ends_with(suffix))
+        {
+            return;
+        }
+
+        auto ordinaryName = (name.drop_back(suffix.size()) + "..vtbl").str();
+        auto ordinaryOp = module.lookupSymbol<mlir_ts::GlobalOp>(ordinaryName);
+        if (!ordinaryOp)
+        {
+            return;
+        }
+
+        mlir::OpBuilder builder(addressOfOp);
+        sourceUse->set(builder.create<mlir_ts::AddressOfOp>(addressOfOp.getLoc(), ordinaryOp));
+        if (addressOfOp->use_empty())
+        {
+            addressOfOp->erase();
+        }
+    }
+
+    void OwnershipInferencePass::ownCountedRecords()
+    {
+        // an unboxed record counted as rc's: the retains its flow kept are counts
+        if (!fn.countedUnboxedLocals.empty())
+        {
+            auto counted = mlir::UnitAttr::get(&getContext());
+            getFunction()->walk([&](mlir::Operation *op) {
+                auto value = mlir::isa<mlir_ts::RetainOp>(op) ? op->getOperand(0) : mlir::Value();
+                auto flow = value ? unboxedRecordFlow(value) : UnboxedFlow::None;
+                if (auto retainSlotOp = mlir::dyn_cast<mlir_ts::RetainSlotOp>(op))
+                {
+                    auto varOp = slotVariableOf(retainSlotOp.getSlot());
+                    flow = varOp ? unboxedRecordSlotFlow(varOp) : UnboxedFlow::None;
+                }
+
+                if (flow == UnboxedFlow::Counted)
+                {
+                    op->setAttr(OWN_COUNTED_ATTR_NAME, counted);
+                }
+            });
+        }
+
+        if (fn.countedRecordBoxes.empty())
+        {
+            return;
+        }
+
+        // each field the record borrowed: the count rc's record holds of it, taken where it is stored into the literal
+        mlir::OpBuilder builder(&getContext());
+        auto unit = builder.getUnitAttr();
+        for (auto storeOp : fn.countedRecordStores)
+        {
+            builder.setInsertionPoint(storeOp);
+            builder.create<mlir_ts::RetainOp>(storeOp.getLoc(), storeOp.getValue())->setAttr(OWN_COUNTED_ATTR_NAME, unit);
+        }
+
+        // the box, and every interface made of it, released as an ordinary object: each field given back
+        for (auto *box : fn.countedRecordBoxes)
+        {
+            llvm::SmallVector<mlir::Operation *> work{box};
+            llvm::SmallPtrSet<mlir::Operation *, 8> seen;
+            while (!work.empty())
+            {
+                auto *op = work.pop_back_val();
+                if (!seen.insert(op).second)
+                {
+                    continue;
+                }
+
+                if (auto newInterfaceOp = mlir::dyn_cast<mlir_ts::NewInterfaceOp>(op);
+                    newInterfaceOp && newInterfaceOp->hasAttr(OWN_RECORD_BORROWED_FIELDS_ATTR_NAME))
+                {
+                    useOrdinaryVTable(newInterfaceOp);
+                }
+
+                op->removeAttr(OWN_RECORD_BORROWED_FIELDS_ATTR_NAME);
+                for (auto result : op->getResults())
+                {
+                    for (auto *user : result.getUsers())
+                    {
+                        if (mlir::isa<mlir_ts::CastOp, mlir_ts::NewInterfaceOp>(user) || user->hasAttr(OWN_RECORD_BORROWED_FIELDS_ATTR_NAME))
+                        {
+                            work.push_back(user);
+                        }
+                    }
+                }
+            }
+        }
     }
 
 } // namespace own_inference
