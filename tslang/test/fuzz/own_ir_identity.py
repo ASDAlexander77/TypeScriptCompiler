@@ -108,6 +108,11 @@ def read(path):
 def compare(args):
     first = os.path.join(args.out, args.first)
     second = os.path.join(args.out, args.second)
+    # (a misspelt name is not two equal snapshots)
+    for name, root in ((args.first, first), (args.second, second)):
+        if not all(os.path.isdir(os.path.join(root, mode)) for mode in MODES):
+            print("no snapshot %s in %s" % (name, args.out))
+            return 2
     differ = []
     for mode in MODES:
         names = set()
