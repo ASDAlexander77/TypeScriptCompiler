@@ -1,8 +1,17 @@
 name: Test - Release - Linux
 
 on:
-#  push:
-#    branches: [ main ]
+  # A merge to main runs the build job only (the test jobs skip it): it leaves main's sccache cache,
+  # the one every pull request's build starts from - GitHub shares main's caches with pull requests,
+  # not one pull request's with another. As in the Windows workflow.
+  push:
+    branches: [ main ]
+    paths-ignore:
+      - '**/*.md'
+      - 'docs/**'
+      - 'tslang/docs/**'
+      - 'LICENSE'
+      - '.github/**'
   pull_request:
     branches: [ main ]
     # A pull request that changes only documents or the .github folder (workflows included) builds
@@ -41,6 +50,9 @@ env:
   # CTest files) with the Boehm library it was built against
   BUILD_DIR: __build/tslang/ninja/release
   BUILD_ARTIFACT: tslang-build-linux
+  # The compiler cache the build job compiles through (see its Build step)
+  SCCACHE_VERSION: "0.21.0"
+  SCCACHE_CACHE_SIZE: 4G
 
 # As in the Windows workflow: the compiler is built once, by the build job, and the test jobs then run
 # side by side, each on its own runner with that build - ctest (release or debug programs, built to an
@@ -138,11 +150,35 @@ jobs:
       shell: sh
       run: ls -l
 
+    # sccache from its GitHub release, checked against the release's SHA-256: a source whose
+    # preprocessed text and flags are in the cache is not compiled again
+    - name: Install sccache ${{ env.SCCACHE_VERSION }}
+      shell: bash
+      run: |
+        set -e
+        name=sccache-v$SCCACHE_VERSION-x86_64-unknown-linux-musl
+        url=https://github.com/mozilla/sccache/releases/download/v$SCCACHE_VERSION/$name.tar.gz
+        curl -fsSL "$url" -o sccache.tar.gz
+        curl -fsSL "$url.sha256" -o sccache.tar.gz.sha256
+        echo "$(cut -d' ' -f1 sccache.tar.gz.sha256)  sccache.tar.gz" | sha256sum -c -
+        mkdir -p "$RUNNER_TEMP/sccache-bin" && tar -xzf sccache.tar.gz -C "$RUNNER_TEMP/sccache-bin"
+        echo "$RUNNER_TEMP/sccache-bin/$name" >> "$GITHUB_PATH"
+        echo "SCCACHE_DIR=$RUNNER_TEMP/sccache" >> "$GITHUB_ENV"
+
+    # main's latest cache (before the first, nothing: the build is then a cold one). Saved below only
+    # by a run on main, so the pull requests do not fill the repository's cache space.
+    - name: Restore the sccache cache
+      uses: actions/cache/restore@v4
+      with:
+        path: ${{ runner.temp }}/sccache
+        key: sccache-linux-${{ env.LLVM_FULL_VERSION }}-${{ github.sha }}
+        restore-keys: sccache-linux-${{ env.LLVM_FULL_VERSION }}-
+
     - name: Configure
       continue-on-error: false
       working-directory: ${{github.workspace}}/__build/tslang/ninja/release
       shell: sh
-      run: cmake ../../../../tslang -G "Ninja" -DCMAKE_BUILD_TYPE=${{ env.BUILD_TYPE }} -Wno-dev
+      run: cmake ../../../../tslang -G "Ninja" -DCMAKE_BUILD_TYPE=${{ env.BUILD_TYPE }} -Wno-dev -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache
 
     # The hosted runner has 4 cores and 16 GB: 8 compiles of the MLIR sources at once (2-3 GB each) ran it out of
     # memory, and it dropped off ("The hosted runner lost communication with the server"). One job per core, as
@@ -157,18 +193,32 @@ jobs:
     - name: Build
       continue-on-error: false
       working-directory: ${{github.workspace}}/__build/tslang/ninja/release
-      shell: sh
-      run: cmake --build . --config ${{ env.BUILD_TYPE }} -j 4
+      shell: bash
+      run: |
+        sccache --zero-stats > /dev/null
+        code=0
+        cmake --build . --config ${{ env.BUILD_TYPE }} -j 4 || code=$?
+        sccache --show-stats
+        exit $code
+
+    - name: Save the sccache cache
+      if: github.ref == 'refs/heads/main'
+      uses: actions/cache/save@v4
+      with:
+        path: ${{ runner.temp }}/sccache
+        key: sccache-linux-${{ env.LLVM_FULL_VERSION }}-${{ github.sha }}
 
     # One tar, not the tree itself: an artifact loses the files' executable bits, and one of thousands
     # of small files uploads slowly. The object files are left out; nothing the tests run reads them.
     - name: Pack the build for the test jobs
+      if: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main') }}
       shell: sh
       run: |
         tar -cf build.tar --exclude='*.o' "$BUILD_DIR" 3rdParty/gc/release
         ls -lh build.tar
 
     - name: Upload the build
+      if: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main') }}
       uses: actions/upload-artifact@v4
       with:
         name: ${{ env.BUILD_ARTIFACT }}
@@ -182,6 +232,8 @@ jobs:
     # ctest: the JIT tests are the ones named test-jit-*; every other test is the exe leg's.
     name: Test (Ubuntu 22.04, ${{ matrix.programs }} programs, ${{ matrix.kind }})
     needs: build
+    # a merge to main only builds (see `on: push`); a release's tag push (create-release.yml) tests
+    if: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main') }}
     strategy:
       fail-fast: false
       matrix:
@@ -250,6 +302,7 @@ jobs:
     # library's tests linked by em++ -pthread (threads, Workers). Each with its kind of program.
     name: Test (Ubuntu 22.04, ${{ matrix.programs }} programs, ${{ matrix.leg }})
     needs: build
+    if: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main') }}
     strategy:
       fail-fast: false
       matrix:
