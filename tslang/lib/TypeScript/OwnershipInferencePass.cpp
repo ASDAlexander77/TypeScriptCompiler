@@ -450,8 +450,10 @@ namespace own_inference
                     return mlir::success();
                 }
 
-                // only an error about a counted value is that value's note
-                if (auto unit = countedUnitOf(subject); unit && fn.countedValues.contains(unit))
+                // only an error about a counted value (or a counted record) is that value's note
+                if (auto unit = countedUnitOf(subject);
+                    unit && (fn.countedValues.contains(unit) || fn.countedRecordBoxes.contains(unit.getDefiningOp()) ||
+                             fn.countedUnboxedLocals.contains(unit.getDefiningOp())))
                 {
                     fn.countedErrors.push_back({unit, std::move(recorded)});
                     return mlir::success();
@@ -510,6 +512,7 @@ namespace own_inference
                 // retains alone)
                 if (countingMode())
                 {
+                    countRefusedRecords();
                     countRefusedValues(toErase);
                 }
 
@@ -617,6 +620,7 @@ namespace own_inference
         }
 
         markCountedRetains();
+        ownCountedRecords();
         // an error nobody counted, or a failure no counted value's error explains: the function fails, and is not
         // built - its counts are not reported (a "counts this object here" beside an error that stays read as if the
         // program were built, counting)
@@ -1536,7 +1540,7 @@ namespace own_inference
         {
             // a tuple that owns nothing has no owner to find: copies of it are free, and what it
             // borrows bounds every use of it (spec 36)
-            if (unboxedRecordFlow(value) == UnboxedFlow::Unboxed)
+            if (auto flow = unboxedRecordFlow(value); flow == UnboxedFlow::Unboxed || flow == UnboxedFlow::Counted)
             {
                 continue;
             }
@@ -1640,6 +1644,12 @@ namespace own_inference
             if (auto value = retainedValue(op); value && unboxedRecordFlow(value) == UnboxedFlow::Unboxed)
             {
                 toErase.insert(op);
+                continue;
+            }
+
+            // ...and one --own-fallback=count counts as rc's record keeps rc's retains (countRefusedRecords)
+            if (auto value = retainedValue(op); value && unboxedRecordFlow(value) == UnboxedFlow::Counted)
+            {
                 continue;
             }
 
@@ -4181,7 +4191,11 @@ namespace own_inference
 
         for (auto unit : refused)
         {
-            if (!unit || fn.countedValues.contains(unit))
+            // (a borrowing record's box is counted as a record or not at all: countRefusedRecords)
+            auto recordLocal = unit ? unit.getDefiningOp<mlir_ts::VariableOp>() : mlir_ts::VariableOp();
+            if (!unit || fn.countedValues.contains(unit) ||
+                (unit.getDefiningOp() && unit.getDefiningOp()->hasAttr(OWN_RECORD_BORROWED_FIELDS_ATTR_NAME)) ||
+                (recordLocal && !unboxedRecordFields(recordLocal).empty()))
             {
                 continue;
             }

@@ -7771,6 +7771,9 @@ if(WIN32)
                                   own_err_closure_param_kept own_fallback_lent_pushed_in_finally
                                   own_err_closure_reassigned_captured_call
                                   own_err_fallback_held_result_borrowing_let
+                                  own_err_borrowing_record_cell own_err_borrowing_record_field_written own_err_borrowing_record_kept_arg
+                                  own_err_borrowing_record_kept_param own_err_borrowing_record_let_outlives own_err_record_field_overwritten
+                                  own_err_record_literal_let_field own_err_value_record_field_stored own_err_value_record_global
                                   own_err_element_field_moved_replaced
                                   own_fallback_linked_merge_sort own_err_fallback_lent_results own_err_conditional_move_catch own_err_conditional_move_field_borrow
                                   own_err_conditional_move_outer own_err_conditional_move_read own_err_conditional_move_read_after_join
