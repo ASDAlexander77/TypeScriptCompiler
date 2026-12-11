@@ -249,6 +249,11 @@ int setupTargetTriple(llvm::Module *llvmModule, std::unique_ptr<llvm::TargetMach
 
         FeaturesStr += FeaturesStr.empty() ? "+exception-handling" : ",+exception-handling";
 
+        // Tail calls (Wasm 3.0, in every current browser and Node 20+): a `tail call` the optimizer
+        // marked, in the block of its `ret`, becomes return_call / return_call_indirect. Put first,
+        // so -mattr=-tail-call, which comes after it, turns it off (the last of a feature wins).
+        FeaturesStr = "+tail-call," + FeaturesStr;
+
         // Threads share the module's memory: a program that starts one is linked with a shared memory
         // (see exe.cpp), which every object in it - the default library's too - must allow, by having
         // real atomics and passive data segments. Atomics work on an unshared memory as well.
