@@ -8881,6 +8881,7 @@ set(own_error_cases
     "own_err_literal_let_used_after|:5:11: error: '[^']*' is used here after its value was moved"
     "own_err_literal_let_twice|:4:12: error: '[^']*' is used here after its value was moved"
     "own_err_select_used_after|:11:11: error: '[^']*' is used here after its value was moved"
+    "own_err_moved_into_let_one_path|:8:189: error: '[^']*' is used here after its value was moved"
     "own_err_select_in_loop|:9:18: error: '[^']*' is moved inside a loop but was made outside it"
     "own_err_method_value_twice|:18:5: error: '[^']*' is used here after its value was moved"
     "own_err_view_after_pop|:9:15: error: a view of an array borrows its elements"
@@ -10926,3 +10927,12 @@ add_test(NAME test-jit-own-uninit-let-select
 set_tests_properties(test-jit-own-uninit-let-select
                      PROPERTIES PASS_REGULAR_EXPRESSION "360000"
                                 FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
+# -mm=own --own-fallback=count: a value used after its move into a `let` on one path stays an error with the flag; counted,
+# the `let` kept none of rc's ops and leaked what the other path gave it
+add_test(NAME test-own-fallback-err-own_err_moved_into_let_one_path
+         COMMAND $<TARGET_FILE:tslang> --emit=obj --no-default-lib -mm=own --own-fallback=count
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_err_moved_into_let_one_path.ts"
+                 -o "${CMAKE_CURRENT_BINARY_DIR}/own-fallback-err-own_err_moved_into_let_one_path.obj")
+set_tests_properties(test-own-fallback-err-own_err_moved_into_let_one_path PROPERTIES
+                     PASS_REGULAR_EXPRESSION ":8:189: error: 'h2' is used here after its value was moved"
+                     FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed")

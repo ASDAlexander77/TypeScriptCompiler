@@ -942,11 +942,6 @@ namespace own_inference
             return;
         }
 
-        if (dryRun && countsFallback && armedSubject)
-        {
-            usedAfterMoves.insert(armedSubject);
-        }
-
         auto useSite = captureSiteOf(use);
         auto moveSite = captureSiteOf(move);
         auto named = namedByCapture(name, useSite, moveSite);
@@ -958,6 +953,15 @@ namespace own_inference
         {
             reportCycleMove(cycleMove);
             return;
+        }
+
+        // --own-fallback=count: a value moved into a select (`set ? n : m`) and used after it is offered to
+        // countRefusedValues, which counts it with the select and the select's other value. A move into a local, a
+        // field or a call is not: the place it moved into keeps none of rc's ops for it (a `let` given it on one
+        // path only leaked what it was given on the other)
+        if (dryRun && countsFallback && armedSubject && mlir::isa<mlir::arith::SelectOp>(move))
+        {
+            usedAfterMoves.insert(armedSubject);
         }
 
         auto diag = named == "this value"
