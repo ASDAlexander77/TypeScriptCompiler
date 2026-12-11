@@ -973,6 +973,35 @@ namespace mlirgen
 
                 return mlir::Type();
             }
+
+            // `m: Map` of `class Map<K = any, V = any>`: the generic with its defaults, as `new Map()` takes them
+            // (#1211); it was the generic class itself, unspecialized, which has no members to find
+            auto onlyDefaults = [](const auto &info) {
+                return info && !info->typeParams.empty()
+                       && llvm::all_of(info->typeParams, [](auto &typeParam) { return typeParam->hasDefault(); });
+            };
+            auto namesGenericWithDefaults = [&]() {
+                if (onlyDefaults(lookupGenericClassesMap(name)) || onlyDefaults(lookupGenericInterfacesMap(name)))
+                {
+                    return true;
+                }
+
+                MLIRNamespaceGuard rootGuard(currentNamespace);
+                currentNamespace = rootNamespace;
+                return onlyDefaults(lookupGenericClassesMap(name)) || onlyDefaults(lookupGenericInterfacesMap(name));
+            };
+            if (namesGenericWithDefaults())
+            {
+                if (auto type = resolveGenericTypeInNamespace(location, name, typeReferenceAST, genContext))
+                {
+                    return type;
+                }
+
+                if (auto type = resolveGenericType(location, name, typeReferenceAST, genContext))
+                {
+                    return type;
+                }
+            }
         }
 
         if (auto type = getTypeByTypeName(typeReferenceAST->typeName, genContext))
