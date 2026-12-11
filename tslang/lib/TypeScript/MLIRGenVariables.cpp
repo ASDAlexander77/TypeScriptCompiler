@@ -281,6 +281,15 @@ namespace mlirgen
                 unit->globals.push_back({importKeySaver.save(variableDeclarationInfo.fullName), variableDeclaration});
             }
         }
+        else if (genContext.moduleDiscovery)
+        {
+            // The discovery of a module runs the blocks of its code with no function around them, so a block's `let`
+            // is a name of the namespace here: the next block's `let` of that name is the one its code reads. The
+            // first one was kept, and `{ let t = as; ... } { let t = bs; const { title } = t[0]; }` read `title` of
+            // an A (GitHub #1202: two `for (const { ... } of ...)` loops of the module, which declare `.a` each).
+            // Generated, they are locals of the module's entry function.
+            getGlobalsMap().insert_or_assign(variableDeclarationInfo.variableName, variableDeclaration);
+        }
         else
         {
             getGlobalsMap().insert({variableDeclarationInfo.variableName, variableDeclaration});
