@@ -69,7 +69,7 @@ namespace own_inference
         // counts nothing yet.
         if (!dryRun)
         {
-            for (auto unit : countedValues)
+            for (auto unit : fn.countedValues)
             {
                 auto varOp = unit.getDefiningOp<mlir_ts::VariableOp>();
                 auto index = -1;
@@ -318,7 +318,7 @@ namespace own_inference
         {
             if (released)
             {
-                slotClears.push_back({slot, taker});
+                run.slotClears.push_back({slot, taker});
             }
 
             markBoundMethodsTaking(taker, receiver.value);

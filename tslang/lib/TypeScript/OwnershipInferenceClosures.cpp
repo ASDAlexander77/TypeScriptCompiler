@@ -25,7 +25,7 @@ namespace own_inference
             {
                 if (auto *retain = retainBefore(storeOp.getValue(), storeOp))
                 {
-                    fieldBorrowRetains.insert(retain);
+                    run.fieldBorrowRetains.insert(retain);
                 }
             }
         });
@@ -89,7 +89,7 @@ namespace own_inference
                 {
                     if (auto *retain = retainBefore(fill.second.getValue(), fill.second))
                     {
-                        fieldBorrowRetains.insert(retain);
+                        run.fieldBorrowRetains.insert(retain);
                     }
 
                     setAttrTracked(fill.second, OWN_CAPTURE_BORROW_ATTR_NAME);
@@ -164,7 +164,7 @@ namespace own_inference
 
                     if (!closure->escape && closure->aliased)
                     {
-                        closures.push_back(std::move(closure));
+                        run.closures.push_back(std::move(closure));
                     }
 
                     return;
@@ -184,13 +184,13 @@ namespace own_inference
                 if (auto *retain = retainBefore(storeOp.getValue(), storeOp))
                 {
                     closure->retains.push_back(retain);
-                    captureRetains.insert(retain);
+                    run.captureRetains.insert(retain);
                 }
 
                 if (!closure->escape && !isCell)
                 {
                     setAttrTracked(storeOp, OWN_CAPTURE_BORROW_ATTR_NAME);
-                    captureStores[storeOp] = closure.get();
+                    run.captureStores[storeOp] = closure.get();
                 }
             }
 
@@ -199,8 +199,8 @@ namespace own_inference
                 setAttrTracked(boundOp, OWN_BORROWS_CAPTURES_ATTR_NAME);
             }
 
-            closureOf[boundOp.getOperation()] = closure.get();
-            closures.push_back(std::move(closure));
+            run.closureOf[boundOp.getOperation()] = closure.get();
+            run.closures.push_back(std::move(closure));
         });
     }
 
@@ -402,11 +402,11 @@ namespace own_inference
             // ...and the box's own: no state's (classifyStateBoxes)
             box->retains.append(boxRetains.begin(), boxRetains.end());
 
-            captureRetains.insert(box->retains.begin(), box->retains.end());
+            run.captureRetains.insert(box->retains.begin(), box->retains.end());
             for (auto storeOp : borrowed)
             {
                 setAttrTracked(storeOp, OWN_CAPTURE_BORROW_ATTR_NAME);
-                captureStores[storeOp] = box.get();
+                run.captureStores[storeOp] = box.get();
             }
 
             // a literal that is its own (owned, given back): its end gives back its box too, which must leave what it
@@ -435,7 +435,7 @@ namespace own_inference
                 newOp->setAttr(OWN_BORROWED_CAPTURE_FIELDS_ATTR_NAME, mlir::DenseI32ArrayAttr::get(&getContext(), fields));
             }
 
-            literalBoxes.push_back(std::move(box));
+            run.literalBoxes.push_back(std::move(box));
         });
     }
 
@@ -537,13 +537,13 @@ namespace own_inference
                 setAttrTracked(storeOp, OWN_CAPTURE_BORROW_ATTR_NAME);
                 if (auto *retain = retainBefore(storeOp.getValue(), storeOp))
                 {
-                    fieldBorrowRetains.insert(retain);
+                    run.fieldBorrowRetains.insert(retain);
                 }
             }
             else if (auto releaseSlotOp = mlir::dyn_cast<mlir_ts::ReleaseSlotOp>(op);
                      releaseSlotOp && isBorrowingField(releaseSlotOp.getSlot()))
             {
-                fieldBorrowReleases.push_back(op);
+                run.fieldBorrowReleases.push_back(op);
             }
         });
     }
@@ -615,7 +615,7 @@ namespace own_inference
 
             // rc's references for the elements go: the array borrows them, for as long as the call
             setAttrTracked(arrayOp, OWN_BORROWING_ARRAY_ATTR_NAME);
-            fieldBorrowRetains.insert(retains.begin(), retains.end());
+            run.fieldBorrowRetains.insert(retains.begin(), retains.end());
 
             // and the array itself is given back after the call, without what it holds
             if (!dryRun)
@@ -736,8 +736,8 @@ namespace own_inference
             }
 
             setAttrTracked(arrayOp, OWN_BORROWING_ARRAY_ATTR_NAME);
-            fieldBorrowRetains.insert(retains.begin(), retains.end());
-            arrayElementUses[arrayOp.getOperation()] = walk.uses;
+            run.fieldBorrowRetains.insert(retains.begin(), retains.end());
+            run.arrayElementUses[arrayOp.getOperation()] = walk.uses;
             // its releases give back the array, without what it holds
             for (auto *release : releases)
             {
@@ -1012,11 +1012,11 @@ namespace own_inference
             }
 
             setAttrTracked(castOp, OWN_BORROWING_BOX_ATTR_NAME);
-            fieldBorrowRetains.insert(payloadRetain);
-            fieldBorrowRetains.insert(unboxRetains.begin(), unboxRetains.end());
-            fieldBorrowReleases.append(unboxReleases.begin(), unboxReleases.end());
+            run.fieldBorrowRetains.insert(payloadRetain);
+            run.fieldBorrowRetains.insert(unboxRetains.begin(), unboxRetains.end());
+            run.fieldBorrowReleases.append(unboxReleases.begin(), unboxReleases.end());
             // what borrows the value it boxes is used wherever the box, or what is cast back out of it, is
-            arrayElementUses[castOp.getOperation()] = walk.uses;
+            run.arrayElementUses[castOp.getOperation()] = walk.uses;
             for (auto *release : releases)
             {
                 setAttrTracked(release, OWN_SHALLOW_RELEASE_ATTR_NAME);
@@ -1143,14 +1143,14 @@ namespace own_inference
                 }
 
                 // (reported: rc's reference for the local is not a second error)
-                fieldBorrowRetains.insert(retains.begin(), retains.end());
+                run.fieldBorrowRetains.insert(retains.begin(), retains.end());
                 return;
             }
 
             setAttrTracked(viewOp, OWN_BORROWING_ARRAY_ATTR_NAME);
-            fieldBorrowRetains.insert(retains.begin(), retains.end());
+            run.fieldBorrowRetains.insert(retains.begin(), retains.end());
             // what borrows the array it is a view of (a field read, a `let`) is used wherever the view is
-            arrayElementUses[viewOp.getOperation()] = walk.uses;
+            run.arrayElementUses[viewOp.getOperation()] = walk.uses;
             // its releases give back the copy, without what it holds
             for (auto *release : releases)
             {
@@ -1190,7 +1190,7 @@ namespace own_inference
 
             auto reported = false;
             forEachUse(loadOp.getResult(), [&](mlir::Operation *user, mlir::Value used) {
-                if (reported || isBorrow(user, used) || fieldBorrowRetains.contains(user))
+                if (reported || isBorrow(user, used) || run.fieldBorrowRetains.contains(user))
                 {
                     return;
                 }
@@ -1391,7 +1391,7 @@ namespace own_inference
                 // the root's own ends; and, for a read out of a place, whatever may destroy what the
                 // place holds (a local or a made value is not destroyed by a call it is given)
                 auto ends = rootEnds(chain);
-                for (auto *drop : read ? llvm::ArrayRef<mlir::Operation *>(drops) : llvm::ArrayRef<mlir::Operation *>())
+                for (auto *drop : read ? llvm::ArrayRef<mlir::Operation *>(run.drops) : llvm::ArrayRef<mlir::Operation *>())
                 {
                     if (drop != call && dropsChain(drop, chain, read))
                     {
@@ -1680,7 +1680,7 @@ namespace own_inference
             }
 
             // an object literal's box that borrows (classifyLiteralCaptures): no state's
-            if (llvm::any_of(literalBoxes, [&](auto &literalBox) { return literalBox->box == box; }))
+            if (llvm::any_of(run.literalBoxes, [&](auto &literalBox) { return literalBox->box == box; }))
             {
                 return;
             }
@@ -1757,18 +1757,18 @@ namespace own_inference
                 if (auto *retain = retainBefore(fill.second.getValue(), fill.second))
                 {
                     closure->retains.push_back(retain);
-                    captureRetains.insert(retain);
+                    run.captureRetains.insert(retain);
                 }
             }
 
             for (auto *retain : boxRetains)
             {
                 closure->retains.push_back(retain);
-                captureRetains.insert(retain);
+                run.captureRetains.insert(retain);
             }
 
-            stateBoxes[box] = closure.get();
-            closures.push_back(std::move(closure));
+            run.stateBoxes[box] = closure.get();
+            run.closures.push_back(std::move(closure));
         });
     }
 
@@ -1822,8 +1822,8 @@ namespace own_inference
             {
                 auto earlier = mlir::dyn_cast<mlir_ts::LoadOp>(user);
                 auto *retain = earlier ? soleUser(earlier.getResult()) : nullptr;
-                if (retain && mlir::isa<mlir_ts::RetainOp>(retain) && !captureRetains.contains(retain) &&
-                    !holdRetains.contains(retain) &&
+                if (retain && mlir::isa<mlir_ts::RetainOp>(retain) && !run.captureRetains.contains(retain) &&
+                    !fn.holdRetains.contains(retain) &&
                     twinReadAfter(retain, earlier.getResult()) == value && retain->getBlock() == store->getBlock() &&
                     retain->isBeforeInBlock(store))
                 {
@@ -1836,7 +1836,7 @@ namespace own_inference
         for (auto *user : value.getUsers())
         {
             if (!mlir::isa<mlir_ts::RetainOp, mlir_ts::RetainCellOp>(user) || user->getBlock() != store->getBlock() ||
-                !user->isBeforeInBlock(store) || captureRetains.contains(user) || holdRetains.contains(user))
+                !user->isBeforeInBlock(store) || run.captureRetains.contains(user) || fn.holdRetains.contains(user))
             {
                 continue;
             }
@@ -2057,8 +2057,8 @@ namespace own_inference
     bool OwnershipInferencePass::isNonEscapingClosureValue(mlir::Value value)
     {
         auto *def = rootOf(value).getDefiningOp();
-        auto found = def && mlir::isa<mlir_ts::CreateBoundFunctionOp>(def) ? closureOf.find(def) : closureOf.end();
-        return found != closureOf.end() && found->second && !found->second->escape;
+        auto found = def && mlir::isa<mlir_ts::CreateBoundFunctionOp>(def) ? run.closureOf.find(def) : run.closureOf.end();
+        return found != run.closureOf.end() && found->second && !found->second->escape;
     }
 
     bool OwnershipInferencePass::holdsCaptures(mlir::Value value)
@@ -2083,7 +2083,7 @@ namespace own_inference
     {
         checkGeneratorBorrowers();
 
-        for (auto &box : literalBoxes)
+        for (auto &box : run.literalBoxes)
         {
             toErase.insert(box->retains.begin(), box->retains.end());
 
@@ -2112,7 +2112,7 @@ namespace own_inference
             }
         }
 
-        for (auto &closure : closures)
+        for (auto &closure : run.closures)
         {
             if (!closure->op)
             {
@@ -2257,7 +2257,7 @@ namespace own_inference
                 auto held = false;
                 for (auto *end : ends)
                 {
-                    if (held || captureRetains.contains(end) || captureStores.count(end))
+                    if (held || run.captureRetains.contains(end) || run.captureStores.count(end))
                     {
                         continue; // a box's own copy, this one's or another borrowing closure's
                     }
@@ -2280,7 +2280,7 @@ namespace own_inference
                                         return false;
                                     }
 
-                                    captureRetains.erase(retain);
+                                    run.captureRetains.erase(retain);
                                     toErase.remove(retain);
                                     retain->erase();
                                     return true;
@@ -2327,14 +2327,14 @@ namespace own_inference
             return false;
         }
 
-        if (stateBoxes.count(propertyRefOp.getObjectRef()))
+        if (run.stateBoxes.count(propertyRefOp.getObjectRef()))
         {
             return true;
         }
 
         auto boundOp = closureOfBox(propertyRefOp.getObjectRef());
-        auto found = boundOp ? closureOf.find(boundOp.getOperation()) : closureOf.end();
-        return found != closureOf.end() && found->second->escape;
+        auto found = boundOp ? run.closureOf.find(boundOp.getOperation()) : run.closureOf.end();
+        return found != run.closureOf.end() && found->second->escape;
     }
 
     // The box field a store fills holds the address of a generator's variable (`<variable>.gen`,
@@ -2833,7 +2833,7 @@ namespace own_inference
         }
 
         // a `let` declared from a merge of this and other locals borrows it, so nothing moves it (TSLANG 58)
-        auto merged = llvm::any_of(receivers, [&](const SlotReceiver &receiver) { return mergedSlotRetains.contains(receiver.retain); });
+        auto merged = llvm::any_of(receivers, [&](const SlotReceiver &receiver) { return run.mergedSlotRetains.contains(receiver.retain); });
         if (!merged && (receivers.size() == 1 || takeValuesOfTheirOwn(slot, receivers)))
         {
             // a move on some paths only is placed when it is the local's one receiver (spec 30)

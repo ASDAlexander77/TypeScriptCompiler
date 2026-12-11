@@ -142,7 +142,7 @@ namespace own_inference
         }
 
         toErase.insert(erased.begin(), erased.end());
-        edgeReleases.append(placed.begin(), placed.end());
+        run.edgeReleases.append(placed.begin(), placed.end());
         return true;
     }
 
@@ -616,7 +616,7 @@ namespace own_inference
                 }
 
                 // another release of the value placed it already
-                if (llvm::any_of(edgeReleases, [&](EdgeRelease &edge) {
+                if (llvm::any_of(run.edgeReleases, [&](EdgeRelease &edge) {
                         return edge.slot == value && edge.from == &block && edge.successor == index;
                     }))
                 {
@@ -634,7 +634,7 @@ namespace own_inference
             return placedBefore && moves.size() > 1;
         }
 
-        edgeReleases.append(placed.begin(), placed.end());
+        run.edgeReleases.append(placed.begin(), placed.end());
         return true;
     }
 
@@ -652,7 +652,7 @@ namespace own_inference
             }
         };
 
-        for (auto &edge : edgeReleases)
+        for (auto &edge : run.edgeReleases)
         {
             auto *terminator = edge.from->getTerminator();
             mlir::OpBuilder builder(terminator);
@@ -678,9 +678,9 @@ namespace own_inference
             terminator->setSuccessor(split, edge.successor);
         }
 
-        edgeReleases.clear();
+        run.edgeReleases.clear();
 
-        for (auto &clear : slotClears)
+        for (auto &clear : run.slotClears)
         {
             mlir::OpBuilder builder(clear.after->getContext());
             builder.setInsertionPointAfter(clear.after);
@@ -690,7 +690,7 @@ namespace own_inference
             builder.create<mlir_ts::StoreOp>(loc, empty, clear.slot);
         }
 
-        slotClears.clear();
+        run.slotClears.clear();
     }
 
     mlir::Operation *OwnershipInferencePass::clearsOnUnwind(mlir_ts::VariableOp varOp, mlir_ts::LoadOp load,

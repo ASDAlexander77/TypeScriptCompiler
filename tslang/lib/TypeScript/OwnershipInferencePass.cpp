@@ -347,7 +347,7 @@ namespace own_inference
             }
 
             auto loadOp = read.getDefiningOp<mlir_ts::LoadOp>();
-            if (!loadOp || !mlir::isa<mlir_ts::ClassType>(object.getType()) || !countedValues.contains(loadOp.getReference()) ||
+            if (!loadOp || !mlir::isa<mlir_ts::ClassType>(object.getType()) || !fn.countedValues.contains(loadOp.getReference()) ||
                 !loadOp.getReference().getDefiningOp<mlir_ts::VariableOp>())
             {
                 continue;
@@ -406,32 +406,7 @@ namespace own_inference
 
         // what the real run may do that the dry run did not: only where the dry run failed, so a
         // function today's analysis accepts is decided as it was
-        localLetCandidates.clear();
-        countedValues.clear();
-        countedOrder.clear();
-        moduleHoldsDescriptorObjects.reset();
-        dryRunDiagnostics.clear();
-        dryRunCapture.clear();
-        plainOwnErrors.clear();
-        heldWarnings.clear();
-        countedErrors.clear();
-        unheldErrors.clear();
-        letsUsedAfterCalls.clear();
-        silentCountEvents.clear();
-        silentCounts.clear();
-        lentResultsCounted.clear();
-        overwriteChecks.clear();
-        holdRetains.clear();
-        heldUnits.clear();
-        sawOverwriteRefusal = false;
-        foldedReadsLeft.clear();
-        mergeShareRetains.clear();
-        uninitializedLets.clear();
-        adapterCaptures.clear();
-        reportSubject = {};
-        armedSubject = {};
-        failureSignalled = false;
-        uncountedErrors = 0;
+        fn = FunctionState();
 
         // --own-fallback=count: what the report sites emit is seen here first. In the dry run it is
         // recorded and swallowed; in the real run an error about a counted value becomes a note of
@@ -447,8 +422,8 @@ namespace own_inference
                 }
 
                 // the value the report is about: the one its `reporting()` armed, used once
-                auto subject = armedSubject;
-                armedSubject = {};
+                auto subject = fn.armedSubject;
+                fn.armedSubject = {};
 
                 // a refusal by design is no reason to count, and is never a counted value's note; nor, in a function
                 // plain own counts for an overwrite (overwriteCounts), a report of any other shape
@@ -459,7 +434,7 @@ namespace own_inference
                         return mlir::success();
                     }
 
-                    ++uncountedErrors;
+                    ++fn.uncountedErrors;
                     return mlir::failure();
                 }
 
@@ -471,18 +446,18 @@ namespace own_inference
 
                 if (dryRun)
                 {
-                    dryRunCapture.push_back({subject, std::move(recorded)});
+                    fn.dryRunCapture.push_back({subject, std::move(recorded)});
                     return mlir::success();
                 }
 
                 // only an error about a counted value is that value's note
-                if (auto unit = countedUnitOf(subject); unit && countedValues.contains(unit))
+                if (auto unit = countedUnitOf(subject); unit && fn.countedValues.contains(unit))
                 {
-                    countedErrors.push_back({unit, std::move(recorded)});
+                    fn.countedErrors.push_back({unit, std::move(recorded)});
                     return mlir::success();
                 }
 
-                ++uncountedErrors;
+                ++fn.uncountedErrors;
                 return mlir::failure();
             });
         };
@@ -500,12 +475,12 @@ namespace own_inference
             auto passed = analyze(toErase);
             dryRun = false;
             // (what a report signalled under the flag is not this function's failure: the real run decides)
-            failureSignalled = false;
+            fn.failureSignalled = false;
 
             // plain own refused a borrow used after this function overwrites what it borrows from: the function is
             // run again, counting it (overwriteCounts). Nothing of this run is kept: its attributes go, and the
             // steps at the exit run in that run.
-            if (!passed && !countingMode() && sawOverwriteRefusal)
+            if (!passed && !countingMode() && fn.sawOverwriteRefusal)
             {
                 for (auto &[op, name] : dryRunAttrs)
                 {
@@ -532,9 +507,9 @@ namespace own_inference
 
                 // a closure an adapter this compiler made captures: rc's retain before the capture kept, counted, the
                 // box's extra owner of it (TSLANG 220)
-                for (auto *read : adapterCaptures)
+                for (auto *read : fn.adapterCaptures)
                 {
-                    countedValues.insert(countedUnitOf(read->getResult(0)));
+                    fn.countedValues.insert(countedUnitOf(read->getResult(0)));
                 }
 
                 // the values the reports name, counted where they can be (the copies leave their
@@ -545,7 +520,7 @@ namespace own_inference
                 }
 
                 makeStringCopies(toErase);
-                if (!countedValues.empty())
+                if (!fn.countedValues.empty())
                 {
                     retainKeptCountedArguments();
                 }
@@ -556,7 +531,7 @@ namespace own_inference
             }
             else
             {
-                localLetCandidates.clear();
+                fn.localLetCandidates.clear();
             }
 
             splitLetCandidates.clear();
@@ -576,22 +551,22 @@ namespace own_inference
         if (!countingMode() && dryRunFailed)
         {
             llvm::SetVector<mlir::Operation *> probeErase;
-            sawOverwriteRefusal = false;
+            fn.sawOverwriteRefusal = false;
             dryRun = true;
             trialRun = true;
             failures = 0;
             analyze(probeErase);
             trialRun = false;
             dryRun = false;
-            failureSignalled = false;
-            foldedReadsLeft.clear();
+            fn.failureSignalled = false;
+            fn.foldedReadsLeft.clear();
             for (auto &[op, name] : dryRunAttrs)
             {
                 op->removeAttr(name);
             }
 
             dryRunAttrs.clear();
-            if (sawOverwriteRefusal)
+            if (fn.sawOverwriteRefusal)
             {
                 overwriteCounts = true;
                 installFallbackHandler();
@@ -602,8 +577,8 @@ namespace own_inference
         if (countingMode() && dryRunFailed)
         {
             // (the dry run's errors are plain own's: kept for a function the repairs cannot leave whole)
-            plainOwnErrors = dryRunCapture;
-            dryRunCapture.clear();
+            fn.plainOwnErrors = fn.dryRunCapture;
+            fn.dryRunCapture.clear();
             llvm::SetVector<mlir::Operation *> trialErase;
             dryRun = true;
             // (it sees a `let` that borrows each value it is given as the real run will: what plain own accepts
@@ -612,13 +587,13 @@ namespace own_inference
             auto passed = analyze(trialErase);
             trialRun = false;
             dryRun = false;
-            failureSignalled = false;
+            fn.failureSignalled = false;
             if (!passed)
             {
                 holdRefusedBorrows(trialErase);
             }
 
-            foldedReadsLeft.clear();
+            fn.foldedReadsLeft.clear();
 
             for (auto &[op, name] : dryRunAttrs)
             {
@@ -653,7 +628,7 @@ namespace own_inference
         // an error nobody counted, or a failure no counted value's error explains: the function fails, and is not
         // built - its counts are not reported (a "counts this object here" beside an error that stays read as if the
         // program were built, counting)
-        if (uncountedErrors > 0 || (failureSignalled && countedErrors.empty()))
+        if (fn.uncountedErrors > 0 || (fn.failureSignalled && fn.countedErrors.empty()))
         {
             functionFails = true;
             PassWrapper::signalPassFailure();
@@ -667,7 +642,7 @@ namespace own_inference
         // recorded, as a site that cannot keep its value's ops whole does.
         if (auto *left = countsFallback ? leftUncountedRetain() : nullptr)
         {
-            auto &errors = plainOwnErrors.empty() ? dryRunCapture : plainOwnErrors;
+            auto &errors = fn.plainOwnErrors.empty() ? fn.dryRunCapture : fn.plainOwnErrors;
             llvm::SmallVector<std::pair<mlir::Location, std::string>> said;
             for (auto &[subject, recorded] : errors)
             {
@@ -699,9 +674,9 @@ namespace own_inference
         }
 
         // (a lent result the trial could not hold: holdRefusedBorrows)
-        if (!unheldErrors.empty())
+        if (!fn.unheldErrors.empty())
         {
-            for (auto &error : unheldErrors)
+            for (auto &error : fn.unheldErrors)
             {
                 auto diag = mlir::emitError(error.loc) << error.message;
                 for (auto &[noteLoc, message] : error.notes)
@@ -724,7 +699,7 @@ namespace own_inference
     {
         if (countingMode())
         {
-            failureSignalled = true;
+            fn.failureSignalled = true;
             return;
         }
 
@@ -978,7 +953,7 @@ namespace own_inference
     bool OwnershipInferencePass::analyze(llvm::SetVector<mlir::Operation *> &toErase)
     {
         // (keyed by op: the repairs between the runs insert and erase ops)
-        overwriteChecks.clear();
+        fn.overwriteChecks.clear();
         auto f = getFunction();
         mlir::DominanceInfo dominanceInfo(f);
         dominance = &dominanceInfo;
@@ -1056,7 +1031,7 @@ namespace own_inference
         checkBorrowingRecords();
         checkRecordResults();
         checkLetHolders(toErase);
-        toErase.insert(fieldBorrowReleases.begin(), fieldBorrowReleases.end());
+        toErase.insert(run.fieldBorrowReleases.begin(), run.fieldBorrowReleases.end());
 
         if (dryRun)
         {
@@ -1092,7 +1067,7 @@ namespace own_inference
 
         toErase.remove_if([&](mlir::Operation *op) {
             auto releaseSlotOp = mlir::dyn_cast<mlir_ts::ReleaseSlotOp>(op);
-            return touchesHandle(op) && !(releaseSlotOp && isYieldedField(releaseSlotOp.getSlot())) && !captureRetains.contains(op) &&
+            return touchesHandle(op) && !(releaseSlotOp && isYieldedField(releaseSlotOp.getSlot())) && !run.captureRetains.contains(op) &&
                    !movedHandleReleases.contains(op);
         });
         toErase.insert(movedHandleReleases.begin(), movedHandleReleases.end());
@@ -1103,7 +1078,7 @@ namespace own_inference
         // a select of two fresh values moved both into what it selected: the other is released where
         // rc's retain of the selected one was - the point the moves were checked from, after which
         // nothing uses either - chosen by the same condition the other way round
-        for (auto *op : selectMoves)
+        for (auto *op : run.selectMoves)
         {
             auto selectOp = mlir::cast<mlir::arith::SelectOp>(op);
             auto *retain = selectRetainOf(selectOp, selectOp.getTrueValue());
@@ -1123,12 +1098,12 @@ namespace own_inference
         }
 
         // (what the steps after keepCountedOps put in, too)
-        if (!countedValues.empty())
+        if (!fn.countedValues.empty())
         {
             // a borrowing record's retain of a held value goes too: the record takes nothing (keptForCounted)
-            for (auto *op : fieldBorrowRetains)
+            for (auto *op : run.fieldBorrowRetains)
             {
-                if (touchesCounted(op) && heldUnits.contains(countedUnitOfOp(op)))
+                if (touchesCounted(op) && fn.heldUnits.contains(countedUnitOfOp(op)))
                 {
                     toErase.insert(op);
                 }
@@ -1238,41 +1213,18 @@ namespace own_inference
     void OwnershipInferencePass::resetFunctionState()
     {
         auto f = getFunction();
-        drops.clear();
-        edgeReleases.clear();
-        slotClears.clear();
-        derivedCache.clear();
-        closures.clear();
-        literalBoxes.clear();
-        closureOf.clear();
-        stateBoxes.clear();
-        fieldBorrowRetains.clear();
-        fieldBorrowReleases.clear();
-        mergeBorrowRetains.clear();
-        mergedSlotRetains.clear();
-        localBorrowingLets.clear();
-        captureStores.clear();
-        captureRetains.clear();
-        callCopies.clear();
-        selectMoves.clear();
-        returnedParams.clear();
+        run = RunState();
         // the stores that take a value out of the object their place holds, for every walk of this
         // function to see (never another function's: its operations are gone, their addresses reused)
-        splicedTakers.clear();
         f->walk([&](mlir_ts::LoadOp loadOp) {
             FieldTake take;
             if (splicedFieldTakeOf(loadOp, take))
             {
-                splicedTakers.insert(take.taker);
+                run.splicedTakers.insert(take.taker);
             }
         });
-        returnsBorrowOf = resultBorrows(f);
-        returnsRecordOf = isRecordResult(f) ? resultBorrowsAll(f) : llvm::SmallVector<int>();
-        records.clear();
-        recordStoreUses.clear();
-        arrayElementUses.clear();
-        borrowingObjects.clear();
-        borrowingObjectCalls.clear();
+        run.returnsBorrowOf = resultBorrows(f);
+        run.returnsRecordOf = isRecordResult(f) ? resultBorrowsAll(f) : llvm::SmallVector<int>();
     }
 
     // A store of a value that owns a block into a parameter's own slot: the function's argument, which no local
@@ -1348,7 +1300,7 @@ namespace own_inference
             else if (mlir::isa<mlir_ts::RetainCellOp>(op))
             {
                 // a box taking a cell: a closure that borrows it (decideClosures) claimed it
-                if (!captureRetains.contains(op) && reporting())
+                if (!run.captureRetains.contains(op) && reporting())
                 {
                     op->emitError("closures that capture a variable are not supported by -mm=own here yet");
                     signalPassFailure();
@@ -1534,7 +1486,7 @@ namespace own_inference
                 if (!releasesNothing(releaseSlotOp) && !releaseSlotOp->hasAttr(OWN_FILL_ATTR_NAME) &&
                     (isPlace(slot) || isCellVariable(slot) || isLoadedCell(slot) || slot.getDefiningOp<mlir_ts::AddressOfOp>()))
                 {
-                    drops.push_back(op);
+                    run.drops.push_back(op);
                 }
             }
             else if (mlir::isa<mlir_ts::ArrayPushOp, mlir_ts::ArrayUnshiftOp>(op) || growsOnly(op))
@@ -1542,13 +1494,13 @@ namespace own_inference
                 // through a handle, it may move the elements another handle's borrow reads (spec 23.3)
                 if (reachesSharedValue(op->getOperand(0)))
                 {
-                    drops.push_back(op);
+                    run.drops.push_back(op);
                 }
             }
             else if (mlir::isa<mlir_ts::SwapOp>(op))
             {
                 // an exchange of two places, which moves their values (spec 42)
-                drops.push_back(op);
+                run.drops.push_back(op);
             }
             else if (mlir::isa<mlir_ts::WeakRefDerefOp>(op))
             {
@@ -1560,7 +1512,7 @@ namespace own_inference
                                mlir_ts::SetLengthOfOp>(op) ||
                      isCall(op))
             {
-                drops.push_back(op);
+                run.drops.push_back(op);
                 if (op->getNumResults() == 1 && placeReadOf(op->getResult(0)) == op)
                 {
                     ops.placeReads.push_back(op);
@@ -1608,14 +1560,14 @@ namespace own_inference
         {
             // a counted read keeps rc's ops: nothing to decide (nor the result of a call lending a counted one back)
             if (!dryRun && read->getNumResults() == 1 &&
-                (countedValues.contains(countedUnitOf(read->getResult(0))) ||
-                 (isCall(read) && countedValues.contains(countedUnitOf(lentRootOf(read->getResult(0)))))))
+                (fn.countedValues.contains(countedUnitOf(read->getResult(0))) ||
+                 (isCall(read) && fn.countedValues.contains(countedUnitOf(lentRootOf(read->getResult(0)))))))
             {
                 // ...but the call lends it back with no count of its own (`B.add(st)` returning `this`, a borrow the
                 // callee's own body gives without a retain): rc's release of its result, for the count an rc callee
                 // would have given, has none to give back - kept, it freed the counted object one release early
                 // (TSLANG 240: `const B = this.B; B.add(st); B.add(st)` crashed)
-                if (isCall(read) && !countedValues.contains(countedUnitOf(read->getResult(0))))
+                if (isCall(read) && !fn.countedValues.contains(countedUnitOf(read->getResult(0))))
                 {
                     for (auto *user : read->getResult(0).getUsers())
                     {
@@ -1636,7 +1588,7 @@ namespace own_inference
         for (auto read : ops.globalReads)
         {
             // (a `const` folded into a global's read, counted by the repair: countLetsUsedAfterCalls)
-            if (!dryRun && countedValues.contains(countedUnitOf(read.getResult())))
+            if (!dryRun && fn.countedValues.contains(countedUnitOf(read.getResult())))
             {
                 continue;
             }
@@ -1666,18 +1618,18 @@ namespace own_inference
                 continue;
             }
 
-            if (captureRetains.contains(op))
+            if (run.captureRetains.contains(op))
             {
                 continue; // a borrowing box's copy of a value: decideClosures decides it
             }
 
-            if (fieldBorrowRetains.contains(op))
+            if (run.fieldBorrowRetains.contains(op))
             {
                 toErase.insert(op); // a borrowing field's: it takes nothing
                 continue;
             }
 
-            if (mergeBorrowRetains.contains(op))
+            if (run.mergeBorrowRetains.contains(op))
             {
                 continue; // a `let` that borrows a merge: borrowsThroughMerge erased it
             }
@@ -1745,9 +1697,9 @@ namespace own_inference
                            return isBoxFill(fill, loadOp.getResult());
                        });
             });
-            if (value && !fillsBox && returnsBorrowOf >= 0 && borrowedParam(value) == returnsBorrowOf)
+            if (value && !fillsBox && run.returnsBorrowOf >= 0 && borrowedParam(value) == run.returnsBorrowOf)
             {
-                if (returnedParams.insert(value).second)
+                if (run.returnedParams.insert(value).second)
                 {
                     checkReturnedParam(value, toErase);
                 }
@@ -1770,7 +1722,7 @@ namespace own_inference
                 llvm::SmallVector<mlir_ts::LoadOp> loads;
                 if (slotLoadsOfMerge(argument, loads) && !loads.empty())
                 {
-                    mergedSlotRetains.insert(op);
+                    run.mergedSlotRetains.insert(op);
                     llvm::SmallPtrSet<mlir::Value, 4> slots;
                     for (auto load : loads)
                     {
@@ -1869,15 +1821,15 @@ namespace own_inference
                 // a handle given to a callee that keeps it is a counted copy (spec 23.2)
                 if (static_cast<size_t>(index) >= args.size() || holdsNoBlock(args[index]) ||
                     isImmortalLiteral(args[index]) || isHandle(args[index]) ||
-                    (!dryRun && countedValues.contains(countedUnitOf(args[index]))))
+                    (!dryRun && fn.countedValues.contains(countedUnitOf(args[index]))))
                 {
                     continue;
                 }
 
                 auto arg = args[index];
                 // lent to a borrowing object's constructor, which the object borrows (TSLANG 228): nothing moves
-                if (auto found = borrowingObjectCalls.find(call);
-                    found != borrowingObjectCalls.end() && llvm::is_contained(found->second->borrowedArgs, arg))
+                if (auto found = run.borrowingObjectCalls.find(call);
+                    found != run.borrowingObjectCalls.end() && llvm::is_contained(found->second->borrowedArgs, arg))
                 {
                     continue;
                 }
@@ -1905,7 +1857,7 @@ namespace own_inference
                     auto position = -1;
                     if (dryRun && varOp && isParameterSlot(varOp, position) && copiesInto(call, arg))
                     {
-                        callCopies.push_back({loadOp, call});
+                        run.callCopies.push_back({loadOp, call});
                     }
                     reportGivenNotOwned(call, arg);
                 }
@@ -1915,7 +1867,7 @@ namespace own_inference
 
     void OwnershipInferencePass::stripFacts()
     {
-        returnedParams.clear();
+        run.returnedParams.clear();
         getFunction().walk([](mlir::Operation *op) {
             for (auto *name : {OWN_PARAMS_ATTR_NAME, OWN_PARAMS_RELEASED_ATTR_NAME, OWN_RESULT_BORROWS_ATTR_NAME,
                                OWN_RESULT_PLACES_ATTR_NAME,
@@ -1992,7 +1944,7 @@ namespace own_inference
         }
 
         // the report is about the value the running check is about (fallbackHandler takes it)
-        armedSubject = reportSubject;
+        fn.armedSubject = fn.reportSubject;
         if (dryRun)
         {
             ++failures;
@@ -2007,7 +1959,7 @@ namespace own_inference
     bool OwnershipInferencePass::reportingUncounted()
     {
         auto result = reporting();
-        armedSubject = {};
+        fn.armedSubject = {};
         return result;
     }
 
@@ -2059,7 +2011,7 @@ namespace own_inference
         llvm::SmallVector<mlir::Operation *> retains;
         getFunction()->walk([&](mlir::Operation *op) {
             if (mlir::isa<mlir_ts::RetainOp, mlir_ts::RetainSlotOp>(op) && !erased.contains(op) &&
-                !captureRetains.contains(op) && !fieldBorrowRetains.contains(op))
+                !run.captureRetains.contains(op) && !run.fieldBorrowRetains.contains(op))
             {
                 retains.push_back(op);
             }
@@ -2078,7 +2030,7 @@ namespace own_inference
 
         // (the calls already given a count of the value: otherKeepersOf, or listed twice)
         llvm::DenseSet<std::pair<mlir::Operation *, mlir::Value>> countedCopies;
-        for (auto [read, call] : callCopies)
+        for (auto [read, call] : run.callCopies)
         {
             auto value = read->getResult(0);
             if (countedCopies.contains({call, value}))
@@ -2089,11 +2041,11 @@ namespace own_inference
             // a counted read is given a count of its own, as a handle is (--own-fallback=count), through
             // the view the call is given too; any other read that cannot be copied stays the dry run's
             // error
-            auto counted = countedValues.contains(countedUnitOf(value)) &&
+            auto counted = fn.countedValues.contains(countedUnitOf(value)) &&
                            llvm::any_of(call->getOperands(), [&](mlir::Value operand) { return rootOf(operand) == value; });
             // (the result of calls lending a counted read back, `ys.push(id(xs[0]))`: the keeper's count is the read's,
             // marked counted here - the facts that say the result is a lent one are gone by markCountedRetains)
-            auto lentCounted = !counted && isCall(read) && countedValues.contains(countedUnitOf(lentRootOf(value))) &&
+            auto lentCounted = !counted && isCall(read) && fn.countedValues.contains(countedUnitOf(lentRootOf(value))) &&
                                llvm::is_contained(call->getOperands(), value);
             counted = counted || lentCounted;
             auto markLent = [&](mlir::Operation *retain) {
@@ -2225,7 +2177,7 @@ namespace own_inference
     bool OwnershipInferencePass::borrowsKnownParam(mlir::Value value)
     {
         auto param = borrowedParam(value);
-        return param >= 0 && (llvm::is_contained(ownedParams(getFunction()), param) || param == returnsBorrowOf);
+        return param >= 0 && (llvm::is_contained(ownedParams(getFunction()), param) || param == run.returnsBorrowOf);
     }
 
     bool OwnershipInferencePass::mayBeReturned(mlir_ts::VariableOp varOp)
@@ -2293,8 +2245,8 @@ namespace own_inference
             // a read of the parameter the result borrows, into a local that is not returned (a swap's
             // `let v = this[i]` in a function that returns `this`): a copy, as any read is
             if (borrowsKnownParam(init) &&
-                !(borrowedParam(init) == returnsBorrowOf &&
-                  !llvm::is_contained(ownedParams(getFunction()), returnsBorrowOf) && !mayBeReturned(varOp)))
+                !(borrowedParam(init) == run.returnsBorrowOf &&
+                  !llvm::is_contained(ownedParams(getFunction()), run.returnsBorrowOf) && !mayBeReturned(varOp)))
             {
                 return false;
             }
@@ -2363,8 +2315,8 @@ namespace own_inference
         auto intoPlace = storeOp && storeOp.getValue() == taking->get() &&
                          mlir::isa_and_nonnull<mlir_ts::ElementRefOp, mlir_ts::PropertyRefOp>(storeOp.getReference().getDefiningOp());
         if (borrowsKnownParam(value) &&
-            !(intoPlace && borrowedParam(value) == returnsBorrowOf &&
-              !llvm::is_contained(ownedParams(getFunction()), returnsBorrowOf)))
+            !(intoPlace && borrowedParam(value) == run.returnsBorrowOf &&
+              !llvm::is_contained(ownedParams(getFunction()), run.returnsBorrowOf)))
         {
             return false;
         }
@@ -2498,13 +2450,13 @@ namespace own_inference
 
     bool OwnershipInferencePass::touchesCounted(mlir::Operation *op)
     {
-        if (countedValues.empty())
+        if (fn.countedValues.empty())
         {
             return false;
         }
 
         auto unit = countedUnitOfOp(op);
-        return unit && countedValues.contains(unit);
+        return unit && fn.countedValues.contains(unit);
     }
 
     mlir::Value OwnershipInferencePass::lentRootOf(mlir::Value value)
@@ -2546,7 +2498,7 @@ namespace own_inference
         auto *def = unit ? unit.getDefiningOp() : nullptr;
         // a result that borrows a parameter, or a record of borrows: the caller gives back nothing rc's
         // return retained for it
-        if (!def || returnsBorrowOf >= 0 || !returnsRecordOf.empty())
+        if (!def || run.returnsBorrowOf >= 0 || !run.returnsRecordOf.empty())
         {
             return false;
         }
@@ -2570,7 +2522,7 @@ namespace own_inference
             if (isCall(rootDef))
             {
                 // (a lent result given a count right after its call by the fallback: countLetsUsedAfterCalls)
-                return isFresh(root) || lentResultsCounted.contains(rootDef);
+                return isFresh(root) || fn.lentResultsCounted.contains(rootDef);
             }
 
             // (a mortal global's read, as a place's: rc retains it for the local it declares - TSLANG 225)
@@ -2609,10 +2561,10 @@ namespace own_inference
                 return false;
             }
 
-            llvm::SmallPtrSet<mlir::Operation *, 16> dropping(drops.begin(), drops.end());
+            llvm::SmallPtrSet<mlir::Operation *, 16> dropping(run.drops.begin(), run.drops.end());
             // (a call it is lent to is given a count of its own for the call: callCopies)
             llvm::SmallPtrSet<mlir::Operation *, 4> lentTo;
-            for (auto [lent, call] : callCopies)
+            for (auto [lent, call] : run.callCopies)
             {
                 if (lent == read)
                 {
@@ -2774,7 +2726,7 @@ namespace own_inference
     // given (countedGroup), a string's too. So is a free by this function itself (`a.pop()`, `a[0] = x`).
     void OwnershipInferencePass::countLetsUsedAfterCalls(llvm::SetVector<mlir::Operation *> &erased)
     {
-        for (auto *candidate : letsUsedAfterCalls)
+        for (auto *candidate : fn.letsUsedAfterCalls)
         {
             // a `const` folded into the read (`const e = a[0]`): no rc op of its own to keep. The read is given a
             // count right after it and that count back after its last use, all in the read's block; anything else
@@ -2789,7 +2741,7 @@ namespace own_inference
             auto slot = varOp.getResult();
             auto type = mlir::cast<mlir_ts::RefType>(varOp.getType()).getElementType();
             if (!varOp.getInitializer() || varOp.getCaptured().value_or(false) || isCellVariable(slot) || isHandle(slot) ||
-                countedValues.contains(slot))
+                fn.countedValues.contains(slot))
             {
                 continue;
             }
@@ -2823,11 +2775,11 @@ namespace own_inference
                 if (call && isCall(call) && borrowingCall(initializer) == call && !mlir::isa<mlir_ts::InvokeOp>(call))
                 {
                     // (with the count taken here the result is born owning a share, as a fresh call's is: countable)
-                    lentResultsCounted.insert(call);
+                    fn.lentResultsCounted.insert(call);
                     llvm::SetVector<mlir::Value> group;
                     if (!countedGroup(slot, group))
                     {
-                        lentResultsCounted.erase(call);
+                        fn.lentResultsCounted.erase(call);
                     }
                     else
                     {
@@ -2835,8 +2787,8 @@ namespace own_inference
                         setInsertionPointAfterOp(builder, call);
                         builder.create<mlir_ts::RetainOp>(call->getLoc(), initializer)
                             ->setAttr(OWN_LENT_COUNT_ATTR_NAME, builder.getUnitAttr());
-                        countedValues.insert(group.begin(), group.end());
-                        countedValues.insert(countedUnitOf(initializer));
+                        fn.countedValues.insert(group.begin(), group.end());
+                        fn.countedValues.insert(countedUnitOf(initializer));
                         mlir::emitWarning(varOp->getLoc(),
                                           "-mm=own counts this object here (--own-fallback=count): it is lent by the "
                                           "call that returns it, and is still used after what lends it may be released "
@@ -2870,7 +2822,7 @@ namespace own_inference
                 continue;
             }
 
-            countedValues.insert(group.begin(), group.end());
+            fn.countedValues.insert(group.begin(), group.end());
         }
     }
 
@@ -3068,17 +3020,17 @@ namespace own_inference
         // a `const` folded into its read that the repair could not count where it is used (countFoldedConstRead), where
         // the trial has a report to show for it (one it only counted, by design, is no reason to hold: plain own
         // accepts such a function)
-        for (auto *read : dryRunCapture.empty() ? llvm::ArrayRef<mlir::Operation *>() : llvm::ArrayRef<mlir::Operation *>(foldedReadsLeft))
+        for (auto *read : fn.dryRunCapture.empty() ? llvm::ArrayRef<mlir::Operation *>() : llvm::ArrayRef<mlir::Operation *>(fn.foldedReadsLeft))
         {
             held = hold(read, /*warn=*/true) || held;
         }
 
-        foldedReadsLeft.clear();
-        for (auto &[subject, recorded] : dryRunCapture)
+        fn.foldedReadsLeft.clear();
+        for (auto &[subject, recorded] : fn.dryRunCapture)
         {
             auto unit = countedUnitOf(subject);
             auto *def = unit ? unit.getDefiningOp() : nullptr;
-            if (!def || countedValues.contains(unit) || claimed(unit))
+            if (!def || fn.countedValues.contains(unit) || claimed(unit))
             {
                 continue;
             }
@@ -3091,16 +3043,16 @@ namespace own_inference
             // the real run takes as counted with its lender and leaves unchecked, so its error would go unsaid and the
             // borrow dangle (`n = g(k.n); k.self().swapIn(); ... finally { f(n) }`, mm_fuzz --classes --own-fallback
             // 760261). Its error stays.
-            if (borrowed && !heldHere && isCall(def) && countedValues.contains(countedUnitOf(lentRootOf(unit))) &&
+            if (borrowed && !heldHere && isCall(def) && fn.countedValues.contains(countedUnitOf(lentRootOf(unit))) &&
                 mayFreeLentAfter(def, lentRootOf(unit)))
             {
-                unheldErrors.push_back(recorded);
+                fn.unheldErrors.push_back(recorded);
             }
 
             if (heldHere)
             {
-                countedOrder.push_back(unit);
-                dryRunDiagnostics.try_emplace(unit, recorded);
+                fn.countedOrder.push_back(unit);
+                fn.dryRunDiagnostics.try_emplace(unit, recorded);
                 held = true;
 
                 // A call's result arrives, in rc's IR, owning the count rc's callee took for the return: rc releases it
@@ -3134,7 +3086,7 @@ namespace own_inference
 
         auto value = read->getResult(0);
         auto type = value.getType();
-        if (!holdable(type) || countedValues.contains(countedUnitOf(value)))
+        if (!holdable(type) || fn.countedValues.contains(countedUnitOf(value)))
         {
             return false;
         }
@@ -3422,11 +3374,11 @@ namespace own_inference
 
         // the count, then what the local held from the read's last run (a loop round the read), then the local
         setInsertionPointAfterOp(builder, read);
-        holdRetains.insert(builder.create<mlir_ts::RetainOp>(location, value).getOperation());
-        heldUnits.insert(countedUnitOf(value));
+        fn.holdRetains.insert(builder.create<mlir_ts::RetainOp>(location, value).getOperation());
+        fn.heldUnits.insert(countedUnitOf(value));
         builder.create<mlir_ts::ReleaseSlotOp>(location, holder);
         builder.create<mlir_ts::StoreOp>(location, value, holder);
-        countedValues.insert(countedUnitOf(value));
+        fn.countedValues.insert(countedUnitOf(value));
 
         for (auto exit : exits)
         {
@@ -3441,7 +3393,7 @@ namespace own_inference
         }
 
         // (said once the function is known to be built: warnCounted - never beside the errors of one that fails)
-        heldWarnings.push_back(location);
+        fn.heldWarnings.push_back(location);
         return true;
     }
 
@@ -3457,7 +3409,7 @@ namespace own_inference
             return;
         }
 
-        if (countedValues.contains(countedUnitOf(value)))
+        if (fn.countedValues.contains(countedUnitOf(value)))
         {
             return;
         }
@@ -3635,7 +3587,7 @@ namespace own_inference
             // Not here: the real run may accept it as it is, and then the flag changes nothing
             if (!copied && countsFallback)
             {
-                foldedReadsLeft.push_back(read);
+                fn.foldedReadsLeft.push_back(read);
             }
 
             return;
@@ -3752,7 +3704,7 @@ namespace own_inference
             // Not here: the real run may accept it as it is, and then the flag changes nothing
             if (!copied && countsFallback)
             {
-                foldedReadsLeft.push_back(read);
+                fn.foldedReadsLeft.push_back(read);
             }
 
             return;
@@ -3767,7 +3719,7 @@ namespace own_inference
             llvm::any_of(value.getUsers(), [](mlir::Operation *user) { return mlir::isa<mlir_ts::ReleaseOp>(user); }))
         {
             builder.create<mlir_ts::RetainOp>(read->getLoc(), value)->setAttr(OWN_LENT_COUNT_ATTR_NAME, builder.getUnitAttr());
-            countedValues.insert(countedUnitOf(value));
+            fn.countedValues.insert(countedUnitOf(value));
             return;
         }
 
@@ -3783,7 +3735,7 @@ namespace own_inference
         else
         {
             acquired = builder.create<mlir_ts::RetainOp>(read->getLoc(), value);
-            countedValues.insert(countedUnitOf(value));
+            fn.countedValues.insert(countedUnitOf(value));
         }
 
         for (auto &place : places)
@@ -3834,7 +3786,7 @@ namespace own_inference
     {
         // the value each report is about (its subject, SubjectScope), and its first report
         llvm::DenseMap<mlir::Value, const RecordedDiagnostic *> reportOf;
-        for (auto &[subject, recorded] : dryRunCapture)
+        for (auto &[subject, recorded] : fn.dryRunCapture)
         {
             if (auto unit = countedUnitOf(subject))
             {
@@ -3873,8 +3825,8 @@ namespace own_inference
             dominance = &dominanceInfo;
             auto dominanceGone = llvm::make_scope_exit([&]() { dominance = nullptr; });
             classifyLocalBorrowingLets();
-            repairedLets.insert(localBorrowingLets.begin(), localBorrowingLets.end());
-            localBorrowingLets.clear();
+            repairedLets.insert(run.localBorrowingLets.begin(), run.localBorrowingLets.end());
+            run.localBorrowingLets.clear();
         }
 
         // The retains the dry run could not erase (the set makeStringCopies walks), the reads it lent
@@ -3885,7 +3837,7 @@ namespace own_inference
         llvm::SmallVector<mlir::Operation *> retains;
         getFunction()->walk([&](mlir::Operation *op) {
             if (mlir::isa<mlir_ts::RetainOp, mlir_ts::RetainSlotOp>(op) && !erased.contains(op) &&
-                !captureRetains.contains(op) && !fieldBorrowRetains.contains(op) && !touchesHandle(op))
+                !run.captureRetains.contains(op) && !run.fieldBorrowRetains.contains(op) && !touchesHandle(op))
             {
                 retains.push_back(op);
             }
@@ -3913,7 +3865,7 @@ namespace own_inference
             refused.insert(unit);
         }
 
-        for (auto [read, call] : callCopies)
+        for (auto [read, call] : run.callCopies)
         {
             if (!isCopyableValueAt(call, read->getResult(0).getType()) && !isHandle(read->getResult(0)))
             {
@@ -3952,7 +3904,7 @@ namespace own_inference
 
                 // (a value the repair copies for that call - a string, `any`: callCopies - is given its
                 // copy as without the flag, never a count)
-                auto copied = llvm::any_of(callCopies, [&](auto &copy) {
+                auto copied = llvm::any_of(run.callCopies, [&](auto &copy) {
                     return copy.second == op && rootOf(copy.first->getResult(0)) == rootOf(args[index]) &&
                            isCopyableValueAt(op, copy.first->getResult(0).getType());
                 });
@@ -3965,7 +3917,7 @@ namespace own_inference
 
         for (auto unit : refused)
         {
-            if (!unit || countedValues.contains(unit))
+            if (!unit || fn.countedValues.contains(unit))
             {
                 continue;
             }
@@ -4036,9 +3988,9 @@ namespace own_inference
                 continue;
             }
 
-            countedValues.insert(group.begin(), group.end());
-            countedOrder.push_back(unit);
-            dryRunDiagnostics.try_emplace(unit, *report);
+            fn.countedValues.insert(group.begin(), group.end());
+            fn.countedOrder.push_back(unit);
+            fn.dryRunDiagnostics.try_emplace(unit, *report);
         }
     }
 
@@ -4166,7 +4118,7 @@ namespace own_inference
             });
         };
 
-        if (borrowed(fieldBorrowRetains) || borrowed(captureRetains) || borrowed(mergeBorrowRetains))
+        if (borrowed(run.fieldBorrowRetains) || borrowed(run.captureRetains) || borrowed(run.mergeBorrowRetains))
         {
             return false;
         }
@@ -4305,7 +4257,7 @@ namespace own_inference
             llvm::MapVector<mlir::Value, llvm::SmallVector<mlir::Value>> kept;
             for (auto index : ownedParams(op))
             {
-                if (static_cast<size_t>(index) < args.size() && countedValues.contains(countedUnitOf(args[index])))
+                if (static_cast<size_t>(index) < args.size() && fn.countedValues.contains(countedUnitOf(args[index])))
                 {
                     kept[rootOf(args[index])].push_back(args[index]);
                 }
@@ -4330,7 +4282,7 @@ namespace own_inference
 
     void OwnershipInferencePass::addLentResultCounts(const llvm::SetVector<mlir::Operation *> &toErase)
     {
-        if (countedValues.empty())
+        if (fn.countedValues.empty())
         {
             return;
         }
@@ -4406,21 +4358,21 @@ namespace own_inference
 
     void OwnershipInferencePass::keepCountedOps(llvm::SetVector<mlir::Operation *> &toErase)
     {
-        if (countedValues.empty())
+        if (fn.countedValues.empty())
         {
             return;
         }
 
         auto counted = [&](mlir::Value slot) {
-            return countedValues.contains(slot.getDefiningOp<mlir_ts::VariableOp>() ? slot : countedUnitOf(slot));
+            return fn.countedValues.contains(slot.getDefiningOp<mlir_ts::VariableOp>() ? slot : countedUnitOf(slot));
         };
 
         // rc's releases stay where it placed them: none on the edges a move did not take, and no slot
         // emptied after a move
-        llvm::erase_if(edgeReleases, [&](EdgeRelease &edge) { return counted(edge.slot); });
-        llvm::erase_if(slotClears, [&](SlotClear &clear) { return counted(clear.slot); });
+        llvm::erase_if(run.edgeReleases, [&](EdgeRelease &edge) { return counted(edge.slot); });
+        llvm::erase_if(run.slotClears, [&](SlotClear &clear) { return counted(clear.slot); });
         // ...nor a release of the value a select of a counted one did not take: rc's releases stay
-        selectMoves.remove_if([&](mlir::Operation *op) {
+        run.selectMoves.remove_if([&](mlir::Operation *op) {
             auto selectOp = mlir::cast<mlir::arith::SelectOp>(op);
             return counted(selectOp.getTrueValue()) || counted(selectOp.getFalseValue());
         });
@@ -4434,12 +4386,12 @@ namespace own_inference
     // value to the function's exit. A value counted otherwise keeps it: it may be the only count the value has.
     bool OwnershipInferencePass::keptForCounted(mlir::Operation *op)
     {
-        return touchesCounted(op) && !(fieldBorrowRetains.contains(op) && heldUnits.contains(countedUnitOfOp(op)));
+        return touchesCounted(op) && !(run.fieldBorrowRetains.contains(op) && fn.heldUnits.contains(countedUnitOfOp(op)));
     }
 
     void OwnershipInferencePass::markCountedRetains()
     {
-        if (countedValues.empty())
+        if (fn.countedValues.empty())
         {
             return;
         }
@@ -4487,28 +4439,28 @@ namespace own_inference
 
     void OwnershipInferencePass::warnCounted()
     {
-        for (auto location : heldWarnings)
+        for (auto location : fn.heldWarnings)
         {
             mlir::emitWarning(location, "-mm=own counts this object here and holds it until it is read again or the function "
                                         "returns (--own-fallback=count): it is read out of a place that may be released or "
                                         "overwritten while it is still used; a cycle through it is never freed");
         }
 
-        heldWarnings.clear();
+        fn.heldWarnings.clear();
 
         // first, in the order they were before
         warnCycles();
 
-        for (auto unit : countedOrder)
+        for (auto unit : fn.countedOrder)
         {
             // the dry run's error, then each the real run raised there in its place (not one already said)
             llvm::SmallVector<const RecordedDiagnostic *> recorded;
-            if (auto found = dryRunDiagnostics.find(unit); found != dryRunDiagnostics.end())
+            if (auto found = fn.dryRunDiagnostics.find(unit); found != fn.dryRunDiagnostics.end())
             {
                 recorded.push_back(&found->second);
             }
 
-            for (auto &[countedUnit, error] : countedErrors)
+            for (auto &[countedUnit, error] : fn.countedErrors)
             {
                 auto said = llvm::any_of(recorded, [&](const RecordedDiagnostic *other) {
                     return other->loc == error.loc && other->message == error.message;

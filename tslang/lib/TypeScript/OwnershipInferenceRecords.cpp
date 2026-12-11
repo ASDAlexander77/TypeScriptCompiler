@@ -17,7 +17,7 @@ namespace own_inference
 
     OwnershipInferencePass::BorrowingRecord *OwnershipInferencePass::borrowingRecordOf(mlir_ts::VariableOp varOp)
     {
-        for (auto &record : records)
+        for (auto &record : run.records)
         {
             if (record->local == varOp)
             {
@@ -103,10 +103,10 @@ namespace own_inference
             for (auto &field : record->borrowed)
             {
                 setAttrTracked(field.store, OWN_CAPTURE_BORROW_ATTR_NAME);
-                recordStoreUses[field.store.getOperation()] = record.get();
+                run.recordStoreUses[field.store.getOperation()] = record.get();
             }
 
-            records.push_back(std::move(record));
+            run.records.push_back(std::move(record));
         });
 
         // an unboxed record (spec 36): the tuple read out of the local it is built in is the record, and
@@ -168,10 +168,10 @@ namespace own_inference
             for (auto &field : record->borrowed)
             {
                 setAttrTracked(field.store, OWN_CAPTURE_BORROW_ATTR_NAME);
-                recordStoreUses[field.store.getOperation()] = record.get();
+                run.recordStoreUses[field.store.getOperation()] = record.get();
             }
 
-            records.push_back(std::move(record));
+            run.records.push_back(std::move(record));
         });
     }
 
@@ -647,7 +647,7 @@ namespace own_inference
 
     void OwnershipInferencePass::checkBorrowingRecords()
     {
-        for (auto &record : records)
+        for (auto &record : run.records)
         {
             auto name = recordName(!record->interfaces.empty() ? record->interfaces.front()
                                    : record->box                ? record->box.getResult()
@@ -674,7 +674,7 @@ namespace own_inference
                     auto param = field.source == RecordFieldSource::Param || field.source == RecordFieldSource::Place
                                      ? borrowedParam(field.store.getValue())
                                      : -1;
-                    if (param < 0 || !llvm::is_contained(returnsRecordOf, param))
+                    if (param < 0 || !llvm::is_contained(run.returnsRecordOf, param))
                     {
                         reportPlaceBorrowEscapes(returned, name, describeRecordSource(field));
                         ok = false;
@@ -717,7 +717,7 @@ namespace own_inference
                 auto ends = rootEnds(chain);
                 if (field.source == RecordFieldSource::Cell)
                 {
-                    for (auto *drop : drops)
+                    for (auto *drop : run.drops)
                     {
                         if (dropsChain(drop, chain, nullptr, value))
                         {
@@ -781,7 +781,7 @@ namespace own_inference
                     }
 
                     auto param = borrowedParam(args[index]);
-                    if (param < 0 || !llvm::is_contained(returnsRecordOf, param))
+                    if (param < 0 || !llvm::is_contained(run.returnsRecordOf, param))
                     {
                         reportPlaceBorrowEscapes(returned, name, place);
                         return;
@@ -804,7 +804,7 @@ namespace own_inference
                 }
             }
 
-            for (auto *drop : drops)
+            for (auto *drop : run.drops)
             {
                 if (drop != call && dropsChain(drop, chain, call))
                 {
@@ -981,7 +981,7 @@ namespace own_inference
             {
                 if (auto *retain = retainBefore(arg, ctorCall))
                 {
-                    fieldBorrowRetains.insert(retain);
+                    run.fieldBorrowRetains.insert(retain);
                 }
             }
 
@@ -990,8 +990,8 @@ namespace own_inference
                 newOp->setAttr(OWN_BORROWED_OBJECT_FIELDS_ATTR_NAME, mlir::DenseI32ArrayAttr::get(&getContext(), object->fields));
             }
 
-            borrowingObjectCalls[ctorCall] = object.get();
-            borrowingObjects.push_back(std::move(object));
+            run.borrowingObjectCalls[ctorCall] = object.get();
+            run.borrowingObjects.push_back(std::move(object));
         });
     }
 

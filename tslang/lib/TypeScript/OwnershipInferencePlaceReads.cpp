@@ -157,23 +157,23 @@ namespace own_inference
 
         // Never a walk of the module from here (DescriptorObjectsAnalysis): only the answer
         // OwnershipModuleFactsPass computed before the function passes started
-        if (!moduleHoldsDescriptorObjects)
+        if (!fn.moduleHoldsDescriptorObjects)
         {
             auto module = getFunction()->getParentOfType<mlir::ModuleOp>();
             auto fact = module ? getCachedParentAnalysis<DescriptorObjectsAnalysis>(module) : std::nullopt;
             // not computed (the pass run without OwnershipModuleFactsPass before it): any object may,
             // and nothing hidden is counted
-            moduleHoldsDescriptorObjects = fact ? fact->get().held : true;
+            fn.moduleHoldsDescriptorObjects = fact ? fact->get().held : true;
         }
 
-        return *moduleHoldsDescriptorObjects;
+        return *fn.moduleHoldsDescriptorObjects;
     }
 
     bool OwnershipInferencePass::isNewMadeHere(mlir::Value object)
     {
         // `new`'s own object, in this function, and not counted here: nothing else may hold it
         auto isNew = [](mlir::Value value) { return value && value.getDefiningOp<mlir_ts::NewOp>(); };
-        if (countedValues.contains(countedUnitOf(object)))
+        if (fn.countedValues.contains(countedUnitOf(object)))
         {
             return false;
         }
@@ -185,7 +185,7 @@ namespace own_inference
             return isNew(object);
         }
 
-        if (countedValues.contains(slot.getResult()) || (slot.getInitializer() && !isNew(slot.getInitializer())))
+        if (fn.countedValues.contains(slot.getResult()) || (slot.getInitializer() && !isNew(slot.getInitializer())))
         {
             return false;
         }
@@ -716,7 +716,7 @@ namespace own_inference
                 // (a local never assigned that borrows what a walking one does, `const e = p`, the same: it is given
                 // its initializer only - readsBorrowingLocal)
                 auto borrowingLet = slotValue ? slotValue.getDefiningOp<mlir_ts::VariableOp>() : mlir_ts::VariableOp();
-                if (borrowingLet && (borrowsOnly(borrowingLet) || localBorrowingLets.contains(borrowingLet)))
+                if (borrowingLet && (borrowsOnly(borrowingLet) || run.localBorrowingLets.contains(borrowingLet)))
                 {
                     chain.anyPlace = true;
                     bases.push_back(rootOf(borrowingLet.getInitializer()));
@@ -748,7 +748,7 @@ namespace own_inference
 
                             auto givenLoad = givenRoot.getDefiningOp<mlir_ts::LoadOp>();
                             if ((givenLoad && givenLoad.getReference().getDefiningOp<mlir_ts::AddressOfOp>()) ||
-                                countedValues.contains(countedUnitOf(givenRoot)))
+                                fn.countedValues.contains(countedUnitOf(givenRoot)))
                             {
                                 bases.push_back(givenRoot);
                             }
@@ -874,7 +874,7 @@ namespace own_inference
                             // (a `let` that only borrows it takes nothing: `let node = head; ... node = node.next`)
                             mlir::Operation *from = nullptr;
                             if (localBorrowerOf(use, from) ||
-                                (mlir::isa<mlir_ts::VariableOp>(use) && localBorrowingLets.contains(use)))
+                                (mlir::isa<mlir_ts::VariableOp>(use) && run.localBorrowingLets.contains(use)))
                             {
                                 return;
                             }
@@ -994,12 +994,12 @@ namespace own_inference
 
     const llvm::DenseSet<mlir::Value> &OwnershipInferencePass::derivedFrom(mlir::Value start)
     {
-        if (auto found = derivedCache.find(start); found != derivedCache.end())
+        if (auto found = run.derivedCache.find(start); found != run.derivedCache.end())
         {
             return *found->second;
         }
 
-        auto &slot = derivedCache[start];
+        auto &slot = run.derivedCache[start];
         slot = std::make_shared<llvm::DenseSet<mlir::Value>>();
         auto &derived = *slot;
         llvm::SmallVector<mlir::Value> work{start};
@@ -1718,7 +1718,7 @@ namespace own_inference
             letKept = nullptr;
             assignedLet = {};
             assignment = nullptr;
-            Keeping keeping{&bookkeeping, returnsBorrowOf >= 0 && borrowedParam(result) == returnsBorrowOf};
+            Keeping keeping{&bookkeeping, run.returnsBorrowOf >= 0 && borrowedParam(result) == run.returnsBorrowOf};
             return walkBorrowed(result, read, uses, [&](mlir::Operation *user, llvm::ArrayRef<mlir::Operation *> kills) {
                 auto borrower = borrowerOf(user, /*consumed=*/true);
                 // (the store that declares a local declared in a `try` is its declaration)
@@ -1944,7 +1944,7 @@ namespace own_inference
             // rc's retain before the capture is kept, as an extra owner the box's release takes away (TSLANG 220)
             if (dryRun && kept && capturedByAdapter(kept, result))
             {
-                adapterCaptures.insert(read);
+                fn.adapterCaptures.insert(read);
             }
 
             // ...the same string handed back by calls that return a borrow of what they are given, on its way there
@@ -2009,14 +2009,14 @@ namespace own_inference
 
             // (once: the read and the call it is lent to both reach the keeper)
             if (borrowingCall && (copiedInto(borrowingCall->getResult(0)) || countedInto(borrowingCall->getResult(0))) &&
-                !llvm::is_contained(callCopies, std::make_pair(borrowingCall, kept)))
+                !llvm::is_contained(run.callCopies, std::make_pair(borrowingCall, kept)))
             {
-                callCopies.push_back({borrowingCall, kept});
+                run.callCopies.push_back({borrowingCall, kept});
             }
             // a string given to a call that keeps it: the call takes a copy (spec 22)
             else if (dryRun && kept && isCall(kept) && copiesInto(kept, result))
             {
-                callCopies.push_back({read, kept});
+                run.callCopies.push_back({read, kept});
             }
             // ...and, with --own-fallback=count, a read that cannot be copied given to a call that keeps
             // it: a count of its own for the callee, as a handle's, when the repair counts it
@@ -2025,7 +2025,7 @@ namespace own_inference
                      !mlir::isa<mlir_ts::InvokeOp>(kept) &&
                      llvm::count_if(kept->getOperands(), [&](mlir::Value operand) { return rootOf(operand) == result; }) == 1)
             {
-                callCopies.push_back({read, kept});
+                run.callCopies.push_back({read, kept});
             }
 
             // ...and one stored into a place rc does not retain it for, as a yield's record field
@@ -2033,7 +2033,7 @@ namespace own_inference
             // or a handle a count (spec 50)
             if (dryRun && kept && storesCopyOf(kept, result))
             {
-                callCopies.push_back({read, kept});
+                run.callCopies.push_back({read, kept});
             }
 
             if (!kept && isAssignmentOf(letKept, letKeeps))
@@ -2090,7 +2090,7 @@ namespace own_inference
                     // the borrow is counted, with a warning (USER RULING 2026-12-10, which removed the deferred release
                     // that covered it) - the report is of that shape (countableOverwrite), and plain own counts its
                     // value as --own-fallback=count does (overwriteCounts)
-                    auto [known, inserted] = overwriteChecks.try_emplace(drop, false);
+                    auto [known, inserted] = fn.overwriteChecks.try_emplace(drop, false);
                     if (inserted)
                     {
                         known->second = countableOverwrite(drop);
@@ -2106,11 +2106,11 @@ namespace own_inference
                     auto keepsIt = llvm::any_of(ownedParams(drop), [&](int32_t index) {
                         return static_cast<size_t>(index) < args.size() && args[index] == result;
                     });
-                    auto copiedForCall = callCopies.size();
+                    auto copiedForCall = run.callCopies.size();
                     if (dryRun && use.op == drop && (keepsIt || (callee && callee.getDefiningOp<mlir_ts::LoadOp>())) &&
                         copiesInto(drop, result))
                     {
-                        callCopies.push_back({read, drop});
+                        run.callCopies.push_back({read, drop});
                     }
                     // ...and, with --own-fallback=count, a read that cannot be copied: given a count
                     // of its own for the call, as a handle is, when the repair counts it
@@ -2123,7 +2123,7 @@ namespace own_inference
                              !mlir::isa<mlir_ts::InvokeOp>(drop) &&
                              llvm::count_if(drop->getOperands(), [&](mlir::Value operand) { return rootOf(operand) == result; }) == 1)
                     {
-                        callCopies.push_back({read, drop});
+                        run.callCopies.push_back({read, drop});
                     }
 
                     // a @weak field's read given to the call that may free it (spec 93)
@@ -2143,12 +2143,12 @@ namespace own_inference
                     // ...and one given to the very call that may free it (`const B = this.B; B.add(st)` of an `add` that
                     // runs a stored callback): the same reference, held across the call, when no copy is made for it -
                     // as `B.add(st); B.add(st)` was already given one by its second use (TSLANG 240)
-                    if (dryRun && (use.op != drop || callCopies.size() == copiedForCall) &&
+                    if (dryRun && (use.op != drop || run.callCopies.size() == copiedForCall) &&
                         !mlir::isa<mlir_ts::WeakRefDerefOp>(read))
                     {
                         if (assignedLet)
                         {
-                            letsUsedAfterCalls.insert(assignedLet.getOperation());
+                            fn.letsUsedAfterCalls.insert(assignedLet.getOperation());
                             noteSilentCountEvent(assignedLet.getOperation(), use.op, drop);
                         }
                         else if (!assignedLet && read->getNumResults() == 1 &&
@@ -2163,7 +2163,7 @@ namespace own_inference
                                   (use.op == drop && rootOf(read->getResult(0)) == read->getResult(0) &&
                                    mlir::isa<mlir_ts::ClassType, mlir_ts::ArrayType>(read->getResult(0).getType()))))
                         {
-                            letsUsedAfterCalls.insert(read);
+                            fn.letsUsedAfterCalls.insert(read);
                             noteSilentCountEvent(read, use.op, drop);
                         }
                     }
@@ -2316,7 +2316,7 @@ namespace own_inference
             return walksDown == 0;
         };
 
-        for (auto *drop : drops)
+        for (auto *drop : run.drops)
         {
             if (countedStoreReleases.contains(drop))
             {
@@ -3278,7 +3278,7 @@ namespace own_inference
                     }
                 }
 
-                for (auto *drop : drops)
+                for (auto *drop : run.drops)
                 {
                     if (dropsChain(drop, owner, nullptr, moved) && afterMove(drop))
                     {

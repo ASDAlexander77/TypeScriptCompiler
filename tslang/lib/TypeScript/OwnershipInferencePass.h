@@ -206,14 +206,6 @@ class OwnershipInferencePass
 
     mlir::DominanceInfo *dominance = nullptr;
 
-    // What in this function may destroy a value held by a field or an element: an overwrite of a
-    // field or an element, an array op that removes elements, a call.
-    llvm::SmallVector<mlir::Operation *> drops;
-
-    // derivedFrom's answer for each value it was asked about in this function; held by pointer, so
-    // an answer stays put while the next one is added
-    llvm::DenseMap<mlir::Value, std::shared_ptr<llvm::DenseSet<mlir::Value>>> derivedCache;
-
     // While non-zero, verdicts are tried without reporting: the next verdict gets its turn first.
     unsigned quiet = 0;
 
@@ -222,8 +214,6 @@ class OwnershipInferencePass
     bool dryRun = false;
     // the second trial run of --own-fallback=count: a dry run that classifies the borrowing `let`s as the real run does
     bool trialRun = false;
-    // --own-fallback=count: the folded `const` reads countFoldedConstRead left as they are, held if the trial fails
-    llvm::SmallVector<mlir::Operation *, 4> foldedReadsLeft;
     unsigned failures = 0;
     // attributes the dry run set on ops that did not have them, taken off again after it
     llvm::SmallVector<std::pair<mlir::Operation *, mlir::StringAttr>> dryRunAttrs;
@@ -254,41 +244,17 @@ class OwnershipInferencePass
         llvm::SmallVector<std::pair<mlir::Location, std::string>> notes;
     };
 
-    // The counted values of this function: each the unit countedUnitOf gives - the root of a value,
-    // or the slot of a local or a parameter whose reads it is - in the order they were found.
-    llvm::DenseSet<mlir::Value> countedValues;
-    llvm::SmallVector<mlir::Value> countedOrder;
-    // the error each counted value's dry run would have reported (the warning's notes)
-    llvm::DenseMap<mlir::Value, RecordedDiagnostic> dryRunDiagnostics;
-    // what the dry run's report sites emitted, in order, swallowed (the flag only), each with the
-    // value it concerns (reportSubject at its `reporting()`), or null
-    llvm::SmallVector<std::pair<mlir::Value, RecordedDiagnostic>> dryRunCapture;
-    // the first dry run's errors under --own-fallback=count (plain own's), before the trial run records its own
-    llvm::SmallVector<std::pair<mlir::Value, RecordedDiagnostic>> plainOwnErrors;
-    // the places of reads held until the exit with a warning of their own, said by warnCounted
-    llvm::SmallVector<mlir::Location> heldWarnings;
-    // the errors the real run raised about a counted value: notes of its warning, not errors, in order
-    llvm::SmallVector<std::pair<mlir::Value, RecordedDiagnostic>> countedErrors;
-    // the errors of lent call results holdRefusedBorrows could not hold: they stay errors
-    llvm::SmallVector<RecordedDiagnostic> unheldErrors;
-
-    // The value the check running now is about (SubjectScope), given to the report a `reporting()`
-    // arms: an error is linked to a value only so, never by where it is. A report outside a check
-    // that names its value, one a site emits without `reporting()`, and one beyond what the fallback
-    // counts (reportingUncounted, disarmReport) concern no value: they stay errors.
-    mlir::Value reportSubject;
-    mlir::Value armedSubject;
     struct SubjectScope
     {
         OwnershipInferencePass &pass;
         mlir::Value saved;
-        SubjectScope(OwnershipInferencePass &pass, mlir::Value subject) : pass(pass), saved(pass.reportSubject)
+        SubjectScope(OwnershipInferencePass &pass, mlir::Value subject) : pass(pass), saved(pass.fn.reportSubject)
         {
-            pass.reportSubject = subject;
+            pass.fn.reportSubject = subject;
         }
         ~SubjectScope()
         {
-            pass.reportSubject = saved;
+            pass.fn.reportSubject = saved;
         }
     };
     // `reporting()` for a refusal the fallback does not count (beyond tier 1: closures that escape,
@@ -296,11 +262,8 @@ class OwnershipInferencePass
     bool reportingUncounted();
     void disarmReport()
     {
-        armedSubject = {};
+        fn.armedSubject = {};
     }
-    // with the flag, failure is decided after the real run: signalled, and errors left as errors
-    bool failureSignalled = false;
-    unsigned uncountedErrors = 0;
     // while non-zero, a report refuses a shape by design (collectOwnershipOps' walk, the rest takes,
     // the share checks, a getter's read): never counted, never a counted value's note
     unsigned refusingByDesign = 0;
@@ -330,8 +293,6 @@ class OwnershipInferencePass
     // `unknown` or Opaque when any object the module makes or names may (it hides which)
     bool mayHoldDescriptorField(mlir::Type type);
     static bool classMayHoldDescriptorField(mlir::ModuleOp module, mlir_ts::ClassType classType);
-    // ...DescriptorObjectsAnalysis's answer, read once per function, when first asked
-    std::optional<bool> moduleHoldsDescriptorObjects;
     // what a value of this type holds is reached only through a type descriptor (a tagged union's
     // payload, a closure): under own nothing can give it an owner, so it is never counted
     static bool reachedThroughDescriptor(mlir::Type type);
@@ -372,11 +333,6 @@ class OwnershipInferencePass
     void retainKeptCountedArguments();
     // The real run: every op of a counted value stays, its retains marked OWN_COUNTED_ATTR_NAME.
     void keepCountedOps(llvm::SetVector<mlir::Operation *> &toErase);
-    // the count holdReadUntilExit takes for its hidden local: never rc's retain of the value for a place that
-    // borrows it (retainBefore), which would then erase the hold's count and keep rc's, never given back
-    llvm::DenseSet<mlir::Operation *> holdRetains;
-    // the values holdReadUntilExit holds to the function's exit (keptForCounted)
-    llvm::DenseSet<mlir::Value> heldUnits;
     // an op toErase holds that a counted value keeps (touchesCounted), but not a borrowing record's retain
     bool keptForCounted(mlir::Operation *op);
     void markCountedRetains();
@@ -405,7 +361,6 @@ class OwnershipInferencePass
         mlir::Value unit;
         std::optional<std::pair<mlir::Location, mlir::Location>> event;
     };
-    llvm::SmallVector<SilentCount> silentCounts;
     void collectSilentCounts();
     void warnSilentCounts();
     // what ended a candidate's borrow, seen by the dry run where it put the candidate in letsUsedAfterCalls: the use
@@ -415,7 +370,6 @@ class OwnershipInferencePass
         mlir::Location use;
         mlir::Location end;
     };
-    llvm::DenseMap<mlir::Operation *, SilentCountEvent> silentCountEvents;
     void noteSilentCountEvent(mlir::Operation *candidate, mlir::Operation *use, mlir::Operation *end);
 
     // `op->setAttr(name, unit)`, undone after the dry run when the op did not have it
@@ -458,15 +412,6 @@ class OwnershipInferencePass
     // strings are copied into it instead, each handle is retained alone, and the retain goes.
     bool copyIntoTuple(mlir_ts::RetainOp retainOp);
 
-    // The parameter this function's result borrows (`__own_result_borrows`), or -1; and the
-    // parameters (or views of them) whose rc reference for the caller was already decided.
-    int returnsBorrowOf = -1;
-    llvm::DenseSet<mlir::Value> returnedParams;
-
-    // The parameters this function's result is a borrowing record of (OWN_RESULT_RECORD_ATTR_NAME,
-    // spec 32); empty for none.
-    llvm::SmallVector<int> returnsRecordOf;
-
     // ---- Closures (spec 2.5, phase 5) ----
     //
     // A closure is `ts.CreateBoundFunction(box, @f) {__owns_capture}`; its box holds a cell for each
@@ -502,28 +447,6 @@ class OwnershipInferencePass
         bool borrowsCopies = false;
     };
 
-    llvm::SmallVector<std::shared_ptr<Closure>> closures;
-    // the capture boxes of object literals that borrow what they capture (classifyLiteralCaptures):
-    // `uses` only, what reaches the literal
-    llvm::SmallVector<std::shared_ptr<Closure>> literalBoxes;
-    // a copy stored into a borrowing box -> its closure
-    llvm::DenseMap<mlir::Operation *, Closure *> captureStores;
-    // rc's references for boxes, which the closures decide
-    llvm::DenseSet<mlir::Operation *> captureRetains;
-    // A string read out of a place, given to a call that may release it (the dry run's): the call
-    // gets a copy instead, released after it (spec 22), read -> call; or stored into a place, which
-    // owns the copy (spec 50), read -> store
-    llvm::SmallVector<std::pair<mlir::Operation *, mlir::Operation *>> callCopies;
-    // A `let` given a read of a place, used after a call that may free what it reads (the dry run's): the `let` takes a
-    // reference of its own - a copy of a string or an `any`, else a count of the object (USER RULING 11-27, TSLANG
-    // 219): countLetsUsedAfterCalls
-    llvm::SetVector<mlir::Operation *> letsUsedAfterCalls;
-    // --own-fallback=count: the calls whose lent result a `let` keeps past its lender, given a count of its own right
-    // after the call (countLetsUsedAfterCalls) - born owning a share from there, as a fresh result is
-    llvm::DenseSet<mlir::Operation *> lentResultsCounted;
-    // A release of a field's old value by this function's own assignment (`a.next = null`) that a borrow outlives:
-    // whether a borrow it ends may be counted (countableOverwrite, asked once each; overwriteCounts)
-    llvm::DenseMap<mlir::Operation *, bool> overwriteChecks;
     bool countableOverwrite(mlir::Operation *end);
 
     // USER RULING 2026-12-10 (the deferred release removed, what it covered counted): a function whose dry run under
@@ -531,9 +454,6 @@ class OwnershipInferencePass
     // (countableOverwrite) is run again counting as --own-fallback=count counts, per value, with a warning - but only
     // those reports: any other stays an error (the handler takes it as a refusal by design).
     bool overwriteCounts = false;
-    // the dry run under plain own saw a refusal of that shape (sawOverwriteRefusal), and the report being made now is
-    // one (overwriteReport, OverwriteReportScope)
-    bool sawOverwriteRefusal = false;
     unsigned overwriteReport = 0;
     struct OverwriteReportScope
     {
@@ -550,7 +470,7 @@ class OwnershipInferencePass
             pass.overwriteReport -= shaped ? 1 : 0;
             if (shaped && pass.dryRun && pass.failures > failuresBefore)
             {
-                pass.sawOverwriteRefusal = true;
+                pass.fn.sawOverwriteRefusal = true;
             }
         }
     };
@@ -565,27 +485,11 @@ class OwnershipInferencePass
         return countsFallback ? " (--own-fallback=count)" : "";
     }
 
-    // A closure read out of a place and captured by an adapter this compiler made (the dry run's): counted, the
-    // adapter's box holding an extra owner of it (TSLANG 220, capturedByAdapter)
-    llvm::SetVector<mlir::Operation *> adapterCaptures;
     // Is `kept`, which keeps `value`, the capture of an adapter's box (`.value_adapter.`), `value` a closure?
     bool capturedByAdapter(mlir::Operation *kept, mlir::Value value);
-    // `arith.select`s that two fresh values moved into (selectRetainOf): the real run releases the one
-    // not selected right after each
-    llvm::SmallSetVector<mlir::Operation *, 2> selectMoves;
     // A move out of a field of an owning record local, being checked (spec 48): its retain and its
     // taker, which walkBorrowed takes for uses of the borrow and not for keeps
     llvm::SmallPtrSet<mlir::Operation *, 2> takenOps;
-    // The stores of splicedFieldTakeOf's takes: each stores a value that is its place's own from then
-    // on, so it is no use of the object the value was read out of, which the store's release frees
-    llvm::SmallPtrSet<mlir::Operation *, 4> splicedTakers;
-    // each closure over a cell, by its `ts.CreateBoundFunction`
-    llvm::DenseMap<mlir::Operation *, Closure *> closureOf;
-    // each generator's capture box, which escapes with its state object (classifyStateBoxes)
-    llvm::DenseMap<mlir::Value, Closure *> stateBoxes;
-    // rc's retains for stores into borrowing fields, and those fields' releases (classifyBorrowingFields)
-    llvm::DenseSet<mlir::Operation *> fieldBorrowRetains;
-    llvm::SmallVector<mlir::Operation *> fieldBorrowReleases;
 
     // Finds the closures over cells and what they borrow, before anything else: whether a box's
     // stores are reads or takers depends on it. A closure with copies only keeps what phase 4 does
@@ -636,27 +540,14 @@ class OwnershipInferencePass
     // The `let` (borrowsOnly) that `user` assigns `value` to - the store itself, or rc's retain right
     // before it - or null.
     mlir_ts::VariableOp borrowingAssignmentOf(mlir::Operation *user, mlir::Value value);
-    // `let b = q; ... b = r;` of owning locals: a `let` given reads of other owning locals (and of
-    // places and parameters), assigned at least once, and whose reads nothing keeps. Each value it is
-    // given is a borrow of its owner until the next assignment, never a move (borrowsOnly).
-    llvm::SmallPtrSet<mlir::Operation *, 4> localBorrowingLets;
     void classifyLocalBorrowingLets();
-    // The `let`s the dry run refused for being assigned or for keeping what they borrow: the only
-    // ones classifyLocalBorrowingLets may make borrowers of, in the real run. A `let` today's
-    // analysis accepts keeps its moves.
-    llvm::SmallPtrSet<mlir::Operation *, 4> localLetCandidates;
     void noteLocalLetCandidate(mlir::Operation *op, llvm::StringRef name);
-    // rc's retains of borrows on their way into a merge the dry run refused (noteMergedBorrow): the real run keeps them
-    // as the merge's shares (OWN_MERGE_SHARE_ATTR_NAME)
-    llvm::SetVector<mlir::Operation *> mergeShareRetains;
     void noteMergedBorrow(mlir::Operation *op);
     void markMergeShares();
     // a merge's share of `value`: its retain, or the branch that hands it on
     static bool isMergeShareUse(mlir::Operation *user, mlir::Value value);
     static mlir_ts::StoreOp storeAfterRetain(mlir_ts::RetainOp retainOp);
     static mlir_ts::RetainOp retainBeforeStore(mlir_ts::StoreOp storeOp);
-    // `let x: C;` declared without a value, refused in the dry run (noteUninitializedLet): counted for the real run
-    llvm::SetVector<mlir::Operation *> uninitializedLets;
     void noteUninitializedLet(mlir::Operation *op);
     // `let x: C;` (rc's default value) or `let v: number[] | string;` (its type's default) declared without a value
     static bool isUninitializedLet(mlir_ts::VariableOp varOp)
@@ -1059,8 +950,6 @@ class OwnershipInferencePass
         RecordWalk walk;
     };
 
-    llvm::SmallVector<std::shared_ptr<BorrowingRecord>> records;
-
     // A borrowing object (USER RULING 11-29, TSLANG 228): `new C(b)` of a class whose constructor keeps `b` only in a
     // field nothing else writes or takes, `b` a value this function does not own (a place read, a parameter, a
     // borrowing local), and the object kept nowhere (walkRecord): the object borrows what the field holds, for as
@@ -1076,18 +965,8 @@ class OwnershipInferencePass
         RecordWalk walk;
     };
 
-    llvm::SmallVector<std::shared_ptr<BorrowingObject>> borrowingObjects;
-    llvm::DenseMap<mlir::Operation *, BorrowingObject *> borrowingObjectCalls;
-
     // (borrowingConstructorField, fieldGivenAwayElsewhere: OwnershipFacts.h)
     void classifyBorrowingObjects();
-
-    // a store of a place read into a borrowing record's field -> the record's uses, which are the
-    // read's uses too (walkBorrowed)
-    llvm::DenseMap<mlir::Operation *, BorrowingRecord *> recordStoreUses;
-    // an array literal that only borrows its elements (classifyLocalBorrowingArrays, TSLANG 55) ->
-    // its uses, and those of what is read out of it: uses of each element (walkBorrowed)
-    llvm::DenseMap<mlir::Operation *, llvm::SmallVector<BorrowUse>> arrayElementUses;
 
     // Can a value of this type point into a heap block - a reference into one, a block of its own,
     // or a method bound to one? A number or a boolean read out of a borrowed block cannot.
@@ -1620,15 +1499,6 @@ class OwnershipInferencePass
                              llvm::ArrayRef<mlir::Operation *> releases, llvm::SmallVectorImpl<BorrowUse> &uses,
                              llvm::SetVector<mlir::Operation *> &toErase);
 
-    // the `ts.RetainSlot`s of the `let`s that borrow a merge (borrowsThroughMerge): erased, and
-    // decided there
-    llvm::DenseSet<mlir::Operation *> mergeBorrowRetains;
-
-    // the `ts.RetainSlot`s of the `let`s declared from a merge of owning locals (TSLANG 58, `const
-    // selected = c ? tensor0 : tensor1`): a receiver of each of those locals, which the `let` borrows
-    // (decideSlot)
-    llvm::DenseSet<mlir::Operation *> mergedSlotRetains;
-
     // A call that keeps an argument and is given the same value again through another operand - the
     // value itself, a view of it, something read out of it, another read of its slot (`f(n, n)`,
     // `f(h, n, n.v)` with only the first `n` kept): the callee takes the value while it borrows it
@@ -1726,8 +1596,6 @@ class OwnershipInferencePass
         mlir::Location loc;
     };
 
-    llvm::SmallVector<EdgeRelease> edgeReleases;
-
     // The use that kept placeOnUnmovedEdges from placing the releases, for the error's note.
     mlir::Operation *joinedUse = nullptr;
 
@@ -1810,8 +1678,6 @@ class OwnershipInferencePass
         mlir::Value slot;
         mlir::Operation *after;
     };
-
-    llvm::SmallVector<SlotClear> slotClears;
 
     // The move out of `varOp` at `taker` (rc's retain at `acquire`) reaches `release`, in an exception
     // handler, on some paths only: the scope's release on the unwind leg of a block wrapped in a TryOp
@@ -2017,6 +1883,155 @@ class OwnershipInferencePass
 
     void reportMovedOnSomePaths(mlir::Operation *move, mlir::Operation *release, llvm::StringRef name,
                                 mlir::Operation *usedAt = nullptr);
+
+    // The state of a function's inference is in two structs: RunState, what one run of `analyze` (the dry run, the
+    // trial run, the real run) builds and the next starts without (`resetFunctionState`), and FunctionState, what the
+    // runs of one function share and the next function starts without (the top of `runOnFunction`). A few of
+    // FunctionState's members are cleared again between the runs, by design (`fn.dryRunCapture` after the trial run).
+    // The data members of the pass in neither, and why:
+    // - countsFallback, report: the pass's options, set once (the copy constructor copies countsFallback).
+    // - dryRun, trialRun, overwriteCounts: the mode of the run in progress, set by `runOnFunction` around each run.
+    // - quiet, refusingByDesign, overwriteReport, collectDepth, followClosureDepth: counters that nest inside a run
+    //   (a scope adds one and takes it back); state reset in the middle of a scope would lose the count.
+    // - failures: the errors of the run in progress, set to 0 by `runOnFunction` before the runs that read it.
+    // - dominance: the dominance of the function being analysed, set at the start of `analyze` and of the repairs
+    //   that need it.
+    // - dryRunAttrs: the attributes the dry run set on ops, taken off by `runOnFunction` (Task 3 of the plan
+    //   2026-12-10-own-inference-driver removes it).
+    // - splitLetCandidates: decided between the runs (`splitBorrowingLets`), cleared by `runOnFunction` itself.
+    // - cycleWarnings, functionFails: the result of one function, said and cleared by `runOnOperation` around it.
+    // - exitReleases, takenOps, joinedUse: scratch of one step of a run, cleared by that step before it starts.
+    struct RunState
+    {
+        // What in this function may destroy a value held by a field or an element: an overwrite of a
+        // field or an element, an array op that removes elements, a call.
+        llvm::SmallVector<mlir::Operation *> drops;
+        llvm::SmallVector<EdgeRelease> edgeReleases;
+        llvm::SmallVector<SlotClear> slotClears;
+        // derivedFrom's answer for each value it was asked about in this function; held by pointer, so
+        // an answer stays put while the next one is added
+        llvm::DenseMap<mlir::Value, std::shared_ptr<llvm::DenseSet<mlir::Value>>> derivedCache;
+        llvm::SmallVector<std::shared_ptr<Closure>> closures;
+        // the capture boxes of object literals that borrow what they capture (classifyLiteralCaptures):
+        // `uses` only, what reaches the literal
+        llvm::SmallVector<std::shared_ptr<Closure>> literalBoxes;
+        // each closure over a cell, by its `ts.CreateBoundFunction`
+        llvm::DenseMap<mlir::Operation *, Closure *> closureOf;
+        // each generator's capture box, which escapes with its state object (classifyStateBoxes)
+        llvm::DenseMap<mlir::Value, Closure *> stateBoxes;
+        // rc's retains for stores into borrowing fields, and those fields' releases (classifyBorrowingFields)
+        llvm::DenseSet<mlir::Operation *> fieldBorrowRetains;
+        llvm::SmallVector<mlir::Operation *> fieldBorrowReleases;
+        // the `ts.RetainSlot`s of the `let`s that borrow a merge (borrowsThroughMerge): erased, and
+        // decided there
+        llvm::DenseSet<mlir::Operation *> mergeBorrowRetains;
+        // the `ts.RetainSlot`s of the `let`s declared from a merge of owning locals (TSLANG 58, `const
+        // selected = c ? tensor0 : tensor1`): a receiver of each of those locals, which the `let` borrows
+        // (decideSlot)
+        llvm::DenseSet<mlir::Operation *> mergedSlotRetains;
+        // `let b = q; ... b = r;` of owning locals: a `let` given reads of other owning locals (and of
+        // places and parameters), assigned at least once, and whose reads nothing keeps. Each value it is
+        // given is a borrow of its owner until the next assignment, never a move (borrowsOnly).
+        llvm::SmallPtrSet<mlir::Operation *, 4> localBorrowingLets;
+        // a copy stored into a borrowing box -> its closure
+        llvm::DenseMap<mlir::Operation *, Closure *> captureStores;
+        // rc's references for boxes, which the closures decide
+        llvm::DenseSet<mlir::Operation *> captureRetains;
+        // A string read out of a place, given to a call that may release it (the dry run's): the call
+        // gets a copy instead, released after it (spec 22), read -> call; or stored into a place, which
+        // owns the copy (spec 50), read -> store
+        llvm::SmallVector<std::pair<mlir::Operation *, mlir::Operation *>> callCopies;
+        // `arith.select`s that two fresh values moved into (selectRetainOf): the real run releases the one
+        // not selected right after each
+        llvm::SmallSetVector<mlir::Operation *, 2> selectMoves;
+        llvm::DenseSet<mlir::Value> returnedParams;
+        // The stores of splicedFieldTakeOf's takes: each stores a value that is its place's own from then
+        // on, so it is no use of the object the value was read out of, which the store's release frees
+        llvm::SmallPtrSet<mlir::Operation *, 4> splicedTakers;
+        // The parameter this function's result borrows (`__own_result_borrows`), or -1; and the
+        // parameters (or views of them) whose rc reference for the caller was already decided.
+        int returnsBorrowOf = -1;
+        // The parameters this function's result is a borrowing record of (OWN_RESULT_RECORD_ATTR_NAME,
+        // spec 32); empty for none.
+        llvm::SmallVector<int> returnsRecordOf;
+        llvm::SmallVector<std::shared_ptr<BorrowingRecord>> records;
+        // a store of a place read into a borrowing record's field -> the record's uses, which are the
+        // read's uses too (walkBorrowed)
+        llvm::DenseMap<mlir::Operation *, BorrowingRecord *> recordStoreUses;
+        // an array literal that only borrows its elements (classifyLocalBorrowingArrays, TSLANG 55) ->
+        // its uses, and those of what is read out of it: uses of each element (walkBorrowed)
+        llvm::DenseMap<mlir::Operation *, llvm::SmallVector<BorrowUse>> arrayElementUses;
+        llvm::SmallVector<std::shared_ptr<BorrowingObject>> borrowingObjects;
+        llvm::DenseMap<mlir::Operation *, BorrowingObject *> borrowingObjectCalls;
+    };
+    RunState run;
+
+    struct FunctionState
+    {
+        // The `let`s the dry run refused for being assigned or for keeping what they borrow: the only
+        // ones classifyLocalBorrowingLets may make borrowers of, in the real run. A `let` today's
+        // analysis accepts keeps its moves.
+        llvm::SmallPtrSet<mlir::Operation *, 4> localLetCandidates;
+        // The counted values of this function: each the unit countedUnitOf gives - the root of a value,
+        // or the slot of a local or a parameter whose reads it is - in the order they were found.
+        llvm::DenseSet<mlir::Value> countedValues;
+        llvm::SmallVector<mlir::Value> countedOrder;
+        // ...DescriptorObjectsAnalysis's answer, read once per function, when first asked
+        std::optional<bool> moduleHoldsDescriptorObjects;
+        // the error each counted value's dry run would have reported (the warning's notes)
+        llvm::DenseMap<mlir::Value, RecordedDiagnostic> dryRunDiagnostics;
+        // what the dry run's report sites emitted, in order, swallowed (the flag only), each with the
+        // value it concerns (reportSubject at its `reporting()`), or null
+        llvm::SmallVector<std::pair<mlir::Value, RecordedDiagnostic>> dryRunCapture;
+        // the first dry run's errors under --own-fallback=count (plain own's), before the trial run records its own
+        llvm::SmallVector<std::pair<mlir::Value, RecordedDiagnostic>> plainOwnErrors;
+        // the places of reads held until the exit with a warning of their own, said by warnCounted
+        llvm::SmallVector<mlir::Location> heldWarnings;
+        // the errors the real run raised about a counted value: notes of its warning, not errors, in order
+        llvm::SmallVector<std::pair<mlir::Value, RecordedDiagnostic>> countedErrors;
+        // the errors of lent call results holdRefusedBorrows could not hold: they stay errors
+        llvm::SmallVector<RecordedDiagnostic> unheldErrors;
+        // A `let` given a read of a place, used after a call that may free what it reads (the dry run's): the `let` takes a
+        // reference of its own - a copy of a string or an `any`, else a count of the object (USER RULING 11-27, TSLANG
+        // 219): countLetsUsedAfterCalls
+        llvm::SetVector<mlir::Operation *> letsUsedAfterCalls;
+        llvm::DenseMap<mlir::Operation *, SilentCountEvent> silentCountEvents;
+        llvm::SmallVector<SilentCount> silentCounts;
+        // --own-fallback=count: the calls whose lent result a `let` keeps past its lender, given a count of its own right
+        // after the call (countLetsUsedAfterCalls) - born owning a share from there, as a fresh result is
+        llvm::DenseSet<mlir::Operation *> lentResultsCounted;
+        // A release of a field's old value by this function's own assignment (`a.next = null`) that a borrow outlives:
+        // whether a borrow it ends may be counted (countableOverwrite, asked once each; overwriteCounts)
+        llvm::DenseMap<mlir::Operation *, bool> overwriteChecks;
+        // the count holdReadUntilExit takes for its hidden local: never rc's retain of the value for a place that
+        // borrows it (retainBefore), which would then erase the hold's count and keep rc's, never given back
+        llvm::DenseSet<mlir::Operation *> holdRetains;
+        // the values holdReadUntilExit holds to the function's exit (keptForCounted)
+        llvm::DenseSet<mlir::Value> heldUnits;
+        // the dry run under plain own saw a refusal of that shape (sawOverwriteRefusal), and the report being made now is
+        // one (overwriteReport, OverwriteReportScope)
+        bool sawOverwriteRefusal = false;
+        // --own-fallback=count: the folded `const` reads countFoldedConstRead left as they are, held if the trial fails
+        llvm::SmallVector<mlir::Operation *, 4> foldedReadsLeft;
+        // rc's retains of borrows on their way into a merge the dry run refused (noteMergedBorrow): the real run keeps them
+        // as the merge's shares (OWN_MERGE_SHARE_ATTR_NAME)
+        llvm::SetVector<mlir::Operation *> mergeShareRetains;
+        // `let x: C;` declared without a value, refused in the dry run (noteUninitializedLet): counted for the real run
+        llvm::SetVector<mlir::Operation *> uninitializedLets;
+        // A closure read out of a place and captured by an adapter this compiler made (the dry run's): counted, the
+        // adapter's box holding an extra owner of it (TSLANG 220, capturedByAdapter)
+        llvm::SetVector<mlir::Operation *> adapterCaptures;
+        // The value the check running now is about (SubjectScope), given to the report a `reporting()`
+        // arms: an error is linked to a value only so, never by where it is. A report outside a check
+        // that names its value, one a site emits without `reporting()`, and one beyond what the fallback
+        // counts (reportingUncounted, disarmReport) concern no value: they stay errors.
+        mlir::Value reportSubject;
+        mlir::Value armedSubject;
+        // with the flag, failure is decided after the real run: signalled, and errors left as errors
+        bool failureSignalled = false;
+        unsigned uncountedErrors = 0;
+    };
+    FunctionState fn;
 };
 
 } // namespace own_inference

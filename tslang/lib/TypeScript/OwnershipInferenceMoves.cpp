@@ -1115,7 +1115,7 @@ namespace own_inference
 
     bool OwnershipInferencePass::borrowedByLocalLets(mlir::Value value, llvm::SetVector<mlir::Operation *> &toErase)
     {
-        if (localBorrowingLets.empty())
+        if (run.localBorrowingLets.empty())
         {
             return true;
         }
@@ -1158,7 +1158,7 @@ namespace own_inference
     bool OwnershipInferencePass::checkValueMoves(mlir::Value value, llvm::SetVector<mlir::Operation *> &toErase)
     {
         // a counted value (--own-fallback=count) keeps rc's ops: no move of it is checked or erased
-        if ((!dryRun || trialRun) && countedValues.contains(countedUnitOf(value)))
+        if ((!dryRun || trialRun) && fn.countedValues.contains(countedUnitOf(value)))
         {
             return false;
         }
@@ -1387,7 +1387,7 @@ namespace own_inference
             toErase.insert(op);
             if (mlir::isa<mlir_ts::RetainSlotOp>(op))
             {
-                mergeBorrowRetains.insert(op);
+                run.mergeBorrowRetains.insert(op);
             }
         }
 
@@ -1419,7 +1419,7 @@ namespace own_inference
                 // an element of an array that borrows it (a rest argument, `console.log(pair().value)`,
                 // classifyArgumentArrays; or a local array literal, classifyLocalBorrowingArrays): rc's
                 // retain for it is gone, and what uses the array reads the field
-                if (mlir::isa<mlir_ts::RetainOp>(user) && fieldBorrowRetains.contains(user))
+                if (mlir::isa<mlir_ts::RetainOp>(user) && run.fieldBorrowRetains.contains(user))
                 {
                     return;
                 }
@@ -1428,7 +1428,7 @@ namespace own_inference
                 {
                     reads.push_back(user);
                     forEachUse(user->getResult(0), [&](mlir::Operation *arrayUser, mlir::Value) { reads.push_back(arrayUser); });
-                    if (auto found = arrayElementUses.find(user); found != arrayElementUses.end())
+                    if (auto found = run.arrayElementUses.find(user); found != run.arrayElementUses.end())
                     {
                         for (auto &use : found->second)
                         {
@@ -1620,7 +1620,7 @@ namespace own_inference
             if (auto *selectRetain = selectRetainOf(taker, value))
             {
                 moved.push_back(selectRetain);
-                selectMoves.insert(taker);
+                run.selectMoves.insert(taker);
             }
 
             auto *acquire = acquirePoint(taker, value);
@@ -2208,7 +2208,7 @@ namespace own_inference
 
         if (clearAfter)
         {
-            slotClears.push_back({slot, clearAfter});
+            run.slotClears.push_back({slot, clearAfter});
         }
 
         markBoundMethodsTaking(taker, value);

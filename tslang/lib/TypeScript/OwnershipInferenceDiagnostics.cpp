@@ -348,11 +348,11 @@ namespace own_inference
 
         // a shape beyond tier 1 (a parameter its callers cannot be told about, a closure that escapes,
         // a method read through an interface) is not a counted value's report
-        auto subject = armedSubject;
+        auto subject = fn.armedSubject;
         disarmReport();
         if (!value || !reportShapeOfSecondReference(op, rootOf(value), name))
         {
-            armedSubject = subject;
+            fn.armedSubject = subject;
             auto diag = op->emitError(name == "this value" ? std::string("a value") : ("'" + name + "'").str())
                         << " takes a second reference; -mm=own cannot prove a move or a borrow here yet";
             noteLostFacts(diag);
@@ -1293,7 +1293,7 @@ namespace own_inference
     {
         if (candidate && use && end)
         {
-            silentCountEvents.try_emplace(candidate, SilentCountEvent{use->getLoc(), end->getLoc()});
+            fn.silentCountEvents.try_emplace(candidate, SilentCountEvent{use->getLoc(), end->getLoc()});
         }
     }
 
@@ -1306,19 +1306,19 @@ namespace own_inference
             }
 
             auto unit = countedUnitOf(value);
-            return countedValues.contains(unit) ? unit : countedValues.contains(value) ? value : mlir::Value();
+            return fn.countedValues.contains(unit) ? unit : fn.countedValues.contains(value) ? value : mlir::Value();
         };
 
         llvm::SmallPtrSet<mlir::Operation *, 8> seen;
 
         // a `let` or a read used after a call that may free what it borrows, or after an overwrite (USER RULING 11-27)
-        for (auto *candidate : letsUsedAfterCalls)
+        for (auto *candidate : fn.letsUsedAfterCalls)
         {
             // (one lent by its call is counted by --own-fallback=count, which warns there itself)
             if (auto varOp = mlir::dyn_cast<mlir_ts::VariableOp>(candidate))
             {
                 if (auto init = varOp.getInitializer(); init && init.getDefiningOp() &&
-                                                         lentResultsCounted.contains(init.getDefiningOp()))
+                                                         fn.lentResultsCounted.contains(init.getDefiningOp()))
                 {
                     continue;
                 }
@@ -1332,16 +1332,16 @@ namespace own_inference
 
             SilentCount count{candidate->getLoc(), "-mm=own counts this object here: it is used after it may be released "
                                                    "or overwritten", unit, std::nullopt};
-            if (auto found = silentCountEvents.find(candidate); found != silentCountEvents.end())
+            if (auto found = fn.silentCountEvents.find(candidate); found != fn.silentCountEvents.end())
             {
                 count.event = std::make_pair(found->second.end, found->second.use);
             }
 
-            silentCounts.push_back(std::move(count));
+            fn.silentCounts.push_back(std::move(count));
         }
 
         // a `let` declared without a value, given a borrow (USER RULING 11-28)
-        for (auto *candidate : uninitializedLets)
+        for (auto *candidate : fn.uninitializedLets)
         {
             auto unit = countedUnit(candidate->getResult(0));
             if (!unit || !seen.insert(candidate).second)
@@ -1349,12 +1349,12 @@ namespace own_inference
                 continue;
             }
 
-            silentCounts.push_back({candidate->getLoc(), "-mm=own counts this object here: a `let` declared without a "
+            fn.silentCounts.push_back({candidate->getLoc(), "-mm=own counts this object here: a `let` declared without a "
                                                          "value is given a value it cannot own", unit, std::nullopt});
         }
 
         // a borrow merged with a value that owns (`c ? e : new B()`, USER RULING 11-28): the merge's share
-        for (auto *retain : mergeShareRetains)
+        for (auto *retain : fn.mergeShareRetains)
         {
             if (!retain->hasAttr(OWN_MERGE_SHARE_ATTR_NAME))
             {
@@ -1366,7 +1366,7 @@ namespace own_inference
             {
                 if (auto storeOp = storeAfterRetain(retainOp))
                 {
-                    if (auto *slot = storeOp.getReference().getDefiningOp(); slot && uninitializedLets.contains(slot))
+                    if (auto *slot = storeOp.getReference().getDefiningOp(); slot && fn.uninitializedLets.contains(slot))
                     {
                         continue;
                     }
@@ -1378,17 +1378,17 @@ namespace own_inference
                 continue;
             }
 
-            silentCounts.push_back({retain->getLoc(), "-mm=own counts this object here: it borrows on one path and owns "
+            fn.silentCounts.push_back({retain->getLoc(), "-mm=own counts this object here: it borrows on one path and owns "
                                                       "on another", countedUnitOf(retain->getOperand(0)), std::nullopt});
         }
     }
 
     void OwnershipInferencePass::warnSilentCounts()
     {
-        for (auto &count : silentCounts)
+        for (auto &count : fn.silentCounts)
         {
             // (a value --own-fallback=count counted for a report is warned about by warnCounted, with that report)
-            if (count.unit && llvm::is_contained(countedOrder, count.unit))
+            if (count.unit && llvm::is_contained(fn.countedOrder, count.unit))
             {
                 continue;
             }
@@ -1401,7 +1401,7 @@ namespace own_inference
             }
         }
 
-        silentCounts.clear();
+        fn.silentCounts.clear();
     }
 
     void OwnershipInferencePass::reportDecisions()
