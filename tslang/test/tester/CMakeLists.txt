@@ -10978,3 +10978,10 @@ add_test(NAME test-own-fallback-err-own_err_global_argument_in_try
 set_tests_properties(test-own-fallback-err-own_err_global_argument_in_try PROPERTIES
                      PASS_REGULAR_EXPRESSION ":6:75: error: a value read out of the global 'G' is lent to a call that may release or overwrite it"
                      FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed")
+add_test(NAME test-jit-own-fallback-global-virtual-method-loop
+         COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own --own-fallback=count
+                 --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_global_virtual_method_loop.ts")
+set_tests_properties(test-jit-own-fallback-global-virtual-method-loop
+                     PROPERTIES PASS_REGULAR_EXPRESSION "510015000 30001"
+                                FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
