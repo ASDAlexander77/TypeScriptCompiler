@@ -392,6 +392,52 @@ shape needs `f` itself to keep its retain, a decision across functions, so it is
   unchanged; the own-errors tests (`tslang/test/tester/own`, about 359 expected errors) still fail
   as expected.
 
+## Adding a family
+
+Added 2026-12-11. Since the user's ruling of 2026-12-09, the flag is a general rule: every refusal a count can answer
+becomes a count and a warning. That work goes one family at a time, largest first, from the table in
+[2026-12-10-own-fallback-refusals.md](2026-12-10-own-fallback-refusals.md). `own_err_audit.py --flag --family
+"<words of the message>"` lists a family's files.
+
+This section is how batch 1 (#1176) and the fixes after it (#1178, #1179, #1181) were done, written as rules. It also
+covers what those fixes had to repair.
+
+1. **A family is added at its report site.** The site arms the value it reports (`reporting()`, `armedSubject`). The
+   repair that answers it runs between the dry run and the real run. A site that reports before inference runs
+   (the signature pass) first needs a way to hand its refusal to inference as a value to count. The first such family
+   builds that way, and the others use it.
+2. **The repair acts only on what a second trial still refuses** (invariant I1 of `holdRefusedBorrows`). A program
+   plain own accepts is never counted: the corpus sweep shows no file own accepts gaining a warning.
+3. **A counted value keeps every retain and release rc placed for it, and so does its group.** Its group is each
+   local declared from it or given it, and what they are given (`countedGroup`).
+   - A repair that counts one value alone, such as a read held until the exit (`holdReadUntilExit`), must not leave
+     a local of that value's group with rc's retain and own's releases. Two things went wrong this way, both fixed
+     2026-12-11:
+     - A `let` declared from a held read and then stored into a field, an element or a global, or returned, gave
+       that place no count (`let v5 = G.v; G.items[0] = v5`, a double free). Such a read is no longer held.
+     - Where the real run still leaves a retain lowering refuses, the function fails with plain own's errors
+       (`leavesUncountedRetain`: `let a = h.a; a = [..]`, `let [a] = pair`).
+   - A repair that adds a retain adds the release on every path out, the unwind paths too. Where it cannot (a
+     function with a `try`, for most repairs today), the error stays.
+4. **A site that cannot leave its value's operations whole stays an error,** and the guide (`docs/own-memory-model.md`,
+   "Counted fallback") says so. Examples: where own's IR has no local and no retain to keep (constraint 5, and the
+   table's "rc op to keep" column), a closure's cell, or a tagged union's payload.
+5. **A family is proved when all of the following hold:**
+   - its `own_err` tests compile with the flag, are added to `fallback_general_test` (warning expected), and print
+     what gc prints;
+   - each newly accepted program is looped 3000 and 30000 times, with its exit code and peak memory compared with
+     rc's (a hold that is not given back before its value is made again grows with the loop);
+   - `mm_fuzz.py --own-fallback` in plain, `--classes` and `--deep` modes, 300 seeds each, finds nothing;
+   - the corpus sweep shows no file own accepts counted or changed. Compare every changed diagnostic, warnings
+     included, not only errors and output.
+6. **What the batches had to fix, to look for in each new family:**
+   - a lent call result taken for its whole argument when it lends a part (#1178);
+   - a `let` declared from a lent result keeping rc's release of a count own's callee never took (#1178, #1179);
+   - a held count taken for the callee's (#1179);
+   - a counted value given to a call that keeps it, with no count for the keeper (#1181).
+
+   A string or an `any` is copied by another repair, never counted as well. Each family's tests include one.
+
 ## Left to the builder
 
 - The exact bit widths, and where `extraShift` lives (`Defines.h` beside the existing markers).
