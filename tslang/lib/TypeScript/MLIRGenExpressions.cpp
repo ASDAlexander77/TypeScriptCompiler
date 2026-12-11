@@ -5998,7 +5998,7 @@ namespace mlirgen
         oli.receiverType = objectTypesAsTuples(genContext.receiverType);
         if (!oli.receiverType && genContext.receiverFuncType && !mth.isAnyFunctionType(genContext.receiverFuncType))
         {
-            oli.memberReceiverType = mth.stripOptionalType(genContext.receiverFuncType);
+            oli.memberReceiverType = objectTypesAsTuples(mth.stripOptionalType(genContext.receiverFuncType));
         }
 
         if (oli.receiverType)
