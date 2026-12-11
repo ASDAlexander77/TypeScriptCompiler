@@ -138,6 +138,16 @@ ASAN_REPORT = "ERROR: AddressSanitizer"
 NO_ASAN_RUNTIME = "no clang resource directory with the AddressSanitizer runtime"
 
 
+def asan_kind(output):
+    """The kind of the first AddressSanitizer report in output ("heap-use-after-free", "attempting double-free",
+    "SEGV"), or None: one report is the same failure as another only when they are of one kind."""
+    m = re.search(r"ERROR: AddressSanitizer: ([\w-]+(?: [\w-]+)?) on ", output)
+    if m:
+        return m.group(1)
+    m = re.search(r"ERROR: AddressSanitizer: ([\w-]+)", output)
+    return m.group(1) if m else None
+
+
 # ---------------------------------------------------------------------------------------------
 # Toolchain
 
@@ -1212,6 +1222,8 @@ class Minimizer:
         self.work = work
         self.tries = 0
         self.cache = {}
+        # "asan": the kind of report the original gave (its first check), which every smaller program must keep
+        self.asan = None
 
     def interesting(self, lines):
         if not well_formed(lines):
@@ -1226,6 +1238,10 @@ class Minimizer:
         bad_run = ("crash", "wrong")
         k = kinds.get(self.model)
         ok = k == self.kind or (k in bad_run and self.kind in bad_run)
+        if ok and k == "asan":
+            found = asan_kind(results[self.model].output)
+            self.asan = self.asan or found
+            ok = found == self.asan
         self.cache[key] = ok
         return ok
 
@@ -1833,7 +1849,8 @@ def cmd_run(args, tc, recheck):
             row = [label, gc.summary(), res["rc"].summary(), res["own"].summary()]
             for mm, kind in sorted(kinds.items()):
                 stats.add("FAIL-%s-%s" % (mm, kind))
-                sig = (mm, kind, res[mm].run_code if kind == "crash" else None)
+                sig = (mm, kind, res[mm].run_code if kind == "crash" else
+                       asan_kind(res[mm].output) if kind == "asan" else None)
                 with sig_lock:
                     n = minimized_per_sig.get(sig, 0)
                     minimized_per_sig[sig] = n + 1
