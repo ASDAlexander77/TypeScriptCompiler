@@ -10193,7 +10193,7 @@ endif()
 
 # Stack promotion (docs/superpowers/specs/2026-10-18-stack-promotion-design.md). Run tests: every
 # model, JIT and ahead of time; the output must not depend on where an object lives.
-set(stack_promotion_run_tests class_call_same_as_new literal_boxed_local leaf_local leaf_returned
+set(stack_promotion_run_tests class_call_same_as_new literal_boxed_local literal_boxed_passed leaf_local leaf_returned
     ctor_local borrow_uses pass_to_reader pass_to_keeper method_keeps_this virtual_one_keeps ctor_keeps_this
     to_interface to_any pass_to_print loop_carried
     fields_string fields_object field_overwrite return_field try_region conditional_alloc shared_handle
@@ -10302,6 +10302,7 @@ tslang_add_test(NAME test-jit-gc-stack-off-class-call COMMAND test-runner -jit -
 # Decision tests: `<file>|<regex>`; the remark at the allocation site says stack, or heap and why.
 set(stack_promotion_decision_tests
     "literal_boxed_local|literal_boxed_local\.ts:6:19: remark: stack-promotion: stack"
+    "literal_boxed_passed|literal_boxed_passed\.ts:11:19: remark: stack-promotion: stack"
     "leaf_local|leaf_local\.ts:11:19: remark: stack-promotion: stack"
     "leaf_returned|leaf_returned\.ts:8:15: remark: stack-promotion: heap: returned"
     "ctor_local|ctor_local\.ts:14:19: remark: stack-promotion: stack"

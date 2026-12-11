@@ -652,6 +652,15 @@ class StackEscapeFacts
                     return escapes(castOp.getResult(), walk);
                 }
 
+                // a boxed literal read through a reference to its own storage tuple (a field read, or the literal copied
+                // field by field into a tuple of another type): the same block, seen through its fields
+                if (auto refType = dyn_cast<mlir_ts::RefType>(castOp.getType());
+                    refType && isa<mlir_ts::ObjectType>(castOp.getIn().getType()) &&
+                    refType.getElementType() == cast<mlir_ts::ObjectType>(castOp.getIn().getType()).getStorageType())
+                {
+                    return escapes(castOp.getResult(), walk);
+                }
+
                 return "converted";
             })
             .Case<mlir_ts::NewInterfaceOp>([&](auto) { return "converted"; })
