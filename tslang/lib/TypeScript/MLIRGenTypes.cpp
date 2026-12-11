@@ -337,6 +337,21 @@ namespace mlirgen
             extendsResult = ExtendsResult::True;
         }
 
+        // `K extends object`, an object of any shape: a class's instance, an interface, an object, an array and a tuple
+        // are one, as in TypeScript (#1210). Only for a type parameter's constraint: in a conditional type
+        // (`T extends object ? DeepReadonlyObject<T> : T`) an interface taken as one recurses into mapped types the
+        // compiler refuses as circular (conditionalTypes1.ts)
+        if (extendsResult != ExtendsResult::True)
+        {
+            if (auto objectType = dyn_cast<mlir_ts::ObjectType>(constraintType);
+                objectType && isa<mlir_ts::AnyType>(objectType.getStorageType())
+                && isa<mlir_ts::ClassType, mlir_ts::InterfaceType, mlir_ts::TupleType, mlir_ts::ConstTupleType,
+                       mlir_ts::ObjectType, mlir_ts::ArrayType, mlir_ts::ConstArrayType>(type))
+            {
+                extendsResult = ExtendsResult::True;
+            }
+        }
+
         if (extendsResult != ExtendsResult::True)
         {
             // special case when we work with generic type(which are not specialized yet)
