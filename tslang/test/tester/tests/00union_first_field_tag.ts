@@ -31,7 +31,7 @@ function main() {
         const n: Shape | null = i % 3 == 0 ? null : s;
         if (n !== null) assert(describe(n) == d, "widened with null");
         const a: any = make(i);
-        assert(typeof a == "tuple", "boxed");
+        assert(typeof a == "object", "boxed");
     }
     assert(describe(make(4)) == "s4:4", "sq");
     assert(describe(make(5)) == "c5:2", "ci");

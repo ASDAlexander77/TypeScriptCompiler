@@ -3450,6 +3450,19 @@ namespace mlirgen
         if (auto interfaceType = dyn_cast<mlir_ts::InterfaceType>(valueType))
         {
             ::llvm::ArrayRef<::mlir::typescript::FieldInfo> fields;
+            // ...and to an object type over a tuple (object-literal references): its fields copied, as for a tuple, in
+            // an object of their own (it was a bare cast, the interface's two words read as the object's one)
+            if (auto objectType = dyn_cast<mlir_ts::ObjectType>(type))
+            {
+                if (auto storageTupleType = dyn_cast<mlir_ts::TupleType>(objectType.getStorageType()))
+                {
+                    fields = storageTupleType.getFields();
+                    auto tupleValue = castInterfaceToTuple(location, value, interfaceType, fields, genContext);
+                    EXIT_IF_FAILED_OR_NO_VALUE(tupleValue)
+                    return cast(location, type, V(tupleValue), genContext);
+                }
+            }
+
             if (auto tupleType = dyn_cast<mlir_ts::TupleType>(type))
             {
                 fields = tupleType.getFields();
