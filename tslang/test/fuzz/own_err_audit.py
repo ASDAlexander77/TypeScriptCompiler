@@ -30,7 +30,8 @@ ERROR = re.compile(r"^.*?\.ts:\d+:\d+: error: (.*)$")
 
 def elide(message):
     """The message with its names, numbers and types elided, so files refused for the same reason group together."""
-    message = re.sub(r"'[^']*'", "'X'", message)
+    # (a quoted name starts after a space, an open bracket or the start, so "X's" in a word is left alone)
+    message = re.sub(r"(?:(?<=^)|(?<=[\s(\[]))'[^']*'(?=[\s.,;:)\]]|$)", "'X'", message)
     message = re.sub(r"`[^`]*`", "`X`", message)
     message = re.sub(r"\b\d+\b", "N", message)
     return message.strip()
@@ -116,7 +117,7 @@ def compile_one(tslang, path, flag):
     cmd = [tslang, "--emit=llvm", "--no-default-lib", "--opt", "--opt_level=3", "-mm=own"]
     if flag:
         cmd.append("--own-fallback=count")
-    cmd += [os.path.basename(path), "-o", os.devnull if os.name != "nt" else "NUL"]
+    cmd += [os.path.basename(path), "-o", os.devnull]
     try:
         p = subprocess.run(cmd, cwd=os.path.dirname(path), capture_output=True, timeout=120)
     except subprocess.TimeoutExpired:

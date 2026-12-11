@@ -413,10 +413,12 @@ covers what those fixes had to repair.
    - A repair that counts one value alone, such as a read held until the exit (`holdReadUntilExit`), must not leave
      a local of that value's group with rc's retain and own's releases. Two things went wrong this way, both fixed
      2026-12-11:
-     - A `let` declared from a held read and then stored into a field, an element or a global, or returned, gave
-       that place no count (`let v5 = G.v; G.items[0] = v5`, a double free). Such a read is no longer held.
+     - A `let` declared from a held read gave nothing it handed the value to a count: a field, an element or a
+       global it was stored into, a call it was given to, a literal it was put in, a closure that captured it, a
+       return, or another local that did any of these (`let v5 = G.v; G.items[0] = v5`, a double free). Such a read
+       is no longer held: the `let`s declared from it may only read it (`holdReadUntilExit`).
      - Where the real run still leaves a retain lowering refuses, the function fails with plain own's errors
-       (`leavesUncountedRetain`: `let a = h.a; a = [..]`, `let [a] = pair`).
+       (`leftUncountedRetain`: `let a = h.a; a = [..]`, `let [a] = pair`).
    - A repair that adds a retain adds the release on every path out, the unwind paths too. Where it cannot (a
      function with a `try`, for most repairs today), the error stays.
 4. **A site that cannot leave its value's operations whole stays an error,** and the guide (`docs/own-memory-model.md`,

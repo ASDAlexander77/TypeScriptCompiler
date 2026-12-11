@@ -10760,10 +10760,19 @@ foreach(own_part_mode "" "--own-fallback=count")
                                     FAIL_REGULAR_EXPRESSION "error:|warning:|assertion failed|Stack dump|Exception Code")
 endforeach()
 # -mm=own --own-fallback=count: four own_err files that stopped at lowering's "ownership inference left a retain behind"
-# (a read held and counted alone, its `let` left neither counted nor erased). Each counts and runs, or gives its own
-# error as without the flag - never the compiler's own.
-foreach(own_left_retain own_err_destructure_element_reassigned own_err_destructure_element_returned
-                        own_err_field_let_assigned own_err_pushed_let_popped)
+# (a read held and counted alone, its `let` left neither counted nor erased). Each gives its own error, as without the
+# flag (own_error_cases), and no "counts this object here" - never the compiler's own error.
+set(own_left_retain_cases
+    "own_err_destructure_element_reassigned|:10:11: error: 'a' borrows 'pair..' but is used here after it may be released or overwritten"
+    "own_err_destructure_element_returned|:9:5: error: 'a' borrows 'pair..' and cannot be stored, returned or captured"
+    "own_err_field_let_assigned|:12:5: error: 'a' borrows 'h[.]a' and cannot be assigned. -mm=own cannot prove that yet"
+    "own_err_pushed_let_popped|:17:9: error: a value that borrows 'this[.]pipes..' is used here after it may be released or overwritten"
+)
+foreach(own_left_retain_case IN LISTS own_left_retain_cases)
+    string(FIND "${own_left_retain_case}" "|" own_left_retain_bar)
+    string(SUBSTRING "${own_left_retain_case}" 0 ${own_left_retain_bar} own_left_retain)
+    math(EXPR own_left_retain_bar "${own_left_retain_bar} + 1")
+    string(SUBSTRING "${own_left_retain_case}" ${own_left_retain_bar} -1 own_left_retain_error)
     foreach(own_left_retain_opt "" "--opt;--opt_level=3")
         if(own_left_retain_opt STREQUAL "")
             set(own_left_retain_name test-jit-own-fallback-no-retain-left-${own_left_retain})
@@ -10775,8 +10784,8 @@ foreach(own_left_retain own_err_destructure_element_reassigned own_err_destructu
                          ${own_left_retain_opt} --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
                          "${PROJECT_SOURCE_DIR}/test/tester/own/${own_left_retain}.ts")
         set_tests_properties(${own_left_retain_name}
-                             PROPERTIES PASS_REGULAR_EXPRESSION "error: |warning: -mm=own counts this object here"
-                                        FAIL_REGULAR_EXPRESSION "left a retain behind|failed to legalize|Stack dump|Assertion failed|Exception Code")
+                             PROPERTIES PASS_REGULAR_EXPRESSION "${own_left_retain_error}"
+                                        FAIL_REGULAR_EXPRESSION "counts this object here|left a retain behind|failed to legalize|Stack dump|Assertion failed|Exception Code")
     endforeach()
 endforeach()
 # -mm=own --own-fallback=count: a read held until the exit and stored into an element through a borrowing let
@@ -10795,3 +10804,23 @@ foreach(own_held_stored_mode "" "--own-fallback=count")
                          PROPERTIES PASS_REGULAR_EXPRESSION "error: 'v5' borrows 'G.v' and cannot be stored, returned or captured"
                                     FAIL_REGULAR_EXPRESSION "counts this object here|Stack dump|Exception Code|left a retain behind")
 endforeach()
+# -mm=own --own-fallback=count: a read held until the exit, handed on by a `let` declared from it - through another
+# local, pushed, given to a constructor, captured, put in a literal: never counted; plain own's error stays
+foreach(own_held_shape chain push new capture literal)
+    add_test(NAME test-jit-own-err-fallback-held-read-${own_held_shape}
+             COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own --own-fallback=count
+                     --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                     "${PROJECT_SOURCE_DIR}/test/tester/own/own_err_fallback_held_read_${own_held_shape}.ts")
+    set_tests_properties(test-jit-own-err-fallback-held-read-${own_held_shape}
+                         PROPERTIES PASS_REGULAR_EXPRESSION "error: "
+                                    FAIL_REGULAR_EXPRESSION "counts this object here|Stack dump|Exception Code|left a retain behind|777")
+endforeach()
+# -mm=own --own-fallback=count: a held lent result handed to a `let` that is only read and tested (`let z = e; ...
+# z ? z.i : -1`) is still held - it runs as gc does
+add_test(NAME test-jit-own-fallback-held-let-only-read
+         COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own --own-fallback=count
+                 --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_deferred_walk_lent_copy_cleared.ts")
+set_tests_properties(test-jit-own-fallback-held-let-only-read
+                     PROPERTIES PASS_REGULAR_EXPRESSION "3 true 3000"
+                                FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")

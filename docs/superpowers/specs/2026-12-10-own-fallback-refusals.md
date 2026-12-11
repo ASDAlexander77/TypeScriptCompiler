@@ -12,12 +12,13 @@ How it was made, on `e65d30379` (main and this branch's fix of the four internal
 Each `own_err_*.ts` is compiled with `--emit=llvm --no-default-lib --opt --opt_level=3 -mm=own --own-fallback=count`,
 on a copy of the folder. A file is grouped by its first error, with names, numbers and quoted code elided.
 
-- **Without the flag**: 364 of the 366 files are refused. The two that compile, `own_err_weak_field_rc` and
+- **Without the flag**: 369 of the 371 files are refused. The two that compile, `own_err_weak_field_rc` and
   `own_err_weakref_rc`, are errors under rc only.
-- **With the flag**: 132 compile, and 234 are refused under 95 messages. That is 3 more files than the plan's 231.
-  Two are tests added since the plan. The third, `own_err_fallback_held_read_stored`, was a double free with the
-  flag, found by the fuzzer and fixed in this change. None is the compiler's own failure. The four that stopped at
-  lowering's "ownership inference left a retain behind" now give plain own's errors.
+- **With the flag**: 132 compile, and 239 are refused under 95 messages. That is 8 more files than the plan's 231.
+  Two are tests added since the plan. The other six, `own_err_fallback_held_read_*`, compiled with the flag and
+  were wrong: a double free, or a read of freed memory. They were found by the fuzzer and by the review of this
+  change, and are refused now. None is the compiler's own failure. The four that stopped at lowering's "ownership
+  inference left a retain behind" now give plain own's errors.
 
 The columns:
 
@@ -36,19 +37,18 @@ Not ownership refusals, and out of scope for the fallback, because they stay err
 - the decorator rules (`@keeps`, `@lends`, `@immortalizes` naming what they cannot);
 - MLIRGen's `can't resolve name` for a decorator given an identifier.
 
-`own_err_audit.py --flag`: 365 `own_err` files, 132 compile, 233 refused under 95 messages.
-`own_err_audit.py --flag`: 366 `own_err` files, 132 compile, 234 refused under 95 messages.
+`own_err_audit.py --flag`: 371 `own_err` files, 132 compile, 239 refused under 95 messages.
 
 | Files | First error (names elided) | Raised by | rc op to keep | Files |
 | ---: | --- | --- | --- | --- |
 | 13 | 'X' is used here after its value was moved | inference | all | conditional_move_read, kept_param_record_used, literal_let_twice, literal_let_used_after, literal_moved_twice, literal_two_records, method_value_twice, method_value_used_after, read_after_move_after_loop, read_after_move_loop, select_used_after, union_narrowed_moved, weakref_captured |
+| 12 | 'X' borrows 'X' and cannot be stored, returned or captured | inference | missing Release@14:19 | borrow_bound_method, borrow_catch_local, borrowing_record_field_written, destructure_element_returned, fallback_held_read_capture, fallback_held_read_chain, fallback_held_read_literal, fallback_held_read_new, fallback_held_read_push, fallback_held_read_stored, record_literal_let_field, value_record_captured |
 | 12 | 'X' borrows 'X' but is used here after it may be released or overwritten | inference | missing Release@17:31 Release@17:43 Release@26:20 Release@34:15 | borrowing_record_kept_param, captured_string_drops, deferred_release_in_loop, destructure_element_reassigned, list_cut_through_alias, list_unlink_walk, named_walk_let, walk_alias_cut, walk_const_head_cut, walk_copy_cut, walk_local_head_assigned, walk_local_head_cut |
 | 11 | a value read out of the global 'X' is lent to a call that may release or overwrite it; -mm=own cannot prove it outlives the call | signature pass | missing Release@46:11 ReleaseSlot@24:44 Retain@46:11 Retain@8:5 ... | callback_interface_field, callback_interface_param, callback_interface_slot_drops, callback_interface_slot_targets, global_argument_assigned, global_argument_field_let, global_argument_indirect, global_argument_transitive, global_method_assigns, global_method_transitive, global_this_field_move |
 | 11 | a value that borrows 'X' cannot be stored, returned or captured | MLIRGen, inference | missing Release@13:15 | back_reference_stored, back_reference_taken, borrowing_record_kept_arg, borrowing_record_open, borrowing_record_returned_local, list_refill_from_param, record_field_overwritten, shared_place_literal, shared_place_tuple, value_record_field_stored, value_record_global |
 | 9 | 'X' is a parameter, returned here, but -mm=own cannot tell the callers of 'X' that the result borrows it | inference | missing Release@22:15 Release@23:15 | callback_disagrees, interface_borrow_param, interface_family_disagrees, interface_fn_any_param, interface_fn_any_result, interface_from_interface, interface_public_exported, interface_public_reachable, param_returned_exported |
 | 8 | 'X' is a parameter, kept here, but -mm=own cannot make the callers of 'X' give it up | inference | missing Release@14:15 Release@9:43 ReleaseSlot@15:5 Retain@8:5 ... | generator_method_this, interface_keeps_literal, interface_keeps_param, override_imported_base, override_imported_class, override_nameable_base, param_assigned_exported, param_kept_exported |
 | 8 | 'X' is lent to 'X', but is given a new value before the call takes it; -mm=own cannot prove it outlives the call | inference | missing Release@17:11 Retain@17:11 | argument_assigned, argument_assigned_closure, argument_assigned_conditional, interface_arg_assigned_in_call, kept_and_borrowed_arg_assigned_in_call, kept_arg_assigned_in_and, kept_arg_assigned_in_call, kept_arg_assigned_on_arm |
-| 7 | 'X' borrows 'X' and cannot be stored, returned or captured | inference | missing Release@14:19 | borrow_bound_method, borrow_catch_local, borrowing_record_field_written, destructure_element_returned, fallback_held_read_stored, record_literal_let_field, value_record_captured |
 | 7 | 'X' borrows 'X' but is used here after 'X' is released or overwritten | inference | missing Release@17:31 Release@17:43 Release@21:20 Release@24:11 ... | borrowing_record_let_outlives, conditional_move_old_view, let_borrows_local_loop, let_borrows_local_owner_assigned, let_borrows_merge_assigned, merged_locals_overwritten, param_assign_merge_let_reassigned |
 | 6 | 'X' is captured by a closure that escapes, and is still used here | inference | missing Release@18:17 | callback_result_captured, capture_two_closures, closure_calls_closure_returned, closure_calls_closure_stored, closure_escape_twice, closure_escape_used |
 | 6 | 'X' is moved here on some paths only; -mm=own cannot release it on the others yet | inference | missing Retain@7:5 | closure_escape_some_paths, conditional_move_bound_method, conditional_move_catch, conditional_move_field_borrow, conditional_move_read_after_join, conditional_move_view |
@@ -78,7 +78,7 @@ Not ownership refusals, and out of scope for the fallback, because they stay err
 | 2 | a value that borrows what it holds and owns nothing (a tuple that holds a borrow) meets a value that owns a block here; -mm=own cannot release them alike | inference | missing Retain@4:57 | conditional_value_records_mixed, value_record_mixed_local |
 | 2 | the @weak field 'X' cannot own a new object; it would be freed at once | inference | all | weak_field_fresh, weak_field_fresh_conditional |
 | 1 | 'X' borrows 'X' and cannot be assigned; -mm=own cannot prove that yet | inference | all | field_let_assigned |
-| 1 | 'X' borrows 'X's source'X'the generator'X' is released or overwritten | inference | missing Release@5:5 Retain@9:3819 | generator_map_outlives |
+| 1 | 'X' borrows 'the generator's source' but is used here after 'the generator's source' is released or overwritten | inference | missing Release@5:5 Retain@9:3819 | generator_map_outlives |
 | 1 | 'X' borrows a call's result but is used here after it may be released or overwritten | inference | missing Release@14:35 Release@15:30 ReleaseSlot@10:63 ReleaseSlot@13:83 ... | interface_member_any |
 | 1 | 'X' borrows a captured variable but is used here after it may be released or overwritten | inference | missing Release@17:31 Release@17:43 Release@21:15 Release@22:24 ... | borrowing_record_cell |
 | 1 | 'X' borrows a temporary and cannot be stored, returned or captured | inference | all | destructured_field_returned |
@@ -97,7 +97,7 @@ Not ownership refusals, and out of scope for the fallback, because they stay err
 | 1 | 'X' keeps 'X' for good, but -mm=own cannot tell its callers in other modules; 'X' would say it in its signature | signature pass | missing Retain@4:5 | keeper_exported |
 | 1 | 'X' names 'X', which is not a parameter of this function | MLIRGen | all | marker_unknown_param |
 | 1 | 'X' of 'X' names 'X', 'X', but its body returns a borrow of 'X' | signature pass | all | lends_two_params |
-| 1 | 'X' of 'X' names 'X', but a method'X'@lends' can name only its first N arguments, the receiver among them | MLIRGen | all | lends_index_64 |
+| 1 | 'X' of 'X' names 'X', but a method's 'X' can name only its first N arguments, the receiver among them | MLIRGen | all | lends_index_64 |
 | 1 | 'X' of 'X' names 'X', but its body does not return a borrow of it | signature pass | all | lends_not_borrow |
 | 1 | 'X' of 'X' names 'X', but its body keeps 'X' | signature pass | all | keeps_mismatch |
 | 1 | 'X' of 'X' names 'X', but its body keeps 'X', 'X' | signature pass | missing Retain@5:1 Retain@9:1 | generator_keeps_missing |
