@@ -305,6 +305,36 @@ namespace mlirgen
         return getType(typeArguments[1], genContext);
     }
 
+    // The element type X of the library's `class Array<T>` instantiated as `Array<X>` (its `data: T[]`), null for any
+    // other type
+    mlir::Type MLIRGenImpl::libraryArrayElementType(mlir::Type type)
+    {
+        auto classType = dyn_cast<mlir_ts::ClassType>(type);
+        if (!classType || !classType.getName().getValue().starts_with("Array<"))
+        {
+            return mlir::Type();
+        }
+
+        auto storageType = dyn_cast<mlir_ts::ClassStorageType>(classType.getStorageType());
+        if (!storageType)
+        {
+            return mlir::Type();
+        }
+
+        for (auto field : storageType.getFields())
+        {
+            if (auto id = dyn_cast_or_null<mlir::StringAttr>(field.id); id && id.getValue() == "data")
+            {
+                if (auto arrayType = dyn_cast<mlir_ts::ArrayType>(field.type))
+                {
+                    return arrayType.getElementType();
+                }
+            }
+        }
+
+        return mlir::Type();
+    }
+
     Reason MLIRGenImpl::testConstraint(mlir::Location location, llvm::StringMap<std::pair<TypeParameterDOM::TypePtr, mlir::Type>> &pairs,
         const ts::TypeParameterDOM::TypePtr &typeParam, mlir::Type type, const GenContext &genContext,
         bool reportFailure) {
@@ -349,6 +379,43 @@ namespace mlirgen
                        mlir_ts::ObjectType, mlir_ts::ArrayType, mlir_ts::ConstArrayType>(type))
             {
                 extendsResult = ExtendsResult::True;
+            }
+        }
+
+        // `A extends Array<any>` (the library's class Array<T>, a type `Array<X>` names): an array or a tuple is one,
+        // as in TypeScript, where its elements extend X - `(...args: Args) => unknown` of `Args extends Array<any>`
+        // given `(a: string) => ...` (GitHub #1198) was "Type [string] does not satisfy the constraint Array<any>"
+        if (extendsResult != ExtendsResult::True)
+        {
+            if (auto arrayElement = libraryArrayElementType(constraintType))
+            {
+                auto extendsElement = [&](mlir::Type element) {
+                    return isa<mlir_ts::AnyType, mlir_ts::UnknownType>(arrayElement)
+                           || mth.extendsType(location, element, arrayElement, pairs) == ExtendsResult::True;
+                };
+
+                auto satisfied = false;
+                if (auto arrayType = dyn_cast<mlir_ts::ArrayType>(type))
+                {
+                    satisfied = extendsElement(arrayType.getElementType());
+                }
+                else if (auto constArrayType = dyn_cast<mlir_ts::ConstArrayType>(type))
+                {
+                    satisfied = extendsElement(constArrayType.getElementType());
+                }
+                else if (auto tupleType = dyn_cast<mlir_ts::TupleType>(type))
+                {
+                    satisfied = llvm::all_of(tupleType.getFields(), [&](auto field) { return extendsElement(field.type); });
+                }
+                else if (auto constTupleType = dyn_cast<mlir_ts::ConstTupleType>(type))
+                {
+                    satisfied = llvm::all_of(constTupleType.getFields(), [&](auto field) { return extendsElement(field.type); });
+                }
+
+                if (satisfied)
+                {
+                    extendsResult = ExtendsResult::True;
+                }
             }
         }
 
