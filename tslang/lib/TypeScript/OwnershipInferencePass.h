@@ -339,6 +339,8 @@ class OwnershipInferencePass
     // After a failed dry run: the values its leftover retains and lent reads belong to, which its
     // reports name, counted (the repair, runOnFunction).
     void countRefusedValues(const llvm::SetVector<mlir::Operation *> &erased);
+    // a retain LowerToLLVM would refuse under own (neither erased nor `__own_counted`, no handle's, or a cell's)
+    bool leavesUncountedRetain();
     // The repair of letsUsedAfterCalls, under plain own and the flag alike
     void countLetsUsedAfterCalls(llvm::SetVector<mlir::Operation *> &erased);
     void countFoldedConstRead(mlir::Operation *read);

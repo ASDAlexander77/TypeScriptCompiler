@@ -10759,3 +10759,39 @@ foreach(own_part_mode "" "--own-fallback=count")
                          PROPERTIES PASS_REGULAR_EXPRESSION "done\\."
                                     FAIL_REGULAR_EXPRESSION "error:|warning:|assertion failed|Stack dump|Exception Code")
 endforeach()
+# -mm=own --own-fallback=count: four own_err files that stopped at lowering's "ownership inference left a retain behind"
+# (a read held and counted alone, its `let` left neither counted nor erased). Each counts and runs, or gives its own
+# error as without the flag - never the compiler's own.
+foreach(own_left_retain own_err_destructure_element_reassigned own_err_destructure_element_returned
+                        own_err_field_let_assigned own_err_pushed_let_popped)
+    foreach(own_left_retain_opt "" "--opt;--opt_level=3")
+        if(own_left_retain_opt STREQUAL "")
+            set(own_left_retain_name test-jit-own-fallback-no-retain-left-${own_left_retain})
+        else()
+            set(own_left_retain_name test-jit-own-fallback-no-retain-left-opt-${own_left_retain})
+        endif()
+        add_test(NAME ${own_left_retain_name}
+                 COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own --own-fallback=count
+                         ${own_left_retain_opt} --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                         "${PROJECT_SOURCE_DIR}/test/tester/own/${own_left_retain}.ts")
+        set_tests_properties(${own_left_retain_name}
+                             PROPERTIES PASS_REGULAR_EXPRESSION "error: |warning: -mm=own counts this object here"
+                                        FAIL_REGULAR_EXPRESSION "left a retain behind|failed to legalize|Stack dump|Assertion failed|Exception Code")
+    endforeach()
+endforeach()
+# -mm=own --own-fallback=count: a read held until the exit and stored into an element through a borrowing let
+# (mm_fuzz --own-fallback 1400025r): not counted - the store's error stays, the error plain own gives
+foreach(own_held_stored_mode "" "--own-fallback=count")
+    if(own_held_stored_mode STREQUAL "")
+        set(own_held_stored_name test-jit-own-err-fallback-held-read-stored)
+    else()
+        set(own_held_stored_name test-jit-own-err-fallback-held-read-stored-flag)
+    endif()
+    add_test(NAME ${own_held_stored_name}
+             COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own ${own_held_stored_mode}
+                     --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                     "${PROJECT_SOURCE_DIR}/test/tester/own/own_err_fallback_held_read_stored.ts")
+    set_tests_properties(${own_held_stored_name}
+                         PROPERTIES PASS_REGULAR_EXPRESSION "error: 'v5' borrows 'G.v' and cannot be stored, returned or captured"
+                                    FAIL_REGULAR_EXPRESSION "counts this object here|Stack dump|Exception Code|left a retain behind")
+endforeach()
