@@ -10648,3 +10648,18 @@ add_test(NAME test-own-program-closed-obj-exe
                  "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/own-exe-run.cmake")
 set_tests_properties(test-own-program-closed-obj-exe PROPERTIES FIXTURES_REQUIRED own_program_trivial_obj)
+# A program's exported function also used as a value stays open (review of plan own-whole-program-facts)
+add_test(NAME test-jit-own-program-export-value
+         COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own
+                 --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_program_export_value.ts")
+set_tests_properties(test-jit-own-program-export-value
+                     PROPERTIES PASS_REGULAR_EXPRESSION "error: 't' is a parameter, kept here, but -mm=own cannot make the callers of 'store'"
+                                FAIL_REGULAR_EXPRESSION "Stack dump|Exception Code|Assertion failed")
+add_test(NAME test-jit-own-program-export-bound
+         COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own
+                 --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_program_export_bound.ts")
+set_tests_properties(test-jit-own-program-export-bound
+                     PROPERTIES PASS_REGULAR_EXPRESSION "^13890[\r\n]"
+                                FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code|Assertion failed")

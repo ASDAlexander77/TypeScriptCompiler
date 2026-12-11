@@ -528,8 +528,14 @@ namespace own_signature
             // class with a subclass here). Unmarked, the result was taken for a borrow, and moving it was refused.
             if (call.op->getNumResults() == 1 && !isRecordResult(call.op) && !call.callees.funcs.empty())
             {
+                // (the callees resolved, each with a body: not the family's declarations familyResultsFresh lets pass)
                 auto [refOp, identifier, slotIndex] = virtualSlot(call.op);
-                if (refOp && familyResultsFresh(slotIndex, identifier.getAttr()))
+                auto calleesFresh = llvm::all_of(call.callees.funcs, [&](mlir_ts::FuncOp funcOp) {
+                    return !funcOp.isDeclaration() && !funcOp->hasAttr(OWN_DECLARED_LENDS_ATTR_NAME) &&
+                           !funcOp->hasAttr(OWN_DECLARED_BORROWS_ATTR_NAME) && !funcOp->hasAttr(OWN_DECLARED_RECORD_ATTR_NAME) &&
+                           !funcOp->hasAttr(OWN_IMPLIED_LENDS_ATTR_NAME) && returnsFresh(funcOp);
+                });
+                if (refOp && calleesFresh)
                 {
                     call.op->setAttr(OWN_FRESH_RESULT_ATTR_NAME, mlir::UnitAttr::get(&getContext()));
                 }

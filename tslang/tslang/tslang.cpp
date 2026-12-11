@@ -605,6 +605,10 @@ static int finishImportedModules(int argc, char **argv, std::vector<std::unique_
             return error;
         }
 
+        // written: its module and context go now, not when every import is done
+        entry.module = nullptr;
+        entry.context.reset();
+
         // ...nor one given as an object of another name: its declarations, written beside it by --emit=obj, are
         // the module's (own_facts246_lib.ts as own_facts246_gclib.obj)
         if (!options.libraryDeclarations.empty() &&

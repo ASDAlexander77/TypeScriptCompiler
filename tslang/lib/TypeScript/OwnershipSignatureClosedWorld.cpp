@@ -460,6 +460,7 @@ namespace own_signature
             for (auto &entry : functions)
             {
                 open.try_emplace(entry.second, "its callers cannot all be found");
+                openByExport.erase(entry.second);
             }
 
             return;
@@ -528,7 +529,10 @@ namespace own_signature
                 continue;
             }
 
+            // (open for a reason of its own, not only its `export`: closesByExport must not close it - a call through a
+            // value is told nothing)
             open.try_emplace(funcOp, "it is used other than by a call");
+            openByExport.erase(funcOp);
             if (index >= 0)
             {
                 openFamily(index, symbol, "it is used other than by a call");
@@ -543,6 +547,7 @@ namespace own_signature
             if (auto memberOp = functions.lookup(member.getValue()))
             {
                 open.try_emplace(memberOp, why);
+                openByExport.erase(memberOp);
             }
         }
     }

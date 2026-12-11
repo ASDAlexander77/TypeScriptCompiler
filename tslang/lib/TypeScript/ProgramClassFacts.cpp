@@ -83,7 +83,9 @@ bool collectClassesExtendedOutside(mlir::ModuleOp module, llvm::StringSet<> &ext
 
         auto fields = storage.getFields();
         auto base = fields.empty() ? mlir_ts::ClassStorageType() : mlir::dyn_cast<mlir_ts::ClassStorageType>(fields.front().type);
-        if (base && !own.contains(base.getName().getValue()))
+        // (a generic class's instance is defined in every module that uses it, linkonce: whose its `..instanceOf` is
+        // says nothing about where else it is extended, so it counts as extended from outside)
+        if (base && (!own.contains(base.getName().getValue()) || base.getName().getValue().contains('<')))
         {
             extendedOutside.insert(base.getName().getValue());
         }
