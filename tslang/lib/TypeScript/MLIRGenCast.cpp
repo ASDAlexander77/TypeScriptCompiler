@@ -1505,6 +1505,23 @@ namespace mlirgen
             return mlir::failure();
         }
 
+        // an object given for an object type of other fields (object-literal references; `{ w, .captured }` for
+        // `{ w }`): the fields the type names, read from the object (a method stays bound to it), in an object of their
+        // own - a bare cast read one layout as the other
+        if (auto objectType = dyn_cast<mlir_ts::ObjectType>(type))
+        {
+            auto valueObjectType = dyn_cast<mlir_ts::ObjectType>(valueType);
+            auto storageTuple = dyn_cast<mlir_ts::TupleType>(objectType.getStorageType());
+            auto valueStorageTuple = valueObjectType
+                ? dyn_cast_or_null<mlir_ts::TupleType>(mth.convertConstTupleTypeToTupleType(valueObjectType.getStorageType()))
+                : mlir_ts::TupleType();
+            if (storageTuple && valueStorageTuple && storageTuple != valueStorageTuple)
+            {
+                CAST_A(tupleValue, location, storageTuple, value, genContext);
+                return V(boxTupleAsObject(location, tupleValue));
+            }
+        }
+
         // a tuple given for an object type (object-literal references): its fields, as the type's tuple, in a block of
         // their own - the object every alias of it shares (a bare cast read the tuple's fields as a pointer)
         if (auto objectType = dyn_cast<mlir_ts::ObjectType>(type); objectType
