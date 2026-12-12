@@ -2044,6 +2044,57 @@ namespace own_inference
             copyForRetain(retain);
         }
 
+        // --own-fallback=count: a counted `let` lent to a call and given a new value before the call takes it - rc's
+        // retain of the value read, right after the read, and its release after the call (unless the callee keeps it)
+        // (per read: a call may be given the `let` twice, `f(n, n, (n = ...))`, each read its own; a read given to a kept
+        // parameter gives that count to the callee - one for each - and one given to a borrowing parameter is given back)
+        llvm::DenseSet<std::pair<mlir::Operation *, mlir::Value>> givenCounts;
+        for (auto [read, call, value] : fn.reassignedArguments)
+        {
+            if (!fn.countedValues.contains(countedUnitOf(value)) || !givenCounts.insert({call, value}).second)
+            {
+                continue;
+            }
+
+            auto args = callArgs(call);
+            auto owned = ownedParams(call);
+            size_t keptCount = 0;
+            auto borrowed = false;
+            for (auto [index, arg] : llvm::enumerate(args))
+            {
+                if (rootOf(arg) != value)
+                {
+                    continue;
+                }
+
+                if (llvm::is_contained(owned, static_cast<int32_t>(index)))
+                {
+                    ++keptCount;
+                }
+                else
+                {
+                    borrowed = true;
+                }
+            }
+
+            fn.countedReassignedArguments.insert({call, value});
+            fn.reassignedKeptCounts[{call, rootOf(value)}] += keptCount;
+            auto counted = mlir::UnitAttr::get(&getContext());
+            mlir::OpBuilder builder(read);
+            setInsertionPointAfterOp(builder, read);
+            for (size_t i = 0; i < keptCount + (borrowed ? 1 : 0); ++i)
+            {
+                builder.create<mlir_ts::RetainOp>(read->getLoc(), value)->setAttr(OWN_COUNTED_ATTR_NAME, counted);
+            }
+
+            if (borrowed)
+            {
+                mlir::OpBuilder after(call);
+                setInsertionPointAfterOp(after, call);
+                after.create<mlir_ts::ReleaseOp>(call->getLoc(), value)->setAttr(OWN_COUNTED_ATTR_NAME, counted);
+            }
+        }
+
         // (the calls already given a count of the value: otherKeepersOf, or listed twice)
         llvm::DenseSet<std::pair<mlir::Operation *, mlir::Value>> countedCopies;
         for (auto [read, call] : run.callCopies)
@@ -4268,6 +4319,17 @@ namespace own_inference
         // a value used after its move: the second taker keeps rc's retain, counted (the first's was erased as the move)
         // (not a value the repair copies - a string, `any`: plain own accepts it with its copy, and a program plain
         // own accepts is never counted)
+        // a `let` lent to a call and given a new value before the call takes it: counted (makeStringCopies gives the
+        // value its count for the call)
+        for (auto [read, call, value] : fn.reassignedArguments)
+        {
+            auto unit = countedUnitOf(value);
+            if (unit && !isCopyableValueAt(call, value.getType()))
+            {
+                refused.insert(unit);
+            }
+        }
+
         for (auto subject : fn.usedAfterMoves)
         {
             auto unit = countedUnitOf(subject);
@@ -4666,6 +4728,13 @@ namespace own_inference
                 for (auto *prev = op->getPrevNode(); prev && mlir::isa<mlir_ts::RetainOp>(prev); prev = prev->getPrevNode())
                 {
                     retained += rootOf(prev->getOperand(0)) == root ? 1 : 0;
+                }
+
+                // ...and the one made right after the read of a `let` given a new value before this call takes it
+                // (makeStringCopies: that count is the one the callee keeps)
+                if (auto found = fn.reassignedKeptCounts.find({op, root}); found != fn.reassignedKeptCounts.end())
+                {
+                    retained += found->second;
                 }
 
                 mlir::OpBuilder builder(op);

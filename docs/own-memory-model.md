@@ -543,7 +543,8 @@ repairs (its new values go into a holder of their own), is repaired with the fla
 **What it covers.** The errors of inference where rc would keep a retain: a second owner, a value
 used after it was moved, a borrow stored, returned or captured, an element's borrow stored (a swap
 through a local, `let t = a[i]; a[i] = a[j]; a[j] = t`, compiles with two warnings), and a field
-read lent to a call that may free it. A parameter returned where the callers cannot be told the result
+read lent to a call that may free it. A `let` lent to a call and given a new value before the call
+takes it (`f(n, (n = mk(), 0))`) keeps rc's count of the value read, from the read to the call. A parameter returned where the callers cannot be told the result
 borrows it (a method reached through an interface, a callback, an exported function) keeps rc's retain for
 the return, so every caller owns what it is given; a parameter kept where the callers cannot be made to give
 it up keeps rc's retain for what keeps it, and the callers go on releasing their own. Values `-mm=own` already copies (strings, `any`,
