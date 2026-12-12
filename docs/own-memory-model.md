@@ -594,8 +594,9 @@ function returns, so it may live a little longer than under `-mm=rc`, never shor
 be one that can be missing (`Node | null`, `Node | undefined`, an optional field). In a loop it is
 held only where no variable carries it into the next round. A `let` that walks a list cut while it
 walks (`while (node) { if (node.value == 2) head.next = undefined; node = node.next }`) is counted
-itself, as under `-mm=rc`: each node it is given is held until it is given the next. `const p = q;
-q = q.next; p.next = null` uses the last round's node after this round's read, and stays an error. Not every
+itself, as under `-mm=rc`: each node it is given is held until it is given the next. So is one that
+cuts behind it (`const p = q; q = q.next; p.next = null`), and one walking from a field (`let c = l.head`).
+Not every
 refusal is covered yet; the list below says which still are errors.
 
 **What is still an error.**
