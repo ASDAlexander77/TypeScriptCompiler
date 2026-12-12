@@ -22967,7 +22967,12 @@ class MLIRGenImpl
 
                 return false;
             };
-            if (mth.ownsHeapMemory(location, fieldValue.getType()) && !retained(fieldValue))
+            // (and only a value made here - a copy, an adapter: one read out of a place is the record's borrow, own spec 32)
+            auto madeHere = [](mlir::Value value) {
+                auto *def = value.getDefiningOp();
+                return def && def->hasAttr(OWNED_RESULT_ATTR_NAME);
+            };
+            if (mth.ownsHeapMemory(location, fieldValue.getType()) && madeHere(fieldValue) && !retained(fieldValue))
             {
                 builder.create<mlir_ts::RetainOp>(location, fieldValue);
             }

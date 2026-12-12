@@ -87,6 +87,13 @@ namespace own_inference
             {
                 if (auto castOp = mlir::dyn_cast<mlir_ts::CastOp>(user))
                 {
+                    // (the box seen as its object type, object-literal references: its uses are the record's)
+                    if (mlir::isa<mlir_ts::ObjectType>(castOp.getType()))
+                    {
+                        record->interfaces.push_back(castOp.getResult());
+                        continue;
+                    }
+
                     for (auto *castUser : castOp->getUsers())
                     {
                         if (auto newInterfaceOp = mlir::dyn_cast<mlir_ts::NewInterfaceOp>(castUser))

@@ -77,6 +77,12 @@ namespace own_signature
             newOp->removeAttr(OWN_RECORD_BORROWED_FIELDS_ATTR_NAME);
             for (auto *user : newOp->getUsers())
             {
+                // (the box seen as its object type)
+                if (mlir::isa<mlir_ts::CastOp>(user))
+                {
+                    user->removeAttr(OWN_RECORD_BORROWED_FIELDS_ATTR_NAME);
+                }
+
                 for (auto *viewUser : user->getUsers())
                 {
                     if (mlir::isa<mlir_ts::NewInterfaceOp>(viewUser))
@@ -426,6 +432,14 @@ namespace own_signature
             if (!castOp || !isView(castOp))
             {
                 return;
+            }
+
+            // ...or as the object type it is (object-literal references): each release of it names the box's routine
+            // (OWN_RECORD_BORROWED_FIELDS_ATTR_NAME on this cast, ReleaseOpLowering)
+            if (mlir::isa<mlir_ts::ObjectType>(castOp.getType()))
+            {
+                interfaces.push_back(castOp);
+                continue;
             }
 
             for (auto *castUser : castOp->getUsers())
