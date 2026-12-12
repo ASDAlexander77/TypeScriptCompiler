@@ -11111,3 +11111,12 @@ add_test(NAME test-jit-own-fallback-lent-reassigned-twice-loop
 set_tests_properties(test-jit-own-fallback-lent-reassigned-twice-loop
                      PROPERTIES PASS_REGULAR_EXPRESSION "1349985000 4"
                                 FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
+# -mm=own --own-fallback=count: a `let` lent to a call and given a new value before the call takes it stays an error where
+# counting it is not safe: another `let` of the same call not counted, a generator, a constructor
+foreach(fallback_test own_fallback_lent_reassigned_one_uncounted_stays_error own_fallback_lent_reassigned_generator_stays_error
+                      own_fallback_lent_reassigned_constructor_stays_error)
+    add_test(NAME test-own-fallback-ir-${fallback_test}
+             COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang> -DMODE=EXPECT_ERROR
+                     "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/own/${fallback_test}.ts"
+                     -P "${CMAKE_CURRENT_SOURCE_DIR}/own-fallback.cmake")
+endforeach()

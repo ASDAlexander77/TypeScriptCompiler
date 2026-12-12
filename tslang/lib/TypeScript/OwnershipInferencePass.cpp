@@ -2077,7 +2077,7 @@ namespace own_inference
                 }
             }
 
-            fn.countedReassignedCalls.insert(call);
+            fn.countedReassignedArguments.insert({call, value});
             fn.reassignedKeptCounts[{call, rootOf(value)}] += keptCount;
             auto counted = mlir::UnitAttr::get(&getContext());
             mlir::OpBuilder builder(read);

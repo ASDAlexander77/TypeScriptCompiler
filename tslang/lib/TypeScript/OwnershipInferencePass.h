@@ -2066,7 +2066,7 @@ class OwnershipInferencePass
         // the read, the call and the value given - the `let` is counted, and the value is given a count of its own right
         // after the read, given back after the call (rc's retain and release there); the calls given one
         llvm::SmallVector<std::tuple<mlir::Operation *, mlir::Operation *, mlir::Value>> reassignedArguments;
-        llvm::DenseSet<mlir::Operation *> countedReassignedCalls;
+        llvm::DenseSet<std::pair<mlir::Operation *, mlir::Value>> countedReassignedArguments;
         // (...and how many of those counts each call keeps, per root: retainKeptCountedArguments gives no more)
         llvm::DenseMap<std::pair<mlir::Operation *, mlir::Value>, size_t> reassignedKeptCounts;
         mlir::Value armedSubject;
