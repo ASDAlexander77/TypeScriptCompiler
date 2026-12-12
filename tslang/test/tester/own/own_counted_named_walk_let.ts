@@ -1,6 +1,6 @@
-// -mm=own refuses this walk: the head is given up while `node` still borrows the list (the walk itself,
-// 00for_optional_class_condition in the corpus, compiles). What this test pins is that the message names
-// `node` without --di, where it said 'this value'.
+// -mm=own: the head is given up while `node` still borrows the list (the walk itself, 00for_optional_class_condition
+// in the corpus, compiles): `node` is counted, with a warning that names it, and prints 3 as gc does. Was
+// own_err_named_walk_let: refused, pinning that the error named `node` without --di (#1292).
 class Node {
     constructor(public value: number, public next: Node | undefined) {}
 }
