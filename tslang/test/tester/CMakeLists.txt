@@ -3308,6 +3308,18 @@ foreach(litmethod_mm gc rc none)
     tslang_add_test(NAME test-jit-00literal_method_value_keeps_object-${litmethod_mm} COMMAND test-runner -jit -mm=${litmethod_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00literal_method_value_keeps_object.ts")
     tslang_add_test(NAME test-compile-00literal_method_value_keeps_object-${litmethod_mm} COMMAND test-runner -mm=${litmethod_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00literal_method_value_keeps_object.ts")
 endforeach()
+# A function the program defines under a C library name (round, sqrt, floor, fabs, pow) is the program's, not libm's:
+# its calls are marked nobuiltin, so optimisation no longer folds them as the C function (GitHub #1270)
+foreach(libcname_mm gc rc none own)
+    tslang_add_test(NAME test-jit-00user_function_libc_name-${libcname_mm} COMMAND test-runner -jit -mm=${libcname_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00user_function_libc_name.ts")
+    tslang_add_test(NAME test-compile-00user_function_libc_name-${libcname_mm} COMMAND test-runner -mm=${libcname_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00user_function_libc_name.ts")
+endforeach()
+add_test(NAME test-jit-o3-00user_function_libc_name
+         COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --opt --opt_level=3 --no-default-lib
+                 --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                 "${PROJECT_SOURCE_DIR}/test/tester/tests/00user_function_libc_name.ts")
+set_tests_properties(test-jit-o3-00user_function_libc_name PROPERTIES PASS_REGULAR_EXPRESSION "done[.]"
+                     FAIL_REGULAR_EXPRESSION "error:|assert|Stack dump|Exception Code")
 # TSLANG 152, -mm=own: a store past the end through a parameter's alias stops with a check, not a write past the block
 add_test(NAME test-jit-own-grow-past-end-check
          COMMAND $<TARGET_FILE:tslang> --emit=jit --no-default-lib -mm=own

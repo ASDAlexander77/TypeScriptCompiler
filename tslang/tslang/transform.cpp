@@ -1542,6 +1542,30 @@ std::function<llvm::Error(llvm::Module *)> makeCustomPassesWithOptimizingTransfo
         }
 #endif
 
+        // A function the program defines under a C library name (`function round(i: number): number`) is the
+        // program's, not libm's: LLVM's library-call folding and simplification took a call to it for the C one
+        // (`round(1)` folded to 1, GitHub #1270). Each call to such a definition is marked `nobuiltin`.
+        {
+            llvm::TargetLibraryInfoImpl tlii(llvm::Triple(m->getTargetTriple()));
+            llvm::TargetLibraryInfo tli(tlii);
+            for (auto &function : *m)
+            {
+                llvm::LibFunc libFunc;
+                if (function.isDeclaration() || function.isIntrinsic() || !tli.getLibFunc(function, libFunc))
+                {
+                    continue;
+                }
+
+                for (auto *user : function.users())
+                {
+                    if (auto *call = llvm::dyn_cast<llvm::CallBase>(user); call && call->getCalledOperand() == &function)
+                    {
+                        call->addFnAttr(llvm::Attribute::NoBuiltin);
+                    }
+                }
+            }
+        }
+
         mpm.run(*m, mam);
 
 #ifdef SAVE_VIA_PASS
