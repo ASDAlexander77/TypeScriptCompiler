@@ -8539,6 +8539,8 @@ foreach(let_borrows_mm gc none rc own)
     tslang_add_test(NAME test-compile-own_let_borrows_locals-${let_borrows_mm} COMMAND test-runner -mm=${let_borrows_mm} "${PROJECT_SOURCE_DIR}/test/tester/own/own_let_borrows_locals.ts")
     tslang_add_test(NAME test-jit-own_let_copies_borrowing_let-${let_borrows_mm} COMMAND test-runner -jit -mm=${let_borrows_mm} "${PROJECT_SOURCE_DIR}/test/tester/own/own_let_copies_borrowing_let.ts")
     tslang_add_test(NAME test-compile-own_let_copies_borrowing_let-${let_borrows_mm} COMMAND test-runner -mm=${let_borrows_mm} "${PROJECT_SOURCE_DIR}/test/tester/own/own_let_copies_borrowing_let.ts")
+    tslang_add_test(NAME test-jit-own_copy_of_walking_let_read-${let_borrows_mm} COMMAND test-runner -jit -mm=${let_borrows_mm} "${PROJECT_SOURCE_DIR}/test/tester/own/own_copy_of_walking_let_read.ts")
+    tslang_add_test(NAME test-compile-own_copy_of_walking_let_read-${let_borrows_mm} COMMAND test-runner -mm=${let_borrows_mm} "${PROJECT_SOURCE_DIR}/test/tester/own/own_copy_of_walking_let_read.ts")
     tslang_add_test(NAME test-jit-own_conditional_value_records-${let_borrows_mm} COMMAND test-runner -jit -mm=${let_borrows_mm} "${PROJECT_SOURCE_DIR}/test/tester/own/own_conditional_value_records.ts")
     tslang_add_test(NAME test-compile-own_conditional_value_records-${let_borrows_mm} COMMAND test-runner -mm=${let_borrows_mm} "${PROJECT_SOURCE_DIR}/test/tester/own/own_conditional_value_records.ts")
     tslang_add_test(NAME test-jit-own_interface_literal_views-${let_borrows_mm} COMMAND test-runner -jit -mm=${let_borrows_mm} "${PROJECT_SOURCE_DIR}/test/tester/own/own_interface_literal_views.ts")
@@ -8850,6 +8852,8 @@ set(own_error_cases
     "own_err_global_kept_field|:25:5: error: the value read from 'g' is kept where its end at an assignment of 'g' cannot be checked"
     "own_err_literal_let_moved_twice|:6:15: error: 'x' is used here after its value was moved"
     "own_err_let_copy_of_borrowing_let_freed|:17:12: error: 'p' borrows 'p[.]next' but is used here after it may be released or overwritten"
+    "own_err_copy_of_walking_let_freed|:18:12: error: 'p' borrows 'p[.]next' but is used here after it may be released or overwritten"
+    "own_err_const_copy_of_walking_let_freed|:17:12: error: 'p' borrows 'p[.]next' but is used here after it may be released or overwritten"
     "own_err_argument_place_assigned|:10:11: error: a value that borrows 'n[.]items' is used here after it may be released or overwritten"
     "own_err_global_let_call_replaces|:9:11: error: 'a' borrows the global 'G', but -mm=own cannot prove the global keeps its value"
     "own_err_literal_let_kept_and_read|:28:16: error: a value that borrows 'current[.]node' is used here after it may be released or overwritten"
