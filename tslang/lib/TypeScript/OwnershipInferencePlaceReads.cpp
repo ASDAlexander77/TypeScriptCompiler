@@ -2069,11 +2069,16 @@ namespace own_inference
                 // this.range()`): the generator owns its `this` unless both methods say they borrow it (TSLANG 159)
                 auto thisRef = loadOp ? loadOp.getReference().getDefiningOp<mlir_ts::PropertyRefOp>() : mlir_ts::PropertyRefOp();
                 auto generatorThis = thisRef && fieldName(thisRef) == "." THIS_NAME && kept;
-                // --own-fallback=count: a `let` borrowing the read that is stored, returned or captured is the report's
-                // subject - not a borrow, it keeps rc's ops (its retain and its releases), counted (USER RULING 2026-12-09)
-                // (only then: an empty scope would take away the subject a caller armed)
+                // --own-fallback=count: a `let` borrowing a place's read that is stored, returned or captured is the
+                // report's subject - not a borrow, it keeps rc's ops (its retain and its releases), counted (USER RULING
+                // 2026-12-09). Not a call's result: the caller armed what it holds (holdReadUntilExit), and the `let`
+                // goes with it; nor a `let` given the read through a call that lends it (`let n = g(h.n)`): that call's
+                // result is held. Only one declared from the read, or from the merge a destructuring makes of it (`let [a] =
+                // pair`). (Only then: an empty scope would take away the subject a caller armed.)
                 std::optional<SubjectScope> subject;
-                if (!kept && letKeeps)
+                auto letInit = letKeeps ? letKeeps.getInitializer() : mlir::Value();
+                auto letRoot = letInit ? rootOf(letInit) : mlir::Value();
+                if (!kept && loadOp && letRoot && (letRoot == result || mlir::isa<mlir::BlockArgument>(letRoot)))
                 {
                     subject.emplace(*this, letKeeps.getResult());
                 }
