@@ -486,7 +486,12 @@ namespace own_signature
             // which would free the borrowed fields too (an interface's vtable tag carries the routine; an object's
             // nothing - `[Symbol.iterator]() { return { owner: this, next() {...} } }`, whose caller's release freed the
             // bag it still owned)
-            if (mlir::isa<mlir_ts::ObjectType>(castOp.getType()))
+            // (an object cast made into interfaces is the interface form below: their vtable carries the record's
+            // routine - `hit(ray) { return { thing: this, ray }; }` as a `Hit`)
+            auto madeIntoInterface = llvm::any_of(castOp->getUsers(), [](mlir::Operation *castUser) {
+                return mlir::isa<mlir_ts::NewInterfaceOp>(castUser);
+            });
+            if (mlir::isa<mlir_ts::ObjectType>(castOp.getType()) && !madeIntoInterface)
             {
                 if (objectLeavesFunction(castOp.getResult()))
                 {
