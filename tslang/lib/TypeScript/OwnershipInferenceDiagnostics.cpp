@@ -1352,7 +1352,7 @@ namespace own_inference
         }
     }
 
-    void OwnershipInferencePass::collectSilentCounts()
+    void OwnershipInferencePass::collectSilentCounts(size_t letsFrom, bool letsOnly)
     {
         auto countedUnit = [&](mlir::Value value) -> mlir::Value {
             if (!value)
@@ -1367,8 +1367,9 @@ namespace own_inference
         llvm::SmallPtrSet<mlir::Operation *, 8> seen;
 
         // a `let` or a read used after a call that may free what it borrows, or after an overwrite (USER RULING 11-27)
-        for (auto *candidate : fn.letsUsedAfterCalls)
+        for (auto index = letsFrom; index < fn.letsUsedAfterCalls.size(); ++index)
         {
+            auto *candidate = fn.letsUsedAfterCalls[index];
             // (one lent by its call is counted by --own-fallback=count, which warns there itself)
             if (auto varOp = mlir::dyn_cast<mlir_ts::VariableOp>(candidate))
             {
@@ -1393,6 +1394,11 @@ namespace own_inference
             }
 
             fn.silentCounts.push_back(std::move(count));
+        }
+
+        if (letsOnly)
+        {
+            return;
         }
 
         // a `let` declared without a value, given a borrow (USER RULING 11-28)

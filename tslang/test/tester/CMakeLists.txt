@@ -7867,7 +7867,7 @@ if(WIN32)
                                   own_err_select_used_after
                                   own_err_deferred_release_in_loop own_err_named_walk_let
                                   own_err_walk_alias_cut own_err_walk_const_head_cut
-                                  own_err_walk_copy_cut own_err_walk_local_head_assigned
+                                  own_counted_walk_copy_cut own_err_walk_local_head_assigned
                                   own_err_walk_local_head_cut own_counted_read_across_try_call
                                   own_counted_record_unknown_drops
                                   own_err_destructure_element_reassigned own_err_destructure_element_returned
@@ -8744,10 +8744,8 @@ set(own_error_cases
     "own_err_const_alias_move|:12:5: error: '[^']*' borrows '[^']*' and cannot be assigned"
     "own_err_const_alias_field|:15:5: error: '[^']*' is moved here while '[^']*' borrows it"
     "own_err_walk_const_head_cut|:9:60: error: 'q' borrows 'q.next' but is used here after it may be released or overwritten"
-    "own_err_walk_copy_cut|:7:27: error: 'p' borrows 'e.next' but is used here after it may be released or overwritten"
     "own_err_walk_copy_stored|:8:30: error: 'p' borrows 'e.next' and cannot be stored, returned or captured"
     "own_err_walk_alias_cut|:7:69: error: 'q' borrows 'q.next' but is used here after it may be released or overwritten"
-    "own_err_walk_lent_copy_cleared|:8:102: error: 'c' borrows 'this[.]head[.]next' but is used here after it may be released or overwritten"
     "own_err_deferred_release_in_loop|:4:173: error: 'q' borrows 'q[.]next' but is used here after it may be released or overwritten"
     "own_err_walk_const_head_cleared|:11:17: error: 'q' borrows 'q.next' but is used here after it may be released or overwritten"
     "own_err_walk_const_head_moved|:9:5: error: 'q' is used here after its value was moved"
@@ -8853,9 +8851,6 @@ set(own_error_cases
     "own_err_global_argument_field_let|:21:5: error: a value read out of the global 'G' is lent to a call that may release or overwrite it"
     "own_err_global_kept_field|:25:5: error: the value read from 'g' is kept where its end at an assignment of 'g' cannot be checked"
     "own_err_literal_let_moved_twice|:6:15: error: 'x' is used here after its value was moved"
-    "own_err_let_copy_of_borrowing_let_freed|:17:12: error: 'p' borrows 'p[.]next' but is used here after it may be released or overwritten"
-    "own_err_copy_of_walking_let_freed|:18:12: error: 'p' borrows 'p[.]next' but is used here after it may be released or overwritten"
-    "own_err_const_copy_of_walking_let_freed|:17:12: error: 'p' borrows 'p[.]next' but is used here after it may be released or overwritten"
     "own_err_argument_place_assigned|:10:11: error: a value that borrows 'n[.]items' is used here after it may be released or overwritten"
     "own_err_global_let_call_replaces|:9:11: error: 'a' borrows the global 'G', but -mm=own cannot prove the global keeps its value"
     "own_err_literal_let_kept_and_read|:28:16: error: a value that borrows 'current[.]node' is used here after it may be released or overwritten"
@@ -9226,7 +9221,12 @@ list(APPEND own_counted_cases
     "own_deferred_borrowing_array_field_reset|^37 37000[\r\n]*$"
     "own_deferred_split_let_field_overwritten|^1 10 6500[\r\n]*$"
     "own_deferred_borrowed_result_holder_stored|^3 3 3000[\r\n]*$"
-    "own_deferred_walk_lent_copy_cleared|^3 true 3000[\r\n]*$")
+    "own_deferred_walk_lent_copy_cleared|^3 true 3000[\r\n]*$"
+    "own_counted_walk_copy_cut|^3"
+    "own_counted_walk_lent_copy_cleared|^true"
+    "own_counted_let_copy_of_borrowing_let_freed|^2"
+    "own_counted_copy_of_walking_let_freed|^2"
+    "own_counted_const_copy_of_walking_let_freed|^2")
 # ...of which these count, and say so first (USER RULING 2026-12-10: a count own makes for a borrow warns); the
 # program's output follows the warning and its notes
 set(own_counted_warning_cases
@@ -9319,7 +9319,12 @@ set(own_counted_warning_cases
     own_deferred_read_after_move_overwritten
     own_deferred_split_let_field_overwritten
     own_deferred_union_moved
-    own_deferred_walk_lent_copy_cleared)
+    own_deferred_walk_lent_copy_cleared
+    own_counted_walk_copy_cut
+    own_counted_walk_lent_copy_cleared
+    own_counted_let_copy_of_borrowing_let_freed
+    own_counted_copy_of_walking_let_freed
+    own_counted_const_copy_of_walking_let_freed)
 foreach(own_counted_case ${own_counted_cases})
     string(FIND "${own_counted_case}" "|" own_counted_sep)
     string(SUBSTRING "${own_counted_case}" 0 ${own_counted_sep} own_counted_name)
