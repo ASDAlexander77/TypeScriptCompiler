@@ -7,7 +7,7 @@
 //
 //   tslang --emit=exe gpu_fused.ts -o gpu_fused.exe     (or tslang --emit=jit gpu_fused.ts)
 
-type P = { x: number, y: number };
+type P = [x: number, y: number];
 
 function half(x: number): number {
     return x * 0.5;

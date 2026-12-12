@@ -30,7 +30,7 @@ across launches, and a `GpuArray` lives there for as long as the program keeps i
   or, for `gpuReduce`, the number to add up.
 - Its other parameters are arrays of numbers (`number[]`, `float[]`, `int[]`, `boolean[]`), arrays of tuples and
   object types of numbers (below), typed arrays (below) or plain numbers (`number`, `float`, `int`).
-- An array of a tuple or an object type, `[number, int][]` or `{ x: number, y: number }[]`, holds its elements by
+- An array of a tuple, `[number, int][]` or one of named fields `[x: number, y: number][]`, holds its elements by
   value, one after another, and the GPU has them so too: a kernel reads and writes their fields (`ps[i].x`,
   `ts[i][0]`), a nested object's (`bodies[i].pos.x`), or a whole element (`ps[i] = { x: 0, y: 1 }`). Their fields
   are numbers, integers, floats, booleans and such tuples. A launch, `gpuReduce`, `gpuBatch` and a `GpuArray`
@@ -38,6 +38,10 @@ across launches, and a `GpuArray` lives there for as long as the program keeps i
   into the CPU's memory, so such an element is an error (`a @kernel parameter is a number, or an array of
   numbers or of tuples and object types of numbers`). `tslang/test/gpu/gpu_structs.ts` steps 10000 particles on
   the GPU and on the CPU alike, and checks fields of every size with the padding between them.
+- An array of an object type (`{ x: number, y: number }[]`) is not taken yet: an object type is a reference (object-
+  literal references, #1205), so the array holds objects, which a kernel will take by copying each in and back
+  (that design's stage 5). Until then give a named tuple, `[x: number, y: number][]`, whose fields read by name as
+  the object's do (`a @kernel takes no object type yet: ... give a named tuple, '[x:number, y:number][]'`).
 - A class's object (`s: Settings`), or an array of them (`ps: Particle[]`), is taken too. The kernel's code is as
   on the CPU: `ps[i].x = ...`, `s.dt`, a base class's fields, and calls of the class's methods (`ps[i].step(dt)`).
   A launch copies each object to the GPU once, however often the arguments name it (an array that lists one

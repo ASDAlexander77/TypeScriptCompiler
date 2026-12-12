@@ -1,16 +1,17 @@
-// Arrays of tuples and object types as kernel arguments (docs/gpu.md): `{ x: number, y: number }[]` and
-// `[number, int][]` hold their elements by value, one after another, as the GPU has them too. A launch, gpuReduce,
+// Arrays of tuples as kernel arguments (docs/gpu.md): `[x: number, y: number][]` and
+// `[number, int][]` hold their elements by value, one after another, as the GPU has them too. (Named tuples: an object type is a reference, an array of
+// it given to a kernel waits for stage 5 of object-literal references.) A launch, gpuReduce,
 // a GpuArray, a barrier kernel and a call on the CPU each take them. Needs a GPU and its driver, so it is not part
 // of the test suite (test/gpu/CMakeLists.txt compiles kernels on these).
 //
 //   tslang --emit=exe gpu_structs.ts -o gpu_structs.exe     (or tslang --emit=jit gpu_structs.ts)
 
-type Particle = { x: number, y: number, vx: number, vy: number };
+type Particle = [x: number, y: number, vx: number, vy: number];
 
 // fields of every size, with the padding between them
-type Mixed = { a: byte, b: number, c: float, d: boolean, e: int, f: short };
+type Mixed = [a: byte, b: number, c: float, d: boolean, e: int, f: short];
 
-type Body = { pos: { x: number, y: number }, mass: number };
+type Body = [pos: [x: number, y: number], mass: number];
 
 @kernel
 function step(i: int, ps: Particle[], dt: number) {
@@ -37,7 +38,7 @@ function pairs(i: int, ts: [number, int][]) {
 
 // a whole element written
 @kernel
-function place(i: int, ps: { x: number, y: number }[]) {
+function place(i: int, ps: [x: number, y: number][]) {
     ps[i] = { x: i * 2, y: -i };
 }
 
@@ -108,7 +109,7 @@ function main() {
     print("tuples: ts[4] =", ts[4][0], ts[4][1], "wrong =", wrong);
     assert(wrong == 0);
 
-    const points: { x: number, y: number }[] = [];
+    const points: [x: number, y: number][] = [];
     for (let i = 0; i < 40; i++) points.push({ x: 0, y: 0 });
     gpuLaunch(place, 40, points);
     assert(points[39].x == 78 && points[39].y == -39 && points[0].y == 0);

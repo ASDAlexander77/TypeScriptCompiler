@@ -4001,6 +4001,25 @@ if (__n > 1) {
                 kind = size == 4 ? 0 : size == 8 && !isa<mlir::FloatType>(type) ? -2 : 1;
             }
 
+            // an object type (`{ x: number }[]`) is an array of objects since object-literal references: a kernel takes
+            // their fields by value from the design's stage 5 (each copied in and back); until then a named tuple
+            // (USER RULING 2026-12-11)
+            if (auto elementObject = dyn_cast<mlir_ts::ObjectType>(arrayType ? arrayType.getElementType() : type);
+                elementObject && isa<mlir_ts::TupleType, mlir_ts::ConstTupleType>(elementObject.getStorageType()))
+            {
+                SmallString<64> tupleText;
+                raw_svector_ostream tupleOut(tupleText);
+                MLIRPrinter tuplePrinter{};
+                tuplePrinter.objectTypesAreReferences = true;
+                tuplePrinter.printType<raw_svector_ostream>(
+                    tupleOut, arrayType ? (mlir::Type)mlir_ts::ArrayType::get(elementObject.getStorageType()) : elementObject.getStorageType());
+                emitError(location, "a @kernel takes no object type yet: '")
+                    << to_print(type) << "' holds objects, each a reference; give a named tuple, '"
+                    << tupleText
+                    << "', whose elements the GPU holds by value";
+                return mlir::failure();
+            }
+
             // a scalar that is none of those is 1; an array's kind is its element's size (1 for a byte's)
             if (isa<mlir_ts::ArrayType>(type) ? kind == 0 : kind == 1)
             {
