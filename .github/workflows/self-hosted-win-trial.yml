@@ -25,12 +25,15 @@ jobs:
     name: Build and test (Windows, self-hosted)
     runs-on: [self-hosted, Windows, X64]
     timeout-minutes: 180
+    # The machine has no PowerShell 7 (pwsh) yet, and Windows PowerShell's script policy is Restricted
+    # there: every step runs in Windows PowerShell 5.1 with the policy bypassed for its own script
+    defaults:
+      run:
+        shell: powershell -NoProfile -ExecutionPolicy Bypass -File {0}
 
     steps:
-    # (Windows PowerShell 5.1: says whether PowerShell 7, which every step after this needs, is there)
     - name: The machine
       continue-on-error: true
-      shell: powershell -NoProfile -ExecutionPolicy Bypass -File {0}
       run: |
         "pwsh on PATH: $([bool](Get-Command pwsh -ErrorAction SilentlyContinue)); installed: $(Test-Path "$env:ProgramFiles\PowerShell\7\pwsh.exe")"
         "PATH: $env:PATH"
@@ -57,16 +60,26 @@ jobs:
         clean: false
 
     - name: Install 3rd party - LLVM ${{ env.LLVM_FULL_VERSION }} + MLIR
-      shell: pwsh
       run: |
+        $ProgressPreference = 'SilentlyContinue'
         $t = Get-Date
         ./scripts/install_llvm_prebuilt_release.ps1 -Version ${{ env.LLVM_FULL_VERSION }}
         "TIMING llvm {0:N1} min" -f ((Get-Date) - $t).TotalMinutes
 
+    # (first: CMake and Ninja on this machine are Visual Studio's)
+    - name: Set up the MSVC developer environment
+      run: |
+        $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+        if (!$vs) { "::error::Visual Studio with the x64 C++ tools not found"; exit 1 }
+        "Visual Studio: $vs"
+        # (no BOM: Windows PowerShell's Out-File -Encoding utf8 writes one)
+        $lines = cmd /d /c "`"$vs\VC\Auxiliary\Build\vcvars64.bat`" >nul && set" | Where-Object { $_ -match '^[^=]+=' }
+        [IO.File]::AppendAllText($env:GITHUB_ENV, ($lines -join "`n") + "`n", (New-Object Text.UTF8Encoding $false))
+
     # GC, static and shared, built once and kept
     - name: GC
-      shell: pwsh
       run: |
+        $ProgressPreference = 'SilentlyContinue'
         $t = Get-Date
         $ws = $env:GITHUB_WORKSPACE -replace '\\', '/'
         if ((Test-Path 3rdParty/gc/x64/release/lib/gc.lib) -and (Test-Path 3rdParty/gcdll/x64/release/lib/gc.lib)) { "GC already built"; exit 0 }
@@ -84,23 +97,14 @@ jobs:
         }
         "TIMING gc {0:N1} min" -f ((Get-Date) - $t).TotalMinutes
 
-    - name: Set up the MSVC developer environment
-      shell: pwsh
-      run: |
-        $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
-        if (!$vs) { "::error::Visual Studio with the x64 C++ tools not found"; exit 1 }
-        cmd /d /c "`"$vs\VC\Auxiliary\Build\vcvars64.bat`" >nul && set" | ForEach-Object {
-          if ($_ -match '^([^=]+)=(.*)$') { "$($matches[1])=$($matches[2])" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8 }
-        }
-
     # incremental: the build tree is kept between runs
     - name: Configure and build
-      shell: pwsh
       run: |
         $t = Get-Date
         New-Item -ItemType Directory -Force -Path $env:BUILD_DIR | Out-Null
         cmake -S tslang -B $env:BUILD_DIR -G Ninja "-DCMAKE_BUILD_TYPE=$env:BUILD_TYPE" -Wno-dev
         if ($LASTEXITCODE) { exit $LASTEXITCODE }
+        "cmake: $((Get-Command cmake).Source)"; "ninja: $((Get-Command ninja).Source)"
         cmake --build $env:BUILD_DIR
         $code = $LASTEXITCODE
         "TIMING build {0:N1} min" -f ((Get-Date) - $t).TotalMinutes
@@ -109,7 +113,6 @@ jobs:
     # the four legs of cmake-test-release-win.yml's test job, one after another, each with every core
     - name: Test
       working-directory: ${{ github.workspace }}/__build/tslang/ninja/x64/release
-      shell: pwsh
       run: |
         Add-Type -Namespace W -Name E -MemberDefinition '[DllImport("kernel32.dll")] public static extern uint SetErrorMode(uint m);'
         [W.E]::SetErrorMode(0x8003) | Out-Null
