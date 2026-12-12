@@ -1743,6 +1743,20 @@ class MLIRGenImpl
         }
     }
 
+    // A box of an object literal made in a global's initializer (boxTupleAsObject: a NewOp's block cast to its object
+    // type, unmarked)
+    bool isOwnGlobalLiteralBox(mlir::Value value)
+    {
+        auto castOp = value.getDefiningOp<mlir_ts::CastOp>();
+        if (!castOp || castOp->hasAttr(OWNED_RESULT_ATTR_NAME) || !isa<mlir_ts::ObjectType>(castOp.getType()))
+        {
+            return false;
+        }
+
+        auto newOp = castOp.getIn().getDefiningOp<mlir_ts::NewOp>();
+        return newOp && !newOp.getStackAlloc().value_or(false) && castOp->getParentOfType<mlir_ts::GlobalOp>();
+    }
+
     // Takes a reference to each of `values` that owns heap memory.
     //
     // For construction sites that fill an owning block in one go rather than through an
@@ -1775,6 +1789,11 @@ class MLIRGenImpl
             if (atLastUse ? producesOwnedReferenceAtLastUse(value) : producesOwnedReference(value))
             {
                 consumeOwnedReference(value);
+            }
+            // -mm=own: a literal's box a global's initializer made (boxTupleAsObject leaves it unmarked: the global
+            // holds it for the program's life) is taken over by the block that holds it, `var a = { c: [{ a: 1 }] }`
+            else if (compileOptions.memoryModel == MemoryModelOwn && isOwnGlobalLiteralBox(value))
+            {
             }
             else
             {
