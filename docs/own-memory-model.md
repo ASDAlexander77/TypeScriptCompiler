@@ -549,7 +549,9 @@ takes it (`f(n, (n = mk(), 0))`) keeps rc's count of the value read, from the re
 count of its own, as under rc. So does a `let` destructured from an element (`let [a] = pair`) that is returned, or
 used after the array is given a new one. A global's value given to a function that keeps it (`keep(h, g)`, where
 `keep` stores or pushes its parameter) gives that function a count of its own, as under rc, so `g` may be given a new
-value later. A parameter returned where the callers cannot be told the result
+value later. A local declared from an array literal (`const x = [i, 1]`) that is used after it is moved (`h.items =
+x; x.push(2)`, `[x, x, x]`) is counted, as under rc; a local given a literal later (`x = [2, 3]`) is not, and stays
+an error. A parameter returned where the callers cannot be told the result
 borrows it (a method reached through an interface, a callback, an exported function) keeps rc's retain for
 the return, so every caller owns what it is given; a parameter kept where the callers cannot be made to give
 it up keeps rc's retain for what keeps it, and the callers go on releasing their own. Values `-mm=own` already copies (strings, `any`,

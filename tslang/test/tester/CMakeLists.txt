@@ -7873,7 +7873,8 @@ if(WIN32)
                                   own_counted_record_unknown_drops
                                   own_err_destructure_element_reassigned own_err_destructure_element_returned
                                   own_err_global_kept_field own_err_param_kept_not_owned
-                                  own_fallback_issue_1278
+                                  own_fallback_issue_1278 own_err_literal_let_moved_twice
+                                  own_err_literal_let_kept_and_read
                                  )
         add_test(NAME test-own-fallback-run-${fallback_general_test}
                  COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own --own-fallback=count
@@ -8845,6 +8846,8 @@ set(own_error_cases
     "own_err_global_this_field_move|a value read out of the global 'GK' is lent to a call that may release or overwrite it"
     "own_err_global_argument_field_let|:21:5: error: a value read out of the global 'G' is lent to a call that may release or overwrite it"
     "own_err_global_kept_field|:25:5: error: the value read from 'g' is kept where its end at an assignment of 'g' cannot be checked"
+    "own_err_literal_let_moved_twice|:6:15: error: 'x' is used here after its value was moved"
+    "own_err_literal_let_kept_and_read|:28:16: error: a value that borrows 'current[.]node' is used here after it may be released or overwritten"
     "own_err_global_argument_indirect|:20:11: error: a value read out of the global 'G' is lent to a call that may release or overwrite it"
     "own_err_global_init_keeper_field|:9:11: error: -mm=own cannot make the value given to a parameter its callee keeps for good immortal here"
     "own_err_global_from_global|:8:5: error: the initializer of global 'k' reads a value another owner keeps"
@@ -11278,6 +11281,21 @@ add_test(NAME test-jit-own-fallback-held-read-ctor-borrowing-loop
 set_tests_properties(test-jit-own-fallback-held-read-ctor-borrowing-loop
                      PROPERTIES PASS_REGULAR_EXPRESSION "60000000"
                                 FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
+# -mm=own --own-fallback=count: a local declared from an array literal (or a constant array's copy), stored into a field or
+# put into another literal twice - counted with rc's ops but the retain where it is declared (own's literal has its owner
+# already: that retain kept leaked every round's array), looped
+foreach(own_literal_case let_stored:510255000 let_twice:510225000 const_copy:510255000)
+    string(REPLACE ":" ";" own_literal_parts "${own_literal_case}")
+    list(GET own_literal_parts 0 own_literal_name)
+    list(GET own_literal_parts 1 own_literal_expected)
+    add_test(NAME test-jit-own-fallback-literal-${own_literal_name}-loop
+             COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own --own-fallback=count
+                     --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                     "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_literal_${own_literal_name}_loop.ts")
+    set_tests_properties(test-jit-own-fallback-literal-${own_literal_name}-loop
+                         PROPERTIES PASS_REGULAR_EXPRESSION "${own_literal_expected}"
+                                    FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
+endforeach()
 # -mm=own --own-fallback=count: a parameter a closure reads after it is given to a function keeping it, beside a parameter
 # given a new value - held for the closure, and still moved into the call (#1278: a double free), looped
 add_test(NAME test-jit-own-fallback-kept-param-beside-assigned-loop
