@@ -1,5 +1,12 @@
 # What's new
 
+- Every object literal is an object now (gc, rc and none), as in JavaScript: `const o = { a: 1 }` is one object that
+  every alias, array element, field and `any` refers to, so `o === o` is true, a write through an alias is seen through
+  `o`, and `o` is found as a `Map` or `Set` key (#1205). Before, a literal without methods was a value (a tuple), copied
+  wherever it went. Still values: a literal given for a tuple, a class or an interface type, the iterator result
+  `{ value, done }`, and everything under `-mm=own` (until its inference does them). A literal keeps `s32` integer
+  fields, so given for a type with `number` fields it is a copy, said with a "Cloned object is used" warning: give
+  `a: 1 as number`, or the type, to share it.
 - An object literal with methods (`{ x: i, y: i + 1, len() { return this.x + this.y; } }`) given for an object type or
   an interface whose fields are numbers is the same object there: its integer fields are `number`s, as TypeScript infers
   them, and a method matches the type's whatever its `this`. It was copied into the type's layout, and its methods read
