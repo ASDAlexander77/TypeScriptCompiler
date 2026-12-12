@@ -2080,8 +2080,10 @@ namespace mlirgen
             // `obj["field"]`) is supported, matching those cases.
             if (auto fieldName = argumentExpression.getDefiningOp<mlir_ts::ConstantOp>())
             {
+                // (a string key, or a number one - `car2[7]` of `{ 7: "Mazda" }`, a literal boxed as an object: its
+                // field is named by the number, as the tuple's was)
                 auto attr = fieldName.getValue();
-                if (isa<mlir::StringAttr>(attr))
+                if (isa<mlir::StringAttr, mlir::IntegerAttr, mlir::FloatAttr>(attr))
                 {
                     return mlirGenPropertyAccessExpression(location, expression, attr, isConditionalAccess, genContext);
                 }

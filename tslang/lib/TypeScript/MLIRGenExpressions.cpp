@@ -6202,6 +6202,19 @@ namespace mlirgen
             }
         }
 
+        // Object-literal references, stage 3 (#1205): every literal is an object, as in JavaScript - `o === o`, a Map
+        // or Set key, an alias that writes - unless what takes it holds a value: a tuple, a class, an interface (its
+        // own casts), the iterator result `{ value, done }` (USER RULING: a tuple, for speed), and -mm=own, whose
+        // object types stay values until its inference does them (stage 4)
+        if (!boxAsObject && objectTypesAreReferences && !isIteratorResultShape(oli.fieldInfos))
+        {
+            auto receiver = genContext.receiverType ? mth.stripOptionalType(genContext.receiverType) : mlir::Type();
+            if (!receiver || isa<mlir_ts::ObjectType>(receiver))
+            {
+                boxAsObject = true;
+            }
+        }
+
         // A literal built in a slot (a field known only at run time, or boxed) starts from the
         // constant below, and an array kept in it would be a static header over constant data,
         // which `push`, `pop` and element writes change (#479): such a field is set in the slot as a

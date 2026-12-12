@@ -1239,6 +1239,14 @@ namespace mlirgen
                 EXIT_IF_FAILED_OR_NO_VALUE(result)
                 value = V(result);
             }
+            // `let { 0: a } = { 0: 10 }` of a literal boxed as an object (object-literal references): its field named 0
+            else if (auto objectType = dyn_cast<mlir_ts::ObjectType>(type); objectType
+                     && isa<mlir_ts::TupleType>(objectType.getStorageType()))
+            {
+                auto result = mlirGenPropertyAccessExpression(location, init, fieldName, false, genContext);
+                EXIT_IF_FAILED_OR_NO_VALUE(result)
+                value = V(result);
+            }
             else
             {
                 emitError(location) << "a numeric property name can't be read from a value of type '" << to_print(type)

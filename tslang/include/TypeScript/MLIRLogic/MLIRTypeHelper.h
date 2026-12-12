@@ -4815,6 +4815,12 @@ class MLIRTypeHelper
         }
 
         auto storage = dyn_cast<mlir_ts::TupleType>(stripValueType(valueType));
+        // (a literal boxed as an object, object-literal references: its fields)
+        if (auto objectType = dyn_cast_or_null<mlir_ts::ObjectType>(literalType))
+        {
+            literalType = objectType.getStorageType();
+        }
+
         auto literal = dyn_cast_or_null<mlir_ts::TupleType>(convertConstTupleTypeToTupleType(literalType));
         if (!storage || !literal || storage.getFields().size() != literal.getFields().size())
         {
