@@ -1575,14 +1575,13 @@ namespace own_signature
 
     llvm::SmallVector<int32_t> OwnershipSignaturePass::takenOnEveryPath(mlir_ts::FuncOp funcOp, llvm::ArrayRef<int32_t> kept)
     {
+        // (not kept from an earlier round: there `kept` was what was known then - `p7 = mk(1); g2(p6)` keeps `p7` in
+        // the first round and `p6` only once `g2`'s facts are known - and an answer kept from it left `p6` released
+        // although it is taken on every path: with --own-fallback=count, a hold of `p6` then gave back the exit release
+        // its move into `g2` had erased, a double free - #1278)
         if (kept.empty())
         {
             return {};
-        }
-
-        if (auto found = everyPathCache.find(funcOp); found != everyPathCache.end())
-        {
-            return found->second;
         }
 
         auto &body = funcOp.getBody();
@@ -1630,7 +1629,6 @@ namespace own_signature
             }
         }
 
-        everyPathCache[funcOp] = taken;
         return taken;
     }
 
