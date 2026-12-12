@@ -601,6 +601,32 @@ namespace own_inference
                     continue;
                 }
 
+                // stored into a field another borrowing record borrows (spec 32, recordStoreUses): whatever uses that
+                // record reads it, and that record keeps what this one keeps (a @value's field given to an object type's
+                // box: `const tl: { start: Vec } = mk(s, d)`)
+                if (auto found = run.recordStoreUses.find(user); found != run.recordStoreUses.end() && found->second)
+                {
+                    for (auto &recordUse : found->second->walk.uses)
+                    {
+                        walk.uses.push_back({recordUse.op, {kills.begin(), kills.end()}, recordUse.callee});
+                    }
+
+                    if (pending.record && found->second->walk.kept)
+                    {
+                        keep(found->second->walk.kept);
+                    }
+
+                    if (pending.record)
+                    {
+                        for (auto *returned : found->second->walk.returns)
+                        {
+                            walk.returns.push_back(returned);
+                        }
+                    }
+
+                    continue;
+                }
+
                 // a local that holds it: its reads
                 auto varOp = mlir::dyn_cast<mlir_ts::VariableOp>(user);
                 auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(user);

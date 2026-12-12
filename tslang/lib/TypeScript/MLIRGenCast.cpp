@@ -1620,7 +1620,26 @@ namespace mlirgen
             && isa<mlir_ts::TupleType>(objectType.getStorageType()) && isa<mlir_ts::TupleType, mlir_ts::ConstTupleType>(valueType))
         {
             CAST_A(tupleValue, location, objectType.getStorageType(), value, genContext);
-            auto objectValue = boxTupleAsObject(location, tupleValue);
+            // -mm=own: a @value's fields (`const tl: { start: Vec } = mk(...)`) given to the block as a literal's are, field
+            // by field, so the block is a borrowing record of what the value borrows (spec 32); a whole tuple stored
+            // into it was a second reference of the value
+            mlir::Value fieldsValue = V(tupleValue);
+            auto fromValue = fieldsValue.getDefiningOp<mlir_ts::CastOp>();
+            if (compileOptions.memoryModel == MemoryModelOwn && !ownGlobalBoxTakesFields() && fromValue &&
+                isa<mlir_ts::ValueType>(fromValue.getIn().getType()))
+            {
+                auto storage = mlir::cast<mlir_ts::TupleType>(objectType.getStorageType());
+                SmallVector<mlir::Value> fields;
+                for (auto index : llvm::seq<unsigned>(0, storage.size()))
+                {
+                    fields.push_back(builder.create<mlir_ts::ExtractPropertyOp>(
+                        location, storage.getType(index), fieldsValue, builder.getDenseI64ArrayAttr({(int64_t)index})));
+                }
+
+                fieldsValue = ownTupleOfFields(location, storage, fields);
+            }
+
+            auto objectValue = boxTupleAsObject(location, fieldsValue);
             if (objectValue.getType() != type)
             {
                 return V(builder.create<mlir_ts::CastOp>(location, type, objectValue));
@@ -1957,7 +1976,21 @@ namespace mlirgen
             if (!isa<mlir_ts::OptionalType, mlir_ts::UnionType>(valueType))
             {
                 CAST_A(storage, location, destValueType.getStorageType(), valueStorage(location, value), genContext);
-                return V(builder.create<mlir_ts::CastOp>(location, destValueType, storage));
+                // -mm=own: an object's fields read into a @value (`const back: Ray = tl` of an object type) are made into
+                // the value as a literal's are, so the value is an unboxed record that borrows them (spec 36); a tuple
+                // made of the fields read was a second reference of each
+                mlir::Value storageValue = V(storage);
+                auto createTupleOp = storageValue.getDefiningOp<mlir_ts::CreateTupleOp>();
+                auto storageTuple = dyn_cast<mlir_ts::TupleType>(destValueType.getStorageType());
+                if (compileOptions.memoryModel == MemoryModelOwn && !ownGlobalBoxTakesFields() && createTupleOp &&
+                    storageTuple && isa<mlir_ts::ObjectType>(valueType) && storageValue.use_empty())
+                {
+                    SmallVector<mlir::Value> fields(createTupleOp.getOperands().begin(), createTupleOp.getOperands().end());
+                    storageValue = ownTupleOfFields(location, storageTuple, fields);
+                    createTupleOp->erase();
+                }
+
+                return V(builder.create<mlir_ts::CastOp>(location, destValueType, storageValue));
             }
         }
         else if (isa<mlir_ts::ValueType>(valueType) && !isa<mlir_ts::OptionalType, mlir_ts::UnionType>(type))

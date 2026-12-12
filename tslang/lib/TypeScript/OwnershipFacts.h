@@ -3336,6 +3336,22 @@ inline RecordFieldSource recordFieldSource(mlir::Value value)
         return RecordFieldSource::Immortal;
     }
 
+    // a field taken out of a call's unboxed borrowing record (spec 36, a @value that borrows its arguments): what that
+    // record borrows (`{ start: mk(s, d).start }`, a @value given to an object type)
+    if (auto extractOp = root.getDefiningOp<mlir_ts::ExtractPropertyOp>())
+    {
+        auto whole = extractOp.getObject();
+        while (auto castOp = whole.getDefiningOp<mlir_ts::CastOp>())
+        {
+            whole = castOp.getIn();
+        }
+
+        if (auto *def = whole.getDefiningOp(); def && isCall(def) && isUnboxedRecordResult(def))
+        {
+            return RecordFieldSource::Place;
+        }
+    }
+
     if (isFresh(root))
     {
         return RecordFieldSource::Fresh;
