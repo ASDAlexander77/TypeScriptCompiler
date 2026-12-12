@@ -15395,6 +15395,9 @@ class MLIRGenImpl
     int gpuObjectSize(mlir::Type type, int *alignment, SmallVector<mlir::Type> &checking, std::string *arrayFields,
                       SmallVector<std::pair<int, int>> *own);
     mlir::Type gpuFieldClass(mlir::Type type);
+    mlir::Type gpuValueTupleOf(mlir::Type type);
+    mlir::FailureOr<std::pair<mlir_ts::FuncOp, mlir_ts::FuncOp>> gpuObjectArrayCopiers(mlir::Location location,
+                                                                                      mlir_ts::ObjectType element);
     ValueOrLogicalResult mlirGenGpuSync(mlir::Location location, StringRef functionName,
                                         SmallVector<mlir::Value, 4> &operands, const GenContext &genContext);
     SmallVector<mlir::StringAttr> gpuPrintTexts(mlir::Type type);

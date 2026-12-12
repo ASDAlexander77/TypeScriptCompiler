@@ -3885,6 +3885,8 @@ if (__n > 1) {
         std::string kinds;
         // the array fields of the objects' classes (gpuObjectSize), after the kinds in the stub's name
         std::string classArrayFields;
+        // (an array of an object type given as a copy of its fields: the copy back after the launch, its objects and the copy)
+        SmallVector<std::tuple<mlir_ts::FuncOp, mlir::Value, mlir::Value>> objectArrayCopies;
         auto hasObjectArguments = false;
         // the kernel itself first: it keeps the kernel in the module (under the JIT a program's functions are
         // private, and one inlined into its callers would otherwise be dropped), and it is how gpu.cpp finds it
@@ -4003,9 +4005,30 @@ if (__n > 1) {
                 kind = size == 4 ? 0 : size == 8 && !isa<mlir::FloatType>(type) ? -2 : 1;
             }
 
-            // an object type (`{ x: number }[]`) is an array of objects since object-literal references: a kernel takes
-            // their fields by value from the design's stage 5 (each copied in and back); until then a named tuple
-            // (USER RULING 2026-12-11)
+            // an array of an object type (`{ x: number }[]`) is an array of objects since object-literal references: the
+            // kernel has their fields' tuples, by value (its parameter, MLIRGenFunctions), each object's copied into a
+            // new array for the launch and back into the same object after it (USER RULING 2026-12-11, design stage 5).
+            // The copy is GPU_ARRAY_PER_LAUNCH (0x20000): inside a gpuBatch too, the objects have the kernel's writes
+            // when the launch returns.
+            auto operandArray = dyn_cast<mlir_ts::ArrayType>(operand.getType());
+            auto operandObject = operandArray ? dyn_cast<mlir_ts::ObjectType>(operandArray.getElementType()) : mlir_ts::ObjectType();
+            if (operandObject && arrayType && isa<mlir_ts::TupleType>(arrayType.getElementType()) &&
+                gpuValueTupleOf(operandObject) == arrayType.getElementType())
+            {
+                auto copiers = gpuObjectArrayCopiers(location, operandObject);
+                if (mlir::failed(copiers))
+                    return mlir::failure();
+                auto packed = builder.create<mlir_ts::CallOp>(location, copiers->first, mlir::ValueRange{operand});
+                objectArrayCopies.push_back({copiers->second, operand, packed.getResult(0)});
+                if (!kinds.empty())
+                    kinds += ",";
+                kinds += std::to_string(byteSize(arrayType.getElementType()) | 0x20000);
+                callOperands.push_back(packed.getResult(0));
+                stubInputs.push_back(arrayType);
+                continue;
+            }
+
+            // a single object of an object type is not taken: a named tuple is (its fields by value, copied in only)
             if (auto elementObject = dyn_cast<mlir_ts::ObjectType>(arrayType ? arrayType.getElementType() : type);
                 elementObject && isa<mlir_ts::TupleType, mlir_ts::ConstTupleType>(elementObject.getStorageType()))
             {
@@ -4015,10 +4038,10 @@ if (__n > 1) {
                 tuplePrinter.objectTypesAreReferences = true;
                 tuplePrinter.printType<raw_svector_ostream>(
                     tupleOut, arrayType ? (mlir::Type)mlir_ts::ArrayType::get(elementObject.getStorageType()) : elementObject.getStorageType());
-                emitError(location, "a @kernel takes no object type yet: '")
-                    << to_print(type) << "' holds objects, each a reference; give a named tuple, '"
-                    << tupleText
-                    << "', whose elements the GPU holds by value";
+                emitError(location, "a @kernel takes an object type as an array's elements ('")
+                    << to_print(type) << "[]', each object's fields copied in and back), not one object; give a "
+                                         "named tuple, '"
+                    << tupleText << "', whose fields the kernel is given by value";
                 return mlir::failure();
             }
 
@@ -4080,6 +4103,12 @@ if (__n > 1) {
         }
 
         auto callOp = builder.create<mlir_ts::CallOp>(location, stubOp, callOperands);
+        // the kernel's writes into the copies of arrays of an object type, back into their objects
+        for (auto &[unpack, objects, packed] : objectArrayCopies)
+        {
+            builder.create<mlir_ts::CallOp>(location, unpack, mlir::ValueRange{objects, packed});
+        }
+
         if (reduce)
         {
             return V(callOp.getResult(0));
@@ -5471,6 +5500,139 @@ function __gpu_sort_T(__a: T[]) {
             type = found ? found : type;
         }
         return isa_and_nonnull<mlir_ts::ClassType>(type) ? type : mlir::Type();
+    }
+
+    // An object type's fields as the GPU holds them, by value (object-literal references stage 5): its tuple, an
+    // object type in a field its tuple too (`{ pos: { x: number }, mass: number }` is `[pos: [x: number], mass:
+    // number]`). Any other type is itself.
+    mlir::Type MLIRGenImpl::gpuValueTupleOf(mlir::Type type)
+    {
+        mlir_ts::TupleType tuple;
+        if (auto objectType = dyn_cast<mlir_ts::ObjectType>(type))
+        {
+            if (auto constTuple = dyn_cast<mlir_ts::ConstTupleType>(objectType.getStorageType()))
+                tuple = mlir_ts::TupleType::get(builder.getContext(), constTuple.getFields());
+            else
+                tuple = dyn_cast<mlir_ts::TupleType>(objectType.getStorageType());
+            if (!tuple)
+                return type;
+        }
+        else if (!(tuple = dyn_cast<mlir_ts::TupleType>(type)))
+        {
+            return type;
+        }
+
+        SmallVector<mlir_ts::FieldInfo> fields;
+        for (auto field : tuple.getFields())
+        {
+            field.type = gpuValueTupleOf(field.type);
+            fields.push_back(field);
+        }
+
+        return mlir_ts::TupleType::get(builder.getContext(), fields);
+    }
+
+    // The functions that copy an array of an object type into an array of its fields' tuples for a launch
+    // (`.gpu_pack_<n>`) and back into the same objects after it (`.gpu_unpack_<n>`): made from source once per
+    // element type, named by the type's text. An object type in a field is copied field by field the same way.
+    mlir::FailureOr<std::pair<mlir_ts::FuncOp, mlir_ts::FuncOp>> MLIRGenImpl::gpuObjectArrayCopiers(
+        mlir::Location location, mlir_ts::ObjectType element)
+    {
+        auto printType = [&](mlir::Type type) {
+            SmallString<64> text;
+            raw_svector_ostream out(text);
+            MLIRPrinter printer{};
+            printer.objectTypesAreReferences = true;
+            printer.printType<raw_svector_ostream>(out, type);
+            return std::string(text);
+        };
+
+        auto objectText = printType(element);
+        auto tupleType = gpuValueTupleOf(element);
+        auto tupleText = printType(tupleType);
+        auto name = std::to_string(llvm::hash_value(objectText));
+        auto packName = ".gpu_pack_" + name;
+        auto unpackName = ".gpu_unpack_" + name;
+        auto pack = theModule.lookupSymbol<mlir_ts::FuncOp>(packName);
+        auto unpack = theModule.lookupSymbol<mlir_ts::FuncOp>(unpackName);
+        if (pack && unpack)
+            return std::make_pair(pack, unpack);
+
+        // the tuple made of an object (`[__o.pos.x, __o.mass]`) and the stores of a tuple's fields back into it
+        // (`__o.pos.x = __t[0][0];`)
+        std::string assigns;
+        std::function<std::string(mlir::Type, const std::string &, const std::string &)> literalOf =
+            [&](mlir::Type type, const std::string &path, const std::string &tuplePath) -> std::string {
+            auto objectType = dyn_cast<mlir_ts::ObjectType>(type);
+            auto tuple = objectType ? dyn_cast<mlir_ts::TupleType>(gpuValueTupleOf(objectType)) : mlir_ts::TupleType();
+            if (!tuple)
+            {
+                assigns += "        " + path + " = " + tuplePath + ";\n";
+                return path;
+            }
+
+            std::string literal = "[";
+            auto storage = dyn_cast<mlir_ts::TupleType>(objectType.getStorageType());
+            auto constStorage = dyn_cast<mlir_ts::ConstTupleType>(objectType.getStorageType());
+            auto fields = storage ? storage.getFields() : constStorage.getFields();
+            for (auto [index, field] : llvm::enumerate(fields))
+            {
+                auto fieldName = dyn_cast_or_null<mlir::StringAttr>(field.id);
+                if (!fieldName)
+                {
+                    return std::string();
+                }
+
+                if (index)
+                    literal += ", ";
+                auto inner = literalOf(field.type, path + "." + fieldName.getValue().str(),
+                                       tuplePath + "[" + std::to_string(index) + "]");
+                if (inner.empty())
+                    return std::string();
+                literal += inner;
+            }
+
+            return literal + "]";
+        };
+
+        auto literal = literalOf(element, "__o", "__t");
+        if (literal.empty())
+        {
+            emitError(location, "a @kernel takes an array of an object type whose fields are named: '") << objectText << "[]'";
+            return mlir::failure();
+        }
+
+        auto source = "function __gpu_pack_" + name + "(__a: " + objectText + "[]): " + tupleText + "[] {\n"
+                      "    const __p: " + tupleText + "[] = [];\n"
+                      "    for (let __i = 0; __i < __a.length; __i++) {\n"
+                      "        const __o = __a[__i];\n"
+                      "        const __e: " + tupleText + " = " + literal + ";\n"
+                      "        __p.push(__e);\n"
+                      "    }\n"
+                      "    return __p;\n"
+                      "}\n"
+                      "function __gpu_unpack_" + name + "(__a: " + objectText + "[], __p: " + tupleText + "[]) {\n"
+                      "    for (let __i = 0; __i < __a.length; __i++) {\n"
+                      "        const __o = __a[__i];\n"
+                      "        const __t = __p[__i];\n" + assigns +
+                      "    }\n"
+                      "}\n";
+        {
+            MLIRLocationGuard vgLoc(overwriteLoc);
+            overwriteLoc = location;
+            if (mlir::failed(parsePartialStatements(stows(source))))
+                return mlir::failure();
+        }
+
+        pack = theModule.lookupSymbol<mlir_ts::FuncOp>(packName);
+        unpack = theModule.lookupSymbol<mlir_ts::FuncOp>(unpackName);
+        if (!pack || !unpack)
+        {
+            emitError(location, "gpuLaunch: the copies of '") << objectText << "[]' were not made";
+            return mlir::failure();
+        }
+
+        return std::make_pair(pack, unpack);
     }
 
     // What a warp's threads share (docs/gpu.md): the GPU runs a block's threads in warps (NVIDIA's 32, AMD's
