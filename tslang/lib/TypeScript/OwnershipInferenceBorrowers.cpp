@@ -1599,7 +1599,9 @@ namespace own_inference
 
                 // the function value a call goes through: what it returns is the caller's, not a part
                 // of the function (`a.fn()` of a field `fn: () => string`, a string kept past `a`)
-                if (isCall(user) && use.getOperandNumber() == 0 && calleeValue(user) == pending.value)
+                // ...nor of its bound `this`: a method read out of a method field (`item.method(42)`, object-literal
+                // references), whose `this` is the GetThis of the value the callee is the GetMethod of (isCalleeOperand)
+                if (isCall(user) && ((use.getOperandNumber() == 0 && calleeValue(user) == pending.value) || isCalleeOperand(use)))
                 {
                     continue;
                 }
