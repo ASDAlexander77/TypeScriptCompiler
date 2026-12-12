@@ -126,9 +126,14 @@ jobs:
             $env:TSLANG_TEST_PROGRAMS = $programs
             $filter = if ($kind -eq 'jit') { @('-R', '^test-jit', '-E', '^test-jit-none-') } else { @('-E', '^test-jit|^test-compile-none-') }
             $t = Get-Date
-            ctest "-j$jobs" -C $env:BUILD_TYPE @filter --output-on-failure --no-tests=error | Select-Object -Last 40
-            if ($LASTEXITCODE) { $failed++ }
+            ctest "-j$jobs" -C $env:BUILD_TYPE @filter --no-tests=error | Select-Object -Last 30
+            $code = $LASTEXITCODE
             "TIMING test $programs $kind {0:N1} min" -f ((Get-Date) - $t).TotalMinutes
+            if ($code) {
+              $failed++
+              # what the failures print (not timed): one at a time, the first 60 lines of each
+              ctest -C $env:BUILD_TYPE --rerun-failed --output-on-failure --timeout 120 | Out-String -Stream | Select-Object -First 1500
+            }
           }
         }
         exit $failed
