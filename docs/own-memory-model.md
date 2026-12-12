@@ -566,8 +566,9 @@ arrays in `@copies` functions) are still copied, not counted.
 A `let` declared from a call's result that the callee only lends, and given such results again, is
 counted too: each result gets a count right after its call, as `-mm=rc`'s callee would give it, and the
 `let`'s releases give it back. A linked list re-linked through a helper that hands back its argument
-(`let e = nn(p); ... e = nn(q); tail.nextZ = e`) compiles so. A function with a `try` keeps the error:
-nothing gives such a count back on an unwind path yet. A `let` declared `null` or `undefined`
+(`let e = nn(p); ... e = nn(q); tail.nextZ = e`) compiles so, in a function with a `try` too (a
+call in the `try` gets its count where it returns). A `finally` that an exception leaves the function
+through and that uses the `let` keeps the error: nothing gives its counts back there. A `let` declared `null` or `undefined`
 (`let tail: Node | null = null`) holds nothing, as one declared without a value, and is counted with what
 it is given.
 

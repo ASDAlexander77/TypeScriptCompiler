@@ -358,6 +358,8 @@ class OwnershipInferencePass
     // hidden local until the read runs again (a loop) or the function's exits, which give it back - the object lives
     // longer than its last use through the read, never shorter (the fallback's invariant); what else keeps it has
     // rc's own count, which stays (countedValues). True when held; a string, an `any`, a function with a `try` are not.
+    bool unwindHandlersGiveBack(const llvm::DenseSet<mlir::Block *> &usersBlocks, llvm::DenseSet<mlir::Block *> &passHandlers,
+                                bool &tries);
     bool holdReadUntilExit(mlir::Operation *read, bool warn = true);
     void holdRefusedBorrows(const llvm::SetVector<mlir::Operation *> &erased);
     // The real run: a call the signature pass left to inference (OWN_GLOBAL_ARGUMENT_LENT_ATTR_NAME) whose read of a

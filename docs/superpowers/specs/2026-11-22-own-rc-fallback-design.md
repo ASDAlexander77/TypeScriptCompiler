@@ -467,10 +467,17 @@ covers what those fixes had to repair.
        own_err_lent_param_result_try (fuzz 777290) and own_err_counted_read_used_in_try run with rc's output; a looped test throws
        through a rethrowing `catch`, nested `try`s, holds made inside a `try` and a `catch`, `finally`s that do not
        read the borrow and a closure's capture, flat at 10000 and 40000 rounds (49 MB; rc 61 MB).
-       own_err_lent_result_freed_in_try (`finally { s += f(n) }`) stays an error, as does a `let`'s own counts (#1201,
-       countedGroupWithLentResults). Plain own is unchanged: its holds keep refusing a function with a `try`. (Under
+       own_err_lent_result_freed_in_try (`finally { s += f(n) }`) stays an error. Plain own is unchanged: its holds keep refusing a function with a `try`. (Under
        plain own too, a local a `finally` passes to a call leaks on each throw through it: the same UnwindReleasePass
        guard; not changed here.)
+     - 2026-12-12: a `let` given results a call lends (#1201, countedGroupWithLentResults) was refused in any function
+       with a `try`. Its counts are the `let`'s own releases', given back at a `return`, before a `throw` and, where an
+       exception leaves through a handler that only unwinds, by UnwindReleasePass; the same check as a hold's now
+       decides (unwindHandlersGiveBack, shared with holdReadUntilExit): refused where such a handler uses a member of
+       the group or where nothing gives the counts back. A lending call in the `try` (`ts.Invoke`) is given its count at
+       its normal way on. own_err_fallback_lent_let_try prints rc's 30; a looped test (a `catch` that ends, a rethrow, a
+       lending call that throws) matches rc's output and is flat at 10000 and 40000 rounds (47 MB, rc 47 MB); a
+       `finally` reading the `let` stays an error (own_fallback_lent_let_finally_read_stays_error).
    - A repair that adds a retain adds the release on every path out, the unwind paths too. Where it cannot (a
      function with a `try`, for most repairs today; a held borrow's hidden local is given back there), the error stays.
 4. **A site that cannot leave its value's operations whole stays an error,** and the guide (`docs/own-memory-model.md`,
