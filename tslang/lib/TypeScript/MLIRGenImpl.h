@@ -18918,7 +18918,9 @@ class MLIRGenImpl
 
                     // ...nor, in a variable's literal, a local around it: a closure that captures one
                     // is copied out of the literal by a cast to an interface, its captures still the literal's
-                    if (untypedVariable)
+                    // (with object-literal references the literal is given as itself, its closure field with it, and
+                    // a closure that captures a local is a closure like any other)
+                    if (untypedVariable && !objectTypesAreReferences)
                     {
                         FilterVisitorAST<Node> localVisitor(SyntaxKind::Identifier, [&](auto identifier) {
                             bound = bound || symbolTable.count(MLIRHelper::getName(identifier.template as<Identifier>()));
@@ -19058,11 +19060,13 @@ class MLIRGenImpl
         // one that may hold a closure (`{ f: (o: P) => number }` is a hybrid function), so the literal is laid out as the
         // type is and given for it is the same object, not a copy of its fields (object-literal references)
         // (not a C variadic one, `{ f: printf }`: it is called the C way, which a hybrid function is not)
-        if (!receiverElementType && objectTypesAreReferences && isa<mlir_ts::FunctionType>(type)
-            && mth.isObjectFieldFunctionWithoutThis(type) && !mlir::cast<mlir_ts::FunctionType>(type).isCVarArg())
+        // (and a closure, `w: (x: number) => x * k`: a bound function, its captures with it)
+        if (!receiverElementType && objectTypesAreReferences && isa<mlir_ts::FunctionType, mlir_ts::BoundFunctionType>(type)
+            && mth.isObjectFieldFunctionWithoutThis(type) && !mth.GetFunctionType(type).isCVarArg())
         {
-            auto funcType = mlir::cast<mlir_ts::FunctionType>(type);
-            receiverElementType = mlir_ts::HybridFunctionType::get(builder.getContext(), funcType.getInputs(),
+            auto funcType = mth.GetFunctionType(type);
+            auto inputs = isa<mlir_ts::BoundFunctionType>(type) ? funcType.getInputs().drop_front() : funcType.getInputs();
+            receiverElementType = mlir_ts::HybridFunctionType::get(builder.getContext(), inputs,
                                                                    funcType.getResults(), funcType.isVarArg());
         }
 
