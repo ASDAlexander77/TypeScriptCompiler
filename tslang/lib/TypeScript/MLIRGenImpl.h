@@ -18939,7 +18939,9 @@ class MLIRGenImpl
                     // is copied out of the literal by a cast to an interface, its captures still the literal's
                     // (with object-literal references the literal is given as itself, its closure field with it, and
                     // a closure that captures a local is a closure like any other)
-                    if (untypedVariable && !objectTypesAreReferences)
+                    // (-mm=own keeps it a method, whatever the literal is made for: its `.captured` box borrows what it captures while the literal stays
+                    // in the function, spec 67, where a closure field stored in the literal's box escapes)
+                    if ((untypedVariable && !objectTypesAreReferences) || compileOptions.memoryModel == MemoryModelOwn)
                     {
                         FilterVisitorAST<Node> localVisitor(SyntaxKind::Identifier, [&](auto identifier) {
                             bound = bound || symbolTable.count(MLIRHelper::getName(identifier.template as<Identifier>()));
