@@ -1,6 +1,6 @@
-// -mm=own rejects, with --own-fallback=count too (#1201): a `let` declared from a result a call lends and given such a
-// result again inside a `try` whose call can throw. The count right after the call is given back by the `let`'s own
-// releases, which no unwind leg makes yet, so a function with a `try` keeps its error.
+// -mm=own rejects (#1201): a `let` declared from a result a call lends and given such a result again inside a `try`
+// whose call can throw. --own-fallback=count gives each lent result rc's count right after its call (a call in the `try`
+// too) and the `let`'s releases give them back, past the `catch` as at the `return`: it prints rc's 30.
 class Node {
     constructor(public x: number) {}
 }

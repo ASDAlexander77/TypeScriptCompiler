@@ -3098,14 +3098,31 @@ namespace own_inference
     // counted or nothing more is lent. Where it still fails, nothing is changed and the error stays.
     bool OwnershipInferencePass::countedGroupWithLentResults(mlir::Value unit, llvm::SetVector<mlir::Value> &group)
     {
-        // the counts are given back by the locals' own releases, which no unwind leg makes yet: a function with a `try`
-        // keeps its error (holdReadUntilExit's hidden local is given back at the `try`'s exits; a `let`'s is not)
-        auto tries = false;
-        getFunction().walk([&](mlir::Operation *op) { tries = tries || mlir::isa<mlir_ts::InvokeOp, mlir_ts::LandingPadOp, mlir_ts::TryOp>(op); });
-        if (tries)
-        {
-            return false;
-        }
+        // the counts are given back by the locals' own releases: at a `return`, before a `throw` (the scope's), at a
+        // handler's exit UnwindReleasePass gives the frame's back at - not where the handler uses a member, nor where
+        // nothing gives them back (unwindHandlersGiveBack); there the error stays. A call in a `try` (`ts.Invoke`) is
+        // given its share at its normal way on: on the unwind it returned nothing to count.
+        auto handlersGiveBack = [&]() {
+            llvm::DenseSet<mlir::Block *> usersBlocks;
+            for (auto member : group)
+            {
+                if (member.getDefiningOp<mlir_ts::VariableOp>())
+                {
+                    for (auto *user : member.getUsers())
+                    {
+                        usersBlocks.insert(user->getBlock());
+                    }
+
+                    continue;
+                }
+
+                forEachUse(member, [&](mlir::Operation *user, mlir::Value) { usersBlocks.insert(user->getBlock()); });
+            }
+
+            llvm::DenseSet<mlir::Block *> passHandlers;
+            auto tries = false;
+            return unwindHandlersGiveBack(usersBlocks, passHandlers, tries);
+        };
 
         llvm::SmallVector<mlir::Operation *, 4> lentCalls;
         auto lend = [&](mlir::Value value) {
@@ -3116,7 +3133,7 @@ namespace own_inference
 
             auto root = rootOf(value);
             auto *call = borrowingCall(root);
-            if (!call || mlir::isa<mlir_ts::InvokeOp>(call) || call->getNumResults() != 1 || fn.lentResultsCounted.contains(call) ||
+            if (!call || call->getNumResults() != 1 || fn.lentResultsCounted.contains(call) ||
                 !mlir::isa<mlir_ts::ClassType, mlir_ts::ArrayType>(root.getType()) || isCopyableValueAt(call, root.getType()))
             {
                 return;
@@ -3154,7 +3171,7 @@ namespace own_inference
             }
 
             group.clear();
-            if (countedGroup(unit, group))
+            if (countedGroup(unit, group) && handlersGiveBack())
             {
                 mlir::OpBuilder builder(&getContext());
                 for (auto *call : lentCalls)
@@ -3699,52 +3716,18 @@ namespace own_inference
         }
     }
 
-    bool OwnershipInferencePass::holdReadUntilExit(mlir::Operation *read, bool warn)
+    // A function's handlers, for a count of a value used in `usersBlocks` that the function gives back at its exits
+    // (holdReadUntilExit's hidden local, a `let`'s own counts): false where no one would give it back on an exception's
+    // way out. A handler entered only by invokes that ends only by unwinding out of the function (no catch that ends, no
+    // `return`) and is entered by its pad only is UnwindReleasePass's: it copies the frame's releases to its exits,
+    // or puts them on the pad when the handler does not use the value - not when the handler uses it (under own a call
+    // given it there may move it, and that pass copies nothing past one: `finally { f(n) }`). Its blocks go into
+    // `passHandlers`, whose exits the caller leaves to that pass. Any other handler that unwinds out by a cleanup's end:
+    // nothing gives the count back there. `tries`: whether the function has a landing pad.
+    bool OwnershipInferencePass::unwindHandlersGiveBack(const llvm::DenseSet<mlir::Block *> &usersBlocks,
+                                                        llvm::DenseSet<mlir::Block *> &passHandlers, bool &tries)
     {
-        if (!countingMode() || read->getNumResults() != 1)
-        {
-            return false;
-        }
-
-        auto value = read->getResult(0);
-        auto type = value.getType();
-        if (!holdable(type) || fn.countedValues.contains(countedUnitOf(value)))
-        {
-            return false;
-        }
-
-        // a call in a `try` (`ts.Invoke`, `acc += kthrow(p5, p5.cur, 8)` of a getter): a held call's result takes a count
-        // for rc's release of it, and an invoke's is never given one (lent counts pass invokes over), so rc's release
-        // spent the hold's and the local's freed it again (mm_fuzz --deep --own-fallback 2085r, 2219r)
-        if (mlir::isa<mlir_ts::InvokeOp>(read))
-        {
-            return false;
-        }
-
-        // every exit gives the local back: a `return`, and a `throw` that leaves the function (`ts.ThrowCall`). An
-        // exception leaving it through a handler - a `finally`'s end with nowhere further to unwind (`ts.EndCleanup`
-        // with no successor), a `throw` in it - is UnwindReleasePass's: it copies the frame's releases there (the
-        // local's, and the count a held call's result takes for rc's release of it, OWN_LENT_COUNT_ATTR_NAME), or puts
-        // them on the pad when the handler does not read the value. A release here at such an exit would be a touch of
-        // the value's name there, and that pass would copy none of the others (a leak each throw). So:
-        // - a handler entered only by invokes, that ends only by unwinding (no catch that ends, no `return`) and is
-        //   entered by its pad only, is that pass's: no release of the local here, and no hold where it reads the
-        //   value (under own a call that is given it there may move it, and that pass copies nothing past it: rc's
-        //   release of a counted call's result was lost each throw, `try { .. } finally { f(n) }`);
-        // - any other handler that unwinds out of the function by a cleanup's end: no hold (nothing gives it back
-        //   there); its `throw`s and `return`s are given the release here.
-        // A `throw` of the held value itself (it goes with the exception) is not held either: the error stays.
-        // (--own-fallback=count only: plain own's overwrite counts keep a function with a `try` refused, as they did)
-        llvm::SmallVector<mlir::Operation *> exits;
-        auto throwsIt = false;
-        auto tries = false;
         auto refused = false;
-        llvm::DenseSet<mlir::Block *> usersBlocks;
-        forEachUse(value, [&](mlir::Operation *user, mlir::Value) {
-            throwsIt = throwsIt || mlir::isa<mlir_ts::ThrowOp, mlir_ts::ThrowCallOp, mlir_ts::ThrowUnwindOp>(user);
-            usersBlocks.insert(user->getBlock());
-        });
-        llvm::DenseSet<mlir::Block *> passHandlers;
         for (auto &block : getFunction().getFunctionBody())
         {
             if (block.empty() || block.getNumArguments() > 0 || !mlir::isa<mlir_ts::LandingPadOp>(block.front()))
@@ -3817,6 +3800,55 @@ namespace own_inference
             }
         }
 
+        return !refused;
+    }
+
+    bool OwnershipInferencePass::holdReadUntilExit(mlir::Operation *read, bool warn)
+    {
+        if (!countingMode() || read->getNumResults() != 1)
+        {
+            return false;
+        }
+
+        auto value = read->getResult(0);
+        auto type = value.getType();
+        if (!holdable(type) || fn.countedValues.contains(countedUnitOf(value)))
+        {
+            return false;
+        }
+
+        // a call in a `try` (`ts.Invoke`, `acc += kthrow(p5, p5.cur, 8)` of a getter): a held call's result takes a count
+        // for rc's release of it, and an invoke's is never given one (lent counts pass invokes over), so rc's release
+        // spent the hold's and the local's freed it again (mm_fuzz --deep --own-fallback 2085r, 2219r)
+        if (mlir::isa<mlir_ts::InvokeOp>(read))
+        {
+            return false;
+        }
+
+        // every exit gives the local back: a `return`, and a `throw` that leaves the function (`ts.ThrowCall`). An
+        // exception leaving it through a handler - a `finally`'s end with nowhere further to unwind (`ts.EndCleanup`
+        // with no successor), a `throw` in it - is UnwindReleasePass's: it copies the frame's releases there (the
+        // local's, and the count a held call's result takes for rc's release of it, OWN_LENT_COUNT_ATTR_NAME), or puts
+        // them on the pad when the handler does not read the value. A release here at such an exit would be a touch of
+        // the value's name there, and that pass would copy none of the others (a leak each throw). So:
+        // - a handler entered only by invokes, that ends only by unwinding (no catch that ends, no `return`) and is
+        //   entered by its pad only, is that pass's: no release of the local here, and no hold where it reads the
+        //   value (under own a call that is given it there may move it, and that pass copies nothing past it: rc's
+        //   release of a counted call's result was lost each throw, `try { .. } finally { f(n) }`);
+        // - any other handler that unwinds out of the function by a cleanup's end: no hold (nothing gives it back
+        //   there); its `throw`s and `return`s are given the release here.
+        // A `throw` of the held value itself (it goes with the exception) is not held either: the error stays.
+        // (--own-fallback=count only: plain own's overwrite counts keep a function with a `try` refused, as they did)
+        llvm::SmallVector<mlir::Operation *> exits;
+        auto throwsIt = false;
+        auto tries = false;
+        llvm::DenseSet<mlir::Block *> usersBlocks;
+        forEachUse(value, [&](mlir::Operation *user, mlir::Value) {
+            throwsIt = throwsIt || mlir::isa<mlir_ts::ThrowOp, mlir_ts::ThrowCallOp, mlir_ts::ThrowUnwindOp>(user);
+            usersBlocks.insert(user->getBlock());
+        });
+        llvm::DenseSet<mlir::Block *> passHandlers;
+        auto refused = !unwindHandlersGiveBack(usersBlocks, passHandlers, tries);
         getFunction().walk([&](mlir::Operation *op) {
             // (plain own's holds: at each `return` only, as they were)
             if ((mlir::isa<mlir_ts::ReturnInternalOp>(op) || (countsFallback && mlir::isa<mlir_ts::ThrowCallOp>(op))) &&

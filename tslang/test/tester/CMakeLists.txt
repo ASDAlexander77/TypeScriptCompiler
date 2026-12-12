@@ -7878,6 +7878,7 @@ if(WIN32)
                                   own_err_argument_place_assigned own_err_list_cut_through_alias
                                   own_err_list_unlink_walk
                                   own_err_lent_param_result_try own_err_counted_read_used_in_try
+                                  own_err_fallback_lent_let_try
                                  )
         add_test(NAME test-own-fallback-run-${fallback_general_test}
                  COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own --own-fallback=count
@@ -7900,15 +7901,6 @@ if(WIN32)
     set_tests_properties(test-own-fallback-err-own_err_lent_result_freed_in_try PROPERTIES
                          PASS_REGULAR_EXPRESSION ":28:18: error: 'n' borrows the result of 'g' and cannot be stored"
                          FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed")
-    # ...and a `let` given a result a call lends inside a `try` whose call can throw: no unwind leg gives a `let`'s
-    # counts back yet (#1201; a held borrow's hidden local is given back)
-    add_test(NAME test-own-fallback-err-own_err_fallback_lent_let_try
-             COMMAND $<TARGET_FILE:tslang> --emit=obj --no-default-lib -mm=own --own-fallback=count
-                     "${PROJECT_SOURCE_DIR}/test/tester/own/own_err_fallback_lent_let_try.ts"
-                     -o "${CMAKE_CURRENT_BINARY_DIR}/own-fallback-err-own_err_fallback_lent_let_try.obj")
-    set_tests_properties(test-own-fallback-err-own_err_fallback_lent_let_try PROPERTIES
-                         PASS_REGULAR_EXPRESSION ":33:9: error: 'e' is moved here, but it is given a value it borrows elsewhere"
-                         FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed|Exception Code")
 endif()
 
 # -mm=own --own-fallback=count: a value that reads a variable of its generator and leaves the generator is an error
@@ -7968,7 +7960,8 @@ foreach(fallback_test own/own_err_shared_union_owned
                       own/own_fallback_borrowed_element_stays_error own/own_fallback_take_from_result_union_stays_error
                       own/own_fallback_take_through_id_stays_error own/own_fallback_value_closure_stays_error
                       own/own_fallback_cycle_beside_error own/own_fallback_argument_place_kept_stays_error
-                      own/own_fallback_walk_lent_call_stays_error own/own_fallback_unlink_walk_read_after_stays_error)
+                      own/own_fallback_walk_lent_call_stays_error own/own_fallback_unlink_walk_read_after_stays_error
+                      own/own_fallback_lent_let_finally_read_stays_error)
     get_filename_component(fallback_name "${fallback_test}" NAME)
     add_test(NAME test-own-fallback-ir-${fallback_name}
              COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang> -DMODE=EXPECT_ERROR
@@ -11305,6 +11298,15 @@ add_test(NAME test-jit-own-fallback-unlink-walk-loop
                  "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_unlink_walk_loop.ts")
 set_tests_properties(test-jit-own-fallback-unlink-walk-loop
                      PROPERTIES PASS_REGULAR_EXPRESSION "28620000"
+                                FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
+# -mm=own --own-fallback=count (#1201): a `let` given results a call lends inside a `try`, each given rc's count after
+# its call, given back by the `let`'s releases past a `catch`, a rethrow and a throwing lending call; looped
+add_test(NAME test-jit-own-fallback-lent-let-try-loop
+         COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own --own-fallback=count
+                 --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_lent_let_try_loop.ts")
+set_tests_properties(test-jit-own-fallback-lent-let-try-loop
+                     PROPERTIES PASS_REGULAR_EXPRESSION "6062858"
                                 FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
 # -mm=own --own-fallback=count: a borrow held in a hidden local until the function exits (holdReadUntilExit), in
 # functions with a `try`: given back at each `return` and `throw` leaving the function, and by UnwindReleasePass where
