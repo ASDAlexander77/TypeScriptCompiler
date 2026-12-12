@@ -132,6 +132,10 @@ MODELS = ("gc", "rc", "own")
 
 COMPILE_TIMEOUT = 120
 RUN_TIMEOUT = 30
+# What one generated program may take. A program can grow without end (`s += s` in a loop, a `for...of`
+# over an array its body pushes to, a callback that calls itself): a time limit alone let it take the whole
+# machine's memory before it ran out. One that reaches this fails like any other crash.
+RUN_MEMORY_LIMIT = 2 << 30
 # --sanitize: own and rc programs are built with --sanitize=address (Linux only); set by main
 SANITIZE = False
 ASAN_REPORT = "ERROR: AddressSanitizer"
@@ -203,6 +207,50 @@ class Toolchain:
         return "crash", p.returncode, text
 
 
+def popen_capped(args, **kwargs):
+    """subprocess.Popen, with the process's memory capped at RUN_MEMORY_LIMIT: on Windows a job object
+    the process is put into before it runs, which it cannot outlive; on Linux the data limit, but not
+    under --sanitize, whose shadow memory is far larger than any program's."""
+    if not IS_WINDOWS:
+        if not SANITIZE:
+            import resource
+
+            def limit():
+                resource.setrlimit(resource.RLIMIT_DATA, (RUN_MEMORY_LIMIT, RUN_MEMORY_LIMIT))
+
+            kwargs["preexec_fn"] = limit
+        return subprocess.Popen(args, **kwargs)
+
+    import ctypes
+    from ctypes import wintypes
+
+    class Basic(ctypes.Structure):
+        _fields_ = [("PerProcessUserTimeLimit", ctypes.c_longlong), ("PerJobUserTimeLimit", ctypes.c_longlong),
+                    ("LimitFlags", wintypes.DWORD), ("MinimumWorkingSetSize", ctypes.c_size_t),
+                    ("MaximumWorkingSetSize", ctypes.c_size_t), ("ActiveProcessLimit", wintypes.DWORD),
+                    ("Affinity", ctypes.c_size_t), ("PriorityClass", wintypes.DWORD), ("SchedulingClass", wintypes.DWORD)]
+
+    class Extended(ctypes.Structure):
+        _fields_ = [("Basic", Basic), ("Io", ctypes.c_ulonglong * 6), ("ProcessMemoryLimit", ctypes.c_size_t),
+                    ("JobMemoryLimit", ctypes.c_size_t), ("PeakProcessMemoryUsed", ctypes.c_size_t),
+                    ("PeakJobMemoryUsed", ctypes.c_size_t)]
+
+    job_memory, extended_info, suspended = 0x200, 9, 0x4
+    kernel32 = ctypes.WinDLL("kernel32")
+    kernel32.CreateJobObjectW.restype = wintypes.HANDLE
+    job = kernel32.CreateJobObjectW(None, None)
+    info = Extended()
+    info.Basic.LimitFlags = job_memory
+    info.JobMemoryLimit = RUN_MEMORY_LIMIT
+    kernel32.SetInformationJobObject(wintypes.HANDLE(job), extended_info, ctypes.byref(info), ctypes.sizeof(info))
+    p = subprocess.Popen(args, creationflags=suspended, **kwargs)
+    kernel32.AssignProcessToJobObject(wintypes.HANDLE(job), wintypes.HANDLE(int(p._handle)))
+    ctypes.WinDLL("ntdll").NtResumeProcess(wintypes.HANDLE(int(p._handle)))
+    # the job lives on while the process is in it, its limit with it; the handle is not needed for that
+    kernel32.CloseHandle(wintypes.HANDLE(job))
+    return p
+
+
 def run_exe(exe):
     """Returns (code, output). code is an int, or 'timeout'."""
     env = dict(os.environ)
@@ -211,12 +259,14 @@ def run_exe(exe):
     if SANITIZE:
         # leaks are the leaks command's business: a counted cycle or an immortal block is never freed by design
         env["ASAN_OPTIONS"] = "detect_leaks=0:abort_on_error=0"
+    p = popen_capped([exe], cwd=os.path.dirname(exe), stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
     try:
-        p = subprocess.run([exe], cwd=os.path.dirname(exe), capture_output=True,
-                           timeout=RUN_TIMEOUT, env=env)
+        out, err = p.communicate(timeout=RUN_TIMEOUT)
     except subprocess.TimeoutExpired:
+        p.kill()
+        p.communicate()
         return "timeout", ""
-    return p.returncode, (p.stdout + p.stderr).decode("utf-8", "replace").replace("\r\n", "\n")
+    return p.returncode, (out + err).decode("utf-8", "replace").replace("\r\n", "\n")
 
 
 def code_name(code):
@@ -1492,8 +1542,8 @@ def peak_run(exe, args):
                         ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t), ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
                         ("PagefileUsage", ctypes.c_size_t), ("PeakPagefileUsage", ctypes.c_size_t)]
 
-        p = subprocess.Popen([exe] + args, cwd=os.path.dirname(exe), stdout=subprocess.DEVNULL,
-                             stderr=subprocess.DEVNULL)
+        p = popen_capped([exe] + args, cwd=os.path.dirname(exe), stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL)
         try:
             p.wait(timeout=timeout)
         except subprocess.TimeoutExpired:
@@ -1507,8 +1557,8 @@ def peak_run(exe, args):
         ok = psapi.GetProcessMemoryInfo(wintypes.HANDLE(int(p._handle)), ctypes.byref(counters), counters.cb)
         return p.returncode, counters.PeakWorkingSetSize if ok else 0
     env = dict(os.environ)
-    p = subprocess.Popen([exe] + args, cwd=os.path.dirname(exe), stdout=subprocess.DEVNULL,
-                         stderr=subprocess.DEVNULL, env=env)
+    p = popen_capped([exe] + args, cwd=os.path.dirname(exe), stdout=subprocess.DEVNULL,
+                     stderr=subprocess.DEVNULL, env=env)
     deadline = time.time() + timeout
     while True:
         pid, status, usage = os.wait4(p.pid, os.WNOHANG)
