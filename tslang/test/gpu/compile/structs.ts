@@ -1,4 +1,4 @@
-// arrays of tuples (named tuples: object types are references until stage 5 of object-literal references), for every GPU: fields of each size (padding between them), nested, a whole
+// arrays of tuples (an array of an object type, copied in and back, is object_type_kernel.ts), for every GPU: fields of each size (padding between them), nested, a whole
 // element written, in a barrier kernel too; their element sizes in the launch's kinds (32, 16 | 0x10000 read only)
 type Mixed = [a: byte, b: number, c: float, d: boolean, e: int];
 

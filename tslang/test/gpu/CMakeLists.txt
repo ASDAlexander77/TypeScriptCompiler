@@ -8,12 +8,12 @@ set(gpu_fail_pattern "error:|Stack dump|Assertion failed")
 # a kernel not compiled for a GPU, other than for want of lld (AMD's, which a machine without the HIP SDK lacks)
 set(gpu_not_compiled "are not compiled for [^:]*: ([^g]|gpuLaunch: [^A])")
 
-# an array of an object type given to a kernel: an error naming the named tuple to give, until stage 5 of object-literal
-# references (#1205); found when the launch is generated, so with or without a GPU backend
-add_test(NAME test-gpu-error-object-type-kernel
-         COMMAND $<TARGET_FILE:tslang> --emit=mlir --no-default-lib "${gpu_compile_dir}/object_type_kernel.ts")
-set_tests_properties(test-gpu-error-object-type-kernel PROPERTIES
-                     PASS_REGULAR_EXPRESSION "a @kernel takes no object type yet: '{x:number, y:number}\\[\\]' holds objects, each a reference; give a named tuple, '\\[x:number, y:number\\]\\[\\]'"
+# one object of an object type given to a kernel: an error naming the named tuple to give (an array of an object type
+# is taken: test-gpu-compile-object-type-kernel); found when the launch is generated, so with or without a GPU backend
+add_test(NAME test-gpu-error-object-type-kernel-single
+         COMMAND $<TARGET_FILE:tslang> --emit=mlir --no-default-lib "${gpu_compile_dir}/object_type_kernel_single.ts")
+set_tests_properties(test-gpu-error-object-type-kernel-single PROPERTIES
+                     PASS_REGULAR_EXPRESSION "a @kernel takes an object type as an array's elements \\('{x:number, y:number}\\[\\]', each object's fields copied in and back\\), not one object; give a named tuple, '\\[x:number, y:number\\]'"
                      FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed" TIMEOUT 120)
 
 function(tslang_add_gpu_compile_test name arch pattern)
@@ -868,6 +868,28 @@ if (gpu_any_backend)
     endif()
     if (gpu_structs_environment)
         set_tests_properties(test-gpu-compile-structs PROPERTIES ENVIRONMENT "${gpu_structs_environment}")
+    endif()
+    # arrays of an object type (object-literal references stage 5): copied into arrays of their fields' tuples for
+    # the launch and back after it, per launch (16 | 0x20000, 24 | 0x20000)
+    add_test(NAME test-gpu-compile-object-type-kernel
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/object_type_kernel.ts" -o -)
+    set_tests_properties(test-gpu-compile-object-type-kernel PROPERTIES
+                         PASS_REGULAR_EXPRESSION "call ptr @\\.gpu_pack_[0-9]+.*\\[i32 131088\\].*call void @\\.gpu_unpack_[0-9]+.*call ptr @\\.gpu_pack_[0-9]+.*\\[i32 131096\\].*call void @\\.gpu_unpack_|\\[i32 13108[0-9]\\].*\\[i32 13109[0-9]\\].*call ptr @\\.gpu_pack_[0-9]+.*call void @\\.gpu_unpack_[0-9]+.*call ptr @\\.gpu_pack_[0-9]+.*call void @\\.gpu_unpack_"
+                         FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}|LLVM ERROR"
+                         TIMEOUT 120)
+    set(gpu_object_type_environment "")
+    if (TSLANG_GPU_LLD AND gpu_lld_result EQUAL 0)
+        list(APPEND gpu_object_type_environment "TSLANG_LLD=${TSLANG_GPU_LLD}")
+    endif()
+    if (TSLANG_SPIRV_VAL)
+        list(APPEND gpu_object_type_environment "TSLANG_GPU_DUMP=${CMAKE_CURRENT_BINARY_DIR}/object_type_kernel")
+        set_tests_properties(test-gpu-compile-object-type-kernel PROPERTIES FIXTURES_SETUP gpu-intel-object-type-kernel)
+        add_test(NAME test-gpu-spirv-val-object-type-kernel
+                 COMMAND "${TSLANG_SPIRV_VAL}" --target-env opencl2.2 "${CMAKE_CURRENT_BINARY_DIR}/object_type_kernel.intel")
+        set_tests_properties(test-gpu-spirv-val-object-type-kernel PROPERTIES FIXTURES_REQUIRED gpu-intel-object-type-kernel TIMEOUT 60)
+    endif()
+    if (gpu_object_type_environment)
+        set_tests_properties(test-gpu-compile-object-type-kernel PROPERTIES ENVIRONMENT "${gpu_object_type_environment}")
     endif()
     add_test(NAME test-gpu-error-struct-element
              COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/struct_element.ts" -o -)

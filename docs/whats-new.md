@@ -1,5 +1,10 @@
 # What's new
 
+- A GPU kernel takes an array of an object type (`ps: { x: number, y: number }[]`), object types in its fields too: the
+  kernel has each object's fields by value, and a launch copies them in and back into the same objects, so the program's
+  other references see what the kernel wrote. `gpuMap` to objects works the same way (its results are new objects).
+  It was an error asking for a named tuple since object types became references (object-literal references, stage 5;
+  [docs](gpu.md)). One object of an object type is still given as a named tuple.
 - `-mm=own` gives object types as references too, as gc, rc and none do (object-literal references, stage 4): a value of an
   object type is one object, owned once. Giving it to a second holder moves it, as a class instance's, and an interface or
   a wider object type made of it is a view of it. Where a second holder would need a copy own cannot prove away (an object

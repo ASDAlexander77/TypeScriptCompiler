@@ -22,6 +22,12 @@ object literals. Status: **design, approved 2026-12-11** with the four recommend
 - `typeof` of a typed object is `"object"`, of an untyped literal still `"tuple"` until stage 3.
 - The iterator result `{ value, done }` stays a tuple (speed).
 
+**Progress (2026-12-12):** stage 5 is built: a kernel's array of an object type is an array of its fields' tuples on the
+GPU (ruling 1 (a)), copied in at each launch and back into the same objects after it (a slot with no object gets a new
+one: `gpuMap`'s results); one object of an object type is still refused, with the named tuple to give. `gpu.md`,
+`memory-models.md` (object literals of every kind are stack-promoted) and `whats-new.md` updated; the boxing design and
+the tuple-shape-ambiguity design marked superseded. All five stages are done.
+
 Not yet: stage 3 (every literal boxed) needs stack promotion of literal boxes first; a trial of it grew memory without
 end in loops. Declarations print an object type as `{...}`, a named value tuple as `[x: T]`, and one whose names are
 no identifiers as `ValueTuple<{...}>`.

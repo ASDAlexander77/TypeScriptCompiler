@@ -305,6 +305,21 @@ namespace mlirgen
 
                     type = mlir_ts::ArrayType::get(typedElement);
                 }
+
+                // ...and an array of an object type (`ps: { x: number, y: number }[]`) an array of its fields' tuples
+                // there, held by value as the GPU has them (object-literal references stage 5): a launch copies each
+                // object's fields in and back (gpuObjectArrayCopiers)
+                if (auto arrayType = dyn_cast_or_null<mlir_ts::ArrayType>(type);
+                    arrayType && isa<mlir_ts::ObjectType>(arrayType.getElementType()) &&
+                    (MLIRHelper::hasDecorator(parametersContextAST, "kernel") ||
+                     MLIRHelper::hasDecorator(parametersContextAST, "gpu")))
+                {
+                    if (auto valueTuple = gpuValueTupleOf(arrayType.getElementType());
+                        valueTuple != arrayType.getElementType())
+                    {
+                        type = mlir_ts::ArrayType::get(valueTuple);
+                    }
+                }
             }
 
             // special case, setup 'this' and type provided
