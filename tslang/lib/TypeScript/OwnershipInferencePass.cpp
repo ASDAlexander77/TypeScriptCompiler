@@ -2718,8 +2718,20 @@ namespace own_inference
             // a read lent to a call and given a new value through what it was read out of before the call takes it
             // (`checkItem(n.items[0], (n = mk(2), 0))`): the real run gives it a count right after the read and gives it
             // back after the call (fn.reassignedArguments), as rc holds it - what runs between frees none of it
+            // (only one the call borrows: given to a parameter the callee keeps, rc's retain after the read and the count
+            // the keeping call is given were both kept, with no release - one count too many, every round's object leaked
+            // when looped; that one stays an error)
             auto heldToCall = llvm::any_of(fn.reassignedArguments, [&](auto &entry) {
-                return rootOf(std::get<2>(entry)) == root && std::get<1>(entry) == last;
+                auto *call = std::get<1>(entry);
+                if (rootOf(std::get<2>(entry)) != root || call != last)
+                {
+                    return false;
+                }
+
+                auto args = callArgs(call);
+                return llvm::none_of(ownedParams(call), [&](int32_t index) {
+                    return index >= 0 && static_cast<size_t>(index) < args.size() && rootOf(args[index]) == root;
+                });
             });
             if (heldToCall)
             {
