@@ -11252,6 +11252,15 @@ foreach(own_global_kept_case field pushed)
                          PROPERTIES PASS_REGULAR_EXPRESSION "510015000"
                                     FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
 endforeach()
+# -mm=own --own-fallback=count: a field's read given to the constructor of an object that borrows it - held until the exit,
+# not counted for the constructor (that count was never given back: a leak of every round's object), looped
+add_test(NAME test-jit-own-fallback-held-read-ctor-borrowing-loop
+         COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own --own-fallback=count
+                 --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_held_read_ctor_borrowing_loop.ts")
+set_tests_properties(test-jit-own-fallback-held-read-ctor-borrowing-loop
+                     PROPERTIES PASS_REGULAR_EXPRESSION "60000000"
+                                FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
 # -mm=own --own-fallback=count: a global's initializer holding a borrowing call's result - the global is given a count of its
 # own (and what the call keeps is still moved into it), looped
 add_test(NAME test-jit-own-fallback-global-borrowed-result-loop
