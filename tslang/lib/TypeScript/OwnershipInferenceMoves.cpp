@@ -715,43 +715,10 @@ namespace own_inference
             return true;
         }
 
-        // a whole tuple read through a reference to it that owns no heap memory (numbers, booleans): a copy of plain
-        // data, nothing of the borrowed value kept - -mm=own's copy of an object's fields (object-literal references,
-        // USER RULING 2026-12-12: own copies where a second holder would be needed). A tuple holding an object, a
-        // string or an array copied so would be a second reference to each, and stays one
-        if (auto loadOp = mlir::dyn_cast<mlir_ts::LoadOp>(user); loadOp && loadOp.getReference() == value)
-        {
-            auto refType = mlir::dyn_cast<mlir_ts::RefType>(value.getType());
-            if (refType && mlir::isa<mlir_ts::TupleType>(refType.getElementType())
-                && !own_facts::ownsHeap(loadOp.getLoc(), refType.getElementType()))
-            {
-                return true;
-            }
-        }
-
         // ...and the object an `any` holds, read only to have its fields copied out (MLIRGen's ownCopyObject says so)
         if (mlir::isa<mlir_ts::CastOp>(user) && user->hasAttr(OWN_COPIED_OUT_ATTR_NAME))
         {
             return true;
-        }
-
-        // ...and the object an `any` holds, of plain data, read only to be copied so (`<{ n: number }>a`, -mm=own's copy
-        // of the box's object): the box stays its owner's
-        if (auto castOp = mlir::dyn_cast<mlir_ts::CastOp>(user);
-            castOp && castOp.getIn() == value && mlir::isa<mlir_ts::AnyType>(value.getType()))
-        {
-            auto objectType = mlir::dyn_cast<mlir_ts::ObjectType>(castOp.getType());
-            auto tupleType = objectType ? mlir::dyn_cast<mlir_ts::TupleType>(objectType.getStorageType()) : mlir_ts::TupleType();
-            auto onlyCopied = [&]() {
-                return llvm::all_of(castOp->getUsers(), [](mlir::Operation *refUser) {
-                    return mlir::isa<mlir_ts::CastOp>(refUser) && mlir::isa<mlir_ts::RefType>(refUser->getResult(0).getType())
-                           && llvm::all_of(refUser->getUsers(), [](mlir::Operation *load) { return mlir::isa<mlir_ts::LoadOp>(load); });
-                });
-            };
-            if (tupleType && !own_facts::ownsHeap(castOp.getLoc(), tupleType) && onlyCopied())
-            {
-                return true;
-            }
         }
 
         // `<Opaque>x`: a raw pointer to it, which owns nothing (spec 92, USER RULING 2026-11-16: Opaque

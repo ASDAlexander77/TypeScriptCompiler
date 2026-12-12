@@ -22848,9 +22848,9 @@ class MLIRGenImpl
     }
 
     // -mm=own's copy of an object of fields (USER RULING 2026-12-12: own copies where a second holder would be needed):
-    // each field read on its own (a borrow of the object), a string copied, a nested object copied so too, a number
-    // or a boolean as it is, into a block of its own. Null where a field holds anything else (a class's object, an
-    // array): own decides there as it would without the copy
+    // each field read on its own (a borrow of the object), a string copied, a nested object copied so too, a number,
+    // a boolean or a function's address as it is, into a block of its own. Null - and nothing emitted - where a field
+    // holds anything else (a class's object, an array): own decides there as it would without the copy.
     // (`target`: the copy's type, whose fields may be numbers where the object's are s32 - a literal's)
     mlir::Value ownCopyObject(mlir::Location location, mlir::Value value, int depth = 0,
                               mlir_ts::ObjectType target = mlir_ts::ObjectType())
@@ -22858,9 +22858,27 @@ class MLIRGenImpl
         auto objectType = dyn_cast<mlir_ts::ObjectType>(value.getType());
         auto tupleType = objectType ? dyn_cast<mlir_ts::TupleType>(objectType.getStorageType()) : mlir_ts::TupleType();
         auto targetTuple = target ? dyn_cast<mlir_ts::TupleType>(target.getStorageType()) : tupleType;
-        if (!tupleType || !targetTuple || targetTuple.size() != tupleType.size() || depth > 8)
+        if (!tupleType || !ownCanCopyFields(location, tupleType, targetTuple))
         {
             return mlir::Value();
+        }
+
+        auto ref = builder.create<mlir_ts::CastOp>(location, mlir_ts::RefType::get(tupleType), value);
+        auto fields = ownCopyFields(location, tupleType, targetTuple, [&](unsigned index, mlir::Type type) -> mlir::Value {
+            auto fieldRef = builder.create<mlir_ts::PropertyRefOp>(location, mlir_ts::RefType::get(type), ref,
+                                                                    builder.getI32IntegerAttr(index));
+            return builder.create<mlir_ts::LoadOp>(location, type, fieldRef);
+        });
+        return boxTupleAsObject(location, ownTupleOfFields(location, targetTuple, fields));
+    }
+
+    // Can ownCopyObject copy fields of `tupleType` into `targetTuple`? Each a plain value (nothing of the heap), a
+    // string, or an object of fields it can copy so; the target's the same, or a number for an s32
+    bool ownCanCopyFields(mlir::Location location, mlir_ts::TupleType tupleType, mlir_ts::TupleType targetTuple, int depth = 0)
+    {
+        if (!targetTuple || targetTuple.size() != tupleType.size() || depth > 8)
+        {
+            return false;
         }
 
         for (auto [field, targetField] : llvm::zip(tupleType.getFields(), targetTuple.getFields()))
@@ -22868,30 +22886,34 @@ class MLIRGenImpl
             if (field.type != targetField.type
                 && !(isa<mlir::IntegerType>(field.type) && isa<mlir_ts::NumberType>(targetField.type)))
             {
-                return mlir::Value();
+                return false;
             }
-        }
 
-        // (a number, a boolean, a function's address: nothing of the heap)
-        auto plain = [&](mlir::Type type) { return !mth.ownsHeapMemory(location, type); };
-        for (auto &field : tupleType.getFields())
-        {
-            auto nested = dyn_cast<mlir_ts::ObjectType>(field.type);
-            if (!(plain(field.type) || isa<mlir_ts::StringType>(field.type)
-                  || (nested && isa<mlir_ts::TupleType>(nested.getStorageType()))))
+            if (!mth.ownsHeapMemory(location, field.type) || isa<mlir_ts::StringType>(field.type))
             {
-                return mlir::Value();
+                continue;
+            }
+
+            auto nested = dyn_cast<mlir_ts::ObjectType>(field.type);
+            auto nestedTuple = nested ? dyn_cast<mlir_ts::TupleType>(nested.getStorageType()) : mlir_ts::TupleType();
+            if (!nestedTuple || !ownCanCopyFields(location, nestedTuple, nestedTuple, depth + 1))
+            {
+                return false;
             }
         }
 
-        auto ref = builder.create<mlir_ts::CastOp>(location, mlir_ts::RefType::get(tupleType), value);
+        return true;
+    }
+
+    // The fields ownCopyObject copies (ownCanCopyFields said it can), each read by `read`
+    SmallVector<mlir::Value> ownCopyFields(mlir::Location location, mlir_ts::TupleType tupleType, mlir_ts::TupleType targetTuple,
+                                           llvm::function_ref<mlir::Value(unsigned, mlir::Type)> read)
+    {
         SmallVector<mlir::Value> fieldValues;
         for (auto [index, field] : llvm::enumerate(tupleType.getFields()))
         {
-            auto fieldRef = builder.create<mlir_ts::PropertyRefOp>(location, mlir_ts::RefType::get(field.type), ref,
-                                                                    builder.getI32IntegerAttr(index));
-            mlir::Value fieldValue = builder.create<mlir_ts::LoadOp>(location, field.type, fieldRef);
-            if (plain(field.type))
+            auto fieldValue = read(index, field.type);
+            if (!mth.ownsHeapMemory(location, field.type))
             {
             }
             else if (isa<mlir_ts::StringType>(field.type))
@@ -22900,13 +22922,9 @@ class MLIRGenImpl
                 copy->setAttr(OWNED_RESULT_ATTR_NAME, builder.getUnitAttr());
                 fieldValue = copy;
             }
-            else if (isa<mlir_ts::ObjectType>(field.type))
+            else
             {
-                fieldValue = ownCopyObject(location, fieldValue, depth + 1);
-                if (!fieldValue)
-                {
-                    return mlir::Value();
-                }
+                fieldValue = ownCopyObject(location, fieldValue);
             }
 
             auto targetType = targetTuple.getFields()[index].type;
@@ -22918,8 +22936,32 @@ class MLIRGenImpl
             fieldValues.push_back(fieldValue);
         }
 
-        auto tupleValue = builder.create<mlir_ts::CreateTupleOp>(location, targetTuple, fieldValues);
-        return boxTupleAsObject(location, tupleValue);
+        return fieldValues;
+    }
+
+    // -mm=own: a tuple of the given fields made as a literal is (a temporary from a constant, each field stored into it -
+    // a fresh value each store moves - then read whole): a ts.CreateTuple of an owned string was a second reference of it
+    mlir::Value ownTupleOfFields(mlir::Location location, mlir_ts::TupleType targetTuple, mlir::ValueRange fieldValues)
+    {
+        SmallVector<mlir::Attribute> units(targetTuple.size(), builder.getUnitAttr());
+        auto zero = builder.create<mlir_ts::ConstantOp>(
+            location, mlir_ts::ConstTupleType::get(builder.getContext(), targetTuple.getFields()), builder.getArrayAttr(units));
+        auto slot = builder.create<mlir_ts::VariableOp>(location, mlir_ts::RefType::get(targetTuple), zero,
+                                                        builder.getBoolAttr(false), builder.getIndexAttr(0));
+        for (auto [index, fieldValue] : llvm::enumerate(fieldValues))
+        {
+            auto fieldRef = builder.create<mlir_ts::PropertyRefOp>(
+                location, mlir_ts::RefType::get(targetTuple.getFields()[index].type), slot, builder.getI32IntegerAttr(index));
+            // (the store's reference, which -mm=own takes for the move of the fresh value: a literal's field so)
+            if (mth.ownsHeapMemory(location, fieldValue.getType()))
+            {
+                builder.create<mlir_ts::RetainOp>(location, fieldValue);
+            }
+
+            builder.create<mlir_ts::StoreOp>(location, fieldValue, fieldRef);
+        }
+
+        return builder.create<mlir_ts::LoadOp>(location, targetTuple, slot);
     }
     ValueOrLogicalResult castAnyToObjectOfTuple(mlir::Location location, mlir_ts::ObjectType objectType, mlir::Value value,
                                                     const GenContext &genContext);
