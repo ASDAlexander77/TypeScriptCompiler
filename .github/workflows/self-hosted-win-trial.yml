@@ -19,6 +19,8 @@ env:
   GC_VERSION: "8.2.12"
   LIBATOMIC_OPS_VERSION: "7.10.0"
   BUILD_DIR: __build/tslang/ninja/x64/release
+  # compiles and tests at a time: 16 of the machine's 24 threads
+  JOBS: 16
 
 jobs:
   build-and-test:
@@ -92,7 +94,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path $build | Out-Null
           cmake -S "3rdParty/gc-$env:GC_VERSION" -B $build -G "Visual Studio 18 2026" -A x64 -Wno-dev "-DCMAKE_INSTALL_PREFIX=$ws/3rdParty/$($kind.dir)/x64/release" "-DBUILD_SHARED_LIBS=$($kind.shared)" -Denable_threads=ON -Denable_cplusplus=OFF -Denable_docs=OFF -DCMAKE_POLICY_DEFAULT_CMP0091=NEW -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          cmake --build $build --config $env:BUILD_TYPE -j 8; if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cmake --build $build --config $env:BUILD_TYPE -j $env:JOBS; if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cmake --install $build --config $env:BUILD_TYPE; if ($LASTEXITCODE) { exit $LASTEXITCODE }
         }
         "TIMING gc {0:N1} min" -f ((Get-Date) - $t).TotalMinutes
@@ -105,7 +107,7 @@ jobs:
         cmake -S tslang -B $env:BUILD_DIR -G Ninja "-DCMAKE_BUILD_TYPE=$env:BUILD_TYPE" -Wno-dev
         if ($LASTEXITCODE) { exit $LASTEXITCODE }
         "cmake: $((Get-Command cmake).Source)"; "ninja: $((Get-Command ninja).Source)"
-        cmake --build $env:BUILD_DIR
+        cmake --build $env:BUILD_DIR -j $env:JOBS
         $code = $LASTEXITCODE
         "TIMING build {0:N1} min" -f ((Get-Date) - $t).TotalMinutes
         exit $code
@@ -116,7 +118,8 @@ jobs:
       run: |
         Add-Type -Namespace W -Name E -MemberDefinition '[DllImport("kernel32.dll")] public static extern uint SetErrorMode(uint m);'
         [W.E]::SetErrorMode(0x8003) | Out-Null
-        $jobs = [Environment]::ProcessorCount
+        $jobs = $env:JOBS
+        "ctest -j$jobs (the machine reports $([Environment]::ProcessorCount) logical processors to this job)"
         $failed = 0
         foreach ($programs in 'release', 'debug') {
           foreach ($kind in 'exe', 'jit') {
