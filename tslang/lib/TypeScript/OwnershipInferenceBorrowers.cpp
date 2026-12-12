@@ -8,6 +8,85 @@
 
 namespace own_inference
 {
+    // Does a path from `start` reach `target` (an op; null for a way out of the function) without running `avoid`?
+    // Over the blocks of start's region: a path that runs into `avoid` stops there.
+    static bool reachesWithout(mlir::Operation *start, mlir::Operation *target, mlir::Operation *avoid)
+    {
+        llvm::SmallPtrSet<mlir::Block *, 16> visited;
+        llvm::SmallVector<mlir::Operation *> worklist;
+        // (a call in a `try` is an invoke, its block's end: on from where it returns)
+        if (auto invokeOp = mlir::dyn_cast<mlir_ts::InvokeOp>(start))
+        {
+            visited.insert(invokeOp.getNormalDest());
+            worklist.push_back(&invokeOp.getNormalDest()->front());
+        }
+        else
+        {
+            worklist.push_back(start->getNextNode());
+        }
+        while (!worklist.empty())
+        {
+            for (auto *op = worklist.pop_back_val(); op; op = op->getNextNode())
+            {
+                if (op == avoid)
+                {
+                    break;
+                }
+
+                if (op == target)
+                {
+                    return true;
+                }
+
+                if (mlir::isa<mlir_ts::ReturnOp, mlir_ts::ReturnValOp, mlir_ts::ReturnInternalOp>(op) || op->hasTrait<mlir::OpTrait::ReturnLike>())
+                {
+                    if (!target)
+                    {
+                        return true;
+                    }
+
+                    break;
+                }
+
+                if (!op->hasTrait<mlir::OpTrait::IsTerminator>())
+                {
+                    continue;
+                }
+
+                // (the normal ways only)
+                auto successors = op->getSuccessors();
+                if (auto invokeOp = mlir::dyn_cast<mlir_ts::InvokeOp>(op))
+                {
+                    successors = invokeOp->getSuccessors().take_front(1);
+                    assert(successors.front() == invokeOp.getNormalDest());
+                }
+
+                for (auto *successor : successors)
+                {
+                    if (visited.insert(successor).second)
+                    {
+                        worklist.push_back(&successor->front());
+                    }
+                }
+            }
+        }
+
+        return false;
+    }
+
+    // `read` and `call` run as a pair: each run of the read is followed by one run of the call, before the read runs
+    // again or the function returns, and the call runs only so. A count taken right after the read and given back after
+    // the call is balanced only then: a call in a loop the read is outside of gave it back on every turn (mm_fuzz 2230,
+    // #1303), and a read the call does not always follow kept it.
+    static bool runsAsPair(mlir::Operation *read, mlir::Operation *call)
+    {
+        if (read->getParentRegion() != call->getParentRegion())
+        {
+            return false;
+        }
+
+        return !reachesWithout(read, read, call) && !reachesWithout(read, nullptr, call) && !reachesWithout(call, call, read);
+    }
 
     void OwnershipInferencePass::checkArgumentsAssigned()
     {
@@ -78,13 +157,15 @@ namespace own_inference
                 }
 
                 // (not a constructor's - its object keeps it, and the new value was lost - nor a call whose result may
-                // hold it, a generator's state object: it is read after the call's release - those stay errors)
+                // hold it, a generator's state object: it is read after the call's release - nor a call that does not
+                // run once for each run of the read, `const v = n.v` read before a loop that gives `n` new values and
+                // calls `v.get()` (runsAsPair) - those stay errors)
                 auto args = callArgs(call);
                 auto constructs = !args.empty() && args.front().getDefiningOp<mlir_ts::NewOp>() && call->getNumResults() == 0;
                 auto resultHolds = llvm::any_of(call->getResults(), [&](mlir::Value result) {
                     return ownsHeap(result);
                 });
-                auto counts = write != call && countsFallback && !resultHolds && !constructs;
+                auto counts = write != call && countsFallback && !resultHolds && !constructs && runsAsPair(read, call);
                 if (counts && dryRun)
                 {
                     fn.reassignedArguments.push_back({read, call, argument});
