@@ -7873,7 +7873,8 @@ if(WIN32)
                                   own_counted_record_unknown_drops
                                   own_err_destructure_element_reassigned own_err_destructure_element_returned
                                   own_err_global_kept_field own_err_param_kept_not_owned
-                                  own_fallback_issue_1278 own_fallback_issue_1283 own_err_literal_let_moved_twice
+                                  own_fallback_issue_1278 own_fallback_issue_1283
+                                  own_fallback_issue_1285 own_err_literal_let_moved_twice
                                   own_err_literal_let_kept_and_read own_err_global_let_call_replaces
                                   own_err_argument_place_assigned
                                  )
@@ -11326,6 +11327,15 @@ add_test(NAME test-jit-own-fallback-lent-result-captured-loop
                  "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_lent_result_captured_loop.ts")
 set_tests_properties(test-jit-own-fallback-lent-result-captured-loop
                      PROPERTIES PASS_REGULAR_EXPRESSION "1199995"
+                                FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
+# -mm=own --own-fallback=count: ...and such a `let` stored into a global given a new value inside the call's argument,
+# beside an interface literal holding an element of the global's old array (#1285, fixed with #1283), looped
+add_test(NAME test-jit-own-fallback-lent-result-stored-global-loop
+         COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own --own-fallback=count
+                 --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_lent_result_stored_global_loop.ts")
+set_tests_properties(test-jit-own-fallback-lent-result-stored-global-loop
+                     PROPERTIES PASS_REGULAR_EXPRESSION "400006"
                                 FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
 # -mm=own --own-fallback=count: a parameter a closure reads after it is given to a function keeping it, beside a parameter
 # given a new value - held for the closure, and still moved into the call (#1278: a double free), looped
