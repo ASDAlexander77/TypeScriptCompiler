@@ -29,6 +29,11 @@ jobs:
     timeout-minutes: 180
     # The machine has no PowerShell 7 (pwsh) yet, and Windows PowerShell's script policy is Restricted
     # there: every step runs in Windows PowerShell 5.1 with the policy bypassed for its own script
+    # Temporary files on D:, beside the workspace: the runner service's own TEMP is on C:, which has
+    # little room
+    env:
+      TEMP: ${{ runner.temp }}
+      TMP: ${{ runner.temp }}
     defaults:
       run:
         shell: powershell -NoProfile -ExecutionPolicy Bypass -File {0}
@@ -39,7 +44,7 @@ jobs:
       run: |
         "pwsh on PATH: $([bool](Get-Command pwsh -ErrorAction SilentlyContinue)); installed: $(Test-Path "$env:ProgramFiles\PowerShell\7\pwsh.exe")"
         "PATH: $env:PATH"
-        "runner user: $env:USERNAME"
+        "runner user: $env:USERNAME; TEMP: $env:TEMP"
         $cs = Get-CimInstance Win32_ComputerSystem
         $cpu = Get-CimInstance Win32_Processor | Select-Object -First 1
         "host: $env:COMPUTERNAME"
