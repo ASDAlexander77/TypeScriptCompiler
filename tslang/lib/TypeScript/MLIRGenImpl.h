@@ -19582,6 +19582,15 @@ class MLIRGenImpl
 
                             for (auto fieldInfo : destFields)
                             {
+                                // (not the compiler's own fields, `.step`, `.captured` of a generator: no program sees
+                                // them, and the copy held a second reference to the generator's frame, which under rc
+                                // its release freed - the heap corrupted, every literal being an object)
+                                if (auto name = dyn_cast_or_null<mlir::StringAttr>(fieldInfo.id);
+                                    name && name.getValue().starts_with("."))
+                                {
+                                    continue;
+                                }
+
                                 MLIRPropertyAccessCodeLogic cl(compileOptions, builder, location, tupleValue, fieldInfo.id);
                                 mlir::Value propertyAccess = mlirGenPropertyAccessExpressionLogic(location, tupleValue, false, cl, genContext);
                                 if (mlir::failed(addObjectFieldInfo(location, oli, fieldInfo.id, propertyAccess, receiverElementType, genContext))) {

@@ -1562,7 +1562,7 @@ namespace mlirgen
                 // (not for a literal boxed right here, `ps.push({ x: 1, bump() {...} })` of a type whose `bump` is a function
                 // field: nothing else holds it to see a change through either)
                 auto castOp = value.getDefiningOp<mlir_ts::CastOp>();
-                auto freshLiteral = castOp && castOp->getOperand(0).getDefiningOp<mlir_ts::NewOp>();
+                auto freshLiteral = castOp && castOp->getOperand(0).getDefiningOp<mlir_ts::NewOp>() && value.hasOneUse();
                 if (!freshLiteral)
                 {
                     emitWarning(location, "") << "Cloned object is used: the fields of '" << to_print(valueType)
@@ -3609,6 +3609,19 @@ namespace mlirgen
             // garbage, and a crash on a method call (#494).
             if (auto classType = dyn_cast<mlir_ts::ClassType>(type))
             {
+                // ...but one with fields only (every literal is an object, object-literal references) is a record: the
+                // instance is made from its fields, as from the tuple it was (castTupleToClass, #487)
+                auto isFunctionField = [](const mlir_ts::FieldInfo &field) {
+                    return isa<mlir_ts::FunctionType, mlir_ts::BoundFunctionType, mlir_ts::HybridFunctionType>(field.type);
+                };
+                if (boxedTupleType && llvm::none_of(boxedTupleType.getFields(), isFunctionField))
+                {
+                    auto valueAddr = builder.create<mlir_ts::CastOp>(location, mlir_ts::RefType::get(boxedTupleType), value);
+                    auto unboxedTuple = builder.create<mlir_ts::LoadOp>(location, boxedTupleType, valueAddr);
+                    return castTupleToClass(location, unboxedTuple, boxedTupleType, boxedTupleType.getFields(), classType,
+                                            genContext);
+                }
+
                 emitError(location, "an object literal with methods or accessors cannot be assigned to class '")
                     << to_print(classType)
                     << "': a class instance takes its methods from its class; use 'new', or an interface type";
@@ -6740,13 +6753,27 @@ namespace mlirgen
             auto supported = isa<mlir_ts::NumberType, mlir_ts::BooleanType, mlir_ts::StringType, mlir_ts::BigIntType,
                                  mlir::IntegerType, mlir::FloatType, mlir_ts::ClassType, mlir_ts::NullType, mlir_ts::UndefinedType,
                                  mlir_ts::TupleType>(member);
-            auto tag = supported ? toh.typeOfAsString(member) : std::string();
+            // (and an object type, object-literal references: its box says "object", or "tuple" for a literal boxed as
+            // a value, both read by castAnyToObjectOfTuple)
+            auto objectMember = dyn_cast<mlir_ts::ObjectType>(member);
+            auto isObjectMember = objectMember && isa<mlir_ts::TupleType>(objectMember.getStorageType());
+            auto tag = isObjectMember ? std::string("object") : supported ? toh.typeOfAsString(member) : std::string();
             if (tag.empty() || !tags.insert(tag).second)
             {
                 return std::nullopt;
             }
 
             SmallVector<std::string> memberTags{tag};
+            if (isObjectMember)
+            {
+                if (!tags.insert("tuple").second)
+                {
+                    return std::nullopt;
+                }
+
+                memberTags.push_back("tuple");
+            }
+
             if (isNumeric(member) && numericMembers == 1)
             {
                 memberTags = {"number", "s8", "s16", "s32", "s64", "u8", "u16", "u32", "u64",
@@ -6774,6 +6801,12 @@ namespace mlirgen
             else if (isa<mlir_ts::UndefinedType>(member))
             {
                 memberValue = builder.create<mlir_ts::UndefOp>(location, getUndefinedType());
+            }
+            else if (auto objectMember = dyn_cast<mlir_ts::ObjectType>(member))
+            {
+                auto result = castAnyToObjectOfTuple(location, objectMember, value, genContext);
+                EXIT_IF_FAILED_OR_NO_VALUE(result)
+                memberValue = V(result);
             }
             else if (isa<mlir_ts::TupleType>(member))
             {

@@ -2858,6 +2858,8 @@ endforeach()
 # a value of an object type is one object every holder shares. Not under own, which keeps object types as values until
 # the design's stage 4 (USER RULING 2026-12-11)
 foreach(identity_mm gc rc none)
+    tslang_add_test(NAME test-jit-00object_literal_untyped_identity-${identity_mm} COMMAND test-runner -jit -mm=${identity_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00object_literal_untyped_identity.ts")
+    tslang_add_test(NAME test-compile-00object_literal_untyped_identity-${identity_mm} COMMAND test-runner -mm=${identity_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00object_literal_untyped_identity.ts")
     tslang_add_test(NAME test-jit-00object_type_first_param-${identity_mm} COMMAND test-runner -jit -mm=${identity_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00object_type_first_param.ts")
     tslang_add_test(NAME test-compile-00object_type_first_param-${identity_mm} COMMAND test-runner -mm=${identity_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00object_type_first_param.ts")
     tslang_add_test(NAME test-jit-00literal_method_interface_field-${identity_mm} COMMAND test-runner -jit -mm=${identity_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00literal_method_interface_field.ts")
@@ -5899,7 +5901,6 @@ set(crash_error_cases
     "recursive_conditional_type.ts|recursive_conditional_type\\.ts:1:25: error: type alias 'InfiniteArray' circularly references itself"
     "call_never_parameter.ts|call_never_parameter\\.ts:2:1: error: a function with a rest parameter of type 'never' can't be called"
     "ambient_initializer.ts|ambient_initializer\\.ts:1:24: error: initializers are not allowed in ambient contexts"
-    "oversized_value.ts|copies a value of [0-9]+ bytes, too large to copy whole"
     "intersection_parameter.ts|intersection_parameter\\.ts:4:1: error: parameter 0 of type .* has no machine type"
     # a `{N}` was read from a diagnostic's text up to its end, and stoi threw on what followed
     "jsx_parse_error_text.tsx|jsx_parse_error_text\\.tsx:2:14: error: Identifier expected"
@@ -5959,6 +5960,21 @@ foreach(crash_error_case ${crash_error_cases})
                          PROPERTIES PASS_REGULAR_EXPRESSION "${crash_error_message}"
                                     FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed|PLEASE submit a bug report")
 endforeach()
+# A value too large to copy whole: an error, under -mm=own, whose object types are values (stage 4 makes them
+# references); elsewhere the nested literals are objects, each a pointer, and nothing that large is copied
+add_test(NAME test-compile-crash-errors-oversized-value
+         COMMAND $<TARGET_FILE:tslang> --emit=obj --no-default-lib -mm=own
+                 "${PROJECT_SOURCE_DIR}/test/tester/crash-errors/oversized_value.ts"
+                 -o "${CMAKE_CURRENT_BINARY_DIR}/crash-errors-oversized-value.obj")
+set_tests_properties(test-compile-crash-errors-oversized-value
+                     PROPERTIES PASS_REGULAR_EXPRESSION "copies a value of [0-9]+ bytes, too large to copy whole"
+                                FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed|PLEASE submit a bug report")
+add_test(NAME test-compile-oversized-value-references
+         COMMAND $<TARGET_FILE:tslang> --emit=obj --no-default-lib -mm=none
+                 "${PROJECT_SOURCE_DIR}/test/tester/crash-errors/oversized_value.ts"
+                 -o "${CMAKE_CURRENT_BINARY_DIR}/oversized-value-references.obj")
+set_tests_properties(test-compile-oversized-value-references
+                     PROPERTIES FAIL_REGULAR_EXPRESSION "error:|Stack dump|Assertion failed|PLEASE submit a bug report")
 # a JSX element closed by its own tag is not a closing-tag mismatch (the parser dropped tag names)
 set_property(TEST test-compile-crash-errors-jsx-no-children APPEND PROPERTY FAIL_REGULAR_EXPRESSION "closing tag")
 # ...and not the error of the forward reference the retried pass resolved
