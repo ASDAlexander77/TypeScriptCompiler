@@ -562,13 +562,15 @@ namespace own_inference
 
                     // a callee that may overwrite a field of what it is given (`p.v = ...`) gives back
                     // the old value, which may be one the record borrows - as a write of the field here
-                    // would
+                    // would. When what its callees destroy is not known (one calls a closure, a function
+                    // assigning any global), its own body says whether it writes through the parameter
                     if (pending.record && !isCalleeOperand(use) && !callNoDrops(user))
                     {
                         auto places = callDropFields(user);
-                        if (places && llvm::any_of(*places, [](auto &place) {
-                                return place.first >= 0 || place.first == OWN_INTERFACE_FIELD_POSITION;
-                            }))
+                        if ((!places && mayWriteThroughArgument(user, value)) ||
+                            (places && llvm::any_of(*places, [](auto &place) {
+                                 return place.first >= 0 || place.first == OWN_INTERFACE_FIELD_POSITION;
+                             })))
                         {
                             keep(user);
                             continue;
@@ -643,6 +645,130 @@ namespace own_inference
                 }
             }
         }
+    }
+
+    // A call whose callees' drops are not known, given a borrowing record: does the callee write a
+    // field through the parameter the record is given to (`p.v = mv(9)`), or hand the parameter on to a call that
+    // may? A callee not known by name is left as before: not taken to (what the drops say of it is all there is).
+    bool OwnershipInferencePass::mayWriteThroughArgument(mlir::Operation *call, mlir::Value argument, int depth)
+    {
+        auto symbol = directCallee(call);
+        auto callee = symbol ? mlir::SymbolTable::lookupNearestSymbolFrom<mlir_ts::FuncOp>(call, symbol) : mlir_ts::FuncOp();
+        if (!callee || callee.isDeclaration() || callee.getBody().empty())
+        {
+            return false;
+        }
+
+        if (depth > 8)
+        {
+            return true;
+        }
+
+        auto args = callArgs(call);
+        auto index = -1;
+        for (auto [i, arg] : llvm::enumerate(args))
+        {
+            if (arg == argument)
+            {
+                index = static_cast<int>(i);
+            }
+        }
+
+        auto &entry = callee.getBody().front();
+        if (index < 0 || static_cast<unsigned>(index) >= entry.getNumArguments())
+        {
+            return true;
+        }
+
+        // the parameter, its slot and what is read out of that slot, seen through casts
+        llvm::SmallVector<mlir::Value> values{entry.getArgument(index)};
+        llvm::SmallPtrSet<mlir::Operation *, 8> seen;
+        while (!values.empty())
+        {
+            auto value = values.pop_back_val();
+            for (auto &use : value.getUses())
+            {
+                auto *user = use.getOwner();
+                if (!seen.insert(user).second && !mlir::isa<mlir_ts::StoreOp>(user))
+                {
+                    continue;
+                }
+
+                if (auto varOp = mlir::dyn_cast<mlir_ts::VariableOp>(user))
+                {
+                    values.push_back(varOp.getResult());
+                    continue;
+                }
+
+                if (mlir::isa<mlir_ts::LoadOp, mlir_ts::CastOp>(user))
+                {
+                    if (!(mlir::isa<mlir_ts::LoadOp>(user) && value.getDefiningOp<mlir_ts::InterfaceSymbolRefOp>()) &&
+                        !(mlir::isa<mlir_ts::LoadOp>(user) && value.getDefiningOp<mlir_ts::PropertyRefOp>()))
+                    {
+                        values.push_back(user->getResult(0));
+                    }
+
+                    continue;
+                }
+
+                // a field of it: written, or its old value given back
+                if (mlir::isa<mlir_ts::InterfaceSymbolRefOp, mlir_ts::PropertyRefOp>(user))
+                {
+                    for (auto *fieldUser : user->getResult(0).getUsers())
+                    {
+                        auto fieldStore = mlir::dyn_cast<mlir_ts::StoreOp>(fieldUser);
+                        if (mlir::isa<mlir_ts::ReleaseSlotOp>(fieldUser) ||
+                            (fieldStore && fieldStore.getReference() == user->getResult(0)))
+                        {
+                            return true;
+                        }
+                    }
+
+                    continue;
+                }
+
+                // the parameter's slot given a new value, or the parameter itself stored somewhere
+                if (auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(user))
+                {
+                    if (storeOp.getValue() == value)
+                    {
+                        return true;
+                    }
+
+                    continue;
+                }
+
+                if (mlir::isa<mlir_ts::ReleaseSlotOp, mlir_ts::RetainSlotOp, mlir_ts::RetainOp, mlir_ts::ReleaseOp>(user))
+                {
+                    continue;
+                }
+
+                // handed on to a call: what that call may do to it
+                if (isCall(user) && !isCalleeOperand(use))
+                {
+                    if (callNoDrops(user))
+                    {
+                        continue;
+                    }
+
+                    auto places = callDropFields(user);
+                    if (places ? llvm::any_of(*places, [](auto &place) {
+                                     return place.first >= 0 || place.first == OWN_INTERFACE_FIELD_POSITION;
+                                 })
+                               : mayWriteThroughArgument(user, value, depth + 1))
+                    {
+                        return true;
+                    }
+
+                    continue;
+                }
+
+                // returned, stored, anything else
+                return true;
+            }
+        }
+
+        return false;
     }
 
     llvm::StringRef OwnershipInferencePass::recordName(mlir::Value value)
