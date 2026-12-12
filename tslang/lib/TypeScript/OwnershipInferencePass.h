@@ -379,6 +379,8 @@ class OwnershipInferencePass
     // the call (rc's callee retains for what it keeps; own's erases that).
     void retainKeptCountedArguments();
     // The real run: every op of a counted value stays, its retains marked OWN_COUNTED_ATTR_NAME.
+    // --own-fallback=count: rc's retain of a counted named const's read, moved to right after the read (namedReadHoists)
+    void hoistCountedNamedReads();
     void keepCountedOps(llvm::SetVector<mlir::Operation *> &toErase);
     // an op toErase holds that a counted value keeps (touchesCounted), but not a borrowing record's retain
     bool keptForCounted(mlir::Operation *op);
@@ -2102,6 +2104,10 @@ class OwnershipInferencePass
         // after the read, given back after the call (rc's retain and release there); the calls given one
         llvm::SmallVector<std::tuple<mlir::Operation *, mlir::Operation *, mlir::Value>> reassignedArguments;
         llvm::DenseSet<std::pair<mlir::Operation *, mlir::Value>> countedReassignedArguments;
+        // --own-fallback=count: a named const read out of a place (`const nx = n.next`, folded: no slot of its own) whose
+        // only taker is the store into a local, rc's retain for that store the read's one count: the read and that
+        // retain, moved to right after the read when the read is counted (readCountable, hoistCountedNamedReads)
+        llvm::DenseMap<mlir::Operation *, mlir::Operation *> namedReadHoists;
         // (...and how many of those counts each call keeps, per root: retainKeptCountedArguments gives no more)
         llvm::DenseMap<std::pair<mlir::Operation *, mlir::Value>, size_t> reassignedKeptCounts;
         mlir::Value armedSubject;

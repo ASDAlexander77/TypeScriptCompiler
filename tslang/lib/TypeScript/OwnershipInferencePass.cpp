@@ -2738,6 +2738,40 @@ namespace own_inference
                 return true;
             }
 
+            // a named const read out of a place (`const nx = n.next; n.next = null; n = nx`): MLIRGen folds the const,
+            // so rc's count of it - the const's own slot under rc - is not there, and what runs before it is stored may
+            // free it. Its one taker the store into a local, rc's retain right before that store, and no use after: that
+            // retain is moved to right after the read (hoistCountedNamedReads), the read held from there as under rc
+            // (not one used after the store: the local may be given another value while it is still read)
+            // (only with the flag: plain own's own counts - an overwrite run at most once, overwriteCounts - leave a cut on
+            // every turn of a loop an error, as it says)
+            if (countsFallback && read->hasAttr(OWNED_RESULT_NAMED_ATTR_NAME) && placeReadOf(root) == read)
+            {
+                mlir::Operation *hoisted = nullptr;
+                auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(last);
+                auto releaseSlotOp = storeOp ? mlir::dyn_cast_or_null<mlir_ts::ReleaseSlotOp>(storeOp->getPrevNode())
+                                             : mlir_ts::ReleaseSlotOp();
+                auto retainOp = releaseSlotOp ? mlir::dyn_cast_or_null<mlir_ts::RetainOp>(releaseSlotOp->getPrevNode())
+                                              : mlir_ts::RetainOp();
+                if (storeOp && releaseSlotOp && retainOp && storeOp.getValue() == root &&
+                    storeOp.getReference().getDefiningOp<mlir_ts::VariableOp>() && releaseSlotOp.getSlot() == storeOp.getReference() &&
+                    retainOp.getReference() == root)
+                {
+                    hoisted = retainOp;
+                }
+
+                // (and the read's other uses only reads of it, before the store)
+                auto onlyRead = hoisted && llvm::all_of(root.getUsers(), [&](mlir::Operation *user) {
+                    return user == storeOp.getOperation() || user == hoisted ||
+                           mlir::isa<mlir_ts::PropertyRefOp, mlir_ts::ElementRefOp, mlir_ts::CastOp>(user);
+                });
+                if (onlyRead)
+                {
+                    fn.namedReadHoists[read] = hoisted;
+                    return true;
+                }
+            }
+
             llvm::SmallPtrSet<mlir::Operation *, 16> dropping(run.drops.begin(), run.drops.end());
             // (a call it is lent to is given a count of its own for the call: callCopies)
             llvm::SmallPtrSet<mlir::Operation *, 4> lentTo;
@@ -5057,6 +5091,37 @@ namespace own_inference
         }
     }
 
+    void OwnershipInferencePass::hoistCountedNamedReads()
+    {
+        // (after the real run, its counts final: any run may have recorded them, readCountable; a retain the runs
+        // erased is gone from the function, and moves nowhere)
+        if (fn.namedReadHoists.empty())
+        {
+            return;
+        }
+
+        // (the read too: a run may have replaced it - a field taken out of a named object, `const v = r.value`)
+        llvm::SmallPtrSet<mlir::Operation *, 32> live;
+        getFunction()->walk([&](mlir::Operation *op) { live.insert(op); });
+        for (auto [read, retain] : fn.namedReadHoists)
+        {
+            // (and still the pair it was: a freed op's memory may be another op's now)
+            if (!live.contains(retain) || !live.contains(read) || !mlir::isa<mlir_ts::LoadOp>(read) ||
+                !mlir::isa<mlir_ts::RetainOp>(retain) || retain->getOperand(0) != read->getResult(0))
+            {
+                continue;
+            }
+
+            if (fn.countedValues.contains(countedUnitOf(read->getResult(0))) &&
+                retain->getBlock() == read->getBlock())
+            {
+                retain->moveAfter(read);
+            }
+        }
+
+        fn.namedReadHoists.clear();
+    }
+
     void OwnershipInferencePass::keepCountedOps(llvm::SetVector<mlir::Operation *> &toErase)
     {
         if (fn.countedValues.empty())
@@ -5117,8 +5182,11 @@ namespace own_inference
     {
         if (fn.countedValues.empty())
         {
+            fn.namedReadHoists.clear();
             return;
         }
+
+        hoistCountedNamedReads();
 
         auto unit = mlir::UnitAttr::get(&getContext());
         getFunction()->walk([&](mlir::Operation *op) {

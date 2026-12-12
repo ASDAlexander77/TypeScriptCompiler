@@ -595,7 +595,9 @@ be one that can be missing (`Node | null`, `Node | undefined`, an optional field
 held only where no variable carries it into the next round. A `let` that walks a list cut while it
 walks (`while (node) { if (node.value == 2) head.next = undefined; node = node.next }`) is counted
 itself, as under `-mm=rc`: each node it is given is held until it is given the next. So is one that
-cuts behind it (`const p = q; q = q.next; p.next = null`), and one walking from a field (`let c = l.head`).
+cuts behind it (`const p = q; q = q.next; p.next = null`), one walking from a field (`let c = l.head`),
+and one unlinking each node it leaves (`const nx = n.next; n.next = null; n = nx`), as long as `nx` is not
+read after `n` is given it.
 Not every
 refusal is covered yet; the list below says which still are errors.
 
