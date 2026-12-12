@@ -6299,7 +6299,15 @@ namespace mlirgen
         // this block releases what its fields hold when it dies, so it has to take a reference
         // to each of them - the same debt an array literal's data block carries, and for the
         // same reason there is no assignment on this path to carry it (§9.21)
-        mlirGenRetainCaptured(location, mlir::ValueRange{tupleValue});
+        // (not under -mm=own in a global's initializer: the block takes the fields over, as the global took the tuple's -
+        // claimGlobalInitializers gives it what the literal's fields were given)
+        if (!ownGlobalBoxTakesFields())
+        {
+            mlirGenRetainCaptured(location, mlir::ValueRange{tupleValue});
+        }
+
+        auto *parentOp = builder.getInsertionBlock()->getParentOp();
+        auto inGlobal = isa<mlir_ts::GlobalOp>(parentOp) || parentOp->getParentOfType<mlir_ts::GlobalOp>();
 
         builder.create<mlir_ts::StoreOp>(location, tupleValue, valueAddr);
         auto objValue = builder.create<mlir_ts::CastOp>(location, objType, valueAddr);
@@ -6312,8 +6320,6 @@ namespace mlirgen
         // (under own as a `new C()` is: marked, no count to take. A literal whose arrows' `.captured` box borrows,
         // spec 67, has that box emptied before its end: OWN_BORROWED_CAPTURE_FIELDS_ATTR_NAME)
         // (nor one a global's initializer makes, which the global holds for the program's life)
-        auto *parentOp = builder.getInsertionBlock()->getParentOp();
-        auto inGlobal = isa<mlir_ts::GlobalOp>(parentOp) || parentOp->getParentOfType<mlir_ts::GlobalOp>();
         if (compileOptions.isRefCounted() || (compileOptions.tracksOwnership() && !inGlobal))
         {
             if (compileOptions.isRefCounted())

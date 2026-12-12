@@ -3323,6 +3323,25 @@ class OwnedReturnConsumptionPass
                 }
             }
 
+            // (an object literal's box with no reference to carry - under -mm=own a global's, object-literal references: the
+            // tuple stored into its block is the literal, read out of its slot as below)
+            if (auto newOp = value.getDefiningOp<mlir_ts::NewOp>())
+            {
+                mlir::Value stored;
+                for (auto *user : newOp->getUsers())
+                {
+                    if (auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(user); storeOp && storeOp.getReference() == newOp.getResult())
+                    {
+                        stored = stored ? mlir::Value() : storeOp.getValue();
+                    }
+                }
+
+                if (stored)
+                {
+                    value = stored;
+                }
+            }
+
             // An object literal (`let o = { s: mk() }`) is built in a temporary slot and read out
             // whole: what its fields were given goes into the global with it (#461), nested
             // literals included.
@@ -3591,6 +3610,25 @@ class OwnedReturnConsumptionPass
                     else
                     {
                         break;
+                    }
+                }
+
+                // (an inner literal's box with no reference to carry, -mm=own in a global: the tuple stored into it)
+                if (auto newOp = stored.getDefiningOp<mlir_ts::NewOp>())
+                {
+                    mlir::Value boxed;
+                    for (auto *boxUser : newOp->getUsers())
+                    {
+                        if (auto boxStore = mlir::dyn_cast<mlir_ts::StoreOp>(boxUser);
+                            boxStore && boxStore.getReference() == newOp.getResult())
+                        {
+                            boxed = boxed ? mlir::Value() : boxStore.getValue();
+                        }
+                    }
+
+                    if (boxed)
+                    {
+                        stored = boxed;
                     }
                 }
 

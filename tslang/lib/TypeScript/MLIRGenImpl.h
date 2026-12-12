@@ -22798,6 +22798,16 @@ class MLIRGenImpl
     SmallVector<AnyToInterfaceCast> anyToInterfaceCasts;
 
     mlir::Value boxTupleAsObject(mlir::Location location, mlir::Value tupleValue);
+
+    // Under -mm=own a block made in a global's initializer for an object literal (its box, an interface's block of it)
+    // takes the literal's fields over, as the global took the tuple: no retain of them (claimGlobalInitializers gives
+    // the block what the fields were given, OwnershipSignaturePass checks the initializer)
+    bool ownGlobalBoxTakesFields()
+    {
+        auto *parentOp = builder.getInsertionBlock()->getParentOp();
+        auto inGlobal = isa<mlir_ts::GlobalOp>(parentOp) || parentOp->getParentOfType<mlir_ts::GlobalOp>();
+        return inGlobal && compileOptions.tracksOwnership() && !compileOptions.isRefCounted();
+    }
     ValueOrLogicalResult castAnyToObjectOfTuple(mlir::Location location, mlir_ts::ObjectType objectType, mlir::Value value,
                                                     const GenContext &genContext);
     ValueOrLogicalResult castAnyToUnionOfTuples(mlir::Location location, mlir_ts::UnionType unionType, mlir::Value value,

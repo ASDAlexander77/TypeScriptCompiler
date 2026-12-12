@@ -7433,7 +7433,11 @@ namespace mlirgen
         // this block releases what its fields hold when it dies, so it has to take a reference
         // to each of them first - the same debt an array literal's data block carries (§9.21),
         // and inert until an interface became an owner (§9.31), which is why it went unnoticed
-        mlirGenRetainCaptured(location, mlir::ValueRange{inEffective});
+        // (not under -mm=own in a global's initializer: the block takes them over, ownGlobalBoxTakesFields)
+        if (!ownGlobalBoxTakesFields())
+        {
+            mlirGenRetainCaptured(location, mlir::ValueRange{inEffective});
+        }
 
         builder.create<mlir_ts::StoreOp>(location, inEffective, valueAddr);
         auto inCasted = builder.create<mlir_ts::CastOp>(location, objType, valueAddr);
