@@ -759,23 +759,19 @@ namespace own_inference
     // A call whose callees' drops are not known, given a borrowing record: does the callee write a
     // field through the parameter the record is given to (`p.v = mv(9)`), or hand the parameter on to a call that
     // may? A callee not known by name is left as before: not taken to (what the drops say of it is all there is).
-    bool OwnershipInferencePass::mayWriteThroughArgument(mlir::Operation *call, mlir::Value argument, int depth)
+
+    // The callee a call names, if it has a body, and the position `argument` is given at (its last), or -1
+    static mlir_ts::FuncOp calleeWithBody(mlir::Operation *call, mlir::Value argument, int &index)
     {
+        index = -1;
         auto symbol = directCallee(call);
         auto callee = symbol ? mlir::SymbolTable::lookupNearestSymbolFrom<mlir_ts::FuncOp>(call, symbol) : mlir_ts::FuncOp();
         if (!callee || callee.isDeclaration() || callee.getBody().empty())
         {
-            return false;
+            return {};
         }
 
-        if (depth > 8)
-        {
-            return true;
-        }
-
-        auto args = callArgs(call);
-        auto index = -1;
-        for (auto [i, arg] : llvm::enumerate(args))
+        for (auto [i, arg] : llvm::enumerate(callArgs(call)))
         {
             if (arg == argument)
             {
@@ -783,8 +779,39 @@ namespace own_inference
             }
         }
 
+        return callee;
+    }
+
+    bool OwnershipInferencePass::mayWriteThroughArgument(mlir::Operation *call, mlir::Value argument)
+    {
+        // (the answer the module pass computed: ParamWritesAnalysis)
+        int index;
+        auto callee = calleeWithBody(call, argument, index);
+        if (!callee)
+        {
+            return false;
+        }
+
+        if (index < 0 || static_cast<unsigned>(index) >= callee.getBody().front().getNumArguments())
+        {
+            return true;
+        }
+
+        auto module = getFunction()->getParentOfType<mlir::ModuleOp>();
+        auto writes = module ? getCachedParentAnalysis<ParamWritesAnalysis>(module) : std::nullopt;
+        assert(writes && "OwnershipModuleFactsPass must run before OwnershipInferencePass");
+        return !writes || writes->get().writes(callee, static_cast<unsigned>(index));
+    }
+
+    bool ParamWritesAnalysis::writesThrough(mlir_ts::FuncOp callee, unsigned index, int depth)
+    {
+        if (depth > 8)
+        {
+            return true;
+        }
+
         auto &entry = callee.getBody().front();
-        if (index < 0 || static_cast<unsigned>(index) >= entry.getNumArguments())
+        if (index >= entry.getNumArguments())
         {
             return true;
         }
@@ -865,7 +892,7 @@ namespace own_inference
                 }
 
                 // handed on to a call: what that call may do to it
-                if (isCall(user) && !isCalleeOperand(use))
+                if (isCall(user) && !OwnershipInferencePass::isCalleeOperand(use))
                 {
                     if (callNoDrops(user))
                     {
@@ -876,7 +903,7 @@ namespace own_inference
                     if (places ? llvm::any_of(*places, [](auto &place) {
                                      return place.first >= 0 || place.first == OWN_INTERFACE_FIELD_POSITION;
                                  })
-                               : mayWriteThroughArgument(user, value, depth + 1))
+                               : writesThroughArgument(user, value, depth + 1))
                     {
                         return true;
                     }
@@ -890,6 +917,47 @@ namespace own_inference
         }
 
         return false;
+    }
+
+    bool ParamWritesAnalysis::writesThroughArgument(mlir::Operation *call, mlir::Value argument, int depth)
+    {
+        int index;
+        auto callee = calleeWithBody(call, argument, index);
+        if (!callee)
+        {
+            return false;
+        }
+
+        return index < 0 || writesThrough(callee, static_cast<unsigned>(index), depth);
+    }
+
+    ParamWritesAnalysis::ParamWritesAnalysis(mlir::Operation *moduleOp)
+    {
+        // Run from a module pass, while no function pass changes the bodies it reads: each direct call's callee with a
+        // body, at each position it is given an argument
+        auto module = mlir::cast<mlir::ModuleOp>(moduleOp);
+        module.walk([&](mlir::Operation *op) {
+            if (!isCall(op))
+            {
+                return;
+            }
+
+            for (auto arg : callArgs(op))
+            {
+                int index;
+                auto callee = calleeWithBody(op, arg, index);
+                if (!callee || index < 0)
+                {
+                    continue;
+                }
+
+                auto key = std::make_pair(callee.getOperation(), static_cast<unsigned>(index));
+                if (!answers.contains(key))
+                {
+                    answers[key] = writesThrough(callee, static_cast<unsigned>(index), 0);
+                }
+            }
+        });
     }
 
     llvm::StringRef OwnershipInferencePass::recordName(mlir::Value value)

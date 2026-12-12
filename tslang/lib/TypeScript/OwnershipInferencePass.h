@@ -89,6 +89,33 @@ struct BorrowingConstructorsAnalysis
     llvm::DenseMap<std::tuple<mlir::Operation *, const void *, unsigned>, int32_t> fields;
 };
 
+// A borrowing record given to a call whose callees' drops are not known (walkRecord, mayWriteThroughArgument): does the
+// callee write a field through that parameter, or hand it on to a call that may? The answer reads the callee's body -
+// and its callees' - which the other threads' inference passes are changing: asked from there, it followed the order the
+// threads ran in (own_counted_callback_cast_field_drops: `viaAny`'s parameter seen before or after `viaAny`'s own
+// pass, the `Walker` it is given decided borrowing in some runs and owning in others) and read IR being written. A
+// module analysis like BorrowingConstructorsAnalysis, computed by OwnershipModuleFactsPass before inference changes any
+// body, for each direct call's callee in the module at each position it is given an argument.
+struct ParamWritesAnalysis
+{
+    MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(ParamWritesAnalysis)
+
+    explicit ParamWritesAnalysis(mlir::Operation *module);
+
+    // (a callee and position the module's calls did not give: taken to write)
+    bool writes(mlir::Operation *callee, unsigned index) const
+    {
+        auto found = answers.find({callee, index});
+        return found == answers.end() || found->second;
+    }
+
+    llvm::DenseMap<std::pair<mlir::Operation *, unsigned>, bool> answers;
+
+  private:
+    static bool writesThrough(mlir_ts::FuncOp callee, unsigned index, int depth);
+    static bool writesThroughArgument(mlir::Operation *call, mlir::Value argument, int depth);
+};
+
 // Ownership inference for -mm=own, phases 0 and 1. See
 // docs/superpowers/specs/2026-09-24-own-memory-model-design.md, sections 4.2, 10.6, 11 and 12.
 //
@@ -115,6 +142,7 @@ class OwnershipInferencePass
 {
     // finds the constructor calls as classifyBorrowingObjects does (calleeName)
     friend struct BorrowingConstructorsAnalysis;
+    friend struct ParamWritesAnalysis;
 
   public:
     MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(OwnershipInferencePass)
@@ -1020,7 +1048,7 @@ class OwnershipInferencePass
 
     // The name the record goes by: the local that holds it, or a folded `const`'s.
     // Does the callee of `call`, its callees' drops unknown, write a field through the parameter `argument` is given to?
-    bool mayWriteThroughArgument(mlir::Operation *call, mlir::Value argument, int depth = 0);
+    bool mayWriteThroughArgument(mlir::Operation *call, mlir::Value argument);
     llvm::StringRef recordName(mlir::Value value);
 
     // What a borrowed field holds, for an error: `'ray'`, `'this.pos'`, `'livec'`, ...
