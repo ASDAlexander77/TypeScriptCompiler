@@ -1599,6 +1599,17 @@ namespace mlirgen
                     }
                 }
 
+                // (in a global's initializer under -mm=own the copy is a temporary of the call it is given to - `const kept =
+                // call(wrap(f), 1)` - a block on the stack that borrows its fields: what each was made of gives it back
+                // after the call, OwnershipSignaturePass's isGivenOnlyToCalls)
+                if (compileOptions.memoryModel == MemoryModelOwn && ownGlobalBoxTakesFields())
+                {
+                    auto stackBox = builder.create<mlir_ts::NewOp>(location, mlir_ts::ValueRefType::get(storageTuple),
+                                                                   builder.getBoolAttr(true));
+                    builder.create<mlir_ts::StoreOp>(location, fieldsValue, stackBox);
+                    return V(builder.create<mlir_ts::CastOp>(location, mlir_ts::ObjectType::get(storageTuple), stackBox));
+                }
+
                 return V(boxTupleAsObject(location, fieldsValue));
             }
         }

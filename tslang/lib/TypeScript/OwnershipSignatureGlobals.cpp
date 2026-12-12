@@ -49,6 +49,39 @@ namespace own_signature
             {
                 for (auto &tupleUse : tupleOp->getUses())
                 {
+                    // ...or put in a block on the stack for it (object-literal references: a conversion's copy, which
+                    // borrows what it holds - MLIRGenImpl::cast), seen as its object only by the call
+                    auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(tupleUse.getOwner());
+                    auto stackBox = storeOp && storeOp.getValue() == tupleUse.get()
+                                        ? storeOp.getReference().getDefiningOp<mlir_ts::NewOp>()
+                                        : mlir_ts::NewOp();
+                    if (stackBox && stackBox.getStackAlloc().value_or(false))
+                    {
+                        for (auto *boxUser : stackBox->getUsers())
+                        {
+                            if (boxUser == storeOp.getOperation())
+                            {
+                                continue;
+                            }
+
+                            auto viewOp = mlir::dyn_cast<mlir_ts::CastOp>(boxUser);
+                            if (!viewOp || !llvm::all_of(viewOp->getUses(), [&](mlir::OpOperand &viewUse) {
+                                    return takesAsArgument(viewUse.getOwner(), viewUse.get());
+                                }))
+                            {
+                                onlyCalls = false;
+                                return;
+                            }
+
+                            for (auto *call : viewOp->getUsers())
+                            {
+                                calls.push_back(call);
+                            }
+                        }
+
+                        continue;
+                    }
+
                     if (!takesAsArgument(tupleUse.getOwner(), tupleUse.get()))
                     {
                         onlyCalls = false;
