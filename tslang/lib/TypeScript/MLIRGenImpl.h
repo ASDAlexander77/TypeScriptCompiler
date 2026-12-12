@@ -1622,7 +1622,12 @@ class MLIRGenImpl
     // and null is what every release routine treats as nothing to do.
     bool isOwnedGlobalSlot(mlir::Location location, mlir::Value reference)
     {
-        if (!reference.getDefiningOp<mlir_ts::AddressOfOp>())
+        // (or a global a shared library exports, read through its import's pointer: `point = { x: 30, y: 40 }` of an
+        // `@dllimport let point`, which owns what it holds as the library's own global does)
+        auto importedOp = reference.getDefiningOp<mlir_ts::LoadOp>();
+        auto imported = importedOp && importedOp.getReference().getDefiningOp<mlir_ts::AddressOfOp>() &&
+                        isa<mlir_ts::RefType>(importedOp.getType());
+        if (!reference.getDefiningOp<mlir_ts::AddressOfOp>() && !imported)
         {
             return false;
         }
