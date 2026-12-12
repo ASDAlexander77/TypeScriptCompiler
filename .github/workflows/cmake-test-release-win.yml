@@ -492,8 +492,9 @@ jobs:
       shell: pwsh
       env:
         PROGRAMS: ${{ inputs.programs || '["release", "debug"]' }}
-        # 3 compiles and runs at a time in each of the 8 test sets running side by side: the machine's 24 threads
-        SET_JOBS: 3
+        # 4 compiles and runs at a time in each of the 8 test sets running side by side (the machine has 24
+        # threads: a little over, as the shorter sets end first)
+        SET_JOBS: 4
       run: |
         $ws = $env:GITHUB_WORKSPACE
         $dl = "$ws\TypeScriptCompilerDefaultLib"
@@ -549,11 +550,13 @@ jobs:
             param($name, $cmd, $dir)
             Set-Location $dir
             $start = Get-Date
-            cmd /d /c "$cmd > log-$name.txt 2>&1"
+            # everything the set writes, emsdk_env's notes on stderr too, into its log: a job's stderr comes
+            # back from Receive-Job as an error, which ends this step (pwsh runs it with ErrorAction Stop)
+            cmd /d /c "($cmd) > log-$name.txt 2>&1" 2>&1 | Out-Null
             [pscustomobject]@{ Name = $name; Code = $LASTEXITCODE; Minutes = ((Get-Date) - $start).TotalMinutes }
           }
         }
-        $results = $jobs | Receive-Job -Wait -AutoRemoveJob
+        $results = $jobs | Receive-Job -Wait -AutoRemoveJob -ErrorAction Continue | Where-Object { $_ -is [pscustomobject] -and $_.Name }
         foreach ($r in $results | Sort-Object Name) {
           "::group::$($r.Name): exit $($r.Code), {0:N1} min" -f $r.Minutes
           Get-Content "log-$($r.Name).txt" | Select-String -Pattern '^== ' | ForEach-Object Line
