@@ -1025,7 +1025,8 @@ namespace own_inference
         auto neverAssigned = llvm::none_of(borrower.getResult().getUsers(), [&](mlir::Operation *user) { return isAssignmentOf(user, borrower); });
         // (a copy of a walking local, never assigned: its declaration in a loop gives it the value again, as an
         // assignment does)
-        if (neverAssigned && run.localBorrowingLets.contains(borrower) && !onlyBorrows)
+        auto copyOfWalking = neverAssigned && run.localBorrowingLets.contains(borrower) && !onlyBorrows;
+        if (copyOfWalking)
         {
             kills.push_back(borrower);
         }
@@ -1051,8 +1052,12 @@ namespace own_inference
         // the uses found here hold the borrow from `from` on (BorrowUse::start); a nested borrower's
         // (an assignment of what is read here to another `let`) are its own assignment's
         auto firstUse = uses.size();
+        // ...and a copy of a walking local's (`let inner = p` after `p = p.next`), killed at its declaration above, holds it
+        // from its declaration: with the walking local's assignment for its start, a drop after the copy's declaration
+        // was taken as one its borrow could not reach - the kill lies on every way from that assignment - and a read
+        // through the copy after a call freeing what it borrows was compiled (#1292)
         auto startAt = [&]() {
-            if (!from || !onlyBorrows)
+            if (!from || !(onlyBorrows || copyOfWalking))
             {
                 return;
             }
