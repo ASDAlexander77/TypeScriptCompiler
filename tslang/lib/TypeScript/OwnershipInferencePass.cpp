@@ -4092,6 +4092,15 @@ namespace own_inference
 
             for (unsigned index = 0; index < terminator->getNumSuccessors(); ++index)
             {
+                // a call's way out by an exception (#1266): its unwind block begins with the landing pad, and a
+                // block of releases put before it is refused at lowering ("first operation in unwind destination
+                // should be a llvm.landingpad"). The release there is UnwindReleasePass's: it copies the normal
+                // path's releases onto the call's unwind, after a landing pad of its own
+                if (isUnwindEdge(terminator, index))
+                {
+                    continue;
+                }
+
                 if (!liveIn.contains(terminator->getSuccessor(index)))
                 {
                     edges.push_back({holding, index});
