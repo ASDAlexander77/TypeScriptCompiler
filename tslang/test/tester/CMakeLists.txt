@@ -7791,6 +7791,7 @@ if(WIN32)
                                   own_err_moved_field_overwritten own_err_pushed_object_field_popped
                                   own_err_read_after_move_call own_err_read_after_move_view
                                   own_err_walk_const_head_cleared
+                                  own_err_let_borrows_local_loop own_err_let_borrows_local_owner_assigned
                                   own_err_callback_disagrees
                                   own_err_interface_family_disagrees own_err_interface_fn_any_param
                                   own_err_interface_fn_any_result own_err_interface_from_interface
@@ -11111,3 +11112,19 @@ foreach(fallback_plain_test own/own_counted_callback_escapes tests/00generic_cla
                          PASS_REGULAR_EXPRESSION "borrows on one path and owns on another"
                          FAIL_REGULAR_EXPRESSION "error:|own-fallback=count[)]|Stack dump|Exception Code")
 endforeach()
+# -mm=own --own-fallback=count: a `let` borrowing a local's value, used after the local is given a new value - counted with a
+# count of its own, as under rc, looped
+add_test(NAME test-jit-own-fallback-borrowing-let-owner-assigned-loop
+         COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own --own-fallback=count
+                 --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_borrowing_let_owner_assigned_loop.ts")
+set_tests_properties(test-jit-own-fallback-borrowing-let-owner-assigned-loop
+                     PROPERTIES PASS_REGULAR_EXPRESSION "1350045000"
+                                FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
+add_test(NAME test-jit-own-fallback-borrowing-let-kept-loop
+         COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own --own-fallback=count
+                 --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_borrowing_let_kept_loop.ts")
+set_tests_properties(test-jit-own-fallback-borrowing-let-kept-loop
+                     PROPERTIES PASS_REGULAR_EXPRESSION "900060000 4"
+                                FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
