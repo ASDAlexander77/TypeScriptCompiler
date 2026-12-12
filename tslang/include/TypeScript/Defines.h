@@ -91,6 +91,10 @@
 // (TSLANG 209): the exception leaves the function holding it, and nothing else would.
 #define OWN_KEPT_PARAM_ATTR_NAME "__own_kept_param"
 #define OWN_KEPT_PARAM_TAKER_ATTR_NAME "__own_kept_param_taker"
+// -mm=own only, set by OwnershipInferencePass for UnwindReleasePass. On a call: the operand indices of the arguments
+// its callee keeps (OWN_PARAMS_ATTR_NAME, which inference strips), possibly none. Only those are moved into the call;
+// the others are lent to it. A call without the attribute may move any of its operands (#1302).
+#define OWN_CALL_MOVES_ATTR_NAME "__own_call_moves"
 
 // -mm=own only, set by OwnershipSignaturePass (markOwnershipCycles) for OwnershipInferencePass. On a store or push that
 // closes an ownership cycle no single owner frees: an object moved into a place in itself (`a.self = a`), or into an

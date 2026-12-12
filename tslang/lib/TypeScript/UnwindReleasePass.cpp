@@ -96,6 +96,13 @@ class UnwindReleasePass : public mlir::PassWrapper<UnwindReleasePass, mlir::Oper
     {
         // last, after the releases the exception paths get here are copied (and on wasm, which gets none)
         auto emptied = llvm::make_scope_exit([&]() { emptyBorrowedObjectFields(getOperation()); });
+        // ...and what ownership inference said each call moves, read here only (touches)
+        auto movesDropped = llvm::make_scope_exit([&]() {
+            if (compileOptions.memoryModel == MemoryModelOwn)
+            {
+                getOperation().walk([](mlir::Operation *op) { op->removeAttr(OWN_CALL_MOVES_ATTR_NAME); });
+            }
+        });
 
         if (!compileOptions.tracksOwnership() || compileOptions.isWasm)
         {
@@ -642,10 +649,18 @@ class UnwindReleasePass : public mlir::PassWrapper<UnwindReleasePass, mlir::Oper
             return compileOptions.memoryModel == MemoryModelOwn && storeOp.getValue() == resource;
         }
 
-        // under own a value passed to a call may be moved into it
+        // under own a value passed to a call may be moved into it: one its callee keeps, where ownership inference said
+        // which those are (OWN_CALL_MOVES_ATTR_NAME), any otherwise. A value only lent to it is still the frame's (#1302)
         if (compileOptions.memoryModel == MemoryModelOwn &&
             mlir::isa<mlir_ts::SymbolCallInternalOp, mlir_ts::CallInternalOp, mlir_ts::InvokeOp>(op))
         {
+            if (auto moves = op->getAttrOfType<mlir::DenseI32ArrayAttr>(OWN_CALL_MOVES_ATTR_NAME))
+            {
+                return llvm::any_of(moves.asArrayRef(), [&](int32_t index) {
+                    return index >= 0 && static_cast<unsigned>(index) < op->getNumOperands() && op->getOperand(index) == resource;
+                });
+            }
+
             return llvm::is_contained(op->getOperands(), resource);
         }
 
