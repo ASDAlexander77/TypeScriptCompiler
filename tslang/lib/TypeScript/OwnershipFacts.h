@@ -464,8 +464,10 @@ inline bool isView(mlir::Operation *op)
         return false;
     }
 
+    // (an object of fields too, object-literal references: `{ k: 6 }` given for `{ k: number } | null`, as a class's)
     auto keeps = [](mlir::Type type) {
-        return mlir::isa<mlir_ts::ClassType, mlir_ts::InterfaceType, mlir_ts::UnionType, mlir_ts::OptionalType>(type);
+        return mlir::isa<mlir_ts::ClassType, mlir_ts::InterfaceType, mlir_ts::UnionType, mlir_ts::OptionalType,
+                         mlir_ts::ObjectType>(type);
     };
     // a bound function and a hybrid one are the same `{func, this, tag}`: a closure passed on as
     // a function value is still its box
