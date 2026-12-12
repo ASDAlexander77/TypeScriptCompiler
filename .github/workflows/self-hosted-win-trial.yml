@@ -1,0 +1,124 @@
+name: Trial - Windows self-hosted (ASD-PC3)
+
+# A trial: is the self-hosted Windows runner faster than GitHub's for the Windows build and tests?
+# It runs only on a push to its own branch or by hand - never for a pull request: the repository is
+# public, and a pull request from a fork would run its code on the self-hosted machine.
+#
+# One job does what cmake-test-release-win.yml spreads over a build job and four test jobs: one
+# runner takes one job at a time, so the jobs would queue there. The workspace stays between runs
+# (checkout with `clean: false`): 3rdParty and the build tree are kept, so the LLVM and GC steps
+# skip themselves and Ninja rebuilds only what changed - no sccache, no build artifact.
+on:
+  push:
+    branches: [ ci-windows-self-hosted ]
+  workflow_dispatch:
+
+env:
+  BUILD_TYPE: Release
+  LLVM_FULL_VERSION: "23.1.6"
+  GC_VERSION: "8.2.12"
+  LIBATOMIC_OPS_VERSION: "7.10.0"
+  BUILD_DIR: __build/tslang/ninja/x64/release
+
+jobs:
+  build-and-test:
+    name: Build and test (Windows, self-hosted)
+    runs-on: [self-hosted, Windows, X64]
+    timeout-minutes: 180
+
+    steps:
+    - name: The machine
+      continue-on-error: true
+      shell: pwsh
+      run: |
+        $cs = Get-CimInstance Win32_ComputerSystem
+        $cpu = Get-CimInstance Win32_Processor | Select-Object -First 1
+        "host: $env:COMPUTERNAME"
+        "cpu: $($cpu.Name), cores $((Get-CimInstance Win32_Processor | Measure-Object NumberOfCores -Sum).Sum), threads $([Environment]::ProcessorCount)"
+        "memory: {0:N0} GB" -f ($cs.TotalPhysicalMemory / 1GB)
+        Get-PSDrive -PSProvider FileSystem | ForEach-Object { "drive $($_.Name): free {0:N0} GB" -f ($_.Free / 1GB) }
+        "workspace: $env:GITHUB_WORKSPACE"
+        "pwsh: $($PSVersionTable.PSVersion)"
+        foreach ($tool in 'git', 'cmake', 'ninja', 'python', 'node', 'tar') {
+          $found = Get-Command $tool -ErrorAction SilentlyContinue
+          if ($found) { "${tool}: $($found.Source)" } else { "${tool}: NOT FOUND" }
+        }
+        "git tar: $(Test-Path 'C:\Program Files\Git\usr\bin\tar.exe')"
+        $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+        if (Test-Path $vswhere) { & $vswhere -all -products * -format text | Select-String 'displayName|installationVersion|installationPath' } else { "vswhere: NOT FOUND" }
+
+    - uses: actions/checkout@v4
+      with:
+        # keep 3rdParty and __build (both ignored by git) between runs
+        clean: false
+
+    - name: Install 3rd party - LLVM ${{ env.LLVM_FULL_VERSION }} + MLIR
+      shell: pwsh
+      run: |
+        $t = Get-Date
+        ./scripts/install_llvm_prebuilt_release.ps1 -Version ${{ env.LLVM_FULL_VERSION }}
+        "TIMING llvm {0:N1} min" -f ((Get-Date) - $t).TotalMinutes
+
+    # GC, static and shared, built once and kept
+    - name: GC
+      shell: pwsh
+      run: |
+        $t = Get-Date
+        $ws = $env:GITHUB_WORKSPACE -replace '\\', '/'
+        if ((Test-Path 3rdParty/gc/x64/release/lib/gc.lib) -and (Test-Path 3rdParty/gcdll/x64/release/lib/gc.lib)) { "GC already built"; exit 0 }
+        Invoke-WebRequest "https://github.com/bdwgc/bdwgc/releases/download/v$env:GC_VERSION/gc-$env:GC_VERSION.tar.gz" -OutFile gc.tar.gz
+        Invoke-WebRequest "https://github.com/bdwgc/libatomic_ops/releases/download/v$env:LIBATOMIC_OPS_VERSION/libatomic_ops-$env:LIBATOMIC_OPS_VERSION.tar.gz" -OutFile atomic.tar.gz
+        tar -xzf gc.tar.gz -C ./3rdParty/; tar -xzf atomic.tar.gz -C ./3rdParty/
+        xcopy /E /H /C /I /Y ".\3rdParty\libatomic_ops-$env:LIBATOMIC_OPS_VERSION" ".\3rdParty\gc-$env:GC_VERSION\libatomic_ops" | Out-Null
+        foreach ($kind in @(@{dir='gc'; shared='OFF'}, @{dir='gcdll'; shared='ON'})) {
+          $build = "__build/$($kind.dir)/msbuild/x64/release"
+          New-Item -ItemType Directory -Force -Path $build | Out-Null
+          cmake -S "3rdParty/gc-$env:GC_VERSION" -B $build -G "Visual Studio 18 2026" -A x64 -Wno-dev "-DCMAKE_INSTALL_PREFIX=$ws/3rdParty/$($kind.dir)/x64/release" "-DBUILD_SHARED_LIBS=$($kind.shared)" -Denable_threads=ON -Denable_cplusplus=OFF -Denable_docs=OFF -DCMAKE_POLICY_DEFAULT_CMP0091=NEW -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cmake --build $build --config $env:BUILD_TYPE -j 8; if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cmake --install $build --config $env:BUILD_TYPE; if ($LASTEXITCODE) { exit $LASTEXITCODE }
+        }
+        "TIMING gc {0:N1} min" -f ((Get-Date) - $t).TotalMinutes
+
+    - name: Set up the MSVC developer environment
+      shell: pwsh
+      run: |
+        $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+        if (!$vs) { "::error::Visual Studio with the x64 C++ tools not found"; exit 1 }
+        cmd /d /c "`"$vs\VC\Auxiliary\Build\vcvars64.bat`" >nul && set" | ForEach-Object {
+          if ($_ -match '^([^=]+)=(.*)$') { "$($matches[1])=$($matches[2])" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8 }
+        }
+
+    # incremental: the build tree is kept between runs
+    - name: Configure and build
+      shell: pwsh
+      run: |
+        $t = Get-Date
+        New-Item -ItemType Directory -Force -Path $env:BUILD_DIR | Out-Null
+        cmake -S tslang -B $env:BUILD_DIR -G Ninja "-DCMAKE_BUILD_TYPE=$env:BUILD_TYPE" -Wno-dev
+        if ($LASTEXITCODE) { exit $LASTEXITCODE }
+        cmake --build $env:BUILD_DIR
+        $code = $LASTEXITCODE
+        "TIMING build {0:N1} min" -f ((Get-Date) - $t).TotalMinutes
+        exit $code
+
+    # the four legs of cmake-test-release-win.yml's test job, one after another, each with every core
+    - name: Test
+      working-directory: ${{ github.workspace }}/__build/tslang/ninja/x64/release
+      shell: pwsh
+      run: |
+        Add-Type -Namespace W -Name E -MemberDefinition '[DllImport("kernel32.dll")] public static extern uint SetErrorMode(uint m);'
+        [W.E]::SetErrorMode(0x8003) | Out-Null
+        $jobs = [Environment]::ProcessorCount
+        $failed = 0
+        foreach ($programs in 'release', 'debug') {
+          foreach ($kind in 'exe', 'jit') {
+            $env:TSLANG_TEST_PROGRAMS = $programs
+            $filter = if ($kind -eq 'jit') { @('-R', '^test-jit', '-E', '^test-jit-none-') } else { @('-E', '^test-jit|^test-compile-none-') }
+            $t = Get-Date
+            ctest "-j$jobs" -C $env:BUILD_TYPE @filter --output-on-failure --no-tests=error | Select-Object -Last 40
+            if ($LASTEXITCODE) { $failed++ }
+            "TIMING test $programs $kind {0:N1} min" -f ((Get-Date) - $t).TotalMinutes
+          }
+        }
+        exit $failed
