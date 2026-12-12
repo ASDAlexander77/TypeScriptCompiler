@@ -492,9 +492,9 @@ jobs:
       shell: pwsh
       env:
         PROGRAMS: ${{ inputs.programs || '["release", "debug"]' }}
-        # 4 compiles and runs at a time in each of the 8 test sets running side by side (the machine has 24
-        # threads: a little over, as the shorter sets end first)
-        SET_JOBS: 4
+        # 3 compiles and runs at a time in each of the 8 test sets running side by side: the machine's 24
+        # threads (4 each was no faster, and loaded it so that a debug program ran past 60 s)
+        SET_JOBS: 3
       run: |
         $ws = $env:GITHUB_WORKSPACE
         $dl = "$ws\TypeScriptCompilerDefaultLib"
@@ -544,7 +544,9 @@ jobs:
         # Node 24, which wasm64 needs.
         $sets = foreach ($programs in $programsList) {
           $debug = if ($programs -eq 'debug') { ' --debug' } else { '' }
-          $common = "--tslang=`"$tslang`" --default-lib-repo=`"$dl`" --mm=rc,own -j$env:SET_JOBS$debug"
+          # --timeout: 180 s a program run, not 60: with every set running, the machine is loaded (a debug
+          # 00stack_test.ts under Emscripten went past 60 s)
+          $common = "--tslang=`"$tslang`" --default-lib-repo=`"$dl`" --mm=rc,own -j$env:SET_JOBS --timeout=180$debug"
           foreach ($triple in 'wasm32', 'wasm64', 'emscripten', 'emscripten-pthread') {
             $name = "$triple-$programs"
             $cmd = switch ($triple) {
