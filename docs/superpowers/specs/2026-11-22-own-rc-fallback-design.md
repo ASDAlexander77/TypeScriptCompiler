@@ -426,6 +426,11 @@ covers what those fixes had to repair.
        (`leftUncountedRetain`: `let a = h.a; a = [..]`). A `let` destructured from an element (`let [a] = pair`) is
        counted with the held read since 2026-12-12: its declaration merges the element and `undefined`
        (`countable`'s `elementOrUndefined`).
+     - 2026-12-12: a `let` declared from an array literal (or a constant array's copy) kept rc's retain where it is
+       declared. rc makes a literal at zero and that retain is its first count; own's literal has its owner already, so
+       the count was one too many and every round's array leaked (650 MB looped, 43 MB under rc). That one retain is not
+       kept (`literalDeclarationRetain`). A literal given to a counted `let` later (`x = [2, 3]`) is in its group, which
+       counts no literal: it stays an error.
    - A repair that adds a retain adds the release on every path out, the unwind paths too. Where it cannot (a
      function with a `try`, for most repairs today), the error stays.
 4. **A site that cannot leave its value's operations whole stays an error,** and the guide (`docs/own-memory-model.md`,
