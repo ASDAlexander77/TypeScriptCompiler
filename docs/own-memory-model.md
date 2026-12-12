@@ -551,7 +551,9 @@ used after the array is given a new one. A global's value given to a function th
 `keep` stores or pushes its parameter) gives that function a count of its own, as under rc, so `g` may be given a new
 value later. A local declared from an array literal (`const x = [i, 1]`) that is used after it is moved (`h.items =
 x; x.push(2)`, `[x, x, x]`) is counted, as under rc; a local given a literal later (`x = [2, 3]`) is not, and stays
-an error. A parameter returned where the callers cannot be told the result
+an error. A local that reads a global (`const a = G`) where `-mm=own` cannot prove the global keeps its value while
+the local is used (the function calls one that gives the global a new value) is counted, as under rc: it holds what
+it read until its last use. A parameter returned where the callers cannot be told the result
 borrows it (a method reached through an interface, a callback, an exported function) keeps rc's retain for
 the return, so every caller owns what it is given; a parameter kept where the callers cannot be made to give
 it up keeps rc's retain for what keeps it, and the callers go on releasing their own. Values `-mm=own` already copies (strings, `any`,
