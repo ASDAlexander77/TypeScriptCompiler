@@ -6027,6 +6027,27 @@ namespace mlirgen
                 {
                     oli.receiverType = memberType;
                 }
+                // ...and a shape that may be missing (`T | null`, `T | undefined`): typed by the shape, as TypeScript's
+                // contextual type is (it was built untyped and then copied into the shape's layout: under -mm=own a
+                // nested literal's copy took a second reference)
+                else
+                {
+                    mlir::Type only;
+                    auto count = 0;
+                    for (auto member : unionType.getTypes())
+                    {
+                        if (!isa<mlir_ts::NullType, mlir_ts::UndefinedType>(member))
+                        {
+                            only = member;
+                            count++;
+                        }
+                    }
+
+                    if (count == 1 && isa<mlir_ts::TupleType>(only))
+                    {
+                        oli.receiverType = only;
+                    }
+                }
             }
 
             LLVM_DEBUG(llvm::dbgs() << "\n!! Recevier type: " << oli.receiverType << "\n";);
