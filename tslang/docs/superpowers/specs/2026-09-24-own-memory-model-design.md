@@ -6268,7 +6268,8 @@ release.
 Tests: `own_let_borrows_locals`, `own_conditional_value_records`, `own_interface_literal_views` (every
 model), `own_err_let_borrows_local_owner_assigned`, `_local_loop`, `_local_moved`, `_merge_assigned`,
 `own_err_walk_local_head_assigned`, `own_err_walk_local_head_cut`, `own_err_conditional_value_records_mixed` (one arm borrows, the other owns: refused); `own_err_interface_two_views` is gone (the shape compiles); `own_err_named_walk_let` now gives the
-head up inside the walk. Corpus 748 -> 751 of 900 (`00for_optional_class_condition`, `00interface_object`,
+head up inside the walk. (2026-12-12: these three, and the other walks and copies of #1292, are counted now, with a
+warning: `own_counted_walk_local_head_assigned`, `own_counted_walk_local_head_cut`, `own_counted_named_walk_let`.) Corpus 748 -> 751 of 900 (`00for_optional_class_condition`, `00interface_object`,
 `00conditional_nested_record_literal_temporary`), none lost.
 
 ## 95. `return` inside `using`; a parameter's `let` after `??=`; literal merges in a box or a `const`; a kept parameter in a literal, 2026-11-17

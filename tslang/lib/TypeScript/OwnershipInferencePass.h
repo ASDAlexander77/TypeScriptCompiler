@@ -347,7 +347,11 @@ class OwnershipInferencePass
     // a retain LowerToLLVM would refuse under own (neither erased nor `__own_counted`, no handle's, or a cell's)
     mlir::Operation *leftUncountedRetain();
     // The repair of letsUsedAfterCalls, under plain own and the flag alike
-    void countLetsUsedAfterCalls(llvm::SetVector<mlir::Operation *> &erased);
+    // (from: the first candidate to decide - those before it were decided by an earlier call)
+    void countLetsUsedAfterCalls(llvm::SetVector<mlir::Operation *> &erased, size_t from = 0);
+    // The candidates of countLetsUsedAfterCalls from `from` on (a probe or trial run's) that the run took for `let`s that
+    // only borrow (localBorrowingLets, borrowsOnly: a walk, a copy of one) kept, the others dropped; whether any is left
+    bool keepBorrowingLetsFrom(size_t from);
     void countFoldedConstRead(mlir::Operation *read);
     // --own-fallback=count, where countFoldedConstRead can't say where the read's count goes back (a use in
     // another region, a return before its last use, a holder that keeps it): the read is given a count and held in a
@@ -410,7 +414,8 @@ class OwnershipInferencePass
         mlir::Value unit;
         std::optional<std::pair<mlir::Location, mlir::Location>> event;
     };
-    void collectSilentCounts();
+    // (letsFrom, letsOnly: the `let`s used after calls from that one on, and nothing else - a later repair's)
+    void collectSilentCounts(size_t letsFrom = 0, bool letsOnly = false);
     void warnSilentCounts();
     // what ended a candidate's borrow, seen by the dry run where it put the candidate in letsUsedAfterCalls: the use
     // after it, and the call or the overwrite (the warning's notes)

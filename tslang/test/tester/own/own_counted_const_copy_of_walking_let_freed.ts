@@ -1,5 +1,6 @@
-// -mm=own rejects: `inner`, a `const` copy of the walking `p`, is read after `cut` may have freed what `p` borrows
-// (`head.next`). It was compiled, and read the freed node (#1292).
+// -mm=own: `inner`, a `const` copy of the walking `p`, read after `cut` may have freed what `p` borrows (`head.next`):
+// `p` is counted, with a warning, and prints 2 as gc does. It was compiled with no count, reading the freed node, then
+// refused (#1292).
 class LN {
     next: LN | null = null;
     constructor(public value: number) {}

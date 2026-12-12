@@ -9,6 +9,12 @@ Date: 2026-12-05. Status: a first part is built (see "What is built"); the rest 
 A narrower form than the design below, in `OwnershipInferencePass::deferrableRelease` and
 `applyDeferredReleases`:
 
+> **2026-12-12:** the walks and cuts this spec leaves refused (`own_err_walk_const_head_cut`,
+> `own_err_deferred_release_in_loop`, `own_err_walk_const_head_cleared`, and the other copies and walks of #1292) are
+> counted now, with a warning, as USER RULINGS 11-27 and 12-10 count a borrow used after a release: the dry run decides
+> no borrowing copies or walks, and the repair now also takes the `let`s that only the probe or trial run sees. Their
+> tests are `own/own_counted_*.ts` (the same names with `counted` for `err`).
+
 - **Only the release of a field's old value made by this function's own assignment** (`a.next = null`:
   rc's `ReleaseSlot` right before the `Store` into a `PropertyRef`), when a local borrow is still used
   after it (`let q = a; q = q.next; a.next = null; q.i`), and only where the real run would otherwise
