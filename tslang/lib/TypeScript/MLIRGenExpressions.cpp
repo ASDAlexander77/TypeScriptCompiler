@@ -5993,6 +5993,18 @@ namespace mlirgen
 
         ObjectLiteralInfo oli{};
         oli.objectLiteral = objectLiteral;
+        // (methods: their `this` is the literal's layout - ObjectLiteralInfo::widenIntegers)
+        for (auto property : objectLiteral->properties)
+        {
+            if (property == SyntaxKind::MethodDeclaration || property == SyntaxKind::GetAccessor
+                || property == SyntaxKind::SetAccessor
+                || (property == SyntaxKind::PropertyAssignment
+                    && property.as<PropertyAssignment>()->initializer == SyntaxKind::FunctionExpression))
+            {
+                oli.widenIntegers = true;
+                break;
+            }
+        }
 
         // an object type (object-literal references) types the literal as its fields' tuple: the literal is built as
         // that tuple, and given to the object type it is cast to it (a union of them: tupleMemberFitting)

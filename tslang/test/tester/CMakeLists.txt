@@ -2858,6 +2858,10 @@ endforeach()
 # a value of an object type is one object every holder shares. Not under own, which keeps object types as values until
 # the design's stage 4 (USER RULING 2026-12-11)
 foreach(identity_mm gc rc none)
+    tslang_add_test(NAME test-jit-00literal_method_interface_field-${identity_mm} COMMAND test-runner -jit -mm=${identity_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00literal_method_interface_field.ts")
+    tslang_add_test(NAME test-compile-00literal_method_interface_field-${identity_mm} COMMAND test-runner -mm=${identity_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00literal_method_interface_field.ts")
+    tslang_add_test(NAME test-jit-00literal_method_same_object-${identity_mm} COMMAND test-runner -jit -mm=${identity_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00literal_method_same_object.ts")
+    tslang_add_test(NAME test-compile-00literal_method_same_object-${identity_mm} COMMAND test-runner -mm=${identity_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00literal_method_same_object.ts")
     tslang_add_test(NAME test-jit-00object_type_callback_adapter-${identity_mm} COMMAND test-runner -jit -mm=${identity_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00object_type_callback_adapter.ts")
     tslang_add_test(NAME test-compile-00object_type_callback_adapter-${identity_mm} COMMAND test-runner -mm=${identity_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00object_type_callback_adapter.ts")
     tslang_add_test(NAME test-jit-00object_type_element_ref-${identity_mm} COMMAND test-runner -jit -mm=${identity_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00object_type_element_ref.ts")
@@ -3301,6 +3305,12 @@ endforeach()
 foreach(globalmethod_mm gc rc none)
     tslang_add_test(NAME test-jit-00global_method_replaces_global-${globalmethod_mm} COMMAND test-runner -jit -mm=${globalmethod_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00global_method_replaces_global.ts")
     tslang_add_test(NAME test-compile-00global_method_replaces_global-${globalmethod_mm} COMMAND test-runner -mm=${globalmethod_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00global_method_replaces_global.ts")
+endforeach()
+# An object literal's method taken as a value holds the literal: under rc the method value counts it, as a class
+# object's method does, so `return o.len` no longer frees the literal under the method
+foreach(litmethod_mm gc rc none)
+    tslang_add_test(NAME test-jit-00literal_method_value_keeps_object-${litmethod_mm} COMMAND test-runner -jit -mm=${litmethod_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00literal_method_value_keeps_object.ts")
+    tslang_add_test(NAME test-compile-00literal_method_value_keeps_object-${litmethod_mm} COMMAND test-runner -mm=${litmethod_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00literal_method_value_keeps_object.ts")
 endforeach()
 # TSLANG 152, -mm=own: a store past the end through a parameter's alias stops with a check, not a write past the block
 add_test(NAME test-jit-own-grow-past-end-check
@@ -5579,11 +5589,11 @@ set_tests_properties(test-compile-diagnostic-location-namespace-in-object-field
 # (`run({ m() { n = 5; } })` for `run(o: { m(): void })`): an error. Its methods read the variables through a
 # hidden field of the literal, which the copy does not have (a crash at run time, in every memory model).
 add_test(NAME test-compile-diagnostic-location-captured-literal-method-copy
-         COMMAND $<TARGET_FILE:tslang> --emit=obj --no-default-lib -mm=none
+         COMMAND $<TARGET_FILE:tslang> --emit=obj --no-default-lib -mm=own
                  "${PROJECT_SOURCE_DIR}/test/tester/diagnostic-location/captured_literal_method_copy.ts"
                  -o "${CMAKE_CURRENT_BINARY_DIR}/diagnostic-location-captured-literal-method-copy.obj")
 set_tests_properties(test-compile-diagnostic-location-captured-literal-method-copy
-                     PROPERTIES PASS_REGULAR_EXPRESSION "captured_literal_method_copy\.ts:3:30: error: an object literal whose methods use variables of the function around it"
+                     PROPERTIES PASS_REGULAR_EXPRESSION "captured_literal_method_copy\.ts:4:30: error: an object literal whose methods use variables of the function around it"
                                 FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed")
 
 # An object given as an interface with an index signature is an error at the object.
@@ -6352,8 +6362,7 @@ set_tests_properties(test-compile-interface-cast-empty
 # field of another type, has no slot to copy.
 set(interface_cast_error_cases
     "method_field|interface 'F' can't be cast to interface 'M': member 'g' is a method of one and a field of the other"
-    "field_type|interface 'S1' can't be cast to interface 'T1': member 'b' has another type"
-    "method_object_narrow_field|field 'count' of the object is 's32' but interface 'Counter' declares 'number'")
+    "field_type|interface 'S1' can't be cast to interface 'T1': member 'b' has another type")
 foreach(interface_cast_error_case ${interface_cast_error_cases})
     string(FIND "${interface_cast_error_case}" "|" interface_cast_error_sep)
     string(SUBSTRING "${interface_cast_error_case}" 0 ${interface_cast_error_sep} interface_cast_error_name)
@@ -7317,7 +7326,7 @@ foreach(own_test own_fresh_string own_fresh_array own_return_new own_try_local o
                  own_callback_forwarded own_optional_record_read own_param_default_kept own_literal_into_array
                  own_var_local_rest_result own_var_function_scope
                  own_generator_take own_rest_array_borrows own_string_copies
-                 own_captured_string_callback own_callback_and_call own_callback_captured own_literal_closures own_literal_variable_closures own_temporary_field_take own_union_narrowed_calls own_named_field_take own_let_field_take own_literal_captures own_literal_object_captures own_literal_interface_captures own_literal_let_captures own_interface_generic_method own_back_reference own_field_function_result
+                 own_captured_string_callback own_callback_and_call own_callback_captured own_literal_closures own_counted_read_across_try_call own_literal_variable_closures own_temporary_field_take own_union_narrowed_calls own_named_field_take own_let_field_take own_literal_captures own_literal_object_captures own_literal_interface_captures own_literal_let_captures own_interface_generic_method own_back_reference own_field_function_result
                  own_callback_shapes own_callback_extended own_callback_interface
                  own_generic_specializations own_callback_cast own_callback_interface_slot own_equal_strings_into_any
                  own_any_copies own_array_copies own_string_pushed_twice own_rest_takes own_shares_elements
@@ -7364,7 +7373,7 @@ foreach(keeps_mm rc gc none)
                        own_copy_within_returned_param own_swap_elements own_callback_forwarded
                        own_optional_record_read own_param_default_kept own_literal_into_array
                        own_generator_take own_rest_array_borrows own_string_copies
-                       own_captured_string_callback own_callback_and_call own_callback_captured own_literal_closures own_literal_variable_closures own_temporary_field_take own_union_narrowed_calls own_named_field_take own_let_field_take own_literal_captures own_literal_object_captures own_literal_interface_captures own_literal_let_captures own_interface_generic_method own_back_reference own_field_function_result
+                       own_captured_string_callback own_callback_and_call own_callback_captured own_literal_closures own_counted_read_across_try_call own_literal_variable_closures own_temporary_field_take own_union_narrowed_calls own_named_field_take own_let_field_take own_literal_captures own_literal_object_captures own_literal_interface_captures own_literal_let_captures own_interface_generic_method own_back_reference own_field_function_result
                        own_callback_shapes own_callback_extended own_callback_interface
                        own_generic_specializations own_callback_cast own_callback_interface_slot own_equal_strings_into_any
                        own_rest_keeps_declared own_interface_getter_let own_callback_assigns_capture
@@ -7804,6 +7813,7 @@ if(WIN32)
                                   own_err_walk_const_head_cleared
                                   own_err_global_borrowed_result own_err_global_borrowed_temporary
                                   own_err_global_chain_other_global own_err_immortal_region_call
+                                  own_err_let_borrows_local_loop own_err_let_borrows_local_owner_assigned
                                   own_err_argument_assigned own_err_argument_assigned_conditional
                                   own_err_interface_arg_assigned_in_call own_err_kept_and_borrowed_arg_assigned_in_call
                                   own_err_kept_arg_assigned_in_and own_err_kept_arg_assigned_in_call
@@ -7821,7 +7831,7 @@ if(WIN32)
                                   own_err_deferred_release_in_loop own_err_named_walk_let
                                   own_err_walk_alias_cut own_err_walk_const_head_cut
                                   own_err_walk_copy_cut own_err_walk_local_head_assigned
-                                  own_err_walk_local_head_cut
+                                  own_err_walk_local_head_cut own_counted_read_across_try_call
                                  )
         add_test(NAME test-own-fallback-run-${fallback_general_test}
                  COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own --own-fallback=count
@@ -11168,4 +11178,20 @@ add_test(NAME test-jit-own-fallback-global-chain-kept-loop
                  "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_global_chain_kept_loop.ts")
 set_tests_properties(test-jit-own-fallback-global-chain-kept-loop
                      PROPERTIES PASS_REGULAR_EXPRESSION "450015006"
+                                FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
+# -mm=own --own-fallback=count: a `let` borrowing a local's value, used after the local is given a new value - counted with a
+# count of its own, as under rc, looped
+add_test(NAME test-jit-own-fallback-borrowing-let-owner-assigned-loop
+         COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own --own-fallback=count
+                 --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_borrowing_let_owner_assigned_loop.ts")
+set_tests_properties(test-jit-own-fallback-borrowing-let-owner-assigned-loop
+                     PROPERTIES PASS_REGULAR_EXPRESSION "1350045000"
+                                FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
+add_test(NAME test-jit-own-fallback-borrowing-let-kept-loop
+         COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own --own-fallback=count
+                 --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_borrowing_let_kept_loop.ts")
+set_tests_properties(test-jit-own-fallback-borrowing-let-kept-loop
+                     PROPERTIES PASS_REGULAR_EXPRESSION "900060000 4"
                                 FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")

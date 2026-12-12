@@ -285,6 +285,9 @@ namespace own_inference
             {
                 if (reachableAfter(end, use.op, use.kills))
                 {
+                    // --own-fallback=count: the borrower is the report's subject - not a borrow, it keeps rc's ops (its
+                    // retain and its releases), counted (USER RULING 2026-12-09)
+                    SubjectScope subject(*this, borrower.getResult());
                     reportBorrowOutlives(use.op, end, name, owner);
                     return false;
                 }

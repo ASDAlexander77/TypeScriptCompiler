@@ -1521,9 +1521,35 @@ namespace mlirgen
             {
                 auto fields = storageTuple.getFields();
                 auto valueFields = valueStorageTuple.getFields();
+                // a method field (`len(): number`) is the same whatever its `this` type: the literal's own
+                // (`this` its object) or the type's (opaque) - a pointer to the object either way (#1257)
+                // (`(): void` and a method that returns nothing are one)
+                auto sameResults = [](mlir::TypeRange results, mlir::TypeRange valueResults) {
+                    auto isVoid = [](mlir::TypeRange types) {
+                        return types.empty() || (types.size() == 1 && isa<mlir_ts::VoidType>(types.front()));
+                    };
+                    return results == valueResults || (isVoid(results) && isVoid(valueResults));
+                };
+                auto sameMethodButThis = [&](mlir::Type type, mlir::Type valueType) {
+                    auto funcType = dyn_cast<mlir_ts::FunctionType>(type);
+                    auto valueFuncType = dyn_cast<mlir_ts::FunctionType>(valueType);
+                    if (!funcType || !valueFuncType || funcType.getNumInputs() == 0
+                        || funcType.getNumInputs() != valueFuncType.getNumInputs()
+                        || !sameResults(funcType.getResults(), valueFuncType.getResults())
+                        || funcType.isVarArg() != valueFuncType.isVarArg())
+                    {
+                        return false;
+                    }
+
+                    auto isThis = [](mlir::Type thisType) { return isa<mlir_ts::OpaqueType, mlir_ts::ObjectType>(thisType); };
+                    return isThis(funcType.getInput(0)) && isThis(valueFuncType.getInput(0))
+                           && funcType.getInputs().drop_front() == valueFuncType.getInputs().drop_front();
+                };
                 auto isPrefix = fields.size() <= valueFields.size()
                     && llvm::all_of(llvm::seq<size_t>(0, fields.size()), [&](size_t index) {
-                           return fields[index].id == valueFields[index].id && fields[index].type == valueFields[index].type;
+                           return fields[index].id == valueFields[index].id
+                                  && (fields[index].type == valueFields[index].type
+                                      || sameMethodButThis(fields[index].type, valueFields[index].type));
                        });
                 if (isPrefix)
                 {

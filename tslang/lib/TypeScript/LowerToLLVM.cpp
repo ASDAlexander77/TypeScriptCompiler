@@ -6967,6 +6967,35 @@ struct LoadOpLowering : public TsLlvmPattern<mlir_ts::LoadOp>
             {
                 auto loadRoundRef = rewriter.create<mlir_ts::LoadBoundRefOp>(loc, resultType, loadOp.getReference());
 
+                // a method read out of an object literal's box (`o.len`): the box's type, seen through the
+                // casts to its storage, which a bound value made from it counts under rc as a class
+                // object's method does (BOUND_OBJECT_TYPE_ATTR_NAME) - with no tag, `return o.len` freed
+                // the box under the method. One stored into a field of its own box holds it weakly
+                // (OwnedReturnConsumptionPass's weakBoundMethodsOnOwnObject).
+                if (auto propertyRefOp = loadOp.getReference().getDefiningOp<mlir_ts::PropertyRefOp>())
+                {
+                    auto object = propertyRefOp.getObjectRef();
+                    while (auto castOp = object.getDefiningOp<mlir_ts::CastOp>())
+                    {
+                        if (isa<mlir_ts::ObjectType>(object.getType()))
+                        {
+                            break;
+                        }
+
+                        object = castOp.getIn();
+                    }
+
+                    if (isa<mlir_ts::ObjectType>(object.getType()))
+                    {
+                        loadRoundRef->setAttr(BOUND_OBJECT_TYPE_ATTR_NAME, mlir::TypeAttr::get(object.getType()));
+                    }
+                }
+
+                if (loadOp->hasAttr(BOUND_TO_OWN_OBJECT_ATTR_NAME))
+                {
+                    loadRoundRef->setAttr(BOUND_TO_OWN_OBJECT_ATTR_NAME, rewriter.getUnitAttr());
+                }
+
                 // copy attrs over
                 if (auto atomicAttr = loadOp->getAttrOfType<mlir::BoolAttr>(ATOMIC_ATTR_NAME))
                 {
@@ -9519,8 +9548,18 @@ struct LoadBoundRefOpLowering : public TsLlvmPattern<mlir_ts::LoadBoundRefOp>
 
         if (auto funcType = dyn_cast<mlir_ts::FunctionType>(boundRefType.getElementType()))
         {
-            mlir::Value boundMethodValue =
+            auto boundMethodOp =
                 rewriter.create<mlir_ts::CreateBoundFunctionOp>(loc, loadBoundRefOp.getType(), thisVal, loadedValue);
+            // the object literal's box the method was read out of (LoadOpLowering)
+            for (auto name : {BOUND_OBJECT_TYPE_ATTR_NAME, BOUND_TO_OWN_OBJECT_ATTR_NAME})
+            {
+                if (auto attr = loadBoundRefOp->getAttr(name))
+                {
+                    boundMethodOp->setAttr(name, attr);
+                }
+            }
+
+            mlir::Value boundMethodValue = boundMethodOp;
 
             LLVM_DEBUG(llvm::dbgs() << "\n!! LoadOp Bound Ref: LLVM Type :" << tch.convertType(loadBoundRefOp.getType())
                                     << "\n";);
@@ -9718,7 +9757,7 @@ struct CreateBoundFunctionOpLowering : public TsLlvmPattern<mlir_ts::CreateBound
         auto tagged = own ? ownsObject
                           : tsLlvmContext->compileOptions.isRefCounted() &&
                                 !createBoundFunctionOp->hasAttr(BOUND_TO_OWN_OBJECT_ATTR_NAME);
-        if (!tagged || !isa<mlir_ts::ClassType>(thisType))
+        if (!tagged || !isa<mlir_ts::ClassType, mlir_ts::ObjectType>(thisType))
         {
             return rewriter.create<LLVM::ZeroOp>(loc, th.getPtrType());
         }

@@ -886,6 +886,23 @@ inline bool growsOnly(mlir::Operation *op)
     return mlir::isa<mlir_ts::SetLengthOfOp>(op) && op->hasAttr(ARRAY_GROWS_ONLY_ATTR_NAME);
 }
 
+// Is successor `index` of `terminator` a call's way out by an exception: an invoke's unwind destination, whose
+// block begins with its landing pad (nothing may come before it)?
+inline bool isUnwindEdge(mlir::Operation *terminator, unsigned index)
+{
+    if (auto invokeOp = mlir::dyn_cast<mlir_ts::InvokeOp>(terminator))
+    {
+        return terminator->getSuccessor(index) == invokeOp.getUnwindDest() && invokeOp.getUnwindDest() != invokeOp.getNormalDest();
+    }
+
+    if (auto invokeOp = mlir::dyn_cast<mlir_ts::InvokeHybridOp>(terminator))
+    {
+        return terminator->getSuccessor(index) == invokeOp.getUnwindDest() && invokeOp.getUnwindDest() != invokeOp.getNormalDest();
+    }
+
+    return false;
+}
+
 inline bool isCall(mlir::Operation *op)
 {
     return mlir::isa<mlir_ts::SymbolCallInternalOp, mlir_ts::CallOp, mlir_ts::CallIndirectOp,
