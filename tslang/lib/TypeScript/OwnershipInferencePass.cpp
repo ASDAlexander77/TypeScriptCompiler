@@ -5210,7 +5210,7 @@ namespace own_inference
     }
 
     // What OwnershipInferencePass asks of the whole module, computed here, where nothing changes it,
-    // and kept for the function passes after it to read (BorrowingConstructorsAnalysis, and
+    // and kept for the function passes after it to read (BorrowingConstructorsAnalysis, ParamWritesAnalysis, and
     // DescriptorObjectsAnalysis under --own-fallback=count). It changes nothing.
     struct OwnershipModuleFactsPass
         : public mlir::PassWrapper<OwnershipModuleFactsPass, mlir::OperationPass<mlir::ModuleOp>>
@@ -5224,6 +5224,7 @@ namespace own_inference
         void runOnOperation() override
         {
             getAnalysis<BorrowingConstructorsAnalysis>();
+            getAnalysis<ParamWritesAnalysis>();
             // (not for plain own, even where it counts a borrow used after an overwrite: without the fact every value
             // that may hold a descriptor's field is taken to, and stays an error - plain own's repairs read it too)
             if (countsFallback)
