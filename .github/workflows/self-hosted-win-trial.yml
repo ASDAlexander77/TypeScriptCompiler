@@ -133,6 +133,9 @@ jobs:
       run: |
         Add-Type -Namespace W -Name E -MemberDefinition '[DllImport("kernel32.dll")] public static extern uint SetErrorMode(uint m);'
         [W.E]::SetErrorMode(0x8003) | Out-Null
+        # lld-link, which --emit=exe links with: GitHub's image has LLVM installed, on PATH; here the one in 3rdParty
+        $env:PATH = "$env:GITHUB_WORKSPACE\3rdParty\llvm\x64\release\bin;$env:PATH"
+        "lld-link: $((Get-Command lld-link -ErrorAction SilentlyContinue).Source)"
         $jobs = $env:JOBS
         "ctest -j$jobs (the machine reports $([Environment]::ProcessorCount) logical processors to this job)"
         $failed = 0
