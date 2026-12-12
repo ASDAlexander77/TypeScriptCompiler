@@ -1,5 +1,5 @@
-// -mm=own rejects (spec 36): `r` holds a record that borrows `n` and owns nothing, then a tuple that
-// owns a new Node; one release of `r` cannot do right by both.
+// -mm=own: `r` holds what `mk` returns, an object that keeps `n`, then a new literal; each value of `r` is
+// released whole (object-literal references: `mk` keeps its parameter in the object it returns).
 class Node {
     v = 0;
 
@@ -17,7 +17,8 @@ function mk(n: Node): Rec {
 function main() {
     const n = new Node(5);
     let r = mk(n);
-    print(r.s.v);
+    assert(r.s.v == 5);
     r = { s: new Node(7), k: 2 };
-    print(r.s.v);
+    assert(r.s.v == 7);
+    print("done.");
 }
