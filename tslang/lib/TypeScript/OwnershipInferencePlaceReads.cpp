@@ -2078,7 +2078,9 @@ namespace own_inference
                 std::optional<SubjectScope> subject;
                 auto letInit = letKeeps ? letKeeps.getInitializer() : mlir::Value();
                 auto letRoot = letInit ? rootOf(letInit) : mlir::Value();
-                if (!kept && loadOp && letRoot && (letRoot == result || mlir::isa<mlir::BlockArgument>(letRoot)))
+                // (a merge only when the `let` is counted so, not a `?:` of two reads: that one keeps its caller's subject)
+                if (!kept && loadOp && letRoot &&
+                    (letRoot == result || (mlir::isa<mlir::BlockArgument>(letRoot) && countable(letKeeps.getResult()))))
                 {
                     subject.emplace(*this, letKeeps.getResult());
                 }
