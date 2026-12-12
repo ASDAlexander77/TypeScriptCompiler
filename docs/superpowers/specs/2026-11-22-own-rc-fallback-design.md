@@ -462,7 +462,9 @@ covers what those fixes had to repair.
        copied none of the others (one node leaked a throw, looped). Still refused: a hold such a handler reads (under
        own a call given it there may move it, and UnwindReleasePass copies nothing past one: `finally { f(n) }`), a
        handler that leaves the function by a cleanup's end and is not that pass's (a catch that ends, a `return`), and
-       a held value thrown. own_err_lent_param_result_try (fuzz 777290) runs with rc's output; a looped test throws
+       a held value thrown, and a read that is itself a call in a `try` (`ts.Invoke`: no count is taken for rc's
+       release of its result, and that release spent the hold's: mm_fuzz --deep 2085r, 2219r crashed).
+       own_err_lent_param_result_try (fuzz 777290) and own_err_counted_read_used_in_try run with rc's output; a looped test throws
        through a rethrowing `catch`, nested `try`s, holds made inside a `try` and a `catch`, `finally`s that do not
        read the borrow and a closure's capture, flat at 10000 and 40000 rounds (49 MB; rc 61 MB).
        own_err_lent_result_freed_in_try (`finally { s += f(n) }`) stays an error, as does a `let`'s own counts (#1201,

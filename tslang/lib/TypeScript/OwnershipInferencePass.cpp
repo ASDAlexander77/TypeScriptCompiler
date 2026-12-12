@@ -3713,6 +3713,14 @@ namespace own_inference
             return false;
         }
 
+        // a call in a `try` (`ts.Invoke`, `acc += kthrow(p5, p5.cur, 8)` of a getter): a held call's result takes a count
+        // for rc's release of it, and an invoke's is never given one (lent counts pass invokes over), so rc's release
+        // spent the hold's and the local's freed it again (mm_fuzz --deep --own-fallback 2085r, 2219r)
+        if (mlir::isa<mlir_ts::InvokeOp>(read))
+        {
+            return false;
+        }
+
         // every exit gives the local back: a `return`, and a `throw` that leaves the function (`ts.ThrowCall`). An
         // exception leaving it through a handler - a `finally`'s end with nowhere further to unwind (`ts.EndCleanup`
         // with no successor), a `throw` in it - is UnwindReleasePass's: it copies the frame's releases there (the
