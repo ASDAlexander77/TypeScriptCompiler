@@ -7875,6 +7875,7 @@ if(WIN32)
                                   own_err_global_kept_field own_err_param_kept_not_owned
                                   own_fallback_issue_1278 own_err_literal_let_moved_twice
                                   own_err_literal_let_kept_and_read own_err_global_let_call_replaces
+                                  own_err_argument_place_assigned
                                  )
         add_test(NAME test-own-fallback-run-${fallback_general_test}
                  COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own --own-fallback=count
@@ -8847,6 +8848,7 @@ set(own_error_cases
     "own_err_global_argument_field_let|:21:5: error: a value read out of the global 'G' is lent to a call that may release or overwrite it"
     "own_err_global_kept_field|:25:5: error: the value read from 'g' is kept where its end at an assignment of 'g' cannot be checked"
     "own_err_literal_let_moved_twice|:6:15: error: 'x' is used here after its value was moved"
+    "own_err_argument_place_assigned|:10:11: error: a value that borrows 'n[.]items' is used here after it may be released or overwritten"
     "own_err_global_let_call_replaces|:9:11: error: 'a' borrows the global 'G', but -mm=own cannot prove the global keeps its value"
     "own_err_literal_let_kept_and_read|:28:16: error: a value that borrows 'current[.]node' is used here after it may be released or overwritten"
     "own_err_global_argument_indirect|:20:11: error: a value read out of the global 'G' is lent to a call that may release or overwrite it"
@@ -11285,6 +11287,15 @@ set_tests_properties(test-jit-own-fallback-held-read-ctor-borrowing-loop
 # -mm=own --own-fallback=count: a local declared from an array literal (or a constant array's copy), stored into a field or
 # put into another literal twice - counted with rc's ops but the retain where it is declared (own's literal has its owner
 # already: that retain kept leaked every round's array), looped
+# -mm=own --own-fallback=count: an element read through a local, lent to a call whose later argument gives the local a
+# new value - counted from right after the read to the call, as under rc, looped
+add_test(NAME test-jit-own-fallback-argument-place-assigned-loop
+         COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own --own-fallback=count
+                 --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_argument_place_assigned_loop.ts")
+set_tests_properties(test-jit-own-fallback-argument-place-assigned-loop
+                     PROPERTIES PASS_REGULAR_EXPRESSION "963000000"
+                                FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
 # -mm=own --own-fallback=count: a local reading a global array after a call that gives the global a new array - counted,
 # as under rc: it holds what it read until its last use, looped
 add_test(NAME test-jit-own-fallback-global-let-call-replaces-loop

@@ -2715,6 +2715,17 @@ namespace own_inference
                 return false;
             }
 
+            // a read lent to a call and given a new value through what it was read out of before the call takes it
+            // (`checkItem(n.items[0], (n = mk(2), 0))`): the real run gives it a count right after the read and gives it
+            // back after the call (fn.reassignedArguments), as rc holds it - what runs between frees none of it
+            auto heldToCall = llvm::any_of(fn.reassignedArguments, [&](auto &entry) {
+                return rootOf(std::get<2>(entry)) == root && std::get<1>(entry) == last;
+            });
+            if (heldToCall)
+            {
+                return true;
+            }
+
             llvm::SmallPtrSet<mlir::Operation *, 16> dropping(run.drops.begin(), run.drops.end());
             // (a call it is lent to is given a count of its own for the call: callCopies)
             llvm::SmallPtrSet<mlir::Operation *, 4> lentTo;
