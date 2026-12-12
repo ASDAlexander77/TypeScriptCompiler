@@ -7897,8 +7897,8 @@ if(WIN32)
 endif()
 
 # -mm=own --own-fallback=count: a borrow lent by a call from a counted value, freed before it is used, that a `finally`
-# the exception leaves the function through passes to a call (`finally { s += f(n) }`), stays an error with the flag:
-# under own that call may move it, so UnwindReleasePass gives back none of its counts there (one node leaked a throw).
+# the exception leaves the function through passes to a call that keeps it (`f` assigns its parameter), stays an error
+# with the flag: the call moves it there, so UnwindReleasePass gives back none of its counts at that exit.
 # Once it was built with no count and read freed memory (mm_fuzz --classes --own-fallback 760261).
 if(WIN32)
     add_test(NAME test-own-fallback-err-own_err_lent_result_freed_in_try
@@ -11347,6 +11347,15 @@ add_test(NAME test-jit-own-fallback-unlink-walk-loop
                  "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_unlink_walk_loop.ts")
 set_tests_properties(test-jit-own-fallback-unlink-walk-loop
                      PROPERTIES PASS_REGULAR_EXPRESSION "28620000"
+                                FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
+# -mm=own --own-fallback=count: a held borrow a `finally` the exception leaves through lends to a call (#1302: no move),
+# given back there by UnwindReleasePass with rc's release of the held call's result; looped
+add_test(NAME test-jit-own-fallback-try-hold-finally-lends-loop
+         COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own --own-fallback=count
+                 --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_try_hold_finally_lends_loop.ts")
+set_tests_properties(test-jit-own-fallback-try-hold-finally-lends-loop
+                     PROPERTIES PASS_REGULAR_EXPRESSION "10756985"
                                 FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
 # -mm=own --own-fallback=count (#1201): a `let` given results a call lends inside a `try`, each given rc's count after
 # its call, given back by the `let`'s releases past a `catch`, a rethrow and a throwing lending call; looped

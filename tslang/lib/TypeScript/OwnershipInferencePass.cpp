@@ -3182,6 +3182,8 @@ namespace own_inference
         }
     }
 
+    static bool touchesCount(mlir::Operation *user, mlir::Value used);
+
     // --own-fallback=count (#1201): a `let` declared from a call's result that the callee lends and given such results again
     // (`let e = nn(p); ... e = nn(q)` of a list walked through `nn(n: N | null): N { return n!; }`): under rc each result
     // is born owning one share, the callee's retain for the return, which own's callee does not make. Its group is refused
@@ -3199,17 +3201,31 @@ namespace own_inference
             llvm::DenseSet<mlir::Block *> usersBlocks;
             for (auto member : group)
             {
-                if (member.getDefiningOp<mlir_ts::VariableOp>())
-                {
-                    for (auto *user : member.getUsers())
+                auto touched = [&](mlir::Operation *user, mlir::Value used) {
+                    if (touchesCount(user, used))
                     {
                         usersBlocks.insert(user->getBlock());
+                    }
+                };
+                if (member.getDefiningOp<mlir_ts::VariableOp>())
+                {
+                    // the slot given a new value, retained, released; what is read out of it, as a value
+                    for (auto *user : member.getUsers())
+                    {
+                        auto loadOp = mlir::dyn_cast<mlir_ts::LoadOp>(user);
+                        if (loadOp && loadOp.getReference() == member)
+                        {
+                            forEachUse(loadOp.getResult(), touched);
+                            continue;
+                        }
+
+                        touched(user, member);
                     }
 
                     continue;
                 }
 
-                forEachUse(member, [&](mlir::Operation *user, mlir::Value) { usersBlocks.insert(user->getBlock()); });
+                forEachUse(member, touched);
             }
 
             llvm::DenseSet<mlir::Block *> passHandlers;
@@ -3809,12 +3825,50 @@ namespace own_inference
         }
     }
 
-    // A function's handlers, for a count of a value used in `usersBlocks` that the function gives back at its exits
+    // A use of a value that changes what the frame's release of it gives back, as UnwindReleasePass's `touches` takes it:
+    // a retain or a release of it, a store of it (under own: a move) or into it (a slot), a call that moves it - one whose
+    // callee keeps that parameter (ownedParams: OWN_CALL_MOVES_ATTR_NAME is made of it), any where that is not known. A
+    // read of it, a field of it, a call it is only lent to change nothing (#1302).
+    static bool touchesCount(mlir::Operation *user, mlir::Value used)
+    {
+        if (mlir::isa<mlir_ts::RetainOp, mlir_ts::RetainSlotOp, mlir_ts::RetainCellOp, mlir_ts::ReleaseOp, mlir_ts::ReleaseSlotOp,
+                      mlir_ts::ReleaseCellOp>(user))
+        {
+            return user->getNumOperands() > 0 && user->getOperand(0) == used;
+        }
+
+        if (auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(user))
+        {
+            return storeOp.getValue() == used || storeOp.getReference() == used;
+        }
+
+        if (isCall(user))
+        {
+            auto args = callArgs(user);
+            for (auto index : ownedParams(user))
+            {
+                if (index < 0 || static_cast<size_t>(index) >= args.size())
+                {
+                    return llvm::is_contained(user->getOperands(), used);
+                }
+
+                if (args[index] == used)
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    // A function's handlers, for a count of a value touched (touchesCount) in `usersBlocks` that the function gives back at its exits
     // (holdReadUntilExit's hidden local, a `let`'s own counts): false where no one would give it back on an exception's
     // way out. A handler entered only by invokes that ends only by unwinding out of the function (no catch that ends, no
     // `return`) and is entered by its pad only is UnwindReleasePass's: it copies the frame's releases to its exits,
-    // or puts them on the pad when the handler does not use the value - not when the handler uses it (under own a call
-    // given it there may move it, and that pass copies nothing past one: `finally { f(n) }`). Its blocks go into
+    // or puts them on the pad when the handler does not touch the value - not when the handler touches it (a call that
+    // moves it there, a store of it: that pass copies nothing past one; a call only lent it no longer stops it, #1302:
+    // `finally { f(n) }`). Its blocks go into
     // `passHandlers`, whose exits the caller leaves to that pass. Any other handler that unwinds out by a cleanup's end:
     // nothing gives the count back there. `tries`: whether the function has a landing pad.
     bool OwnershipInferencePass::unwindHandlersGiveBack(const llvm::DenseSet<mlir::Block *> &usersBlocks,
@@ -3936,9 +3990,12 @@ namespace own_inference
         auto throwsIt = false;
         auto tries = false;
         llvm::DenseSet<mlir::Block *> usersBlocks;
-        forEachUse(value, [&](mlir::Operation *user, mlir::Value) {
+        forEachUse(value, [&](mlir::Operation *user, mlir::Value used) {
             throwsIt = throwsIt || mlir::isa<mlir_ts::ThrowOp, mlir_ts::ThrowCallOp, mlir_ts::ThrowUnwindOp>(user);
-            usersBlocks.insert(user->getBlock());
+            if (touchesCount(user, used))
+            {
+                usersBlocks.insert(user->getBlock());
+            }
         });
         llvm::DenseSet<mlir::Block *> passHandlers;
         auto refused = !unwindHandlersGiveBack(usersBlocks, passHandlers, tries);
