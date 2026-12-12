@@ -396,8 +396,7 @@ class CastLogicHelper
             // and the receiver is re-bound from the base object at every property
             // access - nothing is lost, so no warning.
             auto resKeepsThisParam = resFuncType.getNumInputs() > 0 &&
-                                     (isa<mlir_ts::OpaqueType>(resFuncType.getInput(0)) ||
-                                      isa<mlir_ts::ObjectType>(resFuncType.getInput(0)));
+                                     MLIRTypeHelper::isThisParamType(resFuncType.getInput(0));
 
             if (auto inBoundFunc = dyn_cast<mlir_ts::BoundFunctionType>(inType))
             {

@@ -99,7 +99,7 @@ class MLIRPrinter
             // declarable in source syntax ("Opaque" doesn't parse back), so
             // omit it like DeclarationPrinter::printParams omits `this`.
             if (index == 0 &&
-                (isa<mlir_ts::OpaqueType>(subType) || isa<mlir_ts::ObjectType>(subType)))
+                (isa<mlir_ts::OpaqueType>(subType) || (isa<mlir_ts::ObjectType>(subType) && !isa<mlir_ts::TupleType>(cast<mlir_ts::ObjectType>(subType).getStorageType()))))
             {
                 index++;
                 size--;
@@ -167,7 +167,7 @@ class MLIRPrinter
         for (auto subType : t.getInputs())
         {
             if (index == 0 &&
-                (isa<mlir_ts::OpaqueType>(subType) || isa<mlir_ts::ObjectType>(subType)))
+                (isa<mlir_ts::OpaqueType>(subType) || (isa<mlir_ts::ObjectType>(subType) && !isa<mlir_ts::TupleType>(cast<mlir_ts::ObjectType>(subType).getStorageType()))))
             {
                 index++;
                 size--;

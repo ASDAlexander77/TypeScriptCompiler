@@ -1541,8 +1541,11 @@ namespace mlirgen
                         return false;
                     }
 
-                    auto isThis = [](mlir::Type thisType) { return isa<mlir_ts::OpaqueType, mlir_ts::ObjectType>(thisType); };
-                    return isThis(funcType.getInput(0)) && isThis(valueFuncType.getInput(0))
+                    // (the type's method takes an opaque `this`, the literal's its own object: a first parameter of an
+                    // object type, `(o: { a: number }) => o.a`, is not a `this`)
+                    auto valueThis = dyn_cast<mlir_ts::ObjectType>(valueFuncType.getInput(0));
+                    return isa<mlir_ts::OpaqueType>(funcType.getInput(0)) && valueThis
+                           && isa<mlir_ts::ObjectStorageType>(valueThis.getStorageType())
                            && funcType.getInputs().drop_front() == valueFuncType.getInputs().drop_front();
                 };
                 auto isPrefix = fields.size() <= valueFields.size()
@@ -7694,7 +7697,7 @@ namespace mlirgen
         }
 
         if (isVarArg || (!isa<mlir_ts::BoundFunctionType>(funcType) && !inputs.empty()
-                         && isa<mlir_ts::OpaqueType, mlir_ts::ObjectType>(inputs.front())))
+                         && mth.isThisParamType(inputs.front())))
         {
             return;
         }

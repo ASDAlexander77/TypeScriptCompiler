@@ -422,13 +422,28 @@ class MLIRTypeHelper
         return type && (type.isIntOrIndexOrFloat() || isa<mlir_ts::NumberType>(type));
     }
 
+    // What a function type's first parameter is when it is a method's `this`: opaque (a type's method), or an object
+    // that is not one of the program's object types - the object a literal's methods take (`object<object_storage>`),
+    // `object`. An object type (`object<tuple>`, object-literal references) is a parameter like any other: the
+    // field `f: (o: { a: number }) => number` is a function, not a method of an object `{ a: number }`
+    static bool isThisParamType(mlir::Type type)
+    {
+        if (isa<mlir_ts::OpaqueType>(type))
+        {
+            return true;
+        }
+
+        auto objectType = dyn_cast<mlir_ts::ObjectType>(type);
+        return objectType && !isa<mlir_ts::TupleType>(objectType.getStorageType());
+    }
+
     mlir::Type isBoundReference(mlir::Type elementType, bool &isBound)
     {
 #ifdef USE_BOUND_FUNCTION_FOR_OBJECTS
         if (auto funcType = dyn_cast<mlir_ts::FunctionType>(elementType))
         {
             if (funcType.getNumInputs() > 0 &&
-                (isa<mlir_ts::OpaqueType>(funcType.getInput(0)) || isa<mlir_ts::ObjectType>(funcType.getInput(0))))
+                isThisParamType(funcType.getInput(0)))
             {
                 isBound = true;
                 return mlir_ts::BoundFunctionType::get(context, funcType);
@@ -1415,7 +1430,7 @@ class MLIRTypeHelper
         if (auto funcType = dyn_cast<mlir_ts::FunctionType>(fieldType))
         {
             return funcType.getNumInputs() == 0
-                || !isa<mlir_ts::OpaqueType>(funcType.getInput(0)) && !isa<mlir_ts::ObjectType>(funcType.getInput(0));
+                || !isThisParamType(funcType.getInput(0));
         }
 
         return false;
@@ -1512,6 +1527,35 @@ class MLIRTypeHelper
 
         if (isBoolType(left) && isBoolType(right)) return true;
 
+        // two of the program's object types (`object<tuple>`, object-literal references) match by their fields, as the
+        // tuples they were: `(o: { a: number }) => number` is not a `(o: { b: string }) => number`. Any other object -
+        // `object`, a literal's own - matches as `any` does
+        {
+            auto leftObject = dyn_cast<mlir_ts::ObjectType>(left);
+            auto rightObject = dyn_cast<mlir_ts::ObjectType>(right);
+            auto leftTuple = leftObject ? dyn_cast<mlir_ts::TupleType>(leftObject.getStorageType()) : mlir_ts::TupleType();
+            auto rightTuple = rightObject ? dyn_cast<mlir_ts::TupleType>(rightObject.getStorageType()) : mlir_ts::TupleType();
+            if (leftTuple && rightTuple)
+            {
+                if (leftTuple.size() != rightTuple.size())
+                {
+                    return false;
+                }
+
+                for (auto index = 0u; index < leftTuple.size(); index++)
+                {
+                    auto leftField = leftTuple.getFieldInfo(index);
+                    auto rightField = rightTuple.getFieldInfo(index);
+                    if (leftField.id != rightField.id || !canMatch(location, leftField.type, rightField.type))
+                    {
+                        return false;
+                    }
+                }
+
+                return true;
+            }
+        }
+
         if (isAnyOrUnknownOrObjectType(left) && isAnyOrUnknownOrObjectType(right)) return true;
 
         // opts
@@ -1595,25 +1639,25 @@ class MLIRTypeHelper
         // 1 we need to skip opaque and objects
         // TODO: we need to refactor func types the way that we can understand if this is func with "captured var", bound to object etc
         if (!asGiven && startParamIn <= 0 && inFuncType.getNumInputs() > 0 &&
-            (isa<mlir_ts::OpaqueType>(inFuncType.getInput(0)) || isa<mlir_ts::ObjectType>(inFuncType.getInput(0))))
+            isThisParamType(inFuncType.getInput(0)))
         {
             startParamIn = 1;
         }
 
         if (!asGiven && startParamIn <= 1 && inFuncType.getNumInputs() > 1 &&
-            (isa<mlir_ts::OpaqueType>(inFuncType.getInput(1)) || isa<mlir_ts::ObjectType>(inFuncType.getInput(1))))
+            isThisParamType(inFuncType.getInput(1)))
         {
             startParamIn = 2;
         }
 
         if (!asGiven && startParamRes <= 0 && resFuncType.getNumInputs() > 0 &&
-            (isa<mlir_ts::OpaqueType>(resFuncType.getInput(0)) || isa<mlir_ts::ObjectType>(resFuncType.getInput(0))))
+            isThisParamType(resFuncType.getInput(0)))
         {
             startParamRes = 1;
         }
 
         if (!asGiven && startParamRes <= 1 && resFuncType.getNumInputs() > 1 &&
-            (isa<mlir_ts::OpaqueType>(resFuncType.getInput(1)) || isa<mlir_ts::ObjectType>(resFuncType.getInput(1))))
+            isThisParamType(resFuncType.getInput(1)))
         {
             startParamRes = 2;
         }
