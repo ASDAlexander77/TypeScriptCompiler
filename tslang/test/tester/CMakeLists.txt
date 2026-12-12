@@ -2858,6 +2858,10 @@ endforeach()
 # a value of an object type is one object every holder shares. Not under own, which keeps object types as values until
 # the design's stage 4 (USER RULING 2026-12-11)
 foreach(identity_mm gc rc none)
+    tslang_add_test(NAME test-jit-00literal_method_interface_field-${identity_mm} COMMAND test-runner -jit -mm=${identity_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00literal_method_interface_field.ts")
+    tslang_add_test(NAME test-compile-00literal_method_interface_field-${identity_mm} COMMAND test-runner -mm=${identity_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00literal_method_interface_field.ts")
+    tslang_add_test(NAME test-jit-00literal_method_same_object-${identity_mm} COMMAND test-runner -jit -mm=${identity_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00literal_method_same_object.ts")
+    tslang_add_test(NAME test-compile-00literal_method_same_object-${identity_mm} COMMAND test-runner -mm=${identity_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00literal_method_same_object.ts")
     tslang_add_test(NAME test-jit-00object_type_callback_adapter-${identity_mm} COMMAND test-runner -jit -mm=${identity_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00object_type_callback_adapter.ts")
     tslang_add_test(NAME test-compile-00object_type_callback_adapter-${identity_mm} COMMAND test-runner -mm=${identity_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00object_type_callback_adapter.ts")
     tslang_add_test(NAME test-jit-00object_type_element_ref-${identity_mm} COMMAND test-runner -jit -mm=${identity_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00object_type_element_ref.ts")
@@ -5585,11 +5589,11 @@ set_tests_properties(test-compile-diagnostic-location-namespace-in-object-field
 # (`run({ m() { n = 5; } })` for `run(o: { m(): void })`): an error. Its methods read the variables through a
 # hidden field of the literal, which the copy does not have (a crash at run time, in every memory model).
 add_test(NAME test-compile-diagnostic-location-captured-literal-method-copy
-         COMMAND $<TARGET_FILE:tslang> --emit=obj --no-default-lib -mm=none
+         COMMAND $<TARGET_FILE:tslang> --emit=obj --no-default-lib -mm=own
                  "${PROJECT_SOURCE_DIR}/test/tester/diagnostic-location/captured_literal_method_copy.ts"
                  -o "${CMAKE_CURRENT_BINARY_DIR}/diagnostic-location-captured-literal-method-copy.obj")
 set_tests_properties(test-compile-diagnostic-location-captured-literal-method-copy
-                     PROPERTIES PASS_REGULAR_EXPRESSION "captured_literal_method_copy\.ts:3:30: error: an object literal whose methods use variables of the function around it"
+                     PROPERTIES PASS_REGULAR_EXPRESSION "captured_literal_method_copy\.ts:4:30: error: an object literal whose methods use variables of the function around it"
                                 FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed")
 
 # An object given as an interface with an index signature is an error at the object.
@@ -6358,8 +6362,7 @@ set_tests_properties(test-compile-interface-cast-empty
 # field of another type, has no slot to copy.
 set(interface_cast_error_cases
     "method_field|interface 'F' can't be cast to interface 'M': member 'g' is a method of one and a field of the other"
-    "field_type|interface 'S1' can't be cast to interface 'T1': member 'b' has another type"
-    "method_object_narrow_field|field 'count' of the object is 's32' but interface 'Counter' declares 'number'")
+    "field_type|interface 'S1' can't be cast to interface 'T1': member 'b' has another type")
 foreach(interface_cast_error_case ${interface_cast_error_cases})
     string(FIND "${interface_cast_error_case}" "|" interface_cast_error_sep)
     string(SUBSTRING "${interface_cast_error_case}" 0 ${interface_cast_error_sep} interface_cast_error_name)

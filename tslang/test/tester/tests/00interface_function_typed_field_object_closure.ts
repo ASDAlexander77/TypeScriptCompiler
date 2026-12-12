@@ -111,7 +111,8 @@ function main() {
     assert(mf.fn?.() == 11);
 
     // an object literal method still sees its object
-    const o8 = { v: 3, fn() { return this.v * 2; } };
+    // (`v` is a number in a literal with methods, #1257: `fn` returns the int HasFn's `fn` does)
+    const o8 = { v: 3, fn(): int { return <int>(this.v * 2); } };
     const h8: HasFn = o8;
     assert(h8.fn() == 6);
 
