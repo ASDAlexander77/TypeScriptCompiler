@@ -7856,6 +7856,7 @@ if(WIN32)
                                   own_err_walk_local_head_cut own_counted_read_across_try_call
                                   own_counted_record_unknown_drops
                                   own_err_destructure_element_reassigned own_err_destructure_element_returned
+                                  own_err_global_kept_field own_err_param_kept_not_owned
                                   own_fallback_issue_1278
                                  )
         add_test(NAME test-own-fallback-run-${fallback_general_test}
@@ -11240,6 +11241,26 @@ add_test(NAME test-jit-own-fallback-destructure-reassigned-loop
                  "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_destructure_reassigned_loop.ts")
 set_tests_properties(test-jit-own-fallback-destructure-reassigned-loop
                      PROPERTIES PASS_REGULAR_EXPRESSION "960030000"
+                                FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
+# -mm=own --own-fallback=count: a global's value given to a function that keeps it (in a field, pushed), the global then given
+# a new value - the keeper is given a count of its own, as under rc, looped
+foreach(own_global_kept_case field pushed)
+    add_test(NAME test-jit-own-fallback-global-kept-${own_global_kept_case}-loop
+             COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own --own-fallback=count
+                     --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                     "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_global_kept_${own_global_kept_case}_loop.ts")
+    set_tests_properties(test-jit-own-fallback-global-kept-${own_global_kept_case}-loop
+                         PROPERTIES PASS_REGULAR_EXPRESSION "510015000"
+                                    FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
+endforeach()
+# -mm=own --own-fallback=count: a field's read given to the constructor of an object that borrows it - held until the exit,
+# not counted for the constructor (that count was never given back: a leak of every round's object), looped
+add_test(NAME test-jit-own-fallback-held-read-ctor-borrowing-loop
+         COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own --own-fallback=count
+                 --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_held_read_ctor_borrowing_loop.ts")
+set_tests_properties(test-jit-own-fallback-held-read-ctor-borrowing-loop
+                     PROPERTIES PASS_REGULAR_EXPRESSION "60000000"
                                 FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
 # -mm=own --own-fallback=count: a parameter a closure reads after it is given to a function keeping it, beside a parameter
 # given a new value - held for the closure, and still moved into the call (#1278: a double free), looped

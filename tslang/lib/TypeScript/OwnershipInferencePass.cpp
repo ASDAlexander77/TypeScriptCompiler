@@ -2703,9 +2703,24 @@ namespace own_inference
                 // read, counted with it - lentRootOf)
                 auto lendsIt = isCall(op) && op->hasAttr(OWN_NO_DROPS_ATTR_NAME) && op->getNumResults() == 1 &&
                                lentRootOf(op->getResult(0)) == root;
+                // (the last use a call that keeps it: the call is given a count of its own right before it,
+                // retainKeptCountedArguments, as rc's callee takes one; not a string, which is copied, never counted; nor a
+                // constructor of an object made here, which may become a borrowing object whose field is emptied and not
+                // released: that count would never be given back - every round's object leaked, found in review)
+                auto keptBy = false;
+                if (op == last && isCall(op) && !mlir::isa<mlir_ts::StringType>(root.getType()))
+                {
+                    auto args = callArgs(op);
+                    auto constructed = !args.empty() && rootOf(args.front()).getDefiningOp<mlir_ts::NewOp>() &&
+                                       llvm::StringRef(calleeName(op)).ends_with(".constructor");
+                    keptBy = !constructed &&
+                             llvm::any_of(ownedParams(op), [&](int32_t index) {
+                                 return index >= 0 && static_cast<size_t>(index) < args.size() && rootOf(args[index]) == root;
+                             });
+                }
                 auto retainedBefore = (mlir::isa<mlir_ts::ReleaseSlotOp>(op) && previous &&
                                        mlir::isa<mlir_ts::RetainOp>(previous) && rootOf(previous->getOperand(0)) == root) ||
-                                      (lentTo.contains(op) && op == last) || lendsIt;
+                                      (lentTo.contains(op) && op == last) || lendsIt || keptBy;
                 if ((dropping.contains(op) || isCall(op)) && !retainedBefore)
                 {
                     return false;
