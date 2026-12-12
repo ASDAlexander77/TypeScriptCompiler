@@ -7872,8 +7872,10 @@ if(WIN32)
                                   own_counted_record_unknown_drops
                                   own_err_destructure_element_reassigned own_err_destructure_element_returned
                                   own_err_global_kept_field own_err_param_kept_not_owned
-                                  own_fallback_issue_1278 own_err_literal_let_moved_twice
+                                  own_fallback_issue_1278 own_fallback_issue_1283
+                                  own_fallback_issue_1285 own_err_literal_let_moved_twice
                                   own_err_literal_let_kept_and_read own_err_global_let_call_replaces
+                                  own_err_argument_place_assigned
                                  )
         add_test(NAME test-own-fallback-run-${fallback_general_test}
                  COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own --own-fallback=count
@@ -7970,7 +7972,7 @@ foreach(fallback_test own/own_err_shared_union_owned
                       own/own_fallback_view_stays_error
                       own/own_fallback_borrowed_element_stays_error own/own_fallback_take_from_result_union_stays_error
                       own/own_fallback_take_through_id_stays_error own/own_fallback_value_closure_stays_error
-                      own/own_fallback_cycle_beside_error)
+                      own/own_fallback_cycle_beside_error own/own_fallback_argument_place_kept_stays_error)
     get_filename_component(fallback_name "${fallback_test}" NAME)
     add_test(NAME test-own-fallback-ir-${fallback_name}
              COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang> -DMODE=EXPECT_ERROR
@@ -8845,6 +8847,7 @@ set(own_error_cases
     "own_err_global_argument_field_let|:21:5: error: a value read out of the global 'G' is lent to a call that may release or overwrite it"
     "own_err_global_kept_field|:25:5: error: the value read from 'g' is kept where its end at an assignment of 'g' cannot be checked"
     "own_err_literal_let_moved_twice|:6:15: error: 'x' is used here after its value was moved"
+    "own_err_argument_place_assigned|:10:11: error: a value that borrows 'n[.]items' is used here after it may be released or overwritten"
     "own_err_global_let_call_replaces|:9:11: error: 'a' borrows the global 'G', but -mm=own cannot prove the global keeps its value"
     "own_err_literal_let_kept_and_read|:28:16: error: a value that borrows 'current[.]node' is used here after it may be released or overwritten"
     "own_err_global_argument_indirect|:20:11: error: a value read out of the global 'G' is lent to a call that may release or overwrite it"
@@ -11282,6 +11285,15 @@ set_tests_properties(test-jit-own-fallback-held-read-ctor-borrowing-loop
 # -mm=own --own-fallback=count: a local declared from an array literal (or a constant array's copy), stored into a field or
 # put into another literal twice - counted with rc's ops but the retain where it is declared (own's literal has its owner
 # already: that retain kept leaked every round's array), looped
+# -mm=own --own-fallback=count: an element read through a local, lent to a call whose later argument gives the local a
+# new value - counted from right after the read to the call, as under rc, looped
+add_test(NAME test-jit-own-fallback-argument-place-assigned-loop
+         COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own --own-fallback=count
+                 --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_argument_place_assigned_loop.ts")
+set_tests_properties(test-jit-own-fallback-argument-place-assigned-loop
+                     PROPERTIES PASS_REGULAR_EXPRESSION "963000000"
+                                FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
 # -mm=own --own-fallback=count: a local reading a global array after a call that gives the global a new array - counted,
 # as under rc: it holds what it read until its last use, looped
 add_test(NAME test-jit-own-fallback-global-let-call-replaces-loop
@@ -11303,6 +11315,25 @@ foreach(own_literal_case let_stored:510255000 let_twice:510225000 const_copy:510
                          PROPERTIES PASS_REGULAR_EXPRESSION "${own_literal_expected}"
                                     FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
 endforeach()
+# -mm=own --own-fallback=count: a `let` declared from a call handing back a held read (`let n16 = g10(HG.n, HG.n)`),
+# captured, the read's field then given a new value: the `let` takes a count of its own after the call (#1283: rc's
+# release of the `let` had no count to give back - a double free), looped
+add_test(NAME test-jit-own-fallback-lent-result-captured-loop
+         COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own --own-fallback=count
+                 --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_lent_result_captured_loop.ts")
+set_tests_properties(test-jit-own-fallback-lent-result-captured-loop
+                     PROPERTIES PASS_REGULAR_EXPRESSION "1199995"
+                                FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
+# -mm=own --own-fallback=count: ...and such a `let` stored into a global given a new value inside the call's argument,
+# beside an interface literal holding an element of the global's old array (#1285, fixed with #1283), looped
+add_test(NAME test-jit-own-fallback-lent-result-stored-global-loop
+         COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own --own-fallback=count
+                 --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_lent_result_stored_global_loop.ts")
+set_tests_properties(test-jit-own-fallback-lent-result-stored-global-loop
+                     PROPERTIES PASS_REGULAR_EXPRESSION "400006"
+                                FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
 # -mm=own --own-fallback=count: a parameter a closure reads after it is given to a function keeping it, beside a parameter
 # given a new value - held for the closure, and still moved into the call (#1278: a double free), looped
 add_test(NAME test-jit-own-fallback-kept-param-beside-assigned-loop

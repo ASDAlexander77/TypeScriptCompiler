@@ -435,6 +435,12 @@ covers what those fixes had to repair.
        but -mm=own cannot prove ...", `reportShapeOfSecondReference`) had no subject: the shape report disarms it, and
        nothing armed it again. It is armed with the `let` now (not one `resolvedByShare`), which keeps rc's retain of the
        read and its release.
+     - 2026-12-12: a value read out of what a `let` holds (`n.items[0]`), lent to a call and the `let` given a new
+       value before the call takes it, was recorded with the `let` case (`fn.reassignedArguments`), but `readCountable`
+       refused the read: the store between it and the call drops what it was read out of. The real run gives it a count
+       right after the read and back after the call, so a read whose last use is that call is countable - when the call
+       borrows it. Given to a parameter the callee keeps, rc's retain after the read and the keeping call's count were both
+       kept with no release (814 MB looped, 47 MB under rc): that one stays an error.
    - A repair that adds a retain adds the release on every path out, the unwind paths too. Where it cannot (a
      function with a `try`, for most repairs today), the error stays.
 4. **A site that cannot leave its value's operations whole stays an error,** and the guide (`docs/own-memory-model.md`,

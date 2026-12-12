@@ -553,7 +553,9 @@ value later. A local declared from an array literal (`const x = [i, 1]`) that is
 x; x.push(2)`, `[x, x, x]`) is counted, as under rc; a local given a literal later (`x = [2, 3]`) is not, and stays
 an error. A local that reads a global (`const a = G`) where `-mm=own` cannot prove the global keeps its value while
 the local is used (the function calls one that gives the global a new value) is counted, as under rc: it holds what
-it read until its last use. A parameter returned where the callers cannot be told the result
+it read until its last use. A value read out of what a `let` holds and lent to a call, the `let` given a new value
+before the call takes it (`check(n.items[0], (n = mk(2), 0))`), keeps rc's count of the value read, from the read to
+the call, as the `let` itself does. A parameter returned where the callers cannot be told the result
 borrows it (a method reached through an interface, a callback, an exported function) keeps rc's retain for
 the return, so every caller owns what it is given; a parameter kept where the callers cannot be made to give
 it up keeps rc's retain for what keeps it, and the callers go on releasing their own. Values `-mm=own` already copies (strings, `any`,

@@ -68,23 +68,29 @@ env:
 # and test-runner still hold.
 #
 # The exe and JIT legs run on the self-hosted Windows runner instead when it is online and idle (the
-# runner job decides): one job there builds incrementally in the workspace it keeps and runs all of
+# build job's first step decides): one job there builds incrementally in the workspace it keeps and runs all of
 # them (test_self_hosted). Otherwise, and always for a pull request from a fork - the repository is
 # public, and a fork's code must not run on that machine - they run here as before. The build job and
 # the wasm legs stay on GitHub's runners either way.
 jobs:
-  # Whether the self-hosted Windows runner (labels self-hosted, Windows, X64) takes the exe and JIT legs:
-  # it is online and not busy. Asked through the API with RUNNER_STATUS_TOKEN, a token with read access to
-  # the repository's administration (GITHUB_TOKEN cannot list runners). No token (a fork's pull request
-  # gets no secrets), a failed request, or a busy or offline runner: GitHub's runners.
-  runner:
-    name: Pick the Windows runner
-    runs-on: ubuntu-latest
+  build:
+    name: Build (Windows)
+    runs-on: windows-latest
     outputs:
       self_hosted: ${{ steps.pick.outputs.self_hosted }}
+
     steps:
+    # Whether the self-hosted Windows runner (labels self-hosted, Windows, X64) takes the exe and JIT
+    # legs: it is online and not busy. Asked through the API with RUNNER_STATUS_TOKEN, a token with read
+    # access to the repository's administration (GITHUB_TOKEN cannot list runners). No token (a fork's
+    # pull request gets no secrets), a failed request, or a busy or offline runner: GitHub's runners.
+    # A step of this job, not a job of its own: a job of its own waits for a hosted runner like any
+    # other, and when the account's hosted runners are all taken it sat queued minutes for a check
+    # of seconds, holding back the self-hosted runner that was free all along. Not on a merge to main,
+    # which runs no test legs.
     - name: Is the self-hosted runner free?
       id: pick
+      if: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main') }}
       shell: bash
       env:
         GH_TOKEN: ${{ secrets.RUNNER_STATUS_TOKEN }}
@@ -103,11 +109,6 @@ jobs:
         echo "self_hosted=$use" >> "$GITHUB_OUTPUT"
         echo "Windows exe and JIT legs on the self-hosted runner: $use" >> "$GITHUB_STEP_SUMMARY"
 
-  build:
-    name: Build (Windows)
-    runs-on: windows-latest
-
-    steps:
     - uses: actions/checkout@v4
 
     - name: Cache 3rd Party binaries
@@ -305,10 +306,10 @@ jobs:
   test:
     # ctest: the JIT tests are the ones named test-jit-*; every other test is the exe leg's.
     name: Test (Windows, ${{ matrix.programs }} programs, ${{ matrix.kind }})
-    needs: [build, runner]
+    needs: build
     # a merge to main only builds (see `on: push`); a release's tag push (create-release.yml) tests.
     # Not when the self-hosted runner takes these legs (test_self_hosted).
-    if: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main') && needs.runner.outputs.self_hosted != 'true' }}
+    if: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main') && needs.build.outputs.self_hosted != 'true' }}
     strategy:
       fail-fast: false
       matrix:
@@ -367,8 +368,10 @@ jobs:
   # folder at D:\a, where GitHub's runners check out: some tests write paths near Windows' 260 limit.
   test_self_hosted:
     name: Test (Windows, self-hosted, exe and jit)
-    needs: runner
-    if: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main') && needs.runner.outputs.self_hosted == 'true' }}
+    # After the build job, whose first step found the runner free (that job's outputs exist only once
+    # it ends); it does not use the build.
+    needs: build
+    if: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main') && needs.build.outputs.self_hosted == 'true' }}
     runs-on: [self-hosted, Windows, X64]
     timeout-minutes: 120
     env:
