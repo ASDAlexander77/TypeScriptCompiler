@@ -169,8 +169,9 @@ namespace own_signature
             return {KeptKind::Immortal};
         }
 
+        // (a global's initializer has no parameters: funcOp is null there)
         int32_t index = -1;
-        if (readsParameterSlot(root, funcOp, index))
+        if (funcOp && readsParameterSlot(root, funcOp, index))
         {
             return {KeptKind::Param, index, root};
         }
@@ -560,6 +561,40 @@ namespace own_signature
                 }
             }
         }
+
+        // ...and a call in a global's initializer, which `calls` (the calls in functions) does not have (#1273): what it
+        // gives is made there or immortal already. Skipped, the initializer released the object the callee kept for good.
+        module.walk([&](mlir_ts::GlobalOp globalOp) {
+            llvm::SmallVector<mlir::Operation *> initializerCalls;
+            globalOp.walk([&](mlir::Operation *op) {
+                if (isCall(op))
+                {
+                    initializerCalls.push_back(op);
+                }
+            });
+
+            for (auto *op : initializerCalls)
+            {
+                bool disagree = false;
+                auto params = calleesImmortalize(resolve(op), disagree);
+                if (disagree)
+                {
+                    op->emitError("the functions this call may reach do not all keep the same arguments for good; -mm=own "
+                                  "cannot make what it passes immortal");
+                    failed = true;
+                    continue;
+                }
+
+                auto args = callArgs(op);
+                for (auto index : params)
+                {
+                    if (static_cast<size_t>(index) < args.size())
+                    {
+                        decide(op, args[index], mlir_ts::FuncOp(), "given to a parameter its callee keeps for good");
+                    }
+                }
+            }
+        });
 
         if (failed)
         {
