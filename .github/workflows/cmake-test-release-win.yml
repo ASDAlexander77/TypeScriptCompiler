@@ -67,11 +67,12 @@ env:
 # it: the checkout is at the same path on every runner, and the paths CMake wrote into the CTest files
 # and test-runner still hold.
 #
-# The exe and JIT legs run on the self-hosted Windows runner instead when it is online and idle (the
-# build job's first step decides): one job there builds incrementally in the workspace it keeps and runs all of
-# them (test_self_hosted). Otherwise, and always for a pull request from a fork - the repository is
-# public, and a fork's code must not run on that machine - they run here as before. The build job and
-# the wasm legs stay on GitHub's runners either way.
+# All the test legs - exe, JIT and wasm - run on the self-hosted Windows runner instead when it is
+# online and idle (the build job's last step decides): one job there builds incrementally in the
+# workspace it keeps and runs all of them (test_self_hosted). Otherwise, and always for a pull request
+# from a fork - the repository is public, and a fork's code must not run on that machine - they run here
+# as before. The build job stays on GitHub's runners either way: it is what decides, and the build the
+# hosted legs would use.
 jobs:
   build:
     name: Build (Windows)
@@ -369,7 +370,7 @@ jobs:
   # (HKLM\SYSTEM\CurrentControlSet\Control\FileSystem LongPathsEnabled=1), and the runner's work
   # folder at D:\a, where GitHub's runners check out: some tests write paths near Windows' 260 limit.
   test_self_hosted:
-    name: Test (Windows, self-hosted, exe and jit)
+    name: Test (Windows, self-hosted, exe, jit and wasm)
     # After the build job, whose first step found the runner free (that job's outputs exist only once
     # it ends); it does not use the build.
     needs: build
@@ -456,6 +457,82 @@ jobs:
         }
         exit $failed
 
+    # The wasm job's legs, here too when this job runs (that job then skips): wasm32, wasm64 and
+    # wasm32-pc-emscripten under rc and own, each with both kinds of program, one after another, each
+    # with all the machine's threads. Node 24 from setup-node (kept in the runner's tool cache); the
+    # Emscripten SDK in __emsdk, kept between runs and installed once; the Default Library cloned afresh
+    # from its main, as the wasm job does. Run even when the exe and JIT tests failed.
+    - name: Set up Node
+      if: ${{ !cancelled() }}
+      uses: actions/setup-node@v4
+      with:
+        node-version: 24
+
+    - name: Default Library and Emscripten SDK
+      if: ${{ !cancelled() }}
+      shell: pwsh
+      run: |
+        if (Test-Path TypeScriptCompilerDefaultLib) { Remove-Item -Recurse -Force TypeScriptCompilerDefaultLib }
+        git clone --depth 1 https://github.com/ASDAlexander77/TypeScriptCompilerDefaultLib.git
+        if ($LASTEXITCODE) { exit $LASTEXITCODE }
+        if (!(Test-Path __emsdk\emsdk.bat)) {
+          if (Test-Path __emsdk) { Remove-Item -Recurse -Force __emsdk }
+          git clone --depth 1 https://github.com/emscripten-core/emsdk.git __emsdk
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+        }
+        # both skip what is there already
+        & .\__emsdk\emsdk.bat install $env:EMSDK_VERSION; if ($LASTEXITCODE) { exit $LASTEXITCODE }
+        & .\__emsdk\emsdk.bat activate $env:EMSDK_VERSION; if ($LASTEXITCODE) { exit $LASTEXITCODE }
+        cmd /d /c "call __emsdk\emsdk_env.bat && embuilder build libstandalonewasm-memgrow libstubs libc libdlmalloc libclang_rt.builtins libc++-legacyexcept libc++abi-legacyexcept libunwind-legacyexcept crt1"
+        if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+    - name: Test (Windows, self-hosted, wasm and emscripten)
+      if: ${{ !cancelled() }}
+      working-directory: ${{ github.workspace }}/tslang/test/wasm
+      shell: pwsh
+      env:
+        PROGRAMS: ${{ inputs.programs || '["release", "debug"]' }}
+      run: |
+        $ws = $env:GITHUB_WORKSPACE
+        $dl = "$ws\TypeScriptCompilerDefaultLib"
+        $emenv = "$ws\__emsdk\emsdk_env.bat"
+        # wasm-ld and llvm-ar
+        $env:PATH = "$ws\3rdParty\llvm\x64\release\bin;$env:PATH"
+        $env:TOOL_PATH = "$ws\__build\tslang\ninja\x64\release\bin"
+        $env:LLVM_AR = "$ws\3rdParty\llvm\x64\release\bin\llvm-ar.exe"
+        $tslang = "$env:TOOL_PATH\tslang.exe"
+        $failed = 0
+        foreach ($programs in ($env:PROGRAMS | ConvertFrom-Json)) {
+          $debug = if ($programs -eq 'debug') { ' --debug' } else { '' }
+          # rc and own only: -mm=none is not tested in CI (see the ctest step)
+          foreach ($leg in 'wasm32', 'wasm64') {
+            "::group::$leg, $programs programs"
+            foreach ($mm in 'rc', 'own') { & "$dl\scripts\build_wasm.bat" $leg $programs $mm; if ($LASTEXITCODE) { $failed++; "::error::$leg ${programs}: the default library ($mm) did not build" } }
+            $runArgs = @("--tslang=$tslang", "--default-lib-repo=$dl", "--triple=$leg", '--require-run', "-j$env:JOBS", '--mm=rc,own', "--out=out-$leg-$programs")
+            if ($debug) { $runArgs += '--debug' }
+            node run_tests.mjs @runArgs
+            if ($LASTEXITCODE) { $failed++; "::error::$leg, $programs programs: tests failed"; Get-Content "out-$leg-$programs\results.txt" }
+            "::endgroup::"
+          }
+          foreach ($mm in 'rc', 'own') {
+            "::group::emscripten-$mm, $programs programs"
+            Push-Location $dl
+            cmd /d /c "call `"$emenv`" && scripts\build_emscripten.bat $programs $mm"
+            $built = $LASTEXITCODE
+            Pop-Location
+            if ($built) { $failed++; "::error::emscripten-$mm ${programs}: the default library did not build"; "::endgroup::"; continue }
+            $common = "--tslang=$tslang --default-lib-repo=$dl --mm=$mm -j$env:JOBS$debug"
+            foreach ($triple in 'emscripten', 'emscripten-pthread') {
+              $suite = if ($triple -eq 'emscripten-pthread') { ' --suite=defaultlib' } else { '' }
+              $out = "out-$triple-$mm-$programs"
+              cmd /d /c "call `"$emenv`" && node run_tests.mjs --triple=$triple$suite --out=$out $common"
+              if ($LASTEXITCODE) { $failed++; "::error::$triple $mm, $programs programs: tests failed"; Get-Content "$out\results.txt" }
+            }
+            "::endgroup::"
+          }
+        }
+        exit $failed
+
   wasm:
     # wasm32 and wasm64 (tslang/test/wasm): the tester's tests and the default library's, under
     # -mm=none, rc and own, each program run under Node with the JavaScript host, against the wasm
@@ -471,7 +548,8 @@ jobs:
     # Each with its kind of program (release: --opt; debug: --di --opt_level=0).
     name: Test (Windows, ${{ matrix.programs }} programs, ${{ matrix.leg }})
     needs: build
-    if: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main') }}
+    # Not when the self-hosted runner takes these legs (test_self_hosted)
+    if: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main') && needs.build.outputs.self_hosted != 'true' }}
     strategy:
       fail-fast: false
       matrix:
