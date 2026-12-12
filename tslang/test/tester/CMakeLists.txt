@@ -7856,6 +7856,7 @@ if(WIN32)
                                   own_err_walk_local_head_cut own_counted_read_across_try_call
                                   own_counted_record_unknown_drops
                                   own_err_destructure_element_reassigned own_err_destructure_element_returned
+                                  own_fallback_issue_1278
                                  )
         add_test(NAME test-own-fallback-run-${fallback_general_test}
                  COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own --own-fallback=count
@@ -11239,6 +11240,30 @@ add_test(NAME test-jit-own-fallback-destructure-reassigned-loop
                  "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_destructure_reassigned_loop.ts")
 set_tests_properties(test-jit-own-fallback-destructure-reassigned-loop
                      PROPERTIES PASS_REGULAR_EXPRESSION "960030000"
+                                FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
+# -mm=own --own-fallback=count: a parameter a closure reads after it is given to a function keeping it, beside a parameter
+# given a new value - held for the closure, and still moved into the call (#1278: a double free), looped
+add_test(NAME test-jit-own-fallback-kept-param-beside-assigned-loop
+         COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own --own-fallback=count
+                 --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_kept_param_beside_assigned_loop.ts")
+set_tests_properties(test-jit-own-fallback-kept-param-beside-assigned-loop
+                     PROPERTIES PASS_REGULAR_EXPRESSION "510015000"
+                                FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
+# -mm=own: ...and without the flag, such a parameter is taken on every path - the call moves it - not released at the
+# exits (the signature pass reused its first round's answer, when only the assigned parameter was known kept: #1278)
+add_test(NAME test-own-kept-param-beside-assigned-taken
+         COMMAND $<TARGET_FILE:tslang> --emit=mlir-affine --no-default-lib -mm=own
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_kept_param_beside_assigned.ts")
+set_tests_properties(test-own-kept-param-beside-assigned-taken
+                     PROPERTIES PASS_REGULAR_EXPRESSION "callee = @keep}> {__own_kept_param_taker"
+                                FAIL_REGULAR_EXPRESSION "error:|Stack dump|Assertion failed")
+add_test(NAME test-jit-own-kept-param-beside-assigned
+         COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own
+                 --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_kept_param_beside_assigned.ts")
+set_tests_properties(test-jit-own-kept-param-beside-assigned
+                     PROPERTIES PASS_REGULAR_EXPRESSION "(^|\n)1000"
                                 FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
 # -mm=own --own-fallback=count: a global's initializer holding a borrowing call's result - the global is given a count of its
 # own (and what the call keeps is still moved into it), looped
