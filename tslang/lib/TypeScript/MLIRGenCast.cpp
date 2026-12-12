@@ -7755,7 +7755,10 @@ namespace mlirgen
         auto objectCastOp = inEffective.getDefiningOp<mlir_ts::CastOp>();
         auto ownedLiteralBox = objectCastOp && objectCastOp->hasAttr(OWNED_RESULT_ATTR_NAME) &&
                                objectCastOp.getIn().getDefiningOp<mlir_ts::NewOp>();
-        if (!(compileOptions.memoryModel == MemoryModelOwn && ownedLiteralBox))
+        // (nor, under -mm=own, for any object of fields: object-literal references, stage 4 - a block whose owner holds
+        // it, `const q: Options<number> = held`, as one of a class object is)
+        auto objectOfFields = isa<mlir_ts::TupleType>(effectiveObjType.getStorageType());
+        if (!(compileOptions.memoryModel == MemoryModelOwn && (ownedLiteralBox || objectOfFields)))
         {
             builder.create<mlir_ts::RetainOp>(location, interfaceValue);
             interfaceValue.getDefiningOp()->setAttr(OWNED_RESULT_ATTR_NAME, builder.getUnitAttr());
