@@ -11038,6 +11038,35 @@ foreach(own_held_stored_mode "" "--own-fallback=count")
                          PROPERTIES PASS_REGULAR_EXPRESSION "error: 'v5' borrows 'G.v' and cannot be stored, returned or captured"
                                     FAIL_REGULAR_EXPRESSION "counts this object here|Stack dump|Exception Code|left a retain behind")
 endforeach()
+# -mm=own --own-fallback=count (#1303): a `let` lent to a call and given a new value before the call takes it is counted
+# for the call only when the call runs once for each run of the read - not a call in a loop the read is outside of
+# (mm_fuzz --own-fallback 2230: the object given back on every turn, read after it was freed), in a `try` there too,
+# nor one on some paths only (a count kept on the others: a leak). Plain own's error stays, with the flag too.
+set(own_lent_call_cases
+    "own_err_fallback_lent_call_loop|:24:18: error: 'n8' is lent to 'V[.]get', but is given a new value before the call takes it"
+    "own_err_fallback_lent_call_loop_try|:12:50: error: 'n' is lent to 'V[.]get', but is given a new value before the call takes it"
+    "own_err_fallback_lent_call_branch|:14:30: error: 'n' is lent to 'look', but is given a new value before the call takes it"
+)
+foreach(own_lent_call_case IN LISTS own_lent_call_cases)
+    string(FIND "${own_lent_call_case}" "|" own_lent_call_bar)
+    string(SUBSTRING "${own_lent_call_case}" 0 ${own_lent_call_bar} own_lent_call)
+    math(EXPR own_lent_call_bar "${own_lent_call_bar} + 1")
+    string(SUBSTRING "${own_lent_call_case}" ${own_lent_call_bar} -1 own_lent_call_error)
+    foreach(own_lent_call_mode "" "--own-fallback=count")
+        if(own_lent_call_mode STREQUAL "")
+            set(own_lent_call_name test-own-err-${own_lent_call})
+        else()
+            set(own_lent_call_name test-own-fallback-err-${own_lent_call})
+        endif()
+        add_test(NAME ${own_lent_call_name}
+                 COMMAND $<TARGET_FILE:tslang> --emit=obj --no-default-lib -mm=own ${own_lent_call_mode}
+                         "${PROJECT_SOURCE_DIR}/test/tester/own/${own_lent_call}.ts"
+                         -o "${CMAKE_CURRENT_BINARY_DIR}/${own_lent_call_name}.obj")
+        set_tests_properties(${own_lent_call_name}
+                             PROPERTIES PASS_REGULAR_EXPRESSION "${own_lent_call_error}"
+                                        FAIL_REGULAR_EXPRESSION "counts this object here|Stack dump|Assertion failed|Exception Code")
+    endforeach()
+endforeach()
 # -mm=own --own-fallback=count: a read held until the exit, handed on by a `let` declared from it - through another
 # local, pushed, given to a constructor, captured, put in a literal: never counted; plain own's error stays
 foreach(own_held_shape chain push new capture literal)
