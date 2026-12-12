@@ -7855,6 +7855,7 @@ if(WIN32)
                                   own_err_walk_copy_cut own_err_walk_local_head_assigned
                                   own_err_walk_local_head_cut own_counted_read_across_try_call
                                   own_counted_record_unknown_drops
+                                  own_err_destructure_element_reassigned own_err_destructure_element_returned
                                  )
         add_test(NAME test-own-fallback-run-${fallback_general_test}
                  COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own --own-fallback=count
@@ -10961,12 +10962,11 @@ foreach(own_part_mode "" "--own-fallback=count")
                          PROPERTIES PASS_REGULAR_EXPRESSION "done\\."
                                     FAIL_REGULAR_EXPRESSION "error:|warning:|assertion failed|Stack dump|Exception Code")
 endforeach()
-# -mm=own --own-fallback=count: four own_err files that stopped at lowering's "ownership inference left a retain behind"
+# -mm=own --own-fallback=count: two own_err files that stopped at lowering's "ownership inference left a retain behind"
 # (a read held and counted alone, its `let` left neither counted nor erased). Each gives its own error, as without the
-# flag (own_error_cases), and no "counts this object here" - never the compiler's own error.
+# flag (own_error_cases), and no "counts this object here" - never the compiler's own error. (Two more, a `let`
+# destructured from an element, `let [a] = pair`, are counted with their `let` now: fallback_general_test.)
 set(own_left_retain_cases
-    "own_err_destructure_element_reassigned|:10:11: error: 'a' borrows 'pair..' but is used here after it may be released or overwritten"
-    "own_err_destructure_element_returned|:9:5: error: 'a' borrows 'pair..' and cannot be stored, returned or captured"
     "own_err_field_let_assigned|:12:5: error: 'a' borrows 'h[.]a' and cannot be assigned. -mm=own cannot prove that yet"
     "own_err_pushed_let_popped|:17:9: error: a value that borrows 'this[.]pipes..' is used here after it may be released or overwritten"
 )
@@ -11223,6 +11223,22 @@ add_test(NAME test-jit-own-global-init-keeper-this-chain
                  "${PROJECT_SOURCE_DIR}/test/tester/own/own_global_init_keeper_this_chain.ts")
 set_tests_properties(test-jit-own-global-init-keeper-this-chain
                      PROPERTIES PASS_REGULAR_EXPRESSION "(^|\n)4 4 1"
+                                FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
+# -mm=own --own-fallback=count: a `let` destructured from an array's element (`let [a] = pair`), returned or used after the
+# array is given a new one - counted with a count of its own, as under rc, looped
+add_test(NAME test-jit-own-fallback-destructure-returned-loop
+         COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own --own-fallback=count
+                 --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_destructure_returned_loop.ts")
+set_tests_properties(test-jit-own-fallback-destructure-returned-loop
+                     PROPERTIES PASS_REGULAR_EXPRESSION "509985000"
+                                FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
+add_test(NAME test-jit-own-fallback-destructure-reassigned-loop
+         COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own --own-fallback=count
+                 --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_destructure_reassigned_loop.ts")
+set_tests_properties(test-jit-own-fallback-destructure-reassigned-loop
+                     PROPERTIES PASS_REGULAR_EXPRESSION "960030000"
                                 FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
 # -mm=own --own-fallback=count: a global's initializer holding a borrowing call's result - the global is given a count of its
 # own (and what the call keeps is still moved into it), looped
