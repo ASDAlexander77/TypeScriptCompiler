@@ -7875,7 +7875,7 @@ if(WIN32)
                                   own_fallback_issue_1278 own_fallback_issue_1283
                                   own_fallback_issue_1285 own_err_literal_let_moved_twice
                                   own_err_literal_let_kept_and_read own_err_global_let_call_replaces
-                                  own_err_argument_place_assigned
+                                  own_err_argument_place_assigned own_err_list_cut_through_alias
                                  )
         add_test(NAME test-own-fallback-run-${fallback_general_test}
                  COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own --own-fallback=count
@@ -11296,6 +11296,15 @@ add_test(NAME test-jit-own-fallback-argument-place-assigned-loop
                  "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_argument_place_assigned_loop.ts")
 set_tests_properties(test-jit-own-fallback-argument-place-assigned-loop
                      PROPERTIES PASS_REGULAR_EXPRESSION "963000000"
+                                FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
+# -mm=own --own-fallback=count: a `let` walking a list from a field (`let c = l.head`, TSLANG 56), cutting behind it
+# or clearing the head while it walks, counted with its group as a walk from a local is, looped
+add_test(NAME test-jit-own-fallback-walk-field-head-cut-loop
+         COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own --own-fallback=count
+                 --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_walk_field_head_cut_loop.ts")
+set_tests_properties(test-jit-own-fallback-walk-field-head-cut-loop
+                     PROPERTIES PASS_REGULAR_EXPRESSION "28620000"
                                 FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
 # -mm=own --own-fallback=count: a local reading a global array after a call that gives the global a new array - counted,
 # as under rc: it holds what it read until its last use, looped

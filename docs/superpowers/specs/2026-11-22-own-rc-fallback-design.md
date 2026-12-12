@@ -441,6 +441,10 @@ covers what those fixes had to repair.
        right after the read and back after the call, so a read whose last use is that call is countable - when the call
        borrows it. Given to a parameter the callee keeps, rc's retain after the read and the keeping call's count were both
        kept with no release (814 MB looped, 47 MB under rc): that one stays an error.
+     - 2026-12-12: a `let` walking a list from a field (`let c = l.head; while (c) { const p = c; c = c.next;
+       p.next = null }`) only borrows (TSLANG 56, borrowsOnly), not a local's value (classifyLocalBorrowingLets), so
+       countWalkingLets passed over it and the trial's refusal stayed an error. A place read stored in a loop into
+       such a `let` makes it a walker too; counted with its group, it matches rc's output and peak memory looped.
    - A repair that adds a retain adds the release on every path out, the unwind paths too. Where it cannot (a
      function with a `try`, for most repairs today), the error stays.
 4. **A site that cannot leave its value's operations whole stays an error,** and the guide (`docs/own-memory-model.md`,

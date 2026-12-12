@@ -3413,12 +3413,13 @@ namespace own_inference
                 continue;
             }
 
-            // ...stored, in a loop, into a `let` the trial made a borrower of (`node = node.next`)
+            // ...stored, in a loop, into a `let` the trial made a borrower of (`node = node.next`), or into one that only
+            // borrows (TSLANG 56: `let c = l.head; while (c) { const p = c; c = c.next; p.next = null }`)
             if (!walker) forEachUse(unit, [&](mlir::Operation *user, mlir::Value used) {
                 auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(user);
                 auto slot = storeOp && storeOp.getValue() == used ? storeOp.getReference().getDefiningOp<mlir_ts::VariableOp>()
                                                                  : mlir_ts::VariableOp();
-                if (slot && run.localBorrowingLets.contains(slot) && inLoop(storeOp->getBlock()))
+                if (slot && (run.localBorrowingLets.contains(slot) || borrowsOnly(slot)) && inLoop(storeOp->getBlock()))
                 {
                     walker = slot;
                 }
