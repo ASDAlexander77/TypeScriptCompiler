@@ -18826,6 +18826,10 @@ class MLIRGenImpl
         SmallVector<std::pair<mlir::Attribute, mlir::Value>> fieldsToSet;
         // by property: an arrow function made as a closure in a field, not a method (isClosureMember)
         SmallVector<bool> closureMembers;
+        // a literal with methods (`{ y: i + 1, len() { return this.y; } }`) types its integer fields as `number`, as
+        // TypeScript infers them: its methods read `this` in its own layout, which then is the layout of the object type
+        // it is given for, so it is the same object there, not a copy its methods misread (#1257, USER RULING 2026-12-12)
+        bool widenIntegers = false;
     };
 
     bool isClosureMember(const ObjectLiteralInfo &oli, size_t index)
@@ -19043,6 +19047,11 @@ class MLIRGenImpl
                     }
                 }
             }
+        }
+
+        if (!receiverElementType && oli.widenIntegers && isa<mlir::IntegerType>(type) && type.getIntOrFloatBitWidth() > 1)
+        {
+            receiverElementType = mlir_ts::NumberType::get(builder.getContext());
         }
 
         if (receiverElementType)
