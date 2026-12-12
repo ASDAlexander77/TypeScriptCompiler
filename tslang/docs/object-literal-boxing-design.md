@@ -1,5 +1,7 @@
 # Object literals with methods as reference types (`ObjectType`): design
 
+> **Superseded (2026-12-12)** by `docs/superpowers/specs/2026-12-11-object-literal-references-design.md`: every object literal is an object now (object-literal references, stages 1-5), under every memory model. The boxing of literals with methods described here is the general case there. What follows is kept as the record of the earlier design.
+
 Status: **PR A merged (#248, main@9a7bd71e); PR B merged (#249,
 main@9f0d1a6a); PR C implemented (narrower than planned — see §5), full
 suite green (353/353 JIT + 357/357 AOT)** — generalizes the generator-wrapper

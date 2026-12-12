@@ -5558,20 +5558,24 @@ function __gpu_sort_T(__a: T[]) {
         if (pack && unpack)
             return std::make_pair(pack, unpack);
 
-        // the tuple made of an object (`[__o.pos.x, __o.mass]`) and the stores of a tuple's fields back into it
-        // (`__o.pos.x = __t[0][0];`)
+        // the tuple made of an object (`[__o.pos.x, __o.mass]`), the stores of a tuple's fields back into it
+        // (`__o.pos.x = __t[0][0];`), and the object made of a tuple where the array has none (`{ pos: { x: __t[0][0]
+        // }, mass: __t[1] }`: gpuMap's results, made on the GPU into an array with no objects yet)
         std::string assigns;
+        std::string objectLiteral;
         std::function<std::string(mlir::Type, const std::string &, const std::string &)> literalOf =
             [&](mlir::Type type, const std::string &path, const std::string &tuplePath) -> std::string {
             auto objectType = dyn_cast<mlir_ts::ObjectType>(type);
             auto tuple = objectType ? dyn_cast<mlir_ts::TupleType>(gpuValueTupleOf(objectType)) : mlir_ts::TupleType();
             if (!tuple)
             {
-                assigns += "        " + path + " = " + tuplePath + ";\n";
+                assigns += "            " + path + " = " + tuplePath + ";\n";
+                objectLiteral += tuplePath;
                 return path;
             }
 
             std::string literal = "[";
+            objectLiteral += "{ ";
             auto storage = dyn_cast<mlir_ts::TupleType>(objectType.getStorageType());
             auto constStorage = dyn_cast<mlir_ts::ConstTupleType>(objectType.getStorageType());
             auto fields = storage ? storage.getFields() : constStorage.getFields();
@@ -5584,7 +5588,12 @@ function __gpu_sort_T(__a: T[]) {
                 }
 
                 if (index)
+                {
                     literal += ", ";
+                    objectLiteral += ", ";
+                }
+
+                objectLiteral += fieldName.getValue().str() + ": ";
                 auto inner = literalOf(field.type, path + "." + fieldName.getValue().str(),
                                        tuplePath + "[" + std::to_string(index) + "]");
                 if (inner.empty())
@@ -5592,6 +5601,7 @@ function __gpu_sort_T(__a: T[]) {
                 literal += inner;
             }
 
+            objectLiteral += " }";
             return literal + "]";
         };
 
@@ -5604,17 +5614,25 @@ function __gpu_sort_T(__a: T[]) {
 
         auto source = "function __gpu_pack_" + name + "(__a: " + objectText + "[]): " + tupleText + "[] {\n"
                       "    const __p: " + tupleText + "[] = [];\n"
+                      "    __p.length = __a.length;\n"
                       "    for (let __i = 0; __i < __a.length; __i++) {\n"
                       "        const __o = __a[__i];\n"
-                      "        const __e: " + tupleText + " = " + literal + ";\n"
-                      "        __p.push(__e);\n"
+                      "        if (__o) {\n"
+                      "            const __e: " + tupleText + " = " + literal + ";\n"
+                      "            __p[__i] = __e;\n"
+                      "        }\n"
                       "    }\n"
                       "    return __p;\n"
                       "}\n"
                       "function __gpu_unpack_" + name + "(__a: " + objectText + "[], __p: " + tupleText + "[]) {\n"
                       "    for (let __i = 0; __i < __a.length; __i++) {\n"
                       "        const __o = __a[__i];\n"
-                      "        const __t = __p[__i];\n" + assigns +
+                      "        const __t = __p[__i];\n"
+                      "        if (__o) {\n" + assigns +
+                      "        } else {\n"
+                      "            const __made: " + objectText + " = " + objectLiteral + ";\n"
+                      "            __a[__i] = __made;\n"
+                      "        }\n"
                       "    }\n"
                       "}\n";
         {

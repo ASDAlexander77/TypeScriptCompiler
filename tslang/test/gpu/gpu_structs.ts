@@ -1,6 +1,6 @@
 // Arrays of tuples as kernel arguments (docs/gpu.md): `[x: number, y: number][]` and
-// `[number, int][]` hold their elements by value, one after another, as the GPU has them too. (Named tuples: an object type is a reference, an array of
-// it given to a kernel waits for stage 5 of object-literal references.) A launch, gpuReduce,
+// `[number, int][]` hold their elements by value, one after another, as the GPU has them too. (An array of an object type, whose objects a launch
+// copies in and back, is gpu_object_types.ts.) A launch, gpuReduce,
 // a GpuArray, a barrier kernel and a call on the CPU each take them. Needs a GPU and its driver, so it is not part
 // of the test suite (test/gpu/CMakeLists.txt compiles kernels on these).
 //

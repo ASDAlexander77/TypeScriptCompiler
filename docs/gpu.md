@@ -38,10 +38,17 @@ across launches, and a `GpuArray` lives there for as long as the program keeps i
   into the CPU's memory, so such an element is an error (`a @kernel parameter is a number, or an array of
   numbers or of tuples and object types of numbers`). `tslang/test/gpu/gpu_structs.ts` steps 10000 particles on
   the GPU and on the CPU alike, and checks fields of every size with the padding between them.
-- An array of an object type (`{ x: number, y: number }[]`) is not taken yet: an object type is a reference (object-
-  literal references, #1205), so the array holds objects, which a kernel will take by copying each in and back
-  (that design's stage 5). Until then give a named tuple, `[x: number, y: number][]`, whose fields read by name as
-  the object's do (`a @kernel takes no object type yet: ... give a named tuple, '[x:number, y:number][]'`).
+- An array of an object type (`{ x: number, y: number }[]`) is taken too. An object type is a reference
+  (object-literal references, #1205), so the array holds objects; the kernel has each object's fields as a tuple,
+  by value, as it has a named tuple's (`[x: number, y: number][]`), an object type in a field included
+  (`{ pos: { x: number, y: number }, mass: number }[]`). A launch copies the fields into a new array, and after the
+  kernel copies them back into the same objects: the program's other references to them see what the kernel
+  wrote. Each launch copies them, inside `gpuBatch` too. A slot with no object yet (`gpuMap`'s results, of an
+  object type) goes to the GPU as zeros and gets a new object made of what the kernel wrote. The copy costs a pass
+  over the array each way; a named tuple's array goes to the GPU as it is. One object of an object type
+  (`p: { x: number }`) is not taken: give a named tuple, copied in only (`a @kernel takes an object type as an
+  array's elements ... give a named tuple, '[x:number, y:number]'`). `tslang/test/gpu/gpu_object_types.ts` runs
+  them in a launch, `gpuReduce`, a `@gpu` call and `gpuBatch`.
 - A class's object (`s: Settings`), or an array of them (`ps: Particle[]`), is taken too. The kernel's code is as
   on the CPU: `ps[i].x = ...`, `s.dt`, a base class's fields, and calls of the class's methods (`ps[i].step(dt)`).
   A launch copies each object to the GPU once, however often the arguments name it (an array that lists one
@@ -1282,4 +1289,4 @@ errors (`tslang/test/gpu`). Running ones, which need a GPU: `tslang/test/gpu/gpu
 `gpu_saxpy_table.ts`, `gpu_add_ints.ts`, `gpu_math.ts`, `gpu_copy_back.ts`, `gpu_batch.ts`, `gpu_float.ts`,
 `gpu_atomics.ts`, `gpu_reduce.ts`, `gpu_batch_temporaries.ts`, `gpu_math_library.ts`, `gpu_shared.ts`, `gpu_grid.ts`, `gpu_call.ts`, `gpu_min_max.ts`, `gpu_array.ts`, `gpu_array_collect.ts`, `gpu_async.ts`, `gpu_barrier_guard.ts`, `gpu_blocks.ts`, `gpu_typed_arrays.ts`, `gpu_warp.ts`, `gpu_scan.ts`, `gpu_structs.ts`, `gpu_batch_views.ts`,
 `gpu_clamped_half.ts`, `gpu_classes.ts`, `gpu_print.ts`, `gpu_virtual.ts`,
-`gpu_batch_objects.ts`, `gpu_links.ts`, `gpu_small.ts`, `gpu_fields.ts`, `gpu_object_fields.ts`, `gpu_extremes.ts`, `gpu_random.ts`, `gpu_seed.ts`, `gpu_variables.ts`, `gpu_scan_sort.ts`, `gpu_reduce_repeatable.ts`, `gpu_arrows.ts`, `gpu_objects.ts`, `gpu_small_gaps.ts`, `gpu_callbacks.ts`, `gpu_write_only.ts`, `gpu_helper_arrays.ts`, `gpu_rows.ts`, `gpu_copies.ts`, `gpu_fused.ts`, `gpu_recursion.ts`, `gpu_recursion_deep.ts`, `gpu_batch_callbacks.ts`, and `tslang/benchmarks/raytrace/rtbench_gpu.ts`.
+`gpu_batch_objects.ts`, `gpu_object_types.ts`, `gpu_links.ts`, `gpu_small.ts`, `gpu_fields.ts`, `gpu_object_fields.ts`, `gpu_extremes.ts`, `gpu_random.ts`, `gpu_seed.ts`, `gpu_variables.ts`, `gpu_scan_sort.ts`, `gpu_reduce_repeatable.ts`, `gpu_arrows.ts`, `gpu_objects.ts`, `gpu_small_gaps.ts`, `gpu_callbacks.ts`, `gpu_write_only.ts`, `gpu_helper_arrays.ts`, `gpu_rows.ts`, `gpu_copies.ts`, `gpu_fused.ts`, `gpu_recursion.ts`, `gpu_recursion_deep.ts`, `gpu_batch_callbacks.ts`, and `tslang/benchmarks/raytrace/rtbench_gpu.ts`.

@@ -1,5 +1,7 @@
 # `isObjectShapedTuple` structural ambiguity: design
 
+> **Superseded (2026-12-12)** by `docs/superpowers/specs/2026-12-11-object-literal-references-design.md`: every object literal is an object now (object-literal references, stages 1-5), under every memory model. An object type prints as `{...}` and a tuple as `[...]`, so the printer no longer guesses a tuple's shape. What follows is kept as the record of the earlier design.
+
 Status: **proposed, not implemented** — written for later review. Re-checked 2026-10-29: still open,
 `isObjectShapedTuple` (now `MLIRPrinter.h:288`) unchanged; the recommendation in §6 stands, and the first
 step is the test §7 names, which pins the wrong output before any fix. Triggered by
