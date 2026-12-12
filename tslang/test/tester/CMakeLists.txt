@@ -3302,6 +3302,12 @@ foreach(globalmethod_mm gc rc none)
     tslang_add_test(NAME test-jit-00global_method_replaces_global-${globalmethod_mm} COMMAND test-runner -jit -mm=${globalmethod_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00global_method_replaces_global.ts")
     tslang_add_test(NAME test-compile-00global_method_replaces_global-${globalmethod_mm} COMMAND test-runner -mm=${globalmethod_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00global_method_replaces_global.ts")
 endforeach()
+# An object literal's method taken as a value holds the literal: under rc the method value counts it, as a class
+# object's method does, so `return o.len` no longer frees the literal under the method
+foreach(litmethod_mm gc rc none)
+    tslang_add_test(NAME test-jit-00literal_method_value_keeps_object-${litmethod_mm} COMMAND test-runner -jit -mm=${litmethod_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00literal_method_value_keeps_object.ts")
+    tslang_add_test(NAME test-compile-00literal_method_value_keeps_object-${litmethod_mm} COMMAND test-runner -mm=${litmethod_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00literal_method_value_keeps_object.ts")
+endforeach()
 # TSLANG 152, -mm=own: a store past the end through a parameter's alias stops with a check, not a write past the block
 add_test(NAME test-jit-own-grow-past-end-check
          COMMAND $<TARGET_FILE:tslang> --emit=jit --no-default-lib -mm=own

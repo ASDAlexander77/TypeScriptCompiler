@@ -1009,15 +1009,27 @@ class OwnedReturnConsumptionPass
         }
 
         module.walk([&](mlir::Operation *op) {
-            if (!mlir::isa<mlir_ts::ThisSymbolRefOp, mlir_ts::ThisVirtualSymbolRefOp>(op) || op->getNumResults() != 1 ||
-                !mlir::isa<mlir_ts::BoundFunctionType>(op->getResult(0).getType()))
+            // ...and an object literal's method read out of its box (`o.fn = o.len`): a load through the
+            // method's bound reference, which LowerToLLVM gives the box's tag
+            auto methodLoad = mlir::dyn_cast<mlir_ts::LoadOp>(op);
+            auto methodField = methodLoad ? methodLoad.getReference().getDefiningOp<mlir_ts::PropertyRefOp>()
+                                          : mlir_ts::PropertyRefOp();
+            if (methodLoad && !(methodField && mlir::isa<mlir_ts::BoundRefType>(methodField.getType())))
+            {
+                return;
+            }
+
+            if (!methodLoad && (!mlir::isa<mlir_ts::ThisSymbolRefOp, mlir_ts::ThisVirtualSymbolRefOp>(op) ||
+                                op->getNumResults() != 1 ||
+                                !mlir::isa<mlir_ts::BoundFunctionType>(op->getResult(0).getType())))
             {
                 return;
             }
 
             auto thisSymbolRefOp = mlir::dyn_cast<mlir_ts::ThisSymbolRefOp>(op);
-            auto object = sameObjectKey(thisSymbolRefOp ? thisSymbolRefOp.getThisVal()
-                                                        : mlir::cast<mlir_ts::ThisVirtualSymbolRefOp>(op).getThisVal());
+            auto object = methodField ? sameObjectKey(methodField.getObjectRef())
+                          : sameObjectKey(thisSymbolRefOp ? thisSymbolRefOp.getThisVal()
+                                                          : mlir::cast<mlir_ts::ThisVirtualSymbolRefOp>(op).getThisVal());
             llvm::SmallVector<mlir::Value> values{op->getResult(0)};
             while (!values.empty())
             {

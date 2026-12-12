@@ -497,11 +497,148 @@ class StackEscapeFacts
                                                   methodName(virtualRefOp.getIdentifier()), candidates);
         }
 
+        if (auto method = literalMethodOf(boundMethod))
+        {
+            candidates.push_back(method);
+            return true;
+        }
+
         return false;
+    }
+
+    // The method an object literal's box holds in a field, read through the field's bound reference
+    // (`o.len` of `const o = { len() {...} }`): the symbol the literal's constant puts at that position. Only
+    // when nothing stores into that field of the box, nor of the literal's slot before the box is filled -
+    // otherwise the field may hold another function.
+    static mlir::FlatSymbolRefAttr literalMethodOf(mlir::Value boundMethod)
+    {
+        auto loadOp = boundMethod.getDefiningOp<mlir_ts::LoadOp>();
+        auto field = loadOp ? loadOp.getReference().getDefiningOp<mlir_ts::PropertyRefOp>() : mlir_ts::PropertyRefOp();
+        if (!field || !isa<mlir_ts::BoundRefType>(field.getType()))
+        {
+            return {};
+        }
+
+        auto position = field.getPosition();
+        auto object = field.getObjectRef();
+        while (auto castOp = object.getDefiningOp<mlir_ts::CastOp>())
+        {
+            object = castOp.getIn();
+        }
+
+        auto newOp = object.getDefiningOp<mlir_ts::NewOp>();
+        if (!newOp)
+        {
+            return {};
+        }
+
+        // what the box is filled with, once: the literal's slot as a whole
+        mlir_ts::VariableOp slot;
+        llvm::SmallVector<mlir::Value> views{newOp.getResult()};
+        while (!views.empty())
+        {
+            auto view = views.pop_back_val();
+            for (auto *user : view.getUsers())
+            {
+                if (auto castOp = dyn_cast<mlir_ts::CastOp>(user))
+                {
+                    views.push_back(castOp.getResult());
+                    continue;
+                }
+
+                if (auto storeOp = dyn_cast<mlir_ts::StoreOp>(user); storeOp && storeOp.getReference() == view)
+                {
+                    auto whole = storeOp.getValue().getDefiningOp<mlir_ts::LoadOp>();
+                    auto filledFrom = whole ? whole.getReference().getDefiningOp<mlir_ts::VariableOp>() : mlir_ts::VariableOp();
+                    if (!filledFrom || (slot && slot != filledFrom))
+                    {
+                        return {};
+                    }
+
+                    slot = filledFrom;
+                    continue;
+                }
+
+                // a store into the method's field of the box
+                if (auto propertyRefOp = dyn_cast<mlir_ts::PropertyRefOp>(user); propertyRefOp && propertyRefOp.getPosition() == position)
+                {
+                    for (auto *fieldUser : propertyRefOp.getResult().getUsers())
+                    {
+                        if (!isa<mlir_ts::LoadOp>(fieldUser))
+                        {
+                            return {};
+                        }
+                    }
+                }
+            }
+        }
+
+        if (!slot || !slot.getInitializer())
+        {
+            return {};
+        }
+
+        // ...whose own method field nothing stores into before
+        for (auto *user : slot.getResult().getUsers())
+        {
+            if (auto propertyRefOp = dyn_cast<mlir_ts::PropertyRefOp>(user); propertyRefOp && propertyRefOp.getPosition() == position)
+            {
+                return {};
+            }
+        }
+
+        auto constantOp = slot.getInitializer().getDefiningOp<mlir_ts::ConstantOp>();
+        auto elements = constantOp ? dyn_cast<mlir::ArrayAttr>(constantOp.getValue()) : mlir::ArrayAttr();
+        if (!elements || position < 0 || position >= (int64_t)elements.size())
+        {
+            return {};
+        }
+
+        return dyn_cast<mlir::FlatSymbolRefAttr>(elements[position]);
     }
 
     // A bound method made from the object (`p.m` before `p.m()`): its `this` is the object, its
     // method is called. Kept to those two uses, it lets nothing out by itself.
+    // A method read out of an object through its bound reference: called (`o.len()`: its `this` read for the
+    // call, its function read), or cast to a plain function type, which keeps the function and drops `this`
+    // (an object type's method field, re-bound where it is read). Any other use is the object's use: a bound
+    // value returned, stored or kept holds the object.
+    llvm::StringRef loadedMethodEscapes(mlir::Value method, Walk &walk)
+    {
+        for (auto &use : method.getUses())
+        {
+            auto *user = use.getOwner();
+            if (auto getThisOp = dyn_cast<mlir_ts::GetThisOp>(user))
+            {
+                auto reason = escapes(getThisOp.getResult(), walk);
+                if (!reason.empty())
+                {
+                    return reason;
+                }
+
+                continue;
+            }
+
+            if (isa<mlir_ts::GetMethodOp>(user))
+            {
+                continue;
+            }
+
+            if (auto castOp = dyn_cast<mlir_ts::CastOp>(user); castOp && isa<mlir_ts::FunctionType>(castOp.getType()))
+            {
+                continue;
+            }
+
+            auto reason = useEscapes(method, use, walk);
+            if (!reason.empty())
+            {
+                return reason;
+            }
+        }
+
+        return "";
+    }
+
     llvm::StringRef boundMethodEscapes(mlir::Value boundMethod, Walk &walk)
     {
         for (auto *user : boundMethod.getUsers())
@@ -619,7 +756,31 @@ class StackEscapeFacts
 
         auto *user = use.getOwner();
         return llvm::TypeSwitch<mlir::Operation *, llvm::StringRef>(user)
-            .Case<mlir_ts::PropertyRefOp>([&](auto propertyRefOp) { return fieldRefEscapes(propertyRefOp.getResult()); })
+            .Case<mlir_ts::PropertyRefOp>([&](auto propertyRefOp) -> llvm::StringRef {
+                // an object literal's method read through its bound reference (`o.len`): the value read holds
+                // the object as its `this`, and goes wherever that value goes - called, or returned, kept
+                if (isa<mlir_ts::BoundRefType>(propertyRefOp.getType()))
+                {
+                    for (auto *user : propertyRefOp.getResult().getUsers())
+                    {
+                        auto loadOp = dyn_cast<mlir_ts::LoadOp>(user);
+                        if (!loadOp)
+                        {
+                            return "unclassified";
+                        }
+
+                        auto reason = loadedMethodEscapes(loadOp.getResult(), walk);
+                        if (!reason.empty())
+                        {
+                            return reason;
+                        }
+                    }
+
+                    return "";
+                }
+
+                return fieldRefEscapes(propertyRefOp.getResult());
+            })
             .Case<mlir_ts::StoreOp>([&](auto storeOp) -> llvm::StringRef {
                 // into the object's own storage
                 if (storeOp.getReference() == value && storeOp.getValue() != value)
