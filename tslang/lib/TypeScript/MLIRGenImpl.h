@@ -26042,7 +26042,7 @@ class MLIRGenImpl
     // Object types are references (docs/superpowers/specs/2026-12-11-object-literal-references-design.md, #1205/#1206):
     // a type literal `{ x: number }` is `!ts.object<!ts.tuple<...>>`, a block every holder shares. Not under -mm=own
     // until the design's stage 4: own keeps object types as values (USER RULING 2026-12-11)
-    bool objectTypesAreReferences = compileOptions.memoryModel != MemoryModelOwn;
+    bool objectTypesAreReferences = true;
 
     // An object type over a tuple (`!ts.object<!ts.tuple<...>>`, object-literal references) as that tuple; in an
     // optional or a union, each member so. Any other type as it is.
