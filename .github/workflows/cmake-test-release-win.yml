@@ -564,7 +564,9 @@ jobs:
           if ($r.Code -ne 0) {
             $failed++
             "::error::$($r.Name): tests failed"
-            Get-Content "log-$($r.Name).txt" -Tail 200
+            Get-Content "log-$($r.Name).txt" -Tail 40
+            # the failures with their first lines of output
+            if (Test-Path "out-$($r.Name)\results.txt") { Get-Content "out-$($r.Name)\results.txt" | Where-Object { $_ -notmatch '^\s*(PASS|SKIP)\b' } | Select-Object -First 60 }
           }
         }
         "test sets in {0:N1} min" -f $sw.Elapsed.TotalMinutes
