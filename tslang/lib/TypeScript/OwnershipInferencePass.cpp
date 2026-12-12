@@ -3540,6 +3540,8 @@ namespace own_inference
         }
 
         fn.foldedReadsLeft.clear();
+        // (the calls lending back a borrow that were not held: see after the loop)
+        llvm::SmallVector<mlir::Operation *> unheldCalls;
         for (auto &[subject, recorded] : fn.dryRunCapture)
         {
             auto unit = countedUnitOf(subject);
@@ -3561,6 +3563,11 @@ namespace own_inference
                 mayFreeLentAfter(def, lentRootOf(unit)))
             {
                 fn.unheldErrors.push_back(recorded);
+            }
+
+            if (borrowed && !heldHere && isCall(def) && !mlir::isa<mlir_ts::InvokeOp>(def))
+            {
+                unheldCalls.push_back(def);
             }
 
             if (heldHere)
@@ -3585,6 +3592,43 @@ namespace own_inference
                         ->setAttr(OWN_LENT_COUNT_ATTR_NAME, builder.getUnitAttr());
                 }
             }
+        }
+
+        // A call's result lent back from a value counted here, the call itself not held (`let n16 = g10(HG.n, ..)` of a
+        // `g10` returning its first parameter, `HG.n`'s read held above): the real run takes it as counted with its lender
+        // and keeps rc's ops for the `let` declared from it - its release where it ends, a captured one's cell's. rc's
+        // callee gives the result a count of its own for that release; own's lends it and takes none. So the `let`'s
+        // release freed the object the hold still had, and the hold's release in the next round freed it again (#1283).
+        // The count is taken here, right after the call, as for a held call's result above - not where every `let` taking
+        // it releases nothing (#1245), nor where rc's release of it as a temporary is left (that one goes in the real
+        // run: TSLANG 240).
+        for (auto *call : unheldCalls)
+        {
+            auto result = call->getResult(0);
+            if (!fn.countedValues.contains(countedUnitOf(lentRootOf(result))) || fn.countedValues.contains(countedUnitOf(result)))
+            {
+                continue;
+            }
+
+            auto declares = false;
+            auto released = false;
+            for (auto *user : result.getUsers())
+            {
+                auto varOp = mlir::dyn_cast<mlir_ts::VariableOp>(user);
+                declares = declares || (varOp && varOp.getInitializer() == result && isOwningVariable(varOp));
+                released = released || mlir::isa<mlir_ts::ReleaseOp>(user);
+            }
+
+            if (!declares || released || takenOnlyByLetsReleasingNothing(result, erased))
+            {
+                continue;
+            }
+
+            mlir::OpBuilder builder(&getContext());
+            setInsertionPointAfterOp(builder, call);
+            builder.create<mlir_ts::RetainOp>(call->getLoc(), result)->setAttr(OWN_LENT_COUNT_ATTR_NAME, builder.getUnitAttr());
+            // (with that count the result is born owning a share, as a fresh call's is: counted, its rc ops stay)
+            fn.countedValues.insert(countedUnitOf(result));
         }
 
         // ...and a counted value given to a call that keeps it gets the count the keeper takes over

@@ -7873,7 +7873,7 @@ if(WIN32)
                                   own_counted_record_unknown_drops
                                   own_err_destructure_element_reassigned own_err_destructure_element_returned
                                   own_err_global_kept_field own_err_param_kept_not_owned
-                                  own_fallback_issue_1278 own_err_literal_let_moved_twice
+                                  own_fallback_issue_1278 own_fallback_issue_1283 own_err_literal_let_moved_twice
                                   own_err_literal_let_kept_and_read own_err_global_let_call_replaces
                                   own_err_argument_place_assigned
                                  )
@@ -11317,6 +11317,16 @@ foreach(own_literal_case let_stored:510255000 let_twice:510225000 const_copy:510
                          PROPERTIES PASS_REGULAR_EXPRESSION "${own_literal_expected}"
                                     FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
 endforeach()
+# -mm=own --own-fallback=count: a `let` declared from a call handing back a held read (`let n16 = g10(HG.n, HG.n)`),
+# captured, the read's field then given a new value: the `let` takes a count of its own after the call (#1283: rc's
+# release of the `let` had no count to give back - a double free), looped
+add_test(NAME test-jit-own-fallback-lent-result-captured-loop
+         COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own --own-fallback=count
+                 --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_lent_result_captured_loop.ts")
+set_tests_properties(test-jit-own-fallback-lent-result-captured-loop
+                     PROPERTIES PASS_REGULAR_EXPRESSION "1199995"
+                                FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
 # -mm=own --own-fallback=count: a parameter a closure reads after it is given to a function keeping it, beside a parameter
 # given a new value - held for the closure, and still moved into the call (#1278: a double free), looped
 add_test(NAME test-jit-own-fallback-kept-param-beside-assigned-loop
