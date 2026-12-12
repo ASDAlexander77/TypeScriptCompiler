@@ -1464,6 +1464,12 @@ class OwnedReturnConsumptionPass
                         return true;
                     }
 
+                    // (a field of an element that is a box: `c ? [{ v: mk(i) }][0].v : null`)
+                    if (own && llvm::any_of(boxFieldReads(read, op->getBlock(), chained), [&](mlir::Value field) { return leavesUncounted(field); }))
+                    {
+                        return true;
+                    }
+
                     // (under an optional chain, read on through it: chainedAliases)
                     if (!own || !mlir::isa<mlir_ts::LoadOp>(read) || !mlir::isa<mlir_ts::ArrayType>(read->getResult(0).getType()))
                     {
@@ -1645,6 +1651,59 @@ class OwnedReturnConsumptionPass
 
         return true;
     }
+    // The fields read out of an element of an object type (object-literal references: `[{ v: mk(i) }][0].v`, the
+    // element a box seen as its object type): what a read of the element `read` hands on of what the box holds
+    static void collectBoxReads(mlir::Value value, mlir::Block *block, bool chained, llvm::SmallVectorImpl<mlir::Value> &reads)
+    {
+        // (and on through what it holds: a field or an element of a field, `[{ v: { w: mk(i) } }][0].v.w`,
+        // `[{ v: [mk(i)] }][0].v[0]`, past a cast that only narrows, `.v!.s`, and through an optional chain)
+        if (reads.size() > 64)
+        {
+            return;
+        }
+
+        for (auto alias : chained ? chainedAliases(value, block) : llvm::SmallVector<mlir::Value>{value})
+        {
+            for (auto *user : alias.getUsers())
+            {
+                if (mlir::isa<mlir_ts::CastOp, mlir_ts::ValueOp>(user) && user->getNumResults() == 1 && user->getResult(0) != alias)
+                {
+                    if (!chained || !mlir::isa<mlir_ts::ValueOp>(user))
+                    {
+                        collectBoxReads(user->getResult(0), block, false, reads);
+                    }
+
+                    continue;
+                }
+
+                if (!mlir::isa<mlir_ts::PropertyRefOp, mlir_ts::ElementRefOp>(user) || user->getOperand(0) != alias)
+                {
+                    continue;
+                }
+
+                for (auto *fieldUser : user->getUsers())
+                {
+                    if (mlir::isa<mlir_ts::LoadOp>(fieldUser))
+                    {
+                        reads.push_back(fieldUser->getResult(0));
+                        collectBoxReads(fieldUser->getResult(0), block, chained, reads);
+                    }
+                }
+            }
+        }
+    }
+
+    static llvm::SmallVector<mlir::Value> boxFieldReads(mlir::Operation *read, mlir::Block *block, bool chained)
+    {
+        llvm::SmallVector<mlir::Value> reads;
+        if (mlir::isa<mlir_ts::LoadOp>(read) && mlir::isa<mlir_ts::ObjectType>(read->getResult(0).getType()))
+        {
+            collectBoxReads(read->getResult(0), block, chained, reads);
+        }
+
+        return reads;
+    }
+
     // An inner literal read out of a literal under an optional chain (`[[mk(i)]]?.[0]?.[0]`) is read on through the
     // chain: the chain's conditional yields it as an optional, and the next link reads `ts.Value` of that. The same
     // array, then: `value` and what it is handed on as - through the casts that only widen it, an optional's value,
@@ -1777,6 +1836,22 @@ class OwnedReturnConsumptionPass
                         !readsLeaveOnlyByResult(value, false))
                     {
                         return false;
+                    }
+
+                    // (a field of an element that is a box)
+                    for (auto field : boxFieldReads(read, op->getBlock(), chained))
+                    {
+                        if (!leavesUncounted(field))
+                        {
+                            continue;
+                        }
+
+                        if (!leavesOnlyByResult(field))
+                        {
+                            return false;
+                        }
+
+                        yields = true;
                     }
 
                     if (!leavesUncounted(value))
