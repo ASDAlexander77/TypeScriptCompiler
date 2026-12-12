@@ -49,6 +49,39 @@ namespace own_signature
             {
                 for (auto &tupleUse : tupleOp->getUses())
                 {
+                    // ...or put in a block on the stack for it (object-literal references: a conversion's copy, which
+                    // borrows what it holds - MLIRGenImpl::cast), seen as its object only by the call
+                    auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(tupleUse.getOwner());
+                    auto stackBox = storeOp && storeOp.getValue() == tupleUse.get()
+                                        ? storeOp.getReference().getDefiningOp<mlir_ts::NewOp>()
+                                        : mlir_ts::NewOp();
+                    if (stackBox && stackBox.getStackAlloc().value_or(false))
+                    {
+                        for (auto *boxUser : stackBox->getUsers())
+                        {
+                            if (boxUser == storeOp.getOperation())
+                            {
+                                continue;
+                            }
+
+                            auto viewOp = mlir::dyn_cast<mlir_ts::CastOp>(boxUser);
+                            if (!viewOp || !llvm::all_of(viewOp->getUses(), [&](mlir::OpOperand &viewUse) {
+                                    return takesAsArgument(viewUse.getOwner(), viewUse.get());
+                                }))
+                            {
+                                onlyCalls = false;
+                                return;
+                            }
+
+                            for (auto *call : viewOp->getUsers())
+                            {
+                                calls.push_back(call);
+                            }
+                        }
+
+                        continue;
+                    }
+
                     if (!takesAsArgument(tupleUse.getOwner(), tupleUse.get()))
                     {
                         onlyCalls = false;
@@ -212,7 +245,10 @@ namespace own_signature
             // a class's object, or an array (TSLANG 61: `const CUBE_VERTICES = [...]`, read into
             // `[CUBE_VERTICES, PLANE_VERTICES]`): one block the global keeps, whose elements stay the
             // array's, freed as any place's old value is when overwritten
-            if (!mlir::isa<mlir_ts::ClassType, mlir_ts::ArrayType>(globalOp.getType()) ||
+            // (or an object, object-literal references: `const bird1: BirdType = { wings: 2 }`, one block as a class's is)
+            auto objectType = mlir::dyn_cast<mlir_ts::ObjectType>(globalOp.getType());
+            auto isObject = objectType && mlir::isa<mlir_ts::TupleType>(objectType.getStorageType());
+            if (!(mlir::isa<mlir_ts::ClassType, mlir_ts::ArrayType>(globalOp.getType()) || isObject) ||
                 !mth.ownsHeapMemory(globalOp.getLoc(), globalOp.getType()) ||
                 globalOp->hasAttr("export") || globalOp->hasAttr("import") || globalOp->hasAttr(DLL_EXPORT) ||
                 globalOp->hasAttr(DLL_IMPORT) || !globalOp.getInitializerRegion().hasOneBlock())

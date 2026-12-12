@@ -1359,6 +1359,20 @@ namespace mlirgen
                     }
 
                     value = V(asTuple);
+
+                    // (under -mm=own the rest's strings are copies, as the rest of a value that is no optional takes them:
+                    // read out of the object they are its own, borrowed)
+                    auto restTuple = dyn_cast<mlir_ts::TupleType>(restType);
+                    if (compileOptions.memoryModel == MemoryModelOwn && restTuple
+                        && ownCanCopyFields(location, restTuple, restTuple))
+                    {
+                        auto whole = value;
+                        auto fields = ownCopyFields(location, restTuple, restTuple, [&](unsigned index, mlir::Type fieldType) -> mlir::Value {
+                            return builder.create<mlir_ts::ExtractPropertyOp>(location, fieldType, whole,
+                                                                              builder.getDenseI64ArrayAttr({(int64_t)index}));
+                        });
+                        value = ownTupleOfFields(location, restTuple, fields);
+                    }
                 }
 
                 builder.create<mlir_ts::ResultOp>(location, mlir::ValueRange{value});
@@ -1456,13 +1470,36 @@ namespace mlirgen
                     mlir::OpBuilder::InsertionGuard guard(builder);
                     builder.setInsertionPointToStart(&ifOp.getThenRegion().front());
                     mlir::Value value = builder.create<mlir_ts::ValueOp>(location, optType.getElementType(), init);
-                    auto asTuple = cast(location, restType, value, genContext);
-                    if (asTuple.failed_or_no_value())
+                    // (under -mm=own its fields read one by one out of the object, the strings copied - read out of the
+                    // object they are its own, borrowed - into a tuple made as a literal is)
+                    auto restTuple = dyn_cast<mlir_ts::TupleType>(restType);
+                    auto objectType = dyn_cast<mlir_ts::ObjectType>(value.getType());
+                    auto storageTuple = objectType ? dyn_cast<mlir_ts::TupleType>(objectType.getStorageType()) : mlir_ts::TupleType();
+                    mlir::Value fieldsValue;
+                    if (compileOptions.memoryModel == MemoryModelOwn && restTuple && storageTuple
+                        && ownCanCopyFields(location, storageTuple, storageTuple)
+                        && objectTypesAsTuples(storageTuple) == restTuple)
                     {
-                        return mlir::failure();
+                        auto ref = builder.create<mlir_ts::CastOp>(location, mlir_ts::RefType::get(storageTuple), value);
+                        auto fields = ownCopyFields(location, storageTuple, storageTuple, [&](unsigned index, mlir::Type fieldType) -> mlir::Value {
+                            auto fieldRef = builder.create<mlir_ts::PropertyRefOp>(location, mlir_ts::RefType::get(fieldType), ref,
+                                                                                    builder.getI32IntegerAttr(index));
+                            return builder.create<mlir_ts::LoadOp>(location, fieldType, fieldRef);
+                        });
+                        fieldsValue = ownTupleOfFields(location, restTuple, fields);
+                    }
+                    else
+                    {
+                        auto asTuple = cast(location, restType, value, genContext);
+                        if (asTuple.failed_or_no_value())
+                        {
+                            return mlir::failure();
+                        }
+
+                        fieldsValue = V(asTuple);
                     }
 
-                    builder.create<mlir_ts::ResultOp>(location, mlir::ValueRange{V(asTuple)});
+                    builder.create<mlir_ts::ResultOp>(location, mlir::ValueRange{fieldsValue});
                     builder.setInsertionPointToStart(&ifOp.getElseRegion().front());
                     auto defaultValue = builder.create<mlir_ts::DefaultOp>(location, restType);
                     builder.create<mlir_ts::ResultOp>(location, mlir::ValueRange{defaultValue});

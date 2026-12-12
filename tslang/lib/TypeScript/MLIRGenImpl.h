@@ -1622,7 +1622,12 @@ class MLIRGenImpl
     // and null is what every release routine treats as nothing to do.
     bool isOwnedGlobalSlot(mlir::Location location, mlir::Value reference)
     {
-        if (!reference.getDefiningOp<mlir_ts::AddressOfOp>())
+        // (or a global a shared library exports, read through its import's pointer: `point = { x: 30, y: 40 }` of an
+        // `@dllimport let point`, which owns what it holds as the library's own global does)
+        auto importedOp = reference.getDefiningOp<mlir_ts::LoadOp>();
+        auto imported = importedOp && importedOp.getReference().getDefiningOp<mlir_ts::AddressOfOp>() &&
+                        isa<mlir_ts::RefType>(importedOp.getType());
+        if (!reference.getDefiningOp<mlir_ts::AddressOfOp>() && !imported)
         {
             return false;
         }
@@ -1743,6 +1748,20 @@ class MLIRGenImpl
         }
     }
 
+    // A box of an object literal made in a global's initializer (boxTupleAsObject: a NewOp's block cast to its object
+    // type, unmarked)
+    bool isOwnGlobalLiteralBox(mlir::Value value)
+    {
+        auto castOp = value.getDefiningOp<mlir_ts::CastOp>();
+        if (!castOp || castOp->hasAttr(OWNED_RESULT_ATTR_NAME) || !isa<mlir_ts::ObjectType>(castOp.getType()))
+        {
+            return false;
+        }
+
+        auto newOp = castOp.getIn().getDefiningOp<mlir_ts::NewOp>();
+        return newOp && !newOp.getStackAlloc().value_or(false) && castOp->getParentOfType<mlir_ts::GlobalOp>();
+    }
+
     // Takes a reference to each of `values` that owns heap memory.
     //
     // For construction sites that fill an owning block in one go rather than through an
@@ -1775,6 +1794,11 @@ class MLIRGenImpl
             if (atLastUse ? producesOwnedReferenceAtLastUse(value) : producesOwnedReference(value))
             {
                 consumeOwnedReference(value);
+            }
+            // -mm=own: a literal's box a global's initializer made (boxTupleAsObject leaves it unmarked: the global
+            // holds it for the program's life) is taken over by the block that holds it, `var a = { c: [{ a: 1 }] }`
+            else if (compileOptions.memoryModel == MemoryModelOwn && isOwnGlobalLiteralBox(value))
+            {
             }
             else
             {
@@ -18918,7 +18942,11 @@ class MLIRGenImpl
 
                     // ...nor, in a variable's literal, a local around it: a closure that captures one
                     // is copied out of the literal by a cast to an interface, its captures still the literal's
-                    if (untypedVariable)
+                    // (with object-literal references the literal is given as itself, its closure field with it, and
+                    // a closure that captures a local is a closure like any other)
+                    // (-mm=own keeps it a method, whatever the literal is made for: its `.captured` box borrows what it captures while the literal stays
+                    // in the function, spec 67, where a closure field stored in the literal's box escapes)
+                    if ((untypedVariable && !objectTypesAreReferences) || compileOptions.memoryModel == MemoryModelOwn)
                     {
                         FilterVisitorAST<Node> localVisitor(SyntaxKind::Identifier, [&](auto identifier) {
                             bound = bound || symbolTable.count(MLIRHelper::getName(identifier.template as<Identifier>()));
@@ -19052,6 +19080,20 @@ class MLIRGenImpl
         if (!receiverElementType && oli.widenIntegers && isa<mlir::IntegerType>(type) && type.getIntOrFloatBitWidth() > 1)
         {
             receiverElementType = mlir_ts::NumberType::get(builder.getContext());
+        }
+
+        // a function field (`f: (o: P) => o.a`, `add: plusOne`), not a method: what an object type's function field is,
+        // one that may hold a closure (`{ f: (o: P) => number }` is a hybrid function), so the literal is laid out as the
+        // type is and given for it is the same object, not a copy of its fields (object-literal references)
+        // (not a C variadic one, `{ f: printf }`: it is called the C way, which a hybrid function is not)
+        // (and a closure, `w: (x: number) => x * k`: a bound function, its captures with it)
+        if (!receiverElementType && objectTypesAreReferences && isa<mlir_ts::FunctionType, mlir_ts::BoundFunctionType>(type)
+            && mth.isObjectFieldFunctionWithoutThis(type) && !mth.GetFunctionType(type).isCVarArg())
+        {
+            auto funcType = mth.GetFunctionType(type);
+            auto inputs = isa<mlir_ts::BoundFunctionType>(type) ? funcType.getInputs().drop_front() : funcType.getInputs();
+            receiverElementType = mlir_ts::HybridFunctionType::get(builder.getContext(), inputs,
+                                                                   funcType.getResults(), funcType.isVarArg());
         }
 
         if (receiverElementType)
@@ -22782,7 +22824,193 @@ class MLIRGenImpl
     SmallVector<AnyToInterfaceCast> anyToInterfaceCasts;
 
     mlir::Value boxTupleAsObject(mlir::Location location, mlir::Value tupleValue);
+
+    // Under -mm=own a block made in a global's initializer for an object literal (its box, an interface's block of it)
+    // takes the literal's fields over, as the global took the tuple: no retain of them (claimGlobalInitializers gives
+    // the block what the fields were given, OwnershipSignaturePass checks the initializer)
+    bool ownGlobalBoxTakesFields()
+    {
+        // (no block: a type worked out where nothing is built)
+        auto *block = builder.getInsertionBlock();
+        auto *parentOp = block ? block->getParentOp() : nullptr;
+        auto inGlobal = parentOp && (isa<mlir_ts::GlobalOp>(parentOp) || parentOp->getParentOfType<mlir_ts::GlobalOp>());
+        return inGlobal && compileOptions.tracksOwnership() && !compileOptions.isRefCounted();
+    }
+
+    // MLIRGenImpl::cast: under -mm=own, in a global's initializer, the object read out of another global that may be
+    // assigned again is copied into a block of its own (with the "Cloned object is used" warning); null otherwise
+    // (anywhere, given as an interface: the cast that copied it before - `var c: A.Counter = <A.Counter>A.counterObj` of a
+    // script's top level, which `main` runs)
+    mlir::Value copyOtherGlobalsObjectUnderOwn(mlir::Location location, mlir::Type type, mlir::Value value,
+                                               const GenContext &genContext)
+    {
+        if (!(compileOptions.tracksOwnership() && !compileOptions.isRefCounted())
+            || !(ownGlobalBoxTakesFields() || isa<mlir_ts::InterfaceType>(type)))
+        {
+            return mlir::Value();
+        }
+
+        auto objectType = dyn_cast<mlir_ts::ObjectType>(value.getType());
+        auto tupleType = objectType ? dyn_cast<mlir_ts::TupleType>(objectType.getStorageType()) : mlir_ts::TupleType();
+        auto loadOp = value.getDefiningOp<mlir_ts::LoadOp>();
+        auto addressOfOp = loadOp ? loadOp.getReference().getDefiningOp<mlir_ts::AddressOfOp>() : mlir_ts::AddressOfOp();
+        if (!tupleType || !addressOfOp)
+        {
+            return mlir::Value();
+        }
+
+        auto globalOp = theModule.lookupSymbol<mlir_ts::GlobalOp>(addressOfOp.getGlobalNameAttr());
+        if (globalOp && globalOp.getConstant() && !globalOp->hasAttr("export") && !globalOp->hasAttr("import"))
+        {
+            return mlir::Value();
+        }
+
+        auto copied = ownCopyObject(location, value);
+        if (copied)
+        {
+            emitWarning(location, "") << "Cloned object is used: -mm=own copies the object of global '"
+                                      << addressOfOp.getGlobalName() << "' here, which another global cannot share";
+        }
+
+        return copied;
+    }
+
+    // -mm=own's copy of an object of fields (USER RULING 2026-12-12: own copies where a second holder would be needed):
+    // each field read on its own (a borrow of the object), a string copied, a nested object copied so too, a number,
+    // a boolean or a function's address as it is, into a block of its own. Null - and nothing emitted - where a field
+    // holds anything else (a class's object, an array): own decides there as it would without the copy.
+    // (`target`: the copy's type, whose fields may be numbers where the object's are s32 - a literal's)
+    mlir::Value ownCopyObject(mlir::Location location, mlir::Value value, int depth = 0,
+                              mlir_ts::ObjectType target = mlir_ts::ObjectType())
+    {
+        auto objectType = dyn_cast<mlir_ts::ObjectType>(value.getType());
+        auto tupleType = objectType ? dyn_cast<mlir_ts::TupleType>(objectType.getStorageType()) : mlir_ts::TupleType();
+        auto targetTuple = target ? dyn_cast<mlir_ts::TupleType>(target.getStorageType()) : tupleType;
+        if (!tupleType || !ownCanCopyFields(location, tupleType, targetTuple))
+        {
+            return mlir::Value();
+        }
+
+        auto ref = builder.create<mlir_ts::CastOp>(location, mlir_ts::RefType::get(tupleType), value);
+        auto fields = ownCopyFields(location, tupleType, targetTuple, [&](unsigned index, mlir::Type type) -> mlir::Value {
+            auto fieldRef = builder.create<mlir_ts::PropertyRefOp>(location, mlir_ts::RefType::get(type), ref,
+                                                                    builder.getI32IntegerAttr(index));
+            return builder.create<mlir_ts::LoadOp>(location, type, fieldRef);
+        });
+        return boxTupleAsObject(location, ownTupleOfFields(location, targetTuple, fields));
+    }
+
+    // Can ownCopyObject copy fields of `tupleType` into `targetTuple`? Each a plain value (nothing of the heap), a
+    // string, or an object of fields it can copy so; the target's the same, or a number for an s32
+    bool ownCanCopyFields(mlir::Location location, mlir_ts::TupleType tupleType, mlir_ts::TupleType targetTuple, int depth = 0)
+    {
+        if (!targetTuple || targetTuple.size() != tupleType.size() || depth > 8)
+        {
+            return false;
+        }
+
+        for (auto [field, targetField] : llvm::zip(tupleType.getFields(), targetTuple.getFields()))
+        {
+            if (field.type != targetField.type
+                && !(isa<mlir::IntegerType>(field.type) && isa<mlir_ts::NumberType>(targetField.type)))
+            {
+                return false;
+            }
+
+            if (!mth.ownsHeapMemory(location, field.type) || isa<mlir_ts::StringType>(field.type))
+            {
+                continue;
+            }
+
+            auto nested = dyn_cast<mlir_ts::ObjectType>(field.type);
+            auto nestedTuple = nested ? dyn_cast<mlir_ts::TupleType>(nested.getStorageType()) : mlir_ts::TupleType();
+            if (!nestedTuple || !ownCanCopyFields(location, nestedTuple, nestedTuple, depth + 1))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    // The fields ownCopyObject copies (ownCanCopyFields said it can), each read by `read`
+    SmallVector<mlir::Value> ownCopyFields(mlir::Location location, mlir_ts::TupleType tupleType, mlir_ts::TupleType targetTuple,
+                                           llvm::function_ref<mlir::Value(unsigned, mlir::Type)> read)
+    {
+        SmallVector<mlir::Value> fieldValues;
+        for (auto [index, field] : llvm::enumerate(tupleType.getFields()))
+        {
+            auto fieldValue = read(index, field.type);
+            if (!mth.ownsHeapMemory(location, field.type))
+            {
+            }
+            else if (isa<mlir_ts::StringType>(field.type))
+            {
+                auto copy = builder.create<mlir_ts::StringCopyOp>(location, field.type, fieldValue);
+                copy->setAttr(OWNED_RESULT_ATTR_NAME, builder.getUnitAttr());
+                fieldValue = copy;
+            }
+            else
+            {
+                fieldValue = ownCopyObject(location, fieldValue);
+            }
+
+            auto targetType = targetTuple.getFields()[index].type;
+            if (targetType != field.type)
+            {
+                fieldValue = builder.create<mlir_ts::CastOp>(location, targetType, fieldValue);
+            }
+
+            fieldValues.push_back(fieldValue);
+        }
+
+        return fieldValues;
+    }
+
+    // -mm=own: a tuple of the given fields made as a literal is (a temporary from a constant, each field stored into it -
+    // a fresh value each store moves - then read whole): a ts.CreateTuple of an owned string was a second reference of it
+    mlir::Value ownTupleOfFields(mlir::Location location, mlir_ts::TupleType targetTuple, mlir::ValueRange fieldValues)
+    {
+        SmallVector<mlir::Attribute> units(targetTuple.size(), builder.getUnitAttr());
+        auto zero = builder.create<mlir_ts::ConstantOp>(
+            location, mlir_ts::ConstTupleType::get(builder.getContext(), targetTuple.getFields()), builder.getArrayAttr(units));
+        auto slot = builder.create<mlir_ts::VariableOp>(location, mlir_ts::RefType::get(targetTuple), zero,
+                                                        builder.getBoolAttr(false), builder.getIndexAttr(0));
+        for (auto [index, fieldValue] : llvm::enumerate(fieldValues))
+        {
+            auto fieldRef = builder.create<mlir_ts::PropertyRefOp>(
+                location, mlir_ts::RefType::get(targetTuple.getFields()[index].type), slot, builder.getI32IntegerAttr(index));
+            // (the store's reference, which -mm=own takes for the move of the fresh value: a literal's field so)
+            // (not twice: rc's retain of a value made for the copy - a conversion's adapter - is the move already)
+            auto retained = [](mlir::Value value) {
+                for (; value; value = value.getDefiningOp<mlir_ts::CastOp>() ? value.getDefiningOp()->getOperand(0) : mlir::Value())
+                {
+                    if (llvm::any_of(value.getUsers(), [](mlir::Operation *user) { return isa<mlir_ts::RetainOp>(user); }))
+                    {
+                        return true;
+                    }
+                }
+
+                return false;
+            };
+            // (and only a value made here - a copy, an adapter: one read out of a place is the record's borrow, own spec 32)
+            auto madeHere = [](mlir::Value value) {
+                auto *def = value.getDefiningOp();
+                return def && def->hasAttr(OWNED_RESULT_ATTR_NAME);
+            };
+            if (mth.ownsHeapMemory(location, fieldValue.getType()) && madeHere(fieldValue) && !retained(fieldValue))
+            {
+                builder.create<mlir_ts::RetainOp>(location, fieldValue);
+            }
+
+            builder.create<mlir_ts::StoreOp>(location, fieldValue, fieldRef);
+        }
+
+        return builder.create<mlir_ts::LoadOp>(location, targetTuple, slot);
+    }
     ValueOrLogicalResult castAnyToObjectOfTuple(mlir::Location location, mlir_ts::ObjectType objectType, mlir::Value value,
+                                                    const GenContext &genContext);
+    ValueOrLogicalResult castAnyToObjectOfTupleOtherwise(mlir::Location location, mlir_ts::ObjectType objectType, mlir::Value value,
                                                     const GenContext &genContext);
     ValueOrLogicalResult castAnyToUnionOfTuples(mlir::Location location, mlir_ts::UnionType unionType, mlir::Value value,
                                                 const GenContext &genContext);
@@ -26042,7 +26270,7 @@ class MLIRGenImpl
     // Object types are references (docs/superpowers/specs/2026-12-11-object-literal-references-design.md, #1205/#1206):
     // a type literal `{ x: number }` is `!ts.object<!ts.tuple<...>>`, a block every holder shares. Not under -mm=own
     // until the design's stage 4: own keeps object types as values (USER RULING 2026-12-11)
-    bool objectTypesAreReferences = compileOptions.memoryModel != MemoryModelOwn;
+    bool objectTypesAreReferences = true;
 
     // An object type over a tuple (`!ts.object<!ts.tuple<...>>`, object-literal references) as that tuple; in an
     // optional or a union, each member so. Any other type as it is.

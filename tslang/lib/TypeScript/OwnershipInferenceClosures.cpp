@@ -892,6 +892,14 @@ namespace own_inference
                         continue;
                     }
 
+                    // (a tuple of plain data read out of it - a number layout of an object's fields - is a copy that holds
+                    // nothing of the box: not an unbox to follow)
+                    if (auto unboxOp = mlir::dyn_cast<mlir_ts::CastOp>(user); unboxOp && mlir::isa<mlir_ts::TupleType>(unboxOp.getType())
+                        && !ownsHeap(unboxOp.getResult()))
+                    {
+                        continue;
+                    }
+
                     if (auto unboxOp = mlir::dyn_cast<mlir_ts::CastOp>(user); unboxOp && !mlir::isa<mlir_ts::AnyType>(unboxOp.getType()))
                     {
                         unboxes.push_back(unboxOp.getResult());

@@ -482,8 +482,9 @@ inline bool isView(mlir::Operation *op)
     // convert on the way out (a number printed into a string), and an array of another element type
     // is a new array. A closure likewise: `(() => void) | null` is the function value itself, null
     // when it has no code to run.
+    // (an object of fields too, object-literal references: `{ k: 6 }` given for `{ k: number } | null`)
     auto isStringOrArray = [&](mlir::Type type) {
-        return mlir::isa<mlir_ts::StringType, mlir_ts::ArrayType>(type) || isClosure(type);
+        return mlir::isa<mlir_ts::StringType, mlir_ts::ArrayType, mlir_ts::ObjectType>(type) || isClosure(type);
     };
     auto in = castOp.getIn().getType();
     auto out = castOp.getType();
@@ -519,7 +520,13 @@ inline bool isView(mlir::Operation *op)
                MLIRTypeHelper::getMissingValueElement(missing) == valueType;
     };
 
+    // ...or an object seen as another object type (object-literal references): `{ x, y, len() }` given for
+    // `{ x; len(): number }` (MLIRGenImpl::cast's same pointer), `<object>{}` under -mm=own. A cast between two is
+    // the pointer - a copy of the fields is a block of its own (`ts.New`), not a cast: one block
+    auto isObjectOfFields = [](mlir::Type type) { return mlir::isa<mlir_ts::ObjectType>(type); };
+
     return (keeps(in) && keeps(out)) || (isClosure(in) && isClosure(out)) || isMadeObject() || isNullableView ||
+           (isObjectOfFields(in) && isObjectOfFields(out)) ||
            isValueStorage(in, out) || isValueStorage(out, in) || isMissingValueView(in, out) ||
            isMissingValueView(out, in);
 }
@@ -3329,6 +3336,22 @@ inline RecordFieldSource recordFieldSource(mlir::Value value)
         return RecordFieldSource::Immortal;
     }
 
+    // a field taken out of a call's unboxed borrowing record (spec 36, a @value that borrows its arguments): what that
+    // record borrows (`{ start: mk(s, d).start }`, a @value given to an object type)
+    if (auto extractOp = root.getDefiningOp<mlir_ts::ExtractPropertyOp>())
+    {
+        auto whole = extractOp.getObject();
+        while (auto castOp = whole.getDefiningOp<mlir_ts::CastOp>())
+        {
+            whole = castOp.getIn();
+        }
+
+        if (auto *def = whole.getDefiningOp(); def && isCall(def) && isUnboxedRecordResult(def))
+        {
+            return RecordFieldSource::Place;
+        }
+    }
+
     if (isFresh(root))
     {
         return RecordFieldSource::Fresh;
@@ -3336,7 +3359,9 @@ inline RecordFieldSource recordFieldSource(mlir::Value value)
 
     if (auto loadOp = root.getDefiningOp<mlir_ts::LoadOp>())
     {
-        if (isPlace(loadOp.getReference()))
+        // (or a global's value, which an assignment of the global frees: `{ v: G }`, bounded by `G = ...` as an
+        // unboxed record of it is)
+        if (isPlace(loadOp.getReference()) || loadOp.getReference().getDefiningOp<mlir_ts::AddressOfOp>())
         {
             return RecordFieldSource::Place;
         }

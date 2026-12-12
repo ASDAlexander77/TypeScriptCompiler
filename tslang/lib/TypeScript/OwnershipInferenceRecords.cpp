@@ -87,11 +87,94 @@ namespace own_inference
             {
                 if (auto castOp = mlir::dyn_cast<mlir_ts::CastOp>(user))
                 {
+                    // (the box seen as its object type, object-literal references: its uses are the record's)
+                    // (one made into interfaces is seen through them, below)
+                    if (mlir::isa<mlir_ts::ObjectType>(castOp.getType()) &&
+                        llvm::none_of(castOp->getUsers(), [](mlir::Operation *castUser) {
+                            return mlir::isa<mlir_ts::NewInterfaceOp>(castUser);
+                        }))
+                    {
+                        record->interfaces.push_back(castOp.getResult());
+                        continue;
+                    }
+
                     for (auto *castUser : castOp->getUsers())
                     {
                         if (auto newInterfaceOp = mlir::dyn_cast<mlir_ts::NewInterfaceOp>(castUser))
                         {
                             record->interfaces.push_back(newInterfaceOp.getResult());
+                        }
+                    }
+                }
+            }
+
+            // ...and a field written through the box seen as its object type after it is made (`o.v = c` of a
+            // `const o = { v: ... }`): a field it borrows given another borrowed value, as a write into the literal's
+            // local was (spec 36)
+            for (auto view : record->interfaces)
+            {
+                if (!mlir::isa<mlir_ts::ObjectType>(view.getType()))
+                {
+                    continue;
+                }
+
+                for (auto *viewUser : view.getUsers())
+                {
+                    auto propertyRefOp = mlir::dyn_cast<mlir_ts::PropertyRefOp>(viewUser);
+                    if (!propertyRefOp)
+                    {
+                        continue;
+                    }
+
+                    auto borrows = llvm::is_contained(fields, static_cast<int32_t>(propertyRefOp.getPosition()));
+                    for (auto *fieldUser : propertyRefOp->getUsers())
+                    {
+                        auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(fieldUser);
+                        if (!storeOp || storeOp.getReference() != propertyRefOp.getResult())
+                        {
+                            continue;
+                        }
+
+                        auto source = recordFieldSource(storeOp.getValue());
+                        if (source == RecordFieldSource::NoBlock)
+                        {
+                            continue;
+                        }
+
+                        if (source == RecordFieldSource::Unknown || !borrows || source == RecordFieldSource::Fresh)
+                        {
+                            return;
+                        }
+
+                        // (rc's retain for the write goes with the borrow, as a field's does)
+                        if (auto *retain = retainBefore(storeOp.getValue(), storeOp))
+                        {
+                            run.fieldBorrowRetains.insert(retain);
+                        }
+
+                        record->borrowed.push_back({storeOp, source});
+                    }
+                }
+            }
+
+            // rc's retain of the literal read whole into the box (object-literal references: the box filled by one
+            // store, `const o = { v: G }`): its borrowed fields' retain, which goes with them as a field's does
+            if (!record->borrowed.empty())
+            {
+                for (auto *user : varOp->getUsers())
+                {
+                    if (auto loadOp = mlir::dyn_cast<mlir_ts::LoadOp>(user))
+                    {
+                        for (auto *loadUser : loadOp->getUsers())
+                        {
+                            // (...and the store that fills the box: the record's uses are its views', through its
+                            // field stores - run.recordStoreUses)
+                            auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(loadUser);
+                            if (mlir::isa<mlir_ts::RetainOp>(loadUser) ||
+                                (storeOp && storeOp.getReference() == newOp.getResult()))
+                            {
+                                run.fieldBorrowRetains.insert(loadUser);
+                            }
                         }
                     }
                 }
@@ -518,6 +601,32 @@ namespace own_inference
                     continue;
                 }
 
+                // stored into a field another borrowing record borrows (spec 32, recordStoreUses): whatever uses that
+                // record reads it, and that record keeps what this one keeps (a @value's field given to an object type's
+                // box: `const tl: { start: Vec } = mk(s, d)`)
+                if (auto found = run.recordStoreUses.find(user); found != run.recordStoreUses.end() && found->second)
+                {
+                    for (auto &recordUse : found->second->walk.uses)
+                    {
+                        walk.uses.push_back({recordUse.op, {kills.begin(), kills.end()}, recordUse.callee});
+                    }
+
+                    if (pending.record && found->second->walk.kept)
+                    {
+                        keep(found->second->walk.kept);
+                    }
+
+                    if (pending.record)
+                    {
+                        for (auto *returned : found->second->walk.returns)
+                        {
+                            walk.returns.push_back(returned);
+                        }
+                    }
+
+                    continue;
+                }
+
                 // a local that holds it: its reads
                 auto varOp = mlir::dyn_cast<mlir_ts::VariableOp>(user);
                 auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(user);
@@ -740,6 +849,18 @@ namespace own_inference
 
                 if (mlir::isa<mlir_ts::ReleaseSlotOp, mlir_ts::RetainSlotOp, mlir_ts::RetainOp, mlir_ts::ReleaseOp>(user))
                 {
+                    continue;
+                }
+
+                // a union parameter (`a: Fish | Bird`): its tag read, and the member it holds, as a cast is
+                if (mlir::isa<mlir_ts::GetTypeInfoFromUnionOp>(user))
+                {
+                    continue;
+                }
+
+                if (mlir::isa<mlir_ts::GetValueFromUnionOp>(user))
+                {
+                    values.push_back(user->getResult(0));
                     continue;
                 }
 
@@ -975,6 +1096,15 @@ namespace own_inference
 
             for (auto *drop : run.drops)
             {
+                // a store to a global frees its old value and what that owns, never a block this function made
+                // (dropsChain's rule for a chain of known places, here for a record's, whose places are not known:
+                // `const [a, b] = bagOf(k)` at module level, the iterator a record of the new bag)
+                auto releaseSlotOp = mlir::dyn_cast<mlir_ts::ReleaseSlotOp>(drop);
+                if (releaseSlotOp && releaseSlotOp.getSlot().getDefiningOp<mlir_ts::AddressOfOp>() && chain.owned())
+                {
+                    continue;
+                }
+
                 if (drop != call && dropsChain(drop, chain, call))
                 {
                     ends.push_back(drop);

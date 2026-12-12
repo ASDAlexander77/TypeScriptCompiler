@@ -1616,7 +1616,9 @@ namespace own_inference
 
                 // the function value a call goes through: what it returns is the caller's, not a part
                 // of the function (`a.fn()` of a field `fn: () => string`, a string kept past `a`)
-                if (isCall(user) && use.getOperandNumber() == 0 && calleeValue(user) == pending.value)
+                // ...nor of its bound `this`: a method read out of a method field (`item.method(42)`, object-literal
+                // references), whose `this` is the GetThis of the value the callee is the GetMethod of (isCalleeOperand)
+                if (isCall(user) && ((use.getOperandNumber() == 0 && calleeValue(user) == pending.value) || isCalleeOperand(use)))
                 {
                     continue;
                 }
@@ -1684,25 +1686,103 @@ namespace own_inference
 
         auto getThisOp = use.get().getDefiningOp<mlir_ts::GetThisOp>();
         auto getMethodOp = callee.getDefiningOp<mlir_ts::GetMethodOp>();
-        auto methodField = getThisOp ? getThisOp.getOperand().getDefiningOp<mlir_ts::LoadOp>() : mlir_ts::LoadOp();
-        if (use.getOperandNumber() != 1 || !getMethodOp || !methodField || getThisOp.getOperand() != getMethodOp.getBoundFunc())
+        if (use.getOperandNumber() != 1 || !getThisOp || !getMethodOp || getThisOp.getOperand() != getMethodOp.getBoundFunc())
         {
             return false;
         }
 
-        if (mlir::isa<mlir_ts::BoundRefType>(methodField.getReference().getType()))
+        // a method read out of a field, run on the object it was read from
+        auto isMethodField = [](mlir_ts::LoadOp methodField) {
+            if (mlir::isa<mlir_ts::BoundRefType>(methodField.getReference().getType()))
+            {
+                return true;
+            }
+
+            // ...or a closure this closure captured, read out of its own box (golden_line_cab's cabLimb: `cap` running
+            // `ring`): a box's fields are filled once, where the closure is made, and never written again
+            auto fieldOp = methodField.getReference().getDefiningOp<mlir_ts::PropertyRefOp>();
+            auto box = fieldOp ? mlir::dyn_cast<mlir::BlockArgument>(fieldOp.getObjectRef()) : mlir::BlockArgument();
+            auto refType = box ? mlir::dyn_cast<mlir_ts::RefType>(box.getType()) : mlir_ts::RefType();
+            return refType && box.getArgNumber() == 0 && box.getOwner()->isEntryBlock() &&
+                   mlir::isa<mlir_ts::TupleType>(refType.getElementType()) &&
+                   mlir::isa<mlir_ts::BoundFunctionType>(methodField.getType());
+        };
+
+        auto bound = getThisOp.getOperand();
+        if (auto methodField = bound.getDefiningOp<mlir_ts::LoadOp>())
         {
+            return isMethodField(methodField);
+        }
+
+        // ...or a merge of such ways (`const h = o.g ?? v.g; h()`, object-literal references): each way a method field
+        // as above, a method of an object here (its `this` owned or lent here), or a function value made here. A way
+        // that is none of them is not taken
+        auto isWay = [&](mlir::Value way) {
+            while (auto castOp = way.getDefiningOp<mlir_ts::CastOp>())
+            {
+                if (!mlir::isa<mlir_ts::BoundFunctionType, mlir_ts::HybridFunctionType, mlir_ts::FunctionType>(castOp.getIn().getType()))
+                {
+                    break;
+                }
+
+                way = castOp.getIn();
+            }
+
+            auto *def = way.getDefiningOp();
+            if (auto methodField = mlir::dyn_cast_or_null<mlir_ts::LoadOp>(def))
+            {
+                return isMethodField(methodField);
+            }
+
+            return mlir::isa_and_nonnull<mlir_ts::ThisSymbolRefOp, mlir_ts::ThisVirtualSymbolRefOp, mlir_ts::InterfaceSymbolRefOp,
+                                         mlir_ts::CreateBoundFunctionOp,
+                                         mlir_ts::SymbolRefOp>(def);
+        };
+
+        if (auto ifOp = bound.getDefiningOp<mlir_ts::IfOp>())
+        {
+            auto index = mlir::cast<mlir::OpResult>(bound).getResultNumber();
+            for (auto *region : {&ifOp.getThenRegion(), &ifOp.getElseRegion()})
+            {
+                auto *terminator = region->empty() ? nullptr : region->back().getTerminator();
+                if (!mlir::isa_and_nonnull<mlir_ts::ResultOp>(terminator) || index >= terminator->getNumOperands() ||
+                    !isWay(terminator->getOperand(index)))
+                {
+                    return false;
+                }
+            }
+
             return true;
         }
 
-        // ...or a closure this closure captured, read out of its own box (golden_line_cab's cabLimb: `cap` running
-        // `ring`): a box's fields are filled once, where the closure is made, and never written again
-        auto fieldOp = methodField.getReference().getDefiningOp<mlir_ts::PropertyRefOp>();
-        auto box = fieldOp ? mlir::dyn_cast<mlir::BlockArgument>(fieldOp.getObjectRef()) : mlir::BlockArgument();
-        auto refType = box ? mlir::dyn_cast<mlir_ts::RefType>(box.getType()) : mlir_ts::RefType();
-        return refType && box.getArgNumber() == 0 && box.getOwner()->isEntryBlock() &&
-               mlir::isa<mlir_ts::TupleType>(refType.getElementType()) &&
-               mlir::isa<mlir_ts::BoundFunctionType>(methodField.getType());
+        if (auto argument = mlir::dyn_cast<mlir::BlockArgument>(bound); argument && !argument.getOwner()->isEntryBlock())
+        {
+            auto *block = argument.getOwner();
+            if (block->hasNoPredecessors())
+            {
+                return false;
+            }
+
+            for (auto predecessor = block->pred_begin(); predecessor != block->pred_end(); ++predecessor)
+            {
+                auto branchOp = mlir::dyn_cast<mlir::BranchOpInterface>((*predecessor)->getTerminator());
+                if (!branchOp)
+                {
+                    return false;
+                }
+
+                auto operands = branchOp.getSuccessorOperands(predecessor.getSuccessorIndex());
+                auto way = operands[argument.getArgNumber()];
+                if (!way || !isWay(way))
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        return false;
     }
 
 } // namespace own_inference

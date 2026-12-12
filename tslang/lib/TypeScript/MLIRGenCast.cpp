@@ -1451,6 +1451,20 @@ namespace mlirgen
         LLVM_DEBUG(llvm::dbgs() << "\n!! cast " << valueType << "\n -> " << type
                                 << "\n";);
 
+        // Under -mm=own a global's initializer given the object of another global that may be assigned again (a `var`,
+        // a `let`, an export's: `var c: A.Counter = <A.Counter>A.counterObj`) takes a copy of it: two globals cannot both
+        // own the object, and own cannot prove the other outlives it (USER RULING 2026-12-12: own copies where a second
+        // holder would be needed, as before object-literal references, with the warning). A `const`'s is immortal
+        if (auto copied = copyOtherGlobalsObjectUnderOwn(location, type, value, genContext))
+        {
+            value = copied;
+            valueType = value.getType();
+            if (type == valueType)
+            {
+                return value;
+            }
+        }
+
         // a GpuArray (docs/gpu.md) is the GPU's: it is no array of the CPU's, nor anything else but a GpuArray of
         // its own elements (an optional of one, or a union with one, keeps it as it is)
         if (isa<mlir_ts::GpuArrayType>(valueType) && !isa<mlir_ts::OptionalType>(type) && !isa<mlir_ts::UnionType>(type))
@@ -1563,14 +1577,40 @@ namespace mlirgen
                 // field: nothing else holds it to see a change through either)
                 auto castOp = value.getDefiningOp<mlir_ts::CastOp>();
                 auto freshLiteral = castOp && castOp->getOperand(0).getDefiningOp<mlir_ts::NewOp>() && value.hasOneUse();
-                if (!freshLiteral)
+                // (nor for the object an `any` holds, read as its number fields: castAnyToObjectOfTuple's copy out of the box)
+                auto readOutOfAny = castOp && isa<mlir_ts::AnyType>(castOp->getOperand(0).getType());
+                if (!freshLiteral && !readOutOfAny)
                 {
                     emitWarning(location, "") << "Cloned object is used: the fields of '" << to_print(valueType)
                                               << "' are copied into a new '" << to_print(type)
                                               << "', and a change through either is not seen through the other";
                 }
                 CAST_A(tupleValue, location, storageTuple, value, genContext);
-                return V(boxTupleAsObject(location, tupleValue));
+                // (under -mm=own the copy's tuple made of its fields - `{ x: adapter }` - is made as a literal is: a
+                // ts.CreateTuple of an owned value read into the block was a second reference of the value)
+                mlir::Value fieldsValue = V(tupleValue);
+                if (compileOptions.memoryModel == MemoryModelOwn && !ownGlobalBoxTakesFields())
+                {
+                    if (auto createTupleOp = fieldsValue.getDefiningOp<mlir_ts::CreateTupleOp>(); createTupleOp && fieldsValue.use_empty())
+                    {
+                        SmallVector<mlir::Value> fields(createTupleOp.getOperands().begin(), createTupleOp.getOperands().end());
+                        fieldsValue = ownTupleOfFields(location, storageTuple, fields);
+                        createTupleOp->erase();
+                    }
+                }
+
+                // (in a global's initializer under -mm=own the copy is a temporary of the call it is given to - `const kept =
+                // call(wrap(f), 1)` - a block on the stack that borrows its fields: what each was made of gives it back
+                // after the call, OwnershipSignaturePass's isGivenOnlyToCalls)
+                if (compileOptions.memoryModel == MemoryModelOwn && ownGlobalBoxTakesFields())
+                {
+                    auto stackBox = builder.create<mlir_ts::NewOp>(location, mlir_ts::ValueRefType::get(storageTuple),
+                                                                   builder.getBoolAttr(true));
+                    builder.create<mlir_ts::StoreOp>(location, fieldsValue, stackBox);
+                    return V(builder.create<mlir_ts::CastOp>(location, mlir_ts::ObjectType::get(storageTuple), stackBox));
+                }
+
+                return V(boxTupleAsObject(location, fieldsValue));
             }
         }
 
@@ -1580,7 +1620,26 @@ namespace mlirgen
             && isa<mlir_ts::TupleType>(objectType.getStorageType()) && isa<mlir_ts::TupleType, mlir_ts::ConstTupleType>(valueType))
         {
             CAST_A(tupleValue, location, objectType.getStorageType(), value, genContext);
-            auto objectValue = boxTupleAsObject(location, tupleValue);
+            // -mm=own: a @value's fields (`const tl: { start: Vec } = mk(...)`) given to the block as a literal's are, field
+            // by field, so the block is a borrowing record of what the value borrows (spec 32); a whole tuple stored
+            // into it was a second reference of the value
+            mlir::Value fieldsValue = V(tupleValue);
+            auto fromValue = fieldsValue.getDefiningOp<mlir_ts::CastOp>();
+            if (compileOptions.memoryModel == MemoryModelOwn && !ownGlobalBoxTakesFields() && fromValue &&
+                isa<mlir_ts::ValueType>(fromValue.getIn().getType()))
+            {
+                auto storage = mlir::cast<mlir_ts::TupleType>(objectType.getStorageType());
+                SmallVector<mlir::Value> fields;
+                for (auto index : llvm::seq<unsigned>(0, storage.size()))
+                {
+                    fields.push_back(builder.create<mlir_ts::ExtractPropertyOp>(
+                        location, storage.getType(index), fieldsValue, builder.getDenseI64ArrayAttr({(int64_t)index})));
+                }
+
+                fieldsValue = ownTupleOfFields(location, storage, fields);
+            }
+
+            auto objectValue = boxTupleAsObject(location, fieldsValue);
             if (objectValue.getType() != type)
             {
                 return V(builder.create<mlir_ts::CastOp>(location, type, objectValue));
@@ -1917,7 +1976,21 @@ namespace mlirgen
             if (!isa<mlir_ts::OptionalType, mlir_ts::UnionType>(valueType))
             {
                 CAST_A(storage, location, destValueType.getStorageType(), valueStorage(location, value), genContext);
-                return V(builder.create<mlir_ts::CastOp>(location, destValueType, storage));
+                // -mm=own: an object's fields read into a @value (`const back: Ray = tl` of an object type) are made into
+                // the value as a literal's are, so the value is an unboxed record that borrows them (spec 36); a tuple
+                // made of the fields read was a second reference of each
+                mlir::Value storageValue = V(storage);
+                auto createTupleOp = storageValue.getDefiningOp<mlir_ts::CreateTupleOp>();
+                auto storageTuple = dyn_cast<mlir_ts::TupleType>(destValueType.getStorageType());
+                if (compileOptions.memoryModel == MemoryModelOwn && !ownGlobalBoxTakesFields() && createTupleOp &&
+                    storageTuple && isa<mlir_ts::ObjectType>(valueType) && storageValue.use_empty())
+                {
+                    SmallVector<mlir::Value> fields(createTupleOp.getOperands().begin(), createTupleOp.getOperands().end());
+                    storageValue = ownTupleOfFields(location, storageTuple, fields);
+                    createTupleOp->erase();
+                }
+
+                return V(builder.create<mlir_ts::CastOp>(location, destValueType, storageValue));
             }
         }
         else if (isa<mlir_ts::ValueType>(valueType) && !isa<mlir_ts::OptionalType, mlir_ts::UnionType>(type))
@@ -6644,38 +6717,6 @@ namespace mlirgen
     ValueOrLogicalResult MLIRGenImpl::castAnyToObjectOfTuple(mlir::Location location, mlir_ts::ObjectType objectType,
                                                              mlir::Value value, const GenContext &genContext)
     {
-        // (under -mm=own one read of the box, checked: each branch's cast of the `any` is a reference of its own, and
-        // the second was refused. A box of an object of the type is the object; anything else throws)
-        if (compileOptions.memoryModel == MemoryModelOwn)
-        {
-            auto funcName = ".check_object";
-            removeGenericFunctionMap(funcName);
-
-            stringstream ss;
-            ss << S("function __check_object<T>(sameLayout: boolean) {\n");
-            ss << S("if (!sameLayout) throw \"Can't cast from any: the value is not an object of type '")
-               << nameInGeneratedString(to_print(objectType)) << S("'\";\n}\n");
-
-            MLIRLocationGuard vgLoc(overwriteLoc);
-            overwriteLoc = location;
-            if (mlir::failed(parsePartialStatements(ss.str())))
-            {
-                return mlir::failure();
-            }
-
-            auto funcResult = resolveIdentifier(location, funcName, genContext);
-            GenContext funcCallGenContext(genContext);
-            funcCallGenContext.typeAliasMap.insert({".TYPE_ALIAS_T", objectType});
-            SmallVector<mlir::Value, 4> operands;
-            operands.push_back(builder.create<mlir_ts::IsTupleOfLayoutOp>(location, getBooleanType(), value, mlir::TypeAttr::get(objectType)));
-            NodeFactory nf(NodeFactoryFlags::None);
-            auto checked = mlirGenCallExpression(location, funcResult,
-                                                 {nf.createTypeReferenceNode(nf.createIdentifier(S(".TYPE_ALIAS_T")).as<Node>())},
-                                                 operands, funcCallGenContext);
-            EXIT_IF_FAILED(checked)
-            return V(builder.create<mlir_ts::CastOp>(location, objectType, value));
-        }
-
         // a box of an object of the type (its layout id says so, TypeOfOpHelper::layoutIdOf) is the object; anything
         // else is read as the type's tuple, checked - a class object, a number, a tuple of other fields throw
         mlir::Value holdsObject = builder.create<mlir_ts::IsTupleOfLayoutOp>(location, getBooleanType(), value,
@@ -6683,10 +6724,105 @@ namespace mlirgen
         auto ifOp = builder.create<mlir_ts::IfOp>(location, mlir::TypeRange{objectType}, holdsObject, true);
 
         builder.setInsertionPointToStart(&ifOp.getThenRegion().front());
-        auto sameValue = builder.create<mlir_ts::CastOp>(location, objectType, value);
+        mlir::Value sameValue = builder.create<mlir_ts::CastOp>(location, objectType, value);
+        // (under -mm=own the box's object stays the box's: a copy of it, which the value given it owns - USER RULING
+        // 2026-12-12, own copies where a second holder would be needed, as before object-literal references; the other
+        // branch reads a copy already)
+        if (compileOptions.memoryModel == MemoryModelOwn)
+        {
+            if (auto copied = ownCopyObject(location, sameValue))
+            {
+                sameValue.getDefiningOp()->setAttr(OWN_COPIED_OUT_ATTR_NAME, builder.getUnitAttr());
+                emitWarning(location, "") << "Cloned object is used: -mm=own copies the object the 'any' holds";
+                sameValue = copied;
+            }
+        }
         builder.create<mlir_ts::ResultOp>(location, mlir::ValueRange{sameValue});
 
         builder.setInsertionPointToStart(&ifOp.getElseRegion().front());
+
+        // ...or a box of an object of the type's fields with some of its numbers s32 (`const o = { x: 1, y: 2.5 }` boxed,
+        // read as `{ x: number; y: number }`: a literal keeps s32 fields, USER RULING 2026-12-12): that object, its fields
+        // converted. Each mix of s32 and number fields is a layout of its own, up to three number fields (as
+        // castAnyToTupleOfNumbers reads a tuple); past three, only all of them s32
+        SmallVector<mlir_ts::ObjectType> intLayouts;
+        if (auto storageTuple = dyn_cast<mlir_ts::TupleType>(objectType.getStorageType()))
+        {
+            SmallVector<unsigned> numberFields;
+            for (auto [index, field] : llvm::enumerate(storageTuple.getFields()))
+            {
+                if (isa<mlir_ts::NumberType>(field.type))
+                {
+                    numberFields.push_back(index);
+                }
+            }
+
+            auto s32Type = builder.getIntegerType(32, true);
+            auto all = (1u << numberFields.size()) - 1;
+            for (unsigned mask = numberFields.size() > 3 ? all : 1; !numberFields.empty() && mask <= all; ++mask)
+            {
+                SmallVector<mlir_ts::FieldInfo> fields(storageTuple.getFields().begin(), storageTuple.getFields().end());
+                for (auto [bit, fieldIndex] : llvm::enumerate(numberFields))
+                {
+                    if (mask & (1u << bit))
+                    {
+                        fields[fieldIndex].type = s32Type;
+                    }
+                }
+
+                intLayouts.push_back(mlir_ts::ObjectType::get(mlir_ts::TupleType::get(builder.getContext(), fields)));
+            }
+        }
+
+        std::function<ValueOrLogicalResult(size_t)> fromLayout = [&](size_t index) -> ValueOrLogicalResult {
+            if (index == intLayouts.size())
+            {
+                return castAnyToObjectOfTupleOtherwise(location, objectType, value, genContext);
+            }
+
+            auto intObjectType = intLayouts[index];
+            mlir::Value holdsIntObject = builder.create<mlir_ts::IsTupleOfLayoutOp>(location, getBooleanType(), value,
+                                                                                   mlir::TypeAttr::get(intObjectType));
+            auto intIfOp = builder.create<mlir_ts::IfOp>(location, mlir::TypeRange{objectType}, holdsIntObject, true);
+            builder.setInsertionPointToStart(&intIfOp.getThenRegion().front());
+            auto intObject = builder.create<mlir_ts::CastOp>(location, intObjectType, value);
+            mlir::Value converted;
+            // (under -mm=own a copy of the box's object, its numbers converted: see the branch above)
+            if (compileOptions.memoryModel == MemoryModelOwn)
+            {
+                if ((converted = ownCopyObject(location, intObject, 0, objectType)))
+                {
+                    intObject->setAttr(OWN_COPIED_OUT_ATTR_NAME, builder.getUnitAttr());
+                }
+            }
+
+            if (!converted)
+            {
+                auto result = cast(location, objectType, intObject, genContext);
+                EXIT_IF_FAILED_OR_NO_VALUE(result)
+                converted = V(result);
+            }
+
+            builder.create<mlir_ts::ResultOp>(location, mlir::ValueRange{converted});
+            builder.setInsertionPointToStart(&intIfOp.getElseRegion().front());
+            auto otherwise = fromLayout(index + 1);
+            EXIT_IF_FAILED_OR_NO_VALUE(otherwise)
+            builder.create<mlir_ts::ResultOp>(location, mlir::ValueRange{V(otherwise)});
+            builder.setInsertionPointAfter(intIfOp);
+            return V(intIfOp.getResults().front());
+        };
+
+        auto otherwise = fromLayout(0);
+        EXIT_IF_FAILED_OR_NO_VALUE(otherwise)
+        builder.create<mlir_ts::ResultOp>(location, mlir::ValueRange{V(otherwise)});
+        builder.setInsertionPointAfter(ifOp);
+        return V(ifOp.getResults().front());
+    }
+
+    // castAnyToObjectOfTuple's last way: the box read as the type's tuple (or a literal's layout of it), checked
+    ValueOrLogicalResult MLIRGenImpl::castAnyToObjectOfTupleOtherwise(mlir::Location location, mlir_ts::ObjectType objectType,
+                                                                      mlir::Value value, const GenContext &genContext)
+    {
         // (a literal boxed as a value has its nested literals as tuples too: `{ p: { n: 5 }, s: "x" }` read as
         // `{ p: { n: number }; s: string }`, whose `p` is an object - read as the literal's layout, and converted)
         auto storageType = objectType.getStorageType();
@@ -6694,11 +6830,29 @@ namespace mlirgen
         auto readAs = [&](mlir::Type layout) -> ValueOrLogicalResult {
             auto tupleValue = castAnyToTupleOfNumbers(location, layout, value, genContext);
             EXIT_IF_FAILED_OR_NO_VALUE(tupleValue)
+            // (under -mm=own a tuple of the box holding strings or objects is the box's: its fields copied out, the
+            // strings and the objects copied - USER RULING 2026-12-12, own copies where a second holder would be needed)
+            auto *tupleCast = V(tupleValue).getDefiningOp();
+            auto layoutTuple = dyn_cast<mlir_ts::TupleType>(layout);
+            if (compileOptions.memoryModel == MemoryModelOwn && layoutTuple && isa_and_nonnull<mlir_ts::CastOp>(tupleCast)
+                && isa<mlir_ts::AnyType>(tupleCast->getOperand(0).getType()) && mth.ownsHeapMemory(location, layoutTuple)
+                && ownCanCopyFields(location, layoutTuple, layoutTuple))
+            {
+                tupleCast->setAttr(OWN_COPIED_OUT_ATTR_NAME, builder.getUnitAttr());
+                auto whole = V(tupleValue);
+                auto fields = ownCopyFields(location, layoutTuple, layoutTuple, [&](unsigned index, mlir::Type type) -> mlir::Value {
+                    return builder.create<mlir_ts::ExtractPropertyOp>(location, type, whole,
+                                                                      builder.getDenseI64ArrayAttr({(int64_t)index}));
+                });
+                tupleValue = V(ownTupleOfFields(location, layoutTuple, fields));
+            }
+
             return cast(location, objectType, V(tupleValue), genContext);
         };
 
         ValueOrLogicalResult objectValue = mlir::failure();
-        if (literalLayout == storageType)
+        // (not under -mm=own: a literal given for `any` there is an object, its nested literals objects too)
+        if (literalLayout == storageType || compileOptions.memoryModel == MemoryModelOwn)
         {
             objectValue = readAs(storageType);
         }
@@ -6719,11 +6873,7 @@ namespace mlirgen
             objectValue = V(literalIfOp.getResults().front());
         }
 
-        EXIT_IF_FAILED_OR_NO_VALUE(objectValue)
-        builder.create<mlir_ts::ResultOp>(location, mlir::ValueRange{V(objectValue)});
-
-        builder.setInsertionPointAfter(ifOp);
-        return V(ifOp.getResults().front());
+        return objectValue;
     }
 
     // `any` to a union whose members the box's tag tells apart (`number | string | null`, one class at most): each
@@ -7433,7 +7583,11 @@ namespace mlirgen
         // this block releases what its fields hold when it dies, so it has to take a reference
         // to each of them first - the same debt an array literal's data block carries (§9.21),
         // and inert until an interface became an owner (§9.31), which is why it went unnoticed
-        mlirGenRetainCaptured(location, mlir::ValueRange{inEffective});
+        // (not under -mm=own in a global's initializer: the block takes them over, ownGlobalBoxTakesFields)
+        if (!ownGlobalBoxTakesFields())
+        {
+            mlirGenRetainCaptured(location, mlir::ValueRange{inEffective});
+        }
 
         builder.create<mlir_ts::StoreOp>(location, inEffective, valueAddr);
         auto inCasted = builder.create<mlir_ts::CastOp>(location, objType, valueAddr);
@@ -7645,7 +7799,10 @@ namespace mlirgen
         auto objectCastOp = inEffective.getDefiningOp<mlir_ts::CastOp>();
         auto ownedLiteralBox = objectCastOp && objectCastOp->hasAttr(OWNED_RESULT_ATTR_NAME) &&
                                objectCastOp.getIn().getDefiningOp<mlir_ts::NewOp>();
-        if (!(compileOptions.memoryModel == MemoryModelOwn && ownedLiteralBox))
+        // (nor, under -mm=own, for any object of fields: object-literal references, stage 4 - a block whose owner holds
+        // it, `const q: Options<number> = held`, as one of a class object is)
+        auto objectOfFields = isa<mlir_ts::TupleType>(effectiveObjType.getStorageType());
+        if (!(compileOptions.memoryModel == MemoryModelOwn && (ownedLiteralBox || objectOfFields)))
         {
             builder.create<mlir_ts::RetainOp>(location, interfaceValue);
             interfaceValue.getDefiningOp()->setAttr(OWNED_RESULT_ATTR_NAME, builder.getUnitAttr());

@@ -77,6 +77,12 @@ namespace own_signature
             newOp->removeAttr(OWN_RECORD_BORROWED_FIELDS_ATTR_NAME);
             for (auto *user : newOp->getUsers())
             {
+                // (the box seen as its object type)
+                if (mlir::isa<mlir_ts::CastOp>(user))
+                {
+                    user->removeAttr(OWN_RECORD_BORROWED_FIELDS_ATTR_NAME);
+                }
+
                 for (auto *viewUser : user->getUsers())
                 {
                     if (mlir::isa<mlir_ts::NewInterfaceOp>(viewUser))
@@ -379,6 +385,52 @@ namespace own_signature
         return true;
     }
 
+    // Does an object reach a return of its function, through views and locals it is declared into?
+    static bool objectLeavesFunction(mlir::Value object)
+    {
+        llvm::SmallVector<mlir::Value> work{object};
+        llvm::SmallPtrSet<mlir::Value, 8> seen;
+        while (!work.empty())
+        {
+            auto value = work.pop_back_val();
+            if (!seen.insert(value).second)
+            {
+                continue;
+            }
+
+            for (auto *user : value.getUsers())
+            {
+                if (mlir::isa<mlir_ts::ReturnOp, mlir_ts::ReturnValOp, mlir_ts::ReturnInternalOp, mlir_ts::YieldReturnValOp>(user))
+                {
+                    return true;
+                }
+
+                if (auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(user); storeOp && storeOp.getValue() == value)
+                {
+                    if (auto varOp = storeOp.getReference().getDefiningOp<mlir_ts::VariableOp>())
+                    {
+                        work.push_back(varOp.getResult());
+                        continue;
+                    }
+
+                    // stored anywhere else (a result slot, a field): as leaving
+                    return true;
+                }
+
+                if (mlir::isa<mlir_ts::CastOp, mlir_ts::VariableOp>(user) ||
+                    (mlir::isa<mlir_ts::LoadOp>(user) && mlir::isa<mlir_ts::VariableOp>(value.getDefiningOp())))
+                {
+                    for (auto result : user->getResults())
+                    {
+                        work.push_back(result);
+                    }
+                }
+            }
+        }
+
+        return false;
+    }
+
     void OwnershipSignaturePass::classifyRecordBox(mlir_ts::NewOp newOp)
     {
         auto boxOp = recordBoxOf(newOp.getResult());
@@ -426,6 +478,28 @@ namespace own_signature
             if (!castOp || !isView(castOp))
             {
                 return;
+            }
+
+            // ...or as the object type it is (object-literal references): each release of it names the box's routine
+            // (OWN_RECORD_BORROWED_FIELDS_ATTR_NAME on this cast, ReleaseOpLowering)
+            // Not one that leaves the function: a caller's release of a returned object knows no routine but its type's,
+            // which would free the borrowed fields too (an interface's vtable tag carries the routine; an object's
+            // nothing - `[Symbol.iterator]() { return { owner: this, next() {...} } }`, whose caller's release freed the
+            // bag it still owned)
+            // (an object cast made into interfaces is the interface form below: their vtable carries the record's
+            // routine - `hit(ray) { return { thing: this, ray }; }` as a `Hit`)
+            auto madeIntoInterface = llvm::any_of(castOp->getUsers(), [](mlir::Operation *castUser) {
+                return mlir::isa<mlir_ts::NewInterfaceOp>(castUser);
+            });
+            if (mlir::isa<mlir_ts::ObjectType>(castOp.getType()) && !madeIntoInterface)
+            {
+                if (objectLeavesFunction(castOp.getResult()))
+                {
+                    return;
+                }
+
+                interfaces.push_back(castOp);
+                continue;
             }
 
             for (auto *castUser : castOp->getUsers())
