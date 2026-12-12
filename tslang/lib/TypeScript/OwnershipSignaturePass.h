@@ -513,8 +513,8 @@ class OwnershipSignaturePass : public mlir::PassWrapper<OwnershipSignaturePass, 
     llvm::DenseMap<mlir::Operation *, llvm::SmallVector<int32_t>> takenParams;
     // Of a function's kept parameters, those taken on every path to a return: a move dominates
     // each (`if (found) { e.value = v; return true; } return false;` takes `v` on one path only).
+    // Asked again each round of computeFacts: what is kept, and what keeps it, grows from round to round.
     llvm::SmallVector<int32_t> takenOnEveryPath(mlir_ts::FuncOp funcOp, llvm::ArrayRef<int32_t> kept);
-    llvm::DenseMap<mlir::Operation *, llvm::SmallVector<int32_t>> everyPathCache;
 
     // ---- Facts a signature says (`@keeps`, `@borrows`, `@lends`) ----
     //
