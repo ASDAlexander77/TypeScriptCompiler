@@ -1,5 +1,13 @@
 # What's new
 
+- A value of an object type (`{ x: number }`, `type P = { ... }`) is an object, as in JavaScript, under `-mm=gc`, `-mm=rc`
+  and `-mm=none`: every variable, element, field or argument that holds it refers to the same one, so a change through
+  one is seen through the others, and `===` compares identity (#1205, #1206). It was a value copied on every assignment:
+  `const r = q; r.x = 5` left `q.x` as it was, and `q === q` was an error. A literal given such a type is made as the
+  object; an object given for a type whose fields are a leading prefix of its own is the same object, and one of
+  another layout is copied, with a warning. Written tuples (`[x: number]`) and an iterator's `{ value, done }` stay
+  values; an untyped literal (`const o = { a: 1 }`) stays one until a later stage, and `-mm=own` keeps object types as
+  values for now ([design](superpowers/specs/2026-12-11-object-literal-references-design.md))
 - wasm objects have the `tail-call` feature (Wasm 3.0): a call right before its function's return is a `return_call`, so the
   stack does not grow by it ([wasm](wasm.md)). `-mattr=-tail-call` leaves it out.
 - A class can be given for a constructor type whose result is an interface, and `new` makes one through it:

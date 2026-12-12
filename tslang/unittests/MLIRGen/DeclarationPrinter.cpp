@@ -885,8 +885,22 @@ TEST_F(DeclarationPrinterTest, variable_of_object_with_tuple_storage_has_boxed_m
     auto objType = getE<mlir_ts::ObjectType, mlir_ts::AnyType>();
     // ObjectType wraps AnyType by default via getE<>; rebuild it explicitly over the tuple storage.
     objType = mlir_ts::ObjectType::get(getContext(), tuple);
-    auto text = printed([&](MLIRDeclarationPrinter &dp) { dp.printVariableDeclaration("obj", noNamespace(), objType, true); });
+    // (object types as values, as -mm=own prints them until the object-literal references' stage 4)
+    auto text = printed([&](MLIRDeclarationPrinter &dp) {
+        dp.objectTypesAreReferences = false;
+        dp.printVariableDeclaration("obj", noNamespace(), objType, true);
+    });
     EXPECT_THAT(text, testing::HasSubstr("@boxed"));
+}
+
+TEST_F(DeclarationPrinterTest, variable_of_object_type_is_plain_object_type_when_object_types_are_references)
+{
+    // object-literal references (#1205): `{...}` reads back as an object type, the variable holding its address - no @boxed
+    llvm::SmallVector<mlir_ts::FieldInfo> fields{classField(strAttr("x"), get<mlir_ts::NumberType>())};
+    auto objType = mlir_ts::ObjectType::get(getContext(), mlir_ts::TupleType::get(getContext(), fields));
+    auto text = printed([&](MLIRDeclarationPrinter &dp) { dp.printVariableDeclaration("obj", noNamespace(), objType, true); });
+    EXPECT_THAT(text, testing::Not(testing::HasSubstr("@boxed")));
+    EXPECT_THAT(text, testing::HasSubstr("const obj : {x:number};"));
 }
 
 TEST_F(DeclarationPrinterTest, variable_of_object_with_non_tuple_storage_has_no_boxed_marker)
@@ -915,8 +929,28 @@ TEST_F(DeclarationPrinterTest, function_returning_object_held_by_reference_print
     // as a bare `{...}` the importer read it back as a value tuple and the layouts disagreed.
     llvm::SmallVector<mlir_ts::FieldInfo> fields{classField(strAttr("x"), get<mlir_ts::NumberType>())};
     auto objType = mlir_ts::ObjectType::get(getContext(), mlir_ts::TupleType::get(getContext(), fields));
-    auto text = printed([&](MLIRDeclarationPrinter &dp) { dp.print("gen", noNamespace(), getF({}, {objType})); });
+    // (object types as values, as -mm=own prints them until the object-literal references' stage 4)
+    auto text = printed([&](MLIRDeclarationPrinter &dp) {
+        dp.objectTypesAreReferences = false;
+        dp.print("gen", noNamespace(), getF({}, {objType}));
+    });
     EXPECT_THAT(text, testing::HasSubstr("BoxedObject<{x:number}>"));
+}
+
+TEST_F(DeclarationPrinterTest, object_type_and_named_value_tuple_print_apart_when_object_types_are_references)
+{
+    // object-literal references (#1205): an object type is `{...}`, a value tuple of named fields `[x: T]`, and one whose
+    // names are no identifiers `ValueTuple<{...}>`
+    llvm::SmallVector<mlir_ts::FieldInfo> fields{classField(strAttr("x"), get<mlir_ts::NumberType>())};
+    auto tuple = mlir_ts::TupleType::get(getContext(), fields);
+    auto objType = mlir_ts::ObjectType::get(getContext(), tuple);
+    llvm::SmallVector<mlir_ts::FieldInfo> internal{classField(strAttr(".this"), get<mlir_ts::NumberType>())};
+    auto internalTuple = mlir_ts::TupleType::get(getContext(), internal);
+    auto text = printed([&](MLIRDeclarationPrinter &dp) { dp.print("gen", noNamespace(), getF({tuple, internalTuple}, {objType})); });
+    EXPECT_THAT(text, testing::HasSubstr("[x:number]"));
+    EXPECT_THAT(text, testing::HasSubstr("ValueTuple<{"));
+    EXPECT_THAT(text, testing::HasSubstr(": {x:number}"));
+    EXPECT_THAT(text, testing::Not(testing::HasSubstr("BoxedObject")));
 }
 
 TEST_F(DeclarationPrinterTest, field_name_that_is_not_an_identifier_is_quoted)

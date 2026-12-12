@@ -31,7 +31,8 @@ function main() {
         const n: Shape | null = i % 3 == 0 ? null : s;
         if (n !== null) assert(describe(n) == d, "widened with null");
         const a: any = make(i);
-        assert(typeof a == "tuple", "boxed");
+        // ("object" since object-literal references; -mm=own keeps object types as values until stage 4: "tuple")
+        assert(typeof a == "object" || typeof a == "tuple", "boxed");
     }
     assert(describe(make(4)) == "s4:4", "sq");
     assert(describe(make(5)) == "c5:2", "ci");

@@ -7426,7 +7426,8 @@ genContext);
                     return mlir::Value();
                 }
             }
-            else if (!isa<mlir_ts::TupleType, mlir_ts::InterfaceType>(member))
+            // (an object type over a tuple as the tuple is: object-literal references)
+            else if (!isa<mlir_ts::TupleType, mlir_ts::InterfaceType>(objectTypesAsTuples(member)))
             {
                 return mlir::Value();
             }
@@ -7443,7 +7444,7 @@ genContext);
         // whichever the value is
         auto nameAttr = builder.getStringAttr(name);
         auto alikeUpToField = [&]() {
-            auto first = dyn_cast<mlir_ts::TupleType>(members.front());
+            auto first = dyn_cast<mlir_ts::TupleType>(objectTypesAsTuples(members.front()));
             if (!first)
             {
                 return false;
@@ -7457,7 +7458,7 @@ genContext);
 
             for (auto member : members)
             {
-                auto tuple = dyn_cast<mlir_ts::TupleType>(member);
+                auto tuple = dyn_cast<mlir_ts::TupleType>(objectTypesAsTuples(member));
                 if (!tuple || tuple.getIndex(nameAttr) != index)
                 {
                     return false;
@@ -7489,11 +7490,11 @@ genContext);
         // from the members that have it, and the type's empty value for one that has not (TypeScript has `undefined`).
         // It was read as the first member that has it, whichever the value was: past the end of a smaller one (TSLANG 194)
         auto hasField = [&](mlir::Type member) {
-            auto tuple = dyn_cast<mlir_ts::TupleType>(member);
+            auto tuple = dyn_cast<mlir_ts::TupleType>(objectTypesAsTuples(member));
             return !tuple || tuple.getIndex(nameAttr) >= 0;
         };
         auto someLack = llvm::any_of(members, [&](mlir::Type member) { return !hasField(member); })
-            && llvm::any_of(members, [&](mlir::Type member) { return isa<mlir_ts::TupleType>(member) && hasField(member); });
+            && llvm::any_of(members, [&](mlir::Type member) { return isa<mlir_ts::TupleType>(objectTypesAsTuples(member)) && hasField(member); });
 
         // the field's type in each member: a field every member has, not a method
         SmallVector<mlir::Type> fieldTypes;

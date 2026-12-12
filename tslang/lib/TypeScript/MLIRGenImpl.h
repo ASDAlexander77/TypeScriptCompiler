@@ -7534,7 +7534,8 @@ class MLIRGenImpl
 
                 for (auto unionSubType : unionType.getTypes())
                 {
-                    if (auto tupleType = dyn_cast<mlir_ts::TupleType>(unionSubType))
+                    // (an object type's fields are its tuple's: the member narrowed to is the object type)
+                    if (auto tupleType = dyn_cast<mlir_ts::TupleType>(objectTypesAsTuples(unionSubType)))
                     {
                         auto fieldIndex = tupleType.getIndex(fieldNameAttr);
                         if (fieldIndex < 0)
@@ -7552,7 +7553,7 @@ class MLIRGenImpl
                                 auto typeAliasName = convertUTF8toWide(typeAliasNameUTF8);
                                 // NOTE: upward mailbox: alias must stay visible for following statements - see GenContext
                                 const_cast<GenContext &>(genContext)
-                                    .typeAliasMap.insert({typeAliasNameUTF8, tupleType});
+                                    .typeAliasMap.insert({typeAliasNameUTF8, unionSubType});
 
                                 NodeFactory nf(NodeFactoryFlags::None);
                                 auto typeRef = nf.createTypeReferenceNode(nf.createIdentifier(typeAliasName));
@@ -7595,7 +7596,7 @@ class MLIRGenImpl
 
         // `s.kind === "b"` of the one member a union of them was narrowed to: it is always true, and where it is
         // false `s` is narrowed to nothing (the `else` after every kind was tested for)
-        if (auto tupleType = dyn_cast<mlir_ts::TupleType>(typeOfObject); tupleType && elseSafeCase && !inverse)
+        if (auto tupleType = dyn_cast<mlir_ts::TupleType>(objectTypesAsTuples(typeOfObject)); tupleType && elseSafeCase && !inverse)
         {
             auto constantOp = isConstValue(constVal) ? constVal.getDefiningOp<mlir_ts::ConstantOp>() : mlir_ts::ConstantOp();
             auto fieldIndex = constantOp ? tupleType.getIndex(TupleFieldName(name, genContext)) : -1;
@@ -9455,8 +9456,8 @@ class MLIRGenImpl
         for (auto member : unionType.getTypes())
         {
             // ...or an object shape (`"msg" in v` of `{ valid } | { valid; msg }`), told apart by the tag too: it has the
-            // key when it has the field (TSLANG 194)
-            if (auto tupleType = dyn_cast<mlir_ts::TupleType>(member))
+            // key when it has the field (TSLANG 194); an object type by its fields' tuple
+            if (auto tupleType = dyn_cast<mlir_ts::TupleType>(objectTypesAsTuples(member)))
             {
                 if (tupleType.getIndex(key) >= 0)
                 {
@@ -12158,14 +12159,27 @@ class MLIRGenImpl
                 if (auto optType = dyn_cast<mlir_ts::OptionalType>(restSource.getType()))
                 {
                     auto hasValue = builder.create<mlir_ts::HasValueOp>(location, getBooleanType(), restSource);
-                    auto ifOp = builder.create<mlir_ts::IfOp>(location, optType.getElementType(), hasValue, true);
+                    auto restType = objectTypesAsTuples(optType.getElementType());
+                    auto ifOp = builder.create<mlir_ts::IfOp>(location, restType, hasValue, true);
                     {
                         mlir::OpBuilder::InsertionGuard guard(builder);
                         builder.setInsertionPointToStart(&ifOp.getThenRegion().front());
-                        auto value = builder.create<mlir_ts::ValueOp>(location, optType.getElementType(), restSource);
+                        mlir::Value value = builder.create<mlir_ts::ValueOp>(location, optType.getElementType(), restSource);
+                        // (an object's fields as a tuple: an object's default is no object, whose fields were read; object-literal references)
+                        if (value.getType() != restType)
+                        {
+                            auto asTuple = cast(location, restType, value, genContext);
+                            if (asTuple.failed_or_no_value())
+                            {
+                                return mlir::failure();
+                            }
+
+                            value = V(asTuple);
+                        }
+
                         builder.create<mlir_ts::ResultOp>(location, mlir::ValueRange{value});
                         builder.setInsertionPointToStart(&ifOp.getElseRegion().front());
-                        auto defaultValue = builder.create<mlir_ts::DefaultOp>(location, optType.getElementType());
+                        auto defaultValue = builder.create<mlir_ts::DefaultOp>(location, restType);
                         builder.create<mlir_ts::ResultOp>(location, mlir::ValueRange{defaultValue});
                     }
 
@@ -22749,6 +22763,9 @@ class MLIRGenImpl
     };
     SmallVector<AnyToInterfaceCast> anyToInterfaceCasts;
 
+    mlir::Value boxTupleAsObject(mlir::Location location, mlir::Value tupleValue);
+    ValueOrLogicalResult castAnyToObjectOfTuple(mlir::Location location, mlir_ts::ObjectType objectType, mlir::Value value,
+                                                    const GenContext &genContext);
     ValueOrLogicalResult castAnyToUnionOfTuples(mlir::Location location, mlir_ts::UnionType unionType, mlir::Value value,
                                                 const GenContext &genContext);
     std::optional<ValueOrLogicalResult> castAnyToUnionOfPrimitives(mlir::Location location, mlir_ts::UnionType unionType, mlir::Value value,
@@ -23674,6 +23691,7 @@ class MLIRGenImpl
         SmallVector<char> out;
         llvm::raw_svector_ostream ss(out);        
         MLIRDeclarationPrinter dp(ss, classSpecializationNamer());
+        dp.objectTypesAreReferences = objectTypesAreReferences;
         dp.printTypeDeclaration(name, elementNamespace, type);
 
         declExports << ss.str().str();
@@ -23696,6 +23714,7 @@ class MLIRGenImpl
         SmallVector<char> out;
         llvm::raw_svector_ostream ss(out);
         MLIRDeclarationPrinter dp(ss, classSpecializationNamer());
+        dp.objectTypesAreReferences = objectTypesAreReferences;
         dp.print(interfaceInfo);
 
         declExports << ss.str().str();
@@ -23723,6 +23742,7 @@ class MLIRGenImpl
         SmallVector<char> out;
         llvm::raw_svector_ostream ss(out);
         MLIRDeclarationPrinter dp(ss, classSpecializationNamer());
+        dp.objectTypesAreReferences = objectTypesAreReferences;
         dp.printGenericClass(interfaceInfo->elementNamespace, declText);
 
         genericDeclExports << ss.str().str();
@@ -23743,6 +23763,7 @@ class MLIRGenImpl
         SmallVector<char> out;
         llvm::raw_svector_ostream ss(out);        
         MLIRDeclarationPrinter dp(ss, classSpecializationNamer());
+        dp.objectTypesAreReferences = objectTypesAreReferences;
         dp.printEnum(name, elementNamespace, enumType.getValues());
 
         declExports << ss.str().str();        
@@ -23758,6 +23779,7 @@ class MLIRGenImpl
         SmallVector<char> out;
         llvm::raw_svector_ostream ss(out);
         MLIRDeclarationPrinter dp(ss, classSpecializationNamer());
+        dp.objectTypesAreReferences = objectTypesAreReferences;
         dp.printVariableDeclaration(name, elementNamespace, type, isConst, dllName);
 
         declExports << ss.str().str();
@@ -23774,6 +23796,7 @@ class MLIRGenImpl
         SmallVector<char> out;
         llvm::raw_svector_ostream ss(out);
         MLIRDeclarationPrinter dp(ss, classSpecializationNamer());
+        dp.objectTypesAreReferences = objectTypesAreReferences;
         auto marker = [&](StringRef name) {
             auto attr = funcOp ? funcOp->getAttrOfType<mlir::DenseI32ArrayAttr>(name) : mlir::DenseI32ArrayAttr();
             return attr ? attr.asArrayRef() : ArrayRef<int32_t>();
@@ -23870,6 +23893,7 @@ class MLIRGenImpl
         SmallVector<char> out;
         llvm::raw_svector_ostream ss(out);
         MLIRDeclarationPrinter dp(ss, classSpecializationNamer());
+        dp.objectTypesAreReferences = objectTypesAreReferences;
         dp.print(newClassPtr);
 
         declExports << ss.str().str();
@@ -23916,6 +23940,7 @@ class MLIRGenImpl
         SmallVector<char> out;
         llvm::raw_svector_ostream ss(out);
         MLIRDeclarationPrinter dp(ss, classSpecializationNamer());
+        dp.objectTypesAreReferences = objectTypesAreReferences;
         dp.printGenericClass(genericFunctionInfo->elementNamespace, declText);
 
         genericDeclExports << ss.str().str();
@@ -23961,6 +23986,7 @@ class MLIRGenImpl
         SmallVector<char> out;
         llvm::raw_svector_ostream ss(out);
         MLIRDeclarationPrinter dp(ss, classSpecializationNamer());
+        dp.objectTypesAreReferences = objectTypesAreReferences;
         dp.printGenericClass(genericClassInfo->elementNamespace, declText);
 
         genericDeclExports << ss.str().str();
@@ -24002,6 +24028,7 @@ class MLIRGenImpl
         SmallVector<char> out;
         llvm::raw_svector_ostream ss(out);
         MLIRDeclarationPrinter dp(ss, classSpecializationNamer());
+        dp.objectTypesAreReferences = objectTypesAreReferences;
         dp.printGenericClass(genericInterfaceInfo->elementNamespace, declText);
 
         genericDeclExports << ss.str().str();
@@ -24032,6 +24059,7 @@ class MLIRGenImpl
         SmallVector<char> out;
         llvm::raw_svector_ostream ss(out);
         MLIRDeclarationPrinter dp(ss, classSpecializationNamer());
+        dp.objectTypesAreReferences = objectTypesAreReferences;
         dp.printGenericClass(elementNamespace, declText);
 
         genericDeclExports << ss.str().str();
@@ -25992,6 +26020,116 @@ class MLIRGenImpl
     std::map<std::string, std::pair<FunctionDeclaration, mlir::Operation *>> declaredFunctions;
     // those of them declared outside any namespace: C functions, unless a definition follows (isForeignCall)
     llvm::StringSet<> rootDeclaredFunctions;
+
+    // Object types are references (docs/superpowers/specs/2026-12-11-object-literal-references-design.md, #1205/#1206):
+    // a type literal `{ x: number }` is `!ts.object<!ts.tuple<...>>`, a block every holder shares. Not under -mm=own
+    // until the design's stage 4: own keeps object types as values (USER RULING 2026-12-11)
+    bool objectTypesAreReferences = compileOptions.memoryModel != MemoryModelOwn;
+
+    // An object type over a tuple (`!ts.object<!ts.tuple<...>>`, object-literal references) as that tuple; in an
+    // optional or a union, each member so. Any other type as it is.
+    // A tuple type's fields of object types (and theirs, nested) as tuples: the layout an object literal boxed as a value
+    // has (object-literal references)
+    mlir::Type nestedObjectTypesAsTuples(mlir::Type type)
+    {
+        auto tupleType = dyn_cast<mlir_ts::TupleType>(type);
+        if (!tupleType)
+        {
+            return type;
+        }
+
+        SmallVector<mlir_ts::FieldInfo> fields;
+        auto changed = false;
+        for (auto field : tupleType.getFields())
+        {
+            auto fieldType = field.type;
+            if (auto objectType = dyn_cast_or_null<mlir_ts::ObjectType>(fieldType);
+                objectType && isa<mlir_ts::TupleType>(objectType.getStorageType()))
+            {
+                fieldType = nestedObjectTypesAsTuples(objectType.getStorageType());
+            }
+
+            changed |= fieldType != field.type;
+            fields.push_back({field.id, fieldType, field.isConditional, field.accessLevel});
+        }
+
+        return changed ? getTupleType(fields) : type;
+    }
+
+    mlir::Type objectTypesAsTuples(mlir::Type type)
+    {
+        if (!type)
+        {
+            return type;
+        }
+
+        if (auto objectType = dyn_cast<mlir_ts::ObjectType>(type))
+        {
+            if (auto tupleType = dyn_cast<mlir_ts::TupleType>(objectType.getStorageType()))
+            {
+                return tupleType;
+            }
+
+            return type;
+        }
+
+        if (auto optionalType = dyn_cast<mlir_ts::OptionalType>(type))
+        {
+            auto element = objectTypesAsTuples(optionalType.getElementType());
+            return element == optionalType.getElementType() ? type : mlir::Type(mlir_ts::OptionalType::get(element));
+        }
+
+        if (auto unionType = dyn_cast<mlir_ts::UnionType>(type))
+        {
+            mlir::SmallVector<mlir::Type> members;
+            auto changed = false;
+            for (auto member : unionType.getTypes())
+            {
+                auto asTuple = objectTypesAsTuples(member);
+                changed = changed || asTuple != member;
+                members.push_back(asTuple);
+            }
+
+            return changed ? mlir::Type(mlir_ts::UnionType::get(type.getContext(), members)) : type;
+        }
+
+        return type;
+    }
+
+    // A type literal with a construct signature (`{ new (x: number): B }`): a class's value is given for it, as a
+    // tuple of the `.new_ctor` it makes (castClassToConstructorObject) - not an object literal's type, so it stays that
+    // tuple under object-literal references
+    static bool hasConstructSignature(mlir::ArrayRef<mlir_ts::FieldInfo> fields)
+    {
+        return llvm::any_of(fields, [](const mlir_ts::FieldInfo &field) {
+            auto id = dyn_cast_or_null<mlir::StringAttr>(field.id);
+            return id && id.getValue() == NEW_CTOR_METHOD_NAME;
+        });
+    }
+
+    // An iterator's result, `{ value, done }` (or `{ done }`): it stays a value tuple, not an object, for speed
+    // (USER RULING 2026-12-11) - a for-of, a spread and a generator make one on every step
+    static bool isIteratorResultShape(mlir::ArrayRef<mlir_ts::FieldInfo> fields)
+    {
+        if (fields.empty() || fields.size() > 2)
+        {
+            return false;
+        }
+
+        auto hasDone = false;
+        for (auto &field : fields)
+        {
+            auto id = dyn_cast_or_null<mlir::StringAttr>(field.id);
+            if (!id || (id.getValue() != "value" && id.getValue() != "done"))
+            {
+                return false;
+            }
+
+            hasDone = hasDone || id.getValue() == "done";
+        }
+
+        return hasDone;
+    }
 
     // Set while an imported source file is generated (mlirGenInclude): the errors of the file go
     // here instead of being printed, and the import hands them to the importer, whose
