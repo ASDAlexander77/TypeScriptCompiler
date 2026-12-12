@@ -3255,17 +3255,24 @@ namespace own_inference
         auto counted = false;
         for (auto &[subject, recorded] : fn.dryRunCapture)
         {
-            // a read of a place (`node.next`) the trial refused...
             auto unit = countedUnitOf(subject);
             auto *def = unit ? unit.getDefiningOp() : nullptr;
-            if (!def || !mlir::isa<mlir_ts::LoadOp>(def) || placeReadOf(unit) != def)
+            // a `let` the trial made a borrower of a local's value (`b = r`), refused itself: used after what it borrows
+            // is given a new value (tryBorrow names it) - under rc it holds a count of its own there
+            mlir_ts::VariableOp walker;
+            if (auto varOp = mlir::dyn_cast_or_null<mlir_ts::VariableOp>(def); varOp && run.localBorrowingLets.contains(varOp))
+            {
+                walker = varOp;
+            }
+
+            // a read of a place (`node.next`) the trial refused...
+            if (!walker && (!def || !mlir::isa<mlir_ts::LoadOp>(def) || placeReadOf(unit) != def))
             {
                 continue;
             }
 
             // ...stored, in a loop, into a `let` the trial made a borrower of (`node = node.next`)
-            mlir_ts::VariableOp walker;
-            forEachUse(unit, [&](mlir::Operation *user, mlir::Value used) {
+            if (!walker) forEachUse(unit, [&](mlir::Operation *user, mlir::Value used) {
                 auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(user);
                 auto slot = storeOp && storeOp.getValue() == used ? storeOp.getReference().getDefiningOp<mlir_ts::VariableOp>()
                                                                  : mlir_ts::VariableOp();
