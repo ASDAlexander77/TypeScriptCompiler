@@ -241,6 +241,21 @@ namespace own_inference
                 }
             }
 
+            // --own-fallback=count: the read given straight to a call that keeps it is the report's subject - the call is
+            // given a count of its own, as rc's callee takes one (retainKeptCountedArguments), and the global keeps its own
+            std::optional<SubjectScope> subject;
+            if (!keptAt && kept && isCall(kept))
+            {
+                auto args = callArgs(kept);
+                auto keeps = llvm::any_of(ownedParams(kept), [&](int index) {
+                    return index >= 0 && static_cast<size_t>(index) < args.size() && rootOf(args[index]) == read.getResult();
+                });
+                if (keeps)
+                {
+                    subject.emplace(*this, read.getResult());
+                }
+            }
+
             if (reporting())
             {
                 auto *at = keptAt ? keptAt : kept;

@@ -7856,6 +7856,7 @@ if(WIN32)
                                   own_err_walk_local_head_cut own_counted_read_across_try_call
                                   own_counted_record_unknown_drops
                                   own_err_destructure_element_reassigned own_err_destructure_element_returned
+                                  own_err_global_kept_field own_err_param_kept_not_owned
                                  )
         add_test(NAME test-own-fallback-run-${fallback_general_test}
                  COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own --own-fallback=count
@@ -11240,6 +11241,17 @@ add_test(NAME test-jit-own-fallback-destructure-reassigned-loop
 set_tests_properties(test-jit-own-fallback-destructure-reassigned-loop
                      PROPERTIES PASS_REGULAR_EXPRESSION "960030000"
                                 FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
+# -mm=own --own-fallback=count: a global's value given to a function that keeps it (in a field, pushed), the global then given
+# a new value - the keeper is given a count of its own, as under rc, looped
+foreach(own_global_kept_case field pushed)
+    add_test(NAME test-jit-own-fallback-global-kept-${own_global_kept_case}-loop
+             COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own --own-fallback=count
+                     --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                     "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_global_kept_${own_global_kept_case}_loop.ts")
+    set_tests_properties(test-jit-own-fallback-global-kept-${own_global_kept_case}-loop
+                         PROPERTIES PASS_REGULAR_EXPRESSION "510015000"
+                                    FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
+endforeach()
 # -mm=own --own-fallback=count: a global's initializer holding a borrowing call's result - the global is given a count of its
 # own (and what the call keeps is still moved into it), looped
 add_test(NAME test-jit-own-fallback-global-borrowed-result-loop
