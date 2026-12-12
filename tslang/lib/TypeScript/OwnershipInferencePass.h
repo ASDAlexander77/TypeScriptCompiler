@@ -1015,6 +1015,8 @@ class OwnershipInferencePass
                     const llvm::SmallVectorImpl<int32_t> *borrowedFields = nullptr);
 
     // The name the record goes by: the local that holds it, or a folded `const`'s.
+    // Does the callee of `call`, its callees' drops unknown, write a field through the parameter `argument` is given to?
+    bool mayWriteThroughArgument(mlir::Operation *call, mlir::Value argument, int depth = 0);
     llvm::StringRef recordName(mlir::Value value);
 
     // What a borrowed field holds, for an error: `'ray'`, `'this.pos'`, `'livec'`, ...

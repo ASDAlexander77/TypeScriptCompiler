@@ -7826,6 +7826,7 @@ if(WIN32)
                                   own_err_walk_alias_cut own_err_walk_const_head_cut
                                   own_err_walk_copy_cut own_err_walk_local_head_assigned
                                   own_err_walk_local_head_cut own_counted_read_across_try_call
+                                  own_counted_record_unknown_drops
                                  )
         add_test(NAME test-own-fallback-run-${fallback_general_test}
                  COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own --own-fallback=count
