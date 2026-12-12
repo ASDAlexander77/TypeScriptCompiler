@@ -519,12 +519,10 @@ inline bool isView(mlir::Operation *op)
                MLIRTypeHelper::getMissingValueElement(missing) == valueType;
     };
 
-    // ...or an object seen as another object type whose fields are a leading prefix of its own (object-literal
-    // references: `{ x, y, len() }` given for `{ x; len(): number }`, MLIRGenImpl::cast's same pointer): one block
-    auto isObjectOfFields = [](mlir::Type type) {
-        auto objectType = mlir::dyn_cast<mlir_ts::ObjectType>(type);
-        return objectType && mlir::isa<mlir_ts::TupleType, mlir_ts::ObjectStorageType>(objectType.getStorageType());
-    };
+    // ...or an object seen as another object type (object-literal references): `{ x, y, len() }` given for
+    // `{ x; len(): number }` (MLIRGenImpl::cast's same pointer), `<object>{}` under -mm=own. A cast between two is
+    // the pointer - a copy of the fields is a block of its own (`ts.New`), not a cast: one block
+    auto isObjectOfFields = [](mlir::Type type) { return mlir::isa<mlir_ts::ObjectType>(type); };
 
     return (keeps(in) && keeps(out)) || (isClosure(in) && isClosure(out)) || isMadeObject() || isNullableView ||
            (isObjectOfFields(in) && isObjectOfFields(out)) ||
