@@ -19054,6 +19054,18 @@ class MLIRGenImpl
             receiverElementType = mlir_ts::NumberType::get(builder.getContext());
         }
 
+        // a function field (`f: (o: P) => o.a`, `add: plusOne`), not a method: what an object type's function field is,
+        // one that may hold a closure (`{ f: (o: P) => number }` is a hybrid function), so the literal is laid out as the
+        // type is and given for it is the same object, not a copy of its fields (object-literal references)
+        // (not a C variadic one, `{ f: printf }`: it is called the C way, which a hybrid function is not)
+        if (!receiverElementType && objectTypesAreReferences && isa<mlir_ts::FunctionType>(type)
+            && mth.isObjectFieldFunctionWithoutThis(type) && !mlir::cast<mlir_ts::FunctionType>(type).isCVarArg())
+        {
+            auto funcType = mlir::cast<mlir_ts::FunctionType>(type);
+            receiverElementType = mlir_ts::HybridFunctionType::get(builder.getContext(), funcType.getInputs(),
+                                                                   funcType.getResults(), funcType.isVarArg());
+        }
+
         if (receiverElementType)
         {
             if (type != receiverElementType)
