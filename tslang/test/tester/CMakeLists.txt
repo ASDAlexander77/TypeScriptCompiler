@@ -11112,6 +11112,16 @@ add_test(NAME test-jit-own-fallback-held-read-record-field-counted
 set_tests_properties(test-jit-own-fallback-held-read-record-field-counted
                      PROPERTIES PASS_REGULAR_EXPRESSION "310 25 1"
                                 FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code|left a retain behind")
+# -mm=own --own-fallback=count: a `let` the dry run's repair split, given a fresh value in a comma (mm_fuzz 1472r): its
+# values are counted where they are reported, never its slot too by the repair of the `let`s only the trial run sees
+# (#1308: two owners, a crash) - it stays refused
+add_test(NAME test-jit-own-fallback-split-let-trial-stays-error
+         COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own --own-fallback=count
+                 --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_split_let_trial_stays_error.ts")
+set_tests_properties(test-jit-own-fallback-split-let-trial-stays-error
+                     PROPERTIES PASS_REGULAR_EXPRESSION ":25:13: error: 'n12' borrows 'HG[.]n' but is used here after it may be released or overwritten"
+                                FAIL_REGULAR_EXPRESSION "Stack dump|Exception Code|left a retain behind")
 # -mm=own --own-fallback=count: a value read out of a global, lent to a call that gives the global a new value, counted
 # across the call (checkGlobalRead, countFoldedConstRead), looped; and one in a `try`, which stays an error
 add_test(NAME test-jit-own-fallback-global-method-replaces-loop
