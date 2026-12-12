@@ -885,7 +885,7 @@ TEST_F(DeclarationPrinterTest, variable_of_object_with_tuple_storage_has_boxed_m
     auto objType = getE<mlir_ts::ObjectType, mlir_ts::AnyType>();
     // ObjectType wraps AnyType by default via getE<>; rebuild it explicitly over the tuple storage.
     objType = mlir_ts::ObjectType::get(getContext(), tuple);
-    // (object types as values, as -mm=own prints them until the object-literal references' stage 4)
+    // (object types as values: the printer's mode before object-literal references, which no memory model uses since stage 4)
     auto text = printed([&](MLIRDeclarationPrinter &dp) {
         dp.objectTypesAreReferences = false;
         dp.printVariableDeclaration("obj", noNamespace(), objType, true);
@@ -929,7 +929,7 @@ TEST_F(DeclarationPrinterTest, function_returning_object_held_by_reference_print
     // as a bare `{...}` the importer read it back as a value tuple and the layouts disagreed.
     llvm::SmallVector<mlir_ts::FieldInfo> fields{classField(strAttr("x"), get<mlir_ts::NumberType>())};
     auto objType = mlir_ts::ObjectType::get(getContext(), mlir_ts::TupleType::get(getContext(), fields));
-    // (object types as values, as -mm=own prints them until the object-literal references' stage 4)
+    // (object types as values: the printer's mode before object-literal references, which no memory model uses since stage 4)
     auto text = printed([&](MLIRDeclarationPrinter &dp) {
         dp.objectTypesAreReferences = false;
         dp.print("gen", noNamespace(), getF({}, {objType}));

@@ -2855,23 +2855,21 @@ foreach(issues_mm gc rc none own)
     endforeach()
 endforeach()
 # Object literals are references (#1205, #1206; docs/superpowers/specs/2026-12-11-object-literal-references-design.md):
-# a value of an object type is one object every holder shares. Not under own, which keeps object types as values until
-# the design's stage 4 (USER RULING 2026-12-11)
+# a value of an object type is one object every holder shares - under -mm=own too since the design's stage 4
+foreach(identity_mm gc rc none own)
+    foreach(identity_test 00object_type_first_param 00literal_method_interface_field 00literal_method_same_object
+                          00object_type_callback_adapter 00object_type_element_ref 00own_object_references)
+        tslang_add_test(NAME test-jit-${identity_test}-${identity_mm} COMMAND test-runner -jit -mm=${identity_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${identity_test}.ts")
+        tslang_add_test(NAME test-compile-${identity_test}-${identity_mm} COMMAND test-runner -mm=${identity_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${identity_test}.ts")
+    endforeach()
+endforeach()
+# ...and two holders of one object at once (an alias that writes, a field that keeps it): not under own, where giving
+# an object to a second holder moves it, as a class object's
 foreach(identity_mm gc rc none)
-    tslang_add_test(NAME test-jit-00object_literal_untyped_identity-${identity_mm} COMMAND test-runner -jit -mm=${identity_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00object_literal_untyped_identity.ts")
-    tslang_add_test(NAME test-compile-00object_literal_untyped_identity-${identity_mm} COMMAND test-runner -mm=${identity_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00object_literal_untyped_identity.ts")
-    tslang_add_test(NAME test-jit-00object_type_first_param-${identity_mm} COMMAND test-runner -jit -mm=${identity_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00object_type_first_param.ts")
-    tslang_add_test(NAME test-compile-00object_type_first_param-${identity_mm} COMMAND test-runner -mm=${identity_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00object_type_first_param.ts")
-    tslang_add_test(NAME test-jit-00literal_method_interface_field-${identity_mm} COMMAND test-runner -jit -mm=${identity_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00literal_method_interface_field.ts")
-    tslang_add_test(NAME test-compile-00literal_method_interface_field-${identity_mm} COMMAND test-runner -mm=${identity_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00literal_method_interface_field.ts")
-    tslang_add_test(NAME test-jit-00literal_method_same_object-${identity_mm} COMMAND test-runner -jit -mm=${identity_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00literal_method_same_object.ts")
-    tslang_add_test(NAME test-compile-00literal_method_same_object-${identity_mm} COMMAND test-runner -mm=${identity_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00literal_method_same_object.ts")
-    tslang_add_test(NAME test-jit-00object_type_callback_adapter-${identity_mm} COMMAND test-runner -jit -mm=${identity_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00object_type_callback_adapter.ts")
-    tslang_add_test(NAME test-compile-00object_type_callback_adapter-${identity_mm} COMMAND test-runner -mm=${identity_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00object_type_callback_adapter.ts")
-    tslang_add_test(NAME test-jit-00object_type_element_ref-${identity_mm} COMMAND test-runner -jit -mm=${identity_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00object_type_element_ref.ts")
-    tslang_add_test(NAME test-compile-00object_type_element_ref-${identity_mm} COMMAND test-runner -mm=${identity_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00object_type_element_ref.ts")
-    tslang_add_test(NAME test-jit-00object_literal_identity-${identity_mm} COMMAND test-runner -jit -mm=${identity_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00object_literal_identity.ts")
-    tslang_add_test(NAME test-compile-00object_literal_identity-${identity_mm} COMMAND test-runner -mm=${identity_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00object_literal_identity.ts")
+    foreach(identity_test 00object_literal_untyped_identity 00object_literal_identity)
+        tslang_add_test(NAME test-jit-${identity_test}-${identity_mm} COMMAND test-runner -jit -mm=${identity_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${identity_test}.ts")
+        tslang_add_test(NAME test-compile-${identity_test}-${identity_mm} COMMAND test-runner -mm=${identity_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${identity_test}.ts")
+    endforeach()
 endforeach()
 # TSLANG_ISSUES 112 (shapes whose same-named fields differ in type) and 165 (`<Shape>` of an `any`, `<object>` of
 # an object literal): not under own (the test files say why)
@@ -5616,9 +5614,11 @@ add_test(NAME test-compile-diagnostic-location-captured-literal-method-copy
          COMMAND $<TARGET_FILE:tslang> --emit=obj --no-default-lib -mm=own
                  "${PROJECT_SOURCE_DIR}/test/tester/diagnostic-location/captured_literal_method_copy.ts"
                  -o "${CMAKE_CURRENT_BINARY_DIR}/diagnostic-location-captured-literal-method-copy.obj")
+# ...and under -mm=own too since object-literal references (stage 4): the literal is given as the same object, its
+# methods' variables with it - no copy, so no error (it was "an object literal whose methods use variables of the
+# function around it")
 set_tests_properties(test-compile-diagnostic-location-captured-literal-method-copy
-                     PROPERTIES PASS_REGULAR_EXPRESSION "captured_literal_method_copy\.ts:4:30: error: an object literal whose methods use variables of the function around it"
-                                FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed")
+                     PROPERTIES FAIL_REGULAR_EXPRESSION "error:|Stack dump|Assertion failed")
 
 # An object given as an interface with an index signature is an error at the object.
 add_test(NAME test-compile-diagnostic-location-index-signature-object
@@ -5960,15 +5960,14 @@ foreach(crash_error_case ${crash_error_cases})
                          PROPERTIES PASS_REGULAR_EXPRESSION "${crash_error_message}"
                                     FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed|PLEASE submit a bug report")
 endforeach()
-# A value too large to copy whole: an error, under -mm=own, whose object types are values (stage 4 makes them
-# references); elsewhere the nested literals are objects, each a pointer, and nothing that large is copied
+# A value that was too large to copy whole (an error while -mm=own kept object types as values): every model gives its
+# nested literals as objects now, each a pointer, and nothing that large is copied (object-literal references, stage 4)
 add_test(NAME test-compile-crash-errors-oversized-value
          COMMAND $<TARGET_FILE:tslang> --emit=obj --no-default-lib -mm=own
                  "${PROJECT_SOURCE_DIR}/test/tester/crash-errors/oversized_value.ts"
                  -o "${CMAKE_CURRENT_BINARY_DIR}/crash-errors-oversized-value.obj")
 set_tests_properties(test-compile-crash-errors-oversized-value
-                     PROPERTIES PASS_REGULAR_EXPRESSION "copies a value of [0-9]+ bytes, too large to copy whole"
-                                FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed|PLEASE submit a bug report")
+                     PROPERTIES FAIL_REGULAR_EXPRESSION "error:|Stack dump|Assertion failed|PLEASE submit a bug report")
 add_test(NAME test-compile-oversized-value-references
          COMMAND $<TARGET_FILE:tslang> --emit=obj --no-default-lib -mm=none
                  "${PROJECT_SOURCE_DIR}/test/tester/crash-errors/oversized_value.ts"
@@ -7364,7 +7363,7 @@ foreach(own_test own_fresh_string own_fresh_array own_return_new own_try_local o
                  own_callback_forwarded own_optional_record_read own_param_default_kept own_literal_into_array
                  own_var_local_rest_result own_var_function_scope
                  own_generator_take own_rest_array_borrows own_string_copies
-                 own_captured_string_callback own_callback_and_call own_callback_captured own_literal_closures own_counted_read_across_try_call own_literal_variable_closures own_temporary_field_take own_union_narrowed_calls own_named_field_take own_let_field_take own_literal_captures own_literal_object_captures own_literal_interface_captures own_literal_let_captures own_interface_generic_method own_back_reference own_field_function_result
+                 own_captured_string_callback own_callback_and_call own_callback_captured own_literal_closures own_counted_read_across_try_call own_literal_variable_closures own_temporary_field_take own_union_narrowed_calls own_named_field_take own_let_field_take own_literal_captures own_literal_object_captures own_literal_interface_captures own_literal_let_captures own_interface_generic_method own_back_reference own_field_function_result own_field_function_reassigned own_value_record_mixed_local
                  own_callback_shapes own_callback_extended own_callback_interface
                  own_generic_specializations own_callback_cast own_callback_interface_slot own_equal_strings_into_any
                  own_any_copies own_array_copies own_string_pushed_twice own_rest_takes own_shares_elements
@@ -7411,7 +7410,7 @@ foreach(keeps_mm rc gc none)
                        own_copy_within_returned_param own_swap_elements own_callback_forwarded
                        own_optional_record_read own_param_default_kept own_literal_into_array
                        own_generator_take own_rest_array_borrows own_string_copies
-                       own_captured_string_callback own_callback_and_call own_callback_captured own_literal_closures own_counted_read_across_try_call own_literal_variable_closures own_temporary_field_take own_union_narrowed_calls own_named_field_take own_let_field_take own_literal_captures own_literal_object_captures own_literal_interface_captures own_literal_let_captures own_interface_generic_method own_back_reference own_field_function_result
+                       own_captured_string_callback own_callback_and_call own_callback_captured own_literal_closures own_counted_read_across_try_call own_literal_variable_closures own_temporary_field_take own_union_narrowed_calls own_named_field_take own_let_field_take own_literal_captures own_literal_object_captures own_literal_interface_captures own_literal_let_captures own_interface_generic_method own_back_reference own_field_function_result own_field_function_reassigned own_value_record_mixed_local
                        own_callback_shapes own_callback_extended own_callback_interface
                        own_generic_specializations own_callback_cast own_callback_interface_slot own_equal_strings_into_any
                        own_rest_keeps_declared own_interface_getter_let own_callback_assigns_capture
@@ -8763,7 +8762,6 @@ set(own_error_cases
     "own_err_closure_param_assigned|:9:5: error: '[^']*' is a captured parameter and cannot be assigned under -mm=own: its value is the caller's"
     "own_err_closure_assigns_param|:8:15: error: '[^']*' is a captured parameter and cannot be assigned under -mm=own: its value is the caller's"
     "own_err_unknown_producer|:5:11: error: '[^']*' takes a second reference"
-    "own_err_field_function_reassigned|:7:17: error: a value that borrows a field is used here after it may be released or overwritten"
     "own_err_generator_outlives_arg|:12:11: error: 'it' is used here after the value it borrows is released or overwritten"
     "own_err_generator_bounded_escapes|:8:17: error: a value that borrows its generator's arguments cannot be stored, returned or captured"
     "own_err_literal_two_records|:11:16: error: '[^']*' is used here after its value was moved"
@@ -8835,13 +8833,13 @@ set(own_error_cases
     "own_err_immortal_region_call|:10:11: error: the initializer of global 'c' holds the result of 'id', which borrows its argument"
     "own_err_global_loop_store_static|:18:5: error: '[^']*' borrows the global 'K[.]w' and cannot be stored, returned or captured"
     "own_err_global_loop_store_script|:16:5: error: '[^']*' borrows the global 'K[.]w' and cannot be stored, returned or captured"
-    "own_err_global_record_static|:30:23: error: '[^']*' borrows 'K[.]w' but is used here after 'K[.]w' is released or overwritten"
-    "own_err_global_record|:26:11: error: a value that borrows 'G' is used here after 'G' is released or overwritten"
-    "own_err_global_let_holder_static|:30:28: error: a value that borrows 'K[.]w' is used here after 'K[.]w' is released or overwritten"
-    "own_err_global_let_destructure|:30:20: error: a value that borrows 'K[.]w' is used here after 'K[.]w' is released or overwritten"
-    "own_err_global_let_holder|:27:16: error: a value that borrows 'G' is used here after 'G' is released or overwritten"
-    "own_err_global_outer_holder|:32:15: error: '[^']*' borrows 'G' but is used here after 'G' is released or overwritten"
-    "own_err_global_outer_holder_static|:33:23: error: '[^']*' borrows 'K[.]w' but is used here after 'K[.]w' is released or overwritten"
+    "own_err_global_record_static|:30:30: error: 'c' borrows 'K[.]w' but is used here after 'K[.]w' is released or overwritten"
+    "own_err_global_record|:26:18: error: a value that borrows 'G' is used here after 'G' is released or overwritten"
+    "own_err_global_let_holder_static|:30:23: error: a value that borrows 'K[.]w' is used here after 'K[.]w' is released or overwritten"
+    "own_err_global_let_destructure|:30:15: error: a value that borrows 'K[.]w' is used here after 'K[.]w' is released or overwritten"
+    "own_err_global_let_holder|:27:11: error: a value that borrows 'G' is used here after 'G' is released or overwritten"
+    "own_err_global_outer_holder|:33:9: error: 'o' borrows a value it does not own and cannot be stored, returned or captured"
+    "own_err_global_outer_holder_static|:36:17: error: 'o' borrows a value it does not own and cannot be stored, returned or captured"
     "own_err_global_argument_assigned|:19:5: error: a value read out of the global 'G' is lent to a call that may release or overwrite it"
     "own_err_global_method_assigns|:15:11: error: a value read out of the global 'G' is lent to a call that may release or overwrite it"
     "own_err_global_argument_transitive|:23:5: error: a value read out of the global 'G' is lent to a call that may release or overwrite it"
@@ -8910,12 +8908,11 @@ set(own_error_cases
     "own_err_shared_union_owned|a Shared<Node> in a union with 'string', which -mm=own does not count, is not supported"
     "own_err_shared_place_arg|:29:5: error: a value that borrows 'p[.]child' is used here after it may be released or overwritten"
     "own_err_shared_place_two_uses|:32:5: error: a value that borrows 'p[.]child' is used here after it may be released or overwritten"
-    "own_err_shared_place_literal|:31:15: error: a value that borrows 'p[.]child' cannot be stored, returned or captured"
+    "own_err_shared_place_literal|:34:11: error: a value that borrows 'p[.]child' is used here after it may be released or overwritten"
     "own_err_value_record_place_dropped|:44:11: error: a value that borrows 'p[.]child' is used here after it may be released or overwritten"
     "own_err_value_record_stored|:33:9: error: a value that borrows the result of 'mk' cannot be stored, returned or captured"
     "own_err_value_record_let_reassigned|:35:11: error: '[^']*' borrows the result of 'mk' but is used here after it may be released or overwritten"
-    "own_err_value_record_mixed_local|:21:5: error: a value that borrows what it holds and owns nothing [(]a tuple that holds a borrow[)] meets a value that owns a block here"
-    "own_err_value_record_field_written|:20:5: error: '[^']*' borrows the result of 'mk' and cannot be stored, returned or captured"
+    "own_err_value_record_field_written|:21:11: error: 'n' is used here after its value was moved"
     "own_err_value_record_param_field_kept|:8:37: error: a value that borrows a field cannot be stored, returned or captured"
     "own_err_value_record_captured|:28:11: error: '[^']*' borrows '[^']*' and cannot be stored, returned or captured"
     "own_err_value_record_field_stored|:32:5: error: a value that borrows 'n' cannot be stored, returned or captured"
@@ -8952,7 +8949,7 @@ set(own_error_cases
     "own_err_borrowing_record_borrowed_again|:29:11: error: '[^']*' borrows the result of 'A[.]hit' but is used here after it may be released or overwritten"
     "own_err_destructure_element_reassigned|:10:11: error: 'a' borrows 'pair..' but is used here after it may be released or overwritten"
     "own_err_destructure_element_returned|:9:5: error: 'a' borrows 'pair..' and cannot be stored, returned or captured"
-    "own_err_record_field_returned|:12:5: error: a value that borrows 'r[.]a' cannot be stored, returned or captured"
+    "own_err_record_field_returned|:12:5: error: a value that borrows a field cannot be stored, returned or captured"
     "own_err_destructured_field_returned|:16:5: error: 'a' borrows a temporary and cannot be stored, returned or captured"
     "own_err_borrowing_record_const_field|:20:11: error: '[^']*' borrows the result of 'hit' but is used here after it may be released or overwritten"
     "own_err_record_without_lends|:11:1: error: '@record' of 'pairOf' says its result is a borrowing record, but no '@lends' names what it borrows"
@@ -8979,7 +8976,7 @@ set(own_error_cases
     "own_err_callback_result_captured|:19:45: error: '[^']*' borrows a field and cannot be stored, returned or captured"
     "own_err_callback_result_argument|:13:9: error: a value that borrows a call's result cannot be stored, returned or captured"
     "own_err_callback_forwarded_keeps|:32:18: error: this function expression keeps '#0' for good, but -mm=own cannot make every caller make it immortal: the function is called through a value"
-    "own_err_optional_record_field_kept|:15:12: error: '[^']*' borrows the result of 'findIn' and cannot be stored, returned or captured"
+    "own_err_optional_record_field_kept|:15:12: error: a value that borrows a field cannot be stored, returned or captured"
     "own_err_generator_take_used_after|:14:9: error: '[^']*' borrows a field and cannot be stored, returned or captured"
     "own_err_captured_string_drops|:20:5: error: 'name' borrows 'h[.]name' but is used here after it may be released or overwritten"
     "own_err_callback_interface_param|:34:11: error: a value read out of the global 'pool' is lent to a call that may release or overwrite it"

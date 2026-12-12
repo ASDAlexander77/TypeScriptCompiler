@@ -919,6 +919,13 @@ class ReleaseOpLowering : public TsLlvmPattern<mlir_ts::ReleaseOp>
                         [&](OpBuilder &, Location) -> ValueRange { return ValueRange{}; });
                 }
             }
+            else if (auto borrowed = recordBorrowedFieldsOf(op.getReference());
+                     !borrowed.empty() && isa<mlir_ts::ObjectType>(op.getReference().getType()))
+            {
+                // -mm=own: a borrowing record's box seen as its object type (spec 32): its routine leaves the fields
+                // it borrows to their owners
+                orl.emitReleaseRecordValue(op.getReference().getType(), transformed.getReference(), borrowed);
+            }
             else
             {
                 orl.emitReleaseValue(op.getReference().getType(), transformed.getReference());
@@ -927,6 +934,38 @@ class ReleaseOpLowering : public TsLlvmPattern<mlir_ts::ReleaseOp>
 
         rewriter.eraseOp(op);
         return mlir::success();
+    }
+
+    // The fields a borrowing record's box borrows (OWN_RECORD_BORROWED_FIELDS_ATTR_NAME on the cast that sees the
+    // box as its object type), for a value read out of it through views or a `const` it was declared into; empty
+    // for any other value
+    static llvm::ArrayRef<int32_t> recordBorrowedFieldsOf(mlir::Value value)
+    {
+        for (auto depth = 0; value && depth < 16; depth++)
+        {
+            auto *def = value.getDefiningOp();
+            if (!def)
+            {
+                return {};
+            }
+
+            if (auto attr = def->getAttrOfType<mlir::DenseI32ArrayAttr>(OWN_RECORD_BORROWED_FIELDS_ATTR_NAME))
+            {
+                return attr.asArrayRef();
+            }
+
+            if (auto castOp = dyn_cast<mlir_ts::CastOp>(def))
+            {
+                value = castOp.getIn();
+                continue;
+            }
+
+            auto loadOp = dyn_cast<mlir_ts::LoadOp>(def);
+            auto varOp = loadOp ? loadOp.getReference().getDefiningOp<mlir_ts::VariableOp>() : mlir_ts::VariableOp();
+            value = varOp ? varOp.getInitializer() : mlir::Value();
+        }
+
+        return {};
     }
 };
 

@@ -6027,6 +6027,27 @@ namespace mlirgen
                 {
                     oli.receiverType = memberType;
                 }
+                // ...and a shape that may be missing (`T | null`, `T | undefined`): typed by the shape, as TypeScript's
+                // contextual type is (it was built untyped and then copied into the shape's layout: under -mm=own a
+                // nested literal's copy took a second reference)
+                else
+                {
+                    mlir::Type only;
+                    auto count = 0;
+                    for (auto member : unionType.getTypes())
+                    {
+                        if (!isa<mlir_ts::NullType, mlir_ts::UndefinedType>(member))
+                        {
+                            only = member;
+                            count++;
+                        }
+                    }
+
+                    if (count == 1 && isa<mlir_ts::TupleType>(only))
+                    {
+                        oli.receiverType = only;
+                    }
+                }
             }
 
             LLVM_DEBUG(llvm::dbgs() << "\n!! Recevier type: " << oli.receiverType << "\n";);
@@ -6209,7 +6230,12 @@ namespace mlirgen
         if (!boxAsObject && objectTypesAreReferences && !isIteratorResultShape(oli.fieldInfos))
         {
             auto receiver = genContext.receiverType ? mth.stripOptionalType(genContext.receiverType) : mlir::Type();
-            if (!receiver || isa<mlir_ts::ObjectType>(receiver))
+            // (and, under -mm=own, one given for `any`: its nested literals are objects, which a tuple cannot own there - not in a
+            // global's initializer, whose `any` keeps the literal's tuple: `let o: any = { x: 1 }`)
+            if (!receiver || isa<mlir_ts::ObjectType>(receiver)
+                || (compileOptions.memoryModel == MemoryModelOwn && isa<mlir_ts::AnyType>(receiver) && !ownGlobalBoxTakesFields()
+                    // (one of plain data stays a tuple in its box, which own copies as a value: `[{ a: 1 }]` as `any[]`)
+                    && mth.ownsHeapMemory(location, getTupleType(oli.fieldInfos))))
             {
                 boxAsObject = true;
             }
@@ -6299,7 +6325,15 @@ namespace mlirgen
         // this block releases what its fields hold when it dies, so it has to take a reference
         // to each of them - the same debt an array literal's data block carries, and for the
         // same reason there is no assignment on this path to carry it (§9.21)
-        mlirGenRetainCaptured(location, mlir::ValueRange{tupleValue});
+        // (not under -mm=own in a global's initializer: the block takes the fields over, as the global took the tuple's -
+        // claimGlobalInitializers gives it what the literal's fields were given)
+        if (!ownGlobalBoxTakesFields())
+        {
+            mlirGenRetainCaptured(location, mlir::ValueRange{tupleValue});
+        }
+
+        auto *parentOp = builder.getInsertionBlock()->getParentOp();
+        auto inGlobal = isa<mlir_ts::GlobalOp>(parentOp) || parentOp->getParentOfType<mlir_ts::GlobalOp>();
 
         builder.create<mlir_ts::StoreOp>(location, tupleValue, valueAddr);
         auto objValue = builder.create<mlir_ts::CastOp>(location, objType, valueAddr);
@@ -6312,8 +6346,6 @@ namespace mlirgen
         // (under own as a `new C()` is: marked, no count to take. A literal whose arrows' `.captured` box borrows,
         // spec 67, has that box emptied before its end: OWN_BORROWED_CAPTURE_FIELDS_ATTR_NAME)
         // (nor one a global's initializer makes, which the global holds for the program's life)
-        auto *parentOp = builder.getInsertionBlock()->getParentOp();
-        auto inGlobal = isa<mlir_ts::GlobalOp>(parentOp) || parentOp->getParentOfType<mlir_ts::GlobalOp>();
         if (compileOptions.isRefCounted() || (compileOptions.tracksOwnership() && !inGlobal))
         {
             if (compileOptions.isRefCounted())

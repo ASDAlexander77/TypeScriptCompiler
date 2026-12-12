@@ -715,6 +715,12 @@ namespace own_inference
             return true;
         }
 
+        // ...and the object an `any` holds, read only to have its fields copied out (MLIRGen's ownCopyObject says so)
+        if (mlir::isa<mlir_ts::CastOp>(user) && user->hasAttr(OWN_COPIED_OUT_ATTR_NAME))
+        {
+            return true;
+        }
+
         // `<Opaque>x`: a raw pointer to it, which owns nothing (spec 92, USER RULING 2026-11-16: Opaque
         // borrows) - what it points at stays its owner's, and is not tracked further
         if (mlir::isa<mlir_ts::CastOp>(user) && mlir::isa<mlir_ts::OpaqueType>(user->getResult(0).getType()))

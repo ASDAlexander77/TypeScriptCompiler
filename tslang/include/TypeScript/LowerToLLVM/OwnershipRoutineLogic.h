@@ -378,6 +378,26 @@ class OwnershipRoutineLogic
     // value-taking wrapper. Its alloca sits in the wrapper's own entry block, which keeps
     // every caller from having to find a safe place for one - a release inside a loop must not
     // grow the frame - and LLVM inlines and promotes the whole thing away.
+    // -mm=own: the release of a borrowing record's box seen as its object type (own spec 32, object-literal
+    // references): the record's routine, which leaves the `borrowed` fields to their owners
+    void emitReleaseRecordValue(mlir::Type type, mlir::Value value, ArrayRef<int32_t> borrowed)
+    {
+        std::string prefix = "tsrelvr_";
+        for (auto index : borrowed)
+        {
+            prefix += std::to_string(index) + "_";
+        }
+
+        auto wrapperName = getOrCreateValueWrapper(type, getOrCreateRecordReleaseRoutine(type, borrowed), prefix);
+        if (wrapperName.empty())
+        {
+            return;
+        }
+
+        rewriter.create<LLVM::CallOp>(op->getLoc(), TypeRange{}, FlatSymbolRefAttr::get(rewriter.getContext(), wrapperName),
+                                      ValueRange{value});
+    }
+
     void emitReleaseValue(mlir::Type type, mlir::Value value)
     {
         auto wrapperName = getOrCreateReleaseValueRoutine(type);
@@ -923,6 +943,7 @@ class OwnershipRoutineLogic
     {
         return getOrCreateValueWrapper(type, getOrCreateReleaseRoutine(type), "tsrelv_");
     }
+
 
     std::string getRoutineName(mlir::Type type)
     {

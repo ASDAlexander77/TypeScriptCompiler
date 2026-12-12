@@ -52,6 +52,9 @@
 // returns a heap value without any retain, and treating one of those as owned would skip a
 // retain nobody performed and free live memory.
 #define OWNED_RESULT_ATTR_NAME "__owned_result"
+// -mm=own: the cast of an `any` to an object type that MLIRGen reads only to copy the object's fields out (ownCopyObject):
+// a borrow of the box
+#define OWN_COPIED_OUT_ATTR_NAME "__own_copied_out"
 // a global constructor that reads globals declared before it (a destructuring `var` of the module): it runs after
 // their own initializers, which the lowering makes - in the order of the module (GlobalConstructorOpLowering)
 #define AFTER_GLOBALS_ATTR_NAME "__after_globals"
