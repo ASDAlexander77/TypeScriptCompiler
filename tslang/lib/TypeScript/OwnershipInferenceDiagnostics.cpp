@@ -569,8 +569,16 @@ namespace own_inference
         {
             // a local that reads it: phase 3's borrow, which a call or an assignment of the global
             // may end
-            if (mlir::isa<mlir_ts::RetainSlotOp>(op))
+            if (auto retainSlotOp = mlir::dyn_cast<mlir_ts::RetainSlotOp>(op))
             {
+                // --own-fallback=count: the local is counted, as under rc - its retain of what it reads is kept, and its
+                // release; it holds the global's value until its last use, whatever is given to the global meanwhile.
+                // The report is about the local (not one a repair of plain own's resolves: resolvedByShare).
+                if (!resolvedByShare(op))
+                {
+                    fn.armedSubject = retainSlotOp.getSlot();
+                }
+
                 op->emitError("'") << name << "' borrows the global '" << addressOfOp.getGlobalName()
                                    << "', but -mm=own cannot prove the global keeps its value while '" << name
                                    << "' is used: a call or an assignment may overwrite it";

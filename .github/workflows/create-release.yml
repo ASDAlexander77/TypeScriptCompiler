@@ -40,19 +40,68 @@ jobs:
           echo "Default Library commit: $sha" | tee -a "$GITHUB_STEP_SUMMARY"
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
 
+  # Whether the Windows package is built on the self-hosted Windows runner: it is online, not busy, and
+  # labelled tslang-release besides self-hosted, Windows and X64 - the label says the machine has what this
+  # job needs beyond the CI's (an Android NDK, ANDROID_NDK_HOME set for the runner service). Asked through
+  # the API with RUNNER_STATUS_TOKEN (GITHUB_TOKEN cannot list runners); without it, or when the request
+  # fails, GitHub's runner. See cmake-test-release-win.yml for the CI's own choice.
+  windows_runner:
+    name: Pick the Windows runner
+    runs-on: ubuntu-latest
+    outputs:
+      self_hosted: ${{ steps.pick.outputs.self_hosted }}
+    steps:
+      - name: Is the self-hosted runner free?
+        id: pick
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.RUNNER_STATUS_TOKEN }}
+        run: |
+          use=false
+          if [ -z "$GH_TOKEN" ]; then
+            echo "no RUNNER_STATUS_TOKEN: GitHub's runner"
+          else
+            free=$(gh api "repos/$GITHUB_REPOSITORY/actions/runners" --jq '[.runners[] | select(.status == "online" and .busy == false and ([.labels[].name] | (index("self-hosted") and index("Windows") and index("X64") and index("tslang-release"))))] | length' 2>&1) || free="error: $free"
+            echo "self-hosted Windows runners labelled tslang-release free: $free"
+            if [ "$free" -gt 0 ] 2>/dev/null; then use=true; fi
+          fi
+          echo "self_hosted=$use" >> "$GITHUB_OUTPUT"
+          echo "Windows package built on the self-hosted runner: $use" >> "$GITHUB_STEP_SUMMARY"
+
   build_on_windows:
     name: Create/Upload Release Asset (Windows)
-    needs: defaultlib_commit
-    runs-on: windows-2025-vs2026
+    needs: [defaultlib_commit, windows_runner]
+    # The self-hosted runner keeps its workspace: 3rdParty's LLVM stays (no cache needed), and what an
+    # earlier run built - __build, the Default Library's clone and its build, an old zip - is removed
+    # first, so the package is built from nothing but the LLVM install, as on GitHub's runner.
+    runs-on: ${{ needs.windows_runner.outputs.self_hosted == 'true' && fromJSON('["self-hosted", "Windows", "X64", "tslang-release"]') || 'windows-2025-vs2026' }}
+    env:
+      SELF_HOSTED: ${{ needs.windows_runner.outputs.self_hosted }}
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
+        with:
+          clean: ${{ needs.windows_runner.outputs.self_hosted != 'true' }}
+
+      - name: Remove what an earlier run left (self-hosted)
+        if: ${{ env.SELF_HOSTED == 'true' }}
+        shell: pwsh
+        run: |
+          git clean -ffdx tslang scripts
+          foreach ($old in '__build', 'TypeScriptCompilerDefaultLib', "3rdParty\gc", "3rdParty\gcdll", "3rdParty\gc-$env:GC_VERSION", "3rdParty\libatomic_ops-$env:LIBATOMIC_OPS_VERSION") {
+            if (Test-Path $old) { "removing $old"; Remove-Item -Recurse -Force $old }
+          }
+          Get-ChildItem -Filter '*.zip' | Remove-Item -Force
+          Get-ChildItem -Filter '*.tar.gz' | Remove-Item -Force
+          # temporary files beside the workspace: the runner service's own TEMP is on a small C: drive
+          "TEMP=$env:RUNNER_TEMP`nTMP=$env:RUNNER_TEMP" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
       - name: Build project # This would actually build your project, using zip for an example artifact
         run: echo 'SELECTED_COLOR=green Build project (Windows)' >> "$GITHUB_OUTPUT"
 
       - name: Cache 3rd Party binaries
         id: cache-3rd-party-binary
+        if: ${{ env.SELF_HOSTED != 'true' }}
         uses: actions/cache@v4
         with:
           path: 3rdParty
@@ -239,7 +288,8 @@ jobs:
         continue-on-error: false
         working-directory: ${{github.workspace}}
         run: |
-          git clone --depth 1 https://github.com/emscripten-core/emsdk.git __emsdk
+          # (a self-hosted runner's clone from an earlier run is brought up to date)
+          if (Test-Path __emsdk) { git -C __emsdk pull --ff-only } else { git clone --depth 1 https://github.com/emscripten-core/emsdk.git __emsdk }
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & .\__emsdk\emsdk.bat install ${{ env.EMSDK_VERSION }}
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -262,7 +312,13 @@ jobs:
       # tslang links for Android through the NDK too (--android-ndk-path / ANDROID_NDK_HOME).
       - name: Install Ninja (Android builds)
         continue-on-error: false
-        run: choco install ninja -y --no-progress
+        # (the self-hosted runner's account is no administrator, which choco needs: Visual Studio's Ninja there)
+        run: |
+          if ($env:SELF_HOSTED -ne 'true') { choco install ninja -y --no-progress; exit $LASTEXITCODE }
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
+          $ninja = Join-Path $vs "Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja"
+          if (!(Test-Path "$ninja\ninja.exe")) { "::error::no ninja.exe in $ninja"; exit 1 }
+          $ninja | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
         shell: pwsh
 
       - name: Build Android Collector and Async Runtime
@@ -821,6 +877,8 @@ jobs:
   test_debug_programs_windows:
     name: Debug programs (Windows)
     uses: ./.github/workflows/cmake-test-release-win.yml
+    # (RUNNER_STATUS_TOKEN: its exe and JIT legs may run on the self-hosted runner)
+    secrets: inherit
     with:
       programs: '["debug"]'
 

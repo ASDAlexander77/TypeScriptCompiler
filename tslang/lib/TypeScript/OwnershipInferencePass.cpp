@@ -2560,6 +2560,36 @@ namespace own_inference
         return current;
     }
 
+    // A block an array literal makes (`[i, 1]`), or the copy of a constant array a literal of constants makes (`[0, 1]`):
+    // rc makes it at zero, and the retain of the local it declares takes its count. Own's literal has its owner already.
+    static bool arrayLiteral(mlir::Value value)
+    {
+        if (auto createArrayOp = value.getDefiningOp<mlir_ts::CreateArrayOp>())
+        {
+            return !createArrayOp->hasAttr(STACK_ALLOC_ATTR_NAME);
+        }
+
+        auto castOp = value.getDefiningOp<mlir_ts::CastOp>();
+        return castOp && mlir::isa<mlir_ts::ConstArrayType>(castOp.getIn().getType()) &&
+               mlir::isa<mlir_ts::ArrayType>(castOp.getType());
+    }
+
+    // rc's retain of a local declared from an array literal, right where it is declared (`initUnit`, its initializer's
+    // counted unit, the literal, given to nothing else): the one rc op a counted local so declared does not keep
+    // (keepCountedOps). None for a local declared otherwise, or when rc placed the retain elsewhere.
+    static mlir::Operation *literalDeclarationRetain(mlir_ts::VariableOp varOp, mlir::Value initUnit)
+    {
+        auto init = varOp.getInitializer();
+        if (!init || !initUnit || !init.hasOneUse() || !initUnit.hasOneUse() || !arrayLiteral(initUnit))
+        {
+            return nullptr;
+        }
+
+        auto *next = varOp->getNextNode();
+        auto retainSlotOp = next ? mlir::dyn_cast<mlir_ts::RetainSlotOp>(next) : mlir_ts::RetainSlotOp();
+        return retainSlotOp && retainSlotOp.getSlot() == varOp.getResult() ? next : nullptr;
+    }
+
     bool OwnershipInferencePass::countable(mlir::Value unit)
     {
         // A merge of a place's read, made optional, and undefined (`let [a] = pair` past the end): no share under rc or
@@ -2787,6 +2817,15 @@ namespace own_inference
             // or undefined past the end, merged where the two arms meet; rc's retain of the slot is its share, as for the
             // read itself (elementOrUndefined)
             if (elementOrUndefined(initUnit))
+            {
+                return true;
+            }
+
+            // ...and one declared from an array literal (`const x = [i, 1]`, or a constant array's copy): rc's ops are its
+            // count, less the retain where it is declared - rc makes the literal at zero, own's has its owner already
+            // (literalDeclarationRetain, not kept: keepCountedOps). Not one given a literal later (`x = [2, 3]`): the
+            // literal is then in its group (countedGroup), which counts no literal, and it stays an error.
+            if (literalDeclarationRetain(varOp, initUnit))
             {
                 return true;
             }
@@ -4573,8 +4612,11 @@ namespace own_inference
 
             if (auto varOp = member.getDefiningOp<mlir_ts::VariableOp>())
             {
+                // (an array literal it is declared from is the local's: its count is the local's, nothing else has it -
+                // literalDeclarationRetain)
                 auto index = -1;
-                if (!isParameterSlot(varOp, index))
+                if (!isParameterSlot(varOp, index) &&
+                    !(varOp.getInitializer() && literalDeclarationRetain(varOp, countedUnitOf(varOp.getInitializer()))))
                 {
                     add(varOp.getInitializer());
                 }
@@ -4942,6 +4984,19 @@ namespace own_inference
             return counted(selectOp.getTrueValue()) || counted(selectOp.getFalseValue());
         });
         toErase.remove_if([&](mlir::Operation *op) { return keptForCounted(op); });
+        // ...but for a counted local declared from an array literal, not the retain rc gives it there: rc makes the
+        // literal at zero and that retain is its first count; own's literal has its owner already, and the retain kept
+        // was one count too many - every such local's array leaked
+        for (auto unit : fn.countedValues)
+        {
+            auto varOp = unit.getDefiningOp<mlir_ts::VariableOp>();
+            auto *retain = varOp && varOp.getInitializer() ? literalDeclarationRetain(varOp, countedUnitOf(varOp.getInitializer()))
+                                                           : nullptr;
+            if (retain)
+            {
+                toErase.insert(retain);
+            }
+        }
     }
 
     // An op of a counted value stays as rc placed it - but not the retain of a held value (holdReadUntilExit) given
@@ -4949,9 +5004,19 @@ namespace own_inference
     // release, shallow, gives nothing back, so a retain kept there was never given back (`const xs = [this.a,
     // this.b]; this.a = new Pipe()` with `this.a`'s old value held: one object a call leaked). The hold keeps the
     // value to the function's exit. A value counted otherwise keeps it: it may be the only count the value has.
+    // (Nor the retain rc gives a local declared from an array literal where it is declared: keepCountedOps.)
     bool OwnershipInferencePass::keptForCounted(mlir::Operation *op)
     {
-        return touchesCounted(op) && !(run.fieldBorrowRetains.contains(op) && fn.heldUnits.contains(countedUnitOfOp(op)));
+        if (auto retainSlotOp = mlir::dyn_cast<mlir_ts::RetainSlotOp>(op))
+        {
+            auto varOp = retainSlotOp.getSlot().getDefiningOp<mlir_ts::VariableOp>();
+            if (varOp && varOp.getInitializer() && literalDeclarationRetain(varOp, countedUnitOf(varOp.getInitializer())) == op)
+            {
+                return false;
+            }
+        }
+
+        return touchesCounted(op) &&!(run.fieldBorrowRetains.contains(op) && fn.heldUnits.contains(countedUnitOfOp(op)));
     }
 
     void OwnershipInferencePass::markCountedRetains()
