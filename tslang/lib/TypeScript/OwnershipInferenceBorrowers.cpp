@@ -1511,7 +1511,10 @@ namespace own_inference
                 {
                     auto *record = found->second;
                     auto *box = record->box ? record->box.getOperation() : nullptr;
-                    for (auto &recordUse : record->walk.uses)
+                    // (a record --own-fallback=count counts, countRefusedRecords, holds a count of each field of its own from
+                    // the store on, as a counted read does: what uses the record no longer borrows the read)
+                    auto recordCounted = box && (!dryRun || trialRun) && fn.countedRecordBoxes.contains(box);
+                    for (auto &recordUse : recordCounted ? llvm::ArrayRef<BorrowUse>() : llvm::ArrayRef<BorrowUse>(record->walk.uses))
                     {
                         uses.push_back({recordUse.op, pending.kills, recordUse.callee, nullptr, nullptr, box});
                         if (box)
