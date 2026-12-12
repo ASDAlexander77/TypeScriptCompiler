@@ -22837,13 +22837,93 @@ class MLIRGenImpl
             return mlir::Value();
         }
 
-        emitWarning(location, "") << "Cloned object is used: -mm=own copies the object of global '"
-                                  << addressOfOp.getGlobalName() << "' here, which another global cannot share";
+        auto copied = ownCopyObject(location, value);
+        if (copied)
+        {
+            emitWarning(location, "") << "Cloned object is used: -mm=own copies the object of global '"
+                                      << addressOfOp.getGlobalName() << "' here, which another global cannot share";
+        }
+
+        return copied;
+    }
+
+    // -mm=own's copy of an object of fields (USER RULING 2026-12-12: own copies where a second holder would be needed):
+    // each field read on its own (a borrow of the object), a string copied, a nested object copied so too, a number
+    // or a boolean as it is, into a block of its own. Null where a field holds anything else (a class's object, an
+    // array): own decides there as it would without the copy
+    // (`target`: the copy's type, whose fields may be numbers where the object's are s32 - a literal's)
+    mlir::Value ownCopyObject(mlir::Location location, mlir::Value value, int depth = 0,
+                              mlir_ts::ObjectType target = mlir_ts::ObjectType())
+    {
+        auto objectType = dyn_cast<mlir_ts::ObjectType>(value.getType());
+        auto tupleType = objectType ? dyn_cast<mlir_ts::TupleType>(objectType.getStorageType()) : mlir_ts::TupleType();
+        auto targetTuple = target ? dyn_cast<mlir_ts::TupleType>(target.getStorageType()) : tupleType;
+        if (!tupleType || !targetTuple || targetTuple.size() != tupleType.size() || depth > 8)
+        {
+            return mlir::Value();
+        }
+
+        for (auto [field, targetField] : llvm::zip(tupleType.getFields(), targetTuple.getFields()))
+        {
+            if (field.type != targetField.type
+                && !(isa<mlir::IntegerType>(field.type) && isa<mlir_ts::NumberType>(targetField.type)))
+            {
+                return mlir::Value();
+            }
+        }
+
+        // (a number, a boolean, a function's address: nothing of the heap)
+        auto plain = [&](mlir::Type type) { return !mth.ownsHeapMemory(location, type); };
+        for (auto &field : tupleType.getFields())
+        {
+            auto nested = dyn_cast<mlir_ts::ObjectType>(field.type);
+            if (!(plain(field.type) || isa<mlir_ts::StringType>(field.type)
+                  || (nested && isa<mlir_ts::TupleType>(nested.getStorageType()))))
+            {
+                return mlir::Value();
+            }
+        }
+
         auto ref = builder.create<mlir_ts::CastOp>(location, mlir_ts::RefType::get(tupleType), value);
-        auto fields = builder.create<mlir_ts::LoadOp>(location, tupleType, ref);
-        return boxTupleAsObject(location, fields);
+        SmallVector<mlir::Value> fieldValues;
+        for (auto [index, field] : llvm::enumerate(tupleType.getFields()))
+        {
+            auto fieldRef = builder.create<mlir_ts::PropertyRefOp>(location, mlir_ts::RefType::get(field.type), ref,
+                                                                    builder.getI32IntegerAttr(index));
+            mlir::Value fieldValue = builder.create<mlir_ts::LoadOp>(location, field.type, fieldRef);
+            if (plain(field.type))
+            {
+            }
+            else if (isa<mlir_ts::StringType>(field.type))
+            {
+                auto copy = builder.create<mlir_ts::StringCopyOp>(location, field.type, fieldValue);
+                copy->setAttr(OWNED_RESULT_ATTR_NAME, builder.getUnitAttr());
+                fieldValue = copy;
+            }
+            else if (isa<mlir_ts::ObjectType>(field.type))
+            {
+                fieldValue = ownCopyObject(location, fieldValue, depth + 1);
+                if (!fieldValue)
+                {
+                    return mlir::Value();
+                }
+            }
+
+            auto targetType = targetTuple.getFields()[index].type;
+            if (targetType != field.type)
+            {
+                fieldValue = builder.create<mlir_ts::CastOp>(location, targetType, fieldValue);
+            }
+
+            fieldValues.push_back(fieldValue);
+        }
+
+        auto tupleValue = builder.create<mlir_ts::CreateTupleOp>(location, targetTuple, fieldValues);
+        return boxTupleAsObject(location, tupleValue);
     }
     ValueOrLogicalResult castAnyToObjectOfTuple(mlir::Location location, mlir_ts::ObjectType objectType, mlir::Value value,
+                                                    const GenContext &genContext);
+    ValueOrLogicalResult castAnyToObjectOfTupleOtherwise(mlir::Location location, mlir_ts::ObjectType objectType, mlir::Value value,
                                                     const GenContext &genContext);
     ValueOrLogicalResult castAnyToUnionOfTuples(mlir::Location location, mlir_ts::UnionType unionType, mlir::Value value,
                                                 const GenContext &genContext);
