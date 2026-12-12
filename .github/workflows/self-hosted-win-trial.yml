@@ -31,13 +31,22 @@ jobs:
     # configured with, from before pwsh was installed. (The policy bypass is for the step's own script.)
     defaults:
       run:
-        shell: powershell -NoProfile -ExecutionPolicy Bypass -Command "& 'C:\Program Files\PowerShell\7\pwsh.exe' -NoProfile -ExecutionPolicy Bypass -File '{0}'; exit $LASTEXITCODE"
+        shell: powershell -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference = 'Stop'; & 'C:\Program Files\PowerShell\7\pwsh.exe' -NoProfile -ExecutionPolicy Bypass -File '{0}'; exit $LASTEXITCODE"
     steps:
     # Temporary files on D:, beside the workspace (the runner's temp folder): the runner service's own
     # TEMP is on C:, which has little room
     - name: Temporary files on the workspace's drive
       run: |
         [IO.File]::AppendAllText($env:GITHUB_ENV, "TEMP=$env:RUNNER_TEMP`nTMP=$env:RUNNER_TEMP`n", (New-Object Text.UTF8Encoding $false))
+
+    - name: Where PowerShell 7 is
+      shell: powershell -NoProfile -ExecutionPolicy Bypass -File {0}
+      run: |
+        "on PATH: $((Get-Command pwsh -ErrorAction SilentlyContinue).Source)"
+        foreach ($root in "$env:ProgramFiles\PowerShell", "${env:ProgramFiles(x86)}\PowerShell", "$env:ProgramFiles\WindowsApps", "C:\Users", "D:\") {
+          if (Test-Path $root) { Get-ChildItem $root -Filter pwsh.exe -Recurse -Depth 6 -ErrorAction SilentlyContinue | ForEach-Object { "found: $($_.FullName)" } }
+        }
+        "machine PATH: $([Environment]::GetEnvironmentVariable('PATH', 'Machine'))"
 
     - name: The machine
       continue-on-error: true
