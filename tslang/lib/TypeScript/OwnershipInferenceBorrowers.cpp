@@ -70,6 +70,26 @@ namespace own_inference
                     continue;
                 }
 
+                // --own-fallback=count: given its count right after the read (makeStringCopies), the value outlives the
+                // new one: no report in the real run
+                if (write != call && !dryRun && fn.countedReassignedArguments.contains({call, argument}))
+                {
+                    continue;
+                }
+
+                // (not a constructor's - its object keeps it, and the new value was lost - nor a call whose result may
+                // hold it, a generator's state object: it is read after the call's release - those stay errors)
+                auto args = callArgs(call);
+                auto constructs = !args.empty() && args.front().getDefiningOp<mlir_ts::NewOp>() && call->getNumResults() == 0;
+                auto resultHolds = llvm::any_of(call->getResults(), [&](mlir::Value result) {
+                    return ownsHeap(result);
+                });
+                auto counts = write != call && countsFallback && !resultHolds && !constructs;
+                if (counts && dryRun)
+                {
+                    fn.reassignedArguments.push_back({read, call, argument});
+                }
+
                 if (reporting() && write == call)
                 {
                     auto name = varName(local);
@@ -79,8 +99,9 @@ namespace own_inference
                                          << "' a new value; -mm=own cannot prove it outlives the call";
                     signalPassFailure();
                 }
-                else if (reporting())
+                else if (SubjectScope subject(*this, counts ? local.getResult() : mlir::Value()); reporting())
                 {
+                    // (--own-fallback=count: the `let` is the report's subject - counted, USER RULING 2026-12-09)
                     auto name = varName(local);
                     auto callee = calleeName(call);
                     auto diag = call->emitError("'")
@@ -89,6 +110,12 @@ namespace own_inference
                                    "it outlives the call";
                     diag.attachNote(write->getLoc()) << "'" << name << "' is given a new value here";
                     signalPassFailure();
+                }
+
+                // (the counting dry run goes on: each such call is recorded)
+                if (write != call && dryRun && countsFallback)
+                {
+                    continue;
                 }
 
                 return mlir::WalkResult::interrupt();

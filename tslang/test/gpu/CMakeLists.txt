@@ -8,6 +8,14 @@ set(gpu_fail_pattern "error:|Stack dump|Assertion failed")
 # a kernel not compiled for a GPU, other than for want of lld (AMD's, which a machine without the HIP SDK lacks)
 set(gpu_not_compiled "are not compiled for [^:]*: ([^g]|gpuLaunch: [^A])")
 
+# an array of an object type given to a kernel: an error naming the named tuple to give, until stage 5 of object-literal
+# references (#1205); found when the launch is generated, so with or without a GPU backend
+add_test(NAME test-gpu-error-object-type-kernel
+         COMMAND $<TARGET_FILE:tslang> --emit=mlir --no-default-lib "${gpu_compile_dir}/object_type_kernel.ts")
+set_tests_properties(test-gpu-error-object-type-kernel PROPERTIES
+                     PASS_REGULAR_EXPRESSION "a @kernel takes no object type yet: '{x:number, y:number}\\[\\]' holds objects, each a reference; give a named tuple, '\\[x:number, y:number\\]\\[\\]'"
+                     FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed" TIMEOUT 120)
+
 function(tslang_add_gpu_compile_test name arch pattern)
     add_test(NAME test-gpu-compile-${name}
              COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib --gpu-arch=${arch}

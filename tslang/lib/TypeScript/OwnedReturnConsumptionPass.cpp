@@ -3197,7 +3197,10 @@ class OwnedReturnConsumptionPass
             }
 
             auto value = resultOp->getOperand(0);
-            while (auto *definingOp = value.getDefiningOp())
+            // (down to the first value that carries the reference: an object literal's box is a cast of its block, marked
+            // owned - past it the walk reached the block's ts.New, unmarked, and the box was released at the end of the
+            // region, the global pointing at freed memory: `const g: A | B = { ... }`, object-literal references)
+            while (auto *definingOp = producesOwnedResult(value) ? nullptr : value.getDefiningOp())
             {
                 if (auto castOp = mlir::dyn_cast<mlir_ts::CastOp>(definingOp))
                 {

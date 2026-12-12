@@ -121,7 +121,7 @@ and `C()` are the same thing, and either may end up on the stack.
 
 The compiler promotes:
 
-- **class instances** and **object literals with methods**, when the object is only read and
+- **class instances** and **object literals with methods** (object literals of an object type are not promoted yet), when the object is only read and
   written through its fields, has its methods called, is compared, or is passed to functions in
   the same module that do not keep it;
 - **array literals** that never change length (no `push`, `pop`, `splice`, `length =`) and are

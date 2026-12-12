@@ -158,6 +158,14 @@ class TypeOfOpHelper
         {
             layoutText(type, os);
         }
+        // an object of a known shape (object-literal references) by its fields, apart from a tuple of them: the members
+        // of a union of object types read from `any` are told apart by it, whether the box holds the object or a tuple
+        else if (auto objectType = dyn_cast<mlir_ts::ObjectType>(type);
+                 objectType && isa<mlir_ts::TupleType, mlir_ts::ConstTupleType>(objectType.getStorageType()))
+        {
+            os << "object ";
+            layoutText(objectType.getStorageType(), os);
+        }
         // an array by its element type: the members of a union of arrays (`(string[] | s32[])[]`'s element) are told
         // apart by it (IsTypeTagOfOp); all were 0, and `d[0][1]` read an s32[] as a string[]
         else if (auto arrayType = dyn_cast<mlir_ts::ArrayType>(type))

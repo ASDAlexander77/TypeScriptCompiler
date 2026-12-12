@@ -20,6 +20,10 @@ namespace typescript
         MLIRDeclarationPrinter(raw_ostream &os, ClassSpecializationFn getClassSpecialization = {})
             : os(os), getClassSpecialization(std::move(getClassSpecialization)) {};
 
+        // object types are references (object-literal references; not under -mm=own yet): `{...}` an object type, a
+        // named value tuple `[x: T]`, no @boxed (MLIRPrinter::objectTypesAreReferences)
+        bool objectTypesAreReferences = true;
+
         void printTypeDeclaration(StringRef, NamespaceInfo::TypePtr, mlir::Type);
         void printEnum(StringRef, NamespaceInfo::TypePtr, mlir::DictionaryAttr);
         void printVariableDeclaration(StringRef, NamespaceInfo::TypePtr, mlir::Type, bool, StringRef = StringRef());

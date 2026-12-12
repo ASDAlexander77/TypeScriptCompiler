@@ -3825,7 +3825,8 @@ namespace mlirgen
             auto arrayType = dyn_cast<mlir_ts::ArrayType>(thisSymbolRefOp.getThisVal().getType());
             // ...and an array literal pushed into an array of tuples (`r.push([k, d[k]])` of a `[string, number][]`) is
             // that tuple, as tsc types it: made on its own, elements of different types are an array of their union
-            auto elementIsTuple = arrayType && isa<mlir_ts::TupleType>(mth.stripOptionalType(arrayType.getElementType()));
+            // (an object type as its tuple: object-literal references)
+            auto elementIsTuple = arrayType && isa<mlir_ts::TupleType>(objectTypesAsTuples(mth.stripOptionalType(arrayType.getElementType())));
             if (calleeName && arrayType && (mth.isAnyFunctionType(arrayType.getElementType()) || elementIsTuple)
                 && (calleeName.getValue() == "__array_push" || calleeName.getValue() == "__array_unshift" ||
                     (elementIsTuple && calleeName.getValue() == "__array_splice")))
@@ -5993,10 +5994,12 @@ namespace mlirgen
         ObjectLiteralInfo oli{};
         oli.objectLiteral = objectLiteral;
 
-        oli.receiverType = genContext.receiverType;
+        // an object type (object-literal references) types the literal as its fields' tuple: the literal is built as
+        // that tuple, and given to the object type it is cast to it (a union of them: tupleMemberFitting)
+        oli.receiverType = objectTypesAsTuples(genContext.receiverType);
         if (!oli.receiverType && genContext.receiverFuncType && !mth.isAnyFunctionType(genContext.receiverFuncType))
         {
-            oli.memberReceiverType = mth.stripOptionalType(genContext.receiverFuncType);
+            oli.memberReceiverType = objectTypesAsTuples(mth.stripOptionalType(genContext.receiverFuncType));
         }
 
         if (oli.receiverType)
@@ -6252,6 +6255,14 @@ namespace mlirgen
             return V(tupleValue);
         }
 
+        return V(boxTupleAsObject(location, tupleValue));
+    }
+
+    // A tuple value made an object (object-literal references): a block of its own on the heap that every alias shares
+    // (the boxing of an object literal, and a tuple given for an object type)
+    mlir::Value MLIRGenImpl::boxTupleAsObject(mlir::Location location, mlir::Value tupleValue)
+    {
+        auto tupleType = mlir::cast<mlir_ts::TupleType>(tupleValue.getType());
         // this literal has mutable identity (e.g. a generator wrapper whose `step`
         // is advanced by next()) -- box it on the GC heap and hand out a
         // reference-typed ObjectType so every alias (const binding, parameter,
@@ -6288,7 +6299,7 @@ namespace mlirgen
             objValue->setAttr(OWNED_RESULT_ATTR_NAME, builder.getUnitAttr());
         }
 
-        return V(objValue);
+        return objValue;
     }
 
     ValueOrLogicalResult MLIRGenImpl::mlirGen(Identifier identifier, const GenContext &genContext)

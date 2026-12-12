@@ -3588,6 +3588,20 @@ class MLIRTypeHelper
             return std::find_if(types.begin(), types.end(), pred) != types.end() ? ExtendsResult::True : falseResult;
         }
 
+        // an object type (object-literal references, `T extends { next(): ... }`): its fields, as a tuple's are matched
+        if (auto objectExtendType = dyn_cast<mlir_ts::ObjectType>(extendType))
+        {
+            if (auto storageTuple = dyn_cast<mlir_ts::TupleType>(objectExtendType.getStorageType()))
+            {
+                if (srcType == extendType)
+                {
+                    return ExtendsResult::True;
+                }
+
+                return extendsType(location, srcType, storageTuple, typeParamsWithArgs);
+            }
+        }
+
         if (auto tupleType = dyn_cast<mlir_ts::TupleType>(extendType))
         {
             auto falseResult = ExtendsResult::False;
@@ -4605,7 +4619,9 @@ class MLIRTypeHelper
         // `{ valid: true }` is the `{ valid: boolean; msg?: undefined }` of the union)
         auto fitsWithAbsentFields = [&](mlir::Type src, mlir::Type dest) {
             auto srcTuple = dyn_cast<mlir_ts::TupleType>(removeConstType(src));
-            auto destTuple = dyn_cast<mlir_ts::TupleType>(dest);
+            // (a member of an object type by its tuple: object-literal references)
+            auto destObject = dyn_cast<mlir_ts::ObjectType>(dest);
+            auto destTuple = dyn_cast<mlir_ts::TupleType>(destObject ? destObject.getStorageType() : dest);
             if (!srcTuple || !destTuple)
             {
                 return false;
@@ -4641,7 +4657,21 @@ class MLIRTypeHelper
 
                 // the members kept as they are: merged, `{ valid; msg?: undefined }` went into `{ valid; msg: string }`, and
                 // the union returned was cast to one without its member (silently: "failed statement")
-                mlir::SmallVector<mlir::Type> members{existType, currentType};
+                // (a literal's tuple of named fields beside object types is an object type too: object-literal
+                // references; a tuple among objects was stored as neither)
+                auto other = otherSide;
+                if (auto otherTuple = dyn_cast<mlir_ts::TupleType>(wideStorageType(otherSide));
+                    otherTuple && !otherTuple.getFields().empty()
+                    && llvm::all_of(otherTuple.getFields(), [](auto &field) { return isa_and_nonnull<mlir::StringAttr>(field.id); })
+                    && llvm::any_of(unionType.getTypes(), [](mlir::Type member) {
+                           auto objectType = dyn_cast<mlir_ts::ObjectType>(member);
+                           return objectType && isa<mlir_ts::TupleType>(objectType.getStorageType());
+                       }))
+                {
+                    other = mlir_ts::ObjectType::get(otherTuple);
+                }
+
+                mlir::SmallVector<mlir::Type> members{unionSide, other};
                 return getUnionType(members);
             }
         }
@@ -4854,6 +4884,30 @@ class MLIRTypeHelper
         
         // wide type - remove const & literal
         auto resType = wideStorageType(currentType);
+
+        // an object type and a tuple of its fields (a literal's, object-literal references): merged as their tuples are,
+        // an object type of the result (`{ valid: true }` with `{ valid: boolean; msg?: undefined }` - a union of both
+        // was a member each, a tuple among objects); two object types are two members, as two classes are)
+        {
+            auto asObjectTuple = [](mlir::Type type) {
+                auto objectType = dyn_cast<mlir_ts::ObjectType>(type);
+                return objectType ? dyn_cast<mlir_ts::TupleType>(objectType.getStorageType()) : mlir_ts::TupleType();
+            };
+            auto existObjectTuple = asObjectTuple(existType);
+            auto currentObjectTuple = asObjectTuple(currentType);
+            auto existTuple = existObjectTuple ? existObjectTuple : dyn_cast<mlir_ts::TupleType>(existType);
+            auto currentTuple = currentObjectTuple ? currentObjectTuple : dyn_cast<mlir_ts::TupleType>(wideStorageType(currentType));
+            if (((existObjectTuple != nullptr) != (currentObjectTuple != nullptr)) && existTuple && currentTuple)
+            {
+                auto tupleMerged = false;
+                auto mergedTupleType = tupleMergeType(location, existTuple, currentTuple, tupleMerged);
+                if (tupleMerged)
+                {
+                    merged = true;
+                    return mlir_ts::ObjectType::get(mlir::cast<mlir_ts::TupleType>(mergedTupleType));
+                }
+            }
+        }
 
         // check if can merge tuple types
         if (auto existingTupleType = dyn_cast<mlir_ts::TupleType>(existType))

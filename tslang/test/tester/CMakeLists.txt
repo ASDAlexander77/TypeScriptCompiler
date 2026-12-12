@@ -2854,6 +2854,17 @@ foreach(issues_mm gc rc none own)
         tslang_add_test(NAME test-compile-${issue_test}-${issues_mm} COMMAND test-runner -mm=${issues_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${issue_test}.ts")
     endforeach()
 endforeach()
+# Object literals are references (#1205, #1206; docs/superpowers/specs/2026-12-11-object-literal-references-design.md):
+# a value of an object type is one object every holder shares. Not under own, which keeps object types as values until
+# the design's stage 4 (USER RULING 2026-12-11)
+foreach(identity_mm gc rc none)
+    tslang_add_test(NAME test-jit-00object_type_callback_adapter-${identity_mm} COMMAND test-runner -jit -mm=${identity_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00object_type_callback_adapter.ts")
+    tslang_add_test(NAME test-compile-00object_type_callback_adapter-${identity_mm} COMMAND test-runner -mm=${identity_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00object_type_callback_adapter.ts")
+    tslang_add_test(NAME test-jit-00object_type_element_ref-${identity_mm} COMMAND test-runner -jit -mm=${identity_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00object_type_element_ref.ts")
+    tslang_add_test(NAME test-compile-00object_type_element_ref-${identity_mm} COMMAND test-runner -mm=${identity_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00object_type_element_ref.ts")
+    tslang_add_test(NAME test-jit-00object_literal_identity-${identity_mm} COMMAND test-runner -jit -mm=${identity_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00object_literal_identity.ts")
+    tslang_add_test(NAME test-compile-00object_literal_identity-${identity_mm} COMMAND test-runner -mm=${identity_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00object_literal_identity.ts")
+endforeach()
 # TSLANG_ISSUES 112 (shapes whose same-named fields differ in type) and 165 (`<Shape>` of an `any`, `<object>` of
 # an object literal): not under own (the test files say why)
 foreach(issues_mm gc rc none)
@@ -7792,6 +7803,10 @@ if(WIN32)
                                   own_err_read_after_move_call own_err_read_after_move_view
                                   own_err_walk_const_head_cleared
                                   own_err_let_borrows_local_loop own_err_let_borrows_local_owner_assigned
+                                  own_err_argument_assigned own_err_argument_assigned_conditional
+                                  own_err_interface_arg_assigned_in_call own_err_kept_and_borrowed_arg_assigned_in_call
+                                  own_err_kept_arg_assigned_in_and own_err_kept_arg_assigned_in_call
+                                  own_err_kept_arg_assigned_on_arm
                                   own_err_callback_disagrees
                                   own_err_interface_family_disagrees own_err_interface_fn_any_param
                                   own_err_interface_fn_any_result own_err_interface_from_interface
@@ -11098,6 +11113,31 @@ foreach(fallback_obj_test own_err_interface_borrow_param own_err_interface_publi
     set_tests_properties(test-own-fallback-obj-${fallback_obj_test} PROPERTIES
                          PASS_REGULAR_EXPRESSION "warning: -mm=own counts this object here"
                          FAIL_REGULAR_EXPRESSION "error:|Stack dump|Assertion failed")
+endforeach()
+# -mm=own --own-fallback=count: a `let` lent to a call and given a new value before the call takes it - counted, each read given
+# rc's count right after it (kept by a callee that keeps it, else given back after the call), looped
+add_test(NAME test-jit-own-fallback-lent-reassigned-kept-loop
+         COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own --own-fallback=count
+                 --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_lent_reassigned_kept_loop.ts")
+set_tests_properties(test-jit-own-fallback-lent-reassigned-kept-loop
+                     PROPERTIES PASS_REGULAR_EXPRESSION "900000000 4"
+                                FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
+add_test(NAME test-jit-own-fallback-lent-reassigned-twice-loop
+         COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own --own-fallback=count
+                 --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_lent_reassigned_twice_loop.ts")
+set_tests_properties(test-jit-own-fallback-lent-reassigned-twice-loop
+                     PROPERTIES PASS_REGULAR_EXPRESSION "1349985000 4"
+                                FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
+# -mm=own --own-fallback=count: a `let` lent to a call and given a new value before the call takes it stays an error where
+# counting it is not safe: another `let` of the same call not counted, a generator, a constructor
+foreach(fallback_test own_fallback_lent_reassigned_one_uncounted_stays_error own_fallback_lent_reassigned_generator_stays_error
+                      own_fallback_lent_reassigned_constructor_stays_error)
+    add_test(NAME test-own-fallback-ir-${fallback_test}
+             COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang> -DMODE=EXPECT_ERROR
+                     "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/own/${fallback_test}.ts"
+                     -P "${CMAKE_CURRENT_SOURCE_DIR}/own-fallback.cmake")
 endforeach()
 # -mm=own --own-fallback=count: a program plain own accepts is decided as plain own decides it - a borrow merged with
 # a value that owns is the merge's share (it borrows on one path and owns on another), not a counted refusal of the

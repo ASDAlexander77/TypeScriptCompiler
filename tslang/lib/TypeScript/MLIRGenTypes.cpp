@@ -61,9 +61,23 @@ namespace mlirgen
         }
         else if (kind == SyntaxKind::TypeLiteral)
         {
-            // TODO: review it, I think it should be ObjectType
-            // return getObjectType(getTupleType(typeReferenceAST.as<TypeLiteralNode>(), genContext));
-            return getTupleType(typeReferenceAST.as<TypeLiteralNode>(), genContext);
+            // an object type is a reference to an object, as in JavaScript: `!ts.object<!ts.tuple<...>>`
+            // (docs/superpowers/specs/2026-12-11-object-literal-references-design.md); a tuple type
+            // (`[x: number]`) stays a value. The other forms a type literal resolves to (a dictionary, a
+            // function type, an array) are what they are.
+            auto type = getTupleType(typeReferenceAST.as<TypeLiteralNode>(), genContext);
+            // ...except an iterator's result, `{ value: T, done: boolean }`: a value on purpose, made on every step
+            // of a for-of, a spread or a generator (USER RULING 2026-12-11)
+            if (type && isa<mlir_ts::TupleType>(type) && objectTypesAreReferences
+                && !isIteratorResultShape(mlir::cast<mlir_ts::TupleType>(type).getFields())
+                && !hasConstructSignature(mlir::cast<mlir_ts::TupleType>(type).getFields())
+                // `{}`: any value but null and undefined (`T extends {}`), not an object's type
+                && !mlir::cast<mlir_ts::TupleType>(type).getFields().empty())
+            {
+                return getObjectType(type);
+            }
+
+            return type;
         }
         else if (kind == SyntaxKind::ArrayType)
         {
@@ -1196,6 +1210,7 @@ namespace mlirgen
             {"Reference", true }, // to support dll import
             {"Ref", true }, // alias of Reference
             {"BoxedObject", true }, // an object held by reference, see MLIRPrinter::printBoxedObjectTypes
+            {"ValueTuple", true }, // a tuple of named fields held as a value, see MLIRPrinter::objectTypesAreReferences
             {"Shared", true }, // a counted handle, own spec 23
             {"WeakRef", true }, // a reference that does not own, own spec 84
             {"GpuArray", true }, // an array on the GPU, docs/gpu.md
@@ -1291,6 +1306,7 @@ namespace mlirgen
             {"Reference", true }, // to support dll import
             {"Ref", true }, // alias of Reference
             {"BoxedObject", true }, // an object held by reference, see MLIRPrinter::printBoxedObjectTypes
+            {"ValueTuple", true }, // a tuple of named fields held as a value, see MLIRPrinter::objectTypesAreReferences
             {"Shared", true }, // a counted handle, own spec 23
             {"WeakRef", true }, // a reference that does not own, own spec 84
             {"GpuArray", true }, // an array on the GPU, docs/gpu.md
@@ -1448,7 +1464,7 @@ namespace mlirgen
     {
         enum class EmbeddedType
         {
-            None, TypeOf, Reference, BoxedObject, Shared, WeakRef, GpuArray, CVarArgs, FirstTypeArgument, NonNullable, Array, ReadonlyArray, ReturnType,
+            None, TypeOf, Reference, BoxedObject, ValueTuple, Shared, WeakRef, GpuArray, CVarArgs, FirstTypeArgument, NonNullable, Array, ReadonlyArray, ReturnType,
             Parameters, ThisParameterType, OmitThisParameter, Uppercase, Lowercase, Capitalize, Uncapitalize
         };
 
@@ -1456,6 +1472,7 @@ namespace mlirgen
             .Case("TypeOf", EmbeddedType::TypeOf)
             .Cases({"Reference", "Ref"}, EmbeddedType::Reference)
             .Case("BoxedObject", EmbeddedType::BoxedObject)
+            .Case("ValueTuple", EmbeddedType::ValueTuple)
             .Case("Shared", EmbeddedType::Shared)
             .Case("WeakRef", EmbeddedType::WeakRef)
             .Case("GpuArray", EmbeddedType::GpuArray)
@@ -1497,7 +1514,11 @@ namespace mlirgen
             case EmbeddedType::Reference:
                 return mlir_ts::RefType::get(type);
             case EmbeddedType::BoxedObject:
-                return getObjectType(type);
+                // (`{...}` is an object type already under object-literal references: not wrapped twice)
+                return type && isa<mlir_ts::ObjectType>(type) ? type : getObjectType(type);
+            case EmbeddedType::ValueTuple:
+                // `{...}` read as the tuple of its fields, a value (an object type's storage)
+                return type ? objectTypesAsTuples(type) : mlir::Type();
             case EmbeddedType::Shared:
                 return mlir_ts::SharedType::get(type);
             case EmbeddedType::WeakRef:
@@ -1562,13 +1583,14 @@ namespace mlirgen
     {
         enum class EmbeddedType
         {
-            None, TypeOf, Reference, BoxedObject, Shared, WeakRef, GpuArray, CVarArgs, ThisType, Array
+            None, TypeOf, Reference, BoxedObject, ValueTuple, Shared, WeakRef, GpuArray, CVarArgs, ThisType, Array
         };
 
         auto kind = llvm::StringSwitch<EmbeddedType>(name)
             .Case("TypeOf", EmbeddedType::TypeOf)
             .Cases({"Reference", "Ref"}, EmbeddedType::Reference)
             .Case("BoxedObject", EmbeddedType::BoxedObject)
+            .Case("ValueTuple", EmbeddedType::ValueTuple)
             .Case("Shared", EmbeddedType::Shared)
             .Case("WeakRef", EmbeddedType::WeakRef)
             .Case("GpuArray", EmbeddedType::GpuArray)
@@ -1594,7 +1616,11 @@ namespace mlirgen
             case EmbeddedType::Reference:
                 return mlir_ts::RefType::get(type);
             case EmbeddedType::BoxedObject:
-                return getObjectType(type);
+                // (`{...}` is an object type already under object-literal references: not wrapped twice)
+                return type && isa<mlir_ts::ObjectType>(type) ? type : getObjectType(type);
+            case EmbeddedType::ValueTuple:
+                // `{...}` read as the tuple of its fields, a value (an object type's storage)
+                return type ? objectTypesAsTuples(type) : mlir::Type();
             case EmbeddedType::Shared:
                 // the type argument is not checked above in this variant
                 return type ? mlir_ts::SharedType::get(type) : mlir::Type();
@@ -3899,6 +3925,8 @@ namespace mlirgen
         auto allTupleTypesConst = true;
         auto unionTypes = false;
         auto anyWritten = false;
+        // an object type (object-literal references) among them: the fields put together are an object type too
+        auto objectMember = false;
         for (auto typeItem : intersectionTypeNode->types)
         {
             // an interface of one call signature is that signature's function type (callSignatureOnlyType), but with
@@ -3949,6 +3977,19 @@ namespace mlirgen
                 if (!baseTupleType)
                 {
                     baseTupleType = mlir_ts::TupleType::get(builder.getContext(), constTupleType.getFields());
+                }
+            }
+
+            if (auto objectType = dyn_cast<mlir_ts::ObjectType>(type); objectType && objectTypesAreReferences)
+            {
+                if (auto storageTuple = dyn_cast<mlir_ts::TupleType>(objectType.getStorageType()))
+                {
+                    objectMember = true;
+                    allTupleTypesConst = false;
+                    if (!baseTupleType)
+                    {
+                        baseTupleType = storageTuple;
+                    }
                 }
             }
 
@@ -4144,6 +4185,10 @@ namespace mlirgen
             auto resultType = allTupleTypesConst
                 ? (mlir::Type)getConstTupleType(typesForNewTuple)
                 : (mlir::Type)getTupleType(typesForNewTuple);
+            if (objectMember && !isIteratorResultShape(typesForNewTuple))
+            {
+                resultType = getObjectType(resultType);
+            }
 
             if (!genericMembers.empty())
             {

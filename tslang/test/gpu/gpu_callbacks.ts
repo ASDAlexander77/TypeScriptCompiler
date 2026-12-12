@@ -9,8 +9,8 @@
 //
 //   tslang --emit=exe gpu_callbacks.ts -o gpu_callbacks.exe     (or tslang --emit=jit gpu_callbacks.ts)
 
-type Box = { x0: number; y0: number; x1: number; y1: number };
-type Affine = { a: number; b: number };
+type Box = [x0: number, y0: number, x1: number, y1: number];
+type Affine = [a: number, b: number];
 
 class Body {
     constructor(public x: number, public id: int) {}
