@@ -22808,6 +22808,41 @@ class MLIRGenImpl
         auto inGlobal = isa<mlir_ts::GlobalOp>(parentOp) || parentOp->getParentOfType<mlir_ts::GlobalOp>();
         return inGlobal && compileOptions.tracksOwnership() && !compileOptions.isRefCounted();
     }
+
+    // MLIRGenImpl::cast: under -mm=own, in a global's initializer, the object read out of another global that may be
+    // assigned again is copied into a block of its own (with the "Cloned object is used" warning); null otherwise
+    // (anywhere, given as an interface: the cast that copied it before - `var c: A.Counter = <A.Counter>A.counterObj` of a
+    // script's top level, which `main` runs)
+    mlir::Value copyOtherGlobalsObjectUnderOwn(mlir::Location location, mlir::Type type, mlir::Value value,
+                                               const GenContext &genContext)
+    {
+        if (!(compileOptions.tracksOwnership() && !compileOptions.isRefCounted())
+            || !(ownGlobalBoxTakesFields() || isa<mlir_ts::InterfaceType>(type)))
+        {
+            return mlir::Value();
+        }
+
+        auto objectType = dyn_cast<mlir_ts::ObjectType>(value.getType());
+        auto tupleType = objectType ? dyn_cast<mlir_ts::TupleType>(objectType.getStorageType()) : mlir_ts::TupleType();
+        auto loadOp = value.getDefiningOp<mlir_ts::LoadOp>();
+        auto addressOfOp = loadOp ? loadOp.getReference().getDefiningOp<mlir_ts::AddressOfOp>() : mlir_ts::AddressOfOp();
+        if (!tupleType || !addressOfOp)
+        {
+            return mlir::Value();
+        }
+
+        auto globalOp = theModule.lookupSymbol<mlir_ts::GlobalOp>(addressOfOp.getGlobalNameAttr());
+        if (globalOp && globalOp.getConstant() && !globalOp->hasAttr("export") && !globalOp->hasAttr("import"))
+        {
+            return mlir::Value();
+        }
+
+        emitWarning(location, "") << "Cloned object is used: -mm=own copies the object of global '"
+                                  << addressOfOp.getGlobalName() << "' here, which another global cannot share";
+        auto ref = builder.create<mlir_ts::CastOp>(location, mlir_ts::RefType::get(tupleType), value);
+        auto fields = builder.create<mlir_ts::LoadOp>(location, tupleType, ref);
+        return boxTupleAsObject(location, fields);
+    }
     ValueOrLogicalResult castAnyToObjectOfTuple(mlir::Location location, mlir_ts::ObjectType objectType, mlir::Value value,
                                                     const GenContext &genContext);
     ValueOrLogicalResult castAnyToUnionOfTuples(mlir::Location location, mlir_ts::UnionType unionType, mlir::Value value,

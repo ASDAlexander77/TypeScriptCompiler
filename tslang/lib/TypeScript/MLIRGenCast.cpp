@@ -1451,6 +1451,20 @@ namespace mlirgen
         LLVM_DEBUG(llvm::dbgs() << "\n!! cast " << valueType << "\n -> " << type
                                 << "\n";);
 
+        // Under -mm=own a global's initializer given the object of another global that may be assigned again (a `var`,
+        // a `let`, an export's: `var c: A.Counter = <A.Counter>A.counterObj`) takes a copy of it: two globals cannot both
+        // own the object, and own cannot prove the other outlives it (USER RULING 2026-12-12: own copies where a second
+        // holder would be needed, as before object-literal references, with the warning). A `const`'s is immortal
+        if (auto copied = copyOtherGlobalsObjectUnderOwn(location, type, value, genContext))
+        {
+            value = copied;
+            valueType = value.getType();
+            if (type == valueType)
+            {
+                return value;
+            }
+        }
+
         // a GpuArray (docs/gpu.md) is the GPU's: it is no array of the CPU's, nor anything else but a GpuArray of
         // its own elements (an optional of one, or a union with one, keeps it as it is)
         if (isa<mlir_ts::GpuArrayType>(valueType) && !isa<mlir_ts::OptionalType>(type) && !isa<mlir_ts::UnionType>(type))
