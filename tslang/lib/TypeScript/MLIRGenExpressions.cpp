@@ -6209,9 +6209,10 @@ namespace mlirgen
         if (!boxAsObject && objectTypesAreReferences && !isIteratorResultShape(oli.fieldInfos))
         {
             auto receiver = genContext.receiverType ? mth.stripOptionalType(genContext.receiverType) : mlir::Type();
-            // (and, under -mm=own, one given for `any`: its nested literals are objects, which a tuple cannot own there)
+            // (and, under -mm=own, one given for `any`: its nested literals are objects, which a tuple cannot own there - not in a
+            // global's initializer, whose `any` keeps the literal's tuple: `let o: any = { x: 1 }`)
             if (!receiver || isa<mlir_ts::ObjectType>(receiver)
-                || (compileOptions.memoryModel == MemoryModelOwn && isa<mlir_ts::AnyType>(receiver)))
+                || (compileOptions.memoryModel == MemoryModelOwn && isa<mlir_ts::AnyType>(receiver) && !ownGlobalBoxTakesFields()))
             {
                 boxAsObject = true;
             }
