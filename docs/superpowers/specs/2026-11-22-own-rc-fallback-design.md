@@ -447,7 +447,12 @@ covers what those fixes had to repair.
        such a `let` makes it a walker too; counted with its group, it matches rc's output and peak memory looped.
        Only one given nothing but reads of places and parameters: one given what a call lends back of a temporary
        (`n = g(mk(i), n)`) is a TSLANG 56 borrower too, but counted as a walk its group crashed (mm_fuzz 1871r, 2000).
-   - A repair that adds a retain adds the release on every path out, the unwind paths too. Where it cannot (a
+     - 2026-12-12: `const nx = n.next; n.next = null; n = nx` (unlinking a list): MLIRGen folds the named `const`, so
+       rc's count of it - its slot's, under rc - is not in own's IR, and the cut frees what the read holds before
+       `n = nx` retains it. With the flag, a named place read whose one taker is a store into a local, rc's retain
+       right before that store and no use after it, is countable; counted, that retain moves to right after the read
+       (namedReadHoists, hoistCountedNamedReads, after the real run). Not under plain own's own counts, which leave a
+       cut on every turn of a loop an error.   - A repair that adds a retain adds the release on every path out, the unwind paths too. Where it cannot (a
      function with a `try`, for most repairs today), the error stays.
 4. **A site that cannot leave its value's operations whole stays an error,** and the guide (`docs/own-memory-model.md`,
    "Counted fallback") says so. Examples: where own's IR has no local and no retain to keep (constraint 5, and the

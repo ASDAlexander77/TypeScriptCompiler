@@ -7876,6 +7876,7 @@ if(WIN32)
                                   own_fallback_issue_1285 own_err_literal_let_moved_twice
                                   own_err_literal_let_kept_and_read own_err_global_let_call_replaces
                                   own_err_argument_place_assigned own_err_list_cut_through_alias
+                                  own_err_list_unlink_walk
                                  )
         add_test(NAME test-own-fallback-run-${fallback_general_test}
                  COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own --own-fallback=count
@@ -7973,7 +7974,7 @@ foreach(fallback_test own/own_err_shared_union_owned
                       own/own_fallback_borrowed_element_stays_error own/own_fallback_take_from_result_union_stays_error
                       own/own_fallback_take_through_id_stays_error own/own_fallback_value_closure_stays_error
                       own/own_fallback_cycle_beside_error own/own_fallback_argument_place_kept_stays_error
-                      own/own_fallback_walk_lent_call_stays_error)
+                      own/own_fallback_walk_lent_call_stays_error own/own_fallback_unlink_walk_read_after_stays_error)
     get_filename_component(fallback_name "${fallback_test}" NAME)
     add_test(NAME test-own-fallback-ir-${fallback_name}
              COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang> -DMODE=EXPECT_ERROR
@@ -11301,6 +11302,15 @@ add_test(NAME test-jit-own-fallback-argument-place-assigned-loop
                  "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_argument_place_assigned_loop.ts")
 set_tests_properties(test-jit-own-fallback-argument-place-assigned-loop
                      PROPERTIES PASS_REGULAR_EXPRESSION "963000000"
+                                FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
+# -mm=own --own-fallback=count: a list unlinked node by node (`const nx = n.next; n.next = null; n = nx`), `nx` given rc's
+# count right after its read (hoistCountedNamedReads), looped
+add_test(NAME test-jit-own-fallback-unlink-walk-loop
+         COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own --own-fallback=count
+                 --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_unlink_walk_loop.ts")
+set_tests_properties(test-jit-own-fallback-unlink-walk-loop
+                     PROPERTIES PASS_REGULAR_EXPRESSION "28620000"
                                 FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
 # -mm=own --own-fallback=count: a `let` walking a list from a field (`let c = l.head`, TSLANG 56), cutting behind it
 # or clearing the head while it walks, counted with its group as a walk from a local is, looped
