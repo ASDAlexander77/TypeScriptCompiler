@@ -7877,6 +7877,7 @@ if(WIN32)
                                   own_err_literal_let_kept_and_read own_err_global_let_call_replaces
                                   own_err_argument_place_assigned own_err_list_cut_through_alias
                                   own_err_list_unlink_walk
+                                  own_err_lent_param_result_try own_err_counted_read_used_in_try
                                  )
         add_test(NAME test-own-fallback-run-${fallback_general_test}
                  COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own --own-fallback=count
@@ -7887,9 +7888,10 @@ if(WIN32)
     endforeach()
 endif()
 
-# -mm=own --own-fallback=count: a borrow lent by a call from a counted value, freed before it is used, that the fallback
-# cannot hold (a function with a `try`: nothing gives the hidden local back on an unwind leg yet) stays an error with
-# the flag. It was built with no count and read freed memory (mm_fuzz --classes --own-fallback 760261).
+# -mm=own --own-fallback=count: a borrow lent by a call from a counted value, freed before it is used, that a `finally`
+# the exception leaves the function through passes to a call (`finally { s += f(n) }`), stays an error with the flag:
+# under own that call may move it, so UnwindReleasePass gives back none of its counts there (one node leaked a throw).
+# Once it was built with no count and read freed memory (mm_fuzz --classes --own-fallback 760261).
 if(WIN32)
     add_test(NAME test-own-fallback-err-own_err_lent_result_freed_in_try
              COMMAND $<TARGET_FILE:tslang> --emit=obj --no-default-lib -mm=own --own-fallback=count
@@ -7898,22 +7900,14 @@ if(WIN32)
     set_tests_properties(test-own-fallback-err-own_err_lent_result_freed_in_try PROPERTIES
                          PASS_REGULAR_EXPRESSION ":28:18: error: 'n' borrows the result of 'g' and cannot be stored"
                          FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed")
-    # ...and one lent from a parameter the function gives away after (the compiler crashed: mm_fuzz 777290)
-    add_test(NAME test-own-fallback-err-own_err_lent_param_result_try
-             COMMAND $<TARGET_FILE:tslang> --emit=obj --no-default-lib -mm=own --own-fallback=count
-                     "${PROJECT_SOURCE_DIR}/test/tester/own/own_err_lent_param_result_try.ts"
-                     -o "${CMAKE_CURRENT_BINARY_DIR}/own-fallback-err-own_err_lent_param_result_try.obj")
-    set_tests_properties(test-own-fallback-err-own_err_lent_param_result_try PROPERTIES
-                         PASS_REGULAR_EXPRESSION ":19:5: error: 'G' borrows the result of 'g1'"
-                         FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed|Exception Code")
-    # ...and a `let` given a result a call lends inside a `try` whose call can throw: no unwind leg gives its count back
-    # yet (#1201)
+    # ...and a `let` given a result a call lends inside a `try` whose call can throw: no unwind leg gives a `let`'s
+    # counts back yet (#1201; a held borrow's hidden local is given back)
     add_test(NAME test-own-fallback-err-own_err_fallback_lent_let_try
              COMMAND $<TARGET_FILE:tslang> --emit=obj --no-default-lib -mm=own --own-fallback=count
                      "${PROJECT_SOURCE_DIR}/test/tester/own/own_err_fallback_lent_let_try.ts"
                      -o "${CMAKE_CURRENT_BINARY_DIR}/own-fallback-err-own_err_fallback_lent_let_try.obj")
     set_tests_properties(test-own-fallback-err-own_err_fallback_lent_let_try PROPERTIES
-                         PASS_REGULAR_EXPRESSION ":32:9: error: a value that borrows 'h[.]g' cannot be stored"
+                         PASS_REGULAR_EXPRESSION ":33:9: error: 'e' is moved here, but it is given a value it borrows elsewhere"
                          FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed|Exception Code")
 endif()
 
@@ -11311,6 +11305,16 @@ add_test(NAME test-jit-own-fallback-unlink-walk-loop
                  "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_unlink_walk_loop.ts")
 set_tests_properties(test-jit-own-fallback-unlink-walk-loop
                      PROPERTIES PASS_REGULAR_EXPRESSION "28620000"
+                                FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
+# -mm=own --own-fallback=count: a borrow held in a hidden local until the function exits (holdReadUntilExit), in
+# functions with a `try`: given back at each `return` and `throw` leaving the function, and by UnwindReleasePass where
+# the exception leaves through a `finally`; looped with throws through each
+add_test(NAME test-jit-own-fallback-try-hold-loop
+         COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own --own-fallback=count
+                 --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_try_hold_loop.ts")
+set_tests_properties(test-jit-own-fallback-try-hold-loop
+                     PROPERTIES PASS_REGULAR_EXPRESSION "46596542"
                                 FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
 # -mm=own --own-fallback=count: a `let` walking a list from a field (`let c = l.head`, TSLANG 56), cutting behind it
 # or clearing the head while it walks, counted with its group as a walk from a local is, looped

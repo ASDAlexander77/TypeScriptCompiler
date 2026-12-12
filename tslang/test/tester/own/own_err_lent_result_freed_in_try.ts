@@ -1,8 +1,8 @@
 // -mm=own rejects, with --own-fallback=count too: `n` borrows `k.n` through `g`, which hands back what it is given,
-// and `k.self().swapIn()` frees `k.n` before `f` is given `n` in a `finally`. The fallback holds such a borrow in a
-// hidden local until the function returns, but nothing gives that local back on an unwind leg yet, so a function with
-// a `try` keeps the error. It was built with no count at all and read the freed node (mm_fuzz --classes --own-fallback
-// 760261, the program own repaired).
+// and `k.self().swapIn()` frees `k.n` before `f` is given `n` in a `finally`. The fallback holds such a borrow until the
+// function exits, but this `finally` passes it to a call as the exception leaves the function, where under own the
+// call may move it and none of its counts is given back (UnwindReleasePass): the error stays. Once it was built with
+// no count at all and read the freed node (mm_fuzz --classes --own-fallback 760261, the program own repaired).
 class V { x: number; constructor(x: number) { this.x = x; } }
 class N { v: V; constructor(v: V) { this.v = v; } }
 @noinline function mk(i: number): N { return new N(new V(i)); }

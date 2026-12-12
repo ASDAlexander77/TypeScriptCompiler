@@ -1,7 +1,7 @@
-// -mm=own rejects, with --own-fallback=count too: `G` borrows the result `g1` lends from the parameter `p6`, which
-// `g4` gives away after. The fallback could not hold it (the function has a `try`), and checking whether something may
-// free it after the call took the parameter's read for a field's: the compiler crashed (mm_fuzz --classes
-// --own-fallback 777290).
+// -mm=own rejects: `G` borrows the result `g1` lends from the parameter `p6`, which `g4` gives away after. With
+// --own-fallback=count it is held in a hidden local given back at each way out, the `try`'s too: rc's 2 (before, the
+// `try` kept the error; earlier, checking whether something may free it after the call took the parameter's read
+// for a field's, and the compiler crashed: mm_fuzz --classes --own-fallback 777290).
 class V { x: number; constructor(x: number) { this.x = x; } }
 class N { v: V; constructor(v: V) { this.v = v; } }
 @noinline function mk(i: number): N { return new N(new V(i)); }
