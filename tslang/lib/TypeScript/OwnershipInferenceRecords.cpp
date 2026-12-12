@@ -750,6 +750,18 @@ namespace own_inference
                     continue;
                 }
 
+                // a union parameter (`a: Fish | Bird`): its tag read, and the member it holds, as a cast is
+                if (mlir::isa<mlir_ts::GetTypeInfoFromUnionOp>(user))
+                {
+                    continue;
+                }
+
+                if (mlir::isa<mlir_ts::GetValueFromUnionOp>(user))
+                {
+                    values.push_back(user->getResult(0));
+                    continue;
+                }
+
                 // handed on to a call: what that call may do to it
                 if (isCall(user) && !isCalleeOperand(use))
                 {
