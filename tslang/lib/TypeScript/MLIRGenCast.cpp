@@ -1577,7 +1577,9 @@ namespace mlirgen
                 // field: nothing else holds it to see a change through either)
                 auto castOp = value.getDefiningOp<mlir_ts::CastOp>();
                 auto freshLiteral = castOp && castOp->getOperand(0).getDefiningOp<mlir_ts::NewOp>() && value.hasOneUse();
-                if (!freshLiteral)
+                // (nor for the object an `any` holds, read as its number fields: castAnyToObjectOfTuple's copy out of the box)
+                auto readOutOfAny = castOp && isa<mlir_ts::AnyType>(castOp->getOperand(0).getType());
+                if (!freshLiteral && !readOutOfAny)
                 {
                     emitWarning(location, "") << "Cloned object is used: the fields of '" << to_print(valueType)
                                               << "' are copied into a new '" << to_print(type)
