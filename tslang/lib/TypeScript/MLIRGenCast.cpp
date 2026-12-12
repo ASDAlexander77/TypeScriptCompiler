@@ -1586,7 +1586,20 @@ namespace mlirgen
                                               << "', and a change through either is not seen through the other";
                 }
                 CAST_A(tupleValue, location, storageTuple, value, genContext);
-                return V(boxTupleAsObject(location, tupleValue));
+                // (under -mm=own the copy's tuple made of its fields - `{ x: adapter }` - is made as a literal is: a
+                // ts.CreateTuple of an owned value read into the block was a second reference of the value)
+                mlir::Value fieldsValue = V(tupleValue);
+                if (compileOptions.memoryModel == MemoryModelOwn && !ownGlobalBoxTakesFields())
+                {
+                    if (auto createTupleOp = fieldsValue.getDefiningOp<mlir_ts::CreateTupleOp>(); createTupleOp && fieldsValue.use_empty())
+                    {
+                        SmallVector<mlir::Value> fields(createTupleOp.getOperands().begin(), createTupleOp.getOperands().end());
+                        fieldsValue = ownTupleOfFields(location, storageTuple, fields);
+                        createTupleOp->erase();
+                    }
+                }
+
+                return V(boxTupleAsObject(location, fieldsValue));
             }
         }
 
