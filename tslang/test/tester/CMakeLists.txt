@@ -11360,6 +11360,17 @@ add_test(NAME test-jit-own-fallback-kept-param-beside-assigned-loop
 set_tests_properties(test-jit-own-fallback-kept-param-beside-assigned-loop
                      PROPERTIES PASS_REGULAR_EXPRESSION "510015000"
                                 FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
+# -mm=own: whether a callee writes through the parameter a borrowing object is given to (`viaAny(new Walker(..))`,
+# `viaAny` only calling `walk`, which reads its field) is answered from the module's bodies before inference changes
+# them, the same whatever order the functions are decided in: the `Walker` borrows its callback. It was read from the
+# callee's body while its own pass changed it - borrowing in some runs, owning in others, and owning in every run
+# with the threads off
+add_test(NAME test-own-borrowing-object-same-decision-serial
+         COMMAND $<TARGET_FILE:tslang> --emit=mlir-affine --no-default-lib -mm=own --mlir-disable-threading
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_counted_callback_cast_field_drops.ts")
+set_tests_properties(test-own-borrowing-object-same-decision-serial
+                     PROPERTIES PASS_REGULAR_EXPRESSION "__own_borrowed_object_fields = array<i32: 1>"
+                                FAIL_REGULAR_EXPRESSION "error:|Stack dump|Assertion failed")
 # -mm=own: ...and without the flag, such a parameter is taken on every path - the call moves it - not released at the
 # exits (the signature pass reused its first round's answer, when only the assigned parameter was known kept: #1278)
 add_test(NAME test-own-kept-param-beside-assigned-taken
