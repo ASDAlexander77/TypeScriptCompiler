@@ -458,8 +458,8 @@ jobs:
         exit $failed
 
     # The wasm job's legs, here too when this job runs (that job then skips): wasm32, wasm64 and
-    # wasm32-pc-emscripten under rc and own, each with both kinds of program, one after another, each
-    # with all the machine's threads. Node 24 from setup-node (kept in the runner's tool cache); the
+    # wasm32-pc-emscripten under rc and own, each with both kinds of program, the test sets side by
+    # side. Node 24 from setup-node (kept in the runner's tool cache); the
     # Emscripten SDK in __emsdk, kept between runs and installed once; the Default Library cloned afresh
     # from its main, as the wasm job does. Run even when the exe and JIT tests failed.
     - name: Set up Node
@@ -492,6 +492,9 @@ jobs:
       shell: pwsh
       env:
         PROGRAMS: ${{ inputs.programs || '["release", "debug"]' }}
+        # 3 compiles and runs at a time in each of the 8 test sets running side by side: the machine's 24
+        # threads (4 each was no faster, and loaded it so that a debug program ran past 60 s)
+        SET_JOBS: 3
       run: |
         $ws = $env:GITHUB_WORKSPACE
         $dl = "$ws\TypeScriptCompilerDefaultLib"
@@ -501,36 +504,92 @@ jobs:
         $env:TOOL_PATH = "$ws\__build\tslang\ninja\x64\release\bin"
         $env:LLVM_AR = "$ws\3rdParty\llvm\x64\release\bin\llvm-ar.exe"
         $tslang = "$env:TOOL_PATH\tslang.exe"
+        $programsList = $env:PROGRAMS | ConvertFrom-Json
         $failed = 0
-        foreach ($programs in ($env:PROGRAMS | ConvertFrom-Json)) {
-          $debug = if ($programs -eq 'debug') { ' --debug' } else { '' }
-          # rc and own only: -mm=none is not tested in CI (see the ctest step)
-          foreach ($leg in 'wasm32', 'wasm64') {
-            "::group::$leg, $programs programs"
-            foreach ($mm in 'rc', 'own') { & "$dl\scripts\build_wasm.bat" $leg $programs $mm; if ($LASTEXITCODE) { $failed++; "::error::$leg ${programs}: the default library ($mm) did not build" } }
-            $runArgs = @("--tslang=$tslang", "--default-lib-repo=$dl", "--triple=$leg", '--require-run', "-j$env:JOBS", '--mm=rc,own', "--out=out-$leg-$programs")
-            if ($debug) { $runArgs += '--debug' }
-            node run_tests.mjs @runArgs
-            if ($LASTEXITCODE) { $failed++; "::error::$leg, $programs programs: tests failed"; Get-Content "out-$leg-$programs\results.txt" }
-            "::endgroup::"
-          }
+
+        # The default libraries first, one after another: every build copies the same declarations into
+        # the one tree they share (__build\defaultlib). rc and own only: -mm=none is not tested in CI.
+        "::group::default libraries"
+        $sw = [Diagnostics.Stopwatch]::StartNew()
+        foreach ($programs in $programsList) {
           foreach ($mm in 'rc', 'own') {
-            "::group::emscripten-$mm, $programs programs"
+            foreach ($leg in 'wasm32', 'wasm64') {
+              & "$dl\scripts\build_wasm.bat" $leg $programs $mm
+              if ($LASTEXITCODE) { $failed++; "::error::$leg ${programs}: the default library ($mm) did not build" }
+            }
             Push-Location $dl
             cmd /d /c "call `"$emenv`" && scripts\build_emscripten.bat $programs $mm"
-            $built = $LASTEXITCODE
+            if ($LASTEXITCODE) { $failed++; "::error::emscripten ${programs}: the default library ($mm) did not build" }
             Pop-Location
-            if ($built) { $failed++; "::error::emscripten-$mm ${programs}: the default library did not build"; "::endgroup::"; continue }
-            $common = "--tslang=$tslang --default-lib-repo=$dl --mm=$mm -j$env:JOBS$debug"
-            foreach ($triple in 'emscripten', 'emscripten-pthread') {
-              $suite = if ($triple -eq 'emscripten-pthread') { ' --suite=defaultlib' } else { '' }
-              $out = "out-$triple-$mm-$programs"
-              cmd /d /c "call `"$emenv`" && node run_tests.mjs --triple=$triple$suite --out=$out $common"
-              if ($LASTEXITCODE) { $failed++; "::error::$triple $mm, $programs programs: tests failed"; Get-Content "$out\results.txt" }
-            }
-            "::endgroup::"
           }
         }
+        "built in {0:N1} min" -f $sw.Elapsed.TotalMinutes
+        "::endgroup::"
+        if ($failed) { exit $failed }
+
+        # Emscripten's environment, made once: emsdk_env.bat writes it to a file of one name in __emsdk
+        # (emsdk_set_env.bat) and runs that, so sets starting together each calling it ran another's file
+        # or none - one found no em++ on PATH. Here what it sets (PATH, EMSDK, EMSDK_NODE, ...) is kept
+        # in a file of this run's own, which the Emscripten sets call; the rest of the step keeps its
+        # PATH, Node 24 first (wasm64 needs it, emsdk's Node is older).
+        $emenvFixed = "$env:RUNNER_TEMP\emsdk_env_fixed.bat"
+        $lines = cmd /d /c "call `"$emenv`" >nul 2>&1 && set" | Where-Object { $_ -match '^(PATH|EM[A-Z_]*)=' } | ForEach-Object { "@set `"$_`"" }
+        if (!($lines -match '^@set "PATH=')) { "::error::emsdk_env.bat gave no PATH"; exit 1 }
+        Set-Content -Path $emenvFixed -Value $lines -Encoding ascii
+        $emenv = $emenvFixed
+
+        # Then the test sets side by side, each with its own output folder and log: for each kind of
+        # program, wasm32, wasm64, emscripten and emscripten-pthread (the default library's tests), each
+        # under rc and own. Emscripten's under emsdk_env (its em++ and Node); wasm32 and wasm64 under
+        # Node 24, which wasm64 needs.
+        $sets = foreach ($programs in $programsList) {
+          $debug = if ($programs -eq 'debug') { ' --debug' } else { '' }
+          # --timeout: 180 s a program run, not 60: with every set running, the machine is loaded (a debug
+          # 00stack_test.ts under Emscripten went past 60 s)
+          $common = "--tslang=`"$tslang`" --default-lib-repo=`"$dl`" --mm=rc,own -j$env:SET_JOBS --timeout=180$debug"
+          foreach ($triple in 'wasm32', 'wasm64', 'emscripten', 'emscripten-pthread') {
+            $name = "$triple-$programs"
+            $cmd = switch ($triple) {
+              { $_ -like 'wasm*' } { "node run_tests.mjs --triple=$triple --require-run --out=out-$name $common" }
+              'emscripten' { "call `"$emenv`" >nul && node run_tests.mjs --triple=$triple --out=out-$name $common" }
+              default { "call `"$emenv`" >nul && node run_tests.mjs --triple=$triple --suite=defaultlib --out=out-$name $common" }
+            }
+            [pscustomobject]@{ Name = $name; Cmd = $cmd }
+          }
+        }
+        $sw.Restart()
+        $jobs = foreach ($set in $sets) {
+          Start-ThreadJob -ThrottleLimit $sets.Count -ArgumentList $set.Name, $set.Cmd, $PWD.Path -ScriptBlock {
+            param($name, $cmd, $dir)
+            Set-Location $dir
+            $start = Get-Date
+            # everything the set writes, emsdk_env's notes on stderr too, into its log: a job's stderr comes
+            # back from Receive-Job as an error, which ends this step (pwsh runs it with ErrorAction Stop)
+            cmd /d /c "($cmd) > log-$name.txt 2>&1" 2>&1 | Out-Null
+            [pscustomobject]@{ Name = $name; Code = $LASTEXITCODE; Minutes = ((Get-Date) - $start).TotalMinutes }
+          }
+        }
+        $results = $jobs | Receive-Job -Wait -AutoRemoveJob -ErrorAction Continue | Where-Object { $_ -is [pscustomobject] -and $_.Name }
+        foreach ($r in $results | Sort-Object Name) {
+          "::group::$($r.Name): exit $($r.Code), {0:N1} min" -f $r.Minutes
+          Get-Content "log-$($r.Name).txt" | Select-String -Pattern '^== ' | ForEach-Object Line
+          "::endgroup::"
+          if ($r.Code -ne 0) {
+            $failed++
+            "::error::$($r.Name): tests failed"
+            Get-Content "log-$($r.Name).txt" -Tail 40
+            # the failures (FAIL, COMPILE, TIMEOUT - not NATIVE, an own test that does not compile natively
+            # either) with their indented first lines of output
+            if (Test-Path "out-$($r.Name)\results.txt") {
+              $show = $false
+              Get-Content "out-$($r.Name)\results.txt" | ForEach-Object {
+                if ($_ -notmatch '^\s') { $show = $_ -match '^(FAIL|COMPILE|TIMEOUT) ' }
+                if ($show) { $_ }
+              } | Select-Object -First 60
+            }
+          }
+        }
+        "test sets in {0:N1} min" -f $sw.Elapsed.TotalMinutes
         exit $failed
 
   wasm:
