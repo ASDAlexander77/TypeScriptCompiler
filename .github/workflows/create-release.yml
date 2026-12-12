@@ -25,11 +25,19 @@ env:
 jobs:
   # One DefaultLib commit for the whole run: every package builds its default library from it, and
   # the test jobs run its tests, so they cannot straddle a push to DefaultLib made during the run.
+  # Also whether the Windows package is built on the self-hosted Windows runner: it is online, not busy,
+  # and labelled tslang-release besides self-hosted, Windows and X64 - the label says the machine has
+  # what that job needs beyond the CI's (an Android NDK, ANDROID_NDK_HOME set for the runner service).
+  # Asked through the API with RUNNER_STATUS_TOKEN (GITHUB_TOKEN cannot list runners); without it, or
+  # when the request fails, GitHub's runner. A step here, not a job of its own: build_on_windows waits
+  # for this job anyway, and a job of its own would wait for one more hosted runner (when the account's
+  # are all taken, minutes for a check of seconds). See cmake-test-release-win.yml for the CI's choice.
   defaultlib_commit:
-    name: Pick the Default Library commit
+    name: Pick the Default Library commit and the Windows runner
     runs-on: ubuntu-latest
     outputs:
       sha: ${{ steps.sha.outputs.sha }}
+      self_hosted: ${{ steps.pick.outputs.self_hosted }}
     steps:
       - name: Resolve the commit
         id: sha
@@ -40,17 +48,6 @@ jobs:
           echo "Default Library commit: $sha" | tee -a "$GITHUB_STEP_SUMMARY"
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
 
-  # Whether the Windows package is built on the self-hosted Windows runner: it is online, not busy, and
-  # labelled tslang-release besides self-hosted, Windows and X64 - the label says the machine has what this
-  # job needs beyond the CI's (an Android NDK, ANDROID_NDK_HOME set for the runner service). Asked through
-  # the API with RUNNER_STATUS_TOKEN (GITHUB_TOKEN cannot list runners); without it, or when the request
-  # fails, GitHub's runner. See cmake-test-release-win.yml for the CI's own choice.
-  windows_runner:
-    name: Pick the Windows runner
-    runs-on: ubuntu-latest
-    outputs:
-      self_hosted: ${{ steps.pick.outputs.self_hosted }}
-    steps:
       - name: Is the self-hosted runner free?
         id: pick
         shell: bash
@@ -70,18 +67,18 @@ jobs:
 
   build_on_windows:
     name: Create/Upload Release Asset (Windows)
-    needs: [defaultlib_commit, windows_runner]
+    needs: defaultlib_commit
     # The self-hosted runner keeps its workspace: 3rdParty's LLVM stays (no cache needed), and what an
     # earlier run built - __build, the Default Library's clone and its build, an old zip - is removed
     # first, so the package is built from nothing but the LLVM install, as on GitHub's runner.
-    runs-on: ${{ needs.windows_runner.outputs.self_hosted == 'true' && fromJSON('["self-hosted", "Windows", "X64", "tslang-release"]') || 'windows-2025-vs2026' }}
+    runs-on: ${{ needs.defaultlib_commit.outputs.self_hosted == 'true' && fromJSON('["self-hosted", "Windows", "X64", "tslang-release"]') || 'windows-2025-vs2026' }}
     env:
-      SELF_HOSTED: ${{ needs.windows_runner.outputs.self_hosted }}
+      SELF_HOSTED: ${{ needs.defaultlib_commit.outputs.self_hosted }}
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
         with:
-          clean: ${{ needs.windows_runner.outputs.self_hosted != 'true' }}
+          clean: ${{ needs.defaultlib_commit.outputs.self_hosted != 'true' }}
 
       - name: Remove what an earlier run left (self-hosted)
         if: ${{ env.SELF_HOSTED == 'true' }}
