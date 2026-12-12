@@ -136,19 +136,22 @@ jobs:
         $jobs = $env:JOBS
         "ctest -j$jobs (the machine reports $([Environment]::ProcessorCount) logical processors to this job)"
         $failed = 0
+        # exe and JIT tests together (the hosted workflow splits them over two runners): the slowest of
+        # each then overlap
         foreach ($programs in 'release', 'debug') {
-          foreach ($kind in 'exe', 'jit') {
-            $env:TSLANG_TEST_PROGRAMS = $programs
-            $filter = if ($kind -eq 'jit') { @('-R', '^test-jit', '-E', '^test-jit-none-') } else { @('-E', '^test-jit|^test-compile-none-') }
-            $t = Get-Date
-            ctest "-j$jobs" -C $env:BUILD_TYPE @filter --no-tests=error | Select-Object -Last 30
-            $code = $LASTEXITCODE
-            "TIMING test $programs $kind {0:N1} min" -f ((Get-Date) - $t).TotalMinutes
-            if ($code) {
-              $failed++
-              # what the failures print (not timed): one at a time, the first 60 lines of each
-              ctest -C $env:BUILD_TYPE --rerun-failed --output-on-failure --timeout 120 | Out-String -Stream | Select-Object -First 1500
-            }
+          $env:TSLANG_TEST_PROGRAMS = $programs
+          $t = Get-Date
+          ctest "-j$jobs" -C $env:BUILD_TYPE -E '^test-jit-none-|^test-compile-none-' --no-tests=error | Select-Object -Last 30
+          $code = $LASTEXITCODE
+          "TIMING test $programs exe+jit {0:N1} min" -f ((Get-Date) - $t).TotalMinutes
+          # the slowest tests of the run (CTest's own measurements)
+          Get-Content Testing/Temporary/CTestCostData.txt | Where-Object { $_ -match '^\S+ \d+ [\d.]+$' } |
+            ForEach-Object { $f = $_ -split ' '; [pscustomobject]@{ Test = $f[0]; Seconds = [double]$f[2] } } |
+            Sort-Object Seconds -Descending | Select-Object -First 15 | ForEach-Object { "SLOW {0,7:N1} s  {1}" -f $_.Seconds, $_.Test }
+          if ($code) {
+            $failed++
+            # what the failures print (not timed)
+            ctest -C $env:BUILD_TYPE --rerun-failed --output-on-failure --timeout 120 | Out-String -Stream | Select-Object -First 1500
           }
         }
         exit $failed
