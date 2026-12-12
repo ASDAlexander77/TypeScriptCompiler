@@ -982,6 +982,15 @@ namespace own_inference
 
             for (auto *drop : run.drops)
             {
+                // a store to a global frees its old value and what that owns, never a block this function made
+                // (dropsChain's rule for a chain of known places, here for a record's, whose places are not known:
+                // `const [a, b] = bagOf(k)` at module level, the iterator a record of the new bag)
+                auto releaseSlotOp = mlir::dyn_cast<mlir_ts::ReleaseSlotOp>(drop);
+                if (releaseSlotOp && releaseSlotOp.getSlot().getDefiningOp<mlir_ts::AddressOfOp>() && chain.owned())
+                {
+                    continue;
+                }
+
                 if (drop != call && dropsChain(drop, chain, call))
                 {
                     ends.push_back(drop);
