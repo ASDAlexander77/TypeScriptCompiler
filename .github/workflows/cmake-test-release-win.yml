@@ -527,6 +527,17 @@ jobs:
         "::endgroup::"
         if ($failed) { exit $failed }
 
+        # Emscripten's environment, made once: emsdk_env.bat writes it to a file of one name in __emsdk
+        # (emsdk_set_env.bat) and runs that, so sets starting together each calling it ran another's file
+        # or none - one found no em++ on PATH. Here what it sets (PATH, EMSDK, EMSDK_NODE, ...) is kept
+        # in a file of this run's own, which the Emscripten sets call; the rest of the step keeps its
+        # PATH, Node 24 first (wasm64 needs it, emsdk's Node is older).
+        $emenvFixed = "$env:RUNNER_TEMP\emsdk_env_fixed.bat"
+        $lines = cmd /d /c "call `"$emenv`" >nul 2>&1 && set" | Where-Object { $_ -match '^(PATH|EM[A-Z_]*)=' } | ForEach-Object { "@set `"$_`"" }
+        if (!($lines -match '^@set "PATH=')) { "::error::emsdk_env.bat gave no PATH"; exit 1 }
+        Set-Content -Path $emenvFixed -Value $lines -Encoding ascii
+        $emenv = $emenvFixed
+
         # Then the test sets side by side, each with its own output folder and log: for each kind of
         # program, wasm32, wasm64, emscripten and emscripten-pthread (the default library's tests), each
         # under rc and own. Emscripten's under emsdk_env (its em++ and Node); wasm32 and wasm64 under
