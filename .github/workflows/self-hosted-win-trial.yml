@@ -30,7 +30,7 @@ jobs:
     # (Windows PowerShell 5.1: says whether PowerShell 7, which every step after this needs, is there)
     - name: The machine
       continue-on-error: true
-      shell: powershell
+      shell: powershell -NoProfile -ExecutionPolicy Bypass -File {0}
       run: |
         "pwsh on PATH: $([bool](Get-Command pwsh -ErrorAction SilentlyContinue)); installed: $(Test-Path "$env:ProgramFiles\PowerShell\7\pwsh.exe")"
         "PATH: $env:PATH"
