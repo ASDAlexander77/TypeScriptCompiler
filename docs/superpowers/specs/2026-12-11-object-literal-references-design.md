@@ -8,8 +8,14 @@ object literals. Status: **design, approved 2026-12-11** with the four recommend
 **Progress (2026-12-11):** stage 2 is built: a type literal's object type is a reference under `-mm=gc`, `-mm=rc` and
 `-mm=none`. USER RULINGS made while building it:
 
-- `-mm=own` keeps object types as values until stage 4; teaching its move inference that a variable's record recomposed
-  into an object moves out of the variable is stage 4's work.
+- `-mm=own` kept object types as values until stage 4; teaching its move inference that a variable's record recomposed
+  into an object moves out of the variable was stage 4's work.
+
+**Progress (2026-12-12):** stage 4 is built: object types are references under `-mm=own` too. USER RULING 2026-12-12:
+  where a second holder of an object would be needed and own cannot prove a move or a borrow (read out of an `any`, out of
+  another global, a conversion to another layout), own copies the object, with the "Cloned object is used" warning. An
+  interface made of an object of fields is a view of it, as of a class object; a borrowing record (spec 32) may be an
+  object box.
 - An object given for an object type whose fields are a leading prefix of its own, of the same types, is the same
   object. Any other layout (`{ y; x }` for `{ x }`, a literal's method for a function field) is a copy of the fields,
   with a "Cloned object is used" warning.
