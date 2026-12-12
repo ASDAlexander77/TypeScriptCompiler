@@ -1,5 +1,12 @@
 # What's new
 
+- An object literal with methods (`{ x: i, y: i + 1, len() { return this.x + this.y; } }`) given for an object type or
+  an interface whose fields are numbers is the same object there: its integer fields are `number`s, as TypeScript infers
+  them, and a method matches the type's whatever its `this`. It was copied into the type's layout, and its methods read
+  the copy with the literal's own (`len()` returned wrong values, #1257); a cast to such an interface was an error ("field
+  'count' of the object is 's32' but interface 'Counter' declares 'number'"). A literal without methods keeps `s32`
+  integer fields. Under `-mm=own`, which keeps object types as values, a literal whose methods use the function's
+  variables is still refused there.
 - A value of an object type (`{ x: number }`, `type P = { ... }`) is an object, as in JavaScript, under `-mm=gc`, `-mm=rc`
   and `-mm=none`: every variable, element, field or argument that holds it refers to the same one, so a change through
   one is seen through the others, and `===` compares identity (#1205, #1206). It was a value copied on every assignment:
