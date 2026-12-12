@@ -1875,6 +1875,31 @@ namespace own_inference
     {
         run.returnedParams.clear();
         getFunction().walk([](mlir::Operation *op) {
+            // what each call moves, for UnwindReleasePass, which no longer knows its callee's facts: a value only lent
+            // to a call in a `finally` is still the frame's to give back when the exception leaves through it (#1302)
+            if (isCall(op))
+            {
+                auto args = callArgs(op);
+                llvm::SmallVector<int32_t> moved;
+                auto known = true;
+                for (auto index : ownedParams(op))
+                {
+                    if (index < 0 || static_cast<size_t>(index) >= args.size())
+                    {
+                        // not an operand of the call: left unmarked, as moving anything
+                        known = false;
+                        break;
+                    }
+
+                    moved.push_back(static_cast<int32_t>(args.getBeginOperandIndex()) + index);
+                }
+
+                if (known)
+                {
+                    op->setAttr(OWN_CALL_MOVES_ATTR_NAME, mlir::DenseI32ArrayAttr::get(op->getContext(), moved));
+                }
+            }
+
             for (auto *name : {OWN_PARAMS_ATTR_NAME, OWN_PARAMS_RELEASED_ATTR_NAME, OWN_RESULT_BORROWS_ATTR_NAME,
                                OWN_RESULT_PLACES_ATTR_NAME,
                                OWN_RESULT_RECORD_ATTR_NAME, OWN_RESULT_RECORD_UNBOXED_ATTR_NAME,
