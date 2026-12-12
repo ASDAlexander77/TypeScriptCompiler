@@ -76,6 +76,12 @@ jobs:
         # keep 3rdParty and __build (both ignored by git) between runs
         clean: false
 
+    # The sources as GitHub's fresh runners have them: what the last run left beside them (the JIT cache's
+    # __jit folders, outputs written next to the tests) goes. 3rdParty and __build are outside tslang/ and stay.
+    - name: Clean the source tree
+      run: |
+        git clean -ffdx tslang | Measure-Object | ForEach-Object { "removed: $($_.Count)" }
+
     - name: Install 3rd party - LLVM ${{ env.LLVM_FULL_VERSION }} + MLIR
       run: |
         $ProgressPreference = 'SilentlyContinue'
@@ -153,8 +159,10 @@ jobs:
             Sort-Object Seconds -Descending | Select-Object -First 15 | ForEach-Object { "SLOW {0,7:N1} s  {1}" -f $_.Seconds, $_.Test }
           if ($code) {
             $failed++
-            # what the failures print (not timed)
-            ctest -C $env:BUILD_TYPE --rerun-failed --output-on-failure --timeout 120 | Out-String -Stream | Select-Object -First 1500
+            # what the failures print (not timed), by name: one at a time
+            $names = Get-Content Testing/Temporary/LastTestsFailed.log | ForEach-Object { ($_ -split ':', 2)[1] } | Select-Object -First 20
+            $regex = '^(' + (($names | ForEach-Object { [regex]::Escape($_) }) -join '|') + ')$'
+            ctest -C $env:BUILD_TYPE -R $regex --output-on-failure --timeout 120 | Out-String -Stream | Select-Object -First 1500
           }
         }
         exit $failed
