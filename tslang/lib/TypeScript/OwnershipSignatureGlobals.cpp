@@ -212,7 +212,10 @@ namespace own_signature
             // a class's object, or an array (TSLANG 61: `const CUBE_VERTICES = [...]`, read into
             // `[CUBE_VERTICES, PLANE_VERTICES]`): one block the global keeps, whose elements stay the
             // array's, freed as any place's old value is when overwritten
-            if (!mlir::isa<mlir_ts::ClassType, mlir_ts::ArrayType>(globalOp.getType()) ||
+            // (or an object, object-literal references: `const bird1: BirdType = { wings: 2 }`, one block as a class's is)
+            auto objectType = mlir::dyn_cast<mlir_ts::ObjectType>(globalOp.getType());
+            auto isObject = objectType && mlir::isa<mlir_ts::TupleType>(objectType.getStorageType());
+            if (!(mlir::isa<mlir_ts::ClassType, mlir_ts::ArrayType>(globalOp.getType()) || isObject) ||
                 !mth.ownsHeapMemory(globalOp.getLoc(), globalOp.getType()) ||
                 globalOp->hasAttr("export") || globalOp->hasAttr("import") || globalOp->hasAttr(DLL_EXPORT) ||
                 globalOp->hasAttr(DLL_IMPORT) || !globalOp.getInitializerRegion().hasOneBlock())
