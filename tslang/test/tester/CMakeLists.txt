@@ -8881,6 +8881,7 @@ set(own_error_cases
     "own_err_literal_element_overwritten|:20:24: error: a value that borrows 'HG[.]v' cannot be stored, returned or captured"
     "own_err_record_field_overwritten|:23:11: error: a value that borrows 'n[.]items..' cannot be stored, returned or captured"
     "own_err_record_borrow_in_try|:31:14: error: a value that borrows 'n[.]items' is used here after it may be released or overwritten"
+    "own_err_split_let_counted_after_call|:13:71: error: 'n8' borrows 'HG[.]n' but is used here after it may be released or overwritten"
     "own_err_marker_identifier_arg|:8:8: error: '@keeps' takes the names of parameters as strings: '@keeps[(]\"it\"[)]'"
     "own_err_marker_override|'Derived.set' overrides 'Base.set', and has to say the same '@keeps', '@borrows', '@lends' and '@record'"
     "own_err_lends_missing|'firstOf' could return a borrow or keep a parameter, but it can be called from another module. '@lends' or '@keeps' would say it in its signature"
