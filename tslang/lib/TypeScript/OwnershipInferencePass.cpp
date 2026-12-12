@@ -2562,12 +2562,69 @@ namespace own_inference
 
     bool OwnershipInferencePass::countable(mlir::Value unit)
     {
+        // A merge of a place's read, made optional, and undefined (`let [a] = pair` past the end): no share under rc or
+        // own, as the read itself
+        auto elementOrUndefined = [&](mlir::Value value) {
+            auto argument = mlir::dyn_cast_or_null<mlir::BlockArgument>(value);
+            if (!argument || !ownsHeap(argument) || isHandle(argument))
+            {
+                return false;
+            }
+
+            auto *block = argument.getOwner();
+            if (block->hasNoPredecessors() || block->isEntryBlock())
+            {
+                return false;
+            }
+
+            // (a loop's back edge is no merge of an element and undefined)
+            mlir::DominanceInfo dominanceInfo(block->getParentOp());
+            auto read = false;
+            for (auto predecessor = block->pred_begin(); predecessor != block->pred_end(); ++predecessor)
+            {
+                auto branchOp = mlir::dyn_cast<mlir::BranchOpInterface>((*predecessor)->getTerminator());
+                if (!branchOp || dominanceInfo.dominates(block, *predecessor))
+                {
+                    return false;
+                }
+
+                auto operands = branchOp.getSuccessorOperands(predecessor.getSuccessorIndex());
+                if (argument.getArgNumber() < operands.getProducedOperandCount() || !operands[argument.getArgNumber()])
+                {
+                    return false;
+                }
+
+                auto incoming = operands[argument.getArgNumber()];
+                if (incoming.getDefiningOp<mlir_ts::OptionalUndefOp>())
+                {
+                    continue;
+                }
+
+                auto optionalOp = incoming.getDefiningOp<mlir_ts::OptionalValueOp>();
+                auto root = optionalOp ? rootOf(optionalOp.getIn()) : mlir::Value();
+                auto loadOp = root ? root.getDefiningOp<mlir_ts::LoadOp>() : mlir_ts::LoadOp();
+                if (!loadOp || placeReadOf(root) != loadOp || !ownsHeap(root) || isHandle(root))
+                {
+                    return false;
+                }
+
+                read = true;
+            }
+
+            return read;
+        };
+
         auto *def = unit ? unit.getDefiningOp() : nullptr;
         // a result that borrows a parameter, or a record of borrows: the caller gives back nothing rc's
         // return retained for it
-        if (!def || run.returnsBorrowOf >= 0 || !run.returnsRecordOf.empty())
+        if (run.returnsBorrowOf >= 0 || !run.returnsRecordOf.empty())
         {
             return false;
+        }
+
+        if (!def)
+        {
+            return elementOrUndefined(unit);
         }
 
         // A root born owning one share under rc and under own: a `new` of a class (rc writes its count
@@ -2709,6 +2766,14 @@ namespace own_inference
             {
                 auto initIndex = -1;
                 return isParameterSlot(initVar, initIndex) || isOwningVariable(initVar);
+            }
+
+            // a `let` destructured from an element (`let [a] = pair`): MLIRGen gives it the element read, made optional,
+            // or undefined past the end, merged where the two arms meet; rc's retain of the slot is its share, as for the
+            // read itself (elementOrUndefined)
+            if (elementOrUndefined(initUnit))
+            {
+                return true;
             }
 
             return bornRoot(initUnit);

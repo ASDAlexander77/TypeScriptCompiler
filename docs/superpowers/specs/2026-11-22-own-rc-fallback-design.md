@@ -423,7 +423,9 @@ covers what those fixes had to repair.
        field write; with the write counted no caller learns of it. Such a read is not held; a function that only
        reads the field leaves it held.
      - Where the real run still leaves a retain lowering refuses, the function fails with plain own's errors
-       (`leftUncountedRetain`: `let a = h.a; a = [..]`, `let [a] = pair`).
+       (`leftUncountedRetain`: `let a = h.a; a = [..]`). A `let` destructured from an element (`let [a] = pair`) is
+       counted with the held read since 2026-12-12: its declaration merges the element and `undefined`
+       (`countable`'s `elementOrUndefined`).
    - A repair that adds a retain adds the release on every path out, the unwind paths too. Where it cannot (a
      function with a `try`, for most repairs today), the error stays.
 4. **A site that cannot leave its value's operations whole stays an error,** and the guide (`docs/own-memory-model.md`,
