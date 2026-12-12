@@ -7811,6 +7811,8 @@ if(WIN32)
                                   own_err_moved_field_overwritten own_err_pushed_object_field_popped
                                   own_err_read_after_move_call own_err_read_after_move_view
                                   own_err_walk_const_head_cleared
+                                  own_err_global_borrowed_result own_err_global_borrowed_temporary
+                                  own_err_global_chain_other_global own_err_immortal_region_call
                                   own_err_let_borrows_local_loop own_err_let_borrows_local_owner_assigned
                                   own_err_argument_assigned own_err_argument_assigned_conditional
                                   own_err_interface_arg_assigned_in_call own_err_kept_and_borrowed_arg_assigned_in_call
@@ -11162,6 +11164,22 @@ foreach(fallback_plain_test own/own_counted_callback_escapes tests/00generic_cla
                          PASS_REGULAR_EXPRESSION "borrows on one path and owns on another"
                          FAIL_REGULAR_EXPRESSION "error:|own-fallback=count[)]|Stack dump|Exception Code")
 endforeach()
+# -mm=own --own-fallback=count: a global's initializer holding a borrowing call's result - the global is given a count of its
+# own (and what the call keeps is still moved into it), looped
+add_test(NAME test-jit-own-fallback-global-borrowed-result-loop
+         COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own --own-fallback=count
+                 --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_global_borrowed_result_loop.ts")
+set_tests_properties(test-jit-own-fallback-global-borrowed-result-loop
+                     PROPERTIES PASS_REGULAR_EXPRESSION "450105000"
+                                FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
+add_test(NAME test-jit-own-fallback-global-chain-kept-loop
+         COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own --own-fallback=count
+                 --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_global_chain_kept_loop.ts")
+set_tests_properties(test-jit-own-fallback-global-chain-kept-loop
+                     PROPERTIES PASS_REGULAR_EXPRESSION "450015006"
+                                FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
 # -mm=own --own-fallback=count: a `let` borrowing a local's value, used after the local is given a new value - counted with a
 # count of its own, as under rc, looped
 add_test(NAME test-jit-own-fallback-borrowing-let-owner-assigned-loop

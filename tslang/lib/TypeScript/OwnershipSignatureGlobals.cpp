@@ -714,12 +714,50 @@ namespace own_signature
                 }
                 else if (!facts.borrows.empty())
                 {
-                    op->emitError("the initializer of global '")
-                        << globalOp.getSymName() << "' holds the result of '" << calleeName
-                        << "', which borrows its argument; a global cannot hold a borrow under -mm=own";
-                    signalPassFailure();
-                    continue;
+                    // --own-fallback=count: a result that is what the global holds (its GlobalResult, through views) is
+                    // given a count of its own - the global is one more owner, as under rc, and the owner it borrows
+                    // from (a field, the initializer's temporary) only gives back its count (USER RULING 2026-12-09:
+                    // the fallback is a general rule; as for a value another owner keeps, USER RULING 2026-11-30).
+                    // Not a string's: a string is copied, never counted.
+                    auto result = op->getNumResults() == 1 ? op->getResult(0) : mlir::Value();
+                    auto held = result && llvm::any_of(result.getUsers(), [&](mlir::Operation *user) {
+                        for (auto *at = user; at; at = at->getNumResults() == 1 && isView(at) && !at->getResult(0).use_empty()
+                                                             ? *at->getResult(0).getUsers().begin()
+                                                             : nullptr)
+                        {
+                            if (mlir::isa<mlir_ts::GlobalResultOp>(at))
+                            {
+                                return true;
+                            }
+                        }
+
+                        return false;
+                    });
+                    if (countsFallback && held && ownsHeap(op->getLoc(), result.getType()) &&
+                        !mlir::isa<mlir_ts::StringType>(result.getType()))
+                    {
+                        mlir::OpBuilder builder(op);
+                        builder.setInsertionPointAfter(op);
+                        auto retainOp = builder.create<mlir_ts::RetainOp>(op->getLoc(), result);
+                        retainOp->setAttr(OWN_COUNTED_ATTR_NAME, builder.getUnitAttr());
+                        mlir::emitWarning(op->getLoc(), "-mm=own counts this object here (--own-fallback=count); a cycle "
+                                                        "through it is never freed")
+                                .attachNote(op->getLoc())
+                            << "the initializer of global '" << globalOp.getSymName() << "' holds the result of '"
+                            << calleeName << "', which borrows its argument";
+                        ownedResults.insert(result);
+                    }
+                    else
+                    {
+                        op->emitError("the initializer of global '")
+                            << globalOp.getSymName() << "' holds the result of '" << calleeName
+                            << "', which borrows its argument; a global cannot hold a borrow under -mm=own";
+                        signalPassFailure();
+                        continue;
+                    }
                 }
+
+                // (a counted result's call too: what it keeps is moved into it - `SHARED.add(new V(1))`)
 
                 auto args = callArgs(op);
                 llvm::SmallPtrSet<mlir::Value, 4> given;
