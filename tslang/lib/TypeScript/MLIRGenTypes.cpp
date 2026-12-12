@@ -3318,7 +3318,7 @@ namespace mlirgen
                 if (auto funcType = dyn_cast<mlir_ts::FunctionType>(type))
                 {
                     if (funcType.getNumInputs() == 0 ||
-                        !(isa<mlir_ts::OpaqueType>(funcType.getInput(0)) || isa<mlir_ts::ObjectType>(funcType.getInput(0))))
+                        !mth.isThisParamType(funcType.getInput(0)))
                     {
                         SmallVector<mlir::Type> inputs;
                         inputs.push_back(mlir_ts::OpaqueType::get(builder.getContext()));

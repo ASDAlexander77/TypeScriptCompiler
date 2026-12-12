@@ -2858,6 +2858,8 @@ endforeach()
 # a value of an object type is one object every holder shares. Not under own, which keeps object types as values until
 # the design's stage 4 (USER RULING 2026-12-11)
 foreach(identity_mm gc rc none)
+    tslang_add_test(NAME test-jit-00object_type_first_param-${identity_mm} COMMAND test-runner -jit -mm=${identity_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00object_type_first_param.ts")
+    tslang_add_test(NAME test-compile-00object_type_first_param-${identity_mm} COMMAND test-runner -mm=${identity_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00object_type_first_param.ts")
     tslang_add_test(NAME test-jit-00literal_method_interface_field-${identity_mm} COMMAND test-runner -jit -mm=${identity_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00literal_method_interface_field.ts")
     tslang_add_test(NAME test-compile-00literal_method_interface_field-${identity_mm} COMMAND test-runner -mm=${identity_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00literal_method_interface_field.ts")
     tslang_add_test(NAME test-jit-00literal_method_same_object-${identity_mm} COMMAND test-runner -jit -mm=${identity_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00literal_method_same_object.ts")
@@ -5600,6 +5602,14 @@ set_tests_properties(test-compile-diagnostic-location-namespace-in-object-field
 # An object literal whose methods use variables of the function around it, copied to a type with methods
 # (`run({ m() { n = 5; } })` for `run(o: { m(): void })`): an error. Its methods read the variables through a
 # hidden field of the literal, which the copy does not have (a crash at run time, in every memory model).
+add_test(NAME test-compile-diagnostic-location-object-type-param-mismatch
+         COMMAND $<TARGET_FILE:tslang> --emit=obj --no-default-lib -mm=gc
+                 "${PROJECT_SOURCE_DIR}/test/tester/diagnostic-location/object_type_param_mismatch.ts"
+                 -o "${CMAKE_CURRENT_BINARY_DIR}/diagnostic-location-object-type-param-mismatch.obj")
+set_tests_properties(test-compile-diagnostic-location-object-type-param-mismatch
+                     PROPERTIES PASS_REGULAR_EXPRESSION "object_type_param_mismatch\\.ts:4:[0-9]+: error: can't assign '\\(p0: \\{a:number\\}\\) => number' to '\\(p0: \\{b:string\\}\\) => number': argument #1 does not match"
+                                FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed")
+
 add_test(NAME test-compile-diagnostic-location-captured-literal-method-copy
          COMMAND $<TARGET_FILE:tslang> --emit=obj --no-default-lib -mm=own
                  "${PROJECT_SOURCE_DIR}/test/tester/diagnostic-location/captured_literal_method_copy.ts"
