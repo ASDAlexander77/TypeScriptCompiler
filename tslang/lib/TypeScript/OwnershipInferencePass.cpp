@@ -2753,8 +2753,9 @@ namespace own_inference
                                              : mlir_ts::ReleaseSlotOp();
                 auto retainOp = releaseSlotOp ? mlir::dyn_cast_or_null<mlir_ts::RetainOp>(releaseSlotOp->getPrevNode())
                                               : mlir_ts::RetainOp();
-                if (storeOp && storeOp.getValue() == root && storeOp.getReference().getDefiningOp<mlir_ts::VariableOp>() &&
-                    releaseSlotOp.getSlot() == storeOp.getReference() && retainOp && retainOp.getReference() == root)
+                if (storeOp && releaseSlotOp && retainOp && storeOp.getValue() == root &&
+                    storeOp.getReference().getDefiningOp<mlir_ts::VariableOp>() && releaseSlotOp.getSlot() == storeOp.getReference() &&
+                    retainOp.getReference() == root)
                 {
                     hoisted = retainOp;
                 }
@@ -5099,11 +5100,19 @@ namespace own_inference
             return;
         }
 
-        llvm::SmallPtrSet<mlir::Operation *, 16> live;
-        getFunction()->walk([&](mlir_ts::RetainOp retainOp) { live.insert(retainOp.getOperation()); });
+        // (the read too: a run may have replaced it - a field taken out of a named object, `const v = r.value`)
+        llvm::SmallPtrSet<mlir::Operation *, 32> live;
+        getFunction()->walk([&](mlir::Operation *op) { live.insert(op); });
         for (auto [read, retain] : fn.namedReadHoists)
         {
-            if (live.contains(retain) && fn.countedValues.contains(countedUnitOf(read->getResult(0))) &&
+            // (and still the pair it was: a freed op's memory may be another op's now)
+            if (!live.contains(retain) || !live.contains(read) || !mlir::isa<mlir_ts::LoadOp>(read) ||
+                !mlir::isa<mlir_ts::RetainOp>(retain) || retain->getOperand(0) != read->getResult(0))
+            {
+                continue;
+            }
+
+            if (fn.countedValues.contains(countedUnitOf(read->getResult(0))) &&
                 retain->getBlock() == read->getBlock())
             {
                 retain->moveAfter(read);
