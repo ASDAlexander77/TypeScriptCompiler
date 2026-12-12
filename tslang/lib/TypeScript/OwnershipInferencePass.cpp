@@ -555,8 +555,10 @@ namespace own_inference
             // A `let` used after a call that may free what it borrows that only this run sees: one read through a copy of
             // it the dry run took for a move (`p = p.next!; let inner = p; cut(head); inner.value` - the dry run decides no
             // borrowing copies, localBorrowingLets). It takes a reference of its own as one the dry run saw does (#1292:
-            // refused, not counted as `p.value` read directly is)
-            if (fn.letsUsedAfterCalls.size() > letsBefore)
+            // refused, not counted as `p.value` read directly is). Not where this run saw an overwrite refused: the run again
+            // with overwriteCounts counts that one itself, and a count of it here too gave the value two owners
+            // (own_deferred_split_let_field_overwritten)
+            if (!fn.sawOverwriteRefusal && keepBorrowingLetsFrom(letsBefore))
             {
                 countLetsUsedAfterCalls(probeErase, letsBefore);
                 collectSilentCounts(letsBefore, /*letsOnly=*/true);
@@ -576,6 +578,7 @@ namespace own_inference
             fn.dryRunCapture.clear();
             llvm::SetVector<mlir::Operation *> trialErase;
             auto letsBefore = fn.letsUsedAfterCalls.size();
+            fn.sawOverwriteRefusal = false;
             dryRun = true;
             // (it sees a `let` that borrows each value it is given as the real run will: what plain own accepts
             // that way reports nothing here, and is never held)
@@ -585,9 +588,12 @@ namespace own_inference
             dryRun = false;
             fn.failureSignalled = false;
             // ...and a `let` used after a call that may free what it borrows that only this run sees (read through a copy
-            // the dry run took for a move, #1292): a reference of its own, as plain own's probe gives it
+            // the dry run took for a move, #1292): a reference of its own, as plain own's probe gives it - and, as there, not
+            // where an overwrite was refused, which countRefusedValues counts (a count here too: two owners)
             auto letsCounted = false;
-            if (!passed && fn.letsUsedAfterCalls.size() > letsBefore)
+            auto sawOverwrite = fn.sawOverwriteRefusal;
+            fn.sawOverwriteRefusal = false;
+            if (!passed && !sawOverwrite && keepBorrowingLetsFrom(letsBefore))
             {
                 auto countedBefore = fn.countedValues.size();
                 countLetsUsedAfterCalls(trialErase, letsBefore);
@@ -3009,6 +3015,44 @@ namespace own_inference
     // its block counted (countedValues, as --own-fallback=count counts), so the call's release leaves it to the `let`'s.
     // Where neither can be made, the dry run's error stands. A `let` assigned again is counted with every value it is
     // given (countedGroup), a string's too. So is a free by this function itself (`a.pop()`, `a[0] = x`).
+    bool OwnershipInferencePass::keepBorrowingLetsFrom(size_t from)
+    {
+        // (or one a value of which is counted already - the dry run's repair, countRefusedValues, counts the values its
+        // reports name: a count of the slot's group too gave them two owners, mm_fuzz 1472r)
+        auto groupCounted = [&](mlir_ts::VariableOp varOp) {
+            llvm::SetVector<mlir::Value> group;
+            if (fn.countedValues.contains(varOp.getResult()) || !countedGroup(varOp.getResult(), group))
+            {
+                return fn.countedValues.contains(varOp.getResult());
+            }
+
+            return llvm::any_of(group, [&](mlir::Value member) {
+                return fn.countedValues.contains(member) || fn.countedValues.contains(countedUnitOf(member));
+            });
+        };
+
+        // (only a `let` given nothing but borrows - a walk, a copy of one: localBorrowingLets, borrowsOnly. One also given
+        // values it owns - `n = mk(i)` - is counted where the real run refuses its values,
+        // countRefusedValues: a count of its slot here too gave them two owners, mm_fuzz 1472r)
+        llvm::SmallVector<mlir::Operation *> others;
+        for (auto index = from; index < fn.letsUsedAfterCalls.size(); ++index)
+        {
+            auto *candidate = fn.letsUsedAfterCalls[index];
+            auto varOp = mlir::dyn_cast<mlir_ts::VariableOp>(candidate);
+            if (!varOp || !(run.localBorrowingLets.contains(varOp) || borrowsOnly(varOp)) || groupCounted(varOp))
+            {
+                others.push_back(candidate);
+            }
+        }
+
+        for (auto *other : others)
+        {
+            fn.letsUsedAfterCalls.remove(other);
+        }
+
+        return fn.letsUsedAfterCalls.size() > from;
+    }
+
     void OwnershipInferencePass::countLetsUsedAfterCalls(llvm::SetVector<mlir::Operation *> &erased, size_t from)
     {
         // (by index: a candidate's repair does not add one, but the list is the function's, read again later)
