@@ -6212,7 +6212,9 @@ namespace mlirgen
             // (and, under -mm=own, one given for `any`: its nested literals are objects, which a tuple cannot own there - not in a
             // global's initializer, whose `any` keeps the literal's tuple: `let o: any = { x: 1 }`)
             if (!receiver || isa<mlir_ts::ObjectType>(receiver)
-                || (compileOptions.memoryModel == MemoryModelOwn && isa<mlir_ts::AnyType>(receiver) && !ownGlobalBoxTakesFields()))
+                || (compileOptions.memoryModel == MemoryModelOwn && isa<mlir_ts::AnyType>(receiver) && !ownGlobalBoxTakesFields()
+                    // (one of plain data stays a tuple in its box, which own copies as a value: `[{ a: 1 }]` as `any[]`)
+                    && mth.ownsHeapMemory(location, getTupleType(oli.fieldInfos))))
             {
                 boxAsObject = true;
             }
