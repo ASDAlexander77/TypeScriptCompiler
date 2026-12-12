@@ -779,9 +779,16 @@ namespace own_signature
 
         auto receiver = rootOf(object);
 
-        // the initializer's own: made here (`new Bag()`), or the result of a call taken over before
-        auto *producer = receiver.getDefiningOp();
-        if (!producer || producer->getBlock() != call->getBlock() || !(isFresh(receiver) || ownedResults.contains(receiver)))
+        // the initializer's own: made here (`new Bag()`), or the result of a call taken over before - made immortal there
+        // too when a method keeps it for good (`add(): this { bags.push(this); ... }`, decideKeptForGood, #1273)
+        auto made = receiver;
+        if (auto makeImmortalOp = receiver.getDefiningOp<mlir_ts::MakeImmortalOp>())
+        {
+            made = rootOf(makeImmortalOp.getValue());
+        }
+
+        auto *producer = made.getDefiningOp();
+        if (!producer || producer->getBlock() != call->getBlock() || !(isFresh(made) || ownedResults.contains(made)))
         {
             return false;
         }
@@ -824,7 +831,8 @@ namespace own_signature
     bool OwnershipSignaturePass::moveIntoCallee(mlir::Operation *call, mlir::Value value)
     {
         auto root = rootOf(value);
-        if (isConstantData(root))
+        // (immortal, kept for good by a callee: no one frees it, its releases skip it - decideKeptForGood, #1273)
+        if (isConstantData(root) || root.getDefiningOp<mlir_ts::MakeImmortalOp>())
         {
             return true;
         }

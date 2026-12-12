@@ -11182,3 +11182,10 @@ add_test(NAME test-jit-own-global-init-keeper-call-loop-fallback
 set_tests_properties(test-jit-own-global-init-keeper-call-loop-fallback
                      PROPERTIES PASS_REGULAR_EXPRESSION "450015000"
                                 FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
+add_test(NAME test-jit-own-global-init-keeper-this-chain
+         COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own
+                 --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_global_init_keeper_this_chain.ts")
+set_tests_properties(test-jit-own-global-init-keeper-this-chain
+                     PROPERTIES PASS_REGULAR_EXPRESSION "(^|\n)4 4 1"
+                                FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
