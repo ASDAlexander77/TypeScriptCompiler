@@ -521,6 +521,23 @@ namespace own_inference
         return varOp;
     }
 
+    bool OwnershipInferencePass::declaresParameterBorrower(mlir::Operation *user, mlir::Value used)
+    {
+        // (`const p = head` names the parameter's read, `while (p) { let q = p; q = q.next; p = p.next }` reads a `let` that
+        // only borrows too: the `let` declared from it borrows what that one borrows, and the value is still read after
+        // the `let` is given another value - no move of it)
+        auto varOp = mlir::dyn_cast<mlir_ts::VariableOp>(user);
+        if (!varOp || varOp.getInitializer() != used || !borrowsOnly(varOp))
+        {
+            return false;
+        }
+
+        auto loadOp = rootOf(used).getDefiningOp<mlir_ts::LoadOp>();
+        auto slot = loadOp ? loadOp.getReference().getDefiningOp<mlir_ts::VariableOp>() : mlir_ts::VariableOp();
+        auto index = -1;
+        return slot && slot != varOp && (isParameterSlot(slot, index) || borrowsOnly(slot));
+    }
+
     bool OwnershipInferencePass::readsOwningLocals(mlir::Value value, mlir_ts::VariableOp self)
     {
         if (auto owner = owningLocalReadOf(value))

@@ -587,6 +587,10 @@ class OwnershipInferencePass
     // The `let` of localBorrowingLets that `user` gives `used` to - its declaration, or the store of an assignment -
     // and in `from`, that op; else null.
     mlir_ts::VariableOp localBorrowerGiven(mlir::Operation *user, mlir::Value used, mlir::Operation *&from);
+    // Is `user` the declaration of a `let` that only borrows (borrowsOnly, TSLANG 56) from `used`, a read of a
+    // parameter's slot (`const p = head; let q = p; q = q.next`) or of another `let` that only borrows: a borrow of what
+    // that one borrows, never a move of it.
+    bool declaresParameterBorrower(mlir::Operation *user, mlir::Value used);
     // The `let`s that only borrow (localBorrowingLets) given `value`, a named `const`'s: each borrows it up to its
     // next assignment, bounded by the const's release and by whatever takes the value. False (reported) when one is
     // used after that.
