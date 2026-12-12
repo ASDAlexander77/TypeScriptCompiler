@@ -7874,6 +7874,7 @@ if(WIN32)
                                   own_err_destructure_element_reassigned own_err_destructure_element_returned
                                   own_err_global_kept_field own_err_param_kept_not_owned
                                   own_fallback_issue_1278 own_err_literal_let_moved_twice
+                                  own_err_literal_let_kept_and_read
                                  )
         add_test(NAME test-own-fallback-run-${fallback_general_test}
                  COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own --own-fallback=count
@@ -8846,6 +8847,7 @@ set(own_error_cases
     "own_err_global_argument_field_let|:21:5: error: a value read out of the global 'G' is lent to a call that may release or overwrite it"
     "own_err_global_kept_field|:25:5: error: the value read from 'g' is kept where its end at an assignment of 'g' cannot be checked"
     "own_err_literal_let_moved_twice|:6:15: error: 'x' is used here after its value was moved"
+    "own_err_literal_let_kept_and_read|:28:16: error: a value that borrows 'current[.]node' is used here after it may be released or overwritten"
     "own_err_global_argument_indirect|:20:11: error: a value read out of the global 'G' is lent to a call that may release or overwrite it"
     "own_err_global_init_keeper_field|:9:11: error: -mm=own cannot make the value given to a parameter its callee keeps for good immortal here"
     "own_err_global_from_global|:8:5: error: the initializer of global 'k' reads a value another owner keeps"
