@@ -27,12 +27,11 @@ jobs:
     name: Build and test (Windows, self-hosted)
     runs-on: [self-hosted, Windows, X64]
     timeout-minutes: 180
-    # The machine has no PowerShell 7 (pwsh) yet, and Windows PowerShell's script policy is Restricted
-    # there: every step runs in Windows PowerShell 5.1 with the policy bypassed for its own script
+    # PowerShell 7 by its full path, started from Windows PowerShell: the runner keeps the PATH it was
+    # configured with, from before pwsh was installed. (The policy bypass is for the step's own script.)
     defaults:
       run:
-        shell: powershell -NoProfile -ExecutionPolicy Bypass -File {0}
-
+        shell: powershell -NoProfile -ExecutionPolicy Bypass -Command "& 'C:\Program Files\PowerShell\7\pwsh.exe' -NoProfile -ExecutionPolicy Bypass -File '{0}'; exit $LASTEXITCODE"
     steps:
     # Temporary files on D:, beside the workspace (the runner's temp folder): the runner service's own
     # TEMP is on C:, which has little room
