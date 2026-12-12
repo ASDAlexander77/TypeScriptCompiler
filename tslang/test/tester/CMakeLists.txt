@@ -8024,7 +8024,7 @@ foreach(fallback_test own_fallback_second_owner own_fallback_move_overwrite own_
                       own_fallback_fuzz_1122304 own_fallback_let_from_counted_local own_fallback_array_counted
                       own_fallback_literal_temp_counted own_fallback_literal_temp_mixed_counted
                       own_fallback_literal_temp_repeated own_fallback_constructor_kept_second_owner
-                      own_fallback_lent_pushed)
+                      own_fallback_lent_pushed own_fallback_record_param_borrow_loop)
     add_test(NAME test-own-fallback-run-${fallback_test}
              COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang> -DMODE=RUN
                      "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/own/${fallback_test}.ts"
@@ -11103,15 +11103,15 @@ set_tests_properties(test-jit-own-fallback-held-call-result-returned
                      PROPERTIES PASS_REGULAR_EXPRESSION "c2 0"
                                 FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
 # -mm=own --own-fallback=count: a read held until the exit and stored into a field its record only borrows, the
-# record given to a call that overwrites the field (mm_fuzz --own-fallback --classes 1410210): not held - plain own's
-# error stays
-add_test(NAME test-jit-own-err-fallback-held-read-record-field
+# record given to a call that overwrites the field (mm_fuzz --own-fallback --classes 1410210): not held, and the record
+# counted as rc's (#1305) - prints what gc prints
+add_test(NAME test-jit-own-fallback-held-read-record-field-counted
          COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own --own-fallback=count
                  --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
-                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_err_fallback_held_read_record_field.ts")
-set_tests_properties(test-jit-own-err-fallback-held-read-record-field
-                     PROPERTIES PASS_REGULAR_EXPRESSION "error: a value that borrows 'n11[.]items\\[\\]' is used here after it may be released or overwritten"
-                                FAIL_REGULAR_EXPRESSION "Stack dump|Exception Code|left a retain behind")
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_held_read_record_field_counted.ts")
+set_tests_properties(test-jit-own-fallback-held-read-record-field-counted
+                     PROPERTIES PASS_REGULAR_EXPRESSION "310 25 1"
+                                FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code|left a retain behind")
 # -mm=own --own-fallback=count: a value read out of a global, lent to a call that gives the global a new value, counted
 # across the call (checkGlobalRead, countFoldedConstRead), looped; and one in a `try`, which stays an error
 add_test(NAME test-jit-own-fallback-global-method-replaces-loop

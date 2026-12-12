@@ -1581,12 +1581,29 @@ namespace own_inference
                 }
 
                 // stored into a field a borrowing record borrows (spec 32): whatever uses the record
-                // reads it
+                // reads it. A record holds the borrow of this read only when the read runs and then this store, after
+                // the drop: each use is a use twice, killed by the read running again (the record made with a read
+                // before a later argument freed what it borrows, own_err_record_borrow_in_try) and by this store
+                // with what the record's own walk ends it at (a record kept in a local, read through it after the read
+                // runs again and before the store: `p7 = mk(); p8 = { v: p7.v, items: [p8.v] }` in a loop, where `p8.v`
+                // reads the record of the turn before, which borrows the `p7.v` that `p7 = mk()` freed, #1305). Either one
+                // reached from a drop is reported, as the record's
                 if (auto found = run.recordStoreUses.find(user); found != run.recordStoreUses.end())
                 {
-                    for (auto &recordUse : found->second->walk.uses)
+                    auto *record = found->second;
+                    auto *box = record->box ? record->box.getOperation() : nullptr;
+                    // (a record --own-fallback=count counts, countRefusedRecords, holds a count of each field of its own from
+                    // the store on, as a counted read does: what uses the record no longer borrows the read)
+                    auto recordCounted = box && (!dryRun || trialRun) && fn.countedRecordBoxes.contains(box);
+                    for (auto &recordUse : recordCounted ? llvm::ArrayRef<BorrowUse>() : llvm::ArrayRef<BorrowUse>(record->walk.uses))
                     {
-                        uses.push_back({recordUse.op, pending.kills, recordUse.callee});
+                        uses.push_back({recordUse.op, pending.kills, recordUse.callee, nullptr, nullptr, box});
+                        if (box)
+                        {
+                            llvm::SmallVector<mlir::Operation *, 2> recordKills(recordUse.kills.begin(), recordUse.kills.end());
+                            recordKills.push_back(user);
+                            uses.push_back({recordUse.op, recordKills, recordUse.callee, nullptr, nullptr, box});
+                        }
                     }
                 }
 
