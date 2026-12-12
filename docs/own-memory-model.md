@@ -603,14 +603,19 @@ refusal is covered yet; the list below says which still are errors.
 
 **What is still an error.**
 
-- A borrow used after its owner let go in a function with a `try`, of a string or an `any` that
-  cannot be copied there, or where the report is about the owner and not the borrow (a borrowing
-  object or record whose source changes, a value moved while it is borrowed). That includes a call's
-  result that hands back a borrow (`const n = g(k.n)`), freed before it is used, in a function with a
-  `try` or held by a `let` that a loop carries into its next round.
+- A borrow used after its owner let go, of a string or an `any` that cannot be copied there, or
+  where the report is about the owner and not the borrow (a borrowing object or record whose source
+  changes, a value moved while it is borrowed). That includes a call's result that hands back a
+  borrow (`const n = g(k.n)`), freed before it is used, held by a `let` that a loop carries into its
+  next round, or passed to a call by a `finally` (or a cleanup) that an exception leaves the
+  function through (`try { .. } finally { f(n) }`: under own the call may move it, and nothing gives
+  its counts back there). Otherwise a `try` no longer keeps such a borrow an error: held until the
+  function exits, it is given back at each `return` and `throw`, and where an exception leaves
+  through a `finally`. A borrow that is itself thrown stays an error.
 - A closure that escapes and whose captured variable is still used. A closure that does not escape and runs after
   what it captures is released (`const f = () => p.x; keep(p); f()`) is counted: the captured value
-  is held until the function returns, except in a function with a `try`.
+  is held until the function returns (and, as above, not where a `finally` an exception leaves
+  the function through passes it to a call).
 - A value used after it was moved, unless the move is into a select (`const r = set ? n : m;
   print(n.name)`: `n`, `m` and the select are counted together) or another case above counts it. A
   value moved into a `let` on one path and used after (`if (c) { n = x } else { n = h2 }; print(h2.name)`)

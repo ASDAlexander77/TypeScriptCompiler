@@ -452,8 +452,27 @@ covers what those fixes had to repair.
        `n = nx` retains it. With the flag, a named place read whose one taker is a store into a local, rc's retain
        right before that store and no use after it, is countable; counted, that retain moves to right after the read
        (namedReadHoists, hoistCountedNamedReads, after the real run). Not under plain own's own counts, which leave a
-       cut on every turn of a loop an error.   - A repair that adds a retain adds the release on every path out, the unwind paths too. Where it cannot (a
-     function with a `try`, for most repairs today), the error stays.
+       cut on every turn of a loop an error.
+     - 2026-12-12: a borrow held in a hidden local until the function exits (holdReadUntilExit) was refused in any
+       function with a `try`: the local was given back only at each `return`. It is now given back at each `return`
+       and each `throw` that leaves the function (`ts.ThrowCall`). Where the exception leaves through a handler that
+       only unwinds (a `finally`'s end, `ts.EndCleanup` with no successor), UnwindReleasePass gives back the frame's
+       releases - the local's, and rc's release of a held call's result (its OWN_LENT_COUNT_ATTR_NAME count) - and
+       the pass adds none there: a release of the local at that exit is a touch of the value's name, and that pass then
+       copied none of the others (one node leaked a throw, looped). Still refused: a hold such a handler reads (under
+       own a call given it there may move it, and UnwindReleasePass copies nothing past one: `finally { f(n) }`), a
+       handler that leaves the function by a cleanup's end and is not that pass's (a catch that ends, a `return`), and
+       a held value thrown, and a read that is itself a call in a `try` (`ts.Invoke`: no count is taken for rc's
+       release of its result, and that release spent the hold's: mm_fuzz --deep 2085r, 2219r crashed).
+       own_err_lent_param_result_try (fuzz 777290) and own_err_counted_read_used_in_try run with rc's output; a looped test throws
+       through a rethrowing `catch`, nested `try`s, holds made inside a `try` and a `catch`, `finally`s that do not
+       read the borrow and a closure's capture, flat at 10000 and 40000 rounds (49 MB; rc 61 MB).
+       own_err_lent_result_freed_in_try (`finally { s += f(n) }`) stays an error, as does a `let`'s own counts (#1201,
+       countedGroupWithLentResults). Plain own is unchanged: its holds keep refusing a function with a `try`. (Under
+       plain own too, a local a `finally` passes to a call leaks on each throw through it: the same UnwindReleasePass
+       guard; not changed here.)
+   - A repair that adds a retain adds the release on every path out, the unwind paths too. Where it cannot (a
+     function with a `try`, for most repairs today; a held borrow's hidden local is given back there), the error stays.
 4. **A site that cannot leave its value's operations whole stays an error,** and the guide (`docs/own-memory-model.md`,
    "Counted fallback") says so. Examples: where own's IR has no local and no retain to keep (constraint 5, and the
    table's "rc op to keep" column), a closure's cell, or a tagged union's payload.
