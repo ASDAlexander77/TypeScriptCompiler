@@ -2200,6 +2200,8 @@ namespace own_inference
                             noteSilentCountEvent(read, use.op, drop);
                         }
                     }
+                    // (read through a borrowing record's field: the report is the record's, #1305)
+                    SubjectScope recordSubject(*this, use.record ? use.record->getResult(0) : fn.reportSubject);
                     reportPlaceBorrowOutlives(use.op, drop, name, place);
                     return true;
                 }

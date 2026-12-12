@@ -893,6 +893,9 @@ class OwnershipInferencePass
         // the read of that local's slot the use is made of: a value read before the local is given
         // something else still holds the borrow wherever it is used after
         mlir::Operation *via = nullptr;
+        // the borrowing record (its box) the use reads the borrow through, a field of it (spec 32): a report of the use is
+        // the record's, which --own-fallback=count counts as rc's record (countRefusedRecords, #1305)
+        mlir::Operation *record = nullptr;
     };
 
     // A borrowing `let`'s slot: each read, and everything it leads to (walkBorrowed), joins
