@@ -27,10 +27,14 @@ jobs:
     timeout-minutes: 180
 
     steps:
+    # (Windows PowerShell 5.1: says whether PowerShell 7, which every step after this needs, is there)
     - name: The machine
       continue-on-error: true
-      shell: pwsh
+      shell: powershell
       run: |
+        "pwsh on PATH: $([bool](Get-Command pwsh -ErrorAction SilentlyContinue)); installed: $(Test-Path "$env:ProgramFiles\PowerShell\7\pwsh.exe")"
+        "PATH: $env:PATH"
+        "runner user: $env:USERNAME"
         $cs = Get-CimInstance Win32_ComputerSystem
         $cpu = Get-CimInstance Win32_Processor | Select-Object -First 1
         "host: $env:COMPUTERNAME"
@@ -38,8 +42,8 @@ jobs:
         "memory: {0:N0} GB" -f ($cs.TotalPhysicalMemory / 1GB)
         Get-PSDrive -PSProvider FileSystem | ForEach-Object { "drive $($_.Name): free {0:N0} GB" -f ($_.Free / 1GB) }
         "workspace: $env:GITHUB_WORKSPACE"
-        "pwsh: $($PSVersionTable.PSVersion)"
-        foreach ($tool in 'git', 'cmake', 'ninja', 'python', 'node', 'tar') {
+        "powershell: $($PSVersionTable.PSVersion)"
+        foreach ($tool in 'git', 'cmake', 'ninja', 'python', 'node', 'tar', 'pwsh') {
           $found = Get-Command $tool -ErrorAction SilentlyContinue
           if ($found) { "${tool}: $($found.Source)" } else { "${tool}: NOT FOUND" }
         }
