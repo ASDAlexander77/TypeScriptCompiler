@@ -8817,6 +8817,7 @@ set(own_error_cases
     "own_err_global_argument_field_let|:21:5: error: a value read out of the global 'G' is lent to a call that may release or overwrite it"
     "own_err_global_kept_field|:25:5: error: the value read from 'g' is kept where its end at an assignment of 'g' cannot be checked"
     "own_err_global_argument_indirect|:20:11: error: a value read out of the global 'G' is lent to a call that may release or overwrite it"
+    "own_err_global_init_keeper_field|:9:11: error: -mm=own cannot make the value given to a parameter its callee keeps for good immortal here"
     "own_err_global_from_global|:8:5: error: the initializer of global 'k' reads a value another owner keeps"
     "own_err_global_from_field|:12:7: error: the initializer of global 'k' reads a value another owner keeps"
     "own_err_global_kept_typeof|:15:9: error: the value read from 'M[.]w' is kept where its end at an assignment of 'M[.]w' cannot be checked"
@@ -11176,6 +11177,43 @@ foreach(fallback_plain_test own/own_counted_callback_escapes tests/00generic_cla
                          PASS_REGULAR_EXPRESSION "borrows on one path and owns on another"
                          FAIL_REGULAR_EXPRESSION "error:|own-fallback=count[)]|Stack dump|Exception Code")
 endforeach()
+# -mm=own: a global's initializer gives a new object to a function that keeps it for good - the call makes it immortal
+# (#1273), with and without the fallback
+add_test(NAME test-jit-own-global-init-keeper-call
+         COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own
+                 --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_global_init_keeper_call.ts")
+set_tests_properties(test-jit-own-global-init-keeper-call
+                     PROPERTIES PASS_REGULAR_EXPRESSION "(^|\n)4 1 64"
+                                FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
+add_test(NAME test-jit-own-global-init-keeper-call-fallback
+         COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own --own-fallback=count
+                 --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_global_init_keeper_call.ts")
+set_tests_properties(test-jit-own-global-init-keeper-call-fallback
+                     PROPERTIES PASS_REGULAR_EXPRESSION "(^|\n)4 1 64"
+                                FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
+add_test(NAME test-jit-own-global-init-keeper-call-loop
+         COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own
+                 --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_global_init_keeper_call_loop.ts")
+set_tests_properties(test-jit-own-global-init-keeper-call-loop
+                     PROPERTIES PASS_REGULAR_EXPRESSION "450015000"
+                                FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
+add_test(NAME test-jit-own-global-init-keeper-call-loop-fallback
+         COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own --own-fallback=count
+                 --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_global_init_keeper_call_loop.ts")
+set_tests_properties(test-jit-own-global-init-keeper-call-loop-fallback
+                     PROPERTIES PASS_REGULAR_EXPRESSION "450015000"
+                                FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
+add_test(NAME test-jit-own-global-init-keeper-this-chain
+         COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own
+                 --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_global_init_keeper_this_chain.ts")
+set_tests_properties(test-jit-own-global-init-keeper-this-chain
+                     PROPERTIES PASS_REGULAR_EXPRESSION "(^|\n)4 4 1"
+                                FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
 # -mm=own --own-fallback=count: a global's initializer holding a borrowing call's result - the global is given a count of its
 # own (and what the call keeps is still moved into it), looped
 add_test(NAME test-jit-own-fallback-global-borrowed-result-loop
