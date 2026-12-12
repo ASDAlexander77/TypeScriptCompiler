@@ -7123,6 +7123,13 @@ foreach(kept_finally_mm gc rc own)
     tslang_add_test(NAME test-jit-${kept_finally_mm}-own-kept-param-finally-unwind COMMAND test-runner -jit -mm=${kept_finally_mm} "${PROJECT_SOURCE_DIR}/test/tester/own/own_kept_param_finally_unwind.ts")
     tslang_add_test(NAME test-compile-${kept_finally_mm}-own-kept-param-finally-unwind COMMAND test-runner -mm=${kept_finally_mm} "${PROJECT_SOURCE_DIR}/test/tester/own/own_kept_param_finally_unwind.ts")
 endforeach()
+# #1302: -mm=own gives back a local that a `finally` only lends to a call when the exception leaves through it (it
+# leaked once per throw: any call given the value counted as a move); a call that keeps it still moves it. A WeakRef
+# shows the object freed under own; gc and none (rc has no WeakRef) run it for the output.
+foreach(finally_call_mm gc none own)
+    tslang_add_test(NAME test-jit-${finally_call_mm}-own-finally-call-unwind COMMAND test-runner -jit -mm=${finally_call_mm} "${PROJECT_SOURCE_DIR}/test/tester/own/own_finally_call_unwind.ts")
+    tslang_add_test(NAME test-compile-${finally_call_mm}-own-finally-call-unwind COMMAND test-runner -mm=${finally_call_mm} "${PROJECT_SOURCE_DIR}/test/tester/own/own_finally_call_unwind.ts")
+endforeach()
 # A concise arrow with a destructured parameter gives back what the parameter's names own (rc) and its default's slot
 # (own) before it returns (they leaked; the ownership verifier refused it); every model.
 foreach(concise_mm gc rc own none)
