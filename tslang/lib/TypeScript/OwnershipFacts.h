@@ -3343,7 +3343,9 @@ inline RecordFieldSource recordFieldSource(mlir::Value value)
 
     if (auto loadOp = root.getDefiningOp<mlir_ts::LoadOp>())
     {
-        if (isPlace(loadOp.getReference()))
+        // (or a global's value, which an assignment of the global frees: `{ v: G }`, bounded by `G = ...` as an
+        // unboxed record of it is)
+        if (isPlace(loadOp.getReference()) || loadOp.getReference().getDefiningOp<mlir_ts::AddressOfOp>())
         {
             return RecordFieldSource::Place;
         }

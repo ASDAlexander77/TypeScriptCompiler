@@ -108,6 +108,78 @@ namespace own_inference
                 }
             }
 
+            // ...and a field written through the box seen as its object type after it is made (`o.v = c` of a
+            // `const o = { v: ... }`): a field it borrows given another borrowed value, as a write into the literal's
+            // local was (spec 36)
+            for (auto view : record->interfaces)
+            {
+                if (!mlir::isa<mlir_ts::ObjectType>(view.getType()))
+                {
+                    continue;
+                }
+
+                for (auto *viewUser : view.getUsers())
+                {
+                    auto propertyRefOp = mlir::dyn_cast<mlir_ts::PropertyRefOp>(viewUser);
+                    if (!propertyRefOp)
+                    {
+                        continue;
+                    }
+
+                    auto borrows = llvm::is_contained(fields, static_cast<int32_t>(propertyRefOp.getPosition()));
+                    for (auto *fieldUser : propertyRefOp->getUsers())
+                    {
+                        auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(fieldUser);
+                        if (!storeOp || storeOp.getReference() != propertyRefOp.getResult())
+                        {
+                            continue;
+                        }
+
+                        auto source = recordFieldSource(storeOp.getValue());
+                        if (source == RecordFieldSource::NoBlock)
+                        {
+                            continue;
+                        }
+
+                        if (source == RecordFieldSource::Unknown || !borrows || source == RecordFieldSource::Fresh)
+                        {
+                            return;
+                        }
+
+                        // (rc's retain for the write goes with the borrow, as a field's does)
+                        if (auto *retain = retainBefore(storeOp.getValue(), storeOp))
+                        {
+                            run.fieldBorrowRetains.insert(retain);
+                        }
+
+                        record->borrowed.push_back({storeOp, source});
+                    }
+                }
+            }
+
+            // rc's retain of the literal read whole into the box (object-literal references: the box filled by one
+            // store, `const o = { v: G }`): its borrowed fields' retain, which goes with them as a field's does
+            if (!record->borrowed.empty())
+            {
+                for (auto *user : varOp->getUsers())
+                {
+                    if (auto loadOp = mlir::dyn_cast<mlir_ts::LoadOp>(user))
+                    {
+                        for (auto *loadUser : loadOp->getUsers())
+                        {
+                            // (...and the store that fills the box: the record's uses are its views', through its
+                            // field stores - run.recordStoreUses)
+                            auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(loadUser);
+                            if (mlir::isa<mlir_ts::RetainOp>(loadUser) ||
+                                (storeOp && storeOp.getReference() == newOp.getResult()))
+                            {
+                                run.fieldBorrowRetains.insert(loadUser);
+                            }
+                        }
+                    }
+                }
+            }
+
             // a path back to a use through the record's making is another record
             llvm::SmallVector<mlir::Operation *, 2> kills{newOp.getOperation(), varOp.getOperation()};
             walkRecord(record->interfaces, kills, record->walk);
