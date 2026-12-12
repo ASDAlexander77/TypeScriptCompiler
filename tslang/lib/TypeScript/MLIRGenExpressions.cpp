@@ -6291,6 +6291,18 @@ namespace mlirgen
     mlir::Value MLIRGenImpl::boxTupleAsObject(mlir::Location location, mlir::Value tupleValue)
     {
         auto tupleType = mlir::cast<mlir_ts::TupleType>(tupleValue.getType());
+        // (under -mm=own a tuple made here of its fields - a conversion's copy, `{ x: adapter }` - is made as a literal
+        // is: a ts.CreateTuple of an owned value read into the block was a second reference of the value)
+        if (compileOptions.memoryModel == MemoryModelOwn && !ownGlobalBoxTakesFields())
+        {
+            if (auto createTupleOp = tupleValue.getDefiningOp<mlir_ts::CreateTupleOp>(); createTupleOp && tupleValue.use_empty())
+            {
+                SmallVector<mlir::Value> fields(createTupleOp.getOperands().begin(), createTupleOp.getOperands().end());
+                tupleValue = ownTupleOfFields(location, tupleType, fields);
+                createTupleOp->erase();
+            }
+        }
+
         // this literal has mutable identity (e.g. a generator wrapper whose `step`
         // is advanced by next()) -- box it on the GC heap and hand out a
         // reference-typed ObjectType so every alias (const binding, parameter,

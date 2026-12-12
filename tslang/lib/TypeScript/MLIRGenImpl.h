@@ -22955,7 +22955,19 @@ class MLIRGenImpl
             auto fieldRef = builder.create<mlir_ts::PropertyRefOp>(
                 location, mlir_ts::RefType::get(targetTuple.getFields()[index].type), slot, builder.getI32IntegerAttr(index));
             // (the store's reference, which -mm=own takes for the move of the fresh value: a literal's field so)
-            if (mth.ownsHeapMemory(location, fieldValue.getType()))
+            // (not twice: rc's retain of a value made for the copy - a conversion's adapter - is the move already)
+            auto retained = [](mlir::Value value) {
+                for (; value; value = value.getDefiningOp<mlir_ts::CastOp>() ? value.getDefiningOp()->getOperand(0) : mlir::Value())
+                {
+                    if (llvm::any_of(value.getUsers(), [](mlir::Operation *user) { return isa<mlir_ts::RetainOp>(user); }))
+                    {
+                        return true;
+                    }
+                }
+
+                return false;
+            };
+            if (mth.ownsHeapMemory(location, fieldValue.getType()) && !retained(fieldValue))
             {
                 builder.create<mlir_ts::RetainOp>(location, fieldValue);
             }
