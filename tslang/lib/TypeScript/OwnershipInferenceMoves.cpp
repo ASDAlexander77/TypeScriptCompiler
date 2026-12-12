@@ -715,6 +715,20 @@ namespace own_inference
             return true;
         }
 
+        // a whole tuple read through a reference to it that owns no heap memory (numbers, booleans): a copy of plain
+        // data, nothing of the borrowed value kept - -mm=own's copy of an object's fields (object-literal references,
+        // USER RULING 2026-12-12: own copies where a second holder would be needed). A tuple holding an object, a
+        // string or an array copied so would be a second reference to each, and stays one
+        if (auto loadOp = mlir::dyn_cast<mlir_ts::LoadOp>(user); loadOp && loadOp.getReference() == value)
+        {
+            auto refType = mlir::dyn_cast<mlir_ts::RefType>(value.getType());
+            if (refType && mlir::isa<mlir_ts::TupleType>(refType.getElementType())
+                && !own_facts::ownsHeap(loadOp.getLoc(), refType.getElementType()))
+            {
+                return true;
+            }
+        }
+
         // `<Opaque>x`: a raw pointer to it, which owns nothing (spec 92, USER RULING 2026-11-16: Opaque
         // borrows) - what it points at stays its owner's, and is not tracked further
         if (mlir::isa<mlir_ts::CastOp>(user) && mlir::isa<mlir_ts::OpaqueType>(user->getResult(0).getType()))

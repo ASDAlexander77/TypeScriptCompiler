@@ -6687,7 +6687,18 @@ namespace mlirgen
                                                  {nf.createTypeReferenceNode(nf.createIdentifier(S(".TYPE_ALIAS_T")).as<Node>())},
                                                  operands, funcCallGenContext);
             EXIT_IF_FAILED(checked)
-            return V(builder.create<mlir_ts::CastOp>(location, objectType, value));
+            auto held = builder.create<mlir_ts::CastOp>(location, objectType, value);
+            // (the box's object is the box's: a copy of it, which the value given it owns - USER RULING 2026-12-12, own
+            // copies where a second holder would be needed, as before object-literal references)
+            if (auto tupleType = dyn_cast<mlir_ts::TupleType>(objectType.getStorageType()))
+            {
+                emitWarning(location, "") << "Cloned object is used: -mm=own copies the object the 'any' holds";
+                auto ref = builder.create<mlir_ts::CastOp>(location, mlir_ts::RefType::get(tupleType), held);
+                auto fields = builder.create<mlir_ts::LoadOp>(location, tupleType, ref);
+                return V(boxTupleAsObject(location, fields));
+            }
+
+            return V(held);
         }
 
         // a box of an object of the type (its layout id says so, TypeOfOpHelper::layoutIdOf) is the object; anything
