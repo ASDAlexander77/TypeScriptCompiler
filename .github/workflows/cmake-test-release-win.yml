@@ -578,8 +578,15 @@ jobs:
             $failed++
             "::error::$($r.Name): tests failed"
             Get-Content "log-$($r.Name).txt" -Tail 40
-            # the failures with their first lines of output
-            if (Test-Path "out-$($r.Name)\results.txt") { Get-Content "out-$($r.Name)\results.txt" | Where-Object { $_ -notmatch '^\s*(PASS|SKIP)\b' } | Select-Object -First 60 }
+            # the failures (FAIL, COMPILE, TIMEOUT - not NATIVE, an own test that does not compile natively
+            # either) with their indented first lines of output
+            if (Test-Path "out-$($r.Name)\results.txt") {
+              $show = $false
+              Get-Content "out-$($r.Name)\results.txt" | ForEach-Object {
+                if ($_ -notmatch '^\s') { $show = $_ -match '^(FAIL|COMPILE|TIMEOUT) ' }
+                if ($show) { $_ }
+              } | Select-Object -First 60
+            }
           }
         }
         "test sets in {0:N1} min" -f $sw.Elapsed.TotalMinutes
