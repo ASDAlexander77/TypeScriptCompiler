@@ -92,7 +92,9 @@ A `let` that is only given other locals' values, or fields', and is assigned aga
 ... cur = b;`) borrows each value until its next assignment: none of them moves into it. Walking a
 list from a local head is that case (`let node = head; while (node) { ...; node = node.next; }`),
 from a `const` head too (`const a = new L(0); for (let q: L | null = a; q; q = q.next)`), and so is a
-step through a call that gives back the node it is given (`q = nn(q).next`).
+step through a call that gives back the node it is given (`q = nn(q).next`). A copy of such a `let`, or of a
+parameter's `const`, that walks on its own borrows what that one borrows (`while (p) { let inner = p;
+inner = inner.next; ...; p = p.next; }`): the copy moves nothing, and `p` is still read after it.
 Giving the head up while the walk still reads it is an error. Cutting the list in the same function
 (`q = q.next; a.next = null; print(q.i)`) is allowed when the cut runs at most once (not inside a loop,
 not in a function with a `try` that may throw): `q` is counted, with a warning, and the part cut off

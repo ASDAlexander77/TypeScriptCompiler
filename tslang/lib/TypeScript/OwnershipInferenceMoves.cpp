@@ -1509,7 +1509,7 @@ namespace own_inference
                 releases.push_back(user);
             }
             // given to a `let` that only borrows it (borrowedByLocalLets bounded its uses): a read, not a taker
-            else if (localBorrowerGiven(user, used, from))
+            else if (localBorrowerGiven(user, used, from) || declaresParameterBorrower(user, used))
             {
                 reads.push_back(user);
             }

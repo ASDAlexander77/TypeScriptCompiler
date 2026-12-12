@@ -80,35 +80,6 @@ jobs:
       self_hosted: ${{ steps.pick.outputs.self_hosted }}
 
     steps:
-    # Whether the self-hosted Windows runner (labels self-hosted, Windows, X64) takes the exe and JIT
-    # legs: it is online and not busy. Asked through the API with RUNNER_STATUS_TOKEN, a token with read
-    # access to the repository's administration (GITHUB_TOKEN cannot list runners). No token (a fork's
-    # pull request gets no secrets), a failed request, or a busy or offline runner: GitHub's runners.
-    # A step of this job, not a job of its own: a job of its own waits for a hosted runner like any
-    # other, and when the account's hosted runners are all taken it sat queued minutes for a check
-    # of seconds, holding back the self-hosted runner that was free all along. Not on a merge to main,
-    # which runs no test legs.
-    - name: Is the self-hosted runner free?
-      id: pick
-      if: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main') }}
-      shell: bash
-      env:
-        GH_TOKEN: ${{ secrets.RUNNER_STATUS_TOKEN }}
-        FORK: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
-      run: |
-        use=false
-        if [ "$FORK" = true ]; then
-          echo "a pull request from a fork: GitHub's runners"
-        elif [ -z "$GH_TOKEN" ]; then
-          echo "no RUNNER_STATUS_TOKEN: GitHub's runners"
-        else
-          free=$(gh api "repos/$GITHUB_REPOSITORY/actions/runners" --jq '[.runners[] | select(.status == "online" and .busy == false and ([.labels[].name] | (index("self-hosted") and index("Windows") and index("X64"))))] | length' 2>&1) || free="error: $free"
-          echo "self-hosted Windows runners free: $free"
-          if [ "$free" -gt 0 ] 2>/dev/null; then use=true; fi
-        fi
-        echo "self_hosted=$use" >> "$GITHUB_OUTPUT"
-        echo "Windows exe and JIT legs on the self-hosted runner: $use" >> "$GITHUB_STEP_SUMMARY"
-
     - uses: actions/checkout@v4
 
     - name: Cache 3rd Party binaries
@@ -302,6 +273,37 @@ jobs:
         compression-level: 1
         # "Re-run all jobs" uploads it once more
         overwrite: true
+
+    # Whether the self-hosted Windows runner (labels self-hosted, Windows, X64) takes the exe and JIT
+    # legs: it is online and not busy. Asked through the API with RUNNER_STATUS_TOKEN, a token with read
+    # access to the repository's administration (GITHUB_TOKEN cannot list runners). No token (a fork's
+    # pull request gets no secrets), a failed request, or a busy or offline runner: GitHub's runners.
+    # A step of this job, not a job of its own: a job of its own waits for a hosted runner like any
+    # other, and when the account's hosted runners are all taken it sat queued minutes for a check
+    # of seconds, holding back the self-hosted runner that was free all along. The job's last step:
+    # test_self_hosted starts when this job ends, so the runner is asked seconds before it is wanted -
+    # asked at the job's start, two pull requests building at once both found it free and the second
+    # queued its tests behind the first. Not on a merge to main, which runs no test legs.
+    - name: Is the self-hosted runner free?
+      id: pick
+      if: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main') }}
+      shell: bash
+      env:
+        GH_TOKEN: ${{ secrets.RUNNER_STATUS_TOKEN }}
+        FORK: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
+      run: |
+        use=false
+        if [ "$FORK" = true ]; then
+          echo "a pull request from a fork: GitHub's runners"
+        elif [ -z "$GH_TOKEN" ]; then
+          echo "no RUNNER_STATUS_TOKEN: GitHub's runners"
+        else
+          free=$(gh api "repos/$GITHUB_REPOSITORY/actions/runners" --jq '[.runners[] | select(.status == "online" and .busy == false and ([.labels[].name] | (index("self-hosted") and index("Windows") and index("X64"))))] | length' 2>&1) || free="error: $free"
+          echo "self-hosted Windows runners free: $free"
+          if [ "$free" -gt 0 ] 2>/dev/null; then use=true; fi
+        fi
+        echo "self_hosted=$use" >> "$GITHUB_OUTPUT"
+        echo "Windows exe and JIT legs on the self-hosted runner: $use" >> "$GITHUB_STEP_SUMMARY"
 
   test:
     # ctest: the JIT tests are the ones named test-jit-*; every other test is the exe leg's.
