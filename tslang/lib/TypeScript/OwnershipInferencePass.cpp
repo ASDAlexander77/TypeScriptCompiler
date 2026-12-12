@@ -3394,6 +3394,32 @@ namespace own_inference
             return false;
         };
 
+        // a `let` that only borrows (TSLANG 56) given nothing but reads of places and of parameters (`let c = l.head;
+        // c = c.next`): not one given what a call lends back (`n = g(mk(i), n)`), whose group's ops are no walk's - counted
+        // so, the fuzz crashed (mm_fuzz --own-fallback 1871r, --classes 2000)
+        auto walksPlaces = [&](mlir_ts::VariableOp varOp) {
+            auto read = [&](mlir::Value value) {
+                auto root = rootOf(value);
+                auto loadOp = root.getDefiningOp<mlir_ts::LoadOp>();
+                if (!loadOp)
+                {
+                    return false;
+                }
+
+                auto slot = loadOp.getReference().getDefiningOp<mlir_ts::VariableOp>();
+                auto index = -1;
+                return placeReadOf(root) == loadOp.getOperation() || (slot && isParameterSlot(slot, index));
+            };
+            if (!borrowsOnly(varOp) || !read(varOp.getInitializer()))
+            {
+                return false;
+            }
+
+            return llvm::all_of(varOp.getResult().getUsers(), [&](mlir::Operation *user) {
+                return !isAssignmentOf(user, varOp) || read(mlir::cast<mlir_ts::StoreOp>(user).getValue());
+            });
+        };
+
         auto counted = false;
         for (auto &[subject, recorded] : fn.dryRunCapture)
         {
@@ -3419,7 +3445,7 @@ namespace own_inference
                 auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(user);
                 auto slot = storeOp && storeOp.getValue() == used ? storeOp.getReference().getDefiningOp<mlir_ts::VariableOp>()
                                                                  : mlir_ts::VariableOp();
-                if (slot && (run.localBorrowingLets.contains(slot) || borrowsOnly(slot)) && inLoop(storeOp->getBlock()))
+                if (slot && (run.localBorrowingLets.contains(slot) || walksPlaces(slot)) && inLoop(storeOp->getBlock()))
                 {
                     walker = slot;
                 }

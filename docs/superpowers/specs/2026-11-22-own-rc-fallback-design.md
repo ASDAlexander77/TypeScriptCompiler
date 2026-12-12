@@ -445,6 +445,8 @@ covers what those fixes had to repair.
        p.next = null }`) only borrows (TSLANG 56, borrowsOnly), not a local's value (classifyLocalBorrowingLets), so
        countWalkingLets passed over it and the trial's refusal stayed an error. A place read stored in a loop into
        such a `let` makes it a walker too; counted with its group, it matches rc's output and peak memory looped.
+       Only one given nothing but reads of places and parameters: one given what a call lends back of a temporary
+       (`n = g(mk(i), n)`) is a TSLANG 56 borrower too, but counted as a walk its group crashed (mm_fuzz 1871r, 2000).
    - A repair that adds a retain adds the release on every path out, the unwind paths too. Where it cannot (a
      function with a `try`, for most repairs today), the error stays.
 4. **A site that cannot leave its value's operations whole stays an error,** and the guide (`docs/own-memory-model.md`,
