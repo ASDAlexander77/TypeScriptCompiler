@@ -2855,23 +2855,21 @@ foreach(issues_mm gc rc none own)
     endforeach()
 endforeach()
 # Object literals are references (#1205, #1206; docs/superpowers/specs/2026-12-11-object-literal-references-design.md):
-# a value of an object type is one object every holder shares. Not under own, which keeps object types as values until
-# the design's stage 4 (USER RULING 2026-12-11)
+# a value of an object type is one object every holder shares - under -mm=own too since the design's stage 4
+foreach(identity_mm gc rc none own)
+    foreach(identity_test 00object_type_first_param 00literal_method_interface_field 00literal_method_same_object
+                          00object_type_callback_adapter 00object_type_element_ref)
+        tslang_add_test(NAME test-jit-${identity_test}-${identity_mm} COMMAND test-runner -jit -mm=${identity_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${identity_test}.ts")
+        tslang_add_test(NAME test-compile-${identity_test}-${identity_mm} COMMAND test-runner -mm=${identity_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${identity_test}.ts")
+    endforeach()
+endforeach()
+# ...and two holders of one object at once (an alias that writes, a field that keeps it): not under own, where giving
+# an object to a second holder moves it, as a class object's
 foreach(identity_mm gc rc none)
-    tslang_add_test(NAME test-jit-00object_literal_untyped_identity-${identity_mm} COMMAND test-runner -jit -mm=${identity_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00object_literal_untyped_identity.ts")
-    tslang_add_test(NAME test-compile-00object_literal_untyped_identity-${identity_mm} COMMAND test-runner -mm=${identity_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00object_literal_untyped_identity.ts")
-    tslang_add_test(NAME test-jit-00object_type_first_param-${identity_mm} COMMAND test-runner -jit -mm=${identity_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00object_type_first_param.ts")
-    tslang_add_test(NAME test-compile-00object_type_first_param-${identity_mm} COMMAND test-runner -mm=${identity_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00object_type_first_param.ts")
-    tslang_add_test(NAME test-jit-00literal_method_interface_field-${identity_mm} COMMAND test-runner -jit -mm=${identity_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00literal_method_interface_field.ts")
-    tslang_add_test(NAME test-compile-00literal_method_interface_field-${identity_mm} COMMAND test-runner -mm=${identity_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00literal_method_interface_field.ts")
-    tslang_add_test(NAME test-jit-00literal_method_same_object-${identity_mm} COMMAND test-runner -jit -mm=${identity_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00literal_method_same_object.ts")
-    tslang_add_test(NAME test-compile-00literal_method_same_object-${identity_mm} COMMAND test-runner -mm=${identity_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00literal_method_same_object.ts")
-    tslang_add_test(NAME test-jit-00object_type_callback_adapter-${identity_mm} COMMAND test-runner -jit -mm=${identity_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00object_type_callback_adapter.ts")
-    tslang_add_test(NAME test-compile-00object_type_callback_adapter-${identity_mm} COMMAND test-runner -mm=${identity_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00object_type_callback_adapter.ts")
-    tslang_add_test(NAME test-jit-00object_type_element_ref-${identity_mm} COMMAND test-runner -jit -mm=${identity_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00object_type_element_ref.ts")
-    tslang_add_test(NAME test-compile-00object_type_element_ref-${identity_mm} COMMAND test-runner -mm=${identity_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00object_type_element_ref.ts")
-    tslang_add_test(NAME test-jit-00object_literal_identity-${identity_mm} COMMAND test-runner -jit -mm=${identity_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00object_literal_identity.ts")
-    tslang_add_test(NAME test-compile-00object_literal_identity-${identity_mm} COMMAND test-runner -mm=${identity_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00object_literal_identity.ts")
+    foreach(identity_test 00object_literal_untyped_identity 00object_literal_identity)
+        tslang_add_test(NAME test-jit-${identity_test}-${identity_mm} COMMAND test-runner -jit -mm=${identity_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${identity_test}.ts")
+        tslang_add_test(NAME test-compile-${identity_test}-${identity_mm} COMMAND test-runner -mm=${identity_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${identity_test}.ts")
+    endforeach()
 endforeach()
 # TSLANG_ISSUES 112 (shapes whose same-named fields differ in type) and 165 (`<Shape>` of an `any`, `<object>` of
 # an object literal): not under own (the test files say why)
@@ -5616,9 +5614,11 @@ add_test(NAME test-compile-diagnostic-location-captured-literal-method-copy
          COMMAND $<TARGET_FILE:tslang> --emit=obj --no-default-lib -mm=own
                  "${PROJECT_SOURCE_DIR}/test/tester/diagnostic-location/captured_literal_method_copy.ts"
                  -o "${CMAKE_CURRENT_BINARY_DIR}/diagnostic-location-captured-literal-method-copy.obj")
+# ...and under -mm=own too since object-literal references (stage 4): the literal is given as the same object, its
+# methods' variables with it - no copy, so no error (it was "an object literal whose methods use variables of the
+# function around it")
 set_tests_properties(test-compile-diagnostic-location-captured-literal-method-copy
-                     PROPERTIES PASS_REGULAR_EXPRESSION "captured_literal_method_copy\.ts:4:30: error: an object literal whose methods use variables of the function around it"
-                                FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed")
+                     PROPERTIES FAIL_REGULAR_EXPRESSION "error:|Stack dump|Assertion failed")
 
 # An object given as an interface with an index signature is an error at the object.
 add_test(NAME test-compile-diagnostic-location-index-signature-object
@@ -5960,15 +5960,14 @@ foreach(crash_error_case ${crash_error_cases})
                          PROPERTIES PASS_REGULAR_EXPRESSION "${crash_error_message}"
                                     FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed|PLEASE submit a bug report")
 endforeach()
-# A value too large to copy whole: an error, under -mm=own, whose object types are values (stage 4 makes them
-# references); elsewhere the nested literals are objects, each a pointer, and nothing that large is copied
+# A value that was too large to copy whole (an error while -mm=own kept object types as values): every model gives its
+# nested literals as objects now, each a pointer, and nothing that large is copied (object-literal references, stage 4)
 add_test(NAME test-compile-crash-errors-oversized-value
          COMMAND $<TARGET_FILE:tslang> --emit=obj --no-default-lib -mm=own
                  "${PROJECT_SOURCE_DIR}/test/tester/crash-errors/oversized_value.ts"
                  -o "${CMAKE_CURRENT_BINARY_DIR}/crash-errors-oversized-value.obj")
 set_tests_properties(test-compile-crash-errors-oversized-value
-                     PROPERTIES PASS_REGULAR_EXPRESSION "copies a value of [0-9]+ bytes, too large to copy whole"
-                                FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed|PLEASE submit a bug report")
+                     PROPERTIES FAIL_REGULAR_EXPRESSION "error:|Stack dump|Assertion failed|PLEASE submit a bug report")
 add_test(NAME test-compile-oversized-value-references
          COMMAND $<TARGET_FILE:tslang> --emit=obj --no-default-lib -mm=none
                  "${PROJECT_SOURCE_DIR}/test/tester/crash-errors/oversized_value.ts"
