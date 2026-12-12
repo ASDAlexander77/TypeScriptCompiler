@@ -7777,7 +7777,7 @@ if(WIN32)
                                   own_err_closure_param_kept own_fallback_lent_pushed_in_finally
                                   own_err_closure_reassigned_captured_call
                                   own_err_fallback_held_result_borrowing_let
-                                  own_err_global_method_optional_chain own_err_global_method_interface
+                                  own_err_global_method_optional_chain own_err_global_method_interface own_err_global_return_field_shared
                                   own_err_borrowing_record_cell own_err_borrowing_record_field_written own_err_borrowing_record_kept_arg
                                   own_err_borrowing_record_kept_param own_err_borrowing_record_let_outlives own_err_record_field_overwritten
                                   own_err_record_literal_let_field own_err_value_record_field_stored own_err_value_record_global
@@ -7894,15 +7894,15 @@ foreach(fallback_case own_fallback_second_owner:2:link:@Node:3 own_fallback_move
 endforeach()
 # ...and what stays an error with the flag: a refusal by design (a Shared<T> in an owning union), an error about a value not counted
 # at the place of one that is, and refusals beyond tier 1: a closure that escapes with what it
-# captured still used (user ruling 11-13), a parameter its exported function's callers cannot be told
-# it keeps; and a value whose rc ops a site commits as a borrow: a view of an array read after a
+# captured still used (user ruling 11-13) (a parameter its exported function's callers cannot be told
+# it keeps is counted since: test-own-fallback-obj-*); and a value whose rc ops a site commits as a borrow: a view of an array read after a
 # possible free, an element of an array literal that borrows it; and an object with a tagged union's
 # field, which is never counted (nothing gives the payload an owner under own), so its second owner
 # stays an error, and a @value value whose object has a closure field (a count of the value would be
 # one of the object)
 foreach(fallback_test own/own_err_shared_union_owned
                       own/own_fallback_uncounted_error_same_place tests/own_escaping_capture_used_after_error
-                      own/own_err_param_kept_exported own/own_fallback_view_stays_error
+                      own/own_fallback_view_stays_error
                       own/own_fallback_borrowed_element_stays_error own/own_fallback_take_from_result_union_stays_error
                       own/own_fallback_take_through_id_stays_error own/own_fallback_value_closure_stays_error
                       own/own_fallback_cycle_beside_error)
@@ -8711,6 +8711,7 @@ set(own_error_cases
     "own_err_borrowed_result_family|an override in its class family disagrees"
     "own_err_global_method_optional_chain|:29:40: error: a value read out of the global 'G' is lent to a call that may release or overwrite it"
     "own_err_global_method_interface|:35:40: error: a value read out of the global 'G' is lent to a call that may release or overwrite it"
+    "own_err_global_return_field_shared|:19:5: error: a value that borrows 'HG[.]n' cannot be stored, returned or captured"
     "own_err_fallback_held_result_borrowing_let|:26:13: error: a value that borrows 'h[.]g' cannot be stored, returned or captured"
     "own_err_param_kept_used|:19:11: error: '[^']*' is used here after its value was moved"
     "own_err_fallback_lent_results|:41:5: error: 'e' borrows 'h[.]f' and cannot be stored, returned or captured"
@@ -10200,7 +10201,7 @@ endif()
 
 # Stack promotion (docs/superpowers/specs/2026-10-18-stack-promotion-design.md). Run tests: every
 # model, JIT and ahead of time; the output must not depend on where an object lives.
-set(stack_promotion_run_tests class_call_same_as_new literal_boxed_local leaf_local leaf_returned
+set(stack_promotion_run_tests class_call_same_as_new literal_boxed_local literal_boxed_passed leaf_local leaf_returned
     ctor_local borrow_uses pass_to_reader pass_to_keeper method_keeps_this virtual_one_keeps ctor_keeps_this
     to_interface to_any pass_to_print loop_carried
     fields_string fields_object field_overwrite return_field try_region conditional_alloc shared_handle
@@ -10309,6 +10310,7 @@ tslang_add_test(NAME test-jit-gc-stack-off-class-call COMMAND test-runner -jit -
 # Decision tests: `<file>|<regex>`; the remark at the allocation site says stack, or heap and why.
 set(stack_promotion_decision_tests
     "literal_boxed_local|literal_boxed_local\.ts:6:19: remark: stack-promotion: stack"
+    "literal_boxed_passed|literal_boxed_passed\.ts:11:19: remark: stack-promotion: stack"
     "leaf_local|leaf_local\.ts:11:19: remark: stack-promotion: stack"
     "leaf_returned|leaf_returned\.ts:8:15: remark: stack-promotion: heap: returned"
     "ctor_local|ctor_local\.ts:14:19: remark: stack-promotion: stack"
@@ -11085,8 +11087,13 @@ set_tests_properties(test-jit-own-fallback-returned-param-family-loop
                                 FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
 # -mm=own --own-fallback=count: the same for a function or method another module may call (an exported one, or through an
 # exported interface) - refused when the exports stay open (--emit=obj; JIT closes them), counted with the flag
+# (and a parameter kept: rc's retain for what keeps it stays, and every caller goes on releasing its own)
 foreach(fallback_obj_test own_err_interface_borrow_param own_err_interface_public_exported
-                          own_err_interface_public_reachable own_err_param_returned_exported)
+                          own_err_interface_public_reachable own_err_param_returned_exported
+                          own_err_generator_method_this own_err_interface_keeps_literal
+                          own_err_interface_keeps_param own_err_override_imported_base
+                          own_err_override_imported_class own_err_override_nameable_base
+                          own_err_param_assigned_exported own_err_param_kept_exported)
     add_test(NAME test-own-fallback-obj-${fallback_obj_test}
              COMMAND $<TARGET_FILE:tslang> --emit=obj --no-default-lib -mm=own --own-fallback=count
                      "${PROJECT_SOURCE_DIR}/test/tester/own/${fallback_obj_test}.ts"
@@ -11119,4 +11126,17 @@ foreach(fallback_test own_fallback_lent_reassigned_one_uncounted_stays_error own
              COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang> -DMODE=EXPECT_ERROR
                      "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/own/${fallback_test}.ts"
                      -P "${CMAKE_CURRENT_SOURCE_DIR}/own-fallback.cmake")
+endforeach()
+# -mm=own --own-fallback=count: a program plain own accepts is decided as plain own decides it - a borrow merged with
+# a value that owns is the merge's share (it borrows on one path and owns on another), not a counted refusal of the
+# parameter (the report the repair resolves is never armed again: resolvedByShare)
+foreach(fallback_plain_test own/own_counted_callback_escapes tests/00generic_class_constructor_inference)
+    get_filename_component(fallback_plain_name "${fallback_plain_test}" NAME)
+    add_test(NAME test-jit-own-fallback-plain-share-${fallback_plain_name}
+             COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own --own-fallback=count
+                     --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                     "${PROJECT_SOURCE_DIR}/test/tester/${fallback_plain_test}.ts")
+    set_tests_properties(test-jit-own-fallback-plain-share-${fallback_plain_name} PROPERTIES
+                         PASS_REGULAR_EXPRESSION "borrows on one path and owns on another"
+                         FAIL_REGULAR_EXPRESSION "error:|own-fallback=count[)]|Stack dump|Exception Code")
 endforeach()

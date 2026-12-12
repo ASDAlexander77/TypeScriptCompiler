@@ -319,6 +319,32 @@ namespace own_inference
         return name == "this value" ? ownerName(value) : name;
     }
 
+    // a report noteMergedBorrow or noteUninitializedLet took: the repair counts it (markMergeShares, countUninitializedLets)
+    bool OwnershipInferencePass::resolvedByShare(mlir::Operation *op)
+    {
+        if (!op)
+        {
+            return false;
+        }
+
+        if (fn.mergeShareRetains.contains(op))
+        {
+            return true;
+        }
+
+        auto varOp = mlir::dyn_cast<mlir_ts::VariableOp>(op);
+        if (auto retainSlotOp = mlir::dyn_cast<mlir_ts::RetainSlotOp>(op))
+        {
+            varOp = retainSlotOp.getSlot().getDefiningOp<mlir_ts::VariableOp>();
+        }
+        else if (auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(op))
+        {
+            varOp = storeOp.getReference().getDefiningOp<mlir_ts::VariableOp>();
+        }
+
+        return varOp && fn.uninitializedLets.contains(varOp.getOperation());
+    }
+
     void OwnershipInferencePass::reportSecondReference(mlir::Operation *op, mlir::Value value)
     {
         noteUninitializedLet(op);
@@ -351,7 +377,9 @@ namespace own_inference
         // arms again (a parameter returned: shapeSubject)
         auto subject = fn.armedSubject;
         disarmReport();
-        fn.shapeSubject = subject;
+        // (never one a repair of plain own's resolves - a merge's share, a `let` declared without a value: there the
+        // flag decides as plain own does, and the report is not counted)
+        fn.shapeSubject = resolvedByShare(op) ? mlir::Value() : subject;
         auto shapeSubjectGone = llvm::make_scope_exit([&]() { fn.shapeSubject = {}; });
         if (!value || !reportShapeOfSecondReference(op, rootOf(value), name))
         {
@@ -450,11 +478,10 @@ namespace own_inference
 
             // --own-fallback=count: a parameter returned whose callers cannot be told the result borrows it is counted - rc's
             // retain of it for the return is kept, so each caller is given the count it releases, as under rc (USER RULING
-            // 2026-12-09: the fallback is a general rule). The report is about the value the check is (reportSecondReference).
-            if (isReturned(root))
-            {
-                fn.armedSubject = fn.shapeSubject;
-            }
+            // 2026-12-09: the fallback is a general rule). So is a parameter kept whose callers cannot be made to give it
+            // up: rc's retain for what keeps it stays, and the callers go on releasing theirs. The report is about the value
+            // the check is (reportSecondReference).
+            fn.armedSubject = fn.shapeSubject;
 
             auto diag = op->emitError("'") << (name == "this value" ? paramName(param) : name);
             if (isReturned(root))

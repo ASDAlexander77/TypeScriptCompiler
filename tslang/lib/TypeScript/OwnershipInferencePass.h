@@ -1820,6 +1820,7 @@ class OwnershipInferencePass
     // A second reference nobody proved safe. `value` is the value it is to, when the caller knows
     // it; a retain names its own. The shapes this pass recognises get the rule they break (spec
     // 21.2); anything else, the catch-all.
+    bool resolvedByShare(mlir::Operation *op);
     void reportSecondReference(mlir::Operation *op, mlir::Value value = {});
 
     // The named shapes of a second reference to `root` (spec 21.2). False when it is none of them.
