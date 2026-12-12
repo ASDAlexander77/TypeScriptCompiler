@@ -22804,8 +22804,10 @@ class MLIRGenImpl
     // the block what the fields were given, OwnershipSignaturePass checks the initializer)
     bool ownGlobalBoxTakesFields()
     {
-        auto *parentOp = builder.getInsertionBlock()->getParentOp();
-        auto inGlobal = isa<mlir_ts::GlobalOp>(parentOp) || parentOp->getParentOfType<mlir_ts::GlobalOp>();
+        // (no block: a type worked out where nothing is built)
+        auto *block = builder.getInsertionBlock();
+        auto *parentOp = block ? block->getParentOp() : nullptr;
+        auto inGlobal = parentOp && (isa<mlir_ts::GlobalOp>(parentOp) || parentOp->getParentOfType<mlir_ts::GlobalOp>());
         return inGlobal && compileOptions.tracksOwnership() && !compileOptions.isRefCounted();
     }
 

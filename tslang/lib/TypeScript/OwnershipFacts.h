@@ -464,10 +464,8 @@ inline bool isView(mlir::Operation *op)
         return false;
     }
 
-    // (an object of fields too, object-literal references: `{ k: 6 }` given for `{ k: number } | null`, as a class's)
     auto keeps = [](mlir::Type type) {
-        return mlir::isa<mlir_ts::ClassType, mlir_ts::InterfaceType, mlir_ts::UnionType, mlir_ts::OptionalType,
-                         mlir_ts::ObjectType>(type);
+        return mlir::isa<mlir_ts::ClassType, mlir_ts::InterfaceType, mlir_ts::UnionType, mlir_ts::OptionalType>(type);
     };
     // a bound function and a hybrid one are the same `{func, this, tag}`: a closure passed on as
     // a function value is still its box
@@ -484,8 +482,9 @@ inline bool isView(mlir::Operation *op)
     // convert on the way out (a number printed into a string), and an array of another element type
     // is a new array. A closure likewise: `(() => void) | null` is the function value itself, null
     // when it has no code to run.
+    // (an object of fields too, object-literal references: `{ k: 6 }` given for `{ k: number } | null`)
     auto isStringOrArray = [&](mlir::Type type) {
-        return mlir::isa<mlir_ts::StringType, mlir_ts::ArrayType>(type) || isClosure(type);
+        return mlir::isa<mlir_ts::StringType, mlir_ts::ArrayType, mlir_ts::ObjectType>(type) || isClosure(type);
     };
     auto in = castOp.getIn().getType();
     auto out = castOp.getType();
