@@ -1,168 +1,27 @@
 name: Trial - Windows self-hosted (ASD-PC3)
 
-# A trial: is the self-hosted Windows runner faster than GitHub's for the Windows build and tests?
-# It runs only on a push to its own branch or by hand - never for a pull request: the repository is
-# public, and a pull request from a fork would run its code on the self-hosted machine.
-#
-# One job does what cmake-test-release-win.yml spreads over a build job and four test jobs: one
-# runner takes one job at a time, so the jobs would queue there. The workspace stays between runs
-# (checkout with `clean: false`): 3rdParty and the build tree are kept, so the LLVM and GC steps
-# skip themselves and Ninja rebuilds only what changed - no sccache, no build artifact.
+# A quick look at what the self-hosted Windows runner has for the release's Windows job. Runs only on a
+# push to its own branch - never for a pull request.
 on:
   push:
     branches: [ ci-windows-self-hosted ]
-  workflow_dispatch:
-
-env:
-  BUILD_TYPE: Release
-  LLVM_FULL_VERSION: "23.1.6"
-  GC_VERSION: "8.2.12"
-  LIBATOMIC_OPS_VERSION: "7.10.0"
-  BUILD_DIR: __build/tslang/ninja/x64/release
-  # compiles and tests at a time: 16 of the machine's 24 threads
-  JOBS: 16
 
 jobs:
-  build-and-test:
-    name: Build and test (Windows, self-hosted)
+  release-needs:
+    name: What the release job needs (Windows, self-hosted)
     runs-on: [self-hosted, Windows, X64]
-    timeout-minutes: 180
-    # PowerShell 7 by its full path, started from Windows PowerShell: the runner keeps the PATH it was
-    # configured with, from before pwsh was installed. (The policy bypass is for the step's own script.)
-    defaults:
-      run:
-        shell: powershell -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference = 'Stop'; & 'C:\Program Files\PowerShell\7\pwsh.exe' -NoProfile -ExecutionPolicy Bypass -File '{0}'; exit $LASTEXITCODE"
+    timeout-minutes: 10
     steps:
-    - name: Where PowerShell 7 is
-      shell: powershell -NoProfile -ExecutionPolicy Bypass -File {0}
+    - name: Look
+      shell: pwsh
       run: |
-        "on PATH: $((Get-Command pwsh -ErrorAction SilentlyContinue).Source)"
-        foreach ($root in "$env:ProgramFiles\PowerShell", "${env:ProgramFiles(x86)}\PowerShell", "$env:ProgramFiles\WindowsApps", "C:\Users", "D:\") {
-          if (Test-Path $root) { Get-ChildItem $root -Filter pwsh.exe -Recurse -Depth 6 -ErrorAction SilentlyContinue | ForEach-Object { "found: $($_.FullName)" } }
+        "ANDROID_NDK_LATEST_HOME=$env:ANDROID_NDK_LATEST_HOME"
+        "ANDROID_NDK_HOME=$env:ANDROID_NDK_HOME"
+        "ANDROID_HOME=$env:ANDROID_HOME; ANDROID_SDK_ROOT=$env:ANDROID_SDK_ROOT"
+        foreach ($root in "$env:LOCALAPPDATA\Android\Sdk\ndk", "C:\Android", "D:\Android", "C:\Program Files (x86)\Android\android-sdk\ndk", "C:\Microsoft\AndroidNDK") {
+          if (Test-Path $root) { "found: $root"; Get-ChildItem $root -Directory | ForEach-Object { "  $($_.FullName)" } }
         }
-        "machine PATH: $([Environment]::GetEnvironmentVariable('PATH', 'Machine'))"
-
-    # Temporary files on D:, beside the workspace (the runner's temp folder): the runner service's own
-    # TEMP is on C:, which has little room
-    - name: Temporary files on the workspace's drive
-      shell: powershell -NoProfile -ExecutionPolicy Bypass -File {0}
-      run: |
-        [IO.File]::AppendAllText($env:GITHUB_ENV, "TEMP=$env:RUNNER_TEMP`nTMP=$env:RUNNER_TEMP`n", (New-Object Text.UTF8Encoding $false))
-
-    - name: The machine
-      continue-on-error: true
-      run: |
-        "pwsh on PATH: $([bool](Get-Command pwsh -ErrorAction SilentlyContinue)); installed: $(Test-Path "$env:ProgramFiles\PowerShell\7\pwsh.exe")"
-        "PATH: $env:PATH"
-        "runner user: $env:USERNAME; TEMP: $env:TEMP"
-        $cs = Get-CimInstance Win32_ComputerSystem
-        $cpu = Get-CimInstance Win32_Processor | Select-Object -First 1
-        "host: $env:COMPUTERNAME"
-        "cpu: $($cpu.Name), cores $((Get-CimInstance Win32_Processor | Measure-Object NumberOfCores -Sum).Sum), threads $([Environment]::ProcessorCount)"
-        "memory: {0:N0} GB" -f ($cs.TotalPhysicalMemory / 1GB)
-        Get-PSDrive -PSProvider FileSystem | ForEach-Object { "drive $($_.Name): free {0:N0} GB" -f ($_.Free / 1GB) }
-        "workspace: $env:GITHUB_WORKSPACE"
-        "powershell: $($PSVersionTable.PSVersion)"
-        foreach ($tool in 'git', 'cmake', 'ninja', 'python', 'node', 'tar', 'pwsh') {
-          $found = Get-Command $tool -ErrorAction SilentlyContinue
-          if ($found) { "${tool}: $($found.Source)" } else { "${tool}: NOT FOUND" }
-        }
-        "git tar: $(Test-Path 'C:\Program Files\Git\usr\bin\tar.exe')"
-        $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
-        if (Test-Path $vswhere) { & $vswhere -all -products * -format text | Select-String 'displayName|installationVersion|installationPath' } else { "vswhere: NOT FOUND" }
-
-    - uses: actions/checkout@v4
-      with:
-        # keep 3rdParty and __build (both ignored by git) between runs
-        clean: false
-
-    # The sources as GitHub's fresh runners have them: what the last run left beside them (the JIT cache's
-    # __jit folders, outputs written next to the tests) goes. 3rdParty and __build are outside tslang/ and stay.
-    - name: Clean the source tree
-      run: |
-        git clean -ffdx tslang | Measure-Object | ForEach-Object { "removed: $($_.Count)" }
-
-    - name: Install 3rd party - LLVM ${{ env.LLVM_FULL_VERSION }} + MLIR
-      run: |
-        $ProgressPreference = 'SilentlyContinue'
-        $t = Get-Date
-        ./scripts/install_llvm_prebuilt_release.ps1 -Version ${{ env.LLVM_FULL_VERSION }}
-        "TIMING llvm {0:N1} min" -f ((Get-Date) - $t).TotalMinutes
-
-    # (first: CMake and Ninja on this machine are Visual Studio's)
-    - name: Set up the MSVC developer environment
-      run: |
-        $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
-        if (!$vs) { "::error::Visual Studio with the x64 C++ tools not found"; exit 1 }
-        "Visual Studio: $vs"
-        # (no BOM: Windows PowerShell's Out-File -Encoding utf8 writes one)
-        $lines = cmd /d /c "`"$vs\VC\Auxiliary\Build\vcvars64.bat`" >nul && set" | Where-Object { $_ -match '^[^=]+=' }
-        [IO.File]::AppendAllText($env:GITHUB_ENV, ($lines -join "`n") + "`n", (New-Object Text.UTF8Encoding $false))
-
-    # GC, static and shared, built once and kept
-    - name: GC
-      run: |
-        $ProgressPreference = 'SilentlyContinue'
-        $t = Get-Date
-        $ws = $env:GITHUB_WORKSPACE -replace '\\', '/'
-        if ((Test-Path 3rdParty/gc/x64/release/lib/gc.lib) -and (Test-Path 3rdParty/gcdll/x64/release/lib/gc.lib)) { "GC already built"; exit 0 }
-        Invoke-WebRequest "https://github.com/bdwgc/bdwgc/releases/download/v$env:GC_VERSION/gc-$env:GC_VERSION.tar.gz" -OutFile gc.tar.gz
-        Invoke-WebRequest "https://github.com/bdwgc/libatomic_ops/releases/download/v$env:LIBATOMIC_OPS_VERSION/libatomic_ops-$env:LIBATOMIC_OPS_VERSION.tar.gz" -OutFile atomic.tar.gz
-        tar -xzf gc.tar.gz -C ./3rdParty/; tar -xzf atomic.tar.gz -C ./3rdParty/
-        xcopy /E /H /C /I /Y ".\3rdParty\libatomic_ops-$env:LIBATOMIC_OPS_VERSION" ".\3rdParty\gc-$env:GC_VERSION\libatomic_ops" | Out-Null
-        foreach ($kind in @(@{dir='gc'; shared='OFF'}, @{dir='gcdll'; shared='ON'})) {
-          $build = "__build/$($kind.dir)/msbuild/x64/release"
-          New-Item -ItemType Directory -Force -Path $build | Out-Null
-          cmake -S "3rdParty/gc-$env:GC_VERSION" -B $build -G "Visual Studio 18 2026" -A x64 -Wno-dev "-DCMAKE_INSTALL_PREFIX=$ws/3rdParty/$($kind.dir)/x64/release" "-DBUILD_SHARED_LIBS=$($kind.shared)" -Denable_threads=ON -Denable_cplusplus=OFF -Denable_docs=OFF -DCMAKE_POLICY_DEFAULT_CMP0091=NEW -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          cmake --build $build --config $env:BUILD_TYPE -j $env:JOBS; if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          cmake --install $build --config $env:BUILD_TYPE; if ($LASTEXITCODE) { exit $LASTEXITCODE }
-        }
-        "TIMING gc {0:N1} min" -f ((Get-Date) - $t).TotalMinutes
-
-    # incremental: the build tree is kept between runs
-    - name: Configure and build
-      run: |
-        $t = Get-Date
-        New-Item -ItemType Directory -Force -Path $env:BUILD_DIR | Out-Null
-        cmake -S tslang -B $env:BUILD_DIR -G Ninja "-DCMAKE_BUILD_TYPE=$env:BUILD_TYPE" -Wno-dev
-        if ($LASTEXITCODE) { exit $LASTEXITCODE }
-        "cmake: $((Get-Command cmake).Source)"; "ninja: $((Get-Command ninja).Source)"
-        cmake --build $env:BUILD_DIR -j $env:JOBS
-        $code = $LASTEXITCODE
-        "TIMING build {0:N1} min" -f ((Get-Date) - $t).TotalMinutes
-        exit $code
-
-    # the four legs of cmake-test-release-win.yml's test job, one after another, each with every core
-    - name: Test
-      working-directory: ${{ github.workspace }}/__build/tslang/ninja/x64/release
-      run: |
-        Add-Type -Namespace W -Name E -MemberDefinition '[DllImport("kernel32.dll")] public static extern uint SetErrorMode(uint m);'
-        [W.E]::SetErrorMode(0x8003) | Out-Null
-        # lld-link, which --emit=exe links with: GitHub's image has LLVM installed, on PATH; here the one in 3rdParty
-        $env:PATH = "$env:GITHUB_WORKSPACE\3rdParty\llvm\x64\release\bin;$env:PATH"
-        "lld-link: $((Get-Command lld-link -ErrorAction SilentlyContinue).Source)"
-        $jobs = $env:JOBS
-        "ctest -j$jobs (the machine reports $([Environment]::ProcessorCount) logical processors to this job)"
-        $failed = 0
-        # exe and JIT tests together (the hosted workflow splits them over two runners): the slowest of
-        # each then overlap
-        foreach ($programs in 'release', 'debug') {
-          $env:TSLANG_TEST_PROGRAMS = $programs
-          $t = Get-Date
-          ctest "-j$jobs" -C $env:BUILD_TYPE -E '^test-jit-none-|^test-compile-none-' --no-tests=error | Select-Object -Last 30
-          $code = $LASTEXITCODE
-          "TIMING test $programs exe+jit {0:N1} min" -f ((Get-Date) - $t).TotalMinutes
-          # the slowest tests of the run (CTest's own measurements)
-          Get-Content Testing/Temporary/CTestCostData.txt | Where-Object { $_ -match '^\S+ \d+ [\d.]+$' } |
-            ForEach-Object { $f = $_ -split ' '; [pscustomobject]@{ Test = $f[0]; Seconds = [double]$f[2] } } |
-            Sort-Object Seconds -Descending | Select-Object -First 15 | ForEach-Object { "SLOW {0,7:N1} s  {1}" -f $_.Seconds, $_.Test }
-          if ($code) {
-            $failed++
-            # what the failures print (not timed), by name: one at a time
-            $names = Get-Content Testing/Temporary/LastTestsFailed.log | ForEach-Object { ($_ -split ':', 2)[1] } | Select-Object -First 20
-            $regex = '^(' + (($names | ForEach-Object { [regex]::Escape($_) }) -join '|') + ')$'
-            ctest -C $env:BUILD_TYPE -R $regex --output-on-failure --timeout 120 | Out-String -Stream | Select-Object -First 1500
-          }
-        }
-        exit $failed
+        foreach ($tool in 'ninja', 'choco', 'node', 'python', 'git') { "${tool}: $((Get-Command $tool -ErrorAction SilentlyContinue).Source)" }
+        $admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+        "runner account: $([Security.Principal.WindowsIdentity]::GetCurrent().Name), administrator: $admin"
+        "long paths: $((Get-ItemProperty HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem).LongPathsEnabled)"
