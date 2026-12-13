@@ -3135,10 +3135,15 @@ namespace own_inference
         auto *producer = object.getDefiningOp();
         // made here: `new`'s own, or a call's own result - not a global (immortal under own, spec 25,
         // so a local given one is "owning" all the same) nor a parameter
+        // ...or a record literal's object (`const r = { n: 1, items: [2] }`): MLIRGen's block from `ts.New`,
+        // cast to the object type it is, and its own
         auto madeHere = [&](mlir::Value value) {
             auto *definingOp = value ? value.getDefiningOp() : nullptr;
+            auto literalObject = mlir::isa_and_nonnull<mlir_ts::CastOp>(definingOp) && definingOp->hasAttr(OWNED_RESULT_ATTR_NAME) &&
+                                 mlir::isa<mlir_ts::ObjectType>(value.getType()) &&
+                                 definingOp->getOperand(0).getDefiningOp<mlir_ts::NewOp>();
             return definingOp && ((mlir::isa<mlir_ts::NewOp>(definingOp) && definingOp->hasAttr(OWNED_RESULT_ATTR_NAME)) ||
-                                  callResultIsOwn(definingOp));
+                                  callResultIsOwn(definingOp) || literalObject);
         };
         llvm::SmallVector<mlir::Value> objects;
         llvm::SmallVector<mlir::Operation *> ends;
