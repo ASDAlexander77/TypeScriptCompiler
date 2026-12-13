@@ -2844,15 +2844,18 @@ namespace own_inference
                 auto lendsIt = isCall(op) && op->hasAttr(OWN_NO_DROPS_ATTR_NAME) && op->getNumResults() == 1 &&
                                lentRootOf(op->getResult(0)) == root;
                 // (the last use a call that keeps it: the call is given a count of its own right before it,
-                // retainKeptCountedArguments, as rc's callee takes one; not a string, which is copied, never counted; nor a
-                // constructor of an object made here, which may become a borrowing object whose field is emptied and not
-                // released: that count would never be given back - every round's object leaked, found in review)
+                // retainKeptCountedArguments, as rc's callee takes one; not a string, which is copied, never counted; nor
+                // the constructor of a borrowing object made here (classifyBorrowingObjects), whose field is emptied and
+                // not released: that count would never be given back - every round's object leaked, found in review. An
+                // object the constructor makes that is kept or leaves the function owns its field, and gives it back:
+                // raytrace's `new Sphere(.., Surfaces.shiny)` in the scene it returns)
                 auto keptBy = false;
                 if (op == last && isCall(op) && !mlir::isa<mlir_ts::StringType>(root.getType()))
                 {
                     auto args = callArgs(op);
                     auto constructed = !args.empty() && rootOf(args.front()).getDefiningOp<mlir_ts::NewOp>() &&
-                                       llvm::StringRef(calleeName(op)).ends_with(".constructor");
+                                       llvm::StringRef(calleeName(op)).ends_with(".constructor") &&
+                                       run.borrowingObjectCalls.count(op);
                     keptBy = !constructed &&
                              llvm::any_of(ownedParams(op), [&](int32_t index) {
                                  return index >= 0 && static_cast<size_t>(index) < args.size() && rootOf(args[index]) == root;
