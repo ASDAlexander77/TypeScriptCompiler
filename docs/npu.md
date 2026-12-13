@@ -44,7 +44,7 @@ npuRun(result, (x, w, b) => npuRelu(npuMatMul(x, w) + b), [x, m, k], [w, k, n], 
 ```
 
 `npuRun` runs an arrow on the NPU as one graph: a layer of a network (`relu(x·w + b)` above), a softmax of a product,
-a chain of element-wise operations. Its intermediate results stay on the NPU, and its inputs are copied there once:
+a chain of element-wise operations, a convolution block (convolution, batch normalization, relu, pooling), a layer normalization. Its intermediate results stay on the NPU, and its inputs are copied there once:
 on the 285K the layer above is 4 to 7 times faster than `npuMatMul` followed by the bias and relu on the CPU
 (`test/npu/npu_run_bench.ts`: 1.2 against 5.0 ms at 256 x 1024 x 1024, 2.7 against 19 at 1024³, 17 against 71 at
 2048³).
@@ -57,12 +57,34 @@ on the 285K the layer above is 4 to 7 times faster than `npuMatMul` followed by 
   - `+`, `-`, `*`, `/`, `**` and a prefix `-`, element-wise;
   - `Math.abs`, `sqrt`, `exp`, `log`, `tanh`, `floor`, `ceil`, `pow`, and `Math.max` / `Math.min` of 2 or more;
   - `npuMatMul(x, y, options?)`: the product of two matrices, with `transposeA` / `transposeB` as above;
-  - `npuSigmoid(x)`, `npuRelu(x)`, and `npuSoftmax(x)` along the last dimension (each row of a matrix).
+  - `npuSigmoid(x)`, `npuRelu(x)`, and `npuSoftmax(x)` along the last dimension (each row of a matrix);
+  - `npuConv2d(x, w, options?)`: a 2-D convolution of `x` [N, C, H, W] (N images of C channels) by the filters `w`
+    [O, C, kh, kw], giving [N, O, H', W']. The options, integers written in the call, each a number for both
+    height and width or `[height, width]`: `strides` (1), `pads` (0, added on both sides) and `dilations` (1);
+  - `npuMaxPool(x, options)` and `npuAvgPool(x, options)`: pooling of `x` [N, C, H, W], the options written in the
+    call as for `npuConv2d`: `kernel` (given), `strides` (the kernel's by default) and `pads` (0). An average is of
+    the window's elements in the input, pads left out;
+  - `npuBatchNorm(x, gamma, beta, mean, variance, epsilon?)`: batch normalization as a trained network runs it,
+    per channel (axis 1) of `x` [N, C, ...]: `(x - mean) / sqrt(variance + epsilon) * gamma + beta`, the four
+    [C] inputs, `epsilon` a number written in the call (1e-5 by default). Broadcasting can't say "per channel" with
+    [C] vectors (they line up with the last axis), so this is an operation of its own;
+  - `npuSum(x, axis?, keepDims?)`, `npuMean`, `npuReduceMax` and `npuReduceMin`: along one axis, the last by
+    default (`-1`; an axis from the end when negative), an integer written in the call. The axis is dropped, or kept
+    as a size of 1 with `keepDims` `true`, so that the result broadcasts back: `x - npuMean(x, -1, true)` takes each
+    row's mean from it. A reduction of a vector is a number (the result array 1 element).
 
   Anything else is an error when the program is compiled, naming it: a variable of the program, say, is not read in
   the arrow (`not 's' (only the arrow's own parameters: give it as an input)`): give it as an input.
 - Element-wise operations of different shapes broadcast as NumPy's do, from the last dimension: an m x n matrix plus
-  `[b, n]` adds `b` to each row, and a number to every element.
+  `[b, n]` adds `b` to each row, and a number to every element; a convolution's [N, O, H', W'] plus `[b, O, 1, 1]`
+  adds `b` per output channel.
+
+```ts
+// a convolution layer, and a layer normalization of each row
+npuRun(y, (x, f, b) => npuRelu(npuConv2d(x, f, { pads: 1 }) + b), [x, n, c, h, w], [f, o, c, 3, 3], [b, o, 1, 1]);
+npuRun(z, (m) => (m - npuMean(m, -1, true)) / Math.sqrt(npuMean((m - npuMean(m, -1, true)) ** 2, -1, true) + 1e-5),
+       [m, rows, cols]);
+```
 - The shapes are known when the program runs, so they are checked then, and the program stops naming what is wrong:
   `tslang npu: npuRun: npuMatMul of [2, 3] and [2, 3]: the inner sizes differ (3 and 2)`, or a result array shorter
   than the result (`the result has 4 elements ([2, 2]), its array 3`). An input array shorter than its sizes is a
@@ -122,9 +144,9 @@ times the integrated GPU's `float` products here (in `f16`). A discrete GPU is f
 
 ## Not done
 
-- More operations: convolutions, pooling, reductions (sum, mean), reshapes and transposes, layer normalization;
-  and more than one result from a graph.
+- More operations: global pooling (a mean over both axes is `npuMean(npuMean(x))`), grouped and depthwise convolutions, 1-D and 3-D ones, reshapes and transposes,
+  reductions over several axes at once; and more than one result from a graph.
 - `Float16Array`s, and arrays kept on the NPU between products (as `GpuArray`s are on the GPU): each product copies.
 - Other NPUs: AMD's and Qualcomm's have no Level Zero driver (DirectML reaches them on Windows).
-- Tests on CI, which has no NPU: `test/npu/CMakeLists.txt` compiles the calls and checks the errors; `npu_matmul.ts`
-  and `npu_run.ts` run by hand.
+- Tests on CI, which has no NPU: `test/npu/CMakeLists.txt` compiles the calls and checks the errors; `npu_matmul.ts`,
+  `npu_run.ts` and `npu_conv_reduce.ts` run by hand.

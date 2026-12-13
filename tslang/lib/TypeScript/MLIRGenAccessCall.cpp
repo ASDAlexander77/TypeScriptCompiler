@@ -3348,8 +3348,10 @@ namespace mlirgen
         };
         auto unsupported = [&](const std::string &what) {
             emitError(location) << "npuRun's arrow computes on the NPU: its parameters, numbers, + - * / **, Math's "
-                                   "abs, sqrt, exp, log, tanh, floor, ceil, max, min and pow, npuMatMul, npuSigmoid, "
-                                   "npuRelu and npuSoftmax; not "
+                                   "abs, sqrt, exp, log, tanh, floor, ceil, max, min and pow, npuMatMul, npuConv2d, "
+                                   "npuMaxPool, npuAvgPool, npuBatchNorm, "
+                                   "npuSigmoid, npuRelu, npuSoftmax, npuSum, npuMean, npuReduceMax and npuReduceMin; "
+                                   "not "
                                 << what;
             return mlir::failure();
         };
@@ -3497,6 +3499,251 @@ namespace mlirgen
                         append(name == "Math.max" ? "max" : "min");
                 }
 
+                return mlir::success();
+            }
+
+            // an integer written in the call: 12, -1 (an axis, a stride, a pad)
+            auto integerOf = [&](Expression argument, int64_t &value) -> bool {
+                auto negative = false;
+                if (argument == SyntaxKind::PrefixUnaryExpression &&
+                    (SyntaxKind)argument.as<PrefixUnaryExpression>()->_operator == SyntaxKind::MinusToken)
+                {
+                    negative = true;
+                    argument = argument.as<PrefixUnaryExpression>()->operand;
+                }
+
+                if (argument != SyntaxKind::NumericLiteral)
+                    return false;
+                auto text = convertWideToUTF8(argument.as<NumericLiteral>()->text);
+                auto number = std::stod(text);
+                if (number != std::floor(number) || std::fabs(number) > 1e9)
+                    return false;
+                value = (int64_t)(negative ? -number : number);
+                return true;
+            };
+
+            // npuSum/npuMean/npuReduceMax/npuReduceMin(x, axis = -1, keepDims = false): along one axis, written in the
+            // call
+            static const std::map<std::string, std::string> reductions = {
+                {"npuSum", "rsum"}, {"npuMean", "rmean"}, {"npuReduceMax", "rmax"}, {"npuReduceMin", "rmin"}};
+            auto foundReduction = reductions.find(name);
+            if (foundReduction != reductions.end())
+            {
+                const char *written = "takes the array, and the axis (an integer, -1 the last) and keepDims (true or "
+                                      "false) written in the call: (x, axis = -1, keepDims = false)";
+                if (callArguments.size() < 1 || callArguments.size() > 3)
+                {
+                    emitError(location) << "npuRun's arrow: " << name << " " << written;
+                    return mlir::failure();
+                }
+
+                int64_t axis = -1;
+                auto keepDims = false;
+                if (callArguments.size() >= 2 && !integerOf(callArguments[1], axis))
+                {
+                    emitError(location) << "npuRun's arrow: " << name << " " << written;
+                    return mlir::failure();
+                }
+
+                if (callArguments.size() == 3)
+                {
+                    auto keep = callArguments[2];
+                    if (keep != SyntaxKind::TrueKeyword && keep != SyntaxKind::FalseKeyword)
+                    {
+                        emitError(location) << "npuRun's arrow: " << name << " " << written;
+                        return mlir::failure();
+                    }
+
+                    keepDims = keep == SyntaxKind::TrueKeyword;
+                }
+
+                if (mlir::failed(npuProgramOf(location, callArguments[0], parameters, program)))
+                    return mlir::failure();
+                append(foundReduction->second + std::to_string(axis) + (keepDims ? "k1" : "k0"));
+                return mlir::success();
+            }
+
+            // npuBatchNorm(x, gamma, beta, mean, variance, epsilon?): x [N, C, ...] normalized per channel (axis 1),
+            // the others [C]; epsilon a number written in the call (1e-5 by default)
+            if (name == "npuBatchNorm")
+            {
+                if (callArguments.size() != 5 && callArguments.size() != 6)
+                {
+                    emitError(location, "npuRun's arrow: npuBatchNorm(x, gamma, beta, mean, variance, epsilon?) takes "
+                                        "the input [N, C, ...] and four [C]");
+                    return mlir::failure();
+                }
+
+                auto epsilon = 1e-5;
+                if (callArguments.size() == 6)
+                {
+                    auto argument = callArguments[5];
+                    if (argument != SyntaxKind::NumericLiteral)
+                    {
+                        emitError(location, "npuRun's arrow: npuBatchNorm's epsilon is a number written in the call");
+                        return mlir::failure();
+                    }
+
+                    epsilon = std::stod(convertWideToUTF8(argument.as<NumericLiteral>()->text));
+                }
+
+                for (auto index = 0; index < 5; index++)
+                    if (mlir::failed(npuProgramOf(location, callArguments[index], parameters, program)))
+                        return mlir::failure();
+                append("bn" + numberText(epsilon));
+                return mlir::success();
+            }
+
+            // npuMaxPool / npuAvgPool(x, { kernel, strides?, pads? }): x [N, C, H, W]; each option a number (height
+            // and width) or [height, width], written in the call; strides the kernel's by default
+            if (name == "npuMaxPool" || name == "npuAvgPool")
+            {
+                std::string written = name + "'s options are written in the call: { kernel: k | [kh, kw], strides: s | "
+                                             "[sh, sw], pads: p | [ph, pw] }, integers, the kernel given";
+                if (callArguments.size() != 2 || callArguments[1] != SyntaxKind::ObjectLiteralExpression)
+                {
+                    emitError(location) << "npuRun's arrow: " << name << "(x, { kernel, strides?, pads? }) takes the "
+                                        << "input [N, C, H, W] and the window: " << written;
+                    return mlir::failure();
+                }
+
+                int64_t kernel[2] = {0, 0}, strides[2] = {0, 0}, pads[2] = {0, 0};
+                auto stridesGiven = false;
+                for (auto property : callArguments[1].as<ObjectLiteralExpression>()->properties)
+                {
+                    if (property != SyntaxKind::PropertyAssignment)
+                    {
+                        emitError(location, written);
+                        return mlir::failure();
+                    }
+
+                    auto option = MLIRHelper::getName(property.as<PropertyAssignment>()->name);
+                    auto initializer = property.as<PropertyAssignment>()->initializer;
+                    int64_t *values = option == "kernel"    ? kernel
+                                      : option == "strides" ? strides
+                                      : option == "pads"    ? pads
+                                                            : nullptr;
+                    if (!values)
+                    {
+                        emitError(location) << name << "'s options are kernel, strides and pads, not '" << option
+                                            << "'";
+                        return mlir::failure();
+                    }
+
+                    stridesGiven = stridesGiven || values == strides;
+                    auto ok = false;
+                    if (initializer == SyntaxKind::ArrayLiteralExpression)
+                    {
+                        auto elements = initializer.as<ArrayLiteralExpression>()->elements;
+                        ok = elements.size() == 2 && integerOf(elements[0], values[0]) &&
+                             integerOf(elements[1], values[1]);
+                    }
+                    else if (integerOf(initializer, values[0]))
+                    {
+                        values[1] = values[0];
+                        ok = true;
+                    }
+
+                    if (!ok || (values != pads && (values[0] < 1 || values[1] < 1)) ||
+                        (values == pads && (values[0] < 0 || values[1] < 0)))
+                    {
+                        emitError(location) << written << ": kernel and strides at least 1, pads at least 0";
+                        return mlir::failure();
+                    }
+                }
+
+                if (kernel[0] == 0)
+                {
+                    emitError(location, written);
+                    return mlir::failure();
+                }
+
+                if (!stridesGiven)
+                {
+                    strides[0] = kernel[0];
+                    strides[1] = kernel[1];
+                }
+
+                if (mlir::failed(npuProgramOf(location, callArguments[0], parameters, program)))
+                    return mlir::failure();
+                append(std::string(name == "npuMaxPool" ? "mpool" : "apool") + std::to_string(kernel[0]) + "," +
+                       std::to_string(kernel[1]) + "," + std::to_string(strides[0]) + "," +
+                       std::to_string(strides[1]) + "," + std::to_string(pads[0]) + "," + std::to_string(pads[1]));
+                return mlir::success();
+            }
+
+            // npuConv2d(x, w, { strides, pads, dilations }?): x [N, C, H, W], w [O, C, kh, kw]; each option a number
+            // (height and width) or [height, width], written in the call
+            if (name == "npuConv2d")
+            {
+                const char *written = "npuConv2d's options are written in the call: { strides: s | [sh, sw], pads: p | "
+                                      "[ph, pw], dilations: d | [dh, dw] }, integers";
+                if (callArguments.size() != 2 && callArguments.size() != 3)
+                {
+                    emitError(location, "npuRun's arrow: npuConv2d(x, w, options?) takes the input [N, C, H, W] and "
+                                        "the filters [O, C, kh, kw]");
+                    return mlir::failure();
+                }
+
+                int64_t strides[2] = {1, 1}, pads[2] = {0, 0}, dilations[2] = {1, 1};
+                if (callArguments.size() == 3)
+                {
+                    auto options = callArguments[2];
+                    if (options != SyntaxKind::ObjectLiteralExpression)
+                    {
+                        emitError(location, written);
+                        return mlir::failure();
+                    }
+
+                    for (auto property : options.as<ObjectLiteralExpression>()->properties)
+                    {
+                        if (property != SyntaxKind::PropertyAssignment)
+                        {
+                            emitError(location, written);
+                            return mlir::failure();
+                        }
+
+                        auto option = MLIRHelper::getName(property.as<PropertyAssignment>()->name);
+                        auto initializer = property.as<PropertyAssignment>()->initializer;
+                        int64_t *values = option == "strides"     ? strides
+                                          : option == "pads"      ? pads
+                                          : option == "dilations" ? dilations
+                                                                  : nullptr;
+                        if (!values)
+                        {
+                            emitError(location) << "npuConv2d's options are strides, pads and dilations, not '"
+                                                << option << "'";
+                            return mlir::failure();
+                        }
+
+                        auto ok = false;
+                        if (initializer == SyntaxKind::ArrayLiteralExpression)
+                        {
+                            auto elements = initializer.as<ArrayLiteralExpression>()->elements;
+                            ok = elements.size() == 2 && integerOf(elements[0], values[0]) &&
+                                 integerOf(elements[1], values[1]);
+                        }
+                        else if (integerOf(initializer, values[0]))
+                        {
+                            values[1] = values[0];
+                            ok = true;
+                        }
+
+                        if (!ok || (values != pads && (values[0] < 1 || values[1] < 1)) ||
+                            (values == pads && (values[0] < 0 || values[1] < 0)))
+                        {
+                            emitError(location) << written << ": strides and dilations at least 1, pads at least 0";
+                            return mlir::failure();
+                        }
+                    }
+                }
+
+                if (mlir::failed(npuProgramOf(location, callArguments[0], parameters, program)) ||
+                    mlir::failed(npuProgramOf(location, callArguments[1], parameters, program)))
+                    return mlir::failure();
+                append("conv" + std::to_string(strides[0]) + "," + std::to_string(strides[1]) + "," +
+                       std::to_string(pads[0]) + "," + std::to_string(pads[1]) + "," + std::to_string(dilations[0]) +
+                       "," + std::to_string(dilations[1]));
                 return mlir::success();
             }
 

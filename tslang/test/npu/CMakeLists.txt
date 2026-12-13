@@ -1,7 +1,7 @@
 # npuMatMul and npuRun (docs/npu.md), tested without an NPU: the calls are compiled (npuMatMul to the runtime's
 # __tslang_npu_matmul, one form each; npuRun's arrows to the runtime's programs), and the errors are checked. Running
 # them needs an NPU and its driver: npu_matmul.ts and npu_run.ts (against the CPU), npu_matmul_bench.ts and
-# npu_run_bench.ts (speed) by hand.
+# npu_run_bench.ts (speed) by hand; npu_conv_reduce.ts too (convolutions and reductions against the CPU).
 
 set(npu_compile_dir "${CMAKE_CURRENT_SOURCE_DIR}/compile")
 set(npu_fail_pattern "error:|Stack dump|Assertion failed")
@@ -42,3 +42,29 @@ tslang_add_npu_error_test(run-input-form run_input_form.ts
     "npuRun's input 1 is written in the call as \\[array, its sizes \\(1 to 4\\)\\]")
 tslang_add_npu_error_test(run-numbers run_numbers.ts
     "npuRun's arrays are f16\\[\\] \\(the NPU computes in f16\\): input 1 is 'number\\[\\]'")
+
+# convolutions, pooling, batch normalization and reductions: conv<strides>,<pads>,<dilations> and r<name><axis>k<keepDims>
+add_test(NAME test-npu-compile-conv-reduce
+         COMMAND $<TARGET_FILE:tslang> --emit=mlir --no-default-lib "${npu_compile_dir}/conv_reduce.ts")
+set_tests_properties(test-npu-compile-conv-reduce PROPERTIES
+                     PASS_REGULAR_EXPRESSION "\"p0 p1 conv2,2,1,0,1,1 p2 add relu\""
+                     FAIL_REGULAR_EXPRESSION "${npu_fail_pattern}" TIMEOUT 120)
+add_test(NAME test-npu-compile-reduce
+         COMMAND $<TARGET_FILE:tslang> --emit=mlir --no-default-lib "${npu_compile_dir}/conv_reduce.ts")
+set_tests_properties(test-npu-compile-reduce PROPERTIES
+                     PASS_REGULAR_EXPRESSION "\"p0 p0 rmean-1k1 sub p0 rsum0k0 p0 rmax-1k0 mul p0 rmin1k0 div add\""
+                     FAIL_REGULAR_EXPRESSION "${npu_fail_pattern}" TIMEOUT 120)
+tslang_add_npu_error_test(conv-option conv_option.ts "npuConv2d's options are strides, pads and dilations, not 'groups'")
+tslang_add_npu_error_test(reduce-axis reduce_axis.ts
+    "npuSum takes the array, and the axis \\(an integer, -1 the last\\) and keepDims \\(true or false\\) written in the call")
+add_test(NAME test-npu-compile-pool
+         COMMAND $<TARGET_FILE:tslang> --emit=mlir --no-default-lib "${npu_compile_dir}/conv_reduce.ts")
+set_tests_properties(test-npu-compile-pool PROPERTIES
+                     PASS_REGULAR_EXPRESSION "\"p0 mpool2,2,2,2,0,0 apool3,2,1,1,1,0\""
+                     FAIL_REGULAR_EXPRESSION "${npu_fail_pattern}" TIMEOUT 120)
+tslang_add_npu_error_test(pool-kernel pool_kernel.ts "npuMaxPool's options are written in the call: \\{ kernel: k")
+add_test(NAME test-npu-compile-batch-norm
+         COMMAND $<TARGET_FILE:tslang> --emit=mlir --no-default-lib "${npu_compile_dir}/conv_reduce.ts")
+set_tests_properties(test-npu-compile-batch-norm PROPERTIES
+                     PASS_REGULAR_EXPRESSION "\"p0 p1 p2 p3 p4 bn1.0000000000000001e-05 p0 p1 p2 p3 p4 bn0.5 add\""
+                     FAIL_REGULAR_EXPRESSION "${npu_fail_pattern}" TIMEOUT 120)

@@ -454,6 +454,13 @@ static int npuInit(void)
 //   mm<a><b>         matrix product of the two before, <a> and <b> 1 to transpose the first or the second
 //   add sub mul div pow max min       element-wise of the two before, broadcast as numpy does
 //   neg abs sqrt exp log tanh sigmoid relu floor ceil softmax   of the one before (softmax: along the last axis)
+//   conv<sh>,<sw>,<ph>,<pw>,<dh>,<dw>  2-D convolution of the two before: x [N, C, H, W], filters [O, C, kh, kw],
+//                    strides, pads (both sides) and dilations, height then width
+//   rsum rmean rmax rmin <axis>k<0|1>  of the one before along one axis (from the end if negative), k1 keeping it as 1
+//   mpool apool <kh>,<kw>,<sh>,<sw>,<ph>,<pw>  max or average pooling of the one before, x [N, C, H, W] (the average
+//                    of the window's elements in the input, pads left out)
+//   bn<epsilon>      batch normalization (inference) of the five before: x [N, C, ...], and gamma, beta, mean and
+//                    variance [C]: (x - mean) / sqrt(variance + epsilon) * gamma + beta per channel
 // The shapes come from the inputs' at the call: the graph is made (and kept) per program and input shapes.
 
 #define NPU_MAX_INPUTS 8
@@ -463,13 +470,19 @@ static int npuInit(void)
 typedef struct
 {
     const char *type; // OpenVINO's operation, NULL for an input or a constant
-    int arity;        // operands: 0 (input, constant), 1 or 2
-    int operands[2];  // nodes
+    int arity;        // operands: 0 (input, constant), 1, 2, or 5 (BatchNormInference)
+    int operands[5];  // nodes
     int rank;
     int64_t dims[NPU_MAX_RANK];
     int input;        // an input's number
-    float constant;   // a constant's value
-    int transposeA, transposeB; // MatMul's
+    float constant;   // an f16 constant's value
+    int axisConstant; // a constant of i64 [1] (a reduction's axis): its value in `axis`
+    int transposeA, transposeB;                       // MatMul's
+    int64_t axis;                                     // a reduction's (as given, from the end if negative)
+    int keepDims;                                     // a reduction's
+    int64_t strides[2], pads[2], dilations[2];        // Convolution's and pooling's: height, width
+    int64_t kernel[2];                                // pooling's
+    float epsilon;                                    // BatchNormInference's
 } NpuNode;
 
 typedef struct
@@ -493,6 +506,11 @@ static const NpuOperation npuOperations[] = {
     {"tanh", "Tanh", 1},       {"sigmoid", "Sigmoid", 1}, {"relu", "Relu", 1},    {"floor", "Floor", 1},
     {"ceil", "Ceiling", 1},    {"softmax", "Softmax", 1}, {NULL, NULL, 0}};
 
+// reductions: r<name><axis>k<0|1>, along one axis (from the end if negative), the axis kept as 1 with k1
+static const NpuOperation npuReductions[] = {
+    {"rsum", "ReduceSum", 2}, {"rmean", "ReduceMean", 2}, {"rmax", "ReduceMax", 2}, {"rmin", "ReduceMin", 2},
+    {NULL, NULL, 0}};
+
 static int npuFail(NpuProgram *program, const char *what)
 {
     snprintf(program->error, sizeof(program->error), "%s", what);
@@ -506,6 +524,20 @@ static void npuShapeText(char *text, size_t size, const NpuNode *node)
         at += snprintf(text + at, size - at, d ? ", %lld" : "%lld", (long long)node->dims[d]);
     if (at < (int)size)
         snprintf(text + at, size - at, "]");
+}
+
+// "a,b,c,...": count integers into values; 0 when the text is not that
+static int npuIntegers(const char *text, int64_t *values, int count)
+{
+    for (int i = 0; i < count; i++)
+    {
+        char *end;
+        values[i] = strtoll(text, &end, 10);
+        if (end == text || (i < count - 1 && *end != ','))
+            return 0;
+        text = end + (i < count - 1 ? 1 : 0);
+    }
+    return *text == 0;
 }
 
 // the program's nodes and their shapes, from its text and the inputs' shapes
@@ -543,7 +575,7 @@ static int npuParseProgram(NpuProgram *program, const char *text, int inputCount
         token[length] = 0;
         at += length;
 
-        // p<digits> an input, c<number> a constant (not pow, ceil: operations)
+        // p<digits> an input, c<number> a constant (not pow, ceil, conv: operations)
         if (token[0] == 'p' && token[1] >= '0' && token[1] <= '9')
         {
             int index = atoi(token + 1);
@@ -555,8 +587,9 @@ static int npuParseProgram(NpuProgram *program, const char *text, int inputCount
             continue;
         }
 
-        if (program->count >= NPU_MAX_NODES || depth >= NPU_MAX_NODES)
-            return npuFail(program, "the program has too many operations (128 at most)");
+        // room for an operation and the constant it may need
+        if (program->count + 2 > NPU_MAX_NODES || depth >= NPU_MAX_NODES)
+            return npuFail(program, "the program has too many operations (126 at most)");
         NpuNode *node = &program->nodes[program->count];
         if (token[0] == 'c' && ((token[1] >= '0' && token[1] <= '9') || token[1] == '-' || token[1] == '.'))
         {
@@ -604,6 +637,201 @@ static int npuParseProgram(NpuProgram *program, const char *text, int inputCount
             node->operands[1] = stack[depth - 1];
             depth -= 2;
             stack[depth++] = program->count++;
+            continue;
+        }
+
+        // conv<stride h>,<stride w>,<pad h>,<pad w>,<dilation h>,<dilation w>: x [N, C, H, W], w [O, C, kh, kw]
+        if (strncmp(token, "conv", 4) == 0)
+        {
+            int64_t values[6];
+            if (!npuIntegers(token + 4, values, 6))
+                return npuFail(program, "a convolution's attributes are not six integers");
+            if (depth < 2)
+                return npuFail(program, "a convolution without its input and filters");
+            const NpuNode *x = &program->nodes[stack[depth - 2]];
+            const NpuNode *w = &program->nodes[stack[depth - 1]];
+            char xShape[96], wShape[96];
+            npuShapeText(xShape, sizeof(xShape), x);
+            npuShapeText(wShape, sizeof(wShape), w);
+            if (x->rank != 4 || w->rank != 4)
+            {
+                snprintf(program->error, sizeof(program->error),
+                         "npuConv2d takes an input [N, C, H, W] and filters [O, C, kh, kw], not %s and %s", xShape,
+                         wShape);
+                return 0;
+            }
+            if (x->dims[1] != w->dims[1])
+            {
+                snprintf(program->error, sizeof(program->error),
+                         "npuConv2d of %s with filters %s: the channels differ (%lld and %lld)", xShape, wShape,
+                         (long long)x->dims[1], (long long)w->dims[1]);
+                return 0;
+            }
+            node->type = "Convolution";
+            node->arity = 2;
+            node->strides[0] = values[0];
+            node->strides[1] = values[1];
+            node->pads[0] = values[2];
+            node->pads[1] = values[3];
+            node->dilations[0] = values[4];
+            node->dilations[1] = values[5];
+            node->rank = 4;
+            node->dims[0] = x->dims[0];
+            node->dims[1] = w->dims[0];
+            for (int d = 0; d < 2; d++)
+            {
+                int64_t extent = x->dims[2 + d] + 2 * node->pads[d] - node->dilations[d] * (w->dims[2 + d] - 1) - 1;
+                if (node->strides[d] <= 0 || node->dilations[d] <= 0 || node->pads[d] < 0 || extent < 0)
+                {
+                    snprintf(program->error, sizeof(program->error),
+                             "npuConv2d of %s with filters %s: the filters do not fit the input (strides and "
+                             "dilations at least 1, pads at least 0)",
+                             xShape, wShape);
+                    return 0;
+                }
+                node->dims[2 + d] = extent / node->strides[d] + 1;
+            }
+            node->operands[0] = stack[depth - 2];
+            node->operands[1] = stack[depth - 1];
+            depth -= 2;
+            stack[depth++] = program->count++;
+            continue;
+        }
+
+        // mpool / apool<kernel h>,<kernel w>,<stride h>,<stride w>,<pad h>,<pad w>: x [N, C, H, W]
+        if (strncmp(token, "mpool", 5) == 0 || strncmp(token, "apool", 5) == 0)
+        {
+            int64_t values[6];
+            if (!npuIntegers(token + 5, values, 6))
+                return npuFail(program, "a pooling's attributes are not six integers");
+            if (depth < 1)
+                return npuFail(program, "a pooling without its input");
+            const NpuNode *x = &program->nodes[stack[depth - 1]];
+            const char *name = token[0] == 'm' ? "npuMaxPool" : "npuAvgPool";
+            char xShape[96];
+            npuShapeText(xShape, sizeof(xShape), x);
+            if (x->rank != 4)
+            {
+                snprintf(program->error, sizeof(program->error), "%s takes an input [N, C, H, W], not %s", name,
+                         xShape);
+                return 0;
+            }
+            node->type = token[0] == 'm' ? "MaxPool" : "AvgPool";
+            node->arity = 1;
+            node->rank = 4;
+            node->dims[0] = x->dims[0];
+            node->dims[1] = x->dims[1];
+            for (int d = 0; d < 2; d++)
+            {
+                node->kernel[d] = values[d];
+                node->strides[d] = values[2 + d];
+                node->pads[d] = values[4 + d];
+                int64_t extent = x->dims[2 + d] + 2 * node->pads[d] - node->kernel[d];
+                if (node->kernel[d] <= 0 || node->strides[d] <= 0 || node->pads[d] < 0 || extent < 0)
+                {
+                    snprintf(program->error, sizeof(program->error),
+                             "%s of %s with a kernel of %lld x %lld: the kernel does not fit the input", name, xShape,
+                             (long long)values[0], (long long)values[1]);
+                    return 0;
+                }
+                node->dims[2 + d] = extent / node->strides[d] + 1;
+            }
+            node->operands[0] = stack[depth - 1];
+            stack[depth - 1] = program->count++;
+            continue;
+        }
+
+        // bn<epsilon>: x [N, C, ...], gamma, beta, mean, variance [C]
+        if (token[0] == 'b' && token[1] == 'n')
+        {
+            char *end;
+            double epsilon = strtod(token + 2, &end);
+            if (end == token + 2 || *end || epsilon < 0)
+                return npuFail(program, "a batch normalization's epsilon is not a number of 0 or more");
+            if (depth < 5)
+                return npuFail(program, "a batch normalization without its five operands");
+            const NpuNode *x = &program->nodes[stack[depth - 5]];
+            char xShape[96];
+            npuShapeText(xShape, sizeof(xShape), x);
+            if (x->rank < 2)
+            {
+                snprintf(program->error, sizeof(program->error),
+                         "npuBatchNorm takes an input [N, C, ...] (2 to 4 dimensions), not %s", xShape);
+                return 0;
+            }
+            static const char *names[] = {"gamma", "beta", "mean", "variance"};
+            for (int o = 1; o < 5; o++)
+            {
+                const NpuNode *p = &program->nodes[stack[depth - 5 + o]];
+                if (p->rank != 1 || p->dims[0] != x->dims[1])
+                {
+                    char pShape[96];
+                    npuShapeText(pShape, sizeof(pShape), p);
+                    snprintf(program->error, sizeof(program->error),
+                             "npuBatchNorm of %s: its %s is %s, not one per channel [%lld]", xShape, names[o - 1],
+                             pShape, (long long)x->dims[1]);
+                    return 0;
+                }
+            }
+            node->type = "BatchNormInference";
+            node->arity = 5;
+            node->epsilon = (float)epsilon;
+            node->rank = x->rank;
+            memcpy(node->dims, x->dims, sizeof(node->dims));
+            for (int o = 0; o < 5; o++)
+                node->operands[o] = stack[depth - 5 + o];
+            depth -= 5;
+            stack[depth++] = program->count++;
+            continue;
+        }
+
+        const NpuOperation *reduction = npuReductions;
+        while (reduction->token && strncmp(token, reduction->token, strlen(reduction->token)) != 0)
+            reduction++;
+        if (reduction->token)
+        {
+            // r<name><axis>k<0|1>: the axis a constant of its own, the reduction's second operand
+            const char *axisText = token + strlen(reduction->token);
+            char *end;
+            int64_t axis = strtoll(axisText, &end, 10);
+            if (end == axisText || end[0] != 'k' || (end[1] != '0' && end[1] != '1') || end[2])
+                return npuFail(program, "a reduction's axis is not written as <axis>k<0|1>");
+            if (depth < 1)
+                return npuFail(program, "a reduction without its operand");
+            const NpuNode *x = &program->nodes[stack[depth - 1]];
+            int64_t normal = axis < 0 ? axis + x->rank : axis;
+            if (normal < 0 || normal >= x->rank)
+            {
+                char xShape[96];
+                npuShapeText(xShape, sizeof(xShape), x);
+                snprintf(program->error, sizeof(program->error), "a reduction along axis %lld of %s: it has %d",
+                         (long long)axis, xShape, x->rank);
+                return 0;
+            }
+
+            NpuNode *axes = node;
+            axes->axisConstant = 1;
+            axes->axis = normal;
+            axes->rank = 1;
+            axes->dims[0] = 1;
+            int axesIndex = program->count++;
+
+            node = &program->nodes[program->count];
+            node->type = reduction->type;
+            node->arity = 2;
+            node->axis = normal;
+            node->keepDims = end[1] == '1';
+            node->rank = 0;
+            for (int d = 0; d < x->rank; d++)
+            {
+                if (d != normal)
+                    node->dims[node->rank++] = x->dims[d];
+                else if (node->keepDims)
+                    node->dims[node->rank++] = 1;
+            }
+            node->operands[0] = stack[depth - 1];
+            node->operands[1] = axesIndex;
+            stack[depth - 1] = program->count++;
             continue;
         }
 
@@ -659,16 +887,15 @@ static int npuParseProgram(NpuProgram *program, const char *text, int inputCount
     // the result last: an input or a constant left alone is copied through an operation of its own
     if (stack[0] != program->count - 1 || program->nodes[stack[0]].arity == 0)
     {
-        if (program->count >= NPU_MAX_NODES)
-            return npuFail(program, "the program has too many operations (128 at most)");
-        NpuNode *node = &program->nodes[program->count];
+        if (program->count + 2 > NPU_MAX_NODES)
+            return npuFail(program, "the program has too many operations (126 at most)");
         const NpuNode *x = &program->nodes[stack[0]];
         // x + 0: the graph's output made by an operation
-        NpuNode *zero = node;
+        NpuNode *zero = &program->nodes[program->count];
         zero->rank = 0;
         zero->constant = 0;
         program->count++;
-        node = &program->nodes[program->count];
+        NpuNode *node = &program->nodes[program->count];
         node->type = "Add";
         node->arity = 2;
         node->operands[0] = stack[0];
@@ -723,19 +950,41 @@ static void npuAppend(NpuText *text, const char *format, ...)
 
 static void npuAppendPort(NpuText *xml, int id, const NpuNode *node, const char *names)
 {
-    npuAppend(xml, "<port id=\"%d\" precision=\"FP16\"%s%s%s>", id, names ? " names=\"" : "", names ? names : "",
-              names ? "\"" : "");
+    npuAppend(xml, "<port id=\"%d\" precision=\"%s\"%s%s%s>", id, node->axisConstant ? "I64" : "FP16",
+              names ? " names=\"" : "", names ? names : "", names ? "\"" : "");
     for (int d = 0; d < node->rank; d++)
         npuAppend(xml, "<dim>%lld</dim>", (long long)node->dims[d]);
     npuAppend(xml, "</port>");
 }
 
-// OpenVINO IR (version 11) of the program: its text, and the weights (the constants, f16 each)
+static uint16_t npuHalf(float value)
+{
+    // f16 of the constant, rounded to nearest, ties to even
+    uint32_t bits;
+    memcpy(&bits, &value, 4);
+    uint32_t sign = (bits >> 16) & 0x8000, exponent = (bits >> 23) & 0xff, mantissa = bits & 0x7fffff;
+    if (exponent == 0xff)
+        return (uint16_t)(sign | 0x7c00 | (mantissa ? 0x200 : 0));
+    if ((int)exponent - 127 + 15 >= 0x1f)
+        return (uint16_t)(sign | 0x7c00);
+    if ((int)exponent - 127 + 15 <= 0)
+    {
+        int shift = 14 - ((int)exponent - 127 + 15);
+        uint32_t full = mantissa | 0x800000;
+        return (uint16_t)(sign | (shift < 25 ? ((full >> shift) + ((full >> (shift - 1)) & 1)) : 0));
+    }
+    uint16_t half = (uint16_t)(sign | (((int)exponent - 127 + 15) << 10) | (mantissa >> 13));
+    if ((mantissa & 0x1fff) > 0x1000 || ((mantissa & 0x1fff) == 0x1000 && (half & 1)))
+        half++;
+    return half;
+}
+
+// OpenVINO IR (version 11) of the program: its text, and the weights (the constants: f16 numbers, i64 axes)
 static char *npuProgramXml(const NpuProgram *program, size_t *size, uint8_t **weights, size_t *weightsSize)
 {
     NpuText xml = {NULL, 0, 0};
-    uint16_t *constants = calloc(NPU_MAX_NODES, sizeof(uint16_t));
-    size_t constantCount = 0;
+    uint8_t *constants = calloc(NPU_MAX_NODES, 8);
+    size_t constantBytes = 0;
     if (!constants)
         npuStop("out of memory writing the graph", 0);
     npuAppend(&xml, "<?xml version=\"1.0\"?>\n<net name=\"tslang_npu\" version=\"11\">\n<layers>\n");
@@ -753,46 +1002,60 @@ static char *npuProgramXml(const NpuProgram *program, size_t *size, uint8_t **we
             npuAppendPort(&xml, 0, node, name);
             npuAppend(&xml, "</output></layer>\n");
         }
+        else if (!node->type && node->axisConstant)
+        {
+            // an i64 [1]: 8-byte aligned in the weights
+            constantBytes = (constantBytes + 7) & ~(size_t)7;
+            int64_t axis = node->axis;
+            memcpy(constants + constantBytes, &axis, 8);
+            npuAppend(&xml,
+                      "<layer id=\"%d\" name=\"c%d\" type=\"Const\" version=\"opset1\"><data element_type=\"i64\" "
+                      "shape=\"1\" offset=\"%zu\" size=\"8\"/><output>",
+                      i, i, constantBytes);
+            npuAppendPort(&xml, 0, node, NULL);
+            npuAppend(&xml, "</output></layer>\n");
+            constantBytes += 8;
+        }
         else if (!node->type)
         {
-            // f16 of the constant, rounded to nearest (the inputs' own f16 conversion is the compiler's)
-            float value = node->constant;
-            uint32_t bits;
-            memcpy(&bits, &value, 4);
-            uint32_t sign = (bits >> 16) & 0x8000, exponent = (bits >> 23) & 0xff, mantissa = bits & 0x7fffff;
-            uint16_t half;
-            if (exponent == 0xff)
-                half = (uint16_t)(sign | 0x7c00 | (mantissa ? 0x200 : 0));
-            else if ((int)exponent - 127 + 15 >= 0x1f)
-                half = (uint16_t)(sign | 0x7c00);
-            else if ((int)exponent - 127 + 15 <= 0)
-            {
-                int shift = 14 - ((int)exponent - 127 + 15);
-                uint32_t full = mantissa | 0x800000;
-                half = (uint16_t)(sign | (shift < 25 ? ((full >> shift) + ((full >> (shift - 1)) & 1)) : 0));
-            }
-            else
-            {
-                half = (uint16_t)(sign | (((int)exponent - 127 + 15) << 10) | (mantissa >> 13));
-                if ((mantissa & 0x1fff) > 0x1000 || ((mantissa & 0x1fff) == 0x1000 && (half & 1)))
-                    half++;
-            }
-            constants[constantCount] = half;
+            uint16_t half = npuHalf(node->constant);
+            memcpy(constants + constantBytes, &half, 2);
             npuAppend(&xml,
                       "<layer id=\"%d\" name=\"c%d\" type=\"Const\" version=\"opset1\"><data element_type=\"f16\" "
                       "shape=\"\" offset=\"%zu\" size=\"2\"/><output><port id=\"0\" precision=\"FP16\"/></output>"
                       "</layer>\n",
-                      i, i, constantCount * 2);
-            constantCount++;
+                      i, i, constantBytes);
+            constantBytes += 2;
         }
         else
         {
-            npuAppend(&xml, "<layer id=\"%d\" name=\"n%d\" type=\"%s\" version=\"opset1\">", i, i, node->type);
+            // BatchNormInference's opset5 form (x first; opset1's takes gamma first)
+            npuAppend(&xml, "<layer id=\"%d\" name=\"n%d\" type=\"%s\" version=\"%s\">", i, i, node->type,
+                      node->arity == 5 ? "opset5" : "opset1");
             if (strcmp(node->type, "MatMul") == 0)
                 npuAppend(&xml, "<data transpose_a=\"%s\" transpose_b=\"%s\"/>", node->transposeA ? "true" : "false",
                           node->transposeB ? "true" : "false");
             else if (strcmp(node->type, "Softmax") == 0)
                 npuAppend(&xml, "<data axis=\"%d\"/>", node->rank - 1);
+            else if (strcmp(node->type, "Convolution") == 0)
+                npuAppend(&xml,
+                          "<data strides=\"%lld,%lld\" dilations=\"%lld,%lld\" pads_begin=\"%lld,%lld\" "
+                          "pads_end=\"%lld,%lld\" auto_pad=\"explicit\"/>",
+                          (long long)node->strides[0], (long long)node->strides[1], (long long)node->dilations[0],
+                          (long long)node->dilations[1], (long long)node->pads[0], (long long)node->pads[1],
+                          (long long)node->pads[0], (long long)node->pads[1]);
+            else if (strcmp(node->type, "MaxPool") == 0 || strcmp(node->type, "AvgPool") == 0)
+                npuAppend(&xml,
+                          "<data strides=\"%lld,%lld\" pads_begin=\"%lld,%lld\" pads_end=\"%lld,%lld\" "
+                          "kernel=\"%lld,%lld\" rounding_type=\"floor\" auto_pad=\"explicit\"%s/>",
+                          (long long)node->strides[0], (long long)node->strides[1], (long long)node->pads[0],
+                          (long long)node->pads[1], (long long)node->pads[0], (long long)node->pads[1],
+                          (long long)node->kernel[0], (long long)node->kernel[1],
+                          node->type[0] == 'A' ? " exclude-pad=\"true\"" : "");
+            else if (node->arity == 5)
+                npuAppend(&xml, "<data epsilon=\"%.9g\"/>", (double)node->epsilon);
+            else if (strncmp(node->type, "Reduce", 6) == 0)
+                npuAppend(&xml, "<data keep_dims=\"%s\"/>", node->keepDims ? "true" : "false");
             else if (node->arity == 2)
                 npuAppend(&xml, "<data auto_broadcast=\"numpy\"/>");
             npuAppend(&xml, "<input>");
@@ -823,8 +1086,8 @@ static char *npuProgramXml(const NpuProgram *program, size_t *size, uint8_t **we
     npuAppend(&xml, "</edges>\n<rt_info><is_new_api value=\"true\"/><use_indices_for_io_metadata value=\"true\"/>"
                     "</rt_info>\n</net>\n");
     *size = xml.length;
-    *weights = (uint8_t *)constants;
-    *weightsSize = constantCount * 2;
+    *weights = constants;
+    *weightsSize = constantBytes;
     return xml.text;
 }
 
