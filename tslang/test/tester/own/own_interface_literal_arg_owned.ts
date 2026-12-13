@@ -1,6 +1,6 @@
 // -mm=own (#1328): an object literal given for an interface (`h2({ v: mv(2), items: [mv(6)] })`) is copied into a block
 // made for the interface (castTupleToInterface). Under own the interface is a view of an object of fields, and nothing
-// owned that block: each call leaked it and what it held. The block is now owned as a boxed literal's is. The literal as
+// owned that block: each call leaked it and what it held. A block the cast makes is now the interface's. The literal as
 // an argument (A), a local (B), a returned value (C), a field kept and replaced (D), an array element (E), a literal of
 // numbers and a global's (F), a `let` given new literals in a loop (G); looped, the same output as rc and flat.
 class V { x: number; pad: number[] = []; constructor(x: number) { this.x = x; for (let k = 0; k < 200; k++) this.pad.push(k); } }
