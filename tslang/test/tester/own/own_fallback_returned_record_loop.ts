@@ -49,50 +49,30 @@ function viaSpread(i: number) {
     return r.owner!.v[0] + r.title!.length;
 }
 
-interface M {
-    p: S;
-    items: number[];
+interface P2<p> {
+    a: p;
+    b: p;
 }
 
-// a parameter beside a fresh value
-function mixed(p: S, i: number): M {
-    return { p, items: [i] };
-}
+// one argument in two fields of a literal made by a generic arrow kept in a typed `const`
+const pair: <p>(a: p) => P2<p> = <p>(a: p): P2<p> => ({ a, b: a });
 
-interface T2 {
-    a: S;
-    b: S;
-}
-
-// one parameter in two fields
-function twice(p: S): T2 {
-    return { a: p, b: p };
-}
-
-class H {
-    inner: S;
-    constructor(i: number) {
-        this.inner = new S(i);
-    }
-}
-
-interface X {
-    x: S;
-}
-
-// a field of a parameter, the parameter freed by the caller after
-function fieldOf(h: H): X {
-    return { x: h.inner };
-}
-
-function viaFieldOf(i: number) {
-    let m: X | undefined;
-    {
-        const h = new H(i);
-        m = fieldOf(h);
-    }
+function viaPair(i: number) {
+    const p = pair(new S(i));
     churn();
-    return m!.x.v[0];
+    return (<S>p.a).x + (<S>p.b).v[0];
+}
+
+// a parameter given whole as a field of an inferred object result
+function whole(p: S) {
+    return { p };
+}
+
+function viaWhole(i: number) {
+    const s = new S(i);
+    const w = whole(s);
+    churn();
+    return w.p.v[0] + s.x;
 }
 
 // a throw between the literal and the return
@@ -120,13 +100,8 @@ function main() {
     for (let i = 0; i < 10000; i++) {
         total += viaTypedConst(i);
         total += viaSpread(i);
-        const m = mixed(new S(i), i);
-        churn();
-        total += m.p.v[0] + m.items[0];
-        const t = twice(new S(i));
-        churn();
-        total += t.a.x + t.b.v[0];
-        total += viaFieldOf(i);
+        total += viaPair(i);
+        total += viaWhole(i);
         total += viaThrow(i);
     }
 

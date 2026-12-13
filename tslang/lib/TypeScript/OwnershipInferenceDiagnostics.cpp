@@ -391,7 +391,17 @@ namespace own_inference
                     root = rootOf(deconstructOp->getOperand(0));
                 }
 
-                if (ownsHeap(value) && !isConstantData(value) && borrowedParam(root) < 0)
+                // ...the parameter itself, read from its slot: not a value read out of it (`h.inner`, `a[0]`, a call's
+                // result that borrows it), whose store the fallback for a stored borrow counts already - the whole
+                // record's count would be a second one, never given back
+                auto read = root.getDefiningOp<mlir_ts::LoadOp>();
+                auto slot = read ? read.getReference() : mlir::Value();
+                auto varOp = slot ? slot.getDefiningOp<mlir_ts::VariableOp>() : mlir_ts::VariableOp();
+                auto argument = varOp && varOp.getInitializer() ? mlir::dyn_cast<mlir::BlockArgument>(varOp.getInitializer())
+                                                                : mlir::BlockArgument();
+                auto isParam = (slot && slot.getDefiningOp<mlir_ts::ParamOp>()) ||
+                               (argument && argument.getOwner()->isEntryBlock() && !varOp.getCaptured().value_or(false));
+                if (ownsHeap(value) && !isConstantData(value) && (!isParam || borrowedParam(root) < 0))
                 {
                     return false;
                 }
