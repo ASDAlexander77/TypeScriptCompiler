@@ -618,15 +618,15 @@ refusal is covered yet; the list below says which still are errors.
   is held until the function returns (and, as above, not where a `finally` an exception leaves
   the function through passes it to a call that keeps it).
 - A value used after it was moved, unless the move is into a select (`const r = set ? n : m;
-  print(n.name)`: `n`, `m` and the select are counted together) or another case above counts it. A
+  print(n.name)`: `n`, `m` and the select are counted together), into a field of an object literal
+  (`keep({ start: p, .. }); keep({ start: p, .. })`: the literal's field gets a count of its own
+  where `p` is stored, and `p` keeps its own), or another case above counts it. A move inside a
+  `try` the exception can leave before it (on some paths only) stays an error. A
   value moved into a `let` on one path and used after (`if (c) { n = x } else { n = h2 }; print(h2.name)`)
   stays an error: the `let` would keep none of rc's operations.
 - A local given a literal and then a second owner.
 - An object that may have a field held through a type descriptor: a tagged union (`Node | string`)
   or a closure. Such a field cannot be given a second owner under own.
-- A value put into a field of an object literal built by value (`f({ v: n, items: [n] })` after
-  the array took `n`): rc counts that field with a retain of the whole literal, which own does not
-  keep.
 - A value whose store gives back the field's old value with a release another value's decision
   already took (`p.v = p.v; p.v = p.v`), and a captured `const` given a counted value in a loop.
   These are refused at their place, with own's error.

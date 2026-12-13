@@ -7886,6 +7886,7 @@ if(WIN32)
                                   own_err_list_unlink_walk
                                   own_err_lent_param_result_try own_err_counted_read_used_in_try
                                   own_err_fallback_lent_let_try
+                                  own_err_literal_moved_twice own_fallback_record_field_counted
                                  )
         add_test(NAME test-own-fallback-run-${fallback_general_test}
                  COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own --own-fallback=count
@@ -7992,11 +7993,10 @@ add_test(NAME test-own-fallback-ir-own_fallback_tuple_in_union_stays_error
          COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang> -DMODE=EXPECT_ERROR -DERROR_AT=16:5
                  "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_tuple_in_union_stays_error.ts"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/own-fallback.cmake")
-# ...and a value put into a field of a record built by value (the record's retain is erased, its
-# release goes through the field), and a captured `const` given a parameter's value (a group with a
-# captured local is not counted; was a lowering failure at <unknown>), and a read whose store's release the dry run gave to
-# another value's erased retain (`p.v = p.v` twice): own's errors, at their places
-foreach(fallback_case own_fallback_record_field_stays_error:15:20 own_fallback_captured_let_stays_error:17:15
+# ...and a captured `const` given a parameter's value (a group with a captured local is not counted; was a lowering
+# failure at <unknown>), and a read whose store's release the dry run gave to another value's erased retain (`p.v = p.v`
+# twice): own's errors, at their places
+foreach(fallback_case own_fallback_captured_let_stays_error:17:15
                       own_fallback_self_assign_stays_error:13:5)
     string(REPLACE ":" ";" fallback_case "${fallback_case}")
     list(GET fallback_case 0 fallback_test)
@@ -11347,6 +11347,16 @@ add_test(NAME test-jit-own-fallback-unlink-walk-loop
                  "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_unlink_walk_loop.ts")
 set_tests_properties(test-jit-own-fallback-unlink-walk-loop
                      PROPERTIES PASS_REGULAR_EXPRESSION "28620000"
+                                FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
+# -mm=own --own-fallback=count: a value moved into an object literal's field and used again after it (two records a
+# callee keeps, a record returned, an inner block's const in an outer record, one path only, a throw after): the
+# literal's field given a count of its own where it is stored (literalFieldStore); looped
+add_test(NAME test-jit-own-fallback-literal-field-reused-loop
+         COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own --own-fallback=count
+                 --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_literal_field_reused_loop.ts")
+set_tests_properties(test-jit-own-fallback-literal-field-reused-loop
+                     PROPERTIES PASS_REGULAR_EXPRESSION "350013332"
                                 FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
 # -mm=own --own-fallback=count: a held borrow a `finally` the exception leaves through lends to a call (#1302: no move),
 # given back there by UnwindReleasePass with rc's release of the held call's result; looped

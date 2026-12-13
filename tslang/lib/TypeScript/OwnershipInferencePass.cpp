@@ -5179,6 +5179,14 @@ namespace own_inference
                     break;
                 }
 
+                // --own-fallback=count: a field of an object literal being built in a local (`{ start: p, .. }`) is given
+                // a count of its own where it is stored (countedLiteralFieldStores, keepCountedOps): the record's release
+                // gives back that one, the member's own release its own
+                if (literalFieldStore(storeOp))
+                {
+                    return;
+                }
+
                 found = true;
             });
             return found;
@@ -5407,11 +5415,45 @@ namespace own_inference
         fn.namedReadHoists.clear();
     }
 
+    // --own-fallback=count: a store of a value into a field of an object literal being built in a local (`{ start: p, ..
+    // }`: a ts.Variable holding the literal's tuple, before it is copied or boxed) with no retain of its own. rc gives the
+    // field its count with a retain of the whole literal where it is copied or boxed; own erases that retain, the fresh
+    // values in the literal moving in, while the literal's release still goes through every field. A counted value
+    // stored so is given a count of its own there instead (keepCountedOps). Plain own moves it, as before.
+    bool OwnershipInferencePass::literalFieldStore(mlir_ts::StoreOp storeOp)
+    {
+        auto refOp = countsFallback && storeOp ? storeOp.getReference().getDefiningOp<mlir_ts::PropertyRefOp>() : mlir_ts::PropertyRefOp();
+        auto varOp = refOp ? refOp.getObjectRef().getDefiningOp<mlir_ts::VariableOp>() : mlir_ts::VariableOp();
+        return varOp && !varOp->hasAttr(CAPTURE_BOX_ATTR_NAME) && !isOwningVariable(varOp);
+    }
+
     void OwnershipInferencePass::keepCountedOps(llvm::SetVector<mlir::Operation *> &toErase)
     {
         if (fn.countedValues.empty())
         {
             return;
+        }
+
+        // a counted value stored into a field of an object literal being built: that field's count, taken there
+        // (literalFieldStore)
+        mlir::OpBuilder builder(&getContext());
+        for (auto unit : fn.countedValues)
+        {
+            if (unit.getDefiningOp<mlir_ts::VariableOp>())
+            {
+                continue;
+            }
+
+            forEachUse(unit, [&](mlir::Operation *user, mlir::Value used) {
+                auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(user);
+                if (!storeOp || storeOp.getValue() != used || !literalFieldStore(storeOp))
+                {
+                    return;
+                }
+
+                builder.setInsertionPoint(storeOp);
+                builder.create<mlir_ts::RetainOp>(storeOp.getLoc(), used)->setAttr(OWN_COUNTED_ATTR_NAME, builder.getUnitAttr());
+            });
         }
 
         auto counted = [&](mlir::Value slot) {

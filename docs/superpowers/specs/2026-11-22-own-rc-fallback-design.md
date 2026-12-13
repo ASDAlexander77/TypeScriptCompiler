@@ -488,6 +488,17 @@ covers what those fixes had to repair.
        test (a call's result and a place read held, a `finally` lending each, one inside a `catch`) matches rc's
        output, flat at 10000 and 40000 rounds (46 MB, rc 46 MB). own_err_lent_result_freed_in_try stays an error: its
        `f` keeps its parameter (it assigns it), so the `finally` moves the borrow.
+     - 2026-12-13: a value moved into a field of an object literal being built in a local and used again after it
+       (`const p = new V(1); keep({ start: p, .. }); keep({ start: p, .. })`; 34 corpus files refused for a use after a
+       move, the largest group left) is counted. The move is offered to countRefusedValues as a select's is; the group's
+       refusal for a value put into a record by value (rc counts that field with a retain of the whole literal, which
+       own erases as the fresh values move in) is lifted for such a store (literalFieldStore), and keepCountedOps gives
+       the field a counted retain of its own right before the store, as ownCountedRecords does for a borrowed field.
+       The literal's release gives that one back, the value's own release its own. A looped test (two records a
+       callee keeps, a record returned, an inner block's const in an outer record, one path only, a throw after)
+       prints rc's output, flat at 10000 and 40000 rounds (46 MB, rc 58 MB). own_fallback_record_field_stays_error
+       (the double free of fuzz 1122397) now runs as rc does, renamed own_fallback_record_field_counted. A move
+       inside a `try` the exception can leave before (`moved here on some paths only`) stays an error.
    - A repair that adds a retain adds the release on every path out, the unwind paths too. Where it cannot (a
      function with a `try`, for most repairs today; a held borrow's hidden local is given back there), the error stays.
 4. **A site that cannot leave its value's operations whole stays an error,** and the guide (`docs/own-memory-model.md`,
