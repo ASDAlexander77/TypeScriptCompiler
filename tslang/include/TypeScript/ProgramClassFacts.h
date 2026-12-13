@@ -2,6 +2,9 @@
 #define TYPESCRIPT_PROGRAM_CLASS_FACTS_H_
 
 #include "mlir/IR/BuiltinOps.h"
+#include "mlir/Pass/Pass.h"
+
+#include <memory>
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringMap.h"
@@ -36,21 +39,20 @@ struct VirtualSlotFacts
     llvm::StringMap<llvm::SmallVector<std::string, 1>> classBases;
 };
 
+// The driver plans; a pass applies the plan once -mm=own is done with the module (createApplyUnreadVirtualSlotsPass,
+// after ownership inference: own's signature pass reads the vtables to know what a virtual call may run).
+//
 // False when the module has no facts (they were not recorded): nothing may then be made null.
 bool collectVirtualSlotFacts(mlir::ModuleOp module, VirtualSlotFacts &facts);
-// makes null the slots no read names in the module's vtables of the classes `facts` closes, and drops the facts;
-// `unreadFuncs` gets the functions the slots named
-void eraseUnreadVirtualSlots(mlir::ModuleOp module, const VirtualSlotFacts &facts, llvm::StringSet<> &unreadFuncs);
-// Once every module's slots are made null: the symbols the module refers to and does not define (a call
-// `super.m()` of a base class of another module, a subclass's vtable naming a method it inherits)...
-void collectSymbolsUsedElsewhere(mlir::ModuleOp module, llvm::StringSet<> &usedElsewhere);
-// ...and each of `unreadFuncs` the module defines and no module uses made private, so that it - and what it calls -
-// is not linked once nothing in the module calls it (exported, or dllexport, it was linked all the same)
-void privatizeUnreadFuncs(mlir::ModuleOp module, const llvm::StringSet<> &unreadFuncs,
-                          const llvm::StringSet<> &usedElsewhere);
-// all of the above for the modules of a program: false (and nothing made null) when some module has no facts
-bool eraseUnreadVirtualSlotsOfProgram(llvm::ArrayRef<mlir::ModuleOp> modules);
-// drops the facts, making nothing null (a module not of a closed program build)
+// for the modules of a program: marks on each vtable the slots no read names, of the classes the facts close, and on
+// each module the functions those slots name that it defines and no other module refers to otherwise (a call
+// `super.m()` of another module's base, a subclass's slot the plan keeps) - made private, so that an exported, or
+// dllexport, one is not linked. Drops the facts. False (and nothing planned) when some module has no facts.
+bool planUnreadVirtualSlotsOfProgram(llvm::ArrayRef<mlir::ModuleOp> modules);
+// carries out the module's plan, if it has one
+void applyUnreadVirtualSlots(mlir::ModuleOp module);
+std::unique_ptr<mlir::Pass> createApplyUnreadVirtualSlotsPass();
+// drops the facts, planning nothing (a module not of a closed program build)
 void dropVirtualSlotFacts(mlir::ModuleOp module);
 
 } // namespace typescript

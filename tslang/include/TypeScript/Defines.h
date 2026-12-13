@@ -720,6 +720,10 @@
 #define VIRTUAL_SLOT_CLASS_ATTR_NAME "tslang.virtual_slot_class"
 #define VIRTUAL_SLOT_BASES_ATTR_NAME "tslang.virtual_slot_bases"
 #define VIRTUAL_SLOT_METHODS_ATTR_NAME "tslang.virtual_slot_methods"
+// ...and the driver's plan, carried out after -mm=own's passes: on a vtable, the positions of the slots to make null;
+// on the module, the functions to make private
+#define VIRTUAL_SLOT_NULL_ATTR_NAME "tslang.virtual_slot_null"
+#define VIRTUAL_SLOT_PRIVATE_ATTR_NAME "tslang.virtual_slot_private"
 // On a `ts.SafeCast`: a base's field read through a subclass that declared it again with a type of
 // its own (`v: number` over `v: number | string`). A store through it is of that declared type, as a
 // store to a field of the subclass's own would be - unlike a variable a test narrowed, which may

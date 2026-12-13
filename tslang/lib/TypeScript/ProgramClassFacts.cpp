@@ -4,6 +4,8 @@
 #include "TypeScript/Defines.h"
 #include "TypeScript/TypeScriptOps.h"
 
+#include "mlir/Pass/Pass.h"
+
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/StringMap.h"
@@ -150,7 +152,8 @@ void dropVirtualSlotFacts(mlir::ModuleOp module)
     }
 }
 
-void eraseUnreadVirtualSlots(mlir::ModuleOp module, const VirtualSlotFacts &facts, llvm::StringSet<> &unreadFuncs)
+void planUnreadVirtualSlots(mlir::ModuleOp module, const VirtualSlotFacts &facts, llvm::StringSet<> &unreadFuncs,
+                            llvm::DenseSet<mlir::Operation *> &unreadRefs)
 {
     // a class whose every slot reader the program's modules are: defined in one of them, as is each of its bases (a
     // library's base class has its slots read by the library's code), and read by name by none (an object of it
@@ -172,8 +175,7 @@ void eraseUnreadVirtualSlots(mlir::ModuleOp module, const VirtualSlotFacts &fact
         return result;
     };
 
-    auto context = module.getContext();
-    mlir::OpBuilder builder(context);
+    mlir::Builder builder(module.getContext());
     for (auto globalOp : module.getOps<mlir_ts::GlobalOp>())
     {
         auto className = globalOp->getAttrOfType<mlir::StringAttr>(VIRTUAL_SLOT_CLASS_ATTR_NAME);
@@ -183,14 +185,14 @@ void eraseUnreadVirtualSlots(mlir::ModuleOp module, const VirtualSlotFacts &fact
             continue;
         }
 
-        llvm::DenseMap<int64_t, llvm::StringRef> unread;
+        llvm::SmallVector<int64_t> unread;
         for (auto slot : slots.getAsRange<mlir::ArrayAttr>())
         {
             auto position = mlir::dyn_cast<mlir::IntegerAttr>(slot[0]);
             auto name = mlir::dyn_cast<mlir::StringAttr>(slot[1]);
             if (position && name && !facts.reads.contains(name.getValue()))
             {
-                unread[position.getInt()] = name.getValue();
+                unread.push_back(position.getInt());
             }
         }
 
@@ -199,44 +201,30 @@ void eraseUnreadVirtualSlots(mlir::ModuleOp module, const VirtualSlotFacts &fact
             continue;
         }
 
-        llvm::SmallVector<mlir_ts::InsertPropertyOp> insertOps;
         globalOp.walk([&](mlir_ts::InsertPropertyOp insertOp) {
             auto position = insertOp.getPosition();
-            if (position.size() == 1 && unread.contains(position[0]))
+            if (position.size() == 1 && llvm::is_contained(unread, position[0]))
             {
-                insertOps.push_back(insertOp);
+                if (auto symbolRefOp = insertOp.getValue().getDefiningOp<mlir_ts::SymbolRefOp>())
+                {
+                    unreadFuncs.insert(symbolRefOp.getIdentifier());
+                    unreadRefs.insert(symbolRefOp);
+                }
             }
         });
 
-        for (auto insertOp : insertOps)
-        {
-            auto slotValue = insertOp.getValue();
-            if (auto symbolRefOp = slotValue.getDefiningOp<mlir_ts::SymbolRefOp>())
-            {
-                unreadFuncs.insert(symbolRefOp.getIdentifier());
-            }
-
-            auto location = insertOp.getLoc();
-            builder.setInsertionPoint(insertOp);
-            // through Opaque: a null function is no TypeScript value (as a vtable's slot of no method is made)
-            mlir::Value nullValue = builder.create<mlir_ts::NullOp>(location, mlir_ts::NullType::get(context));
-            nullValue = builder.create<mlir_ts::CastOp>(location, mlir_ts::OpaqueType::get(context), nullValue);
-            nullValue = builder.create<mlir_ts::CastOp>(location, slotValue.getType(), nullValue);
-            insertOp.getValueMutable().assign(nullValue);
-            if (auto definingOp = slotValue.getDefiningOp(); definingOp && definingOp->use_empty())
-            {
-                definingOp->erase();
-            }
-        }
+        globalOp->setAttr(VIRTUAL_SLOT_NULL_ATTR_NAME, builder.getDenseI64ArrayAttr(unread));
     }
 
     dropVirtualSlotFacts(module);
 }
 
-void collectSymbolsUsedElsewhere(mlir::ModuleOp module, llvm::StringSet<> &usedElsewhere)
+void collectSymbolsUsedElsewhere(mlir::ModuleOp module, llvm::StringSet<> &usedElsewhere,
+                                 const llvm::DenseSet<mlir::Operation *> &unreadRefs)
 {
     // every symbol reference of every op, its properties' (`ts.SymbolRef`'s identifier) as well as its attributes':
-    // one to a function the module only declares, or to nothing in it, is to another module's
+    // one to a function the module only declares, or to nothing in it, is to another module's - but not a slot's
+    // the plan makes null
     llvm::StringMap<bool> definedHere;
     auto addUse = [&](mlir::SymbolRefAttr ref) {
         auto name = ref.getRootReference().getValue();
@@ -254,6 +242,11 @@ void collectSymbolsUsedElsewhere(mlir::ModuleOp module, llvm::StringSet<> &usedE
         }
     };
     module.walk([&](mlir::Operation *op) {
+        if (unreadRefs.contains(op))
+        {
+            return;
+        }
+
         op->getDiscardableAttrDictionary().walk([&](mlir::SymbolRefAttr ref) { addUse(ref); });
         if (auto properties = op->getPropertiesAsAttribute())
         {
@@ -262,54 +255,135 @@ void collectSymbolsUsedElsewhere(mlir::ModuleOp module, llvm::StringSet<> &usedE
     });
 }
 
-void privatizeUnreadFuncs(mlir::ModuleOp module, const llvm::StringSet<> &unreadFuncs,
-                          const llvm::StringSet<> &usedElsewhere)
-{
-    auto context = module.getContext();
-    for (auto &entry : unreadFuncs)
-    {
-        auto funcOp = module.lookupSymbol<mlir_ts::FuncOp>(entry.getKey());
-        if (!funcOp || funcOp.isDeclaration() || usedElsewhere.contains(entry.getKey()))
-        {
-            continue;
-        }
-
-        funcOp.setPrivate();
-        funcOp->setAttr("internal_linkage", mlir::UnitAttr::get(context));
-        funcOp->removeAttr("export");
-        funcOp->removeAttr(DLL_EXPORT);
-    }
-}
-
-bool eraseUnreadVirtualSlotsOfProgram(llvm::ArrayRef<mlir::ModuleOp> modules)
+bool planUnreadVirtualSlotsOfProgram(llvm::ArrayRef<mlir::ModuleOp> modules)
 {
     VirtualSlotFacts facts;
     for (auto module : modules)
     {
         if (!collectVirtualSlotFacts(module, facts))
         {
+            for (auto other : modules)
+            {
+                dropVirtualSlotFacts(other);
+            }
+
             return false;
         }
     }
 
     llvm::SmallVector<llvm::StringSet<>> unreadFuncs(modules.size());
+    llvm::DenseSet<mlir::Operation *> unreadRefs;
     for (auto [index, module] : llvm::enumerate(modules))
     {
-        eraseUnreadVirtualSlots(module, facts, unreadFuncs[index]);
+        planUnreadVirtualSlots(module, facts, unreadFuncs[index], unreadRefs);
     }
 
     llvm::StringSet<> usedElsewhere;
     for (auto module : modules)
     {
-        collectSymbolsUsedElsewhere(module, usedElsewhere);
+        collectSymbolsUsedElsewhere(module, usedElsewhere, unreadRefs);
     }
 
-    for (auto [index, module] : llvm::enumerate(modules))
+    // a method no slot names once the plan is applied, and no other module refers to, is its module's alone
+    for (size_t index = 0; index < modules.size(); ++index)
     {
-        privatizeUnreadFuncs(module, unreadFuncs[index], usedElsewhere);
+        mlir::ModuleOp module = modules[index];
+        llvm::SmallVector<mlir::Attribute> names;
+        for (auto &entry : unreadFuncs[index])
+        {
+            auto funcOp = module.lookupSymbol<mlir_ts::FuncOp>(entry.getKey());
+            if (funcOp && !funcOp.isDeclaration() && !usedElsewhere.contains(entry.getKey()))
+            {
+                names.push_back(mlir::StringAttr::get(module.getContext(), entry.getKey()));
+            }
+        }
+
+        if (!names.empty())
+        {
+            module->setAttr(VIRTUAL_SLOT_PRIVATE_ATTR_NAME, mlir::ArrayAttr::get(module.getContext(), names));
+        }
     }
 
     return true;
+}
+
+void applyUnreadVirtualSlots(mlir::ModuleOp module)
+{
+    auto context = module.getContext();
+    mlir::OpBuilder builder(context);
+    module.walk([&](mlir_ts::GlobalOp globalOp) {
+        auto unread = globalOp->getAttrOfType<mlir::DenseI64ArrayAttr>(VIRTUAL_SLOT_NULL_ATTR_NAME);
+        if (!unread)
+        {
+            return;
+        }
+
+        globalOp->removeAttr(VIRTUAL_SLOT_NULL_ATTR_NAME);
+        llvm::SmallVector<mlir_ts::InsertPropertyOp> insertOps;
+        globalOp.walk([&](mlir_ts::InsertPropertyOp insertOp) {
+            auto position = insertOp.getPosition();
+            if (position.size() == 1 && llvm::is_contained(unread.asArrayRef(), position[0]) &&
+                insertOp.getValue().getDefiningOp<mlir_ts::SymbolRefOp>())
+            {
+                insertOps.push_back(insertOp);
+            }
+        });
+
+        for (auto insertOp : insertOps)
+        {
+            auto slotValue = insertOp.getValue();
+            auto location = insertOp.getLoc();
+            builder.setInsertionPoint(insertOp);
+            // through Opaque: a null function is no TypeScript value (as a vtable's slot of no method is made)
+            mlir::Value nullValue = builder.create<mlir_ts::NullOp>(location, mlir_ts::NullType::get(context));
+            nullValue = builder.create<mlir_ts::CastOp>(location, mlir_ts::OpaqueType::get(context), nullValue);
+            nullValue = builder.create<mlir_ts::CastOp>(location, slotValue.getType(), nullValue);
+            insertOp.getValueMutable().assign(nullValue);
+            if (auto definingOp = slotValue.getDefiningOp(); definingOp && definingOp->use_empty())
+            {
+                definingOp->erase();
+            }
+        }
+    });
+
+    if (auto names = module->getAttrOfType<mlir::ArrayAttr>(VIRTUAL_SLOT_PRIVATE_ATTR_NAME))
+    {
+        module->removeAttr(VIRTUAL_SLOT_PRIVATE_ATTR_NAME);
+        for (auto name : names.getAsRange<mlir::StringAttr>())
+        {
+            if (auto funcOp = module.lookupSymbol<mlir_ts::FuncOp>(name))
+            {
+                funcOp.setPrivate();
+                funcOp->setAttr("internal_linkage", mlir::UnitAttr::get(context));
+                funcOp->removeAttr("export");
+                funcOp->removeAttr(DLL_EXPORT);
+            }
+        }
+    }
+}
+
+namespace
+{
+struct ApplyUnreadVirtualSlotsPass
+    : public mlir::PassWrapper<ApplyUnreadVirtualSlotsPass, mlir::OperationPass<mlir::ModuleOp>>
+{
+    MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(ApplyUnreadVirtualSlotsPass)
+
+    llvm::StringRef getArgument() const override
+    {
+        return "ts-apply-unread-virtual-slots";
+    }
+
+    void runOnOperation() override
+    {
+        applyUnreadVirtualSlots(getOperation());
+    }
+};
+} // namespace
+
+std::unique_ptr<mlir::Pass> createApplyUnreadVirtualSlotsPass()
+{
+    return std::make_unique<ApplyUnreadVirtualSlotsPass>();
 }
 
 } // namespace typescript

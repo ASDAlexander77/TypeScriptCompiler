@@ -195,7 +195,7 @@ namespace mlirgen
     // ProgramClassFacts.h): an object kept in an array, a Map or a global keeps its class's vtable, and the vtable
     // named every method, so every method of the class - and all it calls - stayed linked. Only the driver of a
     // program build sees every module, so each records here what it knows, and the driver makes the slots null
-    // (eraseUnreadVirtualSlots) or drops the facts (dropVirtualSlotFacts):
+    // (planUnreadVirtualSlotsOfProgram, carried out after -mm=own's passes) or drops the facts (dropVirtualSlotFacts):
     // - on the module, the method names its virtual calls read a slot by, and the classes it reads by name (`any`:
     //   their member tables name the methods);
     // - on the vtable of each class it defines (not a C++ binding, not a shared library's), the class, its bases and

@@ -915,7 +915,7 @@ int main(int argc, char **argv)
     auto importsCompiled = false;
 
     // #1339: an executable built from source alone is the whole program, and a method no call of any of its modules
-    // names leaves its class's vtable (eraseUnreadVirtualSlots). Not with an object given (`--obj`: its calls are not
+    // names leaves its class's vtable (planUnreadVirtualSlotsOfProgram). Not with an object given (`--obj`: its calls are not
     // seen), nor a shared library loaded (its code may call the program's classes). A C library (`--lib`) reaches no
     // class of the program but through one of its own, which a class of the program then extends (and is kept). An
     // IR or object dump is one module of a program unknown: only with --whole-program, and only a file importing no
@@ -948,7 +948,7 @@ int main(int argc, char **argv)
                 modules.push_back(*entry->module);
             }
 
-            mlir::typescript::eraseUnreadVirtualSlotsOfProgram(modules);
+            mlir::typescript::planUnreadVirtualSlotsOfProgram(modules);
         }
 
         std::string importFacts;
@@ -1001,7 +1001,7 @@ int main(int argc, char **argv)
     }
     else if (eraseUnreadSlots)
     {
-        mlir::typescript::eraseUnreadVirtualSlotsOfProgram({*module});
+        mlir::typescript::planUnreadVirtualSlotsOfProgram({*module});
     }
 
     if (auto error = runMLIRPasses(mlirContext, sourceMgr, module, compileOptions))
