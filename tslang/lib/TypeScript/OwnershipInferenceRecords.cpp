@@ -1381,10 +1381,14 @@ namespace own_inference
             return;
         }
 
-        // (a function with a `try`: no unwind leg gives the counts back yet, as for every repair that keeps a retain)
+        // (a `try` not yet lowered to its invokes and landing pads: no handler to ask, it stays refused)
+        auto unlowered = false;
         auto tries = false;
-        getFunction().walk([&](mlir::Operation *op) { tries = tries || mlir::isa<mlir_ts::InvokeOp, mlir_ts::LandingPadOp, mlir_ts::TryOp>(op); });
-        if (tries)
+        getFunction().walk([&](mlir::Operation *op) {
+            unlowered = unlowered || mlir::isa<mlir_ts::TryOp>(op);
+            tries = tries || mlir::isa<mlir_ts::InvokeOp, mlir_ts::LandingPadOp>(op);
+        });
+        if (unlowered)
         {
             return;
         }
@@ -1400,6 +1404,65 @@ namespace own_inference
             }
 
             auto unit = def->getResult(0);
+
+            // a function with a `try`: the record's counts - the box's, rc's release through each field, and the count of each
+            // field it borrowed - are given back at an exception's way out as at a `return`, by the frame's releases
+            // UnwindReleasePass copies to a handler's exits; not where a handler touches the record or a field, nor where
+            // nothing gives them back (unwindHandlersGiveBack, as for a counted `let`'s): there the error stays
+            llvm::SmallVector<mlir::Value> touched{unit};
+            if (record->local && record->local.getOperation() != def)
+            {
+                touched.push_back(record->local.getResult());
+            }
+
+            touched.append(record->interfaces.begin(), record->interfaces.end());
+            for (auto &field : record->borrowed)
+            {
+                touched.push_back(field.store.getValue());
+            }
+
+            if (!handlersGiveBackFor(touched))
+            {
+                continue;
+            }
+
+            // ...nor a record thrown in a function with a `try` (`try { throw h } catch (e) {}`): it goes with the exception,
+            // which no frame's release gives back - each throw's record leaked when looped. It stays an error, as a held
+            // read's throw does (holdReadUntilExit). Thrown out of a function with no `try`, it is rc's as at a `return`.
+            if (tries)
+            {
+                auto thrown = false;
+                std::function<void(mlir::Operation *, mlir::Value)> throwOf = [&](mlir::Operation *user, mlir::Value) {
+                    thrown = thrown || mlir::isa<mlir_ts::ThrowOp, mlir_ts::ThrowCallOp, mlir_ts::ThrowUnwindOp>(user);
+                    // (thrown as what it is cast to - `any`'s box made of it: `throw h`)
+                    if (auto castOp = mlir::dyn_cast<mlir_ts::CastOp>(user))
+                    {
+                        forEachUse(castOp.getResult(), throwOf);
+                    }
+                };
+                for (auto value : touched)
+                {
+                    if (!value.getDefiningOp<mlir_ts::VariableOp>())
+                    {
+                        forEachUse(value, throwOf);
+                        continue;
+                    }
+
+                    for (auto *user : value.getUsers())
+                    {
+                        if (auto loadOp = mlir::dyn_cast<mlir_ts::LoadOp>(user); loadOp && loadOp.getReference() == value)
+                        {
+                            forEachUse(loadOp.getResult(), throwOf);
+                        }
+                    }
+                }
+
+                if (thrown)
+                {
+                    continue;
+                }
+            }
+
             if (!record->box)
             {
                 // an unboxed record keeps rc's counts (UnboxedFlow::Counted): nothing to add

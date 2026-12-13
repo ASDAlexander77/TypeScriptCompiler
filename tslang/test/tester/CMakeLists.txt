@@ -7965,7 +7965,7 @@ if(WIN32)
                                   own_err_lent_param_result_try own_err_counted_read_used_in_try
                                   own_err_fallback_lent_let_try
                                   own_err_literal_moved_twice own_fallback_record_field_counted
-                                  own_err_literal_two_records
+                                  own_err_literal_two_records own_err_record_borrow_in_try
                                  )
         add_test(NAME test-own-fallback-run-${fallback_general_test}
                  COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own --own-fallback=count
@@ -8076,7 +8076,8 @@ add_test(NAME test-own-fallback-ir-own_fallback_tuple_in_union_stays_error
 # failure at <unknown>), and a read whose store's release the dry run gave to another value's erased retain (`p.v = p.v`
 # twice): own's errors, at their places
 foreach(fallback_case own_fallback_captured_let_stays_error:17:15
-                      own_fallback_self_assign_stays_error:13:5)
+                      own_fallback_self_assign_stays_error:13:5
+                      own_fallback_record_thrown_in_try_stays_error:13:25)
     string(REPLACE ":" ";" fallback_case "${fallback_case}")
     list(GET fallback_case 0 fallback_test)
     list(GET fallback_case 1 fallback_line)
@@ -11487,6 +11488,20 @@ foreach(literal_root_mm "-mm=rc" "-mm=own --own-fallback=count")
                      "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_literal_root_reused_loop.ts")
     set_tests_properties(test-jit-own-fallback-literal-root-reused-loop${literal_root_name}
                          PROPERTIES PASS_REGULAR_EXPRESSION "533290001"
+                                    FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
+endforeach()
+# ...and a borrowing record in a function with a `try` (made before it, in it, read after a call that throws, a `finally`
+# the exception leaves through): its counts given back at the handlers' exits (countRefusedRecords,
+# handlersGiveBackFor); looped under rc and the flag
+foreach(record_try_mm "-mm=rc" "-mm=own --own-fallback=count")
+    string(REPLACE " " ";" record_try_args "${record_try_mm}")
+    string(REGEX REPLACE "[^a-z]+" "-" record_try_name "${record_try_mm}")
+    add_test(NAME test-jit-own-fallback-record-try-loop${record_try_name}
+             COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib ${record_try_args}
+                     --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                     "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_record_try_loop.ts")
+    set_tests_properties(test-jit-own-fallback-record-try-loop${record_try_name}
+                         PROPERTIES PASS_REGULAR_EXPRESSION "350125002"
                                     FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
 endforeach()
 # -mm=own --own-fallback=count: a held borrow a `finally` the exception leaves through lends to a call (#1302: no move),

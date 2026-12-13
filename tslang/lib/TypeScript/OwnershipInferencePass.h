@@ -360,6 +360,9 @@ class OwnershipInferencePass
     // rc's own count, which stays (countedValues). True when held; a string, an `any`, a function with a `try` are not.
     bool unwindHandlersGiveBack(const llvm::DenseSet<mlir::Block *> &usersBlocks, llvm::DenseSet<mlir::Block *> &passHandlers,
                                 bool &tries);
+    // unwindHandlersGiveBack for counts of `values`: touched (touchesCount) where each is used, and for a local where it is
+    // given a new value, retained or released, or where what is read out of it is. True where the function has no handler.
+    bool handlersGiveBackFor(llvm::ArrayRef<mlir::Value> values);
     bool holdReadUntilExit(mlir::Operation *read, bool warn = true);
     void holdRefusedBorrows(const llvm::SetVector<mlir::Operation *> &erased);
     // The real run: a call the signature pass left to inference (OWN_GLOBAL_ARGUMENT_LENT_ATTR_NAME) whose read of a

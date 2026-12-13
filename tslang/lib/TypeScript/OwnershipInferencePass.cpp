@@ -3224,41 +3224,7 @@ namespace own_inference
         // handler's exit UnwindReleasePass gives the frame's back at - not where the handler uses a member, nor where
         // nothing gives them back (unwindHandlersGiveBack); there the error stays. A call in a `try` (`ts.Invoke`) is
         // given its share at its normal way on: on the unwind it returned nothing to count.
-        auto handlersGiveBack = [&]() {
-            llvm::DenseSet<mlir::Block *> usersBlocks;
-            for (auto member : group)
-            {
-                auto touched = [&](mlir::Operation *user, mlir::Value used) {
-                    if (touchesCount(user, used))
-                    {
-                        usersBlocks.insert(user->getBlock());
-                    }
-                };
-                if (member.getDefiningOp<mlir_ts::VariableOp>())
-                {
-                    // the slot given a new value, retained, released; what is read out of it, as a value
-                    for (auto *user : member.getUsers())
-                    {
-                        auto loadOp = mlir::dyn_cast<mlir_ts::LoadOp>(user);
-                        if (loadOp && loadOp.getReference() == member)
-                        {
-                            forEachUse(loadOp.getResult(), touched);
-                            continue;
-                        }
-
-                        touched(user, member);
-                    }
-
-                    continue;
-                }
-
-                forEachUse(member, touched);
-            }
-
-            llvm::DenseSet<mlir::Block *> passHandlers;
-            auto tries = false;
-            return unwindHandlersGiveBack(usersBlocks, passHandlers, tries);
-        };
+        auto handlersGiveBack = [&]() { return handlersGiveBackFor(group.getArrayRef()); };
 
         llvm::SmallVector<mlir::Operation *, 4> lentCalls;
         auto lend = [&](mlir::Value value) {
@@ -3975,6 +3941,49 @@ namespace own_inference
         }
 
         return !refused;
+    }
+
+    bool OwnershipInferencePass::handlersGiveBackFor(llvm::ArrayRef<mlir::Value> values)
+    {
+        llvm::DenseSet<mlir::Block *> usersBlocks;
+        auto touched = [&](mlir::Operation *user, mlir::Value used) {
+            if (touchesCount(user, used))
+            {
+                usersBlocks.insert(user->getBlock());
+            }
+        };
+
+        for (auto value : values)
+        {
+            if (!value)
+            {
+                continue;
+            }
+
+            if (value.getDefiningOp<mlir_ts::VariableOp>())
+            {
+                // the slot given a new value, retained, released; what is read out of it, as a value
+                for (auto *user : value.getUsers())
+                {
+                    auto loadOp = mlir::dyn_cast<mlir_ts::LoadOp>(user);
+                    if (loadOp && loadOp.getReference() == value)
+                    {
+                        forEachUse(loadOp.getResult(), touched);
+                        continue;
+                    }
+
+                    touched(user, value);
+                }
+
+                continue;
+            }
+
+            forEachUse(value, touched);
+        }
+
+        llvm::DenseSet<mlir::Block *> passHandlers;
+        auto tries = false;
+        return unwindHandlersGiveBack(usersBlocks, passHandlers, tries);
     }
 
     bool OwnershipInferencePass::holdReadUntilExit(mlir::Operation *read, bool warn)
