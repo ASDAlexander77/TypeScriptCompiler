@@ -107,11 +107,12 @@ jobs:
           path: 3rdParty
           key: ${{ runner.os }}-3rd-party-${{ env.LLVM_FULL_VERSION }}-${{ env.CACHE_VERSION }}-${{ hashFiles('scripts/install_llvm_prebuilt_release.ps1', 'scripts/llvm_prebuilt_common.ps1') }}
 
+      # PowerShell, not bash: the self-hosted runner (ASD-PC3) has no bash on its PATH - only Git's cmd
+      # folder - and its first release failed here (v0.0-pre-alpha156, "bash: command not found")
       - name: Retrieve version
-        run: echo "TAG_NAME=$(git describe --abbrev=0 --tags)" >> "$GITHUB_OUTPUT"
+        run: '"TAG_NAME=$(git describe --abbrev=0 --tags)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8'
         id: version
-        #shell: pwsh
-        shell: bash
+        shell: pwsh
 
       - name: Delete __Build TS folders
         continue-on-error: true
