@@ -78,7 +78,7 @@ spreads counting to every call site and is not rc's behaviour.
   whose computed facts say "a boxed record borrowing parameters", where every returned value is a literal box made in
   the function. An unboxed record result (`OWN_RESULT_RECORD_UNBOXED_ATTR_NAME`) is included only if the 12-11
   unboxed counting reaches it; otherwise it stays an error.
-- **The facts.** Computed once in the signature pass's fixpoint (`computeFacts`), before the facts are written: such a
+- **The facts.** (Superseded by "Corrections" item 1: the signature pass is not changed.) Computed once in the signature pass's fixpoint (`computeFacts`), before the facts are written: such a
   function's facts become those of a function returning a fresh object. Callers, callback families (`shifted.record`)
   and exported functions' facts follow from that. A mark on the function (or on its literal box) tells the inference
   pass to count the box.
@@ -103,6 +103,36 @@ spreads counting to every call site and is not rc's behaviour.
 - The five tests/ programs, checked against rc and looped. Each own error test that now runs under the flag joins
   `fallback_general_test`'s run list, with its output checked against rc.
 - Full gate. The PR opens after the targeted tests pass, and the gate's results are added later (USER 2026-12-13).
+
+## Corrections after the builder check (2026-12-13)
+
+The builder check found that the "returned" refusals do not come from record facts. This changes how goal 1 is built,
+not what it means (the result is owned, as under rc; approach A).
+
+1. **The returned shape is callee-local.**
+   - **Already accepted:** a function whose facts say "a boxed record borrowing parameters" already compiles under the
+     flag (`mk(c) { return { a: c } }`, a chained `addPath`). Changing such facts would count values own accepts,
+     which the fallback never does. So **the signature pass is not changed**.
+   - **What is refused:** a literal whose box is *owning* (no `__own_record_borrowed_fields`: the box was not
+     classified as borrowing, `objectLeavesFunction`, a function used as a value, an object type) and whose fields
+     hold values the function does not own (its parameters, or values read out of them). The whole-tuple
+     `ts.Retain` at the store into the box would move them in. Its callers already take the result as owned.
+   - **The fix:** under the flag, rc's count is kept for those fields only - one counted retain per field whose value
+     the function does not own, as the 12-11 design was built (its "As built" section: keeping the whole-tuple retain
+     leaked the fresh fields). Fresh fields move in as own already moves them.
+   - **The record report** at OwnershipInferenceDiagnostics.cpp:679 is then not emitted for that literal.
+2. **The local shapes need a mechanism of their own:** an owning temporary tuple holding a fresh value
+   (`(<[N, string]>[mk(i), "x"])[0]` inside `?:`, a destructuring default), never moved into an owning local. Arming
+   the report reaches nothing, because `countRefusedRecords` only sees marked literals. They are a second step: the
+   temporary is counted as rc counts it (its retain where it is read, its release at the end of the expression's
+   scope), or, if that does not fit the inference cleanly, they go to a follow-up named in the PR.
+3. **Success is judged per shape.** `path.ts` (`curr = curr.prev` in a loop, a record field read reassigned) and
+   `declarationsAndAssignments.ts` (rest elements, `let [...a0] = v`) have other refusals, outside this family. The
+   shapes named here must compile and match rc; those files may stay errors, and the PR names what is left.
+4. **Tests that fail first.** The chained-`addPath` test already passes; the tests use the refused shapes: a literal
+   returned from a function used only as a value (`f = <p>(a: p) => ({ a })`), an object-typed literal holding a
+   parameter's fields (`return { ...fields }`), and a box made owning because one caller passes `undefined` (path.ts's
+   `addPath` with one caller).
 
 ## Left to the builder
 
