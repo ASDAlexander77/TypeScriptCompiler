@@ -591,6 +591,10 @@ another function, or one captured by a closure, stays an error. In a function wi
 too: its counts go back at an exception's way out as at a `return`. Not where a handler that unwinds out
 of the function touches it, nor a record thrown there (`try { throw h } catch (e) {}`): those stay errors.
 
+A parameter a closure captures and that is assigned, in the function or by the closure (`const g = () => c.x; c = new
+C(2)`), is counted as `-mm=rc` counts it: its variable takes a count of the caller's value on entry, gives it back where
+it is assigned, and frees what it holds last. A string parameter captured and assigned stays an error.
+
 An object literal whose box owns its fields but holds only what its function does not own is counted the same way:
 the argument of a generic arrow kept in a typed `const` (`const f: <p>(a: p) => W<p> = (a) => ({ a })`), or a
 spread of a value-tuple parameter (`return { ...fields }` of a `Partial<Todo>`). The box takes a count of each field

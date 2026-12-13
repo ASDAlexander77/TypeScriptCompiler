@@ -11,6 +11,11 @@
   an alias (`const g = f; hurt(g)`) (#1316). Each of these used to copy it with the "Cloned object is used" warning, so
   the change made through the other holder was lost.
 
+- `-mm=own --own-fallback=count` counts a parameter a closure captures and that is then assigned, in the function or by
+  the closure (`const g = () => c.x; c = new C(2)`), as `-mm=rc` counts it: the variable takes a count of the caller's
+  value on entry, the assignment gives it back, and the variable frees what it holds last. Where the closure escapes,
+  the callers hand the value over, as before, and that count is the variable's. A string parameter captured and
+  assigned is still an error.
 - `-mm=own --own-fallback=count` counts an object literal that holds only what its function does not own, as `-mm=rc`
   counts it: the argument of a generic arrow kept in a typed `const` (`const f: <p>(a: p) => W<p> = (a) => ({ a })`), and
   a spread of a parameter whose type is a value tuple (`return { ...fields }` of a `Partial<Todo>`). The literal's box
