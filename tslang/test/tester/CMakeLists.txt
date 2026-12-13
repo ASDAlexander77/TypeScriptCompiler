@@ -7754,6 +7754,26 @@ foreach(return_field_mm "rc" "own" "own;--own-fallback=count")
                                     FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
 endforeach()
 
+# ...and a field of a local record literal (`const r = { n: 1, items: [2] }; return r.items`): its object is
+# `ts.New`'s block cast to the object type, made here, so the field moves out of it as out of `new`'s object.
+foreach(return_field_mm "rc" "own" "own;--own-fallback=count")
+    string(REPLACE ";--own-fallback=count" "-fallback" return_field_name "${return_field_mm}")
+    add_test(NAME test-jit-${return_field_name}-own_return_record_field_loop
+             COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=${return_field_mm}
+                     --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                     "${PROJECT_SOURCE_DIR}/test/tester/own/own_return_record_field_loop.ts")
+    set_tests_properties(test-jit-${return_field_name}-own_return_record_field_loop
+                         PROPERTIES PASS_REGULAR_EXPRESSION "200020000"
+                                    FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
+    add_test(NAME test-jit-${return_field_name}-own_record_field_returned
+             COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=${return_field_mm}
+                     --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                     "${PROJECT_SOURCE_DIR}/test/tester/own/own_record_field_returned.ts")
+    set_tests_properties(test-jit-${return_field_name}-own_record_field_returned
+                         PROPERTIES PASS_REGULAR_EXPRESSION "first 1"
+                                    FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
+endforeach()
+
 # The ray tracer, own's copy of the benchmark at 64x64 (spec 34), under every model. Its surfaces are
 # Shared handles, which count, so it is not in own_test (its no-counting check). It exports its
 # `Surfaces` globals, which an object file opens to other modules (spec 31), so under own the JIT's
@@ -8912,6 +8932,7 @@ set(own_error_cases
     "own_err_literal_moved_twice|:14:16: error: '[^']*' is used here after its value was moved"
     "own_err_nested_tuple_let_used_after|:6:30: error: '[^']*' is used here after its value was moved"
     "own_err_return_tuple_field_finally_reads|:6:9: error: a value that borrows a field cannot be stored, returned or captured"
+    "own_err_return_record_field_finally_reads|:6:9: error: a value that borrows a field cannot be stored, returned or captured"
     "own_err_interface_keeps_literal|is a parameter, kept here, but -mm=own cannot make the callers of 'KS.take' give it up"
     "own_err_interface_keeps_param|is a parameter, kept here, but -mm=own cannot make the callers of 'KV.take' give it up"
     "own_err_interface_borrow_param|:9:44: error: '[^']*' is a parameter, returned here, but -mm=own cannot tell the callers of 'G[.]get' that the result borrows it"
@@ -8997,7 +9018,6 @@ set(own_error_cases
     "own_err_borrowing_record_borrowed_again|:29:11: error: '[^']*' borrows the result of 'A[.]hit' but is used here after it may be released or overwritten"
     "own_err_destructure_element_reassigned|:10:11: error: 'a' borrows 'pair..' but is used here after it may be released or overwritten"
     "own_err_destructure_element_returned|:9:5: error: 'a' borrows 'pair..' and cannot be stored, returned or captured"
-    "own_err_record_field_returned|:12:5: error: a value that borrows a field cannot be stored, returned or captured"
     "own_err_destructured_field_returned|:16:5: error: 'a' borrows a temporary and cannot be stored, returned or captured"
     "own_err_borrowing_record_const_field|:20:11: error: '[^']*' borrows the result of 'hit' but is used here after it may be released or overwritten"
     "own_err_record_without_lends|:11:1: error: '@record' of 'pairOf' says its result is a borrowing record, but no '@lends' names what it borrows"
