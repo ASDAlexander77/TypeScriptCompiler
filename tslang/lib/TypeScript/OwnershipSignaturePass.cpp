@@ -625,6 +625,13 @@ namespace own_signature
                 boundOp->setAttr(OWN_ASSIGNS_CAPTURES_ATTR_NAME,
                                  mlir::DenseI32ArrayAttr::get(&getContext(), assigned.getArrayRef()));
             }
+
+            auto passedOn = passedOnCaptures(closureBody(boundOp));
+            if (!passedOn.empty())
+            {
+                boundOp->setAttr(OWN_PASSES_ON_CAPTURES_ATTR_NAME,
+                                 mlir::DenseI32ArrayAttr::get(&getContext(), passedOn.getArrayRef()));
+            }
         });
 
         // last: the boxes that borrow are settled
@@ -727,6 +734,160 @@ namespace own_signature
             {
                 return true;
             }
+        }
+
+        return false;
+    }
+
+    llvm::SetVector<int32_t> OwnershipSignaturePass::passedOnCaptures(mlir_ts::FuncOp funcOp, int depth)
+    {
+        llvm::SetVector<int32_t> passedOn;
+        auto boxType = funcOp && funcOp.getNumArguments() > 0 && !funcOp.getBody().empty()
+                           ? mlir::dyn_cast<mlir_ts::RefType>(funcOp.getArgument(0).getType())
+                           : mlir_ts::RefType();
+        auto tupleType = boxType ? mlir::dyn_cast<mlir_ts::TupleType>(boxType.getElementType()) : mlir_ts::TupleType();
+        if (!tupleType || depth > 16)
+        {
+            // unknown: any of its cells may have been passed on
+            for (int32_t index = 0; index < 64; ++index)
+            {
+                passedOn.insert(index);
+            }
+
+            return passedOn;
+        }
+
+        if (auto found = passedOnCache.find(funcOp); found != passedOnCache.end())
+        {
+            return found->second;
+        }
+
+        for (auto *user : funcOp.getArgument(0).getUsers())
+        {
+            auto propertyRefOp = mlir::dyn_cast<mlir_ts::PropertyRefOp>(user);
+            if (!propertyRefOp)
+            {
+                continue;
+            }
+
+            for (auto *fieldUser : propertyRefOp->getUsers())
+            {
+                auto loadOp = mlir::dyn_cast<mlir_ts::LoadOp>(fieldUser);
+                if (loadOp && isLoadedCell(loadOp.getResult()) && cellPassedOn(loadOp.getResult(), depth))
+                {
+                    passedOn.insert(propertyRefOp.getPosition());
+                }
+            }
+        }
+
+        passedOnCache[funcOp] = passedOn;
+        return passedOn;
+    }
+
+    bool OwnershipSignaturePass::cellPassedOn(mlir::Value cell, int depth)
+    {
+        for (auto &use : cell.getUses())
+        {
+            auto *user = use.getOwner();
+            if (mlir::isa<mlir_ts::LoadOp, mlir_ts::RetainCellOp, mlir_ts::ReleaseCellOp, mlir_ts::ReleaseSlotOp>(user))
+            {
+                continue;
+            }
+
+            auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(user);
+            if (storeOp && storeOp.getReference() == cell)
+            {
+                continue; // assigned, not passed on
+            }
+
+            // captured again, by a closure built here: passed on when that closure leaves, or passes it on itself
+            auto propertyRefOp = storeOp ? storeOp.getReference().getDefiningOp<mlir_ts::PropertyRefOp>() : mlir_ts::PropertyRefOp();
+            auto boundOp = propertyRefOp ? closureOfBox(propertyRefOp.getObjectRef()) : mlir_ts::CreateBoundFunctionOp();
+            if (!boundOp || closureLeaves(boundOp.getResult()) ||
+                passedOnCaptures(closureBody(boundOp), depth + 1).contains(propertyRefOp.getPosition()))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    bool OwnershipSignaturePass::closureLeaves(mlir::Value closure, int depth)
+    {
+        if (depth > 8)
+        {
+            return true;
+        }
+
+        for (auto &use : closure.getUses())
+        {
+            auto *user = use.getOwner();
+            if (mlir::isa<mlir_ts::RetainOp, mlir_ts::ReleaseOp, mlir_ts::DebugVariableOp>(user))
+            {
+                continue;
+            }
+
+            if (mlir::isa<mlir_ts::CastOp>(user))
+            {
+                if (closureLeaves(user->getResult(0), depth + 1))
+                {
+                    return true;
+                }
+
+                continue;
+            }
+
+            // called: through the closure value, or through its parts
+            if (auto callIndirectOp = mlir::dyn_cast<mlir_ts::CallIndirectOp>(user);
+                callIndirectOp && callIndirectOp.getCallee() == closure && !llvm::is_contained(callIndirectOp.getArgOperands(), closure))
+            {
+                continue;
+            }
+
+            if (mlir::isa<mlir_ts::GetThisOp, mlir_ts::GetMethodOp>(user))
+            {
+                auto called = llvm::all_of(user->getResult(0).getUsers(), [&](mlir::Operation *partUser) {
+                    return mlir::isa<mlir_ts::CallIndirectOp>(partUser);
+                });
+                if (!called)
+                {
+                    return true;
+                }
+
+                continue;
+            }
+
+            // held by a local of this function: what is read out of it
+            auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(user);
+            auto slotOp = storeOp && storeOp.getValue() == closure ? storeOp.getReference().getDefiningOp<mlir_ts::VariableOp>()
+                                                                    : mlir_ts::VariableOp();
+            if (auto varOp = mlir::dyn_cast<mlir_ts::VariableOp>(user))
+            {
+                slotOp = varOp;
+            }
+
+            if (slotOp && !slotOp.getCaptured().value_or(false))
+            {
+                for (auto *slotUser : slotOp->getUsers())
+                {
+                    if (auto loadOp = mlir::dyn_cast<mlir_ts::LoadOp>(slotUser))
+                    {
+                        if (closureLeaves(loadOp.getResult(), depth + 1))
+                        {
+                            return true;
+                        }
+                    }
+                    else if (!mlir::isa<mlir_ts::StoreOp, mlir_ts::ReleaseSlotOp, mlir_ts::RetainSlotOp, mlir_ts::DebugVariableOp>(slotUser))
+                    {
+                        return true;
+                    }
+                }
+
+                continue;
+            }
+
+            return true;
         }
 
         return false;

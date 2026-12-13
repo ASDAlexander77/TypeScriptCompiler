@@ -11,6 +11,9 @@
   an alias (`const g = f; hurt(g)`) (#1316). Each of these used to copy it with the "Cloned object is used" warning, so
   the change made through the other holder was lost.
 
+- -mm=own: a `for (let i ...)` variable the loop body assigns (or that holds an object), passed on by a closure made in
+  the body to a closure that leaves it (`const mk = () => { handlers.push(() => i); }`), is now an error, as capturing it
+  directly was. Every such closure saw the loop's last value (`6 6 6` where JavaScript gives `1 3 5`).
 - `-mm=own --own-fallback=count` counts what an escaping closure captures by copy as `-mm=rc` counts it: a `const`
   used again after the closure captured it (`const s = mk(); k.cb = () => s.n; print(s.n)`), and a parameter or `this`
   captured into a closure that escapes (`return () => c.x`). So is a variable an escaping closure shares with its

@@ -122,6 +122,11 @@ constexpr int64_t OWN_CAPTURED_CELL_POSITION = -5;
 // cell. A cell that borrows its value (a captured parameter's) cannot be assigned: the old value is
 // the caller's.
 #define OWN_ASSIGNS_CAPTURES_ATTR_NAME "__own_assigns_captures"
+// The fields of a closure's capture box whose cell its body passes on to a closure that leaves the body (stored,
+// returned, pushed, given to a call that keeps it), directly or through a closure it builds: OwnershipSignaturePass.
+// A `for (let ...)` variable own leaves the loop's one (OWN_LOOP_SHARED_BINDING_ATTR_NAME) passed on that way from a
+// closure made in the loop is refused, as one captured directly is: every such closure would see the last value.
+#define OWN_PASSES_ON_CAPTURES_ATTR_NAME "__own_passes_on_captures"
 // The arguments a generator's state object borrows from (OWN_BORROWING_FIELDS_ATTR_NAME): the
 // result is the caller's to own, but no use of it may come after any of these arguments is given
 // back, and it may not be kept anywhere that outlives them.
