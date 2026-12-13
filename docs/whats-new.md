@@ -6,6 +6,12 @@
   an alias (`const g = f; hurt(g)`) (#1316). Each of these used to copy it with the "Cloned object is used" warning, so
   the change made through the other holder was lost.
 
+- `-mm=own --own-fallback=count` counts the method values `-mm=own` refuses as `-mm=rc` counts them: a class object's
+  (`h.f = v.get; h.g = v.get`, `const f = v.get; keep.push(v)`) and one read through an interface (`c = ig.get`,
+  `return o.fn`). The method value holds its object as an extra owner, through the object's type tag. And `-mm=rc` no
+  longer runs a function read out of an interface's function-typed property (`o.fn` of `{ fn: () => number }`, filled by
+  a class method) on a freed object: the bound value takes the tag of what the interface shows.
+
 - `-mm=own` too: an object literal written with integer values and given for a type with `number` fields is the same
   object there, not a copy (#1316): `const a = { hp: 100, x: 0 }; hurt(a)` prints 70 under own as under the other
   models. As for a class object, a holder that keeps the object moves it, so the variable read after `keeper.keep(a)` is a

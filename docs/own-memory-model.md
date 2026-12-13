@@ -591,6 +591,15 @@ another function, or one captured by a closure, stays an error. In a function wi
 too: its counts go back at an exception's way out as at a `return`. Not where a handler that unwinds out
 of the function touches it, nor a record thrown there (`try { throw h } catch (e) {}`): those stay errors.
 
+A method value `-mm=own` refuses is counted as `-mm=rc` counts it: of a class object stored twice (`h.f = v.get;
+h.g = v.get`), kept while its object is kept elsewhere (`const f = v.get; keep.push(v); f()`), passed beside its object
+(`callWith(c.get, c)`) or held in a `let` given method values; and a method read through an interface, kept past the
+interface (`c = ig.get`) or returned (`return o.get`), a function-typed property's value too (`return o.fn` of
+`{ fn: () => number }` a class method fills). It carries its object's type tag (through an interface, the one the
+interface's vtable holds), so each of rc's retains of it is an extra owner of the object, and each release gives one
+back. One stored into a field of its own object holds it weakly, as under rc. Methods read by a computed key
+(`c[pick(0)]`), and closures, are not covered.
+
 The flag is meant as a general rule: what `-mm=own` refuses is left to `-mm=rc`'s counting. Besides
 the cases above, a borrow with no count of its own is counted too - an object read out of a field
 or an element, or a call's result that the callee only lends, used or kept after what it was read
