@@ -2229,6 +2229,11 @@ namespace mlirgen
         {
             // we need it for support "undefined type" in 'let' without initialization
             item->parent = variableDeclarationListAST;
+            // ...and an untyped literal its value finds its declaration from it (collectFieldsNumberAtUse, #1316)
+            if (!item->type && item->initializer && item->initializer == SyntaxKind::ObjectLiteralExpression)
+            {
+                item->initializer->parent = item;
+            }
 
             // --export filters by name, and one statement can declare several names. Only a
             // variable of the module or a namespace can be exported: a filter such as `all` matched
