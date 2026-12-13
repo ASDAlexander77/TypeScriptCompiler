@@ -2177,6 +2177,21 @@ namespace own_inference
                 auto value = fill.second.getValue();
                 llvm::SmallVector<mlir::Operation *> ends;
                 llvm::StringRef captured = "this value";
+                // a `for (let ...)` variable own leaves the loop's one, which a closure made in the loop passes on to a
+                // closure that leaves it (OWN_PASSES_ON_CAPTURES_ATTR_NAME): every such closure would see the last
+                // value - refused, as one capturing it directly is
+                if (auto cellVarOp = isCellVariable(value) ? value.getDefiningOp<mlir_ts::VariableOp>() : mlir_ts::VariableOp();
+                    cellVarOp && cellVarOp->hasAttr(OWN_LOOP_SHARED_BINDING_ATTR_NAME) && takerLoops(fill.second, cellVarOp))
+                {
+                    auto passedOn = boundOp->getAttrOfType<mlir::DenseI32ArrayAttr>(OWN_PASSES_ON_CAPTURES_ATTR_NAME);
+                    if (passedOn && llvm::is_contained(passedOn.asArrayRef(), static_cast<int32_t>(fill.first)))
+                    {
+                        reportMovedInLoop(fill.second, varName(cellVarOp));
+                        ok = false;
+                        break;
+                    }
+                }
+
                 if (mlir::isa<mlir_ts::RefType>(value.getType()))
                 {
                     if (isCellVariable(value))

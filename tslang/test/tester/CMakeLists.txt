@@ -8085,7 +8085,7 @@ foreach(fallback_test own/own_err_shared_union_owned
                       own/own_fallback_cycle_beside_error own/own_fallback_argument_place_kept_stays_error
                       own/own_fallback_walk_lent_call_stays_error own/own_fallback_unlink_walk_read_after_stays_error
                       own/own_fallback_lent_let_finally_read_stays_error
-                      own/own_fallback_cell_written_before_return_stays_error)
+                      own/own_fallback_cell_written_before_return_stays_error own/own_err_loop_binding_nested)
     get_filename_component(fallback_name "${fallback_test}" NAME)
     add_test(NAME test-own-fallback-ir-${fallback_name}
              COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang> -DMODE=EXPECT_ERROR
@@ -8876,6 +8876,7 @@ set(own_error_cases
     "own_err_closure_escape_param|:7:12: error: a closure that escapes owns what it captures, but -mm=own cannot move 'c' into it: its value is the caller's"
     "own_err_closure_escape_inherited|:9:21: error: a closure that escapes owns what it captures, but -mm=own cannot move this variable into it: it is captured from an enclosing function"
     "own_err_closure_escape_loop|:16:29: error: 'a' is moved inside a loop but was made outside it"
+    "own_err_loop_binding_nested|:18:21: error: 'i' is moved inside a loop but was made outside it"
     "own_err_closure_escape_some_paths|:17:29: error: 'a' is moved here on some paths only"
     "own_err_closure_outlives_cell|:13:11: error: '[^']*' borrows '[^']*', which it captures, but runs here after '[^']*' is released"
     "own_err_closure_copy_moved|:13:11: error: '[^']*' borrows '[^']*', which it captures, but runs here after '[^']*' is released"

@@ -182,6 +182,15 @@ class OwnershipSignaturePass : public mlir::PassWrapper<OwnershipSignaturePass, 
 
     llvm::DenseMap<mlir::Operation *, llvm::SetVector<int32_t>> assignedCache;
 
+    // The fields of a closure body's capture box whose cell it passes on to a closure that leaves the body
+    // (OWN_PASSES_ON_CAPTURES_ATTR_NAME), directly or through a closure it builds. Every field, when the body is
+    // unknown or a cell goes anywhere this does not follow.
+    llvm::SetVector<int32_t> passedOnCaptures(mlir_ts::FuncOp funcOp, int depth = 0);
+    bool cellPassedOn(mlir::Value cell, int depth);
+    // Does this closure value leave the function that builds it - anything but calls through it and its own count?
+    bool closureLeaves(mlir::Value closure, int depth = 0);
+    llvm::DenseMap<mlir::Operation *, llvm::SetVector<int32_t>> passedOnCache;
+
     // What a call may reach: known, when every candidate is a function defined in this module (or
     // the call goes through the `.instanceOf` slot, or reaches a function another module says
     // destroys nothing); else anything.
