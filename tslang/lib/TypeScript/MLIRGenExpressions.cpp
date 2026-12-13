@@ -5747,6 +5747,11 @@ namespace mlirgen
             }
         };
 
+        // (only a question: what the types it asks about say of themselves is no error of the program's)
+        mlir::ScopedDiagnosticHandler quiet(builder.getContext(), [](mlir::Diagnostic &) { return mlir::success(); });
+        GenContext evalGenContext(genContext);
+        evalGenContext.allowPartialResolve = true;
+
         auto isTheVariable = [&](Node node) {
             return node && node == SyntaxKind::Identifier && MLIRHelper::getName(node.as<Identifier>()) == name;
         };
@@ -5774,7 +5779,7 @@ namespace mlirgen
                     mlir::Type calleeType;
                     if (node == SyntaxKind::CallExpression)
                     {
-                        calleeType = evaluate(callee, genContext);
+                        calleeType = evaluate(callee, evalGenContext);
                     }
 
                     if (calleeType && mth.isAnyFunctionType(calleeType))
@@ -6195,7 +6200,10 @@ namespace mlirgen
             }
         }
 
-        if (!oli.widenIntegers && !genContext.receiverType)
+        // (not under -mm=own: there a second holder of the object moves it - `const p: T = u; k.keep(u); u.name` was a copy
+        // own accepted, and as one object it is a use after a move, 00tslang_issue_211 - so own keeps the copy, with its
+        // "Cloned object is used" warning)
+        if (!oli.widenIntegers && !genContext.receiverType && compileOptions.memoryModel != MemoryModelOwn)
         {
             collectFieldsNumberAtUse(objectLiteral, oli.widenFields, genContext);
         }

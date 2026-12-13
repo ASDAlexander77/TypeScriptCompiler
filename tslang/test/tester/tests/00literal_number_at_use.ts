@@ -3,7 +3,8 @@
 // parameter type's layout and the callee's change was lost (tslang printed 100 where Node prints 70). A literal declared
 // into an untyped `const` or `let` now types such a field `number` where its variable is given for one - a call's
 // argument (a function, a method, a static method, a function value declared after it), a typed variable - so the
-// variable is that object. Other integer fields, and a plain `let i = 0`, stay s32.
+// variable is that object. Other integer fields, and a plain `let i = 0`, stay s32. Not under -mm=own, where a second
+// holder of the object moves it: own keeps the copy (with its warning).
 interface Unit { hp: number; x: number }
 type Pos = { x: number; y: number };
 

@@ -1,5 +1,13 @@
 # What's new
 
+- An object literal written with integer values and given for a type with `number` fields is now the same object
+  there, not a copy: `const a = { hp: 100, x: 0 }; hurt(a)` of `hurt(u: Unit)`, `Unit`'s fields `number`, sees `hurt`'s
+  change in `a` (#1316). A literal declared into an untyped `const` or `let` looks at where its variable is given in the
+  function (or the file): a call's argument (a function, a method, a function value declared after it) or a typed
+  variable. A field that type expects as `number` is typed `number` in the literal. Its other integer fields, and a plain
+  `let i = 0`, stay `s32`. A literal given for such a type in ways the compiler does not see (stored first, returned) is
+  still copied, with the "Cloned object is used" warning. Not under `-mm=own`, where giving the object to a second
+  holder moves it: own keeps the copy.
 - A GPU kernel takes an array of an object type (`ps: { x: number, y: number }[]`), object types in its fields too: the
   kernel has each object's fields by value, and a launch copies them in and back into the same objects, so the program's
   other references see what the kernel wrote. `gpuMap` to objects works the same way (its results are new objects).
