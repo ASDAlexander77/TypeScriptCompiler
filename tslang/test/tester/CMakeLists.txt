@@ -11580,6 +11580,33 @@ foreach(method_value_mm "-mm=rc" "-mm=own --own-fallback=count")
                          PROPERTIES PASS_REGULAR_EXPRESSION "1399863335"
                                     FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
 endforeach()
+# -mm=own: a global bound by its initializer to a temporary's method value (`let f = mv(3).get`, `new V(4).get`) owns the
+# temporary (moveTemporaryIntoGlobalMethodValues: the initializer's release of it was left, and the global ran on freed
+# memory); under own, the flag and rc
+foreach(global_method_mm "-mm=own" "-mm=own --own-fallback=count" "-mm=rc")
+    string(REPLACE " " ";" global_method_args "${global_method_mm}")
+    string(REGEX REPLACE "[^a-z]+" "-" global_method_name "${global_method_mm}")
+    add_test(NAME test-jit-own-global-temporary-method-value${global_method_name}
+             COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib ${global_method_args}
+                     --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                     "${PROJECT_SOURCE_DIR}/test/tester/own/own_global_temporary_method_value.ts")
+    set_tests_properties(test-jit-own-global-temporary-method-value${global_method_name}
+                         PROPERTIES PASS_REGULAR_EXPRESSION "14000"
+                                    FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
+endforeach()
+# ...and, with --own-fallback=count, one bound to a global's field's method value (`let f = G.v.get`): counted, the method
+# value carrying the object's tag; the globals given new method values and the field a new object each round; looped
+foreach(global_field_method_mm "-mm=rc" "-mm=own --own-fallback=count")
+    string(REPLACE " " ";" global_field_method_args "${global_field_method_mm}")
+    string(REGEX REPLACE "[^a-z]+" "-" global_field_method_name "${global_field_method_mm}")
+    add_test(NAME test-jit-own-fallback-global-method-value-loop${global_field_method_name}
+             COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib ${global_field_method_args}
+                     --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                     "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_global_method_value_loop.ts")
+    set_tests_properties(test-jit-own-fallback-global-method-value-loop${global_field_method_name}
+                         PROPERTIES PASS_REGULAR_EXPRESSION "2115248126"
+                                    FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
+endforeach()
 # A function-typed interface property filled by a class method, read as a value through the interface and kept past the
 # object's other owners: the bound value takes the tag of what the interface shows from its vtable, under rc (it took no
 # tag and ran on a freed object) and under the flag (USER DECISION 2026-12-13); looped
