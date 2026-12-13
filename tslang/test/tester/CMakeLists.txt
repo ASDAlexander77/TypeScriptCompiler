@@ -11359,6 +11359,31 @@ add_test(NAME test-jit-own-fallback-unlink-walk-loop
 set_tests_properties(test-jit-own-fallback-unlink-walk-loop
                      PROPERTIES PASS_REGULAR_EXPRESSION "28620000"
                                 FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
+# -mm=own --own-fallback=count: an exported module global's value given to the constructor of an object that leaves the
+# function (raytrace's `new Sphere(.., Surfaces.shiny)`), the global then given a new value: the constructor is given a
+# count of its own, as under rc; looped. A borrowing object's constructor is not (its field is never given back): the
+# error stays. And the ray tracer itself, as under rc.
+add_test(NAME test-jit-own-fallback-exported-global-ctor-kept-loop
+         COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own --own-fallback=count
+                 --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_exported_global_ctor_kept_loop.ts")
+set_tests_properties(test-jit-own-fallback-exported-global-ctor-kept-loop
+                     PROPERTIES PASS_REGULAR_EXPRESSION "149985007"
+                                FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
+add_test(NAME test-own-fallback-err-own_fallback_exported_global_borrowing_object_stays_error
+         COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib -mm=own --own-fallback=count
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_exported_global_borrowing_object_stays_error.ts"
+                 -o "${CMAKE_CURRENT_BINARY_DIR}/own-fallback-exported-global-borrowing-object.ll")
+set_tests_properties(test-own-fallback-err-own_fallback_exported_global_borrowing_object_stays_error
+                     PROPERTIES PASS_REGULAR_EXPRESSION ":10:12: error: a value that borrows 'Surfaces.shiny' is used here after"
+                                FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed")
+add_test(NAME test-jit-own-fallback-raytrace
+         COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own --own-fallback=count
+                 --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                 "${PROJECT_SOURCE_DIR}/test/tester/tests/raytrace.ts")
+set_tests_properties(test-jit-own-fallback-raytrace
+                     PROPERTIES PASS_REGULAR_EXPRESSION "start[.][.][.][\r\n]+done[.]"
+                                FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
 # -mm=own --own-fallback=count: a value moved into an object literal's field and used again after it (two records a
 # callee keeps, a record returned, an inner block's const in an outer record, one path only, a throw after): the
 # literal's field given a count of its own where it is stored (literalFieldStore); looped

@@ -499,6 +499,17 @@ covers what those fixes had to repair.
        prints rc's output, flat at 10000 and 40000 rounds (46 MB, rc 58 MB). own_fallback_record_field_stays_error
        (the double free of fuzz 1122397) now runs as rc does, renamed own_fallback_record_field_counted. A move
        inside a `try` the exception can leave before (`moved here on some paths only`) stays an error.
+     - 2026-12-13: readCountable's `keptBy` (a read's last use a call that keeps it, given a count of its own by
+       retainKeptCountedArguments) excluded every constructor of an object made here, for the one that becomes a
+       borrowing object (its field emptied and never released: a leak of every round's object, found in review,
+       own_fallback_held_read_ctor_borrowing_loop). It now excludes only the constructor calls classifyBorrowingObjects
+       made borrowing objects (run.borrowingObjectCalls). An object kept or leaving the function owns its field and
+       gives that count back. This was what kept tests/raytrace.ts (the benchmark) refused under the flag as a closed
+       program: `new Sphere(.., Surfaces.shiny)` of an exported module global, in the scene `defaultScene` returns. It
+       now prints rc's output (exe: about 220 ms against rc's 320 ms). A looped test of an exported global given to
+       such constructors, the global then assigned, is flat at 10000 and 40000 rounds (45.9 and 45.5 MB, rc 45.4 and
+       45.5); own_fallback_held_read_ctor_borrowing_loop stays flat (46.0 MB, rc 45.5); a borrowing object's
+       constructor given an exported global stays an error, as on main.
    - A repair that adds a retain adds the release on every path out, the unwind paths too. Where it cannot (a
      function with a `try`, for most repairs today; a held borrow's hidden local is given back there), the error stays.
 4. **A site that cannot leave its value's operations whole stays an error,** and the guide (`docs/own-memory-model.md`,

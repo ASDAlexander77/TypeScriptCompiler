@@ -551,7 +551,10 @@ takes it (`f(n, (n = mk(), 0))`) keeps rc's count of the value read, from the re
 count of its own, as under rc. So does a `let` destructured from an element (`let [a] = pair`) that is returned, or
 used after the array is given a new one. A global's value given to a function that keeps it (`keep(h, g)`, where
 `keep` stores or pushes its parameter) gives that function a count of its own, as under rc, so `g` may be given a new
-value later. A local declared from an array literal (`const x = [i, 1]`) that is used after it is moved (`h.items =
+value later. So does a constructor that keeps it, for an object that is kept or leaves the function (`new Sphere(1,
+Surfaces.shiny)` in the scene a function returns, an exported module global another module may assign); the
+constructor of a borrowing object made here and kept nowhere (`const k = new K(Surfaces.shiny)`) is not, and the
+error stays. A local declared from an array literal (`const x = [i, 1]`) that is used after it is moved (`h.items =
 x; x.push(2)`, `[x, x, x]`) is counted, as under rc; a local given a literal later (`x = [2, 3]`) is not, and stays
 an error. A local that reads a global (`const a = G`) where `-mm=own` cannot prove the global keeps its value while
 the local is used (the function calls one that gives the global a new value) is counted, as under rc: it holds what
