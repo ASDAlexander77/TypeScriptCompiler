@@ -381,7 +381,10 @@ read while the literal lives, and keeping it past that is an error. The same hol
 - a tuple local declared from a nested tuple literal (`const nt: [number, [number, number[]]] = [x, [2,
   [3, 4]]]`, or `[x, [x, a]]` of a `let` array `a`): the local owns all of it, as it owns a one-level
   literal, and `a` moves in (using `a` afterwards is an error). Class objects in it, at any depth
-  (`[x, [x, [new C(x), c]]]`), move in the same way;
+  (`[x, [x, [new C(x), c]]]`), move in the same way. Such a local's object or array field can be
+  returned as the local ends (`const t: [number, number[]] = [1, [2]]; return t[1]`): it moves out,
+  and the field is left empty for the local's release. A `finally` that reads the field after it,
+  or a closure that captures the local, keeps it a borrow, and returning it is still an error;
 - a literal given a local's object as well as new ones (`f([mk(i), o])`), or only locals' objects and
   read (`[o].length`): the local's object moves into it (using `o` afterwards is an error) and is freed
   with it. A literal of locals given straight to a call (`f([o])`) still borrows them;

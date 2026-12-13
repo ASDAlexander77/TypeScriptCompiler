@@ -2226,8 +2226,19 @@ namespace own_inference
             return true;
         }
 
+        // (a field emptied at its read, the value moving out of the function: the local's releases free
+        // nothing of it - fieldTakeOf)
+        auto endsTakenSlot = [&](mlir::Operation *drop) {
+            auto releaseSlotOp = mlir::dyn_cast<mlir_ts::ReleaseSlotOp>(drop);
+            return take.taker && take.emptyAtRead && releaseSlotOp && releaseSlotOp.getSlot() == take.slot.getResult();
+        };
         for (auto *end : rootEnds(chain))
         {
+            if (endsTakenSlot(end))
+            {
+                continue;
+            }
+
             if (outlives(end))
             {
                 return false;
@@ -2353,7 +2364,7 @@ namespace own_inference
 
         for (auto *drop : run.drops)
         {
-            if (countedStoreReleases.contains(drop))
+            if (countedStoreReleases.contains(drop) || endsTakenSlot(drop))
             {
                 continue;
             }
@@ -2406,7 +2417,7 @@ namespace own_inference
         if (take.taker && !dryRun)
         {
             mlir::OpBuilder builder(take.taker->getContext());
-            builder.setInsertionPointAfter(take.taker);
+            builder.setInsertionPointAfter(take.emptyAtRead ? read : take.taker);
             auto fieldType = mlir::cast<mlir_ts::RefType>(take.field.getType()).getElementType();
             auto empty = builder.create<mlir_ts::DefaultOp>(take.taker->getLoc(), fieldType);
             builder.create<mlir_ts::StoreOp>(take.taker->getLoc(), empty, take.field);
@@ -2530,6 +2541,8 @@ namespace own_inference
         }
 
         // a move into a container: an item pushed, a store into a place or a global, a call that keeps it
+        // ...or out of the function: a store into its result slot (`const t: [number, number[]] = [1, [2]];
+        // return t[1];`) - the local ends with the return, and nothing reads the field after (fieldTakeHolds)
         auto movesIn = false;
         if (auto pushOp = mlir::dyn_cast<mlir_ts::ArrayPushOp>(taker))
         {
@@ -2539,6 +2552,20 @@ namespace own_inference
         {
             movesIn = storeOp.getValue() == value &&
                       (isPlace(storeOp.getReference()) || storeOp.getReference().getDefiningOp<mlir_ts::AddressOfOp>());
+            // rc releases the local between its retain and the store: the field is emptied at the read, so
+            // that release frees nothing of it. Only rc's own retains and releases run between the two.
+            auto resultSlot = storeOp.getReference().getDefiningOp<mlir_ts::VariableOp>();
+            if (!movesIn && storeOp.getValue() == value && resultSlot && isResultSlot(resultSlot) &&
+                read->getBlock() == storeOp->getBlock() && read->isBeforeInBlock(storeOp))
+            {
+                movesIn = true;
+                for (auto *between = read->getNextNode(); between != storeOp; between = between->getNextNode())
+                {
+                    movesIn = movesIn && mlir::isa<mlir_ts::RetainOp, mlir_ts::ReleaseSlotOp, mlir_ts::ReleaseOp>(between);
+                }
+
+                take.emptyAtRead = movesIn;
+            }
         }
         else if (isCall(taker))
         {
