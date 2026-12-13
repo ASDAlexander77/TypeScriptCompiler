@@ -540,6 +540,19 @@ namespace own_signature
                 mlir::OpBuilder builder(resultOp);
                 auto retainOp = builder.create<mlir_ts::RetainOp>(resultOp.getLoc(), resultOp->getOperand(0));
                 retainOp->setAttr(OWN_COUNTED_ATTR_NAME, builder.getUnitAttr());
+                // (a method of the object, `let f = G.v.get`: the method value carries the object's tag, so the retain is
+                // an extra owner of the object - OWN_COUNTED_BOUND_ATTR_NAME; untagged it counted nothing)
+                auto result = resultOp->getOperand(0);
+                while (auto castOp = result.getDefiningOp<mlir_ts::CastOp>())
+                {
+                    result = castOp.getIn();
+                }
+
+                if (mlir::isa_and_nonnull<mlir_ts::ThisSymbolRefOp, mlir_ts::ThisVirtualSymbolRefOp>(result.getDefiningOp()))
+                {
+                    result.getDefiningOp()->setAttr(OWN_COUNTED_BOUND_ATTR_NAME, builder.getUnitAttr());
+                }
+
                 mlir::emitWarning(resultOp.getLoc(), "-mm=own counts this object here (--own-fallback=count); a cycle through "
                                                      "it is never freed")
                         .attachNote(resultOp.getLoc())
@@ -722,6 +735,80 @@ namespace own_signature
                 signalPassFailure();
             }
         }
+    }
+
+    void OwnershipSignaturePass::moveTemporaryIntoGlobalMethodValues(mlir::ModuleOp module)
+    {
+        module.walk([&](mlir_ts::GlobalOp globalOp) {
+            mlir_ts::GlobalResultOp resultOp;
+            globalOp.getInitializerRegion().walk([&](mlir_ts::GlobalResultOp found) { resultOp = found; });
+            if (!resultOp || resultOp->getNumOperands() != 1)
+            {
+                return;
+            }
+
+            // the result, through casts: a method of a class object (a view of it, isView)
+            auto value = resultOp->getOperand(0);
+            while (auto castOp = value.getDefiningOp<mlir_ts::CastOp>())
+            {
+                value = castOp.getIn();
+            }
+
+            auto *methodOp = value.getDefiningOp();
+            if (!mlir::isa_and_nonnull<mlir_ts::ThisSymbolRefOp, mlir_ts::ThisVirtualSymbolRefOp>(methodOp) || !isView(methodOp) ||
+                methodOp->hasAttr(OWN_BOUND_OWNS_OBJECT_ATTR_NAME))
+            {
+                return;
+            }
+
+            // ...of an object the initializer makes and owns: a `new`, or a call whose result is the caller's
+            auto object = rootOf(methodOp->getOperand(0));
+            auto *objectDef = object.getDefiningOp();
+            auto made = mlir::isa_and_nonnull<mlir_ts::NewOp>(objectDef) && objectDef->hasAttr(OWNED_RESULT_ATTR_NAME);
+            if (!made && objectDef && isCall(objectDef))
+            {
+                made = isFresh(object);
+            }
+
+            if (!made || objectDef->getParentOfType<mlir_ts::GlobalOp>() != globalOp)
+            {
+                return;
+            }
+
+            // ...given back once by the initializer, and taken by nothing else
+            mlir_ts::ReleaseOp releaseOp;
+            auto releases = 0;
+            auto taken = false;
+            forEachUse(object, [&](mlir::Operation *user, mlir::Value used) {
+                if (auto release = mlir::dyn_cast<mlir_ts::ReleaseOp>(user))
+                {
+                    releaseOp = release;
+                    ++releases;
+                    return;
+                }
+
+                // (a call that only borrows it - its constructor, a method called on it - leaves it here; the GlobalResult,
+                // reached through the method value - a view of it - is the move itself)
+                auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(user);
+                taken = taken || mlir::isa<mlir_ts::RetainOp>(user) || (storeOp && storeOp.getValue() == used);
+                if (isCall(user))
+                {
+                    auto args = callArgs(user);
+                    auto facts = callFacts(resolve(user));
+                    for (auto index = 0; index < static_cast<int>(args.size()); ++index)
+                    {
+                        taken = taken || (args[index] == used && llvm::is_contained(facts.owned, index));
+                    }
+                }
+            });
+            if (releases != 1 || taken)
+            {
+                return;
+            }
+
+            releaseOp.erase();
+            methodOp->setAttr(OWN_BOUND_OWNS_OBJECT_ATTR_NAME, mlir::UnitAttr::get(&getContext()));
+        });
     }
 
     void OwnershipSignaturePass::ownGlobalInitializerCalls(mlir::ModuleOp module)

@@ -610,6 +610,8 @@ namespace own_signature
         markOverridableReached();
         exportNoDrops();
         ownGlobalInitializerCalls(module);
+        // (after the facts: whether a call's result is the initializer's own)
+        moveTemporaryIntoGlobalMethodValues(module);
 
         module.walk([&](mlir_ts::CreateBoundFunctionOp boundOp) {
             if (!boundOp->hasAttr(OWNS_CAPTURE_ATTR_NAME))

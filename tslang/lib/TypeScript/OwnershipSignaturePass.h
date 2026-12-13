@@ -1268,6 +1268,13 @@ class OwnershipSignaturePass : public mlir::PassWrapper<OwnershipSignaturePass, 
     // under own too.
     void rejectBorrowedGlobalInitializers(mlir::ModuleOp module);
 
+    // A global given by its initializer a method of an object the initializer makes (`let f = mv(3).get`, `new V(4).get`):
+    // the method value takes the object in (a method value stored moves its object - USER RULING 2026-11-16) and the
+    // global owns it. The function pass does this in a body (OWN_BOUND_OWNS_OBJECT_ATTR_NAME, the release of the object
+    // erased), but runs on no initializer: the object was released at the initializer's end, and the global's method
+    // ran on freed memory.
+    void moveTemporaryIntoGlobalMethodValues(mlir::ModuleOp module);
+
     static bool keepsOnlyUnusedMore(mlir_ts::FuncOp funcOp, llvm::ArrayRef<int32_t> owned, llvm::ArrayRef<int32_t> keeps);
 
     // A local that holds what a field holds is read as the field (TSLANG 47): `let r = this.cached;
