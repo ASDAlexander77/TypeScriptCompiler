@@ -7755,6 +7755,13 @@ foreach(return_field_mm "rc" "own" "own;--own-fallback=count")
     set_tests_properties(test-jit-${return_field_name}-own_return_record_field_loop
                          PROPERTIES PASS_REGULAR_EXPRESSION "200020000"
                                     FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
+    add_test(NAME test-jit-${return_field_name}-own_record_field_returned
+             COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=${return_field_mm}
+                     --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                     "${PROJECT_SOURCE_DIR}/test/tester/own/own_record_field_returned.ts")
+    set_tests_properties(test-jit-${return_field_name}-own_record_field_returned
+                         PROPERTIES PASS_REGULAR_EXPRESSION "first 1"
+                                    FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
 endforeach()
 
 # The ray tracer, own's copy of the benchmark at 64x64 (spec 34), under every model. Its surfaces are
@@ -9001,7 +9008,6 @@ set(own_error_cases
     "own_err_borrowing_record_borrowed_again|:29:11: error: '[^']*' borrows the result of 'A[.]hit' but is used here after it may be released or overwritten"
     "own_err_destructure_element_reassigned|:10:11: error: 'a' borrows 'pair..' but is used here after it may be released or overwritten"
     "own_err_destructure_element_returned|:9:5: error: 'a' borrows 'pair..' and cannot be stored, returned or captured"
-    "own_err_record_field_returned|:12:5: error: a value that borrows a field cannot be stored, returned or captured"
     "own_err_destructured_field_returned|:16:5: error: 'a' borrows a temporary and cannot be stored, returned or captured"
     "own_err_borrowing_record_const_field|:20:11: error: '[^']*' borrows the result of 'hit' but is used here after it may be released or overwritten"
     "own_err_record_without_lends|:11:1: error: '@record' of 'pairOf' says its result is a borrowing record, but no '@lends' names what it borrows"
