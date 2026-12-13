@@ -1246,9 +1246,10 @@ namespace own_inference
         signalPassFailure();
     }
 
-    void OwnershipInferencePass::reportUsedAfterEscapingCapture(mlir::Operation *use, mlir::Operation *capture, llvm::StringRef name)
+    void OwnershipInferencePass::reportUsedAfterEscapingCapture(mlir::Operation *use, mlir::Operation *capture, llvm::StringRef name,
+                                                                bool counted)
     {
-        if (!reportingUncounted())
+        if (counted ? !reporting() : !reportingUncounted())
         {
             return;
         }

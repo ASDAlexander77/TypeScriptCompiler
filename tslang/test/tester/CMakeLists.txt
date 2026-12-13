@@ -7987,6 +7987,8 @@ if(WIN32)
                                   own_err_method_value_twice own_err_method_value_used_after own_err_borrow_bound_method
                                   own_err_conditional_move_bound_method own_err_conditional_move_old_view
                                   own_err_interface_method_value_returned
+                                  own_err_callback_result_captured own_err_capture_two_closures
+                                  own_err_closure_calls_closure_returned own_err_closure_calls_closure_stored
                                  )
         add_test(NAME test-own-fallback-run-${fallback_general_test}
                  COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own --own-fallback=count
@@ -11592,6 +11594,20 @@ foreach(default_closure_mm "-mm=rc" "-mm=own" "-mm=own --own-fallback=count")
                      "${PROJECT_SOURCE_DIR}/test/tester/own/own_default_closure_loop.ts")
     set_tests_properties(test-jit-own-default-closure-loop${default_closure_name}
                          PROPERTIES PASS_REGULAR_EXPRESSION "8000000"
+                                    FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
+endforeach()
+# -mm=own --own-fallback=count: a const an escaping closure captures by copy and that is used again after (stored in a
+# holder, two closures, returned, captured anew each round, with a throw): counted as rc counts it - the box keeps rc's
+# retain at the capture, an extra owner, and the local its own; looped under rc and the flag
+foreach(closure_copy_mm "-mm=rc" "-mm=own --own-fallback=count")
+    string(REPLACE " " ";" closure_copy_args "${closure_copy_mm}")
+    string(REGEX REPLACE "[^a-z]+" "-" closure_copy_name "${closure_copy_mm}")
+    add_test(NAME test-jit-own-fallback-closure-copy-loop${closure_copy_name}
+             COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib ${closure_copy_args}
+                     --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                     "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_closure_copy_loop.ts")
+    set_tests_properties(test-jit-own-fallback-closure-copy-loop${closure_copy_name}
+                         PROPERTIES PASS_REGULAR_EXPRESSION "483398333"
                                     FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
 endforeach()
 # -mm=own: a global bound by its initializer to a temporary's method value (`let f = mv(3).get`, `new V(4).get`) owns the
