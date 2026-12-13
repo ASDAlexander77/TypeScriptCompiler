@@ -572,6 +572,16 @@ covers what those fixes had to repair.
        per call (108 MB against rc's 44 MB, own_default_closure_loop); fixed, it is what kept `f = () => this`
        defaults (00tslang_issue_179) from staying flat once counted. own_fallback_closure_copy_loop is flat against
        rc at 10000, 40000 and 1000000 rounds (47.5 MB, rc 60 MB); five own error tests now run under the flag.
+     - 2026-12-13: closures, PR 2 of 2: cells. decideEscaping counts a cell an escaping closure cannot take over
+       (escapingCellCounted: captured from an enclosing function, taken in a loop, used after the capture, released on
+       some paths only, or borrowed by a closure that does not escape and runs after; movesCellAway asks it too): the
+       closure's `ts.RetainCell` is kept with OWN_COUNTED_ATTR_NAME, lowered under own to an extra owner of the cell
+       (emitExtraIncRef), and the frame keeps its `ts.ReleaseCell`s; emitReleaseCell already honours extra owners. A
+       closure storing or returning what it reads out of a cell keeps rc's retain for that place, counted
+       (reportSecondReference). Not counted: a `for (let i ...)` variable own's MLIRGen leaves the loop's one because the
+       body assigns it (OWN_LOOP_SHARED_BINDING_ATTR_NAME; counted, every closure saw the last value, 00tslang_issue_176),
+       and a cell whose value is the caller's. own_fallback_closure_cell_loop is flat against rc at 10000, 40000 and
+       1000000 rounds (48-49 MB, rc 61 MB); six more own error tests and seven tests/ programs run under the flag.
    - A repair that adds a retain adds the release on every path out, the unwind paths too. Where it cannot (a
      function with a `try`, for most repairs today; a held borrow's hidden local is given back there), the error stays.
 4. **A site that cannot leave its value's operations whole stays an error,** and the guide (`docs/own-memory-model.md`,

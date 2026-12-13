@@ -253,6 +253,9 @@
 // `this`), so the release frees the cell and leaves the value to its owner.
 #define OWN_BORROWS_CAPTURES_ATTR_NAME "__own_borrows_captures"
 #define OWN_CELL_BORROWS_ATTR_NAME "__own_cell_borrows"
+// -mm=own: a `for (let i ...)` variable a closure in the body may capture that MLIRGen left the loop's one variable, with no copy
+// per iteration (the body assigns it): --own-fallback=count never counts its cell (each closure would see the last value)
+#define OWN_LOOP_SHARED_BINDING_ATTR_NAME "__own_loop_shared_binding"
 // -mm=own only, set by OwnershipSignaturePass on the module for the lowering and the inference: the
 // fields of a generator's state object that borrow what they hold from the generator's arguments,
 // as [[type, [field...]], ...] keyed by the state's tuple type, the `.captured` box's index first.

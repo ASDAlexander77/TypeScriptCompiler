@@ -349,6 +349,61 @@ namespace own_inference
     {
         noteUninitializedLet(op);
         noteMergedBorrow(op);
+
+        // --own-fallback=count: what a closure reads out of a captured variable's cell and stores or returns
+        // (`const f = () => s; return f()`) keeps rc's retain for that place, counted - one more owner of the value, which
+        // the place gives back; the cell keeps its own (own fallback closures design, PR 2)
+        if (countsFallback && mlir::isa<mlir_ts::RetainOp>(op))
+        {
+            auto read = rootOf(value ? value : retainedValue(op)).getDefiningOp<mlir_ts::LoadOp>();
+            // ...only when nothing between the read and the retain may give the cell another value - a store to it, or
+            // any call (another closure may assign it): the cell gave the value it held back there, and the count would
+            // be of freed memory (`const t = m; m = null; return t`)
+            auto unchanged = [&]() {
+                if (read->getBlock() != op->getBlock() || !read->isBeforeInBlock(op))
+                {
+                    return false;
+                }
+
+                for (auto *between = read->getNextNode(); between && between != op; between = between->getNextNode())
+                {
+                    auto writes = false;
+                    between->walk([&](mlir::Operation *inner) {
+                        if (isCall(inner) || mlir::isa<mlir_ts::CallIndirectOp>(inner))
+                        {
+                            writes = true;
+                        }
+                        else if (auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(inner))
+                        {
+                            writes |= storeOp.getReference() == read.getReference();
+                        }
+                        else if (auto releaseSlotOp = mlir::dyn_cast<mlir_ts::ReleaseSlotOp>(inner))
+                        {
+                            writes |= releaseSlotOp.getSlot() == read.getReference();
+                        }
+                    });
+                    if (writes)
+                    {
+                        return false;
+                    }
+                }
+
+                return true;
+            };
+            if (read && isLoadedCell(read.getReference()) && ownsHeap(read.getResult()) && !isHandle(read.getResult()) &&
+                unchanged())
+            {
+                setAttrTracked(op, OWN_COUNTED_ATTR_NAME);
+                if (!dryRun)
+                {
+                    mlir::emitWarning(op->getLoc(), "-mm=own counts this object here (--own-fallback=count): a closure "
+                                                    "stores or returns the value of a variable it captured");
+                }
+
+                return;
+            }
+        }
+
         if (!reporting())
         {
             return;

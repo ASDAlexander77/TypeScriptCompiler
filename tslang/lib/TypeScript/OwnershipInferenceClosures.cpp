@@ -2342,7 +2342,65 @@ namespace own_inference
 
         auto boundOp = closureOfBox(propertyRefOp.getObjectRef());
         auto found = boundOp ? run.closureOf.find(boundOp.getOperation()) : run.closureOf.end();
-        return found != run.closureOf.end() && found->second->escape;
+        if (found == run.closureOf.end() || !found->second->escape)
+        {
+            return false;
+        }
+
+        // (--own-fallback=count: a cell the escaping closure shares with its function is counted there, decideEscaping,
+        // and stays the function's too)
+        return !escapingCellCounted(*found->second, storeOp.getValue(), op);
+    }
+
+    // decideEscaping counts this cell (--own-fallback=count): it is captured from an enclosing function, taken in a loop,
+    // or used after the escaping closure took it, other than by a release that follows the capture on every path
+    bool OwnershipInferencePass::escapingCellCounted(Closure &closure, mlir::Value cell, mlir::Operation *move)
+    {
+        if (!countsFallback)
+        {
+            return false;
+        }
+
+        if (isLoadedCell(cell))
+        {
+            return true;
+        }
+
+        auto varOp = isCellVariable(cell) ? cell.getDefiningOp<mlir_ts::VariableOp>() : mlir_ts::VariableOp();
+        if (!varOp || varOp->hasAttr(OWN_LOOP_SHARED_BINDING_ATTR_NAME))
+        {
+            return false;
+        }
+
+        if (takerLoops(move, varOp))
+        {
+            return true;
+        }
+
+        auto usedAfter = llvm::any_of(cell.getUsers(), [&](mlir::Operation *user) {
+            if (user == move || llvm::is_contained(closure.retains, user) || !reachableAfter(move, user, varOp))
+            {
+                return false;
+            }
+
+            return !mlir::isa<mlir_ts::ReleaseCellOp>(user) || !dominance->properlyDominates(move, user);
+        });
+        if (usedAfter)
+        {
+            return true;
+        }
+
+        // ...or a closure that does not escape and borrows it runs after (`const inc = () => ++m; keep(() => m); inc()`)
+        return llvm::any_of(run.closures, [&](auto &other) {
+            if (other.get() == &closure || other->escape ||
+                llvm::none_of(other->fills, [&](auto &fill) { return fill.second.getValue() == cell; }))
+            {
+                return false;
+            }
+
+            return llvm::any_of(other->uses, [&](mlir::Operation *use) { return reachableAfter(move, use, varOp); }) ||
+                   llvm::any_of(other->boxUses, [&](mlir::Operation *use) { return reachableAfter(move, use, varOp); });
+        });
     }
 
     // The box field a store fills holds the address of a generator's variable (`<variable>.gen`,
@@ -2578,6 +2636,33 @@ namespace own_inference
     void OwnershipInferencePass::decideEscaping(Closure &closure, llvm::SetVector<mlir::Operation *> &toErase)
     {
         auto ok = true;
+        // --own-fallback=count: a cell the closure cannot take over is counted as rc counts it - the box keeps rc's
+        // retain of the cell (an extra owner its release gives back), the frame keeps its releases, and the cell's last
+        // owner gives back what it holds (own fallback closures design, PR 2)
+        llvm::SmallVector<mlir::Operation *> countedCellRetains;
+        auto countCell = [&](mlir::Value cell, mlir::Operation *move) {
+            auto cellVarOp = cell.getDefiningOp<mlir_ts::VariableOp>();
+            if (!countsFallback || (cellVarOp && cellVarOp->hasAttr(OWN_LOOP_SHARED_BINDING_ATTR_NAME)))
+            {
+                return false;
+            }
+
+            for (auto *retain : closure.retains)
+            {
+                if (mlir::isa<mlir_ts::RetainCellOp>(retain) && retain->getOperand(0) == cell)
+                {
+                    countedCellRetains.push_back(retain);
+                }
+            }
+
+            if (!dryRun)
+            {
+                mlir::emitWarning(move->getLoc(), "-mm=own counts this object here (--own-fallback=count): the cell of a "
+                                                  "variable a closure that escapes shares with the function that declared it");
+            }
+
+            return true;
+        };
         for (auto &fill : closure.fills)
         {
             auto value = fill.second.getValue();
@@ -2594,6 +2679,11 @@ namespace own_inference
 
             if (isLoadedCell(value))
             {
+                if (countCell(value, move))
+                {
+                    continue;
+                }
+
                 reportEscapingCellNotOwned(move, closure.escape, "it is captured from an enclosing function");
                 ok = false;
                 continue;
@@ -2625,6 +2715,11 @@ namespace own_inference
                 continue;
             }
 
+            if (escapingCellCounted(closure, value, move) && countCell(value, move))
+            {
+                continue;
+            }
+
             if (takerLoops(move, varOp))
             {
                 reportMovedInLoop(move, name);
@@ -2633,6 +2728,7 @@ namespace own_inference
             }
 
             llvm::SmallVector<mlir::Operation *> moved;
+            auto counted = false;
             for (auto *user : value.getUsers())
             {
                 if (user == move || llvm::is_contained(closure.retains, user) || !reachableAfter(move, user, varOp))
@@ -2642,6 +2738,12 @@ namespace own_inference
 
                 if (!mlir::isa<mlir_ts::ReleaseCellOp>(user))
                 {
+                    if (countCell(value, move))
+                    {
+                        counted = true;
+                        break;
+                    }
+
                     reportUsedAfterEscapingCapture(user, move, name);
                     ok = false;
                     break;
@@ -2649,6 +2751,12 @@ namespace own_inference
 
                 if (!dominance->properlyDominates(move, user))
                 {
+                    if (countCell(value, move))
+                    {
+                        counted = true;
+                        break;
+                    }
+
                     reportMovedOnSomePaths(move, user, name);
                     ok = false;
                     break;
@@ -2657,16 +2765,31 @@ namespace own_inference
                 moved.push_back(user);
             }
 
-            toErase.insert(moved.begin(), moved.end());
+            if (!counted)
+            {
+                toErase.insert(moved.begin(), moved.end());
+            }
         }
 
         // A call through the box itself after the closure was given away or given back. followClosure
         // stops at the escape, so `ends` may miss releases past it; that is enough while the only
         // calls through a box are those of a folded `const f`, whose release ends its block. A
         // generator's box has no closure value and no such call.
+        auto eraseRetains = [&]() {
+            for (auto *retain : closure.retains)
+            {
+                if (llvm::is_contained(countedCellRetains, retain))
+                {
+                    setAttrTracked(retain, OWN_COUNTED_ATTR_NAME);
+                    continue;
+                }
+
+                toErase.insert(retain);
+            }
+        };
         if (!closure.op)
         {
-            toErase.insert(closure.retains.begin(), closure.retains.end());
+            eraseRetains();
             return;
         }
 
@@ -2685,7 +2808,7 @@ namespace own_inference
             }
         }
 
-        toErase.insert(closure.retains.begin(), closure.retains.end());
+        eraseRetains();
     }
 
     bool OwnershipInferencePass::checkEscapingCopies(Closure &closure)

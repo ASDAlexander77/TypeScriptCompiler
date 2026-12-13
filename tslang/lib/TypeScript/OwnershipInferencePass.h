@@ -747,6 +747,7 @@ class OwnershipInferencePass
 
     // Is this the store that moves a cell into the box of a closure that escapes?
     bool movesCellAway(mlir::Operation *op);
+    bool escapingCellCounted(Closure &closure, mlir::Value cell, mlir::Operation *move);
 
     // A closure that escapes owns what its box holds (spec 2.5, phase 5b). Its copies moved in as
     // in phase 4. Each cell moves in where the box takes it: that store is the move, rc's
