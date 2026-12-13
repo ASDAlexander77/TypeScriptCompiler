@@ -591,6 +591,12 @@ another function, or one captured by a closure, stays an error. In a function wi
 too: its counts go back at an exception's way out as at a `return`. Not where a handler that unwinds out
 of the function touches it, nor a record thrown there (`try { throw h } catch (e) {}`): those stay errors.
 
+An object literal whose box owns its fields but holds only what its function does not own is counted the same way:
+the argument of a generic arrow kept in a typed `const` (`const f: <p>(a: p) => W<p> = (a) => ({ a })`), or a
+spread of a value-tuple parameter (`return { ...fields }` of a `Partial<Todo>`). The box takes a count of each field
+and gives it back when it is freed. A temporary literal holding a new value, read inside a `?:`
+(`c ? (<[N, string]>[mk(i), "x"])[0] : null`), stays an error.
+
 A method value `-mm=own` refuses is counted as `-mm=rc` counts it: of a class object stored twice (`h.f = v.get;
 h.g = v.get`), kept while its object is kept elsewhere (`const f = v.get; keep.push(v); f()`), passed beside its object
 (`callWith(c.get, c)`) or held in a `let` given method values; and a method read through an interface, kept past the

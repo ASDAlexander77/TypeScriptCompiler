@@ -11,6 +11,11 @@
   an alias (`const g = f; hurt(g)`) (#1316). Each of these used to copy it with the "Cloned object is used" warning, so
   the change made through the other holder was lost.
 
+- `-mm=own --own-fallback=count` counts an object literal that holds only what its function does not own, as `-mm=rc`
+  counts it: the argument of a generic arrow kept in a typed `const` (`const f: <p>(a: p) => W<p> = (a) => ({ a })`), and
+  a spread of a parameter whose type is a value tuple (`return { ...fields }` of a `Partial<Todo>`). The literal's box
+  takes a count of each field, given back when the box is freed. A temporary literal holding a new value and read
+  inside a `?:` (`c ? (<[N, string]>[mk(i), "x"])[0] : null`) is still an error.
 - -mm=own: a `for (let i ...)` variable the loop body assigns (or that holds an object), passed on by a closure made in
   the body to a closure that leaves it (`const mk = () => { handlers.push(() => i); }`), is now an error, as capturing it
   directly was. Every such closure saw the loop's last value (`6 6 6` where JavaScript gives `1 3 5`).

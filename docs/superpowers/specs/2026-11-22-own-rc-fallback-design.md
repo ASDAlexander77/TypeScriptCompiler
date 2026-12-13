@@ -582,6 +582,13 @@ covers what those fixes had to repair.
        body assigns it (OWN_LOOP_SHARED_BINDING_ATTR_NAME; counted, every closure saw the last value, 00tslang_issue_176),
        and a cell whose value is the caller's. own_fallback_closure_cell_loop is flat against rc at 10000, 40000 and
        1000000 rounds (48-49 MB, rc 61 MB); six more own error tests and seven tests/ programs run under the flag.
+     - 2026-12-13: returned records (rule 3 of the records design lifted, USER RULING 2026-12-13). An object literal
+       moved into a box that owns its fields, every field holding a parameter's value, a part of one (a value tuple
+       taken apart) or a constant, keeps rc's whole-record retain, counted (countsLiteralOfParams): the box's release
+       gives each field back, and with no fresh field nothing is counted twice. 00tslang_issue_173 and 01types_utility
+       run under the flag; own_fallback_returned_record_loop is flat against rc at 10000 and 40000 rounds (49 MB, rc
+       60 MB). A temporary literal holding a fresh value (rc_conditional_tuple_literal, a destructuring default) stays
+       an error: own's IR has no retain for an element read out of it that outlives the fresh value.
    - A repair that adds a retain adds the release on every path out, the unwind paths too. Where it cannot (a
      function with a `try`, for most repairs today; a held borrow's hidden local is given back there), the error stays.
 4. **A site that cannot leave its value's operations whole stays an error,** and the guide (`docs/own-memory-model.md`,
