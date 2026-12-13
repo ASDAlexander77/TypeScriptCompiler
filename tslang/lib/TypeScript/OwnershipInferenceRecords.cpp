@@ -1547,6 +1547,19 @@ namespace own_inference
         }
     }
 
+    void OwnershipInferencePass::countParamCells()
+    {
+        // a captured parameter that is assigned (countsParamCell): its cell's count of the caller's value, as rc's
+        // owned copy of the parameter takes on entry
+        mlir::OpBuilder builder(&getContext());
+        for (auto varOp : fn.countedParamCells)
+        {
+            builder.setInsertionPointAfter(varOp);
+            builder.create<mlir_ts::RetainSlotOp>(varOp.getLoc(), varOp.getResult())
+                ->setAttr(OWN_COUNTED_ATTR_NAME, builder.getUnitAttr());
+        }
+    }
+
     void OwnershipInferencePass::ownCountedRecords()
     {
         // an unboxed record counted as rc's: the retains its flow kept are counts

@@ -649,6 +649,7 @@ namespace own_inference
 
         markCountedRetains();
         ownCountedRecords();
+        countParamCells();
         // an error nobody counted, or a failure no counted value's error explains: the function fails, and is not
         // built - its counts are not reported (a "counts this object here" beside an error that stays read as if the
         // program were built, counting)
@@ -1330,7 +1331,9 @@ namespace own_inference
                     signalPassFailure();
                 }
             }
-            else if (auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(op); storeOp && assignsParameter(storeOp))
+            else if (auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(op);
+                     storeOp && assignsParameter(storeOp) &&
+                     !countsParamCell(storeOp.getReference().getDefiningOp<mlir_ts::VariableOp>()))
             {
                 // A parameter's slot given another value: the slot owns nothing, so the value is neither
                 // taken from its owner nor retained, and the owner frees it - `p = n; n = mk()` left `p`

@@ -2890,6 +2890,48 @@ namespace own_inference
         return true;
     }
 
+    bool OwnershipInferencePass::countsParamCell(mlir_ts::VariableOp varOp)
+    {
+        if (!countsFallback || !varOp)
+        {
+            return false;
+        }
+
+        auto cell = varOp.getResult();
+        if (!isCellVariable(cell) || isOwningVariable(varOp))
+        {
+            return false;
+        }
+
+        auto elementType = mlir::cast<mlir_ts::RefType>(cell.getType()).getElementType();
+        if (!ownsHeap(varOp.getLoc(), elementType) || MLIRTypeHelper::isSharedHandleType(elementType))
+        {
+            return false;
+        }
+
+        auto init = varOp.getInitializer();
+        auto argument = init ? mlir::dyn_cast<mlir::BlockArgument>(init) : mlir::BlockArgument();
+        if (!argument || !argument.getOwner()->isEntryBlock() || !mlir::isa<mlir_ts::FuncOp>(argument.getOwner()->getParentOp()))
+        {
+            return false;
+        }
+
+        // assigned: here (a store into the cell, with its ts.ReleaseSlot), or by a closure that captures it
+        return llvm::any_of(cell.getUsers(), [&](mlir::Operation *user) {
+            auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(user);
+            if (mlir::isa<mlir_ts::ReleaseSlotOp>(user) || (storeOp && storeOp.getReference() == cell))
+            {
+                return true;
+            }
+
+            auto propertyRefOp = storeOp ? storeOp.getReference().getDefiningOp<mlir_ts::PropertyRefOp>() : mlir_ts::PropertyRefOp();
+            auto boundOp = propertyRefOp ? closureOfBox(propertyRefOp.getObjectRef()) : mlir_ts::CreateBoundFunctionOp();
+            auto assigned = boundOp ? boundOp->getAttrOfType<mlir::DenseI32ArrayAttr>(OWN_ASSIGNS_CAPTURES_ATTR_NAME)
+                                    : mlir::DenseI32ArrayAttr();
+            return assigned && llvm::is_contained(assigned.asArrayRef(), static_cast<int32_t>(propertyRefOp.getPosition()));
+        });
+    }
+
     void OwnershipInferencePass::decideCells()
     {
         getFunction().walk([&](mlir_ts::VariableOp varOp) {
@@ -2919,6 +2961,21 @@ namespace own_inference
                 !mlir::isa<mlir_ts::FuncOp>(argument.getOwner()->getParentOp()))
             {
                 reportCaptureNotOwned(varOp, name);
+                return;
+            }
+
+            // --own-fallback=count: a captured parameter that is assigned keeps rc's count in its cell - a count of the
+            // caller's value taken on entry (countParamCells, after the real run), given back where it is assigned, and
+            // a cell released as an owning one: its last release frees what it then holds
+            if (countsParamCell(varOp))
+            {
+                if (!dryRun)
+                {
+                    fn.countedParamCells.insert(varOp);
+                    mlir::emitWarning(varOp->getLoc(), "-mm=own counts this object here (--own-fallback=count): a "
+                                                       "captured parameter that is assigned holds a count of its value");
+                }
+
                 return;
             }
 
