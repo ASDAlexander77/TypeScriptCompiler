@@ -7992,6 +7992,7 @@ if(WIN32)
                                   own_err_closure_escape_param
                                   own_err_closure_escape_inherited own_err_closure_escape_loop
                                   own_err_closure_escape_some_paths own_err_closure_escape_twice own_err_closure_escape_used
+                                  own_err_captured_returned
                                  )
         add_test(NAME test-own-fallback-run-${fallback_general_test}
                  COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own --own-fallback=count
@@ -11605,7 +11606,7 @@ foreach(closure_cell_mm "-mm=rc" "-mm=own --own-fallback=count")
                      --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
                      "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_closure_cell_loop.ts")
     set_tests_properties(test-jit-own-fallback-closure-cell-loop${closure_cell_name}
-                         PROPERTIES PASS_REGULAR_EXPRESSION "616718332"
+                         PROPERTIES PASS_REGULAR_EXPRESSION "766753332"
                                     FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
 endforeach()
 # -mm=own: a closure made by a parameter's default value (`f = () => a`) is owned by the default's slot and given back at

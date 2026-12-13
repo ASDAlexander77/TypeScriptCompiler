@@ -95,10 +95,33 @@ function cellThrown(i: number) {
     return r;
 }
 
+// a closure returning the object a captured variable holds
+function returnsCaptured(i: number) {
+    let s = new S(i);
+    const f = () => s;
+    s.seen = 3;
+    churn();
+    return f().seen + f().v[0];
+}
+
+// a closure whose result, the object a captured variable holds, is kept in an array after the variable is assigned
+const objectHandlers: (() => S)[] = [];
+function storesCaptured(i: number) {
+    let p = new S(i);
+    objectHandlers.push(() => p);
+    p = new S(i + 1);
+    churn();
+    const keep: S[] = [];
+    keep.push(objectHandlers.pop()());
+    churn();
+    return keep[0].x + p.x;
+}
+
 function main() {
     let total = 0;
     for (let i = 0; i < 10000; i++) {
-        total += reassignedNumber(i) + sharedNumber(i) + reassignedObject(i) + sharedNever(i) + nested(i) + cellThrown(i);
+        total += reassignedNumber(i) + sharedNumber(i) + reassignedObject(i) + sharedNever(i) + nested(i) + cellThrown(i) +
+                 returnsCaptured(i) + storesCaptured(i);
     }
 
     print(total);

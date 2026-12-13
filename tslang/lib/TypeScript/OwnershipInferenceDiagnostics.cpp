@@ -349,6 +349,26 @@ namespace own_inference
     {
         noteUninitializedLet(op);
         noteMergedBorrow(op);
+
+        // --own-fallback=count: what a closure reads out of a captured variable's cell and stores or returns
+        // (`const f = () => s; return f()`) keeps rc's retain for that place, counted - one more owner of the value, which
+        // the place gives back; the cell keeps its own (own fallback closures design, PR 2)
+        if (countsFallback && mlir::isa<mlir_ts::RetainOp>(op))
+        {
+            auto read = rootOf(value ? value : retainedValue(op)).getDefiningOp<mlir_ts::LoadOp>();
+            if (read && isLoadedCell(read.getReference()) && ownsHeap(read.getResult()) && !isHandle(read.getResult()))
+            {
+                setAttrTracked(op, OWN_COUNTED_ATTR_NAME);
+                if (!dryRun)
+                {
+                    mlir::emitWarning(op->getLoc(), "-mm=own counts this object here (--own-fallback=count): a closure "
+                                                    "stores or returns the value of a variable it captured");
+                }
+
+                return;
+            }
+        }
+
         if (!reporting())
         {
             return;
