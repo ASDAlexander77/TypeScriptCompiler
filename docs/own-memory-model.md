@@ -636,7 +636,9 @@ refusal is covered yet; the list below says which still are errors.
   where `p` is stored, and `p` keeps its own), or another case above counts it. The value may be an
   object literal itself (`const o = { n: 1 }; const h = { inner: o }; [o, o]; print(o.n)`): rc makes
   its block with one count, as a class object's. So may a string own does not copy there (`let s = "s" + i;
-  const o = { s, n: i }; print(s)`, `{ a: s, b: s }`, a kept string parameter): it is counted as an object is. A move inside a
+  const o = { s, n: i }; print(s)`, `{ a: s, b: s }`, a kept string parameter): it is counted as an object is.
+  A tuple literal nested in a tuple local's literal or in a literal's field (`const nt = [x, [x, a]]; a.push(1)`)
+  does the same: the value gets a count of its own where the inner tuple is made. A move inside a
   `try` the exception can leave before it (on some paths only) stays an error. A
   value moved into a `let` on one path and used after (`if (c) { n = x } else { n = h2 }; print(h2.name)`)
   stays an error: the `let` would keep none of rc's operations.

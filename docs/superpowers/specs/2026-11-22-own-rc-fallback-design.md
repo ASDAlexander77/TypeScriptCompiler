@@ -527,6 +527,15 @@ covers what those fixes had to repair.
        and the kept parameter's slot: without it the record and the local both released the string - a crash when
        looped). A looped test prints rc's output, flat at 10000, 40000 and 1000000 rounds (44.7 MB, rc 44.3 MB).
        own_err_literal_let_twice, own_err_literal_let_used_after and own_err_kept_param_record_used run under the flag.
+     - 2026-12-13: a value moved into a tuple literal nested in a tuple local's literal (`let a = [x, x]; const nt = [x, [x,
+       a]]; a.push(1)`) or in an object literal's field (`{ t: [x, a], n: x }`), and used again after it, is counted. rc
+       counts it with the local's retain of the whole tuple (or the literal's), which own erases as the fresh values move
+       in; the group's refusal for a value put into a `ts.CreateTuple` is lifted where that tuple, through any nesting,
+       declares an owning local or is stored into a literal's field (literalTupleOperand), and keepCountedOps gives the
+       value a counted retain right before the inner tuple is made. A looped test (an array `let` two levels down, a
+       class object three, a tuple in a literal's field) prints rc's output, flat at 10000, 40000 and 1000000 rounds
+       (45 MB, rc 44.5 MB); so do the tuple local returned and a tuple `let` given a new literal after.
+       own_err_nested_tuple_let_used_after runs under the flag.
      - 2026-12-13: readCountable's `keptBy` (a read's last use a call that keeps it, given a count of its own by
        retainKeptCountedArguments) excluded every constructor of an object made here, for the one that becomes a
        borrowing object (its field emptied and never released: a leak of every round's object, found in review,

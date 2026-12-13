@@ -391,6 +391,7 @@ class OwnershipInferencePass
     // --own-fallback=count: rc's retain of a counted named const's read, moved to right after the read (namedReadHoists)
     void hoistCountedNamedReads();
     bool literalFieldStore(mlir_ts::StoreOp storeOp);
+    bool literalTupleOperand(mlir::Operation *tuple);
     void keepCountedOps(llvm::SetVector<mlir::Operation *> &toErase);
     // an op toErase holds that a counted value keeps (touchesCounted), but not a borrowing record's retain
     bool keptForCounted(mlir::Operation *op);
