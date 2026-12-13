@@ -2862,7 +2862,8 @@ endforeach()
 # a value of an object type is one object every holder shares - under -mm=own too since the design's stage 4
 foreach(identity_mm gc rc none own)
     foreach(identity_test 00object_type_first_param 00literal_method_interface_field 00literal_method_same_object
-                          00object_type_callback_adapter 00object_type_element_ref 00own_object_references)
+                          00object_type_callback_adapter 00object_type_element_ref 00own_object_references
+                          00literal_number_at_use)
         tslang_add_test(NAME test-jit-${identity_test}-${identity_mm} COMMAND test-runner -jit -mm=${identity_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${identity_test}.ts")
         tslang_add_test(NAME test-compile-${identity_test}-${identity_mm} COMMAND test-runner -mm=${identity_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${identity_test}.ts")
     endforeach()
@@ -2870,7 +2871,7 @@ endforeach()
 # ...and two holders of one object at once (an alias that writes, a field that keeps it): not under own, where giving
 # an object to a second holder moves it, as a class object's
 foreach(identity_mm gc rc none)
-    foreach(identity_test 00object_literal_untyped_identity 00object_literal_identity 00literal_number_at_use)
+    foreach(identity_test 00object_literal_untyped_identity 00object_literal_identity)
         tslang_add_test(NAME test-jit-${identity_test}-${identity_mm} COMMAND test-runner -jit -mm=${identity_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${identity_test}.ts")
         tslang_add_test(NAME test-compile-${identity_test}-${identity_mm} COMMAND test-runner -mm=${identity_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${identity_test}.ts")
     endforeach()
@@ -7398,7 +7399,7 @@ foreach(own_test own_fresh_string own_fresh_array own_return_new own_try_local o
                  own_moved_some_paths_break own_literal_let_fields own_select_two_locals own_literal_array_union_fields own_record_nested_tuple own_global_record_assigned own_borrowing_record_let_field own_record_literal_nested_pushed own_value_record_returned_let own_method_value_moves own_method_value_reassigned own_subclass_fields_released own_try_let_borrows own_switch_narrowed_param own_logical_assignment own_subclass_fields_freed own_array_view_borrows own_any_round_trip own_opaque_borrows own_ternary_subclasses_to_base own_new_through_value_union own_param_borrowed_or_moved own_param_borrowing_let own_param_element_then_borrow own_field_taken_through_copy own_moved_then_continue own_param_moved_then_borrow_in_loop own_captured_let_function_reassigned
                  own_literal_temp_indexed own_literal_temp_argument own_literal_temp_let_reassigned own_literal_temp_reads
                  own_literal_temp_nested own_literal_temp_mixed own_literal_temp_conditional own_literal_temp_conditional_nested
-                 own_literal_temp_conditional_other own_literal_temp_conditional_sibling own_literal_temp_conditional_try own_literal_temp_merge_borrow
+                 own_literal_temp_conditional_other own_literal_temp_conditional_sibling own_literal_temp_conditional_try own_literal_temp_merge_borrow own_literal_number_at_use
                  own_refusals_lifted)
     tslang_add_test(NAME test-jit-own-${own_test} COMMAND test-runner -jit -mm=own "${PROJECT_SOURCE_DIR}/test/tester/own/${own_test}.ts")
     tslang_add_test(NAME test-compile-own-${own_test} COMMAND test-runner -mm=own "${PROJECT_SOURCE_DIR}/test/tester/own/${own_test}.ts")

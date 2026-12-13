@@ -1,5 +1,10 @@
 # What's new
 
+- `-mm=own` too: an object literal written with integer values and given for a type with `number` fields is the same
+  object there, not a copy (#1316): `const a = { hp: 100, x: 0 }; hurt(a)` prints 70 under own as under the other
+  models. As for a class object, a holder that keeps the object moves it, so the variable read after `keeper.keep(a)` is a
+  use after a move (`--own-fallback=count` counts it).
+
 - `--emit=exe` leaves out of a program the methods no call names (#1339). An object kept in an array, a `Map` or a global
   kept its class's vtable, which named every method, so every method of the class was linked, with all it calls (in a
   binding, most of the C library). An executable built from source is now taken as the whole program: a method no module
@@ -14,8 +19,7 @@
   function (or the file): a call's argument (a function, a method, a function value declared after it) or a typed
   variable. A field that type expects as `number` is typed `number` in the literal. Its other integer fields, and a plain
   `let i = 0`, stay `s32`. A literal given for such a type in ways the compiler does not see (stored first, returned) is
-  still copied, with the "Cloned object is used" warning. Not under `-mm=own`, where giving the object to a second
-  holder moves it: own keeps the copy.
+  still copied, with the "Cloned object is used" warning.
 - A GPU kernel takes an array of an object type (`ps: { x: number, y: number }[]`), object types in its fields too: the
   kernel has each object's fields by value, and a launch copies them in and back into the same objects, so the program's
   other references see what the kernel wrote. `gpuMap` to objects works the same way (its results are new objects).

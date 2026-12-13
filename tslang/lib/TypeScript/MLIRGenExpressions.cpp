@@ -6200,10 +6200,9 @@ namespace mlirgen
             }
         }
 
-        // (not under -mm=own: there a second holder of the object moves it - `const p: T = u; k.keep(u); u.name` was a copy
-        // own accepted, and as one object it is a use after a move, 00tslang_issue_211 - so own keeps the copy, with its
-        // "Cloned object is used" warning)
-        if (!oli.widenIntegers && !genContext.receiverType && compileOptions.memoryModel != MemoryModelOwn)
+        // (-mm=own too: there the variable is that object as well, so a holder that keeps it moves it, as a class object -
+        // `k.keep(u); u.name` is a use after a move, where the copy it was before let own accept it)
+        if (!oli.widenIntegers && !genContext.receiverType)
         {
             collectFieldsNumberAtUse(objectLiteral, oli.widenFields, genContext);
         }
