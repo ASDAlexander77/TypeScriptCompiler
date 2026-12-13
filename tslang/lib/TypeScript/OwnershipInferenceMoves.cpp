@@ -493,12 +493,14 @@ namespace own_inference
                 return;
             }
 
-            // stored into a field of another record that owns it (`{ t: [i, [i]] }`): what that record's
-            // retain is, its own as well
+            // stored into a field of another record that owns it (`{ t: [i, [i]] }`), or in a tuple made for that
+            // field (`[x, [x, [new C(x), 1]]]`: the read put into a ts.CreateTuple, ownedFieldValue): what that
+            // record's retain is, its own as well
             auto outerField = storeOp && storeOp.getValue() == used ? storeOp.getReference().getDefiningOp<mlir_ts::PropertyRefOp>()
                                                                     : mlir_ts::PropertyRefOp();
             auto outer = outerField ? outerField->getOperand(0).getDefiningOp<mlir_ts::VariableOp>() : mlir_ts::VariableOp();
-            if (outer && outer != varOp && nestedRecordRead(used))
+            auto wrapped = used.getDefiningOp<mlir_ts::CreateTupleOp>() && ownedFieldValue(used);
+            if (outer && outer != varOp && (nestedRecordRead(used) || wrapped))
             {
                 auto *outerRetain = recordRetainOf(outer);
                 bad = !outerRetain || retain;

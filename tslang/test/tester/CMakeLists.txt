@@ -7708,6 +7708,25 @@ foreach(nested_tuple_mm rc own)
                                     FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
 endforeach()
 
+# ...and tuples holding class objects, nested two and three levels (`[x, [x, [new C(x), new C(x + 1)]]]`: the inner
+# literal put into a ts.CreateTuple stored into the middle one's field), a `let` object moved in and written through
+# after; looped, under rc, own and the flag
+foreach(nested_objects_mm "rc" "own" "own;--own-fallback=count")
+    string(REPLACE ";--own-fallback=count" "-fallback" nested_objects_name "${nested_objects_mm}")
+    foreach(nested_objects_case own_nested_tuple_objects_loop:300030000 own_nested_tuple_let_object_loop:270000)
+        string(REPLACE ":" ";" nested_objects_case "${nested_objects_case}")
+        list(GET nested_objects_case 0 nested_objects_test)
+        list(GET nested_objects_case 1 nested_objects_expect)
+        add_test(NAME test-jit-${nested_objects_name}-${nested_objects_test}
+                 COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=${nested_objects_mm}
+                         --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                         "${PROJECT_SOURCE_DIR}/test/tester/own/${nested_objects_test}.ts")
+        set_tests_properties(test-jit-${nested_objects_name}-${nested_objects_test}
+                             PROPERTIES PASS_REGULAR_EXPRESSION "${nested_objects_expect}"
+                                        FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
+    endforeach()
+endforeach()
+
 # The ray tracer, own's copy of the benchmark at 64x64 (spec 34), under every model. Its surfaces are
 # Shared handles, which count, so it is not in own_test (its no-counting check). It exports its
 # `Surfaces` globals, which an object file opens to other modules (spec 31), so under own the JIT's
