@@ -8881,6 +8881,7 @@ set(own_error_cases
     "own_err_literal_element_overwritten|:20:24: error: a value that borrows 'HG[.]v' cannot be stored, returned or captured"
     "own_err_record_field_overwritten|:23:11: error: a value that borrows 'n[.]items..' cannot be stored, returned or captured"
     "own_err_record_borrow_in_try|:31:14: error: a value that borrows 'n[.]items' is used here after it may be released or overwritten"
+    "own_err_split_let_counted_after_call|:13:71: error: 'n8' borrows 'HG[.]n' but is used here after it may be released or overwritten"
     "own_err_marker_identifier_arg|:8:8: error: '@keeps' takes the names of parameters as strings: '@keeps[(]\"it\"[)]'"
     "own_err_marker_override|'Derived.set' overrides 'Base.set', and has to say the same '@keeps', '@borrows', '@lends' and '@record'"
     "own_err_lends_missing|'firstOf' could return a borrow or keep a parameter, but it can be called from another module. '@lends' or '@keeps' would say it in its signature"
@@ -11112,6 +11113,16 @@ add_test(NAME test-jit-own-fallback-held-read-record-field-counted
 set_tests_properties(test-jit-own-fallback-held-read-record-field-counted
                      PROPERTIES PASS_REGULAR_EXPRESSION "310 25 1"
                                 FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code|left a retain behind")
+# -mm=own --own-fallback=count: a `let` the dry run's repair split, given a fresh value in a comma (mm_fuzz 1472r): its
+# values are counted where they are reported, never its slot too by the repair of the `let`s only the trial run sees
+# (#1308: two owners, a crash) - it stays refused
+add_test(NAME test-jit-own-fallback-split-let-trial-stays-error
+         COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own --own-fallback=count
+                 --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_split_let_trial_stays_error.ts")
+set_tests_properties(test-jit-own-fallback-split-let-trial-stays-error
+                     PROPERTIES PASS_REGULAR_EXPRESSION ":25:13: error: 'n12' borrows 'HG[.]n' but is used here after it may be released or overwritten"
+                                FAIL_REGULAR_EXPRESSION "Stack dump|Exception Code|left a retain behind")
 # -mm=own --own-fallback=count: a value read out of a global, lent to a call that gives the global a new value, counted
 # across the call (checkGlobalRead, countFoldedConstRead), looped; and one in a `try`, which stays an error
 add_test(NAME test-jit-own-fallback-global-method-replaces-loop

@@ -3042,6 +3042,23 @@ namespace own_inference
     // given (countedGroup), a string's too. So is a free by this function itself (`a.pop()`, `a[0] = x`).
     bool OwnershipInferencePass::keepBorrowingLetsFrom(size_t from)
     {
+        // (nor one the dry run's repair split, splitBorrowingLets: its fresh values go into a holder and it is given the
+        // holder's value - `n12 = mk(i)` - which is counted where its report is, countRefusedValues: a count of the slot
+        // too gave them two owners, mm_fuzz 1472r)
+        auto givenOwnedValue = [&](mlir_ts::VariableOp varOp) {
+            auto fromHolder = [](mlir::Value value) {
+                auto loadOp = value ? value.getDefiningOp<mlir_ts::LoadOp>() : mlir_ts::LoadOp();
+                auto holder = loadOp ? loadOp.getReference().getDefiningOp<mlir_ts::VariableOp>() : mlir_ts::VariableOp();
+                return holder && holder->hasAttr(OWN_LET_HOLDER_ATTR_NAME);
+            };
+
+            return fromHolder(varOp.getInitializer()) ||
+                   llvm::any_of(varOp.getResult().getUsers(), [&](mlir::Operation *user) {
+                       auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(user);
+                       return storeOp && storeOp.getReference() == varOp.getResult() && fromHolder(storeOp.getValue());
+                   });
+        };
+
         // (or one a value of which is counted already - the dry run's repair, countRefusedValues, counts the values its
         // reports name: a count of the slot's group too gave them two owners, mm_fuzz 1472r)
         auto groupCounted = [&](mlir_ts::VariableOp varOp) {
@@ -3064,7 +3081,8 @@ namespace own_inference
         {
             auto *candidate = fn.letsUsedAfterCalls[index];
             auto varOp = mlir::dyn_cast<mlir_ts::VariableOp>(candidate);
-            if (!varOp || !(run.localBorrowingLets.contains(varOp) || borrowsOnly(varOp)) || groupCounted(varOp))
+            if (!varOp || !(run.localBorrowingLets.contains(varOp) || borrowsOnly(varOp)) || givenOwnedValue(varOp) ||
+                groupCounted(varOp))
             {
                 others.push_back(candidate);
             }
