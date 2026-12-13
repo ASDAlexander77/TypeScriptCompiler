@@ -635,7 +635,8 @@ refusal is covered yet; the list below says which still are errors.
   (`keep({ start: p, .. }); keep({ start: p, .. })`: the literal's field gets a count of its own
   where `p` is stored, and `p` keeps its own), or another case above counts it. The value may be an
   object literal itself (`const o = { n: 1 }; const h = { inner: o }; [o, o]; print(o.n)`): rc makes
-  its block with one count, as a class object's. A move inside a
+  its block with one count, as a class object's. So may a string own does not copy there (`let s = "s" + i;
+  const o = { s, n: i }; print(s)`, `{ a: s, b: s }`, a kept string parameter): it is counted as an object is. A move inside a
   `try` the exception can leave before it (on some paths only) stays an error. A
   value moved into a `let` on one path and used after (`if (c) { n = x } else { n = h2 }; print(h2.name)`)
   stays an error: the `let` would keep none of rc's operations.
