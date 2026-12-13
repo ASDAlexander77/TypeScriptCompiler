@@ -9846,6 +9846,20 @@ struct CreateBoundFunctionOpLowering : public TsLlvmPattern<mlir_ts::CreateBound
         auto tagged = own ? (ownsObject || countedBound)
                           : tsLlvmContext->compileOptions.isRefCounted() &&
                                 !createBoundFunctionOp->hasAttr(BOUND_TO_OWN_OBJECT_ATTR_NAME);
+        // A function read out of an interface's function-typed property (`o.fn` where `HasFn { fn: () => number }`, filled
+        // by a class method or a literal's function) bound to the interface's object: the object's type is not known
+        // here, so the bound value took no tag, counted nothing, and ran on a freed object once the object's other
+        // owners went. It takes the tag of what the interface shows from the interface's vtable, as a method read through
+        // an interface does (InterfaceSymbolRefOpLowering; USER DECISION 2026-12-13)
+        if (auto extractOp = tagged && !boundType ? createBoundFunctionOp.getThisVal().getDefiningOp<mlir_ts::ExtractInterfaceThisOp>()
+                                                  : mlir_ts::ExtractInterfaceThisOp())
+        {
+            auto interfaceVal = rewriter.getRemappedValue(extractOp.getInterfaceVal());
+            auto vtable = rewriter.create<LLVM::ExtractValueOp>(loc, th.getPtrType(), interfaceVal,
+                                                                MLIRHelper::getStructIndex(rewriter, DATA_VALUE_INDEX));
+            return rewriter.create<mlir_ts::VTableOffsetRefOp>(loc, th.getPtrType(), vtable, INTERFACE_VTABLE_TYPE_SLOT);
+        }
+
         if (!tagged || !isa<mlir_ts::ClassType, mlir_ts::ObjectType>(thisType))
         {
             return rewriter.create<LLVM::ZeroOp>(loc, th.getPtrType());

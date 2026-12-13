@@ -53,6 +53,13 @@ namespace own_inference
             return mlir::isa<mlir_ts::BoundFunctionType>(interfaceSymbolRefOp.getType()) ? def : nullptr;
         }
 
+        // ...or a function read out of an interface's function-typed property bound to the interface's object (`o.fn`,
+        // `HasFn { fn: () => number }`): its `this` is the object, as a method's
+        if (auto boundOp = mlir::dyn_cast_or_null<mlir_ts::CreateBoundFunctionOp>(def))
+        {
+            return boundOp.getThisVal().getDefiningOp<mlir_ts::ExtractInterfaceThisOp>() ? def : nullptr;
+        }
+
         return mlir::isa_and_nonnull<mlir_ts::ThisSymbolRefOp, mlir_ts::ThisVirtualSymbolRefOp>(def) && isView(def) ? def : nullptr;
     }
 

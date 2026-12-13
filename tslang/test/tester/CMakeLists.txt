@@ -7986,6 +7986,7 @@ if(WIN32)
                                   own_err_nested_tuple_let_used_after
                                   own_err_method_value_twice own_err_method_value_used_after own_err_borrow_bound_method
                                   own_err_conditional_move_bound_method own_err_conditional_move_old_view
+                                  own_err_interface_method_value_returned
                                  )
         add_test(NAME test-own-fallback-run-${fallback_general_test}
                  COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own --own-fallback=count
@@ -11577,6 +11578,20 @@ foreach(method_value_mm "-mm=rc" "-mm=own --own-fallback=count")
                      "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_method_value_loop.ts")
     set_tests_properties(test-jit-own-fallback-method-value-loop${method_value_name}
                          PROPERTIES PASS_REGULAR_EXPRESSION "1249888335"
+                                    FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
+endforeach()
+# A function-typed interface property filled by a class method, read as a value through the interface and kept past the
+# object's other owners: the bound value takes the tag of what the interface shows from its vtable, under rc (it took no
+# tag and ran on a freed object) and under the flag (USER DECISION 2026-12-13); looped
+foreach(field_method_mm "-mm=rc" "-mm=own --own-fallback=count")
+    string(REPLACE " " ";" field_method_args "${field_method_mm}")
+    string(REGEX REPLACE "[^a-z]+" "-" field_method_name "${field_method_mm}")
+    add_test(NAME test-jit-interface-field-method-value-loop${field_method_name}
+             COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib ${field_method_args}
+                     --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                     "${PROJECT_SOURCE_DIR}/test/tester/tests/rc_interface_field_method_value_loop.ts")
+    set_tests_properties(test-jit-interface-field-method-value-loop${field_method_name}
+                         PROPERTIES PASS_REGULAR_EXPRESSION "99990000"
                                     FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
 endforeach()
 # -mm=own --own-fallback=count: a held borrow a `finally` the exception leaves through lends to a call (#1302: no move),

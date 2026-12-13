@@ -2726,7 +2726,7 @@ namespace own_inference
         // (only its receivers take a count) and owning nothing under own, so rc's ops on it, all kept, balance; each is
         // an extra owner of the object through the tag it takes from the interface's vtable (OWN_COUNTED_BOUND_ATTR_NAME;
         // own fallback method values design)
-        if (countsFallback && mlir::isa<mlir_ts::InterfaceSymbolRefOp>(def) && methodValueOf(unit) == def)
+        if (countsFallback && mlir::isa<mlir_ts::InterfaceSymbolRefOp, mlir_ts::CreateBoundFunctionOp>(def) && methodValueOf(unit) == def)
         {
             return true;
         }
@@ -5569,7 +5569,8 @@ namespace own_inference
         // OWN_BOUND_OWNS_OBJECT_ATTR_NAME). Not one stored into a field of its own object: weak, as under rc
         // (BOUND_TO_OWN_OBJECT_ATTR_NAME, USER RULING 2026-11-30). (Own fallback method values design.)
         getFunction()->walk([&](mlir::Operation *op) {
-            if (!mlir::isa<mlir_ts::ThisSymbolRefOp, mlir_ts::ThisVirtualSymbolRefOp, mlir_ts::InterfaceSymbolRefOp>(op) ||
+            if (!mlir::isa<mlir_ts::ThisSymbolRefOp, mlir_ts::ThisVirtualSymbolRefOp, mlir_ts::InterfaceSymbolRefOp,
+                           mlir_ts::CreateBoundFunctionOp>(op) ||
                 op->hasAttr(BOUND_TO_OWN_OBJECT_ATTR_NAME) ||
                 methodValueOf(op->getResult(0)) != op)
             {

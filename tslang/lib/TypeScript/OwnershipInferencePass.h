@@ -324,7 +324,8 @@ class OwnershipInferencePass
     // payload, a closure): under own nothing can give it an owner, so it is never counted
     static bool reachedThroughDescriptor(mlir::Type type);
     // A method of a class object taken as a value (`v.get`, the isView case of `ts.ThisSymbolRef` /
-    // `ts.ThisVirtualSymbolRef`), or a method read through an interface (`ts.InterfaceSymbolRef` giving the bound method),
+    // `ts.ThisVirtualSymbolRef`), or a method read through an interface (`ts.InterfaceSymbolRef` giving the bound method,
+    // or a function-typed property's value bound to the interface's object: `ts.CreateBoundFunction` of its `this`),
     // seen through casts (a `hybrid_func` it is stored as): the method value op, or null.
     // --own-fallback=count counts such a value through its object's tag (own fallback method values design)
     static mlir::Operation *methodValueOf(mlir::Value value);
