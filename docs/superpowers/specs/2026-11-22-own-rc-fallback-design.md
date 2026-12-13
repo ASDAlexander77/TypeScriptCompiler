@@ -562,6 +562,16 @@ covers what those fixes had to repair.
        such constructors, the global then assigned, is flat at 10000 and 40000 rounds (45.9 and 45.5 MB, rc 45.4 and
        45.5); own_fallback_held_read_ctor_borrowing_loop stays flat (46.0 MB, rc 45.5); a borrowing object's
        constructor given an exported global stays an error, as on main.
+     - 2026-12-13: closures, PR 1 of 2 (design 2026-12-13-own-fallback-closures-design.md). A `const` an escaping closure
+       captures by copy and that is used again (checkEscapingCopies), and a parameter or `this` captured by copy into an
+       escaping closure (reportShapeOfSecondReference's box fill), are offered to the count instead of reported
+       uncounted: rc's retain at the box fill is kept, an extra owner the box's release routine gives back. The
+       counting machinery needed no change. Found on the way, a plain-own leak: a closure made by a parameter's default
+       value (`f = () => a`) was never stored in the default's slot (settleOwnPatternDefaults took the call through
+       the parameter for handing it on, and the cast of the bound function hid the new value), so its box leaked once
+       per call (108 MB against rc's 44 MB, own_default_closure_loop); fixed, it is what kept `f = () => this`
+       defaults (00tslang_issue_179) from staying flat once counted. own_fallback_closure_copy_loop is flat against
+       rc at 10000, 40000 and 1000000 rounds (47.5 MB, rc 60 MB); five own error tests now run under the flag.
    - A repair that adds a retain adds the release on every path out, the unwind paths too. Where it cannot (a
      function with a `try`, for most repairs today; a held borrow's hidden local is given back there), the error stays.
 4. **A site that cannot leave its value's operations whole stays an error,** and the guide (`docs/own-memory-model.md`,
