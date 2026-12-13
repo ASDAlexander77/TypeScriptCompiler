@@ -7984,6 +7984,9 @@ if(WIN32)
                                   own_err_literal_two_records own_err_record_borrow_in_try
                                   own_err_literal_let_twice own_err_literal_let_used_after own_err_kept_param_record_used
                                   own_err_nested_tuple_let_used_after
+                                  own_err_method_value_twice own_err_method_value_used_after own_err_borrow_bound_method
+                                  own_err_conditional_move_bound_method own_err_conditional_move_old_view
+                                  own_err_interface_method_value_returned
                                  )
         add_test(NAME test-own-fallback-run-${fallback_general_test}
                  COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own --own-fallback=count
@@ -11560,6 +11563,35 @@ foreach(nested_tuple_mm "-mm=rc" "-mm=own --own-fallback=count")
                      "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_nested_tuple_reused_loop.ts")
     set_tests_properties(test-jit-own-fallback-nested-tuple-reused-loop${nested_tuple_name}
                          PROPERTIES PASS_REGULAR_EXPRESSION "100090000"
+                                    FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
+endforeach()
+# ...and a method value own refuses - of a class object (stored twice, used after its object is kept elsewhere, passed
+# beside its object, held in a `let`, with a throw) or read through an interface (kept past the interface, returned, an
+# object literal's): counted as rc counts it, through its object's tag (OWN_COUNTED_BOUND_ATTR_NAME); one stored into a
+# field of its own object stays weak; looped under rc and the flag
+foreach(method_value_mm "-mm=rc" "-mm=own --own-fallback=count")
+    string(REPLACE " " ";" method_value_args "${method_value_mm}")
+    string(REGEX REPLACE "[^a-z]+" "-" method_value_name "${method_value_mm}")
+    add_test(NAME test-jit-own-fallback-method-value-loop${method_value_name}
+             COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib ${method_value_args}
+                     --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                     "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_method_value_loop.ts")
+    set_tests_properties(test-jit-own-fallback-method-value-loop${method_value_name}
+                         PROPERTIES PASS_REGULAR_EXPRESSION "1399863335"
+                                    FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
+endforeach()
+# A function-typed interface property filled by a class method, read as a value through the interface and kept past the
+# object's other owners: the bound value takes the tag of what the interface shows from its vtable, under rc (it took no
+# tag and ran on a freed object) and under the flag (USER DECISION 2026-12-13); looped
+foreach(field_method_mm "-mm=rc" "-mm=own --own-fallback=count")
+    string(REPLACE " " ";" field_method_args "${field_method_mm}")
+    string(REGEX REPLACE "[^a-z]+" "-" field_method_name "${field_method_mm}")
+    add_test(NAME test-jit-interface-field-method-value-loop${field_method_name}
+             COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib ${field_method_args}
+                     --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                     "${PROJECT_SOURCE_DIR}/test/tester/tests/rc_interface_field_method_value_loop.ts")
+    set_tests_properties(test-jit-interface-field-method-value-loop${field_method_name}
+                         PROPERTIES PASS_REGULAR_EXPRESSION "99990000"
                                     FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
 endforeach()
 # -mm=own --own-fallback=count: a held borrow a `finally` the exception leaves through lends to a call (#1302: no move),

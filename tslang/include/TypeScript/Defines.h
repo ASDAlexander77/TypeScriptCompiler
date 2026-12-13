@@ -209,6 +209,9 @@
 // the bound value owns the object, so it gets the object's type tag and its release frees it. Any
 // other bound method borrows its object and keeps a null tag.
 #define OWN_BOUND_OWNS_OBJECT_ATTR_NAME "__own_bound_owns_object"
+// --own-fallback=count: a method value counted as rc counts it - it carries its object's tag, and each retain of it kept
+// by the flag is an extra owner of the object (own fallback method values design)
+#define OWN_COUNTED_BOUND_ATTR_NAME "__own_counted_bound"
 
 // On the module: each class it made that extends another, as [subclass type, base type]. A release
 // routine of the base (OwnershipRoutineLogic) compares an object's vtable with each subclass's and

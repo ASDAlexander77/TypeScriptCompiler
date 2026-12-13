@@ -39,6 +39,30 @@ namespace own_inference
         return llvm::any_of(mth.getOwnershipFieldTypes(type), [](mlir::Type fieldType) { return reachedThroughDescriptor(fieldType); });
     }
 
+    mlir::Operation *OwnershipInferencePass::methodValueOf(mlir::Value value)
+    {
+        while (auto castOp = value ? value.getDefiningOp<mlir_ts::CastOp>() : mlir_ts::CastOp())
+        {
+            value = castOp.getIn();
+        }
+
+        auto *def = value ? value.getDefiningOp() : nullptr;
+        // ...or a method read through an interface (`ig.get`, not a field: its result is the bound method, not a ref)
+        if (auto interfaceSymbolRefOp = mlir::dyn_cast_or_null<mlir_ts::InterfaceSymbolRefOp>(def))
+        {
+            return mlir::isa<mlir_ts::BoundFunctionType>(interfaceSymbolRefOp.getType()) ? def : nullptr;
+        }
+
+        // ...or a function read out of an interface's function-typed property bound to the interface's object (`o.fn`,
+        // `HasFn { fn: () => number }`): its `this` is the object, as a method's
+        if (auto boundOp = mlir::dyn_cast_or_null<mlir_ts::CreateBoundFunctionOp>(def))
+        {
+            return boundOp.getThisVal().getDefiningOp<mlir_ts::ExtractInterfaceThisOp>() ? def : nullptr;
+        }
+
+        return mlir::isa_and_nonnull<mlir_ts::ThisSymbolRefOp, mlir_ts::ThisVirtualSymbolRefOp>(def) && isView(def) ? def : nullptr;
+    }
+
     bool OwnershipInferencePass::holdsDescriptorField(mlir::Type objectType)
     {
         if (auto classType = mlir::dyn_cast<mlir_ts::ClassType>(objectType))

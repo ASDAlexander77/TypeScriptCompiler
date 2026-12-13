@@ -262,7 +262,7 @@ Probed one by one under the JIT:
 | `return set ? n : m` of two owned locals | Compiles and runs (spec 88): both move into what is selected, and the other is released there |
 | `return { s, n }`, `const o = { s, node }; return o` with `let`s | Compiles and runs (spec 88): the record takes them |
 | Method values: `h.f = v.get`, `return v.get`, `let f = v.get` | Compiles and runs (spec 89): stored or returned it takes `v`; kept beside `v` it borrows |
-| A method read through an interface, stored or returned (`return o.fn`) | Rejected, with what to do instead |
+| A method read through an interface, stored or returned (`return o.fn`) | Rejected, with what to do instead; `--own-fallback=count` counts it as `-mm=rc` does |
 | A closure that assigns a parameter it captures | Rejected |
 | `m.forEach((v, k) => { total += v; })` on a `Map` or a `Set` | Compiles and runs |
 | `m.forEach((v, k) => { names.push(k); })` | Compiles and runs: a callback declaring fewer parameters than `forEach` passes is given a copy of a string it keeps |

@@ -536,6 +536,21 @@ covers what those fixes had to repair.
        class object three, a tuple in a literal's field) prints rc's output, flat at 10000, 40000 and 1000000 rounds
        (45 MB, rc 44.5 MB); so do the tuple local returned and a tuple `let` given a new literal after.
        own_err_nested_tuple_let_used_after runs under the flag.
+     - 2026-12-13: method values (design 2026-12-13-own-fallback-method-values-design.md). A class object's method value
+       (`ThisSymbolRef` / `ThisVirtualSymbolRef`, a view of its object) or a method read through an interface
+       (`InterfaceSymbolRef` giving the bound method, or a function-typed property's value bound to the interface's
+       object) is countable (methodValueOf): a move into one is offered to the count (reportUseAfterMove), a group may
+       hold one and a local holding only method values (holdsOnlyMethodValues), and an interface method value is a unit
+       of its own (countable: born at zero under rc, owning nothing under own, so rc's ops, all kept, balance). A counted
+       one is marked `__own_counted_bound` (keepCountedOps; plain own's move mark removed), and lowering gives it its
+       object's tag (getBoundObjectTypeTag) or the interface vtable's (InterfaceSymbolRefOpLowering), so its kept retains
+       are extra owners (retainClosureBoxExtraOwner). One stored into a field of its own object stays untagged
+       (BOUND_TO_OWN_OBJECT_ATTR_NAME). rc too, USER DECISION 2026-12-13: a function-typed interface property's value
+       bound to the interface's object took no tag and ran on a freed object; it takes the vtable's. The looped tests
+       print rc's output, flat at 10000, 40000 and 1000000 rounds (49 MB, rc 60 MB; the property shape 45 MB, rc 45 MB).
+       own_err_method_value_twice, own_err_method_value_used_after, own_err_borrow_bound_method,
+       own_err_conditional_move_bound_method, own_err_conditional_move_old_view and own_err_interface_method_value_returned
+       run under the flag.
      - 2026-12-13: readCountable's `keptBy` (a read's last use a call that keeps it, given a count of its own by
        retainKeptCountedArguments) excluded every constructor of an object made here, for the one that becomes a
        borrowing object (its field emptied and never released: a leak of every round's object, found in review,
