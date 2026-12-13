@@ -4179,8 +4179,11 @@ class OwnedReturnConsumptionPass
                     continue;
                 }
 
+                // (and a closure, `f = () => a`: its bound function given as the parameter's function type)
                 auto castOp = produced.getDefiningOp<mlir_ts::CastOp>();
-                if (!castOp || !mlir::isa<mlir_ts::UnionType, mlir_ts::OptionalType>(castOp.getType()))
+                if (!castOp || !(mlir::isa<mlir_ts::UnionType, mlir_ts::OptionalType>(castOp.getType()) ||
+                                 (mlir::isa<mlir_ts::HybridFunctionType>(castOp.getType()) &&
+                                  mlir::isa<mlir_ts::BoundFunctionType>(castOp.getIn().getType()))))
                 {
                     break;
                 }
@@ -4315,6 +4318,14 @@ class OwnedReturnConsumptionPass
                             if (mlir::isa<mlir_ts::CastOp>(reader))
                             {
                                 return handedOn(reader->getResult(0));
+                            }
+
+                            // (a closure called: `f()` of `f = () => a`; called, not handed on)
+                            if (auto callIndirectOp = mlir::dyn_cast<mlir_ts::CallIndirectOp>(reader);
+                                callIndirectOp && callIndirectOp.getCallee() == value &&
+                                !llvm::is_contained(callIndirectOp.getArgOperands(), value))
+                            {
+                                return false;
                             }
 
                             return !mlir::isa<mlir_ts::PropertyRefOp, mlir_ts::ElementRefOp, mlir_ts::LengthOfOp,

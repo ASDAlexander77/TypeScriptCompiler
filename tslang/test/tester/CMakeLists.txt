@@ -11580,6 +11580,20 @@ foreach(method_value_mm "-mm=rc" "-mm=own --own-fallback=count")
                          PROPERTIES PASS_REGULAR_EXPRESSION "1399863335"
                                     FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
 endforeach()
+# -mm=own: a closure made by a parameter's default value (`f = () => a`) is owned by the default's slot and given back at
+# the exit, as under rc - its box was never stored there (a call through the parameter was taken for handing it on, and
+# the bound function's cast to the parameter's type hid the new value), and leaked once per call
+foreach(default_closure_mm "-mm=rc" "-mm=own" "-mm=own --own-fallback=count")
+    string(REPLACE " " ";" default_closure_args "${default_closure_mm}")
+    string(REGEX REPLACE "[^a-z]+" "-" default_closure_name "${default_closure_mm}")
+    add_test(NAME test-jit-own-default-closure-loop${default_closure_name}
+             COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib ${default_closure_args}
+                     --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                     "${PROJECT_SOURCE_DIR}/test/tester/own/own_default_closure_loop.ts")
+    set_tests_properties(test-jit-own-default-closure-loop${default_closure_name}
+                         PROPERTIES PASS_REGULAR_EXPRESSION "8000000"
+                                    FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
+endforeach()
 # -mm=own: a global bound by its initializer to a temporary's method value (`let f = mv(3).get`, `new V(4).get`) owns the
 # temporary (moveTemporaryIntoGlobalMethodValues: the initializer's release of it was left, and the global ran on freed
 # memory); under own, the flag and rc
