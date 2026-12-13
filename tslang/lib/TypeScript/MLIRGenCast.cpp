@@ -7591,8 +7591,30 @@ namespace mlirgen
 
         builder.create<mlir_ts::StoreOp>(location, inEffective, valueAddr);
         auto inCasted = builder.create<mlir_ts::CastOp>(location, objType, valueAddr);
+        markOwnFreshInterfaceBox(inCasted);
 
         return castObjectToInterface(location, inCasted, objType, interfaceInfo, genContext);
+    }
+
+    // -mm=own: a block made here for an interface (a tuple value boxed, a clone) is fresh and has no other owner. Marked as
+    // a boxed object literal's is (boxTupleAsObject), the interface is a view of it and the block is its one owner, given
+    // back as any owned temporary is. Unmarked, nothing owned it and nothing freed it: `h2({ v: mv(2), items: [mv(6)] })`
+    // of an interface parameter leaked the block and what it held each call (#1328). Not in a global's initializer: the
+    // global holds it for the program's life (ownGlobalBoxTakesFields).
+    void MLIRGenImpl::markOwnFreshInterfaceBox(mlir_ts::CastOp boxCast)
+    {
+        if (compileOptions.memoryModel != MemoryModelOwn)
+        {
+            return;
+        }
+
+        auto *parentOp = builder.getInsertionBlock()->getParentOp();
+        if (isa<mlir_ts::GlobalOp>(parentOp) || parentOp->getParentOfType<mlir_ts::GlobalOp>())
+        {
+            return;
+        }
+
+        boxCast->setAttr(OWNED_RESULT_ATTR_NAME, builder.getUnitAttr());
     }
 
     ValueOrLogicalResult MLIRGenImpl::castObjectToInterface(mlir::Location location, mlir::Value in, mlir_ts::ObjectType objType,
@@ -7659,6 +7681,7 @@ namespace mlirgen
         auto valueAddr = builder.create<mlir_ts::NewOp>(location, mlir_ts::ValueRefType::get(withVTableType), builder.getBoolAttr(false));
         builder.create<mlir_ts::StoreOp>(location, withVTable, valueAddr);
         auto inCasted = builder.create<mlir_ts::CastOp>(location, objType, valueAddr);
+        markOwnFreshInterfaceBox(inCasted);
 
         auto vtableStorage = builder.create<mlir_ts::PropertyRefOp>(location, mlir_ts::RefType::get(vtableType), inCasted,
                                                                     (int)fields.size() - 1);
@@ -7752,7 +7775,9 @@ namespace mlirgen
 
                 builder.create<mlir_ts::StoreOp>(location, unboxed, valueAddr);
                 effectiveObjType = mlir_ts::ObjectType::get(newInterfaceTupleType);
-                inEffective = builder.create<mlir_ts::CastOp>(location, effectiveObjType, valueAddr);
+                auto cloneCast = builder.create<mlir_ts::CastOp>(location, effectiveObjType, valueAddr);
+                markOwnFreshInterfaceBox(cloneCast);
+                inEffective = cloneCast;
 
                 emitWarning(location, "") << "Cloned object is used. Ensure all types are matching to interface: " << interfaceInfo->fullName;
             }

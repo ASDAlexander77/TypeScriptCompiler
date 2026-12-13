@@ -23056,6 +23056,7 @@ class MLIRGenImpl
     mlir::Value globalThisMember(mlir::Location location, Node expression, StringRef name, const GenContext &genContext);
     ValueOrLogicalResult castTupleToInterface(mlir::Location location, mlir::Value in, mlir::Type tupleTypeIn,
                                      mlir_ts::InterfaceType interfaceType, const GenContext &genContext);
+    void markOwnFreshInterfaceBox(mlir_ts::CastOp boxCast);
 
     ValueOrLogicalResult castObjectToInterface(mlir::Location location, mlir::Value in, mlir_ts::ObjectType objType,
                                     mlir_ts::InterfaceType interfaceType, const GenContext &genContext);
