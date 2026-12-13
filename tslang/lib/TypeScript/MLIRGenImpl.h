@@ -22526,6 +22526,10 @@ class MLIRGenImpl
         StatsModeScope dryRunTime(stats, 1);
         TempModuleScope tempModuleScope(*this);
         SymbolTableScopeT varScope(symbolTable);
+        // the globals the expression makes are the scratch module's, gone with it: their names go too, as a dry run's
+        // do (a class expression's vtable, made while a parameter's default value gives the parameter its type, was
+        // taken as made, and the real one was never made: "'llvm.mlir.addressof' op must reference a global", #1343)
+        llvm::ScopedHashTableScope<StringRef, VariableDeclarationDOM::TypePtr> fullNameGlobalsMapScope(fullNameGlobalsMap);
 
         GenContext evalGenContext(genContext);
         evalGenContext.allowPartialResolve = true;
