@@ -2723,7 +2723,13 @@ namespace own_inference
 
             if (auto newOp = mlir::dyn_cast<mlir_ts::NewOp>(rootDef))
             {
-                return newOp->hasAttr(OWNED_RESULT_ATTR_NAME) && !newOp.getStackAlloc().value_or(false);
+                // (an object literal's block: its `new` is cast to the object, and the cast carries the mark - rc's
+                // NewOpLowering writes its count as one, as a class object's)
+                auto literalObject = llvm::any_of(newOp->getUsers(), [&](mlir::Operation *user) {
+                    return mlir::isa<mlir_ts::CastOp>(user) && user->hasAttr(OWNED_RESULT_ATTR_NAME) &&
+                           mlir::isa<mlir_ts::ObjectType>(user->getResult(0).getType());
+                });
+                return (newOp->hasAttr(OWNED_RESULT_ATTR_NAME) || literalObject) && !newOp.getStackAlloc().value_or(false);
             }
 
             if (isCall(rootDef))

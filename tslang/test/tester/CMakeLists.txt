@@ -7965,6 +7965,7 @@ if(WIN32)
                                   own_err_lent_param_result_try own_err_counted_read_used_in_try
                                   own_err_fallback_lent_let_try
                                   own_err_literal_moved_twice own_fallback_record_field_counted
+                                  own_err_literal_two_records
                                  )
         add_test(NAME test-own-fallback-run-${fallback_general_test}
                  COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own --own-fallback=count
@@ -11474,6 +11475,20 @@ add_test(NAME test-jit-own-fallback-literal-field-reused-loop
 set_tests_properties(test-jit-own-fallback-literal-field-reused-loop
                      PROPERTIES PASS_REGULAR_EXPRESSION "350013332"
                                 FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
+# ...and an object literal itself moved and used again (into a literal, an array twice, an interface, a keeping
+# method, a `let` given a second literal, returned, a throw after): its block a born root, as a class object's
+# (bornRoot); looped under rc and the flag
+foreach(literal_root_mm "-mm=rc" "-mm=own --own-fallback=count")
+    string(REPLACE " " ";" literal_root_args "${literal_root_mm}")
+    string(REGEX REPLACE "[^a-z]+" "-" literal_root_name "${literal_root_mm}")
+    add_test(NAME test-jit-own-fallback-literal-root-reused-loop${literal_root_name}
+             COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib ${literal_root_args}
+                     --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                     "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_literal_root_reused_loop.ts")
+    set_tests_properties(test-jit-own-fallback-literal-root-reused-loop${literal_root_name}
+                         PROPERTIES PASS_REGULAR_EXPRESSION "533290001"
+                                    FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
+endforeach()
 # -mm=own --own-fallback=count: a held borrow a `finally` the exception leaves through lends to a call (#1302: no move),
 # given back there by UnwindReleasePass with rc's release of the held call's result; looped
 add_test(NAME test-jit-own-fallback-try-hold-finally-lends-loop

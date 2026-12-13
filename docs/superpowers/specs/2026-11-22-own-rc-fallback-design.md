@@ -499,6 +499,15 @@ covers what those fixes had to repair.
        prints rc's output, flat at 10000 and 40000 rounds (46 MB, rc 58 MB). own_fallback_record_field_stays_error
        (the double free of fuzz 1122397) now runs as rc does, renamed own_fallback_record_field_counted. A move
        inside a `try` the exception can leave before (`moved here on some paths only`) stays an error.
+     - 2026-12-13: the same for an object literal moved and used again (`const o = { n: i, items: [i] }; const h =
+       { inner: o }; [o, o]; k.keep(o); print(o.n)`; newWithSpread, 00object, 00interface_object_array). Its block is
+       a `ts.New` cast to the object, and the owned mark is on the cast, so countable's bornRoot took it for a block rc
+       makes at zero; rc's NewOpLowering writes its count as one, as a class object's, so it is now a born root. A
+       looped test (into a literal, into an array twice, through an interface, kept by a method, a `let` given a second
+       literal, an inner block's record dying first, returned, a throw after) prints rc's output, flat at 10000 and
+       40000 rounds (47 MB, rc 58 MB), and at 400000 rounds for the simple shapes. own_err_literal_two_records runs
+       under the flag. In a function with a `try`, a `let` given a second literal after its move stays an error, as a
+       class object's does.
      - 2026-12-13: readCountable's `keptBy` (a read's last use a call that keeps it, given a count of its own by
        retainKeptCountedArguments) excluded every constructor of an object made here, for the one that becomes a
        borrowing object (its field emptied and never released: a leak of every round's object, found in review,
