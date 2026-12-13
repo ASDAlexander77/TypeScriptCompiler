@@ -7696,6 +7696,18 @@ foreach(fresh_call_mm rc gc none)
     tslang_add_test(NAME test-compile-${fresh_call_mm}-own_fresh_call_result COMMAND test-runner -mm=${fresh_call_mm} "${PROJECT_SOURCE_DIR}/test/tester/own/own_fresh_call_result.ts")
 endforeach()
 
+# -mm=own: a tuple literal nested in a tuple literal (`[x, [2, [3, 4]]]`, `[x, [x, a]]` of a `let` array) is the local's,
+# as a one-level one is: what it holds moves in with it, and the local's release frees it. Looped, under rc and own.
+foreach(nested_tuple_mm rc own)
+    add_test(NAME test-jit-${nested_tuple_mm}-own_nested_tuple_literal_loop
+             COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=${nested_tuple_mm}
+                     --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                     "${PROJECT_SOURCE_DIR}/test/tester/own/own_nested_tuple_literal_loop.ts")
+    set_tests_properties(test-jit-${nested_tuple_mm}-own_nested_tuple_literal_loop
+                         PROPERTIES PASS_REGULAR_EXPRESSION "53105000"
+                                    FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
+endforeach()
+
 # The ray tracer, own's copy of the benchmark at 64x64 (spec 34), under every model. Its surfaces are
 # Shared handles, which count, so it is not in own_test (its no-counting check). It exports its
 # `Surfaces` globals, which an object file opens to other modules (spec 31), so under own the JIT's
@@ -8852,6 +8864,7 @@ set(own_error_cases
     "own_err_record_literal_let_field|:12:5: error: '[^']*' borrows '[^']*' and cannot be stored, returned or captured"
     "own_err_captured_returned|:6:9: error: a value that borrows a captured variable cannot be stored, returned or captured"
     "own_err_literal_moved_twice|:14:16: error: '[^']*' is used here after its value was moved"
+    "own_err_nested_tuple_let_used_after|:6:30: error: '[^']*' is used here after its value was moved"
     "own_err_interface_keeps_literal|is a parameter, kept here, but -mm=own cannot make the callers of 'KS.take' give it up"
     "own_err_interface_keeps_param|is a parameter, kept here, but -mm=own cannot make the callers of 'KV.take' give it up"
     "own_err_interface_borrow_param|:9:44: error: '[^']*' is a parameter, returned here, but -mm=own cannot tell the callers of 'G[.]get' that the result borrows it"

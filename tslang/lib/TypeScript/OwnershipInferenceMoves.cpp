@@ -170,6 +170,15 @@ namespace own_inference
                    llvm::all_of(reads, [&](mlir_ts::LoadOp read) { return holdsConstantsOrMoves(read.getResult()); });
         }
 
+        // a tuple made of such records and values that hold no block (`[x, [2, [3, 4]]]`: the inner literal's read put
+        // into the outer tuple): its records' values move in at this retain, as a record's own fields' do
+        if (auto createTupleOp = value.getDefiningOp<mlir_ts::CreateTupleOp>())
+        {
+            return llvm::all_of(createTupleOp->getOperands(), [&](mlir::Value operand) {
+                return holdsNoBlock(operand) || holdsConstantsOrMoves(operand);
+            });
+        }
+
         auto loadOp = value.getDefiningOp<mlir_ts::LoadOp>();
         auto varOp = loadOp ? loadOp.getReference().getDefiningOp<mlir_ts::VariableOp>() : mlir_ts::VariableOp();
         // a borrowing record (spec 32) takes nothing for what it borrows, and its fresh values move in
@@ -206,6 +215,21 @@ namespace own_inference
         // not a borrowing record (spec 32, 36): it borrows the `let` instead, and its release leaves
         // that field to the `let`
         llvm::SmallVector<mlir_ts::LoadOp> loads;
+        // (a tuple made of records, holdsConstantsOrMoves: the reads each of them moves in)
+        if (auto createTupleOp = value.getDefiningOp<mlir_ts::CreateTupleOp>())
+        {
+            for (auto operand : createTupleOp->getOperands())
+            {
+                if (!holdsNoBlock(operand))
+                {
+                    auto inner = recordSlotLoads(operand, keptParams);
+                    loads.append(inner.begin(), inner.end());
+                }
+            }
+
+            return loads;
+        }
+
         auto varOp = recordLocalOf(value);
         if (!varOp || borrowingRecordOf(varOp) || !isOwningRecord(value))
         {
@@ -229,10 +253,29 @@ namespace own_inference
                     continue;
                 }
 
-                auto load = keptParams ? keptParamRead(storeOp.getValue()) : slotLoadOf(storeOp.getValue());
-                if (load && !isFresh(rootOf(storeOp.getValue())))
+                // (and the values of a tuple made for that field, `[x, [x, a]]`: each moves in with it)
+                llvm::SmallVector<mlir::Value> values{storeOp.getValue()};
+                while (!values.empty())
                 {
-                    loads.push_back(load);
+                    auto stored = values.pop_back_val();
+                    if (auto createTupleOp = stored.getDefiningOp<mlir_ts::CreateTupleOp>())
+                    {
+                        for (auto operand : createTupleOp->getOperands())
+                        {
+                            if (!holdsNoBlock(operand))
+                            {
+                                values.push_back(operand);
+                            }
+                        }
+
+                        continue;
+                    }
+
+                    auto load = keptParams ? keptParamRead(stored) : slotLoadOf(stored);
+                    if (load && !isFresh(rootOf(stored)))
+                    {
+                        loads.push_back(load);
+                    }
                 }
             }
         }
@@ -291,14 +334,22 @@ namespace own_inference
         // the value or a view of it (a union's member stored as the union)
         mlir::Operation *found = nullptr;
         auto several = false;
-        forEachUse(value, [&](mlir::Operation *user, mlir::Value used) {
+        std::function<void(mlir::Operation *, mlir::Value)> visit = [&](mlir::Operation *user, mlir::Value used) {
+            // (put into a tuple made for a field of the record, `[x, [x, a]]`: that tuple's store is where it moves)
+            if (auto createTupleOp = mlir::dyn_cast<mlir_ts::CreateTupleOp>(user))
+            {
+                forEachUse(createTupleOp.getResult(), visit);
+                return;
+            }
+
             auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(user);
             if (storeOp && storeOp.getValue() == used && recordRetainOfStore(storeOp) == retain)
             {
                 several = several || found;
                 found = storeOp;
             }
-        });
+        };
+        forEachUse(value, visit);
 
         return several ? nullptr : found;
     }
@@ -378,6 +429,14 @@ namespace own_inference
             {
                 bad = retain != nullptr;
                 retain = user;
+                return;
+            }
+
+            // put into a tuple made of it beside values that hold no block or other such records (`[x, [2, [3, 4]]]`,
+            // holdsConstantsOrMoves): what takes that tuple takes the record, and its retain is the record's
+            if (auto createTupleOp = mlir::dyn_cast<mlir_ts::CreateTupleOp>(user))
+            {
+                forEachUse(createTupleOp.getResult(), visit);
                 return;
             }
 
