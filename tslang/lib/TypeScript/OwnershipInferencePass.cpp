@@ -5304,10 +5304,14 @@ namespace own_inference
 
             for (auto &[root, given] : kept)
             {
+                // (not a lent call result's count, OWN_LENT_COUNT_ATTR_NAME: that one is for rc's release of the result,
+                // which stays after the call, never the keeper's. A call in a `try` puts it at the top of its normal block,
+                // right before the next call there: `try { k.setN(k.first()) } finally {}` gave the kept `n` no count
+                // and rc's release freed `arr[0]` under the array, #1320)
                 size_t retained = 0;
                 for (auto *prev = op->getPrevNode(); prev && mlir::isa<mlir_ts::RetainOp>(prev); prev = prev->getPrevNode())
                 {
-                    retained += rootOf(prev->getOperand(0)) == root ? 1 : 0;
+                    retained += rootOf(prev->getOperand(0)) == root && !prev->hasAttr(OWN_LENT_COUNT_ATTR_NAME) ? 1 : 0;
                 }
 
                 // ...and the one made right after the read of a `let` given a new value before this call takes it
