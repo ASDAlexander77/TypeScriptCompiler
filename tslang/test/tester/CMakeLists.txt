@@ -6653,8 +6653,9 @@ endif()
 # The same functions declared for each target whatever the host, as clang declares them: SysV
 # x86-64 eightbytes in SSE and general purpose registers, the stack when they don't all remain;
 # MSVC x64 integers of 8 bytes, else pointers to copies and a hidden result pointer; AAPCS64
-# floating-point records in their registers; WebAssembly pointers to copies
-set(crecord_triples x86_64-unknown-linux-gnu x86_64-pc-windows-msvc aarch64-unknown-linux-gnu wasm32-unknown-emscripten)
+# floating-point records in their registers; WebAssembly pointers to copies; 32-bit ARM (soft-float, as
+# Android's armeabi-v7a) results of up to 4 bytes in r0, larger ones through a hidden pointer, arguments as words
+set(crecord_triples x86_64-unknown-linux-gnu x86_64-pc-windows-msvc aarch64-unknown-linux-gnu wasm32-unknown-emscripten armv7a-linux-androideabi29)
 set(crecord_expected_x86_64-unknown-linux-gnu
     "declare \\{ <2 x float>, float \\} @rec_vec3\\(float, float, float\\).*declare i64 @rec_ivec2\\(i32, i32\\).*declare void @rec_float5\\(ptr sret\\(\\{ float, float, float, float, float \\}\\) align 4, float\\).*declare float @rec_vec3_weigh\\(<2 x float>, float\\).*declare double @rec_after_doubles\\(double, double, double, double, double, double, double, ptr byval\\(\\{ double, double \\}\\) align 8, double\\)")
 set(crecord_expected_x86_64-pc-windows-msvc
@@ -6663,6 +6664,8 @@ set(crecord_expected_aarch64-unknown-linux-gnu
     "declare \\{ float, float, float \\} @rec_vec3\\(float, float, float\\).*declare \\[2 x i64\\] @rec_int3\\(i32\\).*declare float @rec_vec3_weigh\\(\\[3 x float\\] alignstack\\(8\\)\\).*declare float @rec_float5_weigh\\(ptr\\)")
 set(crecord_expected_wasm32-unknown-emscripten
     "declare void @rec_vec3\\(ptr sret\\(\\{ float, float, float \\}\\) align 4, float, float, float\\).*declare float @rec_float1\\(float\\).*declare float @rec_vec3_weigh\\(ptr byval\\(\\{ float, float, float \\}\\) align 4\\)")
+set(crecord_expected_armv7a-linux-androideabi29
+    "declare void @rec_vec2\\(ptr sret\\(\\{ float, float \\}\\) align 4, float, float\\).*declare i32 @rec_float1\\(float\\).*declare i8 @rec_byte1\\(i8 zeroext\\).*declare float @rec_vec3_weigh\\(\\[3 x i32\\]\\).*declare double @rec_double2_weigh\\(\\[2 x i64\\]\\).*declare void @rec_vec3_add\\(ptr sret\\(\\{ float, float, float \\}\\) align 4, \\[3 x i32\\], float, \\[3 x i32\\]\\)")
 foreach(crecord_triple ${crecord_triples})
     add_test(NAME test-compile-crecord-${crecord_triple}
              COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib -mm=none -mtriple=${crecord_triple}

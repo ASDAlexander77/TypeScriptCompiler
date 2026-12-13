@@ -3378,6 +3378,39 @@ static mlir::LogicalResult classifyCRecord(Operation *op, mlir::Type tsType, boo
         out.pieces.push_back(out.size <= 8 ? mlir::Type(i64) : mlir::Type(LLVM::LLVMArrayType::get(i64, 2)));
         return mlir::success();
     }
+    case TargetInfo::CRecordAbi::AAPCS32:
+        // 32-bit ARM with the base (soft-float) procedure call standard, as clang's ARMABIInfo has it:
+        // a result of up to 4 bytes comes back in r0, a larger one through the hidden pointer; an
+        // argument of up to 64 bytes goes in core registers and the stack as words (doublewords
+        // when it is 8-aligned), a larger one as a byval copy. Floats and doubles are words like any
+        // other field here, which is why a hard-float target (AAPCS-VFP) has no ABI of this kind.
+        if (isResult)
+        {
+            if (out.size > 4)
+            {
+                out.kind = CValueAbi::Kind::SRet;
+                return mlir::success();
+            }
+
+            // as an integer of its size, a byte or two narrower than r0 (little-endian)
+            out.kind = CValueAbi::Kind::Pieces;
+            out.pieces.push_back(mlir::IntegerType::get(context, out.size <= 1 ? 8 : out.size <= 2 ? 16 : 32));
+            return mlir::success();
+        }
+
+        if (out.size > 64)
+        {
+            return inMemory();
+        }
+
+        {
+            auto unit = out.align >= 8 ? 8u : 4u;
+            out.kind = CValueAbi::Kind::Pieces;
+            out.pieces.push_back(
+                LLVM::LLVMArrayType::get(mlir::IntegerType::get(context, unit * 8), (out.size + unit - 1) / unit));
+        }
+
+        return mlir::success();
     case TargetInfo::CRecordAbi::WebAssembly:
         if (fields.size() == 1 && llvmtch.getTypeAllocSizeInBytes(fields.front().first) == out.size)
         {
@@ -3476,7 +3509,9 @@ static mlir::LogicalResult classifyCFunctionAbi(Operation *op, mlir::TypeRange t
                      mlir::NamedAttribute(name(LLVM::LLVMDialect::getAlignAttrName()),
                                           mlir::IntegerAttr::get(mlir::IntegerType::get(context, 64),
                                                                  abi == TargetInfo::CRecordAbi::SysVX86_64 ? std::max<uint64_t>(8, param.align)
-                                                                                                           : param.align))}));
+                                                                 : abi == TargetInfo::CRecordAbi::AAPCS32
+                                                                     ? std::clamp<uint64_t>(param.align, 4, 8)
+                                                                     : param.align))}));
                 break;
             case CValueAbi::Kind::CopyPointer:
                 llvmParams.push_back(LLVM::LLVMPointerType::get(context));

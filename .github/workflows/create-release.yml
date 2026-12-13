@@ -277,7 +277,7 @@ jobs:
           TOOL_PATH: ${{github.workspace}}/__build/tslang/msbuild/x64/release/bin
           LLVM_AR: ${{github.workspace}}/3rdParty/llvm/x64/release/bin/llvm-ar.exe
         run: |
-          .\scripts\build_wasm.bat
+          cmd /d /c "call scripts\build_wasm.bat"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         shell: pwsh
 
@@ -330,19 +330,22 @@ jobs:
           Get-Content "$ndk\source.properties" | Select-String "Pkg.Revision"
           "ANDROID_NDK_HOME=$ndk" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           $env:ANDROID_NDK_HOME = $ndk
-          .\scripts\build_gc_release_android.bat
+          cmd /d /c "call scripts\build_gc_release_android.bat"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          .\scripts\build_tslang_runtime_release_android.bat
+          cmd /d /c "call scripts\build_tslang_runtime_release_android.bat"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         shell: pwsh
 
+      # Each batch script through `call`: run directly from pwsh, a script that stops with `exit /b 1` in
+      # a nested `call ... || exit /b 1` returns 0 - armeabi-v7a's library failed to build in
+      # v0.0-pre-alpha155 and this step passed, leaving the link test below to find no library.
       - name: Build Android Default Library
         continue-on-error: false
         working-directory: ${{github.workspace}}/TypeScriptCompilerDefaultLib
         env:
           TOOL_PATH: ${{github.workspace}}/__build/tslang/msbuild/x64/release/bin
         run: |
-          .\scripts\build_android.bat
+          cmd /d /c "call scripts\build_android.bat"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         shell: pwsh
 
