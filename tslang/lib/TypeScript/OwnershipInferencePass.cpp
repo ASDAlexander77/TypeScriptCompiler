@@ -2633,6 +2633,18 @@ namespace own_inference
     static mlir::Operation *literalDeclarationRetain(mlir_ts::VariableOp varOp, mlir::Value initUnit)
     {
         auto init = varOp.getInitializer();
+        // ...and a string made here (`let s = "s" + i`, a number made a string): rc makes it at zero too, and retains it
+        // right before the local it declares; own's string has its owner already. Not a call's result: its callee
+        // retained it for the return, its first count under rc.
+        auto *stringDef = init && init == initUnit && mlir::isa<mlir_ts::StringType>(init.getType()) ? init.getDefiningOp() : nullptr;
+        if (stringDef && stringDef->hasAttr(OWNED_RESULT_ATTR_NAME) && mlir::isa<mlir_ts::ArithmeticBinaryOp, mlir_ts::CastOp>(stringDef))
+        {
+            auto *previous = varOp->getPrevNode();
+            auto retainOp = previous ? mlir::dyn_cast<mlir_ts::RetainOp>(previous) : mlir_ts::RetainOp();
+            auto onlyThose = llvm::all_of(init.getUsers(), [&](mlir::Operation *user) { return user == previous || user == varOp; });
+            return retainOp && retainOp.getReference() == init && onlyThose ? previous : nullptr;
+        }
+
         if (!init || !initUnit || !init.hasOneUse() || !initUnit.hasOneUse() || !arrayLiteral(initUnit))
         {
             return nullptr;
@@ -4930,7 +4942,9 @@ namespace own_inference
                 type = refType.getElementType();
             }
 
-            if (!isCopyableValueAt(def, type))
+            // (a string own did not copy there - it reports the use, so it gave it no copy - counts as an object does,
+            // as countable has it; `any` and `@copies` arrays stay copies)
+            if (!isCopyableValueAt(def, type) || isCopyableString(type))
             {
                 refused.insert(unit);
             }
@@ -5488,23 +5502,33 @@ namespace own_inference
         // a counted value stored into a field of an object literal being built: that field's count, taken there
         // (literalFieldStore)
         mlir::OpBuilder builder(&getContext());
+        auto giveFieldCount = [&](mlir::Operation *user, mlir::Value used) {
+            auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(user);
+            if (!storeOp || storeOp.getValue() != used || !literalFieldStore(storeOp))
+            {
+                return;
+            }
+
+            builder.setInsertionPoint(storeOp);
+            builder.create<mlir_ts::RetainOp>(storeOp.getLoc(), used)->setAttr(OWN_COUNTED_ATTR_NAME, builder.getUnitAttr());
+        };
         for (auto unit : fn.countedValues)
         {
+            // (a counted local - a `let`, a kept parameter's slot: what is read out of it, stored so)
             if (unit.getDefiningOp<mlir_ts::VariableOp>())
             {
+                for (auto *user : unit.getUsers())
+                {
+                    if (auto loadOp = mlir::dyn_cast<mlir_ts::LoadOp>(user); loadOp && loadOp.getReference() == unit)
+                    {
+                        forEachUse(loadOp.getResult(), giveFieldCount);
+                    }
+                }
+
                 continue;
             }
 
-            forEachUse(unit, [&](mlir::Operation *user, mlir::Value used) {
-                auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(user);
-                if (!storeOp || storeOp.getValue() != used || !literalFieldStore(storeOp))
-                {
-                    return;
-                }
-
-                builder.setInsertionPoint(storeOp);
-                builder.create<mlir_ts::RetainOp>(storeOp.getLoc(), used)->setAttr(OWN_COUNTED_ATTR_NAME, builder.getUnitAttr());
-            });
+            forEachUse(unit, giveFieldCount);
         }
 
         auto counted = [&](mlir::Value slot) {

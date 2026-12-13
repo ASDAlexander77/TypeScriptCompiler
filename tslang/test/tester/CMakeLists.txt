@@ -7966,6 +7966,7 @@ if(WIN32)
                                   own_err_fallback_lent_let_try
                                   own_err_literal_moved_twice own_fallback_record_field_counted
                                   own_err_literal_two_records own_err_record_borrow_in_try
+                                  own_err_literal_let_twice own_err_literal_let_used_after own_err_kept_param_record_used
                                  )
         add_test(NAME test-own-fallback-run-${fallback_general_test}
                  COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own --own-fallback=count
@@ -11502,6 +11503,20 @@ foreach(record_try_mm "-mm=rc" "-mm=own --own-fallback=count")
                      "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_record_try_loop.ts")
     set_tests_properties(test-jit-own-fallback-record-try-loop${record_try_name}
                          PROPERTIES PASS_REGULAR_EXPRESSION "350125002"
+                                    FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
+endforeach()
+# ...and a string moved into an object literal's field and used again (a `let` read after, given to two fields, a kept
+# parameter): counted as an object, the field given its count where the local's read is stored (keepCountedOps);
+# looped under rc and the flag
+foreach(string_literal_mm "-mm=rc" "-mm=own --own-fallback=count")
+    string(REPLACE " " ";" string_literal_args "${string_literal_mm}")
+    string(REGEX REPLACE "[^a-z]+" "-" string_literal_name "${string_literal_mm}")
+    add_test(NAME test-jit-own-fallback-string-moved-into-literal-loop${string_literal_name}
+             COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib ${string_literal_args}
+                     --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                     "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_string_moved_into_literal_loop.ts")
+    set_tests_properties(test-jit-own-fallback-string-moved-into-literal-loop${string_literal_name}
+                         PROPERTIES PASS_REGULAR_EXPRESSION "244450"
                                     FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
 endforeach()
 # -mm=own --own-fallback=count: a held borrow a `finally` the exception leaves through lends to a call (#1302: no move),

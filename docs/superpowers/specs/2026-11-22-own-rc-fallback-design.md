@@ -517,6 +517,16 @@ covers what those fixes had to repair.
        rounds). A looped test (the record before the `try`, made in it, read in it after a call that throws, a `finally`
        the exception leaves through) prints rc's output, flat at 10000, 40000, 200000 and 1000000 rounds (46 MB, rc
        58 MB), and so do a `catch` and a `finally` that read the record.
+     - 2026-12-13: a string moved into a field of an object literal and used again (`let s = "s" + i; const o = { s, n: i };
+       print(s)`, `{ a: s, b: s }`, a kept string parameter `{ k }` read after): plain own neither copies it there nor gives
+       it a second owner, and the flag skipped it as a value plain own copies. It is offered to countRefusedValues as an
+       object is (a string copyForRetain did not copy counts as an object, as countable has it). A `let` declared from a
+       string made here (a concat, a number made a string) drops rc's declaration retain, as one declared from an array
+       literal does (literalDeclarationRetain): rc makes the string at zero, own's has its owner. And keepCountedOps gives
+       a literal's field its count where a counted LOCAL's read is stored into it, not only a counted value's (the `let`
+       and the kept parameter's slot: without it the record and the local both released the string - a crash when
+       looped). A looped test prints rc's output, flat at 10000, 40000 and 1000000 rounds (44.7 MB, rc 44.3 MB).
+       own_err_literal_let_twice, own_err_literal_let_used_after and own_err_kept_param_record_used run under the flag.
      - 2026-12-13: readCountable's `keptBy` (a read's last use a call that keeps it, given a count of its own by
        retainKeptCountedArguments) excluded every constructor of an object made here, for the one that becomes a
        borrowing object (its field emptied and never released: a leak of every round's object, found in review,
