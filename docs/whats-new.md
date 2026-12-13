@@ -1,5 +1,11 @@
 # What's new
 
+- An object literal written with integer values is also the same object, not a copy, where it reaches a type with
+  `number` fields through a function that returns it (`const c = make(); hurt(c)`, `hurt(make())`), an array of that
+  type it is pushed into (`units.push(d)` of `units: Unit[]`), a field of that type it is assigned to (`s.lead = e`), or
+  an alias (`const g = f; hurt(g)`) (#1316). Each of these used to copy it with the "Cloned object is used" warning, so
+  the change made through the other holder was lost.
+
 - `-mm=own` too: an object literal written with integer values and given for a type with `number` fields is the same
   object there, not a copy (#1316): `const a = { hp: 100, x: 0 }; hurt(a)` prints 70 under own as under the other
   models. As for a class object, a holder that keeps the object moves it, so the variable read after `keeper.keep(a)` is a
