@@ -1,5 +1,10 @@
 # What's new
 
+- `-mm=rc`: a method read through an interface, or an interface property's function, stored into a field of the object
+  the interface shows (`const o: IG = d; d.keep = o.get`) holds that object weakly, as a class's method stored into its
+  own object does. It was a cycle: the object was never freed (847 MB after 200000 rounds; 46 MB now). Stored into
+  another object's field it still holds its own.
+
 - An object literal written with integer values is also the same object, not a copy, where it reaches a type with
   `number` fields through a function that returns it (`const c = make(); hurt(c)`, `hurt(make())`), an array of that
   type it is pushed into (`units.push(d)` of `units: Unit[]`), a field of that type it is assigned to (`s.lead = e`), or

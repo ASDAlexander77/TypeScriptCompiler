@@ -996,6 +996,38 @@ class OwnedReturnConsumptionPass
         return value;
     }
 
+    // The object an interface value shows, where it is made of one here: a `ts.NewInterface` of it (`const o: IG = d`),
+    // through casts and a local declared from it that is given nothing else - else null
+    static mlir::Value interfaceObjectKey(mlir::Value value)
+    {
+        for (auto depth = 0; value && depth < 4; ++depth)
+        {
+            while (auto castOp = value.getDefiningOp<mlir_ts::CastOp>())
+            {
+                value = castOp.getIn();
+            }
+
+            if (auto newInterfaceOp = value.getDefiningOp<mlir_ts::NewInterfaceOp>())
+            {
+                return sameObjectKey(newInterfaceOp->getOperand(0));
+            }
+
+            auto loadOp = value.getDefiningOp<mlir_ts::LoadOp>();
+            auto varOp = loadOp ? loadOp.getReference().getDefiningOp<mlir_ts::VariableOp>() : mlir_ts::VariableOp();
+            if (!varOp || !varOp.getInitializer() || llvm::any_of(varOp->getUsers(), [&](mlir::Operation *user) {
+                    auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(user);
+                    return storeOp && storeOp.getReference() == varOp.getResult();
+                }))
+            {
+                return {};
+            }
+
+            value = varOp.getInitializer();
+        }
+
+        return {};
+    }
+
     // Under rc a method bound to a class object counts the object (getBoundObjectTypeTag): stored into a field of that
     // same object (`this.fn = this.m` in a constructor, a field initializer `fn = this.twice`), the count is the
     // object's own, a cycle - the object was never freed. By ruling (2026-11-30) such a method holds its object
@@ -1019,17 +1051,32 @@ class OwnedReturnConsumptionPass
                 return;
             }
 
-            if (!methodLoad && (!mlir::isa<mlir_ts::ThisSymbolRefOp, mlir_ts::ThisVirtualSymbolRefOp>(op) ||
-                                op->getNumResults() != 1 ||
-                                !mlir::isa<mlir_ts::BoundFunctionType>(op->getResult(0).getType())))
+            // ...and a method read through an interface (`d.keep = o.get`), or an interface's function-typed property's
+            // value bound to the interface's object (`d.keep = o.fn`): it takes the tag of what the interface shows
+            // (InterfaceSymbolRefOpLowering, getBoundObjectTypeTag), the same cycle when that is the object stored into
+            auto interfaceSymbolRefOp = mlir::dyn_cast<mlir_ts::InterfaceSymbolRefOp>(op);
+            auto boundOp = mlir::dyn_cast<mlir_ts::CreateBoundFunctionOp>(op);
+            auto extractOp = boundOp ? boundOp.getThisVal().getDefiningOp<mlir_ts::ExtractInterfaceThisOp>()
+                                     : mlir_ts::ExtractInterfaceThisOp();
+            auto throughInterface = (interfaceSymbolRefOp && mlir::isa<mlir_ts::BoundFunctionType>(op->getResult(0).getType())) ||
+                                    extractOp;
+            if (!methodLoad && !throughInterface &&
+                (!mlir::isa<mlir_ts::ThisSymbolRefOp, mlir_ts::ThisVirtualSymbolRefOp>(op) || op->getNumResults() != 1 ||
+                 !mlir::isa<mlir_ts::BoundFunctionType>(op->getResult(0).getType())))
             {
                 return;
             }
 
             auto thisSymbolRefOp = mlir::dyn_cast<mlir_ts::ThisSymbolRefOp>(op);
-            auto object = methodField ? sameObjectKey(methodField.getObjectRef())
+            auto object = methodField          ? sameObjectKey(methodField.getObjectRef())
+                          : interfaceSymbolRefOp ? interfaceObjectKey(interfaceSymbolRefOp.getInterfaceVal())
+                          : extractOp            ? interfaceObjectKey(extractOp.getInterfaceVal())
                           : sameObjectKey(thisSymbolRefOp ? thisSymbolRefOp.getThisVal()
                                                           : mlir::cast<mlir_ts::ThisVirtualSymbolRefOp>(op).getThisVal());
+            if (!object)
+            {
+                return;
+            }
             llvm::SmallVector<mlir::Value> values{op->getResult(0)};
             while (!values.empty())
             {

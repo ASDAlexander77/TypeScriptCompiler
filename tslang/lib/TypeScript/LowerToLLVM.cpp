@@ -9318,7 +9318,11 @@ struct InterfaceSymbolRefOpLowering : public TsLlvmPattern<mlir_ts::InterfaceSym
             // went. The interface's vtable carries the tag of what it points at (INTERFACE_VTABLE_TYPE_SLOT),
             // and the bound value takes that one: null for a missing optional method, whose `this` is.
             // The method's slot is read out of the same vtable, so it is not a null one.
-            mlir::Value tag = rewriter.create<mlir_ts::VTableOffsetRefOp>(loc, th.getPtrType(), vtable, INTERFACE_VTABLE_TYPE_SLOT);
+            // (none for one stored into a field of the object the interface shows: it holds it weakly -
+            // BOUND_TO_OWN_OBJECT_ATTR_NAME, OwnedReturnConsumptionPass's weakBoundMethodsOnOwnObject)
+            mlir::Value tag = interfaceSymbolRefOp->hasAttr(BOUND_TO_OWN_OBJECT_ATTR_NAME)
+                                  ? rewriter.create<LLVM::ZeroOp>(loc, th.getPtrType()).getResult()
+                                  : rewriter.create<mlir_ts::VTableOffsetRefOp>(loc, th.getPtrType(), vtable, INTERFACE_VTABLE_TYPE_SLOT).getResult();
             if (isOptional)
             {
                 auto isNullThis = rewriter.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::eq, thisValEffective,
