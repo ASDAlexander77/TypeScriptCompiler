@@ -16620,6 +16620,8 @@ class MLIRGenImpl
     void collectMemberTableEntries(ClassInfo::TypePtr classInfo, SmallVector<MemberTableEntry> &entries);
     // the tables of the classes whose vtables the module made, at its end
     void makeMemberTables(const GenContext &genContext);
+    // ...and with them, the vtable slots of the methods no virtual call of the module names made null (#1339)
+    void eraseUnreadVirtualMethodSlots(const GenContext &genContext);
     // {count, flags, keys, entries} (MEMBERS_NAME)
     mlir_ts::TupleType getMemberTableHeaderType();
 
