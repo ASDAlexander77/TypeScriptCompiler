@@ -23062,7 +23062,7 @@ class MLIRGenImpl
 
     ValueOrLogicalResult castObjectToInterface(mlir::Location location, mlir::Value in, mlir_ts::ObjectType objType,
                                     InterfaceInfo::TypePtr interfaceInfo, const GenContext &genContext,
-                                    mlir::Value vtableStorage = mlir::Value());
+                                    mlir::Value vtableStorage = mlir::Value(), bool freshBlock = false);
 
     ValueOrLogicalResult castTupleWithOwnVTableToInterface(mlir::Location location, mlir::Value in, mlir_ts::TupleType tupleType,
                                     InterfaceInfo::TypePtr interfaceInfo, const GenContext &genContext);

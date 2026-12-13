@@ -7611,6 +7611,16 @@ set_tests_properties(test-own-interface-getter-read-released
                      PROPERTIES PASS_REGULAR_EXPRESSION "\"ts[.]Release\"[(]%[0-9]+[)] {__own_cell_read}"
                                 FAIL_REGULAR_EXPRESSION "error|Stack dump")
 
+# -mm=own (#1328): the block made for an object literal given for an interface is owned and given back (as an argument,
+# a local, a return, a kept field, an array element, a global's, a loop's `let`); looped, rc's output
+add_test(NAME test-jit-own-interface-literal-arg-owned
+         COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own
+                 --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_interface_literal_arg_owned.ts")
+set_tests_properties(test-jit-own-interface-literal-arg-owned
+                     PROPERTIES PASS_REGULAR_EXPRESSION "18093000"
+                                FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
+
 # A field read through an interface is a place read under own (spec 28); the same program under
 # every other model.
 foreach(field_chain_mm rc gc none)

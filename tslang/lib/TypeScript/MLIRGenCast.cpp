@@ -7592,7 +7592,7 @@ namespace mlirgen
         builder.create<mlir_ts::StoreOp>(location, inEffective, valueAddr);
         auto inCasted = builder.create<mlir_ts::CastOp>(location, objType, valueAddr);
 
-        return castObjectToInterface(location, inCasted, objType, interfaceInfo, genContext);
+        return castObjectToInterface(location, inCasted, objType, interfaceInfo, genContext, mlir::Value(), /*freshBlock=*/true);
     }
 
     ValueOrLogicalResult MLIRGenImpl::castObjectToInterface(mlir::Location location, mlir::Value in, mlir_ts::ObjectType objType,
@@ -7663,11 +7663,12 @@ namespace mlirgen
         auto vtableStorage = builder.create<mlir_ts::PropertyRefOp>(location, mlir_ts::RefType::get(vtableType), inCasted,
                                                                     (int)fields.size() - 1);
 
-        return castObjectToInterface(location, inCasted, objType, interfaceInfo, genContext, vtableStorage);
+        return castObjectToInterface(location, inCasted, objType, interfaceInfo, genContext, vtableStorage, /*freshBlock=*/true);
     }
 
     ValueOrLogicalResult MLIRGenImpl::castObjectToInterface(mlir::Location location, mlir::Value in, mlir_ts::ObjectType objType,
-                                    InterfaceInfo::TypePtr interfaceInfo, const GenContext &genContext, mlir::Value vtableStorage)
+                                    InterfaceInfo::TypePtr interfaceInfo, const GenContext &genContext, mlir::Value vtableStorage,
+                                    bool freshBlock)
     {
         if (mlir::failed(checkObjectForIndexSignature(location, interfaceInfo)))
         {
@@ -7753,6 +7754,7 @@ namespace mlirgen
                 builder.create<mlir_ts::StoreOp>(location, unboxed, valueAddr);
                 effectiveObjType = mlir_ts::ObjectType::get(newInterfaceTupleType);
                 inEffective = builder.create<mlir_ts::CastOp>(location, effectiveObjType, valueAddr);
+                freshBlock = true;
 
                 emitWarning(location, "") << "Cloned object is used. Ensure all types are matching to interface: " << interfaceInfo->fullName;
             }
@@ -7801,7 +7803,12 @@ namespace mlirgen
                                objectCastOp.getIn().getDefiningOp<mlir_ts::NewOp>();
         // (nor, under -mm=own, for any object of fields: object-literal references, stage 4 - a block whose owner holds
         // it, `const q: Options<number> = held`, as one of a class object is)
-        auto objectOfFields = isa<mlir_ts::TupleType>(effectiveObjType.getStorageType());
+        // ...but a block made here for the interface (castTupleToInterface's box of a tuple value, a clone, one with a
+        // vtable of its own: `freshBlock`) has no owner but the interface: as a view nothing gave it back, and
+        // `h2({ v: mv(2), items: [mv(6)] })` or `const y: IY = { .. }` leaked the block and what it held (#1328). Not in a
+        // global's initializer: the global holds that block for the program's life (ownGlobalBoxTakesFields)
+        auto objectOfFields = isa<mlir_ts::TupleType>(effectiveObjType.getStorageType()) &&
+                              !(freshBlock && !ownGlobalBoxTakesFields());
         if (!(compileOptions.memoryModel == MemoryModelOwn && (ownedLiteralBox || objectOfFields)))
         {
             builder.create<mlir_ts::RetainOp>(location, interfaceValue);
