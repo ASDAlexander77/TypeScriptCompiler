@@ -8000,6 +8000,15 @@ if(WIN32)
     endforeach()
 endif()
 
+# -mm=own --own-fallback=count: an object a closure that escapes captures and that is still used after (an error under plain
+# own, user ruling 11-13) is counted, the closure's box keeping rc's count of it (own fallback closures design)
+add_test(NAME test-own-fallback-run-own_escaping_capture_used_after_error
+         COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own --own-fallback=count
+                 "${PROJECT_SOURCE_DIR}/test/tester/tests/own_escaping_capture_used_after_error.ts")
+set_tests_properties(test-own-fallback-run-own_escaping_capture_used_after_error PROPERTIES
+                     PASS_REGULAR_EXPRESSION "done\\."
+                     FAIL_REGULAR_EXPRESSION "error:|assertion failed")
+
 # -mm=own --own-fallback=count: a borrow lent by a call from a counted value, freed before it is used, that a `finally`
 # the exception leaves the function through passes to a call that keeps it (`f` assigns its parameter), stays an error
 # with the flag: the call moves it there, so UnwindReleasePass gives back none of its counts at that exit.

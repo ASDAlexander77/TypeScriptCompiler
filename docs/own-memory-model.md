@@ -635,11 +635,13 @@ refusal is covered yet; the list below says which still are errors.
   counts back there). A call there that only borrows it (`finally { s += f(n) }`) is fine. Otherwise a `try` no longer keeps such a borrow an error: held until the
   function exits, it is given back at each `return` and `throw`, and where an exception leaves
   through a `finally`. A borrow that is itself thrown stays an error.
-- A closure that escapes and whose captured variable (a `let`, held in a cell) is still used. A `const` an escaping
-  closure captures by copy and that is used again (`const s = mk(); k.cb = () => s.n; print(s.n)`), and a parameter or
-  `this` captured by copy into one (`return () => c.x`), are counted as rc counts them: the closure's box keeps rc's
-  retain of the value, an extra owner its release gives back, and the local (or the caller) keeps its own. A closure
-  that does not escape and runs after
+- A closure that escapes and whose captured variable (a `let`, held in a cell) is still used. A class object `const`
+  an escaping closure captures by copy and that is used again (`const s = mk(); k.cb = () => s.n; print(s.n)`), and a
+  parameter or `this` captured by copy into one (`return () => c.x`), are counted as rc counts them: the closure's box
+  keeps rc's retain of the value, an extra owner its release gives back, and the local (or the caller) keeps its own.
+  Still errors: a captured `const` array used again, a `const` captured by both a closure that escapes and one that
+  does not, a parameter both captured and returned (or lent out), and a default-value closure over a parameter or
+  `this` that is returned (`f = () => this.n` then `return f`). A closure that does not escape and runs after
   what it captures is released (`const f = () => p.x; keep(p); f()`) is counted: the captured value
   is held until the function returns (and, as above, not where a `finally` an exception leaves
   the function through passes it to a call that keeps it).
