@@ -642,8 +642,10 @@ refusal is covered yet; the list below says which still are errors.
   shares with its function, held in a cell (`let n = 1; handlers.push(() => n); n = 2`, two closures sharing it, a
   nested closure assigning it, one taken in a loop) - each box keeps rc's count of the cell, the frame keeps its own,
   and the cell's last owner gives back what it holds; and a closure storing or returning what such a variable holds
-  (`const f = () => s; return f()`), which keeps rc's retain for that place. Still errors: a `for (let i ...)` variable
-  the body assigns, which own does not copy for each iteration (every closure would see the last value), a cell whose
+  (`const f = () => s; return f()`), which keeps rc's retain for that place - unless the closure may assign the
+  variable between the read and that place (`const t = m; m = null; return t`). Still errors: a `for (let i ...)`
+  variable own does not copy for each iteration (the body assigns it, or it holds an object: every closure would see
+  the last value), a cell whose
   value is the caller's (a parameter the closure assigns), a `const` captured by both a closure that escapes and one
   that does not, a parameter both captured and returned (or lent out), and a default-value closure over a parameter or
   `this` that is returned (`f = () => this.n` then `return f`). A closure that does not escape and runs after

@@ -356,7 +356,42 @@ namespace own_inference
         if (countsFallback && mlir::isa<mlir_ts::RetainOp>(op))
         {
             auto read = rootOf(value ? value : retainedValue(op)).getDefiningOp<mlir_ts::LoadOp>();
-            if (read && isLoadedCell(read.getReference()) && ownsHeap(read.getResult()) && !isHandle(read.getResult()))
+            // ...only when nothing between the read and the retain may give the cell another value - a store to it, or
+            // any call (another closure may assign it): the cell gave the value it held back there, and the count would
+            // be of freed memory (`const t = m; m = null; return t`)
+            auto unchanged = [&]() {
+                if (read->getBlock() != op->getBlock() || !read->isBeforeInBlock(op))
+                {
+                    return false;
+                }
+
+                for (auto *between = read->getNextNode(); between && between != op; between = between->getNextNode())
+                {
+                    auto writes = false;
+                    between->walk([&](mlir::Operation *inner) {
+                        if (isCall(inner) || mlir::isa<mlir_ts::CallIndirectOp>(inner))
+                        {
+                            writes = true;
+                        }
+                        else if (auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(inner))
+                        {
+                            writes |= storeOp.getReference() == read.getReference();
+                        }
+                        else if (auto releaseSlotOp = mlir::dyn_cast<mlir_ts::ReleaseSlotOp>(inner))
+                        {
+                            writes |= releaseSlotOp.getSlot() == read.getReference();
+                        }
+                    });
+                    if (writes)
+                    {
+                        return false;
+                    }
+                }
+
+                return true;
+            };
+            if (read && isLoadedCell(read.getReference()) && ownsHeap(read.getResult()) && !isHandle(read.getResult()) &&
+                unchanged())
             {
                 setAttrTracked(op, OWN_COUNTED_ATTR_NAME);
                 if (!dryRun)
