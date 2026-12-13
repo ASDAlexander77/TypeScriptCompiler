@@ -7987,6 +7987,9 @@ if(WIN32)
                                   own_err_method_value_twice own_err_method_value_used_after own_err_borrow_bound_method
                                   own_err_conditional_move_bound_method own_err_conditional_move_old_view
                                   own_err_interface_method_value_returned
+                                  own_err_callback_result_captured own_err_capture_two_closures
+                                  own_err_closure_calls_closure_returned own_err_closure_calls_closure_stored
+                                  own_err_closure_escape_param
                                  )
         add_test(NAME test-own-fallback-run-${fallback_general_test}
                  COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own --own-fallback=count
@@ -7996,6 +7999,15 @@ if(WIN32)
                              FAIL_REGULAR_EXPRESSION "error:|assertion failed")
     endforeach()
 endif()
+
+# -mm=own --own-fallback=count: an object a closure that escapes captures and that is still used after (an error under plain
+# own, user ruling 11-13) is counted, the closure's box keeping rc's count of it (own fallback closures design)
+add_test(NAME test-own-fallback-run-own_escaping_capture_used_after_error
+         COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own --own-fallback=count
+                 "${PROJECT_SOURCE_DIR}/test/tester/tests/own_escaping_capture_used_after_error.ts")
+set_tests_properties(test-own-fallback-run-own_escaping_capture_used_after_error PROPERTIES
+                     PASS_REGULAR_EXPRESSION "done\\."
+                     FAIL_REGULAR_EXPRESSION "error:|assertion failed")
 
 # -mm=own --own-fallback=count: a borrow lent by a call from a counted value, freed before it is used, that a `finally`
 # the exception leaves the function through passes to a call that keeps it (`f` assigns its parameter), stays an error
@@ -8055,15 +8067,15 @@ foreach(fallback_case own_fallback_second_owner:2:link:@Node:3 own_fallback_move
                      -P "${CMAKE_CURRENT_SOURCE_DIR}/own-fallback.cmake")
 endforeach()
 # ...and what stays an error with the flag: a refusal by design (a Shared<T> in an owning union), an error about a value not counted
-# at the place of one that is, and refusals beyond tier 1: a closure that escapes with what it
-# captured still used (user ruling 11-13) (a parameter its exported function's callers cannot be told
-# it keeps is counted since: test-own-fallback-obj-*); and a value whose rc ops a site commits as a borrow: a view of an array read after a
+# at the place of one that is (a closure that escapes with a const it captured still used is counted since: own fallback
+# closures design; a parameter its exported function's callers cannot be told it keeps is counted since:
+# test-own-fallback-obj-*); and a value whose rc ops a site commits as a borrow: a view of an array read after a
 # possible free, an element of an array literal that borrows it; and an object with a tagged union's
 # field, which is never counted (nothing gives the payload an owner under own), so its second owner
 # stays an error, and a @value value whose object has a closure field (a count of the value would be
 # one of the object)
 foreach(fallback_test own/own_err_shared_union_owned
-                      own/own_fallback_uncounted_error_same_place tests/own_escaping_capture_used_after_error
+                      own/own_fallback_uncounted_error_same_place
                       own/own_fallback_view_stays_error
                       own/own_fallback_borrowed_element_stays_error own/own_fallback_take_from_result_union_stays_error
                       own/own_fallback_take_through_id_stays_error own/own_fallback_value_closure_stays_error
@@ -11592,6 +11604,20 @@ foreach(default_closure_mm "-mm=rc" "-mm=own" "-mm=own --own-fallback=count")
                      "${PROJECT_SOURCE_DIR}/test/tester/own/own_default_closure_loop.ts")
     set_tests_properties(test-jit-own-default-closure-loop${default_closure_name}
                          PROPERTIES PASS_REGULAR_EXPRESSION "8000000"
+                                    FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
+endforeach()
+# -mm=own --own-fallback=count: a const an escaping closure captures by copy and that is used again after (stored in a
+# holder, two closures, returned, captured anew each round, with a throw): counted as rc counts it - the box keeps rc's
+# retain at the capture, an extra owner, and the local its own; looped under rc and the flag
+foreach(closure_copy_mm "-mm=rc" "-mm=own --own-fallback=count")
+    string(REPLACE " " ";" closure_copy_args "${closure_copy_mm}")
+    string(REGEX REPLACE "[^a-z]+" "-" closure_copy_name "${closure_copy_mm}")
+    add_test(NAME test-jit-own-fallback-closure-copy-loop${closure_copy_name}
+             COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib ${closure_copy_args}
+                     --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                     "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_closure_copy_loop.ts")
+    set_tests_properties(test-jit-own-fallback-closure-copy-loop${closure_copy_name}
+                         PROPERTIES PASS_REGULAR_EXPRESSION "633393333"
                                     FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
 endforeach()
 # -mm=own: a global bound by its initializer to a temporary's method value (`let f = mv(3).get`, `new V(4).get`) owns the

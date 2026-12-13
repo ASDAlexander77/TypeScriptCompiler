@@ -1954,7 +1954,7 @@ class OwnershipInferencePass
 
     void reportEscapingCellNotOwned(mlir::Operation *capture, mlir::Operation *escape, llvm::StringRef why);
 
-    void reportUsedAfterEscapingCapture(mlir::Operation *use, mlir::Operation *capture, llvm::StringRef name);
+    void reportUsedAfterEscapingCapture(mlir::Operation *use, mlir::Operation *capture, llvm::StringRef name, bool counted = false);
 
     void reportClosureOutlives(mlir::Operation *use, mlir::Operation *end, llvm::StringRef closure,
                                llvm::StringRef captured);

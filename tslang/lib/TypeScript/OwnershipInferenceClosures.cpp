@@ -2741,7 +2741,10 @@ namespace own_inference
 
             if (usedAfter)
             {
-                reportUsedAfterEscapingCapture(usedAfter, move, ownerName(root));
+                // (--own-fallback=count: offered to the count - the box keeps rc's retain at the capture, an extra owner
+                // of the value, and the local its own; own fallback closures design, PR 1)
+                SubjectScope subjectScope(*this, countsFallback ? root : mlir::Value());
+                reportUsedAfterEscapingCapture(usedAfter, move, ownerName(root), /*counted=*/countsFallback);
                 return false;
             }
         }

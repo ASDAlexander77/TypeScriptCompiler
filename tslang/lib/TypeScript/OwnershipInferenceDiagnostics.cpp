@@ -464,6 +464,9 @@ namespace own_inference
             });
             if (boxFill)
             {
+                // --own-fallback=count: offered to the count - rc's retain of the parameter's copy for the box is kept, an
+                // extra owner the box's release gives back, and the caller keeps its own (own fallback closures design, PR 1)
+                fn.armedSubject = fn.shapeSubject;
                 auto diag = op->emitError("a closure that escapes owns what it captures, but -mm=own cannot move ");
                 if (captured.empty())
                 {
@@ -1246,9 +1249,10 @@ namespace own_inference
         signalPassFailure();
     }
 
-    void OwnershipInferencePass::reportUsedAfterEscapingCapture(mlir::Operation *use, mlir::Operation *capture, llvm::StringRef name)
+    void OwnershipInferencePass::reportUsedAfterEscapingCapture(mlir::Operation *use, mlir::Operation *capture, llvm::StringRef name,
+                                                                bool counted)
     {
-        if (!reportingUncounted())
+        if (counted ? !reporting() : !reportingUncounted())
         {
             return;
         }

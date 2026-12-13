@@ -11,6 +11,10 @@
   an alias (`const g = f; hurt(g)`) (#1316). Each of these used to copy it with the "Cloned object is used" warning, so
   the change made through the other holder was lost.
 
+- `-mm=own --own-fallback=count` counts what an escaping closure captures by copy as `-mm=rc` counts it: a `const`
+  used again after the closure captured it (`const s = mk(); k.cb = () => s.n; print(s.n)`), and a parameter or `this`
+  captured into a closure that escapes (`return () => c.x`). A captured `let` (a cell), a captured array used again,
+  and a parameter both captured and returned are still errors.
 - -mm=own: a closure made by a parameter's default value (`f = () => a`) leaked its box on every call; it is now given
   back when the function returns.
 - `-mm=own --own-fallback=count` counts the method values `-mm=own` refuses as `-mm=rc` counts them: a class object's
