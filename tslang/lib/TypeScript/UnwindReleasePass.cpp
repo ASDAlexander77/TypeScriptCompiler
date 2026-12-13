@@ -1219,6 +1219,10 @@ class UnwindReleasePass : public mlir::PassWrapper<UnwindReleasePass, mlir::Oper
             }
         }
 
+        // the releases copied in below: each the copy of a normal path's release of a resource of its own, which that
+        // path makes beside the others, so not a touch of another resource that shares a name with it (a slot a value is
+        // stored in: --own-fallback=count's hidden local holding a call's result, the result's own count released too)
+        llvm::SmallPtrSet<mlir::Operation *, 16> clones;
         for (auto *pad : pads)
         {
             llvm::SmallVector<mlir::Operation *> invokes;
@@ -1337,6 +1341,11 @@ class UnwindReleasePass : public mlir::PassWrapper<UnwindReleasePass, mlir::Oper
                     for (auto &op : *block)
                     {
                         op.walk([&](mlir::Operation *nested) {
+                            if (clones.contains(nested))
+                            {
+                                return;
+                            }
+
                             for (auto alias : aliases)
                             {
                                 touched |= touches(nested, alias);
@@ -1386,6 +1395,7 @@ class UnwindReleasePass : public mlir::PassWrapper<UnwindReleasePass, mlir::Oper
                 {
                     builder.setInsertionPoint(exit);
                     auto *clone = builder.clone(*release);
+                    clones.insert(clone);
                     // read by the handler from now on, as a walk of it after this would see
                     readInHandler.insert(clone->operand_begin(), clone->operand_end());
                 }

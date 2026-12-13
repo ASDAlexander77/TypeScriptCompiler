@@ -478,6 +478,16 @@ covers what those fixes had to repair.
        its normal way on. own_err_fallback_lent_let_try prints rc's 30; a looped test (a `catch` that ends, a rethrow, a
        lending call that throws) matches rc's output and is flat at 10000 and 40000 rounds (47 MB, rc 47 MB); a
        `finally` reading the `let` stays an error (own_fallback_lent_let_finally_read_stays_error).
+     - 2026-12-12: with #1302 (a call only lent a value is no move of it, OWN_CALL_MOVES_ATTR_NAME), a hold or a
+       `let`'s group a `finally` the exception leaves through passes to a lending call (`finally { s += f(n) }`) is no
+       longer refused: unwindHandlersGiveBack refuses only where such a handler touches it as UnwindReleasePass takes
+       a touch (touchesCount: a retain, a release, a store, a call that keeps it). That pass then copied the hidden
+       local's release to the handler's exit and took the copy for a touch of the held call's result, whose own
+       release (rc's, OWN_LENT_COUNT_ATTR_NAME) it then left out: one node leaked a throw. The releases it copies in
+       are skipped when it checks a later resource: each is a normal path's release of a count of its own. A looped
+       test (a call's result and a place read held, a `finally` lending each, one inside a `catch`) matches rc's
+       output, flat at 10000 and 40000 rounds (46 MB, rc 46 MB). own_err_lent_result_freed_in_try stays an error: its
+       `f` keeps its parameter (it assigns it), so the `finally` moves the borrow.
    - A repair that adds a retain adds the release on every path out, the unwind paths too. Where it cannot (a
      function with a `try`, for most repairs today; a held borrow's hidden local is given back there), the error stays.
 4. **A site that cannot leave its value's operations whole stays an error,** and the guide (`docs/own-memory-model.md`,
