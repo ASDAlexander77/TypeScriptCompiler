@@ -635,12 +635,17 @@ refusal is covered yet; the list below says which still are errors.
   counts back there). A call there that only borrows it (`finally { s += f(n) }`) is fine. Otherwise a `try` no longer keeps such a borrow an error: held until the
   function exits, it is given back at each `return` and `throw`, and where an exception leaves
   through a `finally`. A borrow that is itself thrown stays an error.
-- A closure that escapes and whose captured variable (a `let`, held in a cell) is still used. A class object `const`
-  an escaping closure captures by copy and that is used again (`const s = mk(); k.cb = () => s.n; print(s.n)`), and a
-  parameter or `this` captured by copy into one (`return () => c.x`), are counted as rc counts them: the closure's box
-  keeps rc's retain of the value, an extra owner its release gives back, and the local (or the caller) keeps its own.
-  Still errors: a captured `const` array used again, a `const` captured by both a closure that escapes and one that
-  does not, a parameter both captured and returned (or lent out), and a default-value closure over a parameter or
+- A closure that escapes, with what it captured still used. Counted as rc counts it: a class object `const` an
+  escaping closure captures by copy and that is used again (`const s = mk(); k.cb = () => s.n; print(s.n)`) and a
+  parameter or `this` captured by copy into one (`return () => c.x`) - the closure's box keeps rc's retain of the
+  value, an extra owner its release gives back, and the local (or the caller) keeps its own; a variable the closure
+  shares with its function, held in a cell (`let n = 1; handlers.push(() => n); n = 2`, two closures sharing it, a
+  nested closure assigning it, one taken in a loop) - each box keeps rc's count of the cell, the frame keeps its own,
+  and the cell's last owner gives back what it holds; and a closure storing or returning what such a variable holds
+  (`const f = () => s; return f()`), which keeps rc's retain for that place. Still errors: a `for (let i ...)` variable
+  the body assigns, which own does not copy for each iteration (every closure would see the last value), a cell whose
+  value is the caller's (a parameter the closure assigns), a `const` captured by both a closure that escapes and one
+  that does not, a parameter both captured and returned (or lent out), and a default-value closure over a parameter or
   `this` that is returned (`f = () => this.n` then `return f`). A closure that does not escape and runs after
   what it captures is released (`const f = () => p.x; keep(p); f()`) is counted: the captured value
   is held until the function returns (and, as above, not where a `finally` an exception leaves
