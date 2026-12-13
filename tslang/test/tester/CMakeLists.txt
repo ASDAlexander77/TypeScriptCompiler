@@ -11611,6 +11611,20 @@ foreach(closure_cell_mm "-mm=rc" "-mm=own --own-fallback=count")
                          PROPERTIES PASS_REGULAR_EXPRESSION "766753332"
                                     FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
 endforeach()
+# -mm=own --own-fallback=count: an object literal whose box owns its fields, every field holding what the function does
+# not own (an argument of a generic arrow kept in a typed `const`, a spread of a value-tuple parameter, with a throw):
+# rc's retain of the whole record kept, counted - the box's release gives each field back; looped under rc and the flag
+foreach(returned_record_mm "-mm=rc" "-mm=own --own-fallback=count")
+    string(REPLACE " " ";" returned_record_args "${returned_record_mm}")
+    string(REGEX REPLACE "[^a-z]+" "-" returned_record_name "${returned_record_mm}")
+    add_test(NAME test-jit-own-fallback-returned-record-loop${returned_record_name}
+             COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib ${returned_record_args}
+                     --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                     "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_returned_record_loop.ts")
+    set_tests_properties(test-jit-own-fallback-returned-record-loop${returned_record_name}
+                         PROPERTIES PASS_REGULAR_EXPRESSION "450013890"
+                                    FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
+endforeach()
 # -mm=own: a closure made by a parameter's default value (`f = () => a`) is owned by the default's slot and given back at
 # the exit, as under rc - its box was never stored there (a call through the parameter was taken for handing it on, and
 # the bound function's cast to the parameter's type hid the new value), and leaked once per call

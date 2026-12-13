@@ -345,6 +345,64 @@ namespace own_inference
         return varOp && fn.uninitializedLets.contains(varOp.getOperation());
     }
 
+    bool OwnershipInferencePass::countsLiteralOfParams(mlir::Operation *retain)
+    {
+        auto read = rootOf(retainedValue(retain)).getDefiningOp<mlir_ts::LoadOp>();
+        auto record = read ? read.getReference().getDefiningOp<mlir_ts::VariableOp>() : mlir_ts::VariableOp();
+        if (!record || isOwningVariable(record) || !record.getInitializer() ||
+            !record.getInitializer().getDefiningOp<mlir_ts::ConstantOp>() || recordRetainOf(record) != retain)
+        {
+            return false;
+        }
+
+        // each field's value: stored once, by a store into the literal's field, of a parameter's value or a constant
+        auto stores = 0;
+        for (auto *user : record->getUsers())
+        {
+            if (user == read.getOperation())
+            {
+                continue;
+            }
+
+            auto propertyRefOp = mlir::dyn_cast<mlir_ts::PropertyRefOp>(user);
+            if (!propertyRefOp)
+            {
+                return false;
+            }
+
+            for (auto *fieldUser : propertyRefOp->getUsers())
+            {
+                if (mlir::isa<mlir_ts::LoadOp>(fieldUser))
+                {
+                    continue;
+                }
+
+                auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(fieldUser);
+                if (!storeOp || storeOp.getReference() != propertyRefOp.getResult())
+                {
+                    return false;
+                }
+
+                // (a field of a value tuple taken apart, `{ ...fields }` of a `Partial<T>`: a part of that tuple)
+                auto value = storeOp.getValue();
+                auto root = rootOf(value);
+                while (auto deconstructOp = root.getDefiningOp<mlir_ts::DeconstructTupleOp>())
+                {
+                    root = rootOf(deconstructOp->getOperand(0));
+                }
+
+                if (ownsHeap(value) && !isConstantData(value) && borrowedParam(root) < 0)
+                {
+                    return false;
+                }
+
+                ++stores;
+            }
+        }
+
+        return stores > 0;
+    }
+
     void OwnershipInferencePass::reportSecondReference(mlir::Operation *op, mlir::Value value)
     {
         noteUninitializedLet(op);
@@ -402,6 +460,23 @@ namespace own_inference
 
                 return;
             }
+        }
+
+        // --own-fallback=count: the retain of an object literal moved into a box that owns its fields (recordRetainOf),
+        // when every field holds what this function does not own - a parameter's value or a part of one (a value tuple
+        // taken apart, an argument a function used as a value cannot be told it keeps) - or a constant: rc's retain of
+        // the whole record is a count of each field, which the box's release gives back; with no fresh value among them,
+        // nothing is counted twice (own fallback returned records design)
+        if (countsFallback && mlir::isa<mlir_ts::RetainOp>(op) && countsLiteralOfParams(op))
+        {
+            setAttrTracked(op, OWN_COUNTED_ATTR_NAME);
+            if (!dryRun)
+            {
+                mlir::emitWarning(op->getLoc(), "-mm=own counts this object here (--own-fallback=count): an object literal "
+                                                "holds values this function does not own");
+            }
+
+            return;
         }
 
         if (!reporting())
