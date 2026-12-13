@@ -90,8 +90,10 @@ function main() {
         const p: { n: number; name: string } = u;
         total += p.name.length;
         total += nameLength(u);
-        k.keep(u);
+        // (u is given where `n` is a number, so it is that object, #1316: read before the keeper takes it, its last
+        // use - under own a read after the keep is a use after a move, as of a class object)
         assert(u.name == "x" + i, "source kept its string");
+        k.keep(u);
     }
 
     assert(total == 15 && k.all.length == 3 && k.all[2].name == "x2" && converted(4).name == "m4", "conversion");
