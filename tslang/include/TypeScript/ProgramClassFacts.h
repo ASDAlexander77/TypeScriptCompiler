@@ -2,7 +2,15 @@
 #define TYPESCRIPT_PROGRAM_CLASS_FACTS_H_
 
 #include "mlir/IR/BuiltinOps.h"
+#include "mlir/Pass/Pass.h"
+
+#include <memory>
+#include "llvm/ADT/ArrayRef.h"
+#include "llvm/ADT/SmallVector.h"
+#include "llvm/ADT/StringMap.h"
 #include "llvm/ADT/StringSet.h"
+
+#include <string>
 
 namespace mlir
 {
@@ -15,6 +23,37 @@ namespace typescript
 // then takes every other class of its own as extended by no other module. False when the module defines a class
 // whose storage it cannot find (its base is then unknown): the program is not closed.
 bool collectClassesExtendedOutside(mlir::ModuleOp module, llvm::StringSet<> &extendedOutside);
+
+// A method no virtual call of the program names leaves its class's vtable (#1339): its slot is made null, and nothing
+// keeps the method - and what it calls - linked. MLIRGen records on each module what it knows
+// (recordVirtualSlotFacts); the driver of a program build that sees every module collects the facts of all of them,
+// then makes null in each the slots of a method whose name no module's virtual call reads, in a vtable of a class
+// every base of which a module of the program defines too and no module reads by name.
+struct VirtualSlotFacts
+{
+    // the method names some module's virtual call reads a slot by
+    llvm::StringSet<> reads;
+    // the classes some module reads by name
+    llvm::StringSet<> readByName;
+    // each class a module defines a vtable of, and its bases
+    llvm::StringMap<llvm::SmallVector<std::string, 1>> classBases;
+};
+
+// The driver plans; a pass applies the plan once -mm=own is done with the module (createApplyUnreadVirtualSlotsPass,
+// after ownership inference: own's signature pass reads the vtables to know what a virtual call may run).
+//
+// False when the module has no facts (they were not recorded): nothing may then be made null.
+bool collectVirtualSlotFacts(mlir::ModuleOp module, VirtualSlotFacts &facts);
+// for the modules of a program: marks on each vtable the slots no read names, of the classes the facts close, and on
+// each module the functions those slots name that it defines and no other module refers to otherwise (a call
+// `super.m()` of another module's base, a subclass's slot the plan keeps) - made private, so that an exported, or
+// dllexport, one is not linked. Drops the facts. False (and nothing planned) when some module has no facts.
+bool planUnreadVirtualSlotsOfProgram(llvm::ArrayRef<mlir::ModuleOp> modules);
+// carries out the module's plan, if it has one
+void applyUnreadVirtualSlots(mlir::ModuleOp module);
+std::unique_ptr<mlir::Pass> createApplyUnreadVirtualSlotsPass();
+// drops the facts, planning nothing (a module not of a closed program build)
+void dropVirtualSlotFacts(mlir::ModuleOp module);
 
 } // namespace typescript
 } // namespace mlir

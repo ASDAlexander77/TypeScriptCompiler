@@ -4687,6 +4687,7 @@ genContext);
                 return mlir::Value();
             }
 
+            virtualSlotReads.insert(methodInfo.name);
             auto callee = builder.create<mlir_ts::VirtualSymbolRefOp>(
                 noLocation, funcType, V(vtableAccess), builder.getI32IntegerAttr(methodInfo.virtualIndex),
                 mlir::FlatSymbolRefAttr::get(builder.getContext(), methodInfo.funcName));

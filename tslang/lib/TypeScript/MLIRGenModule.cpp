@@ -3702,6 +3702,42 @@ namespace mlirgen
         // the slots of virtual calls made before their class had a vtable
         assignPendingVirtualIndexes();
 
+        // the names the module's virtual calls read slots by, recorded with the vtables (makeMemberTables), again
+        // now that the module is complete: a call made since then counts too (#1339)
+        if (theModule->hasAttr(VIRTUAL_SLOT_READS_ATTR_NAME))
+        {
+            SmallVector<StringRef> names;
+            for (auto &entry : virtualSlotReads)
+            {
+                names.push_back(entry.getKey());
+            }
+
+            llvm::sort(names);
+            SmallVector<mlir::Attribute> attrs;
+            for (auto name : names)
+            {
+                attrs.push_back(builder.getStringAttr(name));
+            }
+
+            theModule->setAttr(VIRTUAL_SLOT_READS_ATTR_NAME, builder.getArrayAttr(attrs));
+
+            // ...and the classes it reads by name
+            SmallVector<StringRef> classNames;
+            for (auto &entry : memberTableRequests)
+            {
+                classNames.push_back(entry.getKey());
+            }
+
+            llvm::sort(classNames);
+            SmallVector<mlir::Attribute> classAttrs;
+            for (auto name : classNames)
+            {
+                classAttrs.push_back(builder.getStringAttr(name));
+            }
+
+            theModule->setAttr(VIRTUAL_SLOT_READ_BY_NAME_ATTR_NAME, builder.getArrayAttr(classAttrs));
+        }
+
         // Verify the module after we have finished constructing it, this will check
         // the structural properties of the IR and invoke any specific verifiers we
         // have on the TypeScript operations.

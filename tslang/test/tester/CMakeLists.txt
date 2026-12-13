@@ -5124,6 +5124,17 @@ add_test(NAME test-compile-exe-imports
                  "-DOPT=${async_without_collector_opt}"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/exe-imports.cmake")
 
+# #1339: --emit=exe leaves out of the vtables, and the executable, the methods no module of the program calls - see
+# unread-virtual-slots-exe.cmake
+add_test(NAME test-compile-exe-unread-virtual-slots
+         COMMAND ${CMAKE_COMMAND}
+                 "-DTSLANG=$<TARGET_FILE:tslang>"
+                 "-DTESTS_DIR=${PROJECT_SOURCE_DIR}/test/tester/tests"
+                 "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/exe-unread-virtual-slots"
+                 "-DLLVM_LIB=${LLVM_LIBRARY_DIR}"
+                 "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/unread-virtual-slots-exe.cmake")
+
 # tslang choosing the collector's linkage itself under -mm=gc - see shared-collector-auto.cmake.
 if (WIN32)
     if ("${CMAKE_BUILD_TYPE}" STREQUAL "Release")
@@ -8379,6 +8390,19 @@ add_test(NAME test-array-loop-vectorize-dl-ir
                  "-DVECTOR_FUNCS=scaleLocal,addLenDl"
                  -DDEFAULT_LIB=ON
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/array-loop-vectorize-ir.cmake")
+# Methods no virtual call names leave their classes' vtables (#1339); the program runs in the tests below
+add_test(NAME test-class-unread-virtual-slots-ir
+         COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang>
+                 "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/tests/00class_unread_virtual_slots.ts"
+                 "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}"
+                 "-DMODELS=gc,rc,none,own"
+                 "-DABSENT=Thing.unusedA,Thing.unusedB,Tag.other"
+                 "-DPRESENT=Thing.used,Square.area,Derived2.get.slot1,Holder.value,SubMaker.make"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/unread-virtual-slots-ir.cmake")
+foreach(mm gc rc none own)
+    tslang_add_test(NAME test-compile-${mm}-class-unread-virtual-slots COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00class_unread_virtual_slots.ts")
+    tslang_add_test(NAME test-jit-${mm}-class-unread-virtual-slots COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00class_unread_virtual_slots.ts")
+endforeach()
 # A local Float32Array with the default library: on the stack under gc and none (TSLANG_ISSUES 270); its
 # program runs in test-alias-guard-defaultlib
 add_test(NAME test-array-loop-vectorize-typed-local-ir

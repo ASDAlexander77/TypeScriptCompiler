@@ -14335,6 +14335,7 @@ class MLIRGenImpl
 
             assert(genContext.allowPartialResolve || methodInfo.virtualIndex >= 0);
 
+            virtualSlotReads.insert(methodInfo.name);
             auto virtualSymbOp = builder.create<mlir_ts::VirtualSymbolRefOp>(
                 location, effectiveFuncType, vtableAccess, builder.getI32IntegerAttr(methodInfo.virtualIndex),
                 mlir::FlatSymbolRefAttr::get(builder.getContext(), funcName));
@@ -14375,6 +14376,7 @@ class MLIRGenImpl
 
                 assert(genContext.allowPartialResolve || methodInfo.virtualIndex >= 0);
 
+                virtualSlotReads.insert(methodInfo.name);
                 auto thisVirtualSymbOp = builder.create<mlir_ts::ThisVirtualSymbolRefOp>(
                     location, getBoundFunctionType(effectiveFuncType), effectiveThisValue, vtableAccess,
                     builder.getI32IntegerAttr(methodInfo.virtualIndex),
@@ -16620,6 +16622,12 @@ class MLIRGenImpl
     void collectMemberTableEntries(ClassInfo::TypePtr classInfo, SmallVector<MemberTableEntry> &entries);
     // the tables of the classes whose vtables the module made, at its end
     void makeMemberTables(const GenContext &genContext);
+    // ...and with them what a program build needs to make null the vtable slots no virtual call names (#1339,
+    // ProgramClassFacts.h): the names this module's calls read a slot by, its classes read by name, its vtables
+    void recordVirtualSlotFacts();
+    // the method names a virtual call of the module reads a class vtable's slot by (every VirtualSymbolRef and
+    // ThisVirtualSymbolRef of a method made, a discarded one too)
+    llvm::StringSet<> virtualSlotReads;
     // {count, flags, keys, entries} (MEMBERS_NAME)
     mlir_ts::TupleType getMemberTableHeaderType();
 

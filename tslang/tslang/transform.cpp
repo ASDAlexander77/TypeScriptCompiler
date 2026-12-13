@@ -2,6 +2,7 @@
 #include "TypeScript/Defines.h"
 #include "TypeScript/MLIRGen.h"
 #include "TypeScript/Passes.h"
+#include "TypeScript/ProgramClassFacts.h"
 #include "TypeScript/DiagnosticHelper.h"
 #include "TypeScript/TypeScriptDialect.h"
 #include "TypeScript/TypeScriptOps.h"
@@ -121,6 +122,10 @@ int runMLIRPasses(mlir::MLIRContext &context, llvm::SourceMgr &sourceMgr, mlir::
     mlir::ScopedDiagnosticHandler diagHandler(&context, [&](mlir::Diagnostic &diag)
                                               { postponedMessages.emplace_back(new mlir::Diagnostic(std::move(diag))); });
 
+    // what MLIRGen recorded for a program build to make vtable slots null (#1339): the driver planned with it already
+    // (the plan is carried out below), or the module is not of a closed program build
+    mlir::typescript::dropVirtualSlotFacts(*module);
+
     mlir::PassManager pm(&context);
     // Apply any generic pass manager command line options and run the pipeline.
     applyPassManagerCLOptions(pm);
@@ -216,6 +221,11 @@ int runMLIRPasses(mlir::MLIRContext &context, llvm::SourceMgr &sourceMgr, mlir::
             pm.nest<mlir::func::FuncOp>().addPass(
                 mlir::typescript::createOwnershipInferencePass(compileOptions.ownCountsFallback(), ownReport));
         }
+
+        // the vtable slots a program build found no call names made null, and the methods only they named private
+        // (#1339, ProgramClassFacts.h): after -mm=own's passes, whose signature pass reads the vtables to know what a
+        // virtual call may run
+        pm.addPass(mlir::typescript::createApplyUnreadVirtualSlotsPass());
 
         // `s += x` on a local string in place (docs/superpowers/specs/2026-12-10-string-append-builder-design.md):
         // after ownership inference, which settles the Retain/ReleaseSlot around an append, and before stack

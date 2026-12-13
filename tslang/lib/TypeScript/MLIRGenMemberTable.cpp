@@ -186,7 +186,136 @@ namespace mlirgen
             makeMemberTable(location, classInfo, genContext);
         }
 
+        recordVirtualSlotFacts();
+
         membersTableClasses.clear();
+    }
+
+    // What a program build needs to make null the vtable slot of a method no virtual call of the program names (#1339,
+    // ProgramClassFacts.h): an object kept in an array, a Map or a global keeps its class's vtable, and the vtable
+    // named every method, so every method of the class - and all it calls - stayed linked. Only the driver of a
+    // program build sees every module, so each records here what it knows, and the driver makes the slots null
+    // (planUnreadVirtualSlotsOfProgram, carried out after -mm=own's passes) or drops the facts (dropVirtualSlotFacts):
+    // - on the module, the method names its virtual calls read a slot by, and the classes it reads by name (`any`:
+    //   their member tables name the methods);
+    // - on the vtable of each class it defines (not a C++ binding, not a shared library's), the class, its bases and
+    //   the slots of its methods: the compiler's own (`.instanceOf`, `.new`, `.rtti`, the member table), an
+    //   interface's vtable, a static field and an accessor's or index signature's function are no such slot.
+    void MLIRGenImpl::recordVirtualSlotFacts()
+    {
+        auto context = builder.getContext();
+        auto sortedNames = [&](const llvm::StringSet<> &set) {
+            SmallVector<StringRef> names;
+            for (auto &entry : set)
+            {
+                names.push_back(entry.getKey());
+            }
+
+            llvm::sort(names);
+            SmallVector<mlir::Attribute> attrs;
+            for (auto name : names)
+            {
+                attrs.push_back(mlir::StringAttr::get(context, name));
+            }
+
+            return mlir::ArrayAttr::get(context, attrs);
+        };
+
+        theModule->setAttr(VIRTUAL_SLOT_READS_ATTR_NAME, sortedNames(virtualSlotReads));
+        theModule->setAttr(VIRTUAL_SLOT_READ_BY_NAME_ATTR_NAME, sortedNames(memberTableRequests));
+
+        for (auto &[location, classInfo] : membersTableClasses)
+        {
+            // (nor a class given `@dllexport`: exported though not `export`ed, what calls it is outside the program)
+            if (classInfo->isDeclaration || classInfo->isImport || classInfo->isDynamicImport || classInfo->isCppVTable ||
+                classInfo->isCppVTableImplementation || (classInfo->isExport && !classInfo->isPublic))
+            {
+                continue;
+            }
+
+            auto globalOp = theModule.lookupSymbol<mlir_ts::GlobalOp>(concat(classInfo->fullName, VTABLE_NAME));
+            if (!globalOp)
+            {
+                continue;
+            }
+
+            llvm::StringSet<> keptFuncs;
+            std::function<void(ClassInfo::TypePtr)> keep = [&](ClassInfo::TypePtr info) {
+                for (auto &accessor : info->accessors)
+                {
+                    for (auto *entry : {&accessor.get, &accessor.set})
+                    {
+                        if (*entry)
+                        {
+                            keptFuncs.insert(entry->name);
+                        }
+                    }
+                }
+
+                for (auto &index : info->indexes)
+                {
+                    for (auto *entry : {&index.get, &index.set})
+                    {
+                        if (*entry)
+                        {
+                            keptFuncs.insert(entry->name);
+                        }
+                    }
+                }
+
+                for (auto &base : info->baseClasses)
+                {
+                    keep(base);
+                }
+            };
+            keep(classInfo);
+
+            SmallVector<mlir::Attribute> slots;
+            globalOp.walk([&](mlir_ts::InsertPropertyOp insertOp) {
+                auto tupleType = dyn_cast<mlir_ts::TupleType>(insertOp.getRes().getType());
+                auto position = insertOp.getPosition();
+                if (!tupleType || position.size() != 1 || position[0] < 0 ||
+                    position[0] >= static_cast<int64_t>(tupleType.getFields().size()))
+                {
+                    return;
+                }
+
+                auto fieldName = dyn_cast_or_null<mlir::StringAttr>(tupleType.getFields()[position[0]].id);
+                if (!fieldName || fieldName.getValue().empty() || fieldName.getValue().starts_with("."))
+                {
+                    return;
+                }
+
+                auto symbolRefOp = insertOp.getValue().getDefiningOp<mlir_ts::SymbolRefOp>();
+                if (!symbolRefOp || keptFuncs.contains(symbolRefOp.getIdentifier()) ||
+                    !theModule.lookupSymbol<mlir_ts::FuncOp>(symbolRefOp.getIdentifierAttr()))
+                {
+                    return;
+                }
+
+                // a slot of another arity than the one it overrides (`get.args1`, ClassInfo::getVirtualTable) is
+                // read by the method's name
+                auto slotName = fieldName.getValue();
+                auto [head, tail] = slotName.rsplit(".args");
+                if (!tail.empty() && llvm::all_of(tail, llvm::isDigit))
+                {
+                    slotName = head;
+                }
+
+                slots.push_back(mlir::ArrayAttr::get(
+                    context, {builder.getI64IntegerAttr(position[0]), mlir::StringAttr::get(context, slotName)}));
+            });
+
+            SmallVector<mlir::Attribute> bases;
+            for (auto &base : classInfo->baseClasses)
+            {
+                bases.push_back(mlir::StringAttr::get(context, base->fullName));
+            }
+
+            globalOp->setAttr(VIRTUAL_SLOT_CLASS_ATTR_NAME, mlir::StringAttr::get(context, classInfo->fullName));
+            globalOp->setAttr(VIRTUAL_SLOT_BASES_ATTR_NAME, mlir::ArrayAttr::get(context, bases));
+            globalOp->setAttr(VIRTUAL_SLOT_METHODS_ATTR_NAME, mlir::ArrayAttr::get(context, slots));
+        }
     }
 
     // `expected`: the table of a class of a library this module imports, as this module lays it out
