@@ -11435,6 +11435,15 @@ add_test(NAME test-jit-own-fallback-try-hold-finally-lends-loop
 set_tests_properties(test-jit-own-fallback-try-hold-finally-lends-loop
                      PROPERTIES PASS_REGULAR_EXPRESSION "10756985"
                                 FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
+# -mm=own --own-fallback=count (#1326): in a `try`, a `let` given a call's result the callee hands back from a held read
+# gets the count rc's callee would take, at the invoke's normal block; looped, declared, and with a throw after the store
+add_test(NAME test-jit-own-fallback-try-lent-result-assigned
+         COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own --own-fallback=count
+                 --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_try_lent_result_assigned.ts")
+set_tests_properties(test-jit-own-fallback-try-lent-result-assigned
+                     PROPERTIES PASS_REGULAR_EXPRESSION "101000"
+                                FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
 # -mm=own --own-fallback=count (#1201): a `let` given results a call lends inside a `try`, each given rc's count after
 # its call, given back by the `let`'s releases past a `catch`, a rethrow and a throwing lending call; looped
 add_test(NAME test-jit-own-fallback-lent-let-try-loop

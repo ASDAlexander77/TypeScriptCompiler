@@ -3986,8 +3986,9 @@ namespace own_inference
         }
 
         // a call in a `try` (`ts.Invoke`, `acc += kthrow(p5, p5.cur, 8)` of a getter): a held call's result takes a count
-        // for rc's release of it, and an invoke's is never given one (lent counts pass invokes over), so rc's release
-        // spent the hold's and the local's freed it again (mm_fuzz --deep --own-fallback 2085r, 2219r)
+        // for rc's release of it, and an invoke's was given none then (lent counts passed invokes over), so rc's release
+        // spent the hold's and the local's freed it again (mm_fuzz --deep --own-fallback 2085r, 2219r). An invoke's
+        // result is given that count since (addLentResultCounts, #1326); its hold stays refused
         if (mlir::isa<mlir_ts::InvokeOp>(read))
         {
             return false;
@@ -5335,7 +5336,17 @@ namespace own_inference
 
         llvm::SmallVector<mlir::Operation *> calls;
         getFunction()->walk([&](mlir::Operation *op) {
-            if (!isCall(op) || mlir::isa<mlir_ts::InvokeOp>(op) || op->getNumResults() != 1)
+            if (!isCall(op) || op->getNumResults() != 1)
+            {
+                return;
+            }
+
+            // a call in a `try` (`ts.Invoke`): the count is taken at the top of its normal block, where the result
+            // arrives (on the unwind it returned nothing) - so only where that block is entered from the invoke alone.
+            // Passed over, a `let` given the result of `g2(HG.n, ..)` (a `g2` handing back its argument itself) in a `try`
+            // gave back at its release the count the hold had taken, and the hold's freed `HG.n` under `HG` (#1326)
+            if (auto invokeOp = mlir::dyn_cast<mlir_ts::InvokeOp>(op);
+                invokeOp && (invokeOp.getNormalDest() == invokeOp.getUnwindDest() || !invokeOp.getNormalDest()->getSinglePredecessor()))
             {
                 return;
             }
