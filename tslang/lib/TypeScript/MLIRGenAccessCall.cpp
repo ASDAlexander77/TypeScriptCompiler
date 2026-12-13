@@ -1174,6 +1174,7 @@ namespace mlirgen
 
                     assert(genContext.allowPartialResolve || methodInfo->virtualIndex >= 0);
 
+                    virtualSlotReads.insert(methodInfo->name);
                     auto virtualSymbOp = builder.create<mlir_ts::VirtualSymbolRefOp>(
                         location, funcEntry.funcType, vtableAccess,
                         builder.getI32IntegerAttr(methodInfo->virtualIndex),

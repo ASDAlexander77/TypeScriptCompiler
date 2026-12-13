@@ -186,110 +186,49 @@ namespace mlirgen
             makeMemberTable(location, classInfo, genContext);
         }
 
-        eraseUnreadVirtualMethodSlots(genContext);
+        recordVirtualSlotFacts();
 
         membersTableClasses.clear();
     }
 
-    // A method no virtual call of the module names leaves its class's vtable (#1339): its slot is null, and nothing
-    // keeps the method - and what it calls - linked. The vtable named every method, so once an object escaped (an
-    // array, a Map) and the vtable stayed, so did every method of the class.
-    //
-    // Only where the module sees every call that can read the slot: a class of this module, neither exported nor
-    // public (another module may call its methods through an exported base's slots), no base declared elsewhere,
-    // not read by name (`any`: its member table names its methods), not a C++ binding. A slot is read by its name:
-    // every class's slot of a name any virtual call names stays, which keeps an override wherever it is called.
-    void MLIRGenImpl::eraseUnreadVirtualMethodSlots(const GenContext &genContext)
+    // What a program build needs to make null the vtable slot of a method no virtual call of the program names (#1339,
+    // ProgramClassFacts.h): an object kept in an array, a Map or a global keeps its class's vtable, and the vtable
+    // named every method, so every method of the class - and all it calls - stayed linked. Only the driver of a
+    // program build sees every module, so each records here what it knows, and the driver makes the slots null
+    // (eraseUnreadVirtualSlots) or drops the facts (dropVirtualSlotFacts):
+    // - on the module, the method names its virtual calls read a slot by, and the classes it reads by name (`any`:
+    //   their member tables name the methods);
+    // - on the vtable of each class it defines (not a C++ binding, not a shared library's), the class, its bases and
+    //   the slots of its methods: the compiler's own (`.instanceOf`, `.new`, `.rtti`, the member table), an
+    //   interface's vtable, a static field and an accessor's or index signature's function are no such slot.
+    void MLIRGenImpl::recordVirtualSlotFacts()
     {
-        if (membersTableClasses.empty())
-        {
-            return;
-        }
-
-        std::function<bool(ClassInfo::TypePtr)> closedHere = [&](ClassInfo::TypePtr classInfo) {
-            if (classInfo->isDeclaration || classInfo->isImport || classInfo->isDynamicImport || classInfo->isExport ||
-                classInfo->isPublic || classInfo->isCppVTable || classInfo->isCppVTableImplementation)
+        auto context = builder.getContext();
+        auto sortedNames = [&](const llvm::StringSet<> &set) {
+            SmallVector<StringRef> names;
+            for (auto &entry : set)
             {
-                return false;
+                names.push_back(entry.getKey());
             }
 
-            return llvm::all_of(classInfo->baseClasses, [&](auto &base) { return closedHere(base); });
+            llvm::sort(names);
+            SmallVector<mlir::Attribute> attrs;
+            for (auto name : names)
+            {
+                attrs.push_back(mlir::StringAttr::get(context, name));
+            }
+
+            return mlir::ArrayAttr::get(context, attrs);
         };
 
-        // the method names of the functions a virtual call names, and the functions a slot must keep: an accessor's,
-        // an index signature's
-        llvm::StringMap<std::string> methodNameOfFunc;
-        llvm::StringSet<> keptFuncs;
+        theModule->setAttr(VIRTUAL_SLOT_READS_ATTR_NAME, sortedNames(virtualSlotReads));
+        theModule->setAttr(VIRTUAL_SLOT_READ_BY_NAME_ATTR_NAME, sortedNames(memberTableRequests));
+
         for (auto &[location, classInfo] : membersTableClasses)
         {
-            for (auto &method : classInfo->methods)
-            {
-                methodNameOfFunc[method.funcName] = method.name;
-            }
-
-            for (auto &accessor : classInfo->accessors)
-            {
-                if (accessor.get)
-                {
-                    keptFuncs.insert(accessor.get.name);
-                }
-
-                if (accessor.set)
-                {
-                    keptFuncs.insert(accessor.set.name);
-                }
-            }
-
-            for (auto &index : classInfo->indexes)
-            {
-                if (index.get)
-                {
-                    keptFuncs.insert(index.get.name);
-                }
-
-                if (index.set)
-                {
-                    keptFuncs.insert(index.set.name);
-                }
-            }
-        }
-
-        llvm::StringSet<> readNames;
-        auto addRead = [&](StringRef funcName) {
-            auto found = methodNameOfFunc.find(funcName);
-            if (found != methodNameOfFunc.end())
-            {
-                readNames.insert(found->second);
-                return;
-            }
-
-            // a method of a class with no vtable here (a parameter's `class { static func(); }` a class of
-            // this module is passed as): its name, `<class>.<name>`
-            readNames.insert(funcName);
-            readNames.insert(funcName.rsplit('.').second);
-        };
-        theModule.walk([&](mlir::Operation *op) {
-            if (auto virtualRef = dyn_cast<mlir_ts::VirtualSymbolRefOp>(op))
-            {
-                addRead(virtualRef.getIdentifier());
-            }
-            else if (auto thisVirtualRef = dyn_cast<mlir_ts::ThisVirtualSymbolRefOp>(op))
-            {
-                addRead(thisVirtualRef.getIdentifier());
-            }
-        });
-
-        // a slot of another arity than the one it overrides (`get.args1`, ClassInfo::getVirtualTable) is read as
-        // the method's
-        auto slotMethodName = [](StringRef fieldName) {
-            auto [head, tail] = fieldName.rsplit(".args");
-            return !tail.empty() && llvm::all_of(tail, llvm::isDigit) ? head : fieldName;
-        };
-
-        mlir::OpBuilder::InsertionGuard guard(builder);
-        for (auto &[location, classInfo] : membersTableClasses)
-        {
-            if (!closedHere(classInfo) || isReadByName(classInfo))
+            // (nor a class given `@dllexport`: exported though not `export`ed, what calls it is outside the program)
+            if (classInfo->isDeclaration || classInfo->isImport || classInfo->isDynamicImport || classInfo->isCppVTable ||
+                classInfo->isCppVTableImplementation || (classInfo->isExport && !classInfo->isPublic))
             {
                 continue;
             }
@@ -300,7 +239,38 @@ namespace mlirgen
                 continue;
             }
 
-            SmallVector<mlir_ts::InsertPropertyOp> unread;
+            llvm::StringSet<> keptFuncs;
+            std::function<void(ClassInfo::TypePtr)> keep = [&](ClassInfo::TypePtr info) {
+                for (auto &accessor : info->accessors)
+                {
+                    for (auto *entry : {&accessor.get, &accessor.set})
+                    {
+                        if (*entry)
+                        {
+                            keptFuncs.insert(entry->name);
+                        }
+                    }
+                }
+
+                for (auto &index : info->indexes)
+                {
+                    for (auto *entry : {&index.get, &index.set})
+                    {
+                        if (*entry)
+                        {
+                            keptFuncs.insert(entry->name);
+                        }
+                    }
+                }
+
+                for (auto &base : info->baseClasses)
+                {
+                    keep(base);
+                }
+            };
+            keep(classInfo);
+
+            SmallVector<mlir::Attribute> slots;
             globalOp.walk([&](mlir_ts::InsertPropertyOp insertOp) {
                 auto tupleType = dyn_cast<mlir_ts::TupleType>(insertOp.getRes().getType());
                 auto position = insertOp.getPosition();
@@ -311,14 +281,11 @@ namespace mlirgen
                 }
 
                 auto fieldName = dyn_cast_or_null<mlir::StringAttr>(tupleType.getFields()[position[0]].id);
-                // the compiler's own slots (`.instanceOf`, `.new`, `.rtti`, the member table) stay
                 if (!fieldName || fieldName.getValue().empty() || fieldName.getValue().starts_with("."))
                 {
                     return;
                 }
 
-                // a method's (or its arity thunk's) function: an interface's vtable, a static field is no symbol
-                // reference
                 auto symbolRefOp = insertOp.getValue().getDefiningOp<mlir_ts::SymbolRefOp>();
                 if (!symbolRefOp || keptFuncs.contains(symbolRefOp.getIdentifier()) ||
                     !theModule.lookupSymbol<mlir_ts::FuncOp>(symbolRefOp.getIdentifierAttr()))
@@ -326,32 +293,28 @@ namespace mlirgen
                     return;
                 }
 
-                if (!readNames.contains(slotMethodName(fieldName.getValue())))
+                // a slot of another arity than the one it overrides (`get.args1`, ClassInfo::getVirtualTable) is
+                // read by the method's name
+                auto slotName = fieldName.getValue();
+                auto [head, tail] = slotName.rsplit(".args");
+                if (!tail.empty() && llvm::all_of(tail, llvm::isDigit))
                 {
-                    unread.push_back(insertOp);
+                    slotName = head;
                 }
+
+                slots.push_back(mlir::ArrayAttr::get(
+                    context, {builder.getI64IntegerAttr(position[0]), mlir::StringAttr::get(context, slotName)}));
             });
 
-            for (auto insertOp : unread)
+            SmallVector<mlir::Attribute> bases;
+            for (auto &base : classInfo->baseClasses)
             {
-                auto slotValue = insertOp.getValue();
-                auto slotLocation = insertOp.getLoc();
-                builder.setInsertionPoint(insertOp);
-                // through Opaque: a null function is no TypeScript value
-                auto nullValue = builder.create<mlir_ts::NullOp>(slotLocation, getNullType());
-                auto nullOpaque = builder.create<mlir_ts::CastOp>(slotLocation, getOpaqueType(), nullValue);
-                auto castResult = cast(slotLocation, slotValue.getType(), nullOpaque, genContext);
-                if (castResult.failed_or_no_value())
-                {
-                    continue;
-                }
-
-                insertOp.getValueMutable().assign(V(castResult));
-                if (auto definingOp = slotValue.getDefiningOp(); definingOp && definingOp->use_empty())
-                {
-                    definingOp->erase();
-                }
+                bases.push_back(mlir::StringAttr::get(context, base->fullName));
             }
+
+            globalOp->setAttr(VIRTUAL_SLOT_CLASS_ATTR_NAME, mlir::StringAttr::get(context, classInfo->fullName));
+            globalOp->setAttr(VIRTUAL_SLOT_BASES_ATTR_NAME, mlir::ArrayAttr::get(context, bases));
+            globalOp->setAttr(VIRTUAL_SLOT_METHODS_ATTR_NAME, mlir::ArrayAttr::get(context, slots));
         }
     }
 

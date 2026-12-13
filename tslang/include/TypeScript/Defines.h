@@ -711,6 +711,15 @@
 // vtable. The slot holds the method the reference names, which
 // -mm=own calls the way it calls that module's function: its `__own_no_drops` applies.
 #define FINAL_RECEIVER_ATTR_NAME "__final_receiver"
+
+// What a program build makes null the vtable slots no virtual call names by (#1339, ProgramClassFacts.h): on the
+// module, the method names its virtual calls read a slot by and the classes it reads by name; on a class vtable
+// the module defines, its class, the class's bases and [position, method name] of each slot of a method
+#define VIRTUAL_SLOT_READS_ATTR_NAME "tslang.virtual_slot_reads"
+#define VIRTUAL_SLOT_READ_BY_NAME_ATTR_NAME "tslang.virtual_slot_read_by_name"
+#define VIRTUAL_SLOT_CLASS_ATTR_NAME "tslang.virtual_slot_class"
+#define VIRTUAL_SLOT_BASES_ATTR_NAME "tslang.virtual_slot_bases"
+#define VIRTUAL_SLOT_METHODS_ATTR_NAME "tslang.virtual_slot_methods"
 // On a `ts.SafeCast`: a base's field read through a subclass that declared it again with a type of
 // its own (`v: number` over `v: number | string`). A store through it is of that declared type, as a
 // store to a field of the subclass's own would be - unlike a variable a test narrowed, which may

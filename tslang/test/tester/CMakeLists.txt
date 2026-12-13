@@ -5122,6 +5122,17 @@ add_test(NAME test-compile-exe-imports
                  "-DOPT=${async_without_collector_opt}"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/exe-imports.cmake")
 
+# #1339: --emit=exe leaves out of the vtables, and the executable, the methods no module of the program calls - see
+# unread-virtual-slots-exe.cmake
+add_test(NAME test-compile-exe-unread-virtual-slots
+         COMMAND ${CMAKE_COMMAND}
+                 "-DTSLANG=$<TARGET_FILE:tslang>"
+                 "-DTESTS_DIR=${PROJECT_SOURCE_DIR}/test/tester/tests"
+                 "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/exe-unread-virtual-slots"
+                 "-DLLVM_LIB=${LLVM_LIBRARY_DIR}"
+                 "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/unread-virtual-slots-exe.cmake")
+
 # tslang choosing the collector's linkage itself under -mm=gc - see shared-collector-auto.cmake.
 if (WIN32)
     if ("${CMAKE_BUILD_TYPE}" STREQUAL "Release")

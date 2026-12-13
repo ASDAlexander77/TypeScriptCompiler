@@ -2,6 +2,7 @@
 #include "TypeScript/Defines.h"
 #include "TypeScript/MLIRGen.h"
 #include "TypeScript/Passes.h"
+#include "TypeScript/ProgramClassFacts.h"
 #include "TypeScript/DiagnosticHelper.h"
 #include "TypeScript/TypeScriptDialect.h"
 #include "TypeScript/TypeScriptOps.h"
@@ -120,6 +121,10 @@ int runMLIRPasses(mlir::MLIRContext &context, llvm::SourceMgr &sourceMgr, mlir::
     mlir::SmallVector<std::unique_ptr<mlir::Diagnostic>> postponedMessages;
     mlir::ScopedDiagnosticHandler diagHandler(&context, [&](mlir::Diagnostic &diag)
                                               { postponedMessages.emplace_back(new mlir::Diagnostic(std::move(diag))); });
+
+    // what MLIRGen recorded for a program build to make vtable slots null (#1339): the driver used it already, or
+    // the module is not of a closed program build
+    mlir::typescript::dropVirtualSlotFacts(*module);
 
     mlir::PassManager pm(&context);
     // Apply any generic pass manager command line options and run the pipeline.

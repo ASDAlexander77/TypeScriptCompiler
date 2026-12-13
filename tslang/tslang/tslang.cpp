@@ -176,6 +176,7 @@ cl::opt<std::string> objectFilename{"object-filename", cl::Hidden, cl::desc("Dum
 
 cl::opt<bool> jitCache{"jit-cache", cl::desc("--emit=jit: compile the program and each .ts module it imports into an object of its own, kept in a cache folder and loaded from there while its sources do not change (on by default; --jit-cache=false compiles everything into one module every run)"), cl::init(true), cl::cat(TypeScriptCompilerCategory)};
 cl::opt<bool> jitNative{"jit-native", cl::desc("--emit=jit on Windows: link the JIT cache's objects into a DLL with a PDB and load it with the system loader, so that WinDbg and Visual Studio can debug the program with its symbols and source (implies --di unless --opt is given; needs a linker and the JIT cache)"), cl::cat(TypeScriptCompilerCategory)};
+cl::opt<bool> wholeProgram{"whole-program", cl::desc("Take the modules compiled as the whole program, and leave out of each class's vtable the methods no call names, so that they and what they call are not linked (the default for --emit=exe built from source; --whole-program=false keeps them; with --emit=llvm or obj, only for a file that imports no .ts module)"), cl::cat(TypeScriptCompilerCategory)};
 cl::opt<std::string> jitCacheDir{"jit-cache-dir", cl::desc("--emit=jit: the folder the JIT cache keeps its objects in (default: '__jit' beside each source file)"), cl::value_desc("folder"), cl::cat(TypeScriptCompilerCategory)};
 
 cl::opt<unsigned> jitJobs{"jit-jobs", cl::desc("--emit=jit: how many files of the program the JIT cache compiles at the same time (default: the number of hardware threads)"), cl::value_desc("n"), cl::init(0), cl::cat(TypeScriptCompilerCategory)};
@@ -912,7 +913,25 @@ int main(int argc, char **argv)
     std::vector<std::string> importObjects;
     std::string importDeclarations;
     auto importsCompiled = false;
-    if (compileOptions.memoryModel == MemoryModelOwn && (emitAction == Action::BuildExe || emitAction == Action::BuildDll))
+
+    // #1339: an executable built from source alone is the whole program, and a method no call of any of its modules
+    // names leaves its class's vtable (eraseUnreadVirtualSlots). Not with an object given (`--obj`: its calls are not
+    // seen), nor a shared library loaded (its code may call the program's classes). A C library (`--lib`) reaches no
+    // class of the program but through one of its own, which a class of the program then extends (and is kept). An
+    // IR or object dump is one module of a program unknown: only with --whole-program, and only a file importing no
+    // .ts module.
+    auto programBuild = emitAction == Action::BuildExe && objs.empty() && compileOptions.sharedLibraryImports.empty() &&
+                        !compileOptions.importsSharedLibrary && !compileOptions.importCycle;
+    auto singleModuleDump = (emitAction == Action::DumpLLVMIR || emitAction == Action::DumpByteCode ||
+                             emitAction == Action::DumpObj || emitAction == Action::DumpAssembly) &&
+                            objs.empty() && compileOptions.sourceImports.empty() &&
+                            compileOptions.sharedLibraryImports.empty() && !compileOptions.importsSharedLibrary;
+    auto eraseUnreadSlots = wholeProgram.getNumOccurrences() > 0 ? wholeProgram && (programBuild || singleModuleDump)
+                                                                 : programBuild;
+
+    auto ownProgramBuild =
+        compileOptions.memoryModel == MemoryModelOwn && (emitAction == Action::BuildExe || emitAction == Action::BuildDll);
+    if (ownProgramBuild || (eraseUnreadSlots && emitAction == Action::BuildExe))
     {
         std::vector<std::unique_ptr<GeneratedImport>> generated;
         if (auto error = generateImportedModules(compileOptions.sourceImports, importOptions, generated))
@@ -920,39 +939,55 @@ int main(int argc, char **argv)
             return error;
         }
 
-        // ...and every class no module of a program extends from another is taken as extended by none (Task 3): only
-        // an executable (a DLL's classes are extended by whatever loads it), built from source alone
-        auto programClosed = emitAction == Action::BuildExe && objs.empty() && libs.empty() && ownFacts.empty() &&
-                             compileOptions.sharedLibraryImports.empty() && !compileOptions.importsSharedLibrary &&
-                             !compileOptions.importCycle;
-        llvm::StringSet<> extendedOutside;
-        programClosed = programClosed && mlir::typescript::collectClassesExtendedOutside(*module, extendedOutside);
-        for (auto &entry : generated)
+        // #1339: the facts of every module first, then the slots made null in each by them all
+        if (eraseUnreadSlots && llvm::none_of(generated, [](auto &entry) { return entry->options.importCycle; }))
         {
-            programClosed = programClosed && !entry->options.importCycle &&
-                            mlir::typescript::collectClassesExtendedOutside(*entry->module, extendedOutside);
-        }
-
-        if (programClosed)
-        {
-            std::vector<std::string> names;
-            for (auto &entry : extendedOutside)
-            {
-                names.push_back(entry.getKey().str());
-            }
-
-            llvm::sort(names);
-            compileOptions.programClosed = true;
-            compileOptions.classesExtendedOutside = names;
+            llvm::SmallVector<mlir::ModuleOp> modules{*module};
             for (auto &entry : generated)
             {
-                entry->options.programClosed = true;
-                entry->options.classesExtendedOutside = names;
+                modules.push_back(*entry->module);
             }
+
+            mlir::typescript::eraseUnreadVirtualSlotsOfProgram(modules);
         }
 
         std::string importFacts;
-        if (auto error = finishImportedModules(argc, argv, generated, importDeclarations, importObjects, &importFacts))
+        if (ownProgramBuild)
+        {
+            // ...and every class no module of a program extends from another is taken as extended by none (Task 3):
+            // only an executable (a DLL's classes are extended by whatever loads it), built from source alone
+            auto programClosed = emitAction == Action::BuildExe && objs.empty() && libs.empty() && ownFacts.empty() &&
+                                 compileOptions.sharedLibraryImports.empty() && !compileOptions.importsSharedLibrary &&
+                                 !compileOptions.importCycle;
+            llvm::StringSet<> extendedOutside;
+            programClosed = programClosed && mlir::typescript::collectClassesExtendedOutside(*module, extendedOutside);
+            for (auto &entry : generated)
+            {
+                programClosed = programClosed && !entry->options.importCycle &&
+                                mlir::typescript::collectClassesExtendedOutside(*entry->module, extendedOutside);
+            }
+
+            if (programClosed)
+            {
+                std::vector<std::string> names;
+                for (auto &entry : extendedOutside)
+                {
+                    names.push_back(entry.getKey().str());
+                }
+
+                llvm::sort(names);
+                compileOptions.programClosed = true;
+                compileOptions.classesExtendedOutside = names;
+                for (auto &entry : generated)
+                {
+                    entry->options.programClosed = true;
+                    entry->options.classesExtendedOutside = names;
+                }
+            }
+        }
+
+        if (auto error = finishImportedModules(argc, argv, generated, importDeclarations, importObjects,
+                                               ownProgramBuild ? &importFacts : nullptr))
         {
             return error;
         }
@@ -963,6 +998,10 @@ int main(int argc, char **argv)
             compileOptions.importedOwnFacts += importFacts;
             typescript::addImportedOwnFactsToModule(*module, compileOptions.importedOwnFacts);
         }
+    }
+    else if (eraseUnreadSlots)
+    {
+        mlir::typescript::eraseUnreadVirtualSlotsOfProgram({*module});
     }
 
     if (auto error = runMLIRPasses(mlirContext, sourceMgr, module, compileOptions))

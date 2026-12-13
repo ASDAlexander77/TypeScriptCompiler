@@ -95,6 +95,11 @@ class Box {
     }
 }
 
+// a class value passed as a parameter of another class type: the call names the parameter class's static
+function callFunc(x = class { static prop: number; static func(): number; }) {
+    return x.func();
+}
+
 const things: Thing[] = [];
 const shapes: Shape[] = [];
 const holders: Holder[] = [];
@@ -124,6 +129,8 @@ function main() {
     const boxes: Box[] = [new Box()];
     boxes[0].size = 8;
     assert(boxes[0].size == 8, "accessor");
+
+    assert(callFunc(class { static prop = 9; static func(): number { return this.prop; } }) == 9, "a class value of another class type");
 
     print("done.");
 }
