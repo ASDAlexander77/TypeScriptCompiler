@@ -5194,7 +5194,9 @@ namespace own_inference
             forEachUse(value, [&](mlir::Operation *user, mlir::Value used) {
                 if (mlir::isa<mlir_ts::CreateTupleOp, mlir_ts::InsertPropertyOp>(user))
                 {
-                    found = true;
+                    // --own-fallback=count: a tuple literal nested in a tuple local's literal or in an object literal's
+                    // field (literalTupleOperand) gives the value a count of its own where it is made (keepCountedOps)
+                    found = found || !literalTupleOperand(user);
                     return;
                 }
 
@@ -5485,6 +5487,33 @@ namespace own_inference
     // field its count with a retain of the whole literal where it is copied or boxed; own erases that retain, the fresh
     // values in the literal moving in, while the literal's release still goes through every field. A counted value
     // stored so is given a count of its own there instead (keepCountedOps). Plain own moves it, as before.
+    // --own-fallback=count: a tuple literal (`ts.CreateTuple`), possibly nested in others, whose tuple declares an owning
+    // local (`const nt = [x, [x, a]]`) or is stored into a field of an object literal being built (literalFieldStore).
+    // rc counts what it holds with the local's retain of the whole tuple, or the literal's, which own erases as the
+    // fresh values move in, while the release still goes through every element. A counted value made an element so is
+    // given a count of its own where the tuple is made instead (keepCountedOps).
+    bool OwnershipInferencePass::literalTupleOperand(mlir::Operation *tuple)
+    {
+        while (countsFallback && tuple && mlir::isa<mlir_ts::CreateTupleOp>(tuple) && tuple->getResult(0).hasOneUse())
+        {
+            auto *user = *tuple->getResult(0).getUsers().begin();
+            if (auto varOp = mlir::dyn_cast<mlir_ts::VariableOp>(user))
+            {
+                return varOp.getInitializer() == tuple->getResult(0) && isOwningVariable(varOp) &&
+                       !varOp.getCaptured().value_or(false);
+            }
+
+            if (auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(user))
+            {
+                return storeOp.getValue() == tuple->getResult(0) && literalFieldStore(storeOp);
+            }
+
+            tuple = user;
+        }
+
+        return false;
+    }
+
     bool OwnershipInferencePass::literalFieldStore(mlir_ts::StoreOp storeOp)
     {
         auto refOp = countsFallback && storeOp ? storeOp.getReference().getDefiningOp<mlir_ts::PropertyRefOp>() : mlir_ts::PropertyRefOp();
@@ -5503,6 +5532,14 @@ namespace own_inference
         // (literalFieldStore)
         mlir::OpBuilder builder(&getContext());
         auto giveFieldCount = [&](mlir::Operation *user, mlir::Value used) {
+            // (an element of a tuple literal a local's literal or a literal's field holds: literalTupleOperand)
+            if (mlir::isa<mlir_ts::CreateTupleOp>(user) && literalTupleOperand(user))
+            {
+                builder.setInsertionPoint(user);
+                builder.create<mlir_ts::RetainOp>(user->getLoc(), used)->setAttr(OWN_COUNTED_ATTR_NAME, builder.getUnitAttr());
+                return;
+            }
+
             auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(user);
             if (!storeOp || storeOp.getValue() != used || !literalFieldStore(storeOp))
             {
