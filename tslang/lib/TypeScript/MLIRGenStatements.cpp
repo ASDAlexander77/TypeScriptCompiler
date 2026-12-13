@@ -2687,8 +2687,24 @@ namespace mlirgen
                 // after them, which a cell a closure took would forbid (own's capture rule, user ruling 2026-11-13).
                 // Else it stays the loop's one variable, as before.
                 auto own = compileOptions.memoryModel == MemoryModelOwn;
-                if (!names.empty() && loopBodyNeedsPerIterationBindings(forStatementAST->statement, names, assignedInBody, byValue)
-                    && !(assignedInBody && own && !byValue))
+                // (a variable left the loop's one under own is marked: OWN_LOOP_SHARED_BINDING_ATTR_NAME)
+                auto markShared = [&](llvm::StringRef name) {
+                    auto outer = symbolTable.lookup(name);
+                    if (auto varOp = outer.first ? outer.first.getDefiningOp<mlir_ts::VariableOp>() : mlir_ts::VariableOp())
+                    {
+                        varOp->setAttr(OWN_LOOP_SHARED_BINDING_ATTR_NAME, builder.getUnitAttr());
+                    }
+                };
+                auto needsBindings = !names.empty() &&
+                                     loopBodyNeedsPerIterationBindings(forStatementAST->statement, names, assignedInBody, byValue);
+                if (needsBindings && own && assignedInBody && !byValue)
+                {
+                    for (auto &entry : names)
+                    {
+                        markShared(entry.getKey());
+                    }
+                }
+                else if (needsBindings)
                 {
                     if (assignedInBody)
                     {
@@ -2718,6 +2734,11 @@ namespace mlirgen
                         if (!outerRefType || !outer.second || !copied ||
                             (own && assignedInBody && !mth.isValueType(outerRefType.getElementType())))
                         {
+                            if (own)
+                            {
+                                markShared(name);
+                            }
+
                             continue;
                         }
 

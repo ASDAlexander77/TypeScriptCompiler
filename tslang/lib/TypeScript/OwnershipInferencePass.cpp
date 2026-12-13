@@ -5728,7 +5728,7 @@ namespace own_inference
             }
             else
             {
-                left = mlir::isa<mlir_ts::RetainCellOp>(op);
+                left = mlir::isa<mlir_ts::RetainCellOp>(op) && !op->hasAttr(OWN_COUNTED_ATTR_NAME);
             }
 
             found = left ? op : nullptr;

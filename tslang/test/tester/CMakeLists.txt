@@ -7990,6 +7990,8 @@ if(WIN32)
                                   own_err_callback_result_captured own_err_capture_two_closures
                                   own_err_closure_calls_closure_returned own_err_closure_calls_closure_stored
                                   own_err_closure_escape_param
+                                  own_err_closure_escape_inherited own_err_closure_escape_loop
+                                  own_err_closure_escape_some_paths own_err_closure_escape_twice own_err_closure_escape_used
                                  )
         add_test(NAME test-own-fallback-run-${fallback_general_test}
                  COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own --own-fallback=count
@@ -11590,6 +11592,20 @@ foreach(method_value_mm "-mm=rc" "-mm=own --own-fallback=count")
                      "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_method_value_loop.ts")
     set_tests_properties(test-jit-own-fallback-method-value-loop${method_value_name}
                          PROPERTIES PASS_REGULAR_EXPRESSION "1399863335"
+                                    FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
+endforeach()
+# -mm=own --own-fallback=count: a variable an escaping closure captures (a `let`, held in a cell) and that is assigned or
+# used again after (a number, an object assigned a new one, shared by two closures, a nested closure assigning it, with a
+# throw): counted as rc counts it - each box keeps rc's count of the cell, the frame its own; looped under rc and the flag
+foreach(closure_cell_mm "-mm=rc" "-mm=own --own-fallback=count")
+    string(REPLACE " " ";" closure_cell_args "${closure_cell_mm}")
+    string(REGEX REPLACE "[^a-z]+" "-" closure_cell_name "${closure_cell_mm}")
+    add_test(NAME test-jit-own-fallback-closure-cell-loop${closure_cell_name}
+             COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib ${closure_cell_args}
+                     --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                     "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_closure_cell_loop.ts")
+    set_tests_properties(test-jit-own-fallback-closure-cell-loop${closure_cell_name}
+                         PROPERTIES PASS_REGULAR_EXPRESSION "616718332"
                                     FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
 endforeach()
 # -mm=own: a closure made by a parameter's default value (`f = () => a`) is owned by the default's slot and given back at

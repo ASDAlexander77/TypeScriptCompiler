@@ -1107,9 +1107,19 @@ class RetainCellOpLowering : public TsLlvmPattern<mlir_ts::RetainCellOp>
     {
         // Under own, ownership inference erased every retain it could prove, and reported the
         // rest; one that reaches here was neither, and erasing it would ship a double free.
+        // (--own-fallback=count: a cell an escaping closure shares with its function, counted as rc counts it - one
+        // more owner of the cell, which its box's release gives back)
         if (tsLlvmContext->compileOptions.memoryModel == MemoryModelOwn)
         {
-            return op.emitError("ownership inference left a retain behind");
+            if (!op->hasAttr(OWN_COUNTED_ATTR_NAME))
+            {
+                return op.emitError("ownership inference left a retain behind");
+            }
+
+            OwnershipRoutineLogic orl(op, rewriter, getTypeConverter(), tsLlvmContext->compileOptions);
+            orl.emitExtraIncRef(transformed.getSlot());
+            rewriter.eraseOp(op);
+            return mlir::success();
         }
 
         if (tsLlvmContext->compileOptions.isRefCounted())
