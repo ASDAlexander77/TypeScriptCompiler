@@ -153,18 +153,40 @@ function literalMethod(i: number) {
     return mt() + a.print();
 }
 
-// a method of a literal whose field borrows (a borrowing record), kept past churn()
+// a method of a borrowing record (an object literal whose field borrows a local), read through its interface and kept
+// past the local's new value, and returned past the local: the local is counted with it, so the record holds it
+interface IR {
+    w: V;
+    sum(): number;
+}
+
 function recordMethod(i: number) {
-    const w = new V(i);
-    const r: IFace = {
-        val: w.x,
-        print() {
-            return this.val + 1;
+    let w = new V(i);
+    const r: IR = {
+        w: w,
+        sum() {
+            return this.w.x + this.w.v[0];
         },
     };
-    const f = r.print;
+    const h = new H();
+    h.f = r.sum;
+    const k = w.x;
+    w = new V(0);
     churn();
-    return f() + w.x;
+    return h.f() + k;
+}
+
+function recordMethodReturned(i: number): () => number {
+    const w = new V(i);
+    const r: IR = {
+        w: w,
+        sum() {
+            return this.w.x + this.w.v[0];
+        },
+    };
+    const f = r.sum;
+    const k = w.x;
+    return f;
 }
 
 function main() {
@@ -172,6 +194,9 @@ function main() {
     for (let i = 0; i < 10000; i++) {
         total += storedTwice(i) + usedAfter(i) + callback(i) + inLet(i) + selfField(i) + thrown(i);
         total += throughInterface(i) + interfaceReturned(i) + literalMethod(i) + recordMethod(i);
+        const rf = recordMethodReturned(i);
+        churn();
+        total += rf();
     }
 
     print(total);

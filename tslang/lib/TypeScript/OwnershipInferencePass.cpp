@@ -5568,8 +5568,11 @@ namespace own_inference
         // it are extra owners of the object (OWN_COUNTED_BOUND_ATTR_NAME; not the move into it plain own makes,
         // OWN_BOUND_OWNS_OBJECT_ATTR_NAME). Not one stored into a field of its own object: weak, as under rc
         // (BOUND_TO_OWN_OBJECT_ATTR_NAME, USER RULING 2026-11-30). (Own fallback method values design.)
+        // (only --own-fallback=count: plain own counts some values too - a let used after a call, an uninitialized let -
+        // and its method values stay as plain own decides them)
         getFunction()->walk([&](mlir::Operation *op) {
-            if (!mlir::isa<mlir_ts::ThisSymbolRefOp, mlir_ts::ThisVirtualSymbolRefOp, mlir_ts::InterfaceSymbolRefOp,
+            if (!countsFallback ||
+                !mlir::isa<mlir_ts::ThisSymbolRefOp, mlir_ts::ThisVirtualSymbolRefOp, mlir_ts::InterfaceSymbolRefOp,
                            mlir_ts::CreateBoundFunctionOp>(op) ||
                 op->hasAttr(BOUND_TO_OWN_OBJECT_ATTR_NAME) ||
                 methodValueOf(op->getResult(0)) != op)
