@@ -7989,6 +7989,7 @@ if(WIN32)
                                   own_err_interface_method_value_returned
                                   own_err_callback_result_captured own_err_capture_two_closures
                                   own_err_closure_calls_closure_returned own_err_closure_calls_closure_stored
+                                  own_err_closure_escape_param
                                  )
         add_test(NAME test-own-fallback-run-${fallback_general_test}
                  COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own --own-fallback=count
