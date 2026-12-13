@@ -96,6 +96,23 @@ jobs:
           # temporary files beside the workspace: the runner service's own TEMP is on a small C: drive
           "TEMP=$env:RUNNER_TEMP`nTMP=$env:RUNNER_TEMP" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
+      # cmake, ctest and the MSVC tools on PATH (as the CI's self-hosted job sets them up): GitHub's image
+      # has cmake on PATH already, the self-hosted runner's service account does not - its first release
+      # stopped at Configure GC with "The term 'cmake' is not recognized" (v0.0-pre-alpha156)
+      - name: Set up the MSVC developer environment (self-hosted)
+        if: ${{ env.SELF_HOSTED == 'true' }}
+        shell: pwsh
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (!$vs) { "::error::Visual Studio with the x64 C++ tools not found"; exit 1 }
+          cmd /d /c "`"$vs\VC\Auxiliary\Build\vcvars64.bat`" >nul && set" | ForEach-Object {
+            if ($_ -match '^([^=]+)=(.*)$') { "$($matches[1])=$($matches[2])" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8 }
+          }
+          # Visual Studio's CMake is what vcvars64 puts on PATH; fail here, not at the first cmake step
+          $path = (cmd /d /c "`"$vs\VC\Auxiliary\Build\vcvars64.bat`" >nul && where cmake ctest")
+          if ($LASTEXITCODE -ne 0) { "::error::cmake or ctest not on PATH after vcvars64"; exit 1 }
+          $path
+
       - name: Build project # This would actually build your project, using zip for an example artifact
         run: echo 'SELECTED_COLOR=green Build project (Windows)' >> "$GITHUB_OUTPUT"
 
