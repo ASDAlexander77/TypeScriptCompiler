@@ -6653,8 +6653,9 @@ endif()
 # The same functions declared for each target whatever the host, as clang declares them: SysV
 # x86-64 eightbytes in SSE and general purpose registers, the stack when they don't all remain;
 # MSVC x64 integers of 8 bytes, else pointers to copies and a hidden result pointer; AAPCS64
-# floating-point records in their registers; WebAssembly pointers to copies
-set(crecord_triples x86_64-unknown-linux-gnu x86_64-pc-windows-msvc aarch64-unknown-linux-gnu wasm32-unknown-emscripten)
+# floating-point records in their registers; WebAssembly pointers to copies; 32-bit ARM (soft-float, as
+# Android's armeabi-v7a) results of up to 4 bytes in r0, larger ones through a hidden pointer, arguments as words
+set(crecord_triples x86_64-unknown-linux-gnu x86_64-pc-windows-msvc aarch64-unknown-linux-gnu wasm32-unknown-emscripten armv7a-linux-androideabi29)
 set(crecord_expected_x86_64-unknown-linux-gnu
     "declare \\{ <2 x float>, float \\} @rec_vec3\\(float, float, float\\).*declare i64 @rec_ivec2\\(i32, i32\\).*declare void @rec_float5\\(ptr sret\\(\\{ float, float, float, float, float \\}\\) align 4, float\\).*declare float @rec_vec3_weigh\\(<2 x float>, float\\).*declare double @rec_after_doubles\\(double, double, double, double, double, double, double, ptr byval\\(\\{ double, double \\}\\) align 8, double\\)")
 set(crecord_expected_x86_64-pc-windows-msvc
@@ -6663,6 +6664,8 @@ set(crecord_expected_aarch64-unknown-linux-gnu
     "declare \\{ float, float, float \\} @rec_vec3\\(float, float, float\\).*declare \\[2 x i64\\] @rec_int3\\(i32\\).*declare float @rec_vec3_weigh\\(\\[3 x float\\] alignstack\\(8\\)\\).*declare float @rec_float5_weigh\\(ptr\\)")
 set(crecord_expected_wasm32-unknown-emscripten
     "declare void @rec_vec3\\(ptr sret\\(\\{ float, float, float \\}\\) align 4, float, float, float\\).*declare float @rec_float1\\(float\\).*declare float @rec_vec3_weigh\\(ptr byval\\(\\{ float, float, float \\}\\) align 4\\)")
+set(crecord_expected_armv7a-linux-androideabi29
+    "declare void @rec_vec2\\(ptr sret\\(\\{ float, float \\}\\) align 4, float, float\\).*declare i32 @rec_float1\\(float\\).*declare i8 @rec_byte1\\(i8 zeroext\\).*declare float @rec_vec3_weigh\\(\\[3 x i32\\]\\).*declare double @rec_double2_weigh\\(\\[2 x i64\\]\\).*declare void @rec_vec3_add\\(ptr sret\\(\\{ float, float, float \\}\\) align 4, \\[3 x i32\\], float, \\[3 x i32\\]\\)")
 foreach(crecord_triple ${crecord_triples})
     add_test(NAME test-compile-crecord-${crecord_triple}
              COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib -mm=none -mtriple=${crecord_triple}
@@ -7725,6 +7728,20 @@ foreach(nested_objects_mm "rc" "own" "own;--own-fallback=count")
                              PROPERTIES PASS_REGULAR_EXPRESSION "${nested_objects_expect}"
                                         FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
     endforeach()
+endforeach()
+
+# A field of a local tuple declared from a literal, returned as the tuple ends (`return ft[1]`): rc releases the
+# tuple between its retain of the field and the store into the result, so own empties the field at the read and the
+# value moves out. Looped, under rc, own and the flag.
+foreach(return_field_mm "rc" "own" "own;--own-fallback=count")
+    string(REPLACE ";--own-fallback=count" "-fallback" return_field_name "${return_field_mm}")
+    add_test(NAME test-jit-${return_field_name}-own_return_tuple_field_loop
+             COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=${return_field_mm}
+                     --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                     "${PROJECT_SOURCE_DIR}/test/tester/own/own_return_tuple_field_loop.ts")
+    set_tests_properties(test-jit-${return_field_name}-own_return_tuple_field_loop
+                         PROPERTIES PASS_REGULAR_EXPRESSION "150115000"
+                                    FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
 endforeach()
 
 # The ray tracer, own's copy of the benchmark at 64x64 (spec 34), under every model. Its surfaces are
@@ -8884,6 +8901,7 @@ set(own_error_cases
     "own_err_captured_returned|:6:9: error: a value that borrows a captured variable cannot be stored, returned or captured"
     "own_err_literal_moved_twice|:14:16: error: '[^']*' is used here after its value was moved"
     "own_err_nested_tuple_let_used_after|:6:30: error: '[^']*' is used here after its value was moved"
+    "own_err_return_tuple_field_finally_reads|:6:9: error: a value that borrows a field cannot be stored, returned or captured"
     "own_err_interface_keeps_literal|is a parameter, kept here, but -mm=own cannot make the callers of 'KS.take' give it up"
     "own_err_interface_keeps_param|is a parameter, kept here, but -mm=own cannot make the callers of 'KV.take' give it up"
     "own_err_interface_borrow_param|:9:44: error: '[^']*' is a parameter, returned here, but -mm=own cannot tell the callers of 'G[.]get' that the result borrows it"
@@ -11443,6 +11461,15 @@ add_test(NAME test-jit-own-fallback-try-lent-result-assigned
                  "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_try_lent_result_assigned.ts")
 set_tests_properties(test-jit-own-fallback-try-lent-result-assigned
                      PROPERTIES PASS_REGULAR_EXPRESSION "101000"
+                                FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
+# -mm=own --own-fallback=count (#1320): in a `try`, a lent call result given to a call that keeps it gets the kept
+# parameter's count besides the lent count for rc's release; looped, with a `@lends` element and a throw
+add_test(NAME test-jit-own-fallback-try-lent-result-kept
+         COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own --own-fallback=count
+                 --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_try_lent_result_kept.ts")
+set_tests_properties(test-jit-own-fallback-try-lent-result-kept
+                     PROPERTIES PASS_REGULAR_EXPRESSION "56000"
                                 FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
 # -mm=own --own-fallback=count (#1201): a `let` given results a call lends inside a `try`, each given rc's count after
 # its call, given back by the `let`'s releases past a `catch`, a rethrow and a throwing lending call; looped

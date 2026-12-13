@@ -62,7 +62,8 @@ struct TargetInfo
 
     // How the C ABI passes a record (a tuple) to a declared C function by value, and returns one
     // (LowerToLLVM's classifyCFunctionAbi, after clang's WinX86_64ABIInfo / X86_64ABIInfo /
-    // AArch64ABIInfo / WebAssemblyABIInfo): MSVC x64, SysV x86-64, AAPCS64, WebAssembly - or none
+    // AArch64ABIInfo / ARMABIInfo / WebAssemblyABIInfo): MSVC x64, SysV x86-64, AAPCS64, 32-bit ARM
+    // with the base (soft-float) standard - Android's armeabi-v7a among them - WebAssembly, or none
     // it does that for (an error).
     enum class CRecordAbi
     {
@@ -70,6 +71,7 @@ struct TargetInfo
         MicrosoftX64,
         SysVX86_64,
         AAPCS64,
+        AAPCS32,
         WebAssembly
     };
     CRecordAbi cRecordAbi = CRecordAbi::None;
@@ -104,8 +106,11 @@ struct TargetInfo
         info.cppRecordAbi = target.getArch() == llvm::Triple::x86_64 ? (msvc ? CppRecordAbi::MicrosoftX64 : CppRecordAbi::SysVX86_64)
                             : target.getArch() == llvm::Triple::aarch64 && !msvc ? CppRecordAbi::AAPCS64
                                                                                   : CppRecordAbi::None;
+        // 32-bit ARM passes floating-point records in VFP registers under the hard-float variant
+        const bool armHardFloat = target.isHardFloatABI();
         info.cRecordAbi = target.getArch() == llvm::Triple::x86_64 ? (target.isOSWindows() ? CRecordAbi::MicrosoftX64 : CRecordAbi::SysVX86_64)
                           : target.getArch() == llvm::Triple::aarch64 && !target.isOSWindows() ? CRecordAbi::AAPCS64
+                          : (target.isARM() || target.isThumb()) && !target.isOSWindows() && !armHardFloat ? CRecordAbi::AAPCS32
                           : target.isWasm()                                                     ? CRecordAbi::WebAssembly
                                                                                                 : CRecordAbi::None;
 
