@@ -1002,10 +1002,12 @@ namespace own_inference
         }
 
         // --own-fallback=count: a value moved into a select (`set ? n : m`) and used after it is offered to
-        // countRefusedValues, which counts it with the select and the select's other value. A move into a local, a
-        // field or a call is not: the place it moved into keeps none of rc's ops for it (a `let` given it on one
-        // path only leaked what it was given on the other)
-        if (dryRun && countsFallback && fn.armedSubject && mlir::isa<mlir::arith::SelectOp>(move))
+        // countRefusedValues, which counts it with the select and the select's other value; so is one moved into a field
+        // of an object literal being built (`{ start: p, .. }`), which then gets a count of its own there
+        // (literalFieldStore). A move into a local, another field or a call is not: the place it moved into keeps none
+        // of rc's ops for it (a `let` given it on one path only leaked what it was given on the other)
+        if (dryRun && countsFallback && fn.armedSubject &&
+            (mlir::isa<mlir::arith::SelectOp>(move) || literalFieldStore(mlir::dyn_cast<mlir_ts::StoreOp>(move))))
         {
             fn.usedAfterMoves.insert(fn.armedSubject);
         }
