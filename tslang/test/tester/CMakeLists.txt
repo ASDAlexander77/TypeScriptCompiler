@@ -2863,7 +2863,7 @@ endforeach()
 foreach(identity_mm gc rc none own)
     foreach(identity_test 00object_type_first_param 00literal_method_interface_field 00literal_method_same_object
                           00object_type_callback_adapter 00object_type_element_ref 00own_object_references
-                          00literal_number_at_use)
+                          00literal_number_at_use 00literal_number_at_use_forms)
         tslang_add_test(NAME test-jit-${identity_test}-${identity_mm} COMMAND test-runner -jit -mm=${identity_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${identity_test}.ts")
         tslang_add_test(NAME test-compile-${identity_test}-${identity_mm} COMMAND test-runner -mm=${identity_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${identity_test}.ts")
     endforeach()

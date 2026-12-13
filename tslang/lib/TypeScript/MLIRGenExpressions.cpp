@@ -5677,23 +5677,88 @@ namespace mlirgen
     // Unit's layout and `hurt`'s change was lost. A literal declared into an untyped `const` or `let` looks at what its
     // variable is given to in the function (or the file) it is declared in - a call's argument, a typed variable's or
     // property's value, a returned value of a declared result - and a field such a type expects as `number` is typed
-    // `number` here, so the variable is that object
+    // `number` here, so the variable is that object. Followed too: an alias (`const g = a`), an array it is pushed into
+    // (`units.push(a)`), a property it is assigned to (`s.lead = a`), and a literal a function without a written result
+    // returns, through the file's calls of that function and the variables declared from them
     void MLIRGenImpl::collectFieldsNumberAtUse(ObjectLiteralExpression objectLiteral, llvm::StringSet<> &fields,
                                                const GenContext &genContext)
     {
+        // the names the literal is reached by, and the function a returned literal comes out of
+        llvm::StringSet<> names;
+        std::string returnedBy;
+
+        auto visitAll = [](Node from, std::function<void(Node)> each) {
+            std::function<void(Node)> walk = [&](Node node) {
+                if (!node)
+                {
+                    return;
+                }
+
+                each(node);
+                ts::FuncT<> visitNode = [&](Node child) -> Node {
+                    walk(child);
+                    return undefined;
+                };
+                ts::ArrayFuncT<> visitArray = [&](NodeArray<Node> children) -> Node {
+                    for (auto child : children)
+                    {
+                        walk(child);
+                    }
+
+                    return undefined;
+                };
+                ts::forEachChild(node, visitNode, visitArray);
+            };
+            walk(from);
+        };
+
         Node parent = objectLiteral->parent;
-        if (!parent || parent != SyntaxKind::VariableDeclaration)
+        if (parent && parent == SyntaxKind::VariableDeclaration)
+        {
+            auto declaration = parent.as<VariableDeclaration>();
+            if (declaration->type || declaration->initializer != objectLiteral || declaration->name != SyntaxKind::Identifier)
+            {
+                return;
+            }
+
+            names.insert(MLIRHelper::getName(declaration->name.as<Identifier>()));
+        }
+        // ...or returned by a function declared without a result type (`function make() { return { hp: 100 }; }`): the
+        // calls of it the file makes, and the untyped variables declared from them, are where it goes
+        else if (Node body = genContext.functionBody; genContext.funcOp && body && sourceFile)
+        {
+            auto returned = false;
+            visitAll(genContext.functionBody, [&](Node node) {
+                if (node == SyntaxKind::ReturnStatement && node.as<ReturnStatement>()->expression == objectLiteral)
+                {
+                    returned = true;
+                }
+            });
+            if (!returned)
+            {
+                return;
+            }
+
+            visitAll(sourceFile, [&](Node node) {
+                if (node == SyntaxKind::FunctionDeclaration)
+                {
+                    auto function = node.as<FunctionDeclaration>();
+                    if (function->body == genContext.functionBody && !function->type && function->name &&
+                        function->name == SyntaxKind::Identifier)
+                    {
+                        returnedBy = MLIRHelper::getName(function->name.as<Identifier>());
+                    }
+                }
+            });
+            if (returnedBy.empty())
+            {
+                return;
+            }
+        }
+        else
         {
             return;
         }
-
-        auto declaration = parent.as<VariableDeclaration>();
-        if (declaration->type || declaration->initializer != objectLiteral || declaration->name != SyntaxKind::Identifier)
-        {
-            return;
-        }
-
-        auto name = MLIRHelper::getName(declaration->name.as<Identifier>());
 
         // the literal's own fields given an integer: only they may change
         llvm::StringSet<> integerFields;
@@ -5718,8 +5783,9 @@ namespace mlirgen
             return;
         }
 
-        // the function (or, for the module's code, the file) the variable is declared in, as constLiteralFieldsWritten
-        Node scope = genContext.funcOp ? Node(genContext.functionBody) : Node();
+        // the function (or, for the module's code, the file) the variable is declared in, as constLiteralFieldsWritten; a
+        // returned literal's: the file its function's calls are in
+        Node scope = genContext.funcOp && returnedBy.empty() ? Node(genContext.functionBody) : Node();
         if (!scope)
         {
             scope = sourceFile;
@@ -5729,8 +5795,19 @@ namespace mlirgen
             return;
         }
 
-        auto expects = [&](mlir::Type type) {
+        std::function<void(mlir::Type)> expects = [&](mlir::Type type) {
             type = mth.stripOptionalType(type);
+            // (`Unit | null`: its object members)
+            if (auto unionType = dyn_cast_or_null<mlir_ts::UnionType>(type))
+            {
+                for (auto member : unionType.getTypes())
+                {
+                    expects(member);
+                }
+
+                return;
+            }
+
             if (!type || !isa<mlir_ts::InterfaceType, mlir_ts::ObjectType, mlir_ts::TupleType, mlir_ts::ConstTupleType,
                               mlir_ts::ClassType>(type))
             {
@@ -5752,8 +5829,64 @@ namespace mlirgen
         GenContext evalGenContext(genContext);
         evalGenContext.allowPartialResolve = true;
 
+        // the variable, an alias of it, or (a returned literal) a call of its function
         auto isTheVariable = [&](Node node) {
-            return node && node == SyntaxKind::Identifier && MLIRHelper::getName(node.as<Identifier>()) == name;
+            if (!node)
+            {
+                return false;
+            }
+
+            if (node == SyntaxKind::Identifier)
+            {
+                return names.contains(MLIRHelper::getName(node.as<Identifier>()));
+            }
+
+            if (!returnedBy.empty() && node == SyntaxKind::CallExpression)
+            {
+                auto callee = node.as<CallExpression>()->expression;
+                return callee == SyntaxKind::Identifier && MLIRHelper::getName(callee.as<Identifier>()) == returnedBy;
+            }
+
+            return false;
+        };
+
+        // the type of an expression at a use: what it evaluates to, or for a name declared after the literal (not known
+        // yet), its declaration's written type or its initializer's (`const s = new Squad()`)
+        auto typeOf = [&](Node expr) -> mlir::Type {
+            if (auto type = evaluate(expr, evalGenContext))
+            {
+                return type;
+            }
+
+            if (expr != SyntaxKind::Identifier)
+            {
+                return mlir::Type();
+            }
+
+            auto exprName = MLIRHelper::getName(expr.as<Identifier>());
+            mlir::Type found;
+            visitAll(scope, [&](Node node) {
+                if (found || node != SyntaxKind::VariableDeclaration)
+                {
+                    return;
+                }
+
+                auto other = node.as<VariableDeclaration>();
+                if (other->name != SyntaxKind::Identifier || MLIRHelper::getName(other->name.as<Identifier>()) != exprName)
+                {
+                    return;
+                }
+
+                if (other->type)
+                {
+                    found = getType(other->type, evalGenContext);
+                }
+                else if (other->initializer && !isTheVariable(other->initializer))
+                {
+                    found = evaluate(other->initializer, evalGenContext);
+                }
+            });
+            return found;
         };
 
         std::function<void(Node)> usesIn = [&](Node node) {
@@ -5774,6 +5907,22 @@ namespace mlirgen
                     if (!isTheVariable(argument))
                     {
                         continue;
+                    }
+
+                    // pushed into a typed array (`units.push(d)` of `units: Unit[]`): its element type
+                    if (node == SyntaxKind::CallExpression && callee == SyntaxKind::PropertyAccessExpression)
+                    {
+                        auto access = callee.as<PropertyAccessExpression>();
+                        auto method = MLIRHelper::getName(access->name);
+                        if (method == "push" || method == "unshift")
+                        {
+                            if (auto arrayType = dyn_cast_or_null<mlir_ts::ArrayType>(
+                                    mth.stripOptionalType(typeOf(access->expression))))
+                            {
+                                expects(arrayType.getElementType());
+                                continue;
+                            }
+                        }
                     }
 
                     mlir::Type calleeType;
@@ -5838,13 +5987,39 @@ namespace mlirgen
                 }
             }
 
-            // a typed variable given it: `const u: Unit = a`
+            // a typed variable given it: `const u: Unit = a`; an untyped one is an alias, its uses are the literal's too
             if (node == SyntaxKind::VariableDeclaration)
             {
                 auto other = node.as<VariableDeclaration>();
-                if (other->type && isTheVariable(other->initializer))
+                if (isTheVariable(other->initializer))
                 {
-                    expects(getType(other->type, genContext));
+                    if (other->type)
+                    {
+                        expects(getType(other->type, genContext));
+                    }
+                    else if (other->name == SyntaxKind::Identifier)
+                    {
+                        names.insert(MLIRHelper::getName(other->name.as<Identifier>()));
+                    }
+                }
+            }
+
+            // assigned to a typed property: `s.lead = e` of `lead: Unit | null`
+            if (node == SyntaxKind::BinaryExpression)
+            {
+                auto binary = node.as<BinaryExpression>();
+                if (binary->operatorToken == SyntaxKind::EqualsToken && isTheVariable(binary->right) &&
+                    binary->left == SyntaxKind::PropertyAccessExpression)
+                {
+                    auto access = binary->left.as<PropertyAccessExpression>();
+                    if (auto objectType = typeOf(access->expression))
+                    {
+                        auto fieldId = MLIRHelper::TupleFieldName(MLIRHelper::getName(access->name), builder.getContext());
+                        if (auto fieldType = mth.getFieldTypeByFieldName(mth.stripOptionalType(objectType), fieldId))
+                        {
+                            expects(fieldType);
+                        }
+                    }
                 }
             }
 
