@@ -11607,7 +11607,7 @@ foreach(closure_copy_mm "-mm=rc" "-mm=own --own-fallback=count")
                      --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
                      "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_closure_copy_loop.ts")
     set_tests_properties(test-jit-own-fallback-closure-copy-loop${closure_copy_name}
-                         PROPERTIES PASS_REGULAR_EXPRESSION "483398333"
+                         PROPERTIES PASS_REGULAR_EXPRESSION "633393333"
                                     FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
 endforeach()
 # -mm=own: a global bound by its initializer to a temporary's method value (`let f = mv(3).get`, `new V(4).get`) owns the

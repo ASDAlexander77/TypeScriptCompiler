@@ -86,10 +86,32 @@ function thrown(i: number) {
     return r;
 }
 
+// a parameter captured by a returned closure, called after the caller's object is gone
+function paramReturned(c: S) {
+    return () => c.v[0] + c.x;
+}
+
+// a parameter captured by a closure kept in another object, called after the caller let go of its object
+function paramKept(c: S, k: Keeper) {
+    k.cb = () => c.seen + c.v[0];
+}
+
+function viaParams(i: number) {
+    let f: () => number = () => 0;
+    const k = new Keeper();
+    {
+        const c = new S(i);
+        f = paramReturned(c);
+        paramKept(new S(i + 1), k);
+    }
+    churn();
+    return f() + k.cb();
+}
+
 function main() {
     let total = 0;
     for (let i = 0; i < 10000; i++) {
-        total += usedAfter(i) + twoClosures(i) + loopRound(i) + thrown(i);
+        total += usedAfter(i) + twoClosures(i) + loopRound(i) + thrown(i) + viaParams(i);
         const f = returned(i);
         churn();
         total += f();
