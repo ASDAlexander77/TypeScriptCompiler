@@ -8057,15 +8057,15 @@ foreach(fallback_case own_fallback_second_owner:2:link:@Node:3 own_fallback_move
                      -P "${CMAKE_CURRENT_SOURCE_DIR}/own-fallback.cmake")
 endforeach()
 # ...and what stays an error with the flag: a refusal by design (a Shared<T> in an owning union), an error about a value not counted
-# at the place of one that is, and refusals beyond tier 1: a closure that escapes with what it
-# captured still used (user ruling 11-13) (a parameter its exported function's callers cannot be told
-# it keeps is counted since: test-own-fallback-obj-*); and a value whose rc ops a site commits as a borrow: a view of an array read after a
+# at the place of one that is (a closure that escapes with a const it captured still used is counted since: own fallback
+# closures design; a parameter its exported function's callers cannot be told it keeps is counted since:
+# test-own-fallback-obj-*); and a value whose rc ops a site commits as a borrow: a view of an array read after a
 # possible free, an element of an array literal that borrows it; and an object with a tagged union's
 # field, which is never counted (nothing gives the payload an owner under own), so its second owner
 # stays an error, and a @value value whose object has a closure field (a count of the value would be
 # one of the object)
 foreach(fallback_test own/own_err_shared_union_owned
-                      own/own_fallback_uncounted_error_same_place tests/own_escaping_capture_used_after_error
+                      own/own_fallback_uncounted_error_same_place
                       own/own_fallback_view_stays_error
                       own/own_fallback_borrowed_element_stays_error own/own_fallback_take_from_result_union_stays_error
                       own/own_fallback_take_through_id_stays_error own/own_fallback_value_closure_stays_error
