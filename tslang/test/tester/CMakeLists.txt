@@ -11604,7 +11604,7 @@ foreach(global_field_method_mm "-mm=rc" "-mm=own --own-fallback=count")
                      --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
                      "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_global_method_value_loop.ts")
     set_tests_properties(test-jit-own-fallback-global-method-value-loop${global_field_method_name}
-                         PROPERTIES PASS_REGULAR_EXPRESSION "2115248126"
+                         PROPERTIES PASS_REGULAR_EXPRESSION "600030014"
                                     FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
 endforeach()
 # A function-typed interface property filled by a class method, read as a value through the interface and kept past the

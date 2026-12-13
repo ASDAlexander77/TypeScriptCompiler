@@ -25,7 +25,7 @@ function mv(x: number) {
 
 function churn() {
     const junk: V[] = [];
-    for (let i = 0; i < 8; i++) {
+    for (let i = 0; i < 64; i++) {
         junk.push(new V(777));
     }
 }
@@ -38,7 +38,7 @@ function main() {
     let total = 0;
     churn();
     total += fromTemporary() + fromField();
-    for (let i = 0; i < 100000; i++) {
+    for (let i = 0; i < 20000; i++) {
         G.v = mv(i);
         churn();
         total += fromField();
