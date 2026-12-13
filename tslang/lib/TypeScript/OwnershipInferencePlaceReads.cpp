@@ -39,6 +39,17 @@ namespace own_inference
         return llvm::any_of(mth.getOwnershipFieldTypes(type), [](mlir::Type fieldType) { return reachedThroughDescriptor(fieldType); });
     }
 
+    mlir::Operation *OwnershipInferencePass::methodValueOf(mlir::Value value)
+    {
+        while (auto castOp = value ? value.getDefiningOp<mlir_ts::CastOp>() : mlir_ts::CastOp())
+        {
+            value = castOp.getIn();
+        }
+
+        auto *def = value ? value.getDefiningOp() : nullptr;
+        return mlir::isa_and_nonnull<mlir_ts::ThisSymbolRefOp, mlir_ts::ThisVirtualSymbolRefOp>(def) && isView(def) ? def : nullptr;
+    }
+
     bool OwnershipInferencePass::holdsDescriptorField(mlir::Type objectType)
     {
         if (auto classType = mlir::dyn_cast<mlir_ts::ClassType>(objectType))

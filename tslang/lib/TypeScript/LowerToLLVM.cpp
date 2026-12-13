@@ -9114,6 +9114,10 @@ struct ThisVirtualSymbolRefOpLowering : public TsLlvmPattern<mlir_ts::ThisVirtua
             {
                 boundFuncVal->setAttr(BOUND_TO_OWN_OBJECT_ATTR_NAME, rewriter.getUnitAttr());
             }
+            if (thisVirtualSymbolRefOp->hasAttr(OWN_COUNTED_BOUND_ATTR_NAME))
+            {
+                boundFuncVal->setAttr(OWN_COUNTED_BOUND_ATTR_NAME, rewriter.getUnitAttr());
+            }
             rewriter.replaceOp(thisVirtualSymbolRefOp, ValueRange{boundFuncVal});
         }
         else
@@ -9154,11 +9158,16 @@ struct ThisSymbolRefOpLowering : public TsLlvmPattern<mlir_ts::ThisSymbolRefOp>
             thisSymbolRefOp.getIdentifierAttr());
         auto ownsObject = thisSymbolRefOp->hasAttr(OWN_BOUND_OWNS_OBJECT_ATTR_NAME);
         auto boundToOwnObject = thisSymbolRefOp->hasAttr(BOUND_TO_OWN_OBJECT_ATTR_NAME);
+        auto countedBound = thisSymbolRefOp->hasAttr(OWN_COUNTED_BOUND_ATTR_NAME);
         auto boundFuncVal = rewriter.replaceOpWithNewOp<mlir_ts::CreateBoundFunctionOp>(thisSymbolRefOp, boundFunc, thisOpaque, method);
         boundFuncVal->setAttr(BOUND_OBJECT_TYPE_ATTR_NAME, mlir::TypeAttr::get(thisSymbolRefOp.getThisVal().getType()));
         if (ownsObject)
         {
             boundFuncVal->setAttr(OWN_BOUND_OWNS_OBJECT_ATTR_NAME, rewriter.getUnitAttr());
+        }
+        if (countedBound)
+        {
+            boundFuncVal->setAttr(OWN_COUNTED_BOUND_ATTR_NAME, rewriter.getUnitAttr());
         }
         if (boundToOwnObject)
         {
@@ -9826,9 +9835,13 @@ struct CreateBoundFunctionOpLowering : public TsLlvmPattern<mlir_ts::CreateBound
         // frees it
         auto own = tsLlvmContext->compileOptions.memoryModel == MemoryModelOwn;
         auto ownsObject = own && createBoundFunctionOp->hasAttr(OWN_BOUND_OWNS_OBJECT_ATTR_NAME);
+        // ...or one --own-fallback=count counts as rc does (OWN_COUNTED_BOUND_ATTR_NAME): its retains are extra owners of
+        // the object (retainClosureBoxExtraOwner), its releases give them back through the tag
+        auto countedBound = own && createBoundFunctionOp->hasAttr(OWN_COUNTED_BOUND_ATTR_NAME) &&
+                            !createBoundFunctionOp->hasAttr(BOUND_TO_OWN_OBJECT_ATTR_NAME);
         // (under rc one stored into a field of the object it is bound to holds the object weakly:
         // BOUND_TO_OWN_OBJECT_ATTR_NAME)
-        auto tagged = own ? ownsObject
+        auto tagged = own ? (ownsObject || countedBound)
                           : tsLlvmContext->compileOptions.isRefCounted() &&
                                 !createBoundFunctionOp->hasAttr(BOUND_TO_OWN_OBJECT_ATTR_NAME);
         if (!tagged || !isa<mlir_ts::ClassType, mlir_ts::ObjectType>(thisType))

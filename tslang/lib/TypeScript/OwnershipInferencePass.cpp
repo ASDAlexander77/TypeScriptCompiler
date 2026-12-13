@@ -5033,6 +5033,22 @@ namespace own_inference
         }
     }
 
+    // --own-fallback=count: a local that holds only method values - declared from one, given only method values (`let m =
+    // v.get`, `m = w.get`) - is counted through its values' tags (methodValueOf; own fallback method values design)
+    bool OwnershipInferencePass::holdsOnlyMethodValues(mlir::Value slot)
+    {
+        auto varOp = slot ? slot.getDefiningOp<mlir_ts::VariableOp>() : mlir_ts::VariableOp();
+        if (!countsFallback || !varOp || !varOp.getInitializer() || !methodValueOf(varOp.getInitializer()))
+        {
+            return false;
+        }
+
+        return llvm::all_of(slot.getUsers(), [&](mlir::Operation *user) {
+            auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(user);
+            return !storeOp || storeOp.getReference() != slot || methodValueOf(storeOp.getValue());
+        });
+    }
+
     bool OwnershipInferencePass::countedGroup(mlir::Value unit, llvm::SetVector<mlir::Value> &group)
     {
         // The values one block's rc ops pass between in this function: a local and each value it is
@@ -5069,7 +5085,7 @@ namespace own_inference
             // ...nor an object that may have a field of one: a counted object can reach any take of a
             // field out of it (a call's result, through any function), and a take cannot give such a
             // field's value an owner. So no counted object has one, and every take may empty it.
-            if (reachedThroughDescriptor(memberType) || mayHoldDescriptorField(memberType))
+            if ((reachedThroughDescriptor(memberType) && !holdsOnlyMethodValues(member)) || mayHoldDescriptorField(memberType))
             {
                 return false;
             }
@@ -5290,7 +5306,10 @@ namespace own_inference
             if (mlir::isa<mlir_ts::RetainOp, mlir_ts::RetainSlotOp>(op))
             {
                 auto unit = countedUnitOfOp(op);
-                refusedRetain = unit && group.contains(unit) && uncountable(op->getOperand(0).getType());
+                // (a method value is counted through its object's tag, and so is a local holding only method values:
+                // methodValueOf, holdsOnlyMethodValues)
+                refusedRetain = unit && group.contains(unit) && uncountable(op->getOperand(0).getType()) &&
+                                !(countsFallback && (methodValueOf(op->getOperand(0)) || holdsOnlyMethodValues(op->getOperand(0))));
                 return;
             }
 
@@ -5527,6 +5546,33 @@ namespace own_inference
         {
             return;
         }
+
+        // a method value of a counted object, or one a counted local holds: it carries the object's tag, rc's retains of
+        // it are extra owners of the object (OWN_COUNTED_BOUND_ATTR_NAME; not the move into it plain own makes,
+        // OWN_BOUND_OWNS_OBJECT_ATTR_NAME). Not one stored into a field of its own object: weak, as under rc
+        // (BOUND_TO_OWN_OBJECT_ATTR_NAME, USER RULING 2026-11-30). (Own fallback method values design.)
+        getFunction()->walk([&](mlir::Operation *op) {
+            if (!mlir::isa<mlir_ts::ThisSymbolRefOp, mlir_ts::ThisVirtualSymbolRefOp>(op) || op->hasAttr(BOUND_TO_OWN_OBJECT_ATTR_NAME) ||
+                methodValueOf(op->getResult(0)) != op)
+            {
+                return;
+            }
+
+            auto counted = fn.countedValues.contains(countedUnitOf(op->getResult(0)));
+            forEachUse(op->getResult(0), [&](mlir::Operation *user, mlir::Value used) {
+                auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(user);
+                auto slot = storeOp && storeOp.getValue() == used ? storeOp.getReference().getDefiningOp<mlir_ts::VariableOp>()
+                                                                 : mlir_ts::VariableOp();
+                auto varOp = mlir::dyn_cast<mlir_ts::VariableOp>(user);
+                counted = counted || (slot && fn.countedValues.contains(slot.getResult())) ||
+                          (varOp && varOp.getInitializer() == used && fn.countedValues.contains(varOp.getResult()));
+            });
+            if (counted)
+            {
+                op->removeAttr(OWN_BOUND_OWNS_OBJECT_ATTR_NAME);
+                op->setAttr(OWN_COUNTED_BOUND_ATTR_NAME, mlir::UnitAttr::get(op->getContext()));
+            }
+        });
 
         // a counted value stored into a field of an object literal being built: that field's count, taken there
         // (literalFieldStore)

@@ -7984,6 +7984,8 @@ if(WIN32)
                                   own_err_literal_two_records own_err_record_borrow_in_try
                                   own_err_literal_let_twice own_err_literal_let_used_after own_err_kept_param_record_used
                                   own_err_nested_tuple_let_used_after
+                                  own_err_method_value_twice own_err_method_value_used_after own_err_borrow_bound_method
+                                  own_err_conditional_move_bound_method own_err_conditional_move_old_view
                                  )
         add_test(NAME test-own-fallback-run-${fallback_general_test}
                  COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own --own-fallback=count
@@ -11560,6 +11562,20 @@ foreach(nested_tuple_mm "-mm=rc" "-mm=own --own-fallback=count")
                      "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_nested_tuple_reused_loop.ts")
     set_tests_properties(test-jit-own-fallback-nested-tuple-reused-loop${nested_tuple_name}
                          PROPERTIES PASS_REGULAR_EXPRESSION "100090000"
+                                    FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
+endforeach()
+# ...and a method value of a class object own refuses (stored twice, used after its object is kept elsewhere, passed beside
+# its object, held in a `let`, with a throw): counted as rc counts it, through its object's tag (OWN_COUNTED_BOUND_ATTR_NAME);
+# one stored into a field of its own object stays weak; looped under rc and the flag
+foreach(method_value_mm "-mm=rc" "-mm=own --own-fallback=count")
+    string(REPLACE " " ";" method_value_args "${method_value_mm}")
+    string(REGEX REPLACE "[^a-z]+" "-" method_value_name "${method_value_mm}")
+    add_test(NAME test-jit-own-fallback-method-value-loop${method_value_name}
+             COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib ${method_value_args}
+                     --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                     "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_method_value_loop.ts")
+    set_tests_properties(test-jit-own-fallback-method-value-loop${method_value_name}
+                         PROPERTIES PASS_REGULAR_EXPRESSION "849918335"
                                     FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
 endforeach()
 # -mm=own --own-fallback=count: a held borrow a `finally` the exception leaves through lends to a call (#1302: no move),

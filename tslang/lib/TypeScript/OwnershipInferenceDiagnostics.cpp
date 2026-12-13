@@ -1006,8 +1006,13 @@ namespace own_inference
         // of an object literal being built (`{ start: p, .. }`), which then gets a count of its own there
         // (literalFieldStore). A move into a local, another field or a call is not: the place it moved into keeps none
         // of rc's ops for it (a `let` given it on one path only leaked what it was given on the other)
+        // ...and one moved into a method value (`h.f = v.get`, `m = v.get`): under rc its retain counts the object
+        // through the tag, so counted it keeps rc's ops whole (methodValueOf, own fallback method values design)
+        auto movedStore = mlir::dyn_cast<mlir_ts::StoreOp>(move);
+        auto intoMethodValue = (movedStore && methodValueOf(movedStore.getValue())) ||
+                               (move->getNumResults() == 1 && methodValueOf(move->getResult(0)));
         if (dryRun && countsFallback && fn.armedSubject &&
-            (mlir::isa<mlir::arith::SelectOp>(move) || literalFieldStore(mlir::dyn_cast<mlir_ts::StoreOp>(move))))
+            (mlir::isa<mlir::arith::SelectOp>(move) || literalFieldStore(movedStore) || intoMethodValue))
         {
             fn.usedAfterMoves.insert(fn.armedSubject);
         }
