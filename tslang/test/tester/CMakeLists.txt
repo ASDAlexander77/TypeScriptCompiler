@@ -8085,7 +8085,8 @@ foreach(fallback_test own/own_err_shared_union_owned
                       own/own_fallback_cycle_beside_error own/own_fallback_argument_place_kept_stays_error
                       own/own_fallback_walk_lent_call_stays_error own/own_fallback_unlink_walk_read_after_stays_error
                       own/own_fallback_lent_let_finally_read_stays_error
-                      own/own_fallback_cell_written_before_return_stays_error own/own_err_loop_binding_nested)
+                      own/own_fallback_cell_written_before_return_stays_error own/own_err_loop_binding_nested
+                      own/own_fallback_literal_of_param_place_stays_error)
     get_filename_component(fallback_name "${fallback_test}" NAME)
     add_test(NAME test-own-fallback-ir-${fallback_name}
              COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang> -DMODE=EXPECT_ERROR
@@ -11609,6 +11610,21 @@ foreach(closure_cell_mm "-mm=rc" "-mm=own --own-fallback=count")
                      "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_closure_cell_loop.ts")
     set_tests_properties(test-jit-own-fallback-closure-cell-loop${closure_cell_name}
                          PROPERTIES PASS_REGULAR_EXPRESSION "766753332"
+                                    FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
+endforeach()
+# -mm=own --own-fallback=count: an object literal whose box owns its fields, every field holding what the function does
+# not own (an argument of a generic arrow kept in a typed `const`, in one field or two, a spread of a value-tuple parameter,
+# a parameter given whole, with a throw):
+# rc's retain of the whole record kept, counted - the box's release gives each field back; looped under rc and the flag
+foreach(returned_record_mm "-mm=rc" "-mm=own --own-fallback=count")
+    string(REPLACE " " ";" returned_record_args "${returned_record_mm}")
+    string(REGEX REPLACE "[^a-z]+" "-" returned_record_name "${returned_record_mm}")
+    add_test(NAME test-jit-own-fallback-returned-record-loop${returned_record_name}
+             COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib ${returned_record_args}
+                     --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                     "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_returned_record_loop.ts")
+    set_tests_properties(test-jit-own-fallback-returned-record-loop${returned_record_name}
+                         PROPERTIES PASS_REGULAR_EXPRESSION "400018890"
                                     FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
 endforeach()
 # -mm=own: a closure made by a parameter's default value (`f = () => a`) is owned by the default's slot and given back at

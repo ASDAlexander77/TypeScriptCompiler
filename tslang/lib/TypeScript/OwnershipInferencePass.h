@@ -1881,6 +1881,9 @@ class OwnershipInferencePass
     // 21.2); anything else, the catch-all.
     bool resolvedByShare(mlir::Operation *op);
     void reportSecondReference(mlir::Operation *op, mlir::Value value = {});
+    // --own-fallback=count: the retain of an object literal moved into a box that owns its fields, every field holding a
+    // parameter's value or a constant - kept, counted, as rc's count of each field
+    bool countsLiteralOfParams(mlir::Operation *retain);
 
     // The named shapes of a second reference to `root` (spec 21.2). False when it is none of them.
     bool reportShapeOfSecondReference(mlir::Operation *op, mlir::Value root, llvm::StringRef name);
