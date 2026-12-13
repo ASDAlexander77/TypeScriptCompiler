@@ -1,5 +1,13 @@
 # What's new
 
+- `--emit=exe` leaves out of a program the methods no call names (#1339). An object kept in an array, a `Map` or a global
+  kept its class's vtable, which named every method, so every method of the class was linked, with all it calls (in a
+  binding, most of the C library). An executable built from source is now taken as the whole program: a method no module
+  calls through a vtable leaves its class's vtable, and when no other module calls it directly either, it and what it
+  calls are not linked. A class something holds as `any` keeps its methods (its member table names them), as does a class
+  extending one the program does not define (the default library's, a `@cpp` binding's) and a generic class's instance.
+  Not with `--obj` or a shared library loaded, whose calls the compiler does not see. `--whole-program=false` keeps every
+  method; `--whole-program` does the same for `--emit=llvm` or `--emit=obj` of a file that imports no `.ts` module.
 - An object literal written with integer values and given for a type with `number` fields is now the same object
   there, not a copy: `const a = { hp: 100, x: 0 }; hurt(a)` of `hurt(u: Unit)`, `Unit`'s fields `number`, sees `hurt`'s
   change in `a` (#1316). A literal declared into an untyped `const` or `let` looks at where its variable is given in the

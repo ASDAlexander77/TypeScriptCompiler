@@ -168,8 +168,10 @@ void planUnreadVirtualSlots(mlir::ModuleOp module, const VirtualSlotFacts &facts
 
         // (false while it is decided: a cycle closes nothing)
         closed[name] = false;
+        // ...nor is a generic class's instance closed: every module using it defines it (linkonce), a library built
+        // before the program too, whose code may call a slot through it and get the program's copy
         auto bases = facts.classBases.find(name);
-        auto result = bases != facts.classBases.end() && !facts.readByName.contains(name) &&
+        auto result = !name.contains('<') && bases != facts.classBases.end() && !facts.readByName.contains(name) &&
                       llvm::all_of(bases->second, [&](const std::string &base) { return isClosed(base); });
         closed[name] = result;
         return result;
