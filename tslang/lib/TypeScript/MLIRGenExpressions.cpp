@@ -5672,6 +5672,200 @@ namespace mlirgen
     // The member of a union of shapes an object literal's literal fields name: every field of the member typed by a
     // literal (`kind: "a"`) that the object literal gives (`kind: "a"`, or `kind` of `const kind = "a"`) is given that
     // literal, and at least one is given. None, or more than one member: no member.
+    // `const a = { hp: 100, x: 0 }; hurt(a)` of `hurt(u: Unit)`, Unit's fields `number` (#1316, USER RULING 2026-12-13
+    // "type from first use"): the literal's integer fields are s32 (integer-literals-are-s32), so the call copied it into
+    // Unit's layout and `hurt`'s change was lost. A literal declared into an untyped `const` or `let` looks at what its
+    // variable is given to in the function (or the file) it is declared in - a call's argument, a typed variable's or
+    // property's value, a returned value of a declared result - and a field such a type expects as `number` is typed
+    // `number` here, so the variable is that object
+    void MLIRGenImpl::collectFieldsNumberAtUse(ObjectLiteralExpression objectLiteral, llvm::StringSet<> &fields,
+                                               const GenContext &genContext)
+    {
+        Node parent = objectLiteral->parent;
+        if (!parent || parent != SyntaxKind::VariableDeclaration)
+        {
+            return;
+        }
+
+        auto declaration = parent.as<VariableDeclaration>();
+        if (declaration->type || declaration->initializer != objectLiteral || declaration->name != SyntaxKind::Identifier)
+        {
+            return;
+        }
+
+        auto name = MLIRHelper::getName(declaration->name.as<Identifier>());
+
+        // the literal's own fields given an integer: only they may change
+        llvm::StringSet<> integerFields;
+        for (auto property : objectLiteral->properties)
+        {
+            if (property == SyntaxKind::PropertyAssignment)
+            {
+                auto assignment = property.as<PropertyAssignment>();
+                if (assignment->name == SyntaxKind::Identifier || assignment->name == SyntaxKind::StringLiteral)
+                {
+                    integerFields.insert(MLIRHelper::getName(assignment->name));
+                }
+            }
+            else if (property == SyntaxKind::ShorthandPropertyAssignment)
+            {
+                integerFields.insert(MLIRHelper::getName(property.as<ShorthandPropertyAssignment>()->name));
+            }
+        }
+
+        if (integerFields.empty())
+        {
+            return;
+        }
+
+        // the function (or, for the module's code, the file) the variable is declared in, as constLiteralFieldsWritten
+        Node scope = genContext.funcOp ? Node(genContext.functionBody) : Node();
+        if (!scope)
+        {
+            scope = sourceFile;
+        }
+        if (!scope)
+        {
+            return;
+        }
+
+        auto expects = [&](mlir::Type type) {
+            type = mth.stripOptionalType(type);
+            if (!type || !isa<mlir_ts::InterfaceType, mlir_ts::ObjectType, mlir_ts::TupleType, mlir_ts::ConstTupleType,
+                              mlir_ts::ClassType>(type))
+            {
+                return;
+            }
+
+            for (auto &field : integerFields)
+            {
+                auto fieldId = MLIRHelper::TupleFieldName(field.getKey().str(), builder.getContext());
+                if (auto fieldType = mth.getFieldTypeByFieldName(type, fieldId); fieldType && isa<mlir_ts::NumberType>(fieldType))
+                {
+                    fields.insert(field.getKey());
+                }
+            }
+        };
+
+        // (only a question: what the types it asks about say of themselves is no error of the program's)
+        mlir::ScopedDiagnosticHandler quiet(builder.getContext(), [](mlir::Diagnostic &) { return mlir::success(); });
+        GenContext evalGenContext(genContext);
+        evalGenContext.allowPartialResolve = true;
+
+        auto isTheVariable = [&](Node node) {
+            return node && node == SyntaxKind::Identifier && MLIRHelper::getName(node.as<Identifier>()) == name;
+        };
+
+        std::function<void(Node)> usesIn = [&](Node node) {
+            if (!node)
+            {
+                return;
+            }
+
+            // given to a call or a `new`: the parameter's type at its place
+            if (node == SyntaxKind::CallExpression || node == SyntaxKind::NewExpression)
+            {
+                auto arguments = node == SyntaxKind::CallExpression ? node.as<CallExpression>()->arguments
+                                                                    : node.as<NewExpression>()->arguments;
+                auto callee = node == SyntaxKind::CallExpression ? node.as<CallExpression>()->expression
+                                                                 : node.as<NewExpression>()->expression;
+                for (auto [index, argument] : llvm::enumerate(arguments))
+                {
+                    if (!isTheVariable(argument))
+                    {
+                        continue;
+                    }
+
+                    mlir::Type calleeType;
+                    if (node == SyntaxKind::CallExpression)
+                    {
+                        calleeType = evaluate(callee, evalGenContext);
+                    }
+
+                    if (calleeType && mth.isAnyFunctionType(calleeType))
+                    {
+                        auto params = mth.getParamsFromFuncRef(calleeType);
+                        // (a method's own `this` comes first)
+                        auto at = index + (isa<mlir_ts::BoundFunctionType>(calleeType) ? 1 : 0);
+                        if (at < params.size())
+                        {
+                            expects(params[at]);
+                        }
+                    }
+                    // ...a function value declared after the literal (`const f = (u: Unit) => ...; f(a)`), not known
+                    // yet: its parameter's written type
+                    else if (callee == SyntaxKind::Identifier)
+                    {
+                        auto calleeName = MLIRHelper::getName(callee.as<Identifier>());
+                        std::function<void(Node)> declaredIn = [&](Node child) {
+                            if (!child)
+                            {
+                                return;
+                            }
+
+                            if (child == SyntaxKind::VariableDeclaration)
+                            {
+                                auto other = child.as<VariableDeclaration>();
+                                if (other->name == SyntaxKind::Identifier &&
+                                    MLIRHelper::getName(other->name.as<Identifier>()) == calleeName && other->initializer &&
+                                    (other->initializer == SyntaxKind::ArrowFunction ||
+                                     other->initializer == SyntaxKind::FunctionExpression))
+                                {
+                                    auto function = other->initializer.as<FunctionLikeDeclarationBase>();
+                                    if (index < function->parameters.size() && function->parameters[index]->type)
+                                    {
+                                        expects(getType(function->parameters[index]->type, genContext));
+                                    }
+                                }
+                            }
+
+                            ts::FuncT<> visitNode = [&](Node grandChild) -> Node {
+                                declaredIn(grandChild);
+                                return undefined;
+                            };
+                            ts::ArrayFuncT<> visitArray = [&](NodeArray<Node> children) -> Node {
+                                for (auto grandChild : children)
+                                {
+                                    declaredIn(grandChild);
+                                }
+
+                                return undefined;
+                            };
+                            ts::forEachChild(child, visitNode, visitArray);
+                        };
+                        declaredIn(scope);
+                    }
+                }
+            }
+
+            // a typed variable given it: `const u: Unit = a`
+            if (node == SyntaxKind::VariableDeclaration)
+            {
+                auto other = node.as<VariableDeclaration>();
+                if (other->type && isTheVariable(other->initializer))
+                {
+                    expects(getType(other->type, genContext));
+                }
+            }
+
+            ts::FuncT<> visitNode = [&](Node child) -> Node {
+                usesIn(child);
+                return undefined;
+            };
+            ts::ArrayFuncT<> visitArray = [&](NodeArray<Node> children) -> Node {
+                for (auto child : children)
+                {
+                    usesIn(child);
+                }
+
+                return undefined;
+            };
+            ts::forEachChild(node, visitNode, visitArray);
+        };
+
+        usesIn(scope);
+    }
+
     mlir::Type MLIRGenImpl::unionMemberNamedByLiteral(mlir_ts::UnionType unionType, ObjectLiteralExpression objectLiteral,
                                                       const GenContext &genContext)
     {
@@ -6004,6 +6198,14 @@ namespace mlirgen
                 oli.widenIntegers = true;
                 break;
             }
+        }
+
+        // (not under -mm=own: there a second holder of the object moves it - `const p: T = u; k.keep(u); u.name` was a copy
+        // own accepted, and as one object it is a use after a move, 00tslang_issue_211 - so own keeps the copy, with its
+        // "Cloned object is used" warning)
+        if (!oli.widenIntegers && !genContext.receiverType && compileOptions.memoryModel != MemoryModelOwn)
+        {
+            collectFieldsNumberAtUse(objectLiteral, oli.widenFields, genContext);
         }
 
         // an object type (object-literal references) types the literal as its fields' tuple: the literal is built as

@@ -18857,6 +18857,11 @@ class MLIRGenImpl
         // TypeScript infers them: its methods read `this` in its own layout, which then is the layout of the object type
         // it is given for, so it is the same object there, not a copy its methods misread (#1257, USER RULING 2026-12-12)
         bool widenIntegers = false;
+        // ...and, per field, a literal declared into an untyped `const` or `let` whose variable is given where an object
+        // type or an interface expects `number` for that field (`const a = { hp: 100 }; hurt(a)` of `hurt(u: { hp:
+        // number })`): typed `number` there, so the variable is that object, not a copy (#1316, USER RULING 2026-12-13
+        // "type from first use"; collectFieldsNumberAtUse)
+        llvm::StringSet<> widenFields;
     };
 
     bool isClosureMember(const ObjectLiteralInfo &oli, size_t index)
@@ -19080,7 +19085,13 @@ class MLIRGenImpl
             }
         }
 
-        if (!receiverElementType && oli.widenIntegers && isa<mlir::IntegerType>(type) && type.getIntOrFloatBitWidth() > 1)
+        auto widenField = oli.widenIntegers;
+        if (auto name = dyn_cast_or_null<mlir::StringAttr>(fieldId); !widenField && name)
+        {
+            widenField = oli.widenFields.contains(name.getValue());
+        }
+
+        if (!receiverElementType && widenField && isa<mlir::IntegerType>(type) && type.getIntOrFloatBitWidth() > 1)
         {
             receiverElementType = mlir_ts::NumberType::get(builder.getContext());
         }
@@ -22636,6 +22647,8 @@ class MLIRGenImpl
         mlir_ts::ClassType classType, const GenContext &genContext);
     std::optional<ValueOrLogicalResult> mlirGenObjectLiteralAsDictionary(mlir::Location location,
         ObjectLiteralExpression objectLiteral, const GenContext &genContext);
+    void collectFieldsNumberAtUse(ObjectLiteralExpression objectLiteral, llvm::StringSet<> &fields, const GenContext &genContext);
+
     mlir::Type unionMemberNamedByLiteral(mlir_ts::UnionType unionType, ObjectLiteralExpression objectLiteral,
         const GenContext &genContext);
 

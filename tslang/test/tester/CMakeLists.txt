@@ -2866,7 +2866,7 @@ endforeach()
 # ...and two holders of one object at once (an alias that writes, a field that keeps it): not under own, where giving
 # an object to a second holder moves it, as a class object's
 foreach(identity_mm gc rc none)
-    foreach(identity_test 00object_literal_untyped_identity 00object_literal_identity)
+    foreach(identity_test 00object_literal_untyped_identity 00object_literal_identity 00literal_number_at_use)
         tslang_add_test(NAME test-jit-${identity_test}-${identity_mm} COMMAND test-runner -jit -mm=${identity_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${identity_test}.ts")
         tslang_add_test(NAME test-compile-${identity_test}-${identity_mm} COMMAND test-runner -mm=${identity_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${identity_test}.ts")
     endforeach()
