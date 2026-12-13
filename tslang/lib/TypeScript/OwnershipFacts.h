@@ -2212,6 +2212,19 @@ inline mlir_ts::LoadOp keptParamRead(mlir::Value value)
     return loadOp;
 }
 
+// What a field of an owning record may be given: a fresh value, one that holds no block, an owning `let`'s read, a
+// nested record's read, a kept parameter's read - or a tuple made of such values for it (`[x, [x, a]]`), which moves in
+// with them
+inline bool ownedFieldValue(mlir::Value value)
+{
+    if (auto createTupleOp = value.getDefiningOp<mlir_ts::CreateTupleOp>())
+    {
+        return llvm::all_of(createTupleOp->getOperands(), [](mlir::Value operand) { return ownedFieldValue(operand); });
+    }
+
+    return isFresh(rootOf(value)) || holdsNoBlock(value) || slotLoadOf(value) || nestedRecordRead(value) || keptParamRead(value);
+}
+
 inline bool isOwningRecord(mlir::Value value)
 {
     auto varOp = recordLocalOf(value);
@@ -2245,9 +2258,7 @@ inline bool isOwningRecord(mlir::Value value)
             }
 
             auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(fieldUser);
-            if (!storeOp || storeOp.getReference() != field ||
-                !(isFresh(rootOf(storeOp.getValue())) || holdsNoBlock(storeOp.getValue()) || slotLoadOf(storeOp.getValue()) ||
-                  nestedRecordRead(storeOp.getValue()) || keptParamRead(storeOp.getValue())))
+            if (!storeOp || storeOp.getReference() != field || !ownedFieldValue(storeOp.getValue()))
             {
                 return false;
             }

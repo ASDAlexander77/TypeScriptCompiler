@@ -378,6 +378,9 @@ An object element of such a literal is a borrow of it, as an element of a named 
 read while the literal lives, and keeping it past that is an error. The same holds for:
 - a literal nested in another (`[[mk(i)], [mk(2)]][0][0]`): it moves into the outer one and is freed
   with it;
+- a tuple local declared from a nested tuple literal (`const nt: [number, [number, number[]]] = [x, [2,
+  [3, 4]]]`, or `[x, [x, a]]` of a `let` array `a`): the local owns all of it, as it owns a one-level
+  literal, and `a` moves in (using `a` afterwards is an error);
 - a literal given a local's object as well as new ones (`f([mk(i), o])`), or only locals' objects and
   read (`[o].length`): the local's object moves into it (using `o` afterwards is an error) and is freed
   with it. A literal of locals given straight to a call (`f([o])`) still borrows them;
