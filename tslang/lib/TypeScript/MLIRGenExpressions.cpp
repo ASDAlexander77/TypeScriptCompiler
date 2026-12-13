@@ -3038,6 +3038,12 @@ namespace mlirgen
                 return mlirGenGpuMatMul(location, callExpression, genContext);
             }
 
+            // npuMatMul(c, a, b, m, n, k, options?): a snippet calling the NPU's runtime (mlirGenNpuMatMul)
+            if (calleeName == "npuMatMul")
+            {
+                return mlirGenNpuMatMul(location, callExpression, genContext);
+            }
+
             // a @kernel function given a callback for a parameter of a function type: a kernel of its own for the
             // call (mlirGenGpuKernelWithCallbacks)
             if (llvm::is_contained({"gpuLaunch", "gpuReduce", "gpuMin", "gpuMax"}, calleeName) &&

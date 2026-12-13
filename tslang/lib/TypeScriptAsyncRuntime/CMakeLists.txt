@@ -13,6 +13,8 @@ add_mlir_library(TypeScriptAsyncRuntime
   HalfExtendDouble.c
   # gpuLaunch (GPU prototype): loads the CUDA driver at run time, no toolkit needed
   GpuRuntime.c
+  # npuMatMul: the NPU through Level Zero's graph extension
+  NpuRuntime.c
 
   EXCLUDE_FROM_LIBMLIR
 

@@ -2422,6 +2422,45 @@ namespace mlirgen
             return mlirGenGpuSync(location, functionName, operands, genContext);
         }
 
+        // .npuMatMulCall(c, a, b, m, n, k, form) (`__npuMatMulCall` in npuMatMul's snippet, mlirGenNpuMatMul): the
+        // runtime's __tslang_npu_matmul(c, a, b, m, n, k, form), the arrays f16[] (their headers), the rest ints
+        if (functionName == ".npuMatMulCall")
+        {
+            auto arrayType = operands.size() == 7 ? dyn_cast<mlir_ts::ArrayType>(operands[0].getType())
+                                                  : mlir_ts::ArrayType();
+            auto halfType = arrayType ? dyn_cast<mlir::FloatType>(arrayType.getElementType()) : mlir::FloatType();
+            if (!halfType || halfType.getWidth() != 16)
+            {
+                emitError(location, ".npuMatMulCall(c, a, b, m, n, k, form) is npuMatMul's own");
+                return mlir::failure();
+            }
+
+            auto intType = builder.getIntegerType(32, true);
+            SmallVector<mlir::Value> arguments;
+            for (auto index = 0; index < 7; index++)
+            {
+                auto type = index < 3 ? mlir::Type(arrayType) : mlir::Type(intType);
+                CAST_A(argument, location, type, operands[index], genContext);
+                arguments.push_back(argument);
+            }
+
+            auto name = "__tslang_npu_matmul";
+            auto funcOp = theModule.lookupSymbol<mlir_ts::FuncOp>(name);
+            if (!funcOp)
+            {
+                SmallVector<mlir::Type> inputs{arrayType, arrayType, arrayType, intType, intType, intType, intType};
+                auto funcType = mlir_ts::FunctionType::get(builder.getContext(), inputs, {}, false);
+                mlir::OpBuilder::InsertionGuard guard(builder);
+                builder.setInsertionPointToStart(theModule.getBody());
+                funcOp = mlir_ts::FuncOp::create(stripMetadata(location), name, funcType);
+                funcOp.setPrivate();
+                pushFunction(funcOp);
+            }
+
+            builder.create<mlir_ts::CallOp>(location, funcOp, mlir::ValueRange(arguments));
+            return mlir::success();
+        }
+
         if (functionName == "gpuArray" || functionName == "gpuRead" || functionName == "gpuWrite" ||
             functionName == "gpuFree")
         {
@@ -3098,6 +3137,132 @@ namespace mlirgen
                 "    const __tz: int = (((__tm - 1) / 65535) | 0) + 1;\n"
                 "    gpuLaunch(__" + kernelName + ", [__tn * 8, __ty * 8, __tz], __c, __a, __b, __m, __n, __k);\n"
                 "  }\n}\n";
+
+        SmallVector<Expression> holes(arguments.begin(), arguments.begin() + 6);
+        return mlirGenGpuSnippet(location, callExpression, text, holes, {}, genContext);
+    }
+
+    // npuMatMul(c, a, b, m, n, k, options?) (docs/npu.md): c = a·b, a·bᵀ or aᵀ·b of f16 matrices on the NPU. A snippet
+    // checking the sizes and lengths as gpuMatMul's does, then `.npuMatMulCall(c, a, b, m, n, k, form)`: the runtime's
+    // __tslang_npu_matmul (NpuRuntime.c), which builds the product's graph for the NPU's compiler
+    ValueOrLogicalResult MLIRGenImpl::mlirGenNpuMatMul(mlir::Location location, CallExpression callExpression,
+                                                       const GenContext &genContext)
+    {
+        auto &arguments = callExpression->arguments;
+        if (compileOptions.tracksOwnership())
+        {
+            emitError(location, "npuMatMul is supported under the default memory model (-mm=gc) only");
+            return mlir::failure();
+        }
+
+        if (arguments.size() != 6 && arguments.size() != 7)
+        {
+            emitError(location, "npuMatMul(c, a, b, m, n, k, options?) takes 6 or 7 arguments: c = a·b of m x k and k x n");
+            return mlir::failure();
+        }
+
+        auto transposeA = false;
+        auto transposeB = false;
+        if (arguments.size() == 7)
+        {
+            const char *notWritten = "npuMatMul's options are written in the call, with constant values: "
+                                     "{ transposeA: true }, { transposeB: true }";
+            auto options = arguments[6];
+            if (options != SyntaxKind::ObjectLiteralExpression)
+            {
+                emitError(location, notWritten);
+                return mlir::failure();
+            }
+
+            for (auto property : options.as<ObjectLiteralExpression>()->properties)
+            {
+                if (property != SyntaxKind::PropertyAssignment)
+                {
+                    emitError(location, notWritten);
+                    return mlir::failure();
+                }
+
+                auto assignment = property.as<PropertyAssignment>();
+                auto initializer = assignment->initializer;
+                if (initializer != SyntaxKind::TrueKeyword && initializer != SyntaxKind::FalseKeyword)
+                {
+                    emitError(location, notWritten);
+                    return mlir::failure();
+                }
+
+                auto value = initializer == SyntaxKind::TrueKeyword;
+                auto name = MLIRHelper::getName(assignment->name);
+                if (name == "transposeA")
+                    transposeA = value;
+                else if (name == "transposeB")
+                    transposeB = value;
+                else
+                {
+                    emitError(location) << "npuMatMul's options are transposeA and transposeB, not '" << name << "'";
+                    return mlir::failure();
+                }
+            }
+        }
+
+        if (transposeA && transposeB)
+        {
+            emitError(location, "npuMatMul takes transposeA or transposeB, not both");
+            return mlir::failure();
+        }
+
+        // the NPU computes in f16: the arrays are f16[], no number or float narrowed without being asked
+        mlir::Type types[3];
+        auto allHalf = true;
+        for (auto index = 0; index < 3; index++)
+        {
+            auto type = evaluate(arguments[index], genContext);
+            types[index] = type;
+            mlir::Type element;
+            if (type)
+            {
+                type = mth.stripLiteralType(type);
+                if (auto optionalType = dyn_cast<mlir_ts::OptionalType>(type))
+                    type = optionalType.getElementType();
+                if (auto arrayType = dyn_cast<mlir_ts::ArrayType>(type))
+                    element = arrayType.getElementType();
+            }
+
+            auto floatType = dyn_cast_or_null<mlir::FloatType>(element);
+            allHalf = allHalf && floatType && floatType.getWidth() == 16;
+        }
+
+        if (!allHalf)
+        {
+            auto diagnostic = emitError(location, "npuMatMul's arrays are f16[] (the NPU computes in f16): ");
+            const char *names[] = {"c", "a", "b"};
+            for (auto index = 0; index < 3; index++)
+            {
+                diagnostic << (index ? ", " : "") << names[index] << " is '";
+                if (types[index])
+                    diagnostic << to_print(types[index]);
+                diagnostic << "'";
+            }
+
+            return mlir::failure();
+        }
+
+        // 0 a·b, 1 a·bᵀ, 2 aᵀ·b (NpuRuntime.c's NPU_FORM_*)
+        auto form = transposeA ? 2 : transposeB ? 1 : 0;
+        auto aShape = transposeA ? "k x m" : "m x k";
+        auto bShape = transposeB ? "n x k" : "k x n";
+        auto lengthCheck = [](const std::string &array, const std::string &shape, const std::string &product) {
+            return "if (__" + array + ".length < " + product + ") throw new RangeError(\"npuMatMul: " + array +
+                   " has \" + __" + array + ".length + \" elements, " + shape + " is \" + " + product + ");\n";
+        };
+        std::string text = "const __c = __hole0;\nconst __a = __hole1;\nconst __b = __hole2;\n"
+                           "const __m: int = __hole3;\nconst __n: int = __hole4;\nconst __k: int = __hole5;\n"
+                           "if (__m < 0 || __n < 0 || __k < 0) throw new RangeError(\"npuMatMul: m, n and k are at "
+                           "least 0\");\n"
+                           "const __mf: number = __m;\nconst __nf: number = __n;\nconst __kf: number = __k;\n";
+        text += lengthCheck("a", aShape, "__mf * __kf");
+        text += lengthCheck("b", bShape, "__kf * __nf");
+        text += lengthCheck("c", "m x n", "__mf * __nf");
+        text += "__npuMatMulCall(__c, __a, __b, __m, __n, __k, " + std::to_string(form) + ");\n";
 
         SmallVector<Expression> holes(arguments.begin(), arguments.begin() + 6);
         return mlirGenGpuSnippet(location, callExpression, text, holes, {}, genContext);

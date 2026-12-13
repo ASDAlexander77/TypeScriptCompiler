@@ -794,12 +794,13 @@ static GpuDriver *levelZeroInit(void)
     if ((*(void **)&ze.zeModuleGetGlobalPointer = gpuSym(lib, "zeModuleGetGlobalPointer")))
         driver->getGlobal = levelZeroGetGlobal;
 
-    // GPU drivers only (not the NPU's), and of their devices the GPUs, numbered across the drivers: the first,
+    // of all drivers' devices (zeInit(0): Level Zero's loader keeps the FIRST zeInit's flags for the process, and
+    // GPU-only would hide the NPU from npuMatMul's NpuRuntime.c) the GPUs, numbered across the drivers: the first,
     // or TSLANG_GPU's
     void *gpus[16];
     void *gpuDrivers[16];
     int gpuCount = 0;
-    if (ze.zeInit(ZE_INIT_FLAG_GPU_ONLY) == 0)
+    if (ze.zeInit(0) == 0)
     {
         uint32_t driverCount = 0;
         ze.zeDriverGet(&driverCount, NULL);
