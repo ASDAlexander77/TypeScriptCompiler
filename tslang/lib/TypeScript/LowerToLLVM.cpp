@@ -9296,7 +9296,9 @@ struct InterfaceSymbolRefOpLowering : public TsLlvmPattern<mlir_ts::InterfaceSym
                 thisValEffective = rewriter.create<LLVM::SelectOp>(loc, isMissing, nullThisVal, thisVal);
             }
 
-            if (!tsLlvmContext->compileOptions.isRefCounted())
+            // (under own, a method value --own-fallback=count counts, OWN_COUNTED_BOUND_ATTR_NAME, takes the tag as under
+            // rc, below: its retains are extra owners of the object, its releases give them back through the tag)
+            if (!tsLlvmContext->compileOptions.isRefCounted() && !interfaceSymbolRefOp->hasAttr(OWN_COUNTED_BOUND_ATTR_NAME))
             {
                 auto thisOpaque = rewriter.create<mlir_ts::CastOp>(
                     loc, mlir_ts::OpaqueType::get(rewriter.getContext()), thisValEffective);

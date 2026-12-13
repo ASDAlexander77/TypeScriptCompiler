@@ -105,10 +105,73 @@ function thrown(i: number) {
     return r;
 }
 
+interface IG {
+    get(): number;
+}
+
+interface IFace {
+    val: number;
+    print(): number;
+}
+
+function mkV(i: number): IG {
+    return new V(i);
+}
+
+// a method read through an interface, the interface gone before the method value is called
+function throughInterface(i: number) {
+    let c = mkV(0).get;
+    {
+        const ig: IG = mkV(i);
+        c = ig.get;
+    }
+    churn();
+    return c();
+}
+
+// a method read through an interface, returned
+function via(o: IG) {
+    return o.get;
+}
+
+function interfaceReturned(i: number) {
+    const f = via(mkV(i));
+    churn();
+    return f();
+}
+
+// an object literal's method through its interface
+function literalMethod(i: number) {
+    const a: IFace = {
+        val: i,
+        print() {
+            return this.val;
+        },
+    };
+    const mt = a.print;
+    churn();
+    return mt() + a.print();
+}
+
+// a method of a literal whose field borrows (a borrowing record), kept past churn()
+function recordMethod(i: number) {
+    const w = new V(i);
+    const r: IFace = {
+        val: w.x,
+        print() {
+            return this.val + 1;
+        },
+    };
+    const f = r.print;
+    churn();
+    return f() + w.x;
+}
+
 function main() {
     let total = 0;
     for (let i = 0; i < 10000; i++) {
         total += storedTwice(i) + usedAfter(i) + callback(i) + inLet(i) + selfField(i) + thrown(i);
+        total += throughInterface(i) + interfaceReturned(i) + literalMethod(i) + recordMethod(i);
     }
 
     print(total);

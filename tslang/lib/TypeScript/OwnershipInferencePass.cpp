@@ -2722,6 +2722,15 @@ namespace own_inference
             return elementOrUndefined(unit);
         }
 
+        // --own-fallback=count: a method read through an interface (`ig.get`) is a unit of its own - born at zero under rc
+        // (only its receivers take a count) and owning nothing under own, so rc's ops on it, all kept, balance; each is
+        // an extra owner of the object through the tag it takes from the interface's vtable (OWN_COUNTED_BOUND_ATTR_NAME;
+        // own fallback method values design)
+        if (countsFallback && mlir::isa<mlir_ts::InterfaceSymbolRefOp>(def) && methodValueOf(unit) == def)
+        {
+            return true;
+        }
+
         // A root born owning one share under rc and under own: a `new` of a class (rc writes its count
         // as one, LowerToLLVM's NewOpLowering) and a fresh call's result (rc's callee retains it for the
         // return). A read of a place: no share under either. Anything else - a block rc makes at zero
@@ -2957,6 +2966,13 @@ namespace own_inference
             // (literalDeclarationRetain, not kept: keepCountedOps). Not one given a literal later (`x = [2, 3]`): the
             // literal is then in its group (countedGroup), which counts no literal, and it stays an error.
             if (literalDeclarationRetain(varOp, initUnit))
+            {
+                return true;
+            }
+
+            // ...and one that holds only method values (`let c = ig.get`, `c = jg.get`): rc's retain of the slot is its
+            // share, an extra owner of the object through the method value's tag (holdsOnlyMethodValues)
+            if (holdsOnlyMethodValues(varOp.getResult()))
             {
                 return true;
             }
@@ -5085,7 +5101,8 @@ namespace own_inference
             // ...nor an object that may have a field of one: a counted object can reach any take of a
             // field out of it (a call's result, through any function), and a take cannot give such a
             // field's value an owner. So no counted object has one, and every take may empty it.
-            if ((reachedThroughDescriptor(memberType) && !holdsOnlyMethodValues(member)) || mayHoldDescriptorField(memberType))
+            if ((reachedThroughDescriptor(memberType) && !holdsOnlyMethodValues(member) && !(countsFallback && methodValueOf(member))) ||
+                mayHoldDescriptorField(memberType))
             {
                 return false;
             }
@@ -5552,7 +5569,8 @@ namespace own_inference
         // OWN_BOUND_OWNS_OBJECT_ATTR_NAME). Not one stored into a field of its own object: weak, as under rc
         // (BOUND_TO_OWN_OBJECT_ATTR_NAME, USER RULING 2026-11-30). (Own fallback method values design.)
         getFunction()->walk([&](mlir::Operation *op) {
-            if (!mlir::isa<mlir_ts::ThisSymbolRefOp, mlir_ts::ThisVirtualSymbolRefOp>(op) || op->hasAttr(BOUND_TO_OWN_OBJECT_ATTR_NAME) ||
+            if (!mlir::isa<mlir_ts::ThisSymbolRefOp, mlir_ts::ThisVirtualSymbolRefOp, mlir_ts::InterfaceSymbolRefOp>(op) ||
+                op->hasAttr(BOUND_TO_OWN_OBJECT_ATTR_NAME) ||
                 methodValueOf(op->getResult(0)) != op)
             {
                 return;

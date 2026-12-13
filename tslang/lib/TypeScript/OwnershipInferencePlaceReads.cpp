@@ -47,6 +47,12 @@ namespace own_inference
         }
 
         auto *def = value ? value.getDefiningOp() : nullptr;
+        // ...or a method read through an interface (`ig.get`, not a field: its result is the bound method, not a ref)
+        if (auto interfaceSymbolRefOp = mlir::dyn_cast_or_null<mlir_ts::InterfaceSymbolRefOp>(def))
+        {
+            return mlir::isa<mlir_ts::BoundFunctionType>(interfaceSymbolRefOp.getType()) ? def : nullptr;
+        }
+
         return mlir::isa_and_nonnull<mlir_ts::ThisSymbolRefOp, mlir_ts::ThisVirtualSymbolRefOp>(def) && isView(def) ? def : nullptr;
     }
 
