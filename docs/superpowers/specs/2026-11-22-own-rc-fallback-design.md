@@ -508,6 +508,15 @@ covers what those fixes had to repair.
        40000 rounds (47 MB, rc 58 MB), and at 400000 rounds for the simple shapes. own_err_literal_two_records runs
        under the flag. In a function with a `try`, a `let` given a second literal after its move stays an error, as a
        class object's does.
+     - 2026-12-13: a borrowing record in a function with a `try` (`let o = new C(i); const h = { inner: o }; o = new C(1);
+       try { .. } catch (e) { .. }; h.inner`) is counted as rc's record, as one in a function without a `try` already
+       was (countRefusedRecords refused every function with a landing pad). Its box, the local holding it, its interfaces
+       and each field it borrowed must be given back by the frame's releases at a handler's exits, as a counted `let`'s
+       are (unwindHandlersGiveBack, now asked through handlersGiveBackFor). A record thrown in such a function stays an
+       error: it goes with the exception, and counted, each throw's record leaked (77 MB against rc's 59 MB at 1000000
+       rounds). A looped test (the record before the `try`, made in it, read in it after a call that throws, a `finally`
+       the exception leaves through) prints rc's output, flat at 10000, 40000, 200000 and 1000000 rounds (46 MB, rc
+       58 MB), and so do a `catch` and a `finally` that read the record.
      - 2026-12-13: readCountable's `keptBy` (a read's last use a call that keeps it, given a count of its own by
        retainKeptCountedArguments) excluded every constructor of an object made here, for the one that becomes a
        borrowing object (its field emptied and never released: a leak of every round's object, found in review,

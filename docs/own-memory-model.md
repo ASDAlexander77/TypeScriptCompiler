@@ -587,7 +587,9 @@ A record (an object literal whose fields borrow what they hold, boxed or a `@val
 or used past what it borrows is counted as `-mm=rc` counts it: it takes a count of each field it
 borrowed, and its release gives every field back. `s.take({ start: this.pos, dir: new V(1) })` and
 `h.r = { s: n, k: 1 }` compile so, with a warning. A record returned past what it borrows, one made by
-another function, or one captured by a closure, stays an error. So does a record in a function with a `try`.
+another function, or one captured by a closure, stays an error. In a function with a `try` it is counted
+too: its counts go back at an exception's way out as at a `return`. Not where a handler that unwinds out
+of the function touches it, nor a record thrown there (`try { throw h } catch (e) {}`): those stay errors.
 
 The flag is meant as a general rule: what `-mm=own` refuses is left to `-mm=rc`'s counting. Besides
 the cases above, a borrow with no count of its own is counted too - an object read out of a field
