@@ -1225,10 +1225,19 @@ struct ClassInfo
                     }
                     else
                     {
-                        // the thunk: the override's `this`, the slot's parameters and the override's results
+                        // the thunk: the override's `this`, the slot's parameters and the override's results.
+                        // A static has no `this`: its first parameter is an argument like the rest, and a
+                        // slot of none (`static create()` under `static create(size)`, #1340) has no input 0.
                         llvm::SmallVector<mlir::Type> inputs;
-                        inputs.push_back(method.funcType.getNumInputs() > 0 ? method.funcType.getInput(0) : slotType.getInput(0));
-                        inputs.append(slotType.getInputs().begin() + 1, slotType.getInputs().end());
+                        if (method.isStatic)
+                        {
+                            inputs.append(slotType.getInputs().begin(), slotType.getInputs().end());
+                        }
+                        else
+                        {
+                            inputs.push_back(method.funcType.getNumInputs() > 0 ? method.funcType.getInput(0) : slotType.getInput(0));
+                            inputs.append(slotType.getInputs().begin() + 1, slotType.getInputs().end());
+                        }
                         record.methodInfo.funcType = mlir_ts::FunctionType::get(
                             method.funcType.getContext(), inputs, method.funcType.getResults(), slotType.isVarArg());
                         record.adaptTo = method.funcType;
