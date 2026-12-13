@@ -68,11 +68,11 @@ env:
 # and test-runner still hold.
 #
 # All the test legs - exe, JIT and wasm - run on the self-hosted Windows runner instead when it is
-# online and idle (the build job's last step decides): one job there builds incrementally in the
-# workspace it keeps and runs all of them (test_self_hosted). Otherwise, and always for a pull request
+# online and idle (the build job's first step decides, and the build job then builds nothing): one
+# job there builds incrementally in the workspace it keeps and runs all of them (test_self_hosted). Otherwise, and always for a pull request
 # from a fork - the repository is public, and a fork's code must not run on that machine - they run here
-# as before. The build job stays on GitHub's runners either way: it is what decides, and the build the
-# hosted legs would use.
+# as before. The build job stays on GitHub's runners either way: it is what decides, and it builds what
+# the hosted legs use.
 jobs:
   build:
     name: Build (Windows)
@@ -81,9 +81,43 @@ jobs:
       self_hosted: ${{ steps.pick.outputs.self_hosted }}
 
     steps:
-    - uses: actions/checkout@v4
+    # Whether the self-hosted Windows runner (labels self-hosted, Windows, X64) takes every test leg: it
+    # is online and not busy. Asked through the API with RUNNER_STATUS_TOKEN, a token with read access to
+    # the repository's administration (GITHUB_TOKEN cannot list runners). No token (a fork's pull request
+    # gets no secrets), a failed request, or a busy or offline runner: GitHub's runners.
+    # A step of this job, not a job of its own: a job of its own waits for a hosted runner like any
+    # other, and when the account's hosted runners are all taken it sat queued minutes for a check
+    # of seconds, holding back the self-hosted runner that was free all along. The job's first step,
+    # and when it finds the runner free every other step is skipped: the self-hosted job builds the
+    # compiler itself, so it starts seconds after this check instead of waiting out a hosted build it
+    # does not use, and two pull requests can no longer both find the runner free minutes apart.
+    # Not on a merge to main, which runs no test legs.
+    - name: Is the self-hosted runner free?
+      id: pick
+      if: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main') }}
+      shell: bash
+      env:
+        GH_TOKEN: ${{ secrets.RUNNER_STATUS_TOKEN }}
+        FORK: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
+      run: |
+        use=false
+        if [ "$FORK" = true ]; then
+          echo "a pull request from a fork: GitHub's runners"
+        elif [ -z "$GH_TOKEN" ]; then
+          echo "no RUNNER_STATUS_TOKEN: GitHub's runners"
+        else
+          free=$(gh api "repos/$GITHUB_REPOSITORY/actions/runners" --jq '[.runners[] | select(.status == "online" and .busy == false and ([.labels[].name] | (index("self-hosted") and index("Windows") and index("X64"))))] | length' 2>&1) || free="error: $free"
+          echo "self-hosted Windows runners free: $free"
+          if [ "$free" -gt 0 ] 2>/dev/null; then use=true; fi
+        fi
+        echo "self_hosted=$use" >> "$GITHUB_OUTPUT"
+        echo "Windows test legs on the self-hosted runner: $use" >> "$GITHUB_STEP_SUMMARY"
+
+    - if: ${{ steps.pick.outputs.self_hosted != 'true' }}
+      uses: actions/checkout@v4
 
     - name: Cache 3rd Party binaries
+      if: ${{ steps.pick.outputs.self_hosted != 'true' }}
       id: cache-3rd-party-binary
       uses: actions/cache@v4
       with:
@@ -91,59 +125,70 @@ jobs:
         key: ${{ runner.os }}-3rd-party-${{ env.LLVM_FULL_VERSION }}-${{ env.CACHE_VERSION }}-${{ hashFiles('scripts/install_llvm_prebuilt_release.ps1', 'scripts/llvm_prebuilt_common.ps1') }}
 
     - name: Delete __Build TS folders
+      if: ${{ steps.pick.outputs.self_hosted != 'true' }}
       continue-on-error: true
       run: if (Test-Path -Path ".\__build\tslang\ninja\x64\release") { Remove-Item -Recurse -Force ".\__build\tslang\ninja\x64\release" }
       shell: pwsh
 
     - name: Create __Build Folders
+      if: ${{ steps.pick.outputs.self_hosted != 'true' }}
       run: if (!(Test-Path -Path ".\__build\tslang\ninja\x64\release")) { New-Item -ItemType Directory -Force -Path ".\__build\tslang\ninja\x64\release" }; if (!(Test-Path -Path ".\__build\gc\msbuild\x64\release")) { New-Item -ItemType Directory -Force -Path ".\__build\gc\msbuild\x64\release" };
       shell: pwsh
 
     # Downloads and unpacks the official LLVM package and the prebuilt MLIR archive - nothing is
     # compiled. Skips itself when the cached 3rdParty already has them.
     - name: Install 3rd party - LLVM ${{ env.LLVM_FULL_VERSION }} + MLIR
+      if: ${{ steps.pick.outputs.self_hosted != 'true' }}
       continue-on-error: false
       run: ./scripts/install_llvm_prebuilt_release.ps1 -Version ${{ env.LLVM_FULL_VERSION }}
       shell: pwsh
 
     - name: Download 3rd party source - GC
+      if: ${{ steps.pick.outputs.self_hosted != 'true' }}
       continue-on-error: true
       shell: pwsh
       run: Invoke-WebRequest -SkipCertificateCheck -Uri "https://github.com/bdwgc/bdwgc/releases/download/v${{ env.GC_VERSION }}/gc-${{ env.GC_VERSION }}.tar.gz" -OutFile "gc-${{ env.GC_VERSION }}.tar.gz"
 
     - name: Download 3rd party source - GC:Atomic_ops
+      if: ${{ steps.pick.outputs.self_hosted != 'true' }}
       continue-on-error: true
       shell: pwsh
       run: Invoke-WebRequest -SkipCertificateCheck -Uri "https://github.com/bdwgc/libatomic_ops/releases/download/v${{ env.LIBATOMIC_OPS_VERSION }}/libatomic_ops-${{ env.LIBATOMIC_OPS_VERSION }}.tar.gz" -OutFile "libatomic_ops-${{ env.LIBATOMIC_OPS_VERSION }}.tar.gz"
 
     - name: UnZip 3rd party source - GC
+      if: ${{ steps.pick.outputs.self_hosted != 'true' }}
       continue-on-error: false
       run: tar -xvzf gc-${{ env.GC_VERSION }}.tar.gz -C ./3rdParty/
       shell: pwsh
 
     - name: UnZip 3rd party source - GC:Atomic_ops
+      if: ${{ steps.pick.outputs.self_hosted != 'true' }}
       continue-on-error: false
       run: tar -xvzf libatomic_ops-${{ env.LIBATOMIC_OPS_VERSION }}.tar.gz -C ./3rdParty/
       shell: pwsh
 
     - name: Copy Atomic_ops to GC
+      if: ${{ steps.pick.outputs.self_hosted != 'true' }}
       continue-on-error: false
       run:  xcopy  /E /H /C /I /Y ".\3rdParty\libatomic_ops-${{ env.LIBATOMIC_OPS_VERSION }}" ".\3rdParty\gc-${{ env.GC_VERSION }}\libatomic_ops"
       shell: pwsh
 
     - name: Configure GC
+      if: ${{ steps.pick.outputs.self_hosted != 'true' }}
       continue-on-error: false
       working-directory: ${{github.workspace}}/__build/gc/msbuild/x64/release
       run: cmake ../../../../../3rdParty/gc-${{ env.GC_VERSION }} -G "Visual Studio 18 2026" -A x64 -Wno-dev -DCMAKE_INSTALL_PREFIX=${{github.workspace}}/3rdParty/gc/x64/release -DBUILD_SHARED_LIBS=OFF -Denable_threads=ON -Denable_cplusplus=OFF -Denable_docs=OFF -DCMAKE_POLICY_DEFAULT_CMP0091=NEW -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
       shell: pwsh
 
     - name: Build GC
+      if: ${{ steps.pick.outputs.self_hosted != 'true' }}
       continue-on-error: false
       working-directory: ${{github.workspace}}/__build/gc/msbuild/x64/release
       run: cmake --build . --config ${{ env.BUILD_TYPE }} -j 8
       shell: pwsh
 
     - name: Install GC
+      if: ${{ steps.pick.outputs.self_hosted != 'true' }}
       continue-on-error: false
       working-directory: ${{github.workspace}}/__build/gc/msbuild/x64/release
       # Generates the BDWgc CMake package files (lib/cmake/bdwgc/BDWgcConfig.cmake)
@@ -152,6 +197,7 @@ jobs:
       shell: pwsh
 
     - name: List GC files
+      if: ${{ steps.pick.outputs.self_hosted != 'true' }}
       continue-on-error: false
       working-directory: ${{github.workspace}}/3rdParty/gc/x64/release
       run:  dir
@@ -162,17 +208,20 @@ jobs:
     # scripts/build_gc_release_shared_vs.bat; must be installed before tslang is configured,
     # since the test CMakeLists checks for it at configure time.
     - name: Configure GC (shared)
+      if: ${{ steps.pick.outputs.self_hosted != 'true' }}
       continue-on-error: false
       run: New-Item -ItemType Directory -Force -Path ".\__build\gcdll\msbuild\x64\release" | Out-Null; cd ".\__build\gcdll\msbuild\x64\release"; cmake ../../../../../3rdParty/gc-${{ env.GC_VERSION }} -G "Visual Studio 18 2026" -A x64 -Wno-dev -DCMAKE_INSTALL_PREFIX=${{github.workspace}}/3rdParty/gcdll/x64/release -DBUILD_SHARED_LIBS=ON -Denable_threads=ON -Denable_cplusplus=OFF -Denable_docs=OFF -DCMAKE_POLICY_DEFAULT_CMP0091=NEW -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
       shell: pwsh
 
     - name: Build GC (shared)
+      if: ${{ steps.pick.outputs.self_hosted != 'true' }}
       continue-on-error: false
       working-directory: ${{github.workspace}}/__build/gcdll/msbuild/x64/release
       run: cmake --build . --config ${{ env.BUILD_TYPE }} -j 8
       shell: pwsh
 
     - name: Install GC (shared)
+      if: ${{ steps.pick.outputs.self_hosted != 'true' }}
       continue-on-error: false
       working-directory: ${{github.workspace}}/__build/gcdll/msbuild/x64/release
       run: cmake --install . --config ${{ env.BUILD_TYPE }}; dir ${{github.workspace}}/3rdParty/gcdll/x64/release/lib, ${{github.workspace}}/3rdParty/gcdll/x64/release/bin
@@ -183,6 +232,7 @@ jobs:
     # hands cl many files at once), so this build runs in the MSVC developer environment - cl, link,
     # the Windows SDK and Ninja on PATH - which the steps below inherit through GITHUB_ENV.
     - name: Set up the MSVC developer environment
+      if: ${{ steps.pick.outputs.self_hosted != 'true' }}
       run: |
         $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
         if (!$vs) { "::error::Visual Studio with the x64 C++ tools not found"; exit 1 }
@@ -193,6 +243,7 @@ jobs:
 
     # sccache from its GitHub release, checked against the release's SHA-256
     - name: Install sccache ${{ env.SCCACHE_VERSION }}
+      if: ${{ steps.pick.outputs.self_hosted != 'true' }}
       run: |
         $name = "sccache-v$env:SCCACHE_VERSION-x86_64-pc-windows-msvc"
         $url = "https://github.com/mozilla/sccache/releases/download/v$env:SCCACHE_VERSION/$name.zip"
@@ -209,6 +260,7 @@ jobs:
     # main's latest cache (or, before the first, nothing: the build is then a cold one). Saved below
     # only by a run on main, so the pull requests do not fill the repository's cache space.
     - name: Restore the sccache cache
+      if: ${{ steps.pick.outputs.self_hosted != 'true' }}
       uses: actions/cache/restore@v4
       with:
         path: ${{ runner.temp }}/sccache
@@ -216,6 +268,7 @@ jobs:
         restore-keys: sccache-windows-${{ env.LLVM_FULL_VERSION }}-
 
     - name: Configure
+      if: ${{ steps.pick.outputs.self_hosted != 'true' }}
       continue-on-error: false
       working-directory: ${{github.workspace}}/__build/tslang/ninja/x64/release
       run: cmake ../../../../../tslang -G Ninja -DCMAKE_BUILD_TYPE=${{ env.BUILD_TYPE }} -Wno-dev -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache
@@ -223,6 +276,7 @@ jobs:
 
     # 4 compiles at a time: the runner has 4 cores and 16 GB, and an MLIR source takes 1-2 GB in cl
     - name: Build
+      if: ${{ steps.pick.outputs.self_hosted != 'true' }}
       continue-on-error: false
       working-directory: ${{github.workspace}}/__build/tslang/ninja/x64/release
       run: |
@@ -234,7 +288,7 @@ jobs:
       shell: pwsh
 
     - name: Save the sccache cache
-      if: github.ref == 'refs/heads/main'
+      if: ${{ steps.pick.outputs.self_hosted != 'true' && (github.ref == 'refs/heads/main') }}
       uses: actions/cache/save@v4
       with:
         path: ${{ runner.temp }}/sccache
@@ -243,7 +297,7 @@ jobs:
     # One tar, not the tree itself: an artifact of thousands of small files uploads slowly. The
     # object files and the linker's incremental files are left out; nothing the tests run reads them.
     - name: Pack the build for the test jobs
-      if: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main') }}
+      if: ${{ steps.pick.outputs.self_hosted != 'true' && (!(github.event_name == 'push' && github.ref == 'refs/heads/main')) }}
       # IMAGE_VERSION: test-runner has the MSVC and Windows SDK library paths of this runner's image
       # written in; a test job on another image (during a rollout) warns about it - see there.
       # Git's GNU tar (GNU_TAR), not Windows' own bsdtar: bsdtar crashes (0xC0000005) on a file name
@@ -265,7 +319,7 @@ jobs:
       shell: pwsh
 
     - name: Upload the build
-      if: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main') }}
+      if: ${{ steps.pick.outputs.self_hosted != 'true' && (!(github.event_name == 'push' && github.ref == 'refs/heads/main')) }}
       uses: actions/upload-artifact@v4
       with:
         name: ${{ env.BUILD_ARTIFACT }}
@@ -275,36 +329,6 @@ jobs:
         # "Re-run all jobs" uploads it once more
         overwrite: true
 
-    # Whether the self-hosted Windows runner (labels self-hosted, Windows, X64) takes the exe and JIT
-    # legs: it is online and not busy. Asked through the API with RUNNER_STATUS_TOKEN, a token with read
-    # access to the repository's administration (GITHUB_TOKEN cannot list runners). No token (a fork's
-    # pull request gets no secrets), a failed request, or a busy or offline runner: GitHub's runners.
-    # A step of this job, not a job of its own: a job of its own waits for a hosted runner like any
-    # other, and when the account's hosted runners are all taken it sat queued minutes for a check
-    # of seconds, holding back the self-hosted runner that was free all along. The job's last step:
-    # test_self_hosted starts when this job ends, so the runner is asked seconds before it is wanted -
-    # asked at the job's start, two pull requests building at once both found it free and the second
-    # queued its tests behind the first. Not on a merge to main, which runs no test legs.
-    - name: Is the self-hosted runner free?
-      id: pick
-      if: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main') }}
-      shell: bash
-      env:
-        GH_TOKEN: ${{ secrets.RUNNER_STATUS_TOKEN }}
-        FORK: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
-      run: |
-        use=false
-        if [ "$FORK" = true ]; then
-          echo "a pull request from a fork: GitHub's runners"
-        elif [ -z "$GH_TOKEN" ]; then
-          echo "no RUNNER_STATUS_TOKEN: GitHub's runners"
-        else
-          free=$(gh api "repos/$GITHUB_REPOSITORY/actions/runners" --jq '[.runners[] | select(.status == "online" and .busy == false and ([.labels[].name] | (index("self-hosted") and index("Windows") and index("X64"))))] | length' 2>&1) || free="error: $free"
-          echo "self-hosted Windows runners free: $free"
-          if [ "$free" -gt 0 ] 2>/dev/null; then use=true; fi
-        fi
-        echo "self_hosted=$use" >> "$GITHUB_OUTPUT"
-        echo "Windows exe and JIT legs on the self-hosted runner: $use" >> "$GITHUB_STEP_SUMMARY"
 
   test:
     # ctest: the JIT tests are the ones named test-jit-*; every other test is the exe leg's.
