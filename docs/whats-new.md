@@ -11,6 +11,8 @@
   an alias (`const g = f; hurt(g)`) (#1316). Each of these used to copy it with the "Cloned object is used" warning, so
   the change made through the other holder was lost.
 
+- -mm=own: a closure made by a parameter's default value (`f = () => a`) leaked its box on every call; it is now given
+  back when the function returns.
 - `-mm=own --own-fallback=count` counts the method values `-mm=own` refuses as `-mm=rc` counts them: a class object's
   (`h.f = v.get; h.g = v.get`, `const f = v.get; keep.push(v)`) and one read through an interface (`c = ig.get`,
   `return o.fn`). The method value holds its object as an extra owner, through the object's type tag. And `-mm=rc` no
