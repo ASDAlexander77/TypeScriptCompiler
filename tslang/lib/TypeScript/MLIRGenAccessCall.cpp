@@ -2422,6 +2422,69 @@ namespace mlirgen
             return mlirGenGpuSync(location, functionName, operands, genContext);
         }
 
+        // .npuRunBegin(program), .npuRunInput(x, rank, d0, d1, d2, d3), .npuRunEnd(result) (npuRun's snippet,
+        // mlirGenNpuRun): the runtime's __tslang_npu_run_begin/_input/_end, the program a C string, the arrays f16[]
+        if (functionName == ".npuRunBegin" || functionName == ".npuRunInput" || functionName == ".npuRunEnd")
+        {
+            auto intType = builder.getIntegerType(32, true);
+            SmallVector<mlir::Type> inputs;
+            std::string name;
+            if (functionName == ".npuRunBegin")
+            {
+                name = "__tslang_npu_run_begin";
+                inputs.push_back(getStringType());
+            }
+            else
+            {
+                auto arrayType = !operands.empty() ? dyn_cast<mlir_ts::ArrayType>(operands[0].getType())
+                                                   : mlir_ts::ArrayType();
+                if (!arrayType)
+                {
+                    emitError(location) << functionName << " is npuRun's own";
+                    return mlir::failure();
+                }
+
+                inputs.push_back(arrayType);
+                if (functionName == ".npuRunInput")
+                {
+                    name = "__tslang_npu_run_input";
+                    inputs.append(5, intType);
+                }
+                else
+                {
+                    name = "__tslang_npu_run_end";
+                }
+            }
+
+            if (operands.size() != inputs.size())
+            {
+                emitError(location) << functionName << " is npuRun's own";
+                return mlir::failure();
+            }
+
+            SmallVector<mlir::Value> callArguments;
+            for (size_t index = 0; index < inputs.size(); index++)
+            {
+                CAST_A(argument, location, inputs[index], operands[index], genContext);
+                callArguments.push_back(argument);
+            }
+
+            // one declaration for all inputs' array types: f16[] is one type
+            auto funcOp = theModule.lookupSymbol<mlir_ts::FuncOp>(name);
+            if (!funcOp)
+            {
+                auto funcType = mlir_ts::FunctionType::get(builder.getContext(), inputs, {}, false);
+                mlir::OpBuilder::InsertionGuard guard(builder);
+                builder.setInsertionPointToStart(theModule.getBody());
+                funcOp = mlir_ts::FuncOp::create(stripMetadata(location), name, funcType);
+                funcOp.setPrivate();
+                pushFunction(funcOp);
+            }
+
+            builder.create<mlir_ts::CallOp>(location, funcOp, mlir::ValueRange(callArguments));
+            return mlir::success();
+        }
+
         // .npuMatMulCall(c, a, b, m, n, k, form) (`__npuMatMulCall` in npuMatMul's snippet, mlirGenNpuMatMul): the
         // runtime's __tslang_npu_matmul(c, a, b, m, n, k, form), the arrays f16[] (their headers), the rest ints
         if (functionName == ".npuMatMulCall")
@@ -3265,6 +3328,390 @@ namespace mlirgen
         text += "__npuMatMulCall(__c, __a, __b, __m, __n, __k, " + std::to_string(form) + ");\n";
 
         SmallVector<Expression> holes(arguments.begin(), arguments.begin() + 6);
+        return mlirGenGpuSnippet(location, callExpression, text, holes, {}, genContext);
+    }
+
+    // npuRun's arrow as the runtime's program (NpuRuntime.c): postfix, `p<i>` its i-th parameter, `c<number>` a
+    // constant, `mm<a><b>` a matrix product, the element-wise operations by name. Only what the NPU computes: the
+    // parameters, numbers, + - * / **, Math's abs/sqrt/exp/log/tanh/floor/ceil/max/min/pow, npuMatMul(x, y,
+    // options?), npuSigmoid, npuRelu and npuSoftmax.
+    mlir::LogicalResult MLIRGenImpl::npuProgramOf(mlir::Location location, Expression expression,
+                                                  const std::map<std::string, int> &parameters, std::string &program)
+    {
+        auto append = [&](const std::string &token) {
+            program += program.empty() ? token : " " + token;
+        };
+        auto numberText = [](double value) {
+            char text[40];
+            snprintf(text, sizeof(text), "%.17g", value);
+            return std::string(text);
+        };
+        auto unsupported = [&](const std::string &what) {
+            emitError(location) << "npuRun's arrow computes on the NPU: its parameters, numbers, + - * / **, Math's "
+                                   "abs, sqrt, exp, log, tanh, floor, ceil, max, min and pow, npuMatMul, npuSigmoid, "
+                                   "npuRelu and npuSoftmax; not "
+                                << what;
+            return mlir::failure();
+        };
+
+        while (expression == SyntaxKind::ParenthesizedExpression)
+            expression = expression.as<ParenthesizedExpression>()->expression;
+
+        if (expression == SyntaxKind::Identifier)
+        {
+            auto name = MLIRHelper::getName(expression.as<Identifier>());
+            auto found = parameters.find(name);
+            if (found == parameters.end())
+                return unsupported("'" + name + "' (only the arrow's own parameters: give it as an input)");
+            append("p" + std::to_string(found->second));
+            return mlir::success();
+        }
+
+        if (expression == SyntaxKind::NumericLiteral)
+        {
+            auto text = convertWideToUTF8(expression.as<NumericLiteral>()->text);
+            append("c" + numberText(std::stod(text)));
+            return mlir::success();
+        }
+
+        if (expression == SyntaxKind::PrefixUnaryExpression)
+        {
+            auto unary = expression.as<PrefixUnaryExpression>();
+            auto op = (SyntaxKind)unary->_operator;
+            if (op == SyntaxKind::PlusToken)
+                return npuProgramOf(location, unary->operand, parameters, program);
+            if (op == SyntaxKind::MinusToken)
+            {
+                if (unary->operand == SyntaxKind::NumericLiteral)
+                {
+                    auto text = convertWideToUTF8(unary->operand.as<NumericLiteral>()->text);
+                    append("c" + numberText(-std::stod(text)));
+                    return mlir::success();
+                }
+
+                if (mlir::failed(npuProgramOf(location, unary->operand, parameters, program)))
+                    return mlir::failure();
+                append("neg");
+                return mlir::success();
+            }
+
+            return unsupported("this prefix operator");
+        }
+
+        if (expression == SyntaxKind::BinaryExpression)
+        {
+            auto binary = expression.as<BinaryExpression>();
+            const char *token = nullptr;
+            switch ((SyntaxKind)binary->operatorToken)
+            {
+            case SyntaxKind::PlusToken:
+                token = "add";
+                break;
+            case SyntaxKind::MinusToken:
+                token = "sub";
+                break;
+            case SyntaxKind::AsteriskToken:
+                token = "mul";
+                break;
+            case SyntaxKind::SlashToken:
+                token = "div";
+                break;
+            case SyntaxKind::AsteriskAsteriskToken:
+                token = "pow";
+                break;
+            default:
+                return unsupported("this operator");
+            }
+
+            if (mlir::failed(npuProgramOf(location, binary->left, parameters, program)) ||
+                mlir::failed(npuProgramOf(location, binary->right, parameters, program)))
+                return mlir::failure();
+            append(token);
+            return mlir::success();
+        }
+
+        if (expression == SyntaxKind::CallExpression)
+        {
+            auto call = expression.as<CallExpression>();
+            auto callee = call->expression;
+            auto &callArguments = call->arguments;
+            std::string name;
+            if (callee == SyntaxKind::Identifier)
+                name = MLIRHelper::getName(callee.as<Identifier>());
+            else if (callee == SyntaxKind::PropertyAccessExpression &&
+                     callee.as<PropertyAccessExpression>()->expression == SyntaxKind::Identifier &&
+                     MLIRHelper::getName(callee.as<PropertyAccessExpression>()->expression.as<Identifier>()) == "Math")
+                name = "Math." + MLIRHelper::getName(callee.as<PropertyAccessExpression>()->name);
+            else
+                return unsupported("this call");
+
+            auto operands = [&](size_t count) -> mlir::LogicalResult {
+                if (callArguments.size() != count)
+                {
+                    emitError(location) << "npuRun's arrow: " << name << " takes " << count
+                                        << (count == 1 ? " argument" : " arguments");
+                    return mlir::failure();
+                }
+
+                for (size_t index = 0; index < count; index++)
+                    if (mlir::failed(npuProgramOf(location, callArguments[index], parameters, program)))
+                        return mlir::failure();
+                return mlir::success();
+            };
+
+            static const std::map<std::string, std::string> unary = {
+                {"Math.abs", "abs"},   {"Math.sqrt", "sqrt"},       {"Math.exp", "exp"},     {"Math.log", "log"},
+                {"Math.tanh", "tanh"}, {"Math.floor", "floor"},     {"Math.ceil", "ceil"},   {"npuSigmoid", "sigmoid"},
+                {"npuRelu", "relu"},   {"npuSoftmax", "softmax"}};
+            auto foundUnary = unary.find(name);
+            if (foundUnary != unary.end())
+            {
+                if (mlir::failed(operands(1)))
+                    return mlir::failure();
+                append(foundUnary->second);
+                return mlir::success();
+            }
+
+            if (name == "Math.pow")
+            {
+                if (mlir::failed(operands(2)))
+                    return mlir::failure();
+                append("pow");
+                return mlir::success();
+            }
+
+            // Math.max/min of two or more: folded from the left
+            if (name == "Math.max" || name == "Math.min")
+            {
+                if (callArguments.size() < 2)
+                {
+                    emitError(location) << "npuRun's arrow: " << name << " takes 2 arguments or more";
+                    return mlir::failure();
+                }
+
+                for (size_t index = 0; index < callArguments.size(); index++)
+                {
+                    if (mlir::failed(npuProgramOf(location, callArguments[index], parameters, program)))
+                        return mlir::failure();
+                    if (index > 0)
+                        append(name == "Math.max" ? "max" : "min");
+                }
+
+                return mlir::success();
+            }
+
+            if (name == "npuMatMul")
+            {
+                if (callArguments.size() != 2 && callArguments.size() != 3)
+                {
+                    emitError(location, "npuRun's arrow: npuMatMul(x, y, options?) takes the two matrices");
+                    return mlir::failure();
+                }
+
+                auto transposeA = false;
+                auto transposeB = false;
+                if (callArguments.size() == 3)
+                {
+                    const char *notWritten = "npuMatMul's options are written in the call, with constant values: "
+                                             "{ transposeA: true }, { transposeB: true }";
+                    auto options = callArguments[2];
+                    if (options != SyntaxKind::ObjectLiteralExpression)
+                    {
+                        emitError(location, notWritten);
+                        return mlir::failure();
+                    }
+
+                    for (auto property : options.as<ObjectLiteralExpression>()->properties)
+                    {
+                        auto initializer = property == SyntaxKind::PropertyAssignment
+                                               ? property.as<PropertyAssignment>()->initializer
+                                               : Expression();
+                        if (!initializer ||
+                            (initializer != SyntaxKind::TrueKeyword && initializer != SyntaxKind::FalseKeyword))
+                        {
+                            emitError(location, notWritten);
+                            return mlir::failure();
+                        }
+
+                        auto option = MLIRHelper::getName(property.as<PropertyAssignment>()->name);
+                        auto value = initializer == SyntaxKind::TrueKeyword;
+                        if (option == "transposeA")
+                            transposeA = value;
+                        else if (option == "transposeB")
+                            transposeB = value;
+                        else
+                        {
+                            emitError(location) << "npuMatMul's options are transposeA and transposeB, not '"
+                                                << option << "'";
+                            return mlir::failure();
+                        }
+                    }
+                }
+
+                if (mlir::failed(npuProgramOf(location, callArguments[0], parameters, program)) ||
+                    mlir::failed(npuProgramOf(location, callArguments[1], parameters, program)))
+                    return mlir::failure();
+                append(std::string("mm") + (transposeA ? "1" : "0") + (transposeB ? "1" : "0"));
+                return mlir::success();
+            }
+
+            return unsupported("'" + name + "'");
+        }
+
+        return unsupported("this expression");
+    }
+
+    // npuRun(result, (x, w, ...) => expression, [x, d0, d1?, ...], [w, ...], ...) (docs/npu.md): the arrow is one
+    // NPU graph, made from its body here (npuProgramOf) and from the inputs' shapes when it runs: a snippet checking
+    // each input's sizes against its length, then `.npuRunBegin(program)`, `.npuRunInput(x, rank, d0, d1, d2, d3)`
+    // per input and `.npuRunEnd(result)`, the runtime's (NpuRuntime.c), which checks the result's length
+    ValueOrLogicalResult MLIRGenImpl::mlirGenNpuRun(mlir::Location location, CallExpression callExpression,
+                                                    const GenContext &genContext)
+    {
+        auto &arguments = callExpression->arguments;
+        if (compileOptions.tracksOwnership())
+        {
+            emitError(location, "npuRun is supported under the default memory model (-mm=gc) only");
+            return mlir::failure();
+        }
+
+        const char *usage = "npuRun(result, (x, ...) => expression, [x, d0, d1?, ...], ...) takes the array for the "
+                            "result, an arrow, and for each of its parameters an array and its sizes";
+        if (arguments.size() < 3 || (arguments[1] != SyntaxKind::ArrowFunction &&
+                                     arguments[1] != SyntaxKind::FunctionExpression))
+        {
+            emitError(location, usage);
+            return mlir::failure();
+        }
+
+        auto arrow = arguments[1].as<FunctionLikeDeclarationBase>();
+        auto inputCount = arguments.size() - 2;
+        if (arrow->parameters.size() != inputCount)
+        {
+            emitError(location) << "npuRun's arrow takes " << arrow->parameters.size()
+                                << (arrow->parameters.size() == 1 ? " parameter" : " parameters") << ", and is given "
+                                << inputCount << (inputCount == 1 ? " input" : " inputs");
+            return mlir::failure();
+        }
+
+        if (inputCount > 8)
+        {
+            emitError(location, "npuRun takes 8 inputs at most");
+            return mlir::failure();
+        }
+
+        std::map<std::string, int> parameters;
+        for (size_t index = 0; index < inputCount; index++)
+            parameters[MLIRHelper::getName(arrow->parameters[index]->name)] = (int)index;
+
+        // the body: an expression, or a block of only `return expression;`
+        Expression body;
+        if (arrow->body == SyntaxKind::Block)
+        {
+            auto &statements = arrow->body.as<ts::Block>()->statements;
+            if (statements.size() == 1 && statements[0] == SyntaxKind::ReturnStatement)
+                body = statements[0].as<ReturnStatement>()->expression;
+        }
+        else
+        {
+            body = arrow->body.as<Expression>();
+        }
+
+        if (!body)
+        {
+            emitError(location, "npuRun's arrow is one expression: `(x, ...) => expression` or "
+                                "`{ return expression; }`");
+            return mlir::failure();
+        }
+
+        std::string program;
+        if (mlir::failed(npuProgramOf(location, body, parameters, program)))
+            return mlir::failure();
+
+        // the arrays: f16[], the result's and the inputs'
+        SmallVector<Expression> arrays{arguments[0]};
+        SmallVector<SmallVector<Expression>> sizes;
+        for (size_t index = 0; index < inputCount; index++)
+        {
+            auto input = arguments[index + 2];
+            auto elements = input == SyntaxKind::ArrayLiteralExpression
+                                ? input.as<ArrayLiteralExpression>()->elements
+                                : NodeArray<Expression>();
+            if (input != SyntaxKind::ArrayLiteralExpression || elements.size() < 2 || elements.size() > 5)
+            {
+                emitError(location) << "npuRun's input " << index + 1
+                                    << " is written in the call as [array, its sizes (1 to 4)]";
+                return mlir::failure();
+            }
+
+            arrays.push_back(elements[0]);
+            sizes.emplace_back(elements.begin() + 1, elements.end());
+        }
+
+        for (size_t index = 0; index < arrays.size(); index++)
+        {
+            auto type = evaluate(arrays[index], genContext);
+            mlir::Type element;
+            if (type)
+            {
+                type = mth.stripLiteralType(type);
+                if (auto optionalType = dyn_cast<mlir_ts::OptionalType>(type))
+                    type = optionalType.getElementType();
+                if (auto arrayType = dyn_cast<mlir_ts::ArrayType>(type))
+                    element = arrayType.getElementType();
+            }
+
+            auto floatType = dyn_cast_or_null<mlir::FloatType>(element);
+            if (!floatType || floatType.getWidth() != 16)
+            {
+                auto diagnostic = emitError(location, "npuRun's arrays are f16[] (the NPU computes in f16): ");
+                if (index == 0)
+                    diagnostic << "the result is '";
+                else
+                    diagnostic << "input " << index << " is '";
+                if (type)
+                    diagnostic << to_print(type);
+                diagnostic << "'";
+                return mlir::failure();
+            }
+        }
+
+        // the snippet: holes 0 the result, then per input its array and sizes
+        SmallVector<Expression> holes{arguments[0]};
+        std::string text = "const __r = __hole0;\n";
+        std::string calls = "__npuRunBegin(\"" + program + "\");\n";
+        for (size_t index = 0; index < inputCount; index++)
+        {
+            auto i = std::to_string(index);
+            text += "const __x" + i + " = __hole" + std::to_string(holes.size()) + ";\n";
+            holes.push_back(arrays[index + 1]);
+            std::string product = "1.0";
+            std::string dims;
+            for (size_t d = 0; d < 4; d++)
+            {
+                if (d < sizes[index].size())
+                {
+                    auto name = "__d" + i + "_" + std::to_string(d);
+                    text += "const " + name + ": int = __hole" + std::to_string(holes.size()) + ";\n";
+                    holes.push_back(sizes[index][d]);
+                    text += "if (" + name + " < 0) throw new RangeError(\"npuRun: input " + std::to_string(index + 1) +
+                            "'s sizes are at least 0\");\n";
+                    product += " * " + name;
+                    dims += ", " + name;
+                }
+                else
+                {
+                    dims += ", 1";
+                }
+            }
+
+            text += "if (__x" + i + ".length < " + product + ") throw new RangeError(\"npuRun: input " +
+                    std::to_string(index + 1) + " has \" + __x" + i + ".length + \" elements, its sizes \" + (" +
+                    product + "));\n";
+            calls += "__npuRunInput(__x" + i + ", " + std::to_string(sizes[index].size()) + dims + ");\n";
+        }
+
+        text += calls + "__npuRunEnd(__r);\n";
         return mlirGenGpuSnippet(location, callExpression, text, holes, {}, genContext);
     }
 

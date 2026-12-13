@@ -3044,6 +3044,12 @@ namespace mlirgen
                 return mlirGenNpuMatMul(location, callExpression, genContext);
             }
 
+            // npuRun(result, arrow, [x, ...sizes], ...): the arrow made one NPU graph (mlirGenNpuRun)
+            if (calleeName == "npuRun")
+            {
+                return mlirGenNpuRun(location, callExpression, genContext);
+            }
+
             // a @kernel function given a callback for a parameter of a function type: a kernel of its own for the
             // call (mlirGenGpuKernelWithCallbacks)
             if (llvm::is_contained({"gpuLaunch", "gpuReduce", "gpuMin", "gpuMax"}, calleeName) &&

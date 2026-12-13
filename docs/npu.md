@@ -1,4 +1,4 @@
-# Matrix products on the NPU (`npuMatMul`)
+# The NPU: matrix products and graphs of operations (`npuMatMul`, `npuRun`)
 
 `npuMatMul` multiplies `f16` matrices on an NPU (a neural processing unit, such as the Intel AI Boost in Core Ultra
 processors). It has `gpuMatMul`'s form ([docs/gpu.md](gpu.md)):
@@ -19,7 +19,8 @@ function main() {
 }
 ```
 
-It works for executables (`--emit=exe`) and under the JIT (`--emit=jit`). No SDK is needed, OpenVINO included: the
+`npuRun` runs more than a product: an arrow of matrix products and element-wise operations, made one NPU graph
+(below). Both work for executables (`--emit=exe`) and under the JIT (`--emit=jit`). No SDK is needed, OpenVINO included: the
 program loads Level Zero's loader (`ze_loader`) and finds the NPU's driver through it, as it does for Intel's GPUs.
 
 ## The call
@@ -33,8 +34,43 @@ program loads Level Zero's loader (`ze_loader`) and finds the NPU's driver throu
 - The options are written in the call, as `true` or `false`. Both transposes at once is an error. There is no
   `accumulate` (`gpuMatMul`'s): `npuMatMul's options are transposeA and transposeB, not 'accumulate'`.
 - `-mm=gc` only, as `gpuMatMul`.
-- With no NPU the program stops, saying why: `tslang npu: npuMatMul has no NPU: no NPU (Level Zero finds no NPU
+- With no NPU the program stops, saying why: `tslang npu: no NPU to run on: no NPU (Level Zero finds no NPU
   device)`. There is no fallback to the CPU or the GPU.
+
+## Graphs of operations: `npuRun`
+
+```ts
+npuRun(result, (x, w, b) => npuRelu(npuMatMul(x, w) + b), [x, m, k], [w, k, n], [b, n]);
+```
+
+`npuRun` runs an arrow on the NPU as one graph: a layer of a network (`relu(x·w + b)` above), a softmax of a product,
+a chain of element-wise operations. Its intermediate results stay on the NPU, and its inputs are copied there once:
+on the 285K the layer above is 4 to 7 times faster than `npuMatMul` followed by the bias and relu on the CPU
+(`test/npu/npu_run_bench.ts`: 1.2 against 5.0 ms at 256 x 1024 x 1024, 2.7 against 19 at 1024³, 17 against 71 at
+2048³).
+
+- The first argument is the `f16[]` the result is written to, flat, row-major; the second the arrow; then, for each of
+  the arrow's parameters in order, its input written in the call as `[array, sizes]`: an `f16[]` and its 1 to 4
+  sizes (`[x, m, k]` is an m x k matrix, `[b, n]` a vector). 8 inputs at most.
+- The arrow is one expression, `(x, ...) => expression` or `(x, ...) => { return expression; }`, made of:
+  - its parameters and numbers (constants, `f16` when computed);
+  - `+`, `-`, `*`, `/`, `**` and a prefix `-`, element-wise;
+  - `Math.abs`, `sqrt`, `exp`, `log`, `tanh`, `floor`, `ceil`, `pow`, and `Math.max` / `Math.min` of 2 or more;
+  - `npuMatMul(x, y, options?)`: the product of two matrices, with `transposeA` / `transposeB` as above;
+  - `npuSigmoid(x)`, `npuRelu(x)`, and `npuSoftmax(x)` along the last dimension (each row of a matrix).
+
+  Anything else is an error when the program is compiled, naming it: a variable of the program, say, is not read in
+  the arrow (`not 's' (only the arrow's own parameters: give it as an input)`): give it as an input.
+- Element-wise operations of different shapes broadcast as NumPy's do, from the last dimension: an m x n matrix plus
+  `[b, n]` adds `b` to each row, and a number to every element.
+- The shapes are known when the program runs, so they are checked then, and the program stops naming what is wrong:
+  `tslang npu: npuRun: npuMatMul of [2, 3] and [2, 3]: the inner sizes differ (3 and 2)`, or a result array shorter
+  than the result (`the result has 4 elements ([2, 2]), its array 3`). An input array shorter than its sizes is a
+  `RangeError` (`npuRun: input 1 has 4 elements, its sizes 6`).
+- A graph is made, compiled and kept per arrow and input sizes, as `npuMatMul`'s are per shape: the first call of a
+  new shape compiles (0.05 s for small graphs, about as long as the product alone for big ones); later calls and runs
+  reuse it.
+- `-mm=gc` only.
 
 ## Precision
 
@@ -46,21 +82,24 @@ the largest error was about 3·10⁻⁴ of the largest `|c|` (k up to 4096). `te
 ## How it runs
 
 An NPU does not run kernels: it runs graphs of operations (matrix products, convolutions, activations), which the
-compiler inside its driver compiles for it. So `npuMatMul` writes a graph per product shape (`m`, `n`, `k` and the
-form): OpenVINO's IR, as text (two `f16` `Parameter`s, a `MatMul`, a `Result`), which the runtime
+compiler inside its driver compiles for it. So tslang compiles `npuRun`'s arrow to a short program, postfix (`p0 p1 mm00 p2 add relu`
+for the layer above: inputs, constants and operations), and when it runs the runtime writes the program's graph for
+the inputs' sizes, working out each operation's shape: OpenVINO's IR, as text (`Parameter`s, `Const`s for the
+numbers, the operations, a `Result`), which the runtime
 (`lib/TypeScriptAsyncRuntime/NpuRuntime.c`) gives to Level Zero's graph extension (`ZE_extension_graph`, 1.8 or later),
-the interface OpenVINO's own NPU plugin uses.
+the interface OpenVINO's own NPU plugin uses. `npuMatMul` is the program `p0 p1 mm00` (or `mm01`, `mm10`).
 
-- **Compiling a shape takes time**: 50 ms for a small product, 0.4 s at 1024³, 1 to 1.5 s at 2048³, 8 to 14 s at
+- **Compiling a graph takes time**: 50 ms for a small product, 0.4 s at 1024³, 1 to 1.5 s at 2048³, 8 to 14 s at
   4096³ on the 285K. The driver does not keep them between runs, so tslang does: a compiled graph is kept for the
-  run (16 shapes; the least recently used is dropped), and its native blob on disk, where the next run loads it in
+  run (16 graphs; the least recently used is dropped), and its native blob on disk, where the next run loads it in
   under a millisecond. The cache is `%LOCALAPPDATA%\tslang\npu-cache` on Windows, `$XDG_CACHE_HOME/tslang/npu-cache`
   or `~/.cache/tslang/npu-cache` elsewhere; `TSLANG_NPU_CACHE=<dir>` puts it elsewhere and `TSLANG_NPU_CACHE=0` keeps
-  none. A file's name has the compiler's and the driver's versions, so a driver update compiles again.
-- **The arrays are copied** into memory the NPU reads, and `c` back out, for each product.
-- **One product at a time**: calls from several threads wait for each other.
+  none. A file's name has a hash of the program and sizes, and the compiler's and the driver's versions (a driver
+  update compiles again); the file starts with the program and sizes it is for.
+- **The arrays are copied** into memory the NPU reads, and the result back out, for each call.
+- **One call at a time**: calls from several threads wait for each other.
 - `TSLANG_NPU_VERBOSE=1` prints the NPU, its driver's versions, and for each product whether its graph was compiled or
-  loaded, and how long it ran.
+  loaded, and how long it ran; `TSLANG_NPU_VERBOSE=2` the graphs' IR too.
 
 Level Zero's loader keeps the flags of the first `zeInit` in a process, so the GPU's runtime and the NPU's both
 initialize it for all devices (`zeInit(0)`) and pick theirs by type: a program can use the Intel GPU and the NPU.
@@ -83,9 +122,9 @@ times the integrated GPU's `float` products here (in `f16`). A discrete GPU is f
 
 ## Not done
 
-- Other operations (element-wise ones, convolutions, softmax) and chains of them in one graph, which is where an NPU
-  pays most: a graph's inputs read once, its intermediate results kept on the NPU.
+- More operations: convolutions, pooling, reductions (sum, mean), reshapes and transposes, layer normalization;
+  and more than one result from a graph.
 - `Float16Array`s, and arrays kept on the NPU between products (as `GpuArray`s are on the GPU): each product copies.
 - Other NPUs: AMD's and Qualcomm's have no Level Zero driver (DirectML reaches them on Windows).
 - Tests on CI, which has no NPU: `test/npu/CMakeLists.txt` compiles the calls and checks the errors; `npu_matmul.ts`
-  runs by hand.
+  and `npu_run.ts` run by hand.
