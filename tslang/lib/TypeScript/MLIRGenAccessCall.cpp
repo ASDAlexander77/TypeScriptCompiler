@@ -2438,15 +2438,17 @@ namespace mlirgen
             }
             else
             {
-                auto arrayType = !operands.empty() ? dyn_cast<mlir_ts::ArrayType>(operands[0].getType())
-                                                   : mlir_ts::ArrayType();
-                if (!arrayType)
+                if (operands.empty() || !isNpuHalfArray(operands[0].getType()))
                 {
                     emitError(location) << functionName << " is npuRun's own";
                     return mlir::failure();
                 }
 
-                inputs.push_back(arrayType);
+                // a Float16Array: its view
+                auto half = npuHalfArray(location, operands[0], genContext);
+                EXIT_IF_FAILED_OR_NO_VALUE(half)
+                operands[0] = V(half);
+                inputs.push_back(mlir_ts::ArrayType::get(builder.getF16Type()));
                 if (functionName == ".npuRunInput")
                 {
                     name = "__tslang_npu_run_input";
@@ -2491,10 +2493,9 @@ namespace mlirgen
         // runtime's __tslang_npu_matmul(c, a, b, m, n, k, form), the arrays f16[] (their headers), the rest ints
         if (functionName == ".npuMatMulCall")
         {
-            auto arrayType = operands.size() == 7 ? dyn_cast<mlir_ts::ArrayType>(operands[0].getType())
-                                                  : mlir_ts::ArrayType();
-            auto halfType = arrayType ? dyn_cast<mlir::FloatType>(arrayType.getElementType()) : mlir::FloatType();
-            if (!halfType || halfType.getWidth() != 16)
+            auto arrayType = mlir_ts::ArrayType::get(builder.getF16Type());
+            if (operands.size() != 7 || !isNpuHalfArray(operands[0].getType()) ||
+                !isNpuHalfArray(operands[1].getType()) || !isNpuHalfArray(operands[2].getType()))
             {
                 emitError(location, ".npuMatMulCall(c, a, b, m, n, k, form) is npuMatMul's own");
                 return mlir::failure();
@@ -2504,8 +2505,17 @@ namespace mlirgen
             SmallVector<mlir::Value> arguments;
             for (auto index = 0; index < 7; index++)
             {
+                auto operand = operands[index];
+                if (index < 3)
+                {
+                    // a Float16Array: its view
+                    auto half = npuHalfArray(location, operand, genContext);
+                    EXIT_IF_FAILED_OR_NO_VALUE(half)
+                    operand = V(half);
+                }
+
                 auto type = index < 3 ? mlir::Type(arrayType) : mlir::Type(intType);
-                CAST_A(argument, location, type, operands[index], genContext);
+                CAST_A(argument, location, type, operand, genContext);
                 arguments.push_back(argument);
             }
 
@@ -3282,23 +3292,13 @@ namespace mlirgen
         {
             auto type = evaluate(arguments[index], genContext);
             types[index] = type;
-            mlir::Type element;
-            if (type)
-            {
-                type = mth.stripLiteralType(type);
-                if (auto optionalType = dyn_cast<mlir_ts::OptionalType>(type))
-                    type = optionalType.getElementType();
-                if (auto arrayType = dyn_cast<mlir_ts::ArrayType>(type))
-                    element = arrayType.getElementType();
-            }
-
-            auto floatType = dyn_cast_or_null<mlir::FloatType>(element);
-            allHalf = allHalf && floatType && floatType.getWidth() == 16;
+            allHalf = allHalf && isNpuHalfArray(type);
         }
 
         if (!allHalf)
         {
-            auto diagnostic = emitError(location, "npuMatMul's arrays are f16[] (the NPU computes in f16): ");
+            auto diagnostic =
+                emitError(location, "npuMatMul's arrays are f16[] or Float16Array (the NPU computes in f16): ");
             const char *names[] = {"c", "a", "b"};
             for (auto index = 0; index < 3; index++)
             {
@@ -4506,6 +4506,33 @@ namespace mlirgen
         return unsupported("this expression");
     }
 
+    // An array the NPU reads or writes: an f16[], or a Float16Array (its elements a binary16's bits, f16 to the NPU)
+    bool MLIRGenImpl::isNpuHalfArray(mlir::Type type)
+    {
+        if (!type)
+            return false;
+        type = mth.stripLiteralType(type);
+        if (auto optionalType = dyn_cast<mlir_ts::OptionalType>(type))
+            type = optionalType.getElementType();
+        mlir::Type element;
+        if (auto arrayType = dyn_cast<mlir_ts::ArrayType>(type))
+            element = arrayType.getElementType();
+        else if (convertingTypedArrayInner(type))
+            element = typedArrayElementType(type);
+        auto floatType = dyn_cast_or_null<mlir::FloatType>(element);
+        return floatType && floatType.getWidth() == 16;
+    }
+
+    // The f16[] the runtime is given for such an array: an f16[] as it is, a Float16Array's view (its own elements,
+    // a subarray's too: mlirGenTypedArrayView), for the call it is made for
+    ValueOrLogicalResult MLIRGenImpl::npuHalfArray(mlir::Location location, mlir::Value array,
+                                                   const GenContext &genContext)
+    {
+        if (convertingTypedArrayInner(array.getType()))
+            return mlirGenTypedArrayView(location, array, genContext, builder.getF16Type());
+        return array;
+    }
+
     // npuRun(result, (x, w, ...) => expression, [x, d0, d1?, ...], [w, ...], ...) (docs/npu.md): the arrow is one
     // NPU graph (npuRun([r0, r1, ...], (x, ...) => [e0, e1, ...], ...): one of several results, one an expression), made from its body here (npuProgramOf) and from the inputs' shapes when it runs: a snippet checking
     // each input's sizes against its length, then `.npuRunBegin(program)`, `.npuRunInput(x, rank, d0, d1, d2, d3, d4)`
@@ -4618,20 +4645,10 @@ namespace mlirgen
         for (size_t index = 0; index < arrays.size(); index++)
         {
             auto type = evaluate(arrays[index], genContext);
-            mlir::Type element;
-            if (type)
+            if (!isNpuHalfArray(type))
             {
-                type = mth.stripLiteralType(type);
-                if (auto optionalType = dyn_cast<mlir_ts::OptionalType>(type))
-                    type = optionalType.getElementType();
-                if (auto arrayType = dyn_cast<mlir_ts::ArrayType>(type))
-                    element = arrayType.getElementType();
-            }
-
-            auto floatType = dyn_cast_or_null<mlir::FloatType>(element);
-            if (!floatType || floatType.getWidth() != 16)
-            {
-                auto diagnostic = emitError(location, "npuRun's arrays are f16[] (the NPU computes in f16): ");
+                auto diagnostic =
+                    emitError(location, "npuRun's arrays are f16[] or Float16Array (the NPU computes in f16): ");
                 if (index < results.size())
                 {
                     if (results.size() == 1)

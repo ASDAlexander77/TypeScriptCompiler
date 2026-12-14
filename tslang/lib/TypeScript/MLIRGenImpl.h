@@ -15356,6 +15356,8 @@ class MLIRGenImpl
                                        const GenContext &genContext);
     mlir::LogicalResult npuProgramOf(mlir::Location location, Expression expression,
                                      const std::map<std::string, int> &parameters, std::string &program);
+    bool isNpuHalfArray(mlir::Type type);
+    ValueOrLogicalResult npuHalfArray(mlir::Location location, mlir::Value array, const GenContext &genContext);
     ValueOrLogicalResult mlirGenGpuKernelWithCallbacks(mlir::Location location, CallExpression callExpression,
                                                        FunctionDeclaration kernel, const GenContext &genContext);
     ValueOrLogicalResult mlirGenGpuArrowLaunch(mlir::Location location, CallExpression callExpression,

@@ -25,9 +25,10 @@ program loads Level Zero's loader (`ze_loader`) and finds the NPU's driver throu
 
 ## The call
 
-- The matrices are flat `f16[]` arrays, row-major, all three. The NPU computes in `f16`, so arrays of `number` or
+- The matrices are flat `f16[]` arrays or `Float16Array`s (a subarray too: its own elements are read or written,
+  not a copy), row-major, all three. The NPU computes in `f16`, so arrays of `number` or
   `float` are an error, not narrowed without being asked:
-  `npuMatMul's arrays are f16[] (the NPU computes in f16): c is 'f32[]', ...`.
+  `npuMatMul's arrays are f16[] or Float16Array (the NPU computes in f16): c is 'f32[]', ...`.
 - `m`, `n` and `k` are `int`s of 0 or more, and the arrays at least as long as their matrices: otherwise a
   `RangeError` (`npuMatMul: a has 10 elements, m x k is 12`), as for `gpuMatMul`. A longer array is fine: its start is
   used. With `m` or `n` of 0 nothing is done; with `k` of 0, `c` is zeros (the empty sum).
@@ -102,6 +103,8 @@ so a kernel shaped for NVIDIA's GPUs is a poor fit there. The NPU is the integra
 - The first argument is the `f16[]` the result is written to, flat, row-major; the second the arrow; then, for each of
   the arrow's parameters in order, its input written in the call as `[array, sizes]`: an `f16[]` and its 1 to 5
   sizes (`[x, m, k]` is an m x k matrix, `[b, n]` a vector). 8 inputs at most.
+- Any of the arrays may be a `Float16Array` (or a subarray of one) instead of an `f16[]`: the graph reads and writes
+  its own elements, a binary16 each, as JavaScript's `Float16Array` keeps them.
 - Several results from one graph: a list of `f16[]`s first, and the arrow a list of as many expressions,
   `npuRun([sums, tops], (g) => [npuSum(g), npuReduceMax(g)], [g, rows, cols])`; each expression its result, written
   to its array (8 at most). A graph run once for them all, rather than once each.
@@ -257,7 +260,7 @@ times the integrated GPU's `float` products here (in `f16`). A discrete GPU is f
 
 ## Not done
 
-- `Float16Array`s, and arrays kept on the NPU between products (as `GpuArray`s are on the GPU): each product copies.
+- Arrays kept on the NPU between products (as `GpuArray`s are on the GPU): each product copies.
 - Other NPUs: AMD's and Qualcomm's have no Level Zero driver (DirectML reaches them on Windows).
 - Tests on CI, which has no NPU: `test/npu/CMakeLists.txt` compiles the calls and checks the errors; `npu_matmul.ts`,
   `npu_run.ts` and `npu_conv_reduce.ts` run by hand.
