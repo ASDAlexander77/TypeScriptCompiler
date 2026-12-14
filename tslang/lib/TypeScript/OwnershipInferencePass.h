@@ -4,6 +4,7 @@
 #ifndef MLIR_TYPESCRIPT_OWNERSHIPINFERENCEPASS_H
 #define MLIR_TYPESCRIPT_OWNERSHIPINFERENCEPASS_H
 
+#include "llvm/ADT/BitVector.h"
 #include "mlir/Pass/Pass.h"
 #include "mlir/IR/Dominance.h"
 #include "mlir/Dialect/LLVMIR/LLVMAttrs.h"
@@ -2073,6 +2074,12 @@ class OwnershipInferencePass
 
     struct FunctionState
     {
+        // The blocks of the body reachable from each block, through its successors (reachableAfter with no kills),
+        // computed once a block is asked about and dropped at each run (analyze): the repairs between runs add and
+        // remove ops. A search per pair was most of the time of a function with hundreds of counted reads (#1384).
+        llvm::DenseMap<mlir::Block *, unsigned> blockIndex;
+        // (keyed by the block and the block a kill is in, null for none: a block with a kill is entered, not passed)
+        llvm::DenseMap<std::pair<mlir::Block *, mlir::Block *>, llvm::BitVector> reachableFrom;
         // The `let`s the dry run refused for being assigned or for keeping what they borrow: the only
         // ones classifyLocalBorrowingLets may make borrowers of, in the real run. A `let` today's
         // analysis accepts keeps its moves.
