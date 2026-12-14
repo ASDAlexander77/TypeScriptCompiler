@@ -1363,6 +1363,38 @@ namespace own_inference
                     }
                 }
             });
+
+            // ...and what a call's callee may capture (a helper making the closure, OWN_CAPTURED_ARGS_ATTR_NAME): the
+            // argument, and each object it is read out of (`makeDrainer(h.k)` shares what is under `h` too, #1373)
+            getFunction()->walk([&](mlir::Operation *op) {
+                if (!isCall(op))
+                {
+                    return;
+                }
+
+                auto args = callArgs(op);
+                for (auto index : capturedArgs(op))
+                {
+                    if (static_cast<size_t>(index) >= args.size())
+                    {
+                        continue;
+                    }
+
+                    auto value = args[index];
+                    for (auto depth = 0; value && depth < 8; depth++)
+                    {
+                        while (auto castOp = value.getDefiningOp<mlir_ts::CastOp>())
+                        {
+                            value = castOp.getIn();
+                        }
+
+                        units.insert(countedUnitOf(value));
+                        auto loadOp = value.getDefiningOp<mlir_ts::LoadOp>();
+                        auto fieldOp = loadOp ? loadOp.getReference().getDefiningOp<mlir_ts::PropertyRefOp>() : mlir_ts::PropertyRefOp();
+                        value = fieldOp ? fieldOp.getObjectRef() : mlir::Value();
+                    }
+                }
+            });
         }
 
         auto unit = root ? countedUnitOf(root) : mlir::Value();

@@ -11671,6 +11671,19 @@ foreach(kept_closure_mm "-mm=rc" "-mm=own --own-fallback=count")
                          PROPERTIES PASS_REGULAR_EXPRESSION "16000"
                                     FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
 endforeach()
+# -mm=own --own-fallback=count: a for-of element of a local's array, a closure a helper made over the local (returned,
+# kept in a global, through a wrapper, over a field) emptying it: the call says its callee captures the argument (#1373)
+foreach(helper_closure_mm "-mm=rc" "-mm=own --own-fallback=count")
+    string(REPLACE " " ";" helper_closure_args "${helper_closure_mm}")
+    string(REGEX REPLACE "[^a-z]+" "-" helper_closure_name "${helper_closure_mm}")
+    add_test(NAME test-jit-own-fallback-loop-element-freed-by-helper-closure${helper_closure_name}
+             COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib ${helper_closure_args}
+                     --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                     "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_loop_element_freed_by_helper_closure_loop.ts")
+    set_tests_properties(test-jit-own-fallback-loop-element-freed-by-helper-closure${helper_closure_name}
+                         PROPERTIES PASS_REGULAR_EXPRESSION "64000"
+                                    FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
+endforeach()
 # -mm=own --own-fallback=count: a generator that assigns its parameter, which a closure in it reads, stays an error (#1358).
 # The error is the generator's `next`; the generator function itself counts the closure's cell (its warning), so it is
 # not an EXPECT_ERROR test (which wants no count beside the error)

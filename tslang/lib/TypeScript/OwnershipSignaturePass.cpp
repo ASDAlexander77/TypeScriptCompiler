@@ -636,6 +636,140 @@ namespace own_signature
 
         // last: the boxes that borrow are settled
         giveBorrowingRecordsTheirVTables(module);
+        markCapturedArgs();
+    }
+
+    void OwnershipSignaturePass::markCapturedArgs()
+    {
+        // A parameter a function captures: its value, read out of its slot (and through casts), or its slot itself (a
+        // cell), stored into a closure's capture box - or given to a call whose callees capture that argument
+        auto paramValues = [](mlir_ts::FuncOp funcOp, unsigned index) {
+            llvm::SmallVector<mlir::Value> values{funcOp.getBody().front().getArgument(index)};
+            for (size_t next = 0; next < values.size() && values.size() < 64; next++)
+            {
+                for (auto *user : values[next].getUsers())
+                {
+                    if (auto varOp = mlir::dyn_cast<mlir_ts::VariableOp>(user); varOp && varOp.getInitializer() == values[next])
+                    {
+                        values.push_back(varOp.getResult());
+                    }
+                    else if (auto loadOp = mlir::dyn_cast<mlir_ts::LoadOp>(user);
+                             loadOp && mlir::isa<mlir_ts::RefType>(values[next].getType()) && loadOp.getReference() == values[next])
+                    {
+                        values.push_back(loadOp.getResult());
+                    }
+                    else if (mlir::isa<mlir_ts::CastOp>(user))
+                    {
+                        values.push_back(user->getResult(0));
+                    }
+                }
+            }
+
+            return values;
+        };
+        auto intoBox = [](mlir::Value value) {
+            return llvm::any_of(value.getUsers(), [&](mlir::Operation *user) {
+                auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(user);
+                auto fieldOp = storeOp && storeOp.getValue() == value ? storeOp.getReference().getDefiningOp<mlir_ts::PropertyRefOp>()
+                                                                     : mlir_ts::PropertyRefOp();
+                auto boxOp = fieldOp ? fieldOp.getObjectRef().getDefiningOp<mlir_ts::VariableOp>() : mlir_ts::VariableOp();
+                // ...a closure's: a bound function made of the box. Not a generator's state's, which borrows its
+                // arguments for as long as the generator runs, and is checked as such
+                return boxOp && boxOp->hasAttr(CAPTURE_BOX_ATTR_NAME) &&
+                       llvm::any_of(boxOp->getUsers(), [&](mlir::Operation *boxUser) {
+                           auto boundOp = mlir::dyn_cast<mlir_ts::CreateBoundFunctionOp>(boxUser);
+                           return boundOp && boundOp.getThisVal() == boxOp.getResult();
+                       });
+            });
+        };
+
+        // each function's calls, by the function they are in
+        llvm::DenseMap<mlir::Operation *, llvm::SmallVector<Call *>> callsIn;
+        for (auto &call : calls)
+        {
+            if (auto function = call.op->getParentOfType<mlir_ts::FuncOp>())
+            {
+                callsIn[function.getOperation()].push_back(&call);
+            }
+        }
+
+        llvm::DenseMap<mlir::Operation *, llvm::SmallSetVector<int32_t, 4>> captured;
+        auto callCaptures = [&](const Call &call, int32_t index) {
+            // an unknown callee (a function value, an open slot) may capture anything it is given; an imported one
+            // says what it keeps in its signature (OWN_PARAMS_ATTR_NAME), which is not this
+            if (!call.callees.known)
+            {
+                return !call.callees.imported;
+            }
+
+            for (auto [position, funcOp] : llvm::enumerate(call.callees.funcs))
+            {
+                auto shift = call.callees.viaCallback && position < call.callees.shifts.size() ? call.callees.shifts[position] : 0;
+                auto found = captured.find(const_cast<mlir_ts::FuncOp &>(funcOp).getOperation());
+                if (found != captured.end() && found->second.contains(index + shift))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        };
+
+        for (auto changed = true, first = true; changed; first = false)
+        {
+            changed = false;
+            for (auto &entry : functions)
+            {
+                auto funcOp = entry.second;
+                if (funcOp.isDeclaration() || funcOp.getBody().empty())
+                {
+                    continue;
+                }
+
+                for (unsigned index = 0; index < funcOp.getBody().front().getNumArguments(); index++)
+                {
+                    if (captured[funcOp.getOperation()].contains(static_cast<int32_t>(index)))
+                    {
+                        continue;
+                    }
+
+                    auto values = paramValues(funcOp, index);
+                    auto captures = first && llvm::any_of(values, intoBox);
+                    for (auto *call : callsIn.lookup(funcOp.getOperation()))
+                    {
+                        auto args = own_facts::callArgs(call->op);
+                        for (auto [argIndex, arg] : llvm::enumerate(args))
+                        {
+                            captures = captures || (llvm::is_contained(values, arg) && callCaptures(*call, static_cast<int32_t>(argIndex)));
+                        }
+                    }
+
+                    if (captures)
+                    {
+                        captured[funcOp.getOperation()].insert(static_cast<int32_t>(index));
+                        changed = true;
+                    }
+                }
+            }
+        }
+
+        for (auto &call : calls)
+        {
+            llvm::SmallVector<int32_t> indices;
+            for (auto [argIndex, arg] : llvm::enumerate(own_facts::callArgs(call.op)))
+            {
+                if (own_facts::ownsHeap(arg) && callCaptures(call, static_cast<int32_t>(argIndex)))
+                {
+                    indices.push_back(static_cast<int32_t>(argIndex));
+                }
+            }
+
+            call.op->removeAttr(OWN_CAPTURED_ARGS_ATTR_NAME);
+            if (!indices.empty())
+            {
+                call.op->setAttr(OWN_CAPTURED_ARGS_ATTR_NAME, mlir::DenseI32ArrayAttr::get(&getContext(), indices));
+            }
+        }
     }
 
     mlir_ts::FuncOp OwnershipSignaturePass::closureBody(mlir_ts::CreateBoundFunctionOp boundOp)
