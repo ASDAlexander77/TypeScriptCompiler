@@ -6480,6 +6480,17 @@ llvm::Expected<std::string> compileForTarget(const llvm::Module &prepared,
         }
     }
 
+    // TSLANG_GPU_DUMP also writes the module as the backend gets it, optimized (<path>.<arch>.ll): SPIR-V is binary
+    if (auto dumpTo = llvm::sys::Process::GetEnv("TSLANG_GPU_DUMP"); dumpTo && !dumpTo->empty())
+    {
+        std::error_code ec;
+        llvm::raw_fd_ostream out(*dumpTo + "." + target.arch + ".ll", ec, llvm::sys::fs::OF_Text);
+        if (!ec)
+        {
+            device->print(out, nullptr);
+        }
+    }
+
     // NVIDIA: PTX text; AMD: an object, linked into a code object below; Intel: the SPIR-V binary
     llvm::SmallString<0> emitted;
     llvm::raw_svector_ostream emittedStream(emitted);
