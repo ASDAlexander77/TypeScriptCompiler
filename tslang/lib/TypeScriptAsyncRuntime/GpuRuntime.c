@@ -1784,6 +1784,103 @@ typedef struct
     const char *tag;
 } GpuHold;
 
+// -mm=rc: a kernel may change which object a field holds (`a.next = b`, `a.next = null`, `s.bodies[0] = x`). The
+// GPU has no counts, so the copy back counts it: each field the copy back finds holding another object than before
+// gives the new one a reference and the old one's back, with the routines of each object's own class (its type
+// tag, by its vtable: __tslang_gpu_class, which the program calls before a launch of class objects for each of its
+// classes whose objects a launch copies). All the new references first, then the old ones given back, once every
+// object is back: `a.next = b; b.next = a` frees neither, and an object freed then has its new fields released.
+// A field that holds an array (`verts: number[]`) changed by a kernel is not counted: the program stops, saying so.
+typedef struct
+{
+    const void *vtable;
+    const char *tag;
+} GpuClassType;
+
+static GpuClassType *gpuClassTypes;
+static int gpuClassTypeCount;
+static int gpuClassTypeCapacity;
+
+TSLANG_GPU_EXPORT void __tslang_gpu_class(const void *vtable, const char *tag)
+{
+    if (!vtable || !tag)
+        return;
+    for (int i = 0; i < gpuClassTypeCount; i++)
+        if (gpuClassTypes[i].vtable == vtable)
+            return;
+    if (gpuClassTypeCount == gpuClassTypeCapacity)
+    {
+        gpuClassTypeCapacity = gpuClassTypeCapacity ? gpuClassTypeCapacity * 2 : 16;
+        gpuClassTypes = (GpuClassType *)realloc(gpuClassTypes, (size_t)gpuClassTypeCapacity * sizeof(GpuClassType));
+        if (!gpuClassTypes)
+        {
+            fprintf(stderr, "tslang gpu: out of memory\n");
+            exit(1);
+        }
+    }
+    gpuClassTypes[gpuClassTypeCount].vtable = vtable;
+    gpuClassTypes[gpuClassTypeCount].tag = tag;
+    gpuClassTypeCount++;
+}
+
+static const GpuTypeRecord *gpuClassRecordOf(const char *object)
+{
+    const void *vtable = *(const void *const *)object;
+    for (int i = 0; i < gpuClassTypeCount; i++)
+        if (gpuClassTypes[i].vtable == vtable)
+            return (const GpuTypeRecord *)(gpuClassTypes[i].tag - sizeof(GpuTypeRecord));
+    fprintf(stderr, "tslang gpu: a kernel put an object of a class the launch was not told of into a field: under "
+                    "-mm=rc it cannot be counted\n");
+    exit(1);
+}
+
+typedef struct
+{
+    char *before;
+    char *after;
+} GpuRelink;
+
+static GpuRelink *gpuRelinks;
+static size_t gpuRelinkCount;
+static size_t gpuRelinkCapacity;
+
+// a field (or an element of an array of objects a field holds) the copy back finds changed
+static void gpuRelinkNote(char *before, char *after)
+{
+    if (!gpuClassTypeCount || before == after)
+        return;
+    if (gpuRelinkCount == gpuRelinkCapacity)
+    {
+        gpuRelinkCapacity = gpuRelinkCapacity ? gpuRelinkCapacity * 2 : 64;
+        gpuRelinks = (GpuRelink *)realloc(gpuRelinks, gpuRelinkCapacity * sizeof(GpuRelink));
+        if (!gpuRelinks)
+        {
+            fprintf(stderr, "tslang gpu: out of memory\n");
+            exit(1);
+        }
+    }
+    gpuRelinks[gpuRelinkCount].before = before;
+    gpuRelinks[gpuRelinkCount].after = after;
+    gpuRelinkCount++;
+}
+
+static void gpuRelinksCount(void)
+{
+    for (size_t i = 0; i < gpuRelinkCount; i++)
+        if (gpuRelinks[i].after)
+        {
+            void *slot = gpuRelinks[i].after;
+            gpuClassRecordOf(gpuRelinks[i].after)->retain(&slot);
+        }
+    for (size_t i = 0; i < gpuRelinkCount; i++)
+        if (gpuRelinks[i].before)
+        {
+            void *slot = gpuRelinks[i].before;
+            gpuClassRecordOf(gpuRelinks[i].before)->release(&slot);
+        }
+    gpuRelinkCount = 0;
+}
+
 #define GPU_HOLDS_MAX 64
 static GpuHold gpuHoldsNext[GPU_HOLDS_MAX];
 static int gpuHoldsNextCount;
@@ -2542,7 +2639,10 @@ static void gpuFieldArrayOut(const char *copy, TsArray *host, size_t bytes, size
         memcpy(&pointer, copy + GPU_FIELD_ARRAY_HEADER + (size_t)i * sizeof(GpuPtr), sizeof(pointer));
         char *object = pointer ? hostOf(pointer, context) : NULL;
         if (!pointer || object)
+        {
+            gpuRelinkNote(((char **)host->data)[i], object);
             ((char **)host->data)[i] = object;
+        }
     }
 }
 
@@ -2597,6 +2697,21 @@ static void gpuLinksToHost(char *copy, const char *host, const GpuVtable *cls, G
         char *object = device ? hostOf(device, context) : NULL;
         if (device && !object)
             memcpy(&object, host + offset, sizeof(object));
+        if (gpuClassTypeCount)
+        {
+            char *before;
+            memcpy(&before, host + offset, sizeof(before));
+            if (before != object)
+            {
+                if (GPU_FIELD_ARRAY(cls->pointers[i]))
+                {
+                    fprintf(stderr, "tslang gpu: a kernel put another array into a field that holds one: under -mm=rc "
+                                    "a kernel changes an array's elements, not which array a field holds\n");
+                    exit(1);
+                }
+                gpuRelinkNote(before, object);
+            }
+        }
         memcpy(copy + offset, &object, sizeof(object));
     }
 }
@@ -3589,7 +3704,10 @@ TSLANG_GPU_EXPORT void __tslang_gpu_run(const TsGpuImage *images, int32_t imageC
     double ran = profile ? gpuNow() : 0;
 
     if (hasObjects)
+    {
         gpuObjectsOut(driver, &objects, &bytesOut);
+        gpuRelinksCount();
+    }
     for (int k = 0; k < argc; k++)
     {
         if (kinds[k] <= 0 || resident[k] || (kinds[k] & GPU_OBJECT))
