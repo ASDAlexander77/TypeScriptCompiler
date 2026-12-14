@@ -3777,6 +3777,18 @@ if (WIN32)
                      "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build;${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
                      -P "${CMAKE_CURRENT_SOURCE_DIR}/own-facts-246-virtual.cmake")
     set_tests_properties(test-own-facts-246-virtual PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
+    # a program's class named as one of the default library's: the dedicated error (#1417)
+    add_test(NAME test-library-class-names
+             COMMAND ${CMAKE_COMMAND}
+                     "-DTSLANG=$<TARGET_FILE:tslang>"
+                     "-DSOURCE_DIR=${PROJECT_SOURCE_DIR}/test/tester/library_class_names"
+                     "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/library-class-names"
+                     "-DGC_LIB=${TEST_GC_LIBDIR}"
+                     "-DLLVM_LIB=${LLVM_LIBRARY_DIR}"
+                     "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
+                     "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build;${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
+                     -P "${CMAKE_CURRENT_SOURCE_DIR}/library-class-names.cmake")
+    set_tests_properties(test-library-class-names PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
     # alias-tag guards with the real default library: typed-array views, Float16, DataView (GitHub #1144 part b)
     add_test(NAME test-alias-guard-defaultlib
              COMMAND ${CMAKE_COMMAND}

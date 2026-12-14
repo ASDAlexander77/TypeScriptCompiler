@@ -26485,6 +26485,8 @@ class MLIRGenImpl
     // ambient data is defined in its DLL when the program links that (see
     // isImportedFromSharedDefaultLib).
     llvm::StringSet<> defaultLibFiles;
+    // the full names of the default library's classes: a program's class is not named as one (#1417)
+    llvm::StringSet<> defaultLibClassNames;
 
     // Type aliases whose declaration is being turned into a type, by full name: one that meets
     // itself on the way is circular (resolveTypeByNameInNamespace).
