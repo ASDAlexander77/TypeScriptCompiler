@@ -8439,7 +8439,7 @@ class MLIRGenImpl
         auto _a = nf.createIdentifier(S(".a"));
         auto arrayVar =
             nf.createVariableDeclaration(_a, undefined, undefined, nf.createIdentifier(S(EXPR_TEMPVAR_NAME)));
-        // rc and -mm=own: an array read out of an object (`for (const x of k.arr)`) is held by the loop, not named
+        // an array read out of an object (`for (const x of k.arr)`) is held by the loop, not named
         // through the place it was in: the body may free that object (`k = new K()`) or replace the field
         // (`k.replaceArr()`), and the next step read through freed memory (#1414). JavaScript iterates the array the
         // loop began with, too. Under rc the local's count keeps it; under own it is a borrow the inference checks
@@ -8448,8 +8448,8 @@ class MLIRGenImpl
             auto place = loadOp ? loadOp.getReference().getDefiningOp() : nullptr;
             return place && mlir::isa<mlir_ts::PropertyRefOp, mlir_ts::ElementRefOp, mlir_ts::InterfaceSymbolRefOp>(place);
         };
-        auto heldByLoop = (compileOptions.memoryModel == MemoryModelRC || compileOptions.memoryModel == MemoryModelOwn) &&
-                          isa<mlir_ts::ArrayType>(exprValue.getType()) && !forOfStatementAST->awaitModifier && readFromObject();
+        // (under every memory model: gc iterates the array the loop began with too, as JavaScript does, #1418)
+        auto heldByLoop = isa<mlir_ts::ArrayType>(exprValue.getType()) && !forOfStatementAST->awaitModifier && readFromObject();
         if (!heldByLoop)
         {
             arrayVar->internalFlags |= InternalFlags::ForceConstRef;

@@ -737,6 +737,16 @@ namespace own_inference
                     slotValue = slotLoad.getReference();
                 }
 
+                // (a local given a field read and nothing else - a for-of's held array, `for (const x of k.arr)`,
+                // #1414: what is read through it is read through that field, `k.arr`, which a call that clears or
+                // replaces the field frees: the chain goes on from the read, #1418)
+                if (auto aliasLet = slotValue ? slotValue.getDefiningOp<mlir_ts::VariableOp>() : mlir_ts::VariableOp();
+                    aliasLet && isFieldReadAlias(aliasLet))
+                {
+                    bases.push_back(aliasLet.getInitializer());
+                    continue;
+                }
+
                 // (a local never assigned that borrows what a walking one does, `const e = p`, the same: it is given
                 // its initializer only - readsBorrowingLocal)
                 auto borrowingLet = slotValue ? slotValue.getDefiningOp<mlir_ts::VariableOp>() : mlir_ts::VariableOp();
@@ -1039,6 +1049,24 @@ namespace own_inference
     // the same `let` as one declared with it: what is read through it is that value's (chainOf), and what reads the
     // value reads it (derivedFrom). Taken for a root of its own, `let k18 = k12; const n = k18.arr[0]; k12.swapIn(n)`
     // and `let k18 = k12; const n = k12.arr[0]; k18.swapIn(n)` read a freed element (#1390)
+    // A local given a field read (`k.arr`, `ks[0].arr`) as its initializer and nothing after, not captured: the same as the
+    // read, as a for-of's held array is (#1414, #1418)
+    bool OwnershipInferencePass::isFieldReadAlias(mlir_ts::VariableOp varOp)
+    {
+        auto initializer = varOp.getInitializer();
+        auto fieldRead = initializer ? initializer.getDefiningOp<mlir_ts::LoadOp>() : mlir_ts::LoadOp();
+        if (!fieldRead || varOp.getCaptured().value_or(false) ||
+            !mlir::isa_and_nonnull<mlir_ts::PropertyRefOp, mlir_ts::ElementRefOp, mlir_ts::InterfaceSymbolRefOp>(
+                fieldRead.getReference().getDefiningOp()))
+        {
+            return false;
+        }
+
+        return llvm::all_of(varOp->getUsers(), [&](mlir::Operation *user) {
+            return mlir::isa<mlir_ts::LoadOp, mlir_ts::RetainSlotOp, mlir_ts::ReleaseSlotOp, mlir_ts::DebugVariableOp>(user);
+        });
+    }
+
     bool OwnershipInferencePass::isHoistedAlias(mlir_ts::VariableOp varOp)
     {
         if (varOp.getInitializer() || varOp.getCaptured().value_or(false))

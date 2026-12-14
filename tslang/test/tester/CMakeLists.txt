@@ -10971,7 +10971,7 @@ foreach(array_loop_mm "-mm=rc" "-mm=own --own-fallback=count")
 endforeach()
 
 # rc and -mm=own: a for-of holds the array it began with, read out of an object its body frees or whose field it replaces (#1414)
-foreach(forof_freed_mm "-mm=rc" "-mm=own" "-mm=own --own-fallback=count")
+foreach(forof_freed_mm "-mm=rc" "-mm=gc" "-mm=own" "-mm=own --own-fallback=count")
     string(REPLACE " " ";" forof_freed_mm_args "${forof_freed_mm}")
     string(REGEX REPLACE "[^a-z]+" "-" forof_freed_mm_name "${forof_freed_mm}")
     add_test(NAME test-jit-own-forof-field-array-freed-by-body${forof_freed_mm_name}
@@ -10982,6 +10982,30 @@ foreach(forof_freed_mm "-mm=rc" "-mm=own" "-mm=own --own-fallback=count")
                          PROPERTIES PASS_REGULAR_EXPRESSION "(^|\n)94600[\r\n]"
                                     FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
 endforeach()
+
+# rc, gc and -mm=own: a for-of over a field's array cleared in place by a call in its body: own follows the loop's held
+# array to the field, gc walks the array the loop began with (#1418)
+foreach(forof_cleared_mm "-mm=rc" "-mm=gc" "-mm=own" "-mm=own --own-fallback=count")
+    string(REPLACE " " ";" forof_cleared_mm_args "${forof_cleared_mm}")
+    string(REGEX REPLACE "[^a-z]+" "-" forof_cleared_mm_name "${forof_cleared_mm}")
+    add_test(NAME test-jit-own-forof-field-array-cleared-in-place${forof_cleared_mm_name}
+             COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib ${forof_cleared_mm_args}
+                     --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                     "${PROJECT_SOURCE_DIR}/test/tester/own/own_forof_field_array_cleared_in_place.ts")
+    set_tests_properties(test-jit-own-forof-field-array-cleared-in-place${forof_cleared_mm_name}
+                         PROPERTIES PASS_REGULAR_EXPRESSION "(^|\n)800500[\r\n]"
+                                    FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
+endforeach()
+
+# --own-fallback=count: the loop's held array, a borrow of what a local borrows, used after that local's owner is
+# overwritten: counted (#1418; plain own refuses it, own_err_borrow_derived_ref)
+add_test(NAME test-jit-own-fallback-borrow-derived-ref-forof
+         COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own --own-fallback=count
+                 --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_err_borrow_derived_ref.ts")
+set_tests_properties(test-jit-own-fallback-borrow-derived-ref-forof
+                     PROPERTIES PASS_REGULAR_EXPRESSION "(^|\n)6[\r\n]"
+                                FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
 
 # -mm=own: the for-of's held array ends with the loop (a move of the owner after it, or before a break, stays accepted),
 # and a store after the call does not make it reach the borrow (#1414)

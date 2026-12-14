@@ -3396,8 +3396,9 @@ namespace own_inference
         {
             auto *candidate = fn.letsUsedAfterCalls[index];
             auto varOp = mlir::dyn_cast<mlir_ts::VariableOp>(candidate);
-            if (!varOp || !(run.localBorrowingLets.contains(varOp) || borrowsOnly(varOp)) || givenOwnedValue(varOp) ||
-                groupCounted(varOp))
+            // (or one given a field read and nothing else, a for-of's held array: isFieldReadAlias, #1418)
+            if (!varOp || !(run.localBorrowingLets.contains(varOp) || borrowsOnly(varOp) || isFieldReadAlias(varOp)) ||
+                givenOwnedValue(varOp) || groupCounted(varOp))
             {
                 others.push_back(candidate);
             }

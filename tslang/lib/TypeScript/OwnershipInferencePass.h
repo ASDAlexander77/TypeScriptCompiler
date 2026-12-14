@@ -290,6 +290,7 @@ class OwnershipInferencePass
     bool capturedByClosure(mlir::Value root);
     // a `let` a try, catch or finally declares, hoisted with no initializer and given one value only (#1390)
     bool isHoistedAlias(mlir_ts::VariableOp varOp);
+    bool isFieldReadAlias(mlir_ts::VariableOp varOp);
     // --own-fallback=count: does the op take a value read out of an object literal whose box borrows (#1359)?
     bool readsBorrowingLiteral(mlir::Operation *op);
     void disarmReport()
