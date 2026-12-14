@@ -60,6 +60,20 @@ copies), on the 285K, warm, copies included (`npu_run_bench.ts`, two runs):
 | 16 x 256 x 1024 x 256 | 2.7 - 3.2 ms (0.7 - 0.8 TFLOPS) | 1.6 - 1.9 ms | 9.3 - 10.9 ms (0.2 TFLOPS) |
 
 The smaller the matrices, the more a call's own cost counts: 32 small products are 8 to 10 times faster as one graph.
+
+Against the GPUs, `gpuMatMul` per matrix in floats (`npu_run_bench.ts` built with LLVM's GPU backends; the
+integrated GPU with `TSLANG_GPU=level-zero`). "Kept" leaves the arrays on the GPU between runs; "with copies"
+writes a and b there and reads c back for each product, as each NPU run does:
+
+| batch of | NPU, one graph | RTX 5080, kept | RTX 5080, with copies | Intel Graphics (285K), kept | with copies |
+|---|---|---|---|---|---|
+| 32 x 128 x 128 x 128 | 1.1 ms | 0.35 ms | 2.4 ms | 3.1 ms | 5.4 ms |
+| 8 x 512 x 512 x 512 | 1.7 ms (1.3 TFLOPS) | 0.22 ms (9.8 TFLOPS) | 3.1 ms | 17 ms (0.13 TFLOPS) | 21 ms |
+| 16 x 256 x 1024 x 256 | 2.2 - 2.6 ms | 0.79 ms | 5.5 ms | 22 ms | 28 ms |
+
+The discrete GPU computes several times faster once its arrays are there, but a batch that has to go there and back
+is faster on the NPU (1.4 to 2.1 times). The integrated GPU, through this compiler's own matrix kernels, is 3 to 10
+times slower than the NPU.
 `npuAttention` of 12 heads, 512 queries and keys of 64 takes 2.2 - 2.6 ms (3.1 - 3.5 causal); of 32 heads, 1024 of
 128, causal, 21 - 23 ms (0.75 - 0.83 TFLOPS).
 
