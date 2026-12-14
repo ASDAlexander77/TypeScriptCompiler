@@ -1116,6 +1116,13 @@ if (gpu_any_backend)
     set_tests_properties(test-gpu-error-own-array PROPERTIES
                          PASS_REGULAR_EXPRESSION "gpuArray is supported under -mm=gc and -mm=rc, not -mm=own"
                          FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed" TIMEOUT 120)
+    # #1403: the refusal stays when a nested function captures the refused GpuArray (it failed on the name, and only
+    # that follow-on error was reported)
+    add_test(NAME test-gpu-error-own-array-captured
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib -mm=own "${gpu_compile_dir}/gpuarray_const_capture.ts" -o -)
+    set_tests_properties(test-gpu-error-own-array-captured PROPERTIES
+                         PASS_REGULAR_EXPRESSION "gpuarray_const_capture.ts:11:15: error: gpuArray is supported under -mm=gc and -mm=rc, not -mm=own"
+                         FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed" TIMEOUT 120)
 
     add_test(NAME test-gpu-error-arch
              COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib --gpu-arch=rtx5080 "${gpu_compile_dir}/kernel.ts" -o -)
