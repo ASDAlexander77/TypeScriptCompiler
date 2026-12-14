@@ -405,6 +405,26 @@ namespace own_inference
                     continue;
                 }
 
+                // ...nor the scope's release of a local given a field read out of the value and nothing else - a
+                // borrow, which gives nothing back (a for-of's held array, `for (const x of k.arr) { ..; keep.push(k);
+                // break; }`, released where the loop's block ends, #1414)
+                if (value != slot && mlir::isa<mlir_ts::ReleaseSlotOp>(user))
+                {
+                    auto borrowingLocal = value.getDefiningOp<mlir_ts::VariableOp>();
+                    auto initializer = borrowingLocal ? borrowingLocal.getInitializer() : mlir::Value();
+                    auto fieldRead = initializer ? initializer.getDefiningOp<mlir_ts::LoadOp>() : mlir_ts::LoadOp();
+                    auto storedOnlyAtStart = borrowingLocal && llvm::none_of(borrowingLocal.getResult().getUsers(), [&](mlir::Operation *other) {
+                                                 auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(other);
+                                                 return storeOp && storeOp.getReference() == borrowingLocal.getResult();
+                                             });
+                    if (fieldRead && storedOnlyAtStart &&
+                        mlir::isa_and_nonnull<mlir_ts::PropertyRefOp, mlir_ts::ElementRefOp, mlir_ts::InterfaceSymbolRefOp>(
+                            fieldRead.getReference().getDefiningOp()))
+                    {
+                        continue;
+                    }
+                }
+
                 if (joinedAt(user) && heldAt(origin, user))
                 {
                     joinedUse = user;

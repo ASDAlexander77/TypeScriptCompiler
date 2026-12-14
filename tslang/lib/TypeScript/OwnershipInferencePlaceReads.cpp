@@ -1168,9 +1168,10 @@ namespace own_inference
         return leftGlobal && rightGlobal && leftGlobal.getGlobalName() == rightGlobal.getGlobalName();
     }
 
-    // Is `read` a read of a local that one of its stores (or its initializer) gives a value made of `source`? (`k15 = k13;
-    // k15.replaceArr()` replaces `k13.arr`: a local assigned more than once is not followed by derivedFrom, #1414)
-    bool OwnershipInferencePass::storedFromSource(mlir::Value read, mlir::Value source)
+    // Is `read` a read of a local that one of its stores (or its initializer) gives a value made of `source`, one that
+    // `at` may run after? (`k15 = k13; k15.replaceArr()` replaces `k13.arr`: a local assigned more than once is not
+    // followed by derivedFrom, #1414. Not `t = k` after the loop the call is in)
+    bool OwnershipInferencePass::storedFromSource(mlir::Value read, mlir::Value source, mlir::Operation *at)
     {
         auto loadOp = read ? read.getDefiningOp<mlir_ts::LoadOp>() : mlir_ts::LoadOp();
         auto varOp = loadOp ? loadOp.getReference().getDefiningOp<mlir_ts::VariableOp>() : mlir_ts::VariableOp();
@@ -1190,7 +1191,8 @@ namespace own_inference
 
         return llvm::any_of(varOp.getResult().getUsers(), [&](mlir::Operation *user) {
             auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(user);
-            return storeOp && storeOp.getReference() == varOp.getResult() && madeOfSource(storeOp.getValue());
+            return storeOp && storeOp.getReference() == varOp.getResult() && madeOfSource(storeOp.getValue()) &&
+                   (!at || reachableAfter(storeOp, at, llvm::ArrayRef<mlir::Operation *>{}));
         });
     }
 
@@ -1251,7 +1253,7 @@ namespace own_inference
                 return false;
             }
 
-            if (storedFromSource(argumentRoot, source) || storedFromSource(rootOf(object), source))
+            if (storedFromSource(argumentRoot, source, call) || storedFromSource(rootOf(object), source, call))
             {
                 return false;
             }
@@ -1758,7 +1760,7 @@ namespace own_inference
 
                     if (llvm::any_of(sources, [&](mlir::Value source) {
                             return derivedFrom(source).contains(operand) || readsSameGlobal(source, operand) ||
-                                   storedFromSource(rootOf(operand), source);
+                                   storedFromSource(rootOf(operand), source, drop);
                         }))
                     {
                         return true;

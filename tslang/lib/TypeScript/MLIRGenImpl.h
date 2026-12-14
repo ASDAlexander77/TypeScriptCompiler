@@ -8347,6 +8347,18 @@ class MLIRGenImpl
 
         LLVM_DEBUG(printDebug(forStatNode););
 
+        // (the array held until the loop ends, not to the end of the block around it: a block of its own, whose end
+        // releases `.a` - a conditional move of the owner after the loop is no use of it)
+        if (heldByLoop)
+        {
+            NodeArray<ts::Statement> loopOnly;
+            loopOnly.push_back(forStatNode);
+            auto loopBlock = nf.createBlock(loopOnly);
+            loopBlock->pos = forOfStatementAST->pos;
+            loopBlock->_end = forOfStatementAST->_end;
+            return mlirGen(loopBlock, genContext);
+        }
+
         return mlirGen(forStatNode, genContext);
     }
 

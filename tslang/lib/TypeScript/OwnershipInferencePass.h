@@ -1286,7 +1286,7 @@ class OwnershipInferencePass
     // has to be its own - every root of the chain, or the argument: a new value, or a local nothing assigns or captures
     // that was given one - and neither is made of the other (TSLANG 216).
     bool argumentOwnsApart(mlir::Operation *call, int32_t index, const Chain &chain);
-    bool storedFromSource(mlir::Value read, mlir::Value source);
+    bool storedFromSource(mlir::Value read, mlir::Value source, mlir::Operation *at);
     bool dropsChain(mlir::Operation *drop, const Chain &chain, mlir::Operation *read, mlir::Value borrowed = {});
 
     // Is `read` a stable field (isStableField) of a stable field ... of a parameter nothing assigns, `this`, or

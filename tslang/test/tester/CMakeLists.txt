@@ -10983,6 +10983,20 @@ foreach(forof_freed_mm "-mm=rc" "-mm=own" "-mm=own --own-fallback=count")
                                     FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
 endforeach()
 
+# -mm=own: the for-of's held array ends with the loop (a move of the owner after it, or before a break, stays accepted),
+# and a store after the call does not make it reach the borrow (#1414)
+foreach(forof_held_mm "-mm=rc" "-mm=own" "-mm=own --own-fallback=count")
+    string(REPLACE " " ";" forof_held_mm_args "${forof_held_mm}")
+    string(REGEX REPLACE "[^a-z]+" "-" forof_held_mm_name "${forof_held_mm}")
+    add_test(NAME test-jit-own-forof-field-array-held-until-loop-ends${forof_held_mm_name}
+             COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib ${forof_held_mm_args}
+                     --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                     "${PROJECT_SOURCE_DIR}/test/tester/own/own_forof_field_array_held_until_loop_ends.ts")
+    set_tests_properties(test-jit-own-forof-field-array-held-until-loop-ends${forof_held_mm_name}
+                         PROPERTIES PASS_REGULAR_EXPRESSION "(^|\n)51197[\r\n]"
+                                    FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
+endforeach()
+
 # rc and --own-fallback=count: the same with the element used after the free, and the field replaced through an alias (#1414)
 foreach(forof_freed_fb_mm "-mm=rc" "-mm=own --own-fallback=count")
     string(REPLACE " " ";" forof_freed_fb_mm_args "${forof_freed_fb_mm}")
