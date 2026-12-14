@@ -2422,9 +2422,11 @@ namespace mlirgen
             return mlirGenGpuSync(location, functionName, operands, genContext);
         }
 
-        // .npuRunBegin(program), .npuRunInput(x, rank, d0, d1, d2, d3, d4), .npuRunEnd(result) (npuRun's snippet,
-        // mlirGenNpuRun): the runtime's __tslang_npu_run_begin/_input/_end, the program a C string, the arrays f16[]
-        if (functionName == ".npuRunBegin" || functionName == ".npuRunInput" || functionName == ".npuRunEnd")
+        // .npuRunBegin(program), .npuRunInput(x, rank, d0, d1, d2, d3, d4), .npuRunOutput(result) per result after
+        // the first, .npuRunEnd(result) (npuRun's snippet, mlirGenNpuRun): the runtime's
+        // __tslang_npu_run_begin/_input/_output/_end, the program a C string, the arrays f16[]
+        if (functionName == ".npuRunBegin" || functionName == ".npuRunInput" || functionName == ".npuRunEnd" ||
+            functionName == ".npuRunOutput")
         {
             auto intType = builder.getIntegerType(32, true);
             SmallVector<mlir::Type> inputs;
@@ -2452,7 +2454,7 @@ namespace mlirgen
                 }
                 else
                 {
-                    name = "__tslang_npu_run_end";
+                    name = functionName == ".npuRunOutput" ? "__tslang_npu_run_output" : "__tslang_npu_run_end";
                 }
             }
 
@@ -3348,7 +3350,7 @@ namespace mlirgen
         };
         auto unsupported = [&](const std::string &what) {
             emitError(location) << "npuRun's arrow computes on the NPU: its parameters, numbers, + - * / **, Math's "
-                                   "abs, sqrt, exp, log, tanh, floor, ceil, max, min and pow, npuMatMul, npuConv2d, npuDepthwiseConv2d, npuConv3d, npuMaxPool3d, npuAvgPool3d, "
+                                   "abs, sqrt, exp, log, tanh, floor, ceil, max, min and pow, npuMatMul, npuConv2d, npuDepthwiseConv2d, npuConv1d, npuConv3d, npuMaxPool3d, npuAvgPool3d, npuMaxPool1d, npuAvgPool1d, npuGlobalMaxPool, npuGlobalAvgPool, "
                                    "npuMaxPool, npuAvgPool, npuBatchNorm, npuReshape, npuTranspose, npuConcat, "
                                    "npuSlice, npuGather, npuPad, npuResize, npuScatter, npuTopK, npuTopKIndices, "
                                    "npuLayerNorm, npuAttention, npuGroupNorm, npuGelu, "
@@ -3524,27 +3526,50 @@ namespace mlirgen
                 return true;
             };
 
-            // npuSum/npuMean/npuReduceMax/npuReduceMin(x, axis = -1, keepDims = false): along one axis, written in the
-            // call
+            // npuSum/npuMean/npuReduceMax/npuReduceMin(x, axis = -1, keepDims = false): along one axis, or several
+            // ([a, b, ...]), written in the call
             static const std::map<std::string, std::string> reductions = {
                 {"npuSum", "rsum"}, {"npuMean", "rmean"}, {"npuReduceMax", "rmax"}, {"npuReduceMin", "rmin"}};
             auto foundReduction = reductions.find(name);
             if (foundReduction != reductions.end())
             {
-                const char *written = "takes the array, and the axis (an integer, -1 the last) and keepDims (true or "
-                                      "false) written in the call: (x, axis = -1, keepDims = false)";
+                const char *written = "takes the array, and the axis (an integer, -1 the last, or the axes [a, b, ...]) "
+                                      "and keepDims (true or false) written in the call: (x, axis = -1, keepDims = "
+                                      "false)";
                 if (callArguments.size() < 1 || callArguments.size() > 3)
                 {
                     emitError(location) << "npuRun's arrow: " << name << " " << written;
                     return mlir::failure();
                 }
 
-                int64_t axis = -1;
+                std::string axes = "-1";
                 auto keepDims = false;
-                if (callArguments.size() >= 2 && !integerOf(callArguments[1], axis))
+                if (callArguments.size() >= 2)
                 {
-                    emitError(location) << "npuRun's arrow: " << name << " " << written;
-                    return mlir::failure();
+                    auto ok = false;
+                    int64_t axis;
+                    if (callArguments[1] == SyntaxKind::ArrayLiteralExpression)
+                    {
+                        auto elements = callArguments[1].as<ArrayLiteralExpression>()->elements;
+                        ok = elements.size() >= 1 && elements.size() <= 5;
+                        axes.clear();
+                        for (size_t e = 0; ok && e < elements.size(); e++)
+                        {
+                            ok = integerOf(elements[e], axis);
+                            axes += (e ? "," : "") + std::to_string(axis);
+                        }
+                    }
+                    else if (integerOf(callArguments[1], axis))
+                    {
+                        axes = std::to_string(axis);
+                        ok = true;
+                    }
+
+                    if (!ok)
+                    {
+                        emitError(location) << "npuRun's arrow: " << name << " " << written;
+                        return mlir::failure();
+                    }
                 }
 
                 if (callArguments.size() == 3)
@@ -3561,7 +3586,23 @@ namespace mlirgen
 
                 if (mlir::failed(npuProgramOf(location, callArguments[0], parameters, program)))
                     return mlir::failure();
-                append(foundReduction->second + std::to_string(axis) + (keepDims ? "k1" : "k0"));
+                append(foundReduction->second + axes + (keepDims ? "k1" : "k0"));
+                return mlir::success();
+            }
+
+            // npuGlobalMaxPool(x) / npuGlobalAvgPool(x): x [N, C, ...] pooled over all its axes after N and C, kept as
+            // 1s ([N, C, 1, 1] of [N, C, H, W])
+            if (name == "npuGlobalMaxPool" || name == "npuGlobalAvgPool")
+            {
+                if (callArguments.size() != 1)
+                {
+                    emitError(location) << "npuRun's arrow: " << name << "(x) takes the input [N, C, ...]";
+                    return mlir::failure();
+                }
+
+                if (mlir::failed(npuProgramOf(location, callArguments[0], parameters, program)))
+                    return mlir::failure();
+                append(name == "npuGlobalMaxPool" ? "gmax" : "gavg");
                 return mlir::success();
             }
 
@@ -4200,18 +4241,24 @@ namespace mlirgen
             // npuMaxPool / npuAvgPool(x, { kernel, strides?, pads? }): x [N, C, H, W]; each option a number (height
             // and width) or [height, width], written in the call; strides the kernel's by default. npuMaxPool3d /
             // npuAvgPool3d: the same of x [N, C, D, H, W], each option a number or [d, h, w]
-            if (name == "npuMaxPool" || name == "npuAvgPool" || name == "npuMaxPool3d" || name == "npuAvgPool3d")
+            // (npuMaxPool1d / npuAvgPool1d: of x [N, C, L], each option a number)
+            if (name == "npuMaxPool" || name == "npuAvgPool" || name == "npuMaxPool3d" || name == "npuAvgPool3d" ||
+                name == "npuMaxPool1d" || name == "npuAvgPool1d")
             {
-                size_t spatial = name.size() > 10 ? 3 : 2;
+                size_t spatial = name.size() == 10 ? 2 : name[10] == '3' ? 3 : 1;
                 std::string written =
                     name + "'s options are written in the call: " +
-                    (spatial == 3 ? "{ kernel: k | [kd, kh, kw], strides: s | [sd, sh, sw], pads: p | [pd, ph, pw] }"
-                                  : "{ kernel: k | [kh, kw], strides: s | [sh, sw], pads: p | [ph, pw] }") +
+                    (spatial == 3   ? "{ kernel: k | [kd, kh, kw], strides: s | [sd, sh, sw], pads: p | [pd, ph, pw] }"
+                     : spatial == 1 ? "{ kernel: k, strides: s, pads: p }"
+                                    : "{ kernel: k | [kh, kw], strides: s | [sh, sw], pads: p | [ph, pw] }") +
                     ", integers, the kernel given";
                 if (callArguments.size() != 2 || callArguments[1] != SyntaxKind::ObjectLiteralExpression)
                 {
                     emitError(location) << "npuRun's arrow: " << name << "(x, { kernel, strides?, pads? }) takes the "
-                                        << "input " << (spatial == 3 ? "[N, C, D, H, W]" : "[N, C, H, W]")
+                                        << "input "
+                                        << (spatial == 3   ? "[N, C, D, H, W]"
+                                            : spatial == 1 ? "[N, C, L]"
+                                                           : "[N, C, H, W]")
                                         << " and the window: " << written;
                     return mlir::failure();
                 }
@@ -4279,7 +4326,7 @@ namespace mlirgen
                     return mlir::failure();
                 // mpool / apool<kernel>,<strides>,<pads> (mpool3d / apool3d: 3 of each)
                 std::string token = std::string(name.substr(3, 3) == "Max" ? "mpool" : "apool") +
-                                    (spatial == 3 ? "3d" : "");
+                                    (spatial == 3 ? "3d" : spatial == 1 ? "1d" : "");
                 auto first = true;
                 for (auto values : {kernel, strides, pads})
                     for (size_t d = 0; d < spatial; d++, first = false)
@@ -4292,21 +4339,27 @@ namespace mlirgen
             // (height and width) or [height, width], written in the call
             // (npuDepthwiseConv2d: the same in groups of one channel each, the filters [C x m, 1, kh, kw]; npuConv3d:
             // the same of x [N, C, D, H, W] by filters [O, C / groups, kd, kh, kw], each option a number or [d, h, w])
-            if (name == "npuConv2d" || name == "npuDepthwiseConv2d" || name == "npuConv3d")
+            // (npuConv1d: of x [N, C, L] by filters [O, C / groups, k], each option a number)
+            if (name == "npuConv2d" || name == "npuDepthwiseConv2d" || name == "npuConv3d" || name == "npuConv1d")
             {
                 auto depthwise = name == "npuDepthwiseConv2d";
-                size_t spatial = name == "npuConv3d" ? 3 : 2;
+                size_t spatial = name == "npuConv3d" ? 3 : name == "npuConv1d" ? 1 : 2;
                 std::string written =
                     name + "'s options are written in the call: " +
-                    (spatial == 3 ? "{ strides: s | [sd, sh, sw], pads: p | [pd, ph, pw], dilations: d | [dd, dh, dw]"
-                                  : "{ strides: s | [sh, sw], pads: p | [ph, pw], dilations: d | [dh, dw]") +
+                    (spatial == 3   ? "{ strides: s | [sd, sh, sw], pads: p | [pd, ph, pw], dilations: d | [dd, dh, dw]"
+                     : spatial == 1 ? "{ strides: s, pads: p, dilations: d"
+                                    : "{ strides: s | [sh, sw], pads: p | [ph, pw], dilations: d | [dh, dw]") +
                     (depthwise ? "" : ", groups: g") + " }, integers";
                 if (callArguments.size() != 2 && callArguments.size() != 3)
                 {
                     emitError(location) << "npuRun's arrow: " << name << "(x, w, options?) takes the input "
-                                        << (spatial == 3 ? "[N, C, D, H, W]" : "[N, C, H, W]") << " and the filters "
+                                        << (spatial == 3   ? "[N, C, D, H, W]"
+                                            : spatial == 1 ? "[N, C, L]"
+                                                           : "[N, C, H, W]")
+                                        << " and the filters "
                                         << (depthwise         ? "[C x m, 1, kh, kw]"
                                             : spatial == 3    ? "[O, C, kd, kh, kw]"
+                                            : spatial == 1    ? "[O, C, k]"
                                                               : "[O, C, kh, kw]");
                     return mlir::failure();
                 }
@@ -4384,7 +4437,7 @@ namespace mlirgen
                     mlir::failed(npuProgramOf(location, callArguments[1], parameters, program)))
                     return mlir::failure();
                 // conv<strides>,<pads>,<dilations>[,<groups>] (conv3d: 3 of each)
-                std::string token = spatial == 3 ? "conv3d" : "conv";
+                std::string token = spatial == 3 ? "conv3d" : spatial == 1 ? "conv1d" : "conv";
                 for (auto values : {strides, pads, dilations})
                     for (size_t d = 0; d < spatial; d++)
                         token += (token.back() == 'v' || token.back() == 'd' ? "" : ",") + std::to_string(values[d]);
@@ -4454,7 +4507,7 @@ namespace mlirgen
     }
 
     // npuRun(result, (x, w, ...) => expression, [x, d0, d1?, ...], [w, ...], ...) (docs/npu.md): the arrow is one
-    // NPU graph, made from its body here (npuProgramOf) and from the inputs' shapes when it runs: a snippet checking
+    // NPU graph (npuRun([r0, r1, ...], (x, ...) => [e0, e1, ...], ...): one of several results, one an expression), made from its body here (npuProgramOf) and from the inputs' shapes when it runs: a snippet checking
     // each input's sizes against its length, then `.npuRunBegin(program)`, `.npuRunInput(x, rank, d0, d1, d2, d3, d4)`
     // per input and `.npuRunEnd(result)`, the runtime's (NpuRuntime.c), which checks the result's length
     ValueOrLogicalResult MLIRGenImpl::mlirGenNpuRun(mlir::Location location, CallExpression callExpression,
@@ -4516,12 +4569,34 @@ namespace mlirgen
             return mlir::failure();
         }
 
-        std::string program;
-        if (mlir::failed(npuProgramOf(location, body, parameters, program)))
-            return mlir::failure();
+        // several results: a list of arrays, and the arrow a list of as many expressions
+        SmallVector<Expression> results{arguments[0]};
+        SmallVector<Expression> expressions{body};
+        auto listed = arguments[0] == SyntaxKind::ArrayLiteralExpression;
+        if (listed || body == SyntaxKind::ArrayLiteralExpression)
+        {
+            auto resultList = listed ? arguments[0].as<ArrayLiteralExpression>()->elements : NodeArray<Expression>();
+            auto bodyList = body == SyntaxKind::ArrayLiteralExpression ? body.as<ArrayLiteralExpression>()->elements
+                                                                        : NodeArray<Expression>();
+            if (!listed || body != SyntaxKind::ArrayLiteralExpression || resultList.size() != bodyList.size() ||
+                resultList.size() < 1 || resultList.size() > 8)
+            {
+                emitError(location, "npuRun's results: a list of 1 to 8 arrays, [r0, r1, ...], and the arrow a list of "
+                                    "as many expressions, (x, ...) => [e0, e1, ...]");
+                return mlir::failure();
+            }
 
-        // the arrays: f16[], the result's and the inputs'
-        SmallVector<Expression> arrays{arguments[0]};
+            results.assign(resultList.begin(), resultList.end());
+            expressions.assign(bodyList.begin(), bodyList.end());
+        }
+
+        std::string program;
+        for (auto expression : expressions)
+            if (mlir::failed(npuProgramOf(location, expression, parameters, program)))
+                return mlir::failure();
+
+        // the arrays: f16[], the results' and the inputs'
+        SmallVector<Expression> arrays(results.begin(), results.end());
         SmallVector<SmallVector<Expression>> sizes;
         for (size_t index = 0; index < inputCount; index++)
         {
@@ -4557,10 +4632,15 @@ namespace mlirgen
             if (!floatType || floatType.getWidth() != 16)
             {
                 auto diagnostic = emitError(location, "npuRun's arrays are f16[] (the NPU computes in f16): ");
-                if (index == 0)
-                    diagnostic << "the result is '";
+                if (index < results.size())
+                {
+                    if (results.size() == 1)
+                        diagnostic << "the result is '";
+                    else
+                        diagnostic << "result " << index + 1 << " is '";
+                }
                 else
-                    diagnostic << "input " << index << " is '";
+                    diagnostic << "input " << index - results.size() + 1 << " is '";
                 if (type)
                     diagnostic << to_print(type);
                 diagnostic << "'";
@@ -4568,15 +4648,20 @@ namespace mlirgen
             }
         }
 
-        // the snippet: holes 0 the result, then per input its array and sizes
-        SmallVector<Expression> holes{arguments[0]};
-        std::string text = "const __r = __hole0;\n";
+        // the snippet: holes the results, then per input its array and sizes
+        SmallVector<Expression> holes;
+        std::string text;
+        for (size_t r = 0; r < results.size(); r++)
+        {
+            text += "const __r" + std::to_string(r) + " = __hole" + std::to_string(holes.size()) + ";\n";
+            holes.push_back(results[r]);
+        }
         std::string calls = "__npuRunBegin(\"" + program + "\");\n";
         for (size_t index = 0; index < inputCount; index++)
         {
             auto i = std::to_string(index);
             text += "const __x" + i + " = __hole" + std::to_string(holes.size()) + ";\n";
-            holes.push_back(arrays[index + 1]);
+            holes.push_back(arrays[index + results.size()]);
             std::string product = "1.0";
             std::string dims;
             for (size_t d = 0; d < 5; d++)
@@ -4603,7 +4688,9 @@ namespace mlirgen
             calls += "__npuRunInput(__x" + i + ", " + std::to_string(sizes[index].size()) + dims + ");\n";
         }
 
-        text += calls + "__npuRunEnd(__r);\n";
+        for (size_t r = 1; r < results.size(); r++)
+            calls += "__npuRunOutput(__r" + std::to_string(r) + ");\n";
+        text += calls + "__npuRunEnd(__r0);\n";
         return mlirGenGpuSnippet(location, callExpression, text, holes, {}, genContext);
     }
 

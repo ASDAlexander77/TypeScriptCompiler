@@ -117,6 +117,36 @@ function main() {
     npuRun(copy, (a) => a, [a1, count]);
     compare("a", copy, as);
 
+    // several results from one graph: each row's sum and max (two shapes: 6 and 6 x 1)
+    const sums = halvesOf(6, 0), tops = halvesOf(6, 0);
+    npuRun([sums, tops], (g) => [npuSum(g), npuReduceMax(g, -1, true)], [grid, 6, 5]);
+    const sumsExpected: number[] = [], topsExpected: number[] = [];
+    for (let i = 0; i < 6; i++) {
+        let sum = 0.0, top = -1e9;
+        for (let j = 0; j < 5; j++) {
+            sum += gs[i * 5 + j];
+            top = Math.max(top, gs[i * 5 + j]);
+        }
+        sumsExpected.push(sum);
+        topsExpected.push(top);
+    }
+    compare("[sum, max] of rows: sum", sums, sumsExpected);
+    compare("[sum, max] of rows: max", tops, topsExpected);
+
+    // a layer and the softmax of the same product, and the input itself; then the same value twice
+    const layer3 = halvesOf(m * n, 0), soft2 = halvesOf(m * n, 0), through = halvesOf(n, 0);
+    npuRun([layer3, soft2, through], (x, w, b) => [npuRelu(npuMatMul(x, w) + b), npuSoftmax(npuMatMul(x, w) * 4), b],
+           [x, m, k], [w, k, n], [b, n]);
+    compare("[layer, softmax, b]: layer", layer3, layerExpected);
+    compare("[layer, softmax, b]: softmax", soft2, softExpected);
+    compare("[layer, softmax, b]: b", through, bs);
+    const twice1 = halvesOf(count, 0), twice2 = halvesOf(count, 0);
+    npuRun([twice1, twice2], (a) => [Math.abs(a), Math.abs(a)], [a1, count]);
+    const absolute: number[] = [];
+    for (let i = 0; i < count; i++) absolute.push(Math.abs(as[i]));
+    compare("[|a|, |a|]: first", twice1, absolute);
+    compare("[|a|, |a|]: second", twice2, absolute);
+
     print(failed == 0 ? "all ok" : "FAILED");
     if (failed != 0) throw "npuRun failed";
 }

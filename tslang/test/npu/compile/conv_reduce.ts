@@ -31,4 +31,9 @@ function main() {
            [x, 1, 2, 8, 8, 8], [f, 4, 2, 3, 3, 3], [b, 4, 1, 3, 3, 3]);
     npuRun(y, (v) => npuMaxPool3d(v, { kernel: [1, 2, 2] }) + npuAvgPool3d(v, { kernel: 3, strides: 1, pads: 1 }),
            [x, 1, 2, 8, 8, 8]);
+    npuRun(y, (x, f, g) => npuConv1d(x, f, { strides: 2, pads: 1 }) + npuConv1d(x, g, { dilations: 2, groups: 2 }),
+           [x, 1, 4, 16], [f, 4, 4, 3], [b, 4, 2, 3]);
+    npuRun(y, (x) => npuMaxPool1d(x, { kernel: 2 }) + npuAvgPool1d(x, { kernel: 3, strides: 2, pads: 1 }), [x, 1, 4, 16]);
+    npuRun(y, (x) => npuGlobalMaxPool(x) + npuGlobalAvgPool(x), [x, 1, 4, 8, 8]);
+    npuRun(y, (x) => npuSum(x, [0, -1]) + npuReduceMax(x, [1, 2], true), [x, 1, 4, 8, 8]);
 }

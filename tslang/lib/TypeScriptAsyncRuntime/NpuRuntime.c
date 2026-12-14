@@ -458,7 +458,8 @@ static int npuInit(void)
 //   conv<sh>,<sw>,<ph>,<pw>,<dh>,<dw>[,<groups>]  2-D convolution of the two before: x [N, C, H, W], filters
 //                    [O, C / groups, kh, kw], strides, pads (both sides) and dilations, height then width; in groups
 //                    (0: one a channel, depthwise), each group of C / groups channels by O / groups filters
-//   rsum rmean rmax rmin <axis>k<0|1>  of the one before along one axis (from the end if negative), k1 keeping it as 1
+//   gmax gavg  the max or the mean of the one before [N, C, ...] over the axes after N and C, kept as 1s
+//   rsum rmean rmax rmin <axis>[,<axis>...]k<0|1>  of the one before along one axis (from the end if negative), k1 keeping it as 1
 //   mpool apool <kh>,<kw>,<sh>,<sw>,<ph>,<pw>  max or average pooling of the one before, x [N, C, H, W] (the average
 //                    of the window's elements in the input, pads left out)
 //   reshape<s0>,<s1>,...  the one before with the sizes given (1 to 5, one of them -1: what the elements leave)
@@ -521,11 +522,15 @@ typedef struct
     int tanhApproximation; // Gelu's
 } NpuNode;
 
+#define NPU_MAX_RESULTS 8
+
 typedef struct
 {
     NpuNode nodes[NPU_MAX_NODES];
     int count;
     int inputs;
+    int results;                      // the graph's outputs, in order: what the program left
+    int resultNodes[NPU_MAX_RESULTS]; // each an operation of its own
     char error[256];
 } NpuProgram;
 
@@ -846,12 +851,13 @@ static int npuParseProgram(NpuProgram *program, const char *text, int inputCount
 
         // conv<stride h>,<stride w>,<pad h>,<pad w>,<dilation h>,<dilation w>[,<groups>]: x [N, C, H, W], w [O, C / g,
         // kh, kw]; conv3d<strides d,h,w>,<pads d,h,w>,<dilations d,h,w>[,<groups>]: x [N, C, D, H, W], w [O, C / g,
-        // kd, kh, kw]. groups 0: as many as the input's channels, a depthwise convolution
+        // kd, kh, kw]; conv1d<stride>,<pad>,<dilation>[,<groups>]: x [N, C, L], w [O, C / g, k]. groups 0: as many as
+        // the input's channels, a depthwise convolution
         if (strncmp(token, "conv", 4) == 0)
         {
-            int spatial = strncmp(token, "conv3d", 6) == 0 ? 3 : 2;
-            const char *name = spatial == 3 ? "npuConv3d" : "npuConv2d";
-            const char *list = token + (spatial == 3 ? 6 : 4);
+            int spatial = strncmp(token, "conv3d", 6) == 0 ? 3 : strncmp(token, "conv1d", 6) == 0 ? 1 : 2;
+            const char *name = spatial == 3 ? "npuConv3d" : spatial == 1 ? "npuConv1d" : "npuConv2d";
+            const char *list = token + (spatial == 2 ? 4 : 6);
             int64_t values[10] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
             values[3 * spatial] = 1;
             if (!npuIntegers(list, values, 3 * spatial + 1) && !npuIntegers(list, values, 3 * spatial))
@@ -866,9 +872,33 @@ static int npuParseProgram(NpuProgram *program, const char *text, int inputCount
             if (x->rank != 2 + spatial || w->rank != 2 + spatial)
             {
                 snprintf(program->error, sizeof(program->error), "%s takes an input %s and filters %s, not %s and %s",
-                         name, spatial == 3 ? "[N, C, D, H, W]" : "[N, C, H, W]",
-                         spatial == 3 ? "[O, C, kd, kh, kw]" : "[O, C, kh, kw]", xShape, wShape);
+                         name,
+                         spatial == 3   ? "[N, C, D, H, W]"
+                         : spatial == 1 ? "[N, C, L]"
+                                        : "[N, C, H, W]",
+                         spatial == 3   ? "[O, C, kd, kh, kw]"
+                         : spatial == 1 ? "[O, C, k]"
+                                        : "[O, C, kh, kw]",
+                         xShape, wShape);
                 return 0;
+            }
+            if (spatial == 1)
+            {
+                // a 2-D convolution of height 1: x [N, C, 1, L], w [O, C / g, 1, k], the result [N, O, 1, L'] then
+                // [N, O, L']
+                if (program->count + 8 > NPU_MAX_NODES)
+                    return npuFail(program, "the program has too many operations (126 at most)");
+                int64_t tall[4] = {x->dims[0], x->dims[1], 1, x->dims[2]};
+                int64_t filtersTall[4] = {w->dims[0], w->dims[1], 1, w->dims[2]};
+                stack[depth - 2] = npuBinary(program, "Reshape", stack[depth - 2], npuI64(program, tall, 4), 4, tall);
+                stack[depth - 1] =
+                    npuBinary(program, "Reshape", stack[depth - 1], npuI64(program, filtersTall, 4), 4, filtersTall);
+                int64_t two[7] = {1, values[0], 0, values[1], 1, values[2], values[3]};
+                memcpy(values, two, sizeof(two));
+                spatial = 2;
+                node = &program->nodes[program->count];
+                x = &program->nodes[stack[depth - 2]];
+                w = &program->nodes[stack[depth - 1]];
             }
             int64_t groups = values[3 * spatial] ? values[3 * spatial] : x->dims[1];
             if (groups < 1 || x->dims[1] % groups != 0 || w->dims[0] % groups != 0)
@@ -944,29 +974,115 @@ static int npuParseProgram(NpuProgram *program, const char *text, int inputCount
             node->operands[1] = filters;
             depth -= 2;
             stack[depth++] = program->count++;
+            if (strncmp(token, "conv1d", 6) == 0)
+            {
+                // [N, O, 1, L'] -> [N, O, L']
+                const NpuNode *made = &program->nodes[stack[depth - 1]];
+                int64_t flat[3] = {made->dims[0], made->dims[1], made->dims[3]};
+                stack[depth - 1] = npuBinary(program, "Reshape", stack[depth - 1], npuI64(program, flat, 3), 3, flat);
+            }
             continue;
         }
 
         // mpool / apool<kernel h>,<kernel w>,<stride h>,<stride w>,<pad h>,<pad w>: x [N, C, H, W]; mpool3d / apool3d
-        // <kernel d,h,w>,<strides d,h,w>,<pads d,h,w>: x [N, C, D, H, W]
+        // <kernel d,h,w>,<strides d,h,w>,<pads d,h,w>: x [N, C, D, H, W]; mpool1d / apool1d<kernel>,<stride>,<pad>:
+        // x [N, C, L]
         if (strncmp(token, "mpool", 5) == 0 || strncmp(token, "apool", 5) == 0)
         {
-            int spatial = strncmp(token + 5, "3d", 2) == 0 ? 3 : 2;
+            int spatial = strncmp(token + 5, "3d", 2) == 0 ? 3 : strncmp(token + 5, "1d", 2) == 0 ? 1 : 2;
+            int oneDimension = spatial == 1;
             int64_t values[9];
-            if (!npuIntegers(token + (spatial == 3 ? 7 : 5), values, 3 * spatial))
+            if (!npuIntegers(token + (spatial == 2 ? 5 : 7), values, 3 * spatial))
                 return npuFail(program, "a pooling's attributes are not its kernel, strides and pads");
             if (depth < 1)
                 return npuFail(program, "a pooling without its input");
             const NpuNode *x = &program->nodes[stack[depth - 1]];
-            const char *name = token[0] == 'm' ? (spatial == 3 ? "npuMaxPool3d" : "npuMaxPool")
-                                               : (spatial == 3 ? "npuAvgPool3d" : "npuAvgPool");
+            const char *name = token[0] == 'm' ? (spatial == 3 ? "npuMaxPool3d" : spatial == 1 ? "npuMaxPool1d" : "npuMaxPool")
+                                               : (spatial == 3 ? "npuAvgPool3d" : spatial == 1 ? "npuAvgPool1d" : "npuAvgPool");
             char xShape[96];
             npuShapeText(xShape, sizeof(xShape), x);
             if (x->rank != 2 + spatial)
             {
                 snprintf(program->error, sizeof(program->error), "%s takes an input %s, not %s", name,
-                         spatial == 3 ? "[N, C, D, H, W]" : "[N, C, H, W]", xShape);
+                         spatial == 3   ? "[N, C, D, H, W]"
+                         : spatial == 1 ? "[N, C, L]"
+                                        : "[N, C, H, W]",
+                         xShape);
                 return 0;
+            }
+            if (oneDimension)
+            {
+                // a 2-D pooling of height 1: x [N, C, 1, L], the result [N, C, 1, L'] then [N, C, L'] (of width 1 the
+                // NPU's max pooling is wrong)
+                if (program->count + 24 > NPU_MAX_NODES)
+                    return npuFail(program, "the program has too many operations (126 at most)");
+                int64_t k = values[0], stride = values[1], pad = values[2];
+                int64_t extent = x->dims[2] + 2 * pad - k;
+                if (k <= 0 || stride <= 0 || pad < 0 || extent < 0)
+                {
+                    snprintf(program->error, sizeof(program->error),
+                             "%s of %s with a kernel of %lld: the kernel does not fit the input", name, xShape,
+                             (long long)k);
+                    return 0;
+                }
+                int64_t n = x->dims[0], c = x->dims[1], l = x->dims[2], out = extent / stride + 1;
+                int64_t tall[4] = {n, c, 1, l};
+                int at = npuBinary(program, "Reshape", stack[depth - 1], npuI64(program, tall, 4), 4, tall);
+                int result;
+                if (token[0] == 'a' && pad > 0)
+                {
+                    // an average with pads: the NPU's compiler refuses one of height 1, so the input padded with 0s
+                    // pooled without pads, divided by the same of 1s (the share of a window in the input)
+                    int64_t begin[4] = {0, 0, 0, pad}, padded[4] = {n, c, 1, l + 2 * pad};
+                    int zero = program->count++;
+                    int one = program->count++;
+                    program->nodes[one].constant = 1;
+                    int scaled = npuBinary(program, "Multiply", at, zero, 4, tall);
+                    int ones = npuBinary(program, "Add", scaled, one, 4, tall);
+                    int sides[2];
+                    int sources[2] = {at, ones};
+                    for (int side = 0; side < 2; side++)
+                    {
+                        int operands[4] = {sources[side], npuI64(program, begin, 4), npuI64(program, begin, 4), zero};
+                        int made = npuOperation(program, "Pad", 4, operands, 4, padded);
+                        program->nodes[made].padMode = 'c';
+                        int64_t pooled[4] = {n, c, 1, out};
+                        NpuNode *average = &program->nodes[program->count];
+                        average->type = "AvgPool";
+                        average->arity = 1;
+                        average->spatial = 2;
+                        average->rank = 4;
+                        memcpy(average->dims, pooled, sizeof(pooled));
+                        average->kernel[0] = 1;
+                        average->kernel[1] = k;
+                        average->strides[0] = 1;
+                        average->strides[1] = stride;
+                        average->operands[0] = made;
+                        sides[side] = program->count++;
+                    }
+                    int64_t pooled[4] = {n, c, 1, out};
+                    result = npuBinary(program, "Divide", sides[0], sides[1], 4, pooled);
+                }
+                else
+                {
+                    int64_t pooled[4] = {n, c, 1, out};
+                    NpuNode *pool = &program->nodes[program->count];
+                    pool->type = token[0] == 'm' ? "MaxPool" : "AvgPool";
+                    pool->arity = 1;
+                    pool->spatial = 2;
+                    pool->rank = 4;
+                    memcpy(pool->dims, pooled, sizeof(pooled));
+                    pool->kernel[0] = 1;
+                    pool->kernel[1] = k;
+                    pool->strides[0] = 1;
+                    pool->strides[1] = stride;
+                    pool->pads[1] = pad;
+                    pool->operands[0] = at;
+                    result = program->count++;
+                }
+                int64_t flat[3] = {n, c, out};
+                stack[depth - 1] = npuBinary(program, "Reshape", result, npuI64(program, flat, 3), 3, flat);
+                continue;
             }
             node->type = token[0] == 'm' ? "MaxPool" : "AvgPool";
             node->arity = 1;
@@ -1835,47 +1951,99 @@ static int npuParseProgram(NpuProgram *program, const char *text, int inputCount
             continue;
         }
 
+        // gmax / gavg: the max or the mean of x [N, C, ...] over every axis after N and C, kept as 1s ([N, C, 1, 1])
+        if (strcmp(token, "gmax") == 0 || strcmp(token, "gavg") == 0)
+        {
+            if (depth < 1)
+                return npuFail(program, "a global pooling without its input");
+            const NpuNode *x = &program->nodes[stack[depth - 1]];
+            if (x->rank < 3)
+            {
+                char xShape[96];
+                npuShapeText(xShape, sizeof(xShape), x);
+                snprintf(program->error, sizeof(program->error),
+                         "%s takes an input [N, C, ...] of 3 to 5 dimensions, not %s",
+                         token[1] == 'm' ? "npuGlobalMaxPool" : "npuGlobalAvgPool", xShape);
+                return 0;
+            }
+            int64_t axes[NPU_MAX_RANK];
+            int64_t dims[NPU_MAX_RANK];
+            for (int d = 0; d < x->rank; d++)
+            {
+                if (d >= 2)
+                    axes[d - 2] = d;
+                dims[d] = d < 2 ? x->dims[d] : 1;
+            }
+            int input = stack[depth - 1];
+            int rank = x->rank;
+            int axesIndex = npuI64(program, axes, rank - 2);
+            stack[depth - 1] = npuBinary(program, token[1] == 'm' ? "ReduceMax" : "ReduceMean", input, axesIndex, rank, dims);
+            program->nodes[stack[depth - 1]].keepDims = 1;
+            continue;
+        }
+
         const NpuOperation *reduction = npuReductions;
         while (reduction->token && strncmp(token, reduction->token, strlen(reduction->token)) != 0)
             reduction++;
         if (reduction->token)
         {
-            // r<name><axis>k<0|1>: the axis a constant of its own, the reduction's second operand
+            // r<name><axis>[,<axis>...]k<0|1>: the axes a constant of their own, the reduction's second operand
             const char *axisText = token + strlen(reduction->token);
-            char *end;
-            int64_t axis = strtoll(axisText, &end, 10);
-            if (end == axisText || end[0] != 'k' || (end[1] != '0' && end[1] != '1') || end[2])
-                return npuFail(program, "a reduction's axis is not written as <axis>k<0|1>");
+            int64_t axes[NPU_MAX_RANK];
+            int axisCount = 0;
+            char *end = (char *)axisText;
+            for (;;)
+            {
+                const char *from = end;
+                int64_t axis = strtoll(from, &end, 10);
+                if (end == from || axisCount == NPU_MAX_RANK)
+                    return npuFail(program, "a reduction's axes are not written as <axis>[,<axis>...]k<0|1>");
+                axes[axisCount++] = axis;
+                if (*end != ',')
+                    break;
+                end++;
+            }
+            if (end[0] != 'k' || (end[1] != '0' && end[1] != '1') || end[2])
+                return npuFail(program, "a reduction's axes are not written as <axis>[,<axis>...]k<0|1>");
             if (depth < 1)
                 return npuFail(program, "a reduction without its operand");
             const NpuNode *x = &program->nodes[stack[depth - 1]];
-            int64_t normal = axis < 0 ? axis + x->rank : axis;
-            if (normal < 0 || normal >= x->rank)
+            int reduced[NPU_MAX_RANK] = {0};
+            for (int a = 0; a < axisCount; a++)
             {
-                char xShape[96];
-                npuShapeText(xShape, sizeof(xShape), x);
-                snprintf(program->error, sizeof(program->error), "a reduction along axis %lld of %s: it has %d",
-                         (long long)axis, xShape, x->rank);
-                return 0;
+                int64_t normal = axes[a] < 0 ? axes[a] + x->rank : axes[a];
+                if (normal < 0 || normal >= x->rank || reduced[normal])
+                {
+                    char xShape[96];
+                    npuShapeText(xShape, sizeof(xShape), x);
+                    snprintf(program->error, sizeof(program->error),
+                             normal >= 0 && normal < x->rank
+                                 ? "a reduction along axis %lld of %s twice"
+                                 : "a reduction along axis %lld of %s: it has %d",
+                             (long long)axes[a], xShape, x->rank);
+                    return 0;
+                }
+                reduced[normal] = 1;
+                axes[a] = normal;
             }
 
-            NpuNode *axes = node;
-            axes->axisConstant = 1;
-            axes->values[0] = normal;
-            axes->valueCount = 1;
-            axes->rank = 1;
-            axes->dims[0] = 1;
+            NpuNode *axesNode = node;
+            axesNode->axisConstant = 1;
+            memcpy(axesNode->values, axes, sizeof(int64_t) * (size_t)axisCount);
+            axesNode->valueCount = axisCount;
+            axesNode->rank = 1;
+            axesNode->dims[0] = axisCount;
             int axesIndex = program->count++;
 
             node = &program->nodes[program->count];
             node->type = reduction->type;
             node->arity = 2;
-            node->axis = normal;
+            node->axis = axes[0];
             node->keepDims = end[1] == '1';
             node->rank = 0;
             for (int d = 0; d < x->rank; d++)
             {
-                if (d != normal)
+                if (!reduced[d])
                     node->dims[node->rank++] = x->dims[d];
                 else if (node->keepDims)
                     node->dims[node->rank++] = 1;
@@ -1933,27 +2101,36 @@ static int npuParseProgram(NpuProgram *program, const char *text, int inputCount
         stack[depth++] = program->count++;
     }
 
-    if (depth != 1)
-        return npuFail(program, "the program does not leave one result");
-    // the result last: an input or a constant left alone is copied through an operation of its own
-    if (stack[0] != program->count - 1 || program->nodes[stack[0]].arity == 0)
+    // the results: what the program left, one an expression (npuRun([r0, r1], (x) => [e0, e1], ...) leaves two)
+    if (depth < 1 || depth > NPU_MAX_RESULTS)
+        return npuFail(program, "the program does not leave 1 to 8 results");
+    program->results = depth;
+    for (int r = 0; r < depth; r++)
     {
-        if (program->count + 2 > NPU_MAX_NODES)
-            return npuFail(program, "the program has too many operations (126 at most)");
-        const NpuNode *x = &program->nodes[stack[0]];
-        // x + 0: the graph's output made by an operation
-        NpuNode *zero = &program->nodes[program->count];
-        zero->rank = 0;
-        zero->constant = 0;
-        program->count++;
-        NpuNode *node = &program->nodes[program->count];
-        node->type = "Add";
-        node->arity = 2;
-        node->operands[0] = stack[0];
-        node->operands[1] = program->count - 1;
-        node->rank = x->rank;
-        memcpy(node->dims, x->dims, sizeof(node->dims));
-        program->count++;
+        // an input or a constant left alone, or an operation already a result, is copied through an operation of its
+        // own: x + 0
+        int copy = program->nodes[stack[r]].arity == 0;
+        for (int e = 0; e < r; e++)
+            copy |= stack[e] == stack[r];
+        if (copy)
+        {
+            if (program->count + 2 > NPU_MAX_NODES)
+                return npuFail(program, "the program has too many operations (126 at most)");
+            const NpuNode *x = &program->nodes[stack[r]];
+            NpuNode *zero = &program->nodes[program->count];
+            zero->rank = 0;
+            zero->constant = 0;
+            program->count++;
+            NpuNode *node = &program->nodes[program->count];
+            node->type = "Add";
+            node->arity = 2;
+            node->operands[0] = stack[r];
+            node->operands[1] = program->count - 1;
+            node->rank = x->rank;
+            memcpy(node->dims, x->dims, sizeof(node->dims));
+            stack[r] = program->count++;
+        }
+        program->resultNodes[r] = stack[r];
     }
     return 1;
 }
@@ -2225,7 +2402,11 @@ static char *npuProgramXml(const NpuProgram *program, size_t *size, uint8_t **we
                     npuAppendPort(&xml, o, operand, NULL);
             }
             npuAppend(&xml, "</input><output>");
-            npuAppendPort(&xml, node->arity, node, i == program->count - 1 ? "result" : NULL);
+            char names[16] = "";
+            for (int r = 0; r < program->results; r++)
+                if (program->resultNodes[r] == i)
+                    snprintf(names, sizeof(names), r ? "result%d" : "result", r);
+            npuAppendPort(&xml, node->arity, node, names[0] ? names : NULL);
             if (strcmp(node->type, "TopK") == 0)
             {
                 npuAppend(&xml, "<port id=\"%d\" precision=\"I32\">", node->arity + 1);
@@ -2237,10 +2418,15 @@ static char *npuProgramXml(const NpuProgram *program, size_t *size, uint8_t **we
         }
     }
 
-    int result = program->count;
-    npuAppend(&xml, "<layer id=\"%d\" name=\"result/sink_port_0\" type=\"Result\" version=\"opset1\"><input>", result);
-    npuAppendPort(&xml, 0, &program->nodes[program->count - 1], NULL);
-    npuAppend(&xml, "</input></layer>\n</layers>\n<edges>\n");
+    // the Result layers, after the operations, in the results' order
+    for (int r = 0; r < program->results; r++)
+    {
+        npuAppend(&xml, "<layer id=\"%d\" name=\"result/sink_port_%d\" type=\"Result\" version=\"opset1\"><input>",
+                  program->count + r, r);
+        npuAppendPort(&xml, 0, &program->nodes[program->resultNodes[r]], NULL);
+        npuAppend(&xml, "</input></layer>\n");
+    }
+    npuAppend(&xml, "</layers>\n<edges>\n");
     for (int i = 0; i < program->count; i++)
     {
         const NpuNode *node = &program->nodes[i];
@@ -2252,8 +2438,9 @@ static char *npuProgramXml(const NpuProgram *program, size_t *size, uint8_t **we
                       node->operands[o], from->type ? from->arity + (node->secondOutput && o == 0) : 0, i, o);
         }
     }
-    npuAppend(&xml, "<edge from-layer=\"%d\" from-port=\"%d\" to-layer=\"%d\" to-port=\"0\"/>\n", program->count - 1,
-              program->nodes[program->count - 1].arity, result);
+    for (int r = 0; r < program->results; r++)
+        npuAppend(&xml, "<edge from-layer=\"%d\" from-port=\"%d\" to-layer=\"%d\" to-port=\"0\"/>\n",
+                  program->resultNodes[r], program->nodes[program->resultNodes[r]].arity, program->count + r);
     npuAppend(&xml, "</edges>\n<rt_info><is_new_api value=\"true\"/><use_indices_for_io_metadata value=\"true\"/>"
                     "</rt_info>\n</net>\n");
     *size = xml.length;
@@ -2269,10 +2456,12 @@ typedef struct
     char *key;             // the program and the input shapes
     int inputs;
     size_t inputBytes[NPU_MAX_INPUTS];
-    size_t outputBytes;
+    int results;
+    size_t outputBytes[NPU_MAX_RESULTS];
     ze_handle graph, list; // list: the graph's execution, closed, run again for each call
     uint8_t *input;        // what the graph was made from: a graph may keep reading it (an imported blob does)
-    void *buffers[NPU_MAX_INPUTS + 1]; // host memory the NPU reads (the inputs) and writes (the result, last)
+    void *buffers[NPU_MAX_INPUTS + NPU_MAX_RESULTS]; // host memory the NPU reads (the inputs) and writes (the
+                                                     // results, after them)
     uint64_t lastUse;
 } NpuGraph;
 
@@ -2490,8 +2679,13 @@ static ze_handle npuCreateGraph(const NpuProgram *program, const char *key, uint
     npuAppend(&flags, "\" --inputs_layouts=\"");
     for (int i = 0; i < program->inputs; i++)
         npuAppend(&flags, i ? " %d:%s" : "%d:%s", i, layouts[program->nodes[i].rank]);
-    npuAppend(&flags, "\" --outputs_precisions=\"0:FP16\" --outputs_layouts=\"0:%s\" --config NPU_PLATFORM=\"AUTO_DETECT\"",
-              layouts[program->nodes[program->count - 1].rank]);
+    npuAppend(&flags, "\" --outputs_precisions=\"");
+    for (int r = 0; r < program->results; r++)
+        npuAppend(&flags, r ? " %d:FP16" : "%d:FP16", r);
+    npuAppend(&flags, "\" --outputs_layouts=\"");
+    for (int r = 0; r < program->results; r++)
+        npuAppend(&flags, r ? " %d:%s" : "%d:%s", r, layouts[program->nodes[program->resultNodes[r]].rank]);
+    npuAppend(&flags, "\" --config NPU_PLATFORM=\"AUTO_DETECT\"");
 
     ze_graph_desc_2_t desc = {ZE_STRUCTURE_TYPE_GRAPH_DESC_2, NULL, ZE_GRAPH_FORMAT_NGRAPH_LITE, irSize, ir,
                               flags.text, 0};
@@ -2519,7 +2713,7 @@ static void npuDropGraph(NpuGraph *entry)
         npu.graph->pfnDestroy(entry->graph);
     free(entry->input);
     free(entry->key);
-    for (int i = 0; i <= NPU_MAX_INPUTS; i++)
+    for (int i = 0; i < NPU_MAX_INPUTS + NPU_MAX_RESULTS; i++)
         if (entry->buffers[i])
             npu.zeMemFree(npu.context, entry->buffers[i]);
     memset(entry, 0, sizeof(*entry));
@@ -2555,21 +2749,23 @@ static NpuGraph *npuGraphFor(const NpuProgram *program, const char *key)
         npuStop("out of memory", 0);
     strcpy(entry->key, key);
     entry->inputs = program->inputs;
+    entry->results = program->results;
     entry->lastUse = ++npuUses;
 
     ze_graph_properties_t properties = {ZE_STRUCTURE_TYPE_GRAPH_PROPERTIES, NULL, 0};
     NPU(npu.graph->pfnGetProperties(entry->graph, &properties), "pfnGetProperties failed");
-    if (properties.numGraphArgs != (uint32_t)program->inputs + 1)
-        npuStop("the graph does not have an argument per input and its result", (NpuResult)properties.numGraphArgs);
+    if (properties.numGraphArgs != (uint32_t)(program->inputs + program->results))
+        npuStop("the graph does not have an argument per input and result", (NpuResult)properties.numGraphArgs);
 
-    for (int i = 0; i <= program->inputs; i++)
+    for (int i = 0; i < program->inputs + program->results; i++)
     {
-        const NpuNode *node = i < program->inputs ? &program->nodes[i] : &program->nodes[program->count - 1];
+        const NpuNode *node = i < program->inputs ? &program->nodes[i]
+                                                  : &program->nodes[program->resultNodes[i - program->inputs]];
         size_t bytes = (size_t)npuElements(node) * 2;
         if (i < program->inputs)
             entry->inputBytes[i] = bytes;
         else
-            entry->outputBytes = bytes;
+            entry->outputBytes[i - program->inputs] = bytes;
         ze_host_mem_alloc_desc_t hostDesc = {ZE_STRUCTURE_TYPE_HOST_MEM_ALLOC_DESC, NULL, 0};
         NPU(npu.zeMemAllocHost(npu.context, &hostDesc, bytes ? bytes : 2, 4096, &entry->buffers[i]),
             "zeMemAllocHost failed");
@@ -2610,6 +2806,8 @@ static struct
     TsArray *arrays[NPU_MAX_INPUTS];
     int ranks[NPU_MAX_INPUTS];
     int64_t dims[NPU_MAX_INPUTS][NPU_MAX_RANK];
+    int outputs;                         // the results after the first (npuRunOutput), in order
+    TsArray *others[NPU_MAX_RESULTS - 1];
 } npuCall;
 
 static void npuNoNpu(void)
@@ -2635,19 +2833,39 @@ static void npuRunCall(TsArray *result, const char *what)
         exit(1);
     }
 
-    const NpuNode *output = &program->nodes[program->count - 1];
-    int64_t elements = npuElements(output);
-    if (result->length < elements)
+    // the result arrays: the first, then the others in order, one a result the program leaves
+    TsArray *results[NPU_MAX_RESULTS];
+    results[0] = result;
+    for (int r = 0; r < npuCall.outputs; r++)
+        results[1 + r] = npuCall.others[r];
+    if (program->results != 1 + npuCall.outputs)
     {
-        char shape[96];
-        npuShapeText(shape, sizeof(shape), output);
-        fprintf(stderr, "tslang npu: %s: the result has %lld elements (%s), its array %lld\n", what,
-                (long long)elements, shape, (long long)result->length);
+        fprintf(stderr, "tslang npu: %s: the program leaves %d results, for %d arrays (program '%s')\n", what,
+                program->results, 1 + npuCall.outputs, npuCall.program);
         exit(1);
     }
 
+    int empty = 0;
+    for (int r = 0; r < program->results; r++)
+    {
+        const NpuNode *output = &program->nodes[program->resultNodes[r]];
+        int64_t elements = npuElements(output);
+        if (results[r]->length < elements)
+        {
+            char shape[96];
+            npuShapeText(shape, sizeof(shape), output);
+            if (program->results == 1)
+                fprintf(stderr, "tslang npu: %s: the result has %lld elements (%s), its array %lld\n", what,
+                        (long long)elements, shape, (long long)results[r]->length);
+            else
+                fprintf(stderr, "tslang npu: %s: result %d has %lld elements (%s), its array %lld\n", what, r + 1,
+                        (long long)elements, shape, (long long)results[r]->length);
+            exit(1);
+        }
+        empty |= elements == 0;
+    }
+
     // nothing to compute: an empty input or result (no graph of a 0-sized dimension)
-    int empty = elements == 0;
     for (int i = 0; i < npuCall.inputs; i++)
         empty |= npuElements(&program->nodes[i]) == 0;
     if (empty)
@@ -2677,7 +2895,8 @@ static void npuRunCall(TsArray *result, const char *what)
         memcpy(entry->buffers[i], npuCall.arrays[i]->data, entry->inputBytes[i]);
     NPU(npu.zeCommandQueueExecuteCommandLists(npu.queue, 1, &entry->list, NULL), "running the graph");
     NPU(npu.zeCommandQueueSynchronize(npu.queue, UINT64_MAX), "running the graph");
-    memcpy(result->data, entry->buffers[entry->inputs], entry->outputBytes);
+    for (int r = 0; r < entry->results; r++)
+        memcpy(results[r]->data, entry->buffers[entry->inputs + r], entry->outputBytes[r]);
     if (npuVerbose())
         fprintf(stderr, "tslang npu: %s ran in %.3f ms\n", key, npuNow() - start);
 }
@@ -2689,6 +2908,7 @@ TSLANG_NPU_EXPORT void __tslang_npu_run_begin(const char *program)
     npuEnter();
     npuCall.program = program;
     npuCall.inputs = 0;
+    npuCall.outputs = 0;
 }
 
 TSLANG_NPU_EXPORT void __tslang_npu_run_input(TsArray *array, int32_t rank, int32_t d0, int32_t d1, int32_t d2,
@@ -2701,6 +2921,14 @@ TSLANG_NPU_EXPORT void __tslang_npu_run_input(TsArray *array, int32_t rank, int3
     npuCall.ranks[i] = rank;
     int64_t dims[NPU_MAX_RANK] = {d0, d1, d2, d3, d4};
     memcpy(npuCall.dims[i], dims, sizeof(dims));
+}
+
+// a result's array after the first, in order (npuRun([r0, r1, ...], ...))
+TSLANG_NPU_EXPORT void __tslang_npu_run_output(TsArray *array)
+{
+    if (npuCall.outputs >= NPU_MAX_RESULTS - 1)
+        npuStop("npuRun gives 8 results at most", 0);
+    npuCall.others[npuCall.outputs++] = array;
 }
 
 TSLANG_NPU_EXPORT void __tslang_npu_run_end(TsArray *result)
@@ -2729,6 +2957,7 @@ TSLANG_NPU_EXPORT void __tslang_npu_matmul(TsArray *c, TsArray *a, TsArray *b, i
     npuEnter();
     npuCall.program = programs[form];
     npuCall.inputs = 2;
+    npuCall.outputs = 0;
     npuCall.arrays[0] = a;
     npuCall.arrays[1] = b;
     npuCall.ranks[0] = npuCall.ranks[1] = 2;

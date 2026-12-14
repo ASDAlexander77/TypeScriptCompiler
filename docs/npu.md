@@ -102,6 +102,9 @@ so a kernel shaped for NVIDIA's GPUs is a poor fit there. The NPU is the integra
 - The first argument is the `f16[]` the result is written to, flat, row-major; the second the arrow; then, for each of
   the arrow's parameters in order, its input written in the call as `[array, sizes]`: an `f16[]` and its 1 to 5
   sizes (`[x, m, k]` is an m x k matrix, `[b, n]` a vector). 8 inputs at most.
+- Several results from one graph: a list of `f16[]`s first, and the arrow a list of as many expressions,
+  `npuRun([sums, tops], (g) => [npuSum(g), npuReduceMax(g)], [g, rows, cols])`; each expression its result, written
+  to its array (8 at most). A graph run once for them all, rather than once each.
 - The arrow is one expression, `(x, ...) => expression` or `(x, ...) => { return expression; }`, made of:
   - its parameters and numbers (constants, `f16` when computed);
   - `+`, `-`, `*`, `/`, `**` and a prefix `-`, element-wise;
@@ -116,6 +119,9 @@ so a kernel shaped for NVIDIA's GPUs is a poor fit there. The NPU is the integra
     each convolved by its O / g of the filters, `w` [O, C / g, kh, kw], as PyTorch's `groups`;
   - `npuDepthwiseConv2d(x, w, options?)`: a convolution of each channel by its own filters (groups of one
     channel), `w` [C x m, 1, kh, kw] for m filters a channel; the options `npuConv2d`'s but groups;
+  - `npuConv1d(x, w, options?)`: the same in one dimension, of `x` [N, C, L] (sequences of C channels) by `w`
+    [O, C / groups, k], strides, pads and dilations numbers and `groups` as above (`groups: C`, a filter a
+    channel, a depthwise one); run as a 2-D convolution of height 1;
   - `npuConv3d(x, w, options?)`: the same in three dimensions, of `x` [N, C, D, H, W] (a volume, or frames of a
     video) by `w` [O, C / groups, kd, kh, kw], each of strides, pads and dilations a number or `[d, h, w]`, and
     `groups` as above. The NPU's compiler takes a 3-D convolution only of constant filters, so the runtime makes
@@ -124,6 +130,12 @@ so a kernel shaped for NVIDIA's GPUs is a poor fit there. The NPU is the integra
   - `npuMaxPool(x, options)` and `npuAvgPool(x, options)`: pooling of `x` [N, C, H, W], the options written in the
     call as for `npuConv2d`: `kernel` (given), `strides` (the kernel's by default) and `pads` (0). An average is of
     the window's elements in the input, pads left out;
+  - `npuMaxPool1d(x, options)`, `npuAvgPool1d(x, options)`: the same of `x` [N, C, L], kernel, strides and pads
+    numbers; run as a 2-D pooling of height 1 (an average with pads as the average of the input padded
+    with 0s over that of 1s: the NPU's compiler refuses the one of height 1 with pads);
+  - `npuGlobalMaxPool(x)`, `npuGlobalAvgPool(x)`: the max or the mean of `x` [N, C, ...] (1-D, 2-D or 3-D) over
+    all its axes after N and C, kept as 1s: [N, C, 1, 1] of [N, C, H, W], as ONNX's GlobalMaxPool and
+    GlobalAveragePool;
   - `npuMaxPool3d(x, options)`, `npuAvgPool3d(x, options)`: the same of `x` [N, C, D, H, W], each of kernel,
     strides and pads a number or `[d, h, w]`;
   - `npuLayerNorm(x, gamma?, beta?, epsilon?)`: `x` normalized along its last axis, `(x - mean) / sqrt(variance +
@@ -170,7 +182,9 @@ so a kernel shaped for NVIDIA's GPUs is a poor fit there. The NPU is the integra
   - `npuSum(x, axis?, keepDims?)`, `npuMean`, `npuReduceMax` and `npuReduceMin`: along one axis, the last by
     default (`-1`; an axis from the end when negative), an integer written in the call. The axis is dropped, or kept
     as a size of 1 with `keepDims` `true`, so that the result broadcasts back: `x - npuMean(x, -1, true)` takes each
-    row's mean from it. A reduction of a vector is a number (the result array 1 element).
+    row's mean from it. A reduction of a vector is a number (the result array 1 element). Several axes at once are
+    written as a list: `npuSum(x, [0, 1])` the sum of a matrix, `npuMean(x, [-2, -1], true)` the mean of each
+    image of [N, C, H, W] as [N, C, 1, 1]; each axis once.
 
   Anything else is an error when the program is compiled, naming it: a variable of the program, say, is not read in
   the arrow (`not 's' (only the arrow's own parameters: give it as an input)`): give it as an input.
@@ -243,7 +257,6 @@ times the integrated GPU's `float` products here (in `f16`). A discrete GPU is f
 
 ## Not done
 
-- More operations: global pooling (a mean over both axes is `npuMean(npuMean(x))`), 1-D convolutions and pooling, reductions over several axes at once; and more than one result from a graph.
 - `Float16Array`s, and arrays kept on the NPU between products (as `GpuArray`s are on the GPU): each product copies.
 - Other NPUs: AMD's and Qualcomm's have no Level Zero driver (DirectML reaches them on Windows).
 - Tests on CI, which has no NPU: `test/npu/CMakeLists.txt` compiles the calls and checks the errors; `npu_matmul.ts`,

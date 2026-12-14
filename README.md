@@ -19,6 +19,7 @@ them on the fly via a built-in JIT — no Node.js or JavaScript runtime required
 - [Quick start](#quick-start)
 - [Memory models](#memory-models)
 - [GPU kernels](#gpu-kernels)
+- [NPU graphs](#npu-graphs)
 - [Documentation](#documentation)
 - [Showcase: native_ts_graphics](#showcase-native_ts_graphics)
 - [Community](#community) · [License](#license) · [Contributing](#contributing)
@@ -121,6 +122,30 @@ function main() {
 The interface ray tracer above, one GPU thread per pixel (`rtbench_gpu.ts`), renders 512x512 in 1.9 ms on an RTX 5080. See
 [GPU kernels](docs/gpu.md) for `gpuMap`/`gpuReduce`/`gpuSort`, shared memory, atomics and more.
 
+## NPU graphs
+
+`npuRun` runs an arrow on an Intel NPU (AI Boost) as one graph: matrix products, convolutions, pooling,
+normalizations, attention and element-wise math, in `f16`. The compiler turns the arrow into the graph's operations,
+and the runtime compiles that graph for the inputs' shapes once, through the NPU's Level Zero driver (no OpenVINO),
+and runs it again on each call.
+
+```typescript
+function main() {
+    const x: f16[] = [1, 2, 3, 4, 5, 6];  // 2 x 3
+    const w: f16[] = [1, 0, 0, 1, 1, 1];  // 3 x 2
+    const b: f16[] = [0.5, -10];
+    const y: f16[] = [0, 0, 0, 0];
+    const total: f16[] = [0];
+    // one graph, two results: a layer, and the sum of its input
+    npuRun([y, total], (x, w, b) => [npuRelu(npuMatMul(x, w) + b), npuSum(x, [0, 1])], [x, 2, 3], [w, 3, 2], [b, 2]);
+    console.log(y);     // [ 4.5, 0, 10.5, 1 ]
+    console.log(total); // [ 21 ]
+}
+```
+
+On a Core Ultra 9 285K the NPU does `f16` 4096³ products at 2.2 TFLOPS, and 32 batched 128³ products in one graph
+in about 1 ms. See [NPU graphs](docs/npu.md) for every operation, `npuMatMul`, and comparisons with the GPU.
+
 ## Documentation
 
 | Topic | Page |
@@ -136,7 +161,7 @@ The interface ray tracer above, one GPU thread per pixel (`rtbench_gpu.ts`), ren
 | Calling C++ classes (`@cpp`) | [docs/cpp-classes.md](docs/cpp-classes.md) |
 | JSX in `.tsx` files: elements as calls of your own factory | [docs/jsx.md](docs/jsx.md) |
 | GPU kernels (`@kernel`, `gpuLaunch`) on NVIDIA, AMD and Intel GPUs | [docs/gpu.md](docs/gpu.md) |
-| NPU graphs: matrix products and element-wise chains (`npuMatMul`, `npuRun`; Intel AI Boost through Level Zero) | [docs/npu.md](docs/npu.md) |
+| NPU graphs: matrix products, convolutions, pooling, attention and element-wise math (`npuMatMul`, `npuRun`; Intel AI Boost through Level Zero) | [docs/npu.md](docs/npu.md) |
 | Building the compiler from source | [docs/building.md](docs/building.md) |
 | What's new and roadmap | [docs/whats-new.md](docs/whats-new.md) |
 | JavaScript built-in objects library | [Default Library repo](https://github.com/ASDAlexander77/TypeScriptCompilerDefaultLib/) |
