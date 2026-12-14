@@ -15424,6 +15424,7 @@ class MLIRGenImpl
                                           const GenContext &genContext, unsigned dimensions = 1,
                                           StringRef reduceBuiltin = "gpuReduce");
 
+    void mlirGenGpuClassTypes(mlir::Location location, const GenContext &genContext);
     mlir::LogicalResult mlirGenGpuHolds(mlir::Location location, ArrayRef<std::pair<mlir::Value, mlir::Value>> holds,
                                         const GenContext &genContext);
 

@@ -232,9 +232,13 @@ across launches, and a `GpuArray` lives there for as long as the program keeps i
 - `gpuLaunch`, `gpuReduce` and `gpuBatch` run under `-mm=gc` (the default) and `-mm=rc`. Under `-mm=rc`:
   - A kernel's code has no counts. Its arrays and objects are the program's, held for the launch, or its own (on its
     threads' stacks, `gpuLocal`, `gpuShared`), and the GPU's copies of them have no count word.
-  - A kernel stores no reference into an object the launch gave it (`nodes[i].next = nodes[0]`, or `= null`): that
-    is an error. The field would come back uncounted: the object it names could be freed while the field holds it,
-    and the one it held would never be. Under `-mm=gc` the collector sees the field, and the kernel is fine.
+  - A kernel may change which object a field holds (`nodes[i].next = nodes[0]`, `= null`, an element of an array of
+    objects a field holds). The GPU has no counts, so the copy back counts it: each field found holding another
+    object than before gives the new one a reference and the old one's back, the new ones first, so a swap
+    (`a.next = b; b.next = a`) frees nothing, and an object no field holds any longer is freed then. Before the
+    launch the program tells the runtime each class's vtable and type tag, whose routines count an object as its own
+    class does. A kernel that puts another array into a field that holds one (`a.xs = b.xs`) stops the program,
+    saying so: under `-mm=rc` a kernel changes an array's elements, not which array a field holds.
   - `gpuBatch` holds a reference to each array it keeps on the GPU, from its first launch until the batch ends and
     the array is copied back. Under `-mm=gc` the collector keeps those arrays alive. Under `-mm=rc` the batch's own
     reference does, so an array the program drops inside the batch (a temporary) is not freed, and its address not

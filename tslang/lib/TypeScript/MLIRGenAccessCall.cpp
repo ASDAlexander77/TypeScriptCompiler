@@ -5729,6 +5729,14 @@ if (__n > 1) {
             return mlir::failure();
         }
 
+        // -mm=rc: the classes whose objects the launch may copy, each its vtable and its type tag
+        // (GpuRuntime.c's __tslang_gpu_class): a kernel may change which object a field holds, and the copy back
+        // counts it with the routines of each object's own class
+        if (hasObjectArguments && compileOptions.isRefCounted())
+        {
+            mlirGenGpuClassTypes(location, genContext);
+        }
+
         auto callOp = builder.create<mlir_ts::CallOp>(location, stubOp, callOperands);
         // the kernel's writes into the copies of arrays of an object type, back into their objects
         for (auto &[unpack, objects, packed] : objectArrayCopies)
@@ -6125,6 +6133,48 @@ function __gpu_sort_T(__a: T[]) {
         }
 
         return mlir::success();
+    }
+
+    void MLIRGenImpl::mlirGenGpuClassTypes(mlir::Location location, const GenContext &genContext)
+    {
+        auto name = "__tslang_gpu_class";
+        auto funcOp = theModule.lookupSymbol<mlir_ts::FuncOp>(name);
+        if (!funcOp)
+        {
+            auto funcType =
+                mlir_ts::FunctionType::get(builder.getContext(), {getOpaqueType(), getStringType()}, {}, false);
+            mlir::OpBuilder::InsertionGuard guard(builder);
+            builder.setInsertionPointToStart(theModule.getBody());
+            funcOp = mlir_ts::FuncOp::create(stripMetadata(location), name, funcType);
+            funcOp.setPrivate();
+            pushFunction(funcOp);
+        }
+
+        TypeOfOpHelper toh(builder);
+        for (auto &classInfo : moduleClasses)
+        {
+            if (!classInfo || !classInfo->classType || !classInfo->getHasVirtualTable() ||
+                !gpuObjectSize(classInfo->classType))
+            {
+                continue;
+            }
+
+            auto vtableAddress =
+                resolveFullNameIdentifier(location, concat(classInfo->fullName, VTABLE_NAME), true, genContext);
+            if (!vtableAddress)
+            {
+                continue;
+            }
+
+            auto vtable = cast(location, getOpaqueType(), vtableAddress, genContext);
+            auto tag = toh.typeDescriptorValue(location, classInfo->classType);
+            if (vtable.failed_or_no_value() || !tag)
+            {
+                continue;
+            }
+
+            builder.create<mlir_ts::CallOp>(location, funcOp, mlir::ValueRange{V(vtable), tag});
+        }
     }
 
     ValueOrLogicalResult MLIRGenImpl::mlirGenGpuBatch(mlir::Location location, SmallVector<mlir::Value, 4> &operands,

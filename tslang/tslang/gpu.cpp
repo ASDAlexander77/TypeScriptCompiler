@@ -5310,72 +5310,9 @@ llvm::Expected<std::unique_ptr<llvm::Module>> prepareDeviceModule(llvm::Module &
     llvm::ModuleAnalysisManager countsDceAnalyses;
     llvm::GlobalDCEPass().run(*device, countsDceAnalyses);
 
-    // -mm=rc: a kernel stores no reference into the program's memory (`a[i].next = a[0]`, a field of an object the
-    // launch gave it). It comes back with the object's fields, but uncounted: the GPU has no counts, and the
-    // object it names would be freed while the field still holds it. Its own objects, on its threads' stacks, may
-    // hold one another
-    if (refCounted)
-    {
-        // (a pointer, or one in an aggregate: an optional field's `{ptr, i1}`)
-        std::function<bool(llvm::Type *)> holdsPointer = [&](llvm::Type *type) {
-            if (type->isPointerTy())
-            {
-                return true;
-            }
-
-            if (auto structType = llvm::dyn_cast<llvm::StructType>(type))
-            {
-                return llvm::any_of(structType->elements(), holdsPointer);
-            }
-
-            if (auto arrayType = llvm::dyn_cast<llvm::ArrayType>(type))
-            {
-                return holdsPointer(arrayType->getElementType());
-            }
-
-            return false;
-        };
-
-        std::vector<llvm::Function *> kernels;
-        for (auto &kernelName : kernelNames)
-        {
-            if (auto kernel = device->getFunction(kernelName); kernel && !kernel->isDeclaration())
-            {
-                kernels.push_back(kernel);
-            }
-        }
-
-        for (auto function : reachedFrom(kernels))
-        {
-            for (auto &instruction : llvm::instructions(*function))
-            {
-                auto store = llvm::dyn_cast<llvm::StoreInst>(&instruction);
-                // null too: the reference the field held is given up, uncounted (a leak)
-                if (!store || !holdsPointer(store->getValueOperand()->getType()))
-                {
-                    continue;
-                }
-
-                auto target = llvm::getUnderlyingObject(store->getPointerOperand(), 0);
-                if (llvm::isa<llvm::AllocaInst>(target))
-                {
-                    continue;
-                }
-
-                if (auto global = llvm::dyn_cast<llvm::GlobalVariable>(target);
-                    global && global->getAddressSpace() != 0)
-                {
-                    continue; // gpuShared's memory, the block's own
-                }
-
-                return makeError("'" + sourceName(function->getName()) +
-                                 "' stores a reference into an object the launch gave it (`a[i].next = a[0]`, "
-                                 "or null), "
-                                 "which -mm=rc does not count on the GPU: under -mm=rc a kernel changes an object's "
-                                 "fields of numbers, not which objects its fields hold");
-            }
-        }
-    }
+    // -mm=rc: a kernel may store a reference into an object the launch gave it (`a[i].next = a[0]`, or null). The GPU
+    // has no counts; the copy back counts it (GpuRuntime.c's gpuRelinksCount, with the classes the program gives it
+    // before the launch: MLIRGenImpl::mlirGenGpuClassTypes)
 
     // the kernel subset: what is left to call is the GPU's own (llvm.* intrinsics, the block's builtins), or it is
     // refused

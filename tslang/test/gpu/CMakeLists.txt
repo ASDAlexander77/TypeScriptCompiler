@@ -1212,7 +1212,8 @@ endif()
 # for; gpuScan and gpuSort (and gpuFilter, gpuFold, gpuSort's keys) launch without a batch of their own
 if ("NVPTX" IN_LIST LLVM_TARGETS_TO_BUILD)
     set(gpu_rc_compiles batch batch_filter kernel classes class_links class_virtual callbacks fused local shared objects objects_recursive
-        recursive_stack math_random scan_sort structs typed_arrays reduce small_gaps matmul_kinds helper_array warp print array)
+        recursive_stack math_random scan_sort structs typed_arrays reduce small_gaps matmul_kinds helper_array warp print array
+        class_relink class_relink_null class_relink_optional)
     foreach(gpu_rc_compile IN LISTS gpu_rc_compiles)
         add_test(NAME test-gpu-compile-rc-${gpu_rc_compile}
                  COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib -mm=rc --gpu-arch=sm_75
@@ -1256,14 +1257,25 @@ if ("NVPTX" IN_LIST LLVM_TARGETS_TO_BUILD)
                          PASS_REGULAR_EXPRESSION "ts.NewArray[^\n]*__owned_result[^\n]*\n[^\n]*ts.Retain"
                          FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}" TIMEOUT 120)
 
+    # a kernel that changes which object a field holds: under -mm=rc the launch gives the runtime each class's vtable
+    # and type tag (__tslang_gpu_class), and the copy back counts the change; -mm=gc has no counts to give
+    add_test(NAME test-gpu-compile-rc-class-relink-counted
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib -mm=rc --gpu-arch=sm_75
+                     "${gpu_compile_dir}/class_relink.ts" -o -)
+    set_tests_properties(test-gpu-compile-rc-class-relink-counted PROPERTIES
+                         PASS_REGULAR_EXPRESSION "call void @__tslang_gpu_class\\(ptr @Node\\.\\.vtbl, ptr getelementptr [^)]*@td_[0-9]+_class"
+                         FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}" TIMEOUT 120)
+    add_test(NAME test-gpu-compile-gc-class-relink-uncounted
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib -mm=gc --gpu-arch=sm_75
+                     "${gpu_compile_dir}/class_relink.ts" -o -)
+    set_tests_properties(test-gpu-compile-gc-class-relink-uncounted PROPERTIES PASS_REGULAR_EXPRESSION "\\.entry "
+                         FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}|__tslang_gpu_class" TIMEOUT 120)
+
     # what -mm=rc refuses, with the reason
-    set(gpu_rc_error_names class-relink class-relink-null class-relink-optional class-store calls-heap)
-    set(gpu_rc_error_files class_relink class_relink_null class_relink_optional class_store calls_heap)
+    set(gpu_rc_error_names class-store calls-heap)
+    set(gpu_rc_error_files class_store calls_heap)
     set(gpu_rc_error_patterns
-        "'k' stores a reference into an object the launch gave it"
-        "'k' stores a reference into an object the launch gave it"
-        "'k' stores a reference into an object the launch gave it"
-        "'k' stores a reference into an object the launch gave it"
+        "'k' stores into an array of class objects"
         "it makes something on the CPU's heap")
     foreach(gpu_rc_error_name gpu_rc_error_file gpu_rc_error_pattern IN ZIP_LISTS gpu_rc_error_names gpu_rc_error_files gpu_rc_error_patterns)
         add_test(NAME test-gpu-error-rc-${gpu_rc_error_name}
