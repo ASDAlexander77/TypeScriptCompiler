@@ -2916,6 +2916,20 @@ namespace own_inference
             return false;
         }
 
+        // ...captured by closures only: not by a method of an object literal, whose box the literal borrows and
+        // empties before the literal is kept (a copy would call through a null cell)
+        auto intoOtherBox = llvm::any_of(cell.getUsers(), [&](mlir::Operation *user) {
+            auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(user);
+            auto propertyRefOp = storeOp && storeOp.getValue() == cell
+                                     ? storeOp.getReference().getDefiningOp<mlir_ts::PropertyRefOp>()
+                                     : mlir_ts::PropertyRefOp();
+            return propertyRefOp && !closureOfBox(propertyRefOp.getObjectRef());
+        });
+        if (intoOtherBox)
+        {
+            return false;
+        }
+
         // assigned: here (a store into the cell, with its ts.ReleaseSlot), or by a closure that captures it
         return llvm::any_of(cell.getUsers(), [&](mlir::Operation *user) {
             auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(user);
