@@ -72,7 +72,7 @@ writes a and b there and reads c back for each product, as each NPU run does:
 | 16 x 256 x 1024 x 256 | 2.2 - 2.6 ms | 0.79 ms | 5.5 ms | 22 ms | 28 ms |
 
 The discrete GPU computes several times faster once its arrays are there, but a batch that has to go there and back
-is faster on the NPU (1.4 to 2.1 times). The integrated GPU, through this compiler's own matrix kernels, is 3 to 10
+is faster on the NPU (1.8 to 2.5 times). The integrated GPU, through this compiler's own matrix kernels, is 3 to 10
 times slower than the NPU.
 `npuAttention` of 12 heads, 512 queries and keys of 64 takes 2.2 - 2.6 ms (3.1 - 3.5 causal); of 32 heads, 1024 of
 128, causal, 21 - 23 ms (0.75 - 0.83 TFLOPS).
