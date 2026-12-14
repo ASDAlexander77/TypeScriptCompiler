@@ -136,6 +136,9 @@ constexpr int64_t OWN_CAPTURED_CELL_POSITION = -5;
 // result is the caller's to own, but no use of it may come after any of these arguments is given
 // back, and it may not be kept anywhere that outlives them.
 #define OWN_RESULT_BOUNDED_ATTR_NAME "__own_result_bounded"
+// A call of a generator's creator: its result is the generator's state, typed as such or as an interface it
+// meets (`: Generator<T>`) - stepping it runs the body on what the call was given (#1378).
+#define OWN_GENERATOR_MAKER_ATTR_NAME "__own_generator_maker"
 // A generator method's store of `this` into its box (`.this`), when the state borrows it: the store
 // keeps nothing, so the method does not keep `this` (OwnershipSignaturePass::keeps).
 #define OWN_STATE_BORROW_ATTR_NAME "__own_state_borrow"

@@ -290,6 +290,7 @@ class OwnershipInferencePass
     bool capturedByClosure(mlir::Value root);
     // a `let` a try, catch or finally declares, hoisted with no initializer and given one value only (#1390)
     bool isHoistedAlias(mlir_ts::VariableOp varOp);
+    bool isFieldReadAlias(mlir_ts::VariableOp varOp);
     // --own-fallback=count: does the op take a value read out of an object literal whose box borrows (#1359)?
     bool readsBorrowingLiteral(mlir::Operation *op);
     void disarmReport()
@@ -1299,6 +1300,7 @@ class OwnershipInferencePass
     // `Generator` interface the call may be any generator's `next()`, this one's too (TSLANG 189).
     // Not `next`, `return`, `throw`, which the interface lets anyone assign, nor the captured box.
     static bool readsRunningGeneratorState(mlir::Operation *read);
+    mlir::Operation *generatorMakerOf(mlir::Value value);
     // ...and is `field` such a field, of the state the method runs on?
     static bool isRunningGeneratorStateField(mlir_ts::PropertyRefOp field);
 

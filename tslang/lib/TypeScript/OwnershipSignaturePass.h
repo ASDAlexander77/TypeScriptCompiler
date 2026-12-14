@@ -1142,6 +1142,7 @@ class OwnershipSignaturePass : public mlir::PassWrapper<OwnershipSignaturePass, 
     void giveBorrowingRecordsTheirVTables(mlir::ModuleOp module);
     // the arguments each call's callees may capture into a closure (OWN_CAPTURED_ARGS_ATTR_NAME, #1373)
     void markCapturedArgs();
+    void markGeneratorMakers();
 
     void classifyRecordBox(mlir_ts::NewOp newOp);
     // Is `field` the `.captured` box of a literal's arrows that borrows its copies (spec 68): every one

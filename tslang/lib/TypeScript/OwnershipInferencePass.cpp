@@ -2215,7 +2215,7 @@ namespace own_inference
                                OWN_OVERRIDABLE_CALL_ATTR_NAME, OWN_OVERRIDABLE_VIA_ATTR_NAME, OWN_FILL_ATTR_NAME,
                                OWN_FRESH_RESULT_ATTR_NAME,
                                OWN_ASSIGNS_CAPTURES_ATTR_NAME,
-                               OWN_RESULT_BOUNDED_ATTR_NAME, OWN_STATE_BORROW_ATTR_NAME,
+                               OWN_RESULT_BOUNDED_ATTR_NAME, OWN_STATE_BORROW_ATTR_NAME, OWN_GENERATOR_MAKER_ATTR_NAME,
                                OWN_CAPTURE_BORROW_ATTR_NAME, OWN_BORROWING_ARRAY_ATTR_NAME,
                                OWN_BORROWING_BOX_ATTR_NAME})
             {
@@ -3396,8 +3396,9 @@ namespace own_inference
         {
             auto *candidate = fn.letsUsedAfterCalls[index];
             auto varOp = mlir::dyn_cast<mlir_ts::VariableOp>(candidate);
-            if (!varOp || !(run.localBorrowingLets.contains(varOp) || borrowsOnly(varOp)) || givenOwnedValue(varOp) ||
-                groupCounted(varOp))
+            // (or one given a field read and nothing else, a for-of's held array: isFieldReadAlias, #1418)
+            if (!varOp || !(run.localBorrowingLets.contains(varOp) || borrowsOnly(varOp) || isFieldReadAlias(varOp)) ||
+                givenOwnedValue(varOp) || groupCounted(varOp))
             {
                 others.push_back(candidate);
             }
@@ -4580,6 +4581,28 @@ namespace own_inference
                 for (auto &use : current.getUses())
                 {
                     auto *user = use.getOwner();
+                    // (a call in a `try`, `ts.Invoke`, ends its block: given the value as an argument, it carries it
+                    // nowhere - only what it passes on to a successor is, #1395)
+                    auto givenToInvoke = false;
+                    if (isCall(user) && user->hasTrait<mlir::OpTrait::IsTerminator>() &&
+                        llvm::is_contained(callArgs(user), current))
+                    {
+                        givenToInvoke = true;
+                        if (auto branch = mlir::dyn_cast<mlir::BranchOpInterface>(user))
+                        {
+                            for (unsigned next = 0; next < user->getNumSuccessors(); ++next)
+                            {
+                                givenToInvoke = givenToInvoke &&
+                                                !llvm::is_contained(branch.getSuccessorOperands(next).getForwardedOperands(), current);
+                            }
+                        }
+                    }
+
+                    if (givenToInvoke)
+                    {
+                        continue;
+                    }
+
                     if (mlir::isa<mlir_ts::VariableOp>(user) || user->hasTrait<mlir::OpTrait::IsTerminator>())
                     {
                         return true;

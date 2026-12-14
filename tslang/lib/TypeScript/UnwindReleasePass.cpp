@@ -591,9 +591,18 @@ class UnwindReleasePass : public mlir::PassWrapper<UnwindReleasePass, mlir::Oper
     }
 
     // what a release gives back, and how
+    // (and the release of what an object on the stack holds where its scope ends - `const k = new K()` promoted to the
+    // frame: an exception out of a call before it left the fields K holds to no one, #1413. Not the one that clears
+    // the object as it is made, `reset`)
+    static bool isContentsRelease(mlir::Operation *op)
+    {
+        auto releaseContentsOp = mlir::dyn_cast<mlir_ts::ReleaseContentsOp>(op);
+        return releaseContentsOp && !releaseContentsOp.getReset();
+    }
+
     static mlir::Value resourceOf(mlir::Operation *op)
     {
-        if (mlir::isa<mlir_ts::ReleaseOp, mlir_ts::ReleaseSlotOp, mlir_ts::ReleaseCellOp>(op))
+        if (mlir::isa<mlir_ts::ReleaseOp, mlir_ts::ReleaseSlotOp, mlir_ts::ReleaseCellOp>(op) || isContentsRelease(op))
         {
             return op->getOperand(0);
         }
@@ -603,7 +612,7 @@ class UnwindReleasePass : public mlir::PassWrapper<UnwindReleasePass, mlir::Oper
 
     static bool isRelease(mlir::Operation *op)
     {
-        return mlir::isa<mlir_ts::ReleaseOp, mlir_ts::ReleaseSlotOp, mlir_ts::ReleaseCellOp>(op);
+        return mlir::isa<mlir_ts::ReleaseOp, mlir_ts::ReleaseSlotOp, mlir_ts::ReleaseCellOp>(op) || isContentsRelease(op);
     }
 
     // a release that is the giving-up half of an overwrite: a store to the same slot follows in the block
@@ -633,7 +642,8 @@ class UnwindReleasePass : public mlir::PassWrapper<UnwindReleasePass, mlir::Oper
     // would give back?
     bool touches(mlir::Operation *op, mlir::Value resource)
     {
-        if (isRelease(op) || mlir::isa<mlir_ts::RetainOp, mlir_ts::RetainSlotOp, mlir_ts::RetainCellOp>(op))
+        // (a stack object made again, `reset`, in a loop: what it held is the last turn's, given back already)
+        if (isRelease(op) || mlir::isa<mlir_ts::RetainOp, mlir_ts::RetainSlotOp, mlir_ts::RetainCellOp, mlir_ts::ReleaseContentsOp>(op))
         {
             return op->getOperand(0) == resource;
         }

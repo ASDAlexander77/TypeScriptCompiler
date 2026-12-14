@@ -1,5 +1,5 @@
-// -mm=own rejects, with --own-fallback=count too: a value read out of a global is lent to a call that replaces the
-// global, in a `try`: nothing gives the read's count back on the unwind leg yet, so the error stays.
+// -mm=own rejects: a value read out of a global is lent to a call that replaces the global, in a `try`.
+// --own-fallback=count holds the read across the call; the unwind leg gives it back (#1395).
 class C { v: number[] = []; constructor(public x: number) { for (let k = 0; k < 2000; k++) this.v.push(k); } m() { G = new C(this.x + 1); return this.x + this.v.length; } self() { G = new C(7); return this; } }
 let G: C = new C(1);
 function run(h: C) { G = new C(2); if (h.x > 100000) throw "x"; return h.x + h.v.length; }

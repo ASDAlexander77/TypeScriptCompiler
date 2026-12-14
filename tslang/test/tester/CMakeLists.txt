@@ -8897,6 +8897,7 @@ set(own_error_cases
     "own_err_borrow_bound_method|:25:11: error: '[^']*' borrows '[^']*' and cannot be stored, returned or captured"
     "own_err_borrow_catch_local|:28:13: error: '[^']*' borrows '[^']*' and cannot be stored, returned or captured"
     "own_err_borrow_finally_local|:27:13: error: '[^']*' borrows '[^']*' and cannot be stored, returned or captured"
+    "own_err_generator_closure_location|:9:26: error: closures that capture a variable are not supported by -mm=own here yet"
     "own_err_borrow_derived_ref|:28:21: error: '[^']*' borrows '[^']*' but is used here after '[^']*' is released or overwritten"
     "own_err_const_alias_move|:12:5: error: '[^']*' borrows '[^']*' and cannot be assigned"
     "own_err_const_alias_field|:15:5: error: '[^']*' is moved here while '[^']*' borrows it"
@@ -10986,7 +10987,7 @@ foreach(array_loop_mm "-mm=rc" "-mm=own --own-fallback=count")
 endforeach()
 
 # rc and -mm=own: a for-of holds the array it began with, read out of an object its body frees or whose field it replaces (#1414)
-foreach(forof_freed_mm "-mm=rc" "-mm=own" "-mm=own --own-fallback=count")
+foreach(forof_freed_mm "-mm=rc" "-mm=gc" "-mm=own" "-mm=own --own-fallback=count")
     string(REPLACE " " ";" forof_freed_mm_args "${forof_freed_mm}")
     string(REGEX REPLACE "[^a-z]+" "-" forof_freed_mm_name "${forof_freed_mm}")
     add_test(NAME test-jit-own-forof-field-array-freed-by-body${forof_freed_mm_name}
@@ -10997,6 +10998,154 @@ foreach(forof_freed_mm "-mm=rc" "-mm=own" "-mm=own --own-fallback=count")
                          PROPERTIES PASS_REGULAR_EXPRESSION "(^|\n)94600[\r\n]"
                                     FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
 endforeach()
+
+# rc, gc and -mm=own: a generator calling a method on what it captured (#1423); rc held it from the generator's entry,
+# given back on one step only (a leak each generator) - the IR test: the hold right before the call
+foreach(gen_method_mm "-mm=rc" "-mm=gc" "-mm=own")
+    string(REGEX REPLACE "[^a-z]+" "-" gen_method_mm_name "${gen_method_mm}")
+    add_test(NAME test-jit-rc-generator-captured-method-call${gen_method_mm_name}
+             COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib ${gen_method_mm}
+                     --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                     "${PROJECT_SOURCE_DIR}/test/tester/own/rc_generator_captured_method_call.ts")
+    set_tests_properties(test-jit-rc-generator-captured-method-call${gen_method_mm_name}
+                         PROPERTIES PASS_REGULAR_EXPRESSION "(^|\n)12000[\r\n]"
+                                    FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
+endforeach()
+add_test(NAME test-rc-generator-captured-method-call-hold
+         COMMAND $<TARGET_FILE:tslang> --emit=mlir --no-default-lib -mm=rc
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/rc_generator_captured_method_call.ts")
+set_tests_properties(test-rc-generator-captured-method-call-hold
+                     PROPERTIES PASS_REGULAR_EXPRESSION "\"ts[.]Retain\"[(]%[0-9]+[)] : [(]!ts[.]class<@K[^\n]*\n *%[0-9]+ = \"ts[.]CallIndirect\""
+                                FAIL_REGULAR_EXPRESSION "[(]!ts[.]ref<!ts[.]tuple<[{]\"k\",!ts[.]class<@K[^\n]*[)] -> !ts[.]ref<!ts[.]class<@K[^\n]*\n *%[0-9]+ = \"ts[.]Load\"[^\n]*\n *\"ts[.]Retain\"|error:|Stack dump")
+
+# rc, -mm=own and --own-fallback=count: a generator given a field read and stepped by its for-of (#1420 review)
+foreach(gen_field_arg_mm "-mm=rc" "-mm=own" "-mm=own --own-fallback=count")
+    string(REPLACE " " ";" gen_field_arg_mm_args "${gen_field_arg_mm}")
+    string(REGEX REPLACE "[^a-z]+" "-" gen_field_arg_mm_name "${gen_field_arg_mm}")
+    add_test(NAME test-jit-own-fallback-generator-field-argument${gen_field_arg_mm_name}
+             COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib ${gen_field_arg_mm_args}
+                     --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                     "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_generator_field_argument.ts")
+    set_tests_properties(test-jit-own-fallback-generator-field-argument${gen_field_arg_mm_name}
+                         PROPERTIES PASS_REGULAR_EXPRESSION "(^|\n)120000[\r\n]"
+                                    FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
+endforeach()
+
+# rc and --own-fallback=count: a nested field store across a C function given a callback that frees the object (#1420 review)
+foreach(c_callback_mm "-mm=rc" "-mm=own --own-fallback=count")
+    string(REPLACE " " ";" c_callback_mm_args "${c_callback_mm}")
+    string(REGEX REPLACE "[^a-z]+" "-" c_callback_mm_name "${c_callback_mm}")
+    add_test(NAME test-jit-own-rc-nested-store-c-callback${c_callback_mm_name}
+             COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib ${c_callback_mm_args}
+                     --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                     "${PROJECT_SOURCE_DIR}/test/tester/own/own_rc_nested_store_c_callback.ts")
+    set_tests_properties(test-jit-own-rc-nested-store-c-callback${c_callback_mm_name}
+                         PROPERTIES PASS_REGULAR_EXPRESSION "(^|\n)bad 0 2[\r\n]"
+                                    FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
+endforeach()
+
+# rc and --own-fallback=count: an element read in a try inside a loop, given to a call that frees it, is counted (#1395)
+foreach(try_loop_mm "-mm=rc" "-mm=own --own-fallback=count")
+    string(REPLACE " " ";" try_loop_mm_args "${try_loop_mm}")
+    string(REGEX REPLACE "[^a-z]+" "-" try_loop_mm_name "${try_loop_mm}")
+    add_test(NAME test-jit-own-fallback-try-loop-element-freed-by-call${try_loop_mm_name}
+             COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib ${try_loop_mm_args}
+                     --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                     "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_try_loop_element_freed_by_call.ts")
+    set_tests_properties(test-jit-own-fallback-try-loop-element-freed-by-call${try_loop_mm_name}
+                         PROPERTIES PASS_REGULAR_EXPRESSION "(^|\n)80000[\r\n]"
+                                    FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
+endforeach()
+
+# rc and -mm=own: a for-of element freed by stepping a generator given the local (#1378)
+foreach(gen_stepped_mm "-mm=rc" "-mm=own" "-mm=own --own-fallback=count")
+    string(REPLACE " " ";" gen_stepped_mm_args "${gen_stepped_mm}")
+    string(REGEX REPLACE "[^a-z]+" "-" gen_stepped_mm_name "${gen_stepped_mm}")
+    add_test(NAME test-jit-own-generator-stepped-frees-element${gen_stepped_mm_name}
+             COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib ${gen_stepped_mm_args}
+                     --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                     "${PROJECT_SOURCE_DIR}/test/tester/own/own_generator_stepped_frees_element.ts")
+    set_tests_properties(test-jit-own-generator-stepped-frees-element${gen_stepped_mm_name}
+                         PROPERTIES PASS_REGULAR_EXPRESSION "(^|\n)48000[\r\n]"
+                                    FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
+endforeach()
+
+# rc and --own-fallback=count: a for-of element freed through a generator stepped, or keeping the local in its body (#1378, #1392)
+foreach(gen_borrow_mm "-mm=rc" "-mm=own --own-fallback=count")
+    string(REPLACE " " ";" gen_borrow_mm_args "${gen_borrow_mm}")
+    string(REGEX REPLACE "[^a-z]+" "-" gen_borrow_mm_name "${gen_borrow_mm}")
+    add_test(NAME test-jit-own-fallback-generator-borrow-freed${gen_borrow_mm_name}
+             COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib ${gen_borrow_mm_args}
+                     --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                     "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_generator_borrow_freed.ts")
+    set_tests_properties(test-jit-own-fallback-generator-borrow-freed${gen_borrow_mm_name}
+                         PROPERTIES PASS_REGULAR_EXPRESSION "(^|\n)48000[\r\n]"
+                                    FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
+endforeach()
+
+# rc and --own-fallback=count: a nested field store whose right side frees the object the field is in through a
+# method, an alias or a pop (#1412)
+foreach(nested_freed_mm "-mm=rc" "-mm=own --own-fallback=count")
+    string(REPLACE " " ";" nested_freed_mm_args "${nested_freed_mm}")
+    string(REGEX REPLACE "[^a-z]+" "-" nested_freed_mm_name "${nested_freed_mm}")
+    add_test(NAME test-jit-own-fallback-nested-field-store-middle-freed${nested_freed_mm_name}
+             COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib ${nested_freed_mm_args}
+                     --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                     "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_nested_field_store_middle_freed.ts")
+    set_tests_properties(test-jit-own-fallback-nested-field-store-middle-freed${nested_freed_mm_name}
+                         PROPERTIES PASS_REGULAR_EXPRESSION "(^|\n)60000[\r\n]"
+                                    FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
+endforeach()
+
+# -mm=own: what a stack object's fields hold is given back by the pad of a call that throws before its scope ends (#1413)
+foreach(unwind_stack_mm "-mm=own" "-mm=own --own-fallback=count")
+    string(REPLACE " " ";" unwind_stack_mm_args "${unwind_stack_mm}")
+    string(REGEX REPLACE "[^a-z]+" "-" unwind_stack_mm_name "${unwind_stack_mm}")
+    add_test(NAME test-jit-own-unwind-stack-object-fields${unwind_stack_mm_name}
+             COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib ${unwind_stack_mm_args}
+                     --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                     "${PROJECT_SOURCE_DIR}/test/tester/own/own_unwind_stack_object_fields.ts")
+    set_tests_properties(test-jit-own-unwind-stack-object-fields${unwind_stack_mm_name}
+                         PROPERTIES PASS_REGULAR_EXPRESSION "(^|\n)leaked 0 sum 2404[\r\n]"
+                                    FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
+endforeach()
+
+# rc and -mm=own: no pad of a call before the stack object is made again in a loop gives back the last turn's fields (#1413)
+foreach(unwind_stack_again_mm "-mm=rc" "-mm=own" "-mm=own --own-fallback=count")
+    string(REPLACE " " ";" unwind_stack_again_mm_args "${unwind_stack_again_mm}")
+    string(REGEX REPLACE "[^a-z]+" "-" unwind_stack_again_mm_name "${unwind_stack_again_mm}")
+    add_test(NAME test-jit-own-unwind-stack-object-made-again${unwind_stack_again_mm_name}
+             COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib ${unwind_stack_again_mm_args}
+                     --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                     "${PROJECT_SOURCE_DIR}/test/tester/own/own_unwind_stack_object_made_again.ts")
+    set_tests_properties(test-jit-own-unwind-stack-object-made-again${unwind_stack_again_mm_name}
+                         PROPERTIES PASS_REGULAR_EXPRESSION "(^|\n)6000[\r\n]"
+                                    FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
+endforeach()
+
+# rc, gc and -mm=own: a for-of over a field's array cleared in place by a call in its body: own follows the loop's held
+# array to the field, gc walks the array the loop began with (#1418)
+foreach(forof_cleared_mm "-mm=rc" "-mm=gc" "-mm=own" "-mm=own --own-fallback=count")
+    string(REPLACE " " ";" forof_cleared_mm_args "${forof_cleared_mm}")
+    string(REGEX REPLACE "[^a-z]+" "-" forof_cleared_mm_name "${forof_cleared_mm}")
+    add_test(NAME test-jit-own-forof-field-array-cleared-in-place${forof_cleared_mm_name}
+             COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib ${forof_cleared_mm_args}
+                     --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                     "${PROJECT_SOURCE_DIR}/test/tester/own/own_forof_field_array_cleared_in_place.ts")
+    set_tests_properties(test-jit-own-forof-field-array-cleared-in-place${forof_cleared_mm_name}
+                         PROPERTIES PASS_REGULAR_EXPRESSION "(^|\n)800500[\r\n]"
+                                    FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
+endforeach()
+
+# --own-fallback=count: the loop's held array, a borrow of what a local borrows, used after that local's owner is
+# overwritten: counted (#1418; plain own refuses it, own_err_borrow_derived_ref)
+add_test(NAME test-jit-own-fallback-borrow-derived-ref-forof
+         COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own --own-fallback=count
+                 --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_err_borrow_derived_ref.ts")
+set_tests_properties(test-jit-own-fallback-borrow-derived-ref-forof
+                     PROPERTIES PASS_REGULAR_EXPRESSION "(^|\n)6[\r\n]"
+                                FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
 
 # -mm=own: the for-of's held array ends with the loop (a move of the owner after it, or before a break, stays accepted),
 # and a store after the call does not make it reach the borrow (#1414)
@@ -11525,13 +11674,15 @@ add_test(NAME test-jit-own-fallback-global-argument-order-loop
 set_tests_properties(test-jit-own-fallback-global-argument-order-loop
                      PROPERTIES PASS_REGULAR_EXPRESSION "60089999 2"
                                 FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
-add_test(NAME test-own-fallback-err-own_err_global_argument_in_try
-         COMMAND $<TARGET_FILE:tslang> --emit=obj --no-default-lib -mm=own --own-fallback=count
-                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_err_global_argument_in_try.ts"
-                 -o "${CMAKE_CURRENT_BINARY_DIR}/own-fallback-err-own_err_global_argument_in_try.obj")
-set_tests_properties(test-own-fallback-err-own_err_global_argument_in_try PROPERTIES
-                     PASS_REGULAR_EXPRESSION ":6:75: error: a value read out of the global 'G' is lent to a call that may release or overwrite it"
-                     FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed")
+# (#1395: the flag holds the read across the call in the `try` - the call, an invoke, carries it into no next round -
+# and the unwind leg gives it back, UnwindReleasePass: counted, rc's output)
+add_test(NAME test-jit-own-fallback-global-argument-in-try
+         COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own --own-fallback=count
+                 --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_err_global_argument_in_try.ts")
+set_tests_properties(test-jit-own-fallback-global-argument-in-try
+                     PROPERTIES PASS_REGULAR_EXPRESSION "(^|\n)60059999 2[\r\n]"
+                                FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
 add_test(NAME test-jit-own-fallback-global-virtual-method-loop
          COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own --own-fallback=count
                  --shared-libs=$<TARGET_FILE:TypeScriptRuntime>

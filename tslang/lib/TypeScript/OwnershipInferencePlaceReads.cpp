@@ -737,6 +737,16 @@ namespace own_inference
                     slotValue = slotLoad.getReference();
                 }
 
+                // (a local given a field read and nothing else - a for-of's held array, `for (const x of k.arr)`,
+                // #1414: what is read through it is read through that field, `k.arr`, which a call that clears or
+                // replaces the field frees: the chain goes on from the read, #1418)
+                if (auto aliasLet = slotValue ? slotValue.getDefiningOp<mlir_ts::VariableOp>() : mlir_ts::VariableOp();
+                    aliasLet && isFieldReadAlias(aliasLet))
+                {
+                    bases.push_back(aliasLet.getInitializer());
+                    continue;
+                }
+
                 // (a local never assigned that borrows what a walking one does, `const e = p`, the same: it is given
                 // its initializer only - readsBorrowingLocal)
                 auto borrowingLet = slotValue ? slotValue.getDefiningOp<mlir_ts::VariableOp>() : mlir_ts::VariableOp();
@@ -1039,6 +1049,24 @@ namespace own_inference
     // the same `let` as one declared with it: what is read through it is that value's (chainOf), and what reads the
     // value reads it (derivedFrom). Taken for a root of its own, `let k18 = k12; const n = k18.arr[0]; k12.swapIn(n)`
     // and `let k18 = k12; const n = k12.arr[0]; k18.swapIn(n)` read a freed element (#1390)
+    // A local given a field read (`k.arr`, `ks[0].arr`) as its initializer and nothing after, not captured: the same as the
+    // read, as a for-of's held array is (#1414, #1418)
+    bool OwnershipInferencePass::isFieldReadAlias(mlir_ts::VariableOp varOp)
+    {
+        auto initializer = varOp.getInitializer();
+        auto fieldRead = initializer ? initializer.getDefiningOp<mlir_ts::LoadOp>() : mlir_ts::LoadOp();
+        if (!fieldRead || varOp.getCaptured().value_or(false) ||
+            !mlir::isa_and_nonnull<mlir_ts::PropertyRefOp, mlir_ts::ElementRefOp, mlir_ts::InterfaceSymbolRefOp>(
+                fieldRead.getReference().getDefiningOp()))
+        {
+            return false;
+        }
+
+        return llvm::all_of(varOp->getUsers(), [&](mlir::Operation *user) {
+            return mlir::isa<mlir_ts::LoadOp, mlir_ts::RetainSlotOp, mlir_ts::ReleaseSlotOp, mlir_ts::DebugVariableOp>(user);
+        });
+    }
+
     bool OwnershipInferencePass::isHoistedAlias(mlir_ts::VariableOp varOp)
     {
         if (varOp.getInitializer() || varOp.getCaptured().value_or(false))
@@ -1359,6 +1387,74 @@ namespace own_inference
         }
 
         return false;
+    }
+
+    // The call that made a generator's state - `g(k13)` of a `function* g(k: K)` - when `value` is that state, read
+    // straight or out of a local nothing assigns again: an object whose storage has the generator's step (#1378)
+    mlir::Operation *OwnershipInferencePass::generatorMakerOf(mlir::Value value)
+    {
+        for (auto depth = 0; value && depth < 4; depth++)
+        {
+            // (the method read off it, `it.next` bound to the state, or through an interface it meets: `it: Generator<T>`)
+            if (auto loadOp = value.getDefiningOp<mlir_ts::LoadOp>())
+            {
+                if (auto propertyRefOp = loadOp.getReference().getDefiningOp<mlir_ts::PropertyRefOp>())
+                {
+                    value = propertyRefOp.getObjectRef();
+                }
+                else if (auto interfaceRefOp = loadOp.getReference().getDefiningOp<mlir_ts::InterfaceSymbolRefOp>())
+                {
+                    value = interfaceRefOp.getInterfaceVal();
+                }
+            }
+
+            // (the method bound again to the interface's `this`)
+            if (auto boundOp = value.getDefiningOp<mlir_ts::CreateBoundFunctionOp>())
+            {
+                value = boundOp.getThisVal();
+            }
+
+            if (auto thisOp = value.getDefiningOp<mlir_ts::ExtractInterfaceThisOp>())
+            {
+                value = thisOp->getOperand(0);
+            }
+
+            // (the state viewed as an interface it meets: cast, or made one with the interface's vtable)
+            if (mlir::isa_and_nonnull<mlir_ts::CastOp, mlir_ts::NewInterfaceOp>(value.getDefiningOp()))
+            {
+                value = value.getDefiningOp()->getOperand(0);
+            }
+
+            // (a call of a creator the signature pass marked, its result typed as the state or as an interface)
+            if (auto *def = value.getDefiningOp(); def && isCall(def) && def->hasAttr(OWN_GENERATOR_MAKER_ATTR_NAME))
+            {
+                return def;
+            }
+
+            auto objectType = mlir::dyn_cast<mlir_ts::ObjectType>(value.getType());
+            auto storage = objectType ? mlir::dyn_cast<mlir_ts::TupleType>(objectType.getStorageType()) : mlir_ts::TupleType();
+            if ((!storage || storage.getIndex(mlir::StringAttr::get(value.getContext(), GENERATOR_STEP)) < 0) &&
+                !mlir::isa<mlir_ts::InterfaceType>(value.getType()))
+            {
+                return nullptr;
+            }
+
+            if (auto *def = value.getDefiningOp(); def && isCall(def))
+            {
+                return storage ? def : nullptr;
+            }
+
+            auto loadOp = value.getDefiningOp<mlir_ts::LoadOp>();
+            auto varOp = loadOp ? loadOp.getReference().getDefiningOp<mlir_ts::VariableOp>() : mlir_ts::VariableOp();
+            if (!varOp || varOp.getCaptured().value_or(false) || !isUnassignedSlot(varOp.getResult()))
+            {
+                return nullptr;
+            }
+
+            value = varOp.getInitializer();
+        }
+
+        return nullptr;
     }
 
     bool OwnershipInferencePass::readsRunningGeneratorState(mlir::Operation *read)
@@ -1764,6 +1860,18 @@ namespace own_inference
                         }))
                     {
                         return true;
+                    }
+
+                    // (a generator's state, stepped - `it.next()` of an `it = g(k13)`: its body runs on what the call
+                    // that made it was given, held in its capture box, #1378)
+                    if (auto *maker = depth < 8 ? generatorMakerOf(rootOf(operand)) : nullptr)
+                    {
+                        // (not the read itself given to it, `each(h.items)` stepped by its for-of: the generator borrows
+                        // that, and is checked as such)
+                        auto makerArgs = callArgs(maker);
+                        return llvm::any_of(makerArgs, [&](mlir::Value arg) {
+                            return !fromRead.contains(arg) && arg != read->getResult(0) && reaches(arg, depth + 1);
+                        });
                     }
 
                     auto *lender = depth < 8 ? borrowingCall(rootOf(operand)) : nullptr;

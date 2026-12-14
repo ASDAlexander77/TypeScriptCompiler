@@ -533,6 +533,13 @@ namespace mlirgen
 
         // return value
         auto yieldRetValue = getYieldReturnObject(nf, location, yieldExpressionAST->expression, false);
+        // (the yield's own span, where it has one: the span read back from its location fell past the end of the
+        // file, and what the literal holds - a closure's captures - was reported there, #1386)
+        if (yieldExpressionAST->pos >= 0 && yieldExpressionAST->_end > yieldExpressionAST->pos)
+        {
+            yieldRetValue->pos = yieldExpressionAST->pos;
+            yieldRetValue->_end = yieldExpressionAST->_end;
+        }
         auto result = mlirGen(yieldRetValue, genContext);
         EXIT_IF_FAILED_OR_NO_VALUE(result)
         auto yieldValue = V(result);

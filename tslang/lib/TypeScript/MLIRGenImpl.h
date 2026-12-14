@@ -2063,6 +2063,10 @@ class MLIRGenImpl
 
         auto ownedLocal = localPlace && (isOwnedLocalSlot(localPlace) || isCapturedCellSlot(localPlace));
         auto captured = localPlace && (isCapturedVariableCell(localPlace) || isCapturedCellSlot(localPlace));
+        // (an object reached through a field or an element, `p.v.w`, `p.arr[0].w`: any call may free it - a method
+        // replacing `p.v` -, any store into an object - through another name, `q.v = ..` of `const q = p` -, and any
+        // array op that removes elements - `p.arr.pop()` (#1412). Not a store to a local, nor a push: that frees nothing)
+        auto nested = !places.empty();
         auto gives = [&](mlir::Operation *op) {
             auto found = false;
             op->walk([&](mlir::Operation *inner) {
@@ -2071,7 +2075,55 @@ class MLIRGenImpl
                     auto reference = storeOp.getReference();
                     found |= ownedLocal && sameFieldPlace(reference, localPlace);
                     found |= llvm::any_of(places, [&](mlir::Value place) { return sameFieldPlace(reference, place); });
+                    // (not a parameter's slot nor a captured cell: those free no object of the store's)
+                    found |= nested && !reference.getDefiningOp<mlir_ts::VariableOp>() &&
+                             !reference.getDefiningOp<mlir_ts::ParamOp>() && !isCapturedVariableCell(reference) &&
+                             !isCapturedCellSlot(reference);
                 }
+
+                // (not a declared C function, `sqrt(i)`: one with no `.` in its name frees no object of the program's,
+                // as UnwindReleasePass takes it - a hold around each nested store made a hot loop 50% slower)
+                mlir::FlatSymbolRefAttr calleeName;
+                if (auto symbolCallOp = mlir::dyn_cast<mlir_ts::SymbolCallInternalOp>(inner))
+                {
+                    calleeName = symbolCallOp.getCalleeAttr();
+                }
+                else if (auto callIndirectOp = mlir::dyn_cast<mlir_ts::CallIndirectOp>(inner))
+                {
+                    if (auto symbolRefOp = callIndirectOp.getCallee().getDefiningOp<mlir_ts::SymbolRefOp>())
+                    {
+                        calleeName = symbolRefOp.getIdentifierAttr();
+                    }
+                }
+
+                // (only a C function, as LowerToLLVM's isCDeclaration: not one imported from a DLL, a module or C++,
+                // which may run the program's code; and given only plain values - a function value, a closure or an
+                // opaque handle it may call back into the program, `qsort(.., cmp)`: held, #1420 review)
+                auto plainValue = [&](mlir::Type type) {
+                    if (auto literalType = mlir::dyn_cast<mlir_ts::LiteralType>(type))
+                    {
+                        type = literalType.getElementType();
+                    }
+
+                    return mlir::isa<mlir::IntegerType, mlir::FloatType, mlir::IndexType, mlir_ts::NumberType,
+                                     mlir_ts::BooleanType, mlir_ts::StringType>(type);
+                };
+                if (calleeName)
+                {
+                    auto callee = theModule.lookupSymbol<mlir_ts::FuncOp>(calleeName);
+                    auto args = mlir::isa<mlir_ts::CallIndirectOp>(inner) ? inner->getOperands().drop_front()
+                                                                          : inner->getOperands();
+                    if (callee && callee.isDeclaration() && !callee.getName().contains('.') && !callee->hasAttr("import") &&
+                        !callee->hasAttr(DLL_IMPORT) && !callee->hasAttr(CPP_METHOD_ATTR_NAME) &&
+                        llvm::all_of(args.getTypes(), plainValue))
+                    {
+                        return;
+                    }
+                }
+
+                found |= nested && (mlir::isa<mlir::CallOpInterface>(inner) ||
+                                    mlir::isa<mlir_ts::InvokeOp, mlir_ts::InvokeHybridOp, mlir_ts::ArrayPopOp,
+                                              mlir_ts::ArrayShiftOp, mlir_ts::ArraySpliceOp, mlir_ts::SetLengthOfOp>(inner));
 
                 // (the calls own takes for one, isCall: an invoke is not a CallOpInterface)
                 found |= captured && (mlir::isa<mlir::CallOpInterface>(inner) ||
@@ -8439,7 +8491,7 @@ class MLIRGenImpl
         auto _a = nf.createIdentifier(S(".a"));
         auto arrayVar =
             nf.createVariableDeclaration(_a, undefined, undefined, nf.createIdentifier(S(EXPR_TEMPVAR_NAME)));
-        // rc and -mm=own: an array read out of an object (`for (const x of k.arr)`) is held by the loop, not named
+        // an array read out of an object (`for (const x of k.arr)`) is held by the loop, not named
         // through the place it was in: the body may free that object (`k = new K()`) or replace the field
         // (`k.replaceArr()`), and the next step read through freed memory (#1414). JavaScript iterates the array the
         // loop began with, too. Under rc the local's count keeps it; under own it is a borrow the inference checks
@@ -8448,8 +8500,8 @@ class MLIRGenImpl
             auto place = loadOp ? loadOp.getReference().getDefiningOp() : nullptr;
             return place && mlir::isa<mlir_ts::PropertyRefOp, mlir_ts::ElementRefOp, mlir_ts::InterfaceSymbolRefOp>(place);
         };
-        auto heldByLoop = (compileOptions.memoryModel == MemoryModelRC || compileOptions.memoryModel == MemoryModelOwn) &&
-                          isa<mlir_ts::ArrayType>(exprValue.getType()) && !forOfStatementAST->awaitModifier && readFromObject();
+        // (under every memory model: gc iterates the array the loop began with too, as JavaScript does, #1418)
+        auto heldByLoop = isa<mlir_ts::ArrayType>(exprValue.getType()) && !forOfStatementAST->awaitModifier && readFromObject();
         if (!heldByLoop)
         {
             arrayVar->internalFlags |= InternalFlags::ForceConstRef;
