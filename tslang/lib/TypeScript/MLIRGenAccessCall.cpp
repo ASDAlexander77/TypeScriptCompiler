@@ -2410,9 +2410,11 @@ namespace mlirgen
             return mlirGenGpuLaunch(location, operands, functionName != "gpuLaunch", genContext, 1, functionName);
         }
 
-        if (functionName == "gpuBatch")
+        // (.gpuBatch: `__gpuBatch` in the builtins' own sources, gpuScan's and the rest: gc's batch, and under -mm=rc
+        // the function called, each launch copying its arrays in and back)
+        if (functionName == "gpuBatch" || functionName == ".gpuBatch")
         {
-            return mlirGenGpuBatch(location, operands, genContext);
+            return mlirGenGpuBatch(location, operands, genContext, functionName == ".gpuBatch");
         }
 
         if (functionName == "gpuSync" || functionName == "gpuTime" || functionName == "gpuSeed" ||
@@ -3035,9 +3037,9 @@ namespace mlirgen
                                                        const GenContext &genContext)
     {
         auto &arguments = callExpression->arguments;
-        if (compileOptions.tracksOwnership())
+        if (compileOptions.memoryModel == MemoryModelOwn)
         {
-            emitError(location, "gpuMatMul is supported under the default memory model (-mm=gc) only");
+            emitError(location, "gpuMatMul is supported under -mm=gc and -mm=rc, not -mm=own");
             return mlir::failure();
         }
 
@@ -4721,9 +4723,9 @@ namespace mlirgen
     {
         NodeFactory nf(NodeFactoryFlags::None);
         auto &arguments = callExpression->arguments;
-        if (compileOptions.tracksOwnership())
+        if (compileOptions.memoryModel == MemoryModelOwn)
         {
-            emitError(location) << builtin << " is supported under the default memory model (-mm=gc) only";
+            emitError(location) << builtin << " is supported under -mm=gc and -mm=rc, not -mm=own";
             return mlir::failure();
         }
 
@@ -4952,7 +4954,7 @@ namespace mlirgen
                     }
 
                     text += "const __result: " + last + "[] = [];\n__result.length = __n;\nif (__n > 0) {\n"
-                            "    gpuBatch(() => {\n"
+                            "    __gpuBatch(() => {\n"
                             "    gpuLaunch((__i: int) => {\n" +
                             marks +
                             "    }, __n);\n"
@@ -5006,7 +5008,7 @@ __keep.length = __n;
 const __result: __T[] = [];
 __result.length = __n;
 if (__n > 0) {
-    gpuBatch(() => {
+    __gpuBatch(() => {
         gpuLaunch((__i: int) => {
             const __p = __hole1;
             __keep[__i] = __p(ARGS) ? 1 : 0;
@@ -5112,7 +5114,7 @@ let __to: __R[] = [];
 __to.length = (__threads + 1) >> 1;
 let __len: int = __threads;
 let __phase: int = 0;
-gpuBatch(() => {
+__gpuBatch(() => {
     while (true) {
         const __count: int = __phase == 0 ? __threads : (__len + 1) >> 1;
         const __pairs: int = __len;
@@ -5226,7 +5228,7 @@ if (__n > 1) {
         __size = __size * 2;
         __levels++;
     }
-    gpuBatch(() => {
+    __gpuBatch(() => {
         for (let __k: int = 2; __k <= __size; __k = __k * 2) {
             for (let __j: int = __k >> 1; __j > 0; __j = __j >> 1) {
                 const __flip = __j == __k >> 1;
@@ -5383,9 +5385,9 @@ if (__n > 1) {
         auto sum = reduceBuiltin == "gpuReduce";
         // what the reduction does, for its errors
         auto reduces = sum ? "adds up" : reduceBuiltin == "gpuMin" ? "takes the least of" : "takes the greatest of";
-        if (compileOptions.tracksOwnership())
+        if (compileOptions.memoryModel == MemoryModelOwn)
         {
-            emitError(location) << builtin << " is supported under the default memory model (-mm=gc) only";
+            emitError(location) << builtin << " is supported under -mm=gc and -mm=rc, not -mm=own";
             return mlir::failure();
         }
 
@@ -5763,7 +5765,7 @@ function __gpu_scan_T(__a: T[]) {
     const __blocks = (__n + 255) >> 8;
     const __sums: T[] = [];
     for (let __b = 0; __b < __blocks; __b++) __sums.push(0);
-    gpuBatch(() => {
+    __gpuBatch(() => {
         gpuLaunch(__gpu_scan_blocks_T, __blocks * 256, __a, __sums, __n);
         if (__blocks > 1) {
             __gpu_scan_T(__sums);
@@ -5803,7 +5805,7 @@ function __gpu_sort_T(__a: T[]) {
     // are not the GPU's until it ends
     const __work: T[] = [];
     for (let __i = 0; __i < __size; __i++) __work.push(0);
-    gpuBatch(() => {
+    __gpuBatch(() => {
         gpuLaunch(__gpu_sort_pad_T, __size, __work, __a, __n);
         for (let __k = 2; __k <= __size; __k = __k * 2) {
             for (let __j = __k >> 1; __j > 0; __j = __j >> 1) {
@@ -6070,11 +6072,29 @@ function __gpu_sort_T(__a: T[]) {
     // way out as well: an exception leaving fn still ends the batch, or the launches after it would go on using
     // the GPU's copies of arrays the CPU has since changed.
     ValueOrLogicalResult MLIRGenImpl::mlirGenGpuBatch(mlir::Location location, SmallVector<mlir::Value, 4> &operands,
-                                                      const GenContext &genContext)
+                                                      const GenContext &genContext, bool builtins)
     {
+        // a builtin's own batch under -mm=rc: no batch, fn called (its launches copy as outside one). The arrays a
+        // batch keeps are kept alive by the collector until the outermost one ends, when the written ones are copied
+        // back: -mm=rc frees an array the batch's function made (gpuScan's sums, a level down) before then
+        if (builtins && compileOptions.tracksOwnership())
+        {
+            if (operands.size() != 1)
+            {
+                return mlir::failure();
+            }
+
+            SmallVector<mlir::Value, 4> noOperands;
+            auto result = mlirGenCall(location, operands[0], noOperands, genContext);
+            EXIT_IF_FAILED(result)
+            return mlir::success();
+        }
+
+        // gc only, for the reason above
         if (compileOptions.tracksOwnership())
         {
-            emitError(location, "gpuBatch is supported under the default memory model (-mm=gc) only");
+            emitError(location, "gpuBatch is supported under -mm=gc only: it keeps the arrays it launches with, "
+                                "which the collector keeps alive until it ends");
             return mlir::failure();
         }
 
@@ -6380,9 +6400,12 @@ function __gpu_sort_T(__a: T[]) {
                                                       SmallVector<mlir::Value, 4> &operands,
                                                       const GenContext &genContext)
     {
+        // gc only: a GpuArray's GPU memory is given back when the collector finds its handle gone (GpuRuntime.c)
         if (compileOptions.tracksOwnership())
         {
-            emitError(location) << functionName << " is supported under the default memory model (-mm=gc) only";
+            emitError(location) << functionName
+                                << " is supported under -mm=gc only: a GpuArray's memory is given back when the "
+                                   "collector finds it no longer used";
             return mlir::failure();
         }
 
@@ -6606,9 +6629,9 @@ function __gpu_sort_T(__a: T[]) {
         auto local = functionName == "gpuLocal";
         if (functionName == "gpuShared" || local)
         {
-            if (compileOptions.tracksOwnership())
+            if (compileOptions.memoryModel == MemoryModelOwn)
             {
-                emitError(location) << functionName << " is supported under the default memory model (-mm=gc) only";
+                emitError(location) << functionName << " is supported under -mm=gc and -mm=rc, not -mm=own";
                 return mlir::failure();
             }
 

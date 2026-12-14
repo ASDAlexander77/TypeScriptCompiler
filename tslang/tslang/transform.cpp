@@ -1589,7 +1589,7 @@ std::function<llvm::Error(llvm::Module *)> makeCustomPassesWithOptimizingTransfo
     };
 }
 
-llvm::Error outlineGpuKernels(llvm::Module &module, const std::vector<std::string> &gpuArchs);
+llvm::Error outlineGpuKernels(llvm::Module &module, const std::vector<std::string> &gpuArchs, bool refCounted);
 
 std::function<llvm::Error(llvm::Module *)> getTransformer(bool enableOpt, int optLevel, int sizeLevel, CompileOptions &compileOptions,
                                                           llvm::TargetMachine *targetMachine)
@@ -1609,8 +1609,9 @@ std::function<llvm::Error(llvm::Module *)> getTransformer(bool enableOpt, int op
 #endif
 
     // gpuLaunch's kernels compiled for the GPUs first (gpu.cpp), from the module as the program wrote it
-    return [optPipeline, gpuArchs = compileOptions.gpuArchs](llvm::Module *module) -> llvm::Error {
-        if (auto error = outlineGpuKernels(*module, gpuArchs))
+    return [optPipeline, gpuArchs = compileOptions.gpuArchs,
+            refCounted = compileOptions.isRefCounted()](llvm::Module *module) -> llvm::Error {
+        if (auto error = outlineGpuKernels(*module, gpuArchs, refCounted))
         {
             return error;
         }
