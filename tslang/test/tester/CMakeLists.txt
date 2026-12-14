@@ -10986,6 +10986,19 @@ foreach(forof_freed_mm "-mm=rc" "-mm=gc" "-mm=own" "-mm=own --own-fallback=count
                                     FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
 endforeach()
 
+# rc and --own-fallback=count: an element read in a try inside a loop, given to a call that frees it, is counted (#1395)
+foreach(try_loop_mm "-mm=rc" "-mm=own --own-fallback=count")
+    string(REPLACE " " ";" try_loop_mm_args "${try_loop_mm}")
+    string(REGEX REPLACE "[^a-z]+" "-" try_loop_mm_name "${try_loop_mm}")
+    add_test(NAME test-jit-own-fallback-try-loop-element-freed-by-call${try_loop_mm_name}
+             COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib ${try_loop_mm_args}
+                     --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                     "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_try_loop_element_freed_by_call.ts")
+    set_tests_properties(test-jit-own-fallback-try-loop-element-freed-by-call${try_loop_mm_name}
+                         PROPERTIES PASS_REGULAR_EXPRESSION "(^|\n)80000[\r\n]"
+                                    FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
+endforeach()
+
 # rc and -mm=own: a for-of element freed by stepping a generator given the local (#1378)
 foreach(gen_stepped_mm "-mm=rc" "-mm=own" "-mm=own --own-fallback=count")
     string(REPLACE " " ";" gen_stepped_mm_args "${gen_stepped_mm}")
@@ -11603,13 +11616,15 @@ add_test(NAME test-jit-own-fallback-global-argument-order-loop
 set_tests_properties(test-jit-own-fallback-global-argument-order-loop
                      PROPERTIES PASS_REGULAR_EXPRESSION "60089999 2"
                                 FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
-add_test(NAME test-own-fallback-err-own_err_global_argument_in_try
-         COMMAND $<TARGET_FILE:tslang> --emit=obj --no-default-lib -mm=own --own-fallback=count
-                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_err_global_argument_in_try.ts"
-                 -o "${CMAKE_CURRENT_BINARY_DIR}/own-fallback-err-own_err_global_argument_in_try.obj")
-set_tests_properties(test-own-fallback-err-own_err_global_argument_in_try PROPERTIES
-                     PASS_REGULAR_EXPRESSION ":6:75: error: a value read out of the global 'G' is lent to a call that may release or overwrite it"
-                     FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed")
+# (#1395: the flag holds the read across the call in the `try` - the call, an invoke, carries it into no next round -
+# and the unwind leg gives it back, UnwindReleasePass: counted, rc's output)
+add_test(NAME test-jit-own-fallback-global-argument-in-try
+         COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own --own-fallback=count
+                 --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_err_global_argument_in_try.ts")
+set_tests_properties(test-jit-own-fallback-global-argument-in-try
+                     PROPERTIES PASS_REGULAR_EXPRESSION "(^|\n)60059999 2[\r\n]"
+                                FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
 add_test(NAME test-jit-own-fallback-global-virtual-method-loop
          COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib -mm=own --own-fallback=count
                  --shared-libs=$<TARGET_FILE:TypeScriptRuntime>

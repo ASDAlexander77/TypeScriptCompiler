@@ -4581,6 +4581,28 @@ namespace own_inference
                 for (auto &use : current.getUses())
                 {
                     auto *user = use.getOwner();
+                    // (a call in a `try`, `ts.Invoke`, ends its block: given the value as an argument, it carries it
+                    // nowhere - only what it passes on to a successor is, #1395)
+                    auto givenToInvoke = false;
+                    if (isCall(user) && user->hasTrait<mlir::OpTrait::IsTerminator>() &&
+                        llvm::is_contained(callArgs(user), current))
+                    {
+                        givenToInvoke = true;
+                        if (auto branch = mlir::dyn_cast<mlir::BranchOpInterface>(user))
+                        {
+                            for (unsigned next = 0; next < user->getNumSuccessors(); ++next)
+                            {
+                                givenToInvoke = givenToInvoke &&
+                                                !llvm::is_contained(branch.getSuccessorOperands(next).getForwardedOperands(), current);
+                            }
+                        }
+                    }
+
+                    if (givenToInvoke)
+                    {
+                        continue;
+                    }
+
                     if (mlir::isa<mlir_ts::VariableOp>(user) || user->hasTrait<mlir::OpTrait::IsTerminator>())
                     {
                         return true;
