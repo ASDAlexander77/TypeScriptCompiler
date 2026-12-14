@@ -1862,6 +1862,10 @@ class MLIRGenImpl
     // named until after the store (the caller releases what this returns), as an array is (mlirGenGrowArrayForWrite).
     // -mm=rc: under -mm=own whether the local is counted is only known after its analysis, which holds the object
     // there (OwnershipInferencePass, holdFieldObjectsAcrossReassign).
+    // (the object is the one read out of the local, followed to it through a base class's storage - `p.v` of a `v` a base
+    // declares, #1398 - and through the fields a nested field is under - `p.v.w = (p = mkK(), ..)`, whose `p.v` goes with
+    // `p`'s object, #1400; and a captured local is given another value by any call the right side makes, which may run a
+    // closure that assigns it - `p.v = (r(), ..)`, #1399)
     mlir::Value holdFieldObjectForWrite(mlir::Location location, mlir::Value storeReference)
     {
         auto propertyRefOp = storeReference.getDefiningOp<mlir_ts::PropertyRefOp>();
@@ -1871,24 +1875,61 @@ class MLIRGenImpl
             return mlir::Value();
         }
 
+        mlir_ts::LoadOp loadOp;
         auto object = propertyRefOp.getObjectRef();
-        auto read = object;
-        if (auto castOp = read.getDefiningOp<mlir_ts::CastOp>())
+        for (auto depth = 0; depth < 16 && !loadOp; depth++)
         {
-            read = castOp.getIn();
+            auto read = object;
+            if (auto castOp = read.getDefiningOp<mlir_ts::CastOp>())
+            {
+                read = castOp.getIn();
+            }
+
+            auto refType = dyn_cast<mlir_ts::RefType>(read.getType());
+            auto storageRef = read.getDefiningOp<mlir_ts::PropertyRefOp>();
+            if (storageRef && refType && isa<mlir_ts::ClassStorageType>(refType.getElementType()))
+            {
+                object = storageRef.getObjectRef();
+                continue;
+            }
+
+            auto load = read.getDefiningOp<mlir_ts::LoadOp>();
+            if (!load)
+            {
+                return mlir::Value();
+            }
+
+            if (auto fieldRef = load.getReference().getDefiningOp<mlir_ts::PropertyRefOp>();
+                fieldRef && isa<mlir_ts::ClassType>(load.getType()))
+            {
+                object = fieldRef.getObjectRef();
+                continue;
+            }
+
+            loadOp = load;
         }
 
-        auto loadOp = read.getDefiningOp<mlir_ts::LoadOp>();
-        if (!loadOp || !isOwnedLocalSlot(loadOp.getReference()) || !mth.ownsHeapMemory(location, object.getType()))
+        if (!loadOp || !isOwnedLocalSlot(loadOp.getReference()) || !mth.ownsHeapMemory(location, loadOp.getType()))
         {
             return mlir::Value();
         }
 
+        // (the object as it was read for the field, cast to the class: what is held)
         auto slot = loadOp.getReference();
+        auto captured = isCapturedVariableCell(slot);
         auto reassigned = false;
         for (auto *op = propertyRefOp->getNextNode(); op && !reassigned; op = op->getNextNode())
         {
-            op->walk([&](mlir_ts::StoreOp storeOp) { reassigned |= storeOp.getReference() == slot; });
+            op->walk([&](mlir::Operation *inner) {
+                if (auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(inner); storeOp && storeOp.getReference() == slot)
+                {
+                    reassigned = true;
+                }
+
+                // (the calls own takes for one, isCall: an invoke is not a CallOpInterface)
+                reassigned |= captured && (mlir::isa<mlir::CallOpInterface>(inner) ||
+                                           mlir::isa<mlir_ts::InvokeOp, mlir_ts::InvokeHybridOp>(inner));
+            });
         }
 
         if (!reassigned)
