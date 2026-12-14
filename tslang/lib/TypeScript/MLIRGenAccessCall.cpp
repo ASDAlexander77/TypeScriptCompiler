@@ -2419,6 +2419,7 @@ namespace mlirgen
 
         if (functionName == "gpuSync" || functionName == "gpuTime" || functionName == "gpuSeed" ||
             functionName == "gpuScan" || functionName == "gpuSort" || functionName == ".gpuBack" ||
+            functionName == ".gpuPermute" ||
             functionName == ".gpuMatMulCall")
         {
             return mlirGenGpuSync(location, functionName, operands, genContext);
@@ -2934,6 +2935,34 @@ namespace mlirgen
         // the call's value would be its second reference)
         if (compileOptions.memoryModel == MemoryModelOwn)
         {
+            // ...and its launches in blocks of their own, not a batch's function (`__gpuBatch(() => { ... });`),
+            // which would capture `__result` into a cell that read cannot move out of (a batch only saves the copies
+            // in between)
+            for (auto at = text.find("__gpuBatch(() => {"); at != std::string::npos; at = text.find("__gpuBatch(() => {", at))
+            {
+                auto open = at + 17;
+                auto depth = 0;
+                auto close = std::string::npos;
+                for (auto i = open; i < text.size(); i++)
+                {
+                    if (text[i] == '{')
+                        depth++;
+                    else if (text[i] == '}' && --depth == 0)
+                    {
+                        close = i;
+                        break;
+                    }
+                }
+
+                if (close == std::string::npos || text.compare(close, 3, "});") != 0)
+                {
+                    break;
+                }
+
+                text.replace(close, 3, "}");
+                text.replace(at, 18, "{");
+            }
+
             for (auto at = text.find("const __result"); at != std::string::npos; at = text.find("const __result", at))
             {
                 text.replace(at, 5, "let");
@@ -4818,6 +4847,16 @@ namespace mlirgen
 
             resultType = mth.wideStorageType(mth.stripLiteralType(resultType));
 
+            // -mm=own: a map to numbers (an array of objects its function makes, each one owner, the GPU cannot give)
+            if (compileOptions.memoryModel == MemoryModelOwn && builtin == "gpuMap" &&
+                mth.ownsHeapMemory(location, resultType))
+            {
+                emitError(location) << "gpuMap's function returns a number, an integer, a float or a boolean under "
+                                       "-mm=own, not '"
+                                    << to_print(resultType) << "'";
+                return mlir::failure();
+            }
+
             // only its type is wanted (evaluate, as for gpuMap(gpuMap(a, f), g)'s argument): no snippet, whose
             // variables' releases would outlive the evaluation's code
             if (genContext.funcOp && genContext.funcOp == tempFuncOp)
@@ -5159,6 +5198,60 @@ __gpuBatch(() => {
 __gpuBack(__from);
 const __result = __from[0];
 )");
+            // -mm=own: two buffers that stay where they are, and which one holds the values so far (the swap of
+            // `__from` and `__to` gives an owning local what another owns); a value of a number type only, as the
+            // first element is read out of the buffer that owns it
+            if (compileOptions.memoryModel == MemoryModelOwn)
+            {
+                if (mth.ownsHeapMemory(location, resultType))
+                {
+                    emitError(location) << "gpuFold's value is a number, an integer, a float or a boolean under -mm=own, not '"
+                                        << to_print(resultType) << "'";
+                    return mlir::failure();
+                }
+
+                auto loop = source.find("let __from: __R[] = [];");
+                source = source.substr(0, loop) + R"(const __bufA: __R[] = [];
+__bufA.length = __threads;
+const __bufB: __R[] = [];
+__bufB.length = (__threads + 1) >> 1;
+let __len: int = __threads;
+let __phase: int = 0;
+let __inA: boolean = true;
+while (true) {
+    const __count: int = __phase == 0 ? __threads : (__len + 1) >> 1;
+    const __pairs: int = __len;
+    const __first = __phase == 0;
+    const __fromA = __inA;
+    gpuLaunch((__t: int) => {
+        const __k = __hole1;
+        const __c = __hole2;
+        if (__first) {
+            const __start: int = __t * __run;
+            const __end: int = __start + __run < __n ? __start + __run : __n;
+            let __acc = __k(__start);
+            for (let __j: int = __start + 1; __j < __end; __j++) __acc = __c(__acc, __k(__j));
+            __bufA[__t] = __acc;
+        } else if (__fromA) {
+            __bufB[__t] = 2 * __t + 1 < __pairs ? __c(__bufA[2 * __t], __bufA[2 * __t + 1]) : __bufA[2 * __t];
+        } else {
+            __bufA[__t] = 2 * __t + 1 < __pairs ? __c(__bufB[2 * __t], __bufB[2 * __t + 1]) : __bufB[2 * __t];
+        }
+    }, __count);
+    if (__phase == 0) {
+        __phase = 1;
+    } else {
+        __inA = !__inA;
+        __len = __count;
+    }
+    if (__len <= 1) break;
+}
+__gpuBack(__bufA);
+__gpuBack(__bufB);
+const __result = __inA ? __bufA[0] : __bufB[0];
+)";
+            }
+
             source.replace(source.find("ARGUMENTS"), 9, argumentsSource);
             return mlirGenGpuSnippet(location, callExpression, source, holes, {{"R", resultType}}, genContext);
         }
@@ -5289,6 +5382,16 @@ if (__n > 1) {
             permute += "\n    __gpuBack(__values);\n    const __valuesCopy: __V[] = [];\n    __valuesCopy.length = __n;\n"
                        "    for (let __i: int = 0; __i < __n; __i++) __valuesCopy[__i] = __values[__i];\n"
                        "    for (let __i: int = 0; __i < __n; __i++) __values[__i] = __valuesCopy[__order[__i]];";
+        }
+
+        // -mm=own: in place, by the runtime: a copy holds each element twice, which own refuses for objects
+        if (compileOptions.memoryModel == MemoryModelOwn)
+        {
+            permute = "__gpuBack(__order);\n    __gpuBack(__a);\n    __gpuPermute(__a, __order);";
+            if (withValues)
+            {
+                permute += "\n    __gpuBack(__values);\n    __gpuPermute(__values, __order);";
+            }
         }
 
         source.replace(source.find("VALUES"), 6, valuesSource);
@@ -6044,6 +6147,26 @@ function __gpu_sort_T(__a: T[]) {
         // .gpuBack(a) (`__gpuBack` in a snippet), gpuFilter's own (mlirGenGpuCallbackBuiltin): an array a batch the
         // call is in keeps on the GPU is the CPU's again, so the CPU may read it and change its length (GpuRuntime.c's
         // __tslang_gpu_array_back)
+        // .gpuPermute(a, order) (gpuSort's snippet under -mm=own): a[i] = the old a[order[i]], in place, by the runtime
+        // (GpuRuntime.c's __tslang_gpu_array_permute): no element is held twice on the way, as a copy would hold it
+        if (functionName == ".gpuPermute")
+        {
+            auto arrayType = operands.size() == 2 ? dyn_cast<mlir_ts::ArrayType>(operands[0].getType())
+                                                  : mlir_ts::ArrayType();
+            auto orderType = operands.size() == 2 ? dyn_cast<mlir_ts::ArrayType>(operands[1].getType())
+                                                  : mlir_ts::ArrayType();
+            if (!arrayType || !orderType)
+            {
+                emitError(location, ".gpuPermute(a, order) takes an array and an int[] of its order");
+                return mlir::failure();
+            }
+
+            builder.create<mlir_ts::CallOp>(
+                location, gpuArrayStub(location, "permute", arrayType.getElementType(), {arrayType, orderType}, mlir::Type()),
+                mlir::ValueRange{operands[0], operands[1]});
+            return mlir::success();
+        }
+
         if (functionName == ".gpuBack")
         {
             auto arrayType = operands.size() == 1 ? dyn_cast<mlir_ts::ArrayType>(operands[0].getType())

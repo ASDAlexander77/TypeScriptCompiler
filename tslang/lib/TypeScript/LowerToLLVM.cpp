@@ -28,6 +28,8 @@
 #include "mlir/Pass/Pass.h"
 #include "mlir/Target/LLVMIR/ModuleTranslation.h"
 #include "mlir/Transforms/DialectConversion.h"
+#include "llvm/ADT/StringExtras.h"
+#include "llvm/Support/xxhash.h"
 #include "llvm/ADT/ScopedHashTable.h"
 #include "llvm/ADT/Sequence.h"
 #include "llvm/ADT/TypeSwitch.h"
@@ -73,6 +75,11 @@ struct TsLlvmContext
 
     // the calls put into __mlir_gctors so far, with their priorities, to keep them in that order
     std::vector<std::pair<int64_t, mlir::Operation *>> globalConstructorCalls;
+
+    // the module launches GPU kernels (a `__tslang_gpu_launch...` stub): -mm=own's growth of an array on a write past
+    // its end is then a call of a function of its own, `.array_grow.own.<type>`, which tslang/gpu.cpp makes the
+    // GPU's trap in what a kernel runs, as the other models' `.array_grow.<type>`
+    bool launchesGpuKernels = false;
 };
 
 template <typename OpTy> class TsLlvmPattern : public OpConversionPattern<OpTy>
@@ -1312,6 +1319,56 @@ class SetLengthOfOpLowering : public TsLlvmPattern<mlir_ts::SetLengthOfOp>
   public:
     using TsLlvmPattern<mlir_ts::SetLengthOfOp>::TsLlvmPattern;
 
+    // `.array_grow.own.<type>(slot, length)`: an only-growing SetLengthOf's growth (the header given to a slot that
+    // holds null, the capacity, the new slots zeroed, the length), one function for each array type, made where the
+    // module launches GPU kernels (TsLlvmContext::launchesGpuKernels); null elsewhere, where it stays in place
+    LLVM::LLVMFuncOp growFunctionOf(mlir_ts::SetLengthOfOp op, mlir_ts::ArrayType arrayType,
+                                    ConversionPatternRewriter &rewriter) const
+    {
+        if (!tsLlvmContext->launchesGpuKernels)
+        {
+            return LLVM::LLVMFuncOp();
+        }
+
+        std::string typeText;
+        llvm::raw_string_ostream typeStream(typeText);
+        typeStream << arrayType;
+        auto name = ".array_grow.own." + llvm::utohexstr(llvm::xxh3_64bits(typeText));
+        auto module = op->getParentOfType<mlir::ModuleOp>();
+        if (auto existing = module.lookupSymbol<LLVM::LLVMFuncOp>(name))
+        {
+            return existing;
+        }
+
+        TypeHelper th(rewriter);
+        TypeConverterHelper tch(getTypeConverter());
+        auto ptrType = th.getPtrType();
+        auto llvmIndexType = tch.convertType(th.getIndexType());
+        OpBuilder::InsertionGuard guard(rewriter);
+        rewriter.setInsertionPointToStart(module.getBody());
+        // (compiler glue: no place of the program's, as MLIRGen's `.array_grow.<type>` has none under --di)
+        auto noLocation = rewriter.getUnknownLoc();
+        auto funcOp = rewriter.create<LLVM::LLVMFuncOp>(
+            noLocation, name,
+            LLVM::LLVMFunctionType::get(LLVM::LLVMVoidType::get(rewriter.getContext()), {ptrType, llvmIndexType}),
+            LLVM::Linkage::Internal);
+        auto *entry = rewriter.createBlock(&funcOp.getBody(), {}, {ptrType, llvmIndexType}, {noLocation, noLocation});
+        rewriter.setInsertionPointToStart(entry);
+        auto slot = entry->getArgument(0);
+        auto newCount = entry->getArgument(1);
+
+        ArrayLayout layout(funcOp, rewriter, getTypeConverter(), tsLlvmContext->compileOptions);
+        auto header = layout.headerForUpdate(arrayType, slot);
+        auto countPtr = layout.lengthAddress(arrayType, header);
+        mlir::Value count = rewriter.create<LLVM::LoadOp>(noLocation, llvmIndexType, countPtr);
+        auto allocated = layout.ensureCapacity(arrayType, header, newCount);
+        auto added = rewriter.create<LLVM::SubOp>(noLocation, llvmIndexType, ValueRange{newCount, count});
+        layout.zeroElements(arrayType, allocated, count, added);
+        rewriter.create<LLVM::StoreOp>(noLocation, newCount, countPtr);
+        rewriter.create<LLVM::ReturnOp>(noLocation, ValueRange{});
+        return funcOp;
+    }
+
     LogicalResult matchAndRewrite(mlir_ts::SetLengthOfOp op, Adaptor transformed,
                                   ConversionPatternRewriter &rewriter) const final
     {
@@ -1345,9 +1402,18 @@ class SetLengthOfOpLowering : public TsLlvmPattern<mlir_ts::SetLengthOfOp>
             auto held = rewriter.create<LLVM::LoadOp>(loc, th.getPtrType(), transformed.getOp());
             mlir::Value heldCount = layout.length(arrayType, held);
             auto longer = rewriter.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::sgt, newCountAsLLVMType, heldCount);
+            // (in a program that launches GPU kernels: a call of `.array_grow.own.<type>(slot, length)`, below)
+            auto growFunction = growFunctionOf(op, arrayType, rewriter);
             auto result = clh.conditionalBlocksLowering(
                 longer,
                 [&](OpBuilder &, Location) -> ValueRange {
+                    if (growFunction)
+                    {
+                        rewriter.create<LLVM::CallOp>(loc, growFunction,
+                                                      ValueRange{transformed.getOp(), newCountAsLLVMType});
+                        return ValueRange{};
+                    }
+
                     auto header = layout.headerForUpdate(arrayType, transformed.getOp());
                     auto countPtr = layout.lengthAddress(arrayType, header);
                     mlir::Value count = rewriter.create<LLVM::LoadOp>(loc, llvmIndexType, countPtr);
@@ -12024,6 +12090,15 @@ void TypeScriptToLLVMLoweringPass::runOnOperation()
 
         tsLlvmContext.nextGlobalConstructorPriority =
             std::max<int64_t>(tsLlvmContext.nextGlobalConstructorPriority, existing.getPriority().getSExtValue() + 1);
+    }
+
+    for (auto funcOp : m.getBody()->getOps<mlir_ts::FuncOp>())
+    {
+        if (funcOp.getName().starts_with("__tslang_gpu_launch") || funcOp.getName().starts_with("__tslang_gpu_reduce"))
+        {
+            tsLlvmContext.launchesGpuKernels = true;
+            break;
+        }
     }
 
     // ...and above every priority a global was given (GLOBAL_CONSTRUCTOR_PRIORITY_ATTR_NAME)

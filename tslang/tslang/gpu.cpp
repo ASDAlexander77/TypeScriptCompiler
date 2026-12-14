@@ -7080,7 +7080,7 @@ static llvm::Error lowerGpuArrayStubs(llvm::Module &module, llvm::Constant *imag
         else if (what == "length")
             runtime = module.getOrInsertFunction("__tslang_gpu_array_length",
                                                  llvm::FunctionType::get(i64, {ptr}, false));
-        else if (what == "read" || what == "write")
+        else if (what == "read" || what == "write" || what == "permute")
             runtime = module.getOrInsertFunction(("__tslang_gpu_array_" + what).str(),
                                                  llvm::FunctionType::get(voidType, {ptr, ptr, i32}, false));
         else if (what == "free" || what == "back")
