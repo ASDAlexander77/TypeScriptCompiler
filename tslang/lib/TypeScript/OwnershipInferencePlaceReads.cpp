@@ -1389,6 +1389,46 @@ namespace own_inference
         return false;
     }
 
+    // The call that made a generator's state - `g(k13)` of a `function* g(k: K)` - when `value` is that state, read
+    // straight or out of a local nothing assigns again: an object whose storage has the generator's step (#1378)
+    mlir::Operation *OwnershipInferencePass::generatorMakerOf(mlir::Value value)
+    {
+        for (auto depth = 0; value && depth < 4; depth++)
+        {
+            // (the method read off it, `it.next` bound to the state)
+            if (auto loadOp = value.getDefiningOp<mlir_ts::LoadOp>())
+            {
+                if (auto propertyRefOp = loadOp.getReference().getDefiningOp<mlir_ts::PropertyRefOp>())
+                {
+                    value = propertyRefOp.getObjectRef();
+                }
+            }
+
+            auto objectType = mlir::dyn_cast<mlir_ts::ObjectType>(value.getType());
+            auto storage = objectType ? mlir::dyn_cast<mlir_ts::TupleType>(objectType.getStorageType()) : mlir_ts::TupleType();
+            if (!storage || storage.getIndex(mlir::StringAttr::get(value.getContext(), GENERATOR_STEP)) < 0)
+            {
+                return nullptr;
+            }
+
+            if (auto *def = value.getDefiningOp(); def && isCall(def))
+            {
+                return def;
+            }
+
+            auto loadOp = value.getDefiningOp<mlir_ts::LoadOp>();
+            auto varOp = loadOp ? loadOp.getReference().getDefiningOp<mlir_ts::VariableOp>() : mlir_ts::VariableOp();
+            if (!varOp || varOp.getCaptured().value_or(false) || !isUnassignedSlot(varOp.getResult()))
+            {
+                return nullptr;
+            }
+
+            value = varOp.getInitializer();
+        }
+
+        return nullptr;
+    }
+
     bool OwnershipInferencePass::readsRunningGeneratorState(mlir::Operation *read)
     {
         auto loadOp = mlir::dyn_cast_or_null<mlir_ts::LoadOp>(read);
@@ -1792,6 +1832,14 @@ namespace own_inference
                         }))
                     {
                         return true;
+                    }
+
+                    // (a generator's state, stepped - `it.next()` of an `it = g(k13)`: its body runs on what the call
+                    // that made it was given, held in its capture box, #1378)
+                    if (auto *maker = depth < 8 ? generatorMakerOf(rootOf(operand)) : nullptr)
+                    {
+                        auto makerArgs = callArgs(maker);
+                        return llvm::any_of(makerArgs, [&](mlir::Value arg) { return reaches(arg, depth + 1); });
                     }
 
                     auto *lender = depth < 8 ? borrowingCall(rootOf(operand)) : nullptr;

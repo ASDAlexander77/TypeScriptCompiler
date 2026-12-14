@@ -646,8 +646,8 @@ namespace own_signature
         // element - and a call's result that borrows it, `id(k)`), or its slot itself (a cell), stored into a closure's
         // capture box - or given to a call whose callees capture that argument. The walk is bounded (64 values): a value
         // past it is not marked, as before #1373.
-        auto paramValues = [](mlir_ts::FuncOp funcOp, unsigned index) {
-            llvm::SmallVector<mlir::Value> values{funcOp.getBody().front().getArgument(index)};
+        auto valuesFrom = [](mlir::Value start) {
+            llvm::SmallVector<mlir::Value> values{start};
             for (size_t next = 0; next < values.size() && values.size() < 64; next++)
             {
                 for (auto *user : values[next].getUsers())
@@ -701,6 +701,9 @@ namespace own_signature
             }
 
             return values;
+        };
+        auto paramValues = [&](mlir_ts::FuncOp funcOp, unsigned index) {
+            return valuesFrom(funcOp.getBody().front().getArgument(index));
         };
         // ...or kept anywhere else: pushed or spliced into an array, wrapped in a Shared, thrown, stored into a field, an
         // element, a global or an object (#1383:
@@ -770,6 +773,100 @@ namespace own_signature
             });
         };
 
+        // A generator's creator puts what it captures - a parameter's cell - into its state's capture box, not into a
+        // closure's (#1392): the state's methods (`next`) read it out of `.captured` and may keep it there (`G.push({ k })`
+        // in the generator's body). The values those methods read out of the box's field, as a parameter's are followed
+        auto generatorBoxReads = [&](mlir::Value value) {
+            llvm::SmallVector<mlir::Value> reads;
+            for (auto *user : value.getUsers())
+            {
+                auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(user);
+                auto fieldOp = storeOp && storeOp.getValue() == value ? storeOp.getReference().getDefiningOp<mlir_ts::PropertyRefOp>()
+                                                                     : mlir_ts::PropertyRefOp();
+                auto boxOp = fieldOp ? fieldOp.getObjectRef().getDefiningOp<mlir_ts::VariableOp>() : mlir_ts::VariableOp();
+                if (!boxOp || !boxOp->hasAttr(CAPTURE_BOX_ATTR_NAME) ||
+                    llvm::any_of(boxOp->getUsers(), [](mlir::Operation *boxUser) { return mlir::isa<mlir_ts::CreateBoundFunctionOp>(boxUser); }))
+                {
+                    continue;
+                }
+
+                for (auto *boxUser : boxOp->getUsers())
+                {
+                    // the box stored into the state's `.captured`, beside its `next`: what that method runs on
+                    auto boxStore = mlir::dyn_cast<mlir_ts::StoreOp>(boxUser);
+                    auto stateField = boxStore && boxStore.getValue() == boxOp.getResult()
+                                          ? boxStore.getReference().getDefiningOp<mlir_ts::PropertyRefOp>()
+                                          : mlir_ts::PropertyRefOp();
+                    auto stateRef = stateField ? mlir::dyn_cast<mlir_ts::RefType>(stateField.getObjectRef().getType()) : mlir_ts::RefType();
+                    auto stateTuple = stateRef ? mlir::dyn_cast<mlir_ts::TupleType>(stateRef.getElementType()) : mlir_ts::TupleType();
+                    auto nextIndex = stateTuple ? stateTuple.getIndex(mlir::StringAttr::get(&getContext(), "next")) : -1;
+                    if (!stateTuple || nextIndex < 0 ||
+                        stateTuple.getIndex(mlir::StringAttr::get(&getContext(), GENERATOR_STEP)) < 0)
+                    {
+                        continue;
+                    }
+
+                    auto nextType = mlir::dyn_cast<mlir_ts::FunctionType>(stateTuple.getFields()[nextIndex].type);
+                    if (!nextType || nextType.getNumInputs() < 1)
+                    {
+                        continue;
+                    }
+
+                    auto thisType = nextType.getInput(0);
+                    auto capturedPosition = stateField.getPosition();
+                    auto boxPosition = fieldOp.getPosition();
+                    for (auto &entry : functions)
+                    {
+                        auto method = entry.second;
+                        if (method.isDeclaration() || method.getBody().empty() || method.getBody().front().getNumArguments() < 1 ||
+                            method.getBody().front().getArgument(0).getType() != thisType)
+                        {
+                            continue;
+                        }
+
+                        // this -> (its local) -> .captured -> the box -> its field: the cell
+                        for (auto state : valuesFrom(method.getBody().front().getArgument(0)))
+                        {
+                            for (auto *stateUser : state.getUsers())
+                            {
+                                auto capturedRef = mlir::dyn_cast<mlir_ts::PropertyRefOp>(stateUser);
+                                if (!capturedRef || capturedRef.getObjectRef() != state || capturedRef.getPosition() != capturedPosition)
+                                {
+                                    continue;
+                                }
+
+                                for (auto *capturedUser : capturedRef->getUsers())
+                                {
+                                    auto boxLoad = mlir::dyn_cast<mlir_ts::LoadOp>(capturedUser);
+                                    if (!boxLoad)
+                                    {
+                                        continue;
+                                    }
+
+                                    for (auto *boxLoadUser : boxLoad->getUsers())
+                                    {
+                                        auto cellRef = mlir::dyn_cast<mlir_ts::PropertyRefOp>(boxLoadUser);
+                                        if (cellRef && cellRef.getPosition() == boxPosition)
+                                        {
+                                            for (auto *cellUser : cellRef->getUsers())
+                                            {
+                                                if (auto cellLoad = mlir::dyn_cast<mlir_ts::LoadOp>(cellUser))
+                                                {
+                                                    reads.append(valuesFrom(cellLoad.getResult()));
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            return reads;
+        };
+
         // each function's calls, by the function they are in
         llvm::DenseMap<mlir::Operation *, llvm::SmallVector<Call *>> callsIn;
         for (auto &call : calls)
@@ -822,6 +919,29 @@ namespace own_signature
 
                     auto values = paramValues(funcOp, index);
                     auto captures = first && (llvm::any_of(values, intoBox) || llvm::any_of(values, keptAway));
+                    // (what the generator's methods read out of its box: kept there, or given to a call that keeps it)
+                    for (auto value : llvm::SmallVector<mlir::Value>(values))
+                    {
+                        if (captures)
+                        {
+                            break;
+                        }
+
+                        auto reads = generatorBoxReads(value);
+                        captures = first && llvm::any_of(reads, keptAway);
+                        for (auto read : reads)
+                        {
+                            auto method = read.getParentRegion()->getParentOfType<mlir_ts::FuncOp>();
+                            for (auto *call : method ? callsIn.lookup(method.getOperation()) : llvm::SmallVector<Call *>())
+                            {
+                                auto args = own_facts::callArgs(call->op);
+                                for (auto [argIndex, arg] : llvm::enumerate(args))
+                                {
+                                    captures = captures || (arg == read && callCaptures(*call, static_cast<int32_t>(argIndex)));
+                                }
+                            }
+                        }
+                    }
                     for (auto *call : callsIn.lookup(funcOp.getOperation()))
                     {
                         auto args = own_facts::callArgs(call->op);

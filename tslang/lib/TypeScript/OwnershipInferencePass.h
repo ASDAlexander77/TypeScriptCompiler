@@ -1300,6 +1300,7 @@ class OwnershipInferencePass
     // `Generator` interface the call may be any generator's `next()`, this one's too (TSLANG 189).
     // Not `next`, `return`, `throw`, which the interface lets anyone assign, nor the captured box.
     static bool readsRunningGeneratorState(mlir::Operation *read);
+    mlir::Operation *generatorMakerOf(mlir::Value value);
     // ...and is `field` such a field, of the state the method runs on?
     static bool isRunningGeneratorStateField(mlir_ts::PropertyRefOp field);
 

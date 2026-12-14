@@ -10986,6 +10986,32 @@ foreach(forof_freed_mm "-mm=rc" "-mm=gc" "-mm=own" "-mm=own --own-fallback=count
                                     FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
 endforeach()
 
+# rc and -mm=own: a for-of element freed by stepping a generator given the local (#1378)
+foreach(gen_stepped_mm "-mm=rc" "-mm=own" "-mm=own --own-fallback=count")
+    string(REPLACE " " ";" gen_stepped_mm_args "${gen_stepped_mm}")
+    string(REGEX REPLACE "[^a-z]+" "-" gen_stepped_mm_name "${gen_stepped_mm}")
+    add_test(NAME test-jit-own-generator-stepped-frees-element${gen_stepped_mm_name}
+             COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib ${gen_stepped_mm_args}
+                     --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                     "${PROJECT_SOURCE_DIR}/test/tester/own/own_generator_stepped_frees_element.ts")
+    set_tests_properties(test-jit-own-generator-stepped-frees-element${gen_stepped_mm_name}
+                         PROPERTIES PASS_REGULAR_EXPRESSION "(^|\n)16000[\r\n]"
+                                    FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
+endforeach()
+
+# rc and --own-fallback=count: a for-of element freed through a generator stepped, or keeping the local in its body (#1378, #1392)
+foreach(gen_borrow_mm "-mm=rc" "-mm=own --own-fallback=count")
+    string(REPLACE " " ";" gen_borrow_mm_args "${gen_borrow_mm}")
+    string(REGEX REPLACE "[^a-z]+" "-" gen_borrow_mm_name "${gen_borrow_mm}")
+    add_test(NAME test-jit-own-fallback-generator-borrow-freed${gen_borrow_mm_name}
+             COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib ${gen_borrow_mm_args}
+                     --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                     "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_generator_borrow_freed.ts")
+    set_tests_properties(test-jit-own-fallback-generator-borrow-freed${gen_borrow_mm_name}
+                         PROPERTIES PASS_REGULAR_EXPRESSION "(^|\n)48000[\r\n]"
+                                    FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
+endforeach()
+
 # rc and --own-fallback=count: a nested field store whose right side frees the object the field is in through a
 # method, an alias or a pop (#1412)
 foreach(nested_freed_mm "-mm=rc" "-mm=own --own-fallback=count")
