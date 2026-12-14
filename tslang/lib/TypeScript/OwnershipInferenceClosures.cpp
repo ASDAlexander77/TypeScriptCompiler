@@ -403,6 +403,11 @@ namespace own_inference
             box->retains.append(boxRetains.begin(), boxRetains.end());
 
             run.captureRetains.insert(box->retains.begin(), box->retains.end());
+            if (!borrowed.empty() || !box->fills.empty())
+            {
+                run.borrowingLiterals.insert(objects.front());
+            }
+
             for (auto storeOp : borrowed)
             {
                 setAttrTracked(storeOp, OWN_CAPTURE_BORROW_ATTR_NAME);

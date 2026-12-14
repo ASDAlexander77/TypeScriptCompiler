@@ -1308,11 +1308,92 @@ namespace own_inference
         signalPassFailure();
     }
 
+    bool OwnershipInferencePass::readsBorrowingLiteral(mlir::Operation *op)
+    {
+        if (!countsFallback || run.borrowingLiterals.empty())
+        {
+            return false;
+        }
+
+        // each value the op takes that can hold the literal's box (one that owns heap memory: not a number read out of the
+        // literal beside what escapes), back through the reads, casts and fields it is made of, to the literal it comes
+        // out of; a walk too long to finish refuses, as counting it might crash
+        llvm::SmallVector<mlir::Value> work;
+        for (auto operand : op->getOperands())
+        {
+            if (ownsHeap(operand) ||
+                mlir::isa<mlir_ts::FunctionType, mlir_ts::HybridFunctionType, mlir_ts::BoundFunctionType>(operand.getType()))
+            {
+                work.push_back(operand);
+            }
+        }
+
+        llvm::SmallPtrSet<mlir::Operation *, 16> seen;
+        while (!work.empty())
+        {
+            auto value = work.pop_back_val();
+            if (run.borrowingLiterals.contains(value))
+            {
+                return true;
+            }
+
+            auto *def = value.getDefiningOp();
+            if (!def || !seen.insert(def).second)
+            {
+                continue;
+            }
+
+            if (seen.size() > 256)
+            {
+                return true;
+            }
+
+            if (mlir::isa<mlir_ts::CastOp, mlir_ts::LoadOp, mlir_ts::PropertyRefOp, mlir_ts::CreateBoundFunctionOp>(def) || isView(def))
+            {
+                work.append(def->getOperands().begin(), def->getOperands().end());
+            }
+            else if (auto varOp = mlir::dyn_cast<mlir_ts::VariableOp>(def); varOp && varOp.getInitializer())
+            {
+                work.push_back(varOp.getInitializer());
+            }
+
+            // a block or a local filled by stores (a literal copied into the object it is given as, field by field)
+            if (mlir::isa<mlir_ts::NewOp, mlir_ts::VariableOp>(def))
+            {
+                for (auto *user : value.getUsers())
+                {
+                    auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(user);
+                    auto fieldOp = mlir::dyn_cast<mlir_ts::PropertyRefOp>(user);
+                    if (storeOp && storeOp.getReference() == value)
+                    {
+                        work.push_back(storeOp.getValue());
+                    }
+
+                    if (!fieldOp)
+                    {
+                        continue;
+                    }
+
+                    for (auto *fieldUser : fieldOp->getUsers())
+                    {
+                        auto fieldStore = mlir::dyn_cast<mlir_ts::StoreOp>(fieldUser);
+                        if (fieldStore && fieldStore.getReference() == fieldOp.getResult())
+                        {
+                            work.push_back(fieldStore.getValue());
+                        }
+                    }
+                }
+            }
+        }
+
+        return false;
+    }
+
     void OwnershipInferencePass::reportPlaceBorrowEscapes(mlir::Operation *op, llvm::StringRef name, llvm::StringRef place)
     {
         noteLocalLetCandidate(op, name);
         noteMergedBorrow(op);
-        if (!reporting())
+        if (readsBorrowingLiteral(op) ? !reportingUncounted() : !reporting())
         {
             return;
         }
