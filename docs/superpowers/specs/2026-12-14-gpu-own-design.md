@@ -1,0 +1,91 @@
+# GPU under `-mm=own` (design)
+
+USER RULINGS (2026-12-14):
+- R1: refuse every reference store into a launch's objects.
+- R2: gpuBatch keeps only the arrays made outside its function.
+- R3: the first stage covers the GPU and the NPU builtins together.
+
+Today every GPU builtin refuses `-mm=own` in MLIRGen ("X is supported under -mm=gc and -mm=rc, not -mm=own"):
+gpuLaunch/gpuLaunch2/3, gpuReduce/gpuMin/gpuMax, `@gpu` calls, gpuMap/gpuFilter/gpuFold/gpuSort, gpuShared/gpuLocal,
+gpuMatMul, gpuArray/gpuRead, gpuBatch. npuMatMul and npuRun refuse it the same way.
+
+Under `-mm=rc` all of them now work (#1387, #1389, #1393, #1416, #1422). This note shows what each needs under
+`-mm=own`, where nothing is counted: every block has one owner, which frees it, and everyone else borrows it.
+
+## What carries over without a decision
+
+- **Kernel bodies.** A kernel is an ordinary function. Its parameters are borrows, and it cannot allocate on the
+  CPU's heap (gpu.cpp refuses that in every model). So the own passes have nothing to free in it. The drops they
+  do place (none are expected) are stripped from the device module, as rc's counts are.
+- **Launch arguments.** A launch reads and writes its arrays and objects, then gives them back before it returns.
+  To own that is a call that borrows its arguments and frees nothing. The launch stubs and the runtime entry
+  points are C functions, so they get `@nodrops`. Then `gpuLaunch(k, n, this.verts)` lends a field, as
+  `strlen(this.text)` does.
+- **Results.** `gpuRead`, `gpuMap`/`gpuFilter`/`gpuSort` results and `gpuMatMul`'s result are fresh arrays: owned
+  by the receiver, as `new` is (`__own_fresh_result`).
+- **gpuShared / gpuLocal.** Their arrays live on the GPU's memory or the thread's stack. They are not the heap's,
+  so no drop may reach them. They are constant data to own, like a literal.
+- **GpuArray** (`gpuArray<T>(n)`). The handle is a value with one owner. When that owner drops it, the GPU memory is
+  freed (`__tslang_gpu_array_release`), as rc's last reference does. Handing it on moves or borrows it by the usual
+  rules, and `Shared<GpuArray<T>>` shares it.
+
+## Decisions needed
+
+### R1. A kernel that changes which object a field holds (`a.next = b`, `= null`, `a.xs = b.xs`)
+
+Under own, a field owns what it holds. A kernel cannot move: `a.next = b` leaves `b` with two owners (its old place
+and `a.next`), and `a.next = null` drops the old object without freeing it.
+
+1. **Refuse every reference store into a launch's objects (recommended for a first stage).** This is the
+   compile-time check rc had before #1416. Fields of numbers still change.
+2. **Allow `= null` only.** The copy back frees each object a field gave up, with its class's release routine
+   (rc's #1416 table, minus the retains).
+3. **Allow it when the result has one owner per object.** The copy back compares the references held before and
+   after, across every object it copies. An object no one holds any more is freed. An object now held twice stops
+   the program with an error. So swaps, rotations and moves work, and `a.next = b` without clearing `b`'s old
+   place is a run-time error.
+
+### R2. gpuBatch: arrays the GPU keeps until the batch ends
+
+The batch keeps each array it launches with on the GPU, and copies it back when the batch ends. Under rc it holds
+a reference, but own has none. If the program frees an array inside the batch, its copy back writes freed memory.
+
+1. **An array the batch keeps must be the batch body's borrow (recommended).** An array made outside the batch
+   (captured by its function) is kept. An array made inside it is copied in and back by each launch, as
+   outside a batch. The compiler tells the two apart at the launch and gives the runtime only the first kind.
+2. **The runtime is told when own frees a kept array.** Own's array release would call a runtime hook. That costs
+   a check on every array freed by a program that uses gpuBatch.
+3. **gpuBatch stays refused under own for now.**
+
+### R3. Scope of the first stage
+
+- **GPU only, NPU later (recommended).** npuMatMul and npuRun follow the same borrow and fresh-result rules, so
+  adding them later is small.
+- **GPU and NPU together.**
+
+## Stages (once ruled)
+
+1. Launch, reduce, `@gpu` calls, callback builtins, gpuShared/gpuLocal, gpuMatMul, gpuRead, GpuArray, npuMatMul,
+   npuRun: the facts above, the refusals lifted, the R1 refusal, and own tests mirroring the rc ones (`test/gpu`,
+   `test/npu`).
+2. gpuBatch by R2.
+
+Each stage gets one PR. The checks are the GPU programs under gc vs own (same output), a leak probe per stage, and
+the own corpus, which must not lose any file.
+
+## Stage 1 as built
+
+- The library's snippets (gpuMap, gpuFilter, gpuFold, gpuSort, gpuMatMul's checks) are generated without their
+  internal `__gpuBatch` under own (each launch copies its arrays in and back), and their result is a `let`, which own
+  moves to the caller.
+- gpuFold under own keeps its two buffers where they are and swaps which one it reads (a flag); its value is a number
+  type only. gpuMap to objects is refused under own (each object would need an owner the GPU cannot give).
+- gpuSort of objects puts them in order in place (the runtime's `__tslang_gpu_array_permute`), so no element is held
+  twice.
+- A new GpuArray is the caller's (a declared-owned result, called indirectly as under rc); gpuShared/gpuLocal's
+  results are constant data nothing owns.
+- R1: in the code a kernel reaches, a store of a pointer is refused unless every object it may write into is the
+  kernel's own (an alloca, a GPU global, an array the kernel made).
+- Own grows an array written past its end in place; in a module that launches kernels the growth is a function of
+  its own (`.array_grow.own.<type>`), which the GPU's code makes its trap as the other models' `.array_grow.<type>`.
+- Found on the way: #1425 (a captured array's own push and declaration count taken for a closure's assignment).

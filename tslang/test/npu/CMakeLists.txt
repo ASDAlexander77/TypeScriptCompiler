@@ -27,8 +27,17 @@ tslang_add_npu_error_test(float-arrays float_arrays.ts
 tslang_add_npu_error_test(both-transposes both_transposes.ts "npuMatMul takes transposeA or transposeB, not both")
 tslang_add_npu_error_test(unknown-option unknown_option.ts
     "npuMatMul's options are transposeA and transposeB, not 'accumulate'")
-tslang_add_npu_error_test(own matmul.ts "npuMatMul is supported under -mm=gc and -mm=rc, not -mm=own" -mm=own)
-tslang_add_npu_error_test(own-run run.ts "npuRun is supported under -mm=gc and -mm=rc, not -mm=own" -mm=own)
+# -mm=own (docs/superpowers/specs/2026-12-14-gpu-own-design.md): compiled as under gc and rc
+add_test(NAME test-npu-compile-matmul-own
+         COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib -mm=own "${npu_compile_dir}/matmul.ts" -o -)
+set_tests_properties(test-npu-compile-matmul-own PROPERTIES
+                     PASS_REGULAR_EXPRESSION "call void @__tslang_npu_matmul\\([^)]*i32 0\\).*call void @__tslang_npu_matmul\\([^)]*i32 1\\).*call void @__tslang_npu_matmul\\([^)]*i32 2\\)"
+                     FAIL_REGULAR_EXPRESSION "${npu_fail_pattern}" TIMEOUT 120)
+add_test(NAME test-npu-compile-run-own
+         COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib -mm=own "${npu_compile_dir}/run.ts" -o -)
+set_tests_properties(test-npu-compile-run-own PROPERTIES
+                     PASS_REGULAR_EXPRESSION "call void @__tslang_npu_run_begin.*call void @__tslang_npu_run_input.*call void @__tslang_npu_run_end"
+                     FAIL_REGULAR_EXPRESSION "${npu_fail_pattern}" TIMEOUT 120)
 
 # npuRun: each arrow is its program (postfix: inputs, constants, operations), the inputs' sizes passed as they run
 add_test(NAME test-npu-compile-run

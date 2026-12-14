@@ -12359,3 +12359,16 @@ add_test(NAME test-jit-own-fallback-borrowing-let-kept-loop
 set_tests_properties(test-jit-own-fallback-borrowing-let-kept-loop
                      PROPERTIES PASS_REGULAR_EXPRESSION "900060000 4"
                                 FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
+
+# -mm=own: an element of a local array a closure captures and only reads, lent to a call with another call before it (#1425)
+foreach(captured_lent_mm "-mm=rc" "-mm=own" "-mm=own --own-fallback=count")
+    string(REPLACE " " ";" captured_lent_mm_args "${captured_lent_mm}")
+    string(REGEX REPLACE "[^a-z]+" "-" captured_lent_mm_name "${captured_lent_mm}")
+    add_test(NAME test-jit-own-captured-array-element-lent-across-call${captured_lent_mm_name}
+             COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib ${captured_lent_mm_args}
+                     --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                     "${PROJECT_SOURCE_DIR}/test/tester/own/own_captured_array_element_lent_across_call.ts")
+    set_tests_properties(test-jit-own-captured-array-element-lent-across-call${captured_lent_mm_name}
+                         PROPERTIES PASS_REGULAR_EXPRESSION "(^|\n)255[\r\n]"
+                                    FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
+endforeach()

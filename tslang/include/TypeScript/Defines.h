@@ -593,6 +593,9 @@
 #define OWN_DECLARED_KEEPS_ATTR_NAME "ts.own_declared_keeps"
 #define OWN_DECLARED_BORROWS_ATTR_NAME "ts.own_declared_borrows"
 #define OWN_DECLARED_LENDS_ATTR_NAME "ts.own_declared_lends"
+// on a call whose result is memory nothing owns, as a constant is: gpuShared's (the GPU block's memory) and gpuLocal's
+// (the thread's stack, on the CPU too). -mm=own frees none of it (OwnershipFacts.h's isConstantData)
+#define OWN_CONSTANT_RESULT_ATTR_NAME "ts.own_constant_result"
 // `@record`, beside `@lends`: the result is a borrowing record (own spec 32) - a box the caller owns,
 // holding a borrow of each argument `@lends` names - not a borrow of one of them. An importer, which
 // sees the declaration without its body, learns it only from this; a function another module can call

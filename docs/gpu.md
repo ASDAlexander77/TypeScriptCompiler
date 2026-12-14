@@ -249,7 +249,17 @@ across launches, and a `GpuArray` lives there for as long as the program keeps i
     objects has its arrays back from the batch first. The CPU may put another object where one was in an array of
     them, and under `-mm=rc` the one it replaced is freed then.
   - A `GpuArray`'s GPU memory is given back when its last reference goes (see `gpuArray` below).
-  - `-mm=own` is not supported.
+  - Under `-mm=own` (each object has one owner; [the design](superpowers/specs/2026-12-14-gpu-own-design.md)):
+    - A launch, `gpuReduce`, `gpuMin`/`gpuMax`, the `@gpu` call form, `gpuMatMul`, `gpuArray` and the other
+      `GpuArray` builtins, `gpuMap`, `gpuFilter`, `gpuFold`, `gpuSort`, `gpuShared` and `gpuLocal` work as under
+      gc and rc. A launch lends the kernel its arguments: the caller still owns them, and the copy back writes their
+      fields of numbers.
+    - A kernel does not change which object a field holds: `a[i].next = a[0]` (or `= null`) is an error, `'k' stores
+      a reference into an object the launch gave it ...`. A field owns what it holds, and a kernel cannot move one.
+      An object or array the kernel makes for itself (a helper array, a local object) is its own, and fine.
+    - `gpuMap`'s function and `gpuFold`'s value are numbers (an integer, a float, a boolean): a map to objects is an
+      error, as each object would need an owner the GPU cannot give it.
+    - `gpuBatch` is not supported yet: `gpuBatch is supported under -mm=gc and -mm=rc, not -mm=own`.
 
 ## A kernel written where it is launched: an arrow
 
@@ -1246,7 +1256,8 @@ gpuFree(vel);
   copy, which is the one thing to watch for inside `gpuBatch`.
 - `GpuArray<number>` is a type like any other: a variable, a class's field, a parameter, a closure's capture.
 - It is made on the GPU the program's kernels run on (the first launch's choice, made now if no launch came
-  first), so a program that launches no kernel cannot make one. It needs `-mm=gc` or `-mm=rc` (not `-mm=own`).
+  first), so a program that launches no kernel cannot make one. Under `-mm=own` its owner's
+  drop gives its GPU memory back, as rc's last reference does.
 - With `TSLANG_GPU_PROFILE=1`, `gpuArray`, `gpuRead` and `gpuWrite` print what they copied, a launch with
   `GpuArray`s only shows `in 0.0 MB` and `out 0.0 MB`, and the GPU memory of collected ones is said when it is
   given back.

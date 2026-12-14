@@ -2419,6 +2419,7 @@ namespace mlirgen
 
         if (functionName == "gpuSync" || functionName == "gpuTime" || functionName == "gpuSeed" ||
             functionName == "gpuScan" || functionName == "gpuSort" || functionName == ".gpuBack" ||
+            functionName == ".gpuPermute" ||
             functionName == ".gpuMatMulCall")
         {
             return mlirGenGpuSync(location, functionName, operands, genContext);
@@ -2908,6 +2909,37 @@ namespace mlirgen
     // initialized with `__holeK` gets the call's K-th hole instead (an expression of the program's: an array, a
     // callback, which keeps its own place in the source); `__Name` as a type is `types`' Name. Its arrows' kernels
     // add the call's place to their names (gpuArrowNameSuffix). Gives the value of `__result`, when it has one.
+    // -mm=own: the library's GPU source with its launches in blocks of their own, not a batch's function
+    // (`__gpuBatch(() => { ... });` becomes `{ ... }`): gpuBatch is not supported under own yet (stage 2 of
+    // docs/superpowers/specs/2026-12-14-gpu-own-design.md), and each launch copies its arrays in and back
+    static void unbatchGpuSource(std::string &text)
+    {
+        for (auto at = text.find("__gpuBatch(() => {"); at != std::string::npos; at = text.find("__gpuBatch(() => {", at))
+        {
+            auto open = at + 17;
+            auto depth = 0;
+            auto close = std::string::npos;
+            for (auto i = open; i < text.size(); i++)
+            {
+                if (text[i] == '{')
+                    depth++;
+                else if (text[i] == '}' && --depth == 0)
+                {
+                    close = i;
+                    break;
+                }
+            }
+
+            if (close == std::string::npos || text.compare(close, 3, "});") != 0)
+            {
+                break;
+            }
+
+            text.replace(close, 3, "}");
+            text.replace(at, 18, "{");
+        }
+    }
+
     ValueOrLogicalResult MLIRGenImpl::mlirGenGpuSnippet(mlir::Location location, CallExpression callExpression,
                                                         const std::string &source, ArrayRef<Expression> holes,
                                                         ArrayRef<std::pair<std::string, mlir::Type>> types,
@@ -2926,6 +2958,71 @@ namespace mlirgen
             for (auto at = text.find(newError); at != std::string::npos; at = text.find(newError, at))
             {
                 text.replace(at, newError.size(), "(");
+            }
+        }
+
+        // -mm=own: the snippet's statements are the caller's, and its `__result` a local of the caller's function, read
+        // once at the end as the call's value: a `let`, which that read moves out of (a `const` keeps owning it, and
+        // the call's value would be its second reference)
+        if (compileOptions.memoryModel == MemoryModelOwn)
+        {
+            // ...and its launches in blocks of their own, not a batch's function (`__gpuBatch(() => { ... });`),
+            // which would capture `__result` into a cell that read cannot move out of (a batch only saves the copies
+            // in between)
+            unbatchGpuSource(text);
+
+            for (auto at = text.find("const __result"); at != std::string::npos; at = text.find("const __result", at))
+            {
+                text.replace(at, 5, "let");
+            }
+
+            // ...and a hole that is the caller's variable (`gpuMap(xs, ...)`) used by its name, not named again by a
+            // `const __src = __hole0;`: a const alias of a variable a closure captures takes a second reference
+            // under own (#1427), and the snippet's own closures capture the variable itself as the caller's do. (The
+            // snippet's names all start with `__`: a variable named so is aliased as before.)
+            for (size_t hole = 0; hole < holes.size(); hole++)
+            {
+                auto holeExpression = holes[hole];
+                if (!(holeExpression == SyntaxKind::Identifier))
+                {
+                    continue;
+                }
+
+                auto name = MLIRHelper::getName(holeExpression.as<Identifier>());
+                if (name.empty() || llvm::StringRef(name).starts_with("__"))
+                {
+                    continue;
+                }
+
+                // `const __X = __holeK;` (not a typed one, `const __m: int = __hole3;`, which converts)
+                auto ending = " = __hole" + std::to_string(hole) + ";\n";
+                auto at = text.find(ending);
+                auto start = at == std::string::npos ? at : text.rfind("const __", at);
+                if (start == std::string::npos || (start > 0 && text[start - 1] != '\n'))
+                {
+                    continue;
+                }
+
+                auto alias = text.substr(start + 6, at - start - 6);
+                if (!llvm::all_of(alias, [](char c) { return llvm::isAlnum(c) || c == '_'; }))
+                {
+                    continue;
+                }
+
+                text.erase(start, at + ending.size() - start);
+                auto isNameChar = [](char c) { return llvm::isAlnum(c) || c == '_' || c == '$'; };
+                for (auto use = text.find(alias); use != std::string::npos; use = text.find(alias, use))
+                {
+                    auto end = use + alias.size();
+                    if ((use > 0 && isNameChar(text[use - 1])) || (end < text.size() && isNameChar(text[end])))
+                    {
+                        use = end;
+                        continue;
+                    }
+
+                    text.replace(use, alias.size(), name);
+                    use += name.size();
+                }
             }
         }
 
@@ -3037,11 +3134,6 @@ namespace mlirgen
                                                        const GenContext &genContext)
     {
         auto &arguments = callExpression->arguments;
-        if (compileOptions.memoryModel == MemoryModelOwn)
-        {
-            emitError(location, "gpuMatMul is supported under -mm=gc and -mm=rc, not -mm=own");
-            return mlir::failure();
-        }
 
         if (arguments.size() != 6 && arguments.size() != 7)
         {
@@ -3227,11 +3319,6 @@ namespace mlirgen
     {
         auto &arguments = callExpression->arguments;
         // gc or rc: the arrays are the program's, only read and written by the call (rc counts them as for any call)
-        if (compileOptions.memoryModel == MemoryModelOwn)
-        {
-            emitError(location, "npuMatMul is supported under -mm=gc and -mm=rc, not -mm=own");
-            return mlir::failure();
-        }
 
         if (arguments.size() != 6 && arguments.size() != 7)
         {
@@ -4545,11 +4632,6 @@ namespace mlirgen
     {
         auto &arguments = callExpression->arguments;
         // gc or rc: the arrays are the program's, only read and written by the call (rc counts them as for any call)
-        if (compileOptions.memoryModel == MemoryModelOwn)
-        {
-            emitError(location, "npuRun is supported under -mm=gc and -mm=rc, not -mm=own");
-            return mlir::failure();
-        }
 
         const char *usage = "npuRun(result, (x, ...) => expression, [x, d0, d1?, ...], ...) takes the array for the "
                             "result, an arrow, and for each of its parameters an array and its sizes";
@@ -4723,11 +4805,6 @@ namespace mlirgen
     {
         NodeFactory nf(NodeFactoryFlags::None);
         auto &arguments = callExpression->arguments;
-        if (compileOptions.memoryModel == MemoryModelOwn)
-        {
-            emitError(location) << builtin << " is supported under -mm=gc and -mm=rc, not -mm=own";
-            return mlir::failure();
-        }
 
         auto isCallback = [&](Expression expression) {
             return expression == SyntaxKind::ArrowFunction || expression == SyntaxKind::FunctionExpression ||
@@ -4806,6 +4883,16 @@ namespace mlirgen
             }
 
             resultType = mth.wideStorageType(mth.stripLiteralType(resultType));
+
+            // -mm=own: a map to numbers (an array of objects its function makes, each one owner, the GPU cannot give)
+            if (compileOptions.memoryModel == MemoryModelOwn && builtin == "gpuMap" &&
+                mth.ownsHeapMemory(location, resultType))
+            {
+                emitError(location) << "gpuMap's function returns a number, an integer, a float or a boolean under "
+                                       "-mm=own, not '"
+                                    << to_print(resultType) << "'";
+                return mlir::failure();
+            }
 
             // only its type is wanted (evaluate, as for gpuMap(gpuMap(a, f), g)'s argument): no snippet, whose
             // variables' releases would outlive the evaluation's code
@@ -5148,6 +5235,60 @@ __gpuBatch(() => {
 __gpuBack(__from);
 const __result = __from[0];
 )");
+            // -mm=own: two buffers that stay where they are, and which one holds the values so far (the swap of
+            // `__from` and `__to` gives an owning local what another owns); a value of a number type only, as the
+            // first element is read out of the buffer that owns it
+            if (compileOptions.memoryModel == MemoryModelOwn)
+            {
+                if (mth.ownsHeapMemory(location, resultType))
+                {
+                    emitError(location) << "gpuFold's value is a number, an integer, a float or a boolean under -mm=own, not '"
+                                        << to_print(resultType) << "'";
+                    return mlir::failure();
+                }
+
+                auto loop = source.find("let __from: __R[] = [];");
+                source = source.substr(0, loop) + R"(const __bufA: __R[] = [];
+__bufA.length = __threads;
+const __bufB: __R[] = [];
+__bufB.length = (__threads + 1) >> 1;
+let __len: int = __threads;
+let __phase: int = 0;
+let __inA: boolean = true;
+while (true) {
+    const __count: int = __phase == 0 ? __threads : (__len + 1) >> 1;
+    const __pairs: int = __len;
+    const __first = __phase == 0;
+    const __fromA = __inA;
+    gpuLaunch((__t: int) => {
+        const __k = __hole1;
+        const __c = __hole2;
+        if (__first) {
+            const __start: int = __t * __run;
+            const __end: int = __start + __run < __n ? __start + __run : __n;
+            let __acc = __k(__start);
+            for (let __j: int = __start + 1; __j < __end; __j++) __acc = __c(__acc, __k(__j));
+            __bufA[__t] = __acc;
+        } else if (__fromA) {
+            __bufB[__t] = 2 * __t + 1 < __pairs ? __c(__bufA[2 * __t], __bufA[2 * __t + 1]) : __bufA[2 * __t];
+        } else {
+            __bufA[__t] = 2 * __t + 1 < __pairs ? __c(__bufB[2 * __t], __bufB[2 * __t + 1]) : __bufB[2 * __t];
+        }
+    }, __count);
+    if (__phase == 0) {
+        __phase = 1;
+    } else {
+        __inA = !__inA;
+        __len = __count;
+    }
+    if (__len <= 1) break;
+}
+__gpuBack(__bufA);
+__gpuBack(__bufB);
+const __result = __inA ? __bufA[0] : __bufB[0];
+)";
+            }
+
             source.replace(source.find("ARGUMENTS"), 9, argumentsSource);
             return mlirGenGpuSnippet(location, callExpression, source, holes, {{"R", resultType}}, genContext);
         }
@@ -5280,6 +5421,16 @@ if (__n > 1) {
                        "    for (let __i: int = 0; __i < __n; __i++) __values[__i] = __valuesCopy[__order[__i]];";
         }
 
+        // -mm=own: in place, by the runtime: a copy holds each element twice, which own refuses for objects
+        if (compileOptions.memoryModel == MemoryModelOwn)
+        {
+            permute = "__gpuBack(__order);\n    __gpuBack(__a);\n    __gpuPermute(__a, __order);";
+            if (withValues)
+            {
+                permute += "\n    __gpuBack(__values);\n    __gpuPermute(__values, __order);";
+            }
+        }
+
         source.replace(source.find("VALUES"), 6, valuesSource);
         source.replace(source.find("COMPARE"), 7, compareSource);
         source.replace(source.find("PERMUTE"), 7, permute);
@@ -5386,11 +5537,6 @@ if (__n > 1) {
         SmallVector<std::pair<mlir::Value, mlir::Value>> gpuHolds;
         // what the reduction does, for its errors
         auto reduces = sum ? "adds up" : reduceBuiltin == "gpuMin" ? "takes the least of" : "takes the greatest of";
-        if (compileOptions.memoryModel == MemoryModelOwn)
-        {
-            emitError(location) << builtin << " is supported under -mm=gc and -mm=rc, not -mm=own";
-            return mlir::failure();
-        }
 
         if (operands.size() < 1 + dimensions)
         {
@@ -5929,7 +6075,13 @@ function __gpu_sort_T(__a: T[]) {
             {
                 MLIRLocationGuard vgLoc(overwriteLoc);
                 overwriteLoc = location;
-                if (mlir::failed(parsePartialStatements(stows(gpuScanSortSource(typeName, isFloat, largest)))))
+                auto source = gpuScanSortSource(typeName, isFloat, largest);
+                if (compileOptions.memoryModel == MemoryModelOwn)
+                {
+                    unbatchGpuSource(source);
+                }
+
+                if (mlir::failed(parsePartialStatements(stows(source))))
                 {
                     return mlir::failure();
                 }
@@ -6033,6 +6185,26 @@ function __gpu_sort_T(__a: T[]) {
         // .gpuBack(a) (`__gpuBack` in a snippet), gpuFilter's own (mlirGenGpuCallbackBuiltin): an array a batch the
         // call is in keeps on the GPU is the CPU's again, so the CPU may read it and change its length (GpuRuntime.c's
         // __tslang_gpu_array_back)
+        // .gpuPermute(a, order) (gpuSort's snippet under -mm=own): a[i] = the old a[order[i]], in place, by the runtime
+        // (GpuRuntime.c's __tslang_gpu_array_permute): no element is held twice on the way, as a copy would hold it
+        if (functionName == ".gpuPermute")
+        {
+            auto arrayType = operands.size() == 2 ? dyn_cast<mlir_ts::ArrayType>(operands[0].getType())
+                                                  : mlir_ts::ArrayType();
+            auto orderType = operands.size() == 2 ? dyn_cast<mlir_ts::ArrayType>(operands[1].getType())
+                                                  : mlir_ts::ArrayType();
+            if (!arrayType || !orderType)
+            {
+                emitError(location, ".gpuPermute(a, order) takes an array and an int[] of its order");
+                return mlir::failure();
+            }
+
+            builder.create<mlir_ts::CallOp>(
+                location, gpuArrayStub(location, "permute", arrayType.getElementType(), {arrayType, orderType}, mlir::Type()),
+                mlir::ValueRange{operands[0], operands[1]});
+            return mlir::success();
+        }
+
         if (functionName == ".gpuBack")
         {
             auto arrayType = operands.size() == 1 ? dyn_cast<mlir_ts::ArrayType>(operands[0].getType())
@@ -6214,6 +6386,7 @@ function __gpu_sort_T(__a: T[]) {
 
         // -mm=rc: the batch holds a reference to each array it keeps (__tslang_gpu_hold, made at each launch), as no
         // collector keeps them alive; and class objects are copied by each launch (GpuRuntime.c's gpuCounted)
+        // -mm=own: stage 2 (docs/superpowers/specs/2026-12-14-gpu-own-design.md R2)
         if (compileOptions.memoryModel == MemoryModelOwn)
         {
             emitError(location, "gpuBatch is supported under -mm=gc and -mm=rc, not -mm=own");
@@ -6318,7 +6491,8 @@ function __gpu_sort_T(__a: T[]) {
     // gpuArrayStub) and gives it back where the caller is done with it
     mlir::Value MLIRGenImpl::gpuArrayMake(mlir::Location location, mlir_ts::FuncOp stubOp, mlir::Value operand)
     {
-        if (!compileOptions.isRefCounted())
+        // (-mm=own as well: the result is the caller's, one owner, that pass's)
+        if (!compileOptions.tracksOwnership())
         {
             return builder.create<mlir_ts::CallOp>(location, stubOp, mlir::ValueRange{operand}).getResult(0);
         }
@@ -6357,7 +6531,8 @@ function __gpu_sort_T(__a: T[]) {
 
         // -mm=rc: a new GpuArray's handle is the caller's, its count one (GpuRuntime.c's
         // __tslang_gpu_array_counted_alloc), so its last reference gives its GPU memory back
-        if (result && isa<mlir_ts::GpuArrayType>(result) && compileOptions.isRefCounted())
+        // (-mm=own: the caller owns it, one owner; its drop gives the GPU memory back as rc's last reference does)
+        if (result && isa<mlir_ts::GpuArrayType>(result) && compileOptions.tracksOwnership())
         {
             funcOp->setAttr(DECLARED_OWNED_RESULT_ATTR_NAME, builder.getUnitAttr());
         }
@@ -6551,11 +6726,6 @@ function __gpu_sort_T(__a: T[]) {
     {
         // a GpuArray's GPU memory is given back when the collector finds its handle gone, or, under -mm=rc, when its
         // last reference goes (GpuRuntime.c's __tslang_gpu_array_release)
-        if (compileOptions.memoryModel == MemoryModelOwn)
-        {
-            emitError(location) << functionName << " is supported under -mm=gc and -mm=rc, not -mm=own";
-            return mlir::failure();
-        }
 
         if (genContext.funcOp && genContext.funcOp->hasAttr("tslang.gpu_kernel"))
         {
@@ -6781,11 +6951,6 @@ function __gpu_sort_T(__a: T[]) {
         auto local = functionName == "gpuLocal";
         if (functionName == "gpuShared" || local)
         {
-            if (compileOptions.memoryModel == MemoryModelOwn)
-            {
-                emitError(location) << functionName << " is supported under -mm=gc and -mm=rc, not -mm=own";
-                return mlir::failure();
-            }
 
             const char *usage = local ? "gpuLocal<T>(n) takes the element type and a constant count: gpuLocal<number>(16)"
                                       : "gpuShared<T>(n) takes the element type and a constant count: gpuShared<number>(256)";
@@ -6842,6 +7007,8 @@ function __gpu_sort_T(__a: T[]) {
                     (llvm::Twine("__tslang_gpu_local|") + llvm::Twine(elementSize) + "|" + llvm::Twine(*count)).str();
                 auto callOp = builder.create<mlir_ts::CallOp>(
                     location, stub(name, mlir_ts::ArrayType::get(elementType)), mlir::ValueRange{});
+                // (the thread's stack's: -mm=own frees nothing of it)
+                callOp->setAttr(OWN_CONSTANT_RESULT_ATTR_NAME, builder.getUnitAttr());
                 return V(callOp.getResult(0));
             }
 
@@ -6853,6 +7020,8 @@ function __gpu_sort_T(__a: T[]) {
                             .str();
             auto callOp = builder.create<mlir_ts::CallOp>(location, stub(name, mlir_ts::ArrayType::get(elementType)),
                                                           mlir::ValueRange{});
+            // (the block's memory: -mm=own frees nothing of it)
+            callOp->setAttr(OWN_CONSTANT_RESULT_ATTR_NAME, builder.getUnitAttr());
             return V(callOp.getResult(0));
         }
 

@@ -1106,23 +1106,24 @@ if (gpu_any_backend)
                          PASS_REGULAR_EXPRESSION "gpuBatch is supported under -mm=gc and -mm=rc, not -mm=own"
                          FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed" TIMEOUT 120)
 
-    add_test(NAME test-gpu-error-own
+    # -mm=own (docs/superpowers/specs/2026-12-14-gpu-own-design.md): a launch compiles as under gc and rc; gpuBatch is
+    # stage 2, refused
+    add_test(NAME test-gpu-compile-own
              COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib -mm=own "${gpu_compile_dir}/kernel.ts" -o -)
-    set_tests_properties(test-gpu-error-own PROPERTIES
-                         PASS_REGULAR_EXPRESSION "gpuLaunch is supported under -mm=gc and -mm=rc, not -mm=own"
-                         FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed" TIMEOUT 120)
-    add_test(NAME test-gpu-error-own-array
+    set_tests_properties(test-gpu-compile-own PROPERTIES
+                         PASS_REGULAR_EXPRESSION "call void @__tslang_gpu_run"
+                         FAIL_REGULAR_EXPRESSION "error:|Stack dump|Assertion failed" TIMEOUT 120)
+    add_test(NAME test-gpu-error-own-array-batch
              COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib -mm=own "${gpu_compile_dir}/array.ts" -o -)
-    set_tests_properties(test-gpu-error-own-array PROPERTIES
-                         PASS_REGULAR_EXPRESSION "gpuArray is supported under -mm=gc and -mm=rc, not -mm=own"
+    set_tests_properties(test-gpu-error-own-array-batch PROPERTIES
+                         PASS_REGULAR_EXPRESSION "array.ts:36:5: error: gpuBatch is supported under -mm=gc and -mm=rc, not -mm=own"
                          FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed" TIMEOUT 120)
-    # #1403: the refusal stays when a nested function captures the refused GpuArray (it failed on the name, and only
-    # that follow-on error was reported)
+    # #1403: a nested function's capture of the GpuArray gives no follow-on error after the refusal
     add_test(NAME test-gpu-error-own-array-captured
              COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib -mm=own "${gpu_compile_dir}/gpuarray_const_capture.ts" -o -)
     set_tests_properties(test-gpu-error-own-array-captured PROPERTIES
-                         PASS_REGULAR_EXPRESSION "gpuarray_const_capture.ts:11:15: error: gpuArray is supported under -mm=gc and -mm=rc, not -mm=own"
-                         FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed" TIMEOUT 120)
+                         PASS_REGULAR_EXPRESSION "gpuarray_const_capture.ts:12:5: error: gpuBatch is supported under -mm=gc and -mm=rc, not -mm=own"
+                         FAIL_REGULAR_EXPRESSION "can't resolve|Stack dump|Assertion failed" TIMEOUT 120)
 
     add_test(NAME test-gpu-error-arch
              COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib --gpu-arch=rtx5080 "${gpu_compile_dir}/kernel.ts" -o -)
@@ -1201,11 +1202,11 @@ if (gpu_any_backend)
                              PASS_REGULAR_EXPRESSION "${gpu_matmul_message}"
                              FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed" TIMEOUT 120)
     endforeach()
-    add_test(NAME test-gpu-error-matmul-own
+    add_test(NAME test-gpu-compile-matmul-own
              COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib -mm=own "${gpu_compile_dir}/matmul_f64.ts" -o -)
-    set_tests_properties(test-gpu-error-matmul-own PROPERTIES
-                         PASS_REGULAR_EXPRESSION "gpuMatMul is supported under -mm=gc and -mm=rc, not -mm=own"
-                         FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed" TIMEOUT 120)
+    set_tests_properties(test-gpu-compile-matmul-own PROPERTIES
+                         PASS_REGULAR_EXPRESSION "call void @__tslang_gpu_run"
+                         FAIL_REGULAR_EXPRESSION "error:|Stack dump|Assertion failed" TIMEOUT 120)
 endif()
 
 # -mm=rc (docs/gpu.md, "Memory models"): the kernels compiled without its counts, which the GPU's copies have no word
@@ -1276,6 +1277,34 @@ if ("NVPTX" IN_LIST LLVM_TARGETS_TO_BUILD)
                      "${gpu_compile_dir}/class_relink.ts" -o -)
     set_tests_properties(test-gpu-compile-gc-class-relink-uncounted PROPERTIES PASS_REGULAR_EXPRESSION "\\.entry "
                          FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}|__tslang_gpu_class" TIMEOUT 120)
+
+    # -mm=own (docs/superpowers/specs/2026-12-14-gpu-own-design.md, stage 1): the kernels compiled as under rc; the
+    # library's scans and sorts without their batches (gpuBatch is stage 2)
+    set(gpu_own_compiles kernel classes class_links class_virtual callbacks fused local shared objects objects_recursive
+        recursive_stack math_random scan_sort structs reduce small_gaps matmul_kinds helper_array warp print own_fields)
+    foreach(gpu_own_compile IN LISTS gpu_own_compiles)
+        add_test(NAME test-gpu-compile-own-${gpu_own_compile}
+                 COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib -mm=own --gpu-arch=sm_75
+                         "${gpu_compile_dir}/${gpu_own_compile}.ts" -o -)
+        set_tests_properties(test-gpu-compile-own-${gpu_own_compile} PROPERTIES PASS_REGULAR_EXPRESSION "\\.entry "
+                                                                               FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}"
+                                                                               TIMEOUT 120)
+    endforeach()
+
+    # what -mm=own refuses, with the reason: a kernel's change of which object a field holds (R1, USER RULING), a
+    # gpuMap to objects, gpuBatch (stage 2)
+    add_test(NAME test-gpu-error-own-relink
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib -mm=own --gpu-arch=sm_75
+                     "${gpu_compile_dir}/own_relink.ts" -o -)
+    set_tests_properties(test-gpu-error-own-relink PROPERTIES
+                         PASS_REGULAR_EXPRESSION "'unlink' stores a reference into an object the launch gave it"
+                         FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed|LLVM ERROR" TIMEOUT 120)
+    add_test(NAME test-gpu-error-own-map-objects
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib -mm=own --gpu-arch=sm_75
+                     "${gpu_compile_dir}/own_map_objects.ts" -o -)
+    set_tests_properties(test-gpu-error-own-map-objects PROPERTIES
+                         PASS_REGULAR_EXPRESSION "gpuMap's function returns a number, an integer, a float or a boolean under -mm=own"
+                         FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed|LLVM ERROR" TIMEOUT 120)
 
     # what -mm=rc refuses, with the reason
     set(gpu_rc_error_names class-store calls-heap)

@@ -34,7 +34,8 @@ program loads Level Zero's loader (`ze_loader`) and finds the NPU's driver throu
   used. With `m` or `n` of 0 nothing is done; with `k` of 0, `c` is zeros (the empty sum).
 - The options are written in the call, as `true` or `false`. Both transposes at once is an error. There is no
   `accumulate` (`gpuMatMul`'s): `npuMatMul's options are transposeA and transposeB, not 'accumulate'`.
-- `-mm=gc` or `-mm=rc` (not `-mm=own`): the arrays stay the program's, read and written by the call.
+- Any memory model (`-mm=gc`, `-mm=rc` or `-mm=own`): the arrays stay the program's, read and written by the call
+  (under `-mm=own` the call borrows them).
 - With no NPU the program stops, saying why: `tslang npu: no NPU to run on: no NPU (Level Zero finds no NPU
   device)`. There is no fallback to the CPU or the GPU.
 
@@ -208,7 +209,7 @@ npuRun(z, (m) => (m - npuMean(m, -1, true)) / Math.sqrt(npuMean((m - npuMean(m, 
 - A graph is made, compiled and kept per arrow and input sizes, as `npuMatMul`'s are per shape: the first call of a
   new shape compiles (0.05 s for small graphs, about as long as the product alone for big ones); later calls and runs
   reuse it.
-- `-mm=gc` or `-mm=rc` (not `-mm=own`).
+- Any memory model (`-mm=gc`, `-mm=rc` or `-mm=own`); the arrays are borrowed by the call.
 
 ## Precision
 

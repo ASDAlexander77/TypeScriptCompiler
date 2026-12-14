@@ -216,8 +216,12 @@ namespace own_inference
         for (auto *user : local->getUsers())
         {
             auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(user);
-            if (mlir::isa<mlir_ts::LoadOp, mlir_ts::ReleaseSlotOp, mlir_ts::RetainCellOp, mlir_ts::ReleaseCellOp,
-                          mlir_ts::DebugVariableOp>(user) ||
+            // (the declaration's count of its value, and the function's own changes of the array it holds,
+            // `bs.push(b)`, in place through the slot: no closure's assignment - before, any of them made every call
+            // between a read of the local's element and the call it is lent to a closure's new value for it)
+            if (mlir::isa<mlir_ts::LoadOp, mlir_ts::ReleaseSlotOp, mlir_ts::RetainSlotOp, mlir_ts::RetainCellOp,
+                          mlir_ts::ReleaseCellOp, mlir_ts::DebugVariableOp, mlir_ts::ArrayPushOp, mlir_ts::ArrayPopOp, mlir_ts::ArrayUnshiftOp,
+                          mlir_ts::ArrayShiftOp, mlir_ts::ArraySpliceOp, mlir_ts::SetLengthOfOp>(user) ||
                 (storeOp && storeOp.getReference() == local.getResult()))
             {
                 continue;
