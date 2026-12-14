@@ -2885,6 +2885,36 @@ foreach(issues_mm gc rc none own)
         tslang_add_test(NAME test-compile-${issue_test}-${issues_mm} COMMAND test-runner -mm=${issues_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${issue_test}.ts")
     endforeach()
 endforeach()
+# Crashes of the tsc compiler-tests sweep of 2026-12-14: an untyped literal's variable given to a generic arrow (#1316's
+# look-ahead read the arrow's type parameter out of scope), a type alias constrained by itself (endless constraint test),
+# and a long binary expression in the top-level code (a recursive walk of every node overflowed the stack)
+foreach(sweep_mm gc rc none own)
+    foreach(sweep_test 00literal_variable_given_to_generic_arrow 00type_alias_self_constrained
+                       00long_binary_expression_top_level)
+        tslang_add_test(NAME test-jit-${sweep_test}-${sweep_mm} COMMAND test-runner -jit -mm=${sweep_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${sweep_test}.ts")
+        tslang_add_test(NAME test-compile-${sweep_test}-${sweep_mm} COMMAND test-runner -mm=${sweep_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${sweep_test}.ts")
+    endforeach()
+endforeach()
+# ...and two casts of an array of objects to any[] in the top-level code (the copy's counter was a module global
+# defined twice). Not -mm=own: a global initialized from another global's array is refused there
+foreach(sweep_mm gc rc none)
+    tslang_add_test(NAME test-jit-00top_level_casts_object_array_to_any-${sweep_mm} COMMAND test-runner -jit -mm=${sweep_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00top_level_casts_object_array_to_any.ts")
+    tslang_add_test(NAME test-compile-00top_level_casts_object_array_to_any-${sweep_mm} COMMAND test-runner -mm=${sweep_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00top_level_casts_object_array_to_any.ts")
+endforeach()
+# ...and a class extending a local const of a class-value type in a function: the error, not a crash
+add_test(NAME test-class-extends-local-class-value
+         COMMAND $<TARGET_FILE:tslang> --emit=mlir --no-default-lib
+                 "${PROJECT_SOURCE_DIR}/test/tester/tests/00class_extends_local_class_value.ts" -o -)
+set_tests_properties(test-class-extends-local-class-value
+                     PROPERTIES PASS_REGULAR_EXPRESSION "error: class cannot extend a class value"
+                                FAIL_REGULAR_EXPRESSION "Exception Code|Stack dump")
+# ...and an object literal with a declared unique symbol as its key holding an array: the key's error, not a crash
+add_test(NAME test-literal-symbol-key-object-value
+         COMMAND $<TARGET_FILE:tslang> --emit=mlir --no-default-lib
+                 "${PROJECT_SOURCE_DIR}/test/tester/tests/00literal_symbol_key_object_value.ts" -o -)
+set_tests_properties(test-literal-symbol-key-object-value
+                     PROPERTIES PASS_REGULAR_EXPRESSION "error: a computed property name must be a constant"
+                                FAIL_REGULAR_EXPRESSION "Exception Code|Stack dump")
 # Object literals are references (#1205, #1206; docs/superpowers/specs/2026-12-11-object-literal-references-design.md):
 # a value of an object type is one object every holder shares - under -mm=own too since the design's stage 4
 foreach(identity_mm gc rc none own)

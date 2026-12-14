@@ -169,7 +169,10 @@ set(not_compilable_alone
     final_method_abstract_error.ts
     final_accessor_override_error.ts
     # an error by design (test-compile-generic-self-recursion-untyped-error)
-    generic_self_recursion_untyped_error.ts)
+    generic_self_recursion_untyped_error.ts
+    # errors by design (test-class-extends-local-class-value, test-literal-symbol-key-object-value: the error, not a crash)
+    00class_extends_local_class_value.ts
+    00literal_symbol_key_object_value.ts)
 
 file(GLOB corpus "${TESTS_DIR}/*.ts")
 list(SORT corpus)

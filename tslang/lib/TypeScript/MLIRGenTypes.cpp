@@ -356,6 +356,14 @@ namespace mlirgen
         // instantiates itself again to be tested: past the limits it is not met, which does not fail the module
         MLIRValueGuard<int> nonFatalGuard(nonFatalInstantiations, nonFatalInstantiations + 1);
 
+        // (the same parameter's constraint again, inside its own test: met - constraintsInTest)
+        if (!constraintsInTest.insert(typeParam.get()).second)
+        {
+            return Reason::None;
+        }
+
+        auto constraintInTest = llvm::make_scope_exit([&]() { constraintsInTest.erase(typeParam.get()); });
+
         // we need to add current type into context to be able to use it in resolving "extends" constraints
         GenContext constraintGenContext(genContext);
         for (auto &typeParamWithArg : pairs)

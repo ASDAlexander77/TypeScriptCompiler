@@ -6047,9 +6047,12 @@ namespace mlirgen
                                      other->initializer == SyntaxKind::FunctionExpression))
                                 {
                                     auto function = other->initializer.as<FunctionLikeDeclarationBase>();
-                                    if (index < function->parameters.size() && function->parameters[index]->type)
+                                    // (not a generic one's: its parameter's type names its type parameters, which mean
+                                    // nothing here - asked, the type was a crash, tsc's mappedTypeInferenceAliasSubstitution)
+                                    if (index < function->parameters.size() && function->parameters[index]->type &&
+                                        function->typeParameters.size() == 0)
                                     {
-                                        expects(getType(function->parameters[index]->type, genContext));
+                                        expects(getType(function->parameters[index]->type, evalGenContext));
                                     }
                                 }
                             }
@@ -6762,6 +6765,10 @@ namespace mlirgen
         // for a value that gets discarded anyway once boxed (the real `this` at call time comes
         // from the boxed ObjectType pointer, not from this seed value).
         mlir::Value tupleValue = mlirGenCreateTuple(location, tupleType, constantVal, oli.fieldsToSet, genContext);
+        if (!tupleValue)
+        {
+            return mlir::failure();
+        }
 
         if (!boxAsObject)
         {

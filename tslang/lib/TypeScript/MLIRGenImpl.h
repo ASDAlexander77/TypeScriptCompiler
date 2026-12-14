@@ -25092,27 +25092,35 @@ class MLIRGenImpl
         if (it == sourceFileNodes.end())
         {
             auto &nodes = sourceFileNodes[file];
-            ts::FuncT<> visitNode;
-            ts::ArrayFuncT<> visitArray;
-            visitNode = [&](Node child) -> Node {
-                if (!child)
+            // (a work list, not a recursion: one level of it per level of a long `a + b + c ...` overflowed the
+            // stack under --di)
+            llvm::SmallVector<Node> work;
+            ts::FuncT<> pushNode = [&](Node child) -> Node {
+                if (child)
                 {
-                    return undefined;
+                    work.push_back(child);
                 }
 
+                return undefined;
+            };
+            ts::ArrayFuncT<> pushArray = [&](NodeArray<Node> children) -> Node {
+                for (auto child : children)
+                {
+                    if (child)
+                    {
+                        work.push_back(child);
+                    }
+                }
+
+                return undefined;
+            };
+            ts::forEachChild(sourceFile.as<Node>(), pushNode, pushArray);
+            while (!work.empty())
+            {
+                auto child = work.pop_back_val();
                 nodes.insert(child.operator->());
-                ts::forEachChild(child, visitNode, visitArray);
-                return undefined;
-            };
-            visitArray = [&](NodeArray<Node> array) -> Node {
-                for (auto child : array)
-                {
-                    visitNode(child);
-                }
-
-                return undefined;
-            };
-            ts::forEachChild(sourceFile.as<Node>(), visitNode, visitArray);
+                ts::forEachChild(child, pushNode, pushArray);
+            }
             it = sourceFileNodes.find(file);
         }
 
@@ -27046,6 +27054,10 @@ class MLIRGenImpl
     // (`interface Entity<T extends Entity<T>>`) instantiates `Entity<T>` for a `T` whose constraint is that again,
     // and nothing of it is kept.
     int nonFatalInstantiations = 0;
+    // The type parameters whose constraint is being tested (testConstraint): a constraint that names its own alias with
+    // the parameter (`type Shared<I, D extends Shared<I, D>>`) tested it again while resolving itself, without end - an
+    // alias is not an instantiation the limits count. Met there, as TypeScript defers it.
+    llvm::SmallPtrSet<const void *, 4> constraintsInTest;
 
     void reportExcessiveInstantiation(mlir::Location location)
     {

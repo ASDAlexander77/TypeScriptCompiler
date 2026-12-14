@@ -3478,10 +3478,16 @@ namespace mlirgen
         auto _dst_array_ident = nf.createIdentifier(S(".dst_array"));
         auto _i = nf.createIdentifier(S(".i"));
 
-        // for (let .i = 0; .i < .src_array.length; ++.i) .dst_array[.i] = .src_array[.i];
-        NodeArray<VariableDeclaration> declarations;
-        declarations.push_back(nf.createVariableDeclaration(_i, undefined, undefined, nf.createNumericLiteral(S("0"))));
-        auto initVars = nf.createVariableDeclarationList(declarations, NodeFlags::Let);
+        // for (.i = 0; .i < .src_array.length; ++.i) .dst_array[.i] = .src_array[.i];
+        // `.i` is a local slot of the copy: a `let` of the loop was a module global in the top-level code, and a
+        // second cast there defined it again ("redefinition of symbol named '.i'")
+        auto s32Type = mlir::IntegerType::get(builder.getContext(), 32, mlir::IntegerType::Signed);
+        auto zero = builder.create<mlir_ts::ConstantOp>(location, s32Type, builder.getIntegerAttr(s32Type, 0));
+        auto counter = builder.create<mlir_ts::VariableOp>(location, mlir_ts::RefType::get(s32Type), zero,
+                                                           builder.getBoolAttr(false), builder.getIndexAttr(0));
+        auto counterVarDecl = std::make_shared<VariableDeclarationDOM>(".i", s32Type, location);
+        counterVarDecl->setReadWriteAccess(true);
+        DECLARE(counterVarDecl, counter);
 
         auto cond = nf.createBinaryExpression(_i, nf.createToken(SyntaxKind::LessThanToken),
                                               nf.createPropertyAccessExpression(_src_array_ident, nf.createIdentifier(S(LENGTH_FIELD_NAME))));
@@ -3492,7 +3498,7 @@ namespace mlirgen
             nf.createBinaryExpression(nf.createElementAccessExpression(_dst_array_ident, _i), nf.createToken(SyntaxKind::EqualsToken),
                                       nf.createElementAccessExpression(_src_array_ident, _i)));
 
-        if (mlir::failed(mlirGen(nf.createForStatement(initVars, cond, incr, assign), genContext)))
+        if (mlir::failed(mlirGen(nf.createForStatement(undefined, cond, incr, assign), genContext)))
         {
             return mlir::failure();
         }
