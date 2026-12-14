@@ -8088,7 +8088,9 @@ foreach(fallback_test own/own_err_shared_union_owned
                       own/own_fallback_cell_written_before_return_stays_error own/own_err_loop_binding_nested
                       own/own_fallback_literal_of_param_place_stays_error
                       own/own_fallback_param_cell_in_literal_stays_error
-                      own/own_err_generator_param_assigned)
+                      own/own_err_generator_param_assigned
+                      own/own_fallback_literal_method_param_kept_stays_error
+                      own/own_fallback_literal_method_cell_kept_stays_error)
     get_filename_component(fallback_name "${fallback_test}" NAME)
     add_test(NAME test-own-fallback-ir-${fallback_name}
              COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang> -DMODE=EXPECT_ERROR
@@ -11666,6 +11668,19 @@ add_test(NAME test-own-fallback-generator-closure-assigns-param-stays-error-mess
                  "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_generator_closure_assigns_param_stays_error.ts")
 set_tests_properties(test-own-fallback-generator-closure-assigns-param-stays-error-message
                      PROPERTIES PASS_REGULAR_EXPRESSION ":6:17: error: 'c' is a captured parameter and cannot be assigned")
+# -mm=own --own-fallback=count: a call that keeps a counted argument, given beside it a number read out of an object
+# literal whose method captures a parameter - the number holds nothing of the literal's box, so the count stays (#1360)
+foreach(literal_number_mm "-mm=rc" "-mm=own --own-fallback=count")
+    string(REPLACE " " ";" literal_number_args "${literal_number_mm}")
+    string(REGEX REPLACE "[^a-z]+" "-" literal_number_name "${literal_number_mm}")
+    add_test(NAME test-jit-own-fallback-literal-number-beside-kept-arg${literal_number_name}
+             COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib ${literal_number_args}
+                     --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                     "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_literal_number_beside_kept_arg.ts")
+    set_tests_properties(test-jit-own-fallback-literal-number-beside-kept-arg${literal_number_name}
+                         PROPERTIES PASS_REGULAR_EXPRESSION "100060000"
+                                    FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
+endforeach()
 # -mm=own: a closure made by a parameter's default value (`f = () => a`) is owned by the default's slot and given back at
 # the exit, as under rc - its box was never stored there (a call through the parameter was taken for handing it on, and
 # the bound function's cast to the parameter's type hid the new value), and leaked once per call

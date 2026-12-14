@@ -15352,6 +15352,10 @@ class MLIRGenImpl
                                           const GenContext &genContext);
     ValueOrLogicalResult mlirGenNpuMatMul(mlir::Location location, CallExpression callExpression,
                                           const GenContext &genContext);
+    ValueOrLogicalResult mlirGenNpuRun(mlir::Location location, CallExpression callExpression,
+                                       const GenContext &genContext);
+    mlir::LogicalResult npuProgramOf(mlir::Location location, Expression expression,
+                                     const std::map<std::string, int> &parameters, std::string &program);
     ValueOrLogicalResult mlirGenGpuKernelWithCallbacks(mlir::Location location, CallExpression callExpression,
                                                        FunctionDeclaration kernel, const GenContext &genContext);
     ValueOrLogicalResult mlirGenGpuArrowLaunch(mlir::Location location, CallExpression callExpression,

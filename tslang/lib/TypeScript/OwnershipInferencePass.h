@@ -286,6 +286,8 @@ class OwnershipInferencePass
     // `reporting()` for a refusal the fallback does not count (beyond tier 1: closures that escape,
     // parameters the callers cannot be told about)
     bool reportingUncounted();
+    // --own-fallback=count: does the op take a value read out of an object literal whose box borrows (#1359)?
+    bool readsBorrowingLiteral(mlir::Operation *op);
     void disarmReport()
     {
         fn.armedSubject = {};
@@ -2005,6 +2007,10 @@ class OwnershipInferencePass
         // the capture boxes of object literals that borrow what they capture (classifyLiteralCaptures):
         // `uses` only, what reaches the literal
         llvm::SmallVector<std::shared_ptr<Closure>> literalBoxes;
+        // ...the object literals whose box borrows what its methods capture (classifyLiteralCaptures): an escape whose
+        // heap-owning operands are read out of one stays an error under --own-fallback=count - a count of the literal would keep it past what
+        // its box borrows, which is emptied at its end (#1359)
+        llvm::DenseSet<mlir::Value> borrowingLiterals;
         // each closure over a cell, by its `ts.CreateBoundFunction`
         llvm::DenseMap<mlir::Operation *, Closure *> closureOf;
         // each generator's capture box, which escapes with its state object (classifyStateBoxes)
