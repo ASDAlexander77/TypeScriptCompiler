@@ -2873,6 +2873,12 @@ foreach(sweep_mm gc rc none own)
         tslang_add_test(NAME test-compile-${sweep_test}-${sweep_mm} COMMAND test-runner -mm=${sweep_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${sweep_test}.ts")
     endforeach()
 endforeach()
+# ...and two casts of an array of objects to any[] in the top-level code (the copy's counter was a module global
+# defined twice). Not -mm=own: a global initialized from another global's array is refused there
+foreach(sweep_mm gc rc none)
+    tslang_add_test(NAME test-jit-00top_level_casts_object_array_to_any-${sweep_mm} COMMAND test-runner -jit -mm=${sweep_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00top_level_casts_object_array_to_any.ts")
+    tslang_add_test(NAME test-compile-00top_level_casts_object_array_to_any-${sweep_mm} COMMAND test-runner -mm=${sweep_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00top_level_casts_object_array_to_any.ts")
+endforeach()
 # ...and a class extending a local const of a class-value type in a function: the error, not a crash
 add_test(NAME test-class-extends-local-class-value
          COMMAND $<TARGET_FILE:tslang> --emit=mlir --no-default-lib
