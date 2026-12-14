@@ -10943,6 +10943,21 @@ set_tests_properties(test-compile-string-append-builder-sites-ir
                      PROPERTIES PASS_REGULAR_EXPRESSION "ts.StringAppend.*ts.StringAppend"
                                 FAIL_REGULAR_EXPRESSION "ts.Store.[(]%c0[^\n]*\n[^\n]*ts.RetainSlot|error:|Stack dump|Assertion failed")
 
+# -mm=own --own-fallback=count: a for-of element of a local's array, the local given to a callee that keeps it (a global,
+# a holder it returns, an object, an object literal or an array a closure holds) and used again (counted), a call
+# reaching it there emptying the array (#1375)
+foreach(kept_arg_mm "-mm=rc" "-mm=own --own-fallback=count")
+    string(REPLACE " " ";" kept_arg_args "${kept_arg_mm}")
+    string(REGEX REPLACE "[^a-z]+" "-" kept_arg_name "${kept_arg_mm}")
+    add_test(NAME test-jit-own-fallback-loop-element-freed-through-kept-argument${kept_arg_name}
+             COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib ${kept_arg_args}
+                     --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                     "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_loop_element_freed_through_kept_argument_loop.ts")
+    set_tests_properties(test-jit-own-fallback-loop-element-freed-through-kept-argument${kept_arg_name}
+                         PROPERTIES PASS_REGULAR_EXPRESSION "80000"
+                                    FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
+endforeach()
+
 # -mm=own: a program's exports are closed (USER RULING 2026-12-10, plan own-whole-program-facts Task 1): the
 # exported constructor of the entry module stores its parameter without @keeps; built as a library, the error stays
 add_test(NAME test-jit-own-program-export-kept

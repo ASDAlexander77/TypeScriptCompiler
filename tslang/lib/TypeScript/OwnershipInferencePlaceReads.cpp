@@ -1375,7 +1375,12 @@ namespace own_inference
                 }
 
                 auto args = callArgs(op);
-                for (auto index : capturedArgs(op))
+                // ...and what it keeps (OWN_PARAMS_ATTR_NAME): plain own moves the argument there, the flag counts a use
+                // after the move, and the place the callee keeps it in (a global, a holder it returns, a closure's
+                // object) then shares it with the caller (#1375)
+                llvm::SmallVector<int32_t, 4> indices(capturedArgs(op));
+                indices.append(ownedParams(op).begin(), ownedParams(op).end());
+                for (auto index : indices)
                 {
                     if (static_cast<size_t>(index) >= args.size())
                     {
