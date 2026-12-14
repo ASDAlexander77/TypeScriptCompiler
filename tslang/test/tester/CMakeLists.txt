@@ -10970,6 +10970,33 @@ foreach(array_loop_mm "-mm=rc" "-mm=own --own-fallback=count")
                                     FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
 endforeach()
 
+# rc and -mm=own: `??=` on the field, in the closure that captured the local, through an interface or an object literal, and
+# the object the field is in replaced in its own field (#1405, #1406, #1407, #1408)
+foreach(field_reassign_g2_mm "-mm=rc" "-mm=own" "-mm=own --own-fallback=count")
+    string(REPLACE " " ";" field_reassign_g2_mm_args "${field_reassign_g2_mm}")
+    string(REGEX REPLACE "[^a-z]+" "-" field_reassign_g2_mm_name "${field_reassign_g2_mm}")
+    add_test(NAME test-jit-own-field-named-before-owner-reassigned-group2${field_reassign_g2_mm_name}
+             COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib ${field_reassign_g2_mm_args}
+                     --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                     "${PROJECT_SOURCE_DIR}/test/tester/own/own_field_named_before_owner_reassigned_group2.ts")
+    set_tests_properties(test-jit-own-field-named-before-owner-reassigned-group2${field_reassign_g2_mm_name}
+                         PROPERTIES PASS_REGULAR_EXPRESSION "(^|\n)238000[\r\n]"
+                                    FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
+endforeach()
+
+# rc and --own-fallback=count: a nested field through a non-null assertion and through an array element (#1408)
+foreach(field_reassign_g2f_mm "-mm=rc" "-mm=own --own-fallback=count")
+    string(REPLACE " " ";" field_reassign_g2f_mm_args "${field_reassign_g2f_mm}")
+    string(REGEX REPLACE "[^a-z]+" "-" field_reassign_g2f_mm_name "${field_reassign_g2f_mm}")
+    add_test(NAME test-jit-own-fallback-field-named-before-owner-reassigned-group2${field_reassign_g2f_mm_name}
+             COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib ${field_reassign_g2f_mm_args}
+                     --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                     "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_field_named_before_owner_reassigned_group2.ts")
+    set_tests_properties(test-jit-own-fallback-field-named-before-owner-reassigned-group2${field_reassign_g2f_mm_name}
+                         PROPERTIES PASS_REGULAR_EXPRESSION "(^|\n)24000[\r\n]"
+                                    FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
+endforeach()
+
 # rc and -mm=own: the same, the owner given another value in a branch, by a closure, or the field a base class's (#1397, #1398,
 # #1399)
 foreach(field_reassign_more_mm "-mm=rc" "-mm=own" "-mm=own --own-fallback=count")

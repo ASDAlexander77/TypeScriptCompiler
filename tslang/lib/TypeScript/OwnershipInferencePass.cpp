@@ -343,18 +343,20 @@ namespace own_inference
             return refType && mlir::isa<mlir_ts::ClassStorageType>(refType.getElementType());
         };
 
-        llvm::SmallVector<mlir_ts::PropertyRefOp> fields;
-        getFunction()->walk([&](mlir_ts::PropertyRefOp propertyRefOp) {
+        // (a field of a class, an object literal, or one seen through an interface, #1407)
+        llvm::SmallVector<mlir::Operation *> fields;
+        getFunction()->walk([&](mlir::Operation *op) {
             // (not a base's storage: the field read through it is the one named, #1398)
-            if (!isStorageRef(propertyRefOp.getResult()))
+            if ((mlir::isa<mlir_ts::PropertyRefOp>(op) && !isStorageRef(op->getResult(0))) ||
+                mlir::isa<mlir_ts::InterfaceSymbolRefOp>(op))
             {
-                fields.push_back(propertyRefOp);
+                fields.push_back(op);
             }
         });
-        for (auto propertyRefOp : fields)
+        for (auto *propertyRefOp : fields)
         {
             // (through a base's storage to the object: `p.v` of a `v` a base class declares, #1398)
-            auto object = propertyRefOp.getObjectRef();
+            auto object = propertyRefOp->getOperand(0);
             while (isStorageRef(object))
             {
                 auto storageRef = object.getDefiningOp<mlir_ts::PropertyRefOp>();
@@ -374,7 +376,16 @@ namespace own_inference
 
             auto loadOp = read.getDefiningOp<mlir_ts::LoadOp>();
             auto slotOp = loadOp ? loadOp.getReference().getDefiningOp<mlir_ts::VariableOp>() : mlir_ts::VariableOp();
-            if (!slotOp || !mlir::isa<mlir_ts::ClassType>(object.getType()))
+            // (or a captured local's cell, read out of the capture box in a closure: `p.v = (p = mkK(), ..)` in the closure
+            // that captured `p`, #1406)
+            auto cellOf = [](mlir::Value reference) {
+                auto cellRead = reference ? reference.getDefiningOp<mlir_ts::LoadOp>() : mlir_ts::LoadOp();
+                auto boxField = cellRead ? cellRead.getReference().getDefiningOp<mlir_ts::PropertyRefOp>() : mlir_ts::PropertyRefOp();
+                auto boxType = boxField ? mlir::dyn_cast<mlir_ts::RefType>(boxField.getObjectRef().getType()) : mlir_ts::RefType();
+                return boxType && mlir::isa<mlir_ts::TupleType>(boxType.getElementType()) ? boxField : mlir_ts::PropertyRefOp();
+            };
+            auto cell = loadOp ? cellOf(loadOp.getReference()) : mlir_ts::PropertyRefOp();
+            if ((!slotOp && !cell) || !mlir::isa<mlir_ts::ClassType, mlir_ts::ObjectType, mlir_ts::InterfaceType>(object.getType()))
             {
                 continue;
             }
@@ -382,18 +393,22 @@ namespace own_inference
             // (a captured local is given another value by any call, which may run a closure that assigns it: `p.v = (r(),
             // ..)` of a `const r = () => { p = mkK(); }`, #1399)
             auto counted = fn.countedValues.contains(loadOp.getReference());
-            auto captured = slotOp.getCaptured().value_or(false);
-            if (!counted && !isOwningVariable(slotOp))
+            auto captured = cell || slotOp.getCaptured().value_or(false);
+            if (!counted && !cell && !isOwningVariable(slotOp))
             {
                 continue;
             }
 
             auto slot = loadOp.getReference();
-            auto field = propertyRefOp.getResult();
+            auto field = propertyRefOp->getResult(0);
             auto gives = [&](mlir::Operation *op) {
                 auto found = false;
                 op->walk([&](mlir::Operation *inner) {
-                    if (auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(inner); storeOp && storeOp.getReference() == slot)
+                    if (auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(inner);
+                        storeOp && (storeOp.getReference() == slot ||
+                                    (cell && cellOf(storeOp.getReference()) &&
+                                     cellOf(storeOp.getReference()).getObjectRef() == cell.getObjectRef() &&
+                                     cellOf(storeOp.getReference()).getPosition() == cell.getPosition())))
                     {
                         found = true;
                     }
