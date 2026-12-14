@@ -8088,8 +8088,7 @@ foreach(fallback_test own/own_err_shared_union_owned
                       own/own_fallback_cell_written_before_return_stays_error own/own_err_loop_binding_nested
                       own/own_fallback_literal_of_param_place_stays_error
                       own/own_fallback_param_cell_in_literal_stays_error
-                      own/own_err_generator_param_assigned
-                      own/own_fallback_generator_param_assigned_closure_stays_error)
+                      own/own_err_generator_param_assigned)
     get_filename_component(fallback_name "${fallback_test}" NAME)
     add_test(NAME test-own-fallback-ir-${fallback_name}
              COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang> -DMODE=EXPECT_ERROR
@@ -11644,6 +11643,19 @@ foreach(param_cell_mm "-mm=rc" "-mm=own --own-fallback=count")
                          PROPERTIES PASS_REGULAR_EXPRESSION "450180000"
                                     FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
 endforeach()
+# -mm=own --own-fallback=count: a generator that assigns its parameter, which a closure in it reads, stays an error (#1358).
+# The error is the generator's `next`; the generator function itself counts the closure's cell (its warning), so it is
+# not an EXPECT_ERROR test (which wants no count beside the error)
+add_test(NAME test-own-fallback-generator-param-assigned-closure-stays-error
+         COMMAND $<TARGET_FILE:tslang> --emit=mlir-affine --no-default-lib -mm=own --own-fallback=count
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_generator_param_assigned_closure_stays_error.ts")
+set_tests_properties(test-own-fallback-generator-param-assigned-closure-stays-error
+                     PROPERTIES WILL_FAIL TRUE)
+add_test(NAME test-own-fallback-generator-param-assigned-closure-stays-error-message
+         COMMAND ${CMAKE_COMMAND} -E env $<TARGET_FILE:tslang> --emit=mlir-affine --no-default-lib -mm=own --own-fallback=count
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_generator_param_assigned_closure_stays_error.ts")
+set_tests_properties(test-own-fallback-generator-param-assigned-closure-stays-error-message
+                     PROPERTIES PASS_REGULAR_EXPRESSION ":11:5: error: 'c' is a captured parameter and cannot be assigned")
 # -mm=own: a closure made by a parameter's default value (`f = () => a`) is owned by the default's slot and given back at
 # the exit, as under rc - its box was never stored there (a call through the parameter was taken for handing it on, and
 # the bound function's cast to the parameter's type hid the new value), and leaked once per call
