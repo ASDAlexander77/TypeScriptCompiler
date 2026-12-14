@@ -147,6 +147,35 @@ function main() {
     compare("[|a|, |a|]: first", twice1, absolute);
     compare("[|a|, |a|]: second", twice2, absolute);
 
+    // Float16Arrays: inputs, a result, a result written into a subarray (its own window of a bigger array), and a
+    // product of npuMatMul
+    const x16 = new Float16Array(m * k), w16 = new Float16Array(k * n), b16 = new Float16Array(n);
+    for (let i = 0; i < m * k; i++) x16[i] = xs[i];
+    for (let i = 0; i < k * n; i++) w16[i] = ws[i];
+    for (let i = 0; i < n; i++) b16[i] = bs[i];
+    const layer16 = new Float16Array(m * n);
+    npuRun(layer16, (x, w, b) => npuRelu(npuMatMul(x, w) + b), [x16, m, k], [w16, k, n], [b16, n]);
+    const layer16s: f16[] = [];
+    for (let i = 0; i < m * n; i++) layer16s.push(layer16[i]);
+    compare("Float16Array layer", layer16s, layerExpected);
+
+    const wide = new Float16Array(m * n + 10);
+    for (let i = 0; i < wide.length; i++) wide[i] = -7;
+    npuRun(wide.subarray(5, 5 + m * n), (x, w, b) => npuRelu(npuMatMul(x, w) + b), [x16, m, k], [w16, k, n], [b, n]);
+    const window: f16[] = [];
+    for (let i = 0; i < m * n; i++) window.push(wide[5 + i]);
+    compare("Float16Array subarray result", window, layerExpected);
+    let untouched = true;
+    for (let i = 0; i < 5; i++) untouched = untouched && wide[i] == -7 && wide[5 + m * n + i] == -7;
+    print("Float16Array subarray: elements around it", untouched ? "ok" : "WRONG");
+    if (!untouched) failed++;
+
+    const product16 = new Float16Array(m * n);
+    npuMatMul(product16, x16, w16, m, n, k);
+    const product16s: f16[] = [];
+    for (let i = 0; i < m * n; i++) product16s.push(product16[i]);
+    compare("npuMatMul of Float16Arrays", product16s, xw);
+
     print(failed == 0 ? "all ok" : "FAILED");
     if (failed != 0) throw "npuRun failed";
 }

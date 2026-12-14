@@ -23,7 +23,7 @@ endfunction()
 
 # the NPU computes in f16: float[] (or number[]) arrays are an error, not narrowed
 tslang_add_npu_error_test(float-arrays float_arrays.ts
-    "npuMatMul's arrays are f16\\[\\] \\(the NPU computes in f16\\): c is 'f32\\[\\]', a is 'f32\\[\\]', b is 'f32\\[\\]'")
+    "npuMatMul's arrays are f16\\[\\] or Float16Array \\(the NPU computes in f16\\): c is 'f32\\[\\]', a is 'f32\\[\\]', b is 'f32\\[\\]'")
 tslang_add_npu_error_test(both-transposes both_transposes.ts "npuMatMul takes transposeA or transposeB, not both")
 tslang_add_npu_error_test(unknown-option unknown_option.ts
     "npuMatMul's options are transposeA and transposeB, not 'accumulate'")
@@ -41,7 +41,7 @@ tslang_add_npu_error_test(run-inputs run_inputs.ts "npuRun's arrow takes 2 param
 tslang_add_npu_error_test(run-input-form run_input_form.ts
     "npuRun's input 1 is written in the call as \\[array, its sizes \\(1 to 5\\)\\]")
 tslang_add_npu_error_test(run-numbers run_numbers.ts
-    "npuRun's arrays are f16\\[\\] \\(the NPU computes in f16\\): input 1 is 'number\\[\\]'")
+    "npuRun's arrays are f16\\[\\] or Float16Array \\(the NPU computes in f16\\): input 1 is 'number\\[\\]'")
 
 # convolutions, pooling, batch normalization, reductions, reshapes, transposes, concatenations, slices, gathers, scatters, pads, resizes, top-k, layer and group norm, attention and GELU: conv<strides>,<pads>,<dilations> and r<name><axis>k<keepDims>
 add_test(NAME test-npu-compile-conv-reduce
@@ -158,3 +158,9 @@ set_tests_properties(test-npu-compile-run-results PROPERTIES
                      FAIL_REGULAR_EXPRESSION "${npu_fail_pattern}" TIMEOUT 120)
 tslang_add_npu_error_test(run-results run_results.ts
     "npuRun's results: a list of 1 to 8 arrays, \\[r0, r1, ...\\], and the arrow a list of as many expressions")
+# Float16Arrays: each passed as its view, an f16[] of its own elements (the view's stub lowered)
+add_test(NAME test-npu-compile-float16array
+         COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${npu_compile_dir}/float16array.ts" -o -)
+set_tests_properties(test-npu-compile-float16array PROPERTIES
+                     PASS_REGULAR_EXPRESSION "call void @__tslang_npu_run_input\\(ptr %\\.gpu\\.view[^,]*, i32 2.*call void @__tslang_npu_run_end\\(ptr %\\.gpu\\.view.*call void @__tslang_npu_matmul\\(ptr %\\.gpu\\.view"
+                     FAIL_REGULAR_EXPRESSION "${npu_fail_pattern}|@\"__tslang_gpu_view" TIMEOUT 120)
