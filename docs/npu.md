@@ -100,7 +100,7 @@ blocks at once when each holds much shared memory (this kernel with 32 KB a bloc
 so a kernel shaped for NVIDIA's GPUs is a poor fit there. The NPU is the integrated choice for attention.
 
 - The first argument is the `f16[]` the result is written to, flat, row-major; the second the arrow; then, for each of
-  the arrow's parameters in order, its input written in the call as `[array, sizes]`: an `f16[]` and its 1 to 4
+  the arrow's parameters in order, its input written in the call as `[array, sizes]`: an `f16[]` and its 1 to 5
   sizes (`[x, m, k]` is an m x k matrix, `[b, n]` a vector). 8 inputs at most.
 - The arrow is one expression, `(x, ...) => expression` or `(x, ...) => { return expression; }`, made of:
   - its parameters and numbers (constants, `f16` when computed);
@@ -116,9 +116,16 @@ so a kernel shaped for NVIDIA's GPUs is a poor fit there. The NPU is the integra
     each convolved by its O / g of the filters, `w` [O, C / g, kh, kw], as PyTorch's `groups`;
   - `npuDepthwiseConv2d(x, w, options?)`: a convolution of each channel by its own filters (groups of one
     channel), `w` [C x m, 1, kh, kw] for m filters a channel; the options `npuConv2d`'s but groups;
+  - `npuConv3d(x, w, options?)`: the same in three dimensions, of `x` [N, C, D, H, W] (a volume, or frames of a
+    video) by `w` [O, C / groups, kd, kh, kw], each of strides, pads and dilations a number or `[d, h, w]`, and
+    `groups` as above. The NPU's compiler takes a 3-D convolution only of constant filters, so the runtime makes
+    it a 2-D one: the input's slices along D, one a filter's depth, become channels and the depth a batch; the
+    filters are 8 deep at most;
   - `npuMaxPool(x, options)` and `npuAvgPool(x, options)`: pooling of `x` [N, C, H, W], the options written in the
     call as for `npuConv2d`: `kernel` (given), `strides` (the kernel's by default) and `pads` (0). An average is of
     the window's elements in the input, pads left out;
+  - `npuMaxPool3d(x, options)`, `npuAvgPool3d(x, options)`: the same of `x` [N, C, D, H, W], each of kernel,
+    strides and pads a number or `[d, h, w]`;
   - `npuLayerNorm(x, gamma?, beta?, epsilon?)`: `x` normalized along its last axis, `(x - mean) / sqrt(variance +
     epsilon)`, times `gamma` plus `beta` (each the last axis's size) when given; `epsilon` a number written in the
     call (1e-5 by default);
@@ -135,7 +142,7 @@ so a kernel shaped for NVIDIA's GPUs is a poor fit there. The NPU is the integra
     per channel (axis 1) of `x` [N, C, ...]: `(x - mean) / sqrt(variance + epsilon) * gamma + beta`, the four
     [C] inputs, `epsilon` a number written in the call (1e-5 by default). Broadcasting can't say "per channel" with
     [C] vectors (they line up with the last axis), so this is an operation of its own;
-  - `npuReshape(x, [sizes])`: the same elements in another shape, 1 to 4 sizes written in the call, one of them
+  - `npuReshape(x, [sizes])`: the same elements in another shape, 1 to 5 sizes written in the call, one of them
     `-1` at most (what the elements leave): `npuReshape(conv, [n, -1])` flattens each image;
   - `npuTranspose(x, [order]?)`: the axes in that order (each once), reversed when none is given:
     `npuMatMul(m, npuTranspose(m))`;
@@ -156,7 +163,7 @@ so a kernel shaped for NVIDIA's GPUs is a poor fit there. The NPU is the integra
   - `npuPad(x, pads, { mode?, value? }?)`: `x` padded, `pads` an integer for both sides of every axis or
     `[[before, after], ...]` one pair per axis, written in the call; `mode` `"constant"` (with `value`, 0 by
     default), `"edge"`, `"reflect"` or `"symmetric"`;
-  - `npuResize(x, [sizes] | scale, { mode?, alignCorners? }?)`: `x` resized, the last axes to the sizes (1 to 4
+  - `npuResize(x, [sizes] | scale, { mode?, alignCorners? }?)`: `x` resized, the last axes to the sizes (1 to 5
     integers), or the last two (one of a vector) scaled by a number (the sizes floored): `npuResize(x, 2)` doubles
     an image's height and width. `mode` `"nearest"` (by default), `"linear"` or `"cubic"`, sampled as PyTorch's
     `interpolate` does, or with `alignCorners: true` as its `align_corners=True`; all written in the call;
@@ -236,7 +243,7 @@ times the integrated GPU's `float` products here (in `f16`). A discrete GPU is f
 
 ## Not done
 
-- More operations: global pooling (a mean over both axes is `npuMean(npuMean(x))`), 1-D and 3-D convolutions, reductions over several axes at once; and more than one result from a graph.
+- More operations: global pooling (a mean over both axes is `npuMean(npuMean(x))`), 1-D convolutions and pooling, reductions over several axes at once; and more than one result from a graph.
 - `Float16Array`s, and arrays kept on the NPU between products (as `GpuArray`s are on the GPU): each product copies.
 - Other NPUs: AMD's and Qualcomm's have no Level Zero driver (DirectML reaches them on Windows).
 - Tests on CI, which has no NPU: `test/npu/CMakeLists.txt` compiles the calls and checks the errors; `npu_matmul.ts`,

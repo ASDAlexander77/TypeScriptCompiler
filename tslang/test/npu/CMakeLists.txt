@@ -39,7 +39,7 @@ tslang_add_npu_error_test(run-free-name run_free_name.ts
     "not 's' \\(only the arrow's own parameters: give it as an input\\)")
 tslang_add_npu_error_test(run-inputs run_inputs.ts "npuRun's arrow takes 2 parameters, and is given 1 input")
 tslang_add_npu_error_test(run-input-form run_input_form.ts
-    "npuRun's input 1 is written in the call as \\[array, its sizes \\(1 to 4\\)\\]")
+    "npuRun's input 1 is written in the call as \\[array, its sizes \\(1 to 5\\)\\]")
 tslang_add_npu_error_test(run-numbers run_numbers.ts
     "npuRun's arrays are f16\\[\\] \\(the NPU computes in f16\\): input 1 is 'number\\[\\]'")
 
@@ -115,3 +115,15 @@ add_test(NAME test-npu-compile-grouped-conv
 set_tests_properties(test-npu-compile-grouped-conv PROPERTIES
                      PASS_REGULAR_EXPRESSION "\"p0 p1 conv1,1,1,1,1,1,0 p0 p2 conv2,2,0,0,1,1,2 add\""
                      FAIL_REGULAR_EXPRESSION "${npu_fail_pattern}" TIMEOUT 120)
+add_test(NAME test-npu-compile-conv3d
+         COMMAND $<TARGET_FILE:tslang> --emit=mlir --no-default-lib "${npu_compile_dir}/conv_reduce.ts")
+set_tests_properties(test-npu-compile-conv3d PROPERTIES
+                     PASS_REGULAR_EXPRESSION "\"p0 p1 conv3d1,2,2,1,1,1,1,1,1 p0 p2 conv3d1,1,1,0,0,0,2,2,2,2 add\""
+                     FAIL_REGULAR_EXPRESSION "${npu_fail_pattern}" TIMEOUT 120)
+tslang_add_npu_error_test(conv3d-strides conv3d_strides.ts "npuConv3d's options are written in the call: \\{ strides: s \\| \\[sd, sh, sw\\]")
+add_test(NAME test-npu-compile-pool3d
+         COMMAND $<TARGET_FILE:tslang> --emit=mlir --no-default-lib "${npu_compile_dir}/conv_reduce.ts")
+set_tests_properties(test-npu-compile-pool3d PROPERTIES
+                     PASS_REGULAR_EXPRESSION "\"p0 mpool3d1,2,2,1,2,2,0,0,0 p0 apool3d3,3,3,1,1,1,1,1,1 add\""
+                     FAIL_REGULAR_EXPRESSION "${npu_fail_pattern}" TIMEOUT 120)
+tslang_add_npu_error_test(pool3d-kernel pool3d_kernel.ts "npuAvgPool3d's options are written in the call: \\{ kernel: k \\| \\[kd, kh, kw\\]")

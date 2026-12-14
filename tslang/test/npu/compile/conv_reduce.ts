@@ -27,4 +27,8 @@ function main() {
            [x, 2, 4, 3, 3], [f, 4], [b, 4]);
     npuRun(y, (x, d, g) => npuDepthwiseConv2d(x, d, { pads: 1 }) + npuConv2d(x, g, { strides: 2, groups: 2 }),
            [x, 1, 4, 8, 8], [f, 4, 1, 3, 3], [b, 4, 2, 3, 3]);
+    npuRun(y, (v, f, g) => npuConv3d(v, f, { strides: [1, 2, 2], pads: 1 }) + npuConv3d(v, g, { dilations: 2, groups: 2 }),
+           [x, 1, 2, 8, 8, 8], [f, 4, 2, 3, 3, 3], [b, 4, 1, 3, 3, 3]);
+    npuRun(y, (v) => npuMaxPool3d(v, { kernel: [1, 2, 2] }) + npuAvgPool3d(v, { kernel: 3, strides: 1, pads: 1 }),
+           [x, 1, 2, 8, 8, 8]);
 }

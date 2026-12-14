@@ -1,4 +1,4 @@
-// npuRun's convolutions (grouped and depthwise too), pooling, batch normalization, reductions, reshapes, transposes, concatenations, slices, gathers, scatters, pads, resizes, top-k, layer and group norm, attention and GELU (docs/npu.md), each graph compared with the same computation on the CPU from
+// npuRun's convolutions (grouped, depthwise and 3-D too), pooling (3-D too), batch normalization, reductions, reshapes, transposes, concatenations, slices, gathers, scatters, pads, resizes, top-k, layer and group norm, attention and GELU (docs/npu.md), each graph compared with the same computation on the CPU from
 // the same f16 inputs. The NPU computes in f16: the check allows 1% of the largest |value| plus 0.004. Needs an NPU:
 // run by hand (test/npu/CMakeLists.txt compiles it only).
 function halvesOf(n: int, seed: int): f16[] {
@@ -139,6 +139,72 @@ function erf(x: number): number {
     return sign * y;
 }
 
+// a 3-D convolution on the CPU: x [n, c, d, h, w], f [o, c / groups, kd, kh, kw], strides, pads and dilations per axis
+function convolution3d(x: number[], f: number[], n: int, c: int, d: int, h: int, w: int, o: int, k: int,
+                       strides: int[], pads: int[], groups: int): number[] {
+    const sizes = [d, h, w];
+    const outs: int[] = [];
+    for (let a = 0; a < 3; a++) outs.push(((sizes[a] + 2 * pads[a] - (k - 1) - 1) / strides[a] | 0) + 1);
+    const per = c / groups | 0;
+    const out: number[] = [];
+    for (let b = 0; b < n; b++)
+        for (let q = 0; q < o; q++) {
+            const group = (q / (o / groups | 0)) | 0;
+            for (let z = 0; z < outs[0]; z++)
+                for (let y = 0; y < outs[1]; y++)
+                    for (let t = 0; t < outs[2]; t++) {
+                        let sum = 0.0;
+                        for (let gc = 0; gc < per; gc++)
+                            for (let i = 0; i < k; i++)
+                                for (let j = 0; j < k; j++)
+                                    for (let l = 0; l < k; l++) {
+                                        const zz = z * strides[0] - pads[0] + i;
+                                        const yy = y * strides[1] - pads[1] + j;
+                                        const tt = t * strides[2] - pads[2] + l;
+                                        if (zz >= 0 && zz < d && yy >= 0 && yy < h && tt >= 0 && tt < w) {
+                                            const ch = group * per + gc;
+                                            sum += x[(((b * c + ch) * d + zz) * h + yy) * w + tt] *
+                                                   f[(((q * per + gc) * k + i) * k + j) * k + l];
+                                        }
+                                    }
+                        out.push(sum);
+                    }
+        }
+    return out;
+}
+
+// a 3-D pooling on the CPU of x [n, c, d, h, w]: max or average (padding left out) over a k x k x k window
+function pooling3d(x: number[], n: int, c: int, d: int, h: int, w: int, k: int, strides: int[], pads: int[],
+                   max: boolean): number[] {
+    const sizes = [d, h, w];
+    const outs: int[] = [];
+    for (let a = 0; a < 3; a++) outs.push(((sizes[a] + 2 * pads[a] - k) / strides[a] | 0) + 1);
+    const out: number[] = [];
+    for (let b = 0; b < n * c; b++)
+        for (let z = 0; z < outs[0]; z++)
+            for (let y = 0; y < outs[1]; y++)
+                for (let t = 0; t < outs[2]; t++) {
+                    let best = -1e30;
+                    let sum = 0.0;
+                    let count = 0;
+                    for (let i = 0; i < k; i++)
+                        for (let j = 0; j < k; j++)
+                            for (let l = 0; l < k; l++) {
+                                const zz = z * strides[0] - pads[0] + i;
+                                const yy = y * strides[1] - pads[1] + j;
+                                const tt = t * strides[2] - pads[2] + l;
+                                if (zz >= 0 && zz < d && yy >= 0 && yy < h && tt >= 0 && tt < w) {
+                                    const value = x[((b * d + zz) * h + yy) * w + tt];
+                                    if (value > best) best = value;
+                                    sum += value;
+                                    count++;
+                                }
+                            }
+                    out.push(max ? best : sum / count);
+                }
+    return out;
+}
+
 function main() {
     // convolutions: 2 images of 3 channels 9 x 9, 4 filters 3 x 3
     const n = 2, c = 3, h = 9, w = 9, o = 4, k = 3;
@@ -200,6 +266,45 @@ function main() {
     const inGroups = halvesOf(n * 6 * 4 * 4, 0);
     npuRun(inGroups, (x, g) => npuConv2d(x, g, { strides: 2, groups: 2 }), [x4, n, 4, h, w], [g6, 6, 2, k, k]);
     compare("conv in 2 groups, strides 2", inGroups, convolution(numbersOf(x4), numbersOf(g6), n, 4, h, w, 6, k, k, 2, 0, 1, 2));
+
+    // 3-D convolutions of [1, 2, 4, 6, 6] (a volume of 2 channels): 3 filters of 3 x 3 x 3, pads 1; strides [1, 2, 2];
+    // and in 2 groups by 4 filters
+    const v3 = halvesOf(2 * 4 * 6 * 6, 18), f3 = halvesOf(3 * 2 * 27, 19), g3 = halvesOf(4 * 1 * 27, 20);
+    const v3s = numbersOf(v3);
+    const volume = halvesOf(4 * 4 * 6 * 6, 0);
+    npuRun(volume, (v, f) => npuConv3d(v, f, { pads: 1 }), [v3, 1, 2, 4, 6, 6], [f3, 3, 2, 3, 3, 3]);
+    compare("conv3d pads 1", volume, convolution3d(v3s, numbersOf(f3), 1, 2, 4, 6, 6, 3, 3, [1, 1, 1], [1, 1, 1], 1));
+    npuRun(volume, (v, f) => npuConv3d(v, f, { strides: [1, 2, 2], pads: [0, 1, 1] }), [v3, 1, 2, 4, 6, 6], [f3, 3, 2, 3, 3, 3]);
+    compare("conv3d strides [1, 2, 2]", volume, convolution3d(v3s, numbersOf(f3), 1, 2, 4, 6, 6, 3, 3, [1, 2, 2], [0, 1, 1], 1));
+    npuRun(volume, (v, f) => npuConv3d(v, f, { strides: [2, 1, 1], pads: [1, 0, 0] }), [v3, 1, 2, 4, 6, 6], [f3, 3, 2, 3, 3, 3]);
+    compare("conv3d strides [2, 1, 1] along depth", volume, convolution3d(v3s, numbersOf(f3), 1, 2, 4, 6, 6, 3, 3, [2, 1, 1], [1, 0, 0], 1));
+    npuRun(volume, (v, g) => npuRelu(npuConv3d(v, g, { pads: 1, groups: 2 })), [v3, 1, 2, 4, 6, 6], [g3, 4, 1, 3, 3, 3]);
+    const grouped3: number[] = [];
+    for (const value of convolution3d(v3s, numbersOf(g3), 1, 2, 4, 6, 6, 4, 3, [1, 1, 1], [1, 1, 1], 2)) grouped3.push(Math.max(value, 0));
+    compare("relu(conv3d in 2 groups)", volume, grouped3);
+
+    // 3-D pooling of [1, 2, 4, 6, 6]: max 2 x 2 x 2; average 3 x 3 x 3, strides [1, 2, 2], pads 1
+    const pooled3 = halvesOf(2 * 4 * 6 * 6, 0);
+    npuRun(pooled3, (v) => npuMaxPool3d(v, { kernel: 2 }), [v3, 1, 2, 4, 6, 6]);
+    compare("max pool 3d", pooled3, pooling3d(v3s, 1, 2, 4, 6, 6, 2, [2, 2, 2], [0, 0, 0], true));
+    npuRun(pooled3, (v) => npuAvgPool3d(v, { kernel: 3, strides: [1, 2, 2], pads: 1 }), [v3, 1, 2, 4, 6, 6]);
+    compare("average pool 3d", pooled3, pooling3d(v3s, 1, 2, 4, 6, 6, 3, [1, 2, 2], [1, 1, 1], false));
+    npuRun(pooled3, (v, f) => npuMaxPool3d(npuRelu(npuConv3d(v, f, { pads: 1 })), { kernel: [1, 2, 2] }),
+           [v3, 1, 2, 4, 6, 6], [f3, 3, 2, 3, 3, 3]);
+    const convolved3: number[] = [];
+    for (const value of convolution3d(v3s, numbersOf(f3), 1, 2, 4, 6, 6, 3, 3, [1, 1, 1], [1, 1, 1], 1)) convolved3.push(Math.max(value, 0));
+    const pooledConv: number[] = [];
+    for (let b = 0; b < 3; b++)
+        for (let z = 0; z < 4; z++)
+            for (let y = 0; y < 3; y++)
+                for (let t = 0; t < 3; t++) {
+                    let best = -1e30;
+                    for (let j = 0; j < 2; j++)
+                        for (let l = 0; l < 2; l++)
+                            best = Math.max(best, convolved3[((b * 4 + z) * 6 + 2 * y + j) * 6 + 2 * t + l]);
+                    pooledConv.push(best);
+                }
+    compare("max pool 3d [1, 2, 2] (relu(conv3d))", pooled3, pooledConv);
 
     // reductions of a 6 x 5 matrix
     const rows = 6, cols = 5;
