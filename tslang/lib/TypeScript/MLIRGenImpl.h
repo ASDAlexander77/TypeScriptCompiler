@@ -1914,7 +1914,7 @@ class MLIRGenImpl
             return mlir::Value();
         }
 
-        object = loadOp.getResult();
+        // (the object as it was read for the field, cast to the class: what is held)
         auto slot = loadOp.getReference();
         auto captured = isCapturedVariableCell(slot);
         auto reassigned = false;
