@@ -25083,27 +25083,35 @@ class MLIRGenImpl
         if (it == sourceFileNodes.end())
         {
             auto &nodes = sourceFileNodes[file];
-            ts::FuncT<> visitNode;
-            ts::ArrayFuncT<> visitArray;
-            visitNode = [&](Node child) -> Node {
-                if (!child)
+            // (a work list, not a recursion: one level of it per level of a long `a + b + c ...` overflowed the
+            // stack under --di)
+            llvm::SmallVector<Node> work;
+            ts::FuncT<> pushNode = [&](Node child) -> Node {
+                if (child)
                 {
-                    return undefined;
+                    work.push_back(child);
                 }
 
+                return undefined;
+            };
+            ts::ArrayFuncT<> pushArray = [&](NodeArray<Node> children) -> Node {
+                for (auto child : children)
+                {
+                    if (child)
+                    {
+                        work.push_back(child);
+                    }
+                }
+
+                return undefined;
+            };
+            ts::forEachChild(sourceFile.as<Node>(), pushNode, pushArray);
+            while (!work.empty())
+            {
+                auto child = work.pop_back_val();
                 nodes.insert(child.operator->());
-                ts::forEachChild(child, visitNode, visitArray);
-                return undefined;
-            };
-            visitArray = [&](NodeArray<Node> array) -> Node {
-                for (auto child : array)
-                {
-                    visitNode(child);
-                }
-
-                return undefined;
-            };
-            ts::forEachChild(sourceFile.as<Node>(), visitNode, visitArray);
+                ts::forEachChild(child, pushNode, pushArray);
+            }
             it = sourceFileNodes.find(file);
         }
 
