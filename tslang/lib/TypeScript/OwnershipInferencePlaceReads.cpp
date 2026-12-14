@@ -1416,6 +1416,24 @@ namespace own_inference
                         {
                             pending.push_back(elementOp.getArray());
                         }
+                        else if (auto slotOp = mlir::dyn_cast_or_null<mlir_ts::VariableOp>(place);
+                                 slotOp && mlir::isa<mlir_ts::ArrayType>(value.getType()))
+                        {
+                            // an array a local holds: what it is made of and what is pushed into it (a spread
+                            // argument, `mk(...[k])`, is copied into one element by element, #1379)
+                            if (slotOp.getInitializer())
+                            {
+                                pending.push_back(slotOp.getInitializer());
+                            }
+
+                            for (auto *slotUser : slotOp->getUsers())
+                            {
+                                if (auto pushOp = mlir::dyn_cast<mlir_ts::ArrayPushOp>(slotUser); pushOp && pushOp.getOp() == slotOp.getResult())
+                                {
+                                    pending.append(pushOp.getItems().begin(), pushOp.getItems().end());
+                                }
+                            }
+                        }
                     }
                 }
             });

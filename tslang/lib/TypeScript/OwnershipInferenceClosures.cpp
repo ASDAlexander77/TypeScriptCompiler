@@ -571,6 +571,16 @@ namespace own_inference
                 return;
             }
 
+            // ...nor one a closure of the callee may capture (OWN_CAPTURED_ARGS_ATTR_NAME): the flag counts that capture
+            // in the callee, so the array outlives the call, and owns its elements as rc's does (#1379)
+            if (countsFallback && llvm::any_of(capturedArgs(call), [&](int32_t index) {
+                    auto args = callArgs(call);
+                    return index >= 0 && static_cast<size_t>(index) < args.size() && args[index] == result;
+                }))
+            {
+                return;
+            }
+
             llvm::SmallVector<mlir::Operation *> retains;
             for (auto element : arrayOp->getOperands())
             {

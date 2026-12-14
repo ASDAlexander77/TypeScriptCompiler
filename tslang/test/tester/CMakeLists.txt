@@ -10943,6 +10943,33 @@ set_tests_properties(test-compile-string-append-builder-sites-ir
                      PROPERTIES PASS_REGULAR_EXPRESSION "ts.StringAppend.*ts.StringAppend"
                                 FAIL_REGULAR_EXPRESSION "ts.Store.[(]%c0[^\n]*\n[^\n]*ts.RetainSlot|error:|Stack dump|Assertion failed")
 
+# -mm=own --own-fallback=count: an array literal, rest or spread argument a closure of the callee captures is not the
+# caller's borrowing array given back shallowly after the call (#1379)
+foreach(array_arg_mm "-mm=rc" "-mm=own --own-fallback=count")
+    string(REPLACE " " ";" array_arg_mm_args "${array_arg_mm}")
+    string(REGEX REPLACE "[^a-z]+" "-" array_arg_mm_name "${array_arg_mm}")
+    add_test(NAME test-jit-own-fallback-array-argument-captured-by-callee-closure${array_arg_mm_name}
+             COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib ${array_arg_mm_args}
+                     --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                     "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_array_argument_captured_by_callee_closure.ts")
+    set_tests_properties(test-jit-own-fallback-array-argument-captured-by-callee-closure${array_arg_mm_name}
+                         PROPERTIES PASS_REGULAR_EXPRESSION "34000"
+                                    FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
+endforeach()
+
+# ...and a for-of over the local under such an array while the closure empties it: the element is counted (#1379)
+foreach(array_loop_mm "-mm=rc" "-mm=own --own-fallback=count")
+    string(REPLACE " " ";" array_loop_mm_args "${array_loop_mm}")
+    string(REGEX REPLACE "[^a-z]+" "-" array_loop_mm_name "${array_loop_mm}")
+    add_test(NAME test-jit-own-fallback-loop-element-freed-by-array-argument-closure${array_loop_mm_name}
+             COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib ${array_loop_mm_args}
+                     --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                     "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_loop_element_freed_by_array_argument_closure_loop.ts")
+    set_tests_properties(test-jit-own-fallback-loop-element-freed-by-array-argument-closure${array_loop_mm_name}
+                         PROPERTIES PASS_REGULAR_EXPRESSION "48000"
+                                    FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
+endforeach()
+
 # -mm=own: a program's exports are closed (USER RULING 2026-12-10, plan own-whole-program-facts Task 1): the
 # exported constructor of the entry module stores its parameter without @keeps; built as a library, the error stays
 add_test(NAME test-jit-own-program-export-kept
