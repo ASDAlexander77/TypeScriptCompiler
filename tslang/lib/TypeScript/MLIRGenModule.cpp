@@ -1301,23 +1301,35 @@ namespace mlirgen
     // internal flags) is the same every time, as it already was for discovery followed by codegen of one parse.
     static void markUnprocessed(SourceFile sourceFile)
     {
-        FuncT<> visitNode;
-        ArrayFuncT<> visitArray;
-        visitNode = [&](Node node) -> Node {
-            node->processed = false;
-            forEachChild(node, visitNode, visitArray);
+        // (a work list, not a recursion: one level of it per level of a long `a + b + c ...` overflowed the stack when
+        // a JIT-cache compile reused the parse - tsc's binderBinaryExpressionStress)
+        llvm::SmallVector<Node> work{sourceFile.as<Node>()};
+        FuncT<> pushNode = [&](Node child) -> Node {
+            if (child)
+            {
+                work.push_back(child);
+            }
+
             return undefined;
         };
-        visitArray = [&](NodeArray<Node> array) -> Node {
-            for (auto node : array)
+        ArrayFuncT<> pushArray = [&](NodeArray<Node> children) -> Node {
+            for (auto child : children)
             {
-                visitNode(node);
+                if (child)
+                {
+                    work.push_back(child);
+                }
             }
 
             return undefined;
         };
 
-        visitNode(sourceFile.as<Node>());
+        while (!work.empty())
+        {
+            auto node = work.pop_back_val();
+            node->processed = false;
+            forEachChild(node, pushNode, pushArray);
+        }
     }
 
     // The length of the comments, blank lines and `#!` line at the top of a text: where a `/// <reference>` may be
@@ -2528,15 +2540,37 @@ namespace mlirgen
     {
         // a call written in the top-level code itself (`main();`, `main().then(...)`, `await main();`, `if (x)
         // main();`), not one in a function, a class or a namespace, which may never run
-        auto found = false;
-        ts::FuncT<> visitNode;
-        ts::ArrayFuncT<> visitArray;
-        visitNode = [&](Node node) -> Node {
-            if (!node || found)
+        // (a work list, not a recursion: a walk of every node recursed once per level of a long `a + b + c ...`, and
+        // 600 of them overflowed the stack - tsc's binderBinaryExpressionStress)
+        llvm::SmallVector<Node> work;
+        for (auto statement : statements)
+        {
+            work.push_back(statement);
+        }
+
+        ts::FuncT<> pushNode = [&](Node child) -> Node {
+            if (child)
             {
-                return undefined;
+                work.push_back(child);
             }
 
+            return undefined;
+        };
+        ts::ArrayFuncT<> pushArray = [&](NodeArray<Node> children) -> Node {
+            for (auto child : children)
+            {
+                if (child)
+                {
+                    work.push_back(child);
+                }
+            }
+
+            return undefined;
+        };
+
+        while (!work.empty())
+        {
+            auto node = work.pop_back_val();
             switch ((SyntaxKind)node)
             {
             case SyntaxKind::FunctionDeclaration:
@@ -2547,7 +2581,7 @@ namespace mlirgen
             case SyntaxKind::ModuleDeclaration:
             case SyntaxKind::InterfaceDeclaration:
             case SyntaxKind::TypeAliasDeclaration:
-                return undefined;
+                continue;
             default:
                 break;
             }
@@ -2557,29 +2591,14 @@ namespace mlirgen
                 auto callee = node.as<CallExpression>()->expression;
                 if (callee == SyntaxKind::Identifier && MLIRHelper::getName(callee.as<Identifier>()) == MAIN_ENTRY_NAME)
                 {
-                    found = true;
-                    return undefined;
+                    return true;
                 }
             }
 
-            ts::forEachChild(node, visitNode, visitArray);
-            return undefined;
-        };
-        visitArray = [&](NodeArray<Node> array) -> Node {
-            for (auto node : array)
-            {
-                visitNode(node);
-            }
-
-            return undefined;
-        };
-
-        for (auto statement : statements)
-        {
-            visitNode(statement);
+            ts::forEachChild(node, pushNode, pushArray);
         }
 
-        return found;
+        return false;
     }
 
     bool MLIRGenImpl::hasGlobalCode(NodeArray<Statement> statements) {
