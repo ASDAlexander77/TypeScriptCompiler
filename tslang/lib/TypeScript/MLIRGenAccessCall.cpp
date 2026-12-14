@@ -5383,6 +5383,7 @@ if (__n > 1) {
     {
         auto builtin = reduce ? reduceBuiltin.str() : std::string("gpuLaunch");
         auto sum = reduceBuiltin == "gpuReduce";
+        SmallVector<std::pair<mlir::Value, mlir::Value>> gpuHolds;
         // what the reduction does, for its errors
         auto reduces = sum ? "adds up" : reduceBuiltin == "gpuMin" ? "takes the least of" : "takes the greatest of";
         if (compileOptions.memoryModel == MemoryModelOwn)
@@ -5675,6 +5676,14 @@ if (__n > 1) {
             EXIT_IF_FAILED_OR_NO_VALUE(arg)
             callOperands.push_back(V(arg));
             stubInputs.push_back(type);
+
+            // -mm=rc: what a batch holds of the array while it keeps it (GpuRuntime.c's __tslang_gpu_hold): the array,
+            // or the typed array a view is of
+            if (arrayType && compileOptions.isRefCounted())
+            {
+                auto viewOf = isa<mlir_ts::ClassType>(operand.getType());
+                gpuHolds.push_back({V(arg), viewOf ? operand : V(arg)});
+            }
         }
 
         auto stubPrefix = reduce ? std::string(sum ? "__tslang_gpu_reduce|"
@@ -5713,6 +5722,11 @@ if (__n > 1) {
             stubOp = mlir_ts::FuncOp::create(stripMetadata(location), stubName, stubType);
             stubOp.setPrivate();
             pushFunction(stubOp);
+        }
+
+        if (mlir::failed(mlirGenGpuHolds(location, gpuHolds, genContext)))
+        {
+            return mlir::failure();
         }
 
         auto callOp = builder.create<mlir_ts::CallOp>(location, stubOp, callOperands);
@@ -6071,30 +6085,59 @@ function __gpu_sort_T(__a: T[]) {
     // end). `__tslang_gpu_batch_begin(); try { fn(); } cleanup { __tslang_gpu_batch_end(); }` and the end on the
     // way out as well: an exception leaving fn still ends the batch, or the launches after it would go on using
     // the GPU's copies of arrays the CPU has since changed.
-    ValueOrLogicalResult MLIRGenImpl::mlirGenGpuBatch(mlir::Location location, SmallVector<mlir::Value, 4> &operands,
-                                                      const GenContext &genContext, bool builtins)
+    // -mm=rc: `__tslang_gpu_hold(key, owner, tag)` for each (key, owner): inside a batch the runtime holds a reference
+    // to `owner` while it keeps `key` on the GPU, through the type tag's descriptor (its retain and release routines)
+    mlir::LogicalResult MLIRGenImpl::mlirGenGpuHolds(mlir::Location location,
+                                                     ArrayRef<std::pair<mlir::Value, mlir::Value>> holds,
+                                                     const GenContext &genContext)
     {
-        // a builtin's own batch under -mm=rc: no batch, fn called (its launches copy as outside one). The arrays a
-        // batch keeps are kept alive by the collector until the outermost one ends, when the written ones are copied
-        // back: -mm=rc frees an array the batch's function made (gpuScan's sums, a level down) before then
-        if (builtins && compileOptions.tracksOwnership())
+        if (holds.empty())
         {
-            if (operands.size() != 1)
-            {
-                return mlir::failure();
-            }
-
-            SmallVector<mlir::Value, 4> noOperands;
-            auto result = mlirGenCall(location, operands[0], noOperands, genContext);
-            EXIT_IF_FAILED(result)
             return mlir::success();
         }
 
-        // gc only, for the reason above
-        if (compileOptions.tracksOwnership())
+        // (one declaration per type of key and owner, as the program has them: an array is its header there, which a
+        // cast to opaque is not; tslang/gpu.cpp makes each `__tslang_gpu_hold.<types>` the runtime's one)
+        TypeOfOpHelper toh(builder);
+        for (auto &[key, owner] : holds)
         {
-            emitError(location, "gpuBatch is supported under -mm=gc only: it keeps the arrays it launches with, "
-                                "which the collector keeps alive until it ends");
+            auto tag = toh.typeDescriptorValue(location, owner.getType());
+            if (!tag)
+            {
+                continue;
+            }
+
+            auto name = "__tslang_gpu_hold." + std::to_string(MLIRHelper::hashOfType(key.getType())) + "." +
+                        std::to_string(MLIRHelper::hashOfType(owner.getType()));
+            auto funcOp = theModule.lookupSymbol<mlir_ts::FuncOp>(name);
+            if (!funcOp)
+            {
+                auto funcType = mlir_ts::FunctionType::get(
+                    builder.getContext(), {key.getType(), owner.getType(), getStringType()}, {}, false);
+                mlir::OpBuilder::InsertionGuard guard(builder);
+                builder.setInsertionPointToStart(theModule.getBody());
+                funcOp = mlir_ts::FuncOp::create(stripMetadata(location), name, funcType);
+                funcOp.setPrivate();
+                pushFunction(funcOp);
+            }
+
+            builder.create<mlir_ts::CallOp>(location, funcOp, mlir::ValueRange{key, owner, tag});
+        }
+
+        return mlir::success();
+    }
+
+    ValueOrLogicalResult MLIRGenImpl::mlirGenGpuBatch(mlir::Location location, SmallVector<mlir::Value, 4> &operands,
+                                                      const GenContext &genContext, bool builtins)
+    {
+        // (a builtin's own, `__gpuBatch` in its source: the same batch)
+        (void)builtins;
+
+        // -mm=rc: the batch holds a reference to each array it keeps (__tslang_gpu_hold, made at each launch), as no
+        // collector keeps them alive; and class objects are copied by each launch (GpuRuntime.c's gpuCounted)
+        if (compileOptions.memoryModel == MemoryModelOwn)
+        {
+            emitError(location, "gpuBatch is supported under -mm=gc and -mm=rc, not -mm=own");
             return mlir::failure();
         }
 
@@ -6122,6 +6165,11 @@ function __gpu_sort_T(__a: T[]) {
         auto begin = runtimeFunction("__tslang_gpu_batch_begin");
         auto end = runtimeFunction("__tslang_gpu_batch_end");
         auto fn = operands[0];
+
+        if (compileOptions.isRefCounted())
+        {
+            builder.create<mlir_ts::CallOp>(location, runtimeFunction("__tslang_gpu_counted"), mlir::ValueRange{});
+        }
 
         builder.create<mlir_ts::CallOp>(location, begin, mlir::ValueRange{});
 

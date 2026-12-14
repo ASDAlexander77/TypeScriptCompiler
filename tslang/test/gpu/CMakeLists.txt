@@ -1103,7 +1103,7 @@ if (gpu_any_backend)
     add_test(NAME test-gpu-error-batch-own
              COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib -mm=own "${gpu_compile_dir}/batch_empty.ts" -o -)
     set_tests_properties(test-gpu-error-batch-own PROPERTIES
-                         PASS_REGULAR_EXPRESSION "gpuBatch is supported under -mm=gc only"
+                         PASS_REGULAR_EXPRESSION "gpuBatch is supported under -mm=gc and -mm=rc, not -mm=own"
                          FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed" TIMEOUT 120)
 
     add_test(NAME test-gpu-error-own
@@ -1199,7 +1199,7 @@ endif()
 # -mm=rc (docs/gpu.md, "Memory models"): the kernels compiled without its counts, which the GPU's copies have no word
 # for; gpuScan and gpuSort (and gpuFilter, gpuFold, gpuSort's keys) launch without a batch of their own
 if ("NVPTX" IN_LIST LLVM_TARGETS_TO_BUILD)
-    set(gpu_rc_compiles kernel classes class_links class_virtual callbacks fused local shared objects objects_recursive
+    set(gpu_rc_compiles batch batch_filter kernel classes class_links class_virtual callbacks fused local shared objects objects_recursive
         recursive_stack math_random scan_sort structs typed_arrays reduce small_gaps matmul_kinds helper_array warp print)
     foreach(gpu_rc_compile IN LISTS gpu_rc_compiles)
         add_test(NAME test-gpu-compile-rc-${gpu_rc_compile}
@@ -1210,18 +1210,28 @@ if ("NVPTX" IN_LIST LLVM_TARGETS_TO_BUILD)
                                                                              TIMEOUT 120)
     endforeach()
 
-    # gpuScan's and gpuSort's launches: no batch under -mm=rc
-    add_test(NAME test-gpu-compile-rc-scan-sort-unbatched
+    # gpuBatch under -mm=rc: the batch says so (__tslang_gpu_counted), its table's memory is the runtime's own (null
+    # for the collector's), and each launch says what the batch is to hold of its arrays (__tslang_gpu_hold, the
+    # array and its type's descriptor)
+    add_test(NAME test-gpu-compile-rc-batch-holds
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib -mm=rc --gpu-arch=sm_75
+                     "${gpu_compile_dir}/batch.ts" -o -)
+    set_tests_properties(test-gpu-compile-rc-batch-holds PROPERTIES
+                         PASS_REGULAR_EXPRESSION "call void @__tslang_gpu_hold\\(ptr [^,]+, ptr [^,]+, ptr getelementptr [^\n]*@td_[0-9]+_array.*call void @__tslang_gpu_counted\\(\\)[^@]*call void @__tslang_gpu_batch_begin\\(ptr null, ptr null\\)"
+                         FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}|GC_malloc|GC_free" TIMEOUT 120)
+
+    # gpuScan's and gpuSort's own batches: batches under -mm=rc too, holding their arrays
+    add_test(NAME test-gpu-compile-rc-scan-sort-batched
              COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib -mm=rc --gpu-arch=sm_75
                      "${gpu_compile_dir}/scan_sort.ts" -o -)
-    set_tests_properties(test-gpu-compile-rc-scan-sort-unbatched PROPERTIES PASS_REGULAR_EXPRESSION "\\.entry "
-                         FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}|__tslang_gpu_batch_begin" TIMEOUT 120)
+    set_tests_properties(test-gpu-compile-rc-scan-sort-batched PROPERTIES
+                         PASS_REGULAR_EXPRESSION "call void @__tslang_gpu_batch_begin\\(ptr null, ptr null\\).*call void @__tslang_gpu_hold\\("
+                         FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}" TIMEOUT 120)
 
     # what -mm=rc refuses, with the reason
-    set(gpu_rc_error_names batch array class-relink class-relink-null class-relink-optional class-store calls-heap)
-    set(gpu_rc_error_files batch_empty array class_relink class_relink_null class_relink_optional class_store calls_heap)
+    set(gpu_rc_error_names array class-relink class-relink-null class-relink-optional class-store calls-heap)
+    set(gpu_rc_error_files array class_relink class_relink_null class_relink_optional class_store calls_heap)
     set(gpu_rc_error_patterns
-        "gpuBatch is supported under -mm=gc only: it keeps the arrays it launches with"
         "gpuArray is supported under -mm=gc only: a GpuArray's memory is given back when the collector"
         "'k' stores a reference into an object the launch gave it"
         "'k' stores a reference into an object the launch gave it"

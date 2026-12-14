@@ -15366,6 +15366,9 @@ class MLIRGenImpl
                                           const GenContext &genContext, unsigned dimensions = 1,
                                           StringRef reduceBuiltin = "gpuReduce");
 
+    mlir::LogicalResult mlirGenGpuHolds(mlir::Location location, ArrayRef<std::pair<mlir::Value, mlir::Value>> holds,
+                                        const GenContext &genContext);
+
     ValueOrLogicalResult mlirGenGpuBatch(mlir::Location location, SmallVector<mlir::Value, 4> &operands,
                                          const GenContext &genContext, bool builtins = false);
 

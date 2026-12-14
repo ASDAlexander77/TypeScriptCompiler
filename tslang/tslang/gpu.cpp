@@ -6904,9 +6904,9 @@ static void stopBlockBuiltinsOnCpu(llvm::Module &module)
 
 // `gpuBatch` begins with `__tslang_gpu_batch_begin()` (mlirGenGpuBatch); the runtime is given the collector's
 // allocator there, GC_malloc_uncollectable and GC_free, to keep its table of the arrays the GPU holds in, which the
-// collector scans: so those arrays stay alive until the batch ends (GpuRuntime.c). gpuBatch is -mm=gc only, so the
-// program has the collector.
-static void passCollectorToBatches(llvm::Module &module)
+// collector scans: so those arrays stay alive until the batch ends (GpuRuntime.c). Under -mm=rc, which has no
+// collector, nulls: the batch holds references to its arrays instead (__tslang_gpu_hold).
+static void passCollectorToBatches(llvm::Module &module, bool refCounted)
 {
     auto begin = module.getFunction("__tslang_gpu_batch_begin");
     if (!begin || !begin->isDeclaration() || begin->arg_size() != 0)
@@ -6917,8 +6917,17 @@ static void passCollectorToBatches(llvm::Module &module)
     auto &context = module.getContext();
     auto ptr = llvm::PointerType::getUnqual(context);
     auto sizeType = module.getDataLayout().getIntPtrType(context);
-    auto alloc = module.getOrInsertFunction("GC_malloc_uncollectable", llvm::FunctionType::get(ptr, {sizeType}, false));
-    auto release = module.getOrInsertFunction("GC_free", llvm::FunctionType::get(llvm::Type::getVoidTy(context), {ptr}, false));
+    // (-mm=rc has no collector: the runtime's own malloc and free, and its batch holds references instead,
+    // __tslang_gpu_hold)
+    llvm::Value *alloc = llvm::ConstantPointerNull::get(ptr);
+    llvm::Value *release = alloc;
+    if (!refCounted)
+    {
+        alloc = module.getOrInsertFunction("GC_malloc_uncollectable", llvm::FunctionType::get(ptr, {sizeType}, false))
+                    .getCallee();
+        release = module.getOrInsertFunction("GC_free", llvm::FunctionType::get(llvm::Type::getVoidTy(context), {ptr}, false))
+                      .getCallee();
+    }
 
     begin->setName("__tslang_gpu_batch_begin.old");
     auto newBegin = llvm::Function::Create(
@@ -6933,7 +6942,7 @@ static void passCollectorToBatches(llvm::Module &module)
             continue;
         }
 
-        llvm::SmallVector<llvm::Value *> args{alloc.getCallee(), release.getCallee()};
+        llvm::SmallVector<llvm::Value *> args{alloc, release};
         llvm::Instruction *replacement;
         if (auto invoke = llvm::dyn_cast<llvm::InvokeInst>(call))
         {
@@ -7610,9 +7619,39 @@ static void keepLaunchRowsOnGpu(llvm::Module &module)
     }
 }
 
+// -mm=rc's holds (MLIRGenImpl::mlirGenGpuHolds): `__tslang_gpu_hold.<types>(key, owner, tag)`, one declaration per
+// type of key and owner, each the runtime's `__tslang_gpu_hold(ptr, ptr, ptr)`
+static void mergeGpuHolds(llvm::Module &module)
+{
+    llvm::SmallVector<llvm::Function *> typed;
+    for (auto &function : module)
+    {
+        if (function.isDeclaration() && function.getName().starts_with("__tslang_gpu_hold."))
+        {
+            typed.push_back(&function);
+        }
+    }
+
+    if (typed.empty())
+    {
+        return;
+    }
+
+    auto &context = module.getContext();
+    auto ptr = llvm::PointerType::getUnqual(context);
+    auto hold = module.getOrInsertFunction(
+        "__tslang_gpu_hold", llvm::FunctionType::get(llvm::Type::getVoidTy(context), {ptr, ptr, ptr}, false));
+    for (auto function : typed)
+    {
+        function->replaceAllUsesWith(hold.getCallee());
+        function->eraseFromParent();
+    }
+}
+
 llvm::Error outlineGpuKernels(llvm::Module &module, const std::vector<std::string> &gpuArchs, bool refCounted)
 {
-    passCollectorToBatches(module);
+    mergeGpuHolds(module);
+    passCollectorToBatches(module, refCounted);
     lowerTypedArrayViews(module);
     lowerLocalArrays(module);
 
