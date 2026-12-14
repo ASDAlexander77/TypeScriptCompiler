@@ -3161,11 +3161,21 @@ namespace own_inference
         // so a local given one is "owning" all the same) nor a parameter
         // ...or a record literal's object (`const r = { n: 1, items: [2] }`): MLIRGen's block from `ts.New`,
         // cast to the object type it is, and its own
+        // ...but not a field the record only borrows (`const o = { a: c.v }; arrs.push(o.a)`,
+        // OWN_RECORD_BORROWED_FIELDS_ATTR_NAME): its owner frees it, not the record's release, so nothing
+        // is taken out of it - the read stays a borrow of that owner (#1361)
+        auto position = static_cast<int32_t>(field.getPosition());
         auto madeHere = [&](mlir::Value value) {
             auto *definingOp = value ? value.getDefiningOp() : nullptr;
             auto literalObject = mlir::isa_and_nonnull<mlir_ts::CastOp>(definingOp) && definingOp->hasAttr(OWNED_RESULT_ATTR_NAME) &&
                                  mlir::isa<mlir_ts::ObjectType>(value.getType()) &&
                                  definingOp->getOperand(0).getDefiningOp<mlir_ts::NewOp>();
+            if (literalObject && (llvm::is_contained(recordBorrowedFields(definingOp), position) ||
+                                  llvm::is_contained(recordBorrowedFields(definingOp->getOperand(0).getDefiningOp()), position)))
+            {
+                return false;
+            }
+
             return definingOp && ((mlir::isa<mlir_ts::NewOp>(definingOp) && definingOp->hasAttr(OWNED_RESULT_ATTR_NAME)) ||
                                   callResultIsOwn(definingOp) || literalObject);
         };
