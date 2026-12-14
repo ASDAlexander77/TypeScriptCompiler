@@ -1265,6 +1265,12 @@ if ("NVPTX" IN_LIST LLVM_TARGETS_TO_BUILD)
     set_tests_properties(test-gpu-compile-rc-class-relink-counted PROPERTIES
                          PASS_REGULAR_EXPRESSION "call void @__tslang_gpu_class\\(ptr @Node\\.\\.vtbl, ptr getelementptr [^)]*@td_[0-9]+_class"
                          FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}" TIMEOUT 120)
+    add_test(NAME test-gpu-compile-rc-class-array-field-counted
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib -mm=rc --gpu-arch=sm_75
+                     "${gpu_compile_dir}/class_array_field_swap.ts" -o -)
+    set_tests_properties(test-gpu-compile-rc-class-array-field-counted PROPERTIES
+                         PASS_REGULAR_EXPRESSION "call void @__tslang_gpu_field\\(ptr @Box\\.\\.vtbl, i64 8, ptr getelementptr [^)]*@td_[0-9]+_array"
+                         FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}" TIMEOUT 120)
     add_test(NAME test-gpu-compile-gc-class-relink-uncounted
              COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib -mm=gc --gpu-arch=sm_75
                      "${gpu_compile_dir}/class_relink.ts" -o -)

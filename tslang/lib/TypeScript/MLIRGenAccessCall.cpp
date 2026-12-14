@@ -6150,11 +6150,25 @@ function __gpu_sort_T(__a: T[]) {
             pushFunction(funcOp);
         }
 
+        auto fieldName = "__tslang_gpu_field";
+        auto fieldFuncOp = theModule.lookupSymbol<mlir_ts::FuncOp>(fieldName);
+        if (!fieldFuncOp)
+        {
+            auto funcType = mlir_ts::FunctionType::get(
+                builder.getContext(), {getOpaqueType(), builder.getI64Type(), getStringType()}, {}, false);
+            mlir::OpBuilder::InsertionGuard guard(builder);
+            builder.setInsertionPointToStart(theModule.getBody());
+            fieldFuncOp = mlir_ts::FuncOp::create(stripMetadata(location), fieldName, funcType);
+            fieldFuncOp.setPrivate();
+            pushFunction(fieldFuncOp);
+        }
+
         TypeOfOpHelper toh(builder);
         for (auto &classInfo : moduleClasses)
         {
+            SmallVector<GpuArrayFieldAt> arrayFieldsAt;
             if (!classInfo || !classInfo->classType || !classInfo->getHasVirtualTable() ||
-                !gpuObjectSize(classInfo->classType))
+                !gpuObjectSize(classInfo->classType, nullptr, nullptr, &arrayFieldsAt))
             {
                 continue;
             }
@@ -6174,6 +6188,21 @@ function __gpu_sort_T(__a: T[]) {
             }
 
             builder.create<mlir_ts::CallOp>(location, funcOp, mlir::ValueRange{V(vtable), tag});
+
+            // its array fields (a base class's too), each its offset and its array type's tag: a kernel may put
+            // another array of the type into it
+            for (auto &arrayField : arrayFieldsAt)
+            {
+                auto fieldTag = toh.typeDescriptorValue(location, arrayField.type);
+                if (!fieldTag)
+                {
+                    continue;
+                }
+
+                auto offset = builder.create<mlir_ts::ConstantOp>(location, builder.getI64Type(),
+                                                                  builder.getI64IntegerAttr(arrayField.offset));
+                builder.create<mlir_ts::CallOp>(location, fieldFuncOp, mlir::ValueRange{V(vtable), offset, fieldTag});
+            }
         }
     }
 
@@ -7146,15 +7175,24 @@ function __gpu_sort_T(__a: T[]) {
     // An array field (`verts: number[]`) is a pointer to its header, which the runtime copies to the GPU with the
     // object, its elements too: `arrayFields` gets each class's (by its LLVM name) as `;<class>=<offset>:<element
     // size>/...`, which the launch's stub carries to tslang/gpu.cpp (its class table, `.gpu.pointers`).
-    int MLIRGenImpl::gpuObjectSize(mlir::Type type, int *alignment, std::string *arrayFields)
+    // (`arrayFieldsAt`: the type's own array fields, a base class's too, at their offsets, with their types)
+    int MLIRGenImpl::gpuObjectSize(mlir::Type type, int *alignment, std::string *arrayFields,
+                                   SmallVector<GpuArrayFieldAt> *arrayFieldsAt)
     {
         SmallVector<mlir::Type> checking;
-        return gpuObjectSize(type, alignment, checking, arrayFields, nullptr);
+        if (!arrayFieldsAt)
+            return gpuObjectSize(type, alignment, checking, arrayFields, nullptr);
+        // as the type's own: `own` gathers them, and the string is made here
+        SmallVector<GpuArrayFieldAt> mine;
+        auto size = gpuObjectSize(type, alignment, checking, nullptr, &mine);
+        if (size)
+            *arrayFieldsAt = mine;
+        return size;
     }
 
     // (`own`: a base class's fields, whose arrays are the subclass's, at their offsets in the base)
     int MLIRGenImpl::gpuObjectSize(mlir::Type type, int *alignment, SmallVector<mlir::Type> &checking,
-                                   std::string *arrayFields, SmallVector<std::pair<int, int>> *own)
+                                   std::string *arrayFields, SmallVector<GpuArrayFieldAt> *own)
     {
         if (auto classType = dyn_cast<mlir_ts::ClassType>(type))
         {
@@ -7171,7 +7209,7 @@ function __gpu_sort_T(__a: T[]) {
 
         int size = 0;
         int align = 1;
-        SmallVector<std::pair<int, int>> mine;
+        SmallVector<GpuArrayFieldAt> mine;
         auto arrays = own ? own : &mine;
         auto vtableId = MLIRHelper::TupleFieldName(VTABLE_NAME, builder.getContext());
         for (auto field : storageType.getFields())
@@ -7179,7 +7217,7 @@ function __gpu_sort_T(__a: T[]) {
             int fieldAlign = 0;
             int fieldSize = 0;
             // arrays in the field, at their offsets in it
-            SmallVector<std::pair<int, int>> fieldArrays;
+            SmallVector<GpuArrayFieldAt> fieldArrays;
             if (isa<mlir_ts::OpaqueType>(field.type) && field.id == vtableId)
                 fieldSize = fieldAlign = 8;
             else if (isa<mlir_ts::ClassStorageType>(field.type))
@@ -7203,15 +7241,15 @@ function __gpu_sort_T(__a: T[]) {
                     elementSize = gpuElementSize(fieldArray.getElementType(), &elementAlign);
                 fieldSize = elementSize > 0 && elementSize <= 0xffff ? 8 : 0;
                 fieldAlign = 8;
-                fieldArrays.push_back({0, elementSize});
+                fieldArrays.push_back({0, elementSize, field.type});
             }
             else
                 fieldSize = gpuElementSize(field.type, &fieldAlign);
             if (!fieldSize)
                 return 0;
             auto at = (size + fieldAlign - 1) / fieldAlign * fieldAlign;
-            for (auto [offset, elementSize] : fieldArrays)
-                arrays->push_back({at + offset, elementSize});
+            for (auto &fieldArray : fieldArrays)
+                arrays->push_back({at + fieldArray.offset, fieldArray.elementSize, fieldArray.type});
             size = at + fieldSize;
             align = std::max(align, fieldAlign);
         }
@@ -7232,7 +7270,7 @@ function __gpu_sort_T(__a: T[]) {
             {
                 if (index)
                     *arrayFields += "/";
-                *arrayFields += std::to_string(entry.first) + ":" + std::to_string(entry.second);
+                *arrayFields += std::to_string(entry.offset) + ":" + std::to_string(entry.elementSize);
             }
         }
         return size;
