@@ -10953,7 +10953,7 @@ foreach(array_arg_mm "-mm=rc" "-mm=own --own-fallback=count")
                      --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
                      "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_array_argument_captured_by_callee_closure.ts")
     set_tests_properties(test-jit-own-fallback-array-argument-captured-by-callee-closure${array_arg_mm_name}
-                         PROPERTIES PASS_REGULAR_EXPRESSION "34000"
+                         PROPERTIES PASS_REGULAR_EXPRESSION "(^|\n)34000[\r\n]"
                                     FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
 endforeach()
 
@@ -10966,7 +10966,7 @@ foreach(array_loop_mm "-mm=rc" "-mm=own --own-fallback=count")
                      --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
                      "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_loop_element_freed_by_array_argument_closure_loop.ts")
     set_tests_properties(test-jit-own-fallback-loop-element-freed-by-array-argument-closure${array_loop_mm_name}
-                         PROPERTIES PASS_REGULAR_EXPRESSION "48000"
+                         PROPERTIES PASS_REGULAR_EXPRESSION "(^|\n)48000[\r\n]"
                                     FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
 endforeach()
 
