@@ -10984,6 +10984,33 @@ foreach(unwind_overwrite_mm "-mm=own" "-mm=own --own-fallback=count")
                                     FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
 endforeach()
 
+# rc and -mm=own: the same, the owner given another value in a branch, by a closure, or the field a base class's (#1397, #1398,
+# #1399)
+foreach(field_reassign_more_mm "-mm=rc" "-mm=own" "-mm=own --own-fallback=count")
+    string(REPLACE " " ";" field_reassign_more_mm_args "${field_reassign_more_mm}")
+    string(REGEX REPLACE "[^a-z]+" "-" field_reassign_more_mm_name "${field_reassign_more_mm}")
+    add_test(NAME test-jit-own-field-named-before-owner-reassigned-more${field_reassign_more_mm_name}
+             COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib ${field_reassign_more_mm_args}
+                     --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                     "${PROJECT_SOURCE_DIR}/test/tester/own/own_field_named_before_owner_reassigned_more.ts")
+    set_tests_properties(test-jit-own-field-named-before-owner-reassigned-more${field_reassign_more_mm_name}
+                         PROPERTIES PASS_REGULAR_EXPRESSION "(^|\n)56000[\r\n]"
+                                    FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
+endforeach()
+
+# rc and --own-fallback=count: a nested field, and a field stored after a move on some paths (#1400, #1401)
+foreach(field_reassign_flag_mm "-mm=rc" "-mm=own --own-fallback=count")
+    string(REPLACE " " ";" field_reassign_flag_mm_args "${field_reassign_flag_mm}")
+    string(REGEX REPLACE "[^a-z]+" "-" field_reassign_flag_mm_name "${field_reassign_flag_mm}")
+    add_test(NAME test-jit-own-fallback-field-named-before-owner-reassigned-more${field_reassign_flag_mm_name}
+             COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib ${field_reassign_flag_mm_args}
+                     --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                     "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_field_named_before_owner_reassigned_more.ts")
+    set_tests_properties(test-jit-own-fallback-field-named-before-owner-reassigned-more${field_reassign_flag_mm_name}
+                         PROPERTIES PASS_REGULAR_EXPRESSION "(^|\n)32000[\r\n]"
+                                    FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
+endforeach()
+
 # -mm=own: a field named through the object an owning local or parameter holds, the owner reassigned before the store
 # (`p.v = (p = mkK(), new V(5))`): the object is released after the store, not before it (#1391)
 foreach(field_reassign_mm "-mm=rc" "-mm=own" "-mm=own --own-fallback=count")

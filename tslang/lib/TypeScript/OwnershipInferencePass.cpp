@@ -338,11 +338,34 @@ namespace own_inference
     // `const o = p; p = mkK()` moves it to `o`, released at the end
     void OwnershipInferencePass::holdFieldObjectsAcrossReassign()
     {
+        auto isStorageRef = [](mlir::Value value) {
+            auto refType = mlir::dyn_cast<mlir_ts::RefType>(value.getType());
+            return refType && mlir::isa<mlir_ts::ClassStorageType>(refType.getElementType());
+        };
+
         llvm::SmallVector<mlir_ts::PropertyRefOp> fields;
-        getFunction()->walk([&](mlir_ts::PropertyRefOp propertyRefOp) { fields.push_back(propertyRefOp); });
+        getFunction()->walk([&](mlir_ts::PropertyRefOp propertyRefOp) {
+            // (not a base's storage: the field read through it is the one named, #1398)
+            if (!isStorageRef(propertyRefOp.getResult()))
+            {
+                fields.push_back(propertyRefOp);
+            }
+        });
         for (auto propertyRefOp : fields)
         {
+            // (through a base's storage to the object: `p.v` of a `v` a base class declares, #1398)
             auto object = propertyRefOp.getObjectRef();
+            while (isStorageRef(object))
+            {
+                auto storageRef = object.getDefiningOp<mlir_ts::PropertyRefOp>();
+                if (!storageRef)
+                {
+                    break;
+                }
+
+                object = storageRef.getObjectRef();
+            }
+
             auto read = object;
             if (auto castOp = read.getDefiningOp<mlir_ts::CastOp>())
             {
@@ -356,38 +379,141 @@ namespace own_inference
                 continue;
             }
 
+            // (a captured local is given another value by any call, which may run a closure that assigns it: `p.v = (r(),
+            // ..)` of a `const r = () => { p = mkK(); }`, #1399)
             auto counted = fn.countedValues.contains(loadOp.getReference());
-            if (!counted && (!isOwningVariable(slotOp) || slotOp.getCaptured().value_or(false)))
+            auto captured = slotOp.getCaptured().value_or(false);
+            if (!counted && !isOwningVariable(slotOp))
             {
                 continue;
             }
 
             auto slot = loadOp.getReference();
             auto field = propertyRefOp.getResult();
+            auto gives = [&](mlir::Operation *op) {
+                auto found = false;
+                op->walk([&](mlir::Operation *inner) {
+                    if (auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(inner); storeOp && storeOp.getReference() == slot)
+                    {
+                        found = true;
+                    }
+
+                    found |= captured && isCall(inner);
+                });
+                return found;
+            };
+
             mlir::Operation *reassign = nullptr;
             mlir::Operation *lastUse = nullptr;
             for (auto *op = propertyRefOp->getNextNode(); op; op = op->getNextNode())
             {
-                auto storesSlot = false;
                 auto usesField = false;
-                op->walk([&](mlir::Operation *inner) {
-                    if (auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(inner); storeOp && storeOp.getReference() == slot)
-                    {
-                        storesSlot = true;
-                    }
-
-                    usesField |= llvm::is_contained(inner->getOperands(), field);
-                });
-
+                op->walk([&](mlir::Operation *inner) { usesField |= llvm::is_contained(inner->getOperands(), field); });
                 if (reassign && usesField)
                 {
                     lastUse = op;
                 }
 
-                if (storesSlot && !reassign)
+                if (!reassign && gives(op))
                 {
                     reassign = op;
                 }
+            }
+
+            // ...or in a block after this one, given another value on the way to it: in a branch of the right side
+            // (`p.v = (c ? (p = mkK()) : null, ..)`, `p ??= mkK()`, #1397), or after one (`p.v = (c ? take(p) : 0, p =
+            // mkK(), ..)`, #1401). Held by an extra owner, which the release on the way takes
+            auto acrossBlocks = false;
+            if (!lastUse)
+            {
+                auto *region = propertyRefOp->getParentRegion();
+                auto *fieldBlock = propertyRefOp->getBlock();
+                mlir::Block *useBlock = nullptr;
+                auto oneBlock = true;
+                for (auto *user : field.getUsers())
+                {
+                    // (not a use in the field's own block: no reassignment there has a use after it, or the scan above
+                    // found it - `p.s += (c ? (p = mkK()) : null, ..)` reads the field before the branch)
+                    auto *inRegion = region->findAncestorOpInRegion(*user);
+                    if (inRegion && inRegion->getBlock() == fieldBlock)
+                    {
+                        continue;
+                    }
+
+                    if (!inRegion || (useBlock && inRegion->getBlock() != useBlock))
+                    {
+                        oneBlock = false;
+                        break;
+                    }
+
+                    useBlock = inRegion->getBlock();
+                    if (!lastUse || lastUse->isBeforeInBlock(inRegion))
+                    {
+                        lastUse = inRegion;
+                    }
+                }
+
+                if (!oneBlock || !useBlock || useBlock == fieldBlock || lastUse->hasTrait<mlir::OpTrait::IsTerminator>())
+                {
+                    continue;
+                }
+
+                // the blocks on a way from the field's to its use's
+                auto reach = [](mlir::Block *from, bool forward) {
+                    llvm::SmallPtrSet<mlir::Block *, 16> seen;
+                    llvm::SmallVector<mlir::Block *> work{from};
+                    while (!work.empty())
+                    {
+                        auto *block = work.pop_back_val();
+                        auto next = [&](mlir::Block *other) {
+                            if (seen.insert(other).second)
+                            {
+                                work.push_back(other);
+                            }
+                        };
+                        if (forward)
+                        {
+                            llvm::for_each(block->getSuccessors(), next);
+                        }
+                        else
+                        {
+                            llvm::for_each(block->getPredecessors(), next);
+                        }
+                    }
+
+                    return seen;
+                };
+                auto after = reach(fieldBlock, true);
+                auto before = reach(useBlock, false);
+
+                auto given = false;
+                for (auto &block : *region)
+                {
+                    for (auto &op : block)
+                    {
+                        auto between = (&block == fieldBlock && propertyRefOp->isBeforeInBlock(&op)) ||
+                                       (&block == useBlock && op.isBeforeInBlock(lastUse)) ||
+                                       (&block != fieldBlock && &block != useBlock && after.contains(&block) &&
+                                        before.contains(&block));
+                        if (between && gives(&op))
+                        {
+                            given = true;
+                            break;
+                        }
+                    }
+
+                    if (given)
+                    {
+                        break;
+                    }
+                }
+
+                if (!given)
+                {
+                    continue;
+                }
+
+                acrossBlocks = true;
             }
 
             if (!lastUse)
@@ -396,25 +522,25 @@ namespace own_inference
             }
 
             // (the owner's: the release right before the reassigning store gives back the object read, nothing between
-            // having stored into the slot - moved to after the field's last use, as the object's own release)
-            if (!counted)
+            // having stored into the slot - moved to after the field's last use, as the object's own release. Not a
+            // captured local's, whose cell a closure may give back)
+            if (!counted && !acrossBlocks && !captured)
             {
                 auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(reassign);
                 auto releaseSlotOp = storeOp ? mlir::dyn_cast_or_null<mlir_ts::ReleaseSlotOp>(storeOp->getPrevNode())
                                              : mlir_ts::ReleaseSlotOp();
-                if (!releaseSlotOp || releaseSlotOp->getOperand(0) != slotOp.getResult())
+                if (releaseSlotOp && releaseSlotOp->getOperand(0) == slotOp.getResult())
                 {
+                    mlir::OpBuilder builder(propertyRefOp->getContext());
+                    setInsertionPointAfterOp(builder, lastUse);
+                    builder.create<mlir_ts::ReleaseOp>(propertyRefOp->getLoc(), object);
+                    releaseSlotOp->erase();
                     continue;
                 }
-
-                mlir::OpBuilder builder(propertyRefOp->getContext());
-                setInsertionPointAfterOp(builder, lastUse);
-                builder.create<mlir_ts::ReleaseOp>(propertyRefOp->getLoc(), object);
-                releaseSlotOp->erase();
-                continue;
             }
 
-            // (counted ops, as the lowering takes a counted value's: markCountedRetains)
+            // (counted ops, as the lowering takes a counted value's: markCountedRetains - one more owner of the object
+            // under plain own too, which the release on the way takes instead of destroying it)
             auto unit = mlir::UnitAttr::get(&getContext());
             mlir::OpBuilder builder(propertyRefOp->getContext());
             builder.setInsertionPointAfter(propertyRefOp);
