@@ -641,10 +641,11 @@ namespace own_signature
 
     void OwnershipSignaturePass::markCapturedArgs()
     {
-        // A parameter a function captures: its value, read out of its slot (and through casts, a field read out of it -
-        // `mk(h.k)` shares what is under `h` - and a call's result that borrows it, `id(k)`), or its slot itself (a
-        // cell), stored into a closure's capture box - or given to a call whose callees capture that argument. The
-        // walk is bounded (64 values): a value past it is not marked, as before #1373.
+        // A parameter a function captures: its value, read out of its slot (and through casts, an array or tuple made of
+        // it, a field or an element read out of it - `mk(h.k)` shares what is under `h`, `const k = ks[0]` the caller's
+        // element - and a call's result that borrows it, `id(k)`), or its slot itself (a cell), stored into a closure's
+        // capture box - or given to a call whose callees capture that argument. The walk is bounded (64 values): a value
+        // past it is not marked, as before #1373.
         auto paramValues = [](mlir_ts::FuncOp funcOp, unsigned index) {
             llvm::SmallVector<mlir::Value> values{funcOp.getBody().front().getArgument(index)};
             for (size_t next = 0; next < values.size() && values.size() < 64; next++)
@@ -660,14 +661,21 @@ namespace own_signature
                     {
                         values.push_back(loadOp.getResult());
                     }
-                    else if (mlir::isa<mlir_ts::CastOp>(user))
+                    else if (mlir::isa<mlir_ts::CastOp, mlir_ts::CreateArrayOp, mlir_ts::CreateTupleOp>(user))
                     {
+                        // (an array or tuple made of it: `const arr = [k]` captured shares `k`, #1375)
                         values.push_back(user->getResult(0));
                     }
                     else if (auto fieldOp = mlir::dyn_cast<mlir_ts::PropertyRefOp>(user);
                              fieldOp && fieldOp.getObjectRef() == values[next])
                     {
                         values.push_back(fieldOp.getResult());
+                    }
+                    else if (auto elementOp = mlir::dyn_cast<mlir_ts::ElementRefOp>(user);
+                             elementOp && elementOp.getArray() == values[next])
+                    {
+                        // an element read out of it (`const k = ks[0]` captured shares the caller's element, #1379)
+                        values.push_back(elementOp.getResult());
                     }
                     else if (isCall(user) && user->getNumResults() == 1)
                     {
