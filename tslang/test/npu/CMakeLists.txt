@@ -27,7 +27,8 @@ tslang_add_npu_error_test(float-arrays float_arrays.ts
 tslang_add_npu_error_test(both-transposes both_transposes.ts "npuMatMul takes transposeA or transposeB, not both")
 tslang_add_npu_error_test(unknown-option unknown_option.ts
     "npuMatMul's options are transposeA and transposeB, not 'accumulate'")
-tslang_add_npu_error_test(rc matmul.ts "npuMatMul is supported under the default memory model \\(-mm=gc\\) only" -mm=rc)
+tslang_add_npu_error_test(own matmul.ts "npuMatMul is supported under -mm=gc and -mm=rc, not -mm=own" -mm=own)
+tslang_add_npu_error_test(own-run run.ts "npuRun is supported under -mm=gc and -mm=rc, not -mm=own" -mm=own)
 
 # npuRun: each arrow is its program (postfix: inputs, constants, operations), the inputs' sizes passed as they run
 add_test(NAME test-npu-compile-run
@@ -163,4 +164,15 @@ add_test(NAME test-npu-compile-float16array
          COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${npu_compile_dir}/float16array.ts" -o -)
 set_tests_properties(test-npu-compile-float16array PROPERTIES
                      PASS_REGULAR_EXPRESSION "call void @__tslang_npu_run_input\\(ptr %\\.gpu\\.view[^,]*, i32 2.*call void @__tslang_npu_run_end\\(ptr %\\.gpu\\.view.*call void @__tslang_npu_matmul\\(ptr %\\.gpu\\.view"
+                     FAIL_REGULAR_EXPRESSION "${npu_fail_pattern}|@\"__tslang_gpu_view" TIMEOUT 120)
+# -mm=rc: the same calls as under gc
+add_test(NAME test-npu-compile-matmul-rc
+         COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib -mm=rc "${npu_compile_dir}/matmul.ts" -o -)
+set_tests_properties(test-npu-compile-matmul-rc PROPERTIES
+                     PASS_REGULAR_EXPRESSION "call void @__tslang_npu_matmul\\([^)]*i32 0\\).*call void @__tslang_npu_matmul\\([^)]*i32 2\\)"
+                     FAIL_REGULAR_EXPRESSION "${npu_fail_pattern}" TIMEOUT 120)
+add_test(NAME test-npu-compile-float16array-rc
+         COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib -mm=rc "${npu_compile_dir}/float16array.ts" -o -)
+set_tests_properties(test-npu-compile-float16array-rc PROPERTIES
+                     PASS_REGULAR_EXPRESSION "call void @__tslang_npu_run_end\\(ptr %\\.gpu\\.view.*call void @__tslang_npu_matmul\\(ptr %\\.gpu\\.view"
                      FAIL_REGULAR_EXPRESSION "${npu_fail_pattern}|@\"__tslang_gpu_view" TIMEOUT 120)

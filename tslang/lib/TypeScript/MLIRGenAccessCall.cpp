@@ -3224,9 +3224,10 @@ namespace mlirgen
                                                        const GenContext &genContext)
     {
         auto &arguments = callExpression->arguments;
-        if (compileOptions.tracksOwnership())
+        // gc or rc: the arrays are the program's, only read and written by the call (rc counts them as for any call)
+        if (compileOptions.memoryModel == MemoryModelOwn)
         {
-            emitError(location, "npuMatMul is supported under the default memory model (-mm=gc) only");
+            emitError(location, "npuMatMul is supported under -mm=gc and -mm=rc, not -mm=own");
             return mlir::failure();
         }
 
@@ -4541,9 +4542,10 @@ namespace mlirgen
                                                     const GenContext &genContext)
     {
         auto &arguments = callExpression->arguments;
-        if (compileOptions.tracksOwnership())
+        // gc or rc: the arrays are the program's, only read and written by the call (rc counts them as for any call)
+        if (compileOptions.memoryModel == MemoryModelOwn)
         {
-            emitError(location, "npuRun is supported under the default memory model (-mm=gc) only");
+            emitError(location, "npuRun is supported under -mm=gc and -mm=rc, not -mm=own");
             return mlir::failure();
         }
 
