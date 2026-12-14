@@ -1363,6 +1363,62 @@ namespace own_inference
                     }
                 }
             });
+
+            // ...and what a call's callee may capture (a helper making the closure, OWN_CAPTURED_ARGS_ATTR_NAME): the
+            // argument, each object or array it is read out of (`makeDrainer(h.k)` shares what is under `h` too, and
+            // `makeDrainer(ks[0])` what is under `ks`, #1373), and each item of an array or tuple made for the call (an
+            // array literal, a rest parameter's array, a spread)
+            getFunction()->walk([&](mlir::Operation *op) {
+                if (!isCall(op))
+                {
+                    return;
+                }
+
+                auto args = callArgs(op);
+                for (auto index : capturedArgs(op))
+                {
+                    if (static_cast<size_t>(index) >= args.size())
+                    {
+                        continue;
+                    }
+
+                    // (a bounded walk: a value it stops short of is not counted, as before #1373)
+                    llvm::SmallVector<mlir::Value, 8> pending{args[index]};
+                    llvm::SmallPtrSet<mlir::Operation *, 16> seen;
+                    while (!pending.empty() && seen.size() < 64)
+                    {
+                        auto value = pending.pop_back_val();
+                        while (auto castOp = value.getDefiningOp<mlir_ts::CastOp>())
+                        {
+                            value = castOp.getIn();
+                        }
+
+                        units.insert(countedUnitOf(value));
+                        auto *def = value.getDefiningOp();
+                        if (!def || !seen.insert(def).second)
+                        {
+                            continue;
+                        }
+
+                        if (mlir::isa<mlir_ts::CreateArrayOp, mlir_ts::CreateTupleOp>(def))
+                        {
+                            pending.append(def->operand_begin(), def->operand_end());
+                            continue;
+                        }
+
+                        auto loadOp = mlir::dyn_cast<mlir_ts::LoadOp>(def);
+                        auto *place = loadOp ? loadOp.getReference().getDefiningOp() : nullptr;
+                        if (auto fieldOp = mlir::dyn_cast_or_null<mlir_ts::PropertyRefOp>(place))
+                        {
+                            pending.push_back(fieldOp.getObjectRef());
+                        }
+                        else if (auto elementOp = mlir::dyn_cast_or_null<mlir_ts::ElementRefOp>(place))
+                        {
+                            pending.push_back(elementOp.getArray());
+                        }
+                    }
+                }
+            });
         }
 
         auto unit = root ? countedUnitOf(root) : mlir::Value();

@@ -33,6 +33,10 @@ namespace mlir_ts = mlir::typescript;
 //
 // The parameters the callee keeps: the caller moves each such argument into the call.
 #define OWN_PARAMS_ATTR_NAME "__own_params"
+// The arguments a call's callee may store into a closure's capture box, itself or through a call it passes them to (an
+// unknown callee: every argument that owns heap memory). --own-fallback=count counts such a capture in the callee, so the
+// caller's object is shared with the closure from then on, and any call may run it (#1373).
+#define OWN_CAPTURED_ARGS_ATTR_NAME "__own_captured_args"
 // On a function: the parameters it keeps (OWN_PARAMS_ATTR_NAME) that its body never takes into a
 // field, an element, a global, a keeping call or an assigned owning local - one it returns on some
 // paths only, one a callback family gives it to keep (spec 33). The inference releases each on the
@@ -279,6 +283,17 @@ inline std::optional<llvm::SmallVector<std::pair<int64_t, mlir::Type>>> callDrop
 inline llvm::ArrayRef<int32_t> callDropFieldOwners(mlir::Operation *op)
 {
     if (auto attr = op->getAttrOfType<mlir::DenseI32ArrayAttr>(OWN_DROP_FIELD_OWNERS_ATTR_NAME))
+    {
+        return attr.asArrayRef();
+    }
+
+    return {};
+}
+
+// The argument indices a call's callee may capture (OWN_CAPTURED_ARGS_ATTR_NAME).
+inline llvm::ArrayRef<int32_t> capturedArgs(mlir::Operation *op)
+{
+    if (auto attr = op->getAttrOfType<mlir::DenseI32ArrayAttr>(OWN_CAPTURED_ARGS_ATTR_NAME))
     {
         return attr.asArrayRef();
     }
