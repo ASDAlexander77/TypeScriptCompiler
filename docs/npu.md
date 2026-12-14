@@ -89,11 +89,11 @@ times slower than the NPU.
 | 12 heads, 512 x 64, causal | 3.1 - 3.2 ms | 5.4 - 5.6 / 7.3 - 7.5 ms | 0.7 - 0.8 / 1.2 - 1.4 ms |
 | 32 heads, 1024 x 128, causal | 21 ms (0.8 TFLOPS) | 28 - 30 / 39 - 41 ms | 8.8 - 9.8 / 14 - 15 ms (1.8 - 2.0 TFLOPS) |
 
-The fused kernel puts the RTX 5080 ahead of the NPU (1.7 to 4.3 times, 1.2 to 2.7 with copies); the per-head
+The fused kernel puts the RTX 5080 ahead of the NPU (1.7 to 4.4 times, 1.2 to 2.7 with copies); the per-head
 version, 3 kernels a head and the scores through the GPU's memory, is behind it.
 
 On the 285K's integrated GPU (`TSLANG_GPU=level-zero`) the per-head version takes 43 ms (12 heads, 512 x 64) and
-348 ms (32 heads, 1024 x 128), 13 to 19 times the NPU's time, and the fused kernel 700 ms and 6.7 s: its kernels
+348 ms (32 heads, 1024 x 128), 13 to 20 times the NPU's time, and the fused kernel 700 ms and 6.7 s: its kernels
 with shared memory and barriers run far slower there than on the RTX 5080, which is not explained yet. The NPU
 is the integrated choice for attention.
 
