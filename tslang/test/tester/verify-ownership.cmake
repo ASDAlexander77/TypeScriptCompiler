@@ -39,6 +39,8 @@ set(not_compilable_alone
     00class_keyof_write_intersection_error.ts
     # an error by design: __storeInside of an element that owns memory (test-compile-rc-element-inside-owning-error)
     00element_inside_owning_error.ts
+    # an error by design: an inline_asm flag that is not volatile, intel or alignStack (test-compile-inline-asm-flags-error)
+    00inline_asm_flags_error.ts
     # alias-tag guards over Float32Array, Float16Array and DataView: they need the default library
     # (test-alias-guard-defaultlib)
     00alias_guard_typed_views.ts
