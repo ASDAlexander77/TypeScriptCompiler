@@ -84,10 +84,10 @@ the result back for each head (two runs each):
 | 12 heads, 512 x 64, causal | 2.9 - 4.0 ms | 5.4 ms | 7.2 ms | 43 ms | 46 ms |
 | 32 heads, 1024 x 128, causal | 19 - 27 ms (0.6 - 0.9 TFLOPS) | 29 ms (0.6 TFLOPS) | 39 - 40 ms | 348 ms | 362 ms |
 
-The NPU's one graph is ahead of the RTX 5080 here (1.3 to 2.7 times; 1.5 to 3.7 with copies), not because the
+The NPU's one graph is ahead of the RTX 5080 here (1.3 to 2.7 times; 1.8 to 3.7 with copies), not because the
 NPU computes faster (the batches above show the GPU's products are) but because the GPU runs 3 kernels a head
-and its softmax is a plain one; a fused attention kernel on the GPU would change that. The integrated GPU is 13
-to 20 times slower than the NPU.
+and its softmax is a plain one; a fused attention kernel on the GPU would change that. The integrated GPU is 11
+to 19 times slower than the NPU.
 
 - The first argument is the `f16[]` the result is written to, flat, row-major; the second the arrow; then, for each of
   the arrow's parameters in order, its input written in the call as `[array, sizes]`: an `f16[]` and its 1 to 4
