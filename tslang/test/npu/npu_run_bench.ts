@@ -141,19 +141,23 @@ function softmaxRows(i: int, scores: float[], cols: int, length: int, scale: flo
 }
 
 // fused attention, as flash attention does it: a block of 128 threads takes 16 queries of a head and goes through the
-// keys 16 at a time, the queries, the keys' and values' tile, the scores and the output in the block's shared memory,
-// with an online softmax (each row's running maximum and sum, the output rescaled when the maximum grows). Neither the
+// keys a tile at a time, the tile's keys and values, the scores and the output in the block's shared memory, with an
+// online softmax (each row's running maximum and sum, the output rescaled when the maximum grows). Neither the
 // scores nor the probabilities go to the GPU's memory, and every head is one launch: heads * length / 16 blocks.
-// length and size powers of two (given as their logarithms too), size at most 128, length at least 16. Indices by
+//
+// The block's shared memory is kept to about 16 KB: the queries are read from the GPU's memory, and a tile has
+// 1024 / size keys (16 of size 64, 8 of 128). Intel's integrated GPU runs few blocks at once with more (32 KB made
+// this kernel 4 times slower there; the RTX 5080 30% slower).
+//
+// length and size powers of two (given as their logarithms too), size 8 to 128, length at least 16. Indices by
 // shifts and masks, not / and %: an int's / is a number (a 64-bit float), which Intel's integrated GPUs emulate.
 @kernel({ block: 128 })
 function attentionTiles(i: int, q: float[], k: float[], v: float[], o: float[], length: int, lengthShift: int, size: int,
                         sizeShift: int, scale: float, causal: int) {
-    const qt = gpuShared<float>(2048);   // 16 queries x size
-    const ot = gpuShared<float>(2048);   // their output
-    const kt = gpuShared<float>(2048);   // 16 keys x size
-    const vt = gpuShared<float>(2048);   // their values
-    const st = gpuShared<float>(256);    // scores, then probabilities, 16 x 16
+    const ot = gpuShared<float>(2048);   // 16 queries' output, x size
+    const kt = gpuShared<float>(1024);   // a tile of keys x size
+    const vt = gpuShared<float>(1024);   // their values
+    const st = gpuShared<float>(256);    // scores, then probabilities, 16 x the tile's keys
     const top = gpuShared<float>(16);    // each row's maximum so far
     const sum = gpuShared<float>(16);    // and sum
     const shrink = gpuShared<float>(16); // what a row's output is multiplied by this tile
@@ -164,15 +168,13 @@ function attentionTiles(i: int, q: float[], k: float[], v: float[], o: float[], 
     const blocksShift = lengthShift - 4;               // length / 16 blocks a head
     const queryBlock = block & ((1 << blocksShift) - 1);
     const head = block >> blocksShift;
-    const blocksPerHead = 1 << blocksShift;
-    const firstQuery = queryBlock * 16;
+    const firstQuery = queryBlock << 4;
     const base = head * length * size;
-    const tileSize = 16 * size;
+    const keyShift = 10 - sizeShift;                   // a tile's keys: 1024 / size
+    const keys = 1 << keyShift;
+    const outSize = 16 * size;
 
-    for (let x = t; x < tileSize; x += 128) {
-        qt[x] = q[base + firstQuery * size + x];
-        ot[x] = 0;
-    }
+    for (let x = t; x < outSize; x += 128) ot[x] = 0;
     if (t < 16) {
         top[t] = masked;
         sum[t] = 0;
@@ -180,22 +182,23 @@ function attentionTiles(i: int, q: float[], k: float[], v: float[], o: float[], 
     gpuBarrier();
 
     // the key tiles this block's queries see: all, or up to the last query's when causal
-    let tiles: int = blocksPerHead;
-    if (causal != 0) tiles = queryBlock + 1;
+    let tiles = length >> keyShift;
+    if (causal != 0) tiles = (firstQuery + 16 + keys - 1) >> keyShift;
     for (let tile = 0; tile < tiles; tile++) {
-        const firstKey = tile * 16;
-        for (let x = t; x < tileSize; x += 128) {
+        const firstKey = tile << keyShift;
+        for (let x = t; x < 1024; x += 128) {
             kt[x] = k[base + firstKey * size + x];
             vt[x] = v[base + firstKey * size + x];
         }
         gpuBarrier();
 
-        // 256 scores, 2 a thread
-        for (let x = t; x < 256; x += 128) {
-            const c = x & 15;
-            const r = x >> 4;
+        // 16 x keys scores (128 or 256), 1 or 2 a thread
+        for (let x = t; x < (16 << keyShift); x += 128) {
+            const c = x & (keys - 1);
+            const r = x >> keyShift;
+            const row = base + (firstQuery + r) * size;
             let dot: float = 0;
-            for (let e = 0; e < size; e++) dot = dot + qt[r * size + e] * kt[c * size + e];
+            for (let e = 0; e < size; e++) dot = dot + q[row + e] * kt[(c << sizeShift) + e];
             let score: float = dot * scale;
             if (causal != 0 && firstKey + c > firstQuery + r) score = masked;
             st[x] = score;
@@ -204,12 +207,13 @@ function attentionTiles(i: int, q: float[], k: float[], v: float[], o: float[], 
 
         // each row's new maximum, its probabilities, and the sum's and output's rescaling
         if (t < 16) {
+            const row = t << keyShift;
             let high: float = top[t];
-            for (let c = 0; c < 16; c++) if (st[t * 16 + c] > high) high = st[t * 16 + c];
+            for (let c = 0; c < keys; c++) if (st[row + c] > high) high = st[row + c];
             let rowSum: float = 0;
-            for (let c = 0; c < 16; c++) {
-                const p: float = Math.exp(st[t * 16 + c] - high);
-                st[t * 16 + c] = p;
+            for (let c = 0; c < keys; c++) {
+                const p: float = Math.exp(st[row + c] - high);
+                st[row + c] = p;
                 rowSum = rowSum + p;
             }
             const factor: float = Math.exp(top[t] - high);
@@ -219,17 +223,17 @@ function attentionTiles(i: int, q: float[], k: float[], v: float[], o: float[], 
         }
         gpuBarrier();
 
-        for (let x = t; x < tileSize; x += 128) {
+        for (let x = t; x < outSize; x += 128) {
             const e = x & (size - 1);
             const r = x >> sizeShift;
             let acc: float = ot[x] * shrink[r];
-            for (let c = 0; c < 16; c++) acc = acc + st[r * 16 + c] * vt[c * size + e];
+            for (let c = 0; c < keys; c++) acc = acc + st[(r << keyShift) + c] * vt[(c << sizeShift) + e];
             ot[x] = acc;
         }
         gpuBarrier();
     }
 
-    for (let x = t; x < tileSize; x += 128) {
+    for (let x = t; x < outSize; x += 128) {
         const r = x >> sizeShift;
         o[base + firstQuery * size + x] = ot[x] / sum[r];
     }
