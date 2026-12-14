@@ -56,7 +56,7 @@ set_tests_properties(test-npu-compile-reduce PROPERTIES
                      FAIL_REGULAR_EXPRESSION "${npu_fail_pattern}" TIMEOUT 120)
 tslang_add_npu_error_test(conv-option conv_option.ts "npuConv2d's options are strides, pads, dilations and groups, not 'padding'")
 tslang_add_npu_error_test(reduce-axis reduce_axis.ts
-    "npuSum takes the array, and the axis \\(an integer, -1 the last\\) and keepDims \\(true or false\\) written in the call")
+    "npuSum takes the array, and the axis \\(an integer, -1 the last, or the axes \\[a, b, ...\\]\\) and keepDims \\(true or false\\) written in the call")
 add_test(NAME test-npu-compile-pool
          COMMAND $<TARGET_FILE:tslang> --emit=mlir --no-default-lib "${npu_compile_dir}/conv_reduce.ts")
 set_tests_properties(test-npu-compile-pool PROPERTIES
@@ -145,3 +145,8 @@ set_tests_properties(test-npu-compile-global-pool PROPERTIES
                      PASS_REGULAR_EXPRESSION "\"p0 gmax p0 gavg add\""
                      FAIL_REGULAR_EXPRESSION "${npu_fail_pattern}" TIMEOUT 120)
 tslang_add_npu_error_test(global-pool-arguments global_pool_arguments.ts "npuGlobalAvgPool\\(x\\) takes the input \\[N, C, ...\\]")
+add_test(NAME test-npu-compile-reduce-axes
+         COMMAND $<TARGET_FILE:tslang> --emit=mlir --no-default-lib "${npu_compile_dir}/conv_reduce.ts")
+set_tests_properties(test-npu-compile-reduce-axes PROPERTIES
+                     PASS_REGULAR_EXPRESSION "\"p0 rsum0,-1k0 p0 rmax1,2k1 add\""
+                     FAIL_REGULAR_EXPRESSION "${npu_fail_pattern}" TIMEOUT 120)

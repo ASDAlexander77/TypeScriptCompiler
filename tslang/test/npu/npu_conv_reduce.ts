@@ -401,6 +401,10 @@ function main() {
     npuRun(globals, (x) => npuGlobalMaxPool(x), [s1, 2, 4, 32]);
     compare("global max pool 1d", globals, globalPooling(s1s, 8, 32, true));
 
+    const imageMeans = halvesOf(n * c, 0);
+    npuRun(imageMeans, (x) => npuMean(x, [-2, -1], true), [x, n, c, h, w]);
+    compare("mean over [-2, -1] kept", imageMeans, globalPooling(xs, n * c, h * w, false));
+
     // reductions of a 6 x 5 matrix
     const rows = 6, cols = 5;
     const m = halvesOf(rows * cols, 2);
@@ -450,6 +454,20 @@ function main() {
     let all = 0.0;
     for (let i = 0; i < rows * cols; i++) all += ms[i];
     compare("sum of all", total, [all]);
+
+    // reductions over several axes: the sum of all as [0, 1]; the max over [0, 2] of 2 x 3 x 5; the mean of each
+    // channel's image of [n, c, h, w] over [-2, -1], kept ([n, c, 1, 1])
+    npuRun(total, (m) => npuSum(m, [0, 1]), [m, rows, cols]);
+    compare("sum over [0, 1]", total, [all]);
+    npuRun(r, (m) => npuReduceMax(m, [0, 2]), [m, 2, 3, cols]);
+    const maxes: number[] = [];
+    for (let i = 0; i < 3; i++) {
+        let top = -1e9;
+        for (let a = 0; a < 2; a++)
+            for (let j = 0; j < cols; j++) top = Math.max(top, ms[(a * 3 + i) * cols + j]);
+        maxes.push(top);
+    }
+    compare("max over [0, 2] of 2 x 3 x 5", r, maxes);
 
     // layer normalization of each row
     npuRun(r, (m) => (m - npuMean(m, -1, true)) / Math.sqrt(npuMean((m - npuMean(m, -1, true)) ** 2, -1, true) + 0.00001),

@@ -3524,27 +3524,50 @@ namespace mlirgen
                 return true;
             };
 
-            // npuSum/npuMean/npuReduceMax/npuReduceMin(x, axis = -1, keepDims = false): along one axis, written in the
-            // call
+            // npuSum/npuMean/npuReduceMax/npuReduceMin(x, axis = -1, keepDims = false): along one axis, or several
+            // ([a, b, ...]), written in the call
             static const std::map<std::string, std::string> reductions = {
                 {"npuSum", "rsum"}, {"npuMean", "rmean"}, {"npuReduceMax", "rmax"}, {"npuReduceMin", "rmin"}};
             auto foundReduction = reductions.find(name);
             if (foundReduction != reductions.end())
             {
-                const char *written = "takes the array, and the axis (an integer, -1 the last) and keepDims (true or "
-                                      "false) written in the call: (x, axis = -1, keepDims = false)";
+                const char *written = "takes the array, and the axis (an integer, -1 the last, or the axes [a, b, ...]) "
+                                      "and keepDims (true or false) written in the call: (x, axis = -1, keepDims = "
+                                      "false)";
                 if (callArguments.size() < 1 || callArguments.size() > 3)
                 {
                     emitError(location) << "npuRun's arrow: " << name << " " << written;
                     return mlir::failure();
                 }
 
-                int64_t axis = -1;
+                std::string axes = "-1";
                 auto keepDims = false;
-                if (callArguments.size() >= 2 && !integerOf(callArguments[1], axis))
+                if (callArguments.size() >= 2)
                 {
-                    emitError(location) << "npuRun's arrow: " << name << " " << written;
-                    return mlir::failure();
+                    auto ok = false;
+                    int64_t axis;
+                    if (callArguments[1] == SyntaxKind::ArrayLiteralExpression)
+                    {
+                        auto elements = callArguments[1].as<ArrayLiteralExpression>()->elements;
+                        ok = elements.size() >= 1 && elements.size() <= 5;
+                        axes.clear();
+                        for (size_t e = 0; ok && e < elements.size(); e++)
+                        {
+                            ok = integerOf(elements[e], axis);
+                            axes += (e ? "," : "") + std::to_string(axis);
+                        }
+                    }
+                    else if (integerOf(callArguments[1], axis))
+                    {
+                        axes = std::to_string(axis);
+                        ok = true;
+                    }
+
+                    if (!ok)
+                    {
+                        emitError(location) << "npuRun's arrow: " << name << " " << written;
+                        return mlir::failure();
+                    }
                 }
 
                 if (callArguments.size() == 3)
@@ -3561,7 +3584,7 @@ namespace mlirgen
 
                 if (mlir::failed(npuProgramOf(location, callArguments[0], parameters, program)))
                     return mlir::failure();
-                append(foundReduction->second + std::to_string(axis) + (keepDims ? "k1" : "k0"));
+                append(foundReduction->second + axes + (keepDims ? "k1" : "k0"));
                 return mlir::success();
             }
 

@@ -179,7 +179,9 @@ so a kernel shaped for NVIDIA's GPUs is a poor fit there. The NPU is the integra
   - `npuSum(x, axis?, keepDims?)`, `npuMean`, `npuReduceMax` and `npuReduceMin`: along one axis, the last by
     default (`-1`; an axis from the end when negative), an integer written in the call. The axis is dropped, or kept
     as a size of 1 with `keepDims` `true`, so that the result broadcasts back: `x - npuMean(x, -1, true)` takes each
-    row's mean from it. A reduction of a vector is a number (the result array 1 element).
+    row's mean from it. A reduction of a vector is a number (the result array 1 element). Several axes at once are
+    written as a list: `npuSum(x, [0, 1])` the sum of a matrix, `npuMean(x, [-2, -1], true)` the mean of each
+    image of [N, C, H, W] as [N, C, 1, 1]; each axis once.
 
   Anything else is an error when the program is compiled, naming it: a variable of the program, say, is not read in
   the arrow (`not 's' (only the arrow's own parameters: give it as an input)`): give it as an input.
@@ -252,7 +254,7 @@ times the integrated GPU's `float` products here (in `f16`). A discrete GPU is f
 
 ## Not done
 
-- More operations: reductions over several axes at once; and more than one result from a graph.
+- More operations: more than one result from a graph.
 - `Float16Array`s, and arrays kept on the NPU between products (as `GpuArray`s are on the GPU): each product copies.
 - Other NPUs: AMD's and Qualcomm's have no Level Zero driver (DirectML reaches them on Windows).
 - Tests on CI, which has no NPU: `test/npu/CMakeLists.txt` compiles the calls and checks the errors; `npu_matmul.ts`,

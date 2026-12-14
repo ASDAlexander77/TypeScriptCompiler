@@ -459,7 +459,7 @@ static int npuInit(void)
 //                    [O, C / groups, kh, kw], strides, pads (both sides) and dilations, height then width; in groups
 //                    (0: one a channel, depthwise), each group of C / groups channels by O / groups filters
 //   gmax gavg  the max or the mean of the one before [N, C, ...] over the axes after N and C, kept as 1s
-//   rsum rmean rmax rmin <axis>k<0|1>  of the one before along one axis (from the end if negative), k1 keeping it as 1
+//   rsum rmean rmax rmin <axis>[,<axis>...]k<0|1>  of the one before along one axis (from the end if negative), k1 keeping it as 1
 //   mpool apool <kh>,<kw>,<sh>,<sw>,<ph>,<pw>  max or average pooling of the one before, x [N, C, H, W] (the average
 //                    of the window's elements in the input, pads left out)
 //   reshape<s0>,<s1>,...  the one before with the sizes given (1 to 5, one of them -1: what the elements leave)
@@ -1983,42 +1983,63 @@ static int npuParseProgram(NpuProgram *program, const char *text, int inputCount
             reduction++;
         if (reduction->token)
         {
-            // r<name><axis>k<0|1>: the axis a constant of its own, the reduction's second operand
+            // r<name><axis>[,<axis>...]k<0|1>: the axes a constant of their own, the reduction's second operand
             const char *axisText = token + strlen(reduction->token);
-            char *end;
-            int64_t axis = strtoll(axisText, &end, 10);
-            if (end == axisText || end[0] != 'k' || (end[1] != '0' && end[1] != '1') || end[2])
-                return npuFail(program, "a reduction's axis is not written as <axis>k<0|1>");
+            int64_t axes[NPU_MAX_RANK];
+            int axisCount = 0;
+            char *end = (char *)axisText;
+            for (;;)
+            {
+                const char *from = end;
+                int64_t axis = strtoll(from, &end, 10);
+                if (end == from || axisCount == NPU_MAX_RANK)
+                    return npuFail(program, "a reduction's axes are not written as <axis>[,<axis>...]k<0|1>");
+                axes[axisCount++] = axis;
+                if (*end != ',')
+                    break;
+                end++;
+            }
+            if (end[0] != 'k' || (end[1] != '0' && end[1] != '1') || end[2])
+                return npuFail(program, "a reduction's axes are not written as <axis>[,<axis>...]k<0|1>");
             if (depth < 1)
                 return npuFail(program, "a reduction without its operand");
             const NpuNode *x = &program->nodes[stack[depth - 1]];
-            int64_t normal = axis < 0 ? axis + x->rank : axis;
-            if (normal < 0 || normal >= x->rank)
+            int reduced[NPU_MAX_RANK] = {0};
+            for (int a = 0; a < axisCount; a++)
             {
-                char xShape[96];
-                npuShapeText(xShape, sizeof(xShape), x);
-                snprintf(program->error, sizeof(program->error), "a reduction along axis %lld of %s: it has %d",
-                         (long long)axis, xShape, x->rank);
-                return 0;
+                int64_t normal = axes[a] < 0 ? axes[a] + x->rank : axes[a];
+                if (normal < 0 || normal >= x->rank || reduced[normal])
+                {
+                    char xShape[96];
+                    npuShapeText(xShape, sizeof(xShape), x);
+                    snprintf(program->error, sizeof(program->error),
+                             normal >= 0 && normal < x->rank
+                                 ? "a reduction along axis %lld of %s twice"
+                                 : "a reduction along axis %lld of %s: it has %d",
+                             (long long)axes[a], xShape, x->rank);
+                    return 0;
+                }
+                reduced[normal] = 1;
+                axes[a] = normal;
             }
 
-            NpuNode *axes = node;
-            axes->axisConstant = 1;
-            axes->values[0] = normal;
-            axes->valueCount = 1;
-            axes->rank = 1;
-            axes->dims[0] = 1;
+            NpuNode *axesNode = node;
+            axesNode->axisConstant = 1;
+            memcpy(axesNode->values, axes, sizeof(int64_t) * (size_t)axisCount);
+            axesNode->valueCount = axisCount;
+            axesNode->rank = 1;
+            axesNode->dims[0] = axisCount;
             int axesIndex = program->count++;
 
             node = &program->nodes[program->count];
             node->type = reduction->type;
             node->arity = 2;
-            node->axis = normal;
+            node->axis = axes[0];
             node->keepDims = end[1] == '1';
             node->rank = 0;
             for (int d = 0; d < x->rank; d++)
             {
-                if (d != normal)
+                if (!reduced[d])
                     node->dims[node->rank++] = x->dims[d];
                 else if (node->keepDims)
                     node->dims[node->rank++] = 1;

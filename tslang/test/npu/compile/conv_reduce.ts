@@ -35,4 +35,5 @@ function main() {
            [x, 1, 4, 16], [f, 4, 4, 3], [b, 4, 2, 3]);
     npuRun(y, (x) => npuMaxPool1d(x, { kernel: 2 }) + npuAvgPool1d(x, { kernel: 3, strides: 2, pads: 1 }), [x, 1, 4, 16]);
     npuRun(y, (x) => npuGlobalMaxPool(x) + npuGlobalAvgPool(x), [x, 1, 4, 8, 8]);
+    npuRun(y, (x) => npuSum(x, [0, -1]) + npuReduceMax(x, [1, 2], true), [x, 1, 4, 8, 8]);
 }
