@@ -739,40 +739,11 @@ namespace own_inference
 
                 // (a local never assigned that borrows what a walking one does, `const e = p`, the same: it is given
                 // its initializer only - readsBorrowingLocal)
-                // (and a `let` a try body, a catch or a finally clause declares, given one value only: hoisted to the
-                // function's start, with no initializer, it is given its value by a store where it was declared - the same
-                // `let`, read through as an alias of that value. `let k18 = k12; const n = k18.arr[0]; k12.swapIn(n)` read
-                // a freed element, the slot taken for a root of its own, #1390)
                 auto borrowingLet = slotValue ? slotValue.getDefiningOp<mlir_ts::VariableOp>() : mlir_ts::VariableOp();
-                auto hoistedAlias = [&](mlir_ts::VariableOp varOp) {
-                    if (varOp.getInitializer() || varOp.getCaptured().value_or(false))
-                    {
-                        return false;
-                    }
-
-                    auto stores = 0;
-                    for (auto *user : varOp->getUsers())
-                    {
-                        if (isAssignmentOf(user, varOp))
-                        {
-                            stores++;
-                        }
-                        else if (!mlir::isa<mlir_ts::LoadOp, mlir_ts::RetainSlotOp, mlir_ts::ReleaseSlotOp, mlir_ts::DebugVariableOp>(user))
-                        {
-                            return false;
-                        }
-                    }
-
-                    return stores == 1;
-                };
-                if (borrowingLet &&
-                    (borrowsOnly(borrowingLet) || run.localBorrowingLets.contains(borrowingLet) || hoistedAlias(borrowingLet)))
+                if (borrowingLet && (borrowsOnly(borrowingLet) || run.localBorrowingLets.contains(borrowingLet)))
                 {
                     chain.anyPlace = true;
-                    if (borrowingLet.getInitializer())
-                    {
-                        bases.push_back(rootOf(borrowingLet.getInitializer()));
-                    }
+                    bases.push_back(rootOf(borrowingLet.getInitializer()));
 
                     for (auto *user : slotValue.getUsers())
                     {
@@ -809,6 +780,23 @@ namespace own_inference
                         };
 
                         addSharedValue(owningLet.getInitializer());
+
+                        // ...and a hoisted `let` given one value only (isHoistedAlias): what is read through it is that
+                        // value's as well. The slot stays a root: a call may be made through it, and it owns a fresh value
+                        // it is given
+                        if (isHoistedAlias(owningLet))
+                        {
+                            for (auto *user : slotValue.getUsers())
+                            {
+                                if (isAssignmentOf(user, owningLet))
+                                {
+                                    if (auto givenRoot = rootOf(mlir::cast<mlir_ts::StoreOp>(user).getValue()))
+                                    {
+                                        bases.push_back(givenRoot);
+                                    }
+                                }
+                            }
+                        }
                         for (auto *user : slotValue.getUsers())
                         {
                             if (isAssignmentOf(user, owningLet))
@@ -1046,6 +1034,34 @@ namespace own_inference
         return sources;
     }
 
+    // A `let` a try body, a catch or a finally clause declares: hoisted to the function's start with no initializer (so its
+    // cleanup can release it), it is given its value by a store where it was declared. Given that one value only, it is
+    // the same `let` as one declared with it: what is read through it is that value's (chainOf), and what reads the
+    // value reads it (derivedFrom). Taken for a root of its own, `let k18 = k12; const n = k18.arr[0]; k12.swapIn(n)`
+    // and `let k18 = k12; const n = k12.arr[0]; k18.swapIn(n)` read a freed element (#1390)
+    bool OwnershipInferencePass::isHoistedAlias(mlir_ts::VariableOp varOp)
+    {
+        if (varOp.getInitializer() || varOp.getCaptured().value_or(false))
+        {
+            return false;
+        }
+
+        auto stores = 0;
+        for (auto *user : varOp->getUsers())
+        {
+            if (isAssignmentOf(user, varOp))
+            {
+                stores++;
+            }
+            else if (!mlir::isa<mlir_ts::LoadOp, mlir_ts::RetainSlotOp, mlir_ts::ReleaseSlotOp, mlir_ts::DebugVariableOp>(user))
+            {
+                return false;
+            }
+        }
+
+        return stores == 1;
+    }
+
     const llvm::DenseSet<mlir::Value> &OwnershipInferencePass::derivedFrom(mlir::Value start)
     {
         if (auto found = run.derivedCache.find(start); found != run.derivedCache.end())
@@ -1080,6 +1096,16 @@ namespace own_inference
                     }
 
                     continue;
+                }
+
+                // (a `let` a try, catch or finally declares, hoisted and given this value by its one store: what reads it
+                // reads this value, as a `let` declared with it would - isHoistedAlias, #1390)
+                if (auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(user); storeOp && storeOp.getValue() == value)
+                {
+                    if (auto slotOp = storeOp.getReference().getDefiningOp<mlir_ts::VariableOp>(); slotOp && isHoistedAlias(slotOp))
+                    {
+                        work.push_back(slotOp.getResult());
+                    }
                 }
 
                 llvm::SmallVector<mlir::Value> next(user->getResults().begin(), user->getResults().end());

@@ -10980,7 +10980,7 @@ foreach(hoisted_let_mm "-mm=rc" "-mm=own" "-mm=own --own-fallback=count")
                      --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
                      "${PROJECT_SOURCE_DIR}/test/tester/own/own_hoisted_let_alias_element_across_call.ts")
     set_tests_properties(test-jit-own-hoisted-let-alias-element-across-call${hoisted_let_mm_name}
-                         PROPERTIES PASS_REGULAR_EXPRESSION "(^|\n)16000[\r\n]"
+                         PROPERTIES PASS_REGULAR_EXPRESSION "(^|\n)64000[\r\n]"
                                     FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
 endforeach()
 
