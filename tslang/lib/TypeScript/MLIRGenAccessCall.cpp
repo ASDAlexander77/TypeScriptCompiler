@@ -6629,6 +6629,14 @@ function __gpu_sort_T(__a: T[]) {
             // an array of d.length, which the read fills
             auto length = mlirGenGpuArrayLength(location, operands[0]);
             auto newArray = builder.create<mlir_ts::NewArrayOp>(location, arrayType, length);
+            // -mm=rc: the array is the caller's, a reference of its own before the read's call takes and gives back
+            // one (born with none, `gpuRead(d)[3]` read it after that call had freed it), as an array literal's
+            if (compileOptions.isRefCounted())
+            {
+                builder.create<mlir_ts::RetainOp>(location, newArray);
+                newArray->setAttr(OWNED_RESULT_ATTR_NAME, builder.getUnitAttr());
+            }
+
             builder.create<mlir_ts::CallOp>(
                 location, stub("read", elementType, {gpuArrayType, arrayType}, mlir::Type()),
                 mlir::ValueRange{operands[0], newArray});
