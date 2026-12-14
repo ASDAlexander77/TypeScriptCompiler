@@ -2117,14 +2117,19 @@ namespace mlirgen
 
         auto conditinalAccess = !!elementAccessExpression->questionDotToken;
 
-        auto result = mlirGen(elementAccessExpression->expression.as<Expression>(), genContext);
+        // (the type the access is expected to have is its element's: not the indexed value's nor the index's - `first([[k1]][0])`
+        // of a `first(ks: K[])` typed the literal `[[k1]]` as `K[]`, #1385)
+        GenContext partGenContext(genContext);
+        partGenContext.receiverType = mlir::Type();
+
+        auto result = mlirGen(elementAccessExpression->expression.as<Expression>(), partGenContext);
         EXIT_IF_FAILED_OR_NO_VALUE(result)
         auto expression = V(result);
 
         // default access <array>[index]
         if (!conditinalAccess)
         {
-            auto result2 = mlirGen(elementAccessExpression->argumentExpression.as<Expression>(), genContext);
+            auto result2 = mlirGen(elementAccessExpression->argumentExpression.as<Expression>(), partGenContext);
             EXIT_IF_FAILED_OR_NO_VALUE(result2)
             auto argumentExpression = V(result2);
 
@@ -2135,7 +2140,7 @@ namespace mlirgen
         CAST_A(condValue, location, getBooleanType(), expression, genContext);
         return conditionalValue(location, condValue, 
             [&]() { 
-                auto result2 = mlirGen(elementAccessExpression->argumentExpression.as<Expression>(), genContext);
+                auto result2 = mlirGen(elementAccessExpression->argumentExpression.as<Expression>(), partGenContext);
                 EXIT_IF_FAILED_OR_NO_VALUE(result2)
                 auto argumentExpression = V(result2);
 
