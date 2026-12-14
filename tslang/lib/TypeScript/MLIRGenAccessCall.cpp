@@ -3125,6 +3125,105 @@ namespace mlirgen
 
     // The small kernel's block, as log2 of its columns and of its rows of c: gpumatmul/generate.py's SMALL (a·b and
     // aᵀ·b 32 x 16, a·bᵀ 8 x 8)
+    // `inline_asm<T>(asm, constraints, ...operands, { volatile: true, intel: true, alignStack: true })`: the call made
+    // without its last argument, then the asm it made given the flags. `volatile` is LLVM's `sideeffect` (asm of no
+    // result has it unless `volatile: false`), `intel` is Intel syntax in place of AT&T, `alignStack` is `alignstack`
+    ValueOrLogicalResult MLIRGenImpl::mlirGenInlineAsmWithFlags(mlir::Location location, CallExpression callExpression,
+                                                                const GenContext &genContext)
+    {
+        const char *notWritten = "inline_asm's flags are written in the call, with constant values: "
+                                 "{ volatile: true }, { intel: true }, { alignStack: true }";
+        std::optional<bool> isVolatile;
+        auto intel = false;
+        auto alignStack = false;
+        for (auto property : callExpression->arguments.back().as<ObjectLiteralExpression>()->properties)
+        {
+            if (property != SyntaxKind::PropertyAssignment)
+            {
+                emitError(location, notWritten);
+                return mlir::failure();
+            }
+
+            auto assignment = property.as<PropertyAssignment>();
+            auto initializer = assignment->initializer;
+            if (initializer != SyntaxKind::TrueKeyword && initializer != SyntaxKind::FalseKeyword)
+            {
+                emitError(location, notWritten);
+                return mlir::failure();
+            }
+
+            auto value = initializer == SyntaxKind::TrueKeyword;
+            auto name = MLIRHelper::getName(assignment->name);
+            if (name == "volatile")
+                isVolatile = value;
+            else if (name == "intel")
+                intel = value;
+            else if (name == "alignStack")
+                alignStack = value;
+            else
+            {
+                emitError(location) << "inline_asm's flags are volatile, intel and alignStack, not '" << name << "'";
+                return mlir::failure();
+            }
+        }
+
+        NodeArray<Expression> arguments;
+        for (auto argument : llvm::drop_end(callExpression->arguments))
+            arguments.push_back(argument);
+
+        // one flags object: an object literal before it is not an operand of the asm either
+        if (arguments.back() == SyntaxKind::ObjectLiteralExpression)
+        {
+            emitError(location, "inline_asm takes one flags object, its last argument");
+            return mlir::failure();
+        }
+
+        NodeFactory nf(NodeFactoryFlags::None);
+        auto call = nf.createCallExpression(callExpression->expression, callExpression->typeArguments, arguments);
+        call->pos = callExpression->pos;
+        call->_end = callExpression->_end;
+
+        // the asm is the last ts.InlineAsm among the operations the call adds where code is being made
+        auto *block = builder.getInsertionBlock();
+        auto insertionPoint = builder.getInsertionPoint();
+        auto *before = insertionPoint == block->begin() ? nullptr : &*std::prev(insertionPoint);
+
+        auto result = mlirGen(call, genContext);
+        EXIT_IF_FAILED(result)
+
+        mlir_ts::InlineAsmOp asmOp;
+        if (builder.getInsertionBlock() == block)
+        {
+            auto first = before ? std::next(before->getIterator()) : block->begin();
+            for (auto &op : llvm::make_range(first, builder.getInsertionPoint()))
+            {
+                if (auto made = dyn_cast<mlir_ts::InlineAsmOp>(op))
+                {
+                    asmOp = made;
+                }
+            }
+        }
+
+        if (!asmOp)
+        {
+            emitError(location, "inline_asm's flags: no asm made by the call");
+            return mlir::failure();
+        }
+
+        if (isVolatile.has_value())
+        {
+            asmOp.setHasSideEffects(*isVolatile);
+        }
+
+        asmOp.setIsAlignStack(alignStack);
+        if (intel)
+        {
+            asmOp.setAsmDialectAttr(builder.getI32IntegerAttr(1));
+        }
+
+        return result;
+    }
+
     static std::pair<int, int> gpuMatMulSmallShape(const std::string &form)
     {
         return form == "nt" ? std::make_pair(3, 3) : std::make_pair(5, 4);

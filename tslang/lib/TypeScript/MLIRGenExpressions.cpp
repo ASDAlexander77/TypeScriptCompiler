@@ -3043,6 +3043,14 @@ namespace mlirgen
                 return mlirGenGpuCallbackBuiltin(location, callExpression, calleeName, genContext);
             }
 
+            // inline_asm(asm, constraints, ...operands, { volatile, intel, alignStack }): its last argument, an object
+            // literal written in the call, is the flags of the asm (mlirGenInlineAsmWithFlags)
+            if (calleeName == "inline_asm" && callExpression->arguments.size() >= 3 &&
+                callExpression->arguments.back() == SyntaxKind::ObjectLiteralExpression)
+            {
+                return mlirGenInlineAsmWithFlags(location, callExpression, genContext);
+            }
+
             // gpuMatMul(c, a, b, m, n, k, options?): a snippet launching a kernel of its own per element type and
             // form, which calls the generated ones (mlirGenGpuMatMul)
             if (calleeName == "gpuMatMul")

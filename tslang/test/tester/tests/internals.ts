@@ -7,6 +7,14 @@ const r1 = inline_asm<i64>("xor $0, $0", "=r,r", v1);
 assert(r1 == 0)
 print(v1, r1);
 
+// inline asm flags: Intel syntax; asm of no result keeps its effect
+const r1i = inline_asm<i64>("mov $0, 7", "=r", { intel: true });
+assert(r1i == 7)
+inline_asm("pause", "");
+const r1a = inline_asm<i64>("xor $0, $0", "=r,r", v1, { alignStack: true, volatile: true });
+assert(r1a == 0)
+print(r1i, r1a);
+
 // call intrinsic test
 const v2: f32 = 1.1;
 const r2 = call_intrinsic<f32>("llvm.round", v2);

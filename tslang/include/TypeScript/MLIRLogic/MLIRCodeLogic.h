@@ -1864,8 +1864,9 @@ class MLIRCustomMethods
         }
         else
         {
-            builder.create<mlir_ts::InlineAsmOp>(location, mlir::TypeRange(), mlir::ValueRange(args), asm_string, constraints, mlir::UnitAttr(), mlir::UnitAttr(), mlir::IntegerAttr(), mlir::ArrayAttr());
-            // TODO: finish version with return value
+            // asm of no result is written for what it does (`pause`, `int3`): it has side effects, or LLVM may drop
+            // or move it. `{ volatile: false }` takes it off (mlirGenInlineAsmWithFlags)
+            builder.create<mlir_ts::InlineAsmOp>(location, mlir::TypeRange(), mlir::ValueRange(args), asm_string, constraints, builder.getUnitAttr(), mlir::UnitAttr(), mlir::IntegerAttr(), mlir::ArrayAttr());
             return mlir::success();
         }
     }     

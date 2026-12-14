@@ -428,6 +428,28 @@ set_tests_properties(test-members-table-entries PROPERTIES PASS_REGULAR_EXPRESSI
 # a class never read by name has an empty one
 add_test(NAME test-members-table-empty COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${PROJECT_SOURCE_DIR}/test/tester/tests/00class_members_table.ts" -o -)
 set_tests_properties(test-members-table-empty PROPERTIES PASS_REGULAR_EXPRESSION "@Q\\.\\.members = [^\n]*zeroinitializer" FAIL_REGULAR_EXPRESSION "error:|Stack dump")
+# inline_asm's flags (mlirGenInlineAsmWithFlags), in the LLVM IR: asm of no result is `sideeffect`...
+add_test(NAME test-inline-asm-flags-no-result COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${PROJECT_SOURCE_DIR}/test/tester/tests/00inline_asm_flags.ts" -o -)
+set_tests_properties(test-inline-asm-flags-no-result PROPERTIES PASS_REGULAR_EXPRESSION "call void asm sideeffect \"pause\"" FAIL_REGULAR_EXPRESSION "error:|Stack dump")
+# ...unless `volatile: false` takes it off
+add_test(NAME test-inline-asm-flags-not-volatile COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${PROJECT_SOURCE_DIR}/test/tester/tests/00inline_asm_flags.ts" -o -)
+set_tests_properties(test-inline-asm-flags-not-volatile PROPERTIES PASS_REGULAR_EXPRESSION "call void asm \"nop\"" FAIL_REGULAR_EXPRESSION "error:|Stack dump")
+# `intel: true` is Intel syntax
+add_test(NAME test-inline-asm-flags-intel COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${PROJECT_SOURCE_DIR}/test/tester/tests/00inline_asm_flags.ts" -o -)
+set_tests_properties(test-inline-asm-flags-intel PROPERTIES PASS_REGULAR_EXPRESSION "call i64 asm inteldialect \"mov \\$0, 7\"" FAIL_REGULAR_EXPRESSION "error:|Stack dump")
+# `alignStack: true, volatile: true` on asm with a result
+add_test(NAME test-inline-asm-flags-align-stack COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${PROJECT_SOURCE_DIR}/test/tester/tests/00inline_asm_flags.ts" -o -)
+set_tests_properties(test-inline-asm-flags-align-stack PROPERTIES PASS_REGULAR_EXPRESSION "call i64 asm sideeffect alignstack \"xor \\$0, \\$0\"" FAIL_REGULAR_EXPRESSION "error:|Stack dump")
+# another name is an error, not an operand of the asm
+add_test(NAME test-compile-inline-asm-flags-error COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00inline_asm_flags_error.ts")
+set_tests_properties(test-compile-inline-asm-flags-error PROPERTIES PASS_REGULAR_EXPRESSION "inline_asm's flags are volatile, intel and alignStack, not 'fast'" FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed")
+# linker_options(...) in the LLVM IR: each call's strings are one entry of `!llvm.linker.options`
+add_test(NAME test-linker-options-ir COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${PROJECT_SOURCE_DIR}/test/tester/tests/00linker_options.ts" -o -)
+set_tests_properties(test-linker-options-ir PROPERTIES PASS_REGULAR_EXPRESSION "!llvm\\.linker\\.options = !\\{!0, !1\\}.*!\\{!\"/INCLUDE:one\", !\"/INCLUDE:two\"\\}.*!\\{!\"/DEFAULTLIB:libtest\"\\}" FAIL_REGULAR_EXPRESSION "error:|Stack dump")
+# ...and on Windows the linker takes them (the object's `.drectve`): the program links with version.lib
+if (WIN32)
+tslang_add_test(NAME test-linker-options-windows COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00linker_options_windows.ts")
+endif()
 tslang_add_test(NAME test-compile-00-any-keys-write COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00any_keys_write.ts")
 tslang_add_test(NAME test-compile-00-any-keys-object-literal-function COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00any_keys_object_literal_function.ts")
 tslang_add_test(NAME test-compile-00-jsx-factory COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00jsx_factory.tsx")
