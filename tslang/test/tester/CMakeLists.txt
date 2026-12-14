@@ -428,6 +428,28 @@ set_tests_properties(test-members-table-entries PROPERTIES PASS_REGULAR_EXPRESSI
 # a class never read by name has an empty one
 add_test(NAME test-members-table-empty COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${PROJECT_SOURCE_DIR}/test/tester/tests/00class_members_table.ts" -o -)
 set_tests_properties(test-members-table-empty PROPERTIES PASS_REGULAR_EXPRESSION "@Q\\.\\.members = [^\n]*zeroinitializer" FAIL_REGULAR_EXPRESSION "error:|Stack dump")
+# inline_asm's flags (mlirGenInlineAsmWithFlags), in the LLVM IR: asm of no result is `sideeffect`...
+add_test(NAME test-inline-asm-flags-no-result COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${PROJECT_SOURCE_DIR}/test/tester/tests/00inline_asm_flags.ts" -o -)
+set_tests_properties(test-inline-asm-flags-no-result PROPERTIES PASS_REGULAR_EXPRESSION "call void asm sideeffect \"pause\"" FAIL_REGULAR_EXPRESSION "error:|Stack dump")
+# ...unless `volatile: false` takes it off
+add_test(NAME test-inline-asm-flags-not-volatile COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${PROJECT_SOURCE_DIR}/test/tester/tests/00inline_asm_flags.ts" -o -)
+set_tests_properties(test-inline-asm-flags-not-volatile PROPERTIES PASS_REGULAR_EXPRESSION "call void asm \"nop\"" FAIL_REGULAR_EXPRESSION "error:|Stack dump")
+# `intel: true` is Intel syntax
+add_test(NAME test-inline-asm-flags-intel COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${PROJECT_SOURCE_DIR}/test/tester/tests/00inline_asm_flags.ts" -o -)
+set_tests_properties(test-inline-asm-flags-intel PROPERTIES PASS_REGULAR_EXPRESSION "call i64 asm inteldialect \"mov \\$0, 7\"" FAIL_REGULAR_EXPRESSION "error:|Stack dump")
+# `alignStack: true, volatile: true` on asm with a result
+add_test(NAME test-inline-asm-flags-align-stack COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${PROJECT_SOURCE_DIR}/test/tester/tests/00inline_asm_flags.ts" -o -)
+set_tests_properties(test-inline-asm-flags-align-stack PROPERTIES PASS_REGULAR_EXPRESSION "call i64 asm sideeffect alignstack \"xor \\$0, \\$0\"" FAIL_REGULAR_EXPRESSION "error:|Stack dump")
+# another name is an error, not an operand of the asm
+add_test(NAME test-compile-inline-asm-flags-error COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00inline_asm_flags_error.ts")
+set_tests_properties(test-compile-inline-asm-flags-error PROPERTIES PASS_REGULAR_EXPRESSION "inline_asm's flags are volatile, intel and alignStack, not 'fast'" FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed")
+# linker_options(...) in the LLVM IR: each call's strings are one entry of `!llvm.linker.options`
+add_test(NAME test-linker-options-ir COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${PROJECT_SOURCE_DIR}/test/tester/tests/00linker_options.ts" -o -)
+set_tests_properties(test-linker-options-ir PROPERTIES PASS_REGULAR_EXPRESSION "!llvm\\.linker\\.options = !\\{!0, !1\\}.*!\\{!\"/INCLUDE:one\", !\"/INCLUDE:two\"\\}.*!\\{!\"/DEFAULTLIB:libtest\"\\}" FAIL_REGULAR_EXPRESSION "error:|Stack dump")
+# ...and on Windows the linker takes them (the object's `.drectve`): the program links with version.lib
+if (WIN32)
+tslang_add_test(NAME test-linker-options-windows COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00linker_options_windows.ts")
+endif()
 tslang_add_test(NAME test-compile-00-any-keys-write COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00any_keys_write.ts")
 tslang_add_test(NAME test-compile-00-any-keys-object-literal-function COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00any_keys_object_literal_function.ts")
 tslang_add_test(NAME test-compile-00-jsx-factory COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00jsx_factory.tsx")
@@ -11059,14 +11081,16 @@ endforeach()
 
 # --own-fallback=count compile time (#1384): one function with 600 counted reads, each checked against each call that may
 # free it; the blocks between them were searched again for every pair (over a minute here, now 5 s) - the timeout is the test
-# (LLVM output only: JIT optimization of its 600 loops takes most of a run, and the output is unchanged by the fix)
+# (LLVM output only: JIT optimization of its 600 loops takes most of a run, and the output is unchanged by the fix).
+# 90 s, not 30: GitHub's hosted Windows runners, busy with the rest of the suite, take 27-30 s for the fixed 5 s
+# (30.0-30.2 s timeouts on several PRs), and the old search, over a minute on a fast machine, is far past 90 there
 add_test(NAME test-own-fallback-many-counted-reads-compile-time
          COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib -mm=own --own-fallback=count
                  "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_many_counted_reads_compile_time.ts" -o -)
 set_tests_properties(test-own-fallback-many-counted-reads-compile-time
                      PROPERTIES PASS_REGULAR_EXPRESSION "define [^\n]*@main[(]"
                                 FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code"
-                                TIMEOUT 30)
+                                TIMEOUT 90)
 
 # rc and -mm=own: a for-of element freed by stepping a generator given the local (#1378)
 foreach(gen_stepped_mm "-mm=rc" "-mm=own" "-mm=own --own-fallback=count")

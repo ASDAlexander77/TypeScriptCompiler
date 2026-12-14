@@ -15674,6 +15674,8 @@ class MLIRGenImpl
                                           const GenContext &genContext);
     ValueOrLogicalResult mlirGenNpuMatMul(mlir::Location location, CallExpression callExpression,
                                           const GenContext &genContext);
+    ValueOrLogicalResult mlirGenInlineAsmWithFlags(mlir::Location location, CallExpression callExpression,
+                                                   const GenContext &genContext);
     ValueOrLogicalResult mlirGenNpuRun(mlir::Location location, CallExpression callExpression,
                                        const GenContext &genContext);
     mlir::LogicalResult npuProgramOf(mlir::Location location, Expression expression,
