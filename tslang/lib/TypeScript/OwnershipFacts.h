@@ -33,9 +33,10 @@ namespace mlir_ts = mlir::typescript;
 //
 // The parameters the callee keeps: the caller moves each such argument into the call.
 #define OWN_PARAMS_ATTR_NAME "__own_params"
-// The arguments a call's callee may store into a closure's capture box, itself or through a call it passes them to (an
-// unknown callee: every argument that owns heap memory). --own-fallback=count counts such a capture in the callee, so the
-// caller's object is shared with the closure from then on, and any call may run it (#1373).
+// The arguments a call's callee may store into a closure's capture box, or keep anywhere else (a field, an element, a
+// global, an object, an array it pushes them into: #1383), itself or through a call it passes them to (an unknown
+// callee: every argument that owns heap memory). --own-fallback=count counts such a capture or keep in the callee, so
+// the caller's object is shared from then on, and any call may reach it there (#1373).
 #define OWN_CAPTURED_ARGS_ATTR_NAME "__own_captured_args"
 // On a function: the parameters it keeps (OWN_PARAMS_ATTR_NAME) that its body never takes into a
 // field, an element, a global, a keeping call or an assigned owning local - one it returns on some

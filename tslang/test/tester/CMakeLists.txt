@@ -10970,6 +10970,33 @@ foreach(array_loop_mm "-mm=rc" "-mm=own --own-fallback=count")
                                     FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
 endforeach()
 
+# -mm=own: a `let` a catch or finally clause declares (hoisted: no initializer, one store) is an alias of its value; an
+# element read through it across a call that frees it is counted (#1390)
+foreach(hoisted_let_mm "-mm=rc" "-mm=own" "-mm=own --own-fallback=count")
+    string(REPLACE " " ";" hoisted_let_mm_args "${hoisted_let_mm}")
+    string(REGEX REPLACE "[^a-z]+" "-" hoisted_let_mm_name "${hoisted_let_mm}")
+    add_test(NAME test-jit-own-hoisted-let-alias-element-across-call${hoisted_let_mm_name}
+             COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib ${hoisted_let_mm_args}
+                     --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                     "${PROJECT_SOURCE_DIR}/test/tester/own/own_hoisted_let_alias_element_across_call.ts")
+    set_tests_properties(test-jit-own-hoisted-let-alias-element-across-call${hoisted_let_mm_name}
+                         PROPERTIES PASS_REGULAR_EXPRESSION "(^|\n)64000[\r\n]"
+                                    FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
+endforeach()
+
+# ...the same in a try body: plain own refuses it (as with no alias), the flag counts it (#1390)
+foreach(hoisted_try_mm "-mm=rc" "-mm=own --own-fallback=count")
+    string(REPLACE " " ";" hoisted_try_mm_args "${hoisted_try_mm}")
+    string(REGEX REPLACE "[^a-z]+" "-" hoisted_try_mm_name "${hoisted_try_mm}")
+    add_test(NAME test-jit-own-fallback-hoisted-let-alias-element-across-call-try${hoisted_try_mm_name}
+             COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib ${hoisted_try_mm_args}
+                     --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                     "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_hoisted_let_alias_element_across_call_try.ts")
+    set_tests_properties(test-jit-own-fallback-hoisted-let-alias-element-across-call-try${hoisted_try_mm_name}
+                         PROPERTIES PASS_REGULAR_EXPRESSION "(^|\n)8000[\r\n]"
+                                    FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
+endforeach()
+
 # -mm=own --own-fallback=count: a for-of element of a local's array, the local given to a callee that keeps it (a global,
 # a holder it returns, an object, an object literal or an array a closure holds) and used again (counted), a call
 # reaching it there emptying the array (#1375)
@@ -10982,6 +11009,20 @@ foreach(kept_arg_mm "-mm=rc" "-mm=own --own-fallback=count")
                      "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_loop_element_freed_through_kept_argument_loop.ts")
     set_tests_properties(test-jit-own-fallback-loop-element-freed-through-kept-argument${kept_arg_name}
                          PROPERTIES PASS_REGULAR_EXPRESSION "(^|\n)80000[\r\n]"
+                                    FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
+endforeach()
+
+# ...and a keep plain own refuses in the callee (an override its family disagrees with, an object literal holding it,
+# an array parameter's elements): the call says its callee may keep the argument (#1383)
+foreach(refused_keep_mm "-mm=rc" "-mm=own --own-fallback=count")
+    string(REPLACE " " ";" refused_keep_args "${refused_keep_mm}")
+    string(REGEX REPLACE "[^a-z]+" "-" refused_keep_name "${refused_keep_mm}")
+    add_test(NAME test-jit-own-fallback-loop-element-freed-through-refused-keep${refused_keep_name}
+             COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib ${refused_keep_args}
+                     --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                     "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_loop_element_freed_through_refused_keep_loop.ts")
+    set_tests_properties(test-jit-own-fallback-loop-element-freed-through-refused-keep${refused_keep_name}
+                         PROPERTIES PASS_REGULAR_EXPRESSION "(^|\n)96000[\r\n]"
                                     FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
 endforeach()
 
