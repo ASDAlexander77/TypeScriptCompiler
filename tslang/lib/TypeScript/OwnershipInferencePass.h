@@ -286,6 +286,8 @@ class OwnershipInferencePass
     // `reporting()` for a refusal the fallback does not count (beyond tier 1: closures that escape,
     // parameters the callers cannot be told about)
     bool reportingUncounted();
+    // --own-fallback=count: is the root (its unit) stored into a closure's capture box here (#1367)?
+    bool capturedByClosure(mlir::Value root);
     // --own-fallback=count: does the op take a value read out of an object literal whose box borrows (#1359)?
     bool readsBorrowingLiteral(mlir::Operation *op);
     void disarmReport()

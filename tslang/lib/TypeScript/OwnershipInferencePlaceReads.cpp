@@ -1327,6 +1327,48 @@ namespace own_inference
         return isState && !name.empty() && name != CAPTURED_NAME && name != "next" && name != "return" && name != "throw";
     }
 
+    bool OwnershipInferencePass::capturedByClosure(mlir::Value root)
+    {
+        // a value of this function's stored into a closure's capture box (a `const` captured by value, or a cell's value)
+        auto unit = root ? countedUnitOf(root) : mlir::Value();
+        if (!unit)
+        {
+            return false;
+        }
+
+        auto captured = false;
+        getFunction()->walk([&](mlir_ts::VariableOp boxOp) {
+            if (captured || !boxOp->hasAttr(CAPTURE_BOX_ATTR_NAME))
+            {
+                return;
+            }
+
+            for (auto *user : boxOp->getUsers())
+            {
+                auto fieldOp = mlir::dyn_cast<mlir_ts::PropertyRefOp>(user);
+                if (!fieldOp)
+                {
+                    continue;
+                }
+
+                for (auto *fieldUser : fieldOp->getUsers())
+                {
+                    auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(fieldUser);
+                    if (!storeOp || storeOp.getReference() != fieldOp.getResult())
+                    {
+                        continue;
+                    }
+
+                    auto value = storeOp.getValue();
+                    captured = captured || countedUnitOf(value) == unit ||
+                               (mlir::isa<mlir_ts::RefType>(value.getType()) && value == unit);
+                }
+            }
+        });
+
+        return captured;
+    }
+
     bool OwnershipInferencePass::dropsChain(mlir::Operation *drop, const Chain &chain, mlir::Operation *read, mlir::Value borrowed)
     {
         if (read && drop == read)
@@ -1441,6 +1483,15 @@ namespace own_inference
             if (callNoDrops(drop))
             {
                 return false;
+            }
+
+            // --own-fallback=count: a root a closure captures - a local this function made, which plain own moves into a
+            // closure that escapes and never reads again, is counted and shared with it here. Any call may run the closure
+            // (kept anywhere: `k12.run()` calling a `Shared` field), and it may free what is under the root: no summary of
+            // the call's places says so (#1367: a for-of element of `k13.arr`, emptied by `() => k13.drain()`)
+            if (countsFallback && llvm::any_of(chain.roots, [&](auto &root) { return capturedByClosure(root.first); }))
+            {
+                return true;
             }
 
             // the object a WeakRef refers to (spec 84): owned anywhere, so freed by any call that may
