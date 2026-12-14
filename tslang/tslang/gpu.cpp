@@ -3593,9 +3593,12 @@ static std::string describeUnsupportedCall(llvm::Module &device, llvm::Function 
 llvm::Error lowerKernelObjects(llvm::Module &device, const std::set<std::string> &kernelNames)
 {
     auto &context = device.getContext();
+    // (-mm=rc's: the heap's malloc and calloc, the count word in front of what the code makes in the block, a word
+    // of the slot like the rest)
     auto isMake = [](llvm::Function *function) {
         return function && function->isDeclaration() &&
-               (function->getName() == "GC_malloc" || function->getName() == "GC_malloc_atomic");
+               (function->getName() == "GC_malloc" || function->getName() == "GC_malloc_atomic" ||
+                function->getName() == "__tslang_heap_malloc" || function->getName() == "__tslang_heap_calloc");
     };
     auto makeCalls = [&](llvm::Function &function) {
         llvm::SmallVector<llvm::CallInst *> calls;
@@ -3767,7 +3770,15 @@ llvm::Error lowerKernelObjects(llvm::Module &device, const std::set<std::string>
         auto unsupported = false;
         for (auto call : sites)
         {
+            // calloc(count, size): their product
             auto size = llvm::dyn_cast<llvm::ConstantInt>(call->getArgOperand(0));
+            if (size && call->arg_size() == 2)
+            {
+                auto each = llvm::dyn_cast<llvm::ConstantInt>(call->getArgOperand(1));
+                size = each ? llvm::ConstantInt::get(size->getIntegerType(), size->getZExtValue() * each->getZExtValue())
+                            : nullptr;
+            }
+
             if (!size)
             {
                 return fail("makes an array of a length known only when it runs, which a GPU thread cannot (make it "
@@ -4180,6 +4191,7 @@ llvm::Error unrollKernelRecursion(llvm::Module &device, const std::set<std::stri
                 auto callee = calleeOf(call);
                 if (callee && callee->isDeclaration() &&
                     (callee->getName() == "GC_malloc" || callee->getName() == "GC_malloc_atomic" ||
+                     callee->getName() == "__tslang_heap_malloc" || callee->getName() == "__tslang_heap_calloc" ||
                      callee->getName() == RANDOM_FUNCTION))
                 {
                     return true;
@@ -4983,10 +4995,20 @@ llvm::Expected<std::unique_ptr<llvm::Module>> prepareDeviceModule(llvm::Module &
     {
         for (auto *user : llvm::make_early_inc_range(indexCheck->users()))
         {
-            if (auto call = llvm::dyn_cast<llvm::CallInst>(user); call && call->getCalledFunction() == indexCheck)
+            auto call = llvm::dyn_cast<llvm::CallBase>(user);
+            if (!call || call->getCalledFunction() != indexCheck)
             {
-                call->eraseFromParent();
+                continue;
             }
+
+            // (an invoke under -mm=rc, whose cleanup gives counts back: on to where it returns)
+            if (auto invoke = llvm::dyn_cast<llvm::InvokeInst>(call))
+            {
+                llvm::BranchInst::Create(invoke->getNormalDest(), invoke->getIterator());
+                invoke->getUnwindDest()->removePredecessor(invoke->getParent());
+            }
+
+            call->eraseFromParent();
         }
 
         if (indexCheck->use_empty())
@@ -4995,8 +5017,94 @@ llvm::Expected<std::unique_ptr<llvm::Module>> prepareDeviceModule(llvm::Module &
         }
     }
 
+    // -mm=rc on the GPU (stripCounts): before the calls are devirtualized, after, and before the kernel subset is
+    // checked (a release a resolved, inlined or unrolled call reaches)
+    auto stripCounts = [&]() {
+        // -mm=rc's counts (OwnershipRoutineLogic's retain and release routines, tsret_/tsrel_ and their kinds): none on
+        // the GPU. A kernel's arrays and objects are the host's, held by it for the launch, or its own (gpuLocal,
+        // gpuShared, objects on its threads' stacks), and their copies there have no count word: what a kernel retains
+        // it releases, and nothing it has is freed there
+        for (auto &function : llvm::make_early_inc_range(*device))
+        {
+            auto name = function.getName();
+            auto counting = name.starts_with("tsret") || name.starts_with("tsrel") || name.starts_with("tsoret") ||
+                            name.starts_with("tsshr") || name == "__tslang_retain_block_slot" ||
+                            name == "__tslang_free_block";
+            if (!counting || !function.getReturnType()->isVoidTy())
+            {
+                continue;
+            }
+
+            for (auto *user : llvm::make_early_inc_range(function.users()))
+            {
+                auto call = llvm::dyn_cast<llvm::CallBase>(user);
+                if (!call || call->getCalledOperand() != &function)
+                {
+                    continue;
+                }
+
+                if (auto invoke = llvm::dyn_cast<llvm::InvokeInst>(call))
+                {
+                    llvm::BranchInst::Create(invoke->getNormalDest(), invoke->getIterator());
+                    invoke->getUnwindDest()->removePredecessor(invoke->getParent());
+                }
+
+                call->eraseFromParent();
+            }
+
+            // what is left is data: a type's descriptor (its release, retain and share routines, for the CPU): null
+            // there, so that what the GPU has reaches none of them
+            auto onlyData = true;
+            for (auto *user : function.users())
+            {
+                onlyData &= llvm::isa<llvm::Constant>(user);
+            }
+
+            if (onlyData && !function.use_empty())
+            {
+                function.replaceAllUsesWith(llvm::ConstantPointerNull::get(function.getType()));
+            }
+        }
+
+        // and a call -mm=rc gives an exception's way that only cleans up (a landing pad with no `catch`: a method
+        // called through its object, its count given back on the way out) is a call: nothing is thrown on the GPU. A
+        // kernel's own try/catch keeps its `catch`, and is refused below as under gc
+        for (auto &function : *device)
+        {
+            if (function.isDeclaration())
+            {
+                continue;
+            }
+
+            for (auto &instruction : llvm::make_early_inc_range(llvm::instructions(function)))
+            {
+                auto invoke = llvm::dyn_cast<llvm::InvokeInst>(&instruction);
+                if (!invoke)
+                {
+                    continue;
+                }
+
+                auto pad = invoke->getLandingPadInst();
+                auto catches = false;
+                for (unsigned clause = 0; pad && clause < pad->getNumClauses(); clause++)
+                {
+                    catches |= pad->isCatch(clause);
+                }
+
+                if (pad && !catches)
+                {
+                    llvm::changeToCall(invoke);
+                }
+            }
+
+            llvm::removeUnreachableBlocks(function);
+        }
+    };
+    stripCounts();
+
     // a method a subclass overrides: called as the object's class has it, the class chosen by the object's vtable
     devirtualizeCalls(*device, hostModule, kernelNames, arrayFields);
+    stripCounts();
 
     // a function that calls itself and makes objects (calls Math.random, reads the program's variables): its copies
     // inlined, a depth deep
@@ -5170,6 +5278,11 @@ llvm::Expected<std::unique_ptr<llvm::Module>> prepareDeviceModule(llvm::Module &
     {
         defineDeviceStrcmp(*strcmpFunction);
     }
+
+    // what the steps since made (inlined, unrolled, resolved) counts nothing either
+    stripCounts();
+    llvm::ModuleAnalysisManager countsDceAnalyses;
+    llvm::GlobalDCEPass().run(*device, countsDceAnalyses);
 
     // the kernel subset: what is left to call is the GPU's own (llvm.* intrinsics, the block's builtins), or it is
     // refused
@@ -6889,6 +7002,19 @@ static llvm::Error lowerGpuArrayStubs(llvm::Module &module, llvm::Constant *imag
     return llvm::Error::success();
 }
 
+// An array header { data, length, capacity } in a function's frame (a typed array's view, gpuLocal's array): with
+// the word a heap block has in front of its payload (Defines.h, HEAP_BLOCK_IMMORTAL), set immortal, so that -mm=rc's
+// retains and releases of the array leave it alone, as they leave a literal; under gc nothing reads the word. The
+// header's place, after the word.
+static llvm::Value *frameArrayHeader(llvm::IRBuilder<> &entry, llvm::StructType *headerType, const char *name)
+{
+    auto i64 = entry.getInt64Ty();
+    auto blockType = llvm::StructType::get(entry.getContext(), {i64, headerType});
+    auto block = entry.CreateAlloca(blockType, nullptr, name);
+    entry.CreateStore(llvm::ConstantInt::getAllOnesValue(i64), entry.CreateStructGEP(blockType, block, 0));
+    return entry.CreateStructGEP(blockType, block, 1);
+}
+
 // A typed array's view (MLIRGenImpl::mlirGenTypedArrayView): each call of a stub `__tslang_gpu_view|<T>(data,
 // length)` becomes an array header { data, length, length } in the calling function's frame, which the call's
 // value is: a T[] of the typed array's own elements, for the launch or kernel call it was made for
@@ -6923,7 +7049,7 @@ static void lowerTypedArrayViews(llvm::Module &module)
             auto data = call->getArgOperand(0);
             auto headerType = llvm::StructType::get(context, {data->getType(), i64, i64});
             llvm::IRBuilder<> entryBuilder(&*call->getFunction()->getEntryBlock().getFirstInsertionPt());
-            auto header = entryBuilder.CreateAlloca(headerType, nullptr, ".gpu.view");
+            auto header = frameArrayHeader(entryBuilder, headerType, ".gpu.view");
             llvm::IRBuilder<> builder(call);
             auto length = builder.CreateSExtOrTrunc(call->getArgOperand(1), i64);
             builder.CreateStore(data, builder.CreateStructGEP(headerType, header, 0));
@@ -6978,7 +7104,7 @@ static void lowerLocalArrays(llvm::Module &module)
             llvm::IRBuilder<> entry(&*caller->getEntryBlock().getFirstInsertionPt());
             auto storage = entry.CreateAlloca(storageType, nullptr, ".gpu.local");
             storage->setAlignment(llvm::Align(8));
-            auto header = entry.CreateAlloca(headerType, nullptr, ".gpu.local.header");
+            auto header = frameArrayHeader(entry, headerType, ".gpu.local.header");
 
             llvm::IRBuilder<> builder(call);
             builder.CreateMemSet(storage, builder.getInt8(0), bytes, llvm::Align(8));
