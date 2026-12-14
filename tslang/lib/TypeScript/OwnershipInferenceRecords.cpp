@@ -1547,6 +1547,36 @@ namespace own_inference
         }
     }
 
+    void OwnershipInferencePass::countParamCells()
+    {
+        // a captured parameter that is assigned (countsParamCell): its cell's count of the caller's value, as rc's
+        // owned copy of the parameter takes on entry
+        mlir::OpBuilder builder(&getContext());
+        for (auto varOp : fn.countedParamCells)
+        {
+            // ...not of a parameter this function owns (a closure that escapes keeps it, OWN_PARAMS_ATTR_NAME): its
+            // callers hand it a count, which the cell holds already - a second one would never be given back
+            // (the signature pass's spec 76: a parameter's cell given to a closure that is kept - a box that owns its
+            // captures - is kept by the function, and its callers move the value in)
+            auto kept = llvm::any_of(varOp->getUsers(), [&](mlir::Operation *user) {
+                auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(user);
+                auto propertyRefOp = storeOp && storeOp.getValue() == varOp.getResult()
+                                         ? storeOp.getReference().getDefiningOp<mlir_ts::PropertyRefOp>()
+                                         : mlir_ts::PropertyRefOp();
+                auto boundOp = propertyRefOp ? closureOfBox(propertyRefOp.getObjectRef()) : mlir_ts::CreateBoundFunctionOp();
+                return boundOp && !boundOp->hasAttr(OWN_BORROWS_CAPTURES_ATTR_NAME);
+            });
+            if (kept)
+            {
+                continue;
+            }
+
+            builder.setInsertionPointAfter(varOp);
+            builder.create<mlir_ts::RetainSlotOp>(varOp.getLoc(), varOp.getResult())
+                ->setAttr(OWN_COUNTED_ATTR_NAME, builder.getUnitAttr());
+        }
+    }
+
     void OwnershipInferencePass::ownCountedRecords()
     {
         // an unboxed record counted as rc's: the retains its flow kept are counts

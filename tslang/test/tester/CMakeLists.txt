@@ -7989,7 +7989,7 @@ if(WIN32)
                                   own_err_interface_method_value_returned
                                   own_err_callback_result_captured own_err_capture_two_closures
                                   own_err_closure_calls_closure_returned own_err_closure_calls_closure_stored
-                                  own_err_closure_escape_param
+                                  own_err_closure_escape_param own_err_closure_param_assigned own_err_closure_assigns_param
                                   own_err_closure_escape_inherited own_err_closure_escape_loop
                                   own_err_closure_escape_some_paths own_err_closure_escape_twice own_err_closure_escape_used
                                   own_err_captured_returned
@@ -8086,7 +8086,8 @@ foreach(fallback_test own/own_err_shared_union_owned
                       own/own_fallback_walk_lent_call_stays_error own/own_fallback_unlink_walk_read_after_stays_error
                       own/own_fallback_lent_let_finally_read_stays_error
                       own/own_fallback_cell_written_before_return_stays_error own/own_err_loop_binding_nested
-                      own/own_fallback_literal_of_param_place_stays_error)
+                      own/own_fallback_literal_of_param_place_stays_error
+                      own/own_fallback_param_cell_in_literal_stays_error)
     get_filename_component(fallback_name "${fallback_test}" NAME)
     add_test(NAME test-own-fallback-ir-${fallback_name}
              COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang> -DMODE=EXPECT_ERROR
@@ -11625,6 +11626,19 @@ foreach(returned_record_mm "-mm=rc" "-mm=own --own-fallback=count")
                      "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_returned_record_loop.ts")
     set_tests_properties(test-jit-own-fallback-returned-record-loop${returned_record_name}
                          PROPERTIES PASS_REGULAR_EXPRESSION "400018890"
+                                    FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
+endforeach()
+# -mm=own --own-fallback=count: a parameter a closure captures and that is assigned (in the function, inside the
+# closure, on one path, with the closure escaping, two closures, with a throw) keeps rc's count in its cell; looped
+foreach(param_cell_mm "-mm=rc" "-mm=own --own-fallback=count")
+    string(REPLACE " " ";" param_cell_args "${param_cell_mm}")
+    string(REGEX REPLACE "[^a-z]+" "-" param_cell_name "${param_cell_mm}")
+    add_test(NAME test-jit-own-fallback-assigned-captured-param-loop${param_cell_name}
+             COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib ${param_cell_args}
+                     --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                     "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_assigned_captured_param_loop.ts")
+    set_tests_properties(test-jit-own-fallback-assigned-captured-param-loop${param_cell_name}
+                         PROPERTIES PASS_REGULAR_EXPRESSION "450180000"
                                     FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
 endforeach()
 # -mm=own: a closure made by a parameter's default value (`f = () => a`) is owned by the default's slot and given back at

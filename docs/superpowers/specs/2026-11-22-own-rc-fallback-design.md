@@ -589,6 +589,13 @@ covers what those fixes had to repair.
        run under the flag; own_fallback_returned_record_loop is flat against rc at 10000 and 40000 rounds (49 MB, rc
        60 MB). A temporary literal holding a fresh value (rc_conditional_tuple_literal, a destructuring default) stays
        an error: own's IR has no retain for an element read out of it that outlives the fresh value.
+     - 2026-12-13: a captured parameter that is assigned (countsParamCell). Its cell gets rc's form: a counted
+       ts.RetainSlot on entry (countParamCells, after the real run), and ts.ReleaseCell not marked OWN_CELL_BORROWS.
+       A cell given to a closure that is kept takes no count of its own: its callers move the value in (spec 76).
+       00param_assigned_owned, 15references, 15references_capture, own_err_closure_param_assigned and
+       own_err_closure_assigns_param run under the flag. own_fallback_assigned_captured_param_loop is flat against rc
+       at 40000 and 400000 rounds (47 MB, rc 59 MB). A string parameter stays an error: own's front end already
+       copies it into an owned local, whose retain is refused as a kept parameter (the string-copy repair's).
    - A repair that adds a retain adds the release on every path out, the unwind paths too. Where it cannot (a
      function with a `try`, for most repairs today; a held borrow's hidden local is given back there), the error stays.
 4. **A site that cannot leave its value's operations whole stays an error,** and the guide (`docs/own-memory-model.md`,

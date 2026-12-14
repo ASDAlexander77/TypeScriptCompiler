@@ -681,7 +681,7 @@ namespace own_inference
             // a parameter's slot, assigned (isParameterSlot is the unassigned one)
             auto argument = mlir::dyn_cast_or_null<mlir::BlockArgument>(slot.getInitializer());
             if (argument && argument.getOwner()->isEntryBlock() &&
-                mlir::isa<mlir_ts::FuncOp>(argument.getOwner()->getParentOp()))
+                mlir::isa<mlir_ts::FuncOp>(argument.getOwner()->getParentOp()) && !countsParamCell(slot))
             {
                 op->emitError("'") << varName(slot) << "' is a parameter and cannot be assigned under -mm=own yet";
                 return true;

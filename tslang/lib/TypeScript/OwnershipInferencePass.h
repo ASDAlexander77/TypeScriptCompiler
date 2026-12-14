@@ -346,6 +346,10 @@ class OwnershipInferencePass
     // its reports are notes of a warning, and ownCountedRecords gives the box a count of each field it borrowed
     void countRefusedRecords();
     void ownCountedRecords();
+    // --own-fallback=count: a captured parameter that is assigned keeps rc's count in its cell (countsParamCell): a
+    // counted ts.RetainSlot of the cell on entry, and a cell released as an owning one
+    bool countsParamCell(mlir_ts::VariableOp varOp);
+    void countParamCells();
     void useOrdinaryVTable(mlir_ts::NewInterfaceOp newInterfaceOp);
     // --own-fallback=count (#1201): a refused group whose locals are declared from or given results calls lend
     // (`let e = nn(p); e = nn(q)`): each such call's result is given a count right after the call, and the group is
@@ -2072,6 +2076,8 @@ class OwnershipInferencePass
         // the locals unboxed records counted as rc's are built in (countRefusedRecords): what flows only from them
         // keeps rc's retains and releases (UnboxedFlow::Counted)
         llvm::SmallPtrSet<mlir::Operation *, 4> countedUnboxedLocals;
+        // the captured parameters that are assigned, counted in their cells (countsParamCell, the real run)
+        llvm::SetVector<mlir_ts::VariableOp> countedParamCells;
         // ...DescriptorObjectsAnalysis's answer, read once per function, when first asked
         std::optional<bool> moduleHoldsDescriptorObjects;
         // the error each counted value's dry run would have reported (the warning's notes)
