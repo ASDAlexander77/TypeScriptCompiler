@@ -2075,7 +2075,34 @@ class MLIRGenImpl
                     auto reference = storeOp.getReference();
                     found |= ownedLocal && sameFieldPlace(reference, localPlace);
                     found |= llvm::any_of(places, [&](mlir::Value place) { return sameFieldPlace(reference, place); });
-                    found |= nested && !reference.getDefiningOp<mlir_ts::VariableOp>();
+                    // (not a parameter's slot nor a captured cell: those free no object of the store's)
+                    found |= nested && !reference.getDefiningOp<mlir_ts::VariableOp>() &&
+                             !reference.getDefiningOp<mlir_ts::ParamOp>() && !isCapturedVariableCell(reference) &&
+                             !isCapturedCellSlot(reference);
+                }
+
+                // (not a declared C function, `sqrt(i)`: one with no `.` in its name frees no object of the program's,
+                // as UnwindReleasePass takes it - a hold around each nested store made a hot loop 50% slower)
+                mlir::FlatSymbolRefAttr calleeName;
+                if (auto symbolCallOp = mlir::dyn_cast<mlir_ts::SymbolCallInternalOp>(inner))
+                {
+                    calleeName = symbolCallOp.getCalleeAttr();
+                }
+                else if (auto callIndirectOp = mlir::dyn_cast<mlir_ts::CallIndirectOp>(inner))
+                {
+                    if (auto symbolRefOp = callIndirectOp.getCallee().getDefiningOp<mlir_ts::SymbolRefOp>())
+                    {
+                        calleeName = symbolRefOp.getIdentifierAttr();
+                    }
+                }
+
+                if (calleeName)
+                {
+                    auto callee = theModule.lookupSymbol<mlir_ts::FuncOp>(calleeName);
+                    if (callee && callee.isDeclaration() && !callee.getName().contains('.'))
+                    {
+                        return;
+                    }
                 }
 
                 found |= nested && (mlir::isa<mlir::CallOpInterface>(inner) ||
