@@ -1,5 +1,12 @@
 # What's new
 
+- A program's class named as a class of the default library (`class Map<K, V>`, `class TypedArray<T>`,
+  `class ErrorEvent`) is an error: "class 'Map' is a class of the default library, which a program's class cannot be
+  named as: give it another name" (#1417). The program and the library declare their classes in one namespace: a
+  generic one of the program's was dropped for the library's without a word (`new` then refused the program's
+  arguments), and a non-generic one was merged with the library's declaration. The same names in a namespace of the
+  program's (`namespace Mine { export class Map<K, V> ... }`) are its own classes, beside the library's.
+
 - `-mm=own`: a generator that assigns its own parameter (`function* gen(c: S) { ... c = new S(); ... }`) is refused,
   as a function whose closure captures an assigned parameter is: "'c' is a captured parameter and cannot be assigned
   under -mm=own: its value is the caller's" (#1358). The generator's state borrows the caller's value, and the

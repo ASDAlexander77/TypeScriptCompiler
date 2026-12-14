@@ -397,7 +397,6 @@ tslang_add_test(NAME test-compile-00-never-type COMMAND test-runner "${PROJECT_S
 tslang_add_test(NAME test-compile-00-cast-any-literal-field COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00cast_any_literal_field.ts")
 tslang_add_test(NAME test-compile-00-symbol-unique-key COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00symbol_unique_key.ts")
 tslang_add_test(NAME test-compile-00-any-call COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00any_call.ts")
-tslang_add_test(NAME test-compile-00-element-access-literal-argument COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00element_access_literal_argument.ts")
 tslang_add_test(NAME test-compile-00-any-keys COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00any_keys.ts")
 tslang_add_test(NAME test-compile-00-class-members-table COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00class_members_table.ts")
 tslang_add_test(NAME test-compile-00-class-string-keys COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00class_string_keys.ts")
@@ -445,6 +444,7 @@ tslang_add_test(NAME test-compile-00-f-bounded-generic COMMAND test-runner "${PR
 tslang_add_test(NAME test-compile-00-const-array-to-array-elements COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00const_array_to_array_elements.ts")
 tslang_add_test(NAME test-compile-00-array-widen-elements-now COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00array_widen_elements_now.ts")
 tslang_add_test(NAME test-compile-00-const-array-nested-elements COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00const_array_nested_elements.ts")
+tslang_add_test(NAME test-compile-00-indexed-array-literal-argument COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00indexed_array_literal_argument.ts")
 tslang_add_test(NAME test-compile-00-const-array-mutation COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00const_array_mutation.ts")
 tslang_add_test(NAME test-compile-00-nested-array-literal-mutation COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00nested_array_literal_mutation.ts")
 tslang_add_test(NAME test-compile-00-array-move-wide-elements COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00array_move_wide_elements.ts")
@@ -1330,7 +1330,6 @@ tslang_add_test(NAME test-jit-00-never-type COMMAND test-runner -jit "${PROJECT_
 tslang_add_test(NAME test-jit-00-cast-any-literal-field COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00cast_any_literal_field.ts")
 tslang_add_test(NAME test-jit-00-symbol-unique-key COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00symbol_unique_key.ts")
 tslang_add_test(NAME test-jit-00-any-call COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00any_call.ts")
-tslang_add_test(NAME test-jit-00-element-access-literal-argument COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00element_access_literal_argument.ts")
 tslang_add_test(NAME test-jit-00-any-keys COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00any_keys.ts")
 tslang_add_test(NAME test-jit-00-class-members-table COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00class_members_table.ts")
 tslang_add_test(NAME test-jit-00-class-string-keys COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00class_string_keys.ts")
@@ -1363,6 +1362,7 @@ tslang_add_test(NAME test-jit-00-f-bounded-generic COMMAND test-runner -jit "${P
 tslang_add_test(NAME test-jit-00-const-array-to-array-elements COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00const_array_to_array_elements.ts")
 tslang_add_test(NAME test-jit-00-array-widen-elements-now COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00array_widen_elements_now.ts")
 tslang_add_test(NAME test-jit-00-const-array-nested-elements COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00const_array_nested_elements.ts")
+tslang_add_test(NAME test-jit-00-indexed-array-literal-argument COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00indexed_array_literal_argument.ts")
 tslang_add_test(NAME test-jit-00-const-array-mutation COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00const_array_mutation.ts")
 tslang_add_test(NAME test-jit-00-nested-array-literal-mutation COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00nested_array_literal_mutation.ts")
 tslang_add_test(NAME test-jit-00-array-move-wide-elements COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00array_move_wide_elements.ts")
@@ -3779,6 +3779,18 @@ if (WIN32)
                      "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build;${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
                      -P "${CMAKE_CURRENT_SOURCE_DIR}/own-facts-246-virtual.cmake")
     set_tests_properties(test-own-facts-246-virtual PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
+    # a program's class named as one of the default library's: the dedicated error (#1417)
+    add_test(NAME test-library-class-names
+             COMMAND ${CMAKE_COMMAND}
+                     "-DTSLANG=$<TARGET_FILE:tslang>"
+                     "-DSOURCE_DIR=${PROJECT_SOURCE_DIR}/test/tester/library_class_names"
+                     "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/library-class-names"
+                     "-DGC_LIB=${TEST_GC_LIBDIR}"
+                     "-DLLVM_LIB=${LLVM_LIBRARY_DIR}"
+                     "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
+                     "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build;${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
+                     -P "${CMAKE_CURRENT_SOURCE_DIR}/library-class-names.cmake")
+    set_tests_properties(test-library-class-names PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
     # alias-tag guards with the real default library: typed-array views, Float16, DataView (GitHub #1144 part b)
     add_test(NAME test-alias-guard-defaultlib
              COMMAND ${CMAKE_COMMAND}
@@ -4208,6 +4220,7 @@ set(TSLANG_CORPUS
     00own_move_in_unwound_scope.ts
     00any_truthiness_objects.ts
     00add_promotes_both_operands.ts
+    00indexed_array_literal_argument.ts
     00conditional_owned_result.ts
     00const_array_nested_elements.ts
     00nested_array_literal_mutation.ts
