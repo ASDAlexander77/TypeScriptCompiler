@@ -6703,6 +6703,10 @@ namespace mlirgen
         // for a value that gets discarded anyway once boxed (the real `this` at call time comes
         // from the boxed ObjectType pointer, not from this seed value).
         mlir::Value tupleValue = mlirGenCreateTuple(location, tupleType, constantVal, oli.fieldsToSet, genContext);
+        if (!tupleValue)
+        {
+            return mlir::failure();
+        }
 
         if (!boxAsObject)
         {

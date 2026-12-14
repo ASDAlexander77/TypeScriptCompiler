@@ -2878,6 +2878,13 @@ add_test(NAME test-class-extends-local-class-value
 set_tests_properties(test-class-extends-local-class-value
                      PROPERTIES PASS_REGULAR_EXPRESSION "error: class cannot extend a class value"
                                 FAIL_REGULAR_EXPRESSION "Exception Code|Stack dump")
+# ...and an object literal with a declared unique symbol as its key holding an array: the key's error, not a crash
+add_test(NAME test-literal-symbol-key-object-value
+         COMMAND $<TARGET_FILE:tslang> --emit=mlir --no-default-lib
+                 "${PROJECT_SOURCE_DIR}/test/tester/tests/00literal_symbol_key_object_value.ts" -o -)
+set_tests_properties(test-literal-symbol-key-object-value
+                     PROPERTIES PASS_REGULAR_EXPRESSION "error: a computed property name must be a constant"
+                                FAIL_REGULAR_EXPRESSION "Exception Code|Stack dump")
 # Object literals are references (#1205, #1206; docs/superpowers/specs/2026-12-11-object-literal-references-design.md):
 # a value of an object type is one object every holder shares - under -mm=own too since the design's stage 4
 foreach(identity_mm gc rc none own)
