@@ -2909,6 +2909,37 @@ namespace mlirgen
     // initialized with `__holeK` gets the call's K-th hole instead (an expression of the program's: an array, a
     // callback, which keeps its own place in the source); `__Name` as a type is `types`' Name. Its arrows' kernels
     // add the call's place to their names (gpuArrowNameSuffix). Gives the value of `__result`, when it has one.
+    // -mm=own: the library's GPU source with its launches in blocks of their own, not a batch's function
+    // (`__gpuBatch(() => { ... });` becomes `{ ... }`): gpuBatch is not supported under own yet (stage 2 of
+    // docs/superpowers/specs/2026-12-14-gpu-own-design.md), and each launch copies its arrays in and back
+    static void unbatchGpuSource(std::string &text)
+    {
+        for (auto at = text.find("__gpuBatch(() => {"); at != std::string::npos; at = text.find("__gpuBatch(() => {", at))
+        {
+            auto open = at + 17;
+            auto depth = 0;
+            auto close = std::string::npos;
+            for (auto i = open; i < text.size(); i++)
+            {
+                if (text[i] == '{')
+                    depth++;
+                else if (text[i] == '}' && --depth == 0)
+                {
+                    close = i;
+                    break;
+                }
+            }
+
+            if (close == std::string::npos || text.compare(close, 3, "});") != 0)
+            {
+                break;
+            }
+
+            text.replace(close, 3, "}");
+            text.replace(at, 18, "{");
+        }
+    }
+
     ValueOrLogicalResult MLIRGenImpl::mlirGenGpuSnippet(mlir::Location location, CallExpression callExpression,
                                                         const std::string &source, ArrayRef<Expression> holes,
                                                         ArrayRef<std::pair<std::string, mlir::Type>> types,
@@ -2938,30 +2969,7 @@ namespace mlirgen
             // ...and its launches in blocks of their own, not a batch's function (`__gpuBatch(() => { ... });`),
             // which would capture `__result` into a cell that read cannot move out of (a batch only saves the copies
             // in between)
-            for (auto at = text.find("__gpuBatch(() => {"); at != std::string::npos; at = text.find("__gpuBatch(() => {", at))
-            {
-                auto open = at + 17;
-                auto depth = 0;
-                auto close = std::string::npos;
-                for (auto i = open; i < text.size(); i++)
-                {
-                    if (text[i] == '{')
-                        depth++;
-                    else if (text[i] == '}' && --depth == 0)
-                    {
-                        close = i;
-                        break;
-                    }
-                }
-
-                if (close == std::string::npos || text.compare(close, 3, "});") != 0)
-                {
-                    break;
-                }
-
-                text.replace(close, 3, "}");
-                text.replace(at, 18, "{");
-            }
+            unbatchGpuSource(text);
 
             for (auto at = text.find("const __result"); at != std::string::npos; at = text.find("const __result", at))
             {
@@ -3077,11 +3085,6 @@ namespace mlirgen
                                                        const GenContext &genContext)
     {
         auto &arguments = callExpression->arguments;
-        if (compileOptions.memoryModel == MemoryModelOwn && !getenv("GPU_OWN_PROBE"))
-        {
-            emitError(location, "gpuMatMul is supported under -mm=gc and -mm=rc, not -mm=own");
-            return mlir::failure();
-        }
 
         if (arguments.size() != 6 && arguments.size() != 7)
         {
@@ -3267,11 +3270,6 @@ namespace mlirgen
     {
         auto &arguments = callExpression->arguments;
         // gc or rc: the arrays are the program's, only read and written by the call (rc counts them as for any call)
-        if (compileOptions.memoryModel == MemoryModelOwn && !getenv("GPU_OWN_PROBE"))
-        {
-            emitError(location, "npuMatMul is supported under -mm=gc and -mm=rc, not -mm=own");
-            return mlir::failure();
-        }
 
         if (arguments.size() != 6 && arguments.size() != 7)
         {
@@ -4585,11 +4583,6 @@ namespace mlirgen
     {
         auto &arguments = callExpression->arguments;
         // gc or rc: the arrays are the program's, only read and written by the call (rc counts them as for any call)
-        if (compileOptions.memoryModel == MemoryModelOwn && !getenv("GPU_OWN_PROBE"))
-        {
-            emitError(location, "npuRun is supported under -mm=gc and -mm=rc, not -mm=own");
-            return mlir::failure();
-        }
 
         const char *usage = "npuRun(result, (x, ...) => expression, [x, d0, d1?, ...], ...) takes the array for the "
                             "result, an arrow, and for each of its parameters an array and its sizes";
@@ -4763,11 +4756,6 @@ namespace mlirgen
     {
         NodeFactory nf(NodeFactoryFlags::None);
         auto &arguments = callExpression->arguments;
-        if (compileOptions.memoryModel == MemoryModelOwn && !getenv("GPU_OWN_PROBE"))
-        {
-            emitError(location) << builtin << " is supported under -mm=gc and -mm=rc, not -mm=own";
-            return mlir::failure();
-        }
 
         auto isCallback = [&](Expression expression) {
             return expression == SyntaxKind::ArrowFunction || expression == SyntaxKind::FunctionExpression ||
@@ -5500,11 +5488,6 @@ if (__n > 1) {
         SmallVector<std::pair<mlir::Value, mlir::Value>> gpuHolds;
         // what the reduction does, for its errors
         auto reduces = sum ? "adds up" : reduceBuiltin == "gpuMin" ? "takes the least of" : "takes the greatest of";
-        if (compileOptions.memoryModel == MemoryModelOwn && !getenv("GPU_OWN_PROBE"))
-        {
-            emitError(location) << builtin << " is supported under -mm=gc and -mm=rc, not -mm=own";
-            return mlir::failure();
-        }
 
         if (operands.size() < 1 + dimensions)
         {
@@ -6043,7 +6026,13 @@ function __gpu_sort_T(__a: T[]) {
             {
                 MLIRLocationGuard vgLoc(overwriteLoc);
                 overwriteLoc = location;
-                if (mlir::failed(parsePartialStatements(stows(gpuScanSortSource(typeName, isFloat, largest)))))
+                auto source = gpuScanSortSource(typeName, isFloat, largest);
+                if (compileOptions.memoryModel == MemoryModelOwn)
+                {
+                    unbatchGpuSource(source);
+                }
+
+                if (mlir::failed(parsePartialStatements(stows(source))))
                 {
                     return mlir::failure();
                 }
@@ -6348,7 +6337,8 @@ function __gpu_sort_T(__a: T[]) {
 
         // -mm=rc: the batch holds a reference to each array it keeps (__tslang_gpu_hold, made at each launch), as no
         // collector keeps them alive; and class objects are copied by each launch (GpuRuntime.c's gpuCounted)
-        if (compileOptions.memoryModel == MemoryModelOwn && !getenv("GPU_OWN_PROBE"))
+        // -mm=own: stage 2 (docs/superpowers/specs/2026-12-14-gpu-own-design.md R2)
+        if (compileOptions.memoryModel == MemoryModelOwn)
         {
             emitError(location, "gpuBatch is supported under -mm=gc and -mm=rc, not -mm=own");
             return mlir::failure();
@@ -6687,11 +6677,6 @@ function __gpu_sort_T(__a: T[]) {
     {
         // a GpuArray's GPU memory is given back when the collector finds its handle gone, or, under -mm=rc, when its
         // last reference goes (GpuRuntime.c's __tslang_gpu_array_release)
-        if (compileOptions.memoryModel == MemoryModelOwn && !getenv("GPU_OWN_PROBE"))
-        {
-            emitError(location) << functionName << " is supported under -mm=gc and -mm=rc, not -mm=own";
-            return mlir::failure();
-        }
 
         if (genContext.funcOp && genContext.funcOp->hasAttr("tslang.gpu_kernel"))
         {
@@ -6917,11 +6902,6 @@ function __gpu_sort_T(__a: T[]) {
         auto local = functionName == "gpuLocal";
         if (functionName == "gpuShared" || local)
         {
-            if (compileOptions.memoryModel == MemoryModelOwn && !getenv("GPU_OWN_PROBE"))
-            {
-                emitError(location) << functionName << " is supported under -mm=gc and -mm=rc, not -mm=own";
-                return mlir::failure();
-            }
 
             const char *usage = local ? "gpuLocal<T>(n) takes the element type and a constant count: gpuLocal<number>(16)"
                                       : "gpuShared<T>(n) takes the element type and a constant count: gpuShared<number>(256)";

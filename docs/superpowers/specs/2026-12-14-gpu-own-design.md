@@ -72,3 +72,20 @@ a reference, but own has none. If the program frees an array inside the batch, i
 
 Each stage gets one PR. The checks are the GPU programs under gc vs own (same output), a leak probe per stage, and
 the own corpus, which must not lose any file.
+
+## Stage 1 as built
+
+- The library's snippets (gpuMap, gpuFilter, gpuFold, gpuSort, gpuMatMul's checks) are generated without their
+  internal `__gpuBatch` under own (each launch copies its arrays in and back), and their result is a `let`, which own
+  moves to the caller.
+- gpuFold under own keeps its two buffers where they are and swaps which one it reads (a flag); its value is a number
+  type only. gpuMap to objects is refused under own (each object would need an owner the GPU cannot give).
+- gpuSort of objects puts them in order in place (the runtime's `__tslang_gpu_array_permute`), so no element is held
+  twice.
+- A new GpuArray is the caller's (a declared-owned result, called indirectly as under rc); gpuShared/gpuLocal's
+  results are constant data nothing owns.
+- R1: in the code a kernel reaches, a store of a pointer is refused unless every object it may write into is the
+  kernel's own (an alloca, a GPU global, an array the kernel made).
+- Own grows an array written past its end in place; in a module that launches kernels the growth is a function of
+  its own (`.array_grow.own.<type>`), which the GPU's code makes its trap as the other models' `.array_grow.<type>`.
+- Found on the way: #1425 (a captured array's own push and declaration count taken for a closure's assignment).
