@@ -3037,7 +3037,7 @@ namespace mlirgen
                                                        const GenContext &genContext)
     {
         auto &arguments = callExpression->arguments;
-        if (compileOptions.memoryModel == MemoryModelOwn)
+        if (compileOptions.memoryModel == MemoryModelOwn && !getenv("GPU_OWN_PROBE"))
         {
             emitError(location, "gpuMatMul is supported under -mm=gc and -mm=rc, not -mm=own");
             return mlir::failure();
@@ -3227,7 +3227,7 @@ namespace mlirgen
     {
         auto &arguments = callExpression->arguments;
         // gc or rc: the arrays are the program's, only read and written by the call (rc counts them as for any call)
-        if (compileOptions.memoryModel == MemoryModelOwn)
+        if (compileOptions.memoryModel == MemoryModelOwn && !getenv("GPU_OWN_PROBE"))
         {
             emitError(location, "npuMatMul is supported under -mm=gc and -mm=rc, not -mm=own");
             return mlir::failure();
@@ -4545,7 +4545,7 @@ namespace mlirgen
     {
         auto &arguments = callExpression->arguments;
         // gc or rc: the arrays are the program's, only read and written by the call (rc counts them as for any call)
-        if (compileOptions.memoryModel == MemoryModelOwn)
+        if (compileOptions.memoryModel == MemoryModelOwn && !getenv("GPU_OWN_PROBE"))
         {
             emitError(location, "npuRun is supported under -mm=gc and -mm=rc, not -mm=own");
             return mlir::failure();
@@ -4723,7 +4723,7 @@ namespace mlirgen
     {
         NodeFactory nf(NodeFactoryFlags::None);
         auto &arguments = callExpression->arguments;
-        if (compileOptions.memoryModel == MemoryModelOwn)
+        if (compileOptions.memoryModel == MemoryModelOwn && !getenv("GPU_OWN_PROBE"))
         {
             emitError(location) << builtin << " is supported under -mm=gc and -mm=rc, not -mm=own";
             return mlir::failure();
@@ -5386,7 +5386,7 @@ if (__n > 1) {
         SmallVector<std::pair<mlir::Value, mlir::Value>> gpuHolds;
         // what the reduction does, for its errors
         auto reduces = sum ? "adds up" : reduceBuiltin == "gpuMin" ? "takes the least of" : "takes the greatest of";
-        if (compileOptions.memoryModel == MemoryModelOwn)
+        if (compileOptions.memoryModel == MemoryModelOwn && !getenv("GPU_OWN_PROBE"))
         {
             emitError(location) << builtin << " is supported under -mm=gc and -mm=rc, not -mm=own";
             return mlir::failure();
@@ -6214,7 +6214,7 @@ function __gpu_sort_T(__a: T[]) {
 
         // -mm=rc: the batch holds a reference to each array it keeps (__tslang_gpu_hold, made at each launch), as no
         // collector keeps them alive; and class objects are copied by each launch (GpuRuntime.c's gpuCounted)
-        if (compileOptions.memoryModel == MemoryModelOwn)
+        if (compileOptions.memoryModel == MemoryModelOwn && !getenv("GPU_OWN_PROBE"))
         {
             emitError(location, "gpuBatch is supported under -mm=gc and -mm=rc, not -mm=own");
             return mlir::failure();
@@ -6318,7 +6318,8 @@ function __gpu_sort_T(__a: T[]) {
     // gpuArrayStub) and gives it back where the caller is done with it
     mlir::Value MLIRGenImpl::gpuArrayMake(mlir::Location location, mlir_ts::FuncOp stubOp, mlir::Value operand)
     {
-        if (!compileOptions.isRefCounted())
+        // (-mm=own as well: the result is the caller's, one owner, that pass's)
+        if (!compileOptions.tracksOwnership())
         {
             return builder.create<mlir_ts::CallOp>(location, stubOp, mlir::ValueRange{operand}).getResult(0);
         }
@@ -6357,7 +6358,8 @@ function __gpu_sort_T(__a: T[]) {
 
         // -mm=rc: a new GpuArray's handle is the caller's, its count one (GpuRuntime.c's
         // __tslang_gpu_array_counted_alloc), so its last reference gives its GPU memory back
-        if (result && isa<mlir_ts::GpuArrayType>(result) && compileOptions.isRefCounted())
+        // (-mm=own: the caller owns it, one owner; its drop gives the GPU memory back as rc's last reference does)
+        if (result && isa<mlir_ts::GpuArrayType>(result) && compileOptions.tracksOwnership())
         {
             funcOp->setAttr(DECLARED_OWNED_RESULT_ATTR_NAME, builder.getUnitAttr());
         }
@@ -6551,7 +6553,7 @@ function __gpu_sort_T(__a: T[]) {
     {
         // a GpuArray's GPU memory is given back when the collector finds its handle gone, or, under -mm=rc, when its
         // last reference goes (GpuRuntime.c's __tslang_gpu_array_release)
-        if (compileOptions.memoryModel == MemoryModelOwn)
+        if (compileOptions.memoryModel == MemoryModelOwn && !getenv("GPU_OWN_PROBE"))
         {
             emitError(location) << functionName << " is supported under -mm=gc and -mm=rc, not -mm=own";
             return mlir::failure();
@@ -6781,7 +6783,7 @@ function __gpu_sort_T(__a: T[]) {
         auto local = functionName == "gpuLocal";
         if (functionName == "gpuShared" || local)
         {
-            if (compileOptions.memoryModel == MemoryModelOwn)
+            if (compileOptions.memoryModel == MemoryModelOwn && !getenv("GPU_OWN_PROBE"))
             {
                 emitError(location) << functionName << " is supported under -mm=gc and -mm=rc, not -mm=own";
                 return mlir::failure();

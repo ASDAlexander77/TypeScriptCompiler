@@ -174,8 +174,13 @@ namespace own_signature
         auto classAllocator = symbol.getValue().ends_with("." NEW_METHOD_NAME) && allocatorType.getInputs().empty()
                               && allocatorType.getResults().size() == 1
                               && mlir::isa<mlir_ts::ClassType>(allocatorType.getResults().front());
+        // the GPU's and the NPU's stubs and runtime calls (GpuRuntime.c, NpuRuntime.c, tslang/gpu.cpp's stubs): they copy
+        // the arrays and objects they are given to the device and back, or make new ones, and free nothing the program
+        // holds (a GpuArray's release frees the GPU's memory only)
+        auto deviceRuntime =
+            symbol.getValue().starts_with("__tslang_gpu") || symbol.getValue().starts_with("__tslang_npu");
         if (!(importedNoDrops.contains(symbol.getValue()) || funcOp->hasAttr(OWN_DECLARED_NO_DROPS_ATTR_NAME) ||
-              classAllocator || (scalarDeclaration(funcOp) && !functionsEscape)))
+              classAllocator || deviceRuntime || (scalarDeclaration(funcOp) && !functionsEscape)))
         {
             // a function of an imported module that overwrites only these places (--own-facts)
             auto found = importedFieldDrops.find(symbol.getValue());
