@@ -581,6 +581,12 @@ function blockSums(i: int, a: number[], sums: number[]) {
 - On the RTX 5080, `tslang/test/gpu/gpu_shared.ts` runs a block sum and a 16 x 16 tiled matrix product many
   times; without the barrier between the halving steps, nearly every block's sum comes out wrong.
 
+Shared memory is the GPU's on-chip memory, and a GPU runs as many blocks at once as it has room for: a block
+that holds much of it leaves the GPU fewer blocks to switch between while they wait. Intel's integrated GPUs feel
+it most. A fused attention kernel (`tslang/test/npu/npu_run_bench.ts`) took 700 ms on the Core Ultra 9 285K's GPU
+with 32 KB a block, 298 ms with 16 KB and 160 ms with 12 KB; the RTX 5080 1.2, 0.75 and 0.8 ms. Keep a block's
+`gpuShared` arrays to what its tile needs, and read what each thread reads once from the GPU's memory instead.
+
 ### A kernel's own block
 
 `@kernel({ block: 128 })` runs the kernel in blocks of 128 threads; `@kernel({ block: [16, 16] })` in blocks of
@@ -1011,7 +1017,9 @@ When the program runs:
     level zero: no Intel GPU (Level Zero finds no GPU device)
   ```
 
-`TSLANG_GPU_DUMP=<path>` writes each GPU's code, as compiled, to `<path>.<arch>`.
+`TSLANG_GPU_DUMP=<path>` writes each GPU's code, as compiled, to `<path>.<arch>`, and the LLVM IR the backend
+was given, optimized, to `<path>.<arch>.ll`: the one way to read an Intel kernel's code, whose SPIR-V is binary.
+`grep double` in it finds the 64-bit floats a kernel meant to be in `float`s has (below).
 
 ## What a launch costs
 
@@ -1258,7 +1266,8 @@ tslang gpu (cuda): running a kernel failed (719 unspecified launch failure)
 
 `number` is a 64-bit float. Most NVIDIA cards run those at a fraction of their 32-bit speed, and most Intel
 GPUs cannot run them at all: on those, a kernel on `number[]` is refused when it is loaded, with the driver's
-reason.
+reason. Others emulate them, slowly: on the Core Ultra 9 285K's integrated GPU a kernel's multiply-add loop took
+12 times as long with one `number` in it.
 
 `float` is a 32-bit one. A kernel on `float[]` (and `float` arguments) whose values stay in `float`s works in
 32 bits only, `Math` calls on them included, so it is fast on every GPU and runs on one without 64-bit floats,
@@ -1274,7 +1283,18 @@ function k(i: int, a: float[], b: float[], s: float) {
 ```
 
 Arithmetic on `number`s brings 64-bit floats back: `Math.sqrt(v) + 1` is a `number`, so keep each step in a
-`float` (`const r: float = Math.sqrt(v)`). A kernel on `int[]` needs no floats at all.
+`float` (`const r: float = Math.sqrt(v)`). A kernel on `int[]` needs no floats at all. Three that are easy to miss:
+
+- a number literal is a `number`, so arithmetic with one is in 64 bits: `a[i] * 0.5 + 2` converts `a[i]` to a
+  `number`, multiplies and adds in 64 bits and converts back. Give a constant a `float` first, outside the loop:
+  `const k: float = 1.0001;` then `acc * k`. (Assigning one, `const masked: float = -3.0e38`, is fine; only
+  `Math`'s functions take a literal a `float` holds exactly as a `float`, above);
+- `/` is JavaScript's: `float / float` is a `number`, divided in 64 bits (`const r: float = a / b` converts the
+  result back, after the division), and so is `int / int` (`i / 16` is 0.0625 for 1). For an index, use shifts
+  and masks (`i >> 4`, `i & 15`) or `%` alone;
+- a `float` mixed with a `number` argument or field is a `number`, as above.
+
+`TSLANG_GPU_DUMP` shows them (`double` in the `.ll` it writes, above).
 
 ## What has been run
 
