@@ -1,4 +1,4 @@
-// npuRun's convolutions (grouped, depthwise, 1-D and 3-D too), pooling (3-D too), batch normalization, reductions, reshapes, transposes, concatenations, slices, gathers, scatters, pads, resizes, top-k, layer and group norm, attention and GELU (docs/npu.md), each graph compared with the same computation on the CPU from
+// npuRun's convolutions (grouped, depthwise, 1-D and 3-D too), pooling (1-D, 3-D and global too), batch normalization, reductions, reshapes, transposes, concatenations, slices, gathers, scatters, pads, resizes, top-k, layer and group norm, attention and GELU (docs/npu.md), each graph compared with the same computation on the CPU from
 // the same f16 inputs. The NPU computes in f16: the check allows 1% of the largest |value| plus 0.004. Needs an NPU:
 // run by hand (test/npu/CMakeLists.txt compiles it only).
 function halvesOf(n: int, seed: int): f16[] {
@@ -228,6 +228,45 @@ function convolution1d(x: number[], f: number[], n: int, c: int, l: int, o: int,
     return out;
 }
 
+// a 1-D pooling on the CPU of x [n, c, l]: max or average (padding left out) over a window of k
+function pooling1d(x: number[], n: int, c: int, l: int, k: int, stride: int, pad: int, max: boolean): number[] {
+    const outL = ((l + 2 * pad - k) / stride | 0) + 1;
+    const out: number[] = [];
+    for (let row = 0; row < n * c; row++)
+        for (let t = 0; t < outL; t++) {
+            let best = -1e30;
+            let sum = 0.0;
+            let count = 0;
+            for (let i = 0; i < k; i++) {
+                const tt = t * stride - pad + i;
+                if (tt >= 0 && tt < l) {
+                    const value = x[row * l + tt];
+                    if (value > best) best = value;
+                    sum += value;
+                    count++;
+                }
+            }
+            out.push(max ? best : sum / count);
+        }
+    return out;
+}
+
+// a global pooling on the CPU: the max or the mean of each of rows blocks of size elements
+function globalPooling(x: number[], rows: int, size: int, max: boolean): number[] {
+    const out: number[] = [];
+    for (let row = 0; row < rows; row++) {
+        let best = -1e30;
+        let sum = 0.0;
+        for (let i = 0; i < size; i++) {
+            const value = x[row * size + i];
+            if (value > best) best = value;
+            sum += value;
+        }
+        out.push(max ? best : sum / size);
+    }
+    return out;
+}
+
 function main() {
     // convolutions: 2 images of 3 channels 9 x 9, 4 filters 3 x 3
     const n = 2, c = 3, h = 9, w = 9, o = 4, k = 3;
@@ -340,6 +379,27 @@ function main() {
     compare("conv1d strides 2 dilations 3", sequence, convolution1d(s1s, numbersOf(f1), 2, 4, 32, 6, 5, 2, 0, 3, 1));
     npuRun(sequence, (x, f) => npuConv1d(x, f, { pads: 2, groups: 4 }), [s1, 2, 4, 32], [d1, 4, 1, 5]);
     compare("conv1d depthwise (groups 4)", sequence, convolution1d(s1s, numbersOf(d1), 2, 4, 32, 4, 5, 1, 2, 1, 4));
+
+    // 1-D pooling of [2, 4, 32]: max of 2; average of 3, stride 2, pads 1; max of 4 stride 2 of relu(conv1d)
+    const pooled1 = halvesOf(2 * 6 * 32, 0);
+    npuRun(pooled1, (x) => npuMaxPool1d(x, { kernel: 2 }), [s1, 2, 4, 32]);
+    compare("max pool 1d", pooled1, pooling1d(s1s, 2, 4, 32, 2, 2, 0, true));
+    npuRun(pooled1, (x) => npuAvgPool1d(x, { kernel: 3, strides: 2, pads: 1 }), [s1, 2, 4, 32]);
+    compare("average pool 1d", pooled1, pooling1d(s1s, 2, 4, 32, 3, 2, 1, false));
+    npuRun(pooled1, (x, f) => npuMaxPool1d(npuRelu(npuConv1d(x, f, { pads: 2 })), { kernel: 4, strides: 2 }),
+           [s1, 2, 4, 32], [f1, 6, 4, 5]);
+    const convolved1: number[] = [];
+    for (const value of convolution1d(s1s, numbersOf(f1), 2, 4, 32, 6, 5, 1, 2, 1, 1)) convolved1.push(Math.max(value, 0));
+    compare("max pool 1d (relu(conv1d))", pooled1, pooling1d(convolved1, 2, 6, 32, 4, 2, 0, true));
+
+    // global pooling: the mean of [n, c, h, w], the max of a volume [1, 2, 4, 6, 6] and of sequences [2, 4, 32]
+    const globals = halvesOf(8, 0);
+    npuRun(globals, (x) => npuGlobalAvgPool(x), [x, n, c, h, w]);
+    compare("global average pool", globals, globalPooling(xs, n * c, h * w, false));
+    npuRun(globals, (v) => npuGlobalMaxPool(v), [v3, 1, 2, 4, 6, 6]);
+    compare("global max pool 3d", globals, globalPooling(v3s, 2, 4 * 6 * 6, true));
+    npuRun(globals, (x) => npuGlobalMaxPool(x), [s1, 2, 4, 32]);
+    compare("global max pool 1d", globals, globalPooling(s1s, 8, 32, true));
 
     // reductions of a 6 x 5 matrix
     const rows = 6, cols = 5;

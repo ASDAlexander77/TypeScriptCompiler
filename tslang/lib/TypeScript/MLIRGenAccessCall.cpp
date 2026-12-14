@@ -3348,7 +3348,7 @@ namespace mlirgen
         };
         auto unsupported = [&](const std::string &what) {
             emitError(location) << "npuRun's arrow computes on the NPU: its parameters, numbers, + - * / **, Math's "
-                                   "abs, sqrt, exp, log, tanh, floor, ceil, max, min and pow, npuMatMul, npuConv2d, npuDepthwiseConv2d, npuConv1d, npuConv3d, npuMaxPool3d, npuAvgPool3d, "
+                                   "abs, sqrt, exp, log, tanh, floor, ceil, max, min and pow, npuMatMul, npuConv2d, npuDepthwiseConv2d, npuConv1d, npuConv3d, npuMaxPool3d, npuAvgPool3d, npuMaxPool1d, npuAvgPool1d, npuGlobalMaxPool, npuGlobalAvgPool, "
                                    "npuMaxPool, npuAvgPool, npuBatchNorm, npuReshape, npuTranspose, npuConcat, "
                                    "npuSlice, npuGather, npuPad, npuResize, npuScatter, npuTopK, npuTopKIndices, "
                                    "npuLayerNorm, npuAttention, npuGroupNorm, npuGelu, "
@@ -3562,6 +3562,22 @@ namespace mlirgen
                 if (mlir::failed(npuProgramOf(location, callArguments[0], parameters, program)))
                     return mlir::failure();
                 append(foundReduction->second + std::to_string(axis) + (keepDims ? "k1" : "k0"));
+                return mlir::success();
+            }
+
+            // npuGlobalMaxPool(x) / npuGlobalAvgPool(x): x [N, C, ...] pooled over all its axes after N and C, kept as
+            // 1s ([N, C, 1, 1] of [N, C, H, W])
+            if (name == "npuGlobalMaxPool" || name == "npuGlobalAvgPool")
+            {
+                if (callArguments.size() != 1)
+                {
+                    emitError(location) << "npuRun's arrow: " << name << "(x) takes the input [N, C, ...]";
+                    return mlir::failure();
+                }
+
+                if (mlir::failed(npuProgramOf(location, callArguments[0], parameters, program)))
+                    return mlir::failure();
+                append(name == "npuGlobalMaxPool" ? "gmax" : "gavg");
                 return mlir::success();
             }
 
@@ -4200,18 +4216,24 @@ namespace mlirgen
             // npuMaxPool / npuAvgPool(x, { kernel, strides?, pads? }): x [N, C, H, W]; each option a number (height
             // and width) or [height, width], written in the call; strides the kernel's by default. npuMaxPool3d /
             // npuAvgPool3d: the same of x [N, C, D, H, W], each option a number or [d, h, w]
-            if (name == "npuMaxPool" || name == "npuAvgPool" || name == "npuMaxPool3d" || name == "npuAvgPool3d")
+            // (npuMaxPool1d / npuAvgPool1d: of x [N, C, L], each option a number)
+            if (name == "npuMaxPool" || name == "npuAvgPool" || name == "npuMaxPool3d" || name == "npuAvgPool3d" ||
+                name == "npuMaxPool1d" || name == "npuAvgPool1d")
             {
-                size_t spatial = name.size() > 10 ? 3 : 2;
+                size_t spatial = name.size() == 10 ? 2 : name[10] == '3' ? 3 : 1;
                 std::string written =
                     name + "'s options are written in the call: " +
-                    (spatial == 3 ? "{ kernel: k | [kd, kh, kw], strides: s | [sd, sh, sw], pads: p | [pd, ph, pw] }"
-                                  : "{ kernel: k | [kh, kw], strides: s | [sh, sw], pads: p | [ph, pw] }") +
+                    (spatial == 3   ? "{ kernel: k | [kd, kh, kw], strides: s | [sd, sh, sw], pads: p | [pd, ph, pw] }"
+                     : spatial == 1 ? "{ kernel: k, strides: s, pads: p }"
+                                    : "{ kernel: k | [kh, kw], strides: s | [sh, sw], pads: p | [ph, pw] }") +
                     ", integers, the kernel given";
                 if (callArguments.size() != 2 || callArguments[1] != SyntaxKind::ObjectLiteralExpression)
                 {
                     emitError(location) << "npuRun's arrow: " << name << "(x, { kernel, strides?, pads? }) takes the "
-                                        << "input " << (spatial == 3 ? "[N, C, D, H, W]" : "[N, C, H, W]")
+                                        << "input "
+                                        << (spatial == 3   ? "[N, C, D, H, W]"
+                                            : spatial == 1 ? "[N, C, L]"
+                                                           : "[N, C, H, W]")
                                         << " and the window: " << written;
                     return mlir::failure();
                 }
@@ -4279,7 +4301,7 @@ namespace mlirgen
                     return mlir::failure();
                 // mpool / apool<kernel>,<strides>,<pads> (mpool3d / apool3d: 3 of each)
                 std::string token = std::string(name.substr(3, 3) == "Max" ? "mpool" : "apool") +
-                                    (spatial == 3 ? "3d" : "");
+                                    (spatial == 3 ? "3d" : spatial == 1 ? "1d" : "");
                 auto first = true;
                 for (auto values : {kernel, strides, pads})
                     for (size_t d = 0; d < spatial; d++, first = false)

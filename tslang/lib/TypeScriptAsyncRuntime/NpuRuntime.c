@@ -458,6 +458,7 @@ static int npuInit(void)
 //   conv<sh>,<sw>,<ph>,<pw>,<dh>,<dw>[,<groups>]  2-D convolution of the two before: x [N, C, H, W], filters
 //                    [O, C / groups, kh, kw], strides, pads (both sides) and dilations, height then width; in groups
 //                    (0: one a channel, depthwise), each group of C / groups channels by O / groups filters
+//   gmax gavg  the max or the mean of the one before [N, C, ...] over the axes after N and C, kept as 1s
 //   rsum rmean rmax rmin <axis>k<0|1>  of the one before along one axis (from the end if negative), k1 keeping it as 1
 //   mpool apool <kh>,<kw>,<sh>,<sw>,<ph>,<pw>  max or average pooling of the one before, x [N, C, H, W] (the average
 //                    of the window's elements in the input, pads left out)
@@ -980,25 +981,104 @@ static int npuParseProgram(NpuProgram *program, const char *text, int inputCount
         }
 
         // mpool / apool<kernel h>,<kernel w>,<stride h>,<stride w>,<pad h>,<pad w>: x [N, C, H, W]; mpool3d / apool3d
-        // <kernel d,h,w>,<strides d,h,w>,<pads d,h,w>: x [N, C, D, H, W]
+        // <kernel d,h,w>,<strides d,h,w>,<pads d,h,w>: x [N, C, D, H, W]; mpool1d / apool1d<kernel>,<stride>,<pad>:
+        // x [N, C, L]
         if (strncmp(token, "mpool", 5) == 0 || strncmp(token, "apool", 5) == 0)
         {
-            int spatial = strncmp(token + 5, "3d", 2) == 0 ? 3 : 2;
+            int spatial = strncmp(token + 5, "3d", 2) == 0 ? 3 : strncmp(token + 5, "1d", 2) == 0 ? 1 : 2;
+            int oneDimension = spatial == 1;
             int64_t values[9];
-            if (!npuIntegers(token + (spatial == 3 ? 7 : 5), values, 3 * spatial))
+            if (!npuIntegers(token + (spatial == 2 ? 5 : 7), values, 3 * spatial))
                 return npuFail(program, "a pooling's attributes are not its kernel, strides and pads");
             if (depth < 1)
                 return npuFail(program, "a pooling without its input");
             const NpuNode *x = &program->nodes[stack[depth - 1]];
-            const char *name = token[0] == 'm' ? (spatial == 3 ? "npuMaxPool3d" : "npuMaxPool")
-                                               : (spatial == 3 ? "npuAvgPool3d" : "npuAvgPool");
+            const char *name = token[0] == 'm' ? (spatial == 3 ? "npuMaxPool3d" : spatial == 1 ? "npuMaxPool1d" : "npuMaxPool")
+                                               : (spatial == 3 ? "npuAvgPool3d" : spatial == 1 ? "npuAvgPool1d" : "npuAvgPool");
             char xShape[96];
             npuShapeText(xShape, sizeof(xShape), x);
             if (x->rank != 2 + spatial)
             {
                 snprintf(program->error, sizeof(program->error), "%s takes an input %s, not %s", name,
-                         spatial == 3 ? "[N, C, D, H, W]" : "[N, C, H, W]", xShape);
+                         spatial == 3   ? "[N, C, D, H, W]"
+                         : spatial == 1 ? "[N, C, L]"
+                                        : "[N, C, H, W]",
+                         xShape);
                 return 0;
+            }
+            if (oneDimension)
+            {
+                // a 2-D pooling of height 1: x [N, C, 1, L], the result [N, C, 1, L'] then [N, C, L'] (of width 1 the
+                // NPU's max pooling is wrong)
+                if (program->count + 24 > NPU_MAX_NODES)
+                    return npuFail(program, "the program has too many operations (126 at most)");
+                int64_t k = values[0], stride = values[1], pad = values[2];
+                int64_t extent = x->dims[2] + 2 * pad - k;
+                if (k <= 0 || stride <= 0 || pad < 0 || extent < 0)
+                {
+                    snprintf(program->error, sizeof(program->error),
+                             "%s of %s with a kernel of %lld: the kernel does not fit the input", name, xShape,
+                             (long long)k);
+                    return 0;
+                }
+                int64_t n = x->dims[0], c = x->dims[1], l = x->dims[2], out = extent / stride + 1;
+                int64_t tall[4] = {n, c, 1, l};
+                int at = npuBinary(program, "Reshape", stack[depth - 1], npuI64(program, tall, 4), 4, tall);
+                int result;
+                if (token[0] == 'a' && pad > 0)
+                {
+                    // an average with pads: the NPU's compiler refuses one of height 1, so the input padded with 0s
+                    // pooled without pads, divided by the same of 1s (the share of a window in the input)
+                    int64_t begin[4] = {0, 0, 0, pad}, padded[4] = {n, c, 1, l + 2 * pad};
+                    int zero = program->count++;
+                    int one = program->count++;
+                    program->nodes[one].constant = 1;
+                    int scaled = npuBinary(program, "Multiply", at, zero, 4, tall);
+                    int ones = npuBinary(program, "Add", scaled, one, 4, tall);
+                    int sides[2];
+                    int sources[2] = {at, ones};
+                    for (int side = 0; side < 2; side++)
+                    {
+                        int operands[4] = {sources[side], npuI64(program, begin, 4), npuI64(program, begin, 4), zero};
+                        int made = npuOperation(program, "Pad", 4, operands, 4, padded);
+                        program->nodes[made].padMode = 'c';
+                        int64_t pooled[4] = {n, c, 1, out};
+                        NpuNode *average = &program->nodes[program->count];
+                        average->type = "AvgPool";
+                        average->arity = 1;
+                        average->spatial = 2;
+                        average->rank = 4;
+                        memcpy(average->dims, pooled, sizeof(pooled));
+                        average->kernel[0] = 1;
+                        average->kernel[1] = k;
+                        average->strides[0] = 1;
+                        average->strides[1] = stride;
+                        average->operands[0] = made;
+                        sides[side] = program->count++;
+                    }
+                    int64_t pooled[4] = {n, c, 1, out};
+                    result = npuBinary(program, "Divide", sides[0], sides[1], 4, pooled);
+                }
+                else
+                {
+                    int64_t pooled[4] = {n, c, 1, out};
+                    NpuNode *pool = &program->nodes[program->count];
+                    pool->type = token[0] == 'm' ? "MaxPool" : "AvgPool";
+                    pool->arity = 1;
+                    pool->spatial = 2;
+                    pool->rank = 4;
+                    memcpy(pool->dims, pooled, sizeof(pooled));
+                    pool->kernel[0] = 1;
+                    pool->kernel[1] = k;
+                    pool->strides[0] = 1;
+                    pool->strides[1] = stride;
+                    pool->pads[1] = pad;
+                    pool->operands[0] = at;
+                    result = program->count++;
+                }
+                int64_t flat[3] = {n, c, out};
+                stack[depth - 1] = npuBinary(program, "Reshape", result, npuI64(program, flat, 3), 3, flat);
+                continue;
             }
             node->type = token[0] == 'm' ? "MaxPool" : "AvgPool";
             node->arity = 1;
@@ -1864,6 +1944,37 @@ static int npuParseProgram(NpuProgram *program, const char *text, int inputCount
                 node->operands[o] = stack[depth - 5 + o];
             depth -= 5;
             stack[depth++] = program->count++;
+            continue;
+        }
+
+        // gmax / gavg: the max or the mean of x [N, C, ...] over every axis after N and C, kept as 1s ([N, C, 1, 1])
+        if (strcmp(token, "gmax") == 0 || strcmp(token, "gavg") == 0)
+        {
+            if (depth < 1)
+                return npuFail(program, "a global pooling without its input");
+            const NpuNode *x = &program->nodes[stack[depth - 1]];
+            if (x->rank < 3)
+            {
+                char xShape[96];
+                npuShapeText(xShape, sizeof(xShape), x);
+                snprintf(program->error, sizeof(program->error),
+                         "%s takes an input [N, C, ...] of 3 to 5 dimensions, not %s",
+                         token[1] == 'm' ? "npuGlobalMaxPool" : "npuGlobalAvgPool", xShape);
+                return 0;
+            }
+            int64_t axes[NPU_MAX_RANK];
+            int64_t dims[NPU_MAX_RANK];
+            for (int d = 0; d < x->rank; d++)
+            {
+                if (d >= 2)
+                    axes[d - 2] = d;
+                dims[d] = d < 2 ? x->dims[d] : 1;
+            }
+            int input = stack[depth - 1];
+            int rank = x->rank;
+            int axesIndex = npuI64(program, axes, rank - 2);
+            stack[depth - 1] = npuBinary(program, token[1] == 'm' ? "ReduceMax" : "ReduceMean", input, axesIndex, rank, dims);
+            program->nodes[stack[depth - 1]].keepDims = 1;
             continue;
         }
 

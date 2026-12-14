@@ -127,6 +127,12 @@ so a kernel shaped for NVIDIA's GPUs is a poor fit there. The NPU is the integra
   - `npuMaxPool(x, options)` and `npuAvgPool(x, options)`: pooling of `x` [N, C, H, W], the options written in the
     call as for `npuConv2d`: `kernel` (given), `strides` (the kernel's by default) and `pads` (0). An average is of
     the window's elements in the input, pads left out;
+  - `npuMaxPool1d(x, options)`, `npuAvgPool1d(x, options)`: the same of `x` [N, C, L], kernel, strides and pads
+    numbers; run as a 2-D pooling of height 1 (an average with pads as the average of the input padded
+    with 0s over that of 1s: the NPU's compiler refuses the one of height 1 with pads);
+  - `npuGlobalMaxPool(x)`, `npuGlobalAvgPool(x)`: the max or the mean of `x` [N, C, ...] (1-D, 2-D or 3-D) over
+    all its axes after N and C, kept as 1s: [N, C, 1, 1] of [N, C, H, W], as ONNX's GlobalMaxPool and
+    GlobalAveragePool;
   - `npuMaxPool3d(x, options)`, `npuAvgPool3d(x, options)`: the same of `x` [N, C, D, H, W], each of kernel,
     strides and pads a number or `[d, h, w]`;
   - `npuLayerNorm(x, gamma?, beta?, epsilon?)`: `x` normalized along its last axis, `(x - mean) / sqrt(variance +
@@ -246,7 +252,7 @@ times the integrated GPU's `float` products here (in `f16`). A discrete GPU is f
 
 ## Not done
 
-- More operations: global pooling (a mean over both axes is `npuMean(npuMean(x))`), 1-D pooling, reductions over several axes at once; and more than one result from a graph.
+- More operations: reductions over several axes at once; and more than one result from a graph.
 - `Float16Array`s, and arrays kept on the NPU between products (as `GpuArray`s are on the GPU): each product copies.
 - Other NPUs: AMD's and Qualcomm's have no Level Zero driver (DirectML reaches them on Windows).
 - Tests on CI, which has no NPU: `test/npu/CMakeLists.txt` compiles the calls and checks the errors; `npu_matmul.ts`,
