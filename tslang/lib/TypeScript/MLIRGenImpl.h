@@ -712,6 +712,12 @@ class MLIRGenImpl
 
         clearState(statements);
 
+        // the messages before this loop are not its own: a block's statement that failed, whose declarations this
+        // loop is generating (mlirGen(Block)), has its error there. Cleared, it was lost when they failed too: a
+        // nested function capturing what the statement would have declared failed on the name, and only that
+        // follow-on error was reported (`const a = gpuArray(h)` under -mm=own, #1403)
+        auto messagesBefore = genContext.postponedMessages ? genContext.postponedMessages->size() : 0;
+
         auto notResolved = 0;
         do
         {
@@ -731,8 +737,11 @@ class MLIRGenImpl
                     continue;
                 }
 
-                // clear previous errors
-                genContext.postponedMessages->clear();
+                // clear previous errors (this loop's)
+                if (genContext.postponedMessages)
+                {
+                    rollbackPostponedErrorMessages(genContext.postponedMessages, messagesBefore);
+                }
                 if (failed(mlirGen(statement, genContext)))
                 {
                     if (noErrorLocation)
@@ -1080,6 +1089,7 @@ class MLIRGenImpl
             // TODO: we have issue, we can create IfStatement/ForStatment/WhileStatment (etc) which have blocks
             // which will not be removed as it is partially process code
             // so it will not be removed and cause "dirt" in the code which wil cause compile issue
+            auto messagesBeforeStatement = genContext.postponedMessages ? genContext.postponedMessages->size() : 0;
             if (failed(mlirGen(statement, genContext)))
             {
                 // special case to show errors in case of discovery, generics & evaluates
@@ -1094,6 +1104,13 @@ class MLIRGenImpl
                 if (mlir::failed(mlirGen(blockAST->statements, processIfDeclaration, processedDeclStatements, genContext)))
                 {
                     return mlir::failure();
+                }
+
+                // the first try's messages: the statement gives its own again if it fails again (they stayed, and
+                // the declarations loop no longer clears them)
+                if (processedDeclStatements > 0 && genContext.postponedMessages)
+                {
+                    rollbackPostponedErrorMessages(genContext.postponedMessages, messagesBeforeStatement);
                 }
 
                 // try to process it again
