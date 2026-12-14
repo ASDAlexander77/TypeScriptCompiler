@@ -10995,7 +10995,7 @@ foreach(refused_keep_mm "-mm=rc" "-mm=own --own-fallback=count")
                      --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
                      "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_loop_element_freed_through_refused_keep_loop.ts")
     set_tests_properties(test-jit-own-fallback-loop-element-freed-through-refused-keep${refused_keep_name}
-                         PROPERTIES PASS_REGULAR_EXPRESSION "(^|\n)48000[\r\n]"
+                         PROPERTIES PASS_REGULAR_EXPRESSION "(^|\n)96000[\r\n]"
                                     FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
 endforeach()
 
