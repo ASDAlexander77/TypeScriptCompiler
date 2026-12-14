@@ -1,4 +1,4 @@
-# Matrix products on the NPU (`npuMatMul`)
+# The NPU: matrix products and graphs of operations (`npuMatMul`, `npuRun`)
 
 `npuMatMul` multiplies `f16` matrices on an NPU (a neural processing unit, such as the Intel AI Boost in Core Ultra
 processors). It has `gpuMatMul`'s form ([docs/gpu.md](gpu.md)):
@@ -19,7 +19,8 @@ function main() {
 }
 ```
 
-It works for executables (`--emit=exe`) and under the JIT (`--emit=jit`). No SDK is needed, OpenVINO included: the
+`npuRun` runs more than a product: an arrow of matrix products and element-wise operations, made one NPU graph
+(below). Both work for executables (`--emit=exe`) and under the JIT (`--emit=jit`). No SDK is needed, OpenVINO included: the
 program loads Level Zero's loader (`ze_loader`) and finds the NPU's driver through it, as it does for Intel's GPUs.
 
 ## The call
@@ -33,8 +34,157 @@ program loads Level Zero's loader (`ze_loader`) and finds the NPU's driver throu
 - The options are written in the call, as `true` or `false`. Both transposes at once is an error. There is no
   `accumulate` (`gpuMatMul`'s): `npuMatMul's options are transposeA and transposeB, not 'accumulate'`.
 - `-mm=gc` only, as `gpuMatMul`.
-- With no NPU the program stops, saying why: `tslang npu: npuMatMul has no NPU: no NPU (Level Zero finds no NPU
+- With no NPU the program stops, saying why: `tslang npu: no NPU to run on: no NPU (Level Zero finds no NPU
   device)`. There is no fallback to the CPU or the GPU.
+
+## Graphs of operations: `npuRun`
+
+```ts
+npuRun(result, (x, w, b) => npuRelu(npuMatMul(x, w) + b), [x, m, k], [w, k, n], [b, n]);
+```
+
+`npuRun` runs an arrow on the NPU as one graph: a layer of a network (`relu(x·w + b)` above), a softmax of a product,
+a chain of element-wise operations, a convolution block (convolution, batch normalization, relu, pooling), a layer normalization. Its intermediate results stay on the NPU, and its inputs are copied there once:
+on the 285K the layer above is 4 to 7 times faster than `npuMatMul` followed by the bias and relu on the CPU
+(`test/npu/npu_run_bench.ts`: 1.2 against 5.0 ms at 256 x 1024 x 1024, 2.7 against 19 at 1024³, 17 against 71 at
+2048³).
+
+A batch of matrix products is one graph too, `npuRun(c, (a, b) => npuMatMul(a, b), [a, batch, m, k], [b, batch, k,
+n])`, or with one weight for the whole batch `[w, k, n]`. Against an `npuMatMul` per matrix (each a graph run and its
+copies), on the 285K, warm, copies included (`npu_run_bench.ts`, two runs):
+
+| batch of | one graph | one weight shared | `npuMatMul` each |
+|---|---|---|---|
+| 32 x 128 x 128 x 128 | 0.9 - 1.2 ms (0.12 - 0.15 TFLOPS) | 0.6 - 0.8 ms | 8.4 - 9.1 ms (0.01 - 0.02 TFLOPS) |
+| 8 x 512 x 512 x 512 | 1.8 - 2.0 ms (1.1 - 1.2 TFLOPS) | 1.5 ms | 4.8 - 5.2 ms (0.4 TFLOPS) |
+| 16 x 256 x 1024 x 256 | 2.7 - 3.2 ms (0.7 - 0.8 TFLOPS) | 1.6 - 1.9 ms | 9.3 - 10.9 ms (0.2 TFLOPS) |
+
+The smaller the matrices, the more a call's own cost counts: 32 small products are 8 to 10 times faster as one graph.
+
+Against the GPUs, `gpuMatMul` per matrix in floats (`npu_run_bench.ts` built with LLVM's GPU backends; the
+integrated GPU with `TSLANG_GPU=level-zero`). "Kept" leaves the arrays on the GPU between runs; "with copies"
+writes a and b there and reads c back for each product, as each NPU run does:
+
+| batch of | NPU, one graph | RTX 5080, kept | RTX 5080, with copies | Intel Graphics (285K), kept | with copies |
+|---|---|---|---|---|---|
+| 32 x 128 x 128 x 128 | 1.1 ms | 0.35 ms | 2.4 ms | 3.1 ms | 5.4 ms |
+| 8 x 512 x 512 x 512 | 1.7 ms (1.3 TFLOPS) | 0.22 ms (9.8 TFLOPS) | 3.1 ms | 17 ms (0.13 TFLOPS) | 21 ms |
+| 16 x 256 x 1024 x 256 | 2.2 - 2.6 ms | 0.79 ms | 5.5 ms | 22 ms | 28 ms |
+
+The discrete GPU computes several times faster once its arrays are there, but a batch that has to go there and back
+is faster on the NPU (1.8 to 2.5 times). The integrated GPU, through this compiler's own matrix kernels, is 3 to 10
+times slower than the NPU.
+`npuAttention` against the same attention on the GPUs in floats, two ways (`npu_run_bench.ts`'s kernels):
+
+- **per head:** two `gpuMatMul`s and a softmax kernel (a row a thread) for each head;
+- **fused:** one kernel for every head, as flash attention does it: a block of 128 threads takes 16 queries and
+  goes through the keys a tile at a time in its shared memory (`gpuShared`, `gpuBarrier`), with an online softmax,
+  so the scores never go to the GPU's memory; about 16 KB of shared memory a block. Checked against the per-head
+  result.
+
+"With copies" writes q, k and v to the GPU and reads the result back each run (two runs each):
+
+| attention | NPU, one graph | RTX 5080 per head, kept / with copies | RTX 5080 fused, kept / with copies |
+|---|---|---|---|
+| 12 heads, 512 x 64 | 2.4 - 2.5 ms | 5.5 - 5.6 / 7.8 - 8.0 ms | 0.75 / 1.4 ms |
+| 12 heads, 512 x 64, causal | 3.7 - 3.8 ms | 5.4 / 7.7 ms | 0.6 / 1.2 - 1.3 ms |
+| 32 heads, 1024 x 128, causal | 23 ms (0.75 TFLOPS) | 28 / 40 ms | 6.4 / 12 ms (2.7 TFLOPS) |
+
+The fused kernel puts the RTX 5080 ahead of the NPU (3.2 to 6.4 times, 1.8 to 3.1 with copies); the per-head
+version, 3 kernels a head and the scores through the GPU's memory, is behind it.
+
+On the 285K's integrated GPU (`TSLANG_GPU=level-zero`) the per-head version takes 44 ms (12 heads, 512 x 64) and
+357 ms (32 heads, 1024 x 128, causal), 9 to 18 times the NPU's time; the fused kernel 298 ms, 156 ms causal, and
+2.9 s. That GPU does about 0.3 TFLOPS of dependent multiply-adds where the RTX 5080 does 26, and it runs few
+blocks at once when each holds much shared memory (this kernel with 32 KB a block took 700 ms; with 16 KB, 298),
+so a kernel shaped for NVIDIA's GPUs is a poor fit there. The NPU is the integrated choice for attention.
+
+- The first argument is the `f16[]` the result is written to, flat, row-major; the second the arrow; then, for each of
+  the arrow's parameters in order, its input written in the call as `[array, sizes]`: an `f16[]` and its 1 to 4
+  sizes (`[x, m, k]` is an m x k matrix, `[b, n]` a vector). 8 inputs at most.
+- The arrow is one expression, `(x, ...) => expression` or `(x, ...) => { return expression; }`, made of:
+  - its parameters and numbers (constants, `f16` when computed);
+  - `+`, `-`, `*`, `/`, `**` and a prefix `-`, element-wise;
+  - `Math.abs`, `sqrt`, `exp`, `log`, `tanh`, `floor`, `ceil`, `pow`, and `Math.max` / `Math.min` of 2 or more;
+  - `npuMatMul(x, y, options?)`: the product of two matrices, with `transposeA` / `transposeB` as above; inputs of
+    3 or 4 dimensions are batches of matrices (the last two), the leading sizes broadcast;
+  - `npuSigmoid(x)`, `npuRelu(x)`, and `npuSoftmax(x)` along the last dimension (each row of a matrix);
+  - `npuConv2d(x, w, options?)`: a 2-D convolution of `x` [N, C, H, W] (N images of C channels) by the filters `w`
+    [O, C, kh, kw], giving [N, O, H', W']. The options, integers written in the call, each a number for both
+    height and width or `[height, width]`: `strides` (1), `pads` (0, added on both sides) and `dilations` (1);
+  - with `groups: g` (`npuConv2d(x, w, { groups: 2 })`), a grouped convolution: the input's C channels in g groups,
+    each convolved by its O / g of the filters, `w` [O, C / g, kh, kw], as PyTorch's `groups`;
+  - `npuDepthwiseConv2d(x, w, options?)`: a convolution of each channel by its own filters (groups of one
+    channel), `w` [C x m, 1, kh, kw] for m filters a channel; the options `npuConv2d`'s but groups;
+  - `npuMaxPool(x, options)` and `npuAvgPool(x, options)`: pooling of `x` [N, C, H, W], the options written in the
+    call as for `npuConv2d`: `kernel` (given), `strides` (the kernel's by default) and `pads` (0). An average is of
+    the window's elements in the input, pads left out;
+  - `npuLayerNorm(x, gamma?, beta?, epsilon?)`: `x` normalized along its last axis, `(x - mean) / sqrt(variance +
+    epsilon)`, times `gamma` plus `beta` (each the last axis's size) when given; `epsilon` a number written in the
+    call (1e-5 by default);
+  - `npuGroupNorm(x, groups, gamma?, beta?, epsilon?)`: `x` [N, C, ...] normalized in `groups` groups of C / groups
+    channels each (as PyTorch's `group_norm`), times `gamma` plus `beta` ([C], per channel) when given; `groups` and
+    `epsilon` (1e-5 by default) written in the call;
+  - `npuGelu(x, { approximate? }?)`: GELU, exact (`"none"`, by default) or with `approximate: "tanh"` its tanh
+    approximation, as PyTorch's;
+  - `npuAttention(q, k, v, { causal?, scale? }?)`: scaled dot-product attention, `softmax(q kᵀ * scale) v`, of
+    queries [..., L, d], keys [..., S, d] and values [..., S, dv] (the leading sizes a batch, or batch and heads),
+    giving [..., L, dv]; `causal: true` lets each query see the keys up to its own position (aligned at the top
+    left, as PyTorch's `is_causal`); `scale` 1 / sqrt(d) by default. Written in the call;
+  - `npuBatchNorm(x, gamma, beta, mean, variance, epsilon?)`: batch normalization as a trained network runs it,
+    per channel (axis 1) of `x` [N, C, ...]: `(x - mean) / sqrt(variance + epsilon) * gamma + beta`, the four
+    [C] inputs, `epsilon` a number written in the call (1e-5 by default). Broadcasting can't say "per channel" with
+    [C] vectors (they line up with the last axis), so this is an operation of its own;
+  - `npuReshape(x, [sizes])`: the same elements in another shape, 1 to 4 sizes written in the call, one of them
+    `-1` at most (what the elements leave): `npuReshape(conv, [n, -1])` flattens each image;
+  - `npuTranspose(x, [order]?)`: the axes in that order (each once), reversed when none is given:
+    `npuMatMul(m, npuTranspose(m))`;
+  - `npuConcat([a, b, ...], axis?)`: 1 to 8 arrays joined along the axis (0 by default, from the end if negative),
+    their other sizes the same: `npuConcat([x, x * 2], -1)`;
+  - `npuSlice(x, axis, start, end?, step?)`: the elements from `start` to `end` (not included) along the axis,
+    every `step` (1 by default); `start` and `end` from the end when negative and clamped to the axis, as Python's
+    slices, `end` the axis's end by default: `npuSlice(m, 0, -2)` is the last two rows;
+  - `npuGather(x, indices, axis?)`: the elements of `x` at the indices along the axis (0 by default), the indices
+    an input or expression of whole numbers (negative from the end; f16 holds them exactly up to 2048): an embedding
+    lookup is `npuGather(table, ids)`; a number index drops the axis, `npuGather(m, 2, 1)` is column 2;
+  - `npuScatter(x, indices, updates, axis?)`: `npuGather`'s inverse, `x` with the slices at the indices (whole
+    numbers, 0 or more) along the axis (0 by default) replaced by `updates`, whose sizes are `x`'s with the axis's
+    replaced by the indices'. With an index given twice, which update lands is not said;
+  - `npuTopK(x, k, { axis?, largest? }?)` and `npuTopKIndices`: the `k` largest (or smallest, `largest: false`)
+    along the axis (the last by default), sorted, or their indices (as numbers); `k` and the options written in the
+    call. Which of equal values comes first is not said;
+  - `npuPad(x, pads, { mode?, value? }?)`: `x` padded, `pads` an integer for both sides of every axis or
+    `[[before, after], ...]` one pair per axis, written in the call; `mode` `"constant"` (with `value`, 0 by
+    default), `"edge"`, `"reflect"` or `"symmetric"`;
+  - `npuResize(x, [sizes] | scale, { mode?, alignCorners? }?)`: `x` resized, the last axes to the sizes (1 to 4
+    integers), or the last two (one of a vector) scaled by a number (the sizes floored): `npuResize(x, 2)` doubles
+    an image's height and width. `mode` `"nearest"` (by default), `"linear"` or `"cubic"`, sampled as PyTorch's
+    `interpolate` does, or with `alignCorners: true` as its `align_corners=True`; all written in the call;
+  - `npuSum(x, axis?, keepDims?)`, `npuMean`, `npuReduceMax` and `npuReduceMin`: along one axis, the last by
+    default (`-1`; an axis from the end when negative), an integer written in the call. The axis is dropped, or kept
+    as a size of 1 with `keepDims` `true`, so that the result broadcasts back: `x - npuMean(x, -1, true)` takes each
+    row's mean from it. A reduction of a vector is a number (the result array 1 element).
+
+  Anything else is an error when the program is compiled, naming it: a variable of the program, say, is not read in
+  the arrow (`not 's' (only the arrow's own parameters: give it as an input)`): give it as an input.
+- Element-wise operations of different shapes broadcast as NumPy's do, from the last dimension: an m x n matrix plus
+  `[b, n]` adds `b` to each row, and a number to every element; a convolution's [N, O, H', W'] plus `[b, O, 1, 1]`
+  adds `b` per output channel.
+
+```ts
+// a convolution layer, and a layer normalization of each row
+npuRun(y, (x, f, b) => npuRelu(npuConv2d(x, f, { pads: 1 }) + b), [x, n, c, h, w], [f, o, c, 3, 3], [b, o, 1, 1]);
+npuRun(z, (m) => (m - npuMean(m, -1, true)) / Math.sqrt(npuMean((m - npuMean(m, -1, true)) ** 2, -1, true) + 1e-5),
+       [m, rows, cols]);
+```
+- The shapes are known when the program runs, so they are checked then, and the program stops naming what is wrong:
+  `tslang npu: npuRun: npuMatMul of [2, 3] and [2, 3]: the inner sizes differ (3 and 2)`, or a result array shorter
+  than the result (`the result has 4 elements ([2, 2]), its array 3`). An input array shorter than its sizes is a
+  `RangeError` (`npuRun: input 1 has 4 elements, its sizes 6`).
+- A graph is made, compiled and kept per arrow and input sizes, as `npuMatMul`'s are per shape: the first call of a
+  new shape compiles (0.05 s for small graphs, about as long as the product alone for big ones); later calls and runs
+  reuse it.
+- `-mm=gc` only.
 
 ## Precision
 
@@ -46,21 +196,24 @@ the largest error was about 3·10⁻⁴ of the largest `|c|` (k up to 4096). `te
 ## How it runs
 
 An NPU does not run kernels: it runs graphs of operations (matrix products, convolutions, activations), which the
-compiler inside its driver compiles for it. So `npuMatMul` writes a graph per product shape (`m`, `n`, `k` and the
-form): OpenVINO's IR, as text (two `f16` `Parameter`s, a `MatMul`, a `Result`), which the runtime
+compiler inside its driver compiles for it. So tslang compiles `npuRun`'s arrow to a short program, postfix (`p0 p1 mm00 p2 add relu`
+for the layer above: inputs, constants and operations), and when it runs the runtime writes the program's graph for
+the inputs' sizes, working out each operation's shape: OpenVINO's IR, as text (`Parameter`s, `Const`s for the
+numbers, the operations, a `Result`), which the runtime
 (`lib/TypeScriptAsyncRuntime/NpuRuntime.c`) gives to Level Zero's graph extension (`ZE_extension_graph`, 1.8 or later),
-the interface OpenVINO's own NPU plugin uses.
+the interface OpenVINO's own NPU plugin uses. `npuMatMul` is the program `p0 p1 mm00` (or `mm01`, `mm10`).
 
-- **Compiling a shape takes time**: 50 ms for a small product, 0.4 s at 1024³, 1 to 1.5 s at 2048³, 8 to 14 s at
+- **Compiling a graph takes time**: 50 ms for a small product, 0.4 s at 1024³, 1 to 1.5 s at 2048³, 8 to 14 s at
   4096³ on the 285K. The driver does not keep them between runs, so tslang does: a compiled graph is kept for the
-  run (16 shapes; the least recently used is dropped), and its native blob on disk, where the next run loads it in
+  run (16 graphs; the least recently used is dropped), and its native blob on disk, where the next run loads it in
   under a millisecond. The cache is `%LOCALAPPDATA%\tslang\npu-cache` on Windows, `$XDG_CACHE_HOME/tslang/npu-cache`
   or `~/.cache/tslang/npu-cache` elsewhere; `TSLANG_NPU_CACHE=<dir>` puts it elsewhere and `TSLANG_NPU_CACHE=0` keeps
-  none. A file's name has the compiler's and the driver's versions, so a driver update compiles again.
-- **The arrays are copied** into memory the NPU reads, and `c` back out, for each product.
-- **One product at a time**: calls from several threads wait for each other.
+  none. A file's name has a hash of the program and sizes, and the compiler's and the driver's versions (a driver
+  update compiles again); the file starts with the program and sizes it is for.
+- **The arrays are copied** into memory the NPU reads, and the result back out, for each call.
+- **One call at a time**: calls from several threads wait for each other.
 - `TSLANG_NPU_VERBOSE=1` prints the NPU, its driver's versions, and for each product whether its graph was compiled or
-  loaded, and how long it ran.
+  loaded, and how long it ran; `TSLANG_NPU_VERBOSE=2` the graphs' IR too.
 
 Level Zero's loader keeps the flags of the first `zeInit` in a process, so the GPU's runtime and the NPU's both
 initialize it for all devices (`zeInit(0)`) and pick theirs by type: a program can use the Intel GPU and the NPU.
@@ -83,9 +236,8 @@ times the integrated GPU's `float` products here (in `f16`). A discrete GPU is f
 
 ## Not done
 
-- Other operations (element-wise ones, convolutions, softmax) and chains of them in one graph, which is where an NPU
-  pays most: a graph's inputs read once, its intermediate results kept on the NPU.
+- More operations: global pooling (a mean over both axes is `npuMean(npuMean(x))`), 1-D and 3-D convolutions, reductions over several axes at once; and more than one result from a graph.
 - `Float16Array`s, and arrays kept on the NPU between products (as `GpuArray`s are on the GPU): each product copies.
 - Other NPUs: AMD's and Qualcomm's have no Level Zero driver (DirectML reaches them on Windows).
-- Tests on CI, which has no NPU: `test/npu/CMakeLists.txt` compiles the calls and checks the errors; `npu_matmul.ts`
-  runs by hand.
+- Tests on CI, which has no NPU: `test/npu/CMakeLists.txt` compiles the calls and checks the errors; `npu_matmul.ts`,
+  `npu_run.ts` and `npu_conv_reduce.ts` run by hand.
