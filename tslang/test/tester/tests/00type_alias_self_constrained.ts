@@ -9,5 +9,5 @@ function main() {
     print(x.a, x.b);
     const y: Pick2<string, { k: number }> = { k: "kay" };
     print(y.k);
-    print("done");
+    print("done.");
 }

@@ -12,5 +12,5 @@ function main() {
     const w = { test: { smth: 7 } };
     const f = <A extends string, B extends string, R>(x: Field<A, Field<B, R>>): number => 1;
     print(f(w));
-    print("done");
+    print("done.");
 }
