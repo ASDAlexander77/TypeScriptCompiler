@@ -716,7 +716,7 @@ class MLIRGenImpl
         // loop is generating (mlirGen(Block)), has its error there. Cleared, it was lost when they failed too: a
         // nested function capturing what the statement would have declared failed on the name, and only that
         // follow-on error was reported (`const a = gpuArray(h)` under -mm=own, #1403)
-        auto messagesBefore = genContext.postponedMessages->size();
+        auto messagesBefore = genContext.postponedMessages ? genContext.postponedMessages->size() : 0;
 
         auto notResolved = 0;
         do
@@ -738,7 +738,10 @@ class MLIRGenImpl
                 }
 
                 // clear previous errors (this loop's)
-                rollbackPostponedErrorMessages(genContext.postponedMessages, messagesBefore);
+                if (genContext.postponedMessages)
+                {
+                    rollbackPostponedErrorMessages(genContext.postponedMessages, messagesBefore);
+                }
                 if (failed(mlirGen(statement, genContext)))
                 {
                     if (noErrorLocation)
