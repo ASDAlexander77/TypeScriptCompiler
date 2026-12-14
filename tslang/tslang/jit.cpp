@@ -124,7 +124,7 @@ extern "C" void __tslang_gpu_print_to(void *replay);
 extern "C" void __tslang_gpu_sync(void);
 extern "C" void __tslang_npu_matmul(void *c, void *a, void *b, int m, int n, int k, int form);
 extern "C" void __tslang_npu_run_begin(const char *program);
-extern "C" void __tslang_npu_run_input(void *array, int rank, int d0, int d1, int d2, int d3);
+extern "C" void __tslang_npu_run_input(void *array, int rank, int d0, int d1, int d2, int d3, int d4);
 extern "C" void __tslang_npu_run_end(void *result);
 extern "C" void __tslang_gpu_seed(int64_t);
 
