@@ -233,8 +233,9 @@ across launches, and a `GpuArray` lives there for as long as the program keeps i
   `-mm=rc`:
   - A kernel's code has no counts. Its arrays and objects are the program's, held for the launch, or its own (on its
     threads' stacks, `gpuLocal`, `gpuShared`), and the GPU's copies of them have no count word.
-  - A kernel stores no reference into an object the launch gave it (`nodes[i].next = nodes[0]`): that is an error.
-    The field would come back uncounted, and the object it names could be freed while the field holds it. Under
+  - A kernel stores no reference into an object the launch gave it (`nodes[i].next = nodes[0]`, or `= null`): that
+    is an error. The field would come back uncounted: the object it names could be freed while the field holds it,
+    and the one it held would never be. Under
     `-mm=gc` the collector sees the field, and the kernel is fine.
   - `gpuBatch` is an error. The arrays a batch keeps on the GPU are kept alive by the collector until the batch ends,
     when the written ones are copied back; `-mm=rc` could free one before then and give its address to a new array.

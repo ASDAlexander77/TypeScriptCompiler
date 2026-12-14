@@ -1218,11 +1218,13 @@ if ("NVPTX" IN_LIST LLVM_TARGETS_TO_BUILD)
                          FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}|__tslang_gpu_batch_begin" TIMEOUT 120)
 
     # what -mm=rc refuses, with the reason
-    set(gpu_rc_error_names batch array class-relink class-store calls-heap)
-    set(gpu_rc_error_files batch_empty array class_relink class_store calls_heap)
+    set(gpu_rc_error_names batch array class-relink class-relink-null class-relink-optional class-store calls-heap)
+    set(gpu_rc_error_files batch_empty array class_relink class_relink_null class_relink_optional class_store calls_heap)
     set(gpu_rc_error_patterns
         "gpuBatch is supported under -mm=gc only: it keeps the arrays it launches with"
         "gpuArray is supported under -mm=gc only: a GpuArray's memory is given back when the collector"
+        "'k' stores a reference into an object the launch gave it"
+        "'k' stores a reference into an object the launch gave it"
         "'k' stores a reference into an object the launch gave it"
         "'k' stores a reference into an object the launch gave it"
         "it makes something on the CPU's heap")

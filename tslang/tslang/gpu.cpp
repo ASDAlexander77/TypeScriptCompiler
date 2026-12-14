@@ -5310,6 +5310,26 @@ llvm::Expected<std::unique_ptr<llvm::Module>> prepareDeviceModule(llvm::Module &
     // hold one another
     if (refCounted)
     {
+        // (a pointer, or one in an aggregate: an optional field's `{ptr, i1}`)
+        std::function<bool(llvm::Type *)> holdsPointer = [&](llvm::Type *type) {
+            if (type->isPointerTy())
+            {
+                return true;
+            }
+
+            if (auto structType = llvm::dyn_cast<llvm::StructType>(type))
+            {
+                return llvm::any_of(structType->elements(), holdsPointer);
+            }
+
+            if (auto arrayType = llvm::dyn_cast<llvm::ArrayType>(type))
+            {
+                return holdsPointer(arrayType->getElementType());
+            }
+
+            return false;
+        };
+
         std::vector<llvm::Function *> kernels;
         for (auto &kernelName : kernelNames)
         {
@@ -5324,8 +5344,8 @@ llvm::Expected<std::unique_ptr<llvm::Module>> prepareDeviceModule(llvm::Module &
             for (auto &instruction : llvm::instructions(*function))
             {
                 auto store = llvm::dyn_cast<llvm::StoreInst>(&instruction);
-                if (!store || !store->getValueOperand()->getType()->isPointerTy() ||
-                    llvm::isa<llvm::ConstantPointerNull>(store->getValueOperand()))
+                // null too: the reference the field held is given up, uncounted (a leak)
+                if (!store || !holdsPointer(store->getValueOperand()->getType()))
                 {
                     continue;
                 }
@@ -5343,7 +5363,8 @@ llvm::Expected<std::unique_ptr<llvm::Module>> prepareDeviceModule(llvm::Module &
                 }
 
                 return makeError("'" + sourceName(function->getName()) +
-                                 "' stores a reference into an object the launch gave it (`a[i].next = a[0]`), "
+                                 "' stores a reference into an object the launch gave it (`a[i].next = a[0]`, "
+                                 "or null), "
                                  "which -mm=rc does not count on the GPU: under -mm=rc a kernel changes an object's "
                                  "fields of numbers, not which objects its fields hold");
             }
