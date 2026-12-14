@@ -641,7 +641,8 @@ namespace own_signature
 
     void OwnershipSignaturePass::markCapturedArgs()
     {
-        // A parameter a function captures: its value, read out of its slot (and through casts, a field read out of it -
+        // A parameter a function captures: its value, read out of its slot (and through casts, an array or tuple made of
+        // it, a field read out of it -
         // `mk(h.k)` shares what is under `h` - and a call's result that borrows it, `id(k)`), or its slot itself (a
         // cell), stored into a closure's capture box - or given to a call whose callees capture that argument. The
         // walk is bounded (64 values): a value past it is not marked, as before #1373.
@@ -660,8 +661,9 @@ namespace own_signature
                     {
                         values.push_back(loadOp.getResult());
                     }
-                    else if (mlir::isa<mlir_ts::CastOp>(user))
+                    else if (mlir::isa<mlir_ts::CastOp, mlir_ts::CreateArrayOp, mlir_ts::CreateTupleOp>(user))
                     {
+                        // (an array or tuple made of it: `const arr = [k]` captured shares `k`, #1375)
                         values.push_back(user->getResult(0));
                     }
                     else if (auto fieldOp = mlir::dyn_cast<mlir_ts::PropertyRefOp>(user);
