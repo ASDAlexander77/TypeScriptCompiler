@@ -2048,9 +2048,31 @@ namespace mlirgen
 
             for (auto &extendingType : heritageClause->types)
             {
+                // (the ops the base expression makes here: only those may be erased below)
+                auto *insertionBlock = builder.getInsertionBlock();
+                auto insertionPoint = builder.getInsertionPoint();
+                mlir::Operation *opBefore =
+                    insertionBlock && insertionPoint != insertionBlock->begin() ? &*std::prev(insertionPoint) : nullptr;
                 auto result = mlirGen(extendingType, genContext);
                 EXIT_IF_FAILED_OR_NO_VALUE(result)
                 auto baseValue = V(result);
+                auto madeHere = [&](mlir::Operation *op) {
+                    if (!insertionBlock || op->getBlock() != insertionBlock)
+                    {
+                        return false;
+                    }
+
+                    for (auto *made = opBefore ? opBefore->getNextNode() : &insertionBlock->front(); made;
+                         made = made->getNextNode())
+                    {
+                        if (made == op)
+                        {
+                            return true;
+                        }
+                    }
+
+                    return false;
+                };
                 auto baseType = baseValue.getType();
 
                 // a module `const` naming a class (`const k = B; class D extends k`) holds that class's value
@@ -2065,9 +2087,12 @@ namespace mlirgen
                 }
 
                 // only the base's type is wanted. A base named by a parameter (`class extends Base` in a
-                // mixin) is read by a load emitted here, outside the function that owns the parameter
+                // mixin) is read by a load emitted here, outside the function that owns the parameter. Only one made
+                // here: a local `const` is read as its initializer's value (`const jS: typeof A = null!; class C
+                // extends jS`), and erasing that left the const naming an erased op for the next pass - a crash (tsc's
+                // extendPrivateConstructorClass2)
                 if (auto baseOp = baseValue.getDefiningOp();
-                    baseOp && !isa<mlir_ts::ClassRefOp>(baseOp) && baseOp->use_empty())
+                    baseOp && !isa<mlir_ts::ClassRefOp>(baseOp) && baseOp->use_empty() && madeHere(baseOp))
                 {
                     baseOp->erase();
                 }

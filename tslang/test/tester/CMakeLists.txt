@@ -2871,6 +2871,13 @@ foreach(sweep_mm gc rc none own)
         tslang_add_test(NAME test-compile-${sweep_test}-${sweep_mm} COMMAND test-runner -mm=${sweep_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${sweep_test}.ts")
     endforeach()
 endforeach()
+# ...and a class extending a local const of a class-value type in a function: the error, not a crash
+add_test(NAME test-class-extends-local-class-value
+         COMMAND $<TARGET_FILE:tslang> --emit=mlir --no-default-lib
+                 "${PROJECT_SOURCE_DIR}/test/tester/tests/00class_extends_local_class_value.ts" -o -)
+set_tests_properties(test-class-extends-local-class-value
+                     PROPERTIES PASS_REGULAR_EXPRESSION "error: class cannot extend a class value"
+                                FAIL_REGULAR_EXPRESSION "Exception Code|Stack dump")
 # Object literals are references (#1205, #1206; docs/superpowers/specs/2026-12-11-object-literal-references-design.md):
 # a value of an object type is one object every holder shares - under -mm=own too since the design's stage 4
 foreach(identity_mm gc rc none own)
