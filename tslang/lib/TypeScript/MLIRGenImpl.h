@@ -1881,16 +1881,32 @@ class MLIRGenImpl
             return false;
         }
 
-        auto sameValue = [&](mlir::Value a, mlir::Value b) {
-            if (auto castOp = a.getDefiningOp<mlir_ts::CastOp>())
+        // (through a cast, and a base class's storage of the object: `q.v` of a `v` a base declares)
+        auto skip = [](mlir::Value value) {
+            for (auto depth = 0; depth < 8; depth++)
             {
-                a = castOp.getIn();
+                if (auto castOp = value.getDefiningOp<mlir_ts::CastOp>())
+                {
+                    value = castOp.getIn();
+                    continue;
+                }
+
+                auto refType = dyn_cast<mlir_ts::RefType>(value.getType());
+                auto storageRef = value.getDefiningOp<mlir_ts::PropertyRefOp>();
+                if (storageRef && refType && isa<mlir_ts::ClassStorageType>(refType.getElementType()))
+                {
+                    value = storageRef.getObjectRef();
+                    continue;
+                }
+
+                break;
             }
 
-            if (auto castOp = b.getDefiningOp<mlir_ts::CastOp>())
-            {
-                b = castOp.getIn();
-            }
+            return value;
+        };
+        auto sameValue = [&](mlir::Value a, mlir::Value b) {
+            a = skip(a);
+            b = skip(b);
 
             auto loadA = a.getDefiningOp<mlir_ts::LoadOp>();
             auto loadB = b.getDefiningOp<mlir_ts::LoadOp>();
@@ -1956,8 +1972,21 @@ class MLIRGenImpl
             }
         }
 
-        // the object the field is in, and the places it is under, down to the local's
+        // the object the field is in (through a base class's storage: the object, not its storage, #1398), and the
+        // places it is under, down to the local's
         auto object = fieldOp->getOperand(0);
+        for (auto depth = 0; depth < 8; depth++)
+        {
+            auto refType = dyn_cast<mlir_ts::RefType>(object.getType());
+            auto storageRef = object.getDefiningOp<mlir_ts::PropertyRefOp>();
+            if (!storageRef || !refType || !isa<mlir_ts::ClassStorageType>(refType.getElementType()))
+            {
+                break;
+            }
+
+            object = storageRef.getObjectRef();
+        }
+
         llvm::SmallVector<mlir::Value> places;
         mlir::Value localPlace;
         auto under = object;
@@ -11133,7 +11162,9 @@ class MLIRGenImpl
                 storeReference = storeElementRef->getResult(0);
             }
 
-            auto heldObject = holdFieldObjectForWrite(location, storeReference);
+            // (the field as the left side named it: an interface's optional field is written through a place taken
+            // after the right side, from which a scan for what the right side did sees nothing)
+            auto heldObject = holdFieldObjectForWrite(location, loadOp.getReference());
 
             // `n = n`, or `n = (n = f(), n)`: the value was just read out of this local and nothing since has
             // written anywhere, so storing it back changes nothing. Emitting it anyway costs -mm=own the

@@ -10980,7 +10980,7 @@ foreach(field_reassign_g2_mm "-mm=rc" "-mm=own" "-mm=own --own-fallback=count")
                      --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
                      "${PROJECT_SOURCE_DIR}/test/tester/own/own_field_named_before_owner_reassigned_group2.ts")
     set_tests_properties(test-jit-own-field-named-before-owner-reassigned-group2${field_reassign_g2_mm_name}
-                         PROPERTIES PASS_REGULAR_EXPRESSION "(^|\n)238000[\r\n]"
+                         PROPERTIES PASS_REGULAR_EXPRESSION "(^|\n)478000[\r\n]"
                                     FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
 endforeach()
 
