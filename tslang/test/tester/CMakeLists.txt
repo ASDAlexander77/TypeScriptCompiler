@@ -8087,7 +8087,9 @@ foreach(fallback_test own/own_err_shared_union_owned
                       own/own_fallback_lent_let_finally_read_stays_error
                       own/own_fallback_cell_written_before_return_stays_error own/own_err_loop_binding_nested
                       own/own_fallback_literal_of_param_place_stays_error
-                      own/own_fallback_param_cell_in_literal_stays_error)
+                      own/own_fallback_param_cell_in_literal_stays_error
+                      own/own_err_generator_param_assigned
+                      own/own_fallback_generator_param_assigned_closure_stays_error)
     get_filename_component(fallback_name "${fallback_test}" NAME)
     add_test(NAME test-own-fallback-ir-${fallback_name}
              COMMAND ${CMAKE_COMMAND} -DTSLANG=$<TARGET_FILE:tslang> -DMODE=EXPECT_ERROR
@@ -8884,6 +8886,7 @@ set(own_error_cases
     "own_err_closure_copy_moved|:13:11: error: '[^']*' borrows '[^']*', which it captures, but runs here after '[^']*' is released"
     "own_err_closure_param_assigned|:9:5: error: '[^']*' is a captured parameter and cannot be assigned under -mm=own: its value is the caller's"
     "own_err_closure_assigns_param|:8:15: error: '[^']*' is a captured parameter and cannot be assigned under -mm=own: its value is the caller's"
+    "own_err_generator_param_assigned|:10:5: error: '[^']*' is a captured parameter and cannot be assigned under -mm=own: its value is the caller's"
     "own_err_unknown_producer|:5:11: error: '[^']*' takes a second reference"
     "own_err_generator_outlives_arg|:12:11: error: 'it' is used here after the value it borrows is released or overwritten"
     "own_err_generator_bounded_escapes|:8:17: error: a value that borrows its generator's arguments cannot be stored, returned or captured"

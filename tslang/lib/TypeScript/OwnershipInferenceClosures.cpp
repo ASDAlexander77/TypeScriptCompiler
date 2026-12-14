@@ -1189,6 +1189,34 @@ namespace own_inference
 
     void OwnershipInferencePass::checkBorrowedReads()
     {
+        // a generator's parameter assigned in its body (`c = new S()` in `next`): its cell, in the state's box, borrows
+        // the caller's value, which the assignment's release would free - and nothing would own the new one (#1358)
+        auto assigned = false;
+        getFunction().walk([&](mlir::Operation *op) {
+            auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(op);
+            auto cell = mlir::isa<mlir_ts::ReleaseSlotOp>(op) ? op->getOperand(0)
+                        : storeOp                             ? storeOp.getReference()
+                                                              : mlir::Value();
+            if (assigned || !cell || !isBorrowingCell(cell) || !ownsHeap(op->getLoc(), mlir::cast<mlir_ts::RefType>(cell.getType()).getElementType()))
+            {
+                return;
+            }
+
+            assigned = true;
+            // named by its field of the box: the parameter's name
+            std::string name = ownerName(cell).str();
+            auto fieldOp = cell.getDefiningOp<mlir_ts::LoadOp>().getReference().getDefiningOp<mlir_ts::PropertyRefOp>();
+            auto boxType = mlir::dyn_cast<mlir_ts::RefType>(fieldOp->getOperand(0).getType());
+            auto tupleType = boxType ? mlir::dyn_cast<mlir_ts::TupleType>(boxType.getElementType()) : mlir_ts::TupleType();
+            if (auto id = tupleType ? mlir::dyn_cast_or_null<mlir::StringAttr>(tupleType.getFieldInfo(fieldOp.getPosition()).id)
+                                    : mlir::StringAttr())
+            {
+                name = id.getValue().str();
+            }
+
+            reportCapturedParamAssigned(op, name);
+        });
+
         getFunction().walk([&](mlir_ts::LoadOp loadOp) {
             auto ref = loadOp.getReference();
             if (!ownsHeap(loadOp.getResult()) || !(isBorrowingCell(ref) || isBorrowingBoxField(ref) || isBorrowingField(ref)))
