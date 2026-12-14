@@ -1,5 +1,6 @@
 // npuRun's speed (docs/npu.md): a layer, relu(x·w + b), as one NPU graph against npuMatMul followed by the bias and
-// relu on the CPU; warm (the graphs compiled or loaded by the first call), copies included.
+// relu on the CPU; a batch of matrix products as one graph against an npuMatMul per matrix; and attention. Warm (the
+// graphs compiled or loaded by the first call), copies included.
 //
 //   tslang --emit=exe npu_run_bench.ts -o npu_run_bench.exe
 function halvesOf(n: int): f16[] {
@@ -39,8 +40,71 @@ function bench(m: int, k: int, n: int, reps: int) {
     print(`${m}x${k}x${n}: one graph ${fused.toFixed(2)} ms, npuMatMul + CPU bias/relu ${separate.toFixed(2)} ms`);
 }
 
+// a batch of `batch` products [m, k]·[k, n]: one graph of [batch, m, k]·[batch, k, n] against an npuMatMul each, and
+// against one weight shared by the batch ([batch, m, k]·[k, n], broadcast)
+function benchBatch(batch: int, m: int, k: int, n: int, reps: int) {
+    const a = halvesOf(batch * m * k);
+    const b = halvesOf(batch * k * n);
+    const c = halvesOf(batch * m * n);
+    const flops = 2.0 * batch * m * n * k;
+
+    npuRun(c, (a, b) => npuMatMul(a, b), [a, batch, m, k], [b, batch, k, n]);
+    let start = Date.now();
+    for (let r = 0; r < reps; r++) npuRun(c, (a, b) => npuMatMul(a, b), [a, batch, m, k], [b, batch, k, n]);
+    const one = (Date.now() - start) / reps;
+
+    npuRun(c, (a, w) => npuMatMul(a, w), [a, batch, m, k], [b, k, n]);
+    start = Date.now();
+    for (let r = 0; r < reps; r++) npuRun(c, (a, w) => npuMatMul(a, w), [a, batch, m, k], [b, k, n]);
+    const shared = (Date.now() - start) / reps;
+
+    // the same products one call each, from arrays of their own (made once, not timed)
+    const as: f16[][] = [], bs: f16[][] = [], cs: f16[][] = [];
+    for (let i = 0; i < batch; i++) {
+        as.push(halvesOf(m * k));
+        bs.push(halvesOf(k * n));
+        cs.push(halvesOf(m * n));
+    }
+    npuMatMul(cs[0], as[0], bs[0], m, n, k);
+    start = Date.now();
+    for (let r = 0; r < reps; r++)
+        for (let i = 0; i < batch; i++) npuMatMul(cs[i], as[i], bs[i], m, n, k);
+    const each = (Date.now() - start) / reps;
+
+    const tflops = (ms: number) => (flops / (ms * 1e9)).toFixed(2);
+    print(`batch ${batch} of ${m}x${k}x${n}: one graph ${one.toFixed(2)} ms (${tflops(one)} TFLOPS), one weight ${shared.toFixed(2)} ms, ` +
+          `npuMatMul each ${each.toFixed(2)} ms (${tflops(each)} TFLOPS)`);
+}
+
+// attention of `heads` heads, `length` queries and keys of `size`: softmax(q·kᵀ / sqrt(size))·v as one graph
+function benchAttention(heads: int, length: int, size: int, causal: boolean, reps: int) {
+    const q = halvesOf(heads * length * size);
+    const k = halvesOf(heads * length * size);
+    const v = halvesOf(heads * length * size);
+    const o = halvesOf(heads * length * size);
+    const flops = 4.0 * heads * length * length * size;
+
+    if (causal) npuRun(o, (q, k, v) => npuAttention(q, k, v, { causal: true }), [q, heads, length, size], [k, heads, length, size], [v, heads, length, size]);
+    else npuRun(o, (q, k, v) => npuAttention(q, k, v), [q, heads, length, size], [k, heads, length, size], [v, heads, length, size]);
+    const start = Date.now();
+    for (let r = 0; r < reps; r++) {
+        if (causal) npuRun(o, (q, k, v) => npuAttention(q, k, v, { causal: true }), [q, heads, length, size], [k, heads, length, size], [v, heads, length, size]);
+        else npuRun(o, (q, k, v) => npuAttention(q, k, v), [q, heads, length, size], [k, heads, length, size], [v, heads, length, size]);
+    }
+    const time = (Date.now() - start) / reps;
+    print(`attention ${heads} heads, ${length} x ${size}${causal ? ", causal" : ""}: ${time.toFixed(2)} ms (${(flops / (time * 1e9)).toFixed(2)} TFLOPS)`);
+}
+
 function main() {
     bench(256, 1024, 1024, 20);
     bench(1024, 1024, 1024, 10);
     bench(2048, 2048, 2048, 5);
+
+    benchBatch(32, 128, 128, 128, 20);
+    benchBatch(8, 512, 512, 512, 10);
+    benchBatch(16, 256, 1024, 256, 10);
+
+    benchAttention(12, 512, 64, false, 10);
+    benchAttention(12, 512, 64, true, 10);
+    benchAttention(32, 1024, 128, true, 5);
 }

@@ -49,6 +49,20 @@ on the 285K the layer above is 4 to 7 times faster than `npuMatMul` followed by 
 (`test/npu/npu_run_bench.ts`: 1.2 against 5.0 ms at 256 x 1024 x 1024, 2.7 against 19 at 1024³, 17 against 71 at
 2048³).
 
+A batch of matrix products is one graph too, `npuRun(c, (a, b) => npuMatMul(a, b), [a, batch, m, k], [b, batch, k,
+n])`, or with one weight for the whole batch `[w, k, n]`. Against an `npuMatMul` per matrix (each a graph run and its
+copies), on the 285K, warm, copies included (`npu_run_bench.ts`, two runs):
+
+| batch of | one graph | one weight shared | `npuMatMul` each |
+|---|---|---|---|
+| 32 x 128 x 128 x 128 | 0.9 - 1.2 ms (0.12 - 0.15 TFLOPS) | 0.6 - 0.8 ms | 8.4 - 9.1 ms (0.01 - 0.02 TFLOPS) |
+| 8 x 512 x 512 x 512 | 1.8 - 2.0 ms (1.1 - 1.2 TFLOPS) | 1.5 ms | 4.8 - 5.2 ms (0.4 TFLOPS) |
+| 16 x 256 x 1024 x 256 | 2.7 - 3.2 ms (0.7 - 0.8 TFLOPS) | 1.6 - 1.9 ms | 9.3 - 10.9 ms (0.2 TFLOPS) |
+
+The smaller the matrices, the more a call's own cost counts: 32 small products are 8 to 10 times faster as one graph.
+`npuAttention` of 12 heads, 512 queries and keys of 64 takes 2.2 - 2.6 ms (3.1 - 3.5 causal); of 32 heads, 1024 of
+128, causal, 21 - 23 ms (0.75 - 0.83 TFLOPS).
+
 - The first argument is the `f16[]` the result is written to, flat, row-major; the second the arrow; then, for each of
   the arrow's parameters in order, its input written in the call as `[array, sizes]`: an `f16[]` and its 1 to 4
   sizes (`[x, m, k]` is an m x k matrix, `[b, n]` a vector). 8 inputs at most.
