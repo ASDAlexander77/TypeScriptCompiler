@@ -43,7 +43,7 @@ tslang_add_npu_error_test(run-input-form run_input_form.ts
 tslang_add_npu_error_test(run-numbers run_numbers.ts
     "npuRun's arrays are f16\\[\\] \\(the NPU computes in f16\\): input 1 is 'number\\[\\]'")
 
-# convolutions, pooling, batch normalization and reductions: conv<strides>,<pads>,<dilations> and r<name><axis>k<keepDims>
+# convolutions, pooling, batch normalization, reductions, reshapes, transposes, concatenations, slices, gathers, scatters, pads, resizes, top-k, layer and group norm, attention and GELU: conv<strides>,<pads>,<dilations> and r<name><axis>k<keepDims>
 add_test(NAME test-npu-compile-conv-reduce
          COMMAND $<TARGET_FILE:tslang> --emit=mlir --no-default-lib "${npu_compile_dir}/conv_reduce.ts")
 set_tests_properties(test-npu-compile-conv-reduce PROPERTIES
@@ -68,3 +68,45 @@ add_test(NAME test-npu-compile-batch-norm
 set_tests_properties(test-npu-compile-batch-norm PROPERTIES
                      PASS_REGULAR_EXPRESSION "\"p0 p1 p2 p3 p4 bn1.0000000000000001e-05 p0 p1 p2 p3 p4 bn0.5 add\""
                      FAIL_REGULAR_EXPRESSION "${npu_fail_pattern}" TIMEOUT 120)
+add_test(NAME test-npu-compile-reshape-transpose
+         COMMAND $<TARGET_FILE:tslang> --emit=mlir --no-default-lib "${npu_compile_dir}/conv_reduce.ts")
+set_tests_properties(test-npu-compile-reshape-transpose PROPERTIES
+                     PASS_REGULAR_EXPRESSION "\"p0 reshape2,-1,5 transpose2,0,1 p0 reshape5,6 transpose add\""
+                     FAIL_REGULAR_EXPRESSION "${npu_fail_pattern}" TIMEOUT 120)
+tslang_add_npu_error_test(reshape-sizes reshape_sizes.ts "npuReshape\\(x, \\[sizes\\]\\) takes the sizes written in the call")
+add_test(NAME test-npu-compile-concat-slice
+         COMMAND $<TARGET_FILE:tslang> --emit=mlir --no-default-lib "${npu_compile_dir}/conv_reduce.ts")
+set_tests_properties(test-npu-compile-concat-slice PROPERTIES
+                     PASS_REGULAR_EXPRESSION "\"p0 p1 slice-1,1,-1,2 p0 c2 mul cat-1n3 p0 cat0n1 add\""
+                     FAIL_REGULAR_EXPRESSION "${npu_fail_pattern}" TIMEOUT 120)
+tslang_add_npu_error_test(slice-axis slice_axis.ts "npuSlice\\(x, axis, start, end\\?, step\\?\\) takes integers written in the call")
+add_test(NAME test-npu-compile-gather-pad
+         COMMAND $<TARGET_FILE:tslang> --emit=mlir --no-default-lib "${npu_compile_dir}/conv_reduce.ts")
+set_tests_properties(test-npu-compile-gather-pad PROPERTIES
+                     PASS_REGULAR_EXPRESSION "\"p0 p1 gather-1 padc-1.5:1,0,2,3 p0 c2 gather0 pads0:1 add\""
+                     FAIL_REGULAR_EXPRESSION "${npu_fail_pattern}" TIMEOUT 120)
+tslang_add_npu_error_test(pad-mode pad_mode.ts "npuPad's mode is \"constant\", \"edge\", \"reflect\" or \"symmetric\", not \"wrap\"")
+add_test(NAME test-npu-compile-resize
+         COMMAND $<TARGET_FILE:tslang> --emit=mlir --no-default-lib "${npu_compile_dir}/conv_reduce.ts")
+set_tests_properties(test-npu-compile-resize PROPERTIES
+                     PASS_REGULAR_EXPRESSION "\"p0 resizen0x0.5 p0 resizec0:4,4 resizel1:8,8 add\""
+                     FAIL_REGULAR_EXPRESSION "${npu_fail_pattern}" TIMEOUT 120)
+tslang_add_npu_error_test(resize-mode resize_mode.ts "npuResize's mode is \"nearest\", \"linear\" or \"cubic\", not \"area\"")
+add_test(NAME test-npu-compile-scatter-topk
+         COMMAND $<TARGET_FILE:tslang> --emit=mlir --no-default-lib "${npu_compile_dir}/conv_reduce.ts")
+set_tests_properties(test-npu-compile-scatter-topk PROPERTIES
+                     PASS_REGULAR_EXPRESSION "\"p0 p1 p2 scatter-1 p0 topk5,-1,1,0 p0 topk5,1,0,1 mul add\""
+                     FAIL_REGULAR_EXPRESSION "${npu_fail_pattern}" TIMEOUT 120)
+tslang_add_npu_error_test(topk-k topk_k.ts "npuRun's arrow: npuTopK\\(x, k, \\{ axis\\?, largest\\? \\}\\?\\) takes k")
+add_test(NAME test-npu-compile-layer-norm-attention
+         COMMAND $<TARGET_FILE:tslang> --emit=mlir --no-default-lib "${npu_compile_dir}/conv_reduce.ts")
+set_tests_properties(test-npu-compile-layer-norm-attention PROPERTIES
+                     PASS_REGULAR_EXPRESSION "\"p0 p1 p2 attn1,0.25 mvn0.001 p3 mul p3 add p0 p1 p2 attn0,0 mvn1.0000000000000001e-05 add\""
+                     FAIL_REGULAR_EXPRESSION "${npu_fail_pattern}" TIMEOUT 120)
+tslang_add_npu_error_test(attention-option attention_option.ts "npuAttention's options are causal \\(true or false\\) and scale")
+add_test(NAME test-npu-compile-group-norm-gelu
+         COMMAND $<TARGET_FILE:tslang> --emit=mlir --no-default-lib "${npu_compile_dir}/conv_reduce.ts")
+set_tests_properties(test-npu-compile-group-norm-gelu PROPERTIES
+                     PASS_REGULAR_EXPRESSION "\"p0 p1 p2 gn2,1.0000000000000001e-05,1 gelu p0 gn4,0.01,0 gelutanh add\""
+                     FAIL_REGULAR_EXPRESSION "${npu_fail_pattern}" TIMEOUT 120)
+tslang_add_npu_error_test(gelu-approximate gelu_approximate.ts "npuGelu\\(x, \\{ approximate\\? \\}\\?\\) takes approximate")

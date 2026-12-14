@@ -10,6 +10,7 @@
 // The headers are not needed: the few structures used are declared here, as GpuRuntime.c declares its own
 // (level-zero's ze_api.h and intel/level-zero-npu-extensions' ze_graph_ext.h are where they come from).
 
+#include <math.h>
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -459,6 +460,27 @@ static int npuInit(void)
 //   rsum rmean rmax rmin <axis>k<0|1>  of the one before along one axis (from the end if negative), k1 keeping it as 1
 //   mpool apool <kh>,<kw>,<sh>,<sw>,<ph>,<pw>  max or average pooling of the one before, x [N, C, H, W] (the average
 //                    of the window's elements in the input, pads left out)
+//   reshape<s0>,<s1>,...  the one before with the sizes given (1 to 4, one of them -1: what the elements leave)
+//   transpose<a0>,<a1>,...  the one before with its axes in that order (none given: reversed)
+//   cat<axis>n<count>  the count before joined along the axis (from the end if negative); the others' sizes the same
+//   slice<axis>,<start>,<end>,<step>  the one before from start to end (not included) every step along the axis;
+//                    start and end from the end when negative, clamped to the axis (as Python's), step 1 or more
+//   gather<axis>     of the two before: x, and the indices (whole numbers, negative from the end) along the axis;
+//                    the result x's sizes with the axis's replaced by the indices'
+//   pad<c|e|r|s><value>:<n> or :<b0>,<a0>,<b1>,<a1>,...  the one before padded, n on both sides of every axis or
+//                    b before and a after each; constant (value), edge, reflect or symmetric
+//   resize<n|l|c><0|1>:<s0>,<s1>,... or x<scale>  the one before resized, the last axes to those sizes, or the
+//                    last two (one of a vector) scaled (floored); nearest, linear or cubic, 1 aligning corners
+//   scatter<axis>    of the three before: x, the indices (whole numbers, 0 or more) and the updates (x's sizes, the
+//                    axis's replaced by the indices'): x with those slices along the axis replaced
+//   topk<k>,<axis>,<largest 0|1>,<indices 0|1>  the k largest (or smallest) of the one before along the axis,
+//                    sorted, or their indices (as f16)
+//   mvn<epsilon>     the one before normalized along its last axis: (x - mean) / sqrt(variance + epsilon)
+//   attn<causal 0|1>,<scale>  attention of the three before, q [..., L, d], k [..., S, d], v [..., S, dv]:
+//                    softmax(q k^T * scale (+ a causal mask)) v, the scale 1 / sqrt(d) when 0
+//   gelu gelutanh    GELU of the one before: exact (erf) or its tanh approximation
+//   gn<groups>,<epsilon>,<affine 0|1>  group normalization of x [N, C, ...] (and with affine 1, gamma and beta [C]
+//                    after it): each group of C / groups channels normalized together, then times gamma plus beta
 //   bn<epsilon>      batch normalization (inference) of the five before: x [N, C, ...], and gamma, beta, mean and
 //                    variance [C]: (x - mean) / sqrt(variance + epsilon) * gamma + beta per channel
 // The shapes come from the inputs' at the call: the graph is made (and kept) per program and input shapes.
@@ -466,23 +488,34 @@ static int npuInit(void)
 #define NPU_MAX_INPUTS 8
 #define NPU_MAX_NODES 128
 #define NPU_MAX_RANK 4
+#define NPU_MAX_CONCAT 8
 
 typedef struct
 {
     const char *type; // OpenVINO's operation, NULL for an input or a constant
-    int arity;        // operands: 0 (input, constant), 1, 2, or 5 (BatchNormInference)
-    int operands[5];  // nodes
+    int arity;        // operands: 0 (input, constant), 1, 2, 4 (StridedSlice), 5 (BatchNormInference), up to 8 (Concat)
+    int operands[NPU_MAX_CONCAT];  // nodes
     int rank;
     int64_t dims[NPU_MAX_RANK];
     int input;        // an input's number
     float constant;   // an f16 constant's value
-    int axisConstant; // a constant of i64 [1] (a reduction's axis): its value in `axis`
+    int axisConstant; // a constant of i64 [valueCount] (a reduction's axis, a reshape's sizes, a transpose's order)
+    int64_t values[NPU_MAX_RANK];
+    int valueCount;
     int transposeA, transposeB;                       // MatMul's
     int64_t axis;                                     // a reduction's (as given, from the end if negative)
     int keepDims;                                     // a reduction's
     int64_t strides[2], pads[2], dilations[2];        // Convolution's and pooling's: height, width
     int64_t kernel[2];                                // pooling's
     float epsilon;                                    // BatchNormInference's
+    int integer;                                      // its result i64 (Convert's: a gather's indices)
+    char padMode;                                     // Pad's: c(onstant), e(dge), r(eflect), s(ymmetric)
+    char resizeMode;                                  // Interpolate's: n(earest), l(inear), c(ubic)
+    int alignCorners;                                 // Interpolate's
+    int largest;                                      // TopK's: max (1) or min (0)
+    int secondOutput; // Convert's of TopK's indices (its second output, i32) to f16
+    int causalMask;   // a constant f16 [L, S]: 0 where the column is at most the row, -65504 after (attention's)
+    int tanhApproximation; // Gelu's
 } NpuNode;
 
 typedef struct
@@ -526,6 +559,14 @@ static void npuShapeText(char *text, size_t size, const NpuNode *node)
         snprintf(text + at, size - at, "]");
 }
 
+static int64_t npuElementsOf(const NpuNode *node)
+{
+    int64_t count = 1;
+    for (int d = 0; d < node->rank; d++)
+        count *= node->dims[d];
+    return count;
+}
+
 // "a,b,c,...": count integers into values; 0 when the text is not that
 static int npuIntegers(const char *text, int64_t *values, int count)
 {
@@ -538,6 +579,77 @@ static int npuIntegers(const char *text, int64_t *values, int count)
         text = end + (i < count - 1 ? 1 : 0);
     }
     return *text == 0;
+}
+
+// an i64 constant of these values, its index
+static int npuI64(NpuProgram *program, const int64_t *values, int count)
+{
+    NpuNode *constant = &program->nodes[program->count];
+    constant->axisConstant = 1;
+    constant->valueCount = count;
+    memcpy(constant->values, values, sizeof(int64_t) * (size_t)count);
+    constant->rank = 1;
+    constant->dims[0] = count;
+    return program->count++;
+}
+
+// an operation of two operands and this shape, its index
+static int npuBinary(NpuProgram *program, const char *type, int a, int b, int rank, const int64_t *dims)
+{
+    NpuNode *node = &program->nodes[program->count];
+    node->type = type;
+    node->arity = 2;
+    node->operands[0] = a;
+    node->operands[1] = b;
+    node->rank = rank;
+    memcpy(node->dims, dims, sizeof(int64_t) * (size_t)rank);
+    return program->count++;
+}
+
+// a MatMul of a and b: matrices (the last two dimensions), the ones before broadcast (a batch)
+static int npuMatMulNode(NpuProgram *program, NpuNode *node, const NpuNode *a, const NpuNode *b, int transposeA,
+                         int transposeB)
+{
+    char aShape[96], bShape[96];
+    npuShapeText(aShape, sizeof(aShape), a);
+    npuShapeText(bShape, sizeof(bShape), b);
+    node->type = "MatMul";
+    node->arity = 2;
+    node->transposeA = transposeA;
+    node->transposeB = transposeB;
+    if (a->rank < 2 || b->rank < 2)
+    {
+        snprintf(program->error, sizeof(program->error),
+                 "npuMatMul takes two matrices (2 dimensions each, or more: a batch of them), not %s and %s", aShape,
+                 bShape);
+        return 0;
+    }
+    int ar = a->rank, br = b->rank;
+    int64_t m = transposeA ? a->dims[ar - 1] : a->dims[ar - 2], k = transposeA ? a->dims[ar - 2] : a->dims[ar - 1];
+    int64_t k2 = transposeB ? b->dims[br - 1] : b->dims[br - 2], n = transposeB ? b->dims[br - 2] : b->dims[br - 1];
+    if (k != k2)
+    {
+        snprintf(program->error, sizeof(program->error),
+                 "npuMatMul of %s and %s: the inner sizes differ (%lld and %lld)", aShape, bShape, (long long)k,
+                 (long long)k2);
+        return 0;
+    }
+    node->rank = ar > br ? ar : br;
+    for (int d = 0; d < node->rank - 2; d++)
+    {
+        int ad = ar - node->rank + d, bd = br - node->rank + d;
+        int64_t as = ad >= 0 ? a->dims[ad] : 1, bs = bd >= 0 ? b->dims[bd] : 1;
+        if (as != bs && as != 1 && bs != 1)
+        {
+            snprintf(program->error, sizeof(program->error),
+                     "npuMatMul of %s and %s: the batch sizes do not broadcast", aShape, bShape);
+            return 0;
+        }
+        node->dims[d] = as == 1 ? bs : as;
+    }
+    node->dims[node->rank - 2] = m;
+    node->dims[node->rank - 1] = n;
+    return 1;
 }
 
 // the program's nodes and their shapes, from its text and the inputs' shapes
@@ -605,34 +717,8 @@ static int npuParseProgram(NpuProgram *program, const char *text, int inputCount
                 return npuFail(program, "a matrix product without two operands");
             const NpuNode *a = &program->nodes[stack[depth - 2]];
             const NpuNode *b = &program->nodes[stack[depth - 1]];
-            node->type = "MatMul";
-            node->arity = 2;
-            node->transposeA = token[2] == '1';
-            node->transposeB = token[2] && token[3] == '1';
-            if (a->rank != 2 || b->rank != 2)
-            {
-                char aShape[96], bShape[96];
-                npuShapeText(aShape, sizeof(aShape), a);
-                npuShapeText(bShape, sizeof(bShape), b);
-                snprintf(program->error, sizeof(program->error),
-                         "npuMatMul takes two matrices (2 dimensions each), not %s and %s", aShape, bShape);
+            if (!npuMatMulNode(program, node, a, b, token[2] == '1', token[2] && token[3] == '1'))
                 return 0;
-            }
-            int64_t m = node->transposeA ? a->dims[1] : a->dims[0], k = node->transposeA ? a->dims[0] : a->dims[1];
-            int64_t k2 = node->transposeB ? b->dims[1] : b->dims[0], n = node->transposeB ? b->dims[0] : b->dims[1];
-            if (k != k2)
-            {
-                char aShape[96], bShape[96];
-                npuShapeText(aShape, sizeof(aShape), a);
-                npuShapeText(bShape, sizeof(bShape), b);
-                snprintf(program->error, sizeof(program->error),
-                         "npuMatMul of %s and %s: the inner sizes differ (%lld and %lld)", aShape, bShape,
-                         (long long)k, (long long)k2);
-                return 0;
-            }
-            node->rank = 2;
-            node->dims[0] = m;
-            node->dims[1] = n;
             node->operands[0] = stack[depth - 2];
             node->operands[1] = stack[depth - 1];
             depth -= 2;
@@ -741,6 +827,800 @@ static int npuParseProgram(NpuProgram *program, const char *text, int inputCount
             continue;
         }
 
+        // reshape<sizes> / transpose<order>: the one before, and an i64 constant of the sizes or the order
+        if (strncmp(token, "reshape", 7) == 0 || strncmp(token, "transpose", 9) == 0)
+        {
+            int reshape = token[0] == 'r';
+            const char *list = token + (reshape ? 7 : 9);
+            int64_t values[NPU_MAX_RANK];
+            int count = 0;
+            while (*list && count < NPU_MAX_RANK + 1)
+            {
+                char *end;
+                int64_t value = strtoll(list, &end, 10);
+                if (end == list || (*end && *end != ','))
+                    return npuFail(program, "a reshape's sizes or a transpose's order are not integers");
+                if (count < NPU_MAX_RANK)
+                    values[count] = value;
+                count++;
+                list = *end ? end + 1 : end;
+            }
+            if (depth < 1)
+                return npuFail(program, "a reshape or transpose without its operand");
+            const NpuNode *x = &program->nodes[stack[depth - 1]];
+            char xShape[96];
+            npuShapeText(xShape, sizeof(xShape), x);
+            int64_t out[NPU_MAX_RANK];
+            if (reshape)
+            {
+                if (count < 1 || count > NPU_MAX_RANK)
+                    return npuFail(program, "npuReshape takes 1 to 4 sizes");
+                int64_t known = 1, total = npuElementsOf(x);
+                int unknown = -1;
+                for (int d = 0; d < count; d++)
+                {
+                    if (values[d] == -1 && unknown < 0)
+                        unknown = d;
+                    else if (values[d] < 0)
+                        return npuFail(program, "npuReshape's sizes are 0 or more, one of them -1 at most");
+                    else
+                        known *= values[d];
+                    out[d] = values[d];
+                }
+                if (unknown >= 0)
+                {
+                    if (known == 0 || total % known != 0)
+                    {
+                        snprintf(program->error, sizeof(program->error),
+                                 "npuReshape of %s: its %lld elements do not fill the sizes given", xShape,
+                                 (long long)total);
+                        return 0;
+                    }
+                    out[unknown] = total / known;
+                    values[unknown] = out[unknown];
+                }
+                else if (known != total)
+                {
+                    snprintf(program->error, sizeof(program->error),
+                             "npuReshape of %s: %lld elements, the sizes given hold %lld", xShape, (long long)total,
+                             (long long)known);
+                    return 0;
+                }
+            }
+            else
+            {
+                if (count == 0)
+                {
+                    count = x->rank;
+                    for (int d = 0; d < count; d++)
+                        values[d] = count - 1 - d;
+                }
+                int seen[NPU_MAX_RANK] = {0, 0, 0, 0};
+                if (count != x->rank)
+                {
+                    snprintf(program->error, sizeof(program->error),
+                             "npuTranspose of %s: the order names %d axes, it has %d", xShape, count, x->rank);
+                    return 0;
+                }
+                for (int d = 0; d < count; d++)
+                {
+                    if (values[d] < 0 || values[d] >= x->rank || seen[values[d]]++)
+                    {
+                        snprintf(program->error, sizeof(program->error),
+                                 "npuTranspose of %s: the order is not each axis (0 to %d) once", xShape, x->rank - 1);
+                        return 0;
+                    }
+                    out[d] = x->dims[values[d]];
+                }
+            }
+
+            NpuNode *constant = node;
+            constant->axisConstant = 1;
+            constant->valueCount = count;
+            memcpy(constant->values, values, sizeof(int64_t) * (size_t)count);
+            constant->rank = 1;
+            constant->dims[0] = count;
+            int constantIndex = program->count++;
+
+            node = &program->nodes[program->count];
+            node->type = reshape ? "Reshape" : "Transpose";
+            node->arity = 2;
+            node->rank = count;
+            memcpy(node->dims, out, sizeof(int64_t) * (size_t)count);
+            node->operands[0] = stack[depth - 1];
+            node->operands[1] = constantIndex;
+            stack[depth - 1] = program->count++;
+            continue;
+        }
+
+        // cat<axis>n<count>: the count before, joined along the axis
+        if (strncmp(token, "cat", 3) == 0)
+        {
+            char *end;
+            int64_t axis = strtoll(token + 3, &end, 10);
+            if (end == token + 3 || *end != 'n')
+                return npuFail(program, "a concatenation is not written as cat<axis>n<count>");
+            char *countEnd;
+            long count = strtol(end + 1, &countEnd, 10);
+            if (countEnd == end + 1 || *countEnd || count < 1 || count > NPU_MAX_CONCAT)
+                return npuFail(program, "npuConcat joins 1 to 8 arrays");
+            if (depth < count)
+                return npuFail(program, "a concatenation without its operands");
+            const NpuNode *first = &program->nodes[stack[depth - count]];
+            int64_t normal = axis < 0 ? axis + first->rank : axis;
+            char firstShape[96];
+            npuShapeText(firstShape, sizeof(firstShape), first);
+            if (normal < 0 || normal >= first->rank)
+            {
+                snprintf(program->error, sizeof(program->error), "npuConcat along axis %lld of %s: it has %d",
+                         (long long)axis, firstShape, first->rank);
+                return 0;
+            }
+            node->type = "Concat";
+            node->arity = (int)count;
+            node->axis = normal;
+            node->rank = first->rank;
+            memcpy(node->dims, first->dims, sizeof(node->dims));
+            node->dims[normal] = 0;
+            for (int o = 0; o < count; o++)
+            {
+                const NpuNode *x = &program->nodes[stack[depth - count + o]];
+                int same = x->rank == first->rank;
+                for (int d = 0; same && d < x->rank; d++)
+                    same = d == normal || x->dims[d] == first->dims[d];
+                if (!same)
+                {
+                    char xShape[96];
+                    npuShapeText(xShape, sizeof(xShape), x);
+                    snprintf(program->error, sizeof(program->error),
+                             "npuConcat along axis %lld of %s and %s: the other sizes differ", (long long)axis,
+                             firstShape, xShape);
+                    return 0;
+                }
+                node->dims[normal] += x->dims[normal];
+                node->operands[o] = stack[depth - count + o];
+            }
+            depth -= (int)count;
+            stack[depth++] = program->count++;
+            continue;
+        }
+
+        // slice<axis>,<start>,<end>,<step>: StridedSlice with begin, end and strides of every axis
+        if (strncmp(token, "slice", 5) == 0)
+        {
+            int64_t values[4];
+            if (!npuIntegers(token + 5, values, 4))
+                return npuFail(program, "a slice's attributes are not four integers");
+            if (depth < 1)
+                return npuFail(program, "a slice without its operand");
+            if (program->count + 4 > NPU_MAX_NODES)
+                return npuFail(program, "the program has too many operations (126 at most)");
+            const NpuNode *x = &program->nodes[stack[depth - 1]];
+            char xShape[96];
+            npuShapeText(xShape, sizeof(xShape), x);
+            int64_t axis = values[0] < 0 ? values[0] + x->rank : values[0];
+            if (axis < 0 || axis >= x->rank || values[3] < 1)
+            {
+                snprintf(program->error, sizeof(program->error),
+                         "npuSlice of %s along axis %lld: it has %d axes (and the step is 1 or more)", xShape,
+                         (long long)values[0], x->rank);
+                return 0;
+            }
+            int64_t size = x->dims[axis], start = values[1], stop = values[2], step = values[3];
+            start = start < 0 ? start + size : start;
+            stop = stop < 0 ? stop + size : stop;
+            start = start < 0 ? 0 : start > size ? size : start;
+            stop = stop < 0 ? 0 : stop > size ? size : stop;
+            int64_t taken = stop > start ? (stop - start + step - 1) / step : 0;
+            if (taken == 0)
+            {
+                snprintf(program->error, sizeof(program->error),
+                         "npuSlice of %s along axis %lld from %lld to %lld: no elements", xShape, (long long)values[0],
+                         (long long)values[1], (long long)values[2]);
+                return 0;
+            }
+
+            // begin, end and strides: [0, size, 1] on the other axes
+            int constants[3];
+            for (int c = 0; c < 3; c++)
+            {
+                NpuNode *constant = &program->nodes[program->count];
+                constant->axisConstant = 1;
+                constant->valueCount = x->rank;
+                constant->rank = 1;
+                constant->dims[0] = x->rank;
+                for (int d = 0; d < x->rank; d++)
+                    constant->values[d] = c == 0 ? (d == axis ? start : 0)
+                                          : c == 1 ? (d == axis ? stop : x->dims[d])
+                                                   : (d == axis ? step : 1);
+                constants[c] = program->count++;
+            }
+
+            node = &program->nodes[program->count];
+            node->type = "StridedSlice";
+            node->arity = 4;
+            node->rank = x->rank;
+            memcpy(node->dims, x->dims, sizeof(node->dims));
+            node->dims[axis] = taken;
+            node->operands[0] = stack[depth - 1];
+            for (int c = 0; c < 3; c++)
+                node->operands[1 + c] = constants[c];
+            stack[depth - 1] = program->count++;
+            continue;
+        }
+
+        // gather<axis>: x and the indices (f16 whole numbers, converted to i64), the axis an i64 constant
+        if (strncmp(token, "gather", 6) == 0)
+        {
+            char *end;
+            int64_t axis = strtoll(token + 6, &end, 10);
+            if (end == token + 6 || *end)
+                return npuFail(program, "a gather's axis is not an integer");
+            if (depth < 2)
+                return npuFail(program, "a gather without its array and indices");
+            if (program->count + 4 > NPU_MAX_NODES)
+                return npuFail(program, "the program has too many operations (126 at most)");
+            const NpuNode *x = &program->nodes[stack[depth - 2]];
+            const NpuNode *indices = &program->nodes[stack[depth - 1]];
+            char xShape[96], iShape[96];
+            npuShapeText(xShape, sizeof(xShape), x);
+            npuShapeText(iShape, sizeof(iShape), indices);
+            int64_t normal = axis < 0 ? axis + x->rank : axis;
+            if (normal < 0 || normal >= x->rank)
+            {
+                snprintf(program->error, sizeof(program->error), "npuGather along axis %lld of %s: it has %d",
+                         (long long)axis, xShape, x->rank);
+                return 0;
+            }
+            if (x->rank - 1 + indices->rank > NPU_MAX_RANK)
+            {
+                snprintf(program->error, sizeof(program->error),
+                         "npuGather of %s by indices %s: the result has more than 4 dimensions", xShape, iShape);
+                return 0;
+            }
+
+            NpuNode *convert = node;
+            convert->type = "Convert";
+            convert->arity = 1;
+            convert->integer = 1;
+            convert->rank = indices->rank;
+            memcpy(convert->dims, indices->dims, sizeof(convert->dims));
+            convert->operands[0] = stack[depth - 1];
+            int convertIndex = program->count++;
+
+            NpuNode *axes = &program->nodes[program->count];
+            axes->axisConstant = 1;
+            axes->valueCount = 1;
+            axes->values[0] = normal;
+            axes->rank = 1;
+            axes->dims[0] = 1;
+            int axesIndex = program->count++;
+
+            node = &program->nodes[program->count];
+            node->type = "Gather";
+            node->arity = 3;
+            node->rank = 0;
+            for (int d = 0; d < x->rank; d++)
+            {
+                if (d != normal)
+                    node->dims[node->rank++] = x->dims[d];
+                else
+                    for (int e = 0; e < indices->rank; e++)
+                        node->dims[node->rank++] = indices->dims[e];
+            }
+            node->operands[0] = stack[depth - 2];
+            node->operands[1] = convertIndex;
+            node->operands[2] = axesIndex;
+            depth -= 2;
+            stack[depth++] = program->count++;
+            continue;
+        }
+
+        // pad<mode><value>:<pads>: Pad with pads_begin and pads_end i64 constants (and the value an f16 one)
+        if (token[0] == 'p' && token[1] == 'a' && token[2] == 'd')
+        {
+            char mode = token[3];
+            char *end;
+            double value = strtod(token + 4, &end);
+            if ((mode != 'c' && mode != 'e' && mode != 'r' && mode != 's') || end == token + 4 || *end != ':')
+                return npuFail(program, "a pad is not written as pad<c|e|r|s><value>:<pads>");
+            int64_t pads[2 * NPU_MAX_RANK];
+            int count = 0;
+            const char *list = end + 1;
+            while (*list)
+            {
+                char *next;
+                int64_t pad = strtoll(list, &next, 10);
+                if (next == list || (*next && *next != ',') || count >= 2 * NPU_MAX_RANK)
+                    return npuFail(program, "a pad's sizes are not 1 or 2 per axis integers");
+                pads[count++] = pad;
+                list = *next ? next + 1 : next;
+            }
+            if (depth < 1)
+                return npuFail(program, "a pad without its operand");
+            if (program->count + 4 > NPU_MAX_NODES)
+                return npuFail(program, "the program has too many operations (126 at most)");
+            const NpuNode *x = &program->nodes[stack[depth - 1]];
+            char xShape[96];
+            npuShapeText(xShape, sizeof(xShape), x);
+            if (count == 1)
+            {
+                for (int d = 1; d < 2 * x->rank; d++)
+                    pads[d] = pads[0];
+                count = 2 * x->rank;
+            }
+            if (count != 2 * x->rank || x->rank == 0)
+            {
+                snprintf(program->error, sizeof(program->error),
+                         "npuPad of %s: %d pairs of pads given, it has %d axes", xShape, count / 2, x->rank);
+                return 0;
+            }
+            int64_t out[NPU_MAX_RANK];
+            for (int d = 0; d < x->rank; d++)
+            {
+                int64_t before = pads[2 * d], after = pads[2 * d + 1];
+                // reflect: less than the size (the edge not repeated); symmetric: at most the size
+                int64_t limit = mode == 'r' ? x->dims[d] - 1 : mode == 's' ? x->dims[d] : INT64_MAX;
+                if (before < 0 || after < 0 || before > limit || after > limit)
+                {
+                    snprintf(program->error, sizeof(program->error),
+                             "npuPad of %s: the pads of axis %d (%lld, %lld) are 0 or more%s", xShape, d,
+                             (long long)before, (long long)after,
+                             mode == 'r'   ? ", and less than its size to reflect"
+                             : mode == 's' ? ", and at most its size to mirror"
+                                           : "");
+                    return 0;
+                }
+                out[d] = x->dims[d] + before + after;
+            }
+
+            int operands[4];
+            operands[0] = stack[depth - 1];
+            for (int side = 0; side < 2; side++)
+            {
+                NpuNode *constant = &program->nodes[program->count];
+                constant->axisConstant = 1;
+                constant->valueCount = x->rank;
+                constant->rank = 1;
+                constant->dims[0] = x->rank;
+                for (int d = 0; d < x->rank; d++)
+                    constant->values[d] = pads[2 * d + side];
+                operands[1 + side] = program->count++;
+            }
+            int arity = 3;
+            if (mode == 'c')
+            {
+                NpuNode *fill = &program->nodes[program->count];
+                fill->constant = (float)value;
+                fill->rank = 0;
+                operands[arity++] = program->count++;
+            }
+
+            node = &program->nodes[program->count];
+            node->type = "Pad";
+            node->arity = arity;
+            node->padMode = mode;
+            node->rank = x->rank;
+            memcpy(node->dims, out, sizeof(out[0]) * (size_t)x->rank);
+            for (int o = 0; o < arity; o++)
+                node->operands[o] = operands[o];
+            stack[depth - 1] = program->count++;
+            continue;
+        }
+
+        // resize<mode><align>:<sizes> / x<scale>: Interpolate (opset11) with the sizes and axes i64 constants
+        if (strncmp(token, "resize", 6) == 0)
+        {
+            char mode = token[6], align = token[6] ? token[7] : 0;
+            const char *rest = align ? token + 8 : token + 7;
+            if ((mode != 'n' && mode != 'l' && mode != 'c') || (align != '0' && align != '1') ||
+                (*rest != ':' && *rest != 'x'))
+                return npuFail(program, "a resize is not written as resize<n|l|c><0|1>:<sizes> or x<scale>");
+            if (depth < 1)
+                return npuFail(program, "a resize without its operand");
+            if (program->count + 3 > NPU_MAX_NODES)
+                return npuFail(program, "the program has too many operations (126 at most)");
+            const NpuNode *x = &program->nodes[stack[depth - 1]];
+            char xShape[96];
+            npuShapeText(xShape, sizeof(xShape), x);
+            if (x->rank == 0)
+                return npuFail(program, "npuResize of a number");
+            int64_t sizes[NPU_MAX_RANK];
+            int count = 0;
+            if (*rest == 'x')
+            {
+                char *end;
+                double scale = strtod(rest + 1, &end);
+                if (end == rest + 1 || *end || !(scale > 0))
+                    return npuFail(program, "a resize's scale is not a number more than 0");
+                count = x->rank >= 2 ? 2 : 1;
+                for (int d = 0; d < count; d++)
+                    sizes[d] = (int64_t)(x->dims[x->rank - count + d] * scale);
+            }
+            else
+            {
+                const char *list = rest + 1;
+                while (*list)
+                {
+                    char *next;
+                    int64_t size = strtoll(list, &next, 10);
+                    if (next == list || (*next && *next != ',') || count >= NPU_MAX_RANK)
+                        return npuFail(program, "a resize's sizes are not 1 to 4 integers");
+                    sizes[count++] = size;
+                    list = *next ? next + 1 : next;
+                }
+                if (count > x->rank)
+                {
+                    snprintf(program->error, sizeof(program->error),
+                             "npuResize of %s: %d sizes given, it has %d axes", xShape, count, x->rank);
+                    return 0;
+                }
+            }
+            for (int d = 0; d < count; d++)
+                if (sizes[d] < 1)
+                {
+                    snprintf(program->error, sizeof(program->error),
+                             "npuResize of %s: a size of %lld (sizes are 1 or more)", xShape, (long long)sizes[d]);
+                    return 0;
+                }
+
+            int constants[2];
+            for (int c = 0; c < 2; c++)
+            {
+                NpuNode *constant = &program->nodes[program->count];
+                constant->axisConstant = 1;
+                constant->valueCount = count;
+                constant->rank = 1;
+                constant->dims[0] = count;
+                for (int d = 0; d < count; d++)
+                    constant->values[d] = c == 0 ? sizes[d] : x->rank - count + d;
+                constants[c] = program->count++;
+            }
+
+            node = &program->nodes[program->count];
+            node->type = "Interpolate";
+            node->arity = 3;
+            node->resizeMode = mode;
+            node->alignCorners = align == '1';
+            node->rank = x->rank;
+            memcpy(node->dims, x->dims, sizeof(node->dims));
+            for (int d = 0; d < count; d++)
+                node->dims[x->rank - count + d] = sizes[d];
+            node->operands[0] = stack[depth - 1];
+            node->operands[1] = constants[0];
+            node->operands[2] = constants[1];
+            stack[depth - 1] = program->count++;
+            continue;
+        }
+
+        // scatter<axis>: ScatterUpdate of x, the indices (converted to i64), the updates, and the axis constant
+        if (strncmp(token, "scatter", 7) == 0)
+        {
+            char *end;
+            int64_t axis = strtoll(token + 7, &end, 10);
+            if (end == token + 7 || *end)
+                return npuFail(program, "a scatter's axis is not an integer");
+            if (depth < 3)
+                return npuFail(program, "a scatter without its array, indices and updates");
+            if (program->count + 3 > NPU_MAX_NODES)
+                return npuFail(program, "the program has too many operations (126 at most)");
+            const NpuNode *x = &program->nodes[stack[depth - 3]];
+            const NpuNode *indices = &program->nodes[stack[depth - 2]];
+            const NpuNode *updates = &program->nodes[stack[depth - 1]];
+            char xShape[96], iShape[96], uShape[96];
+            npuShapeText(xShape, sizeof(xShape), x);
+            npuShapeText(iShape, sizeof(iShape), indices);
+            npuShapeText(uShape, sizeof(uShape), updates);
+            int64_t normal = axis < 0 ? axis + x->rank : axis;
+            if (normal < 0 || normal >= x->rank)
+            {
+                snprintf(program->error, sizeof(program->error), "npuScatter along axis %lld of %s: it has %d",
+                         (long long)axis, xShape, x->rank);
+                return 0;
+            }
+            // the updates' shape: x's, the axis's size replaced by the indices' sizes
+            int64_t expected[2 * NPU_MAX_RANK];
+            int rank = 0;
+            for (int d = 0; d < x->rank; d++)
+            {
+                if (d != normal)
+                    expected[rank++] = x->dims[d];
+                else
+                    for (int e = 0; e < indices->rank; e++)
+                        expected[rank++] = indices->dims[e];
+            }
+            int same = rank == updates->rank;
+            for (int d = 0; same && d < rank; d++)
+                same = expected[d] == updates->dims[d];
+            if (!same)
+            {
+                snprintf(program->error, sizeof(program->error),
+                         "npuScatter into %s by indices %s along axis %lld: the updates are %s, not x's sizes with "
+                         "the axis's replaced by the indices'",
+                         xShape, iShape, (long long)axis, uShape);
+                return 0;
+            }
+
+            NpuNode *convert = node;
+            convert->type = "Convert";
+            convert->arity = 1;
+            convert->integer = 1;
+            convert->rank = indices->rank;
+            memcpy(convert->dims, indices->dims, sizeof(convert->dims));
+            convert->operands[0] = stack[depth - 2];
+            int convertIndex = program->count++;
+
+            NpuNode *axes = &program->nodes[program->count];
+            axes->axisConstant = 1;
+            axes->valueCount = 1;
+            axes->values[0] = normal;
+            axes->rank = 1;
+            axes->dims[0] = 1;
+            int axesIndex = program->count++;
+
+            node = &program->nodes[program->count];
+            node->type = "ScatterUpdate";
+            node->arity = 4;
+            node->rank = x->rank;
+            memcpy(node->dims, x->dims, sizeof(node->dims));
+            node->operands[0] = stack[depth - 3];
+            node->operands[1] = convertIndex;
+            node->operands[2] = stack[depth - 1];
+            node->operands[3] = axesIndex;
+            depth -= 3;
+            stack[depth++] = program->count++;
+            continue;
+        }
+
+        // topk<k>,<axis>,<largest>,<indices>: TopK (k a scalar i64 constant), its values or its indices as f16
+        if (strncmp(token, "topk", 4) == 0)
+        {
+            int64_t values[4];
+            if (!npuIntegers(token + 4, values, 4))
+                return npuFail(program, "a top-k's attributes are not four integers");
+            if (depth < 1)
+                return npuFail(program, "a top-k without its operand");
+            if (program->count + 3 > NPU_MAX_NODES)
+                return npuFail(program, "the program has too many operations (126 at most)");
+            const NpuNode *x = &program->nodes[stack[depth - 1]];
+            char xShape[96];
+            npuShapeText(xShape, sizeof(xShape), x);
+            int64_t normal = values[1] < 0 ? values[1] + x->rank : values[1];
+            if (normal < 0 || normal >= x->rank)
+            {
+                snprintf(program->error, sizeof(program->error), "npuTopK along axis %lld of %s: it has %d",
+                         (long long)values[1], xShape, x->rank);
+                return 0;
+            }
+            if (values[0] < 1 || values[0] > x->dims[normal])
+            {
+                snprintf(program->error, sizeof(program->error),
+                         "npuTopK of %s along axis %lld: k is %lld, 1 to the axis's size (%lld)", xShape,
+                         (long long)values[1], (long long)values[0], (long long)x->dims[normal]);
+                return 0;
+            }
+
+            NpuNode *k = node;
+            k->axisConstant = 1;
+            k->valueCount = 1;
+            k->values[0] = values[0];
+            k->rank = 0;
+            int kIndex = program->count++;
+
+            node = &program->nodes[program->count];
+            node->type = "TopK";
+            node->arity = 2;
+            node->axis = normal;
+            node->largest = values[2] != 0;
+            node->rank = x->rank;
+            memcpy(node->dims, x->dims, sizeof(node->dims));
+            node->dims[normal] = values[0];
+            node->operands[0] = stack[depth - 1];
+            node->operands[1] = kIndex;
+            int topk = program->count++;
+            if (values[3])
+            {
+                const NpuNode *top = &program->nodes[topk];
+                node = &program->nodes[program->count];
+                node->type = "Convert";
+                node->arity = 1;
+                node->secondOutput = 1;
+                node->rank = top->rank;
+                memcpy(node->dims, top->dims, sizeof(node->dims));
+                node->operands[0] = topk;
+                topk = program->count++;
+            }
+            stack[depth - 1] = topk;
+            continue;
+        }
+
+        // mvn<epsilon>: MVN (opset6) along the last axis, the axis an i64 constant
+        if (strncmp(token, "mvn", 3) == 0)
+        {
+            char *end;
+            double epsilon = strtod(token + 3, &end);
+            if (end == token + 3 || *end || epsilon < 0)
+                return npuFail(program, "a layer normalization's epsilon is not a number of 0 or more");
+            if (depth < 1)
+                return npuFail(program, "a layer normalization without its operand");
+            const NpuNode *x = &program->nodes[stack[depth - 1]];
+            if (x->rank < 1)
+                return npuFail(program, "npuLayerNorm of a number");
+            NpuNode *axes = node;
+            axes->axisConstant = 1;
+            axes->valueCount = 1;
+            axes->values[0] = x->rank - 1;
+            axes->rank = 1;
+            axes->dims[0] = 1;
+            int axesIndex = program->count++;
+
+            node = &program->nodes[program->count];
+            node->type = "MVN";
+            node->arity = 2;
+            node->epsilon = (float)epsilon;
+            node->rank = x->rank;
+            memcpy(node->dims, x->dims, sizeof(node->dims));
+            node->operands[0] = stack[depth - 1];
+            node->operands[1] = axesIndex;
+            stack[depth - 1] = program->count++;
+            continue;
+        }
+
+        // attn<causal>,<scale>: MatMul(q, k^T), times the scale, plus the mask, Softmax, MatMul by v
+        if (strncmp(token, "attn", 4) == 0)
+        {
+            char *end;
+            long causal = strtol(token + 4, &end, 10);
+            double scale = *end == ',' ? strtod(end + 1, &end) : -1;
+            if ((causal != 0 && causal != 1) || *end || scale < 0)
+                return npuFail(program, "an attention is not written as attn<0|1>,<scale>");
+            if (depth < 3)
+                return npuFail(program, "an attention without its queries, keys and values");
+            if (program->count + 6 > NPU_MAX_NODES)
+                return npuFail(program, "the program has too many operations (126 at most)");
+            const NpuNode *q = &program->nodes[stack[depth - 3]];
+            const NpuNode *k = &program->nodes[stack[depth - 2]];
+            const NpuNode *v = &program->nodes[stack[depth - 1]];
+            if (q->rank < 2)
+                return npuFail(program, "npuAttention's queries are [..., L, d]: 2 dimensions or more");
+
+            // scores = q k^T [..., L, S]
+            int scores = program->count;
+            if (!npuMatMulNode(program, node, q, k, 0, 1))
+                return 0;
+            node->operands[0] = stack[depth - 3];
+            node->operands[1] = stack[depth - 2];
+            program->count++;
+            const NpuNode *scored = &program->nodes[scores];
+
+            // * scale
+            NpuNode *factor = &program->nodes[program->count];
+            factor->constant = (float)(scale > 0 ? scale : 1.0 / sqrt((double)q->dims[q->rank - 1]));
+            factor->rank = 0;
+            int factorIndex = program->count++;
+            NpuNode *scaled = &program->nodes[program->count];
+            scaled->type = "Multiply";
+            scaled->arity = 2;
+            scaled->rank = scored->rank;
+            memcpy(scaled->dims, scored->dims, sizeof(scaled->dims));
+            scaled->operands[0] = scores;
+            scaled->operands[1] = factorIndex;
+            int last = program->count++;
+
+            if (causal)
+            {
+                NpuNode *mask = &program->nodes[program->count];
+                mask->causalMask = 1;
+                mask->rank = 2;
+                mask->dims[0] = scored->dims[scored->rank - 2];
+                mask->dims[1] = scored->dims[scored->rank - 1];
+                int maskIndex = program->count++;
+                NpuNode *masked = &program->nodes[program->count];
+                masked->type = "Add";
+                masked->arity = 2;
+                masked->rank = scored->rank;
+                memcpy(masked->dims, scored->dims, sizeof(masked->dims));
+                masked->operands[0] = last;
+                masked->operands[1] = maskIndex;
+                last = program->count++;
+            }
+
+            NpuNode *softmax = &program->nodes[program->count];
+            softmax->type = "Softmax";
+            softmax->arity = 1;
+            softmax->rank = scored->rank;
+            memcpy(softmax->dims, scored->dims, sizeof(softmax->dims));
+            softmax->operands[0] = last;
+            last = program->count++;
+
+            node = &program->nodes[program->count];
+            if (!npuMatMulNode(program, node, &program->nodes[last], v, 0, 0))
+                return 0;
+            node->operands[0] = last;
+            node->operands[1] = stack[depth - 1];
+            depth -= 3;
+            stack[depth++] = program->count++;
+            continue;
+        }
+
+        // gelu / gelutanh: Gelu (opset7)
+        if (strcmp(token, "gelu") == 0 || strcmp(token, "gelutanh") == 0)
+        {
+            if (depth < 1)
+                return npuFail(program, "a GELU without its operand");
+            const NpuNode *x = &program->nodes[stack[depth - 1]];
+            node->type = "Gelu";
+            node->arity = 1;
+            node->tanhApproximation = token[4] != 0;
+            node->rank = x->rank;
+            memcpy(node->dims, x->dims, sizeof(node->dims));
+            node->operands[0] = stack[depth - 1];
+            stack[depth - 1] = program->count++;
+            continue;
+        }
+
+        // gn<groups>,<epsilon>,<affine>: Reshape x to [N, groups, -1], MVN along the last, Reshape back; then times
+        // gamma and plus beta reshaped to [C, 1, ...]
+        if (token[0] == 'g' && token[1] == 'n')
+        {
+            char *end;
+            long groups = strtol(token + 2, &end, 10);
+            double epsilon = *end == ',' ? strtod(end + 1, &end) : -1;
+            long affine = *end == ',' ? strtol(end + 1, &end, 10) : -1;
+            if (groups < 1 || epsilon < 0 || (affine != 0 && affine != 1) || *end)
+                return npuFail(program, "a group normalization is not written as gn<groups>,<epsilon>,<0|1>");
+            int operands = affine ? 3 : 1;
+            if (depth < operands)
+                return npuFail(program, "a group normalization without its operands");
+            if (program->count + 14 > NPU_MAX_NODES)
+                return npuFail(program, "the program has too many operations (126 at most)");
+            int xIndex = stack[depth - operands];
+            const NpuNode *x = &program->nodes[xIndex];
+            char xShape[96];
+            npuShapeText(xShape, sizeof(xShape), x);
+            if (x->rank < 2 || x->dims[1] % groups != 0)
+            {
+                snprintf(program->error, sizeof(program->error),
+                         "npuGroupNorm of %s in %ld groups: it takes [N, C, ...], C a multiple of the groups", xShape,
+                         groups);
+                return 0;
+            }
+            int64_t c = x->dims[1], images = x->dims[0] * c;
+            int64_t rest = images ? npuElementsOf(x) / images : 0;
+            for (int o = 1; o < operands; o++)
+            {
+                const NpuNode *p = &program->nodes[stack[depth - operands + o]];
+                if (p->rank != 1 || p->dims[0] != c)
+                {
+                    char pShape[96];
+                    npuShapeText(pShape, sizeof(pShape), p);
+                    snprintf(program->error, sizeof(program->error),
+                             "npuGroupNorm of %s: its %s is %s, not one per channel [%lld]", xShape,
+                             o == 1 ? "gamma" : "beta", pShape, (long long)c);
+                    return 0;
+                }
+            }
+            int64_t grouped[3] = {x->dims[0], groups, c / groups * rest};
+            int at = npuBinary(program, "Reshape", xIndex, npuI64(program, grouped, 3), 3, grouped);
+            int64_t lastAxis = 2;
+            at = npuBinary(program, "MVN", at, npuI64(program, &lastAxis, 1), 3, grouped);
+            program->nodes[at].epsilon = (float)epsilon;
+            at = npuBinary(program, "Reshape", at, npuI64(program, x->dims, x->rank), x->rank, x->dims);
+            if (affine)
+            {
+                int64_t channel[NPU_MAX_RANK] = {c, 1, 1, 1};
+                for (int o = 1; o < 3; o++)
+                {
+                    int p = npuBinary(program, "Reshape", stack[depth - 3 + o], npuI64(program, channel, x->rank - 1),
+                                      x->rank - 1, channel);
+                    at = npuBinary(program, o == 1 ? "Multiply" : "Add", at, p, x->rank, x->dims);
+                }
+            }
+            depth -= operands;
+            stack[depth++] = at;
+            continue;
+        }
+
         // bn<epsilon>: x [N, C, ...], gamma, beta, mean, variance [C]
         if (token[0] == 'b' && token[1] == 'n')
         {
@@ -811,7 +1691,8 @@ static int npuParseProgram(NpuProgram *program, const char *text, int inputCount
 
             NpuNode *axes = node;
             axes->axisConstant = 1;
-            axes->axis = normal;
+            axes->values[0] = normal;
+            axes->valueCount = 1;
             axes->rank = 1;
             axes->dims[0] = 1;
             int axesIndex = program->count++;
@@ -950,7 +1831,7 @@ static void npuAppend(NpuText *text, const char *format, ...)
 
 static void npuAppendPort(NpuText *xml, int id, const NpuNode *node, const char *names)
 {
-    npuAppend(xml, "<port id=\"%d\" precision=\"%s\"%s%s%s>", id, node->axisConstant ? "I64" : "FP16",
+    npuAppend(xml, "<port id=\"%d\" precision=\"%s\"%s%s%s>", id, node->axisConstant || node->integer ? "I64" : "FP16",
               names ? " names=\"" : "", names ? names : "", names ? "\"" : "");
     for (int d = 0; d < node->rank; d++)
         npuAppend(xml, "<dim>%lld</dim>", (long long)node->dims[d]);
@@ -983,7 +1864,12 @@ static uint16_t npuHalf(float value)
 static char *npuProgramXml(const NpuProgram *program, size_t *size, uint8_t **weights, size_t *weightsSize)
 {
     NpuText xml = {NULL, 0, 0};
-    uint8_t *constants = calloc(NPU_MAX_NODES, 8);
+    // at most an f16 or 4 i64 (and alignment) per node
+    size_t maskBytes = 0;
+    for (int i = 0; i < program->count; i++)
+        if (program->nodes[i].causalMask)
+            maskBytes += (size_t)(program->nodes[i].dims[0] * program->nodes[i].dims[1]) * 2 + 8;
+    uint8_t *constants = calloc(NPU_MAX_NODES * (8 * NPU_MAX_RANK + 8) + maskBytes, 1);
     size_t constantBytes = 0;
     if (!constants)
         npuStop("out of memory writing the graph", 0);
@@ -1002,19 +1888,39 @@ static char *npuProgramXml(const NpuProgram *program, size_t *size, uint8_t **we
             npuAppendPort(&xml, 0, node, name);
             npuAppend(&xml, "</output></layer>\n");
         }
-        else if (!node->type && node->axisConstant)
+        else if (!node->type && node->causalMask)
         {
-            // an i64 [1]: 8-byte aligned in the weights
+            // f16 [L, S]: 0 at and below the diagonal, the lowest f16 above it (softmax gives it 0)
             constantBytes = (constantBytes + 7) & ~(size_t)7;
-            int64_t axis = node->axis;
-            memcpy(constants + constantBytes, &axis, 8);
+            uint16_t *mask = (uint16_t *)(constants + constantBytes);
+            for (int64_t row = 0; row < node->dims[0]; row++)
+                for (int64_t column = 0; column < node->dims[1]; column++)
+                    mask[row * node->dims[1] + column] = column > row ? 0xfbff : 0;
+            size_t bytes = (size_t)(node->dims[0] * node->dims[1]) * 2;
             npuAppend(&xml,
-                      "<layer id=\"%d\" name=\"c%d\" type=\"Const\" version=\"opset1\"><data element_type=\"i64\" "
-                      "shape=\"1\" offset=\"%zu\" size=\"8\"/><output>",
-                      i, i, constantBytes);
+                      "<layer id=\"%d\" name=\"c%d\" type=\"Const\" version=\"opset1\"><data element_type=\"f16\" "
+                      "shape=\"%lld,%lld\" offset=\"%zu\" size=\"%zu\"/><output>",
+                      i, i, (long long)node->dims[0], (long long)node->dims[1], constantBytes, bytes);
             npuAppendPort(&xml, 0, node, NULL);
             npuAppend(&xml, "</output></layer>\n");
-            constantBytes += 8;
+            constantBytes += bytes;
+        }
+        else if (!node->type && node->axisConstant)
+        {
+            // an i64 [count]: 8-byte aligned in the weights
+            constantBytes = (constantBytes + 7) & ~(size_t)7;
+            size_t bytes = (size_t)node->valueCount * 8;
+            memcpy(constants + constantBytes, node->values, bytes);
+            char shape[8] = ""; // a scalar's (TopK's k) empty
+            if (node->rank)
+                snprintf(shape, sizeof(shape), "%d", node->valueCount);
+            npuAppend(&xml,
+                      "<layer id=\"%d\" name=\"c%d\" type=\"Const\" version=\"opset1\"><data element_type=\"i64\" "
+                      "shape=\"%s\" offset=\"%zu\" size=\"%zu\"/><output>",
+                      i, i, shape, constantBytes, bytes);
+            npuAppendPort(&xml, 0, node, NULL);
+            npuAppend(&xml, "</output></layer>\n");
+            constantBytes += bytes;
         }
         else if (!node->type)
         {
@@ -1031,7 +1937,13 @@ static char *npuProgramXml(const NpuProgram *program, size_t *size, uint8_t **we
         {
             // BatchNormInference's opset5 form (x first; opset1's takes gamma first)
             npuAppend(&xml, "<layer id=\"%d\" name=\"n%d\" type=\"%s\" version=\"%s\">", i, i, node->type,
-                      node->arity == 5 ? "opset5" : "opset1");
+                      strcmp(node->type, "BatchNormInference") == 0 ? "opset5"
+                      : strcmp(node->type, "Gather") == 0           ? "opset8"
+                      : strcmp(node->type, "Interpolate") == 0      ? "opset11"
+                      : strcmp(node->type, "MVN") == 0              ? "opset6"
+                      : strcmp(node->type, "Gelu") == 0             ? "opset7"
+                      : strcmp(node->type, "TopK") == 0 || strcmp(node->type, "ScatterUpdate") == 0 ? "opset3"
+                                                                    : "opset1");
             if (strcmp(node->type, "MatMul") == 0)
                 npuAppend(&xml, "<data transpose_a=\"%s\" transpose_b=\"%s\"/>", node->transposeA ? "true" : "false",
                           node->transposeB ? "true" : "false");
@@ -1052,17 +1964,82 @@ static char *npuProgramXml(const NpuProgram *program, size_t *size, uint8_t **we
                           (long long)node->pads[1], (long long)node->pads[0], (long long)node->pads[1],
                           (long long)node->kernel[0], (long long)node->kernel[1],
                           node->type[0] == 'A' ? " exclude-pad=\"true\"" : "");
-            else if (node->arity == 5)
+            else if (strcmp(node->type, "BatchNormInference") == 0)
                 npuAppend(&xml, "<data epsilon=\"%.9g\"/>", (double)node->epsilon);
+            else if (strcmp(node->type, "Reshape") == 0)
+                npuAppend(&xml, "<data special_zero=\"false\"/>");
             else if (strncmp(node->type, "Reduce", 6) == 0)
                 npuAppend(&xml, "<data keep_dims=\"%s\"/>", node->keepDims ? "true" : "false");
+            else if (strcmp(node->type, "Concat") == 0)
+                npuAppend(&xml, "<data axis=\"%lld\"/>", (long long)node->axis);
+            else if (strcmp(node->type, "StridedSlice") == 0)
+            {
+                // every axis's begin and end given (masks 0): the constants hold them all
+                char masks[2 * NPU_MAX_RANK + 1] = "";
+                for (int d = 0; d < node->rank; d++)
+                    strcat(masks, d ? ",0" : "0");
+                npuAppend(&xml, "<data begin_mask=\"%s\" end_mask=\"%s\" new_axis_mask=\"\" shrink_axis_mask=\"\" "
+                                "ellipsis_mask=\"\"/>",
+                          masks, masks);
+            }
+            else if (strcmp(node->type, "Convert") == 0)
+                npuAppend(&xml, "<data destination_type=\"%s\"/>", node->integer ? "i64" : "f16");
+            else if (strcmp(node->type, "Gather") == 0)
+                npuAppend(&xml, "<data batch_dims=\"0\"/>");
+            else if (strcmp(node->type, "Pad") == 0)
+                npuAppend(&xml, "<data pad_mode=\"%s\"/>",
+                          node->padMode == 'e'   ? "edge"
+                          : node->padMode == 'r' ? "reflect"
+                          : node->padMode == 's' ? "symmetric"
+                                                 : "constant");
+            else if (strcmp(node->type, "Interpolate") == 0)
+                // nearest as PyTorch's (asymmetric, floor); linear and cubic half pixel as PyTorch's, or align corners
+                npuAppend(&xml,
+                          "<data mode=\"%s\" shape_calculation_mode=\"sizes\" coordinate_transformation_mode=\"%s\" "
+                          "nearest_mode=\"floor\" antialias=\"false\" pads_begin=\"0\" pads_end=\"0\" "
+                          "cube_coeff=\"-0.75\"/>",
+                          node->resizeMode == 'n'   ? "nearest"
+                          : node->resizeMode == 'c' ? "cubic"
+                                                    : "linear_onnx",
+                          node->resizeMode == 'n' ? "asymmetric"
+                          : node->alignCorners    ? "align_corners"
+                                                  : "pytorch_half_pixel");
+            else if (strcmp(node->type, "MVN") == 0)
+                npuAppend(&xml, "<data normalize_variance=\"true\" eps=\"%.9g\" eps_mode=\"inside_sqrt\"/>",
+                          (double)node->epsilon);
+            else if (strcmp(node->type, "Gelu") == 0)
+                npuAppend(&xml, "<data approximation_mode=\"%s\"/>", node->tanhApproximation ? "TANH" : "ERF");
+            else if (strcmp(node->type, "TopK") == 0)
+                npuAppend(&xml, "<data axis=\"%lld\" mode=\"%s\" sort=\"value\" index_element_type=\"i32\"/>",
+                          (long long)node->axis, node->largest ? "max" : "min");
+            else if (strcmp(node->type, "Transpose") == 0 || strcmp(node->type, "ScatterUpdate") == 0)
+                ;
             else if (node->arity == 2)
                 npuAppend(&xml, "<data auto_broadcast=\"numpy\"/>");
             npuAppend(&xml, "<input>");
             for (int o = 0; o < node->arity; o++)
-                npuAppendPort(&xml, o, &program->nodes[node->operands[o]], NULL);
+            {
+                const NpuNode *operand = &program->nodes[node->operands[o]];
+                if (node->secondOutput && o == 0)
+                {
+                    // TopK's indices: i32, its values' shape
+                    npuAppend(&xml, "<port id=\"0\" precision=\"I32\">");
+                    for (int d = 0; d < operand->rank; d++)
+                        npuAppend(&xml, "<dim>%lld</dim>", (long long)operand->dims[d]);
+                    npuAppend(&xml, "</port>");
+                }
+                else
+                    npuAppendPort(&xml, o, operand, NULL);
+            }
             npuAppend(&xml, "</input><output>");
             npuAppendPort(&xml, node->arity, node, i == program->count - 1 ? "result" : NULL);
+            if (strcmp(node->type, "TopK") == 0)
+            {
+                npuAppend(&xml, "<port id=\"%d\" precision=\"I32\">", node->arity + 1);
+                for (int d = 0; d < node->rank; d++)
+                    npuAppend(&xml, "<dim>%lld</dim>", (long long)node->dims[d]);
+                npuAppend(&xml, "</port>");
+            }
             npuAppend(&xml, "</output></layer>\n");
         }
     }
@@ -1077,8 +2054,9 @@ static char *npuProgramXml(const NpuProgram *program, size_t *size, uint8_t **we
         for (int o = 0; o < node->arity; o++)
         {
             const NpuNode *from = &program->nodes[node->operands[o]];
+            // an operation's outputs numbered after its inputs; TopK's indices its second
             npuAppend(&xml, "<edge from-layer=\"%d\" from-port=\"%d\" to-layer=\"%d\" to-port=\"%d\"/>\n",
-                      node->operands[o], from->type ? from->arity : 0, i, o);
+                      node->operands[o], from->type ? from->arity + (node->secondOutput && o == 0) : 0, i, o);
         }
     }
     npuAppend(&xml, "<edge from-layer=\"%d\" from-port=\"%d\" to-layer=\"%d\" to-port=\"0\"/>\n", program->count - 1,

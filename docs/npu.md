@@ -56,7 +56,8 @@ on the 285K the layer above is 4 to 7 times faster than `npuMatMul` followed by 
   - its parameters and numbers (constants, `f16` when computed);
   - `+`, `-`, `*`, `/`, `**` and a prefix `-`, element-wise;
   - `Math.abs`, `sqrt`, `exp`, `log`, `tanh`, `floor`, `ceil`, `pow`, and `Math.max` / `Math.min` of 2 or more;
-  - `npuMatMul(x, y, options?)`: the product of two matrices, with `transposeA` / `transposeB` as above;
+  - `npuMatMul(x, y, options?)`: the product of two matrices, with `transposeA` / `transposeB` as above; inputs of
+    3 or 4 dimensions are batches of matrices (the last two), the leading sizes broadcast;
   - `npuSigmoid(x)`, `npuRelu(x)`, and `npuSoftmax(x)` along the last dimension (each row of a matrix);
   - `npuConv2d(x, w, options?)`: a 2-D convolution of `x` [N, C, H, W] (N images of C channels) by the filters `w`
     [O, C, kh, kw], giving [N, O, H', W']. The options, integers written in the call, each a number for both
@@ -64,10 +65,47 @@ on the 285K the layer above is 4 to 7 times faster than `npuMatMul` followed by 
   - `npuMaxPool(x, options)` and `npuAvgPool(x, options)`: pooling of `x` [N, C, H, W], the options written in the
     call as for `npuConv2d`: `kernel` (given), `strides` (the kernel's by default) and `pads` (0). An average is of
     the window's elements in the input, pads left out;
+  - `npuLayerNorm(x, gamma?, beta?, epsilon?)`: `x` normalized along its last axis, `(x - mean) / sqrt(variance +
+    epsilon)`, times `gamma` plus `beta` (each the last axis's size) when given; `epsilon` a number written in the
+    call (1e-5 by default);
+  - `npuGroupNorm(x, groups, gamma?, beta?, epsilon?)`: `x` [N, C, ...] normalized in `groups` groups of C / groups
+    channels each (as PyTorch's `group_norm`), times `gamma` plus `beta` ([C], per channel) when given; `groups` and
+    `epsilon` (1e-5 by default) written in the call;
+  - `npuGelu(x, { approximate? }?)`: GELU, exact (`"none"`, by default) or with `approximate: "tanh"` its tanh
+    approximation, as PyTorch's;
+  - `npuAttention(q, k, v, { causal?, scale? }?)`: scaled dot-product attention, `softmax(q kᵀ * scale) v`, of
+    queries [..., L, d], keys [..., S, d] and values [..., S, dv] (the leading sizes a batch, or batch and heads),
+    giving [..., L, dv]; `causal: true` lets each query see the keys up to its own position (aligned at the top
+    left, as PyTorch's `is_causal`); `scale` 1 / sqrt(d) by default. Written in the call;
   - `npuBatchNorm(x, gamma, beta, mean, variance, epsilon?)`: batch normalization as a trained network runs it,
     per channel (axis 1) of `x` [N, C, ...]: `(x - mean) / sqrt(variance + epsilon) * gamma + beta`, the four
     [C] inputs, `epsilon` a number written in the call (1e-5 by default). Broadcasting can't say "per channel" with
     [C] vectors (they line up with the last axis), so this is an operation of its own;
+  - `npuReshape(x, [sizes])`: the same elements in another shape, 1 to 4 sizes written in the call, one of them
+    `-1` at most (what the elements leave): `npuReshape(conv, [n, -1])` flattens each image;
+  - `npuTranspose(x, [order]?)`: the axes in that order (each once), reversed when none is given:
+    `npuMatMul(m, npuTranspose(m))`;
+  - `npuConcat([a, b, ...], axis?)`: 1 to 8 arrays joined along the axis (0 by default, from the end if negative),
+    their other sizes the same: `npuConcat([x, x * 2], -1)`;
+  - `npuSlice(x, axis, start, end?, step?)`: the elements from `start` to `end` (not included) along the axis,
+    every `step` (1 by default); `start` and `end` from the end when negative and clamped to the axis, as Python's
+    slices, `end` the axis's end by default: `npuSlice(m, 0, -2)` is the last two rows;
+  - `npuGather(x, indices, axis?)`: the elements of `x` at the indices along the axis (0 by default), the indices
+    an input or expression of whole numbers (negative from the end; f16 holds them exactly up to 2048): an embedding
+    lookup is `npuGather(table, ids)`; a number index drops the axis, `npuGather(m, 2, 1)` is column 2;
+  - `npuScatter(x, indices, updates, axis?)`: `npuGather`'s inverse, `x` with the slices at the indices (whole
+    numbers, 0 or more) along the axis (0 by default) replaced by `updates`, whose sizes are `x`'s with the axis's
+    replaced by the indices'. With an index given twice, which update lands is not said;
+  - `npuTopK(x, k, { axis?, largest? }?)` and `npuTopKIndices`: the `k` largest (or smallest, `largest: false`)
+    along the axis (the last by default), sorted, or their indices (as numbers); `k` and the options written in the
+    call. Which of equal values comes first is not said;
+  - `npuPad(x, pads, { mode?, value? }?)`: `x` padded, `pads` an integer for both sides of every axis or
+    `[[before, after], ...]` one pair per axis, written in the call; `mode` `"constant"` (with `value`, 0 by
+    default), `"edge"`, `"reflect"` or `"symmetric"`;
+  - `npuResize(x, [sizes] | scale, { mode?, alignCorners? }?)`: `x` resized, the last axes to the sizes (1 to 4
+    integers), or the last two (one of a vector) scaled by a number (the sizes floored): `npuResize(x, 2)` doubles
+    an image's height and width. `mode` `"nearest"` (by default), `"linear"` or `"cubic"`, sampled as PyTorch's
+    `interpolate` does, or with `alignCorners: true` as its `align_corners=True`; all written in the call;
   - `npuSum(x, axis?, keepDims?)`, `npuMean`, `npuReduceMax` and `npuReduceMin`: along one axis, the last by
     default (`-1`; an axis from the end when negative), an integer written in the call. The axis is dropped, or kept
     as a size of 1 with `keepDims` `true`, so that the result broadcasts back: `x - npuMean(x, -1, true)` takes each
@@ -144,8 +182,7 @@ times the integrated GPU's `float` products here (in `f16`). A discrete GPU is f
 
 ## Not done
 
-- More operations: global pooling (a mean over both axes is `npuMean(npuMean(x))`), grouped and depthwise convolutions, 1-D and 3-D ones, reshapes and transposes,
-  reductions over several axes at once; and more than one result from a graph.
+- More operations: global pooling (a mean over both axes is `npuMean(npuMean(x))`), grouped and depthwise convolutions, 1-D and 3-D ones, reductions over several axes at once; and more than one result from a graph.
 - `Float16Array`s, and arrays kept on the NPU between products (as `GpuArray`s are on the GPU): each product copies.
 - Other NPUs: AMD's and Qualcomm's have no Level Zero driver (DirectML reaches them on Windows).
 - Tests on CI, which has no NPU: `test/npu/CMakeLists.txt` compiles the calls and checks the errors; `npu_matmul.ts`,

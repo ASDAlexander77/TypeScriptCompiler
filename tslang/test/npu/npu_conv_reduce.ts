@@ -1,4 +1,4 @@
-// npuRun's convolutions, pooling, batch normalization and reductions (docs/npu.md), each graph compared with the same computation on the CPU from
+// npuRun's convolutions, pooling, batch normalization, reductions, reshapes, transposes, concatenations, slices, gathers, scatters, pads, resizes, top-k, layer and group norm, attention and GELU (docs/npu.md), each graph compared with the same computation on the CPU from
 // the same f16 inputs. The NPU computes in f16: the check allows 1% of the largest |value| plus 0.004. Needs an NPU:
 // run by hand (test/npu/CMakeLists.txt compiles it only).
 function halvesOf(n: int, seed: int): f16[] {
@@ -87,6 +87,52 @@ function pooling(x: number[], n: int, c: int, h: int, w: int, k: int, s: int, p:
                 out.push(max ? best : sum / count);
             }
     return out;
+}
+
+// resizing on the CPU, one axis at a time: x [outer, size, inner] -> [outer, to, inner]
+function resizeAxis(x: number[], outer: int, size: int, inner: int, to: int, mode: string, align: boolean): number[] {
+    const out: number[] = [];
+    for (let o = 0; o < outer; o++)
+        for (let d = 0; d < to; d++)
+            for (let i = 0; i < inner; i++) {
+                const at = (k: int) => x[(o * size + Math.min(Math.max(k, 0), size - 1)) * inner + i];
+                if (mode == "nearest") {
+                    out.push(at(Math.floor(d * size / to)));
+                    continue;
+                }
+
+                let src = align ? (to == 1 ? 0 : d * (size - 1) / (to - 1)) : (to == 1 ? 0 : (d + 0.5) * size / to - 0.5);
+                if (mode == "linear") {
+                    src = Math.min(Math.max(src, 0), size - 1);
+                    const low = Math.floor(src);
+                    const t = src - low;
+                    out.push(at(low) * (1 - t) + at(low + 1) * t);
+                    continue;
+                }
+
+                // cubic, Keys' kernel with a = -0.75, the neighbours clamped to the edges
+                const low = Math.floor(src);
+                const t = src - low;
+                const a = -0.75;
+                const weight = (v: number) => {
+                    const u = Math.abs(v);
+                    return u <= 1 ? (a + 2) * u * u * u - (a + 3) * u * u + 1
+                         : u < 2 ? a * u * u * u - 5 * a * u * u + 8 * a * u - 4 * a : 0;
+                };
+                let sum = 0.0;
+                for (let k = -1; k <= 2; k++) sum += at(low + k) * weight(k - t);
+                out.push(sum);
+            }
+    return out;
+}
+
+// erf, Abramowitz and Stegun 7.1.26 (error under 1.5e-7)
+function erf(x: number): number {
+    const sign = x < 0 ? -1 : 1;
+    const a = Math.abs(x);
+    const t = 1 / (1 + 0.3275911 * a);
+    const y = 1 - ((((1.061405429 * t - 1.453152027) * t + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * Math.exp(-a * a);
+    return sign * y;
 }
 
 function main() {
@@ -201,6 +247,252 @@ function main() {
         for (let j = 0; j < cols; j++) normal.push((ms[i * cols + j] - mean) / Math.sqrt(variance + 0.00001));
     }
     compare("layer norm", r, normal);
+
+    // transposes and reshapes: m [6, 5]
+    const t = halvesOf(rows * cols, 0);
+    npuRun(t, (m) => npuTranspose(m), [m, rows, cols]);
+    const transposed: number[] = [];
+    for (let j = 0; j < cols; j++) for (let i = 0; i < rows; i++) transposed.push(ms[i * cols + j]);
+    compare("transpose", t, transposed);
+
+    // [6, 5] as [2, 3, 5], axes (2, 0, 1): t[c][a][b] = m[(a * 3 + b) * 5 + c]
+    npuRun(t, (m) => npuTranspose(npuReshape(m, [2, -1, 5]), [2, 0, 1]), [m, rows, cols]);
+    const moved: number[] = [];
+    for (let c2 = 0; c2 < cols; c2++) for (let a = 0; a < 2; a++) for (let b2 = 0; b2 < 3; b2++) moved.push(ms[(a * 3 + b2) * cols + c2]);
+    compare("transpose(reshape [2, -1, 5], [2, 0, 1])", t, moved);
+
+    // a matrix product by the transpose: m . m^T through npuTranspose, [6, 6]
+    const g = halvesOf(rows * rows, 0);
+    npuRun(g, (m) => npuMatMul(m, npuTranspose(m)), [m, rows, cols]);
+    const gram: number[] = [];
+    for (let i = 0; i < rows; i++)
+        for (let j = 0; j < rows; j++) {
+            let s2 = 0.0;
+            for (let q = 0; q < cols; q++) s2 += ms[i * cols + q] * ms[j * cols + q];
+            gram.push(s2);
+        }
+    compare("m . transpose(m)", g, gram);
+
+    // a convolution's output flattened per image, [n, o * h * w], then a mean per image
+    const flat = halvesOf(n, 0);
+    npuRun(flat, (x, f) => npuMean(npuReshape(npuConv2d(x, f, { pads: 1 }), [2, -1])), [x, n, c, h, w], [f, o, c, k, k]);
+    const perImage: number[] = [];
+    for (let q = 0; q < n; q++) {
+        let s3 = 0.0;
+        for (let i = 0; i < o * h * w; i++) s3 += plain[q * o * h * w + i];
+        perImage.push(s3 / (o * h * w));
+    }
+    compare("mean(reshape(conv, [n, -1]))", flat, perImage);
+
+    // concatenations and slices of m [6, 5]
+    const joined = halvesOf(rows * cols * 3, 0);
+    npuRun(joined, (m) => npuConcat([m, m * 2, -m], 1), [m, rows, cols]);
+    const sideBySide: number[] = [];
+    for (let i = 0; i < rows; i++) {
+        for (let j = 0; j < cols; j++) sideBySide.push(ms[i * cols + j]);
+        for (let j = 0; j < cols; j++) sideBySide.push(ms[i * cols + j] * 2);
+        for (let j = 0; j < cols; j++) sideBySide.push(-ms[i * cols + j]);
+    }
+    compare("concat([m, 2m, -m], 1)", joined, sideBySide);
+
+    npuRun(joined, (m) => npuConcat([m, npuSlice(m, 0, 1, 3)]), [m, rows, cols]);
+    const stacked: number[] = [];
+    for (let i = 0; i < rows * cols; i++) stacked.push(ms[i]);
+    for (let i = cols; i < 3 * cols; i++) stacked.push(ms[i]);
+    compare("concat([m, slice(m, 0, 1, 3)])", joined, stacked);
+
+    // every second column from 1, and the last two rows
+    const sliced = halvesOf(rows * cols, 0);
+    npuRun(sliced, (m) => npuSlice(m, 1, 1, 5, 2), [m, rows, cols]);
+    const everySecond: number[] = [];
+    for (let i = 0; i < rows; i++) for (let j = 1; j < cols; j += 2) everySecond.push(ms[i * cols + j]);
+    compare("slice(m, 1, 1, 5, 2)", sliced, everySecond);
+
+    npuRun(sliced, (m) => npuSlice(m, 0, -2), [m, rows, cols]);
+    const lastRows: number[] = [];
+    for (let i = (rows - 2) * cols; i < rows * cols; i++) lastRows.push(ms[i]);
+    compare("slice(m, 0, -2)", sliced, lastRows);
+
+    // gathers: rows 4, 0, 4, -1 of m (an embedding lookup), and column 2 (a number index drops the axis)
+    const ids: f16[] = [4, 0, 4, -1];
+    const picked = halvesOf(4 * cols, 0);
+    npuRun(picked, (m, ids) => npuGather(m, ids), [m, rows, cols], [ids, 4]);
+    const rowsPicked: number[] = [];
+    for (const id of [4, 0, 4, rows - 1]) for (let j = 0; j < cols; j++) rowsPicked.push(ms[id * cols + j]);
+    compare("gather rows [4, 0, 4, -1]", picked, rowsPicked);
+
+    npuRun(picked, (m) => npuGather(m, 2, 1), [m, rows, cols]);
+    const column: number[] = [];
+    for (let i = 0; i < rows; i++) column.push(ms[i * cols + 2]);
+    compare("gather column 2", picked, column);
+
+    // pads of m: 1 of 0.5 all round; reflect 2 columns each side; edge 1 row before
+    const padded = halvesOf((rows + 2) * (cols + 4), 0);
+    npuRun(padded, (m) => npuPad(m, 1, { value: 0.5 }), [m, rows, cols]);
+    const framed: number[] = [];
+    for (let i = -1; i <= rows; i++)
+        for (let j = -1; j <= cols; j++) framed.push(i < 0 || i >= rows || j < 0 || j >= cols ? 0.5 : ms[i * cols + j]);
+    compare("pad 1, value 0.5", padded, framed);
+
+    npuRun(padded, (m) => npuPad(m, [[1, 0], [2, 2]], { mode: "reflect" }), [m, rows, cols]);
+    const reflected: number[] = [];
+    for (let i = -1; i < rows; i++)
+        for (let j = -2; j < cols + 2; j++) {
+            const ri = i < 0 ? -i : i;
+            const rj = j < 0 ? -j : j >= cols ? 2 * (cols - 1) - j : j;
+            reflected.push(ms[ri * cols + rj]);
+        }
+    compare("pad [[1, 0], [2, 2]] reflect", padded, reflected);
+
+    npuRun(padded, (m) => npuPad(m, [[1, 0], [0, 0]], { mode: "edge" }), [m, rows, cols]);
+    const edged: number[] = [];
+    for (let i = -1; i < rows; i++) for (let j = 0; j < cols; j++) edged.push(ms[(i < 0 ? 0 : i) * cols + j]);
+    compare("pad [[1, 0], [0, 0]] edge", padded, edged);
+
+    // resizes: x [2, 3, 9, 9] nearest x2; m [6, 5] to [9, 7] linear, cubic, and linear with corners aligned
+    const big = halvesOf(n * c * 18 * 18, 0);
+    npuRun(big, (x) => npuResize(x, 2), [x, n, c, h, w]);
+    compare("resize x2 nearest", big, resizeAxis(resizeAxis(xs, n * c, h, w, 18, "nearest", false), n * c * 18, w, 1, 18, "nearest", false));
+
+    const r2 = halvesOf(9 * 7, 0);
+    for (const mode of ["linear", "cubic"]) {
+        if (mode == "linear") npuRun(r2, (m) => npuResize(m, [9, 7], { mode: "linear" }), [m, rows, cols]);
+        else npuRun(r2, (m) => npuResize(m, [9, 7], { mode: "cubic" }), [m, rows, cols]);
+        compare("resize [9, 7] " + mode, r2, resizeAxis(resizeAxis(ms, 1, rows, cols, 9, mode, false), 9, cols, 1, 7, mode, false));
+    }
+
+    npuRun(r2, (m) => npuResize(m, [9, 7], { mode: "linear", alignCorners: true }), [m, rows, cols]);
+    compare("resize [9, 7] linear aligned", r2, resizeAxis(resizeAxis(ms, 1, rows, cols, 9, "linear", true), 9, cols, 1, 7, "linear", true));
+
+    // scatters: rows 4 and 1 of m replaced; columns 0 and 3 replaced
+    const rowUpdates = halvesOf(2 * cols, 9), columnUpdates = halvesOf(rows * 2, 11);
+    const ru = numbersOf(rowUpdates), cu = numbersOf(columnUpdates);
+    const at2: f16[] = [4, 1], at3: f16[] = [0, 3];
+    const scattered = halvesOf(rows * cols, 0);
+    npuRun(scattered, (m, i, u) => npuScatter(m, i, u), [m, rows, cols], [at2, 2], [rowUpdates, 2, cols]);
+    const rowsReplaced: number[] = [];
+    for (let i = 0; i < rows; i++)
+        for (let j = 0; j < cols; j++) rowsReplaced.push(i == 4 ? ru[j] : i == 1 ? ru[cols + j] : ms[i * cols + j]);
+    compare("scatter rows [4, 1]", scattered, rowsReplaced);
+
+    npuRun(scattered, (m, i, u) => npuScatter(m, i, u, 1), [m, rows, cols], [at3, 2], [columnUpdates, rows, 2]);
+    const columnsReplaced: number[] = [];
+    for (let i = 0; i < rows; i++)
+        for (let j = 0; j < cols; j++) columnsReplaced.push(j == 0 ? cu[i * 2] : j == 3 ? cu[i * 2 + 1] : ms[i * cols + j]);
+    compare("scatter columns [0, 3] along 1", scattered, columnsReplaced);
+
+    // top-k of each row of 6 x 8 distinct values: the 3 largest and their indices, the 2 smallest
+    const wide = 8;
+    const d: f16[] = [];
+    for (let i = 0; i < rows * wide; i++) {
+        const v: number = ((i * 7 + 3) % 31) / 31.0 - 0.5;
+        d.push(v as f16);
+    }
+    const ds = numbersOf(d);
+    const top = halvesOf(rows * 3, 0);
+    const topValues: number[] = [], topIndices: number[] = [], bottomValues: number[] = [];
+    for (let i = 0; i < rows; i++) {
+        const order: int[] = [];
+        for (let j = 0; j < wide; j++) order.push(j);
+        // the comparator's sign only: a fraction such as 0.1 would be taken as 0 (equal) by an int[]'s sort
+        order.sort((a: int, b: int) => ds[i * wide + b] > ds[i * wide + a] ? 1 : ds[i * wide + b] < ds[i * wide + a] ? -1 : 0);
+        for (let t = 0; t < 3; t++) {
+            topValues.push(ds[i * wide + order[t]]);
+            topIndices.push(order[t]);
+        }
+        for (let t = 0; t < 2; t++) bottomValues.push(ds[i * wide + order[wide - 1 - t]]);
+    }
+    npuRun(top, (d) => npuTopK(d, 3), [d, rows, wide]);
+    compare("top 3 of each row", top, topValues);
+    npuRun(top, (d) => npuTopKIndices(d, 3), [d, rows, wide]);
+    compare("top 3 indices of each row", top, topIndices);
+    npuRun(top, (d) => npuTopK(d, 2, { axis: 1, largest: false }), [d, rows, wide]);
+    compare("bottom 2 of each row", top, bottomValues);
+
+    // npuLayerNorm of each row of m, with gamma and beta [cols]
+    const lg = halvesOf(cols, 12), lb = halvesOf(cols, 4);
+    const lgs = numbersOf(lg), lbs = numbersOf(lb);
+    npuRun(r, (m, g, b) => npuLayerNorm(m, g, b, 0.001), [m, rows, cols], [lg, cols], [lb, cols]);
+    const layered: number[] = [];
+    for (let i = 0; i < rows; i++) {
+        let mean = 0.0;
+        for (let j = 0; j < cols; j++) mean += ms[i * cols + j];
+        mean /= cols;
+        let variance = 0.0;
+        for (let j = 0; j < cols; j++) variance += (ms[i * cols + j] - mean) ** 2;
+        variance /= cols;
+        for (let j = 0; j < cols; j++)
+            layered.push((ms[i * cols + j] - mean) / Math.sqrt(variance + 0.001) * lgs[j] + lbs[j]);
+    }
+    compare("npuLayerNorm(m, g, b)", r, layered);
+
+    // attention: a batch of 2, 4 queries, 6 keys, d 8, dv 5; plain and causal
+    const B = 2, L = 4, S = 6, D = 8, DV = 5;
+    const q = halvesOf(B * L * D, 1), kk = halvesOf(B * S * D, 2), vv = halvesOf(B * S * DV, 3);
+    const qs = numbersOf(q), ks = numbersOf(kk), vs2 = numbersOf(vv);
+    const attended = halvesOf(B * L * DV, 0);
+    for (const causal of [false, true]) {
+        if (causal) npuRun(attended, (q, k, v) => npuAttention(q, k, v, { causal: true }), [q, B, L, D], [kk, B, S, D], [vv, B, S, DV]);
+        else npuRun(attended, (q, k, v) => npuAttention(q, k, v), [q, B, L, D], [kk, B, S, D], [vv, B, S, DV]);
+        const expected: number[] = [];
+        for (let b = 0; b < B; b++)
+            for (let i = 0; i < L; i++) {
+                const scores: number[] = [];
+                let top = -1e9;
+                for (let j = 0; j < S; j++) {
+                    let dot = 0.0;
+                    for (let e = 0; e < D; e++) dot += qs[(b * L + i) * D + e] * ks[(b * S + j) * D + e];
+                    const score = causal && j > i ? -1e9 : dot / Math.sqrt(D);
+                    scores.push(score);
+                    top = Math.max(top, score);
+                }
+                let total = 0.0;
+                for (let j = 0; j < S; j++) {
+                    scores[j] = Math.exp(scores[j] - top);
+                    total += scores[j];
+                }
+                for (let e = 0; e < DV; e++) {
+                    let sum = 0.0;
+                    for (let j = 0; j < S; j++) sum += scores[j] / total * vs2[(b * S + j) * DV + e];
+                    expected.push(sum);
+                }
+            }
+        compare(causal ? "attention causal" : "attention", attended, expected);
+    }
+
+    // GELU, exact and tanh's, of 3 * m (values -1.5 to 1.5)
+    npuRun(r, (m) => npuGelu(m * 3), [m, rows, cols]);
+    const gelus: number[] = [], geluTanhs: number[] = [];
+    for (let i = 0; i < rows * cols; i++) {
+        const v = ms[i] * 3;
+        gelus.push(0.5 * v * (1 + erf(v / Math.SQRT2)));
+        geluTanhs.push(0.5 * v * (1 + Math.tanh(Math.sqrt(2 / Math.PI) * (v + 0.044715 * v * v * v))));
+    }
+    compare("gelu(3m)", r, gelus);
+    npuRun(r, (m) => npuGelu(m * 3, { approximate: "tanh" }), [m, rows, cols]);
+    compare("gelu(3m) tanh", r, geluTanhs);
+
+    // group norm of [2, 4, 3, 3] in 2 groups, with gamma and beta [4]
+    const gx = halvesOf(2 * 4 * 3 * 3, 13), gg = halvesOf(4, 6), gb = halvesOf(4, 7);
+    const gxs = numbersOf(gx), ggs = numbersOf(gg), gbs = numbersOf(gb);
+    const gy = halvesOf(2 * 4 * 3 * 3, 0);
+    npuRun(gy, (x, g, b) => npuGroupNorm(x, 2, g, b, 0.001), [gx, 2, 4, 3, 3], [gg, 4], [gb, 4]);
+    const grouped: number[] = [];
+    for (let im = 0; im < 2; im++)
+        for (let grp = 0; grp < 2; grp++) {
+            const first = (im * 4 + grp * 2) * 9;
+            let mean = 0.0;
+            for (let e = 0; e < 18; e++) mean += gxs[first + e];
+            mean /= 18;
+            let variance = 0.0;
+            for (let e = 0; e < 18; e++) variance += (gxs[first + e] - mean) ** 2;
+            variance /= 18;
+            for (let e = 0; e < 18; e++) {
+                const ch = grp * 2 + ((e / 9) | 0);
+                grouped.push((gxs[first + e] - mean) / Math.sqrt(variance + 0.001) * ggs[ch] + gbs[ch]);
+            }
+        }
+    compare("group norm 2 groups", gy, grouped);
 
     print(failed == 0 ? "all ok" : "FAILED");
     if (failed != 0) throw "npuRun failed";
