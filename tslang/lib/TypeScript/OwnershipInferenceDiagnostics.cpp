@@ -1318,16 +1318,20 @@ namespace own_inference
         // each value the op takes that can hold the literal's box (one that owns heap memory: not a number read out of the
         // literal beside what escapes), back through the reads, casts and fields it is made of, to the literal it comes
         // out of; a walk too long to finish refuses, as counting it might crash
-        llvm::SmallVector<mlir::Value> work(op->getOperands().begin(), op->getOperands().end());
+        llvm::SmallVector<mlir::Value> work;
+        for (auto operand : op->getOperands())
+        {
+            if (ownsHeap(operand) ||
+                mlir::isa<mlir_ts::FunctionType, mlir_ts::HybridFunctionType, mlir_ts::BoundFunctionType>(operand.getType()))
+            {
+                work.push_back(operand);
+            }
+        }
+
         llvm::SmallPtrSet<mlir::Operation *, 16> seen;
         while (!work.empty())
         {
             auto value = work.pop_back_val();
-            if (!ownsHeap(value))
-            {
-                continue;
-            }
-
             if (run.borrowingLiterals.contains(value))
             {
                 return true;
