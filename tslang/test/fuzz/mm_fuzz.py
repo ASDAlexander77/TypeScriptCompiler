@@ -855,7 +855,13 @@ class Gen:
                 opts.append("%s[0] = %s;" % (v.name, self.expr(ctx, "S", 0.5)))
                 opts.append("%s.push(%s);" % (v.name, self.expr(ctx, "S", 0.4)))
             for v in ctx.vars(lambda v: v.ty == "S" and v.mutable):
-                opts.append("%s += %s;" % (v.name, self.expr(ctx, "S", 0.6)))
+                # (an expression that reads a string variable - this one, or a `const` of it - appends its length: the
+                # string itself doubled the variable in each round of a loop, past any memory, #1429)
+                part = self.expr(ctx, "S", 0.6)
+                strings = [x.name for x in ctx.vars(lambda x: x.ty == "S")]
+                if any(re.search(r"\b%s\b" % re.escape(name), part) for name in strings):
+                    part = "`${(%s).length}`" % part
+                opts.append("%s += %s;" % (v.name, part))
             for v in ctx.vars(lambda v: v.ty == "K"):
                 opts.append("%s.n = %s;" % (v.name, self.expr(ctx, "N", 0.5)))
                 opts.append("%s.arr[0] = %s;" % (v.name, self.expr(ctx, "N", 0.5)))
@@ -948,12 +954,12 @@ class Gen:
 
     # -- calls of K's methods (--classes)
 
-    def kmut(self, ctx):
+    def kmut(self, ctx, in_callback=False):
         """A call that may write K's fields, free what they held, or run a stored callback that does."""
         ks = ctx.vars(lambda v: v.ty == "K")
         k = self.pick(ks).name
         i = self.num_k(ctx)
-        return self.pick([
+        picked = self.pick([
             "%s.resetN(%s);" % (k, i), "%s.replaceArr(%s);" % (k, i), "%s.refill(%s);" % (k, i),
             "%s.popPush(%s);" % (k, i), "%s.numsReset(%s);" % (k, i), "kmut(%s, %s);" % (k, i),
             "%s.setN(%s);" % (k, self.expr(ctx, "N", 0.5)), "%s.tag += 1;" % k,
@@ -961,6 +967,11 @@ class Gen:
             "%s.swapIn(%s);" % (k, self.expr(ctx, "N", 0.3)),
             "%s.tag += %s.drain(%s);" % (k, k, self.expr(ctx, "N", 0.3)),
         ] + (["%s.cur = %s;" % (k, self.expr(ctx, "N", 0.4))] if self.deep else []))
+        # (not `add` in a K callback: it runs the stored callback, which calls `add` again without end, #1428;
+        # replaced after the pick, so the random sequence - and every other program of a seed - stays the same)
+        if in_callback and ".add(" in picked:
+            return "%s.tag += 1;" % k
+        return picked
 
     def kcallback(self, ctx):
         """A callback for K.setCb: harmless, reading what it captures, or writing a K's fields."""
@@ -969,7 +980,7 @@ class Gen:
             return "(x: N): number => x.v.x + %d" % self.k()
         if c < 0.6:
             return "(x: N): number => x.v.x + %s" % self.num_read(ctx, no_calls=True)
-        return "(x: N): number => { %s return x.v.x; }" % self.kmut(ctx)
+        return "(x: N): number => { %s return x.v.x; }" % self.kmut(ctx, in_callback=True)
 
     def kdeep(self, ctx, sp, k):
         acc = ctx.acc

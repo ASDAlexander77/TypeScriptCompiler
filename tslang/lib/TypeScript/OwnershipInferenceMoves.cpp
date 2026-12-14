@@ -1899,6 +1899,82 @@ namespace own_inference
             return false;
         }
 
+        // (the body's blocks a path from this one enters - past no block a kill is in - computed once per run, for no
+        // kill and for the kills in one block; where in a block a kill is matters only in the block `to` is in. A search
+        // per pair was most of the time of a function with hundreds of counted reads, #1384)
+        if (fromBlock->getParent() == &body && toBlock->getParent() == &body)
+        {
+            if (fn.blockIndex.empty())
+            {
+                for (auto &block : body)
+                {
+                    fn.blockIndex.try_emplace(&block, fn.blockIndex.size());
+                }
+            }
+
+            // (each answer read at once: a later search may move the map's entries)
+            auto entered = [&](mlir::Block *start, mlir::Block *killBlock) -> llvm::BitVector & {
+                auto [found, inserted] = fn.reachableFrom.try_emplace({start, killBlock});
+                if (inserted)
+                {
+                    found->second.resize(fn.blockIndex.size());
+                    llvm::SmallVector<mlir::Block *> pending(start->getSuccessors().begin(), start->getSuccessors().end());
+                    while (!pending.empty())
+                    {
+                        auto *block = pending.pop_back_val();
+                        auto index = fn.blockIndex.find(block);
+                        if (index == fn.blockIndex.end() || found->second.test(index->second))
+                        {
+                            continue;
+                        }
+
+                        found->second.set(index->second);
+                        if (block != killBlock)
+                        {
+                            pending.append(block->getSuccessors().begin(), block->getSuccessors().end());
+                        }
+                    }
+                }
+
+                return found->second;
+            };
+            auto enters = [&](mlir::Block *killBlock) -> llvm::BitVector & { return entered(fromBlock, killBlock); };
+
+            auto index = fn.blockIndex.find(toBlock);
+            if (index != fn.blockIndex.end())
+            {
+                // (kills only take paths away: not entered with none, not entered with them)
+                if (!enters(nullptr).test(index->second))
+                {
+                    return false;
+                }
+
+                // (the kills in one block: they matter only on a path that passes that block on its way to `to` -
+                // one the block is entered by from here, and that leads on to `to` - else it is as with none; a
+                // search with the kills only for those)
+                auto *killBlock = killAt.empty() ? nullptr : killAt.front()->getBlock();
+                if (llvm::all_of(killAt, [&](mlir::Operation *kill) { return kill->getBlock() == killBlock; }))
+                {
+                    auto passed = [&]() {
+                        if (!killBlock || killBlock == toBlock)
+                        {
+                            return false;
+                        }
+
+                        auto killIndex = fn.blockIndex.find(killBlock);
+                        if (killIndex == fn.blockIndex.end())
+                        {
+                            return true;
+                        }
+
+                        return (killBlock == fromBlock || enters(nullptr).test(killIndex->second)) &&
+                               entered(killBlock, nullptr).test(index->second);
+                    };
+                    return (!passed() || enters(killBlock).test(index->second)) && !killsIn(toBlock, nullptr, to);
+                }
+            }
+        }
+
         llvm::SmallPtrSet<mlir::Block *, 16> seen;
         llvm::SmallVector<mlir::Block *> work(fromBlock->getSuccessors().begin(), fromBlock->getSuccessors().end());
         while (!work.empty())

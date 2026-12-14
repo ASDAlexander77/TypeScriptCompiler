@@ -1254,6 +1254,8 @@ namespace own_inference
     {
         // (keyed by op: the repairs between the runs insert and erase ops)
         fn.overwriteChecks.clear();
+        fn.blockIndex.clear();
+        fn.reachableFrom.clear();
         auto f = getFunction();
         mlir::DominanceInfo dominanceInfo(f);
         dominance = &dominanceInfo;

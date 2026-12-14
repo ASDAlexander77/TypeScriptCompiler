@@ -11057,6 +11057,17 @@ foreach(try_loop_mm "-mm=rc" "-mm=own --own-fallback=count")
                                     FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
 endforeach()
 
+# --own-fallback=count compile time (#1384): one function with 600 counted reads, each checked against each call that may
+# free it; the blocks between them were searched again for every pair (over a minute here, now 5 s) - the timeout is the test
+# (LLVM output only: JIT optimization of its 600 loops takes most of a run, and the output is unchanged by the fix)
+add_test(NAME test-own-fallback-many-counted-reads-compile-time
+         COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib -mm=own --own-fallback=count
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_many_counted_reads_compile_time.ts" -o -)
+set_tests_properties(test-own-fallback-many-counted-reads-compile-time
+                     PROPERTIES PASS_REGULAR_EXPRESSION "define [^\n]*@main[(]"
+                                FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code"
+                                TIMEOUT 30)
+
 # rc and -mm=own: a for-of element freed by stepping a generator given the local (#1378)
 foreach(gen_stepped_mm "-mm=rc" "-mm=own" "-mm=own --own-fallback=count")
     string(REPLACE " " ";" gen_stepped_mm_args "${gen_stepped_mm}")
