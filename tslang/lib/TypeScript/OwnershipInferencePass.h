@@ -896,6 +896,12 @@ class OwnershipInferencePass
     // into it.
     llvm::SmallVector<mlir::Operation *> slotEnds(mlir::Value slot);
 
+    // Where an owning captured local's cell may stop holding its value, for a `let` that borrows it (#1427): any use
+    // but a read, its counts, a change of its array in place, or its store into the box of a closure that does not
+    // escape (which borrows it) - its release, an assignment, a closure that escapes taking the cell over. None when a
+    // closure assigns it (closureAssigns): any call may then give it another value.
+    std::optional<llvm::SmallVector<mlir::Operation *>> capturedCellEnds(mlir_ts::VariableOp cell);
+
     // A borrow (spec 2.2, verdict 2): `borrower` takes no reference and gives none back, so its
     // retain and every release of its slot go, and the owner keeps its own. Sound while no use of
     // the borrower can run after any of `ends` - the owner's releases and assignments - and while
