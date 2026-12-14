@@ -3452,7 +3452,7 @@ namespace mlirgen
                     // narrowing's debug record of the read (ts.DebugVariable) goes with it
                     auto isReadIf = mlir::isa<mlir_ts::IfOp>(user) && user->hasAttr(WEAK_FIELD_VIEW_ATTR_NAME);
                     if (!isReadIf && !mlir::isa<mlir_ts::CastOp, mlir_ts::SafeCastOp, mlir_ts::GetValueFromUnionOp,
-                                                mlir_ts::OptionalOp, mlir_ts::OptionalValueOp, mlir_ts::HasValueOp,
+                                                mlir_ts::OptionalValueOp, mlir_ts::HasValueOp,
                                                 mlir_ts::ValueOp, mlir_ts::ResultOp, mlir_ts::DebugVariableOp>(user))
                     {
                         removable = false;

@@ -6717,7 +6717,7 @@ struct ArithmeticUnaryOpLowering : public TsLlvmPattern<mlir_ts::ArithmeticUnary
         default:
             // `+ - ~ !` are the complete set of opcodes MLIRGen ever constructs this op
             // with (mlirGen(PrefixUnaryExpression) routes `++`/`--` to a different op,
-            // PrefixUnaryOp, and rejects any other operator before reaching codegen).
+            // IncDecOp, and rejects any other operator before reaching codegen).
             arithmeticUnaryOp->emitError("unsupported unary operator");
             return failure();
         }
@@ -7945,61 +7945,6 @@ struct DefaultOpLowering : public TsLlvmPattern<mlir_ts::DefaultOp>
         mlir::Value defaultValue = dl.getDefaultValueForOrUndef(llvmValueType);
 
         rewriter.replaceOp(defaultOp, {defaultValue});
-
-        return success();
-    }
-};
-
-struct OptionalOpLowering : public TsLlvmPattern<mlir_ts::OptionalOp>
-{
-    using TsLlvmPattern<mlir_ts::OptionalOp>::TsLlvmPattern;
-
-    LogicalResult matchAndRewrite(mlir_ts::OptionalOp optionalOp, Adaptor transformed,
-                                  ConversionPatternRewriter &rewriter) const final
-    {
-        
-
-        auto loc = optionalOp->getLoc();
-
-        TypeHelper th(rewriter);
-        TypeConverterHelper tch(getTypeConverter());
-        CodeLogicHelper clh(optionalOp, rewriter);
-
-        auto boxedType = cast<mlir_ts::OptionalType>(optionalOp.getRes().getType()).getElementType();
-        auto llvmBoxedType = tch.convertType(boxedType);
-        auto llvmOptType = tch.convertType(optionalOp.getRes().getType());
-
-        auto valueOrigType = optionalOp.getIn().getType();
-
-        LLVM_DEBUG(llvm::dbgs() << "\n!! Optional : " << optionalOp.getIn() << " flag: " << optionalOp.getFlag() << "\n";);
-
-        auto value = transformed.getIn();
-        auto valueLLVMType = value.getType();
-
-        auto structValue = rewriter.create<LLVM::UndefOp>(loc, llvmOptType);
-
-        // TODO: it should be tested by OP that value is equal to value in optional type
-        if (valueLLVMType != llvmBoxedType)
-        {
-            LLVM_DEBUG(llvm::dbgs() << "\n!! Optional value types : " << valueLLVMType
-                                    << " optional type: " << llvmBoxedType << "\n";);
-
-            // cast value to box
-            CastLogicHelper castLogic(optionalOp, rewriter, tch, tsLlvmContext->compileOptions);
-            value = castLogic.cast(value, valueOrigType, valueLLVMType, boxedType, llvmBoxedType);
-            if (!value)
-            {
-                return failure();
-            }
-
-            value = rewriter.create<mlir_ts::DialectCastOp>(loc, llvmBoxedType, value);
-        }
-
-        auto structValue2 = rewriter.create<LLVM::InsertValueOp>(loc, llvmOptType, structValue, value,
-                                                                 MLIRHelper::getStructIndex(rewriter, OPTIONAL_VALUE_INDEX));
-
-        rewriter.replaceOpWithNewOp<LLVM::InsertValueOp>(optionalOp, llvmOptType, structValue2, transformed.getFlag(),
-                                                         MLIRHelper::getStructIndex(rewriter, OPTIONAL_HASVALUE_INDEX));
 
         return success();
     }
@@ -10583,66 +10528,6 @@ struct AppendToUsedOpLowering : public TsLlvmPattern<mlir_ts::AppendToUsedOp>
     }
 };
 
-struct BodyInternalOpLowering : public TsLlvmPattern<mlir_ts::BodyInternalOp>
-{
-    using TsLlvmPattern<mlir_ts::BodyInternalOp>::TsLlvmPattern;
-
-    LogicalResult matchAndRewrite(mlir_ts::BodyInternalOp bodyInternalOp, Adaptor transformed,
-                                  ConversionPatternRewriter &rewriter) const final
-    {
-        TypeHelper th(rewriter);
-        CodeLogicHelper clh(bodyInternalOp, rewriter);
-
-        auto location = bodyInternalOp.getLoc();
-
-        auto *opBlock = rewriter.getInsertionBlock();
-        auto opPosition = rewriter.getInsertionPoint();
-        auto *continuationBlock = rewriter.splitBlock(opBlock, opPosition);
-
-        mlir::Block *beforeBody = &bodyInternalOp.getBody().front();
-        mlir::Block *afterBody = &bodyInternalOp.getBody().back();
-        rewriter.inlineRegionBefore(bodyInternalOp.getBody(), continuationBlock);
-
-        rewriter.setInsertionPointToEnd(opBlock);
-        rewriter.create<LLVM::BrOp>(location, ValueRange(), beforeBody);
-
-        rewriter.setInsertionPointToEnd(afterBody);
-        auto bodyResultInternalOp = cast<mlir_ts::BodyResultInternalOp>(afterBody->getTerminator());
-        auto branchOp = rewriter.replaceOpWithNewOp<LLVM::BrOp>(bodyResultInternalOp, bodyResultInternalOp.getResults(),
-                                                                continuationBlock);
-
-        rewriter.setInsertionPoint(branchOp);
-
-        rewriter.replaceOp(bodyInternalOp, continuationBlock->getArguments());
-
-        return success();
-    }
-};
-
-struct BodyResultInternalOpLowering : public TsLlvmPattern<mlir_ts::BodyResultInternalOp>
-{
-    using TsLlvmPattern<mlir_ts::BodyResultInternalOp>::TsLlvmPattern;
-
-    LogicalResult matchAndRewrite(mlir_ts::BodyResultInternalOp op, Adaptor transformed,
-                                  ConversionPatternRewriter &rewriter) const final
-    {
-        rewriter.replaceOp(op, op.getResults());
-        return success();
-    }
-};
-
-struct NoOpLowering : public TsLlvmPattern<mlir_ts::NoOp>
-{
-    using TsLlvmPattern<mlir_ts::NoOp>::TsLlvmPattern;
-
-    LogicalResult matchAndRewrite(mlir_ts::NoOp noOp, Adaptor transformed,
-                                  ConversionPatternRewriter &rewriter) const final
-    {
-        rewriter.eraseOp(noOp);
-        return success();
-    }
-};
-
 #ifdef ENABLE_TYPED_GC
 class GCMakeDescriptorOpLowering : public TsLlvmPattern<mlir_ts::GCMakeDescriptorOp>
 {
@@ -12114,7 +11999,7 @@ void TypeScriptToLLVMLoweringPass::runOnOperation()
     patterns.insert<
         AddressOfOpLowering, ArithmeticUnaryOpLowering, ArithmeticBinaryOpLowering,
         AssertOpLowering, CastOpLowering, ConstantOpLowering, DefaultOpLowering, 
-        OptionalOpLowering, ValueOptionalOpLowering, UndefOptionalOpLowering, HasValueOpLowering, ValueOpLowering, 
+        ValueOptionalOpLowering, UndefOptionalOpLowering, HasValueOpLowering, ValueOpLowering, 
         ValueOrDefaultOpLowering, SymbolRefOpLowering, GlobalOpLowering, GlobalResultOpLowering,
         FuncOpLowering, LoadOpLowering, ElementRefOpLowering, PropertyRefOpLowering, ExtractPropertyOpLowering,
         PointerOffsetRefOpLowering, LogicalBinaryOpLowering, NullOpLowering, NewOpLowering, CreateTupleOpLowering,
@@ -12130,9 +12015,9 @@ void TypeScriptToLLVMLoweringPass::runOnOperation()
         NewInterfaceOpLowering, VTableOffsetRefOpLowering, LoadBoundRefOpLowering, StoreBoundRefOpLowering, CreateBoundRefOpLowering, 
         CreateBoundFunctionOpLowering, GetThisOpLowering, GetMethodOpLowering, TypeOfOpLowering, TypeOfAnyOpLowering, IsTupleOfLayoutOpLowering, AnyCallAdapterOpLowering, AnyKeysAdapterOpLowering, ActualClassKeysOpLowering, CheckMembersOpLowering, IsTypeTagOfOpLowering, DebuggerOpLowering,
         UnreachableOpLowering, SymbolCallInternalOpLowering, CallInternalOpLowering, CallHybridInternalOpLowering, 
-        ReturnInternalOpLowering, NoOpLowering, GlobalConstructorOpLowering, AppendToUsedOpLowering, ExtractInterfaceThisOpLowering, 
+        ReturnInternalOpLowering, GlobalConstructorOpLowering, AppendToUsedOpLowering, ExtractInterfaceThisOpLowering, 
         ExtractInterfaceVTableOpLowering, BoxOpLowering, UnboxOpLowering, DialectCastOpLowering, CreateUnionInstanceOpLowering,
-        GetValueFromUnionOpLowering, GetTypeInfoFromUnionOpLowering, BodyInternalOpLowering, BodyResultInternalOpLowering
+        GetValueFromUnionOpLowering, GetTypeInfoFromUnionOpLowering
 #ifndef DISABLE_SWITCH_STATE_PASS
         ,
         SwitchStateOpLowering, StateLabelOpLowering, YieldReturnValOpLowering

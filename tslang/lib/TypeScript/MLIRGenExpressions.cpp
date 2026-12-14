@@ -1051,8 +1051,9 @@ namespace mlirgen
                 return mlirGenAnyIncrement(location, opCode, expressionValue, true, genContext);
             }
 
-            return V(builder.create<mlir_ts::PrefixUnaryOp>(location, expressionValue.getType(),
-                                                            builder.getI32IntegerAttr((int)opCode), expressionValue));
+            return V(builder.create<mlir_ts::IncDecOp>(location, expressionValue.getType(),
+                                                       builder.getI32IntegerAttr((int)opCode), expressionValue,
+                                                       /*postfix=*/mlir::UnitAttr()));
         default:
             // `+ - ~ ! ++ --` are the complete set of TS prefix-unary operators, all handled
             // above; fail cleanly instead of crashing if that ever stops being true.
@@ -1101,8 +1102,9 @@ namespace mlirgen
                 return mlirGenAnyIncrement(location, opCode, expressionValue, false, genContext);
             }
 
-            return V(builder.create<mlir_ts::PostfixUnaryOp>(location, expressionValue.getType(),
-                                                             builder.getI32IntegerAttr((int)opCode), expressionValue));
+            return V(builder.create<mlir_ts::IncDecOp>(location, expressionValue.getType(),
+                                                       builder.getI32IntegerAttr((int)opCode), expressionValue,
+                                                       /*postfix=*/builder.getUnitAttr()));
         default:
             // `++ --` are the complete set of TS postfix-unary operators, both handled above;
             // fail cleanly instead of crashing if that ever stops being true.

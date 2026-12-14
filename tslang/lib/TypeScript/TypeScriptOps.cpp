@@ -1690,7 +1690,7 @@ void mlir_ts::ForOp::getSuccessorRegions(RegionBranchPoint point, SmallVectorImp
 
 // LLVM 23: a RegionSuccessor no longer carries its inputs; the op answers getSuccessorInputs.
 // A region's inputs are its entry block's arguments, the op's are its results (as the loops above
-// say). Switch/Label/Try/BodyInternal regions take no arguments today, so this answers what 22's
+// say). Switch/Label/Try regions take no arguments today, so this answers what 22's
 // `RegionSuccessor(&region)` (empty inputs) did; it stays right if one ever gets arguments.
 static ValueRange regionSuccessorInputs(Operation *op, RegionSuccessor successor)
 {
@@ -2022,23 +2022,4 @@ void mlir_ts::LabelOp::addMergeBlock()
 
     // Add a ts.merge op into the merge block.
     builder.create<mlir_ts::MergeOp>(getLoc());
-}
-
-//===----------------------------------------------------------------------===//
-// BodyInternalOp
-//===----------------------------------------------------------------------===//
-
-OperandRange mlir_ts::BodyInternalOp::getEntrySuccessorOperands(RegionSuccessor successor)
-{
-    return getODSOperands(0);
-}
-
-ValueRange mlir_ts::BodyInternalOp::getSuccessorInputs(RegionSuccessor successor)
-{
-    return regionSuccessorInputs(getOperation(), successor);
-}
-
-void mlir_ts::BodyInternalOp::getSuccessorRegions(RegionBranchPoint point, SmallVectorImpl<RegionSuccessor> &regions)
-{
-    regions.push_back(RegionSuccessor(&getBody()));
 }

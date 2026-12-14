@@ -1289,21 +1289,6 @@ def TypeScript_ParamDefaultValueOp : TypeScript_Op<"DefaultValue", [Pure, Return
   let builders = [OpBuilder<(ins), [{ /* nothing to do */ }]>]; 
 }
 
-// Not Pure: lowering (ValueOptionalOpLowering/OptionalOpLowering) routes through
-// CastLogicHelper::cast(), the generic dispatcher that can call ch.MemoryAlloc via
-// castToAny/castToArrayType depending on the boxed type - see TypeScript_CreateUnionInstanceOp.
-def TypeScript_OptionalOp : TypeScript_Op<"Optional",
-    [TypesMatchWith<"type of 'value' matches element type of 'optional'",
-                     "res", "in",
-                     "cast<OptionalType>($_self).getElementType()">]> {
-  let description = [{
-    Example:
-      ts.optional %v, %f : i32, bool to ts.optional<i32>
-  }];
-  let arguments = (ins AnyType:$in, TypeScript_Boolean:$flag);
-  let results = (outs TypeScript_AnyOptional:$res);
-}
-
 def TypeScript_VariableOp : TypeScript_Op<"Variable", []> {
   let summary = [{
     Allocate an object in stack or heap memory.
@@ -1737,20 +1722,23 @@ def TypeScript_ArithmeticUnaryOp : TypeScript_UnaryOpBase<"ArithmeticUnary", [Pu
   }];
 }
 
-def TypeScript_PrefixUnaryOp : TypeScript_UnaryOpBase<"PrefixUnary"> {
+def TypeScript_IncDecOp : TypeScript_Op<"IncDec"> {
+  let summary = "`++`/`--` on a loaded place, stored back";
   let description = [{
-    ```mlir
-    %2 = ts.prefix_unary 1, %1 : f32
-    ```
+    $opCode is `++` or `--` (SyntaxKind::PlusPlusToken / MinusMinusToken); $operand1 is the value
+    loaded from the place, and the new value is stored back to it. The result is the new value
+    (`++x`), or with $postfix the value it had before (`x++`).
   }];
-}
 
-def TypeScript_PostfixUnaryOp : TypeScript_UnaryOpBase<"PostfixUnary"> {
-  let description = [{
-    ```mlir
-    %2 = ts.postfix_unary 1, %1 : f32
-    ```
-  }];
+  let arguments = (ins
+    I32Attr:$opCode,
+    AnyType:$operand1,
+    UnitAttr:$postfix
+  );
+
+  let results = (outs
+    AnyType:$result
+  );
 }
 
 // Shared opCode+operand1+operand2 arguments for the binary operator family. Result types
@@ -2473,33 +2461,6 @@ def TypeScript_AppendToUsedOp : TypeScript_Op<"AppendToUsed"> {
   let results = (outs );
 }
 
-def TypeScript_BodyInternalOp : TypeScript_Op<"BodyInternal",
-    [DeclareOpInterfaceMethods<RegionBranchOpInterface, ["getEntrySuccessorOperands", "getSuccessorInputs"]>, SingleBlockImplicitTerminator<"typescript::BodyResultInternalOp">]> {
-  let summary = "a generic 'body'";
-
-  let arguments = (ins );
-  let results = (outs Variadic<AnyType>:$results);
-  let regions = (region AnyRegion:$body);
-
-  let assemblyFormat =
-      [{ attr-dict `->` type($results) `:` $body }];
-
-  let extraClassDeclaration = [{
-    Region &getBodyRegion() {
-      return getOperation()->getRegion(0);
-    }
-
-    Block *getBodyBlock() {
-      return getBodyRegion().empty() ?
-        nullptr : &getBodyRegion().front();
-    }
-  }];      
-}
-
-def TypeScript_BodyResultInternalOp : TypeScript_YieldOpBase<"BodyResultInternal", ["typescript::BodyInternalOp"]> {
-  let summary = "termination operation";
-}
-
 def TypeScript_ArrayPushOp : TypeScript_Op<"ArrayPush"> {
   let arguments = (ins Arg<TypeScript_AnyArrayRef, "", [MemAlloc, MemWrite]>:$op, Variadic<AnyType>:$items);
   let results = (outs Index:$new_size);
@@ -2688,10 +2649,6 @@ def TypeScript_DebuggerOp : TypeScript_Op<"Debugger"> {
 
 def TypeScript_UnreachableOp : TypeScript_Op<"unreachable", [Terminator]> {
   let summary = "unreachable";
-}
-
-def TypeScript_NoOp : TypeScript_Op<"noop", [Pure]> {
-  let summary = "no operation";
 }
 
 // GC support

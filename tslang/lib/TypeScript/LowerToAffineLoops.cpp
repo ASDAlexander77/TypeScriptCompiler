@@ -401,62 +401,11 @@ struct OptionalValueOrDefaultOpLowering : public TsPattern<mlir_ts::OptionalValu
     }
 };
 
-struct PrefixUnaryOpLowering : public TsPattern<mlir_ts::PrefixUnaryOp>
+struct IncDecOpLowering : public TsPattern<mlir_ts::IncDecOp>
 {
-    using TsPattern<mlir_ts::PrefixUnaryOp>::TsPattern;
+    using TsPattern<mlir_ts::IncDecOp>::TsPattern;
 
-    LogicalResult matchAndRewrite(mlir_ts::PrefixUnaryOp op, PatternRewriter &rewriter) const final
-    {
-        CodeLogicHelper clh(op, rewriter);
-        mlir::Value cst1 = rewriter.create<mlir_ts::ConstantOp>(op->getLoc(), rewriter.getI32IntegerAttr(1));
-
-        SyntaxKind opCode = SyntaxKind::Unknown;
-        switch ((SyntaxKind)op.getOpCode())
-        {
-        case SyntaxKind::PlusPlusToken:
-            opCode = SyntaxKind::PlusToken;
-            break;
-        case SyntaxKind::MinusMinusToken:
-            opCode = SyntaxKind::MinusToken;
-            break;
-        }
-
-        auto value = op.getOperand1();
-        auto effectiveType = op.getType();
-        bool castBack = false;
-        if (auto optType = dyn_cast<mlir_ts::OptionalType>(effectiveType))
-        {
-            castBack = true;
-            effectiveType = optType.getElementType();
-            value = rewriter.create<mlir_ts::CastOp>(value.getLoc(), effectiveType, value);
-        }
-
-        if (value.getType() != cst1.getType())
-        {
-            cst1 = rewriter.create<mlir_ts::CastOp>(value.getLoc(), value.getType(), cst1);
-        }
-
-        mlir::Value result = rewriter.create<mlir_ts::ArithmeticBinaryOp>(
-            op->getLoc(), effectiveType, rewriter.getI32IntegerAttr(static_cast<int32_t>(opCode)), value, cst1);
-
-        if (castBack)
-        {
-            result = rewriter.create<mlir_ts::CastOp>(value.getLoc(), op.getType(), result);
-        }
-
-        rewriter.replaceOp(op, result);
-
-        clh.saveResult(op, op->getResult(0));
-
-        return success();
-    }
-};
-
-struct PostfixUnaryOpLowering : public TsPattern<mlir_ts::PostfixUnaryOp>
-{
-    using TsPattern<mlir_ts::PostfixUnaryOp>::TsPattern;
-
-    LogicalResult matchAndRewrite(mlir_ts::PostfixUnaryOp op, PatternRewriter &rewriter) const final
+    LogicalResult matchAndRewrite(mlir_ts::IncDecOp op, PatternRewriter &rewriter) const final
     {
         CodeLogicHelper clh(op, rewriter);
         mlir::Value cst1 = rewriter.create<mlir_ts::ConstantOp>(op->getLoc(), rewriter.getI32IntegerAttr(1));
@@ -496,7 +445,8 @@ struct PostfixUnaryOpLowering : public TsPattern<mlir_ts::PostfixUnaryOp>
 
         clh.saveResult(op, result);
 
-        rewriter.replaceOp(op, op.getOperand1());
+        // `x++` is the value before, `++x` the value after
+        rewriter.replaceOp(op, op.getPostfix() ? op.getOperand1() : result);
 
         return success();
     }
@@ -3456,10 +3406,10 @@ void AddTsAffineLegalOps(ConversionTarget &target)
         mlir_ts::LandingPadOp, mlir_ts::CompareCatchTypeOp, mlir_ts::BeginCatchOp, mlir_ts::SaveCatchVarOp,
         mlir_ts::EndCatchOp, mlir_ts::TryEntryOp, mlir_ts::BeginCleanupOp, mlir_ts::EndCleanupOp, mlir_ts::ThrowUnwindOp,
         mlir_ts::ThrowCallOp, mlir_ts::SymbolCallInternalOp, mlir_ts::CallInternalOp, mlir_ts::ReturnInternalOp,
-        mlir_ts::NoOp, mlir_ts::SwitchStateInternalOp, mlir_ts::UnreachableOp, mlir_ts::GlobalConstructorOp, mlir_ts::AppendToUsedOp,
+        mlir_ts::SwitchStateInternalOp, mlir_ts::UnreachableOp, mlir_ts::GlobalConstructorOp, mlir_ts::AppendToUsedOp,
         mlir_ts::CreateBoundFunctionOp, mlir_ts::TypeOfAnyOp, mlir_ts::IsTupleOfLayoutOp, mlir_ts::AnyCallAdapterOp, mlir_ts::AnyKeysAdapterOp, mlir_ts::ActualClassKeysOp, mlir_ts::CheckMembersOp, mlir_ts::IsTypeTagOfOp, mlir_ts::BoxOp, mlir_ts::UnboxOp,
         mlir_ts::CreateUnionInstanceOp, mlir_ts::GetValueFromUnionOp, mlir_ts::GetTypeInfoFromUnionOp,
-        mlir_ts::OptionalOp, mlir_ts::OptionalValueOp, mlir_ts::OptionalUndefOp,
+        mlir_ts::OptionalValueOp, mlir_ts::OptionalUndefOp,
         mlir_ts::LoadLibraryPermanentlyOp, mlir_ts::SearchForAddressOfSymbolOp,
         mlir_ts::AtomicRMWOp, mlir_ts::AtomicCmpXchgOp, mlir_ts::AtomicLoadOp, mlir_ts::AtomicStoreOp, mlir_ts::FenceOp, mlir_ts::InlineAsmOp,
         mlir_ts::CallIntrinsicOp, mlir_ts::LinkerOptionsOp>();
@@ -3478,7 +3428,7 @@ void AddTsAffinePatterns(MLIRContext &context, ConversionTarget &target, Rewrite
 
     patterns.insert<EntryOpLowering, ExitOpLowering, ReturnOpLowering, ReturnValOpLowering, ParamOpLowering,
                     ParamOptionalOpLowering, ParamDefaultValueOpLowering, OptionalValueOrDefaultOpLowering, 
-                    PrefixUnaryOpLowering, PostfixUnaryOpLowering, IfOpLowering, /*ResultOpLowering,*/ 
+                    IncDecOpLowering, IfOpLowering, /*ResultOpLowering,*/ 
                     DoWhileOpLowering, WhileOpLowering, ForOpLowering, BreakOpLowering, ContinueOpLowering, 
                     SwitchOpLowering, AccessorOpLowering, ThisAccessorOpLowering, ThisIndirectAccessorOpLowering, 
                     ThisIndexAccessorOpLowering, ThisIndirectIndexAccessorOpLowering,
