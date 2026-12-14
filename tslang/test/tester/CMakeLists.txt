@@ -10985,6 +10985,20 @@ foreach(kept_arg_mm "-mm=rc" "-mm=own --own-fallback=count")
                                     FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
 endforeach()
 
+# ...and a keep plain own refuses in the callee (an override its family disagrees with, an object literal holding it,
+# an array parameter's elements): the call says its callee may keep the argument (#1383)
+foreach(refused_keep_mm "-mm=rc" "-mm=own --own-fallback=count")
+    string(REPLACE " " ";" refused_keep_args "${refused_keep_mm}")
+    string(REGEX REPLACE "[^a-z]+" "-" refused_keep_name "${refused_keep_mm}")
+    add_test(NAME test-jit-own-fallback-loop-element-freed-through-refused-keep${refused_keep_name}
+             COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib ${refused_keep_args}
+                     --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                     "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_loop_element_freed_through_refused_keep_loop.ts")
+    set_tests_properties(test-jit-own-fallback-loop-element-freed-through-refused-keep${refused_keep_name}
+                         PROPERTIES PASS_REGULAR_EXPRESSION "(^|\n)48000[\r\n]"
+                                    FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
+endforeach()
+
 # -mm=own: a program's exports are closed (USER RULING 2026-12-10, plan own-whole-program-facts Task 1): the
 # exported constructor of the entry module stores its parameter without @keeps; built as a library, the error stays
 add_test(NAME test-jit-own-program-export-kept
