@@ -2935,6 +2935,25 @@ namespace own_inference
             return false;
         }
 
+        // ...each assignment here with rc's ops: the release of what the cell held, right before the store (and a
+        // retain of a value that is not fresh). An assignment before the closure captures the cell is a parameter's
+        // plain store - neither - so the cell would free what it was given without a count of it, and hold the
+        // caller's count for good (`p = k.arr[0]; const g = () => p.x`: freed twice, #1366)
+        auto bareStore = llvm::any_of(cell.getUsers(), [&](mlir::Operation *user) {
+            auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(user);
+            if (!storeOp || storeOp.getReference() != cell)
+            {
+                return false;
+            }
+
+            auto release = mlir::dyn_cast_or_null<mlir_ts::ReleaseSlotOp>(storeOp->getPrevNode());
+            return !release || release->getOperand(0) != cell;
+        });
+        if (bareStore)
+        {
+            return false;
+        }
+
         // assigned: here (a store into the cell, with its ts.ReleaseSlot), or by a closure that captures it
         return llvm::any_of(cell.getUsers(), [&](mlir::Operation *user) {
             auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(user);
