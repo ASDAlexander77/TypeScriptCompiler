@@ -150,3 +150,11 @@ add_test(NAME test-npu-compile-reduce-axes
 set_tests_properties(test-npu-compile-reduce-axes PROPERTIES
                      PASS_REGULAR_EXPRESSION "\"p0 rsum0,-1k0 p0 rmax1,2k1 add\""
                      FAIL_REGULAR_EXPRESSION "${npu_fail_pattern}" TIMEOUT 120)
+# several results: the expressions' programs one after the other, the results after the first passed by npuRunOutput
+add_test(NAME test-npu-compile-run-results
+         COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${npu_compile_dir}/run.ts" -o -)
+set_tests_properties(test-npu-compile-run-results PROPERTIES
+                     PASS_REGULAR_EXPRESSION "p0 rsum-1k0 p0 rmax0k0.*call void @__tslang_npu_run_output\\(ptr [^)]+\\).*call void @__tslang_npu_run_end"
+                     FAIL_REGULAR_EXPRESSION "${npu_fail_pattern}" TIMEOUT 120)
+tslang_add_npu_error_test(run-results run_results.ts
+    "npuRun's results: a list of 1 to 8 arrays, \\[r0, r1, ...\\], and the arrow a list of as many expressions")

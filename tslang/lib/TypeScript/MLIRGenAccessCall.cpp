@@ -2422,9 +2422,11 @@ namespace mlirgen
             return mlirGenGpuSync(location, functionName, operands, genContext);
         }
 
-        // .npuRunBegin(program), .npuRunInput(x, rank, d0, d1, d2, d3, d4), .npuRunEnd(result) (npuRun's snippet,
-        // mlirGenNpuRun): the runtime's __tslang_npu_run_begin/_input/_end, the program a C string, the arrays f16[]
-        if (functionName == ".npuRunBegin" || functionName == ".npuRunInput" || functionName == ".npuRunEnd")
+        // .npuRunBegin(program), .npuRunInput(x, rank, d0, d1, d2, d3, d4), .npuRunOutput(result) per result after
+        // the first, .npuRunEnd(result) (npuRun's snippet, mlirGenNpuRun): the runtime's
+        // __tslang_npu_run_begin/_input/_output/_end, the program a C string, the arrays f16[]
+        if (functionName == ".npuRunBegin" || functionName == ".npuRunInput" || functionName == ".npuRunEnd" ||
+            functionName == ".npuRunOutput")
         {
             auto intType = builder.getIntegerType(32, true);
             SmallVector<mlir::Type> inputs;
@@ -2452,7 +2454,7 @@ namespace mlirgen
                 }
                 else
                 {
-                    name = "__tslang_npu_run_end";
+                    name = functionName == ".npuRunOutput" ? "__tslang_npu_run_output" : "__tslang_npu_run_end";
                 }
             }
 
@@ -4505,7 +4507,7 @@ namespace mlirgen
     }
 
     // npuRun(result, (x, w, ...) => expression, [x, d0, d1?, ...], [w, ...], ...) (docs/npu.md): the arrow is one
-    // NPU graph, made from its body here (npuProgramOf) and from the inputs' shapes when it runs: a snippet checking
+    // NPU graph (npuRun([r0, r1, ...], (x, ...) => [e0, e1, ...], ...): one of several results, one an expression), made from its body here (npuProgramOf) and from the inputs' shapes when it runs: a snippet checking
     // each input's sizes against its length, then `.npuRunBegin(program)`, `.npuRunInput(x, rank, d0, d1, d2, d3, d4)`
     // per input and `.npuRunEnd(result)`, the runtime's (NpuRuntime.c), which checks the result's length
     ValueOrLogicalResult MLIRGenImpl::mlirGenNpuRun(mlir::Location location, CallExpression callExpression,
@@ -4567,12 +4569,34 @@ namespace mlirgen
             return mlir::failure();
         }
 
-        std::string program;
-        if (mlir::failed(npuProgramOf(location, body, parameters, program)))
-            return mlir::failure();
+        // several results: a list of arrays, and the arrow a list of as many expressions
+        SmallVector<Expression> results{arguments[0]};
+        SmallVector<Expression> expressions{body};
+        auto listed = arguments[0] == SyntaxKind::ArrayLiteralExpression;
+        if (listed || body == SyntaxKind::ArrayLiteralExpression)
+        {
+            auto resultList = listed ? arguments[0].as<ArrayLiteralExpression>()->elements : NodeArray<Expression>();
+            auto bodyList = body == SyntaxKind::ArrayLiteralExpression ? body.as<ArrayLiteralExpression>()->elements
+                                                                        : NodeArray<Expression>();
+            if (!listed || body != SyntaxKind::ArrayLiteralExpression || resultList.size() != bodyList.size() ||
+                resultList.size() < 1 || resultList.size() > 8)
+            {
+                emitError(location, "npuRun's results: a list of 1 to 8 arrays, [r0, r1, ...], and the arrow a list of "
+                                    "as many expressions, (x, ...) => [e0, e1, ...]");
+                return mlir::failure();
+            }
 
-        // the arrays: f16[], the result's and the inputs'
-        SmallVector<Expression> arrays{arguments[0]};
+            results.assign(resultList.begin(), resultList.end());
+            expressions.assign(bodyList.begin(), bodyList.end());
+        }
+
+        std::string program;
+        for (auto expression : expressions)
+            if (mlir::failed(npuProgramOf(location, expression, parameters, program)))
+                return mlir::failure();
+
+        // the arrays: f16[], the results' and the inputs'
+        SmallVector<Expression> arrays(results.begin(), results.end());
         SmallVector<SmallVector<Expression>> sizes;
         for (size_t index = 0; index < inputCount; index++)
         {
@@ -4608,10 +4632,15 @@ namespace mlirgen
             if (!floatType || floatType.getWidth() != 16)
             {
                 auto diagnostic = emitError(location, "npuRun's arrays are f16[] (the NPU computes in f16): ");
-                if (index == 0)
-                    diagnostic << "the result is '";
+                if (index < results.size())
+                {
+                    if (results.size() == 1)
+                        diagnostic << "the result is '";
+                    else
+                        diagnostic << "result " << index + 1 << " is '";
+                }
                 else
-                    diagnostic << "input " << index << " is '";
+                    diagnostic << "input " << index - results.size() + 1 << " is '";
                 if (type)
                     diagnostic << to_print(type);
                 diagnostic << "'";
@@ -4619,15 +4648,20 @@ namespace mlirgen
             }
         }
 
-        // the snippet: holes 0 the result, then per input its array and sizes
-        SmallVector<Expression> holes{arguments[0]};
-        std::string text = "const __r = __hole0;\n";
+        // the snippet: holes the results, then per input its array and sizes
+        SmallVector<Expression> holes;
+        std::string text;
+        for (size_t r = 0; r < results.size(); r++)
+        {
+            text += "const __r" + std::to_string(r) + " = __hole" + std::to_string(holes.size()) + ";\n";
+            holes.push_back(results[r]);
+        }
         std::string calls = "__npuRunBegin(\"" + program + "\");\n";
         for (size_t index = 0; index < inputCount; index++)
         {
             auto i = std::to_string(index);
             text += "const __x" + i + " = __hole" + std::to_string(holes.size()) + ";\n";
-            holes.push_back(arrays[index + 1]);
+            holes.push_back(arrays[index + results.size()]);
             std::string product = "1.0";
             std::string dims;
             for (size_t d = 0; d < 5; d++)
@@ -4654,7 +4688,9 @@ namespace mlirgen
             calls += "__npuRunInput(__x" + i + ", " + std::to_string(sizes[index].size()) + dims + ");\n";
         }
 
-        text += calls + "__npuRunEnd(__r);\n";
+        for (size_t r = 1; r < results.size(); r++)
+            calls += "__npuRunOutput(__r" + std::to_string(r) + ");\n";
+        text += calls + "__npuRunEnd(__r0);\n";
         return mlirGenGpuSnippet(location, callExpression, text, holes, {}, genContext);
     }
 

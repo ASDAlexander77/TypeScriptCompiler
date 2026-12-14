@@ -522,11 +522,15 @@ typedef struct
     int tanhApproximation; // Gelu's
 } NpuNode;
 
+#define NPU_MAX_RESULTS 8
+
 typedef struct
 {
     NpuNode nodes[NPU_MAX_NODES];
     int count;
     int inputs;
+    int results;                      // the graph's outputs, in order: what the program left
+    int resultNodes[NPU_MAX_RESULTS]; // each an operation of its own
     char error[256];
 } NpuProgram;
 
@@ -2097,27 +2101,36 @@ static int npuParseProgram(NpuProgram *program, const char *text, int inputCount
         stack[depth++] = program->count++;
     }
 
-    if (depth != 1)
-        return npuFail(program, "the program does not leave one result");
-    // the result last: an input or a constant left alone is copied through an operation of its own
-    if (stack[0] != program->count - 1 || program->nodes[stack[0]].arity == 0)
+    // the results: what the program left, one an expression (npuRun([r0, r1], (x) => [e0, e1], ...) leaves two)
+    if (depth < 1 || depth > NPU_MAX_RESULTS)
+        return npuFail(program, "the program does not leave 1 to 8 results");
+    program->results = depth;
+    for (int r = 0; r < depth; r++)
     {
-        if (program->count + 2 > NPU_MAX_NODES)
-            return npuFail(program, "the program has too many operations (126 at most)");
-        const NpuNode *x = &program->nodes[stack[0]];
-        // x + 0: the graph's output made by an operation
-        NpuNode *zero = &program->nodes[program->count];
-        zero->rank = 0;
-        zero->constant = 0;
-        program->count++;
-        NpuNode *node = &program->nodes[program->count];
-        node->type = "Add";
-        node->arity = 2;
-        node->operands[0] = stack[0];
-        node->operands[1] = program->count - 1;
-        node->rank = x->rank;
-        memcpy(node->dims, x->dims, sizeof(node->dims));
-        program->count++;
+        // an input or a constant left alone, or an operation already a result, is copied through an operation of its
+        // own: x + 0
+        int copy = program->nodes[stack[r]].arity == 0;
+        for (int e = 0; e < r; e++)
+            copy |= stack[e] == stack[r];
+        if (copy)
+        {
+            if (program->count + 2 > NPU_MAX_NODES)
+                return npuFail(program, "the program has too many operations (126 at most)");
+            const NpuNode *x = &program->nodes[stack[r]];
+            NpuNode *zero = &program->nodes[program->count];
+            zero->rank = 0;
+            zero->constant = 0;
+            program->count++;
+            NpuNode *node = &program->nodes[program->count];
+            node->type = "Add";
+            node->arity = 2;
+            node->operands[0] = stack[r];
+            node->operands[1] = program->count - 1;
+            node->rank = x->rank;
+            memcpy(node->dims, x->dims, sizeof(node->dims));
+            stack[r] = program->count++;
+        }
+        program->resultNodes[r] = stack[r];
     }
     return 1;
 }
@@ -2389,7 +2402,11 @@ static char *npuProgramXml(const NpuProgram *program, size_t *size, uint8_t **we
                     npuAppendPort(&xml, o, operand, NULL);
             }
             npuAppend(&xml, "</input><output>");
-            npuAppendPort(&xml, node->arity, node, i == program->count - 1 ? "result" : NULL);
+            char names[16] = "";
+            for (int r = 0; r < program->results; r++)
+                if (program->resultNodes[r] == i)
+                    snprintf(names, sizeof(names), r ? "result%d" : "result", r);
+            npuAppendPort(&xml, node->arity, node, names[0] ? names : NULL);
             if (strcmp(node->type, "TopK") == 0)
             {
                 npuAppend(&xml, "<port id=\"%d\" precision=\"I32\">", node->arity + 1);
@@ -2401,10 +2418,15 @@ static char *npuProgramXml(const NpuProgram *program, size_t *size, uint8_t **we
         }
     }
 
-    int result = program->count;
-    npuAppend(&xml, "<layer id=\"%d\" name=\"result/sink_port_0\" type=\"Result\" version=\"opset1\"><input>", result);
-    npuAppendPort(&xml, 0, &program->nodes[program->count - 1], NULL);
-    npuAppend(&xml, "</input></layer>\n</layers>\n<edges>\n");
+    // the Result layers, after the operations, in the results' order
+    for (int r = 0; r < program->results; r++)
+    {
+        npuAppend(&xml, "<layer id=\"%d\" name=\"result/sink_port_%d\" type=\"Result\" version=\"opset1\"><input>",
+                  program->count + r, r);
+        npuAppendPort(&xml, 0, &program->nodes[program->resultNodes[r]], NULL);
+        npuAppend(&xml, "</input></layer>\n");
+    }
+    npuAppend(&xml, "</layers>\n<edges>\n");
     for (int i = 0; i < program->count; i++)
     {
         const NpuNode *node = &program->nodes[i];
@@ -2416,8 +2438,9 @@ static char *npuProgramXml(const NpuProgram *program, size_t *size, uint8_t **we
                       node->operands[o], from->type ? from->arity + (node->secondOutput && o == 0) : 0, i, o);
         }
     }
-    npuAppend(&xml, "<edge from-layer=\"%d\" from-port=\"%d\" to-layer=\"%d\" to-port=\"0\"/>\n", program->count - 1,
-              program->nodes[program->count - 1].arity, result);
+    for (int r = 0; r < program->results; r++)
+        npuAppend(&xml, "<edge from-layer=\"%d\" from-port=\"%d\" to-layer=\"%d\" to-port=\"0\"/>\n",
+                  program->resultNodes[r], program->nodes[program->resultNodes[r]].arity, program->count + r);
     npuAppend(&xml, "</edges>\n<rt_info><is_new_api value=\"true\"/><use_indices_for_io_metadata value=\"true\"/>"
                     "</rt_info>\n</net>\n");
     *size = xml.length;
@@ -2433,10 +2456,12 @@ typedef struct
     char *key;             // the program and the input shapes
     int inputs;
     size_t inputBytes[NPU_MAX_INPUTS];
-    size_t outputBytes;
+    int results;
+    size_t outputBytes[NPU_MAX_RESULTS];
     ze_handle graph, list; // list: the graph's execution, closed, run again for each call
     uint8_t *input;        // what the graph was made from: a graph may keep reading it (an imported blob does)
-    void *buffers[NPU_MAX_INPUTS + 1]; // host memory the NPU reads (the inputs) and writes (the result, last)
+    void *buffers[NPU_MAX_INPUTS + NPU_MAX_RESULTS]; // host memory the NPU reads (the inputs) and writes (the
+                                                     // results, after them)
     uint64_t lastUse;
 } NpuGraph;
 
@@ -2654,8 +2679,13 @@ static ze_handle npuCreateGraph(const NpuProgram *program, const char *key, uint
     npuAppend(&flags, "\" --inputs_layouts=\"");
     for (int i = 0; i < program->inputs; i++)
         npuAppend(&flags, i ? " %d:%s" : "%d:%s", i, layouts[program->nodes[i].rank]);
-    npuAppend(&flags, "\" --outputs_precisions=\"0:FP16\" --outputs_layouts=\"0:%s\" --config NPU_PLATFORM=\"AUTO_DETECT\"",
-              layouts[program->nodes[program->count - 1].rank]);
+    npuAppend(&flags, "\" --outputs_precisions=\"");
+    for (int r = 0; r < program->results; r++)
+        npuAppend(&flags, r ? " %d:FP16" : "%d:FP16", r);
+    npuAppend(&flags, "\" --outputs_layouts=\"");
+    for (int r = 0; r < program->results; r++)
+        npuAppend(&flags, r ? " %d:%s" : "%d:%s", r, layouts[program->nodes[program->resultNodes[r]].rank]);
+    npuAppend(&flags, "\" --config NPU_PLATFORM=\"AUTO_DETECT\"");
 
     ze_graph_desc_2_t desc = {ZE_STRUCTURE_TYPE_GRAPH_DESC_2, NULL, ZE_GRAPH_FORMAT_NGRAPH_LITE, irSize, ir,
                               flags.text, 0};
@@ -2683,7 +2713,7 @@ static void npuDropGraph(NpuGraph *entry)
         npu.graph->pfnDestroy(entry->graph);
     free(entry->input);
     free(entry->key);
-    for (int i = 0; i <= NPU_MAX_INPUTS; i++)
+    for (int i = 0; i < NPU_MAX_INPUTS + NPU_MAX_RESULTS; i++)
         if (entry->buffers[i])
             npu.zeMemFree(npu.context, entry->buffers[i]);
     memset(entry, 0, sizeof(*entry));
@@ -2719,21 +2749,23 @@ static NpuGraph *npuGraphFor(const NpuProgram *program, const char *key)
         npuStop("out of memory", 0);
     strcpy(entry->key, key);
     entry->inputs = program->inputs;
+    entry->results = program->results;
     entry->lastUse = ++npuUses;
 
     ze_graph_properties_t properties = {ZE_STRUCTURE_TYPE_GRAPH_PROPERTIES, NULL, 0};
     NPU(npu.graph->pfnGetProperties(entry->graph, &properties), "pfnGetProperties failed");
-    if (properties.numGraphArgs != (uint32_t)program->inputs + 1)
-        npuStop("the graph does not have an argument per input and its result", (NpuResult)properties.numGraphArgs);
+    if (properties.numGraphArgs != (uint32_t)(program->inputs + program->results))
+        npuStop("the graph does not have an argument per input and result", (NpuResult)properties.numGraphArgs);
 
-    for (int i = 0; i <= program->inputs; i++)
+    for (int i = 0; i < program->inputs + program->results; i++)
     {
-        const NpuNode *node = i < program->inputs ? &program->nodes[i] : &program->nodes[program->count - 1];
+        const NpuNode *node = i < program->inputs ? &program->nodes[i]
+                                                  : &program->nodes[program->resultNodes[i - program->inputs]];
         size_t bytes = (size_t)npuElements(node) * 2;
         if (i < program->inputs)
             entry->inputBytes[i] = bytes;
         else
-            entry->outputBytes = bytes;
+            entry->outputBytes[i - program->inputs] = bytes;
         ze_host_mem_alloc_desc_t hostDesc = {ZE_STRUCTURE_TYPE_HOST_MEM_ALLOC_DESC, NULL, 0};
         NPU(npu.zeMemAllocHost(npu.context, &hostDesc, bytes ? bytes : 2, 4096, &entry->buffers[i]),
             "zeMemAllocHost failed");
@@ -2774,6 +2806,8 @@ static struct
     TsArray *arrays[NPU_MAX_INPUTS];
     int ranks[NPU_MAX_INPUTS];
     int64_t dims[NPU_MAX_INPUTS][NPU_MAX_RANK];
+    int outputs;                         // the results after the first (npuRunOutput), in order
+    TsArray *others[NPU_MAX_RESULTS - 1];
 } npuCall;
 
 static void npuNoNpu(void)
@@ -2799,19 +2833,39 @@ static void npuRunCall(TsArray *result, const char *what)
         exit(1);
     }
 
-    const NpuNode *output = &program->nodes[program->count - 1];
-    int64_t elements = npuElements(output);
-    if (result->length < elements)
+    // the result arrays: the first, then the others in order, one a result the program leaves
+    TsArray *results[NPU_MAX_RESULTS];
+    results[0] = result;
+    for (int r = 0; r < npuCall.outputs; r++)
+        results[1 + r] = npuCall.others[r];
+    if (program->results != 1 + npuCall.outputs)
     {
-        char shape[96];
-        npuShapeText(shape, sizeof(shape), output);
-        fprintf(stderr, "tslang npu: %s: the result has %lld elements (%s), its array %lld\n", what,
-                (long long)elements, shape, (long long)result->length);
+        fprintf(stderr, "tslang npu: %s: the program leaves %d results, for %d arrays (program '%s')\n", what,
+                program->results, 1 + npuCall.outputs, npuCall.program);
         exit(1);
     }
 
+    int empty = 0;
+    for (int r = 0; r < program->results; r++)
+    {
+        const NpuNode *output = &program->nodes[program->resultNodes[r]];
+        int64_t elements = npuElements(output);
+        if (results[r]->length < elements)
+        {
+            char shape[96];
+            npuShapeText(shape, sizeof(shape), output);
+            if (program->results == 1)
+                fprintf(stderr, "tslang npu: %s: the result has %lld elements (%s), its array %lld\n", what,
+                        (long long)elements, shape, (long long)results[r]->length);
+            else
+                fprintf(stderr, "tslang npu: %s: result %d has %lld elements (%s), its array %lld\n", what, r + 1,
+                        (long long)elements, shape, (long long)results[r]->length);
+            exit(1);
+        }
+        empty |= elements == 0;
+    }
+
     // nothing to compute: an empty input or result (no graph of a 0-sized dimension)
-    int empty = elements == 0;
     for (int i = 0; i < npuCall.inputs; i++)
         empty |= npuElements(&program->nodes[i]) == 0;
     if (empty)
@@ -2841,7 +2895,8 @@ static void npuRunCall(TsArray *result, const char *what)
         memcpy(entry->buffers[i], npuCall.arrays[i]->data, entry->inputBytes[i]);
     NPU(npu.zeCommandQueueExecuteCommandLists(npu.queue, 1, &entry->list, NULL), "running the graph");
     NPU(npu.zeCommandQueueSynchronize(npu.queue, UINT64_MAX), "running the graph");
-    memcpy(result->data, entry->buffers[entry->inputs], entry->outputBytes);
+    for (int r = 0; r < entry->results; r++)
+        memcpy(results[r]->data, entry->buffers[entry->inputs + r], entry->outputBytes[r]);
     if (npuVerbose())
         fprintf(stderr, "tslang npu: %s ran in %.3f ms\n", key, npuNow() - start);
 }
@@ -2853,6 +2908,7 @@ TSLANG_NPU_EXPORT void __tslang_npu_run_begin(const char *program)
     npuEnter();
     npuCall.program = program;
     npuCall.inputs = 0;
+    npuCall.outputs = 0;
 }
 
 TSLANG_NPU_EXPORT void __tslang_npu_run_input(TsArray *array, int32_t rank, int32_t d0, int32_t d1, int32_t d2,
@@ -2865,6 +2921,14 @@ TSLANG_NPU_EXPORT void __tslang_npu_run_input(TsArray *array, int32_t rank, int3
     npuCall.ranks[i] = rank;
     int64_t dims[NPU_MAX_RANK] = {d0, d1, d2, d3, d4};
     memcpy(npuCall.dims[i], dims, sizeof(dims));
+}
+
+// a result's array after the first, in order (npuRun([r0, r1, ...], ...))
+TSLANG_NPU_EXPORT void __tslang_npu_run_output(TsArray *array)
+{
+    if (npuCall.outputs >= NPU_MAX_RESULTS - 1)
+        npuStop("npuRun gives 8 results at most", 0);
+    npuCall.others[npuCall.outputs++] = array;
 }
 
 TSLANG_NPU_EXPORT void __tslang_npu_run_end(TsArray *result)
@@ -2893,6 +2957,7 @@ TSLANG_NPU_EXPORT void __tslang_npu_matmul(TsArray *c, TsArray *a, TsArray *b, i
     npuEnter();
     npuCall.program = programs[form];
     npuCall.inputs = 2;
+    npuCall.outputs = 0;
     npuCall.arrays[0] = a;
     npuCall.arrays[1] = b;
     npuCall.ranks[0] = npuCall.ranks[1] = 2;

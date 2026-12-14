@@ -102,6 +102,9 @@ so a kernel shaped for NVIDIA's GPUs is a poor fit there. The NPU is the integra
 - The first argument is the `f16[]` the result is written to, flat, row-major; the second the arrow; then, for each of
   the arrow's parameters in order, its input written in the call as `[array, sizes]`: an `f16[]` and its 1 to 5
   sizes (`[x, m, k]` is an m x k matrix, `[b, n]` a vector). 8 inputs at most.
+- Several results from one graph: a list of `f16[]`s first, and the arrow a list of as many expressions,
+  `npuRun([sums, tops], (g) => [npuSum(g), npuReduceMax(g)], [g, rows, cols])`; each expression its result, written
+  to its array (8 at most). A graph run once for them all, rather than once each.
 - The arrow is one expression, `(x, ...) => expression` or `(x, ...) => { return expression; }`, made of:
   - its parameters and numbers (constants, `f16` when computed);
   - `+`, `-`, `*`, `/`, `**` and a prefix `-`, element-wise;
@@ -254,7 +257,6 @@ times the integrated GPU's `float` products here (in `f16`). A discrete GPU is f
 
 ## Not done
 
-- More operations: more than one result from a graph.
 - `Float16Array`s, and arrays kept on the NPU between products (as `GpuArray`s are on the GPU): each product copies.
 - Other NPUs: AMD's and Qualcomm's have no Level Zero driver (DirectML reaches them on Windows).
 - Tests on CI, which has no NPU: `test/npu/CMakeLists.txt` compiles the calls and checks the errors; `npu_matmul.ts`,
