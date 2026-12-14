@@ -7926,6 +7926,8 @@ if(WIN32)
                                   own_err_object_array_emptied own_err_object_array_emptied_callee
                                   own_err_object_literal_counted_read own_err_pushed_or_null_popped
                                   own_err_literal_borrowed_field_pushed own_err_literal_borrowed_field_pushed_local
+                                  own_err_literal_capturing_method_borrowed_field
+                                  own_err_literal_capturing_method_borrowed_field_wrapped
                                   own_err_pushed_then_popped own_err_read_after_move_global
                                   own_err_result_places_holder_replaced own_err_result_places_popped
                                   own_err_result_places_reassigned own_err_self_assign_through_borrow
@@ -8869,6 +8871,9 @@ set(own_error_cases
     # #1361: a field a literal only borrows, pushed straight out of the literal, is not taken out of it
     "own_err_literal_borrowed_field_pushed|:10:5: error: a value that borrows a field cannot be stored, returned or captured"
     "own_err_literal_borrowed_field_pushed_local|:10:5: error: a value that borrows a field cannot be stored, returned or captured"
+    # #1362: the same returned out of a literal that also has a capturing method (wrapped in another literal too)
+    "own_err_literal_capturing_method_borrowed_field|:7:70: error: a value that borrows a field cannot be stored, returned or captured"
+    "own_err_literal_capturing_method_borrowed_field_wrapped|:6:92: error: a value that borrows a field cannot be stored, returned or captured"
     "own_err_counted_read_used_in_try|:11:14: error: 'e' borrows 'k[.]arr[[][]]' but is used here after it may be released or overwritten"
     "own_err_borrow_and_move|:8:5: error: '[^']*' is moved here while '[^']*' borrows it"
     "own_err_borrow_bound_method|:25:11: error: '[^']*' borrows '[^']*' and cannot be stored, returned or captured"
