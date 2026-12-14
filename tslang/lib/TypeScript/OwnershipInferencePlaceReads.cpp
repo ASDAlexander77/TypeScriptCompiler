@@ -739,11 +739,41 @@ namespace own_inference
 
                 // (a local never assigned that borrows what a walking one does, `const e = p`, the same: it is given
                 // its initializer only - readsBorrowingLocal)
+                // (and a `let` a try body, a catch or a finally clause declares, given one value only: hoisted to the
+                // function's start, with no initializer, it is given its value by a store where it was declared - the same
+                // `let`, read through as an alias of that value. `let k18 = k12; const n = k18.arr[0]; k12.swapIn(n)` read
+                // a freed element, the slot taken for a root of its own, #1390)
                 auto borrowingLet = slotValue ? slotValue.getDefiningOp<mlir_ts::VariableOp>() : mlir_ts::VariableOp();
-                if (borrowingLet && (borrowsOnly(borrowingLet) || run.localBorrowingLets.contains(borrowingLet)))
+                auto hoistedAlias = [&](mlir_ts::VariableOp varOp) {
+                    if (varOp.getInitializer() || varOp.getCaptured().value_or(false))
+                    {
+                        return false;
+                    }
+
+                    auto stores = 0;
+                    for (auto *user : varOp->getUsers())
+                    {
+                        if (isAssignmentOf(user, varOp))
+                        {
+                            stores++;
+                        }
+                        else if (!mlir::isa<mlir_ts::LoadOp, mlir_ts::RetainSlotOp, mlir_ts::ReleaseSlotOp, mlir_ts::DebugVariableOp>(user))
+                        {
+                            return false;
+                        }
+                    }
+
+                    return stores == 1;
+                };
+                if (borrowingLet &&
+                    (borrowsOnly(borrowingLet) || run.localBorrowingLets.contains(borrowingLet) || hoistedAlias(borrowingLet)))
                 {
                     chain.anyPlace = true;
-                    bases.push_back(rootOf(borrowingLet.getInitializer()));
+                    if (borrowingLet.getInitializer())
+                    {
+                        bases.push_back(rootOf(borrowingLet.getInitializer()));
+                    }
+
                     for (auto *user : slotValue.getUsers())
                     {
                         if (isAssignmentOf(user, borrowingLet))
