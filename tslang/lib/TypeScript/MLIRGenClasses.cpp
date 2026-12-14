@@ -231,6 +231,26 @@ namespace mlirgen
     std::pair<mlir::LogicalResult, mlir::StringRef> MLIRGenImpl::mlirGen(ClassLikeDeclaration classDeclarationAST,
                                                             const GenContext &genContext)
     {
+        // a class of the program named as one of the default library (`class Map<K, V>`, `class ErrorEvent`): both
+        // are one name in one namespace, which the library's own code and its DLL's symbols use too. It is an error,
+        // not the library's class taking the program's place unannounced (#1417)
+        if (genContext.typeParamsWithArgs.size() == 0 && classDeclarationAST->name)
+        {
+            auto fullName = getFullNamespaceName(className(classDeclarationAST, genContext));
+            if (isGeneratingDefaultLib())
+            {
+                defaultLibClassNames.insert(fullName);
+            }
+            else if (defaultLibClassNames.contains(fullName))
+            {
+                emitError(loc(classDeclarationAST->name))
+                    << "class '" << fullName
+                    << "' is a class of the default library, which a program's class cannot be named as: give it "
+                       "another name";
+                return {mlir::failure(), ""};
+            }
+        }
+
         // do not proceed for Generic Interfaces for declaration
         auto isGenericClass = classDeclarationAST->typeParameters.size() > 0;
         if (isGenericClass && genContext.typeParamsWithArgs.size() == 0)
