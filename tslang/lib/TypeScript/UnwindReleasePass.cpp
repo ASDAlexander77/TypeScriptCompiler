@@ -706,6 +706,11 @@ class UnwindReleasePass : public mlir::PassWrapper<UnwindReleasePass, mlir::Oper
 
         while (!worklist.empty())
         {
+            // (an overwrite of the slot - the release that gives up what it held, then the store - leaves it holding
+            // what the local owns: a release of the slot copied into the pad gives back whatever it holds when the call
+            // throws. Taken for a change, a call before `p = mkK()` got no pad, and its exception leaked the object,
+            // #1409)
+            mlir::Operation *overwriteStore = nullptr;
             for (auto *op = worklist.pop_back_val(); op; op = op->getNextNode())
             {
                 if (op == call)
@@ -717,6 +722,26 @@ class UnwindReleasePass : public mlir::PassWrapper<UnwindReleasePass, mlir::Oper
                 {
                     found = found ? found : op;
                     break;
+                }
+
+                if (mlir::isa<mlir_ts::ReleaseSlotOp>(op) && resourceOf(op) == resource && isHandOver(op))
+                {
+                    for (auto *next = op->getNextNode(); next; next = next->getNextNode())
+                    {
+                        if (auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(next); storeOp && storeOp.getReference() == resource)
+                        {
+                            overwriteStore = next;
+                            break;
+                        }
+                    }
+
+                    continue;
+                }
+
+                if (op == overwriteStore)
+                {
+                    overwriteStore = nullptr;
+                    continue;
                 }
 
                 if (touches(op, resource))

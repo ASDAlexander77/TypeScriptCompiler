@@ -10996,6 +10996,20 @@ foreach(forof_freed_fb_mm "-mm=rc" "-mm=own --own-fallback=count")
                                     FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
 endforeach()
 
+# -mm=own: a call that may throw before an overwrite of an owning local gets a pad that gives back what the local holds
+# (#1409; a WeakRef to the first object is dead once the exception is caught)
+foreach(unwind_overwrite_mm "-mm=own" "-mm=own --own-fallback=count")
+    string(REPLACE " " ";" unwind_overwrite_mm_args "${unwind_overwrite_mm}")
+    string(REGEX REPLACE "[^a-z]+" "-" unwind_overwrite_mm_name "${unwind_overwrite_mm}")
+    add_test(NAME test-jit-own-unwind-call-before-overwrite${unwind_overwrite_mm_name}
+             COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib ${unwind_overwrite_mm_args}
+                     --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                     "${PROJECT_SOURCE_DIR}/test/tester/own/own_unwind_call_before_overwrite.ts")
+    set_tests_properties(test-jit-own-unwind-call-before-overwrite${unwind_overwrite_mm_name}
+                         PROPERTIES PASS_REGULAR_EXPRESSION "(^|\n)leaked 0[\r\n]"
+                                    FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
+endforeach()
+
 # rc and -mm=own: the same, the owner given another value in a branch, by a closure, or the field a base class's (#1397, #1398,
 # #1399)
 foreach(field_reassign_more_mm "-mm=rc" "-mm=own" "-mm=own --own-fallback=count")
