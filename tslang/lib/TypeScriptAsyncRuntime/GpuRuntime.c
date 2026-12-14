@@ -2247,6 +2247,8 @@ static size_t gpuArraySweep(void)
 // the collector run, and the GPU memory of the GpuArrays it finds gone given back; the number of bytes
 static size_t gpuArrayCollect(const GpuCollector *collector)
 {
+    if (!collector->collect)
+        return gpuArraySweep();
     collector->collect();
     size_t bytes = gpuArraySweep();
     gpuArrayBytesSinceCollect = 0;
@@ -2353,8 +2355,9 @@ TSLANG_GPU_EXPORT void *__tslang_gpu_array_new(const TsGpuImage *images, int32_t
                     (from ? bytes : 0) / 1e6);
     }
 
-    // kept until the program no longer holds the handle (with no collector, until the program ends)
-    if (collector)
+    // kept until the program no longer holds the handle (with no collector, until the program ends; under -mm=rc
+    // until its last reference goes, __tslang_gpu_array_release)
+    if (collector && collector->link)
         collector->link(&array->link, handle);
     array->next = gpuArrays;
     gpuArrays = array;
@@ -2425,6 +2428,41 @@ TSLANG_GPU_EXPORT void __tslang_gpu_array_free(void *handle)
     gpuArrayBytesSinceCollect -= bytes < gpuArrayBytesSinceCollect ? bytes : gpuArrayBytesSinceCollect;
     gpuArrayRelease(array);
     array->freed = 1;
+}
+
+// -mm=rc: a GpuArray's handle is a counted block (the collector table's alloc under rc, tslang/gpu.cpp): the word
+// in front of it the count, one when made, the caller's (the stubs that make one say their result is owned,
+// MLIRGenImpl::gpuArrayStub), and the handle's release routine (OwnershipRoutineLogic, GpuArrayType) calls __tslang_gpu_array_release on
+// its last reference: the GPU memory given back (after any launch still running that may use it), and the handle.
+#define GPU_ARRAY_HANDLE_WORD sizeof(intptr_t)
+
+TSLANG_GPU_EXPORT void *__tslang_gpu_array_counted_alloc(size_t bytes)
+{
+    char *block = (char *)calloc(1, GPU_ARRAY_HANDLE_WORD + bytes);
+    if (!block)
+        return NULL;
+    *(intptr_t *)block = 1;
+    return block + GPU_ARRAY_HANDLE_WORD;
+}
+
+TSLANG_GPU_EXPORT void __tslang_gpu_array_release(void *given)
+{
+    GpuArrayHandle *handle = (GpuArrayHandle *)given;
+    if (!handle || handle->magic != GPU_ARRAY_MAGIC)
+        return;
+    GpuArray *array = handle->array;
+    if (!array->freed)
+    {
+        gpuWait();
+        size_t bytes = (size_t)array->length * array->elementSize;
+        gpuArrayBytesSinceCollect -= bytes < gpuArrayBytesSinceCollect ? bytes : gpuArrayBytesSinceCollect;
+        gpuArrayRelease(array);
+        array->freed = 1;
+    }
+    // the record goes at the next sweep (gpuArraySweep: no handle)
+    array->link = NULL;
+    handle->magic = 0;
+    free((char *)handle - GPU_ARRAY_HANDLE_WORD);
 }
 
 // The class objects of a launch (GPU_OBJECT and GPU_OBJECTS arguments): each object once, by its address, however
