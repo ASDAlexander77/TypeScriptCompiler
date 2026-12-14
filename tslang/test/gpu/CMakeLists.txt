@@ -1111,6 +1111,11 @@ if (gpu_any_backend)
     set_tests_properties(test-gpu-error-own PROPERTIES
                          PASS_REGULAR_EXPRESSION "gpuLaunch is supported under -mm=gc and -mm=rc, not -mm=own"
                          FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed" TIMEOUT 120)
+    add_test(NAME test-gpu-error-own-array
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib -mm=own "${gpu_compile_dir}/array.ts" -o -)
+    set_tests_properties(test-gpu-error-own-array PROPERTIES
+                         PASS_REGULAR_EXPRESSION "gpuArray is supported under -mm=gc and -mm=rc, not -mm=own"
+                         FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed" TIMEOUT 120)
 
     add_test(NAME test-gpu-error-arch
              COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib --gpu-arch=rtx5080 "${gpu_compile_dir}/kernel.ts" -o -)
@@ -1200,7 +1205,7 @@ endif()
 # for; gpuScan and gpuSort (and gpuFilter, gpuFold, gpuSort's keys) launch without a batch of their own
 if ("NVPTX" IN_LIST LLVM_TARGETS_TO_BUILD)
     set(gpu_rc_compiles batch batch_filter kernel classes class_links class_virtual callbacks fused local shared objects objects_recursive
-        recursive_stack math_random scan_sort structs typed_arrays reduce small_gaps matmul_kinds helper_array warp print)
+        recursive_stack math_random scan_sort structs typed_arrays reduce small_gaps matmul_kinds helper_array warp print array)
     foreach(gpu_rc_compile IN LISTS gpu_rc_compiles)
         add_test(NAME test-gpu-compile-rc-${gpu_rc_compile}
                  COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib -mm=rc --gpu-arch=sm_75
@@ -1228,11 +1233,26 @@ if ("NVPTX" IN_LIST LLVM_TARGETS_TO_BUILD)
                          PASS_REGULAR_EXPRESSION "call void @__tslang_gpu_batch_begin\\(ptr null, ptr null\\).*call void @__tslang_gpu_hold\\("
                          FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}" TIMEOUT 120)
 
+    # a GpuArray under -mm=rc: its handle a counted block of the runtime's (no collector), whose last release gives
+    # the GPU memory back
+    add_test(NAME test-gpu-compile-rc-array-counted
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib -mm=rc --gpu-arch=sm_75
+                     "${gpu_compile_dir}/array.ts" -o -)
+    set_tests_properties(test-gpu-compile-rc-array-counted PROPERTIES
+                         PASS_REGULAR_EXPRESSION "@\\.gpu\\.collector = private constant \\[3 x ptr\\] \\[ptr @__tslang_gpu_array_counted_alloc, ptr null, ptr null\\].*call void @__tslang_gpu_array_release\\(ptr"
+                         FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}|GC_malloc|GC_gcollect" TIMEOUT 120)
+    # gpuRead(d)'s new array is the caller's from the start (a reference before the read's call)
+    add_test(NAME test-gpu-compile-rc-read-owned
+             COMMAND $<TARGET_FILE:tslang> --emit=mlir-affine --no-default-lib -mm=rc
+                     "${CMAKE_CURRENT_SOURCE_DIR}/gpu_read_temporary_rc.ts" -o -)
+    set_tests_properties(test-gpu-compile-rc-read-owned PROPERTIES
+                         PASS_REGULAR_EXPRESSION "ts.NewArray[^\n]*__owned_result[^\n]*\n[^\n]*ts.Retain"
+                         FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}" TIMEOUT 120)
+
     # what -mm=rc refuses, with the reason
-    set(gpu_rc_error_names array class-relink class-relink-null class-relink-optional class-store calls-heap)
-    set(gpu_rc_error_files array class_relink class_relink_null class_relink_optional class_store calls_heap)
+    set(gpu_rc_error_names class-relink class-relink-null class-relink-optional class-store calls-heap)
+    set(gpu_rc_error_files class_relink class_relink_null class_relink_optional class_store calls_heap)
     set(gpu_rc_error_patterns
-        "gpuArray is supported under -mm=gc only: a GpuArray's memory is given back when the collector"
         "'k' stores a reference into an object the launch gave it"
         "'k' stores a reference into an object the launch gave it"
         "'k' stores a reference into an object the launch gave it"

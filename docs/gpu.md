@@ -243,6 +243,7 @@ across launches, and a `GpuArray` lives there for as long as the program keeps i
   - Inside `gpuBatch`, class objects are copied in and back by each launch, as outside a batch, and a launch of class
     objects has its arrays back from the batch first. The CPU may put another object where one was in an array of
     them, and under `-mm=rc` the one it replaced is freed then.
+  - A `GpuArray`'s GPU memory is given back when its last reference goes (see `gpuArray` below).
   - `-mm=own` is not supported.
 
 ## A kernel written where it is launched: an arrow
@@ -850,7 +851,7 @@ gpuMatMul(c, a, b, m, n, k, { accumulate: true });            // c += a·b     (
 - A `T[]` is copied to the GPU and `c` back, as for a launch; `a` and `b` are not copied back. A `GpuArray` is not
   copied at all, and inside `gpuBatch` the arrays stay on the GPU: a training step's products and the kernels
   between them run with no copies.
-- `-mm=gc` and `-mm=rc`, as `gpuLaunch` (with a `GpuArray`, `-mm=gc` only).
+- `-mm=gc` and `-mm=rc`, as `gpuLaunch`.
 
 The kernels are written in LLVM IR by `tslang/tslang/gpumatmul/generate.py`, run by hand, and checked in as one
 file that tslang carries; tslang links them into a program that calls `gpuMatMul`. Each block of 8 x 8 threads
@@ -1231,12 +1232,16 @@ gpuFree(vel);
   does not run out (`tslang/test/gpu/gpu_array_collect.ts`: 64 of 256 MB, on a 16 GB GPU). `gpuFree` is still the
   way to give memory back at a moment of the program's choosing. Using one after `gpuFree` stops the program,
   saying so.
+- Under `-mm=rc` there is no collector: a `GpuArray` is counted like any object, and its last reference going (the
+  local's scope ending, the object whose field held it freed) gives its GPU memory back then, after any launch still
+  running that was given it. A loop that makes one each time round without `gpuFree` holds one at a time: 60 rounds of
+  a 512 MB `GpuArray`, as a local and as a class's field, raise the GPU's memory in use by 0.75 GB at most.
+  `gpuFree` first is fine: the last reference then frees only the handle.
 - The CPU cannot read a `GpuArray`'s elements (`d[0]` is an error): `gpuRead` them. So the CPU never sees an old
   copy, which is the one thing to watch for inside `gpuBatch`.
 - `GpuArray<number>` is a type like any other: a variable, a class's field, a parameter, a closure's capture.
 - It is made on the GPU the program's kernels run on (the first launch's choice, made now if no launch came
-  first), so a program that launches no kernel cannot make one. It needs `-mm=gc` (not `-mm=rc`: a `GpuArray`'s memory
-  is given back when the collector finds it unused).
+  first), so a program that launches no kernel cannot make one. It needs `-mm=gc` or `-mm=rc` (not `-mm=own`).
 - With `TSLANG_GPU_PROFILE=1`, `gpuArray`, `gpuRead` and `gpuWrite` print what they copied, a launch with
   `GpuArray`s only shows `in 0.0 MB` and `out 0.0 MB`, and the GPU memory of collected ones is said when it is
   given back.

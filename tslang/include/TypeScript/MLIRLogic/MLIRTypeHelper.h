@@ -5031,6 +5031,13 @@ protected:
             return true;
         }
 
+        // a GpuArray's handle: a counted block of the GPU runtime's under -mm=rc (its release gives the GPU memory
+        // back, OwnershipRoutineLogic); gpuArray is refused under -mm=own
+        if (isa<mlir_ts::GpuArrayType>(type))
+        {
+            return true;
+        }
+
         // `unknown` is the box `any` is (MLIRGenImpl::cast boxes into it), and owns it the same way: a value stored
         // into one after its declaration was not kept (TSLANG 168)
         if (isa<mlir_ts::UnknownType>(type))

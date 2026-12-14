@@ -6985,7 +6985,8 @@ static void passCollectorToBatches(llvm::Module &module, bool refCounted)
 // table `.gpu.collector`: the runtime is not linked with the collector (see passCollectorToBatches). The GpuArray
 // the program holds is the collector's, so the runtime learns when the program no longer holds one and gives its
 // GPU memory back (GpuRuntime.c). GpuArray is -mm=gc only, so the program has the collector.
-static llvm::Error lowerGpuArrayStubs(llvm::Module &module, llvm::Constant *images, llvm::Constant *imageCount)
+static llvm::Error lowerGpuArrayStubs(llvm::Module &module, llvm::Constant *images, llvm::Constant *imageCount,
+                                      bool refCounted)
 {
     auto &context = module.getContext();
     auto i32 = llvm::Type::getInt32Ty(context);
@@ -7001,14 +7002,27 @@ static llvm::Error lowerGpuArrayStubs(llvm::Module &module, llvm::Constant *imag
         }
 
         auto sizeType = module.getDataLayout().getIntPtrType(context);
-        auto alloc = module.getOrInsertFunction("GC_malloc_atomic", llvm::FunctionType::get(ptr, {sizeType}, false));
-        auto link = module.getOrInsertFunction("GC_general_register_disappearing_link",
-                                               llvm::FunctionType::get(i32, {ptr, ptr}, false));
-        auto collect = module.getOrInsertFunction("GC_gcollect", llvm::FunctionType::get(voidType, {}, false));
         auto tableType = llvm::ArrayType::get(ptr, 3);
-        auto table = llvm::ConstantArray::get(
-            tableType, {llvm::cast<llvm::Constant>(alloc.getCallee()), llvm::cast<llvm::Constant>(link.getCallee()),
-                        llvm::cast<llvm::Constant>(collect.getCallee())});
+        llvm::Constant *table;
+        if (refCounted)
+        {
+            // -mm=rc: no collector. The handle is a counted block the runtime makes, and its last release gives the
+            // GPU memory back (__tslang_gpu_array_release, OwnershipRoutineLogic's GpuArrayType)
+            auto alloc = module.getOrInsertFunction("__tslang_gpu_array_counted_alloc",
+                                                    llvm::FunctionType::get(ptr, {sizeType}, false));
+            auto none = llvm::ConstantPointerNull::get(ptr);
+            table = llvm::ConstantArray::get(tableType, {llvm::cast<llvm::Constant>(alloc.getCallee()), none, none});
+        }
+        else
+        {
+            auto alloc = module.getOrInsertFunction("GC_malloc_atomic", llvm::FunctionType::get(ptr, {sizeType}, false));
+            auto link = module.getOrInsertFunction("GC_general_register_disappearing_link",
+                                                   llvm::FunctionType::get(i32, {ptr, ptr}, false));
+            auto collect = module.getOrInsertFunction("GC_gcollect", llvm::FunctionType::get(voidType, {}, false));
+            table = llvm::ConstantArray::get(
+                tableType, {llvm::cast<llvm::Constant>(alloc.getCallee()), llvm::cast<llvm::Constant>(link.getCallee()),
+                            llvm::cast<llvm::Constant>(collect.getCallee())});
+        }
         collector = new llvm::GlobalVariable(module, tableType, true, llvm::GlobalValue::PrivateLinkage, table,
                                              ".gpu.collector");
         return collector;
@@ -7798,7 +7812,7 @@ llvm::Error outlineGpuKernels(llvm::Module &module, const std::vector<std::strin
     if (stubs.empty())
     {
         stopBlockBuiltinsOnCpu(module);
-        return lowerGpuArrayStubs(module, nullptr, nullptr);
+        return lowerGpuArrayStubs(module, nullptr, nullptr, refCounted);
     }
 
     // every kernel; those gpuLaunch runs, with how many dimensions; those gpuReduce adds up (a kernel can be both)
@@ -8035,7 +8049,7 @@ llvm::Error outlineGpuKernels(llvm::Module &module, const std::vector<std::strin
     auto imagesGlobal = new llvm::GlobalVariable(module, imagesType, true, llvm::GlobalValue::PrivateLinkage,
                                                  llvm::ConstantArray::get(imagesType, imageConstants), ".gpu.images");
     auto imageCount = llvm::ConstantInt::get(i32, imageConstants.size());
-    if (auto error = lowerGpuArrayStubs(module, imagesGlobal, imageCount))
+    if (auto error = lowerGpuArrayStubs(module, imagesGlobal, imageCount, refCounted))
     {
         return error;
     }

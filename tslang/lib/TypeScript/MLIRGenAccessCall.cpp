@@ -6234,6 +6234,21 @@ function __gpu_sort_T(__a: T[]) {
     // `__tslang_gpu_array_<what>|<element size>|<element type>` (a stub per element type, as each takes its own
     // types), which tslang/gpu.cpp makes a call of the runtime's: gpuArray's with the table of the program's kernels,
     // which says which GPU.
+    // a call of a stub that makes a GpuArray: under -mm=rc through its symbol, as a function of the program is called,
+    // so that OwnedReturnConsumptionPass sees a callee that returns what its caller owns (the stub says so,
+    // gpuArrayStub) and gives it back where the caller is done with it
+    mlir::Value MLIRGenImpl::gpuArrayMake(mlir::Location location, mlir_ts::FuncOp stubOp, mlir::Value operand)
+    {
+        if (!compileOptions.isRefCounted())
+        {
+            return builder.create<mlir_ts::CallOp>(location, stubOp, mlir::ValueRange{operand}).getResult(0);
+        }
+
+        auto symbolOp = builder.create<mlir_ts::SymbolRefOp>(
+            location, stubOp.getFunctionType(), mlir::FlatSymbolRefAttr::get(builder.getContext(), stubOp.getName()));
+        return builder.create<mlir_ts::CallIndirectOp>(location, symbolOp, mlir::ValueRange{operand}).getResult(0);
+    }
+
     mlir_ts::FuncOp MLIRGenImpl::gpuArrayStub(mlir::Location location, StringRef what, mlir::Type elementType,
                                               ArrayRef<mlir::Type> inputs, mlir::Type result)
     {
@@ -6259,6 +6274,13 @@ function __gpu_sort_T(__a: T[]) {
             funcOp = mlir_ts::FuncOp::create(stripMetadata(location), name, funcType);
             funcOp.setPrivate();
             pushFunction(funcOp);
+        }
+
+        // -mm=rc: a new GpuArray's handle is the caller's, its count one (GpuRuntime.c's
+        // __tslang_gpu_array_counted_alloc), so its last reference gives its GPU memory back
+        if (result && isa<mlir_ts::GpuArrayType>(result) && compileOptions.isRefCounted())
+        {
+            funcOp->setAttr(DECLARED_OWNED_RESULT_ATTR_NAME, builder.getUnitAttr());
         }
 
         return funcOp;
@@ -6448,12 +6470,11 @@ function __gpu_sort_T(__a: T[]) {
                                                       SmallVector<mlir::Value, 4> &operands,
                                                       const GenContext &genContext)
     {
-        // gc only: a GpuArray's GPU memory is given back when the collector finds its handle gone (GpuRuntime.c)
-        if (compileOptions.tracksOwnership())
+        // a GpuArray's GPU memory is given back when the collector finds its handle gone, or, under -mm=rc, when its
+        // last reference goes (GpuRuntime.c's __tslang_gpu_array_release)
+        if (compileOptions.memoryModel == MemoryModelOwn)
         {
-            emitError(location) << functionName
-                                << " is supported under -mm=gc only: a GpuArray's memory is given back when the "
-                                   "collector finds it no longer used";
+            emitError(location) << functionName << " is supported under -mm=gc and -mm=rc, not -mm=own";
             return mlir::failure();
         }
 
@@ -6531,9 +6552,7 @@ function __gpu_sort_T(__a: T[]) {
                     operand = V(converted);
                 }
 
-                auto callOp = builder.create<mlir_ts::CallOp>(
-                    location, stub("from", elementType, {arrayOperandType}, resultType), mlir::ValueRange{operand});
-                return V(callOp.getResult(0));
+                return V(gpuArrayMake(location, stub("from", elementType, {arrayOperandType}, resultType), operand));
             }
 
             auto operandType = mth.wideStorageType(mth.stripLiteralType(operand.getType()));
@@ -6562,9 +6581,7 @@ function __gpu_sort_T(__a: T[]) {
             auto count = cast(location, i64Type, operand, genContext);
             EXIT_IF_FAILED_OR_NO_VALUE(count)
             auto resultType = mlir_ts::GpuArrayType::get(elementType);
-            auto callOp = builder.create<mlir_ts::CallOp>(location, stub("zeros", elementType, {i64Type}, resultType),
-                                                          mlir::ValueRange{V(count)});
-            return V(callOp.getResult(0));
+            return V(gpuArrayMake(location, stub("zeros", elementType, {i64Type}, resultType), V(count)));
         }
 
         // gpuRead(d, a), gpuRead(d), gpuWrite(d, a), gpuFree(d)
@@ -6612,6 +6629,14 @@ function __gpu_sort_T(__a: T[]) {
             // an array of d.length, which the read fills
             auto length = mlirGenGpuArrayLength(location, operands[0]);
             auto newArray = builder.create<mlir_ts::NewArrayOp>(location, arrayType, length);
+            // -mm=rc: the array is the caller's, a reference of its own before the read's call takes and gives back
+            // one (born with none, `gpuRead(d)[3]` read it after that call had freed it), as an array literal's
+            if (compileOptions.isRefCounted())
+            {
+                builder.create<mlir_ts::RetainOp>(location, newArray);
+                newArray->setAttr(OWNED_RESULT_ATTR_NAME, builder.getUnitAttr());
+            }
+
             builder.create<mlir_ts::CallOp>(
                 location, stub("read", elementType, {gpuArrayType, arrayType}, mlir::Type()),
                 mlir::ValueRange{operands[0], newArray});
