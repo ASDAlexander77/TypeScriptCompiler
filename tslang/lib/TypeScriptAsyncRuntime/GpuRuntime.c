@@ -1790,7 +1790,8 @@ typedef struct
 // tag, by its vtable: __tslang_gpu_class, which the program calls before a launch of class objects for each of its
 // classes whose objects a launch copies). All the new references first, then the old ones given back, once every
 // object is back: `a.next = b; b.next = a` frees neither, and an object freed then has its new fields released.
-// A field that holds an array (`verts: number[]`) changed by a kernel is not counted: the program stops, saying so.
+// A field that holds an array (`verts: number[]`) is counted with its array type's routines, which the program gives
+// for each class's array fields by their offsets (__tslang_gpu_field); one it gave none for stops the program.
 typedef struct
 {
     const void *vtable;
@@ -1823,6 +1824,51 @@ TSLANG_GPU_EXPORT void __tslang_gpu_class(const void *vtable, const char *tag)
     gpuClassTypeCount++;
 }
 
+typedef struct
+{
+    const void *vtable;
+    size_t offset;
+    const char *tag;
+} GpuFieldType;
+
+static GpuFieldType *gpuFieldTypes;
+static int gpuFieldTypeCount;
+static int gpuFieldTypeCapacity;
+
+TSLANG_GPU_EXPORT void __tslang_gpu_field(const void *vtable, int64_t offset, const char *tag)
+{
+    if (!vtable || !tag || offset < 0)
+        return;
+    for (int i = 0; i < gpuFieldTypeCount; i++)
+        if (gpuFieldTypes[i].vtable == vtable && gpuFieldTypes[i].offset == (size_t)offset)
+            return;
+    if (gpuFieldTypeCount == gpuFieldTypeCapacity)
+    {
+        gpuFieldTypeCapacity = gpuFieldTypeCapacity ? gpuFieldTypeCapacity * 2 : 16;
+        gpuFieldTypes = (GpuFieldType *)realloc(gpuFieldTypes, (size_t)gpuFieldTypeCapacity * sizeof(GpuFieldType));
+        if (!gpuFieldTypes)
+        {
+            fprintf(stderr, "tslang gpu: out of memory\n");
+            exit(1);
+        }
+    }
+    gpuFieldTypes[gpuFieldTypeCount].vtable = vtable;
+    gpuFieldTypes[gpuFieldTypeCount].offset = (size_t)offset;
+    gpuFieldTypes[gpuFieldTypeCount].tag = tag;
+    gpuFieldTypeCount++;
+}
+
+// the type record of the array a class's field at `offset` holds
+static const GpuTypeRecord *gpuFieldRecordOf(const void *vtable, size_t offset)
+{
+    for (int i = 0; i < gpuFieldTypeCount; i++)
+        if (gpuFieldTypes[i].vtable == vtable && gpuFieldTypes[i].offset == offset)
+            return (const GpuTypeRecord *)(gpuFieldTypes[i].tag - sizeof(GpuTypeRecord));
+    fprintf(stderr, "tslang gpu: a kernel put another array into a field that holds one, of a class the launch was "
+                    "not told of: under -mm=rc it cannot be counted\n");
+    exit(1);
+}
+
 static const GpuTypeRecord *gpuClassRecordOf(const char *object)
 {
     const void *vtable = *(const void *const *)object;
@@ -1838,14 +1884,16 @@ typedef struct
 {
     char *before;
     char *after;
+    const GpuTypeRecord *record; // an array's type; NULL: each object's class
 } GpuRelink;
 
 static GpuRelink *gpuRelinks;
 static size_t gpuRelinkCount;
 static size_t gpuRelinkCapacity;
 
-// a field (or an element of an array of objects a field holds) the copy back finds changed
-static void gpuRelinkNote(char *before, char *after)
+// a field (or an element of an array of objects a field holds) the copy back finds changed; `record`: the type of
+// the array a field holds, NULL for objects
+static void gpuRelinkNote(char *before, char *after, const GpuTypeRecord *record)
 {
     if (!gpuClassTypeCount || before == after)
         return;
@@ -1861,6 +1909,7 @@ static void gpuRelinkNote(char *before, char *after)
     }
     gpuRelinks[gpuRelinkCount].before = before;
     gpuRelinks[gpuRelinkCount].after = after;
+    gpuRelinks[gpuRelinkCount].record = record;
     gpuRelinkCount++;
 }
 
@@ -1870,13 +1919,13 @@ static void gpuRelinksCount(void)
         if (gpuRelinks[i].after)
         {
             void *slot = gpuRelinks[i].after;
-            gpuClassRecordOf(gpuRelinks[i].after)->retain(&slot);
+            (gpuRelinks[i].record ? gpuRelinks[i].record : gpuClassRecordOf(gpuRelinks[i].after))->retain(&slot);
         }
     for (size_t i = 0; i < gpuRelinkCount; i++)
         if (gpuRelinks[i].before)
         {
             void *slot = gpuRelinks[i].before;
-            gpuClassRecordOf(gpuRelinks[i].before)->release(&slot);
+            (gpuRelinks[i].record ? gpuRelinks[i].record : gpuClassRecordOf(gpuRelinks[i].before))->release(&slot);
         }
     gpuRelinkCount = 0;
 }
@@ -2640,7 +2689,7 @@ static void gpuFieldArrayOut(const char *copy, TsArray *host, size_t bytes, size
         char *object = pointer ? hostOf(pointer, context) : NULL;
         if (!pointer || object)
         {
-            gpuRelinkNote(((char **)host->data)[i], object);
+            gpuRelinkNote(((char **)host->data)[i], object, NULL);
             ((char **)host->data)[i] = object;
         }
     }
@@ -2702,15 +2751,8 @@ static void gpuLinksToHost(char *copy, const char *host, const GpuVtable *cls, G
             char *before;
             memcpy(&before, host + offset, sizeof(before));
             if (before != object)
-            {
-                if (GPU_FIELD_ARRAY(cls->pointers[i]))
-                {
-                    fprintf(stderr, "tslang gpu: a kernel put another array into a field that holds one: under -mm=rc "
-                                    "a kernel changes an array's elements, not which array a field holds\n");
-                    exit(1);
-                }
-                gpuRelinkNote(before, object);
-            }
+                gpuRelinkNote(before, object,
+                              GPU_FIELD_ARRAY(cls->pointers[i]) ? gpuFieldRecordOf(cls->vtable, offset) : NULL);
         }
         memcpy(copy + offset, &object, sizeof(object));
     }

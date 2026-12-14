@@ -237,8 +237,9 @@ across launches, and a `GpuArray` lives there for as long as the program keeps i
     object than before gives the new one a reference and the old one's back, the new ones first, so a swap
     (`a.next = b; b.next = a`) frees nothing, and an object no field holds any longer is freed then. Before the
     launch the program tells the runtime each class's vtable and type tag, whose routines count an object as its own
-    class does. A kernel that puts another array into a field that holds one (`a.xs = b.xs`) stops the program,
-    saying so: under `-mm=rc` a kernel changes an array's elements, not which array a field holds.
+    class does. A field that holds an array (`a.xs = b.xs`, a swap, every box taking one box's array) is counted the
+    same way, with its array type's routines, which the program gives the runtime for each class's array fields by
+    their offsets in its objects.
   - `gpuBatch` holds a reference to each array it keeps on the GPU, from its first launch until the batch ends and
     the array is copied back. Under `-mm=gc` the collector keeps those arrays alive. Under `-mm=rc` the batch's own
     reference does, so an array the program drops inside the batch (a temporary) is not freed, and its address not

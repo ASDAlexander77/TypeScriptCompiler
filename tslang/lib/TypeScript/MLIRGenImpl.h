@@ -15670,9 +15670,17 @@ class MLIRGenImpl
                                                 const GenContext &genContext);
 
     int gpuElementSize(mlir::Type type, int *alignment = nullptr);
-    int gpuObjectSize(mlir::Type type, int *alignment = nullptr, std::string *arrayFields = nullptr);
+    // an array a class object's field holds: its offset in the object, its element's size, the field's array type
+    struct GpuArrayFieldAt
+    {
+        int offset;
+        int elementSize;
+        mlir::Type type;
+    };
+    int gpuObjectSize(mlir::Type type, int *alignment = nullptr, std::string *arrayFields = nullptr,
+                      SmallVector<GpuArrayFieldAt> *arrayFieldsAt = nullptr);
     int gpuObjectSize(mlir::Type type, int *alignment, SmallVector<mlir::Type> &checking, std::string *arrayFields,
-                      SmallVector<std::pair<int, int>> *own);
+                      SmallVector<GpuArrayFieldAt> *own);
     mlir::Type gpuFieldClass(mlir::Type type);
     mlir::Type gpuValueTupleOf(mlir::Type type);
     mlir::FailureOr<std::pair<mlir_ts::FuncOp, mlir_ts::FuncOp>> gpuObjectArrayCopiers(mlir::Location location,
