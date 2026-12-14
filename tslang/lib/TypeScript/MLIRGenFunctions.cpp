@@ -2583,7 +2583,8 @@ namespace mlirgen
 
         if (fixThisReference)
         {
-            FilterVisitorSkipFuncsAST<Node> visitor(SyntaxKind::ThisKeyword, [&](auto thisNode) {
+            // an arrow's `this` is the method's too (lexical), not next()'s generator state (#1365)
+            FilterVisitorSkipOwnThisAST<Node> visitor(SyntaxKind::ThisKeyword, [&](auto thisNode) {
                 thisNode->internalFlags |= InternalFlags::ThisArgAlias;
             });
 
