@@ -343,6 +343,40 @@ namespace own_inference
         return ends;
     }
 
+    std::optional<llvm::SmallVector<mlir::Operation *>> OwnershipInferencePass::capturedCellEnds(mlir_ts::VariableOp cell)
+    {
+        if (!isCellVariable(cell.getResult()) || !isOwningVariable(cell) || closureAssigns(cell))
+        {
+            return std::nullopt;
+        }
+
+        llvm::SmallVector<mlir::Operation *> ends;
+        for (auto *user : cell->getUsers())
+        {
+            if (mlir::isa<mlir_ts::LoadOp, mlir_ts::RetainSlotOp, mlir_ts::RetainCellOp, mlir_ts::DebugVariableOp,
+                          mlir_ts::ArrayPushOp, mlir_ts::ArrayPopOp, mlir_ts::ArrayUnshiftOp, mlir_ts::ArrayShiftOp,
+                          mlir_ts::ArraySpliceOp, mlir_ts::SetLengthOfOp>(user))
+            {
+                continue;
+            }
+
+            // the cell put into the box of a closure that does not escape: the box borrows it (classifyClosures)
+            auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(user);
+            auto propertyRefOp = storeOp && storeOp.getValue() == cell.getResult()
+                                     ? storeOp.getReference().getDefiningOp<mlir_ts::PropertyRefOp>()
+                                     : mlir_ts::PropertyRefOp();
+            auto boundOp = propertyRefOp ? closureOfBox(propertyRefOp.getObjectRef()) : mlir_ts::CreateBoundFunctionOp();
+            if (boundOp && boundOp->hasAttr(OWN_BORROWS_CAPTURES_ATTR_NAME))
+            {
+                continue;
+            }
+
+            ends.push_back(user);
+        }
+
+        return ends;
+    }
+
     bool OwnershipInferencePass::tryBorrow(mlir_ts::VariableOp borrower, llvm::ArrayRef<mlir::Operation *> ends, llvm::StringRef owner,
                    llvm::SetVector<mlir::Operation *> &toErase, mlir::Operation *from)
     {

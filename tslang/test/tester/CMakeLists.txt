@@ -12407,3 +12407,44 @@ foreach(captured_lent_mm "-mm=rc" "-mm=own" "-mm=own --own-fallback=count")
                          PROPERTIES PASS_REGULAR_EXPRESSION "(^|\n)255[\r\n]"
                                     FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
 endforeach()
+
+# -mm=own: a `const` aliasing a local a closure captures and only reads borrows the cell's value (#1427); ahead of time
+# too (test-runner), where a double free or a use after free shows
+foreach(alias_cell_mm "-mm=rc" "-mm=own" "-mm=own --own-fallback=count")
+    string(REPLACE " " ";" alias_cell_mm_args "${alias_cell_mm}")
+    string(REGEX REPLACE "[^a-z]+" "-" alias_cell_mm_name "${alias_cell_mm}")
+    add_test(NAME test-jit-own-const-alias-captured-cell${alias_cell_mm_name}
+             COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib ${alias_cell_mm_args}
+                     --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                     "${PROJECT_SOURCE_DIR}/test/tester/own/own_const_alias_captured_cell.ts")
+    set_tests_properties(test-jit-own-const-alias-captured-cell${alias_cell_mm_name}
+                         PROPERTIES PASS_REGULAR_EXPRESSION "(^|\n)3128000[\r\n]"
+                                    FAIL_REGULAR_EXPRESSION "error:|warning:|Stack dump|Exception Code")
+endforeach()
+tslang_add_test(NAME test-compile-own-const-alias-captured-cell COMMAND test-runner -mm=own "${PROJECT_SOURCE_DIR}/test/tester/own/own_const_alias_captured_cell.ts")
+# ...an element read through the alias, the array popped in place: counted, as one read from the local itself
+foreach(alias_cell_mm "-mm=rc" "-mm=own")
+    string(REGEX REPLACE "[^a-z]+" "-" alias_cell_mm_name "${alias_cell_mm}")
+    add_test(NAME test-jit-own-const-alias-captured-cell-element-popped${alias_cell_mm_name}
+             COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib ${alias_cell_mm}
+                     --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                     "${PROJECT_SOURCE_DIR}/test/tester/own/own_const_alias_captured_cell_element_popped.ts")
+    set_tests_properties(test-jit-own-const-alias-captured-cell-element-popped${alias_cell_mm_name}
+                         PROPERTIES PASS_REGULAR_EXPRESSION "(^|\n)3 2[\r\n]+2[\r\n]+done[.]"
+                                    FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
+endforeach()
+tslang_add_test(NAME test-compile-own-const-alias-captured-cell-element-popped COMMAND test-runner -mm=own "${PROJECT_SOURCE_DIR}/test/tester/own/own_const_alias_captured_cell_element_popped.ts")
+foreach(alias_cell_err
+    "own_err_const_alias_captured_reassigned|:9:17: error: 's' borrows 'xs' but is used here after 'xs' is released or overwritten"
+    "own_err_const_alias_captured_assigned_by_closure|:6:11: error: 's' takes a second reference"
+    "own_err_const_alias_captured_changed_by_closure|:6:11: error: 's' takes a second reference")
+    string(REPLACE "|" ";" alias_cell_err_parts "${alias_cell_err}")
+    list(GET alias_cell_err_parts 0 alias_cell_err_name)
+    list(GET alias_cell_err_parts 1 alias_cell_err_regex)
+    add_test(NAME test-${alias_cell_err_name}
+             COMMAND $<TARGET_FILE:tslang> --emit=mlir-affine --no-default-lib -mm=own
+                     "${PROJECT_SOURCE_DIR}/test/tester/own/${alias_cell_err_name}.ts")
+    set_tests_properties(test-${alias_cell_err_name}
+                         PROPERTIES PASS_REGULAR_EXPRESSION "${alias_cell_err_regex}"
+                                    FAIL_REGULAR_EXPRESSION "Stack dump|Exception Code")
+endforeach()

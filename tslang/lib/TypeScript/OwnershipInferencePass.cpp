@@ -2027,6 +2027,20 @@ namespace own_inference
                 continue;
             }
 
+            // a `let` declared from a read of an owning captured local (`const s = xs` of an `xs` a closure reads, #1427):
+            // it borrows the cell's value, as it would the local's - until the cell may stop holding it
+            if (auto borrower = value && mlir::isa<mlir_ts::RetainSlotOp>(op) ? borrowerOf(op) : mlir_ts::VariableOp())
+            {
+                auto cellRead = rootOf(value).getDefiningOp<mlir_ts::LoadOp>();
+                auto cell = cellRead ? cellRead.getReference().getDefiningOp<mlir_ts::VariableOp>() : mlir_ts::VariableOp();
+                if (auto ends = cell ? capturedCellEnds(cell) : std::nullopt)
+                {
+                    // (a refused borrow is reported there)
+                    borrowWith(borrower, op, *ends, varName(cell), toErase);
+                    continue;
+                }
+            }
+
             // a `let` declared from a merge of owning locals (TSLANG 58): it borrows each of them;
             // and one that only borrows, assigned a merge (`qq = r && q`)
             mlir::Operation *from = nullptr;
