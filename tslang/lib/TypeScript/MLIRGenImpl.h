@@ -2096,10 +2096,26 @@ class MLIRGenImpl
                     }
                 }
 
+                // (only a C function, as LowerToLLVM's isCDeclaration: not one imported from a DLL, a module or C++,
+                // which may run the program's code; and given only plain values - a function value, a closure or an
+                // opaque handle it may call back into the program, `qsort(.., cmp)`: held, #1420 review)
+                auto plainValue = [&](mlir::Type type) {
+                    if (auto literalType = mlir::dyn_cast<mlir_ts::LiteralType>(type))
+                    {
+                        type = literalType.getElementType();
+                    }
+
+                    return mlir::isa<mlir::IntegerType, mlir::FloatType, mlir::IndexType, mlir_ts::NumberType,
+                                     mlir_ts::BooleanType, mlir_ts::StringType>(type);
+                };
                 if (calleeName)
                 {
                     auto callee = theModule.lookupSymbol<mlir_ts::FuncOp>(calleeName);
-                    if (callee && callee.isDeclaration() && !callee.getName().contains('.'))
+                    auto args = mlir::isa<mlir_ts::CallIndirectOp>(inner) ? inner->getOperands().drop_front()
+                                                                          : inner->getOperands();
+                    if (callee && callee.isDeclaration() && !callee.getName().contains('.') && !callee->hasAttr("import") &&
+                        !callee->hasAttr(DLL_IMPORT) && !callee->hasAttr(CPP_METHOD_ATTR_NAME) &&
+                        llvm::all_of(args.getTypes(), plainValue))
                     {
                         return;
                     }

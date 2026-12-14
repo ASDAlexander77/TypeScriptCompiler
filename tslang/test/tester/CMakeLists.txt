@@ -10999,6 +10999,32 @@ foreach(forof_freed_mm "-mm=rc" "-mm=gc" "-mm=own" "-mm=own --own-fallback=count
                                     FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
 endforeach()
 
+# rc, -mm=own and --own-fallback=count: a generator given a field read and stepped by its for-of (#1420 review)
+foreach(gen_field_arg_mm "-mm=rc" "-mm=own" "-mm=own --own-fallback=count")
+    string(REPLACE " " ";" gen_field_arg_mm_args "${gen_field_arg_mm}")
+    string(REGEX REPLACE "[^a-z]+" "-" gen_field_arg_mm_name "${gen_field_arg_mm}")
+    add_test(NAME test-jit-own-fallback-generator-field-argument${gen_field_arg_mm_name}
+             COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib ${gen_field_arg_mm_args}
+                     --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                     "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_generator_field_argument.ts")
+    set_tests_properties(test-jit-own-fallback-generator-field-argument${gen_field_arg_mm_name}
+                         PROPERTIES PASS_REGULAR_EXPRESSION "(^|\n)120000[\r\n]"
+                                    FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
+endforeach()
+
+# rc and --own-fallback=count: a nested field store across a C function given a callback that frees the object (#1420 review)
+foreach(c_callback_mm "-mm=rc" "-mm=own --own-fallback=count")
+    string(REPLACE " " ";" c_callback_mm_args "${c_callback_mm}")
+    string(REGEX REPLACE "[^a-z]+" "-" c_callback_mm_name "${c_callback_mm}")
+    add_test(NAME test-jit-own-rc-nested-store-c-callback${c_callback_mm_name}
+             COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib ${c_callback_mm_args}
+                     --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                     "${PROJECT_SOURCE_DIR}/test/tester/own/own_rc_nested_store_c_callback.ts")
+    set_tests_properties(test-jit-own-rc-nested-store-c-callback${c_callback_mm_name}
+                         PROPERTIES PASS_REGULAR_EXPRESSION "(^|\n)bad 0 2[\r\n]"
+                                    FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
+endforeach()
+
 # rc and --own-fallback=count: an element read in a try inside a loop, given to a call that frees it, is counted (#1395)
 foreach(try_loop_mm "-mm=rc" "-mm=own --own-fallback=count")
     string(REPLACE " " ";" try_loop_mm_args "${try_loop_mm}")
@@ -11021,7 +11047,7 @@ foreach(gen_stepped_mm "-mm=rc" "-mm=own" "-mm=own --own-fallback=count")
                      --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
                      "${PROJECT_SOURCE_DIR}/test/tester/own/own_generator_stepped_frees_element.ts")
     set_tests_properties(test-jit-own-generator-stepped-frees-element${gen_stepped_mm_name}
-                         PROPERTIES PASS_REGULAR_EXPRESSION "(^|\n)16000[\r\n]"
+                         PROPERTIES PASS_REGULAR_EXPRESSION "(^|\n)48000[\r\n]"
                                     FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
 endforeach()
 

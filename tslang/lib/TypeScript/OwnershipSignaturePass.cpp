@@ -637,6 +637,94 @@ namespace own_signature
         // last: the boxes that borrow are settled
         giveBorrowingRecordsTheirVTables(module);
         markCapturedArgs();
+        markGeneratorMakers();
+    }
+
+    void OwnershipSignaturePass::markGeneratorMakers()
+    {
+        // A creator returns its state - typed as such, or cast to an interface it meets (`: Generator<T>`): a call of one
+        // is marked, so the inference pass, which reads no other function's body, can follow a stepped generator to the
+        // call that made it (#1378)
+        auto returnsState = [](mlir_ts::FuncOp funcOp) {
+            auto isState = [](mlir::Type type) {
+                auto objectType = mlir::dyn_cast<mlir_ts::ObjectType>(type);
+                auto storage = objectType ? mlir::dyn_cast<mlir_ts::TupleType>(objectType.getStorageType()) : mlir_ts::TupleType();
+                return storage && storage.getIndex(mlir::StringAttr::get(type.getContext(), GENERATOR_STEP)) >= 0;
+            };
+            if (funcOp.isDeclaration() || funcOp.getBody().empty())
+            {
+                return false;
+            }
+
+            auto found = false;
+            auto other = false;
+            funcOp.walk([&](mlir_ts::ReturnInternalOp returnOp) {
+                if (returnOp->getNumOperands() != 1)
+                {
+                    other = true;
+                    return;
+                }
+
+                // (the result's local, given the state: as it is, cast, or made an interface it meets, `NewInterface`)
+                llvm::SmallVector<mlir::Value> values{returnOp->getOperand(0)};
+                if (auto loadOp = values.front().getDefiningOp<mlir_ts::LoadOp>())
+                {
+                    if (auto varOp = loadOp.getReference().getDefiningOp<mlir_ts::VariableOp>())
+                    {
+                        values.clear();
+                        if (varOp.getInitializer())
+                        {
+                            values.push_back(varOp.getInitializer());
+                        }
+
+                        for (auto *user : varOp->getUsers())
+                        {
+                            if (auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(user); storeOp && storeOp.getReference() == varOp.getResult())
+                            {
+                                values.push_back(storeOp.getValue());
+                            }
+                        }
+                    }
+                }
+
+                if (values.empty())
+                {
+                    other = true;
+                }
+
+                for (auto value : values)
+                {
+                    if (mlir::isa_and_nonnull<mlir_ts::CastOp, mlir_ts::NewInterfaceOp>(value.getDefiningOp()))
+                    {
+                        value = value.getDefiningOp()->getOperand(0);
+                    }
+
+                    (isState(value.getType()) ? found : other) = true;
+                }
+            });
+            return found && !other;
+        };
+
+        llvm::DenseMap<mlir::Operation *, bool> makers;
+        for (auto &call : calls)
+        {
+            if (!call.callees.known || call.callees.imported || call.callees.funcs.size() != 1 || call.op->getNumResults() != 1)
+            {
+                continue;
+            }
+
+            auto funcOp = mlir_ts::FuncOp(call.callees.funcs.front());
+            auto [found, inserted] = makers.try_emplace(funcOp.getOperation(), false);
+            if (inserted)
+            {
+                found->second = returnsState(funcOp);
+            }
+
+            if (found->second)
+            {
+                call.op->setAttr(OWN_GENERATOR_MAKER_ATTR_NAME, mlir::UnitAttr::get(&getContext()));
+            }
+        }
     }
 
     void OwnershipSignaturePass::markCapturedArgs()
@@ -710,6 +798,9 @@ namespace own_signature
         // a keep plain own refuses in the callee - an override its family disagrees with, an object literal holding
         // it, an array parameter's elements - is counted there by the flag, and its calls carry no kept facts). A store
         // into a local's slot is followed as the local instead (paramValues). Marking more only counts more
+        // (a generator state's objects, while its methods' reads are followed: a store into a field of one is a local
+        // of the generator, not a keep - generatorBoxReads follows it to that field's reads)
+        llvm::DenseSet<mlir::Value> generatorStates;
         auto keptAway = [&](mlir::Value value) {
             // (what holds no block is no keep: numbers read out of it, `this.p = [o.a[0], o.a[1]]`)
             if (!mlir::isa<mlir_ts::RefType>(value.getType()) && !own_facts::ownsHeap(value))
@@ -725,7 +816,8 @@ namespace own_signature
                     auto fieldOp = storeOp.getReference().getDefiningOp<mlir_ts::PropertyRefOp>();
                     auto boxOp = fieldOp ? fieldOp.getObjectRef().getDefiningOp<mlir_ts::VariableOp>() : mlir_ts::VariableOp();
                     if (storeOp.getValue() != value || storeOp.getReference().getDefiningOp<mlir_ts::VariableOp>() ||
-                        (boxOp && boxOp->hasAttr(CAPTURE_BOX_ATTR_NAME)))
+                        (boxOp && boxOp->hasAttr(CAPTURE_BOX_ATTR_NAME)) ||
+                        (fieldOp && generatorStates.contains(fieldOp.getObjectRef())))
                     {
                         return false;
                     }
@@ -825,7 +917,10 @@ namespace own_signature
                         }
 
                         // this -> (its local) -> .captured -> the box -> its field: the cell
-                        for (auto state : valuesFrom(method.getBody().front().getArgument(0)))
+                        auto states = valuesFrom(method.getBody().front().getArgument(0));
+                        generatorStates.insert(states.begin(), states.end());
+                        auto from = reads.size();
+                        for (auto state : states)
                         {
                             for (auto *stateUser : state.getUsers())
                             {
@@ -854,6 +949,44 @@ namespace own_signature
                                                 {
                                                     reads.append(valuesFrom(cellLoad.getResult()));
                                                 }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // a value stored into a field of the state (a local of the generator's, `.a` of a for-of over
+                        // it): followed to that field's reads in the method
+                        for (auto next = from; next < reads.size() && reads.size() < 256; next++)
+                        {
+                            for (auto *readUser : reads[next].getUsers())
+                            {
+                                auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(readUser);
+                                auto stateField = storeOp && storeOp.getValue() == reads[next]
+                                                      ? storeOp.getReference().getDefiningOp<mlir_ts::PropertyRefOp>()
+                                                      : mlir_ts::PropertyRefOp();
+                                if (!stateField || !generatorStates.contains(stateField.getObjectRef()))
+                                {
+                                    continue;
+                                }
+
+                                for (auto state : states)
+                                {
+                                    for (auto *stateUser : state.getUsers())
+                                    {
+                                        auto fieldRef = mlir::dyn_cast<mlir_ts::PropertyRefOp>(stateUser);
+                                        if (!fieldRef || fieldRef.getPosition() != stateField.getPosition())
+                                        {
+                                            continue;
+                                        }
+
+                                        for (auto *fieldUser : fieldRef->getUsers())
+                                        {
+                                            auto fieldLoad = mlir::dyn_cast<mlir_ts::LoadOp>(fieldUser);
+                                            if (fieldLoad && !llvm::is_contained(reads, fieldLoad.getResult()))
+                                            {
+                                                reads.append(valuesFrom(fieldLoad.getResult()));
                                             }
                                         }
                                     }

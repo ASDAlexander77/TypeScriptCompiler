@@ -1395,25 +1395,53 @@ namespace own_inference
     {
         for (auto depth = 0; value && depth < 4; depth++)
         {
-            // (the method read off it, `it.next` bound to the state)
+            // (the method read off it, `it.next` bound to the state, or through an interface it meets: `it: Generator<T>`)
             if (auto loadOp = value.getDefiningOp<mlir_ts::LoadOp>())
             {
                 if (auto propertyRefOp = loadOp.getReference().getDefiningOp<mlir_ts::PropertyRefOp>())
                 {
                     value = propertyRefOp.getObjectRef();
                 }
+                else if (auto interfaceRefOp = loadOp.getReference().getDefiningOp<mlir_ts::InterfaceSymbolRefOp>())
+                {
+                    value = interfaceRefOp.getInterfaceVal();
+                }
+            }
+
+            // (the method bound again to the interface's `this`)
+            if (auto boundOp = value.getDefiningOp<mlir_ts::CreateBoundFunctionOp>())
+            {
+                value = boundOp.getThisVal();
+            }
+
+            if (auto thisOp = value.getDefiningOp<mlir_ts::ExtractInterfaceThisOp>())
+            {
+                value = thisOp->getOperand(0);
+            }
+
+            // (the state viewed as an interface it meets: cast, or made one with the interface's vtable)
+            if (mlir::isa_and_nonnull<mlir_ts::CastOp, mlir_ts::NewInterfaceOp>(value.getDefiningOp()))
+            {
+                value = value.getDefiningOp()->getOperand(0);
+            }
+
+            // (a call of a creator the signature pass marked, its result typed as the state or as an interface)
+            if (auto *def = value.getDefiningOp(); def && isCall(def) && def->hasAttr(OWN_GENERATOR_MAKER_ATTR_NAME))
+            {
+                return def;
             }
 
             auto objectType = mlir::dyn_cast<mlir_ts::ObjectType>(value.getType());
             auto storage = objectType ? mlir::dyn_cast<mlir_ts::TupleType>(objectType.getStorageType()) : mlir_ts::TupleType();
-            if (!storage || storage.getIndex(mlir::StringAttr::get(value.getContext(), GENERATOR_STEP)) < 0)
+            if ((!storage || storage.getIndex(mlir::StringAttr::get(value.getContext(), GENERATOR_STEP)) < 0) &&
+                !mlir::isa<mlir_ts::InterfaceType>(value.getType()))
             {
                 return nullptr;
             }
 
             if (auto *def = value.getDefiningOp(); def && isCall(def))
             {
-                return def;
+                return storage ? def : nullptr;
             }
 
             auto loadOp = value.getDefiningOp<mlir_ts::LoadOp>();
@@ -1838,8 +1866,12 @@ namespace own_inference
                     // that made it was given, held in its capture box, #1378)
                     if (auto *maker = depth < 8 ? generatorMakerOf(rootOf(operand)) : nullptr)
                     {
+                        // (not the read itself given to it, `each(h.items)` stepped by its for-of: the generator borrows
+                        // that, and is checked as such)
                         auto makerArgs = callArgs(maker);
-                        return llvm::any_of(makerArgs, [&](mlir::Value arg) { return reaches(arg, depth + 1); });
+                        return llvm::any_of(makerArgs, [&](mlir::Value arg) {
+                            return !fromRead.contains(arg) && arg != read->getResult(0) && reaches(arg, depth + 1);
+                        });
                     }
 
                     auto *lender = depth < 8 ? borrowingCall(rootOf(operand)) : nullptr;
