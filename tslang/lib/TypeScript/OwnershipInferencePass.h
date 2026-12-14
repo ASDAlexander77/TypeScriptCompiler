@@ -2007,8 +2007,8 @@ class OwnershipInferencePass
         // the capture boxes of object literals that borrow what they capture (classifyLiteralCaptures):
         // `uses` only, what reaches the literal
         llvm::SmallVector<std::shared_ptr<Closure>> literalBoxes;
-        // ...the object literals whose box borrows what its methods capture (classifyLiteralCaptures): a value read out
-        // of one that escapes stays an error under --own-fallback=count - a count of the literal would keep it past what
+        // ...the object literals whose box borrows what its methods capture (classifyLiteralCaptures): an escape whose
+        // heap-owning operands are read out of one stays an error under --own-fallback=count - a count of the literal would keep it past what
         // its box borrows, which is emptied at its end (#1359)
         llvm::DenseSet<mlir::Value> borrowingLiterals;
         // each closure over a cell, by its `ts.CreateBoundFunction`

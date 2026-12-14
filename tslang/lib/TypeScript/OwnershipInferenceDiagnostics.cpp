@@ -1315,21 +1315,33 @@ namespace own_inference
             return false;
         }
 
-        // each value the op takes, back through the reads, casts and fields it is made of, to the literal it comes out of
+        // each value the op takes that can hold the literal's box (one that owns heap memory: not a number read out of the
+        // literal beside what escapes), back through the reads, casts and fields it is made of, to the literal it comes
+        // out of; a walk too long to finish refuses, as counting it might crash
         llvm::SmallVector<mlir::Value> work(op->getOperands().begin(), op->getOperands().end());
         llvm::SmallPtrSet<mlir::Operation *, 16> seen;
         while (!work.empty())
         {
             auto value = work.pop_back_val();
+            if (!ownsHeap(value))
+            {
+                continue;
+            }
+
             if (run.borrowingLiterals.contains(value))
             {
                 return true;
             }
 
             auto *def = value.getDefiningOp();
-            if (!def || !seen.insert(def).second || seen.size() > 64)
+            if (!def || !seen.insert(def).second)
             {
                 continue;
+            }
+
+            if (seen.size() > 256)
+            {
+                return true;
             }
 
             if (mlir::isa<mlir_ts::CastOp, mlir_ts::LoadOp, mlir_ts::PropertyRefOp, mlir_ts::CreateBoundFunctionOp>(def) || isView(def))
