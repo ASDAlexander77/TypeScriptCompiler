@@ -1745,12 +1745,77 @@ typedef struct
     GpuPtr data;           // the GPU's copy, and the header pointing at it
     GpuPtr header;
     int written;           // a kernel may have written it: it goes back at the end
+    void *owner;           // -mm=rc: what the batch holds a reference to (the array, a view's typed array) ...
+    void (*release)(void **slot); // ... and its type's release routine, called once the copy is back (GpuHold)
 } GpuResident;
 
 typedef void *(*GpuTableAlloc)(size_t);
 typedef void (*GpuTableFree)(void *);
 
 static int gpuBatchDepth;
+
+// -mm=rc (__tslang_gpu_counted): no collector keeps what a batch holds alive, so the batch holds a reference to
+// each array it keeps on the GPU, taken with its type's retain routine and given back with its release routine
+// once the array is back (gpuResidentRelease), so the program does not free it, nor give its address to another
+// array, while the GPU has it. The program says which before a launch (__tslang_gpu_hold): the value the kernel
+// is given (`key`), what to hold (`owner`: the array, or the typed array a view is of) and the type tag of
+// `owner`'s type, which points just past the type's descriptor record (Defines.h, TYPE_DESCR_*). An array the
+// program said nothing of is copied in and back by its launch, as outside a batch. Class objects are copied by
+// each launch under -mm=rc (gpuKeepingObjects): the CPU may put another object where one was, and the one it
+// replaced is freed then; a launch of them has its arrays back from the batch first (gpuResidentEvict).
+static int gpuCounted;
+
+typedef struct
+{
+    int32_t kind;
+    int32_t layout;
+    void (*release)(void **slot);
+    void (*retain)(void **slot);
+    void *share;
+    void *call;
+    void *keys;
+    intptr_t header;
+} GpuTypeRecord;
+
+typedef struct
+{
+    const void *key;
+    void *owner;
+    const char *tag;
+} GpuHold;
+
+#define GPU_HOLDS_MAX 64
+static GpuHold gpuHoldsNext[GPU_HOLDS_MAX];
+static int gpuHoldsNextCount;
+
+TSLANG_GPU_EXPORT void __tslang_gpu_counted(void)
+{
+    gpuCounted = 1;
+}
+
+TSLANG_GPU_EXPORT void __tslang_gpu_hold(const void *key, void *owner, const char *tag)
+{
+    if (gpuBatchDepth <= 0 || !key || !owner || !tag || gpuHoldsNextCount == GPU_HOLDS_MAX)
+        return;
+    gpuHoldsNext[gpuHoldsNextCount].key = key;
+    gpuHoldsNext[gpuHoldsNextCount].owner = owner;
+    gpuHoldsNext[gpuHoldsNextCount].tag = tag;
+    gpuHoldsNextCount++;
+}
+
+static const GpuHold *gpuHoldOf(const GpuHold *holds, int count, const void *key)
+{
+    for (int i = 0; i < count; i++)
+        if (holds[i].key == key)
+            return &holds[i];
+    return NULL;
+}
+
+// whether a batch keeps class objects on the GPU between its launches (not under -mm=rc)
+static int gpuKeepingObjects(void)
+{
+    return gpuBatchDepth > 0 && !gpuCounted;
+}
 static GpuResident *gpuResident;
 static int gpuResidentCount;
 static int gpuResidentCapacity;
@@ -1789,6 +1854,13 @@ static size_t gpuResidentRelease(GpuResident *resident)
         gpuRelease(driver, resident->data);
     }
     gpuRelease(driver, resident->header);
+    // -mm=rc: the batch's reference back, the array the CPU's again (it may be freed now)
+    if (resident->release)
+    {
+        void (*release)(void **slot) = resident->release;
+        resident->release = NULL;
+        release(&resident->owner);
+    }
     return bytes;
 }
 
@@ -1807,7 +1879,7 @@ static int gpuResidentOverlaps(const GpuResident *resident, const void *data, si
 // back to the CPU, and this one is copied in from there. `overwritten`: the launch writes every element of it
 // (GPU_ARRAY_WRITES_ALL), so one new to the GPU is not copied in.
 static GpuResident *gpuResidentFor(GpuDriver *driver, TsArray *array, size_t elementSize, int view, int overwritten,
-                                   size_t *bytesIn)
+                                   size_t *bytesIn, const GpuHold *hold)
 {
     size_t viewBytes = (size_t)array->length * elementSize;
     for (int i = 0; i < gpuResidentCount; i++)
@@ -1873,6 +1945,16 @@ static GpuResident *gpuResidentFor(GpuDriver *driver, TsArray *array, size_t ele
     resident->length = array->length;
     resident->elementSize = elementSize;
     resident->driver = driver;
+    if (hold)
+    {
+        const GpuTypeRecord *record = (const GpuTypeRecord *)(hold->tag - sizeof(GpuTypeRecord));
+        if (record->retain && record->release)
+        {
+            resident->owner = hold->owner;
+            record->retain(&resident->owner);
+            resident->release = record->release;
+        }
+    }
     TsArray device = {0, 0, 0};
     if (array->length > 0)
     {
@@ -1889,6 +1971,26 @@ static GpuResident *gpuResidentFor(GpuDriver *driver, TsArray *array, size_t ele
     GPU(driver, gpuAlloc(driver, &resident->header, sizeof(TsArray)), "allocating device memory");
     GPU(driver, driver->toDevice(resident->header, &device, sizeof(TsArray)), "copying to the device");
     return resident;
+}
+
+// -mm=rc: an array a batch holds, back to the CPU before a launch copies it by itself (one of class objects): the
+// GPU's writes come back first, so that the launch has them
+static void gpuResidentEvict(const TsArray *array, int view)
+{
+    for (int i = 0; i < gpuResidentCount; i++)
+    {
+        GpuResident *resident = &gpuResident[i];
+        size_t bytes = (size_t)(array->length > 0 ? array->length : 1) * resident->elementSize;
+        if (view ? resident->host || !gpuResidentOverlaps(resident, array->data, bytes) : resident->host != array)
+            continue;
+        gpuWait();
+        if (resident->driver->makeCurrent)
+            GPU(resident->driver, resident->driver->makeCurrent(), "making the GPU current");
+        gpuResidentRelease(resident);
+        gpuResident[i] = gpuResident[--gpuResidentCount];
+        memset(&gpuResident[gpuResidentCount], 0, sizeof(GpuResident));
+        i = -1;
+    }
 }
 
 static double gpuNow(void);
@@ -2825,7 +2927,7 @@ static void gpuObjectsIn(GpuDriver *driver, GpuObjects *set, int32_t argc, const
     // is not gone through again each launch)
     char coveredStack[16] = {0};
     char *covered = argc > 16 ? (char *)calloc((size_t)argc, 1) : coveredStack;
-    for (int k = 0; k < argc && gpuBatchDepth > 0; k++)
+    for (int k = 0; k < argc && gpuKeepingObjects(); k++)
     {
         if (kinds[k] <= 0 || !argv[k])
             continue;
@@ -2930,10 +3032,12 @@ static void gpuObjectsIn(GpuDriver *driver, GpuObjects *set, int32_t argc, const
                     elementSize = GPU_FIELD_ARRAY(cls->pointers[f]);
                 }
                 const GpuVtable *linkedClass = elementSize ? NULL : gpuVtableOf(vtables, vtableCount, linked);
-                if ((elementSize ? !linked : !linkedClass) || (gpuBatchDepth > 0 && gpuKeptFind(linked)))
+                if ((elementSize ? !linked : !linkedClass) || (gpuKeepingObjects() && gpuKeptFind(linked)))
                     continue;
                 // an array the batch keeps as an argument already: that copy (gpuKeptDeviceOf)
-                if (elementSize && gpuBatchDepth > 0)
+                if (elementSize && gpuBatchDepth > 0 && gpuCounted)
+                    gpuResidentEvict((TsArray *)linked, 0);
+                else if (elementSize && gpuBatchDepth > 0)
                 {
                     int resident = 0;
                     for (int r = 0; r < gpuResidentCount && !resident; r++)
@@ -2996,7 +3100,7 @@ static void gpuObjectsIn(GpuDriver *driver, GpuObjects *set, int32_t argc, const
     set->bytes = total;
     set->staging = NULL;
     set->block = 0;
-    set->kept = gpuBatchDepth > 0;
+    set->kept = gpuKeepingObjects();
     if (set->kept)
     {
         size_t bytesIn = 0;
@@ -3214,6 +3318,17 @@ TSLANG_GPU_EXPORT void __tslang_gpu_run(const TsGpuImage *images, int32_t imageC
     const GpuVtable *vtables = gpuVtablesNext;
     int32_t vtableCount = gpuVtablesNextCount;
     gpuVtablesNext = NULL;
+    // -mm=rc: what the batch may hold of this launch's arrays (__tslang_gpu_hold)
+    GpuHold holds[GPU_HOLDS_MAX];
+    int holdCount = gpuHoldsNextCount;
+    memcpy(holds, gpuHoldsNext, (size_t)holdCount * sizeof(GpuHold));
+    gpuHoldsNextCount = 0;
+    // and a launch of class objects copies its arrays by itself, those the batch holds back first
+    int copiesAll = gpuCounted && gpuBatchDepth > 0 && gpuHasObjects(argc, kinds);
+    if (copiesAll)
+        for (int k = 0; k < argc; k++)
+            if (kinds[k] > 0 && argv[k] && !(kinds[k] & (GPU_OBJECT | GPU_OBJECTS | GPU_ARRAY_DEVICE)))
+                gpuResidentEvict((TsArray *)(intptr_t)argv[k], (kinds[k] & GPU_ARRAY_VIEW) != 0);
     if (n <= 0)
         return;
     unsigned block[3] = {256, 1, 1};
@@ -3357,13 +3472,16 @@ TSLANG_GPU_EXPORT void __tslang_gpu_run(const TsGpuImage *images, int32_t imageC
             resident[k] = 1;
         }
         else if (kinds[k] > 0 && gpuBatchDepth > 0 && argv[k] && !(kinds[k] & GPU_ARRAY_PER_LAUNCH) &&
+                 (!gpuCounted || (!copiesAll && gpuHoldOf(holds, holdCount, (const void *)(intptr_t)argv[k]))) &&
                  !((kinds[k] & GPU_ARRAY_VIEW) && ((TsArray *)(intptr_t)argv[k])->length == 0))
         {
             rowKept = 1;
             GpuResident *kept = gpuResidentFor(driver, (TsArray *)(intptr_t)argv[k],
                                                (size_t)GPU_ARRAY_ELEMENT_SIZE(kinds[k]),
                                                (kinds[k] & GPU_ARRAY_VIEW) != 0,
-                                               gpuOverwrites(n, argc, kinds, argv, k), &bytesIn);
+                                               gpuOverwrites(n, argc, kinds, argv, k), &bytesIn,
+                                               gpuCounted ? gpuHoldOf(holds, holdCount, (const void *)(intptr_t)argv[k])
+                                                          : NULL);
             if (!(kinds[k] & GPU_ARRAY_READ_ONLY))
                 kept->written = 1;
             slots[k] = (int64_t)kept->header;
