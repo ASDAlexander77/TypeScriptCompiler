@@ -1,5 +1,11 @@
 # What's new
 
+- `-mm=own`: a generator that assigns its own parameter (`function* gen(c: S) { ... c = new S(); ... }`) is refused,
+  as a function whose closure captures an assigned parameter is: "'c' is a captured parameter and cannot be assigned
+  under -mm=own: its value is the caller's" (#1358). The generator's state borrows the caller's value, and the
+  assignment freed it, so the caller freed it a second time (a crash, or a silent double free), and the new value was
+  never freed. `--own-fallback=count` refuses it too.
+
 - `-mm=rc`: a method read through an interface, or an interface property's function, stored into a field of the object
   the interface shows (`const o: IG = d; d.keep = o.get`) holds that object weakly, as a class's method stored into its
   own object does. It was a cycle: the object was never freed (847 MB after 200000 rounds; 46 MB now). Stored into

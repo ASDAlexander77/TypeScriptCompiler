@@ -8088,6 +8088,7 @@ foreach(fallback_test own/own_err_shared_union_owned
                       own/own_fallback_cell_written_before_return_stays_error own/own_err_loop_binding_nested
                       own/own_fallback_literal_of_param_place_stays_error
                       own/own_fallback_param_cell_in_literal_stays_error
+                      own/own_err_generator_param_assigned
                       own/own_fallback_literal_method_param_kept_stays_error
                       own/own_fallback_literal_method_cell_kept_stays_error)
     get_filename_component(fallback_name "${fallback_test}" NAME)
@@ -8886,6 +8887,7 @@ set(own_error_cases
     "own_err_closure_copy_moved|:13:11: error: '[^']*' borrows '[^']*', which it captures, but runs here after '[^']*' is released"
     "own_err_closure_param_assigned|:9:5: error: '[^']*' is a captured parameter and cannot be assigned under -mm=own: its value is the caller's"
     "own_err_closure_assigns_param|:8:15: error: '[^']*' is a captured parameter and cannot be assigned under -mm=own: its value is the caller's"
+    "own_err_generator_param_assigned|:10:5: error: '[^']*' is a captured parameter and cannot be assigned under -mm=own: its value is the caller's"
     "own_err_unknown_producer|:5:11: error: '[^']*' takes a second reference"
     "own_err_generator_outlives_arg|:12:11: error: 'it' is used here after the value it borrows is released or overwritten"
     "own_err_generator_bounded_escapes|:8:17: error: a value that borrows its generator's arguments cannot be stored, returned or captured"
@@ -11643,6 +11645,29 @@ foreach(param_cell_mm "-mm=rc" "-mm=own --own-fallback=count")
                          PROPERTIES PASS_REGULAR_EXPRESSION "450180000"
                                     FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
 endforeach()
+# -mm=own --own-fallback=count: a generator that assigns its parameter, which a closure in it reads, stays an error (#1358).
+# The error is the generator's `next`; the generator function itself counts the closure's cell (its warning), so it is
+# not an EXPECT_ERROR test (which wants no count beside the error)
+add_test(NAME test-own-fallback-generator-param-assigned-closure-stays-error
+         COMMAND $<TARGET_FILE:tslang> --emit=mlir-affine --no-default-lib -mm=own --own-fallback=count
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_generator_param_assigned_closure_stays_error.ts")
+set_tests_properties(test-own-fallback-generator-param-assigned-closure-stays-error
+                     PROPERTIES WILL_FAIL TRUE)
+add_test(NAME test-own-fallback-generator-param-assigned-closure-stays-error-message
+         COMMAND ${CMAKE_COMMAND} -E env $<TARGET_FILE:tslang> --emit=mlir-affine --no-default-lib -mm=own --own-fallback=count
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_generator_param_assigned_closure_stays_error.ts")
+set_tests_properties(test-own-fallback-generator-param-assigned-closure-stays-error-message
+                     PROPERTIES PASS_REGULAR_EXPRESSION ":11:5: error: 'c' is a captured parameter and cannot be assigned")
+# ...and a closure in the generator that assigns the parameter (the closure's other captured cell, `i`, is counted)
+add_test(NAME test-own-fallback-generator-closure-assigns-param-stays-error
+         COMMAND $<TARGET_FILE:tslang> --emit=mlir-affine --no-default-lib -mm=own --own-fallback=count
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_generator_closure_assigns_param_stays_error.ts")
+set_tests_properties(test-own-fallback-generator-closure-assigns-param-stays-error PROPERTIES WILL_FAIL TRUE)
+add_test(NAME test-own-fallback-generator-closure-assigns-param-stays-error-message
+         COMMAND $<TARGET_FILE:tslang> --emit=mlir-affine --no-default-lib -mm=own --own-fallback=count
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_generator_closure_assigns_param_stays_error.ts")
+set_tests_properties(test-own-fallback-generator-closure-assigns-param-stays-error-message
+                     PROPERTIES PASS_REGULAR_EXPRESSION ":6:17: error: 'c' is a captured parameter and cannot be assigned")
 # -mm=own --own-fallback=count: a call that keeps a counted argument, given beside it a number read out of an object
 # literal whose method captures a parameter - the number holds nothing of the literal's box, so the count stays (#1360)
 foreach(literal_number_mm "-mm=rc" "-mm=own --own-fallback=count")
