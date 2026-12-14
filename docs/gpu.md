@@ -229,7 +229,16 @@ across launches, and a `GpuArray` lives there for as long as the program keeps i
   waits at `gpuBarrier` such a read gives 0, silently, as its threads past `n` read their tiles (below). The
   check costs nothing measurable on NVIDIA; on Intel's integrated GPU a matrix * vector kernel, two reads and a
   multiply each step, takes 1.65 times as long.
-- `gpuLaunch`, `gpuReduce` and `gpuBatch` need the default memory model (`-mm=gc`).
+- `gpuLaunch` and `gpuReduce` run under `-mm=gc` (the default) and `-mm=rc`; `gpuBatch` under `-mm=gc` only. Under
+  `-mm=rc`:
+  - A kernel's code has no counts. Its arrays and objects are the program's, held for the launch, or its own (on its
+    threads' stacks, `gpuLocal`, `gpuShared`), and the GPU's copies of them have no count word.
+  - A kernel stores no reference into an object the launch gave it (`nodes[i].next = nodes[0]`): that is an error.
+    The field would come back uncounted, and the object it names could be freed while the field holds it. Under
+    `-mm=gc` the collector sees the field, and the kernel is fine.
+  - `gpuBatch` is an error. The arrays a batch keeps on the GPU are kept alive by the collector until the batch ends,
+    when the written ones are copied back; `-mm=rc` could free one before then and give its address to a new array.
+  - `-mm=own` is not supported.
 
 ## A kernel written where it is launched: an arrow
 
@@ -836,7 +845,7 @@ gpuMatMul(c, a, b, m, n, k, { accumulate: true });            // c += a·b     (
 - A `T[]` is copied to the GPU and `c` back, as for a launch; `a` and `b` are not copied back. A `GpuArray` is not
   copied at all, and inside `gpuBatch` the arrays stay on the GPU: a training step's products and the kernels
   between them run with no copies.
-- `-mm=gc` only, as `gpuLaunch`.
+- `-mm=gc` and `-mm=rc`, as `gpuLaunch` (with a `GpuArray`, `-mm=gc` only).
 
 The kernels are written in LLVM IR by `tslang/tslang/gpumatmul/generate.py`, run by hand, and checked in as one
 file that tslang carries; tslang links them into a program that calls `gpuMatMul`. Each block of 8 x 8 threads
@@ -958,7 +967,9 @@ gpuSort(bodies, (p, q) => p.x - q.x);                        // objects by a fie
   sorts keys of any type by `compare`. `values` has as many elements as `keys`, or it is a `RangeError`. These
   sorts are stable: equal keys keep their order. The GPU sorts the order of the indices (a bitonic sort, ties by
   the index); the CPU then puts the elements in that order.
-- All of these are supported under the default memory model (`-mm=gc`).
+- All of these are supported under `-mm=gc` (the default) and `-mm=rc`. Under `-mm=rc`, `gpuScan`, `gpuSort`,
+  `gpuFilter` and `gpuFold` launch their kernels without a batch of their own, each launch copying its arrays in and
+  back, so they take longer than under `-mm=gc`.
 
 A `@kernel` function can take a function as a parameter. Give `gpuLaunch`, `gpuReduce`, `gpuMin` or `gpuMax` an
 arrow or a function's name for it, and the call gets a kernel of its own with that function compiled in:
@@ -1221,7 +1232,8 @@ gpuFree(vel);
   copy, which is the one thing to watch for inside `gpuBatch`.
 - `GpuArray<number>` is a type like any other: a variable, a class's field, a parameter, a closure's capture.
 - It is made on the GPU the program's kernels run on (the first launch's choice, made now if no launch came
-  first), so a program that launches no kernel cannot make one. It needs `-mm=gc`, like `gpuLaunch`.
+  first), so a program that launches no kernel cannot make one. It needs `-mm=gc` (not `-mm=rc`: a `GpuArray`'s memory
+  is given back when the collector finds it unused).
 - With `TSLANG_GPU_PROFILE=1`, `gpuArray`, `gpuRead` and `gpuWrite` print what they copied, a launch with
   `GpuArray`s only shows `in 0.0 MB` and `out 0.0 MB`, and the GPU memory of collected ones is said when it is
   given back.

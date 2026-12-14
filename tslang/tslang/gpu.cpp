@@ -3437,7 +3437,21 @@ static std::string unsupportedReason(llvm::ArrayRef<llvm::Function *> path, llvm
                "values";
     }
 
-    if (has("GC_malloc") || has("malloc") || has("ts_alloc") || has("concat") || has("String"))
+    // (-mm=rc's string, made in the function that calls the callee, its copy first: the heap's malloc there)
+    auto allocatesThere = false;
+    if (!path.empty())
+    {
+        for (auto &instruction : llvm::instructions(*path.back()))
+        {
+            if (auto call = llvm::dyn_cast<llvm::CallBase>(&instruction); call && call->getCalledFunction())
+            {
+                auto name = call->getCalledFunction()->getName();
+                allocatesThere |= name == "__tslang_heap_malloc" || name == "__tslang_heap_calloc";
+            }
+        }
+    }
+
+    if (has("GC_malloc") || has("malloc") || has("ts_alloc") || has("concat") || has("String") || allocatesThere)
     {
         return "it makes something on the CPU's heap (a string, an array of a length known only when it runs): a "
                "kernel makes arrays of a constant length and objects it keeps to itself";
@@ -4967,7 +4981,7 @@ llvm::Error stackKernelRecursion(llvm::Module &device, const std::set<std::strin
 
 llvm::Expected<std::unique_ptr<llvm::Module>> prepareDeviceModule(llvm::Module &hostModule,
                                                                   const std::set<std::string> &kernelNames,
-                                                                  const GpuArrayFields &arrayFields)
+                                                                  const GpuArrayFields &arrayFields, bool refCounted)
 {
     auto device = llvm::CloneModule(hostModule);
 
@@ -5020,6 +5034,11 @@ llvm::Expected<std::unique_ptr<llvm::Module>> prepareDeviceModule(llvm::Module &
     // -mm=rc on the GPU (stripCounts): before the calls are devirtualized, after, and before the kernel subset is
     // checked (a release a resolved, inlined or unrolled call reaches)
     auto stripCounts = [&]() {
+        if (!refCounted)
+        {
+            return;
+        }
+
         // -mm=rc's counts (OwnershipRoutineLogic's retain and release routines, tsret_/tsrel_ and their kinds): none on
         // the GPU. A kernel's arrays and objects are the host's, held by it for the launch, or its own (gpuLocal,
         // gpuShared, objects on its threads' stacks), and their copies there have no count word: what a kernel retains
@@ -5034,6 +5053,7 @@ llvm::Expected<std::unique_ptr<llvm::Module>> prepareDeviceModule(llvm::Module &
             {
                 continue;
             }
+
 
             for (auto *user : llvm::make_early_inc_range(function.users()))
             {
@@ -5283,6 +5303,52 @@ llvm::Expected<std::unique_ptr<llvm::Module>> prepareDeviceModule(llvm::Module &
     stripCounts();
     llvm::ModuleAnalysisManager countsDceAnalyses;
     llvm::GlobalDCEPass().run(*device, countsDceAnalyses);
+
+    // -mm=rc: a kernel stores no reference into the program's memory (`a[i].next = a[0]`, a field of an object the
+    // launch gave it). It comes back with the object's fields, but uncounted: the GPU has no counts, and the
+    // object it names would be freed while the field still holds it. Its own objects, on its threads' stacks, may
+    // hold one another
+    if (refCounted)
+    {
+        std::vector<llvm::Function *> kernels;
+        for (auto &kernelName : kernelNames)
+        {
+            if (auto kernel = device->getFunction(kernelName); kernel && !kernel->isDeclaration())
+            {
+                kernels.push_back(kernel);
+            }
+        }
+
+        for (auto function : reachedFrom(kernels))
+        {
+            for (auto &instruction : llvm::instructions(*function))
+            {
+                auto store = llvm::dyn_cast<llvm::StoreInst>(&instruction);
+                if (!store || !store->getValueOperand()->getType()->isPointerTy() ||
+                    llvm::isa<llvm::ConstantPointerNull>(store->getValueOperand()))
+                {
+                    continue;
+                }
+
+                auto target = llvm::getUnderlyingObject(store->getPointerOperand(), 0);
+                if (llvm::isa<llvm::AllocaInst>(target))
+                {
+                    continue;
+                }
+
+                if (auto global = llvm::dyn_cast<llvm::GlobalVariable>(target);
+                    global && global->getAddressSpace() != 0)
+                {
+                    continue; // gpuShared's memory, the block's own
+                }
+
+                return makeError("'" + sourceName(function->getName()) +
+                                 "' stores a reference into an object the launch gave it (`a[i].next = a[0]`), "
+                                 "which -mm=rc does not count on the GPU: under -mm=rc a kernel changes an object's "
+                                 "fields of numbers, not which objects its fields hold");
+            }
+        }
+    }
 
     // the kernel subset: what is left to call is the GPU's own (llvm.* intrinsics, the block's builtins), or it is
     // refused
@@ -7010,9 +7076,10 @@ static llvm::Value *frameArrayHeader(llvm::IRBuilder<> &entry, llvm::StructType 
 {
     auto i64 = entry.getInt64Ty();
     auto blockType = llvm::StructType::get(entry.getContext(), {i64, headerType});
-    auto block = entry.CreateAlloca(blockType, nullptr, name);
+    auto block = entry.CreateAlloca(blockType, nullptr, llvm::Twine(name) + ".block");
     entry.CreateStore(llvm::ConstantInt::getAllOnesValue(i64), entry.CreateStructGEP(blockType, block, 0));
-    return entry.CreateStructGEP(blockType, block, 1);
+    // (the header by the name it had before it had a word in front)
+    return entry.CreateStructGEP(blockType, block, 1, name);
 }
 
 // A typed array's view (MLIRGenImpl::mlirGenTypedArrayView): each call of a stub `__tslang_gpu_view|<T>(data,
@@ -7522,7 +7589,7 @@ static void keepLaunchRowsOnGpu(llvm::Module &module)
     }
 }
 
-llvm::Error outlineGpuKernels(llvm::Module &module, const std::vector<std::string> &gpuArchs)
+llvm::Error outlineGpuKernels(llvm::Module &module, const std::vector<std::string> &gpuArchs, bool refCounted)
 {
     passCollectorToBatches(module);
     lowerTypedArrayViews(module);
@@ -7712,7 +7779,7 @@ llvm::Error outlineGpuKernels(llvm::Module &module, const std::vector<std::strin
         return makeError("this tslang is built without any of LLVM's GPU backends (NVPTX, AMDGPU, SPIRV)");
     }
 
-    auto prepared = prepareDeviceModule(module, kernelNames, arrayFields);
+    auto prepared = prepareDeviceModule(module, kernelNames, arrayFields, refCounted);
     if (!prepared)
     {
         return prepared.takeError();
