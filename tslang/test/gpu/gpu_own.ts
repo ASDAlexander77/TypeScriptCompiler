@@ -10,8 +10,8 @@ class P {
 
 class Item {
     key: number;
-    name: string;
-    constructor(key: number, name: string) { this.key = key; this.name = name; }
+    id: number;
+    constructor(key: number, id: number) { this.key = key; this.id = id; }
 }
 
 @kernel
@@ -69,16 +69,16 @@ function callbacks(n: int) {
     check("gpuFilter " + even.length, even.length == n / 2 && even[3] == 6);
 
     const total = gpuFold((i: int) => xs[i] * ys[i], n, (p: number, q: number) => p + q);
-    let cpu = 0;
+    let cpu: number = 0;
     for (let i = 0; i < n; i++) cpu += xs[i] * ys[i];
     check("gpuFold " + total, total == cpu);
 
     const items: Item[] = [];
-    for (let i = 0; i < 100; i++) items.push(new Item((i * 37) % 100, "item" + i));
+    for (let i = 0; i < 100; i++) items.push(new Item((i * 37) % 100, i));
     gpuSort(items, (a: Item, b: Item) => a.key - b.key);
     wrong = 0;
     for (let i = 0; i < 100; i++) if (items[i].key != i) wrong++;
-    check("gpuSort of objects " + items[0].name + " " + items[99].name, wrong == 0);
+    check("gpuSort of objects " + items[0].id + " " + items[99].id, wrong == 0);
 
     const keys: number[] = [];
     for (let i = 0; i < n; i++) keys.push((i * 7) % n);

@@ -2975,6 +2975,55 @@ namespace mlirgen
             {
                 text.replace(at, 5, "let");
             }
+
+            // ...and a hole that is the caller's variable (`gpuMap(xs, ...)`) used by its name, not named again by a
+            // `const __src = __hole0;`: a const alias of a variable a closure captures takes a second reference
+            // under own (#1427), and the snippet's own closures capture the variable itself as the caller's do. (The
+            // snippet's names all start with `__`: a variable named so is aliased as before.)
+            for (size_t hole = 0; hole < holes.size(); hole++)
+            {
+                auto holeExpression = holes[hole];
+                if (!(holeExpression == SyntaxKind::Identifier))
+                {
+                    continue;
+                }
+
+                auto name = MLIRHelper::getName(holeExpression.as<Identifier>());
+                if (name.empty() || llvm::StringRef(name).starts_with("__"))
+                {
+                    continue;
+                }
+
+                // `const __X = __holeK;` (not a typed one, `const __m: int = __hole3;`, which converts)
+                auto ending = " = __hole" + std::to_string(hole) + ";\n";
+                auto at = text.find(ending);
+                auto start = at == std::string::npos ? at : text.rfind("const __", at);
+                if (start == std::string::npos || (start > 0 && text[start - 1] != '\n'))
+                {
+                    continue;
+                }
+
+                auto alias = text.substr(start + 6, at - start - 6);
+                if (!llvm::all_of(alias, [](char c) { return llvm::isAlnum(c) || c == '_'; }))
+                {
+                    continue;
+                }
+
+                text.erase(start, at + ending.size() - start);
+                auto isNameChar = [](char c) { return llvm::isAlnum(c) || c == '_' || c == '$'; };
+                for (auto use = text.find(alias); use != std::string::npos; use = text.find(alias, use))
+                {
+                    auto end = use + alias.size();
+                    if ((use > 0 && isNameChar(text[use - 1])) || (end < text.size() && isNameChar(text[end])))
+                    {
+                        use = end;
+                        continue;
+                    }
+
+                    text.replace(use, alias.size(), name);
+                    use += name.size();
+                }
+            }
         }
 
         Parser parser;
