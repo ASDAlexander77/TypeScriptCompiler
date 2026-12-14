@@ -1926,7 +1926,9 @@ class MLIRGenImpl
                     reassigned = true;
                 }
 
-                reassigned |= captured && (mlir::isa<mlir::CallOpInterface>(inner) || mlir::isa<mlir_ts::InvokeOp>(inner));
+                // (the calls own takes for one, isCall: an invoke is not a CallOpInterface)
+                reassigned |= captured && (mlir::isa<mlir::CallOpInterface>(inner) ||
+                                           mlir::isa<mlir_ts::InvokeOp, mlir_ts::InvokeHybridOp>(inner));
             });
         }
 

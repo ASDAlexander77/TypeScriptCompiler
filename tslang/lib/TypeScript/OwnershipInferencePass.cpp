@@ -427,11 +427,19 @@ namespace own_inference
             if (!lastUse)
             {
                 auto *region = propertyRefOp->getParentRegion();
+                auto *fieldBlock = propertyRefOp->getBlock();
                 mlir::Block *useBlock = nullptr;
                 auto oneBlock = true;
                 for (auto *user : field.getUsers())
                 {
+                    // (not a use in the field's own block: no reassignment there has a use after it, or the scan above
+                    // found it - `p.s += (c ? (p = mkK()) : null, ..)` reads the field before the branch)
                     auto *inRegion = region->findAncestorOpInRegion(*user);
+                    if (inRegion && inRegion->getBlock() == fieldBlock)
+                    {
+                        continue;
+                    }
+
                     if (!inRegion || (useBlock && inRegion->getBlock() != useBlock))
                     {
                         oneBlock = false;
@@ -445,7 +453,6 @@ namespace own_inference
                     }
                 }
 
-                auto *fieldBlock = propertyRefOp->getBlock();
                 if (!oneBlock || !useBlock || useBlock == fieldBlock || lastUse->hasTrait<mlir::OpTrait::IsTerminator>())
                 {
                     continue;
