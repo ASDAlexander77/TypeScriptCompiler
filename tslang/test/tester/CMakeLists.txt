@@ -10983,6 +10983,20 @@ foreach(forof_freed_mm "-mm=rc" "-mm=gc" "-mm=own" "-mm=own --own-fallback=count
                                     FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
 endforeach()
 
+# rc and --own-fallback=count: a nested field store whose right side frees the object the field is in through a
+# method, an alias or a pop (#1412)
+foreach(nested_freed_mm "-mm=rc" "-mm=own --own-fallback=count")
+    string(REPLACE " " ";" nested_freed_mm_args "${nested_freed_mm}")
+    string(REGEX REPLACE "[^a-z]+" "-" nested_freed_mm_name "${nested_freed_mm}")
+    add_test(NAME test-jit-own-fallback-nested-field-store-middle-freed${nested_freed_mm_name}
+             COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib ${nested_freed_mm_args}
+                     --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                     "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_nested_field_store_middle_freed.ts")
+    set_tests_properties(test-jit-own-fallback-nested-field-store-middle-freed${nested_freed_mm_name}
+                         PROPERTIES PASS_REGULAR_EXPRESSION "(^|\n)60000[\r\n]"
+                                    FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
+endforeach()
+
 # -mm=own: what a stack object's fields hold is given back by the pad of a call that throws before its scope ends (#1413)
 foreach(unwind_stack_mm "-mm=own" "-mm=own --own-fallback=count")
     string(REPLACE " " ";" unwind_stack_mm_args "${unwind_stack_mm}")

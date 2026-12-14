@@ -2063,6 +2063,10 @@ class MLIRGenImpl
 
         auto ownedLocal = localPlace && (isOwnedLocalSlot(localPlace) || isCapturedCellSlot(localPlace));
         auto captured = localPlace && (isCapturedVariableCell(localPlace) || isCapturedCellSlot(localPlace));
+        // (an object reached through a field or an element, `p.v.w`, `p.arr[0].w`: any call may free it - a method
+        // replacing `p.v` -, any store into an object - through another name, `q.v = ..` of `const q = p` -, and any
+        // array op that removes elements - `p.arr.pop()` (#1412). Not a store to a local, nor a push: that frees nothing)
+        auto nested = !places.empty();
         auto gives = [&](mlir::Operation *op) {
             auto found = false;
             op->walk([&](mlir::Operation *inner) {
@@ -2071,7 +2075,12 @@ class MLIRGenImpl
                     auto reference = storeOp.getReference();
                     found |= ownedLocal && sameFieldPlace(reference, localPlace);
                     found |= llvm::any_of(places, [&](mlir::Value place) { return sameFieldPlace(reference, place); });
+                    found |= nested && !reference.getDefiningOp<mlir_ts::VariableOp>();
                 }
+
+                found |= nested && (mlir::isa<mlir::CallOpInterface>(inner) ||
+                                    mlir::isa<mlir_ts::InvokeOp, mlir_ts::InvokeHybridOp, mlir_ts::ArrayPopOp,
+                                              mlir_ts::ArrayShiftOp, mlir_ts::ArraySpliceOp, mlir_ts::SetLengthOfOp>(inner));
 
                 // (the calls own takes for one, isCall: an invoke is not a CallOpInterface)
                 found |= captured && (mlir::isa<mlir::CallOpInterface>(inner) ||
