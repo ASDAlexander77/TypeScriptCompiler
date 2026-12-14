@@ -855,7 +855,13 @@ class Gen:
                 opts.append("%s[0] = %s;" % (v.name, self.expr(ctx, "S", 0.5)))
                 opts.append("%s.push(%s);" % (v.name, self.expr(ctx, "S", 0.4)))
             for v in ctx.vars(lambda v: v.ty == "S" and v.mutable):
-                opts.append("%s += %s;" % (v.name, self.expr(ctx, "S", 0.6)))
+                # (an expression that reads a string variable - this one, or a `const` of it - appends its length: the
+                # string itself doubled the variable in each round of a loop, past any memory, #1429)
+                part = self.expr(ctx, "S", 0.6)
+                strings = [x.name for x in ctx.vars(lambda x: x.ty == "S")]
+                if any(re.search(r"\b%s\b" % re.escape(name), part) for name in strings):
+                    part = "`${(%s).length}`" % part
+                opts.append("%s += %s;" % (v.name, part))
             for v in ctx.vars(lambda v: v.ty == "K"):
                 opts.append("%s.n = %s;" % (v.name, self.expr(ctx, "N", 0.5)))
                 opts.append("%s.arr[0] = %s;" % (v.name, self.expr(ctx, "N", 0.5)))
