@@ -25,4 +25,6 @@ function main() {
                               npuLayerNorm(npuAttention(q, k, v)), [x, 2, 4, 8], [x, 2, 6, 8], [x, 2, 6, 5], [y, 5]);
     npuRun(y, (x, g, b) => npuGelu(npuGroupNorm(x, 2, g, b)) + npuGelu(npuGroupNorm(x, 4, 0.01), { approximate: "tanh" }),
            [x, 2, 4, 3, 3], [f, 4], [b, 4]);
+    npuRun(y, (x, d, g) => npuDepthwiseConv2d(x, d, { pads: 1 }) + npuConv2d(x, g, { strides: 2, groups: 2 }),
+           [x, 1, 4, 8, 8], [f, 4, 1, 3, 3], [b, 4, 2, 3, 3]);
 }

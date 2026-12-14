@@ -3348,7 +3348,7 @@ namespace mlirgen
         };
         auto unsupported = [&](const std::string &what) {
             emitError(location) << "npuRun's arrow computes on the NPU: its parameters, numbers, + - * / **, Math's "
-                                   "abs, sqrt, exp, log, tanh, floor, ceil, max, min and pow, npuMatMul, npuConv2d, "
+                                   "abs, sqrt, exp, log, tanh, floor, ceil, max, min and pow, npuMatMul, npuConv2d, npuDepthwiseConv2d, "
                                    "npuMaxPool, npuAvgPool, npuBatchNorm, npuReshape, npuTranspose, npuConcat, "
                                    "npuSlice, npuGather, npuPad, npuResize, npuScatter, npuTopK, npuTopKIndices, "
                                    "npuLayerNorm, npuAttention, npuGroupNorm, npuGelu, "
@@ -4277,18 +4277,22 @@ namespace mlirgen
 
             // npuConv2d(x, w, { strides, pads, dilations }?): x [N, C, H, W], w [O, C, kh, kw]; each option a number
             // (height and width) or [height, width], written in the call
-            if (name == "npuConv2d")
+            // (npuDepthwiseConv2d: the same in groups of one channel each, the filters [C x m, 1, kh, kw])
+            if (name == "npuConv2d" || name == "npuDepthwiseConv2d")
             {
-                const char *written = "npuConv2d's options are written in the call: { strides: s | [sh, sw], pads: p | "
-                                      "[ph, pw], dilations: d | [dh, dw] }, integers";
+                auto depthwise = name == "npuDepthwiseConv2d";
+                std::string written = name + "'s options are written in the call: { strides: s | [sh, sw], pads: p | "
+                                             "[ph, pw], dilations: d | [dh, dw]" +
+                                      (depthwise ? "" : ", groups: g") + " }, integers";
                 if (callArguments.size() != 2 && callArguments.size() != 3)
                 {
-                    emitError(location, "npuRun's arrow: npuConv2d(x, w, options?) takes the input [N, C, H, W] and "
-                                        "the filters [O, C, kh, kw]");
+                    emitError(location) << "npuRun's arrow: " << name << "(x, w, options?) takes the input [N, C, H, W] "
+                                        << "and the filters " << (depthwise ? "[C x m, 1, kh, kw]" : "[O, C, kh, kw]");
                     return mlir::failure();
                 }
 
                 int64_t strides[2] = {1, 1}, pads[2] = {0, 0}, dilations[2] = {1, 1};
+                int64_t groups = depthwise ? 0 : 1;
                 if (callArguments.size() == 3)
                 {
                     auto options = callArguments[2];
@@ -4308,14 +4312,25 @@ namespace mlirgen
 
                         auto option = MLIRHelper::getName(property.as<PropertyAssignment>()->name);
                         auto initializer = property.as<PropertyAssignment>()->initializer;
+                        if (option == "groups" && !depthwise)
+                        {
+                            if (!integerOf(initializer, groups) || groups < 1)
+                            {
+                                emitError(location) << written << ": groups at least 1";
+                                return mlir::failure();
+                            }
+
+                            continue;
+                        }
+
                         int64_t *values = option == "strides"     ? strides
                                           : option == "pads"      ? pads
                                           : option == "dilations" ? dilations
                                                                   : nullptr;
                         if (!values)
                         {
-                            emitError(location) << "npuConv2d's options are strides, pads and dilations, not '"
-                                                << option << "'";
+                            emitError(location) << name << "'s options are strides, pads, dilations"
+                                                << (depthwise ? "" : " and groups") << ", not '" << option << "'";
                             return mlir::failure();
                         }
 
@@ -4346,7 +4361,7 @@ namespace mlirgen
                     return mlir::failure();
                 append("conv" + std::to_string(strides[0]) + "," + std::to_string(strides[1]) + "," +
                        std::to_string(pads[0]) + "," + std::to_string(pads[1]) + "," + std::to_string(dilations[0]) +
-                       "," + std::to_string(dilations[1]));
+                       "," + std::to_string(dilations[1]) + (groups == 1 ? "" : "," + std::to_string(groups)));
                 return mlir::success();
             }
 

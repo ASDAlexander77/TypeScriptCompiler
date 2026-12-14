@@ -54,7 +54,7 @@ add_test(NAME test-npu-compile-reduce
 set_tests_properties(test-npu-compile-reduce PROPERTIES
                      PASS_REGULAR_EXPRESSION "\"p0 p0 rmean-1k1 sub p0 rsum0k0 p0 rmax-1k0 mul p0 rmin1k0 div add\""
                      FAIL_REGULAR_EXPRESSION "${npu_fail_pattern}" TIMEOUT 120)
-tslang_add_npu_error_test(conv-option conv_option.ts "npuConv2d's options are strides, pads and dilations, not 'groups'")
+tslang_add_npu_error_test(conv-option conv_option.ts "npuConv2d's options are strides, pads, dilations and groups, not 'padding'")
 tslang_add_npu_error_test(reduce-axis reduce_axis.ts
     "npuSum takes the array, and the axis \\(an integer, -1 the last\\) and keepDims \\(true or false\\) written in the call")
 add_test(NAME test-npu-compile-pool
@@ -110,3 +110,8 @@ set_tests_properties(test-npu-compile-group-norm-gelu PROPERTIES
                      PASS_REGULAR_EXPRESSION "\"p0 p1 p2 gn2,1.0000000000000001e-05,1 gelu p0 gn4,0.01,0 gelutanh add\""
                      FAIL_REGULAR_EXPRESSION "${npu_fail_pattern}" TIMEOUT 120)
 tslang_add_npu_error_test(gelu-approximate gelu_approximate.ts "npuGelu\\(x, \\{ approximate\\? \\}\\?\\) takes approximate")
+add_test(NAME test-npu-compile-grouped-conv
+         COMMAND $<TARGET_FILE:tslang> --emit=mlir --no-default-lib "${npu_compile_dir}/conv_reduce.ts")
+set_tests_properties(test-npu-compile-grouped-conv PROPERTIES
+                     PASS_REGULAR_EXPRESSION "\"p0 p1 conv1,1,1,1,1,1,0 p0 p2 conv2,2,0,0,1,1,2 add\""
+                     FAIL_REGULAR_EXPRESSION "${npu_fail_pattern}" TIMEOUT 120)

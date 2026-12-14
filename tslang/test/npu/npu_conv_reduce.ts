@@ -1,4 +1,4 @@
-// npuRun's convolutions, pooling, batch normalization, reductions, reshapes, transposes, concatenations, slices, gathers, scatters, pads, resizes, top-k, layer and group norm, attention and GELU (docs/npu.md), each graph compared with the same computation on the CPU from
+// npuRun's convolutions (grouped and depthwise too), pooling, batch normalization, reductions, reshapes, transposes, concatenations, slices, gathers, scatters, pads, resizes, top-k, layer and group norm, attention and GELU (docs/npu.md), each graph compared with the same computation on the CPU from
 // the same f16 inputs. The NPU computes in f16: the check allows 1% of the largest |value| plus 0.004. Needs an NPU:
 // run by hand (test/npu/CMakeLists.txt compiles it only).
 function halvesOf(n: int, seed: int): f16[] {
@@ -39,7 +39,7 @@ function compare(name: string, got: f16[], expected: number[]) {
 
 // a 2-D convolution on the CPU: x [n, c, h, w], f [o, c, kh, kw]
 function convolution(x: number[], f: number[], n: int, c: int, h: int, w: int, o: int, kh: int, kw: int,
-                     stride: int, pad: int, dilation: int): number[] {
+                     stride: int, pad: int, dilation: int, groups: int = 1): number[] {
     const oh = ((h + 2 * pad - dilation * (kh - 1) - 1) / stride | 0) + 1;
     const ow = ((w + 2 * pad - dilation * (kw - 1) - 1) / stride | 0) + 1;
     const out: number[] = [];
@@ -48,13 +48,17 @@ function convolution(x: number[], f: number[], n: int, c: int, h: int, w: int, o
             for (let y = 0; y < oh; y++)
                 for (let z = 0; z < ow; z++) {
                     let sum = 0.0;
-                    for (let ch = 0; ch < c; ch++)
+                    // in groups: filter q sees the c / groups channels of its group
+                    const per = c / groups | 0;
+                    const group = (q / (o / groups | 0)) | 0;
+                    for (let gc = 0; gc < per; gc++)
                         for (let i = 0; i < kh; i++)
                             for (let j = 0; j < kw; j++) {
+                                const ch = group * per + gc;
                                 const yy = y * stride - pad + i * dilation;
                                 const zz = z * stride - pad + j * dilation;
                                 if (yy >= 0 && yy < h && zz >= 0 && zz < w)
-                                    sum += x[((b * c + ch) * h + yy) * w + zz] * f[((q * c + ch) * kh + i) * kw + j];
+                                    sum += x[((b * c + ch) * h + yy) * w + zz] * f[((q * per + gc) * kh + i) * kw + j];
                             }
                     out.push(sum);
                 }
@@ -182,6 +186,20 @@ function main() {
         normalized.push(Math.max((plain[i] - mn[q]) / Math.sqrt(vs[q] + 0.001) * gs[q] + be[q], 0));
     }
     compare("relu(batch norm(conv))", out, normalized);
+
+    // depthwise: a 3 x 3 filter per channel; with a multiplier of 2 (6 filters, 2 a channel); grouped: 4 channels
+    // in 2 groups by 6 filters, strides 2
+    const dw = halvesOf(c * k * k, 14), dw2 = halvesOf(2 * c * k * k, 15);
+    const depthwise = halvesOf(n * 2 * c * h * w, 0);
+    npuRun(depthwise, (x, d) => npuDepthwiseConv2d(x, d, { pads: 1 }), [x, n, c, h, w], [dw, c, 1, k, k]);
+    compare("depthwise conv", depthwise, convolution(xs, numbersOf(dw), n, c, h, w, c, k, k, 1, 1, 1, c));
+    npuRun(depthwise, (x, d) => npuDepthwiseConv2d(x, d, { pads: 1 }), [x, n, c, h, w], [dw2, 2 * c, 1, k, k]);
+    compare("depthwise conv, 2 filters a channel", depthwise, convolution(xs, numbersOf(dw2), n, c, h, w, 2 * c, k, k, 1, 1, 1, c));
+
+    const x4 = halvesOf(n * 4 * h * w, 16), g6 = halvesOf(6 * 2 * k * k, 17);
+    const inGroups = halvesOf(n * 6 * 4 * 4, 0);
+    npuRun(inGroups, (x, g) => npuConv2d(x, g, { strides: 2, groups: 2 }), [x4, n, 4, h, w], [g6, 6, 2, k, k]);
+    compare("conv in 2 groups, strides 2", inGroups, convolution(numbersOf(x4), numbersOf(g6), n, 4, h, w, 6, k, k, 2, 0, 1, 2));
 
     // reductions of a 6 x 5 matrix
     const rows = 6, cols = 5;

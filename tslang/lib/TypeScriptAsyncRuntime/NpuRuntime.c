@@ -455,8 +455,9 @@ static int npuInit(void)
 //   mm<a><b>         matrix product of the two before, <a> and <b> 1 to transpose the first or the second
 //   add sub mul div pow max min       element-wise of the two before, broadcast as numpy does
 //   neg abs sqrt exp log tanh sigmoid relu floor ceil softmax   of the one before (softmax: along the last axis)
-//   conv<sh>,<sw>,<ph>,<pw>,<dh>,<dw>  2-D convolution of the two before: x [N, C, H, W], filters [O, C, kh, kw],
-//                    strides, pads (both sides) and dilations, height then width
+//   conv<sh>,<sw>,<ph>,<pw>,<dh>,<dw>[,<groups>]  2-D convolution of the two before: x [N, C, H, W], filters
+//                    [O, C / groups, kh, kw], strides, pads (both sides) and dilations, height then width; in groups
+//                    (0: one a channel, depthwise), each group of C / groups channels by O / groups filters
 //   rsum rmean rmax rmin <axis>k<0|1>  of the one before along one axis (from the end if negative), k1 keeping it as 1
 //   mpool apool <kh>,<kw>,<sh>,<sw>,<ph>,<pw>  max or average pooling of the one before, x [N, C, H, W] (the average
 //                    of the window's elements in the input, pads left out)
@@ -488,6 +489,7 @@ static int npuInit(void)
 #define NPU_MAX_INPUTS 8
 #define NPU_MAX_NODES 128
 #define NPU_MAX_RANK 4
+#define NPU_NODE_RANK 5 // a node inside the graph: GroupConvolution's filters [G, O / G, C / G, kh, kw]
 #define NPU_MAX_CONCAT 8
 
 typedef struct
@@ -496,11 +498,11 @@ typedef struct
     int arity;        // operands: 0 (input, constant), 1, 2, 4 (StridedSlice), 5 (BatchNormInference), up to 8 (Concat)
     int operands[NPU_MAX_CONCAT];  // nodes
     int rank;
-    int64_t dims[NPU_MAX_RANK];
+    int64_t dims[NPU_NODE_RANK];
     int input;        // an input's number
     float constant;   // an f16 constant's value
     int axisConstant; // a constant of i64 [valueCount] (a reduction's axis, a reshape's sizes, a transpose's order)
-    int64_t values[NPU_MAX_RANK];
+    int64_t values[NPU_NODE_RANK];
     int valueCount;
     int transposeA, transposeB;                       // MatMul's
     int64_t axis;                                     // a reduction's (as given, from the end if negative)
@@ -667,7 +669,7 @@ static int npuParseProgram(NpuProgram *program, const char *text, int inputCount
         NpuNode *node = &program->nodes[program->count++];
         node->input = i;
         node->rank = ranks[i];
-        memcpy(node->dims, dims[i], sizeof(node->dims));
+        memcpy(node->dims, dims[i], sizeof(dims[i]));
     }
 
     const char *at = text;
@@ -729,9 +731,10 @@ static int npuParseProgram(NpuProgram *program, const char *text, int inputCount
         // conv<stride h>,<stride w>,<pad h>,<pad w>,<dilation h>,<dilation w>: x [N, C, H, W], w [O, C, kh, kw]
         if (strncmp(token, "conv", 4) == 0)
         {
-            int64_t values[6];
-            if (!npuIntegers(token + 4, values, 6))
-                return npuFail(program, "a convolution's attributes are not six integers");
+            // and a seventh, the groups (0: as many as the input's channels, a depthwise convolution)
+            int64_t values[7] = {0, 0, 0, 0, 0, 0, 1};
+            if (!npuIntegers(token + 4, values, 7) && !npuIntegers(token + 4, values, 6))
+                return npuFail(program, "a convolution's attributes are not six or seven integers");
             if (depth < 2)
                 return npuFail(program, "a convolution without its input and filters");
             const NpuNode *x = &program->nodes[stack[depth - 2]];
@@ -746,14 +749,35 @@ static int npuParseProgram(NpuProgram *program, const char *text, int inputCount
                          wShape);
                 return 0;
             }
-            if (x->dims[1] != w->dims[1])
+            int64_t groups = values[6] ? values[6] : x->dims[1];
+            if (groups < 1 || x->dims[1] % groups != 0 || w->dims[0] % groups != 0)
             {
                 snprintf(program->error, sizeof(program->error),
-                         "npuConv2d of %s with filters %s: the channels differ (%lld and %lld)", xShape, wShape,
-                         (long long)x->dims[1], (long long)w->dims[1]);
+                         "npuConv2d of %s with filters %s in %lld groups: the input's channels and the filters' count "
+                         "are each a multiple of the groups",
+                         xShape, wShape, (long long)groups);
                 return 0;
             }
-            node->type = "Convolution";
+            if (x->dims[1] / groups != w->dims[1])
+            {
+                snprintf(program->error, sizeof(program->error),
+                         "npuConv2d of %s with filters %s%s: the filters' channels are %lld, the input's%s %lld",
+                         xShape, wShape, groups > 1 ? " in groups" : "", (long long)w->dims[1],
+                         groups > 1 ? " a group's" : "", (long long)(x->dims[1] / groups));
+                return 0;
+            }
+            int filters = stack[depth - 1];
+            if (groups > 1)
+            {
+                // GroupConvolution's filters: [G, O / G, C / G, kh, kw]
+                if (program->count + 3 > NPU_MAX_NODES)
+                    return npuFail(program, "the program has too many operations (126 at most)");
+                int64_t grouped[5] = {groups, w->dims[0] / groups, w->dims[1], w->dims[2], w->dims[3]};
+                filters = npuBinary(program, "Reshape", filters, npuI64(program, grouped, 5), 5, grouped);
+                node = &program->nodes[program->count];
+                w = &program->nodes[stack[depth - 1]];
+            }
+            node->type = groups > 1 ? "GroupConvolution" : "Convolution";
             node->arity = 2;
             node->strides[0] = values[0];
             node->strides[1] = values[1];
@@ -778,7 +802,7 @@ static int npuParseProgram(NpuProgram *program, const char *text, int inputCount
                 node->dims[2 + d] = extent / node->strides[d] + 1;
             }
             node->operands[0] = stack[depth - 2];
-            node->operands[1] = stack[depth - 1];
+            node->operands[1] = filters;
             depth -= 2;
             stack[depth++] = program->count++;
             continue;
@@ -1869,7 +1893,7 @@ static char *npuProgramXml(const NpuProgram *program, size_t *size, uint8_t **we
     for (int i = 0; i < program->count; i++)
         if (program->nodes[i].causalMask)
             maskBytes += (size_t)(program->nodes[i].dims[0] * program->nodes[i].dims[1]) * 2 + 8;
-    uint8_t *constants = calloc(NPU_MAX_NODES * (8 * NPU_MAX_RANK + 8) + maskBytes, 1);
+    uint8_t *constants = calloc(NPU_MAX_NODES * (8 * NPU_NODE_RANK + 8) + maskBytes, 1);
     size_t constantBytes = 0;
     if (!constants)
         npuStop("out of memory writing the graph", 0);
@@ -1949,7 +1973,7 @@ static char *npuProgramXml(const NpuProgram *program, size_t *size, uint8_t **we
                           node->transposeB ? "true" : "false");
             else if (strcmp(node->type, "Softmax") == 0)
                 npuAppend(&xml, "<data axis=\"%d\"/>", node->rank - 1);
-            else if (strcmp(node->type, "Convolution") == 0)
+            else if (strcmp(node->type, "Convolution") == 0 || strcmp(node->type, "GroupConvolution") == 0)
                 npuAppend(&xml,
                           "<data strides=\"%lld,%lld\" dilations=\"%lld,%lld\" pads_begin=\"%lld,%lld\" "
                           "pads_end=\"%lld,%lld\" auto_pad=\"explicit\"/>",
