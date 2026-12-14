@@ -2903,10 +2903,17 @@ struct CallOpLowering : public TsPattern<mlir_ts::CallOp>
         // a `const` holding the result as its value (`const B = mk()`) stays one for -mm=own, which runs on what
         // this makes (TSLANG 246); read before the call is replaced, which erases it
         auto named = op->getAttr(OWNED_RESULT_NAMED_CALL_ATTR_NAME);
+        // ...and a result nothing owns (gpuShared's, gpuLocal's: OwnershipFacts.h's isConstantData)
+        auto constantResult = op->getAttr(OWN_CONSTANT_RESULT_ATTR_NAME);
         auto keepNamed = [&](mlir::Operation *call) {
             if (named)
             {
                 call->setAttr(OWNED_RESULT_NAMED_CALL_ATTR_NAME, named);
+            }
+
+            if (constantResult)
+            {
+                call->setAttr(OWN_CONSTANT_RESULT_ATTR_NAME, constantResult);
             }
         };
 

@@ -2929,6 +2929,17 @@ namespace mlirgen
             }
         }
 
+        // -mm=own: the snippet's statements are the caller's, and its `__result` a local of the caller's function, read
+        // once at the end as the call's value: a `let`, which that read moves out of (a `const` keeps owning it, and
+        // the call's value would be its second reference)
+        if (compileOptions.memoryModel == MemoryModelOwn)
+        {
+            for (auto at = text.find("const __result"); at != std::string::npos; at = text.find("const __result", at))
+            {
+                text.replace(at, 5, "let");
+            }
+        }
+
         Parser parser;
         auto module = parser.parseSourceFile(S("gpu_snippet.ts"), stows(text), ScriptTarget::Latest);
         gpuSnippetSources.push_back(module);
@@ -6844,6 +6855,8 @@ function __gpu_sort_T(__a: T[]) {
                     (llvm::Twine("__tslang_gpu_local|") + llvm::Twine(elementSize) + "|" + llvm::Twine(*count)).str();
                 auto callOp = builder.create<mlir_ts::CallOp>(
                     location, stub(name, mlir_ts::ArrayType::get(elementType)), mlir::ValueRange{});
+                // (the thread's stack's: -mm=own frees nothing of it)
+                callOp->setAttr(OWN_CONSTANT_RESULT_ATTR_NAME, builder.getUnitAttr());
                 return V(callOp.getResult(0));
             }
 
@@ -6855,6 +6868,8 @@ function __gpu_sort_T(__a: T[]) {
                             .str();
             auto callOp = builder.create<mlir_ts::CallOp>(location, stub(name, mlir_ts::ArrayType::get(elementType)),
                                                           mlir::ValueRange{});
+            // (the block's memory: -mm=own frees nothing of it)
+            callOp->setAttr(OWN_CONSTANT_RESULT_ATTR_NAME, builder.getUnitAttr());
             return V(callOp.getResult(0));
         }
 

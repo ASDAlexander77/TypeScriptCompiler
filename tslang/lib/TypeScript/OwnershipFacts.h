@@ -2068,6 +2068,17 @@ inline bool isConstantData(mlir::Value value)
         return true;
     }
 
+    // memory nothing owns that a call gives: gpuShared's and gpuLocal's (seen through its views too)
+    if (def->hasAttr(OWN_CONSTANT_RESULT_ATTR_NAME))
+    {
+        return true;
+    }
+
+    if (auto *rootDef = rootOf(value).getDefiningOp(); rootDef && rootDef->hasAttr(OWN_CONSTANT_RESULT_ATTR_NAME))
+    {
+        return true;
+    }
+
     // null or undefined seen as what may hold a block (`on() ? mk(3) : null` as a `Node | null`):
     // it holds none - but not one boxed into `any` (or `unknown`) on the way, a block of its own which
     // its release frees: taken for constant data, `{ t: <any>undefined }` was not checked for a move,
