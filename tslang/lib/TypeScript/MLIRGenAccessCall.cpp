@@ -5535,6 +5535,7 @@ if (__n > 1) {
         auto builtin = reduce ? reduceBuiltin.str() : std::string("gpuLaunch");
         auto sum = reduceBuiltin == "gpuReduce";
         SmallVector<std::pair<mlir::Value, mlir::Value>> gpuHolds;
+        SmallVector<mlir::Value> gpuKeeps;
         // what the reduction does, for its errors
         auto reduces = sum ? "adds up" : reduceBuiltin == "gpuMin" ? "takes the least of" : "takes the greatest of";
 
@@ -5830,6 +5831,18 @@ if (__n > 1) {
                 auto viewOf = isa<mlir_ts::ClassType>(operand.getType());
                 gpuHolds.push_back({V(arg), viewOf ? operand : V(arg)});
             }
+
+            // -mm=own: an array a batch keeps (a const made outside gpuBatch's function: gpuKeptLaunchArguments), with
+            // no reference - its owner outlives the batch; a typed array's view is copied by each launch
+            if (arrayType && compileOptions.memoryModel == MemoryModelOwn && !gpuKeptLaunchArguments.empty() &&
+                !isa<mlir_ts::ClassType>(operand.getType()))
+            {
+                auto &kept = gpuKeptLaunchArguments.back();
+                if (index + 2 < kept.size() && kept[index + 2])
+                {
+                    gpuKeeps.push_back(V(arg));
+                }
+            }
         }
 
         auto stubPrefix = reduce ? std::string(sum ? "__tslang_gpu_reduce|"
@@ -5873,6 +5886,24 @@ if (__n > 1) {
         if (mlir::failed(mlirGenGpuHolds(location, gpuHolds, genContext)))
         {
             return mlir::failure();
+        }
+
+        // -mm=own: `__tslang_gpu_keep.<type>(key)`, the runtime's `__tslang_gpu_keep(ptr)` (tslang/gpu.cpp)
+        for (auto key : gpuKeeps)
+        {
+            auto name = "__tslang_gpu_keep." + std::to_string(MLIRHelper::hashOfType(key.getType()));
+            auto funcOp = theModule.lookupSymbol<mlir_ts::FuncOp>(name);
+            if (!funcOp)
+            {
+                auto funcType = mlir_ts::FunctionType::get(builder.getContext(), {key.getType()}, {}, false);
+                mlir::OpBuilder::InsertionGuard guard(builder);
+                builder.setInsertionPointToStart(theModule.getBody());
+                funcOp = mlir_ts::FuncOp::create(stripMetadata(location), name, funcType);
+                funcOp.setPrivate();
+                pushFunction(funcOp);
+            }
+
+            builder.create<mlir_ts::CallOp>(location, funcOp, mlir::ValueRange{key});
         }
 
         // -mm=rc: the classes whose objects the launch may copy, each its vtable and its type tag
@@ -6386,12 +6417,8 @@ function __gpu_sort_T(__a: T[]) {
 
         // -mm=rc: the batch holds a reference to each array it keeps (__tslang_gpu_hold, made at each launch), as no
         // collector keeps them alive; and class objects are copied by each launch (GpuRuntime.c's gpuCounted)
-        // -mm=own: stage 2 (docs/superpowers/specs/2026-12-14-gpu-own-design.md R2)
-        if (compileOptions.memoryModel == MemoryModelOwn)
-        {
-            emitError(location, "gpuBatch is supported under -mm=gc and -mm=rc, not -mm=own");
-            return mlir::failure();
-        }
+        // -mm=own: the batch keeps only what its launches say (__tslang_gpu_keep: the arrays made outside its
+        // function, R2), and copies the rest in and back at each launch, class objects too (gpuCounted)
 
         if (operands.size() != 1)
         {
@@ -6418,7 +6445,7 @@ function __gpu_sort_T(__a: T[]) {
         auto end = runtimeFunction("__tslang_gpu_batch_end");
         auto fn = operands[0];
 
-        if (compileOptions.isRefCounted())
+        if (compileOptions.tracksOwnership())
         {
             builder.create<mlir_ts::CallOp>(location, runtimeFunction("__tslang_gpu_counted"), mlir::ValueRange{});
         }

@@ -448,6 +448,12 @@ class MLIRGenImpl
         llvm::StringSet<> lengthNames;
     };
     llvm::DenseMap<const void *, std::pair<Node, std::shared_ptr<AssignedNames>>> assignedNamesCache;
+
+    // -mm=own (docs/superpowers/specs/2026-12-14-gpu-own-design.md R2): the functions written in gpuBatch calls (their
+    // nodes, kept alive), whose FuncOps are marked GPU_BATCH_FUNCTION_ATTR_NAME; and for each launch being generated
+    // (the innermost last), which of its arguments such a function's batch keeps on the GPU
+    llvm::DenseMap<const void *, Node> gpuBatchFunctionNodes;
+    SmallVector<SmallVector<bool>> gpuKeptLaunchArguments;
     void assignedNamesOf(Node body, llvm::StringSet<> &names, llvm::StringSet<> *lengthNames);
 
     mlir::LogicalResult mlirGenCodeGenInit(SourceFile module);
@@ -3260,6 +3266,7 @@ class MLIRGenImpl
         {
             auto varDecl = std::make_shared<VariableDeclarationDOM>(fullName, type, location);
             varDecl->setGeneratorField(allocateInContextThis);
+            varDecl->setDeclaredConst(varClass == VariableType::Const);
             // readWriteAccess really means "this binding has real RefType storage that
             // must be loaded through / can be captured by reference" -- it is not a
             // const-reassignment check (this codebase doesn't enforce one at this
