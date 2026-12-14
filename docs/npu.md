@@ -116,6 +116,9 @@ so a kernel shaped for NVIDIA's GPUs is a poor fit there. The NPU is the integra
     each convolved by its O / g of the filters, `w` [O, C / g, kh, kw], as PyTorch's `groups`;
   - `npuDepthwiseConv2d(x, w, options?)`: a convolution of each channel by its own filters (groups of one
     channel), `w` [C x m, 1, kh, kw] for m filters a channel; the options `npuConv2d`'s but groups;
+  - `npuConv1d(x, w, options?)`: the same in one dimension, of `x` [N, C, L] (sequences of C channels) by `w`
+    [O, C / groups, k], strides, pads and dilations numbers and `groups` as above (`groups: C`, a filter a
+    channel, a depthwise one); run as a 2-D convolution of height 1;
   - `npuConv3d(x, w, options?)`: the same in three dimensions, of `x` [N, C, D, H, W] (a volume, or frames of a
     video) by `w` [O, C / groups, kd, kh, kw], each of strides, pads and dilations a number or `[d, h, w]`, and
     `groups` as above. The NPU's compiler takes a 3-D convolution only of constant filters, so the runtime makes
@@ -243,7 +246,7 @@ times the integrated GPU's `float` products here (in `f16`). A discrete GPU is f
 
 ## Not done
 
-- More operations: global pooling (a mean over both axes is `npuMean(npuMean(x))`), 1-D convolutions and pooling, reductions over several axes at once; and more than one result from a graph.
+- More operations: global pooling (a mean over both axes is `npuMean(npuMean(x))`), 1-D pooling, reductions over several axes at once; and more than one result from a graph.
 - `Float16Array`s, and arrays kept on the NPU between products (as `GpuArray`s are on the GPU): each product copies.
 - Other NPUs: AMD's and Qualcomm's have no Level Zero driver (DirectML reaches them on Windows).
 - Tests on CI, which has no NPU: `test/npu/CMakeLists.txt` compiles the calls and checks the errors; `npu_matmul.ts`,

@@ -3348,7 +3348,7 @@ namespace mlirgen
         };
         auto unsupported = [&](const std::string &what) {
             emitError(location) << "npuRun's arrow computes on the NPU: its parameters, numbers, + - * / **, Math's "
-                                   "abs, sqrt, exp, log, tanh, floor, ceil, max, min and pow, npuMatMul, npuConv2d, npuDepthwiseConv2d, npuConv3d, npuMaxPool3d, npuAvgPool3d, "
+                                   "abs, sqrt, exp, log, tanh, floor, ceil, max, min and pow, npuMatMul, npuConv2d, npuDepthwiseConv2d, npuConv1d, npuConv3d, npuMaxPool3d, npuAvgPool3d, "
                                    "npuMaxPool, npuAvgPool, npuBatchNorm, npuReshape, npuTranspose, npuConcat, "
                                    "npuSlice, npuGather, npuPad, npuResize, npuScatter, npuTopK, npuTopKIndices, "
                                    "npuLayerNorm, npuAttention, npuGroupNorm, npuGelu, "
@@ -4292,21 +4292,27 @@ namespace mlirgen
             // (height and width) or [height, width], written in the call
             // (npuDepthwiseConv2d: the same in groups of one channel each, the filters [C x m, 1, kh, kw]; npuConv3d:
             // the same of x [N, C, D, H, W] by filters [O, C / groups, kd, kh, kw], each option a number or [d, h, w])
-            if (name == "npuConv2d" || name == "npuDepthwiseConv2d" || name == "npuConv3d")
+            // (npuConv1d: of x [N, C, L] by filters [O, C / groups, k], each option a number)
+            if (name == "npuConv2d" || name == "npuDepthwiseConv2d" || name == "npuConv3d" || name == "npuConv1d")
             {
                 auto depthwise = name == "npuDepthwiseConv2d";
-                size_t spatial = name == "npuConv3d" ? 3 : 2;
+                size_t spatial = name == "npuConv3d" ? 3 : name == "npuConv1d" ? 1 : 2;
                 std::string written =
                     name + "'s options are written in the call: " +
-                    (spatial == 3 ? "{ strides: s | [sd, sh, sw], pads: p | [pd, ph, pw], dilations: d | [dd, dh, dw]"
-                                  : "{ strides: s | [sh, sw], pads: p | [ph, pw], dilations: d | [dh, dw]") +
+                    (spatial == 3   ? "{ strides: s | [sd, sh, sw], pads: p | [pd, ph, pw], dilations: d | [dd, dh, dw]"
+                     : spatial == 1 ? "{ strides: s, pads: p, dilations: d"
+                                    : "{ strides: s | [sh, sw], pads: p | [ph, pw], dilations: d | [dh, dw]") +
                     (depthwise ? "" : ", groups: g") + " }, integers";
                 if (callArguments.size() != 2 && callArguments.size() != 3)
                 {
                     emitError(location) << "npuRun's arrow: " << name << "(x, w, options?) takes the input "
-                                        << (spatial == 3 ? "[N, C, D, H, W]" : "[N, C, H, W]") << " and the filters "
+                                        << (spatial == 3   ? "[N, C, D, H, W]"
+                                            : spatial == 1 ? "[N, C, L]"
+                                                           : "[N, C, H, W]")
+                                        << " and the filters "
                                         << (depthwise         ? "[C x m, 1, kh, kw]"
                                             : spatial == 3    ? "[O, C, kd, kh, kw]"
+                                            : spatial == 1    ? "[O, C, k]"
                                                               : "[O, C, kh, kw]");
                     return mlir::failure();
                 }
@@ -4384,7 +4390,7 @@ namespace mlirgen
                     mlir::failed(npuProgramOf(location, callArguments[1], parameters, program)))
                     return mlir::failure();
                 // conv<strides>,<pads>,<dilations>[,<groups>] (conv3d: 3 of each)
-                std::string token = spatial == 3 ? "conv3d" : "conv";
+                std::string token = spatial == 3 ? "conv3d" : spatial == 1 ? "conv1d" : "conv";
                 for (auto values : {strides, pads, dilations})
                     for (size_t d = 0; d < spatial; d++)
                         token += (token.back() == 'v' || token.back() == 'd' ? "" : ",") + std::to_string(values[d]);

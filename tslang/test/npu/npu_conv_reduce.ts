@@ -1,4 +1,4 @@
-// npuRun's convolutions (grouped, depthwise and 3-D too), pooling (3-D too), batch normalization, reductions, reshapes, transposes, concatenations, slices, gathers, scatters, pads, resizes, top-k, layer and group norm, attention and GELU (docs/npu.md), each graph compared with the same computation on the CPU from
+// npuRun's convolutions (grouped, depthwise, 1-D and 3-D too), pooling (3-D too), batch normalization, reductions, reshapes, transposes, concatenations, slices, gathers, scatters, pads, resizes, top-k, layer and group norm, attention and GELU (docs/npu.md), each graph compared with the same computation on the CPU from
 // the same f16 inputs. The NPU computes in f16: the check allows 1% of the largest |value| plus 0.004. Needs an NPU:
 // run by hand (test/npu/CMakeLists.txt compiles it only).
 function halvesOf(n: int, seed: int): f16[] {
@@ -205,6 +205,29 @@ function pooling3d(x: number[], n: int, c: int, d: int, h: int, w: int, k: int, 
     return out;
 }
 
+// a 1-D convolution on the CPU: x [n, c, l], f [o, c / groups, k]
+function convolution1d(x: number[], f: number[], n: int, c: int, l: int, o: int, k: int, stride: int, pad: int,
+                       dilation: int, groups: int): number[] {
+    const out_l = ((l + 2 * pad - dilation * (k - 1) - 1) / stride | 0) + 1;
+    const per = c / groups | 0;
+    const out: number[] = [];
+    for (let b = 0; b < n; b++)
+        for (let q = 0; q < o; q++) {
+            const group = (q / (o / groups | 0)) | 0;
+            for (let t = 0; t < out_l; t++) {
+                let sum = 0.0;
+                for (let gc = 0; gc < per; gc++)
+                    for (let i = 0; i < k; i++) {
+                        const tt = t * stride - pad + i * dilation;
+                        if (tt >= 0 && tt < l)
+                            sum += x[(b * c + group * per + gc) * l + tt] * f[(q * per + gc) * k + i];
+                    }
+                out.push(sum);
+            }
+        }
+    return out;
+}
+
 function main() {
     // convolutions: 2 images of 3 channels 9 x 9, 4 filters 3 x 3
     const n = 2, c = 3, h = 9, w = 9, o = 4, k = 3;
@@ -294,17 +317,29 @@ function main() {
     const convolved3: number[] = [];
     for (const value of convolution3d(v3s, numbersOf(f3), 1, 2, 4, 6, 6, 3, 3, [1, 1, 1], [1, 1, 1], 1)) convolved3.push(Math.max(value, 0));
     const pooledConv: number[] = [];
-    for (let b = 0; b < 3; b++)
+    for (let q = 0; q < 3; q++)
         for (let z = 0; z < 4; z++)
             for (let y = 0; y < 3; y++)
                 for (let t = 0; t < 3; t++) {
                     let best = -1e30;
                     for (let j = 0; j < 2; j++)
                         for (let l = 0; l < 2; l++)
-                            best = Math.max(best, convolved3[((b * 4 + z) * 6 + 2 * y + j) * 6 + 2 * t + l]);
+                            best = Math.max(best, convolved3[((q * 4 + z) * 6 + 2 * y + j) * 6 + 2 * t + l]);
                     pooledConv.push(best);
                 }
     compare("max pool 3d [1, 2, 2] (relu(conv3d))", pooled3, pooledConv);
+
+    // 1-D convolutions of [2, 4, 32] (sequences of 4 channels): 6 filters of 5, pads 2; strides 2 and dilations 3;
+    // depthwise (groups 4, a filter a channel)
+    const s1 = halvesOf(2 * 4 * 32, 21), f1 = halvesOf(6 * 4 * 5, 22), d1 = halvesOf(4 * 1 * 5, 23);
+    const s1s = numbersOf(s1);
+    const sequence = halvesOf(2 * 6 * 32, 0);
+    npuRun(sequence, (x, f) => npuConv1d(x, f, { pads: 2 }), [s1, 2, 4, 32], [f1, 6, 4, 5]);
+    compare("conv1d pads 2", sequence, convolution1d(s1s, numbersOf(f1), 2, 4, 32, 6, 5, 1, 2, 1, 1));
+    npuRun(sequence, (x, f) => npuConv1d(x, f, { strides: 2, dilations: 3 }), [s1, 2, 4, 32], [f1, 6, 4, 5]);
+    compare("conv1d strides 2 dilations 3", sequence, convolution1d(s1s, numbersOf(f1), 2, 4, 32, 6, 5, 2, 0, 3, 1));
+    npuRun(sequence, (x, f) => npuConv1d(x, f, { pads: 2, groups: 4 }), [s1, 2, 4, 32], [d1, 4, 1, 5]);
+    compare("conv1d depthwise (groups 4)", sequence, convolution1d(s1s, numbersOf(d1), 2, 4, 32, 4, 5, 1, 2, 1, 4));
 
     // reductions of a 6 x 5 matrix
     const rows = 6, cols = 5;

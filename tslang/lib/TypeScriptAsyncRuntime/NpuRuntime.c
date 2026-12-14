@@ -846,12 +846,13 @@ static int npuParseProgram(NpuProgram *program, const char *text, int inputCount
 
         // conv<stride h>,<stride w>,<pad h>,<pad w>,<dilation h>,<dilation w>[,<groups>]: x [N, C, H, W], w [O, C / g,
         // kh, kw]; conv3d<strides d,h,w>,<pads d,h,w>,<dilations d,h,w>[,<groups>]: x [N, C, D, H, W], w [O, C / g,
-        // kd, kh, kw]. groups 0: as many as the input's channels, a depthwise convolution
+        // kd, kh, kw]; conv1d<stride>,<pad>,<dilation>[,<groups>]: x [N, C, L], w [O, C / g, k]. groups 0: as many as
+        // the input's channels, a depthwise convolution
         if (strncmp(token, "conv", 4) == 0)
         {
-            int spatial = strncmp(token, "conv3d", 6) == 0 ? 3 : 2;
-            const char *name = spatial == 3 ? "npuConv3d" : "npuConv2d";
-            const char *list = token + (spatial == 3 ? 6 : 4);
+            int spatial = strncmp(token, "conv3d", 6) == 0 ? 3 : strncmp(token, "conv1d", 6) == 0 ? 1 : 2;
+            const char *name = spatial == 3 ? "npuConv3d" : spatial == 1 ? "npuConv1d" : "npuConv2d";
+            const char *list = token + (spatial == 2 ? 4 : 6);
             int64_t values[10] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
             values[3 * spatial] = 1;
             if (!npuIntegers(list, values, 3 * spatial + 1) && !npuIntegers(list, values, 3 * spatial))
@@ -866,9 +867,33 @@ static int npuParseProgram(NpuProgram *program, const char *text, int inputCount
             if (x->rank != 2 + spatial || w->rank != 2 + spatial)
             {
                 snprintf(program->error, sizeof(program->error), "%s takes an input %s and filters %s, not %s and %s",
-                         name, spatial == 3 ? "[N, C, D, H, W]" : "[N, C, H, W]",
-                         spatial == 3 ? "[O, C, kd, kh, kw]" : "[O, C, kh, kw]", xShape, wShape);
+                         name,
+                         spatial == 3   ? "[N, C, D, H, W]"
+                         : spatial == 1 ? "[N, C, L]"
+                                        : "[N, C, H, W]",
+                         spatial == 3   ? "[O, C, kd, kh, kw]"
+                         : spatial == 1 ? "[O, C, k]"
+                                        : "[O, C, kh, kw]",
+                         xShape, wShape);
                 return 0;
+            }
+            if (spatial == 1)
+            {
+                // a 2-D convolution of height 1: x [N, C, 1, L], w [O, C / g, 1, k], the result [N, O, 1, L'] then
+                // [N, O, L']
+                if (program->count + 8 > NPU_MAX_NODES)
+                    return npuFail(program, "the program has too many operations (126 at most)");
+                int64_t tall[4] = {x->dims[0], x->dims[1], 1, x->dims[2]};
+                int64_t filtersTall[4] = {w->dims[0], w->dims[1], 1, w->dims[2]};
+                stack[depth - 2] = npuBinary(program, "Reshape", stack[depth - 2], npuI64(program, tall, 4), 4, tall);
+                stack[depth - 1] =
+                    npuBinary(program, "Reshape", stack[depth - 1], npuI64(program, filtersTall, 4), 4, filtersTall);
+                int64_t two[7] = {1, values[0], 0, values[1], 1, values[2], values[3]};
+                memcpy(values, two, sizeof(two));
+                spatial = 2;
+                node = &program->nodes[program->count];
+                x = &program->nodes[stack[depth - 2]];
+                w = &program->nodes[stack[depth - 1]];
             }
             int64_t groups = values[3 * spatial] ? values[3 * spatial] : x->dims[1];
             if (groups < 1 || x->dims[1] % groups != 0 || w->dims[0] % groups != 0)
@@ -944,6 +969,13 @@ static int npuParseProgram(NpuProgram *program, const char *text, int inputCount
             node->operands[1] = filters;
             depth -= 2;
             stack[depth++] = program->count++;
+            if (strncmp(token, "conv1d", 6) == 0)
+            {
+                // [N, O, 1, L'] -> [N, O, L']
+                const NpuNode *made = &program->nodes[stack[depth - 1]];
+                int64_t flat[3] = {made->dims[0], made->dims[1], made->dims[3]};
+                stack[depth - 1] = npuBinary(program, "Reshape", stack[depth - 1], npuI64(program, flat, 3), 3, flat);
+            }
             continue;
         }
 
