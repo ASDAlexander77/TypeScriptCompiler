@@ -11656,6 +11656,16 @@ add_test(NAME test-own-fallback-generator-param-assigned-closure-stays-error-mes
                  "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_generator_param_assigned_closure_stays_error.ts")
 set_tests_properties(test-own-fallback-generator-param-assigned-closure-stays-error-message
                      PROPERTIES PASS_REGULAR_EXPRESSION ":11:5: error: 'c' is a captured parameter and cannot be assigned")
+# ...and a closure in the generator that assigns the parameter (the closure's other captured cell, `i`, is counted)
+add_test(NAME test-own-fallback-generator-closure-assigns-param-stays-error
+         COMMAND $<TARGET_FILE:tslang> --emit=mlir-affine --no-default-lib -mm=own --own-fallback=count
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_generator_closure_assigns_param_stays_error.ts")
+set_tests_properties(test-own-fallback-generator-closure-assigns-param-stays-error PROPERTIES WILL_FAIL TRUE)
+add_test(NAME test-own-fallback-generator-closure-assigns-param-stays-error-message
+         COMMAND $<TARGET_FILE:tslang> --emit=mlir-affine --no-default-lib -mm=own --own-fallback=count
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_generator_closure_assigns_param_stays_error.ts")
+set_tests_properties(test-own-fallback-generator-closure-assigns-param-stays-error-message
+                     PROPERTIES PASS_REGULAR_EXPRESSION ":6:17: error: 'c' is a captured parameter and cannot be assigned")
 # -mm=own: a closure made by a parameter's default value (`f = () => a`) is owned by the default's slot and given back at
 # the exit, as under rc - its box was never stored there (a call through the parameter was taken for handing it on, and
 # the bound function's cast to the parameter's type hid the new value), and leaked once per call

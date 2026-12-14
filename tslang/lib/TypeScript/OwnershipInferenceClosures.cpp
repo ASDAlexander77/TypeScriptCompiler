@@ -1187,6 +1187,18 @@ namespace own_inference
         return !fields.empty() && fields.front() == static_cast<int32_t>(boxRef.getPosition());
     }
 
+    // The name of a generator's argument whose cell is read out of the state's box (isBorrowingCell): the box's field
+    static std::string borrowedCellName(mlir::Value cell, llvm::StringRef fallback)
+    {
+        auto loadOp = cell.getDefiningOp<mlir_ts::LoadOp>();
+        auto fieldOp = loadOp ? loadOp.getReference().getDefiningOp<mlir_ts::PropertyRefOp>() : mlir_ts::PropertyRefOp();
+        auto boxType = fieldOp ? mlir::dyn_cast<mlir_ts::RefType>(fieldOp->getOperand(0).getType()) : mlir_ts::RefType();
+        auto tupleType = boxType ? mlir::dyn_cast<mlir_ts::TupleType>(boxType.getElementType()) : mlir_ts::TupleType();
+        auto id = tupleType ? mlir::dyn_cast_or_null<mlir::StringAttr>(tupleType.getFieldInfo(fieldOp.getPosition()).id)
+                            : mlir::StringAttr();
+        return id ? id.getValue().str() : fallback.str();
+    }
+
     void OwnershipInferencePass::checkBorrowedReads()
     {
         // a generator's parameter assigned in its body (`c = new S()` in `next`): its cell, in the state's box, borrows
@@ -1203,18 +1215,7 @@ namespace own_inference
             }
 
             assigned = true;
-            // named by its field of the box: the parameter's name
-            std::string name = ownerName(cell).str();
-            auto fieldOp = cell.getDefiningOp<mlir_ts::LoadOp>().getReference().getDefiningOp<mlir_ts::PropertyRefOp>();
-            auto boxType = mlir::dyn_cast<mlir_ts::RefType>(fieldOp->getOperand(0).getType());
-            auto tupleType = boxType ? mlir::dyn_cast<mlir_ts::TupleType>(boxType.getElementType()) : mlir_ts::TupleType();
-            if (auto id = tupleType ? mlir::dyn_cast_or_null<mlir::StringAttr>(tupleType.getFieldInfo(fieldOp.getPosition()).id)
-                                    : mlir::StringAttr())
-            {
-                name = id.getValue().str();
-            }
-
-            reportCapturedParamAssigned(op, name);
+            reportCapturedParamAssigned(op, borrowedCellName(cell, ownerName(cell)));
         });
 
         getFunction().walk([&](mlir_ts::LoadOp loadOp) {
@@ -2722,6 +2723,18 @@ namespace own_inference
 
             if (isLoadedCell(value))
             {
+                // a generator's argument's cell that the closure assigns: the cell borrows the caller's value, which the
+                // assignment would free - counted as this function's own cell or not (#1358)
+                auto assigned = closure.op ? closure.op->getAttrOfType<mlir::DenseI32ArrayAttr>(OWN_ASSIGNS_CAPTURES_ATTR_NAME)
+                                           : mlir::DenseI32ArrayAttr();
+                if (isBorrowingCell(value) && assigned && llvm::is_contained(assigned.asArrayRef(), static_cast<int32_t>(fill.first)) &&
+                    ownsHeap(move->getLoc(), mlir::cast<mlir_ts::RefType>(value.getType()).getElementType()))
+                {
+                    reportCapturedParamAssigned(closure.op, borrowedCellName(value, "this value"));
+                    ok = false;
+                    continue;
+                }
+
                 if (countCell(value, move))
                 {
                     continue;
