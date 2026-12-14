@@ -1,6 +1,6 @@
 // npuRun's speed (docs/npu.md): a layer, relu(x·w + b), as one NPU graph against npuMatMul followed by the bias and
 // relu on the CPU; a batch of matrix products as one graph against an npuMatMul per matrix and against gpuMatMul's
-// float products on the GPU; and attention. Warm (the graphs compiled or loaded by the first call), the NPU's copies
+// float products on the GPU; and attention, against the GPU's (gpuMatMul and a softmax kernel per head). Warm (the graphs compiled or loaded by the first call), the NPU's copies
 // included. Needs a build with LLVM's GPU backends (for gpuMatMul); on Intel run with TSLANG_GPU=level-zero to compare
 // the integrated GPU.
 //
@@ -117,6 +117,84 @@ function benchBatch(batch: int, m: int, k: int, n: int, reps: int) {
           `npuMatMul each ${each.toFixed(2)} ms (${tflops(each)} TFLOPS); ${benchBatchGpu(batch, m, k, n, reps)}`);
 }
 
+// each row of scores [rows, cols] times scale, the keys after the row's query masked when causal, softmax'd in place
+@kernel
+function softmaxRows(i: int, scores: float[], cols: int, length: int, scale: float, causal: int) {
+    const row = i * cols;
+    const query = i % length;
+    const masked: float = -3.0e38;
+    let top: float = masked;
+    for (let j = 0; j < cols; j++) {
+        // an if, not a ?: of a literal and a float (a union, whose conversion could throw: the GPU throws nothing)
+        let s: float = scores[row + j] * scale;
+        if (causal != 0 && j > query) s = masked;
+        scores[row + j] = s;
+        if (s > top) top = s;
+    }
+    let total: float = 0;
+    for (let j = 0; j < cols; j++) {
+        const e: float = Math.exp(scores[row + j] - top);
+        scores[row + j] = e;
+        total = total + e;
+    }
+    for (let j = 0; j < cols; j++) scores[row + j] = scores[row + j] / total;
+}
+
+// the same attention on the GPU in floats, per head: s = q·kᵀ (gpuMatMul), softmax (a kernel, a row a thread),
+// o = s·v (gpuMatMul); its arrays kept there, and with each head's copies (q, k, v there, o back)
+function benchAttentionGpu(heads: int, length: int, size: int, causal: boolean, reps: int): string {
+    const qs: float[][] = [], ks: float[][] = [], vs: float[][] = [], os: float[][] = [];
+    const gq: GpuArray<float>[] = [], gk: GpuArray<float>[] = [], gv: GpuArray<float>[] = [];
+    const gs: GpuArray<float>[] = [], go: GpuArray<float>[] = [];
+    for (let h = 0; h < heads; h++) {
+        qs.push(floatsOf(length * size));
+        ks.push(floatsOf(length * size));
+        vs.push(floatsOf(length * size));
+        os.push(floatsOf(length * size));
+        gq.push(gpuArray(qs[h]));
+        gk.push(gpuArray(ks[h]));
+        gv.push(gpuArray(vs[h]));
+        gs.push(gpuArray<float>(length * length));
+        go.push(gpuArray<float>(length * size));
+    }
+
+    const scale: float = 1 / Math.sqrt(size);
+    const mask = causal ? 1 : 0;
+    const head = (h: int) => {
+        gpuMatMul(gs[h], gq[h], gk[h], length, length, size, { transposeB: true });
+        gpuLaunch(softmaxRows, length, gs[h], length, length, scale, mask);
+        gpuMatMul(go[h], gs[h], gv[h], length, size, length);
+    };
+    for (let h = 0; h < heads; h++) head(h);
+    gpuSync();
+    const kept = gpuTime(() => {
+        for (let r = 0; r < reps; r++)
+            for (let h = 0; h < heads; h++) head(h);
+    }) / reps;
+    const copied = gpuTime(() => {
+        for (let r = 0; r < reps; r++)
+            for (let h = 0; h < heads; h++) {
+                gpuWrite(gq[h], qs[h]);
+                gpuWrite(gk[h], ks[h]);
+                gpuWrite(gv[h], vs[h]);
+                head(h);
+                gpuRead(go[h], os[h]);
+            }
+    }) / reps;
+
+    // the softmax checked once against the NPU's shape of things: each row of the last head sums to 1
+    const sums = gpuRead(gs[heads - 1]);
+    let worst = 0.0;
+    for (let i = 0; i < length; i++) {
+        let total = 0.0;
+        for (let j = 0; j < length; j++) total += sums[i * length + j];
+        worst = Math.max(worst, Math.abs(total - 1));
+    }
+    const flops = 4.0 * heads * length * length * size;
+    return `gpu float ${kept.toFixed(2)} ms (${(flops / (kept * 1e9)).toFixed(2)} TFLOPS) kept there, ${copied.toFixed(2)} ms with copies` +
+           (worst > 0.001 ? ` (SOFTMAX WRONG: a row sums to 1 +- ${worst})` : "");
+}
+
 // attention of `heads` heads, `length` queries and keys of `size`: softmax(q·kᵀ / sqrt(size))·v as one graph
 function benchAttention(heads: int, length: int, size: int, causal: boolean, reps: int) {
     const q = halvesOf(heads * length * size);
@@ -133,7 +211,8 @@ function benchAttention(heads: int, length: int, size: int, causal: boolean, rep
         else npuRun(o, (q, k, v) => npuAttention(q, k, v), [q, heads, length, size], [k, heads, length, size], [v, heads, length, size]);
     }
     const time = (Date.now() - start) / reps;
-    print(`attention ${heads} heads, ${length} x ${size}${causal ? ", causal" : ""}: ${time.toFixed(2)} ms (${(flops / (time * 1e9)).toFixed(2)} TFLOPS)`);
+    print(`attention ${heads} heads, ${length} x ${size}${causal ? ", causal" : ""}: npu ${time.toFixed(2)} ms (${(flops / (time * 1e9)).toFixed(2)} TFLOPS); ` +
+          benchAttentionGpu(heads, length, size, causal, reps));
 }
 
 function main() {
