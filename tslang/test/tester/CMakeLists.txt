@@ -10983,6 +10983,32 @@ foreach(forof_freed_mm "-mm=rc" "-mm=gc" "-mm=own" "-mm=own --own-fallback=count
                                     FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
 endforeach()
 
+# -mm=own: what a stack object's fields hold is given back by the pad of a call that throws before its scope ends (#1413)
+foreach(unwind_stack_mm "-mm=own" "-mm=own --own-fallback=count")
+    string(REPLACE " " ";" unwind_stack_mm_args "${unwind_stack_mm}")
+    string(REGEX REPLACE "[^a-z]+" "-" unwind_stack_mm_name "${unwind_stack_mm}")
+    add_test(NAME test-jit-own-unwind-stack-object-fields${unwind_stack_mm_name}
+             COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib ${unwind_stack_mm_args}
+                     --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                     "${PROJECT_SOURCE_DIR}/test/tester/own/own_unwind_stack_object_fields.ts")
+    set_tests_properties(test-jit-own-unwind-stack-object-fields${unwind_stack_mm_name}
+                         PROPERTIES PASS_REGULAR_EXPRESSION "(^|\n)leaked 0 sum 2404[\r\n]"
+                                    FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
+endforeach()
+
+# rc and -mm=own: no pad of a call before the stack object is made again in a loop gives back the last turn's fields (#1413)
+foreach(unwind_stack_again_mm "-mm=rc" "-mm=own" "-mm=own --own-fallback=count")
+    string(REPLACE " " ";" unwind_stack_again_mm_args "${unwind_stack_again_mm}")
+    string(REGEX REPLACE "[^a-z]+" "-" unwind_stack_again_mm_name "${unwind_stack_again_mm}")
+    add_test(NAME test-jit-own-unwind-stack-object-made-again${unwind_stack_again_mm_name}
+             COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib ${unwind_stack_again_mm_args}
+                     --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                     "${PROJECT_SOURCE_DIR}/test/tester/own/own_unwind_stack_object_made_again.ts")
+    set_tests_properties(test-jit-own-unwind-stack-object-made-again${unwind_stack_again_mm_name}
+                         PROPERTIES PASS_REGULAR_EXPRESSION "(^|\n)6000[\r\n]"
+                                    FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
+endforeach()
+
 # rc, gc and -mm=own: a for-of over a field's array cleared in place by a call in its body: own follows the loop's held
 # array to the field, gc walks the array the loop began with (#1418)
 foreach(forof_cleared_mm "-mm=rc" "-mm=gc" "-mm=own" "-mm=own --own-fallback=count")
