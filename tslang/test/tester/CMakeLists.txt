@@ -444,6 +444,7 @@ tslang_add_test(NAME test-compile-00-f-bounded-generic COMMAND test-runner "${PR
 tslang_add_test(NAME test-compile-00-const-array-to-array-elements COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00const_array_to_array_elements.ts")
 tslang_add_test(NAME test-compile-00-array-widen-elements-now COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00array_widen_elements_now.ts")
 tslang_add_test(NAME test-compile-00-const-array-nested-elements COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00const_array_nested_elements.ts")
+tslang_add_test(NAME test-compile-00-indexed-array-literal-argument COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00indexed_array_literal_argument.ts")
 tslang_add_test(NAME test-compile-00-const-array-mutation COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00const_array_mutation.ts")
 tslang_add_test(NAME test-compile-00-nested-array-literal-mutation COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00nested_array_literal_mutation.ts")
 tslang_add_test(NAME test-compile-00-array-move-wide-elements COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00array_move_wide_elements.ts")
@@ -1361,6 +1362,7 @@ tslang_add_test(NAME test-jit-00-f-bounded-generic COMMAND test-runner -jit "${P
 tslang_add_test(NAME test-jit-00-const-array-to-array-elements COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00const_array_to_array_elements.ts")
 tslang_add_test(NAME test-jit-00-array-widen-elements-now COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00array_widen_elements_now.ts")
 tslang_add_test(NAME test-jit-00-const-array-nested-elements COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00const_array_nested_elements.ts")
+tslang_add_test(NAME test-jit-00-indexed-array-literal-argument COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00indexed_array_literal_argument.ts")
 tslang_add_test(NAME test-jit-00-const-array-mutation COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00const_array_mutation.ts")
 tslang_add_test(NAME test-jit-00-nested-array-literal-mutation COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00nested_array_literal_mutation.ts")
 tslang_add_test(NAME test-jit-00-array-move-wide-elements COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00array_move_wide_elements.ts")
@@ -4206,6 +4208,7 @@ set(TSLANG_CORPUS
     00own_move_in_unwound_scope.ts
     00any_truthiness_objects.ts
     00add_promotes_both_operands.ts
+    00indexed_array_literal_argument.ts
     00conditional_owned_result.ts
     00const_array_nested_elements.ts
     00nested_array_literal_mutation.ts
