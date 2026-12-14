@@ -10970,6 +10970,20 @@ foreach(array_loop_mm "-mm=rc" "-mm=own --own-fallback=count")
                                     FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
 endforeach()
 
+# -mm=own: a field named through the object an owning local or parameter holds, the owner reassigned before the store
+# (`p.v = (p = mkK(), new V(5))`): the object is released after the store, not before it (#1391)
+foreach(field_reassign_mm "-mm=rc" "-mm=own" "-mm=own --own-fallback=count")
+    string(REPLACE " " ";" field_reassign_mm_args "${field_reassign_mm}")
+    string(REGEX REPLACE "[^a-z]+" "-" field_reassign_mm_name "${field_reassign_mm}")
+    add_test(NAME test-jit-own-field-named-before-owner-reassigned${field_reassign_mm_name}
+             COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib ${field_reassign_mm_args}
+                     --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                     "${PROJECT_SOURCE_DIR}/test/tester/own/own_field_named_before_owner_reassigned.ts")
+    set_tests_properties(test-jit-own-field-named-before-owner-reassigned${field_reassign_mm_name}
+                         PROPERTIES PASS_REGULAR_EXPRESSION "(^|\n)12000[\r\n]"
+                                    FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
+endforeach()
+
 # -mm=own: a `let` a catch or finally clause declares (hoisted: no initializer, one store) is an alias of its value; an
 # element read through it across a call that frees it is counted (#1390)
 foreach(hoisted_let_mm "-mm=rc" "-mm=own" "-mm=own --own-fallback=count")
