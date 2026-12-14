@@ -10999,6 +10999,25 @@ foreach(forof_freed_mm "-mm=rc" "-mm=gc" "-mm=own" "-mm=own --own-fallback=count
                                     FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
 endforeach()
 
+# rc, gc and -mm=own: a generator calling a method on what it captured (#1423); rc held it from the generator's entry,
+# given back on one step only (a leak each generator) - the IR test: the hold right before the call
+foreach(gen_method_mm "-mm=rc" "-mm=gc" "-mm=own")
+    string(REGEX REPLACE "[^a-z]+" "-" gen_method_mm_name "${gen_method_mm}")
+    add_test(NAME test-jit-rc-generator-captured-method-call${gen_method_mm_name}
+             COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib ${gen_method_mm}
+                     --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                     "${PROJECT_SOURCE_DIR}/test/tester/own/rc_generator_captured_method_call.ts")
+    set_tests_properties(test-jit-rc-generator-captured-method-call${gen_method_mm_name}
+                         PROPERTIES PASS_REGULAR_EXPRESSION "(^|\n)12000[\r\n]"
+                                    FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
+endforeach()
+add_test(NAME test-rc-generator-captured-method-call-hold
+         COMMAND $<TARGET_FILE:tslang> --emit=mlir --no-default-lib -mm=rc
+                 "${PROJECT_SOURCE_DIR}/test/tester/own/rc_generator_captured_method_call.ts")
+set_tests_properties(test-rc-generator-captured-method-call-hold
+                     PROPERTIES PASS_REGULAR_EXPRESSION "\"ts[.]Retain\"[(]%[0-9]+[)] : [(]!ts[.]class<@K[^\n]*\n *%[0-9]+ = \"ts[.]CallIndirect\""
+                                FAIL_REGULAR_EXPRESSION "[(]!ts[.]ref<!ts[.]tuple<[{]\"k\",!ts[.]class<@K[^\n]*[)] -> !ts[.]ref<!ts[.]class<@K[^\n]*\n *%[0-9]+ = \"ts[.]Load\"[^\n]*\n *\"ts[.]Retain\"|error:|Stack dump")
+
 # rc, -mm=own and --own-fallback=count: a generator given a field read and stepped by its for-of (#1420 review)
 foreach(gen_field_arg_mm "-mm=rc" "-mm=own" "-mm=own --own-fallback=count")
     string(REPLACE " " ";" gen_field_arg_mm_args "${gen_field_arg_mm}")

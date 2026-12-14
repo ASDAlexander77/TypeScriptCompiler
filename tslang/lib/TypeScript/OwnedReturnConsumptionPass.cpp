@@ -1,3 +1,4 @@
+#include "mlir/IR/Dominance.h"
 #include "mlir/Pass/Pass.h"
 #include "mlir/Interfaces/SideEffectInterfaces.h"
 
@@ -2849,9 +2850,32 @@ class OwnedReturnConsumptionPass
             // the call in a block of its own, run once for each read unless a loop leads back.
             mlir::OpBuilder builder(op);
             auto *readOp = argument.getDefiningOp();
+            // ...only where each path from the read reaches the call: no return or yield between them (a generator's
+            // `next` reads what it captured at its entry, and its other states return before the call: the hold taken
+            // each time and given back on one path leaked the object every step, #1423), the call's block after the
+            // read's on every path, and not across a generator's state switch
+            auto exitsBetween = [&]() {
+                auto exits = false;
+                auto *end = readOp->getBlock() == op->getBlock() ? op : nullptr;
+                for (auto *between = readOp->getNextNode(); between && between != end && !exits; between = between->getNextNode())
+                {
+                    exits = mlir::isa<mlir_ts::SwitchStateOp, mlir_ts::SwitchStateInternalOp>(between);
+                    between->walk([&](mlir::Operation *inner) {
+                        exits |= mlir::isa<mlir_ts::ReturnValOp, mlir_ts::ReturnOp, mlir_ts::ReturnInternalOp,
+                                           mlir_ts::YieldReturnValOp>(inner);
+                    });
+                }
+
+                return exits;
+            };
+            auto postDominated = [&]() {
+                mlir::PostDominanceInfo postDominance(op->getParentOfType<mlir_ts::FuncOp>());
+                return postDominance.postDominates(op->getBlock(), readOp->getBlock());
+            };
             if (readOp && (readOp->getBlock() == op->getBlock() ||
                            (readOp->getParentRegion() == op->getParentRegion() &&
-                            !blockReaches(op->getBlock(), readOp->getBlock()))))
+                            !blockReaches(op->getBlock(), readOp->getBlock()) && postDominated())) &&
+                !exitsBetween())
             {
                 builder.setInsertionPointAfter(readOp);
             }
