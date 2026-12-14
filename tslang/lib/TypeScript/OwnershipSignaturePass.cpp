@@ -641,8 +641,10 @@ namespace own_signature
 
     void OwnershipSignaturePass::markCapturedArgs()
     {
-        // A parameter a function captures: its value, read out of its slot (and through casts), or its slot itself (a
-        // cell), stored into a closure's capture box - or given to a call whose callees capture that argument
+        // A parameter a function captures: its value, read out of its slot (and through casts, a field read out of it -
+        // `mk(h.k)` shares what is under `h` - and a call's result that borrows it, `id(k)`), or its slot itself (a
+        // cell), stored into a closure's capture box - or given to a call whose callees capture that argument. The
+        // walk is bounded (64 values): a value past it is not marked, as before #1373.
         auto paramValues = [](mlir_ts::FuncOp funcOp, unsigned index) {
             llvm::SmallVector<mlir::Value> values{funcOp.getBody().front().getArgument(index)};
             for (size_t next = 0; next < values.size() && values.size() < 64; next++)
@@ -661,6 +663,23 @@ namespace own_signature
                     else if (mlir::isa<mlir_ts::CastOp>(user))
                     {
                         values.push_back(user->getResult(0));
+                    }
+                    else if (auto fieldOp = mlir::dyn_cast<mlir_ts::PropertyRefOp>(user);
+                             fieldOp && fieldOp.getObjectRef() == values[next])
+                    {
+                        values.push_back(fieldOp.getResult());
+                    }
+                    else if (isCall(user) && user->getNumResults() == 1)
+                    {
+                        auto args = own_facts::callArgs(user);
+                        for (auto borrowed : own_facts::resultBorrowsAll(user))
+                        {
+                            if (static_cast<size_t>(borrowed) < args.size() && args[borrowed] == values[next])
+                            {
+                                values.push_back(user->getResult(0));
+                                break;
+                            }
+                        }
                     }
                 }
             }
@@ -705,7 +724,7 @@ namespace own_signature
             for (auto [position, funcOp] : llvm::enumerate(call.callees.funcs))
             {
                 auto shift = call.callees.viaCallback && position < call.callees.shifts.size() ? call.callees.shifts[position] : 0;
-                auto found = captured.find(const_cast<mlir_ts::FuncOp &>(funcOp).getOperation());
+                auto found = captured.find(mlir_ts::FuncOp(funcOp).getOperation());
                 if (found != captured.end() && found->second.contains(index + shift))
                 {
                     return true;

@@ -11684,6 +11684,19 @@ foreach(helper_closure_mm "-mm=rc" "-mm=own --own-fallback=count")
                          PROPERTIES PASS_REGULAR_EXPRESSION "64000"
                                     FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
 endforeach()
+# ...and more ways the helper's closure comes to share it: an array element argument, a field of a parameter passed on,
+# a result that borrows the parameter, a constructor, a callback and its shift, a field (array literal arguments: #1379)
+foreach(helper_routes_mm "-mm=rc" "-mm=own --own-fallback=count")
+    string(REPLACE " " ";" helper_routes_args "${helper_routes_mm}")
+    string(REGEX REPLACE "[^a-z]+" "-" helper_routes_name "${helper_routes_mm}")
+    add_test(NAME test-jit-own-fallback-loop-element-freed-by-helper-closure-routes${helper_routes_name}
+             COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib ${helper_routes_args}
+                     --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                     "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_loop_element_freed_by_helper_closure_routes_loop.ts")
+    set_tests_properties(test-jit-own-fallback-loop-element-freed-by-helper-closure-routes${helper_routes_name}
+                         PROPERTIES PASS_REGULAR_EXPRESSION "112000"
+                                    FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
+endforeach()
 # -mm=own --own-fallback=count: a generator that assigns its parameter, which a closure in it reads, stays an error (#1358).
 # The error is the generator's `next`; the generator function itself counts the closure's cell (its warning), so it is
 # not an EXPECT_ERROR test (which wants no count beside the error)
