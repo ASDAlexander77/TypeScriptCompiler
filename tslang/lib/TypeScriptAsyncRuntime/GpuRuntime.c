@@ -1949,6 +1949,18 @@ TSLANG_GPU_EXPORT void __tslang_gpu_hold(const void *key, void *owner, const cha
     gpuHoldsNextCount++;
 }
 
+// -mm=own: the batch keeps `key` on the GPU with no reference (its owner outlives the batch: an array made outside
+// gpuBatch's function, docs/superpowers/specs/2026-12-14-gpu-own-design.md R2)
+TSLANG_GPU_EXPORT void __tslang_gpu_keep(const void *key)
+{
+    if (gpuBatchDepth <= 0 || !key || gpuHoldsNextCount == GPU_HOLDS_MAX)
+        return;
+    gpuHoldsNext[gpuHoldsNextCount].key = key;
+    gpuHoldsNext[gpuHoldsNextCount].owner = NULL;
+    gpuHoldsNext[gpuHoldsNextCount].tag = NULL;
+    gpuHoldsNextCount++;
+}
+
 static const GpuHold *gpuHoldOf(const GpuHold *holds, int count, const void *key)
 {
     for (int i = 0; i < count; i++)
@@ -2091,7 +2103,7 @@ static GpuResident *gpuResidentFor(GpuDriver *driver, TsArray *array, size_t ele
     resident->length = array->length;
     resident->elementSize = elementSize;
     resident->driver = driver;
-    if (hold)
+    if (hold && hold->tag)
     {
         const GpuTypeRecord *record = (const GpuTypeRecord *)(hold->tag - sizeof(GpuTypeRecord));
         if (record->retain && record->release)

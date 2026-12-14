@@ -7659,13 +7659,15 @@ static void keepLaunchRowsOnGpu(llvm::Module &module)
 }
 
 // -mm=rc's holds (MLIRGenImpl::mlirGenGpuHolds): `__tslang_gpu_hold.<types>(key, owner, tag)`, one declaration per
-// type of key and owner, each the runtime's `__tslang_gpu_hold(ptr, ptr, ptr)`
+// type of key and owner, each the runtime's `__tslang_gpu_hold(ptr, ptr, ptr)`; -mm=own's keeps,
+// `__tslang_gpu_keep.<type>(key)`, the runtime's `__tslang_gpu_keep(ptr)`
 static void mergeGpuHolds(llvm::Module &module)
 {
     llvm::SmallVector<llvm::Function *> typed;
     for (auto &function : module)
     {
-        if (function.isDeclaration() && function.getName().starts_with("__tslang_gpu_hold."))
+        if (function.isDeclaration() &&
+            (function.getName().starts_with("__tslang_gpu_hold.") || function.getName().starts_with("__tslang_gpu_keep.")))
         {
             typed.push_back(&function);
         }
@@ -7680,9 +7682,12 @@ static void mergeGpuHolds(llvm::Module &module)
     auto ptr = llvm::PointerType::getUnqual(context);
     auto hold = module.getOrInsertFunction(
         "__tslang_gpu_hold", llvm::FunctionType::get(llvm::Type::getVoidTy(context), {ptr, ptr, ptr}, false));
+    auto keep = module.getOrInsertFunction("__tslang_gpu_keep",
+                                           llvm::FunctionType::get(llvm::Type::getVoidTy(context), {ptr}, false));
     for (auto function : typed)
     {
-        function->replaceAllUsesWith(hold.getCallee());
+        function->replaceAllUsesWith(function->getName().starts_with("__tslang_gpu_keep.") ? keep.getCallee()
+                                                                                           : hold.getCallee());
         function->eraseFromParent();
     }
 }

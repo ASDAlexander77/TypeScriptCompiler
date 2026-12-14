@@ -89,3 +89,16 @@ the own corpus, which must not lose any file.
 - Own grows an array written past its end in place; in a module that launches kernels the growth is a function of
   its own (`.array_grow.own.<type>`), which the GPU's code makes its trap as the other models' `.array_grow.<type>`.
 - Found on the way: #1425 (a captured array's own push and declaration count taken for a closure's assignment).
+
+## Stage 2 as built
+
+- gpuBatch under own calls `__tslang_gpu_counted` as rc does: the batch keeps only what the launches say, and each
+  launch copies everything else in and back (class objects too).
+- The function written in a `gpuBatch(...)` call is marked when made (`tslang.gpu_batch_function`). A launch written
+  directly in it gives `__tslang_gpu_keep(array)` for each argument that names a variable the function captures,
+  declared `const` (its record's `declaredConst`): made outside, it outlives the batch and keeps its array. The
+  runtime keeps such an array with no reference.
+- A `let` outside is copied by each launch (another array may be put in it, and the old one dropped while the GPU
+  holds it), as are arrays made inside the function and those of launches in other functions. That is slower than
+  keeping them, but never wrong.
+- Found on the way: #1432 (returning a `let` a closure assigned is a second reference under own).

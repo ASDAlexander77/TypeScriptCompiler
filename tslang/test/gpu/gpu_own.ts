@@ -86,6 +86,24 @@ function callbacks(n: int) {
     check("gpuSort of numbers", keys[0] == 0 && keys[n - 1] == n - 1);
 }
 
+function batches(n: int) {
+    // gpuBatch keeps `data` (a const made outside its function) on the GPU between launches; `scratch`, made inside,
+    // is copied in and back by each launch under -mm=own (not read inside the batch: under gc the batch still has it)
+    const data: float[] = [];
+    for (let i = 0; i < n; i++) data.push(i);
+    for (let round = 0; round < 3; round++) {
+        gpuBatch(() => {
+            const scratch: float[] = [];
+            for (let i = 0; i < n; i++) scratch.push(1);
+            for (let k = 0; k < 4; k++) {
+                gpuLaunch(twice, n, data);
+                gpuLaunch(twice, n, scratch);
+            }
+        });
+    }
+    check("batch data " + data[1], data[1] == 4096 && data[3] == 3 * 4096);
+}
+
 function matmul() {
     const m = 3, k = 4, n = 2;
     const a: float[] = [], b: float[] = [], c: float[] = [];
@@ -101,6 +119,7 @@ function main() {
     launches(n);
     arrays(n);
     callbacks(n);
+    batches(n);
     matmul();
     print("done");
 }

@@ -3016,6 +3016,58 @@ namespace mlirgen
 
         auto callExpr = callExpression->expression.as<Expression>();
 
+        // -mm=own (docs/superpowers/specs/2026-12-14-gpu-own-design.md R2, USER RULING): gpuBatch keeps on the GPU, from
+        // one launch to the next, only the arrays made outside its function - a const declared outside it, which
+        // outlives the batch and is not given another array in it - and each launch copies the others in and back
+        // (one made inside may be dropped before the batch ends). Decided here, where the launch's arguments are
+        // still names: the function written in a gpuBatch call is marked when it is made (gpuBatchFunctionNodes), and
+        // a launch directly in it says which of its arguments are such consts (gpuKeptLaunchArguments, read by
+        // mlirGenGpuLaunch; a launch elsewhere keeps none of its arrays).
+        auto gpuKeptPushed = false;
+        if (compileOptions.memoryModel == MemoryModelOwn && callExpr == SyntaxKind::Identifier)
+        {
+            auto calleeName = MLIRHelper::getName(callExpr.as<Identifier>());
+            auto &arguments = callExpression->arguments;
+            if (calleeName == "gpuBatch" && arguments.size() == 1 &&
+                (arguments[0] == SyntaxKind::ArrowFunction || arguments[0] == SyntaxKind::FunctionExpression))
+            {
+                gpuBatchFunctionNodes.try_emplace(static_cast<const void *>(arguments[0].operator->()), arguments[0]);
+            }
+
+            if (calleeName == "gpuLaunch" || calleeName == "gpuReduce" || calleeName == "gpuMin" || calleeName == "gpuMax")
+            {
+                SmallVector<bool> kept(arguments.size(), false);
+                if (genContext.funcOp && genContext.funcOp->hasAttr(GPU_BATCH_FUNCTION_ATTR_NAME))
+                {
+                    for (size_t argument = 2; argument < arguments.size(); argument++)
+                    {
+                        if (!(arguments[argument] == SyntaxKind::Identifier))
+                        {
+                            continue;
+                        }
+
+                        // a variable of an enclosing function, which this one captures (its record there), declared
+                        // `const` - a cell's or a copy's record here says neither
+                        auto name = MLIRHelper::getName(arguments[argument].as<Identifier>());
+                        auto captured = genContext.capturedVars ? genContext.capturedVars->find(name)
+                                                                : llvm::StringMap<VariableDeclarationDOM::TypePtr>::iterator();
+                        kept[argument] = genContext.capturedVars && captured != genContext.capturedVars->end() &&
+                                         captured->second && captured->second->getDeclaredConst();
+                    }
+                }
+
+                gpuKeptLaunchArguments.push_back(kept);
+                gpuKeptPushed = true;
+            }
+        }
+
+        auto popGpuKept = llvm::make_scope_exit([&]() {
+            if (gpuKeptPushed)
+            {
+                gpuKeptLaunchArguments.pop_back();
+            }
+        });
+
         // `Array(3)`, `Array<number>(3)`, `Array(1, 2)`: `new Array(...)`, as in JavaScript (it was the default
         // library's static class Array, of no length and no elements: "can't resolve property '.index' of class
         // 'Array'"). A program's own Array function is called as it is.

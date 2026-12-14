@@ -259,7 +259,12 @@ across launches, and a `GpuArray` lives there for as long as the program keeps i
       An object or array the kernel makes for itself (a helper array, a local object) is its own, and fine.
     - `gpuMap`'s function and `gpuFold`'s value are numbers (an integer, a float, a boolean): a map to objects is an
       error, as each object would need an owner the GPU cannot give it.
-    - `gpuBatch` is not supported yet: `gpuBatch is supported under -mm=gc and -mm=rc, not -mm=own`.
+    - `gpuBatch` keeps on the GPU, from one launch to the next, only the arrays made outside its function: a
+      `const` declared outside it and given to a launch written directly in it. Such an array outlives the batch
+      and is never given another one. Every other array is copied in and back by each launch, as outside a batch:
+      a `let` (it may be given another array), one made inside the function (it may be dropped before the batch
+      ends), and those of a launch in a function the batch's function calls. So inside the batch the CPU reads
+      those arrays as the GPU left them. Class objects are copied by each launch, as under rc.
 
 ## A kernel written where it is launched: an arrow
 
