@@ -10954,7 +10954,7 @@ foreach(kept_arg_mm "-mm=rc" "-mm=own --own-fallback=count")
                      --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
                      "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_loop_element_freed_through_kept_argument_loop.ts")
     set_tests_properties(test-jit-own-fallback-loop-element-freed-through-kept-argument${kept_arg_name}
-                         PROPERTIES PASS_REGULAR_EXPRESSION "80000"
+                         PROPERTIES PASS_REGULAR_EXPRESSION "(^|\n)80000[\r\n]"
                                     FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
 endforeach()
 
