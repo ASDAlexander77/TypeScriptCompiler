@@ -8882,7 +8882,7 @@ set(own_error_cases
     "own_err_borrow_bound_method|:25:11: error: '[^']*' borrows '[^']*' and cannot be stored, returned or captured"
     "own_err_borrow_catch_local|:28:13: error: '[^']*' borrows '[^']*' and cannot be stored, returned or captured"
     "own_err_borrow_finally_local|:27:13: error: '[^']*' borrows '[^']*' and cannot be stored, returned or captured"
-    "own_err_borrow_derived_ref|:28:5: error: '[^']*' borrows '[^']*' but is used here after '[^']*' is released or overwritten"
+    "own_err_borrow_derived_ref|:28:21: error: '[^']*' borrows '[^']*' but is used here after '[^']*' is released or overwritten"
     "own_err_const_alias_move|:12:5: error: '[^']*' borrows '[^']*' and cannot be assigned"
     "own_err_const_alias_field|:15:5: error: '[^']*' is moved here while '[^']*' borrows it"
     "own_err_walk_copy_stored|:8:30: error: 'p' borrows 'e.next' and cannot be stored, returned or captured"
@@ -10967,6 +10967,32 @@ foreach(array_loop_mm "-mm=rc" "-mm=own --own-fallback=count")
                      "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_loop_element_freed_by_array_argument_closure_loop.ts")
     set_tests_properties(test-jit-own-fallback-loop-element-freed-by-array-argument-closure${array_loop_mm_name}
                          PROPERTIES PASS_REGULAR_EXPRESSION "(^|\n)96000[\r\n]"
+                                    FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
+endforeach()
+
+# rc and -mm=own: a for-of holds the array it began with, read out of an object its body frees or whose field it replaces (#1414)
+foreach(forof_freed_mm "-mm=rc" "-mm=own" "-mm=own --own-fallback=count")
+    string(REPLACE " " ";" forof_freed_mm_args "${forof_freed_mm}")
+    string(REGEX REPLACE "[^a-z]+" "-" forof_freed_mm_name "${forof_freed_mm}")
+    add_test(NAME test-jit-own-forof-field-array-freed-by-body${forof_freed_mm_name}
+             COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib ${forof_freed_mm_args}
+                     --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                     "${PROJECT_SOURCE_DIR}/test/tester/own/own_forof_field_array_freed_by_body.ts")
+    set_tests_properties(test-jit-own-forof-field-array-freed-by-body${forof_freed_mm_name}
+                         PROPERTIES PASS_REGULAR_EXPRESSION "(^|\n)94600[\r\n]"
+                                    FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
+endforeach()
+
+# rc and --own-fallback=count: the same with the element used after the free, and the field replaced through an alias (#1414)
+foreach(forof_freed_fb_mm "-mm=rc" "-mm=own --own-fallback=count")
+    string(REPLACE " " ";" forof_freed_fb_mm_args "${forof_freed_fb_mm}")
+    string(REGEX REPLACE "[^a-z]+" "-" forof_freed_fb_mm_name "${forof_freed_fb_mm}")
+    add_test(NAME test-jit-own-fallback-forof-field-array-freed-by-body${forof_freed_fb_mm_name}
+             COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib ${forof_freed_fb_mm_args}
+                     --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                     "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_forof_field_array_freed_by_body.ts")
+    set_tests_properties(test-jit-own-fallback-forof-field-array-freed-by-body${forof_freed_fb_mm_name}
+                         PROPERTIES PASS_REGULAR_EXPRESSION "(^|\n)169200[\r\n]"
                                     FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
 endforeach()
 

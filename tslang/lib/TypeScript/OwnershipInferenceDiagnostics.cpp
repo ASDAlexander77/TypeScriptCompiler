@@ -1201,10 +1201,21 @@ namespace own_inference
             return;
         }
 
+        // (a local's release where its scope ends, at the function's exit, is no use the program wrote: the local's
+        // declaration is - a for-of's held array, `for (const x of b.v)`, #1414)
+        auto location = use->getLoc();
+        if (auto releaseSlotOp = mlir::dyn_cast<mlir_ts::ReleaseSlotOp>(use))
+        {
+            if (auto varOp = releaseSlotOp->getOperand(0).getDefiningOp<mlir_ts::VariableOp>())
+            {
+                location = varOp->getLoc();
+            }
+        }
+
         // an owner no variable holds either: "the value it borrows"
         if (owner == "this value")
         {
-            auto diag = use->emitError(name == "this value" ? std::string("a value") : ("'" + name + "'").str())
+            auto diag = mlir::emitError(location, name == "this value" ? std::string("a value") : ("'" + name + "'").str())
                         << " is used here after the value it borrows is released or overwritten";
             diag.attachNote(end->getLoc()) << "the value it borrows is released or overwritten here";
             signalPassFailure();
@@ -1212,10 +1223,10 @@ namespace own_inference
         }
 
         auto diag = name == "this value"
-                        ? use->emitError("a value that borrows '") << owner << "' is used here after '" << owner
-                                                                   << "' is released or overwritten"
-                        : use->emitError("'") << name << "' borrows '" << owner << "' but is used here after '" << owner
-                                              << "' is released or overwritten";
+                        ? mlir::emitError(location, "a value that borrows '") << owner << "' is used here after '" << owner
+                                                                             << "' is released or overwritten"
+                        : mlir::emitError(location, "'") << name << "' borrows '" << owner << "' but is used here after '" << owner
+                                                         << "' is released or overwritten";
         diag.attachNote(end->getLoc()) << "'" << owner << "' is released or overwritten here";
         signalPassFailure();
     }
