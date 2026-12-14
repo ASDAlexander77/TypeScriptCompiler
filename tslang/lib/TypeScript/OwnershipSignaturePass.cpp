@@ -656,14 +656,22 @@ namespace own_signature
                     {
                         values.push_back(varOp.getResult());
                     }
+                    else if (auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(user);
+                             storeOp && storeOp.getValue() == values[next] && storeOp.getReference().getDefiningOp<mlir_ts::VariableOp>())
+                    {
+                        // assigned to a local (`x = k`): the local
+                        values.push_back(storeOp.getReference());
+                    }
                     else if (auto loadOp = mlir::dyn_cast<mlir_ts::LoadOp>(user);
                              loadOp && mlir::isa<mlir_ts::RefType>(values[next].getType()) && loadOp.getReference() == values[next])
                     {
                         values.push_back(loadOp.getResult());
                     }
-                    else if (mlir::isa<mlir_ts::CastOp, mlir_ts::CreateArrayOp, mlir_ts::CreateTupleOp>(user))
+                    else if (mlir::isa<mlir_ts::CastOp>(user) ||
+                             (mlir::isa<mlir_ts::CreateArrayOp, mlir_ts::CreateTupleOp>(user) && own_facts::ownsHeap(values[next])))
                     {
-                        // (an array or tuple made of it: `const arr = [k]` captured shares `k`, #1375)
+                        // (an array or tuple made of it: `const arr = [k]` captured shares `k`, #1375 - not of a
+                        // number read out of it)
                         values.push_back(user->getResult(0));
                     }
                     else if (auto fieldOp = mlir::dyn_cast<mlir_ts::PropertyRefOp>(user);
@@ -693,6 +701,58 @@ namespace own_signature
             }
 
             return values;
+        };
+        // ...or kept anywhere else: pushed or spliced into an array, wrapped in a Shared, thrown, stored into a field, an
+        // element, a global or an object (#1383:
+        // a keep plain own refuses in the callee - an override its family disagrees with, an object literal holding
+        // it, an array parameter's elements - is counted there by the flag, and its calls carry no kept facts). A store
+        // into a local's slot is followed as the local instead (paramValues). Marking more only counts more
+        auto keptAway = [&](mlir::Value value) {
+            // (what holds no block is no keep: numbers read out of it, `this.p = [o.a[0], o.a[1]]`)
+            if (!mlir::isa<mlir_ts::RefType>(value.getType()) && !own_facts::ownsHeap(value))
+            {
+                return false;
+            }
+
+            return llvm::any_of(value.getUsers(), [&](mlir::Operation *user) {
+                // (a capture box is intoBox's: a generator's state borrows what it holds)
+                auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(user);
+                if (storeOp)
+                {
+                    auto fieldOp = storeOp.getReference().getDefiningOp<mlir_ts::PropertyRefOp>();
+                    auto boxOp = fieldOp ? fieldOp.getObjectRef().getDefiningOp<mlir_ts::VariableOp>() : mlir_ts::VariableOp();
+                    if (storeOp.getValue() != value || storeOp.getReference().getDefiningOp<mlir_ts::VariableOp>() ||
+                        (boxOp && boxOp->hasAttr(CAPTURE_BOX_ATTR_NAME)))
+                    {
+                        return false;
+                    }
+
+                    return true;
+                }
+
+                // the other ops plain own keeps a parameter by (keeps; a keeping call is the fixed point's)
+                if (auto pushOp = mlir::dyn_cast<mlir_ts::ArrayPushOp>(user))
+                {
+                    return llvm::is_contained(pushOp.getItems(), value);
+                }
+
+                if (auto unshiftOp = mlir::dyn_cast<mlir_ts::ArrayUnshiftOp>(user))
+                {
+                    return llvm::is_contained(unshiftOp.getItems(), value);
+                }
+
+                if (auto spliceOp = mlir::dyn_cast<mlir_ts::ArraySpliceOp>(user))
+                {
+                    return llvm::is_contained(spliceOp.getItems(), value);
+                }
+
+                if (auto sharedNewOp = mlir::dyn_cast<mlir_ts::SharedNewOp>(user))
+                {
+                    return sharedNewOp.getValue() == value;
+                }
+
+                return mlir::isa<mlir_ts::ThrowOp, mlir_ts::ThrowCallOp, mlir_ts::ThrowUnwindOp>(user) && user->getOperand(0) == value;
+            });
         };
         auto intoBox = [](mlir::Value value) {
             return llvm::any_of(value.getUsers(), [&](mlir::Operation *user) {
@@ -761,7 +821,7 @@ namespace own_signature
                     }
 
                     auto values = paramValues(funcOp, index);
-                    auto captures = first && llvm::any_of(values, intoBox);
+                    auto captures = first && (llvm::any_of(values, intoBox) || llvm::any_of(values, keptAway));
                     for (auto *call : callsIn.lookup(funcOp.getOperation()))
                     {
                         auto args = own_facts::callArgs(call->op);
