@@ -3383,6 +3383,13 @@ static std::string sourceName(llvm::StringRef name)
     return text;
 }
 
+// -mm=rc's heap: the C runtime's malloc and calloc, which on Windows ProcessHeapPass makes the process heap's
+// (Linux keeps the C names)
+static bool isHeapMake(llvm::StringRef name)
+{
+    return name == "__tslang_heap_malloc" || name == "__tslang_heap_calloc" || name == "malloc" || name == "calloc";
+}
+
 // a function the compiler made, not one the program has: `.any_keys_...`, an exception's `eh.` copy, a C++ name
 static bool isCompilerMade(llvm::StringRef name)
 {
@@ -3446,7 +3453,7 @@ static std::string unsupportedReason(llvm::ArrayRef<llvm::Function *> path, llvm
             if (auto call = llvm::dyn_cast<llvm::CallBase>(&instruction); call && call->getCalledFunction())
             {
                 auto name = call->getCalledFunction()->getName();
-                allocatesThere |= name == "__tslang_heap_malloc" || name == "__tslang_heap_calloc";
+                allocatesThere |= isHeapMake(name);
             }
         }
     }
@@ -3612,7 +3619,7 @@ llvm::Error lowerKernelObjects(llvm::Module &device, const std::set<std::string>
     auto isMake = [](llvm::Function *function) {
         return function && function->isDeclaration() &&
                (function->getName() == "GC_malloc" || function->getName() == "GC_malloc_atomic" ||
-                function->getName() == "__tslang_heap_malloc" || function->getName() == "__tslang_heap_calloc");
+                isHeapMake(function->getName()));
     };
     auto makeCalls = [&](llvm::Function &function) {
         llvm::SmallVector<llvm::CallInst *> calls;
@@ -4205,8 +4212,7 @@ llvm::Error unrollKernelRecursion(llvm::Module &device, const std::set<std::stri
                 auto callee = calleeOf(call);
                 if (callee && callee->isDeclaration() &&
                     (callee->getName() == "GC_malloc" || callee->getName() == "GC_malloc_atomic" ||
-                     callee->getName() == "__tslang_heap_malloc" || callee->getName() == "__tslang_heap_calloc" ||
-                     callee->getName() == RANDOM_FUNCTION))
+                     isHeapMake(callee->getName()) || callee->getName() == RANDOM_FUNCTION))
                 {
                     return true;
                 }
