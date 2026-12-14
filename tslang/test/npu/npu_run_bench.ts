@@ -140,6 +140,101 @@ function softmaxRows(i: int, scores: float[], cols: int, length: int, scale: flo
     for (let j = 0; j < cols; j++) scores[row + j] = scores[row + j] / total;
 }
 
+// fused attention, as flash attention does it: a block of 128 threads takes 16 queries of a head and goes through the
+// keys 16 at a time, the queries, the keys' and values' tile, the scores and the output in the block's shared memory,
+// with an online softmax (each row's running maximum and sum, the output rescaled when the maximum grows). Neither the
+// scores nor the probabilities go to the GPU's memory, and every head is one launch: heads * length / 16 blocks.
+// length and size powers of two (given as their logarithms too), size at most 128, length at least 16. Indices by
+// shifts and masks, not / and %: an int's / is a number (a 64-bit float), which Intel's integrated GPUs emulate.
+@kernel({ block: 128 })
+function attentionTiles(i: int, q: float[], k: float[], v: float[], o: float[], length: int, lengthShift: int, size: int,
+                        sizeShift: int, scale: float, causal: int) {
+    const qt = gpuShared<float>(2048);   // 16 queries x size
+    const ot = gpuShared<float>(2048);   // their output
+    const kt = gpuShared<float>(2048);   // 16 keys x size
+    const vt = gpuShared<float>(2048);   // their values
+    const st = gpuShared<float>(256);    // scores, then probabilities, 16 x 16
+    const top = gpuShared<float>(16);    // each row's maximum so far
+    const sum = gpuShared<float>(16);    // and sum
+    const shrink = gpuShared<float>(16); // what a row's output is multiplied by this tile
+    const masked: float = -3.0e38;
+
+    const t = gpuThreadIndex();
+    const block = gpuBlockIndex();
+    const blocksShift = lengthShift - 4;               // length / 16 blocks a head
+    const queryBlock = block & ((1 << blocksShift) - 1);
+    const head = block >> blocksShift;
+    const blocksPerHead = 1 << blocksShift;
+    const firstQuery = queryBlock * 16;
+    const base = head * length * size;
+    const tileSize = 16 * size;
+
+    for (let x = t; x < tileSize; x += 128) {
+        qt[x] = q[base + firstQuery * size + x];
+        ot[x] = 0;
+    }
+    if (t < 16) {
+        top[t] = masked;
+        sum[t] = 0;
+    }
+    gpuBarrier();
+
+    // the key tiles this block's queries see: all, or up to the last query's when causal
+    let tiles: int = blocksPerHead;
+    if (causal != 0) tiles = queryBlock + 1;
+    for (let tile = 0; tile < tiles; tile++) {
+        const firstKey = tile * 16;
+        for (let x = t; x < tileSize; x += 128) {
+            kt[x] = k[base + firstKey * size + x];
+            vt[x] = v[base + firstKey * size + x];
+        }
+        gpuBarrier();
+
+        // 256 scores, 2 a thread
+        for (let x = t; x < 256; x += 128) {
+            const c = x & 15;
+            const r = x >> 4;
+            let dot: float = 0;
+            for (let e = 0; e < size; e++) dot = dot + qt[r * size + e] * kt[c * size + e];
+            let score: float = dot * scale;
+            if (causal != 0 && firstKey + c > firstQuery + r) score = masked;
+            st[x] = score;
+        }
+        gpuBarrier();
+
+        // each row's new maximum, its probabilities, and the sum's and output's rescaling
+        if (t < 16) {
+            let high: float = top[t];
+            for (let c = 0; c < 16; c++) if (st[t * 16 + c] > high) high = st[t * 16 + c];
+            let rowSum: float = 0;
+            for (let c = 0; c < 16; c++) {
+                const p: float = Math.exp(st[t * 16 + c] - high);
+                st[t * 16 + c] = p;
+                rowSum = rowSum + p;
+            }
+            const factor: float = Math.exp(top[t] - high);
+            shrink[t] = factor;
+            sum[t] = sum[t] * factor + rowSum;
+            top[t] = high;
+        }
+        gpuBarrier();
+
+        for (let x = t; x < tileSize; x += 128) {
+            const e = x & (size - 1);
+            const r = x >> sizeShift;
+            let acc: float = ot[x] * shrink[r];
+            for (let c = 0; c < 16; c++) acc = acc + st[r * 16 + c] * vt[c * size + e];
+            ot[x] = acc;
+        }
+        gpuBarrier();
+    }
+
+    for (let x = t; x < tileSize; x += 128) {
+        const r = x >> sizeShift;
+        o[base + firstQuery * size + x] = ot[x] / sum[r];
+    }
+}
+
 // the same attention on the GPU in floats, per head: s = q·kᵀ (gpuMatMul), softmax (a kernel, a row a thread),
 // o = s·v (gpuMatMul); its arrays kept there, and with each head's copies (q, k, v there, o back)
 function benchAttentionGpu(heads: int, length: int, size: int, causal: boolean, reps: int): string {
@@ -182,6 +277,42 @@ function benchAttentionGpu(heads: int, length: int, size: int, causal: boolean, 
             }
     }) / reps;
 
+    // the fused kernel: every head in one launch, from arrays of all the heads
+    const all = heads * length * size;
+    const fq: float[] = [], fk: float[] = [], fv: float[] = [];
+    for (let h = 0; h < heads; h++)
+        for (let e = 0; e < length * size; e++) {
+            fq.push(qs[h][e]);
+            fk.push(ks[h][e]);
+            fv.push(vs[h][e]);
+        }
+    const fo = floatsOf(all);
+    const gfq = gpuArray(fq), gfk = gpuArray(fk), gfv = gpuArray(fv), gfo = gpuArray<float>(all);
+    let lengthShift = 0, sizeShift = 0;
+    while ((1 << lengthShift) < length) lengthShift++;
+    while ((1 << sizeShift) < size) sizeShift++;
+    gpuLaunch(attentionTiles, heads * length * 8, gfq, gfk, gfv, gfo, length, lengthShift, size, sizeShift, scale, mask);
+    gpuSync();
+    const fusedKept = gpuTime(() => {
+        for (let r = 0; r < reps; r++) gpuLaunch(attentionTiles, heads * length * 8, gfq, gfk, gfv, gfo, length, lengthShift, size, sizeShift, scale, mask);
+    }) / reps;
+    const fusedCopied = gpuTime(() => {
+        for (let r = 0; r < reps; r++) {
+            gpuWrite(gfq, fq);
+            gpuWrite(gfk, fk);
+            gpuWrite(gfv, fv);
+            gpuLaunch(attentionTiles, heads * length * 8, gfq, gfk, gfv, gfo, length, lengthShift, size, sizeShift, scale, mask);
+            gpuRead(gfo, fo);
+        }
+    }) / reps;
+
+    // the fused result against the per-head one, for every head
+    let apart = 0.0;
+    for (let h = 0; h < heads; h++) {
+        const perHead = gpuRead(go[h]);
+        for (let e = 0; e < length * size; e++) apart = Math.max(apart, Math.abs(fo[h * length * size + e] - perHead[e]));
+    }
+
     // the softmax checked once against the NPU's shape of things: each row of the last head sums to 1
     const sums = gpuRead(gs[heads - 1]);
     let worst = 0.0;
@@ -191,8 +322,11 @@ function benchAttentionGpu(heads: int, length: int, size: int, causal: boolean, 
         worst = Math.max(worst, Math.abs(total - 1));
     }
     const flops = 4.0 * heads * length * length * size;
-    return `gpu float ${kept.toFixed(2)} ms (${(flops / (kept * 1e9)).toFixed(2)} TFLOPS) kept there, ${copied.toFixed(2)} ms with copies` +
-           (worst > 0.001 ? ` (SOFTMAX WRONG: a row sums to 1 +- ${worst})` : "");
+    const tflops = (ms: number) => (flops / (ms * 1e9)).toFixed(2);
+    return `gpu per head ${kept.toFixed(2)} ms (${tflops(kept)} TFLOPS) kept there, ${copied.toFixed(2)} ms with copies; ` +
+           `gpu fused ${fusedKept.toFixed(2)} ms (${tflops(fusedKept)} TFLOPS) kept there, ${fusedCopied.toFixed(2)} ms with copies` +
+           (worst > 0.001 ? ` (SOFTMAX WRONG: a row sums to 1 +- ${worst})` : "") +
+           (apart > 0.001 ? ` (FUSED WRONG: ${apart} from the per-head result)` : "");
 }
 
 // attention of `heads` heads, `length` queries and keys of `size`: softmax(q·kᵀ / sqrt(size))·v as one graph

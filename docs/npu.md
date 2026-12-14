@@ -74,20 +74,28 @@ writes a and b there and reads c back for each product, as each NPU run does:
 The discrete GPU computes several times faster once its arrays are there, but a batch that has to go there and back
 is faster on the NPU (1.8 to 2.5 times). The integrated GPU, through this compiler's own matrix kernels, is 3 to 10
 times slower than the NPU.
-`npuAttention` against the same attention on the GPUs in floats, per head two `gpuMatMul`s and a softmax kernel (a
-row a thread; `npu_run_bench.ts`'s, not a fused attention kernel), "with copies" writing q, k and v there and reading
-the result back for each head (two runs each):
+`npuAttention` against the same attention on the GPUs in floats, two ways (`npu_run_bench.ts`'s kernels):
 
-| attention | NPU, one graph | RTX 5080, kept | RTX 5080, with copies | Intel Graphics, kept | with copies |
-|---|---|---|---|---|---|
-| 12 heads, 512 x 64 | 2.0 - 2.8 ms | 5.5 ms | 7.4 ms | 43 ms | 45 ms |
-| 12 heads, 512 x 64, causal | 2.9 - 4.0 ms | 5.4 ms | 7.2 ms | 43 ms | 46 ms |
-| 32 heads, 1024 x 128, causal | 19 - 27 ms (0.6 - 0.9 TFLOPS) | 29 ms (0.6 TFLOPS) | 39 - 40 ms | 348 ms | 362 ms |
+- **per head:** two `gpuMatMul`s and a softmax kernel (a row a thread) for each head;
+- **fused:** one kernel for every head, as flash attention does it: a block of 128 threads takes 16 queries and
+  goes through the keys 16 at a time in its shared memory (`gpuShared`, `gpuBarrier`), with an online softmax, so
+  the scores never go to the GPU's memory. Checked against the per-head result.
 
-The NPU's one graph is ahead of the RTX 5080 here (1.3 to 2.7 times; 1.8 to 3.7 with copies), not because the
-NPU computes faster (the batches above show the GPU's products are) but because the GPU runs 3 kernels a head
-and its softmax is a plain one; a fused attention kernel on the GPU would change that. The integrated GPU is 11
-to 19 times slower than the NPU.
+"With copies" writes q, k and v to the GPU and reads the result back each run (two runs each):
+
+| attention | NPU, one graph | RTX 5080 per head, kept / with copies | RTX 5080 fused, kept / with copies |
+|---|---|---|---|
+| 12 heads, 512 x 64 | 2.1 - 2.3 ms | 5.6 / 7.5 ms | 1.2 - 1.3 / 1.7 - 1.8 ms |
+| 12 heads, 512 x 64, causal | 3.1 - 3.2 ms | 5.4 - 5.6 / 7.3 - 7.5 ms | 0.7 - 0.8 / 1.2 - 1.4 ms |
+| 32 heads, 1024 x 128, causal | 21 ms (0.8 TFLOPS) | 28 - 30 / 39 - 41 ms | 8.8 - 9.8 / 14 - 15 ms (1.8 - 2.0 TFLOPS) |
+
+The fused kernel puts the RTX 5080 ahead of the NPU (1.7 to 4.3 times, 1.2 to 2.7 with copies); the per-head
+version, 3 kernels a head and the scores through the GPU's memory, is behind it.
+
+On the 285K's integrated GPU (`TSLANG_GPU=level-zero`) the per-head version takes 43 ms (12 heads, 512 x 64) and
+348 ms (32 heads, 1024 x 128), 13 to 19 times the NPU's time, and the fused kernel 700 ms and 6.7 s: its kernels
+with shared memory and barriers run far slower there than on the RTX 5080, which is not explained yet. The NPU
+is the integrated choice for attention.
 
 - The first argument is the `f16[]` the result is written to, flat, row-major; the second the arrow; then, for each of
   the arrow's parameters in order, its input written in the call as `[array, sizes]`: an `f16[]` and its 1 to 4
