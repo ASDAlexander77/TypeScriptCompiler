@@ -124,6 +124,8 @@ so a kernel shaped for NVIDIA's GPUs is a poor fit there. The NPU is the integra
   - `npuMaxPool(x, options)` and `npuAvgPool(x, options)`: pooling of `x` [N, C, H, W], the options written in the
     call as for `npuConv2d`: `kernel` (given), `strides` (the kernel's by default) and `pads` (0). An average is of
     the window's elements in the input, pads left out;
+  - `npuMaxPool3d(x, options)`, `npuAvgPool3d(x, options)`: the same of `x` [N, C, D, H, W], each of kernel,
+    strides and pads a number or `[d, h, w]`;
   - `npuLayerNorm(x, gamma?, beta?, epsilon?)`: `x` normalized along its last axis, `(x - mean) / sqrt(variance +
     epsilon)`, times `gamma` plus `beta` (each the last axis's size) when given; `epsilon` a number written in the
     call (1e-5 by default);
@@ -241,7 +243,7 @@ times the integrated GPU's `float` products here (in `f16`). A discrete GPU is f
 
 ## Not done
 
-- More operations: global pooling (a mean over both axes is `npuMean(npuMean(x))`), 1-D convolutions, 3-D pooling, reductions over several axes at once; and more than one result from a graph.
+- More operations: global pooling (a mean over both axes is `npuMean(npuMean(x))`), 1-D convolutions and pooling, reductions over several axes at once; and more than one result from a graph.
 - `Float16Array`s, and arrays kept on the NPU between products (as `GpuArray`s are on the GPU): each product copies.
 - Other NPUs: AMD's and Qualcomm's have no Level Zero driver (DirectML reaches them on Windows).
 - Tests on CI, which has no NPU: `test/npu/CMakeLists.txt` compiles the calls and checks the errors; `npu_matmul.ts`,

@@ -509,7 +509,7 @@ typedef struct
     int keepDims;                                     // a reduction's
     int64_t strides[3], pads[3], dilations[3];        // Convolution's (depth,) height, width; pooling's
     int spatial;                                      // a convolution's axes after N and C: 2 or 3
-    int64_t kernel[2];                                // pooling's
+    int64_t kernel[3];                                // pooling's
     float epsilon;                                    // BatchNormInference's
     int integer;                                      // its result i64 (Convert's: a gather's indices)
     char padMode;                                     // Pad's: c(onstant), e(dge), r(eflect), s(ymmetric)
@@ -947,40 +947,47 @@ static int npuParseProgram(NpuProgram *program, const char *text, int inputCount
             continue;
         }
 
-        // mpool / apool<kernel h>,<kernel w>,<stride h>,<stride w>,<pad h>,<pad w>: x [N, C, H, W]
+        // mpool / apool<kernel h>,<kernel w>,<stride h>,<stride w>,<pad h>,<pad w>: x [N, C, H, W]; mpool3d / apool3d
+        // <kernel d,h,w>,<strides d,h,w>,<pads d,h,w>: x [N, C, D, H, W]
         if (strncmp(token, "mpool", 5) == 0 || strncmp(token, "apool", 5) == 0)
         {
-            int64_t values[6];
-            if (!npuIntegers(token + 5, values, 6))
-                return npuFail(program, "a pooling's attributes are not six integers");
+            int spatial = strncmp(token + 5, "3d", 2) == 0 ? 3 : 2;
+            int64_t values[9];
+            if (!npuIntegers(token + (spatial == 3 ? 7 : 5), values, 3 * spatial))
+                return npuFail(program, "a pooling's attributes are not its kernel, strides and pads");
             if (depth < 1)
                 return npuFail(program, "a pooling without its input");
             const NpuNode *x = &program->nodes[stack[depth - 1]];
-            const char *name = token[0] == 'm' ? "npuMaxPool" : "npuAvgPool";
+            const char *name = token[0] == 'm' ? (spatial == 3 ? "npuMaxPool3d" : "npuMaxPool")
+                                               : (spatial == 3 ? "npuAvgPool3d" : "npuAvgPool");
             char xShape[96];
             npuShapeText(xShape, sizeof(xShape), x);
-            if (x->rank != 4)
+            if (x->rank != 2 + spatial)
             {
-                snprintf(program->error, sizeof(program->error), "%s takes an input [N, C, H, W], not %s", name,
-                         xShape);
+                snprintf(program->error, sizeof(program->error), "%s takes an input %s, not %s", name,
+                         spatial == 3 ? "[N, C, D, H, W]" : "[N, C, H, W]", xShape);
                 return 0;
             }
             node->type = token[0] == 'm' ? "MaxPool" : "AvgPool";
             node->arity = 1;
-            node->rank = 4;
+            node->spatial = spatial;
+            node->rank = 2 + spatial;
             node->dims[0] = x->dims[0];
             node->dims[1] = x->dims[1];
-            for (int d = 0; d < 2; d++)
+            for (int d = 0; d < spatial; d++)
             {
                 node->kernel[d] = values[d];
-                node->strides[d] = values[2 + d];
-                node->pads[d] = values[4 + d];
+                node->strides[d] = values[spatial + d];
+                node->pads[d] = values[2 * spatial + d];
                 int64_t extent = x->dims[2 + d] + 2 * node->pads[d] - node->kernel[d];
                 if (node->kernel[d] <= 0 || node->strides[d] <= 0 || node->pads[d] < 0 || extent < 0)
                 {
+                    char kernel[64] = "";
+                    for (int k = 0; k < spatial; k++)
+                        snprintf(kernel + strlen(kernel), sizeof(kernel) - strlen(kernel), "%s%lld", k ? " x " : "",
+                                 (long long)values[k]);
                     snprintf(program->error, sizeof(program->error),
-                             "%s of %s with a kernel of %lld x %lld: the kernel does not fit the input", name, xShape,
-                             (long long)values[0], (long long)values[1]);
+                             "%s of %s with a kernel of %s: the kernel does not fit the input", name, xShape, kernel);
                     return 0;
                 }
                 node->dims[2 + d] = extent / node->strides[d] + 1;
@@ -2132,13 +2139,24 @@ static char *npuProgramXml(const NpuProgram *program, size_t *size, uint8_t **we
                           strides, dilations, pads, pads);
             }
             else if (strcmp(node->type, "MaxPool") == 0 || strcmp(node->type, "AvgPool") == 0)
+            {
+                // each attribute a number an axis after N and C
+                char strides[64] = "", pads[64] = "", kernel[64] = "";
+                for (int d = 0; d < node->spatial; d++)
+                {
+                    const char *comma = d ? "," : "";
+                    snprintf(strides + strlen(strides), sizeof(strides) - strlen(strides), "%s%lld", comma,
+                             (long long)node->strides[d]);
+                    snprintf(pads + strlen(pads), sizeof(pads) - strlen(pads), "%s%lld", comma,
+                             (long long)node->pads[d]);
+                    snprintf(kernel + strlen(kernel), sizeof(kernel) - strlen(kernel), "%s%lld", comma,
+                             (long long)node->kernel[d]);
+                }
                 npuAppend(&xml,
-                          "<data strides=\"%lld,%lld\" pads_begin=\"%lld,%lld\" pads_end=\"%lld,%lld\" "
-                          "kernel=\"%lld,%lld\" rounding_type=\"floor\" auto_pad=\"explicit\"%s/>",
-                          (long long)node->strides[0], (long long)node->strides[1], (long long)node->pads[0],
-                          (long long)node->pads[1], (long long)node->pads[0], (long long)node->pads[1],
-                          (long long)node->kernel[0], (long long)node->kernel[1],
-                          node->type[0] == 'A' ? " exclude-pad=\"true\"" : "");
+                          "<data strides=\"%s\" pads_begin=\"%s\" pads_end=\"%s\" kernel=\"%s\" "
+                          "rounding_type=\"floor\" auto_pad=\"explicit\"%s/>",
+                          strides, pads, pads, kernel, node->type[0] == 'A' ? " exclude-pad=\"true\"" : "");
+            }
             else if (strcmp(node->type, "BatchNormInference") == 0)
                 npuAppend(&xml, "<data epsilon=\"%.9g\"/>", (double)node->epsilon);
             else if (strcmp(node->type, "Reshape") == 0)

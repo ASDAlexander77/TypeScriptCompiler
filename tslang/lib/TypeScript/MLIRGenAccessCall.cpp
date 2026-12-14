@@ -3348,7 +3348,7 @@ namespace mlirgen
         };
         auto unsupported = [&](const std::string &what) {
             emitError(location) << "npuRun's arrow computes on the NPU: its parameters, numbers, + - * / **, Math's "
-                                   "abs, sqrt, exp, log, tanh, floor, ceil, max, min and pow, npuMatMul, npuConv2d, npuDepthwiseConv2d, npuConv3d, "
+                                   "abs, sqrt, exp, log, tanh, floor, ceil, max, min and pow, npuMatMul, npuConv2d, npuDepthwiseConv2d, npuConv3d, npuMaxPool3d, npuAvgPool3d, "
                                    "npuMaxPool, npuAvgPool, npuBatchNorm, npuReshape, npuTranspose, npuConcat, "
                                    "npuSlice, npuGather, npuPad, npuResize, npuScatter, npuTopK, npuTopKIndices, "
                                    "npuLayerNorm, npuAttention, npuGroupNorm, npuGelu, "
@@ -4198,19 +4198,25 @@ namespace mlirgen
             }
 
             // npuMaxPool / npuAvgPool(x, { kernel, strides?, pads? }): x [N, C, H, W]; each option a number (height
-            // and width) or [height, width], written in the call; strides the kernel's by default
-            if (name == "npuMaxPool" || name == "npuAvgPool")
+            // and width) or [height, width], written in the call; strides the kernel's by default. npuMaxPool3d /
+            // npuAvgPool3d: the same of x [N, C, D, H, W], each option a number or [d, h, w]
+            if (name == "npuMaxPool" || name == "npuAvgPool" || name == "npuMaxPool3d" || name == "npuAvgPool3d")
             {
-                std::string written = name + "'s options are written in the call: { kernel: k | [kh, kw], strides: s | "
-                                             "[sh, sw], pads: p | [ph, pw] }, integers, the kernel given";
+                size_t spatial = name.size() > 10 ? 3 : 2;
+                std::string written =
+                    name + "'s options are written in the call: " +
+                    (spatial == 3 ? "{ kernel: k | [kd, kh, kw], strides: s | [sd, sh, sw], pads: p | [pd, ph, pw] }"
+                                  : "{ kernel: k | [kh, kw], strides: s | [sh, sw], pads: p | [ph, pw] }") +
+                    ", integers, the kernel given";
                 if (callArguments.size() != 2 || callArguments[1] != SyntaxKind::ObjectLiteralExpression)
                 {
                     emitError(location) << "npuRun's arrow: " << name << "(x, { kernel, strides?, pads? }) takes the "
-                                        << "input [N, C, H, W] and the window: " << written;
+                                        << "input " << (spatial == 3 ? "[N, C, D, H, W]" : "[N, C, H, W]")
+                                        << " and the window: " << written;
                     return mlir::failure();
                 }
 
-                int64_t kernel[2] = {0, 0}, strides[2] = {0, 0}, pads[2] = {0, 0};
+                int64_t kernel[3] = {0, 0, 0}, strides[3] = {0, 0, 0}, pads[3] = {0, 0, 0};
                 auto stridesGiven = false;
                 for (auto property : callArguments[1].as<ObjectLiteralExpression>()->properties)
                 {
@@ -4233,22 +4239,26 @@ namespace mlirgen
                         return mlir::failure();
                     }
 
+                    // a number for every axis, or one each
                     stridesGiven = stridesGiven || values == strides;
                     auto ok = false;
                     if (initializer == SyntaxKind::ArrayLiteralExpression)
                     {
                         auto elements = initializer.as<ArrayLiteralExpression>()->elements;
-                        ok = elements.size() == 2 && integerOf(elements[0], values[0]) &&
-                             integerOf(elements[1], values[1]);
+                        ok = elements.size() == spatial;
+                        for (size_t d = 0; ok && d < spatial; d++)
+                            ok = integerOf(elements[d], values[d]);
                     }
                     else if (integerOf(initializer, values[0]))
                     {
-                        values[1] = values[0];
+                        for (size_t d = 1; d < spatial; d++)
+                            values[d] = values[0];
                         ok = true;
                     }
 
-                    if (!ok || (values != pads && (values[0] < 1 || values[1] < 1)) ||
-                        (values == pads && (values[0] < 0 || values[1] < 0)))
+                    for (size_t d = 0; ok && d < spatial; d++)
+                        ok = values == pads ? values[d] >= 0 : values[d] >= 1;
+                    if (!ok)
                     {
                         emitError(location) << written << ": kernel and strides at least 1, pads at least 0";
                         return mlir::failure();
@@ -4262,16 +4272,19 @@ namespace mlirgen
                 }
 
                 if (!stridesGiven)
-                {
-                    strides[0] = kernel[0];
-                    strides[1] = kernel[1];
-                }
+                    for (size_t d = 0; d < spatial; d++)
+                        strides[d] = kernel[d];
 
                 if (mlir::failed(npuProgramOf(location, callArguments[0], parameters, program)))
                     return mlir::failure();
-                append(std::string(name == "npuMaxPool" ? "mpool" : "apool") + std::to_string(kernel[0]) + "," +
-                       std::to_string(kernel[1]) + "," + std::to_string(strides[0]) + "," +
-                       std::to_string(strides[1]) + "," + std::to_string(pads[0]) + "," + std::to_string(pads[1]));
+                // mpool / apool<kernel>,<strides>,<pads> (mpool3d / apool3d: 3 of each)
+                std::string token = std::string(name.substr(3, 3) == "Max" ? "mpool" : "apool") +
+                                    (spatial == 3 ? "3d" : "");
+                auto first = true;
+                for (auto values : {kernel, strides, pads})
+                    for (size_t d = 0; d < spatial; d++, first = false)
+                        token += (first ? "" : ",") + std::to_string(values[d]);
+                append(token);
                 return mlir::success();
             }
 
