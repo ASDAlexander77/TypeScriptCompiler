@@ -1879,24 +1879,137 @@ class MLIRGenImpl
     // named until after the store (the caller releases what this returns), as an array is (mlirGenGrowArrayForWrite).
     // -mm=rc: under -mm=own whether the local is counted is only known after its analysis, which holds the object
     // there (OwnershipInferencePass, holdFieldObjectsAcrossReassign).
-    // (the object is the one read out of the local, followed to it through a base class's storage - `p.v` of a `v` a base
-    // declares, #1398 - and through the fields a nested field is under - `p.v.w = (p = mkK(), ..)`, whose `p.v` goes with
-    // `p`'s object, #1400; and a captured local is given another value by any call the right side makes, which may run a
-    // closure that assigns it - `p.v = (r(), ..)`, #1399)
+    // (the object the field is in, found under the local through a base class's storage - `p.v` of a `v` a base declares,
+    // #1398 - and through the fields and elements a nested field is under, nullable or not - `p.v.w`, `p.v!.w`,
+    // `p.arr[0].w` (#1400, #1408). It is given up by a store to any place on the way: the local - an owning local's slot,
+    // or a captured one's cell, in the declaring frame or through a capture box in a closure (#1406) - or a field or
+    // element above it (`p.v.w = (p.v = new V(1), ..)`, #1408); and a captured local by any call the right side makes,
+    // which may run a closure that assigns it (`p.v = (r(), ..)`, #1399). The field may be an interface's (#1407), and the
+    // store may be in a region under the field's block (`p.v ??= (p = mkK(), ..)`, held from the region's start, #1405))
+    static bool sameFieldPlace(mlir::Value left, mlir::Value right, int depth = 0)
+    {
+        if (left == right)
+        {
+            return true;
+        }
+
+        if (depth > 8 || !left || !right)
+        {
+            return false;
+        }
+
+        // (through a cast, and a base class's storage of the object: `q.v` of a `v` a base declares)
+        auto skip = [](mlir::Value value) {
+            for (auto depth = 0; depth < 8; depth++)
+            {
+                if (auto castOp = value.getDefiningOp<mlir_ts::CastOp>())
+                {
+                    value = castOp.getIn();
+                    continue;
+                }
+
+                auto refType = dyn_cast<mlir_ts::RefType>(value.getType());
+                auto storageRef = value.getDefiningOp<mlir_ts::PropertyRefOp>();
+                if (storageRef && refType && isa<mlir_ts::ClassStorageType>(refType.getElementType()))
+                {
+                    value = storageRef.getObjectRef();
+                    continue;
+                }
+
+                break;
+            }
+
+            return value;
+        };
+        auto sameValue = [&](mlir::Value a, mlir::Value b) {
+            a = skip(a);
+            b = skip(b);
+
+            auto loadA = a.getDefiningOp<mlir_ts::LoadOp>();
+            auto loadB = b.getDefiningOp<mlir_ts::LoadOp>();
+            return a == b || (loadA && loadB && sameFieldPlace(loadA.getReference(), loadB.getReference(), depth + 1));
+        };
+
+        // (a captured local's cell, read out of the capture box at each mention in a closure)
+        auto cellA = left.getDefiningOp<mlir_ts::LoadOp>();
+        auto cellB = right.getDefiningOp<mlir_ts::LoadOp>();
+        if (cellA && cellB)
+        {
+            return sameFieldPlace(cellA.getReference(), cellB.getReference(), depth + 1);
+        }
+
+        auto fieldA = left.getDefiningOp<mlir_ts::PropertyRefOp>();
+        auto fieldB = right.getDefiningOp<mlir_ts::PropertyRefOp>();
+        if (fieldA && fieldB)
+        {
+            return fieldA.getPosition() == fieldB.getPosition() && sameValue(fieldA.getObjectRef(), fieldB.getObjectRef());
+        }
+
+        auto ifaceA = left.getDefiningOp<mlir_ts::InterfaceSymbolRefOp>();
+        auto ifaceB = right.getDefiningOp<mlir_ts::InterfaceSymbolRefOp>();
+        if (ifaceA && ifaceB)
+        {
+            return ifaceA.getIndex() == ifaceB.getIndex() && sameValue(ifaceA->getOperand(0), ifaceB->getOperand(0));
+        }
+
+        auto elementA = left.getDefiningOp<mlir_ts::ElementRefOp>();
+        auto elementB = right.getDefiningOp<mlir_ts::ElementRefOp>();
+        if (elementA && elementB)
+        {
+            auto indexA = elementA->getOperand(1);
+            auto indexB = elementB->getOperand(1);
+            auto constA = indexA.getDefiningOp<mlir_ts::ConstantOp>();
+            auto constB = indexB.getDefiningOp<mlir_ts::ConstantOp>();
+            auto sameIndex = indexA == indexB || (constA && constB && constA.getValue() == constB.getValue());
+            return sameIndex && sameValue(elementA->getOperand(0), elementB->getOperand(0));
+        }
+
+        return false;
+    }
+
     mlir::Value holdFieldObjectForWrite(mlir::Location location, mlir::Value storeReference)
     {
-        auto propertyRefOp = storeReference.getDefiningOp<mlir_ts::PropertyRefOp>();
-        if (compileOptions.memoryModel != MemoryModelRC || !propertyRefOp ||
-            propertyRefOp->getBlock() != builder.getInsertionBlock())
+        auto *fieldOp = storeReference.getDefiningOp();
+        if (compileOptions.memoryModel != MemoryModelRC || !fieldOp ||
+            !mlir::isa<mlir_ts::PropertyRefOp, mlir_ts::InterfaceSymbolRefOp>(fieldOp))
         {
             return mlir::Value();
         }
 
-        mlir_ts::LoadOp loadOp;
-        auto object = propertyRefOp.getObjectRef();
-        for (auto depth = 0; depth < 16 && !loadOp; depth++)
+        // where the store is: the field's block, or a block of a region under it
+        auto *fieldBlock = fieldOp->getBlock();
+        auto *storeBlock = builder.getInsertionBlock();
+        mlir::Operation *regionOp = nullptr;
+        if (storeBlock != fieldBlock)
         {
-            auto read = object;
+            regionOp = storeBlock->getParentOp() ? fieldBlock->findAncestorOpInBlock(*storeBlock->getParentOp()) : nullptr;
+            if (!regionOp || !fieldOp->isBeforeInBlock(regionOp))
+            {
+                return mlir::Value();
+            }
+        }
+
+        // the object the field is in (through a base class's storage: the object, not its storage, #1398), and the
+        // places it is under, down to the local's
+        auto object = fieldOp->getOperand(0);
+        for (auto depth = 0; depth < 8; depth++)
+        {
+            auto refType = dyn_cast<mlir_ts::RefType>(object.getType());
+            auto storageRef = object.getDefiningOp<mlir_ts::PropertyRefOp>();
+            if (!storageRef || !refType || !isa<mlir_ts::ClassStorageType>(refType.getElementType()))
+            {
+                break;
+            }
+
+            object = storageRef.getObjectRef();
+        }
+
+        llvm::SmallVector<mlir::Value> places;
+        mlir::Value localPlace;
+        auto under = object;
+        for (auto depth = 0; depth < 16; depth++)
+        {
+            auto read = under;
             if (auto castOp = read.getDefiningOp<mlir_ts::CastOp>())
             {
                 read = castOp.getIn();
@@ -1906,47 +2019,94 @@ class MLIRGenImpl
             auto storageRef = read.getDefiningOp<mlir_ts::PropertyRefOp>();
             if (storageRef && refType && isa<mlir_ts::ClassStorageType>(refType.getElementType()))
             {
-                object = storageRef.getObjectRef();
+                under = storageRef.getObjectRef();
                 continue;
             }
 
             auto load = read.getDefiningOp<mlir_ts::LoadOp>();
             if (!load)
             {
-                return mlir::Value();
+                break;
             }
 
-            if (auto fieldRef = load.getReference().getDefiningOp<mlir_ts::PropertyRefOp>();
-                fieldRef && isa<mlir_ts::ClassType>(load.getType()))
+            auto place = load.getReference();
+            if (auto fieldRef = place.getDefiningOp<mlir_ts::PropertyRefOp>(); fieldRef && !isCapturedCellSlot(load.getResult()) &&
+                !isCapturedCellSlot(place))
             {
-                object = fieldRef.getObjectRef();
+                places.push_back(place);
+                under = fieldRef.getObjectRef();
                 continue;
             }
 
-            loadOp = load;
+            if (auto elementRef = place.getDefiningOp<mlir_ts::ElementRefOp>())
+            {
+                places.push_back(place);
+                under = elementRef->getOperand(0);
+                continue;
+            }
+
+            if (auto ifaceRef = place.getDefiningOp<mlir_ts::InterfaceSymbolRefOp>())
+            {
+                places.push_back(place);
+                under = ifaceRef->getOperand(0);
+                continue;
+            }
+
+            localPlace = place;
+            break;
         }
 
-        if (!loadOp || !isOwnedLocalSlot(loadOp.getReference()) || !mth.ownsHeapMemory(location, loadOp.getType()))
+        if (!mth.ownsHeapMemory(location, object.getType()))
         {
             return mlir::Value();
         }
 
-        // (the object as it was read for the field, cast to the class: what is held)
-        auto slot = loadOp.getReference();
-        auto captured = isCapturedVariableCell(slot);
-        auto reassigned = false;
-        for (auto *op = propertyRefOp->getNextNode(); op && !reassigned; op = op->getNextNode())
-        {
+        auto ownedLocal = localPlace && (isOwnedLocalSlot(localPlace) || isCapturedCellSlot(localPlace));
+        auto captured = localPlace && (isCapturedVariableCell(localPlace) || isCapturedCellSlot(localPlace));
+        auto gives = [&](mlir::Operation *op) {
+            auto found = false;
             op->walk([&](mlir::Operation *inner) {
-                if (auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(inner); storeOp && storeOp.getReference() == slot)
+                if (auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(inner))
                 {
-                    reassigned = true;
+                    auto reference = storeOp.getReference();
+                    found |= ownedLocal && sameFieldPlace(reference, localPlace);
+                    found |= llvm::any_of(places, [&](mlir::Value place) { return sameFieldPlace(reference, place); });
                 }
 
                 // (the calls own takes for one, isCall: an invoke is not a CallOpInterface)
-                reassigned |= captured && (mlir::isa<mlir::CallOpInterface>(inner) ||
-                                           mlir::isa<mlir_ts::InvokeOp, mlir_ts::InvokeHybridOp>(inner));
+                found |= captured && (mlir::isa<mlir::CallOpInterface>(inner) ||
+                                      mlir::isa<mlir_ts::InvokeOp, mlir_ts::InvokeHybridOp>(inner));
             });
+            return found;
+        };
+
+        auto reassigned = false;
+        if (!regionOp)
+        {
+            for (auto *op = fieldOp->getNextNode(); op && !reassigned; op = op->getNextNode())
+            {
+                reassigned = gives(op);
+            }
+        }
+        else
+        {
+            // (nothing between the field and the region gives it up: held from where the region's block starts)
+            for (auto *op = fieldOp->getNextNode(); op && op != regionOp; op = op->getNextNode())
+            {
+                if (gives(op))
+                {
+                    return mlir::Value();
+                }
+            }
+
+            for (auto &op : *storeBlock)
+            {
+                if (gives(&op))
+                {
+                    reassigned = true;
+                    break;
+                }
+            }
         }
 
         if (!reassigned)
@@ -1955,7 +2115,15 @@ class MLIRGenImpl
         }
 
         mlir::OpBuilder::InsertionGuard guard(builder);
-        builder.setInsertionPointAfter(propertyRefOp);
+        if (regionOp)
+        {
+            builder.setInsertionPointToStart(storeBlock);
+        }
+        else
+        {
+            builder.setInsertionPointAfter(fieldOp);
+        }
+
         builder.create<mlir_ts::RetainOp>(location, object);
         return object;
     }
@@ -11011,7 +11179,9 @@ class MLIRGenImpl
                 storeReference = storeElementRef->getResult(0);
             }
 
-            auto heldObject = holdFieldObjectForWrite(location, storeReference);
+            // (the field as the left side named it: an interface's optional field is written through a place taken
+            // after the right side, from which a scan for what the right side did sees nothing)
+            auto heldObject = holdFieldObjectForWrite(location, loadOp.getReference());
 
             // `n = n`, or `n = (n = f(), n)`: the value was just read out of this local and nothing since has
             // written anywhere, so storing it back changes nothing. Emitting it anyway costs -mm=own the

@@ -343,18 +343,21 @@ namespace own_inference
             return refType && mlir::isa<mlir_ts::ClassStorageType>(refType.getElementType());
         };
 
-        llvm::SmallVector<mlir_ts::PropertyRefOp> fields;
-        getFunction()->walk([&](mlir_ts::PropertyRefOp propertyRefOp) {
+        // (a field of a class, an object literal, or one seen through an interface, #1407)
+        llvm::SmallVector<mlir::Operation *> fields;
+        getFunction()->walk([&](mlir::Operation *op) {
             // (not a base's storage: the field read through it is the one named, #1398)
-            if (!isStorageRef(propertyRefOp.getResult()))
+            if ((mlir::isa<mlir_ts::PropertyRefOp>(op) && !isStorageRef(op->getResult(0))) ||
+                mlir::isa<mlir_ts::InterfaceSymbolRefOp>(op))
             {
-                fields.push_back(propertyRefOp);
+                fields.push_back(op);
             }
         });
-        for (auto propertyRefOp : fields)
+        std::optional<mlir::PostDominanceInfo> postDominance;
+        for (auto *propertyRefOp : fields)
         {
             // (through a base's storage to the object: `p.v` of a `v` a base class declares, #1398)
-            auto object = propertyRefOp.getObjectRef();
+            auto object = propertyRefOp->getOperand(0);
             while (isStorageRef(object))
             {
                 auto storageRef = object.getDefiningOp<mlir_ts::PropertyRefOp>();
@@ -374,7 +377,16 @@ namespace own_inference
 
             auto loadOp = read.getDefiningOp<mlir_ts::LoadOp>();
             auto slotOp = loadOp ? loadOp.getReference().getDefiningOp<mlir_ts::VariableOp>() : mlir_ts::VariableOp();
-            if (!slotOp || !mlir::isa<mlir_ts::ClassType>(object.getType()))
+            // (or a captured local's cell, read out of the capture box in a closure: `p.v = (p = mkK(), ..)` in the closure
+            // that captured `p`, #1406)
+            auto cellOf = [](mlir::Value reference) {
+                auto cellRead = reference ? reference.getDefiningOp<mlir_ts::LoadOp>() : mlir_ts::LoadOp();
+                auto boxField = cellRead ? cellRead.getReference().getDefiningOp<mlir_ts::PropertyRefOp>() : mlir_ts::PropertyRefOp();
+                auto boxType = boxField ? mlir::dyn_cast<mlir_ts::RefType>(boxField.getObjectRef().getType()) : mlir_ts::RefType();
+                return boxType && mlir::isa<mlir_ts::TupleType>(boxType.getElementType()) ? boxField : mlir_ts::PropertyRefOp();
+            };
+            auto cell = loadOp ? cellOf(loadOp.getReference()) : mlir_ts::PropertyRefOp();
+            if ((!slotOp && !cell) || !mlir::isa<mlir_ts::ClassType, mlir_ts::ObjectType, mlir_ts::InterfaceType>(object.getType()))
             {
                 continue;
             }
@@ -382,18 +394,37 @@ namespace own_inference
             // (a captured local is given another value by any call, which may run a closure that assigns it: `p.v = (r(),
             // ..)` of a `const r = () => { p = mkK(); }`, #1399)
             auto counted = fn.countedValues.contains(loadOp.getReference());
-            auto captured = slotOp.getCaptured().value_or(false);
-            if (!counted && !isOwningVariable(slotOp))
-            {
-                continue;
-            }
+            auto captured = cell || slotOp.getCaptured().value_or(false);
+            // (a local that does not own: only the release of what was read from it gives the object up - the read
+            // that took it, before an overwrite: `p.v = (p = mkO(), ..)` of an interface's optional field)
+            auto owning = counted || cell || isOwningVariable(slotOp);
+            captured &= owning;
 
             auto slot = loadOp.getReference();
-            auto field = propertyRefOp.getResult();
+            auto field = propertyRefOp->getResult(0);
+            // (an interface's optional field is written through a place taken after the right side: what the right
+            // side did is after the read of the local, #1407)
+            mlir::Operation *start = propertyRefOp;
+            if (propertyRefOp->hasAttr(INTERFACE_OPTIONAL_WRITE_ATTR) && loadOp->getBlock() == propertyRefOp->getBlock())
+            {
+                start = loadOp;
+            }
+
             auto gives = [&](mlir::Operation *op) {
                 auto found = false;
                 op->walk([&](mlir::Operation *inner) {
-                    if (auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(inner); storeOp && storeOp.getReference() == slot)
+                    // (the object's release while the field is still to be used: its owner, the read, gave it back)
+                    if (auto releaseOp = mlir::dyn_cast<mlir_ts::ReleaseOp>(inner);
+                        releaseOp && (releaseOp->getOperand(0) == read || releaseOp->getOperand(0) == object))
+                    {
+                        found = true;
+                    }
+
+                    if (auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(inner);
+                        owning && storeOp && (storeOp.getReference() == slot ||
+                                    (cell && cellOf(storeOp.getReference()) &&
+                                     cellOf(storeOp.getReference()).getObjectRef() == cell.getObjectRef() &&
+                                     cellOf(storeOp.getReference()).getPosition() == cell.getPosition())))
                     {
                         found = true;
                     }
@@ -405,7 +436,7 @@ namespace own_inference
 
             mlir::Operation *reassign = nullptr;
             mlir::Operation *lastUse = nullptr;
-            for (auto *op = propertyRefOp->getNextNode(); op; op = op->getNextNode())
+            for (auto *op = start->getNextNode(); op; op = op->getNextNode())
             {
                 auto usesField = false;
                 op->walk([&](mlir::Operation *inner) { usesField |= llvm::is_contained(inner->getOperands(), field); });
@@ -423,13 +454,22 @@ namespace own_inference
             // ...or in a block after this one, given another value on the way to it: in a branch of the right side
             // (`p.v = (c ? (p = mkK()) : null, ..)`, `p ??= mkK()`, #1397), or after one (`p.v = (c ? take(p) : 0, p =
             // mkK(), ..)`, #1401). Held by an extra owner, which the release on the way takes
+            // (also when the field is used in a block after this one, besides: its last use is there - an optional
+            // field's write past the check that it has a place, the read of `q.v ??= ..`'s result after the branch)
             auto acrossBlocks = false;
-            if (!lastUse)
+            mlir::Block *holdInBlock = nullptr;
+            mlir::Block *releaseBlock = nullptr;
+            auto *region = propertyRefOp->getParentRegion();
+            auto *fieldBlock = propertyRefOp->getBlock();
+            auto usedInOtherBlock = llvm::any_of(field.getUsers(), [&](mlir::Operation *user) {
+                auto *inRegion = region->findAncestorOpInRegion(*user);
+                return !inRegion || inRegion->getBlock() != fieldBlock;
+            });
+            if (!lastUse || usedInOtherBlock)
             {
-                auto *region = propertyRefOp->getParentRegion();
-                auto *fieldBlock = propertyRefOp->getBlock();
-                mlir::Block *useBlock = nullptr;
-                auto oneBlock = true;
+                // the uses in other blocks: the last of them in the block that comes after all the others
+                llvm::SmallVector<mlir::Operation *> uses;
+                auto inRegionOnly = true;
                 for (auto *user : field.getUsers())
                 {
                     // (not a use in the field's own block: no reassignment there has a use after it, or the scan above
@@ -440,23 +480,63 @@ namespace own_inference
                         continue;
                     }
 
-                    if (!inRegion || (useBlock && inRegion->getBlock() != useBlock))
+                    if (!inRegion)
                     {
-                        oneBlock = false;
+                        inRegionOnly = false;
                         break;
                     }
 
-                    useBlock = inRegion->getBlock();
-                    if (!lastUse || lastUse->isBeforeInBlock(inRegion))
-                    {
-                        lastUse = inRegion;
-                    }
+                    uses.push_back(inRegion);
                 }
 
-                if (!oneBlock || !useBlock || useBlock == fieldBlock || lastUse->hasTrait<mlir::OpTrait::IsTerminator>())
+                if (!inRegionOnly || uses.empty())
                 {
                     continue;
                 }
+
+                if (!postDominance)
+                {
+                    postDominance.emplace(getFunction());
+                }
+
+                mlir::Block *useBlock = nullptr;
+                for (auto *use : uses)
+                {
+                    auto *block = use->getBlock();
+                    if (llvm::all_of(uses, [&](mlir::Operation *other) {
+                            return postDominance->postDominates(block, other->getBlock());
+                        }) &&
+                        postDominance->postDominates(block, fieldBlock))
+                    {
+                        useBlock = block;
+                        break;
+                    }
+                }
+
+                // ...or, all in one block that not every way passes (`p.v ??= (p = mkK(), ..)`: the store in the branch
+                // that runs the right side), held there - when the object is given up nowhere before it
+                auto oneUseBlock = llvm::all_of(uses, [&](mlir::Operation *use) { return use->getBlock() == uses.front()->getBlock(); });
+                if (!useBlock && oneUseBlock)
+                {
+                    useBlock = uses.front()->getBlock();
+                    holdInBlock = useBlock;
+                }
+
+                lastUse = nullptr;
+                for (auto *use : uses)
+                {
+                    if (use->getBlock() == useBlock && (!lastUse || lastUse->isBeforeInBlock(use)))
+                    {
+                        lastUse = use;
+                    }
+                }
+
+                if (!useBlock || useBlock == fieldBlock || !lastUse || lastUse->hasTrait<mlir::OpTrait::IsTerminator>())
+                {
+                    continue;
+                }
+
+                releaseBlock = useBlock;
 
                 // the blocks on a way from the field's to its use's
                 auto reach = [](mlir::Block *from, bool forward) {
@@ -491,24 +571,24 @@ namespace own_inference
                 {
                     for (auto &op : block)
                     {
-                        auto between = (&block == fieldBlock && propertyRefOp->isBeforeInBlock(&op)) ||
+                        auto between = (&block == fieldBlock && start->isBeforeInBlock(&op)) ||
                                        (&block == useBlock && op.isBeforeInBlock(lastUse)) ||
                                        (&block != fieldBlock && &block != useBlock && after.contains(&block) &&
                                         before.contains(&block));
                         if (between && gives(&op))
                         {
                             given = true;
-                            break;
+                            // (given up on the way to it: held from the field on, as the release in the block takes
+                            // only that way's owner - an extra owner left on a way that does not pass it)
+                            if (&block != useBlock)
+                            {
+                                holdInBlock = nullptr;
+                            }
                         }
-                    }
-
-                    if (given)
-                    {
-                        break;
                     }
                 }
 
-                if (!given)
+                if (!given && !reassign)
                 {
                     continue;
                 }
@@ -539,11 +619,52 @@ namespace own_inference
                 }
             }
 
+            // (not a release a loop repeats, of a hold made before it: the use in the loop's header of a field named
+            // before the loop, `for (const x of k.arr)`, released once a turn what was held once - no hold is made)
+            if (releaseBlock && !holdInBlock)
+            {
+                llvm::SmallPtrSet<mlir::Block *, 16> seen;
+                llvm::SmallVector<mlir::Block *> work(releaseBlock->getSuccessors().begin(), releaseBlock->getSuccessors().end());
+                auto repeats = false;
+                while (!work.empty() && !repeats)
+                {
+                    auto *block = work.pop_back_val();
+                    if (block == releaseBlock)
+                    {
+                        repeats = true;
+                        break;
+                    }
+
+                    if (block == propertyRefOp->getBlock() || !seen.insert(block).second)
+                    {
+                        continue;
+                    }
+
+                    work.append(block->getSuccessors().begin(), block->getSuccessors().end());
+                }
+
+                if (repeats)
+                {
+                    continue;
+                }
+            }
+
             // (counted ops, as the lowering takes a counted value's: markCountedRetains - one more owner of the object
             // under plain own too, which the release on the way takes instead of destroying it)
             auto unit = mlir::UnitAttr::get(&getContext());
             mlir::OpBuilder builder(propertyRefOp->getContext());
-            builder.setInsertionPointAfter(propertyRefOp);
+            auto *objectOp = object.getDefiningOp();
+            if (holdInBlock)
+            {
+                builder.setInsertionPointToStart(holdInBlock);
+            }
+            else
+            {
+                builder.setInsertionPointAfter(objectOp && objectOp->getBlock() == start->getBlock() && start->isBeforeInBlock(objectOp)
+                                                   ? objectOp
+                                                   : start);
+            }
+
             builder.create<mlir_ts::RetainOp>(propertyRefOp->getLoc(), object)->setAttr(OWN_COUNTED_ATTR_NAME, unit);
             setInsertionPointAfterOp(builder, lastUse);
             builder.create<mlir_ts::ReleaseOp>(propertyRefOp->getLoc(), object)->setAttr(OWN_COUNTED_ATTR_NAME, unit);

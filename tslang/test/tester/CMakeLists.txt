@@ -10970,6 +10970,47 @@ foreach(array_loop_mm "-mm=rc" "-mm=own --own-fallback=count")
                                     FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
 endforeach()
 
+# rc and -mm=own: `??=` on the field, in the closure that captured the local, through an interface or an object literal, and
+# the object the field is in replaced in its own field (#1405, #1406, #1407, #1408)
+foreach(field_reassign_g2_mm "-mm=rc" "-mm=own" "-mm=own --own-fallback=count")
+    string(REPLACE " " ";" field_reassign_g2_mm_args "${field_reassign_g2_mm}")
+    string(REGEX REPLACE "[^a-z]+" "-" field_reassign_g2_mm_name "${field_reassign_g2_mm}")
+    add_test(NAME test-jit-own-field-named-before-owner-reassigned-group2${field_reassign_g2_mm_name}
+             COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib ${field_reassign_g2_mm_args}
+                     --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                     "${PROJECT_SOURCE_DIR}/test/tester/own/own_field_named_before_owner_reassigned_group2.ts")
+    set_tests_properties(test-jit-own-field-named-before-owner-reassigned-group2${field_reassign_g2_mm_name}
+                         PROPERTIES PASS_REGULAR_EXPRESSION "(^|\n)478000[\r\n]"
+                                    FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
+endforeach()
+
+# rc and -mm=own: a field named before a loop and used in it, the owner given another value in the loop: no hold whose
+# release the loop repeats
+foreach(field_hold_loop_mm "-mm=rc" "-mm=own" "-mm=own --own-fallback=count")
+    string(REPLACE " " ";" field_hold_loop_mm_args "${field_hold_loop_mm}")
+    string(REGEX REPLACE "[^a-z]+" "-" field_hold_loop_mm_name "${field_hold_loop_mm}")
+    add_test(NAME test-jit-own-field-hold-released-in-loop${field_hold_loop_mm_name}
+             COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib ${field_hold_loop_mm_args}
+                     --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                     "${PROJECT_SOURCE_DIR}/test/tester/own/own_field_hold_released_in_loop.ts")
+    set_tests_properties(test-jit-own-field-hold-released-in-loop${field_hold_loop_mm_name}
+                         PROPERTIES PASS_REGULAR_EXPRESSION "(^|\n)3200[\r\n]"
+                                    FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
+endforeach()
+
+# rc and --own-fallback=count: a nested field through a non-null assertion and through an array element (#1408)
+foreach(field_reassign_g2f_mm "-mm=rc" "-mm=own --own-fallback=count")
+    string(REPLACE " " ";" field_reassign_g2f_mm_args "${field_reassign_g2f_mm}")
+    string(REGEX REPLACE "[^a-z]+" "-" field_reassign_g2f_mm_name "${field_reassign_g2f_mm}")
+    add_test(NAME test-jit-own-fallback-field-named-before-owner-reassigned-group2${field_reassign_g2f_mm_name}
+             COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib ${field_reassign_g2f_mm_args}
+                     --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                     "${PROJECT_SOURCE_DIR}/test/tester/own/own_fallback_field_named_before_owner_reassigned_group2.ts")
+    set_tests_properties(test-jit-own-fallback-field-named-before-owner-reassigned-group2${field_reassign_g2f_mm_name}
+                         PROPERTIES PASS_REGULAR_EXPRESSION "(^|\n)24000[\r\n]"
+                                    FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
+endforeach()
+
 # -mm=own: a call that may throw before an overwrite of an owning local gets a pad that gives back what the local holds
 # (#1409; a WeakRef to the first object is dead once the exception is caught)
 foreach(unwind_overwrite_mm "-mm=own" "-mm=own --own-fallback=count")
