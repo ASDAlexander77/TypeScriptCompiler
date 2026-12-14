@@ -458,6 +458,7 @@ namespace own_inference
             // field's write past the check that it has a place, the read of `q.v ??= ..`'s result after the branch)
             auto acrossBlocks = false;
             mlir::Block *holdInBlock = nullptr;
+            mlir::Block *releaseBlock = nullptr;
             auto *region = propertyRefOp->getParentRegion();
             auto *fieldBlock = propertyRefOp->getBlock();
             auto usedInOtherBlock = llvm::any_of(field.getUsers(), [&](mlir::Operation *user) {
@@ -534,6 +535,8 @@ namespace own_inference
                 {
                     continue;
                 }
+
+                releaseBlock = useBlock;
 
                 // the blocks on a way from the field's to its use's
                 auto reach = [](mlir::Block *from, bool forward) {
@@ -612,6 +615,36 @@ namespace own_inference
                     setInsertionPointAfterOp(builder, lastUse);
                     builder.create<mlir_ts::ReleaseOp>(propertyRefOp->getLoc(), object);
                     releaseSlotOp->erase();
+                    continue;
+                }
+            }
+
+            // (not a release a loop repeats, of a hold made before it: the use in the loop's header of a field named
+            // before the loop, `for (const x of k.arr)`, released once a turn what was held once - no hold is made)
+            if (releaseBlock && !holdInBlock)
+            {
+                llvm::SmallPtrSet<mlir::Block *, 16> seen;
+                llvm::SmallVector<mlir::Block *> work(releaseBlock->getSuccessors().begin(), releaseBlock->getSuccessors().end());
+                auto repeats = false;
+                while (!work.empty() && !repeats)
+                {
+                    auto *block = work.pop_back_val();
+                    if (block == releaseBlock)
+                    {
+                        repeats = true;
+                        break;
+                    }
+
+                    if (block == propertyRefOp->getBlock() || !seen.insert(block).second)
+                    {
+                        continue;
+                    }
+
+                    work.append(block->getSuccessors().begin(), block->getSuccessors().end());
+                }
+
+                if (repeats)
+                {
                     continue;
                 }
             }

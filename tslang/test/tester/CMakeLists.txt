@@ -10984,6 +10984,20 @@ foreach(field_reassign_g2_mm "-mm=rc" "-mm=own" "-mm=own --own-fallback=count")
                                     FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
 endforeach()
 
+# rc and -mm=own: a field named before a loop and used in it, the owner given another value in the loop: no hold whose
+# release the loop repeats
+foreach(field_hold_loop_mm "-mm=rc" "-mm=own" "-mm=own --own-fallback=count")
+    string(REPLACE " " ";" field_hold_loop_mm_args "${field_hold_loop_mm}")
+    string(REGEX REPLACE "[^a-z]+" "-" field_hold_loop_mm_name "${field_hold_loop_mm}")
+    add_test(NAME test-jit-own-field-hold-released-in-loop${field_hold_loop_mm_name}
+             COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib ${field_hold_loop_mm_args}
+                     --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                     "${PROJECT_SOURCE_DIR}/test/tester/own/own_field_hold_released_in_loop.ts")
+    set_tests_properties(test-jit-own-field-hold-released-in-loop${field_hold_loop_mm_name}
+                         PROPERTIES PASS_REGULAR_EXPRESSION "(^|\n)3200[\r\n]"
+                                    FAIL_REGULAR_EXPRESSION "error:|Stack dump|Exception Code")
+endforeach()
+
 # rc and --own-fallback=count: a nested field through a non-null assertion and through an array element (#1408)
 foreach(field_reassign_g2f_mm "-mm=rc" "-mm=own --own-fallback=count")
     string(REPLACE " " ";" field_reassign_g2f_mm_args "${field_reassign_g2f_mm}")
