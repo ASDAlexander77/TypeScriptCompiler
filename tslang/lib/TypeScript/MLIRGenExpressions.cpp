@@ -5985,9 +5985,12 @@ namespace mlirgen
                                      other->initializer == SyntaxKind::FunctionExpression))
                                 {
                                     auto function = other->initializer.as<FunctionLikeDeclarationBase>();
-                                    if (index < function->parameters.size() && function->parameters[index]->type)
+                                    // (not a generic one's: its parameter's type names its type parameters, which mean
+                                    // nothing here - asked, the type was a crash, tsc's mappedTypeInferenceAliasSubstitution)
+                                    if (index < function->parameters.size() && function->parameters[index]->type &&
+                                        function->typeParameters.size() == 0)
                                     {
-                                        expects(getType(function->parameters[index]->type, genContext));
+                                        expects(getType(function->parameters[index]->type, evalGenContext));
                                     }
                                 }
                             }

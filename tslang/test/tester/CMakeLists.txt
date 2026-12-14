@@ -2863,6 +2863,14 @@ foreach(issues_mm gc rc none own)
         tslang_add_test(NAME test-compile-${issue_test}-${issues_mm} COMMAND test-runner -mm=${issues_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${issue_test}.ts")
     endforeach()
 endforeach()
+# Crashes of the tsc compiler-tests sweep of 2026-12-14: an untyped literal's variable given to a generic arrow (#1316's
+# look-ahead read the arrow's type parameter out of scope), and a type alias constrained by itself (endless constraint test)
+foreach(sweep_mm gc rc none own)
+    foreach(sweep_test 00literal_variable_given_to_generic_arrow 00type_alias_self_constrained)
+        tslang_add_test(NAME test-jit-${sweep_test}-${sweep_mm} COMMAND test-runner -jit -mm=${sweep_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${sweep_test}.ts")
+        tslang_add_test(NAME test-compile-${sweep_test}-${sweep_mm} COMMAND test-runner -mm=${sweep_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${sweep_test}.ts")
+    endforeach()
+endforeach()
 # Object literals are references (#1205, #1206; docs/superpowers/specs/2026-12-11-object-literal-references-design.md):
 # a value of an object type is one object every holder shares - under -mm=own too since the design's stage 4
 foreach(identity_mm gc rc none own)

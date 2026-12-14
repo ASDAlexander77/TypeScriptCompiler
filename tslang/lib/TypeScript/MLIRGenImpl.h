@@ -27037,6 +27037,10 @@ class MLIRGenImpl
     // (`interface Entity<T extends Entity<T>>`) instantiates `Entity<T>` for a `T` whose constraint is that again,
     // and nothing of it is kept.
     int nonFatalInstantiations = 0;
+    // The type parameters whose constraint is being tested (testConstraint): a constraint that names its own alias with
+    // the parameter (`type Shared<I, D extends Shared<I, D>>`) tested it again while resolving itself, without end - an
+    // alias is not an instantiation the limits count. Met there, as TypeScript defers it.
+    llvm::SmallPtrSet<const void *, 4> constraintsInTest;
 
     void reportExcessiveInstantiation(mlir::Location location)
     {
