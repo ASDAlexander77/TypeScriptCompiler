@@ -333,6 +333,9 @@ namespace own_inference
     // the step before cut it off. The store then released what the field held, and wrote, into the freed object (a
     // Debug CRT's heap faulted there: own_counted_list_cut_in_step). The object is held from where its field is named
     // until the field's last use in that block, as -mm=rc holds it (MLIRGen's holdFieldObjectForWrite).
+    // ...and of a local or a parameter that owns its object with no count (`p.v = (p = mkK(), new V(5))`, #1391): the
+    // reassignment's release of the object held, its only owner, is put after the field's last use instead - as
+    // `const o = p; p = mkK()` moves it to `o`, released at the end
     void OwnershipInferencePass::holdFieldObjectsAcrossReassign()
     {
         llvm::SmallVector<mlir_ts::PropertyRefOp> fields;
@@ -347,8 +350,14 @@ namespace own_inference
             }
 
             auto loadOp = read.getDefiningOp<mlir_ts::LoadOp>();
-            if (!loadOp || !mlir::isa<mlir_ts::ClassType>(object.getType()) || !fn.countedValues.contains(loadOp.getReference()) ||
-                !loadOp.getReference().getDefiningOp<mlir_ts::VariableOp>())
+            auto slotOp = loadOp ? loadOp.getReference().getDefiningOp<mlir_ts::VariableOp>() : mlir_ts::VariableOp();
+            if (!slotOp || !mlir::isa<mlir_ts::ClassType>(object.getType()))
+            {
+                continue;
+            }
+
+            auto counted = fn.countedValues.contains(loadOp.getReference());
+            if (!counted && (!isOwningVariable(slotOp) || slotOp.getCaptured().value_or(false)))
             {
                 continue;
             }
@@ -383,6 +392,25 @@ namespace own_inference
 
             if (!lastUse)
             {
+                continue;
+            }
+
+            // (the owner's: the release right before the reassigning store gives back the object read, nothing between
+            // having stored into the slot - moved to after the field's last use, as the object's own release)
+            if (!counted)
+            {
+                auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(reassign);
+                auto releaseSlotOp = storeOp ? mlir::dyn_cast_or_null<mlir_ts::ReleaseSlotOp>(storeOp->getPrevNode())
+                                             : mlir_ts::ReleaseSlotOp();
+                if (!releaseSlotOp || releaseSlotOp->getOperand(0) != slotOp.getResult())
+                {
+                    continue;
+                }
+
+                mlir::OpBuilder builder(propertyRefOp->getContext());
+                setInsertionPointAfterOp(builder, lastUse);
+                builder.create<mlir_ts::ReleaseOp>(propertyRefOp->getLoc(), object);
+                releaseSlotOp->erase();
                 continue;
             }
 
