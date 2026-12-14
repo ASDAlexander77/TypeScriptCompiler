@@ -2013,6 +2013,8 @@ class OwnershipInferencePass
         // heap-owning operands are read out of one stays an error under --own-fallback=count - a count of the literal would keep it past what
         // its box borrows, which is emptied at its end (#1359)
         llvm::DenseSet<mlir::Value> borrowingLiterals;
+        // ...the units stored into a closure's capture box, gathered once a run (capturedByClosure, #1367)
+        std::optional<llvm::DenseSet<mlir::Value>> closureCapturedUnits;
         // each closure over a cell, by its `ts.CreateBoundFunction`
         llvm::DenseMap<mlir::Operation *, Closure *> closureOf;
         // each generator's capture box, which escapes with its state object (classifyStateBoxes)

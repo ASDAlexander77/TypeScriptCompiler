@@ -1329,44 +1329,44 @@ namespace own_inference
 
     bool OwnershipInferencePass::capturedByClosure(mlir::Value root)
     {
-        // a value of this function's stored into a closure's capture box (a `const` captured by value, or a cell's value)
-        auto unit = root ? countedUnitOf(root) : mlir::Value();
-        if (!unit)
+        // the units of this function's values stored into a closure's capture box (a `const` captured by value, or a cell),
+        // gathered once a run: the IR between the runs changes, and the run state goes with it (asked of every call each
+        // borrow crosses, a walk each time made a long function's compile minutes long)
+        if (!run.closureCapturedUnits)
         {
-            return false;
-        }
-
-        auto captured = false;
-        getFunction()->walk([&](mlir_ts::VariableOp boxOp) {
-            if (captured || !boxOp->hasAttr(CAPTURE_BOX_ATTR_NAME))
-            {
-                return;
-            }
-
-            for (auto *user : boxOp->getUsers())
-            {
-                auto fieldOp = mlir::dyn_cast<mlir_ts::PropertyRefOp>(user);
-                if (!fieldOp)
+            auto &units = run.closureCapturedUnits.emplace();
+            getFunction()->walk([&](mlir_ts::VariableOp boxOp) {
+                if (!boxOp->hasAttr(CAPTURE_BOX_ATTR_NAME))
                 {
-                    continue;
+                    return;
                 }
 
-                for (auto *fieldUser : fieldOp->getUsers())
+                for (auto *user : boxOp->getUsers())
                 {
-                    auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(fieldUser);
-                    if (!storeOp || storeOp.getReference() != fieldOp.getResult())
+                    auto fieldOp = mlir::dyn_cast<mlir_ts::PropertyRefOp>(user);
+                    if (!fieldOp)
                     {
                         continue;
                     }
 
-                    auto value = storeOp.getValue();
-                    captured = captured || countedUnitOf(value) == unit ||
-                               (mlir::isa<mlir_ts::RefType>(value.getType()) && value == unit);
-                }
-            }
-        });
+                    for (auto *fieldUser : fieldOp->getUsers())
+                    {
+                        auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(fieldUser);
+                        if (!storeOp || storeOp.getReference() != fieldOp.getResult())
+                        {
+                            continue;
+                        }
 
-        return captured;
+                        auto value = storeOp.getValue();
+                        units.insert(mlir::isa<mlir_ts::RefType>(value.getType()) ? value : countedUnitOf(value));
+                        units.insert(countedUnitOf(value));
+                    }
+                }
+            });
+        }
+
+        auto unit = root ? countedUnitOf(root) : mlir::Value();
+        return unit && run.closureCapturedUnits->contains(unit);
     }
 
     bool OwnershipInferencePass::dropsChain(mlir::Operation *drop, const Chain &chain, mlir::Operation *read, mlir::Value borrowed)
