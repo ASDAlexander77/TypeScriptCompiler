@@ -1419,7 +1419,7 @@ namespace own_inference
                         else if (auto slotOp = mlir::dyn_cast_or_null<mlir_ts::VariableOp>(place);
                                  slotOp && mlir::isa<mlir_ts::ArrayType>(value.getType()))
                         {
-                            // an array a local holds: what it is made of and what is pushed into it (a spread
+                            // an array a local holds: what it is made of, assigned, pushed or stored into it (a spread
                             // argument, `mk(...[k])`, is copied into one element by element, #1379)
                             if (slotOp.getInitializer())
                             {
@@ -1431,6 +1431,37 @@ namespace own_inference
                                 if (auto pushOp = mlir::dyn_cast<mlir_ts::ArrayPushOp>(slotUser); pushOp && pushOp.getOp() == slotOp.getResult())
                                 {
                                     pending.append(pushOp.getItems().begin(), pushOp.getItems().end());
+                                }
+                                else if (auto unshiftOp = mlir::dyn_cast<mlir_ts::ArrayUnshiftOp>(slotUser);
+                                         unshiftOp && unshiftOp.getOp() == slotOp.getResult())
+                                {
+                                    pending.append(unshiftOp.getItems().begin(), unshiftOp.getItems().end());
+                                }
+                                else if (auto assignOp = mlir::dyn_cast<mlir_ts::StoreOp>(slotUser);
+                                         assignOp && assignOp.getReference() == slotOp.getResult())
+                                {
+                                    pending.push_back(assignOp.getValue());
+                                }
+                                else if (auto arrayLoad = mlir::dyn_cast<mlir_ts::LoadOp>(slotUser))
+                                {
+                                    // `ks[0] = k`
+                                    for (auto *loadUser : arrayLoad->getUsers())
+                                    {
+                                        auto storedRef = mlir::dyn_cast<mlir_ts::ElementRefOp>(loadUser);
+                                        if (!storedRef)
+                                        {
+                                            continue;
+                                        }
+
+                                        for (auto *refUser : storedRef->getUsers())
+                                        {
+                                            if (auto elementStore = mlir::dyn_cast<mlir_ts::StoreOp>(refUser);
+                                                elementStore && elementStore.getReference() == storedRef.getResult())
+                                            {
+                                                pending.push_back(elementStore.getValue());
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
