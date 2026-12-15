@@ -7500,6 +7500,12 @@ class MLIRGenImpl
             else
             {
                 // (an interface narrowed to a class by `instanceof` is the object it holds: castInterfaceToClass)
+                // A narrowing that can't be cast is not made - the name keeps its type - and that is no error of the
+                // program's: `isOf<A, object>(x)` of an `x: object` holding no fields known. Its error stayed
+                // postponed and was printed whenever the program failed for any other reason (#1473).
+                mlir::ScopedDiagnosticHandler quietErrors(builder.getContext(), [](mlir::Diagnostic &diag) {
+                    return diag.getSeverity() == mlir::DiagnosticSeverity::Error ? mlir::success() : mlir::failure();
+                });
                 castCheckedByInstanceOf = checkedByInstanceOf;
                 CAST_A(result, location, safeType, exprValue, genContext);
                 castCheckedByInstanceOf = false;
