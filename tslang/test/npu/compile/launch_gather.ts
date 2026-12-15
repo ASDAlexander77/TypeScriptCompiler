@@ -1,8 +1,8 @@
-// npuLaunch: a stride (x[2 * i + 1], x[3 - i]) and a gather (x[2 * idx[i] - 1]): the runtime's copies, with their
-// scales and offsets
+// npuLaunch: strides (x[2 * i + 1], x[3 - i]) and a gather (x[idx[i]]): the runtime's copies, with their scales and
+// offsets
 @kernel
 function picks(i: int, x: f16[], idx: f16[], out: f16[]) {
-    out[i] = x[2 * i + 1] + x[3 - i] + x[2 * idx[i] - 1];
+    out[i] = x[2 * i + 1] + x[3 - i] + x[idx[i]];
 }
 
 function main() {

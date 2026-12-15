@@ -279,11 +279,15 @@ npuLaunch(smooth, n, x, out, n);
   (`x[n]`). Where `i + k` is outside the array, the element read is 0. An `if` computes both of its branches on the
   NPU, so a guarded read (`i > 0 ? x[i - 1] : 0`) needs that value; on the CPU or a GPU that read would be past the
   array (a fault).
-- **`x[a * i + b]`** (a stride: `x[2 * i]`, `x[2 * i + 1]`, `x[n - 1 - i]`) and **`x[a * idx[i] + b]`** (a gather:
-  `x[idx[i]]`, `idx` an `f16[]` of the kernel read at `i`): `a` and `b` made as `k` is. The runtime copies the
-  elements read as an input of their own, as for a window, from the CPU's side of the memory the NPU shares: 0 where
-  the element is outside the array, or where `idx[i]` is no whole number. An `f16` holds every whole number up to
-  2048 exactly, so an index array reaches the first 2049 elements of `x` (`a` and `b` may scale that).
+- **`x[a * i + b]`** (a stride: `x[2 * i]`, `x[2 * i + 1]`, `x[n - 1 - i]`, `a` and `b` made as `k` is) and
+  **`x[idx[i]]`** (a gather, `idx` an `f16[]` of the kernel): the runtime copies the elements read as an input of
+  their own, as for a window, on the CPU's side of the memory the NPU shares. A fractional index is truncated, as the
+  CPU's element access does (`x[1.5]` is `x[1]`), and the element read outside the array is 0. The array read may be
+  shorter than `n` (a lookup table: `table[code[i]]`). An `f16` holds every whole number up to 2048, and above that
+  only some (even ones to 4096), so an index array reaches the first 2049 elements exactly.
+- `idx[i]` is not scaled or offset in a gather (`x[2 * idx[i]]` is an error): arithmetic on an `f16` rounds as an
+  `f16` or not by the other operand's type on the CPU, which the runtime's copy would not follow. Nor is it read
+  through a local (`const j = idx[i]; x[j]`).
 - **The index compared** with numbers and number parameters (`i > 0`, `i < n - 1`, `i >= w`): the runtime makes a
   mask of 1s and 0s for it, exact for any `n` (an `f16` index would not be past 2048). The index as a value
   (`i * 2`) is still an error.
@@ -297,8 +301,8 @@ npuLaunch(smooth, n, x, out, n);
   rest reduce on the NPU.
 
 `test/npu/npu_stencils.ts` checks a guarded stencil, a read of `x[n]`, a run-time offset, masks past 2048 and a
-stencil in a group against the CPU; `test/npu/npu_gather.ts` a downsample, a reverse, a permutation, a scaled
-gather, indices outside the array and a stride in a group.
+stencil in a group against the CPU; `test/npu/npu_gather.ts` a downsample, a reverse, a permutation, a lookup
+table shorter than `n`, fractional indices, indices outside the array, and a stride and a gather in groups.
 
 ## Calls one after another: one graph
 
@@ -384,8 +388,8 @@ times the integrated GPU's `float` products here (in `f16`). A discrete GPU is f
 
 ## Not done
 
-- `npuLaunch` of kernels with loops, or that read other elements than `x[a * i + b]` and `x[a * idx[i] + b]`
-  (`x[i * i]`, `x[idx[idx[i]]]`).
+- `npuLaunch` of kernels with loops, or that read other elements than `x[a * i + b]` and `x[idx[i]]` (`x[i * i]`,
+  `x[2 * idx[i]]`), or with index arrays other than `f16[]` (an `int[]` one would reach past 2048).
 
 - Arrays kept on the NPU between calls that are not one after another (as `GpuArray`s are on the GPU): each such call
   copies. Measured on the 285K the copies are 5 to 20% of a call, as the NPU shares the CPU's memory.

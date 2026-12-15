@@ -2482,7 +2482,7 @@ namespace mlirgen
         }
 
         // .npuRunStride(x, scale, offset, n) and .npuRunGather(x, idx, scale, offset, n): npuLaunch's kernel reading
-        // x[scale * i + offset] and x[scale * idx[i] + offset], the runtime's __tslang_npu_run_stride(x, double,
+        // x[scale * i + offset] and x[idx[i]] (scale 1, offset 0), the runtime's __tslang_npu_run_stride(x, double,
         // double, int) and __tslang_npu_run_gather(x, idx, double, double, int)
         if (functionName == ".npuRunStride" || functionName == ".npuRunGather")
         {
@@ -5224,7 +5224,7 @@ namespace mlirgen
         // the program's inputs: an array's element i, a number, an array's element i + offset (a window the runtime
         // copies, __tslang_npu_run_window), the index compared with a bound (a 0/1 mask the runtime makes,
         // __tslang_npu_run_mask), an array's element scale * i + offset (__tslang_npu_run_stride) and its element
-        // scale * idx[i] + offset (idx an array of the kernel, __tslang_npu_run_gather); `p<source>` in the tokens,
+        // idx[i] (idx an array of the kernel, __tslang_npu_run_gather); `p<source>` in the tokens,
         // renumbered below to the inputs the program reads
         struct Source
         {
@@ -5302,8 +5302,10 @@ namespace mlirgen
         };
         std::set<std::string> windowed; // the arrays read at another element than i, and the index arrays
 
-        // an element's index as scale * v + offset, v the kernel's index or idx[i] (an array of the kernel read at its
-        // index): `at` -1 for the index, else idx's parameter; scale and offset as numberText makes them
+        // an element's index as scale * v + offset, v the kernel's index, or idx[i] alone (an array of the kernel read
+        // at its index): `at` -1 for the index, else idx's parameter; scale and offset as numberText makes them. An
+        // index array's element is an f16, and arithmetic on it rounds as f16 or not by the operands' types on the
+        // CPU, which the runtime's copy would not follow: idx[i] is not scaled or offset
         struct Affine
         {
             int at = -1;
@@ -5337,8 +5339,12 @@ namespace mlirgen
             auto op = (SyntaxKind)binary->operatorToken;
             Affine inner;
             std::string k;
-            auto leftAffine = [&]() { return affineOf(binary->left, inner) && numberText(binary->right, k); };
-            auto rightAffine = [&]() { return numberText(binary->left, k) && affineOf(binary->right, inner); };
+            auto leftAffine = [&]() {
+                return affineOf(binary->left, inner) && inner.at < 0 && numberText(binary->right, k);
+            };
+            auto rightAffine = [&]() {
+                return numberText(binary->left, k) && affineOf(binary->right, inner) && inner.at < 0;
+            };
             if (op == SyntaxKind::AsteriskToken && (leftAffine() || rightAffine()))
             {
                 affine = {inner.at, "(" + inner.scale + " * " + k + ")", "(" + inner.offset + " * " + k + ")"};
@@ -5500,13 +5506,13 @@ namespace mlirgen
                 return mlir::success();
             }
 
-            // x[a * i + b] (a stride) or x[a * idx[i] + b] (a gather): a and b numbers and number parameters
+            // x[a * i + b] (a stride, a and b numbers and number parameters) or x[idx[i]] (a gather)
             Affine affine;
             if (!affineOf(argument, affine))
                 return failAt(expression, "so it reads " + arrayName + "[" + indexName + "], " + arrayName + "[" +
                                           indexName + " + k], " + arrayName + "[a * " + indexName + " + b] or " +
-                                          arrayName + "[a * idx[" + indexName + "] + b] of its arrays, k, a and b "
-                                          "made of numbers and its number parameters, not this element");
+                                          arrayName + "[idx[" + indexName + "]] of its arrays, k, a and b made of "
+                                          "numbers and its number parameters, not this element");
             if (current->arrays.count(arrayName))
                 return failAt(expression, "so it reads another element than " + indexName + " only of an array it "
                                           "does not write: " + arrayName + " is written");
@@ -5795,21 +5801,31 @@ namespace mlirgen
         // each array read once (`__a<parameter>`, n elements at least), each number an offset or bound uses
         // (`__v<parameter>`, as numberText names it)
         std::set<int> arraysRead;
+        // (an array read through a stride or a gather alone may be shorter, a table: the runtime reads 0 past it)
+        std::set<int> arraysChecked;
         for (auto source : inputs)
         {
             auto kind = sources[source].kind;
-            if (kind == 0 || kind == 2 || kind == 4 || kind == 5)
-                arraysRead.insert(sources[source].parameter);
+            arraysRead.insert(sources[source].parameter);
+            if (kind == 0 || kind == 2)
+                arraysChecked.insert(sources[source].parameter);
             if (kind == 5)
+            {
                 arraysRead.insert(sources[source].index);
+                arraysChecked.insert(sources[source].index);
+            }
         }
+        arraysRead.erase(-1);
         for (auto parameter : arraysRead)
         {
+            if (!isArray[parameter])
+                continue;
             auto as = "__a" + std::to_string(parameter);
             text += "const " + as + " = __hole" + std::to_string(holes.size()) + ";\n";
             holes.push_back(argumentOf(parameter));
-            text += "if (" + as + ".length < __n) throw new RangeError(\"npuLaunch: '" + parameterName(parameter) +
-                    "' has \" + " + as + ".length + \" elements, n is \" + __n);\n";
+            if (arraysChecked.count(parameter))
+                text += "if (" + as + ".length < __n) throw new RangeError(\"npuLaunch: '" + parameterName(parameter) +
+                        "' has \" + " + as + ".length + \" elements, n is \" + __n);\n";
         }
 
         for (auto parameter : numbersUsed)

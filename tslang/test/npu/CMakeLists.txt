@@ -4,7 +4,7 @@
 # npu_run_bench.ts (speed) by hand; npu_conv_reduce.ts too (convolutions and reductions against the CPU), and
 # npu_kernels.ts (npuLaunch's kernels against the same kernels on the CPU), npu_stencils.ts (kernels reading
 # neighbours and comparing their index, against the CPU), npu_gather.ts (kernels reading x[a * i + b] and
-# x[a * idx[i] + b], against the CPU), and npu_groups.ts (calls one after another
+# x[idx[i]], against the CPU), and npu_groups.ts (calls one after another
 # run as one graph, against the CPU; TSLANG_NPU_GROUP=0 runs them one at a time, the same results).
 
 set(npu_compile_dir "${CMAKE_CURRENT_SOURCE_DIR}/compile")
@@ -100,7 +100,9 @@ set_tests_properties(test-npu-compile-launch-number PROPERTIES
                      PASS_REGULAR_EXPRESSION "call void @__tslang_npu_run_input\\([^\n]*\n *call void @__tslang_npu_run_number\\(double 1.5"
                      FAIL_REGULAR_EXPRESSION "${npu_fail_pattern}" TIMEOUT 120)
 tslang_add_npu_error_test(launch-neighbour launch_neighbour.ts
-    "npuLaunch: 'squares' runs on the NPU element-wise, so it reads x\\[i\\], x\\[i \\+ k\\], x\\[a \\* i \\+ b\\] or x\\[a \\* idx\\[i\\] \\+ b\\] of its arrays")
+    "npuLaunch: 'squares' runs on the NPU element-wise, so it reads x\\[i\\], x\\[i \\+ k\\], x\\[a \\* i \\+ b\\] or x\\[idx\\[i\\]\\] of its arrays")
+tslang_add_npu_error_test(launch-gather-scaled launch_gather_scaled.ts
+    "npuLaunch: 'evens' runs on the NPU element-wise, so it reads x\\[i\\], x\\[i \\+ k\\], x\\[a \\* i \\+ b\\] or x\\[idx\\[i\\]\\] of its arrays")
 tslang_add_npu_error_test(launch-index-written launch_index_written.ts
     "npuLaunch: 'chase' runs on the NPU element-wise, so it reads another element than i only of an array it does not write: 'idx' is written")
 tslang_add_npu_error_test(launch-index launch_index.ts
@@ -113,11 +115,11 @@ add_test(NAME test-npu-compile-launch-stencil
 set_tests_properties(test-npu-compile-launch-stencil PROPERTIES
                      PASS_REGULAR_EXPRESSION "call void @__tslang_npu_run_mask\\(i32 0, double 0.0+e\\+00, i32 4\\).*call void @__tslang_npu_run_mask\\(i32 2, double 3.0+e\\+00, i32 4\\).*call void @__tslang_npu_run_window\\(ptr [^,]+, i32 -1, i32 4\\).*call void @__tslang_npu_run_window\\(ptr [^,]+, i32 1, i32 4\\)"
                      FAIL_REGULAR_EXPRESSION "${npu_fail_pattern}" TIMEOUT 120)
-# strides and a gather: x[2 * i + 1], x[3 - i] and x[2 * idx[i] - 1], their scales and offsets
+# strides and a gather: x[2 * i + 1], x[3 - i] and x[idx[i]], their scales and offsets
 add_test(NAME test-npu-compile-launch-gather
          COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${npu_compile_dir}/launch_gather.ts" -o -)
 set_tests_properties(test-npu-compile-launch-gather PROPERTIES
-                     PASS_REGULAR_EXPRESSION "call void @__tslang_npu_run_stride\\(ptr [^,]+, double 2.0+e\\+00, double 1.0+e\\+00, i32 2\\).*call void @__tslang_npu_run_stride\\(ptr [^,]+, double -1.0+e\\+00, double 3.0+e\\+00, i32 2\\).*call void @__tslang_npu_run_gather\\(ptr [^,]+, ptr [^,]+, double 2.0+e\\+00, double -1.0+e\\+00, i32 2\\)"
+                     PASS_REGULAR_EXPRESSION "call void @__tslang_npu_run_stride\\(ptr [^,]+, double 2.0+e\\+00, double 1.0+e\\+00, i32 2\\).*call void @__tslang_npu_run_stride\\(ptr [^,]+, double -1.0+e\\+00, double 3.0+e\\+00, i32 2\\).*call void @__tslang_npu_run_gather\\(ptr [^,]+, ptr [^,]+, double 1.0+e\\+00, double 0.0+e\\+00, i32 2\\)"
                      FAIL_REGULAR_EXPRESSION "${npu_fail_pattern}" TIMEOUT 120)
 tslang_add_npu_error_test(launch-loop launch_loop.ts
     "npuLaunch: 'powers' runs on the NPU element-wise, so its statements are assignments, locals and ifs: not a loop")

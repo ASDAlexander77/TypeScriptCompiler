@@ -3191,9 +3191,9 @@ static double npuHalfValue(uint16_t half)
     return half & 0x8000 ? -value : value;
 }
 
-// npuLaunch's kernel reading x[scale * i + offset] (stride) or x[scale * idx[i] + offset] (gather, idx an array of
-// the kernel): the n elements read, 0 where the element is outside x or the index is no whole number (a read the
-// kernel guards; past x's end it would be a fault)
+// npuLaunch's kernel reading x[scale * i + offset] (stride) or x[idx[i]] (gather, idx an array of the kernel, scale 1
+// and offset 0): the n elements read, the index truncated as the CPU's element access does (x[1.5] is x[1]), 0 where
+// it is outside x (a read the kernel guards; past x's end it would be a fault) or no number
 static void npuGatherInto(TsArray *x, const TsArray *index, double scale, double offset, int32_t n)
 {
     // the calls of its group before it run first: the copy is of x (and idx) as they leave them
@@ -3204,8 +3204,8 @@ static void npuGatherInto(TsArray *x, const TsArray *index, double scale, double
     const uint16_t *at = index ? index->data : NULL;
     for (int64_t k = 0; k < n; k++)
     {
-        double j = (at ? npuHalfValue(at[k]) : (double)k) * scale + offset;
-        to[k] = j >= 0 && j < (double)x->length && j == floor(j) ? from[(int64_t)j] : 0;
+        double j = trunc((at ? npuHalfValue(at[k]) : (double)k) * scale + offset);
+        to[k] = j >= 0 && j < (double)x->length ? from[(int64_t)j] : 0;
     }
     npuWindowSource(x);
     if (index)
