@@ -1,5 +1,10 @@
 # What's new
 
+- A local declared without a type whose initializer is a recursive arrow or function expression with its signature
+  written (`const f = (n: number): number => n <= 0 ? 0 : n + f(n - 1)` inside a function) compiles. It failed with
+  `can't resolve name: f` (#1468). An object literal whose method reads the local still needs a written type.
+- A program that fails for its own reason no longer also reports `can't find type by name: T` at a generic whose
+  constraint names a later type parameter (`<V extends T, T>`, as the default library's `__is` is declared) (#1470).
 - A type parameter's default may name the type parameters before it (`<T = number, R = Resp<T>>`), with type arguments
   given or not (#1466).
 - A module's top-level `await` of an object literal, a parenthesized value or an array literal (`const foo = await { bar: 42 }`)

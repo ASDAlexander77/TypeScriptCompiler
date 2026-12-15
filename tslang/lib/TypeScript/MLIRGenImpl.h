@@ -20740,6 +20740,9 @@ class MLIRGenImpl
 
     bool isConstantObjectLiteral(Node node);
 
+    mlir::Type inferTypeOfInitializerReadingItself(VariableDeclaration item, VariableClass varClass,
+                                                   const GenContext &genContext);
+
     bool namesItselfInTailOnly(StringRef name, TypeNode typeNode);
 
     mlir::Type expandGenericTypeAlias(mlir::Location location, StringRef name, TypeNode typeNode,

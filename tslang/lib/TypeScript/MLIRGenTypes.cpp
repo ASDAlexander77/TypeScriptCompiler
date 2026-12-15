@@ -551,7 +551,11 @@ namespace mlirgen
         auto constraint = typeParam->getConstraint();
         if (constraint)
         {
-            // we ignore the test result but we need infered types, constraint will be checked later
+            // we ignore the test result but we need infered types, constraint will be checked later. Its errors are
+            // ignored too: a constraint may name a type parameter after this one, not zipped yet (`__is<V extends T,
+            // T>` of the default library, called `__is<A, B>(x)`), and "can't find type by name: T" stayed postponed,
+            // printed first whenever the program failed for any other reason (#1470)
+            mlir::ScopedDiagnosticHandler quiet(builder.getContext(), [](mlir::Diagnostic &) { return mlir::success(); });
             testConstraint(location, pairs, typeParam, type, genContext, /*reportFailure*/ false);
         }
 

@@ -1961,16 +1961,20 @@ namespace mlirgen
                 addGlobalConstructor(location, fullInitGlobalFuncName, /*afterGlobals=*/true);
             }
         }
-        else if (genContext.funcOp && !declarationMode && item->type && item->initializer
+        else if (mlir::Type selfReadType;
+                 genContext.funcOp && !declarationMode && item->initializer
                  && item->name == SyntaxKind::Identifier
                  && (varClass.type == VariableType::Const || varClass.type == VariableType::Let
                      || varClass.type == VariableType::Var)
-                 && functionInInitializerReadsName(item->initializer, MLIRHelper::getName(item->name)))
+                 && functionInInitializerReadsName(item->initializer, MLIRHelper::getName(item->name))
+                 && (!!item->type || !!(selfReadType = inferTypeOfInitializerReadingItself(item, varClass, genContext))))
         {
             // a local with a type written whose initializer has a function reading it (`const c: I = { m() {
             // return c.v; } }`, TSLANG 148): it is declared first, as a `let` of that type, and then given the
-            // initializer, so the function captures the variable, not a value it does not have yet
-            auto writtenType = getType(item->type, genContext);
+            // initializer, so the function captures the variable, not a value it does not have yet. With no type
+            // written, a function's written signature is that type (`const f = (n: number): number => ... f(n - 1)`):
+            // "can't resolve name: f" before (#1468)
+            auto writtenType = item->type ? getType(item->type, genContext) : selfReadType;
             if (!writtenType)
             {
                 return mlir::failure();
@@ -2022,6 +2026,56 @@ namespace mlirgen
         return mlir::success();
     }
 
+    // The type of a local's initializer that has a function reading the local (#1468), when its signature gives it
+    // whole: an arrow or a function expression with every parameter's type and its result's written (`const f = (n:
+    // number): number => n <= 0 ? 0 : n + f(n - 1)`) is the function type written so, as TypeScript reads it - its body
+    // is not needed. Null for anything else (left to the declaration as it is: an object literal whose method reads
+    // the local, a result to infer from a body that reads the local).
+    mlir::Type MLIRGenImpl::inferTypeOfInitializerReadingItself(VariableDeclaration item, VariableClass varClass,
+                                                                 const GenContext &genContext)
+    {
+        Node initializer = item->initializer;
+        while (initializer == SyntaxKind::ParenthesizedExpression)
+        {
+            initializer = initializer.as<ParenthesizedExpression>()->expression;
+        }
+
+        if (initializer != SyntaxKind::ArrowFunction && initializer != SyntaxKind::FunctionExpression)
+        {
+            return mlir::Type();
+        }
+
+        auto function = initializer.as<FunctionLikeDeclarationBase>();
+        if (!function->type || (function->typeParameters && function->typeParameters.size() > 0)
+            || hasModifier(function, SyntaxKind::AsyncKeyword) || function->asteriskToken)
+        {
+            return mlir::Type();
+        }
+
+        NodeFactory nf(NodeFactoryFlags::None);
+        NodeArray<ParameterDeclaration> parameters;
+        for (auto parameter : function->parameters)
+        {
+            if (!parameter->type)
+            {
+                return mlir::Type();
+            }
+
+            // a parameter with a default value is an optional one to a caller (`(k: number, a: number = 0)` is
+            // `(k: number, a?: number) => ...`), as the function's own type has it
+            if (parameter->initializer && !parameter->questionToken && !parameter->dotDotDotToken)
+            {
+                parameter = nf.createParameterDeclaration(parameter->modifiers, undefined, parameter->name,
+                                                          nf.createToken<QuestionToken>(SyntaxKind::QuestionToken),
+                                                          parameter->type, undefined);
+            }
+
+            parameters.push_back(parameter);
+        }
+
+        auto signature = nf.createFunctionTypeNode(undefined, parameters, function->type);
+        return getType(signature, genContext);
+    }
     // An object literal of constants only (`{ a: 1, b: "x", c: { d: true } }`): what a `const` folds into a constant
     bool MLIRGenImpl::isConstantObjectLiteral(Node node)
     {
