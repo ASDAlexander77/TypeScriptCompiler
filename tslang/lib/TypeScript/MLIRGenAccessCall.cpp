@@ -4986,9 +4986,11 @@ namespace mlirgen
 
             resultType = mth.wideStorageType(mth.stripLiteralType(resultType));
 
-            // -mm=own: a map to numbers (an array of objects its function makes, each one owner, the GPU cannot give)
+            // -mm=own: a map to numbers, or to objects of an object type: the copy back makes each object of what the
+            // kernel wrote into its empty slot, and the new array owns it (a class's object, which a kernel cannot store
+            // into an array under any model, #1448, is refused here as anything else that owns memory)
             if (compileOptions.memoryModel == MemoryModelOwn && builtin == "gpuMap" &&
-                mth.ownsHeapMemory(location, resultType))
+                mth.ownsHeapMemory(location, resultType) && !isa<mlir_ts::ObjectType>(resultType))
             {
                 emitError(location) << "gpuMap's function returns a number, an integer, a float or a boolean under "
                                        "-mm=own, not '"
@@ -5402,13 +5404,15 @@ const __result = __from[0];
             }
 
             // -mm=own: two buffers that stay where they are, and which one holds the values so far (the swap of
-            // `__from` and `__to` gives an owning local what another owns); a value of a number type only, as the
-            // first element is read out of the buffer that owns it
+            // `__from` and `__to` gives an owning local what another owns). A value of a number type is read out of
+            // the buffer; an object type's moves out of it (`pop`), so the result owns it and the buffers free the rest
             if (compileOptions.memoryModel == MemoryModelOwn)
             {
-                if (mth.ownsHeapMemory(location, resultType))
+                auto ownsObject = mth.ownsHeapMemory(location, resultType);
+                if (ownsObject && !isa<mlir_ts::ObjectType>(resultType))
                 {
-                    emitError(location) << "gpuFold's value is a number, an integer, a float or a boolean under -mm=own, not '"
+                    emitError(location) << "gpuFold's value is a number, an integer, a float, a boolean or an object type "
+                                           "of those under -mm=own, not '"
                                         << to_print(resultType) << "'";
                     return mlir::failure();
                 }
@@ -5453,6 +5457,18 @@ __gpuBack(__bufA);
 __gpuBack(__bufB);
 const __result = __inA ? __bufA[0] : __bufB[0];
 )";
+                if (ownsObject)
+                {
+                    auto last = source.rfind("const __result = ");
+                    source = source.substr(0, last) + R"(if (!__inA) {
+    __bufB.length = 1;
+    __bufA.length = 0;
+    __bufA.push(__bufB.pop());
+}
+__bufA.length = 1;
+const __result: __R = __bufA.pop();
+)";
+                }
             }
 
             source.replace(source.find("ARGUMENTS"), 9, argumentsSource);
@@ -6001,16 +6017,13 @@ if (__n > 1) {
                 gpuHolds.push_back({V(arg), viewOf ? operand : V(arg)});
             }
 
-            // -mm=own: an array a batch keeps (a const made outside gpuBatch's function: gpuKeptLaunchArguments), with
-            // no reference - its owner outlives the batch; a typed array's view is copied by each launch
-            if (arrayType && compileOptions.memoryModel == MemoryModelOwn && !gpuKeptLaunchArguments.empty() &&
-                !isa<mlir_ts::ClassType>(operand.getType()))
+            // -mm=own: each array a batch keeps, with no reference (docs/superpowers/specs/2026-12-14-gpu-own-design.md,
+            // R2 as revised): own's free of an array the batch has asks the runtime to forget it first
+            // (__tslang_gpu_freeing, from the module's __tslang_free_block: tslang/gpu.cpp); a typed array's view is
+            // copied by each launch. Outside a batch the runtime ignores it.
+            if (arrayType && compileOptions.memoryModel == MemoryModelOwn && !isa<mlir_ts::ClassType>(operand.getType()))
             {
-                auto &kept = gpuKeptLaunchArguments.back();
-                if (index + 2 < kept.size() && kept[index + 2])
-                {
-                    gpuKeeps.push_back(V(arg));
-                }
+                gpuKeeps.push_back(V(arg));
             }
         }
 
@@ -6078,7 +6091,9 @@ if (__n > 1) {
         // -mm=rc: the classes whose objects the launch may copy, each its vtable and its type tag
         // (GpuRuntime.c's __tslang_gpu_class): a kernel may change which object a field holds, and the copy back
         // counts it with the routines of each object's own class
-        if (hasObjectArguments && compileOptions.isRefCounted())
+        // -mm=own: the same classes, and the runtime told it is own's (__tslang_gpu_own): the copy back checks that each
+        // object has one owner still, and frees what no field holds any longer (R1 as revised)
+        if (hasObjectArguments && (compileOptions.isRefCounted() || compileOptions.memoryModel == MemoryModelOwn))
         {
             mlirGenGpuClassTypes(location, genContext);
         }
@@ -6619,6 +6634,23 @@ function __gpu_sort_T(__a: T[]) {
             pushFunction(fieldFuncOp);
         }
 
+        if (compileOptions.memoryModel == MemoryModelOwn)
+        {
+            auto ownName = "__tslang_gpu_own";
+            auto ownFuncOp = theModule.lookupSymbol<mlir_ts::FuncOp>(ownName);
+            if (!ownFuncOp)
+            {
+                auto funcType = mlir_ts::FunctionType::get(builder.getContext(), {}, {}, false);
+                mlir::OpBuilder::InsertionGuard guard(builder);
+                builder.setInsertionPointToStart(theModule.getBody());
+                ownFuncOp = mlir_ts::FuncOp::create(stripMetadata(location), ownName, funcType);
+                ownFuncOp.setPrivate();
+                pushFunction(ownFuncOp);
+            }
+
+            builder.create<mlir_ts::CallOp>(location, ownFuncOp, mlir::ValueRange{});
+        }
+
         TypeOfOpHelper toh(builder);
         for (auto &classInfo : moduleClasses)
         {
@@ -6670,8 +6702,9 @@ function __gpu_sort_T(__a: T[]) {
 
         // -mm=rc: the batch holds a reference to each array it keeps (__tslang_gpu_hold, made at each launch), as no
         // collector keeps them alive; and class objects are copied by each launch (GpuRuntime.c's gpuCounted)
-        // -mm=own: the batch keeps only what its launches say (__tslang_gpu_keep: the arrays made outside its
-        // function, R2), and copies the rest in and back at each launch, class objects too (gpuCounted)
+        // -mm=own: the batch keeps each array its launches give it (__tslang_gpu_keep, R2 as revised: own's free of one
+        // asks the runtime to forget it first, __tslang_gpu_freeing), and class objects are copied in and back at each
+        // launch (gpuCounted)
 
         if (operands.size() != 1)
         {

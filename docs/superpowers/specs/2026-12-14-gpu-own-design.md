@@ -103,3 +103,26 @@ the own corpus, which must not lose any file.
   keeping them, but never wrong.
 - Found on the way: #1432 (returning a `let` a closure assigned is a second reference under own). Fixed since: the
   return moves the value out of the cell when nothing may read the cell after, so `batch_filter.ts` compiles under own.
+
+## Stage 3 (USER RULINGS 2026-12-15)
+
+The user revised R1 to option 3 and R2 to option 2, and allowed gpuMap and gpuFold to objects of an object type (class
+results are refused under every model: #1448).
+
+- **Relinks (R1, option 3).** The R1 refusal in tslang/gpu.cpp is gone. A launch of class objects calls
+  `__tslang_gpu_own` and `__tslang_gpu_class` for each class (as rc gives its classes), so the copy back notes each
+  changed field. `gpuRelinksOwn` sorts what the changed fields held before and hold now: an object held more often
+  than before stops the program, one held less often is freed with its class's release routine, after every object
+  is back. A kernel can only write the relinks own's rules allow (`= null`, a destructuring swap, an exchange with a
+  local), so a second owner comes only from a race between threads. Statically, a launch stub resolves to its kernel
+  (OwnershipSignatureResolve.cpp's `addDefined`): a kernel that only writes numbers frees nothing, one that relinks
+  drops the field's old value, and a borrow of the field across the launch is refused.
+- **gpuMap / gpuFold to object types.** The own refusal of gpuMap lets an object type through (the copy back makes
+  each object into an empty slot of the new array, which owns it). gpuFold's own variant moves its value out of the
+  buffer that holds it (`pop`).
+- **gpuBatch (R2, option 2).** Under own every launch keeps each array argument (`__tslang_gpu_keep`), and stage 2's
+  marking of the batch's function and its consts is gone. tslang/gpu.cpp makes the module's `__tslang_free_block`
+  call `__tslang_gpu_freeing` first in a module that keeps arrays; the runtime, in a batch, forgets an array whose
+  header or elements are freed (waits for the GPU, frees its copy, copies nothing back). One test of the batch depth
+  per free otherwise. A free in a module that keeps no arrays (the default library) is not seen: such a module does not
+  free an array a batch has unless the program gives one away to it inside the batch.

@@ -145,6 +145,27 @@ namespace own_signature
 
     bool OwnershipSignaturePass::addDefined(mlir::StringAttr symbol, Callees &callees)
     {
+        // a launch's stub (`__tslang_gpu_launch|<kernel>|<kinds>`, `__tslang_gpu_reduce|...`: MLIRGenImpl's
+        // mlirGenGpuLaunch, a declaration tslang/gpu.cpp fills in) runs its kernel, whose arguments after the first (the
+        // thread's index there, the count here) are the stub's: what the kernel may free is what the launch may. A
+        // kernel that changes which object a field holds frees, at the copy back, what a field gave up
+        // (docs/superpowers/specs/2026-12-14-gpu-own-design.md, R1 as revised); one of numbers frees nothing
+        auto name = symbol.getValue();
+        if ((name.starts_with("__tslang_gpu_launch") || name.starts_with("__tslang_gpu_reduce")) && name.contains('|'))
+        {
+            auto kernelName = name.split('|').second.split('|').first;
+            auto kernel = functions.lookup(kernelName);
+            if (kernel && !kernel.isDeclaration())
+            {
+                if (!llvm::is_contained(callees.funcs, kernel))
+                {
+                    callees.funcs.push_back(kernel);
+                }
+
+                return true;
+            }
+        }
+
         auto funcOp = functions.lookup(symbol.getValue());
         if (!funcOp || funcOp.isDeclaration())
         {

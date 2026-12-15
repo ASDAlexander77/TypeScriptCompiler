@@ -1,4 +1,5 @@
-// -mm=own: gpuMap to objects is an error (each object would need an owner the GPU cannot give it)
+// -mm=own: gpuMap to objects of an object type - the copy back makes each object of what the kernel wrote into its
+// empty slot, and the new array owns it
 function main() {
     const xs: number[] = [];
     for (let i = 0; i < 64; i++) xs.push(i);

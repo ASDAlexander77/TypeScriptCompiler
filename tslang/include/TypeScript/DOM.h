@@ -39,8 +39,6 @@ class VariableDeclarationDOM
     // is assigned once, by the declaration, and refuses any other assignment
     bool constAssignedOnce = false;
     bool generatorField = false;
-    // declared `const` by the program: never given another value (MLIRGenImpl's gpuBatch keeps, -mm=own)
-    bool declaredConst = false;
 
   public:
     using TypePtr = std::shared_ptr<VariableDeclarationDOM>;
@@ -117,15 +115,6 @@ class VariableDeclarationDOM
     bool getConstAssignedOnce() const
     {
         return constAssignedOnce;
-    }
-
-    bool getDeclaredConst() const
-    {
-        return declaredConst;
-    }
-    void setDeclaredConst(bool value = true)
-    {
-        declaredConst = value;
     }
     void setConstAssignedOnce(bool value = true)
     {

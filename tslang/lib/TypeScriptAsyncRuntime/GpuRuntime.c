@@ -1913,8 +1913,96 @@ static void gpuRelinkNote(char *before, char *after, const GpuTypeRecord *record
     gpuRelinkCount++;
 }
 
+// -mm=own (__tslang_gpu_own; docs/superpowers/specs/2026-12-14-gpu-own-design.md, R1 as revised): a field owns what it
+// holds, and a kernel may only move objects between the fields of the launch's objects (`[a.next, b.next] = [b.next,
+// a.next]`, `= null`, an exchange with a local). So each object a changed field holds now must be one a changed field
+// held before, no more often: otherwise it has a second owner, which stops the program. One held before and not now
+// has no owner left: it is freed, with its own class's routine, once every object is back.
+static int gpuOwned;
+
+TSLANG_GPU_EXPORT void __tslang_gpu_own(void)
+{
+    gpuOwned = 1;
+}
+
+typedef struct
+{
+    char *object;
+    const GpuTypeRecord *record;
+} GpuHeld;
+
+static int gpuHeldCompare(const void *a, const void *b)
+{
+    const char *x = ((const GpuHeld *)a)->object;
+    const char *y = ((const GpuHeld *)b)->object;
+    return x < y ? -1 : x > y ? 1 : 0;
+}
+
+static void gpuRelinksOwn(void)
+{
+    GpuHeld *before = (GpuHeld *)malloc((gpuRelinkCount + 1) * sizeof(GpuHeld));
+    GpuHeld *after = (GpuHeld *)malloc((gpuRelinkCount + 1) * sizeof(GpuHeld));
+    if (!before || !after)
+    {
+        fprintf(stderr, "tslang gpu: out of memory\n");
+        exit(1);
+    }
+    size_t befores = 0, afters = 0;
+    for (size_t i = 0; i < gpuRelinkCount; i++)
+    {
+        if (gpuRelinks[i].before)
+        {
+            before[befores].object = gpuRelinks[i].before;
+            before[befores++].record = gpuRelinks[i].record;
+        }
+        if (gpuRelinks[i].after)
+        {
+            after[afters].object = gpuRelinks[i].after;
+            after[afters++].record = gpuRelinks[i].record;
+        }
+    }
+    qsort(before, befores, sizeof(GpuHeld), gpuHeldCompare);
+    qsort(after, afters, sizeof(GpuHeld), gpuHeldCompare);
+
+    // the counts of each object, side by side
+    size_t b = 0, a = 0;
+    while (b < befores || a < afters)
+    {
+        char *object = b < befores && (a >= afters || before[b].object <= after[a].object) ? before[b].object
+                                                                                              : after[a].object;
+        const GpuTypeRecord *record = NULL;
+        size_t heldBefore = 0, heldAfter = 0;
+        for (; b < befores && before[b].object == object; b++, heldBefore++)
+            record = before[b].record;
+        for (; a < afters && after[a].object == object; a++, heldAfter++)
+            record = after[a].record;
+        if (heldAfter > heldBefore)
+        {
+            fprintf(stderr, "tslang gpu: after a kernel ran, an object is held by more places than before (two threads "
+                            "moved the same object, or a field took one another place still holds): under -mm=own each "
+                            "object has one owner\n");
+            exit(1);
+        }
+        if (heldAfter < heldBefore)
+        {
+            void *slot = object;
+            (record ? record : gpuClassRecordOf(object))->release(&slot);
+        }
+    }
+
+    free(before);
+    free(after);
+    gpuRelinkCount = 0;
+}
+
 static void gpuRelinksCount(void)
 {
+    if (gpuOwned)
+    {
+        gpuRelinksOwn();
+        return;
+    }
+
     for (size_t i = 0; i < gpuRelinkCount; i++)
         if (gpuRelinks[i].after)
         {
@@ -2129,6 +2217,31 @@ static GpuResident *gpuResidentFor(GpuDriver *driver, TsArray *array, size_t ele
     GPU(driver, gpuAlloc(driver, &resident->header, sizeof(TsArray)), "allocating device memory");
     GPU(driver, driver->toDevice(resident->header, &device, sizeof(TsArray)), "copying to the device");
     return resident;
+}
+
+// -mm=own: the program frees `block` (its module's __tslang_free_block, which tslang/gpu.cpp makes call this in a
+// module whose launches keep arrays, __tslang_gpu_keep). An array a batch keeps - its header or its elements - is
+// forgotten first: the GPU is done with it, its copy freed and not copied back, so the batch's end writes no freed
+// memory and a new array given the same address is not taken for it (docs/superpowers/specs/2026-12-14-gpu-own-design.md,
+// R2 as revised). One flag test when no batch runs.
+TSLANG_GPU_EXPORT void __tslang_gpu_freeing(const void *block)
+{
+    if (gpuBatchDepth <= 0 || !block)
+        return;
+    for (int i = 0; i < gpuResidentCount; i++)
+    {
+        GpuResident *resident = &gpuResident[i];
+        if ((const void *)resident->host != block && resident->hostData != block)
+            continue;
+        gpuWait();
+        if (resident->driver->makeCurrent)
+            GPU(resident->driver, resident->driver->makeCurrent(), "making the GPU current");
+        resident->written = 0;
+        gpuResidentRelease(resident);
+        gpuResident[i] = gpuResident[--gpuResidentCount];
+        memset(&gpuResident[gpuResidentCount], 0, sizeof(GpuResident));
+        i = -1;
+    }
 }
 
 // -mm=rc: an array a batch holds, back to the CPU before a launch copies it by itself (one of class objects): the
