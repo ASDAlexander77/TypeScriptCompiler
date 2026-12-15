@@ -7144,6 +7144,17 @@ add_test(NAME test-own-mlirgen-matches-rc
                  "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/own/own_mlirgen_moves.ts"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/own-mlirgen-matches-rc.cmake")
 
+# No function is `mustprogress`: an endless loop with no side effects runs forever, as in JavaScript (#1484).
+# Optimized too, where the trap was made.
+add_test(NAME test-endless-loop-no-mustprogress
+         COMMAND $<TARGET_FILE:tslang> --emit=llvm --opt --opt_level=3 --no-default-lib
+                 "${PROJECT_SOURCE_DIR}/test/tester/tests/00endless_loop_no_mustprogress.ts" -o -)
+set_tests_properties(test-endless-loop-no-mustprogress
+                     PROPERTIES PASS_REGULAR_EXPRESSION "define"
+                                FAIL_REGULAR_EXPRESSION "mustprogress|llvm\\.trap|unreachable|Stack dump|Assertion failed")
+# ...and the program around such loops runs
+tslang_add_test(NAME test-jit-00-endless-loop-no-mustprogress COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00endless_loop_no_mustprogress.ts")
+
 # The lowering backstop: a retain that reaches LLVM lowering under own is an error, never
 # silently erased. Checked with the inference pass switched off, which only this test does.
 add_test(NAME test-own-lowering-backstop

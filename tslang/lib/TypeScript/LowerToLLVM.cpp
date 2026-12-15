@@ -3766,13 +3766,10 @@ struct FuncOpLowering : public TsLlvmPattern<mlir_ts::FuncOp>
 
         SmallVector<mlir::Attribute> funcAttrs;
 
-        // mustprogress licenses standard -O2/-O3 loop transforms (LICM, unrolling,
-        // vectorization of provably-finite loops) that otherwise stay conservative
-        // without proof the loop can't spin forever with no observable effect. Every
-        // ts loop with a call/store in its body already satisfies the (weaker)
-        // mustprogress contract; a body-less `while(true){}` is the only case this
-        // attribute changes the meaning of, same as in C/C++/Rust.
-        funcAttrs.push_back(TS_ATTR("mustprogress"));
+        // No `mustprogress`: JavaScript has no forward-progress rule, so an endless loop with no side effects
+        // (`while (true) { c++; }`) runs forever, as in node. Under mustprogress LLVM took it for one that ends -
+        // undefined behaviour, compiled to a trap that stopped the program at once (#1484). A loop LLVM can count
+        // (`for (let i = 0; i < n; i++)`) is optimized as before: it needs no promise to be known finite.
 
         // A function that returns `never` does not come back (it traps at its end, above): what follows a call
         // of it is unreachable, which lets LLVM drop that code, and tells it no value is missing where a
