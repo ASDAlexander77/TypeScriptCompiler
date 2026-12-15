@@ -3191,8 +3191,8 @@ static double npuHalfValue(uint16_t half)
     return half & 0x8000 ? -value : value;
 }
 
-// npuLaunch's kernel reading x[scale * i + offset] (stride) or x[idx[i]] (gather, idx an array of the kernel, scale 1
-// and offset 0): the n elements read, the index truncated as the CPU's element access does (x[1.5] is x[1]), 0 where
+// npuLaunch's kernel reading x[scale * i + offset] (stride) or x[scale * idx[i] + offset] (gather, idx an array of
+// the kernel, an f16[]'s scale 1 and offset 0): the n elements read, the index truncated as the CPU's element access does (x[1.5] is x[1]), 0 where
 // it is outside x (a read the kernel guards; past x's end it would be a fault) or no number
 // (an index array's elements: 0 f16, 1 int32, 2 double - an f16[], an int[] or a number[])
 static void npuGatherInto(TsArray *x, const TsArray *index, int kind, double scale, double offset, int32_t n)
@@ -3229,15 +3229,16 @@ TSLANG_NPU_EXPORT void __tslang_npu_run_gather(TsArray *x, TsArray *index, doubl
     npuGatherInto(x, index, 0, scale, offset, n);
 }
 
-// x[idx[i]], idx an int[] or a number[]: every index exact, past f16's 2048
-TSLANG_NPU_EXPORT void __tslang_npu_run_gather_int(TsArray *x, TsArray *index, int32_t n)
+// x[scale * idx[i] + offset], idx an int[] or a number[]: every index exact, past f16's 2048
+TSLANG_NPU_EXPORT void __tslang_npu_run_gather_int(TsArray *x, TsArray *index, double scale, double offset, int32_t n)
 {
-    npuGatherInto(x, index, 1, 1, 0, n);
+    npuGatherInto(x, index, 1, scale, offset, n);
 }
 
-TSLANG_NPU_EXPORT void __tslang_npu_run_gather_number(TsArray *x, TsArray *index, int32_t n)
+TSLANG_NPU_EXPORT void __tslang_npu_run_gather_number(TsArray *x, TsArray *index, double scale, double offset,
+                                                      int32_t n)
 {
-    npuGatherInto(x, index, 2, 1, 0, n);
+    npuGatherInto(x, index, 2, scale, offset, n);
 }
 
 // npuLaunch's kernel comparing its index with a bound: 1 where `i op bound` holds, 0 where not (op: 0 >, 1 >=, 2 <,

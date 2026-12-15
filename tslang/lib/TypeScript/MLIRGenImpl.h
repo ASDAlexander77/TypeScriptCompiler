@@ -16255,6 +16255,7 @@ class MLIRGenImpl
                                           const GenContext &genContext);
     bool isNpuHalfArray(mlir::Type type);
     int npuIndexArrayKind(mlir::Type type);
+    ValueOrLogicalResult npuIndexArray(mlir::Location location, mlir::Value array, const GenContext &genContext);
     ValueOrLogicalResult npuHalfArray(mlir::Location location, mlir::Value array, const GenContext &genContext);
     ValueOrLogicalResult mlirGenGpuKernelWithCallbacks(mlir::Location location, CallExpression callExpression,
                                                        FunctionDeclaration kernel, const GenContext &genContext);
