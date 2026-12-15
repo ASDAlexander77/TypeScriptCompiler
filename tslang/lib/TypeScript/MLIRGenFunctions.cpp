@@ -217,6 +217,30 @@ namespace mlirgen
             params.push_back(
                 std::make_shared<FunctionParamDOM>(THIS_NAME, genContext.thisType, loc(parametersContextAST)));
 
+            // A `this:` written on a method naming another type (`doSomething(this: Example)`) is what its body,
+            // and its parameters' default values, see `this` as (USER RULING on #1469). The receiver stays the
+            // method's class: it is cast to that type in the body when the class converts to it, and a call on an
+            // instance of a class that does not is refused (checkWrittenThisOfMethodCall).
+            auto bodyThisType = genContext.thisType;
+            if (kind == SyntaxKind::MethodDeclaration && genContext.thisType
+                && isa<mlir_ts::ClassType>(genContext.thisType))
+            {
+                for (auto formalParam : parametersContextAST->parameters)
+                {
+                    if (formalParam->name == SyntaxKind::Identifier
+                        && MLIRHelper::getName(formalParam->name) == THIS_NAME && formalParam->type
+                        && formalParam->type != SyntaxKind::VoidKeyword && formalParam->type != SyntaxKind::ThisType)
+                    {
+                        auto writtenThisType = getType(formalParam->type, genContext);
+                        if (writtenThisType && writtenThisType != genContext.thisType)
+                        {
+                            params.front()->setWrittenThisType(writtenThisType);
+                            bodyThisType = writtenThisType;
+                        }
+                    }
+                }
+            }
+
             // a parameter's default value is evaluated here for its type, and may read `this` - in an arrow too
             // (`bar(f = () => this)`), which captures it: named, as an explicit `this:` is below ("can't resolve
             // name: this")
@@ -224,8 +248,8 @@ namespace mlirgen
                 && llvm::any_of(parametersContextAST->parameters, [](auto parameter) { return !!parameter->initializer; }))
             {
                 auto location = loc(parametersContextAST);
-                auto varDecl = std::make_shared<VariableDeclarationDOM>(THIS_NAME, genContext.thisType, location);
-                auto typeRefVal = builder.create<mlir_ts::TypeRefOp>(location, genContext.thisType);
+                auto varDecl = std::make_shared<VariableDeclarationDOM>(THIS_NAME, bodyThisType, location);
+                auto typeRefVal = builder.create<mlir_ts::TypeRefOp>(location, bodyThisType);
                 declare(location, varDecl, typeRefVal, genContext);
             }
         }
@@ -3272,6 +3296,31 @@ namespace mlirgen
                         arguments[index], builder.getBoolAttr(false), builder.getIndexAttr(index + 1));
             }
 
+            // a method's `this` written as another type (`doSomething(this: Example)`, USER RULING on #1469): the
+            // body's `this` is that type - the receiver cast to it when its class converts to it; otherwise no
+            // value is read, as no call on an instance is made (checkWrittenThisOfMethodCall)
+            if (paramValue && param->getName() == THIS_NAME && index == firstIndex)
+            {
+                if (auto writtenThisType = std::static_pointer_cast<FunctionParamDOM>(param)->getWrittenThisType())
+                {
+                    mlir::Value thisValue;
+                    if (classConvertsToWrittenThis(param->getType(), writtenThisType))
+                    {
+                        auto receiver = builder.create<mlir_ts::LoadOp>(location, param->getType(), paramValue);
+                        CAST(thisValue, location, writtenThisType, receiver, genContext);
+                    }
+                    else
+                    {
+                        thisValue = builder.create<mlir_ts::UndefOp>(location, writtenThisType);
+                    }
+
+                    auto thisDecl = std::make_shared<VariableDeclarationDOM>(THIS_NAME, writtenThisType, location);
+                    thisDecl->setCaptureByValue();
+                    DECLARE(thisDecl, thisValue);
+                    continue;
+                }
+            }
+
             if (paramValue)
             {
                 // redefine variable
@@ -3301,12 +3350,71 @@ namespace mlirgen
             std::string paramName("p");
             paramName += std::to_string(index - firstIndex);
             
-            auto paramDecl = std::make_shared<VariableDeclarationDOM>(paramName, arguments[index].getType(), location);        
+            auto paramDecl = std::make_shared<VariableDeclarationDOM>(paramName, arguments[index].getType(), location);
             DECLARE(paramDecl, arguments[index]);
         }
 
         return mlir::success();
-    }    
+    }
+
+    // Whether an instance of `classType` is what a method's written `this:` names (USER RULING on #1469): the class
+    // itself or a base of it, or an interface it or a base implements.
+    bool MLIRGenImpl::classConvertsToWrittenThis(mlir::Type classType, mlir::Type writtenThisType)
+    {
+        auto ownClass = dyn_cast<mlir_ts::ClassType>(classType);
+        if (!ownClass)
+        {
+            return false;
+        }
+
+        std::function<bool(InterfaceInfo::TypePtr)> interfaceIs = [&](InterfaceInfo::TypePtr interfaceInfo) {
+            if (!interfaceInfo)
+            {
+                return false;
+            }
+
+            if (interfaceInfo->interfaceType == writtenThisType)
+            {
+                return true;
+            }
+
+            return llvm::any_of(interfaceInfo->extends,
+                                [&](auto &extended) { return interfaceIs(std::get<1>(extended)); });
+        };
+
+        for (auto classInfo = getClassInfoByFullName(ownClass.getName().getValue()); classInfo;
+             classInfo = classInfo->baseClasses.empty() ? ClassInfo::TypePtr() : classInfo->baseClasses.front())
+        {
+            if (classInfo->classType == writtenThisType)
+            {
+                return true;
+            }
+
+            if (llvm::any_of(classInfo->implements, [&](auto &implement) { return interfaceIs(implement.interface); }))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    // A call on an instance of a method whose written `this:` its class does not convert to (`new Weird().doSomething()`
+    // for `doSomething(this: Example)`): refused, as tsc's TS2684 - the body reads `this` as an Example the instance is
+    // not (USER RULING on #1469).
+    mlir::LogicalResult MLIRGenImpl::checkWrittenThisOfMethodCall(mlir::Location location, StringRef methodFuncName,
+                                                                  mlir::Type receiverType)
+    {
+        auto found = writtenThisOfMethods.find(methodFuncName);
+        if (found == writtenThisOfMethods.end() || classConvertsToWrittenThis(receiverType, found->getValue()))
+        {
+            return mlir::success();
+        }
+
+        emitError(location) << "The 'this' context of type '" << to_print(receiverType)
+                            << "' is not assignable to method's 'this' of type '" << to_print(found->getValue()) << "'";
+        return mlir::failure();
+    }
 
     // The names a function body assigns: `x = ...` and every compound assignment, the targets of a destructuring
     // assignment, and the variable of `for (x of ...)` / `for (x in ...)`. Nested functions are walked as well, and

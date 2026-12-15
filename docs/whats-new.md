@@ -1,5 +1,8 @@
 # What's new
 
+- A class method's written `this: T` naming another type than its class is what its body (and its parameters' default
+  values) see `this` as. A base class or an interface the class implements casts the receiver at entry; for an
+  unrelated type the method compiles, and a call on an instance is refused, as tsc's TS2684 (#1469).
 - A variable declared without a type whose object literal holds a literal with accessors reading the variable
   (`const a = { b: { get foo(): string { return a.foo; } }, foo: '' }`) compiles: the outer literal is the tuple of its
   fields, the inner literal's field its own type (#1475).
