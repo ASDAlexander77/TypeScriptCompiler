@@ -11907,6 +11907,31 @@ class MLIRGenImpl
 
         auto firstPlace = swappablePlace(V(first));
         auto secondPlace = swappablePlace(V(second));
+        if (!firstPlace && !secondPlace)
+        {
+            // two locals: `[a, b] = [b, a]` (#1455, USER RULING) is an exchange as two places' is, two loads and two
+            // stores: each local then holds what the other held, and nothing is released or counted
+            // (not a parameter's local - the copy -mm=own makes of a parameter assigned to, which would then keep the
+            // caller's argument: such a swap goes through the array literal, as before)
+            auto parameterCopy = [](mlir::Value slot) {
+                auto varOp = slot.getDefiningOp<mlir_ts::VariableOp>();
+                auto init = varOp && varOp.getInitializer() ? varOp.getInitializer().getDefiningOp<mlir_ts::LoadOp>()
+                                                            : mlir_ts::LoadOp();
+                return init && init.getReference().getDefiningOp<mlir_ts::ParamOp>();
+            };
+            auto firstLocal = swappableLocal(V(first));
+            auto secondLocal = swappableLocal(V(second));
+            if (firstLocal && secondLocal && firstLocal != secondLocal && firstLocal.getType() == secondLocal.getType() &&
+                !parameterCopy(firstLocal) && !parameterCopy(secondLocal))
+            {
+                builder.create<mlir_ts::SwapOp>(location, firstLocal, secondLocal);
+                swapped = true;
+            }
+
+            // otherwise the reads are dead: the assignment reads the places again
+            return mlir::success();
+        }
+
         if (!firstPlace || !secondPlace)
         {
             // a local and a place: `[data, this.data] = [this.data, data]`
@@ -11914,7 +11939,17 @@ class MLIRGenImpl
             auto place = firstPlace ? firstPlace : secondPlace;
             if (local && place && local.getType() == place.getType() && isOwningSlot(location, place))
             {
-                mlirGenSwapWithLocal(location, local, place);
+                // an exchange changes no count: under rc two loads and two stores (USER RULING, #1455); -mm=own's
+                // inference follows a local by its stores, so there the place hands its value over (spec 77)
+                if (compileOptions.memoryModel == MemoryModelOwn)
+                {
+                    mlirGenSwapWithLocal(location, local, place);
+                }
+                else
+                {
+                    builder.create<mlir_ts::SwapOp>(location, local, place);
+                }
+
                 swapped = true;
             }
 
