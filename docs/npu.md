@@ -324,7 +324,8 @@ stencil in a group against the CPU; `test/npu/npu_gather.ts` a downsample, a rev
 table shorter than `n`, fractional indices, indices outside the array, and a stride and a gather in groups;
 `test/npu/npu_index.ts` an `int[]` permutation of 5000 elements, fractional `number[]` indices, and two arrays
 gathered by one local index (of an `int[]` and of an `f16[]`), and indices of "none" guarding their reads;
-`test/npu/npu_rows.ts` rows of a table by a scaled index, in a loop, through a local, guarded, and by an `Int32Array`.
+`test/npu/npu_rows.ts` rows of a table by a scaled index, in a loop, through a local, guarded, and by an `Int32Array`
+(a part of one too) and a `Float64Array`.
 
 ### Loops
 

@@ -6113,6 +6113,7 @@ namespace mlirgen
         };
 
         run = [&](Statement statement) -> mlir::LogicalResult {
+            roundedNumber.clear();
             switch ((SyntaxKind)statement)
             {
             case SyntaxKind::EmptyStatement:
@@ -6517,11 +6518,21 @@ namespace mlirgen
                         "' has \" + " + as + ".length + \" elements, n is \" + __n);\n";
         }
 
+        // a number argument as the kernel's parameter has it: an int one drops the argument's fraction
+        auto declareNumber = [&](const std::string &name, int parameter) {
+            auto typeNode = kernelParameters[parameter + 1]->type;
+            auto integerType = typeNode ? dyn_cast_or_null<mlir::IntegerType>(getType(typeNode, genContext))
+                                        : mlir::IntegerType();
+            auto hole = "__hole" + std::to_string(holes.size());
+            if (integerType && integerType.getWidth() == 32 && !integerType.isUnsigned())
+                text += "const " + name + "i: int = " + hole + ";\nconst " + name + ": number = " + name + "i;\n";
+            else
+                text += "const " + name + ": number = " + hole + ";\n";
+            holes.push_back(argumentOf(parameter));
+        };
         for (auto parameter : numbersUsed)
         {
-            text += "const __v" + std::to_string(parameter) + ": number = __hole" + std::to_string(holes.size()) +
-                    ";\n";
-            holes.push_back(argumentOf(parameter));
+            declareNumber("__v" + std::to_string(parameter), parameter);
         }
 
         std::string calls = "if (__n > 0) {\n__npuRunBegin(\"" + renumbered + "\");\n";
@@ -6537,8 +6548,7 @@ namespace mlirgen
             case 1: {
                 // (a hole is a declaration's value, as a whole); the runtime keeps the number itself
                 auto xs = "__x" + std::to_string(index);
-                text += "const " + xs + ": number = __hole" + std::to_string(holes.size()) + ";\n";
-                holes.push_back(argumentOf(source.parameter));
+                declareNumber(xs, source.parameter);
                 calls += "__npuRunNumber(" + xs + ");\n";
                 break;
             }

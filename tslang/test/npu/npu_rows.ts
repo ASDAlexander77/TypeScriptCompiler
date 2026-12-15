@@ -1,6 +1,6 @@
 // npuLaunch's gathers by a scaled and offset index of an int[] or number[] (docs/npu.md, "Neighbours and the index"):
 // rows of a table, `table[idx[i] * width + k]`, also through a local, in a loop, past an f16's 2048, guarded, by a
-// number[]'s fractions, and by an Int32Array, against the same kernels on the CPU
+// number[]'s fractions, and by an Int32Array (a part of one too) and a Float64Array, against the same kernels on the CPU
 
 const width = 4;
 
@@ -28,6 +28,16 @@ function backwards(i: int, table: f16[], row: int[], out: f16[], last: number) {
 @kernel
 function fraction(i: int, table: f16[], at: number[], out: f16[]) {
     out[i] = table[at[i] * 2.5 + 0.75];
+}
+
+@kernel
+function half(i: int, table: f16[], row: int[], out: f16[], s: int) {
+    out[i] = table[row[i] * 1.5 + 0.5] * s;
+}
+
+@kernel
+function typed64(i: int, table: f16[], at: Float64Array, out: f16[]) {
+    out[i] = table[at[i] * 3 + 1];
 }
 
 @kernel
@@ -95,6 +105,27 @@ function main() {
     npuLaunch(typed, n, table, ints, e);
     for (let i = 0; i < n; i++) typed(i, table, ints, ce);
     check("typed", e, ce, n);
+
+    // a view of the Int32Array from element 1001
+    const m = 1500;
+    const part = ints.subarray(1001);
+    const f = zeros(n), cf = zeros(n);
+    npuLaunch(typed, m, table, part, f);
+    for (let i = 0; i < m; i++) typed(i, table, part, cf);
+    check("subarray", f, cf, m);
+
+    const at64 = new Float64Array(n);
+    for (let i = 0; i < n; i++) at64[i] = i * 1.3;
+    const g = zeros(n), cg = zeros(n);
+    npuLaunch(typed64, n, table, at64, g);
+    for (let i = 0; i < n; i++) typed64(i, table, at64, cg);
+    check("typed64", g, cg, n);
+
+    // an int parameter given a fraction: 2, as on the CPU
+    const h = zeros(n), ch = zeros(n);
+    npuLaunch(half, n, table, row, h, 2.5);
+    for (let i = 0; i < n; i++) half(i, table, row, ch, 2.5);
+    check("half", h, ch, n);
 
     if (bad == 0) print("npu rows: ok");
 }

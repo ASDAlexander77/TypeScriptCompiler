@@ -170,6 +170,12 @@ add_test(NAME test-npu-compile-launch-rows
 set_tests_properties(test-npu-compile-launch-rows PROPERTIES
                      PASS_REGULAR_EXPRESSION "run_gather_int\\(ptr [^,]+, ptr [^,]+, double 4.0+e\\+00, double 2.0+e\\+00, i32 3\\).*run_gather_int\\(ptr [^,]+, ptr [^,]+, double -1.0+e\\+00, double 5.0+e\\+00, i32 3\\)"
                      FAIL_REGULAR_EXPRESSION "${npu_fail_pattern}" TIMEOUT 120)
+# an int parameter given 2.5 is 2, in an index and as a value
+add_test(NAME test-npu-compile-launch-int-argument
+         COMMAND $<TARGET_FILE:tslang> --emit=llvm --opt --no-default-lib "${npu_compile_dir}/launch_int_argument.ts" -o -)
+set_tests_properties(test-npu-compile-launch-int-argument PROPERTIES
+                     PASS_REGULAR_EXPRESSION "run_stride\\(ptr [^,]+, double 2.0+e\\+00, double 0.0+e\\+00, i32 2\\).*run_number\\(double 2.0+e\\+00\\)"
+                     FAIL_REGULAR_EXPRESSION "${npu_fail_pattern}" TIMEOUT 120)
 tslang_add_npu_error_test(launch-rows-number launch_rows_number.ts "npuLaunch: 'k' runs on the NPU element-wise, so it reads x\\[i\\]")
 tslang_add_npu_error_test(launch-rows-half launch_rows_half.ts
     "npuLaunch: 'k' runs on the NPU element-wise, so an index is made of int and number parameters: 's' rounds it on the CPU, declare it number")
