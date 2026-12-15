@@ -2298,11 +2298,13 @@ namespace mlirgen
             return mlir_ts::InterfaceType();
         }
 
-        // (one whose arguments are still generic is made as before: nothing of it is generated)
+        // One whose arguments are still generic is deferred too: a generic method's result naming the interface again
+        // (`groupBy<K>(...): Query<Grouping<K, T>>`) made Query<Grouping<K, T>>, whose groupBy<K> made the next one,
+        // until the limits - 70 s and 2 GB to report TS2589 for a program TypeScript accepts (#1462). A use of the
+        // method gives K and asks for the concrete one.
         for (auto &typeParamWithArg : genericTypeGenContext.typeParamsWithArgs)
         {
-            auto type = std::get<1>(typeParamWithArg.getValue());
-            if (!type || mth.isGenericType(type))
+            if (!std::get<1>(typeParamWithArg.getValue()))
             {
                 return mlir_ts::InterfaceType();
             }
