@@ -88,11 +88,33 @@ function main() {
     check("fold one", one.x == 0 && one.y == 2);
     print("fold", acc.sum, acc.count, acc.max, far.toString(), one.toString());
 
+    // folds of more indices than threads (each thread folds a run in a loop), and of a subclass's fields
+    const many: number[] = [];
+    for (let i = 0; i < 300001; i++) many.push((i % 1000) * 0.5 + (i == 123457 ? 1000 : 0));
+    let manySum: number = 0;
+    for (const x of many) manySum += x;
+    const big = gpuFold((i: int) => new Acc(many[i], 1, many[i]), many.length,
+                        (a: Acc, b: Acc) => new Acc(a.sum + b.sum, a.count + b.count, a.max > b.max ? a.max : b.max));
+    check("big fold", big.sum == manySum && big.count == many.length && big.max == 1228.5);
+    const bigFar = gpuFold((i: int) => new Vec(many[i], 1), many.length, (a: Vec, b: Vec) => a.len2() >= b.len2() ? a : b);
+    check("big fold pick", bigFar.x == 1228.5 && bigFar.y == 1);
+    const heavy = gpuFold((i: int) => new Body(i, xs[i]), xs.length,
+                          (a: Body, b: Body) => a.pair[1] >= b.pair[1] ? a : b);
+    check("fold subclass", heavy.id == 999 && heavy.mass == 499.5 && heavy.pair[1] == 999 && heavy.kind() == "body");
+    print("big fold", big.sum, big.count, big.max, bigFar.x, heavy.id);
+
     // in a batch of the caller's: the fields are the CPU's when it ends
     let inBatch: Vec[] = [];
     gpuBatch(() => {
         inBatch = gpuMap(xs, (x: number) => new Vec(x, x));
     });
     check("batch", inBatch[999].x + inBatch[0].y == 499.5 && inBatch[3].y == 1.5);
+    // a fold's value inside the batch: its fields come back with it
+    let folded: number = -1;
+    gpuBatch(() => {
+        const f = gpuFold((i: int) => new Vec(xs[i], 2), xs.length, (a: Vec, b: Vec) => new Vec(a.x + b.x, a.y + b.y));
+        folded = f.x + f.y;
+    });
+    check("fold in batch", folded == sum + 2 * xs.length);
     print("done");
 }
