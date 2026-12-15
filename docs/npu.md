@@ -243,11 +243,13 @@ result. The kernel is the same function the CPU (or `gpuLaunch`) runs.
   - and in expressions, what `npuRun`'s arrows have element-wise: `x[i]` of its arrays, its numbers and locals,
     numbers, `+ - * / **`, comparisons, `&& || !`, `? :`, `Math.abs`, `sqrt`, `exp`, `log`, `tanh`, `floor`,
     `ceil`, `pow`, `max`, `min`, `npuSigmoid`, `npuRelu`.
-- A kernel may read its neighbours and compare its index too ([below](#neighbours-and-the-index)), and run loops it
-  unrolls ([Loops](#loops)).
+- A kernel may read its neighbours and compare its index too ([below](#neighbours-and-the-index)), run loops it
+  unrolls ([Loops](#loops)), and call functions of the program ([Calls](#calls-of-functions)).
 - Anything else is an error when the program is compiled, naming it: another element than those (`x[i * i]`), the
   index as a value (`out[i] = i * 2`: `its index 'i' is no value there`), a loop whose bounds are not known when
-  compiling, a `return`, a call of another function, an array that is not `f16`.
+  compiling, a `return`, a call of a function the kernel cannot inline, an array that is not `f16`.
+- A local that is an `int` on the CPU (`let p = 0`, or declared so) is given whole numbers only: `p = p + x[i]`, which
+  drops the fraction there, is an error. Declare it `let p: f16 = 0`.
 - `n` elements are computed (an array may be longer: its other elements are kept), `n` of 0 runs nothing. An array
   shorter than `n` is a `RangeError` (`npuLaunch: 'x' has 3 elements, n is 4`).
 - A kernel writes up to 8 arrays and reads up to 32 arrays, numbers, windows, strides, gathers and comparisons (a
@@ -348,6 +350,38 @@ function filter(i: int, x: f16[], out: f16[], n: int) {
 9 windows), strides in a loop, a loop with an `if` and locals of its own, a 5 x 5 blur (27 inputs) and a 64-pass
 loop against the CPU.
 
+### Calls of functions
+
+A kernel may call a function of the program's (declared at the top of the module, not a `@kernel`): its body is
+inlined into the graph, its parameters given the arguments' values, as many times as it is called.
+
+```ts
+function clamp(v: f16, lo: f16, hi: f16) {
+    let r = v;
+    if (r < lo) r = lo;
+    if (r > hi) r = hi;
+    return r;
+}
+
+@kernel
+function apply(i: int, x: f16[], out: f16[], lo: number) {
+    out[i] = clamp(x[i] * x[i] - 10, lo, 20);
+}
+```
+
+- The function's body is any of a kernel's statements (locals, assignments to them, `if`s, loops it unrolls, calls
+  of other functions), and its last statement, its only `return`, gives the value: `return` inside an `if` or a loop
+  is an error.
+- It is given values: it reads its own parameters and locals only (not a global, not the kernel's), and no array's
+  elements; it writes no array. A parameter named as the kernel's index is the function's own.
+- Its parameters are declared `f16` or `number`, and so is its return type when it has one. An `int` one is an error:
+  on the CPU it drops a value's fraction. A `number` is computed in `f16` here, in double on the CPU.
+- A function calling itself, directly or through another, is an error (it cannot be unrolled).
+- A call's operations count towards the kernel's 490 as its own would.
+
+`test/npu/npu_calls.ts` checks a helper of one value, one of three with locals and two `if`s, one calling two
+others, one with a loop, and one whose parameter is named `i`, against the CPU.
+
 ## Calls one after another: one graph
 
 NPU calls written one after another (`npuLaunch`, `npuRun`, `npuMatMul`, two or more statements in a row) run as one
@@ -384,7 +418,8 @@ against the same kernels on the CPU.
 ## Precision
 
 A kernel's division may round its `f16` result one step from the CPU's (`s / 9`: the NPU multiplies by the
-divisor's reciprocal); `+ - *` gave the CPU's in the tests (`test/npu`), a division is compared within 2⁻¹⁰.
+divisor's reciprocal), and so may a long chain of `+ - *`: `test/npu/npu_calls.ts`, a sum of polynomials, has
+elements one step apart (18.0625 and 18.078125). The tests compare those two within 2⁻¹⁰, the others exactly.
 
 The inputs are `f16`, and the products are summed in `f16` as well: a value past 65504 is `Infinity`, and a sum's
 error grows with `k`. Against sums of the same `f16` inputs in `number`s, on an Intel AI Boost (Core Ultra 9 285K),

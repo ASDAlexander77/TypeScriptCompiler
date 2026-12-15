@@ -27232,6 +27232,8 @@ class MLIRGenImpl
     // and its @kernel functions: a call of one on the CPU gives a typed array its view (mlirGen(CallExpression)),
     // as the T[] its declaration says (a kernel may come after the call)
     std::map<std::string, FunctionDeclaration> gpuKernelFunctions;
+    // the module's top-level functions with bodies: npuLaunch's kernels inline their calls (mlirGenNpuLaunch)
+    std::map<std::string, FunctionDeclaration> moduleFunctionDeclarations;
     // the program launches kernels (an arrow's, gpuMap's...) or has some: a function it has may run on the GPU, so
     // its `new Array<T>(N)` is an array literal's zeros and its print the GPU's (found in the source's text first)
     bool gpuProgram = false;
