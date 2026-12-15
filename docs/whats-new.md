@@ -20,6 +20,12 @@
 - An arrow in an object literal given to a generic call (`test({ c: (n: number) => n })` of a `test<M>(m: M)`) reads its
   own arguments. Each parameter read the argument before its own: a wrong value with no error, a crash with an optional
   parameter, or `'ts.ParamOpt' op operand #0 must be any optional type` with a default (#1503).
+- `any` can be given where the type is a union of classes (`function f(a: any): L | R { return a; }`): `instanceof`
+  tells which one it holds, and an object of neither throws. It failed with the cast's internal error (#1522).
+- A literal type and its own type are the literal, as in TypeScript: `keyof T & string`, `"x" & string`, `(1 | 2) &
+  number`. Nothing could store or print a value of one (#1523).
+- `o[k]` is read and written for `K extends keyof T & string` and `K extends Extract<keyof T, string>`, as for `K extends
+  keyof T` (#1524).
 - An arrow with an expression body whose value is a call returning `never` (`() => fail()`, `() => Promise.reject(e)`)
   compiles, as the same `return` in braces does. It failed with `can't find return variable` (#1500).
 - With `--strict-null-checks=false`, `null` can be given to a union of classes, object types, strings or arrays
@@ -39,7 +45,8 @@
 - `const v = f()` of an `f` that returns nothing, or only throws, makes `v` undefined, as in TypeScript; reading it was
   `can't resolve name`. `for (k in f())` of such a call runs the call and never the body (#1490).
 - A string given to a `let` of a union of literals of mixed kinds (`"a" | 0`) is the error `type 'string' is not
-  assignable to type '"a" | 0'`, not the cast's internal one (#1491).- An endless loop with no side effects (`while (true) { c++; }`) runs forever, as in JavaScript. Functions were
+  assignable to type '"a" | 0'`, not the cast's internal one (#1491).
+- An endless loop with no side effects (`while (true) { c++; }`) runs forever, as in JavaScript. Functions were
   `mustprogress`, under which LLVM compiled such a loop to a trap that stopped the program at once (#1484).
 - A class method's written `this: T` naming another type than its class is what its body (and its parameters' default
   values) see `this` as. A base class or an interface the class implements casts the receiver at entry; for an

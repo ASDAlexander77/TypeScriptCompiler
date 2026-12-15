@@ -1701,6 +1701,10 @@ namespace mlirgen
                 // a key of a type (`P extends keyof T`) stays the literal it was given (`"minimizer"`), as in
                 // TypeScript: widened to `string`, `T[P]` had no key to read ("indexing a type by 'string'")
                 auto constraint = typeInfo->getConstraint();
+                // (a constraint may name the other type parameters, `K extends keyof T & string`: read with what the call
+                // gives them, #1524)
+                GenContext constraintGenContext(instantiateGenContext);
+                constraintGenContext.typeParamsWithArgs = genericTypeGenContext.typeParamsWithArgs;
                 auto keepsLiteral = constraint && constraint == SyntaxKind::TypeOperator
                                     && constraint.as<TypeOperatorNode>()->_operator == SyntaxKind::KeyOfKeyword
                                     && isa<mlir_ts::LiteralType>(type);
@@ -1709,7 +1713,7 @@ namespace mlirgen
                 // `Targets<A>[F]` members could not be read (TSLANG 191)
                 if (!keepsLiteral && constraint && isa<mlir_ts::LiteralType>(type))
                 {
-                    auto constraintType = getType(constraint, instantiateGenContext);
+                    auto constraintType = getType(constraint, constraintGenContext);
                     auto isLiteral = [](mlir::Type member) { return isa<mlir_ts::LiteralType>(member); };
                     if (auto unionType = dyn_cast_or_null<mlir_ts::UnionType>(constraintType))
                     {
@@ -1723,7 +1727,7 @@ namespace mlirgen
                 auto widenType = keepsLiteral ? type : mth.wideStorageType(type);
                 if (constraint && isa<mlir::IntegerType>(widenType))
                 {
-                    widenType = numberWhereConstraintSays(widenType, getType(constraint, instantiateGenContext));
+                    widenType = numberWhereConstraintSays(widenType, getType(constraint, constraintGenContext));
                 }
 
                 genericTypeGenContext.typeParamsWithArgs[name] = std::make_pair(typeInfo, widenType);
