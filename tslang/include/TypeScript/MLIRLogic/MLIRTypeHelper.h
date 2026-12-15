@@ -3517,6 +3517,14 @@ class MLIRTypeHelper
                 }
             }
 
+            // a function that takes a value or `undefined` (`(max = 3) => ...`) is one that is always given a value
+            // (`{ c: (max: number) => void }`, #1506)
+            if (auto optionalType = dyn_cast_or_null<mlir_ts::OptionalType>(srcParamType);
+                optionalType && !isa<mlir_ts::OptionalType, mlir_ts::InferType, mlir_ts::UnionType>(extParamType))
+            {
+                srcParamType = optionalType.getElementType();
+            }
+
             auto extendsResult = extendsType(location, srcParamType, extParamType, typeParamsWithArgs, useTupleWhenMergeTypes);
             if (extendsResult != ExtendsResult::True)
             {

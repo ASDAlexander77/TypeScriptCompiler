@@ -4850,7 +4850,14 @@ namespace mlirgen
             auto objectInput = dyn_cast<mlir_ts::ObjectType>(srcInput);
             auto boxesInput = objectInput && isa<mlir_ts::TupleType>(objectInput.getStorageType())
                               && isa<mlir_ts::TupleType, mlir_ts::ConstTupleType>(destInput);
-            if (srcInput != destInput && !(isa<mlir_ts::NumberType>(srcInput) && isa<mlir::IntegerType>(destInput))
+            // (and a value where the function takes one or `undefined` - `(max = 3) => ...` given as `(max: number) =>
+            // void`: it is given it, #1506)
+            auto optionalInput = dyn_cast<mlir_ts::OptionalType>(srcInput);
+            auto takesValueOrNone = optionalInput
+                && (optionalInput.getElementType() == destInput
+                    || (isa<mlir_ts::NumberType>(optionalInput.getElementType()) && isa<mlir::IntegerType>(destInput)));
+            if (srcInput != destInput && !takesValueOrNone
+                && !(isa<mlir_ts::NumberType>(srcInput) && isa<mlir::IntegerType>(destInput))
                 && !(isa<mlir_ts::AnyType>(destInput) && !isa<mlir_ts::AnyType>(srcInput))
                 && !boxesInput)
             {
