@@ -2,7 +2,8 @@
 # __tslang_npu_matmul, one form each; npuRun's arrows to the runtime's programs), and the errors are checked. Running
 # them needs an NPU and its driver: npu_matmul.ts and npu_run.ts (against the CPU), npu_matmul_bench.ts and
 # npu_run_bench.ts (speed) by hand; npu_conv_reduce.ts too (convolutions and reductions against the CPU), and
-# npu_kernels.ts (npuLaunch's kernels against the same kernels on the CPU), and npu_groups.ts (calls one after another
+# npu_kernels.ts (npuLaunch's kernels against the same kernels on the CPU), npu_stencils.ts (kernels reading
+# neighbours and comparing their index, against the CPU), and npu_groups.ts (calls one after another
 # run as one graph, against the CPU; TSLANG_NPU_GROUP=0 runs them one at a time, the same results).
 
 set(npu_compile_dir "${CMAKE_CURRENT_SOURCE_DIR}/compile")
@@ -98,9 +99,17 @@ set_tests_properties(test-npu-compile-launch-number PROPERTIES
                      PASS_REGULAR_EXPRESSION "call void @__tslang_npu_run_input\\([^\n]*\n *call void @__tslang_npu_run_number\\(double 1.5"
                      FAIL_REGULAR_EXPRESSION "${npu_fail_pattern}" TIMEOUT 120)
 tslang_add_npu_error_test(launch-neighbour launch_neighbour.ts
-    "npuLaunch: 'smooth' runs on the NPU element-wise, so it reads element i of an array only, not another")
+    "npuLaunch: 'every2' runs on the NPU element-wise, so it reads x\\[i\\] or x\\[i \\+ k\\] of its arrays")
 tslang_add_npu_error_test(launch-index launch_index.ts
     "npuLaunch: 'ramp' runs on the NPU element-wise, so its index 'i' is no value there")
+tslang_add_npu_error_test(launch-shift-written launch_shift_written.ts
+    "npuLaunch: 'prefix' runs on the NPU element-wise, so it reads another element than i only of an array it does not write")
+# a stencil: its index compared with bounds (masks) and its neighbours (windows), 0 to 1 and n - 1, offsets -1 and 1
+add_test(NAME test-npu-compile-launch-stencil
+         COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${npu_compile_dir}/launch_stencil.ts" -o -)
+set_tests_properties(test-npu-compile-launch-stencil PROPERTIES
+                     PASS_REGULAR_EXPRESSION "call void @__tslang_npu_run_mask\\(i32 0, double 0.0+e\\+00, i32 4\\).*call void @__tslang_npu_run_mask\\(i32 2, double 3.0+e\\+00, i32 4\\).*call void @__tslang_npu_run_window\\(ptr [^,]+, i32 -1, i32 4\\).*call void @__tslang_npu_run_window\\(ptr [^,]+, i32 1, i32 4\\)"
+                     FAIL_REGULAR_EXPRESSION "${npu_fail_pattern}" TIMEOUT 120)
 tslang_add_npu_error_test(launch-loop launch_loop.ts
     "npuLaunch: 'powers' runs on the NPU element-wise, so its statements are assignments, locals and ifs: not a loop")
 tslang_add_npu_error_test(launch-numbers launch_numbers.ts

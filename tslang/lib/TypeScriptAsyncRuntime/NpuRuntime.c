@@ -3006,6 +3006,11 @@ static struct
     TsArray *others[NPU_MAX_RESULTS - 1];
     uint16_t numbers[NPU_MAX_INPUTS];    // a number given as an input (npuLaunch's): an f16, and its array of one
     TsArray numberArrays[NPU_MAX_INPUTS];
+    int owned;                           // inputs the runtime made (windows, masks): their arrays and storage
+    TsArray ownedArrays[NPU_MAX_INPUTS];
+    int windows;                         // the arrays windows were copied from: none may be a result
+    const char *windowData[NPU_MAX_INPUTS];
+    int64_t windowBytes[NPU_MAX_INPUTS];
 } npuCall;
 
 static void npuNoNpu(void)
@@ -3110,6 +3115,79 @@ TSLANG_NPU_EXPORT void __tslang_npu_run_begin(const char *program)
     npuCall.program = program;
     npuCall.inputs = 0;
     npuCall.outputs = 0;
+    npuCall.owned = 0;
+    npuCall.windows = 0;
+}
+
+static void npuGroupFlush(void);
+static NPU_THREAD_LOCAL int npuGroupCount;
+
+// the calls a group keeps, run before the call being made (whose npuCall they would use: kept aside meanwhile; its
+// arrays' pointers into npuCall stay right, as it is put back where it was)
+static void npuGroupFlushBefore(void)
+{
+    if (npuGroupCount == 0)
+        return;
+    void *kept = malloc(sizeof(npuCall));
+    if (!kept)
+        npuStop("out of memory", 0);
+    memcpy(kept, &npuCall, sizeof(npuCall));
+    npuGroupFlush();
+    memcpy(&npuCall, kept, sizeof(npuCall));
+    free(kept);
+}
+
+// an input of n elements the runtime makes, freed after the call
+static TsArray *npuOwnedInput(int32_t n)
+{
+    if (npuCall.inputs >= NPU_MAX_INPUTS)
+        npuStop("npuRun takes 8 inputs at most", 0);
+    TsArray *array = &npuCall.ownedArrays[npuCall.owned++];
+    array->data = malloc((size_t)(n > 0 ? n : 1) * 2);
+    if (!array->data)
+        npuStop("out of memory", 0);
+    array->length = n;
+    array->capacity = n;
+    int i = npuCall.inputs++;
+    npuCall.arrays[i] = array;
+    npuCall.ranks[i] = 1;
+    npuCall.dims[i][0] = n;
+    for (int d = 1; d < NPU_MAX_RANK; d++)
+        npuCall.dims[i][d] = 1;
+    return array;
+}
+
+// npuLaunch's kernel reading x[i + offset] (MLIRGenImpl::mlirGenNpuLaunch): the elements offset to offset + n of x,
+// 0 where that is outside x (a read the kernel guards; past x's end it would be a fault)
+TSLANG_NPU_EXPORT void __tslang_npu_run_window(TsArray *x, int32_t offset, int32_t n)
+{
+    // the calls of its group before it run first: the window is a copy of x as they leave it
+    npuGroupFlushBefore();
+    TsArray *window = npuOwnedInput(n);
+    uint16_t *to = window->data;
+    const uint16_t *from = x->data;
+    for (int64_t k = 0; k < n; k++)
+    {
+        int64_t j = (int64_t)offset + k;
+        to[k] = j >= 0 && j < x->length ? from[j] : 0;
+    }
+    npuCall.windowData[npuCall.windows] = x->data;
+    npuCall.windowBytes[npuCall.windows++] = x->length * 2;
+}
+
+// npuLaunch's kernel comparing its index with a bound: 1 where `i op bound` holds, 0 where not (op: 0 >, 1 >=, 2 <,
+// 3 <=, 4 ==, 5 !=), exact for any n, which the index as an f16 would not be past 2048
+TSLANG_NPU_EXPORT void __tslang_npu_run_mask(int32_t op, double bound, int32_t n)
+{
+    TsArray *mask = npuOwnedInput(n);
+    uint16_t *to = mask->data;
+    for (int64_t i = 0; i < n; i++)
+    {
+        double x = (double)i;
+        int holds = op == 0 ? x > bound : op == 1 ? x >= bound : op == 2 ? x < bound : op == 3 ? x <= bound
+                  : op == 4 ? x == bound : x != bound;
+        to[i] = holds ? 0x3C00 : 0; // f16 1 and 0
+    }
 }
 
 TSLANG_NPU_EXPORT void __tslang_npu_run_input(TsArray *array, int32_t rank, int32_t d0, int32_t d1, int32_t d2,
@@ -3177,7 +3255,6 @@ TSLANG_NPU_EXPORT void __tslang_npu_group_flush(void);
 
 static NPU_THREAD_LOCAL int npuGroupDepth;
 static NPU_THREAD_LOCAL char npuGroupWhy[200]; // why a group ran its calls one at a time
-static NPU_THREAD_LOCAL int npuGroupCount;
 static NPU_THREAD_LOCAL NpuGroupCall *npuGroupCalls;
 
 static void npuRunRecorded(const NpuGroupCall *call)
@@ -3562,7 +3639,33 @@ TSLANG_NPU_EXPORT void __tslang_npu_group_flush(void)
 
 TSLANG_NPU_EXPORT void __tslang_npu_run_end(TsArray *result)
 {
-    npuSubmit(result, "npuRun");
+    if (npuCall.owned == 0)
+    {
+        npuSubmit(result, "npuRun");
+        npuLeave();
+        return;
+    }
+
+    // a call with windows or masks: an array read shifted is none it writes (in parallel each element would read
+    // another's old or new value), and it runs now, after its group's calls before it (its inputs are its own)
+    for (int w = 0; w < npuCall.windows; w++)
+        for (int r = 0; r <= npuCall.outputs; r++)
+        {
+            const TsArray *written = r == 0 ? result : npuCall.others[r - 1];
+            if (npuOverlap(npuCall.windowData[w], npuCall.windowBytes[w], written->data, written->length * 2))
+            {
+                fprintf(stderr, "tslang npu: npuLaunch: an array the kernel reads shifted (x[i + k]) is one it "
+                                "writes\n");
+                exit(1);
+            }
+        }
+
+    npuGroupFlushBefore();
+    int owned = npuCall.owned;
+    npuRunCall(result, "npuLaunch");
+    for (int o = 0; o < owned; o++)
+        free(npuCall.ownedArrays[o].data);
+    npuCall.owned = 0;
     npuLeave();
 }
 

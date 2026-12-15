@@ -129,6 +129,8 @@ extern "C" void __tslang_npu_run_end(void *result);
 extern "C" void __tslang_npu_run_output(void *array);
 extern "C" void __tslang_npu_group_begin();
 extern "C" void __tslang_npu_run_number(double value);
+extern "C" void __tslang_npu_run_window(void *x, int offset, int n);
+extern "C" void __tslang_npu_run_mask(int op, double bound, int n);
 extern "C" void __tslang_npu_group_end();
 extern "C" void __tslang_gpu_seed(int64_t);
 
@@ -1365,6 +1367,10 @@ static std::unique_ptr<llvm::orc::LLJIT> createJit(llvm::orc::JITTargetMachineBu
             llvm::orc::ExecutorAddr::fromPtr(&__tslang_npu_run_end), llvm::JITSymbolFlags::Exported};
         dynamicLibrarySymbols[interner("__tslang_npu_run_output")] = {
             llvm::orc::ExecutorAddr::fromPtr(&__tslang_npu_run_output), llvm::JITSymbolFlags::Exported};
+        dynamicLibrarySymbols[interner("__tslang_npu_run_window")] = {
+            llvm::orc::ExecutorAddr::fromPtr(&__tslang_npu_run_window), llvm::JITSymbolFlags::Exported};
+        dynamicLibrarySymbols[interner("__tslang_npu_run_mask")] = {
+            llvm::orc::ExecutorAddr::fromPtr(&__tslang_npu_run_mask), llvm::JITSymbolFlags::Exported};
         dynamicLibrarySymbols[interner("__tslang_npu_run_number")] = {
             llvm::orc::ExecutorAddr::fromPtr(&__tslang_npu_run_number), llvm::JITSymbolFlags::Exported};
         dynamicLibrarySymbols[interner("__tslang_npu_group_begin")] = {
