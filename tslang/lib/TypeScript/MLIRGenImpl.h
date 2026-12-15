@@ -15946,7 +15946,10 @@ class MLIRGenImpl
 
     ValueOrLogicalResult mlirGen(CallExpression callExpression, const GenContext &genContext);
     void inferObjectLiteralArgumentReceivers(mlir::Location location, mlir::Value funcResult, NodeArray<Expression> arguments,
-                                             SmallVector<mlir::Type> &receivers, const GenContext &genContext);
+                                             SmallVector<mlir::Type> &receivers, ArrayRef<mlir::Type> constraints,
+                                             const GenContext &genContext);
+    void constraintArgumentReceivers(mlir::Value funcResult, NodeArray<Expression> arguments,
+                                     SmallVector<mlir::Type> &receivers, const GenContext &genContext);
 
     mlir::LogicalResult mlirGenArrayForEach(mlir::Location location, ArrayRef<mlir::Value> operands,
                                             const GenContext &outerContext)
@@ -17080,17 +17083,26 @@ class MLIRGenImpl
     }
 
     mlir::LogicalResult mlirGenOperand(Expression expression, OperandsProcessingInfo &operandsProcessingInfo, const GenContext &genContext,
-                                       mlir::Type receiverType = mlir::Type())
+                                       mlir::Type receiverType = mlir::Type(), mlir::Type constraintType = mlir::Type())
     {
         GenContext argGenContext(genContext);
         argGenContext.clearReceiverTypes();
         operandsProcessingInfo.setReceiverTo(argGenContext);
+
         // a receiver inferred ahead of the call (inferObjectLiteralArgumentReceivers); one still of a type parameter
         // types an object literal's function members only (ObjectLiteralInfo::memberReceiverType)
         if (receiverType)
         {
             argGenContext.receiverType = mth.isGenericType(receiverType) ? mlir::Type() : receiverType;
             argGenContext.receiverFuncType = receiverType;
+        }
+
+        // ...or the constraint of the type parameter the argument is given for, where nothing else says what that is: it
+        // types the argument's function parameters, not the argument (constraintArgumentReceivers)
+        if (constraintType && (!receiverType || isa<mlir_ts::NamedGenericType>(mth.stripOptionalType(receiverType))))
+        {
+            argGenContext.receiverType = mlir::Type();
+            argGenContext.receiverFuncType = constraintType;
         }
 
         auto result = mlirGen(expression, argGenContext);
@@ -17181,7 +17193,8 @@ class MLIRGenImpl
     // TODO: rewrite code (do as clean as ArrayLiteral)
     mlir::LogicalResult mlirGenOperands(NodeArray<Expression> arguments, SmallVector<mlir::Value, 4> &operands,
                                         mlir::Type funcType, const GenContext &genContext, int offsetArgs = 0, bool noReceiverTypesForGenericCall = false,
-                                        ArrayRef<mlir::Type> argumentReceivers = {})
+                                        ArrayRef<mlir::Type> argumentReceivers = {},
+                                        ArrayRef<mlir::Type> constraintReceivers = {})
     {
         OperandsProcessingInfo operandsProcessingInfo(funcType, operands, offsetArgs, noReceiverTypesForGenericCall, mth, genContext.disableSpreadParams);
 
@@ -17195,7 +17208,8 @@ class MLIRGenImpl
 
             auto index = static_cast<size_t>(std::distance(arguments.begin(), it));
             if (mlir::failed(mlirGenOperand(*it, operandsProcessingInfo, genContext,
-                                            index < argumentReceivers.size() ? argumentReceivers[index] : mlir::Type())))
+                                            index < argumentReceivers.size() ? argumentReceivers[index] : mlir::Type(),
+                                            index < constraintReceivers.size() ? constraintReceivers[index] : mlir::Type())))
             {
                 return mlir::failure();
             }
