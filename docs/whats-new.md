@@ -1,5 +1,8 @@
 # What's new
 
+- An arrow in an object literal given to a generic call (`test({ c: (n: number) => n })` of a `test<M>(m: M)`) reads its
+  own arguments. Each parameter read the argument before its own: a wrong value with no error, a crash with an optional
+  parameter, or `'ts.ParamOpt' op operand #0 must be any optional type` with a default (#1503).
 - An arrow with an expression body whose value is a call returning `never` (`() => fail()`, `() => Promise.reject(e)`)
   compiles, as the same `return` in braces does. It failed with `can't find return variable` (#1500).
 - With `--strict-null-checks=false`, `null` can be given to a union of classes, object types, strings or arrays

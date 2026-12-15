@@ -19846,6 +19846,15 @@ class MLIRGenImpl
         }
     }
 
+    // the type of a method of an object literal: a function whose first input is the literal it is made in
+    bool isLiteralMethodType(mlir::Type type)
+    {
+        auto funcType = type ? dyn_cast<mlir_ts::FunctionType>(mth.stripOptionalType(type)) : mlir_ts::FunctionType();
+        auto objectType = funcType && funcType.getNumInputs() > 0 ? dyn_cast<mlir_ts::ObjectType>(funcType.getInput(0))
+                                                                  : mlir_ts::ObjectType();
+        return objectType && isa<mlir_ts::ObjectStorageType>(objectType.getStorageType());
+    }
+
     void markClosureMembers(ObjectLiteralInfo &oli, const GenContext &genContext)
     {
         oli.closureMembers.clear();
@@ -19907,7 +19916,14 @@ class MLIRGenImpl
                     auto arrow = initializer.as<ArrowFunction>();
                     auto typed = llvm::all_of(arrow->parameters, [](ParameterDeclaration parameter) { return !!parameter->type; })
                         || getObjectLiteralMemberReceiverFuncType(oli, TupleFieldName(propertyAssignment->name, genContext));
-                    closure = !bound && typed;
+                    // ...nor one already made a method of the literal: a generic call (`test({ c: (n: number) => n })` of
+                    // a `test<M>(m: M)`) makes the literal with no type to infer M, and again for the M found, whose
+                    // field is that method's type. A closure there had the method's signature and not its `this`: each
+                    // parameter read the argument before its own (#1503)
+                    auto receiverField = receiverType
+                        ? getTypeByFieldNameFromReceiverType(TupleFieldName(propertyAssignment->name, genContext), receiverType)
+                        : mlir::Type();
+                    closure = !bound && typed && !isLiteralMethodType(receiverField);
                 }
             }
 
@@ -20129,6 +20145,12 @@ class MLIRGenImpl
             if (funcType && funcType.getNumInputs() > 0 && isa<mlir_ts::OpaqueType>(funcType.getInput(0))
                 && isa<mlir_ts::TupleType, mlir_ts::ConstTupleType, mlir_ts::InterfaceType>(
                        MLIRTypeHelper::stripValueType(receiverType)))
+            {
+                return getFunctionType(funcType.getInputs().drop_front(), funcType.getResults(), funcType.isVarArg());
+            }
+
+            // ...nor the literal itself, first in the type of a method of it made before (isLiteralMethodType)
+            if (isLiteralMethodType(fieldType))
             {
                 return getFunctionType(funcType.getInputs().drop_front(), funcType.getResults(), funcType.isVarArg());
             }
