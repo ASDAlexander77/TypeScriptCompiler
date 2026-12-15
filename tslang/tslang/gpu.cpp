@@ -5311,90 +5311,12 @@ llvm::Expected<std::unique_ptr<llvm::Module>> prepareDeviceModule(llvm::Module &
     llvm::ModuleAnalysisManager countsDceAnalyses;
     llvm::GlobalDCEPass().run(*device, countsDceAnalyses);
 
-    // -mm=rc: a kernel may store a reference into an object the launch gave it (`a[i].next = a[0]`, or null). The GPU
-    // has no counts; the copy back counts it (GpuRuntime.c's gpuRelinksCount, with the classes the program gives it
-    // before the launch: MLIRGenImpl::mlirGenGpuClassTypes)
-    // -mm=own: it is an error (USER RULING, docs/superpowers/specs/2026-12-14-gpu-own-design.md R1). A field owns
-    // what it holds, and a kernel cannot move: `a.next = b` gives b a second owner, and `a.next = null` drops the
-    // object the field held unfreed (own's release of it there is stripped above). Its own objects, on its threads'
-    // stacks, may hold one another
-    if (owned)
-    {
-        // (a pointer, or one in an aggregate: an optional field's `{ptr, i1}`)
-        std::function<bool(llvm::Type *)> holdsPointer = [&](llvm::Type *type) {
-            if (type->isPointerTy())
-            {
-                return true;
-            }
-
-            if (auto structType = llvm::dyn_cast<llvm::StructType>(type))
-            {
-                return llvm::any_of(structType->elements(), holdsPointer);
-            }
-
-            if (auto arrayType = llvm::dyn_cast<llvm::ArrayType>(type))
-            {
-                return holdsPointer(arrayType->getElementType());
-            }
-
-            return false;
-        };
-
-        std::vector<llvm::Function *> kernels;
-        for (auto &kernelName : kernelNames)
-        {
-            if (auto kernel = device->getFunction(kernelName); kernel && !kernel->isDeclaration())
-            {
-                kernels.push_back(kernel);
-            }
-        }
-
-        // what the thread has of its own: its stack, the block's memory (gpuShared), and what it makes itself (`new
-        // Array<number>(4)`, its header holding its data), which the thread's stack holds once its heap calls are
-        // lowered
-        auto threadOwn = [&](const llvm::Value *object) {
-            if (llvm::isa<llvm::AllocaInst>(object))
-            {
-                return true;
-            }
-
-            if (auto global = llvm::dyn_cast<llvm::GlobalVariable>(object); global && global->getAddressSpace() != 0)
-            {
-                return true;
-            }
-
-            auto call = llvm::dyn_cast<llvm::CallBase>(object);
-            auto callee = call ? call->getCalledFunction() : nullptr;
-            return callee && (isHeapMake(callee->getName()) || callee->getName() == "__tslang_heap_realloc" ||
-                              callee->getName() == "realloc");
-        };
-
-        for (auto function : reachedFrom(kernels))
-        {
-            for (auto &instruction : llvm::instructions(*function))
-            {
-                auto store = llvm::dyn_cast<llvm::StoreInst>(&instruction);
-                if (!store || !holdsPointer(store->getValueOperand()->getType()))
-                {
-                    continue;
-                }
-
-                // (through the phis and selects of a pointer a loop or a branch chose)
-                llvm::SmallVector<const llvm::Value *> targets;
-                llvm::getUnderlyingObjects(store->getPointerOperand(), targets, nullptr, 0);
-                if (llvm::all_of(targets, threadOwn))
-                {
-                    continue;
-                }
-
-                return makeError("'" + sourceName(function->getName()) +
-                                 "' stores a reference into an object the launch gave it (`a[i].next = a[0]`, "
-                                 "or null), which -mm=own does not allow on the GPU: a field owns what it holds, "
-                                 "and a kernel cannot move one; under -mm=own a kernel changes an object's fields "
-                                 "of numbers, not which objects its fields hold");
-            }
-        }
-    }
+    // a kernel may store a reference into an object the launch gave it (`a[i].next = a[0]`, or null). The GPU has no
+    // counts; the copy back sees each field that holds another object than before (GpuRuntime.c's gpuRelinkNote, with
+    // the classes the program gives it before the launch: MLIRGenImpl::mlirGenGpuClassTypes). -mm=rc counts it;
+    // -mm=own (docs/superpowers/specs/2026-12-14-gpu-own-design.md, R1 as revised) checks each object still has one
+    // owner, and frees what no field holds any longer (gpuRelinksOwn). Own's release of a field's old value in the
+    // kernel is stripped above: the copy back is where it goes.
 
     // the kernel subset: what is left to call is the GPU's own (llvm.* intrinsics, the block's builtins), or it is
     // refused
@@ -7692,6 +7614,28 @@ static void mergeGpuHolds(llvm::Module &module)
     }
 }
 
+// -mm=own: a batch keeps on the GPU each array its launches give it, with no reference (__tslang_gpu_keep). So in a
+// module that keeps arrays, own's free of a block (the module's `__tslang_free_block`) first tells the runtime
+// (`__tslang_gpu_freeing`), which forgets an array the batch has before its memory goes (GpuRuntime.c). The host's
+// code only: the device module was made before this.
+static void hookOwnFreesForBatches(llvm::Module &module, bool owned)
+{
+    auto keep = module.getFunction("__tslang_gpu_keep");
+    auto freeBlock = module.getFunction("__tslang_free_block");
+    if (!owned || !keep || keep->use_empty() || !freeBlock || freeBlock->isDeclaration() || freeBlock->arg_size() != 1)
+    {
+        return;
+    }
+
+    auto &context = module.getContext();
+    auto freeing = module.getOrInsertFunction(
+        "__tslang_gpu_freeing",
+        llvm::FunctionType::get(llvm::Type::getVoidTy(context), {llvm::PointerType::getUnqual(context)}, false));
+    auto &entry = freeBlock->getEntryBlock();
+    llvm::IRBuilder<> builder(&entry, entry.getFirstInsertionPt());
+    builder.CreateCall(freeing, {freeBlock->getArg(0)});
+}
+
 llvm::Error outlineGpuKernels(llvm::Module &module, const std::vector<std::string> &gpuArchs, bool refCounted,
                               bool owned)
 {
@@ -8359,6 +8303,7 @@ llvm::Error outlineGpuKernels(llvm::Module &module, const std::vector<std::strin
         stub.stub->eraseFromParent();
     }
 
+    hookOwnFreesForBatches(module, owned);
     keepLaunchRowsOnGpu(module);
     return llvm::Error::success();
 }

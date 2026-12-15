@@ -596,9 +596,6 @@
 // on a call whose result is memory nothing owns, as a constant is: gpuShared's (the GPU block's memory) and gpuLocal's
 // (the thread's stack, on the CPU too). -mm=own frees none of it (OwnershipFacts.h's isConstantData)
 #define OWN_CONSTANT_RESULT_ATTR_NAME "ts.own_constant_result"
-// -mm=own: the function gpuBatch is given (an arrow or a function expression written in the call), whose launches
-// keep on the GPU the arrays made outside it (docs/superpowers/specs/2026-12-14-gpu-own-design.md R2)
-#define GPU_BATCH_FUNCTION_ATTR_NAME "tslang.gpu_batch_function"
 // `@record`, beside `@lends`: the result is a borrowing record (own spec 32) - a box the caller owns,
 // holding a borrow of each argument `@lends` names - not a borrow of one of them. An importer, which
 // sees the declaration without its body, learns it only from this; a function another module can call

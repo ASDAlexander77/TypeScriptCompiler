@@ -2890,12 +2890,6 @@ namespace mlirgen
             return {result, funcOp, name, isGeneric};
         }
 
-        // -mm=own: gpuBatch's function (MLIRGenImpl::gpuBatchFunctionNodes)
-        if (funcOp && gpuBatchFunctionNodes.count(static_cast<const void *>(functionLikeDeclarationBaseAST.operator->())))
-        {
-            funcOp->setAttr(GPU_BATCH_FUNCTION_ATTR_NAME, builder.getUnitAttr());
-        }
-
         // check decorator for class
         auto dynamicImport = false;
         StringRef dllFuncName = funcProto->getName();

@@ -254,17 +254,24 @@ across launches, and a `GpuArray` lives there for as long as the program keeps i
       `GpuArray` builtins, `gpuMap`, `gpuFilter`, `gpuFold`, `gpuSort`, `gpuShared` and `gpuLocal` work as under
       gc and rc. A launch lends the kernel its arguments: the caller still owns them, and the copy back writes their
       fields of numbers.
-    - A kernel does not change which object a field holds: `a[i].next = a[0]` (or `= null`) is an error, `'k' stores
-      a reference into an object the launch gave it ...`. A field owns what it holds, and a kernel cannot move one.
-      An object or array the kernel makes for itself (a helper array, a local object) is its own, and fine.
-    - `gpuMap`'s function and `gpuFold`'s value are numbers (an integer, a float, a boolean): a map to objects is an
-      error, as each object would need an owner the GPU cannot give it.
-    - `gpuBatch` keeps on the GPU, from one launch to the next, only the arrays made outside its function: a
-      `const` declared outside it and given to a launch written directly in it. Such an array outlives the batch
-      and is never given another one. Every other array is copied in and back by each launch, as outside a batch:
-      a `let` (it may be given another array), one made inside the function (it may be dropped before the batch
-      ends), and those of a launch in a function the batch's function calls. So inside the batch the CPU reads
-      those arrays as the GPU left them. Class objects are copied by each launch, as under rc.
+    - A kernel may change which object a field holds, as own's code on the CPU may: `a[i].next = null`, a swap
+      (`[a.next, b.next] = [b.next, a.next]`), a move through a local (`[t, a.next] = [a.next, t]`). A field owns
+      what it holds, so the copy back checks that each object has one owner still: one held by more places than
+      before (two threads moved the same object) stops the program, `after a kernel ran, an object is held by more
+      places than before ...`. An object no field holds any longer is freed then, with its own class's routine. A
+      launch of such a kernel is a call that may free what a field held: a borrow of the field read before it is not
+      used after it (`'x' borrows 'a[].next' but is used here after it may be released or overwritten`). A launch whose
+      kernel writes only numbers frees nothing. `tslang/test/gpu/gpu_relink_own.ts` runs drops, swaps and moves
+      against the same steps on the CPU.
+    - `gpuMap`'s function and `gpuFold`'s value are numbers (an integer, a float, a boolean) or objects of an object
+      type of those (`{ x: number, y: number }`): the copy back makes each object, which the new array (or the
+      fold's value) owns. A class's object is refused there under every model (#1448).
+    - `gpuBatch` keeps on the GPU each array its launches give it, from its first launch until the batch ends, as
+      under gc. The batch holds no reference: in a module that keeps arrays, own's free of a block first tells the
+      runtime, which forgets an array the batch has (the GPU done with it, its copy not copied back). So an array
+      dropped inside the batch is freed then, and one given a new array's address is not taken for it. Inside the
+      batch the CPU is not to read or resize the arrays the GPU has, as under gc. Class objects are copied by each
+      launch, as under rc.
 
 ## A kernel written where it is launched: an arrow
 

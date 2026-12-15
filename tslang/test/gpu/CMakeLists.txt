@@ -1124,13 +1124,14 @@ if (gpu_any_backend)
     set_tests_properties(test-gpu-compile-own-array-captured PROPERTIES
                          PASS_REGULAR_EXPRESSION "call void @__tslang_gpu_run"
                          FAIL_REGULAR_EXPRESSION "error:|Stack dump|Assertion failed" TIMEOUT 120)
-    # gpuBatch under -mm=own (R2, USER RULING): only the const made outside its function is kept (one keep), the
-    # let and the array made inside are copied by each launch
+    # gpuBatch under -mm=own (R2 as revised, USER RULING): each array a launch gives it is kept (three keeps: the
+    # const and the let made outside its function, the array made inside), and own's free of a block asks the runtime
+    # first (__tslang_free_block calls __tslang_gpu_freeing)
     add_test(NAME test-gpu-compile-own-batch-keep
              COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib -mm=own "${gpu_compile_dir}/own_batch_keep.ts" -o -)
     set_tests_properties(test-gpu-compile-own-batch-keep PROPERTIES
-                         PASS_REGULAR_EXPRESSION "(call|invoke) void @__tslang_gpu_keep\\(ptr"
-                         FAIL_REGULAR_EXPRESSION "error:|Stack dump|Assertion failed|(call|invoke) void @__tslang_gpu_keep\\(.*(call|invoke) void @__tslang_gpu_keep\\(" TIMEOUT 120)
+                         PASS_REGULAR_EXPRESSION "define internal void @__tslang_free_block\\(ptr %0\\) {[\r\n]+  call void @__tslang_gpu_freeing\\(ptr %0\\).*(call|invoke) void @__tslang_gpu_keep\\(ptr.*(call|invoke) void @__tslang_gpu_keep\\(ptr.*(call|invoke) void @__tslang_gpu_keep\\(ptr"
+                         FAIL_REGULAR_EXPRESSION "error:|Stack dump|Assertion failed" TIMEOUT 120)
 
     add_test(NAME test-gpu-error-arch
              COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib --gpu-arch=rtx5080 "${gpu_compile_dir}/kernel.ts" -o -)
@@ -1298,20 +1299,30 @@ if ("NVPTX" IN_LIST LLVM_TARGETS_TO_BUILD)
                                                                                TIMEOUT 120)
     endforeach()
 
-    # what -mm=own refuses, with the reason: a kernel's change of which object a field holds (R1, USER RULING), a
-    # gpuMap to objects
-    add_test(NAME test-gpu-error-own-relink
+    # -mm=own (R1 as revised, USER RULING): a kernel may change which object a field holds; the launch tells the
+    # runtime it is own's (__tslang_gpu_own) and its classes (__tslang_gpu_class), and the copy back checks each object
+    # has one owner and frees what no field holds (GpuRuntime.c's gpuRelinksOwn)
+    add_test(NAME test-gpu-compile-own-relink
              COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib -mm=own --gpu-arch=sm_75
                      "${gpu_compile_dir}/own_relink.ts" -o -)
-    set_tests_properties(test-gpu-error-own-relink PROPERTIES
-                         PASS_REGULAR_EXPRESSION "'unlink' stores a reference into an object the launch gave it"
+    set_tests_properties(test-gpu-compile-own-relink PROPERTIES
+                         PASS_REGULAR_EXPRESSION "call void @__tslang_gpu_own\\(\\).*call void @__tslang_gpu_class\\("
+                         FAIL_REGULAR_EXPRESSION "error:|Stack dump|Assertion failed|LLVM ERROR" TIMEOUT 120)
+    # ...so a borrow of a field such a launch may free is not used after it: the launch is a call of its kernel
+    # (OwnershipSignatureResolve.cpp's addDefined), one that drops the field's old value
+    add_test(NAME test-gpu-error-own-relink-borrow
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib -mm=own --gpu-arch=sm_75
+                     "${gpu_compile_dir}/own_relink_borrow.ts" -o -)
+    set_tests_properties(test-gpu-error-own-relink-borrow PROPERTIES
+                         PASS_REGULAR_EXPRESSION "'held' borrows 'slots\\[\\]\\.item' but is used here after it may be released or overwritten"
                          FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed|LLVM ERROR" TIMEOUT 120)
-    add_test(NAME test-gpu-error-own-map-objects
+    # gpuMap to objects of an object type: the copy back makes each object, which the new array owns
+    add_test(NAME test-gpu-compile-own-map-objects
              COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib -mm=own --gpu-arch=sm_75
                      "${gpu_compile_dir}/own_map_objects.ts" -o -)
-    set_tests_properties(test-gpu-error-own-map-objects PROPERTIES
-                         PASS_REGULAR_EXPRESSION "gpuMap's function returns a number, an integer, a float or a boolean under -mm=own"
-                         FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed|LLVM ERROR" TIMEOUT 120)
+    set_tests_properties(test-gpu-compile-own-map-objects PROPERTIES
+                         PASS_REGULAR_EXPRESSION "\\.entry "
+                         FAIL_REGULAR_EXPRESSION "error:|Stack dump|Assertion failed|LLVM ERROR" TIMEOUT 120)
 
     # what -mm=rc refuses, with the reason
     set(gpu_rc_error_names class-store calls-heap)

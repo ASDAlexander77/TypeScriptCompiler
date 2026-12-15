@@ -1,6 +1,6 @@
-// -mm=own (docs/superpowers/specs/2026-12-14-gpu-own-design.md R1, USER RULING): a kernel that changes which object
-// a field of the launch's objects holds is an error - a field owns what it holds, and a kernel cannot move one. The
-// CPU's code is own's: each node made and pushed, its field owning its next.
+// -mm=own (docs/superpowers/specs/2026-12-14-gpu-own-design.md R1 as revised, USER RULING): a kernel may change which
+// object a field of the launch's objects holds - here `= null` - and the copy back frees what no field holds any
+// longer (GpuRuntime.c's gpuRelinksOwn). The CPU's code is own's: each node made and pushed, its field owning its next.
 class Node {
     v: number;
     next: Node | null = null;

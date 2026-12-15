@@ -1,6 +1,6 @@
-// -mm=own (docs/superpowers/specs/2026-12-14-gpu-own-design.md R2, USER RULING): gpuBatch keeps on the GPU only the
-// arrays made outside its function - `outside`, a const declared outside it (__tslang_gpu_keep) - and each launch
-// copies the others in and back: `outsideLet` (a let may be given another array), `inside` (made in the function)
+// -mm=own (docs/superpowers/specs/2026-12-14-gpu-own-design.md R2 as revised, USER RULING): gpuBatch keeps on the GPU
+// each array its launches give it (__tslang_gpu_keep), `outside`, `outsideLet` and `inside` alike, and own's free of a
+// block in this module first tells the runtime (__tslang_gpu_freeing), which forgets an array the batch has
 @kernel
 function inc(i: int, xs: number[]) {
     xs[i] = xs[i] + 1;
