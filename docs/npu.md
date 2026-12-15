@@ -238,7 +238,8 @@ result. The kernel is the same function the CPU (or `gpuLaunch`) runs.
   - `const` and `let` locals given a value, and assigned again (`=`, `+=`, `-=`, `*=`, `/=`);
   - assignments of an array's element `i`, with the same operators;
   - `if` / `else` (nested too): where the condition holds, what the then branch left, elsewhere the else branch's
-    (or what was there before: an array written in one branch keeps its other elements);
+    (or what was there before: an array written in one branch keeps its other elements). A branch's locals are its
+    own: one named as a local made before the `if` is an error (on the CPU it would hide that one);
   - and in expressions, what `npuRun`'s arrows have element-wise: `x[i]` of its arrays, its numbers and locals,
     numbers, `+ - * / **`, comparisons, `&& || !`, `? :`, `Math.abs`, `sqrt`, `exp`, `log`, `tanh`, `floor`,
     `ceil`, `pow`, `max`, `min`, `npuSigmoid`, `npuRelu`.
@@ -291,6 +292,9 @@ npuLaunch(smooth, n, x, out, n);
   to 2048, and above that only some (even ones to 4096), so an `f16[]` reaches the first 2049 elements exactly; an
   `int[]` or `number[]` reaches any. An `int[]` or `number[]` used as a value is an error naming its type.
 - An index may be read through a local: `const j = idx[i]; out[i] = x[j] + y[j]` (two gathers by one index).
+- An `int[]` or `number[]` index is never a value, so it cannot guard its own read (`j >= 0 ? x[j] : 0`, the CPU's
+  guard for a "-1 is none" index): the NPU reads 0 there, but the same kernel on the CPU needs the guard. Such
+  indices are an `f16[]`'s (up to 2048).
 - `idx[i]` is not scaled or offset in a gather (`x[2 * idx[i]]`, `x[j + 1]` is an error): arithmetic on an `f16` rounds
   as an `f16` or not by the other operand's type on the CPU, which the runtime's copy would not follow.
 - **The index compared** with numbers and number parameters (`i > 0`, `i < n - 1`, `i >= w`): the runtime makes a

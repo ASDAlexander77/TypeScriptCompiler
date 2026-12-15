@@ -5014,7 +5014,7 @@ namespace mlirgen
             return 0;
         auto element = arrayType.getElementType();
         if (auto integerType = dyn_cast<mlir::IntegerType>(element))
-            return integerType.getWidth() == 32 ? 1 : 0;
+            return integerType.getWidth() == 32 && !integerType.isUnsigned() ? 1 : 0;
         if (isa<mlir_ts::NumberType>(element))
             return 2;
         auto floatType = dyn_cast<mlir::FloatType>(element);
@@ -5288,7 +5288,7 @@ namespace mlirgen
             emitError(loc(node)) << "npuLaunch: '" << name << "' of '" << kernelName
                                  << "' is an f16[] or Float16Array (the NPU computes in f16) or a number, not '"
                                  << typeText[parameterOf[name]] << "': an int[] or number[] is an index array, read as "
-                                 << "x[" << name << "[" << indexName << "]] only";
+                                 << "y[" << name << "[" << indexName << "]] only (a gather of an f16[] y)";
             return mlir::failure();
         };
 
@@ -5791,7 +5791,7 @@ namespace mlirgen
         // graph grows with each pass: 64 passes a loop at most, 1024 in all)
         std::function<mlir::LogicalResult(Statement)> run;
         auto passes = 0;
-        std::set<std::string> protectedLocals; // the locals made before the loops being unrolled
+        std::set<std::string> protectedLocals; // the locals made before the loops and branches being made
         auto unroll = [&](ForStatement loop) -> mlir::LogicalResult {
             auto form = [&]() {
                 return failAt(loop, "so a loop is one it unrolls: `for (let k = a; k < b; k++)`, a and b known when "
@@ -5810,7 +5810,8 @@ namespace mlirgen
             double value;
             if (!constantOf(declarations[0]->initializer, value))
                 return form();
-            if (name == indexName || parameterOf.count(name) || current->locals.count(name) || loopValues.count(name))
+            if (name == indexName || parameterOf.count(name) || current->locals.count(name) || loopValues.count(name) ||
+                indexLocals.count(name))
                 return failAt(declarations[0], "so a loop's variable is a name of its own, not '" + name + "'");
 
             // k < b
@@ -5914,8 +5915,8 @@ namespace mlirgen
                     if (declaration->name != SyntaxKind::Identifier || !declaration->initializer)
                         return failAt(declaration, "so each of its locals is a name given a value");
                     if (protectedLocals.count(MLIRHelper::getName(declaration->name.as<Identifier>())))
-                        return failAt(declaration, "so a loop's local is a name of its own, not one of a local "
-                                                   "before the loop ('" +
+                        return failAt(declaration, "so a local of a loop or of an if's branch is a name of its own, "
+                                                   "not one of a local before it ('" +
                                                        MLIRHelper::getName(declaration->name.as<Identifier>()) + "')");
                     auto localName = MLIRHelper::getName(declaration->name.as<Identifier>());
                     indexLocals.erase(localName);
@@ -5965,12 +5966,24 @@ namespace mlirgen
                 Values before = *current;
                 Values whenTrue = before;
                 Values whenFalse = before;
+                // a branch's locals are its own: none named as a local before it (on the CPU it would hide that one,
+                // here replace it), and its index locals end with it
+                std::set<std::string> names;
+                for (auto &entry : before.locals)
+                    names.insert(entry.first);
+                for (auto &entry : indexLocals)
+                    names.insert(entry.first);
+                auto outerProtected = protectedLocals;
+                protectedLocals.insert(names.begin(), names.end());
                 auto outer = current;
                 current = &whenTrue;
                 auto ranTrue = run(ifStatement->thenStatement);
                 current = &whenFalse;
                 auto ranFalse = ifStatement->elseStatement ? run(ifStatement->elseStatement) : mlir::success();
                 current = outer;
+                protectedLocals = outerProtected;
+                for (auto it = indexLocals.begin(); it != indexLocals.end();)
+                    it = names.count(it->first) ? std::next(it) : indexLocals.erase(it);
                 if (mlir::failed(ranTrue) || mlir::failed(ranFalse))
                     return mlir::failure();
 
