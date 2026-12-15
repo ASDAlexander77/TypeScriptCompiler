@@ -5938,7 +5938,14 @@ namespace mlirgen
         // calls of it the file makes, and the untyped variables declared from them, are where it goes
         else if (Node body = genContext.functionBody; genContext.funcOp && body && sourceFile)
         {
-            auto returned = false;
+            // (`() => ({ n: 2 })`: the body is the literal)
+            Node bodyValue = body;
+            while (bodyValue == SyntaxKind::ParenthesizedExpression)
+            {
+                bodyValue = bodyValue.as<ParenthesizedExpression>()->expression;
+            }
+
+            auto returned = bodyValue == objectLiteral;
             visitAll(genContext.functionBody, [&](Node node) {
                 if (node == SyntaxKind::ReturnStatement && node.as<ReturnStatement>()->expression == objectLiteral)
                 {
@@ -5958,6 +5965,21 @@ namespace mlirgen
                         function->name == SyntaxKind::Identifier)
                     {
                         returnedBy = MLIRHelper::getName(function->name.as<Identifier>());
+                    }
+                }
+                // ...or by a function a variable holds (`const make = () => ({ hp: 100 })`, #1518)
+                else if (node == SyntaxKind::VariableDeclaration)
+                {
+                    auto variable = node.as<VariableDeclaration>();
+                    if (!variable->type && variable->name == SyntaxKind::Identifier && variable->initializer &&
+                        (variable->initializer == SyntaxKind::ArrowFunction ||
+                         variable->initializer == SyntaxKind::FunctionExpression))
+                    {
+                        auto function = variable->initializer.as<FunctionLikeDeclarationBase>();
+                        if (function->body == genContext.functionBody && !function->type)
+                        {
+                            returnedBy = MLIRHelper::getName(variable->name.as<Identifier>());
+                        }
                     }
                 }
             });
@@ -6007,6 +6029,12 @@ namespace mlirgen
         }
 
         std::function<void(mlir::Type)> expects = [&](mlir::Type type) {
+            // (a type that is not known says nothing)
+            if (!type)
+            {
+                return;
+            }
+
             type = mth.stripOptionalType(type);
             // (`Unit | null`: its object members)
             if (auto unionType = dyn_cast_or_null<mlir_ts::UnionType>(type))
@@ -6187,6 +6215,19 @@ namespace mlirgen
                     {
                         auto calleeName = MLIRHelper::getName(callee.as<Identifier>());
                         ts::visitPreorder(scope, [&](Node child) {
+                            // ...or a function declared after the one that returns the literal (#1518)
+                            if (child == SyntaxKind::FunctionDeclaration)
+                            {
+                                auto function = child.as<FunctionDeclaration>();
+                                if (function->name && function->name == SyntaxKind::Identifier &&
+                                    MLIRHelper::getName(function->name.as<Identifier>()) == calleeName &&
+                                    index < function->parameters.size() && function->parameters[index]->type &&
+                                    function->typeParameters.size() == 0)
+                                {
+                                    expects(getType(function->parameters[index]->type, evalGenContext));
+                                }
+                            }
+
                             if (child == SyntaxKind::VariableDeclaration)
                             {
                                 auto other = child.as<VariableDeclaration>();
