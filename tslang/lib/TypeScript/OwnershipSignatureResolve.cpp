@@ -172,6 +172,16 @@ namespace own_signature
             return false;
         }
 
+        // a function the compiler made and said frees nothing, whatever its body seems to: a launch's copy back of an
+        // object type's array (MLIRGenImpl::gpuObjectArrayCopiers), which stores a made object only where the array
+        // holds none. Taken as a declaration that says so is (addImported)
+        if (funcOp->hasAttr(OWN_DECLARED_NO_DROPS_ATTR_NAME))
+        {
+            callees.imported = true;
+            callees.importedName = symbol.getValue();
+            return true;
+        }
+
         if (!llvm::is_contained(callees.funcs, funcOp))
         {
             callees.funcs.push_back(funcOp);

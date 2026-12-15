@@ -8068,6 +8068,10 @@ function __gpu_sort_T(__a: T[]) {
             return mlir::failure();
         }
 
+        // the copy back frees nothing: it writes fields into the objects the array holds, and stores a made object
+        // only where the array holds none - so under -mm=own a borrow of an element, or of an object in its fields,
+        // stays good across the launch (gpu_object_types.ts's `first`, `pos3`)
+        unpack->setAttr(OWN_DECLARED_NO_DROPS_ATTR_NAME, mlir::UnitAttr::get(builder.getContext()));
         return std::make_pair(pack, unpack);
     }
 

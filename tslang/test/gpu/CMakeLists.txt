@@ -1340,6 +1340,12 @@ if ("NVPTX" IN_LIST LLVM_TARGETS_TO_BUILD)
     set_tests_properties(test-gpu-error-own-relink-borrow PROPERTIES
                          PASS_REGULAR_EXPRESSION "'held' borrows 'slots\\[\\]\\.item' but is used here after it may be released or overwritten"
                          FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed|LLVM ERROR" TIMEOUT 120)
+    # a borrow of an element of an object type's array stays good across a launch: its copy back frees nothing
+    add_test(NAME test-gpu-compile-own-object-type-borrow
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib -mm=own --gpu-arch=sm_75
+                     "${gpu_compile_dir}/own_object_type_borrow.ts" -o -)
+    set_tests_properties(test-gpu-compile-own-object-type-borrow PROPERTIES PASS_REGULAR_EXPRESSION "\\.entry "
+                         FAIL_REGULAR_EXPRESSION "error:|Stack dump|Assertion failed|LLVM ERROR" TIMEOUT 120)
     # gpuMap to objects of an object type: the copy back makes each object, which the new array owns
     add_test(NAME test-gpu-compile-own-map-objects
              COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib -mm=own --gpu-arch=sm_75
