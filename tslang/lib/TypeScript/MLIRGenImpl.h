@@ -2809,6 +2809,7 @@ class MLIRGenImpl
     ValueOrLogicalResult instantiateSpecializedFunction(mlir::Location location,
         mlir::Value functionRefValue, mlir::Type recieverType, const GenContext &genContext);
 
+    mlir::Type numberWhereConstraintSays(mlir::Type type, mlir::Type constraintType);
     mlir::LogicalResult appendInferredTypes(mlir::Location location,
                                             llvm::SmallVector<TypeParameterDOM::TypePtr> &typeParams,
                                             StringMap<mlir::Type> &inferredTypes, IsGeneric &anyNamedGenericType,
@@ -15948,6 +15949,8 @@ class MLIRGenImpl
     void inferObjectLiteralArgumentReceivers(mlir::Location location, mlir::Value funcResult, NodeArray<Expression> arguments,
                                              SmallVector<mlir::Type> &receivers, ArrayRef<mlir::Type> constraints,
                                              const GenContext &genContext);
+    mlir::Type constraintOfGenericParameter(mlir::Value funcResult, size_t index, const GenContext &genContext,
+                                            NodeArray<Expression> arguments = undefined);
     void constraintArgumentReceivers(mlir::Value funcResult, NodeArray<Expression> arguments,
                                      SmallVector<mlir::Type> &receivers, const GenContext &genContext);
 

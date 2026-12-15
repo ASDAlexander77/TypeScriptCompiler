@@ -1,5 +1,13 @@
 # What's new
 
+- An integer can be given where a generic's constraint says `number`: `test(2)` for `M extends number`, `test({ n: 2 })`
+  for `M extends { n: number }`. It is a `number` there, and the function changes the object it is given, not a copy
+  (#1516). An array of integers is still refused for `M extends number[]`.
+- A callback's untyped parameter takes its type from a constraint that names another type parameter (`M extends { c: (x:
+  T) => void }`) (#1515).
+- An object, or one of a class that does not say `implements`, can be given where a generic's constraint is an interface
+  it has the members of: `test({ n: 2.5 })` for `M extends H` of `interface H { n: number }`. A conditional type `T extends
+  H ? A : B` compares them the same way. It was `not all generic types can be identified` (#1513).
 - A callback's parameter typed only by its default takes its type from a generic's constraint: `(max = 3) => ...` given
   for `M extends { c: (max: number) => void }` has a `number`, and is no longer refused. A default is also accepted where
   the type is a union of literals (`(max = 3) => ...` for `(max: 1 | 2) => void`) (#1506).
