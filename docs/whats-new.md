@@ -1,5 +1,11 @@
 # What's new
 
+- An assertion function with a type (`asserts n is T`) called in the top-level code narrows what follows it, as in a
+  function. The compiler crashed, or reported `operation's operand is unlinked`, because the narrowed name of the module's
+  discovery pass outlived that pass (#1461).
+- A generic method of a generic interface whose result names the interface again with the method's type parameter
+  (`groupBy<K>(...): Query<Grouping<K, T>>`) compiles at once. It took 70 s and 2 GB to report TS2589 for a program
+  TypeScript accepts (#1462).
 - Array destructuring assignment from an array literal, as a statement (`[a, b, c] = [b, c, a]`, `[f, g] = [g, f + g]`,
   `[x, y] = [y, new C()]`), reads every value first and then stores each target, with no array or tuple between them
   (USER RULING on #1455, after the two-target swap of #1458). Values the targets hold move between them as exchanges,

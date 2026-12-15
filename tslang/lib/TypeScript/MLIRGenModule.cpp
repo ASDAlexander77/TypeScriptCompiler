@@ -3453,6 +3453,12 @@ namespace mlirgen
         llvm::ScopedHashTableScope<StringRef, VariableDeclarationDOM::TypePtr> fullNameGlobalsMapScope(
             fullNameGlobalsMap);
 
+        // The names the discovery declares are its own, as its ops are: the top-level code runs here outside any
+        // function, so a local it declares - the narrowed copy of `y` after `isNum(y)` of an `asserts n is number`
+        // (narrowByAssertionCall) - went into the outermost scope, and the module's generation resolved `y` to that
+        // erased value, even before the call (#1461)
+        SymbolTableScopeT discoveryVarScope(symbolTable);
+
         // Discovery emits into a throwaway module, so its cleanup can never disturb real module
         // content. When this discovery pass is nested (an 'import' of a local source file triggers
         // mlirGenInclude during SourceGeneration), the real module already holds generated content
