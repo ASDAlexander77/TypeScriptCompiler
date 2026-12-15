@@ -23,6 +23,11 @@ function d(x: number, y: number) {
     return 1;
 }
 
+// (tsc's modularizeLibrary_UsingES5LibAndES6ArrayLib: untyped parameters)
+function u(x, y, z) {
+    return Array.from(arguments);
+}
+
 function main() {
     assert(f(1, 2).length == 2, "a rest parameter");
     assert(f().length == 0, "no arguments");
@@ -30,5 +35,6 @@ function main() {
     assert(k(1, 2, 3) == 3, "a parameter and a rest one");
     assert(c(1, 2) == 2, "concat");
     assert(d(1, 2) == 1, "the result discarded");
+    assert(u(1, 2, 3).length == 3, "untyped parameters");
     print("done.");
 }
