@@ -2044,6 +2044,17 @@ namespace mlirgen
             return mlir::failure();
         }
 
+        // Without strict null checks `A | B | null` is stored with no null member where each member holds null in its
+        // own pointer (needsNullMember): null is given to it as one of them - "'ts.Cast' op type ['!ts.null'] can't
+        // be stored in [...]" (#1501)
+        if (auto unionType = dyn_cast<mlir_ts::UnionType>(type); unionType && isa<mlir_ts::NullType>(valueType)
+            && !compileOptions.strictNullChecks && mth.isNullAbsorbingUnion(unionType)
+            && llvm::none_of(unionType.getTypes(), [](mlir::Type member) { return isa<mlir_ts::NullType>(member); }))
+        {
+            CAST_A(nullMember, location, unionType.getTypes().front(), value, genContext);
+            return V(builder.create<mlir_ts::CastOp>(location, type, nullMember));
+        }
+
         if (auto enumType = dyn_cast<mlir_ts::EnumType>(valueType))
         {
             value = builder.create<mlir_ts::CastOp>(location, enumType.getElementType(), value);
@@ -4883,6 +4894,14 @@ namespace mlirgen
         return index < tupleType.size() ? tupleType.getFieldInfo(index).type : mlir::Type();
     }
 
+    // what an adapter gives the parameter `srcInput` from an element of the rest array: the element, or an optional
+    // of it where the parameter is an optional of the same (expandRestArguments reads it only where it is there)
+    static mlir::Type restArgumentType(mlir::Type rest, mlir::Type elementType, mlir::Type srcInput)
+    {
+        auto optionalType = dyn_cast<mlir_ts::OptionalType>(srcInput);
+        return optionalType && isa<mlir_ts::ArrayType>(rest) && optionalType.getElementType() == elementType ? srcInput : elementType;
+    }
+
     // adaptableSignature for a function given as a type with a rest array or tuple (TSLANG 94, 184): the parameters
     // the function takes past the type's fixed ones are elements of it. With the same parameters as those elements
     // there is still an adapter to make: it reads them out of it. `fixedCount` is the number of fixed ones.
@@ -4901,7 +4920,9 @@ namespace mlirgen
                 return false;
             }
 
-            destExpanded.push_back(elementType);
+            // an optional parameter, or one with a default, takes an element of the array where there is one, and is
+            // `undefined` past its end (restArgumentType, #1502)
+            destExpanded.push_back(restArgumentType(restArray, elementType, srcInputs[index]));
         }
 
         if (adaptableSignature(srcInputs, srcResults, destExpanded, destResults, dropResult))
@@ -4917,8 +4938,10 @@ namespace mlirgen
     // fixed ones, then an element of it for each parameter the function takes past them
     static void expandRestArguments(mlir::OpBuilder &builder, mlir::Location location, mlir::Type structIndexType,
                                     mlir::ValueRange fixedArgs, mlir::Value rest, mlir::Type restArray,
-                                    size_t fixedCount, size_t srcCount, SmallVectorImpl<mlir::Value> &expandedArgs)
+                                    size_t fixedCount, mlir::ArrayRef<mlir::Type> srcInputs,
+                                    SmallVectorImpl<mlir::Value> &expandedArgs)
     {
+        auto srcCount = srcInputs.size();
         for (auto index = size_t(0); index < std::min((size_t)fixedArgs.size(), fixedCount); index++)
         {
             expandedArgs.push_back(fixedArgs[index]);
@@ -4935,9 +4958,37 @@ namespace mlirgen
                 continue;
             }
 
-            auto position = builder.create<mlir_ts::ConstantOp>(location, structIndexType, builder.getI32IntegerAttr((int)elementIndex));
-            auto elementRef = builder.create<mlir_ts::ElementRefOp>(location, mlir_ts::RefType::get(elementType), rest, position);
-            expandedArgs.push_back(builder.create<mlir_ts::LoadOp>(location, elementType, elementRef));
+            auto readElement = [&]() -> mlir::Value {
+                auto position = builder.create<mlir_ts::ConstantOp>(location, structIndexType, builder.getI32IntegerAttr((int)elementIndex));
+                auto elementRef = builder.create<mlir_ts::ElementRefOp>(location, mlir_ts::RefType::get(elementType), rest, position);
+                return builder.create<mlir_ts::LoadOp>(location, elementType, elementRef);
+            };
+
+            auto argumentType = restArgumentType(restArray, elementType, srcInputs[index]);
+            if (argumentType == elementType)
+            {
+                expandedArgs.push_back(readElement());
+                continue;
+            }
+
+            // index < rest.length ? rest[index] : undefined
+            auto length = builder.create<mlir_ts::LengthOfOp>(location, builder.getIndexType(), rest);
+            auto lastIndex = builder.create<mlir_ts::ConstantOp>(location, builder.getIndexType(), builder.getIndexAttr(elementIndex));
+            auto isGiven = builder.create<mlir_ts::LogicalBinaryOp>(
+                location, mlir_ts::BooleanType::get(builder.getContext()),
+                builder.getI32IntegerAttr((int)SyntaxKind::GreaterThanToken), length, lastIndex);
+            auto ifOp = builder.create<mlir_ts::IfOp>(location, mlir::TypeRange{argumentType}, isGiven, true);
+            {
+                mlir::OpBuilder::InsertionGuard guard(builder);
+                builder.setInsertionPointToStart(&ifOp.getThenRegion().front());
+                mlir::Value given = builder.create<mlir_ts::OptionalValueOp>(location, argumentType, readElement());
+                builder.create<mlir_ts::ResultOp>(location, mlir::ValueRange{given});
+                builder.setInsertionPointToStart(&ifOp.getElseRegion().front());
+                mlir::Value missing = builder.create<mlir_ts::OptionalUndefOp>(location, argumentType);
+                builder.create<mlir_ts::ResultOp>(location, mlir::ValueRange{missing});
+            }
+
+            expandedArgs.push_back(ifOp.getResults().front());
         }
     }
 
@@ -5225,7 +5276,7 @@ namespace mlirgen
                 }
 
                 expandRestArguments(builder, noLocation, mth.getStructIndexType(), args, rest, restArray, fixedCount,
-                                    srcInputs.size(), expandedArgs);
+                                    srcInputs, expandedArgs);
                 args = mlir::ValueRange(expandedArgs);
             }
             if (mlir::failed(emitSignatureAdapterBody(noLocation, callee, leading, srcInputs, inFuncType.getResults(),
@@ -5393,7 +5444,7 @@ namespace mlirgen
             if (restArray)
             {
                 expandRestArguments(builder, noLocation, mth.getStructIndexType(), args, args.back(), restArray, fixedCount,
-                                    srcInputs.size(), expandedArgs);
+                                    srcInputs, expandedArgs);
                 args = mlir::ValueRange(expandedArgs);
             }
 

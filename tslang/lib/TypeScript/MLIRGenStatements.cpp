@@ -601,6 +601,52 @@ namespace mlirgen
         }
     }
 
+    // Does a `return` of this value return nothing: a `never` in a function with no result, or an `undefined` in one
+    // declared `void`? (In a discovery pass a `never` is still the return type being found.)
+    bool MLIRGenImpl::returnsNoValue(mlir::Value value, mlir::Type explicitReturnType, const GenContext &genContext)
+    {
+        // (this function's own: in one nested in a function that returns a value, the name is the outer one's - "using
+        // value defined outside the region")
+        auto returnVariable = symbolTable.lookup(RETURN_VARIABLE_NAME);
+        if (returnVariable.second && returnVariable.first)
+        {
+            mlir_ts::FuncOp funcOp = genContext.funcOp;
+            auto *region = returnVariable.first.getParentRegion();
+            if (!funcOp || !region || funcOp->isAncestor(region->getParentOp()))
+            {
+                return false;
+            }
+        }
+
+        if (isa<mlir_ts::NeverType>(value.getType()))
+        {
+            return !genContext.passResult;
+        }
+
+        return explicitReturnType && isa<mlir_ts::VoidType>(explicitReturnType)
+               && isa<mlir_ts::UndefinedType, mlir_ts::VoidType>(value.getType());
+    }
+
+    // The slots a concise arrow body gives back as it returns (mlirGenBody says which)
+    void MLIRGenImpl::releaseConciseBodySlots(mlir::Location location, const GenContext &genContext)
+    {
+        if (!genContext.ownedVars)
+        {
+            return;
+        }
+
+        for (auto storage : llvm::reverse(*genContext.ownedVars))
+        {
+            auto varOp = storage.getDefiningOp<mlir_ts::VariableOp>();
+            if (varOp && (varOp->hasAttr(DEFAULT_VALUE_SLOT_ATTR_NAME) || varOp->hasAttr(PATTERN_DEFAULT_SLOT_ATTR_NAME) ||
+                          (compileOptions.memoryModel == MemoryModelRC && varOp->hasAttr(OWNED_LOCAL_ATTR_NAME))))
+            {
+                builder.create<mlir_ts::ReleaseSlotOp>(location, storage)
+                    ->setAttr(SCOPE_EXIT_RELEASE_ATTR_NAME, builder.getUnitAttr());
+            }
+        }
+    }
+
     mlir::LogicalResult MLIRGenImpl::mlirGenBody(Node body, const GenContext &genContext)
     {
         auto kind = (SyntaxKind)body;
@@ -642,6 +688,16 @@ namespace mlirgen
                 }
             }
 
+            // `() => fail()` of a `fail` that returns `never`, `(): void => undefined`: as at the return statement,
+            // the value is evaluated and nothing is returned ("can't find return variable")
+            if (resultValue && !genContext.discardReturnValue
+                && returnsNoValue(resultValue, getExplicitReturnTypeOfCurrentFunction(genContext), genContext))
+            {
+                releaseConciseBodySlots(loc(body), genContext);
+                builder.create<mlir_ts::ReturnOp>(loc(body));
+                return mlir::success();
+            }
+
             if (resultValue && !genContext.discardReturnValue)
             {
                 // A concise arrow body (`() => expr`) returns without going through the return
@@ -681,19 +737,7 @@ namespace mlirgen
                 // So are a destructured parameter's default slot (-mm=own, ownPatternDefaultSlot) and the names a
                 // destructured parameter binds (-mm=rc, mlirGenFunctionParamsBindings): `({ a, b }) => a + b`
                 // never gave them back (the ownership verifier: "some path out of the function never gives back")
-                if (genContext.ownedVars)
-                {
-                    for (auto storage : llvm::reverse(*genContext.ownedVars))
-                    {
-                        auto varOp = storage.getDefiningOp<mlir_ts::VariableOp>();
-                        if (varOp && (varOp->hasAttr(DEFAULT_VALUE_SLOT_ATTR_NAME) || varOp->hasAttr(PATTERN_DEFAULT_SLOT_ATTR_NAME) ||
-                                      (compileOptions.memoryModel == MemoryModelRC && varOp->hasAttr(OWNED_LOCAL_ATTR_NAME))))
-                        {
-                            builder.create<mlir_ts::ReleaseSlotOp>(loc(body), storage)
-                                ->setAttr(SCOPE_EXIT_RELEASE_ATTR_NAME, builder.getUnitAttr());
-                        }
-                    }
-                }
+                releaseConciseBodySlots(loc(body), genContext);
 
                 return mlirGenReturnValue(loc(body), resultValue, false, genContext);
             }
@@ -1655,19 +1699,9 @@ namespace mlirgen
             // `return undefined` in a function declared to return nothing (`(): void`, and `(): Promise<void>`
             // returning `Promise.resolve()`): the value is evaluated and the function returns nothing, as TypeScript
             // allows. It was "can't find return variable" (#1489)
-            if (exactReturnType && isa<mlir_ts::VoidType>(exactReturnType)
-                && isa<mlir_ts::UndefinedType, mlir_ts::VoidType>(expressionValue.getType())
-                && !symbolTable.lookup(RETURN_VARIABLE_NAME).second)
-            {
-                EXIT_IF_FAILED(mlirGenScopeExit(location, DisposeDepth::FullStack, {}, &genContext));
-                builder.create<mlir_ts::ReturnOp>(location);
-                return mlir::success();
-            }
-
-            // `return fail()` in a function that returns nothing: a `never` is a `void` as it is every type, and
-            // there is no value to return
-            if (isa<mlir_ts::NeverType>(expressionValue.getType()) && !genContext.passResult
-                && !symbolTable.lookup(RETURN_VARIABLE_NAME).second)
+            // ...and `return fail()` in a function that returns nothing: a `never` is a `void` as it is every type,
+            // and there is no value to return
+            if (returnsNoValue(expressionValue, exactReturnType, genContext))
             {
                 EXIT_IF_FAILED(mlirGenScopeExit(location, DisposeDepth::FullStack, {}, &genContext));
                 builder.create<mlir_ts::ReturnOp>(location);
