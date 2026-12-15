@@ -4802,11 +4802,45 @@ namespace mlirgen
         return unionType && llvm::is_contained(unionType.getTypes(), from);
     }
 
-    // whether the parameter `srcInput` is an optional that takes a value of `valueType`: the same type, or a `number`
-    // taking an integer
+    // the type a literal, or a union of literals of one type (`1 | 2`), is held as; any other type is its own
+    static mlir::Type literalsBaseType(mlir::Type type)
+    {
+        if (auto literalType = dyn_cast<mlir_ts::LiteralType>(type))
+        {
+            return literalType.getElementType();
+        }
+
+        auto unionType = dyn_cast<mlir_ts::UnionType>(type);
+        if (!unionType || unionType.getTypes().empty())
+        {
+            return type;
+        }
+
+        mlir::Type baseType;
+        for (auto memberType : unionType.getTypes())
+        {
+            auto literalType = dyn_cast<mlir_ts::LiteralType>(memberType);
+            if (!literalType || (baseType && literalType.getElementType() != baseType))
+            {
+                return type;
+            }
+
+            baseType = literalType.getElementType();
+        }
+
+        return baseType;
+    }
+
+    // whether the parameter `srcInput` is an optional that takes a value of `valueType`: the same type, a `number`
+    // taking an integer, or one taking a literal of its type (`(max = 3) => ...` given as `(max: 1 | 2) => void`)
     static bool isOptionalTaking(mlir::Type srcInput, mlir::Type valueType)
     {
         auto optionalType = dyn_cast<mlir_ts::OptionalType>(srcInput);
+        if (optionalType && optionalType.getElementType() != valueType)
+        {
+            valueType = literalsBaseType(valueType);
+        }
+
         return optionalType
             && (optionalType.getElementType() == valueType
                 || (isa<mlir_ts::NumberType>(optionalType.getElementType()) && isa<mlir::IntegerType>(valueType)));

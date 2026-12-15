@@ -1,5 +1,8 @@
 # What's new
 
+- A callback's parameter typed only by its default takes its type from a generic's constraint: `(max = 3) => ...` given
+  for `M extends { c: (max: number) => void }` has a `number`, and is no longer refused. A default is also accepted where
+  the type is a union of literals (`(max = 3) => ...` for `(max: 1 | 2) => void`) (#1506).
 - A function with an optional parameter, or one with a default, can be given where the type's parameter is required
   (`(max = 3) => ...` for `(max: number) => void`), in a generic's constraint too. It was `can't assign ... argument #1
   does not match` (#1506).
