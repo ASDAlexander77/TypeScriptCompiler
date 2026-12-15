@@ -265,7 +265,10 @@ across launches, and a `GpuArray` lives there for as long as the program keeps i
       against the same steps on the CPU.
     - `gpuMap`'s function and `gpuFold`'s value are numbers (an integer, a float, a boolean) or objects of an object
       type of those (`{ x: number, y: number }`): the copy back makes each object, which the new array (or the
-      fold's value) owns. A class's object is refused there under every model (#1448).
+      fold's value) owns. They may also be objects of a class, as under gc and rc (#1448): the CPU makes them, the
+      new array (or the fold's value) owns them, and the kernels copy each value's fields into one. As in any own
+      code, a combine cannot return one of its two arguments picked by `?:` (`(a, b) => a.x > b.x ? a : b`): make
+      a new object of the picked one's fields instead.
     - `gpuBatch` keeps on the GPU each array its launches give it, from its first launch until the batch ends, as
       under gc. The batch holds no reference: in a module that keeps arrays, own's free of a block first tells the
       runtime, which forgets an array the batch has (the GPU done with it, its copy not copied back). So an array
@@ -1007,7 +1010,8 @@ gpuSort(bodies, (p, q) => p.x - q.x);                        // objects by a fie
   objects can be made so: not abstract, not extended by another class (whose object, returned, would lose its own
   fields), and with fields of numbers, integers, floats, booleans and tuples of those (a base class's too); a field
   holding an object, an array or a string is an error. A map to class objects inside a chain is a call of its own.
-- All of these are supported under `-mm=gc` (the default) and `-mm=rc`.
+- All of these are supported under `-mm=gc` (the default) and `-mm=rc`, and under `-mm=own` with the limits
+  its list above gives.
 
 A `@kernel` function can take a function as a parameter. Give `gpuLaunch`, `gpuReduce`, `gpuMin` or `gpuMax` an
 arrow or a function's name for it, and the call gets a kernel of its own with that function compiled in:
