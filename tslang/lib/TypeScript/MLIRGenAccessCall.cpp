@@ -5686,6 +5686,7 @@ namespace mlirgen
         // graph grows with each pass: 64 passes a loop at most, 1024 in all)
         std::function<mlir::LogicalResult(Statement)> run;
         auto passes = 0;
+        std::set<std::string> protectedLocals; // the locals made before the loops being unrolled
         auto unroll = [&](ForStatement loop) -> mlir::LogicalResult {
             auto form = [&]() {
                 return failAt(loop, "so a loop is one it unrolls: `for (let k = a; k < b; k++)`, a and b known when "
@@ -5749,6 +5750,10 @@ namespace mlirgen
             }
             if (step == 0 || std::isnan(step))
                 return form();
+            // `let k = 0` is an int on the CPU (integer literals are s32): a fraction would be dropped there
+            if (value != std::floor(value) || step != std::floor(step))
+                return failAt(loop, "so a loop's start and step are whole numbers (its variable is an int, as on the "
+                                    "CPU, where `k += 0.5` drops the fraction)");
 
             auto holds = [&](double k) {
                 return comparison == SyntaxKind::LessThanToken        ? k < bound
@@ -5756,6 +5761,15 @@ namespace mlirgen
                        : comparison == SyntaxKind::GreaterThanToken    ? k > bound
                                                                        : k >= bound;
             };
+            // a local of the body is the body's: one named as a local before the loop would hide it on the CPU, and
+            // replace it here
+            std::set<std::string> before;
+            for (auto &entry : current->locals)
+                before.insert(entry.first);
+            auto outerProtected = protectedLocals;
+            protectedLocals.insert(before.begin(), before.end());
+            auto restore = llvm::make_scope_exit([&]() { protectedLocals = outerProtected; });
+
             auto count = 0;
             for (auto k = value; holds(k); k += step)
             {
@@ -5767,6 +5781,8 @@ namespace mlirgen
                 loopValues.erase(name);
                 if (mlir::failed(ran))
                     return mlir::failure();
+                for (auto it = current->locals.begin(); it != current->locals.end();)
+                    it = before.count(it->first) ? std::next(it) : current->locals.erase(it);
             }
 
             return mlir::success();
@@ -5788,6 +5804,10 @@ namespace mlirgen
                 {
                     if (declaration->name != SyntaxKind::Identifier || !declaration->initializer)
                         return failAt(declaration, "so each of its locals is a name given a value");
+                    if (protectedLocals.count(MLIRHelper::getName(declaration->name.as<Identifier>())))
+                        return failAt(declaration, "so a loop's local is a name of its own, not one of a local "
+                                                   "before the loop ('" +
+                                                       MLIRHelper::getName(declaration->name.as<Identifier>()) + "')");
                     std::string value;
                     if (mlir::failed(valueOf(declaration->initializer, value)))
                         return mlir::failure();
@@ -5936,6 +5956,32 @@ namespace mlirgen
                 renumbered += (renumbered.empty() ? "" : " ") + token;
                 at = end + 1;
             }
+        }
+
+        // the graph the runtime makes of it (NpuRuntime.c): a node for each constant and operation (an input's p<k>
+        // and s<k>, g<k> make none), and one more where a condition is a number: 1022 nodes at most, so 490 such
+        // tokens; and its text in the graph's key. Refused here rather than when the program runs
+        size_t operationCount = 0;
+        {
+            size_t at = 0;
+            while (at < renumbered.size())
+            {
+                auto end = renumbered.find(' ', at);
+                if (end == std::string::npos)
+                    end = renumbered.size();
+                auto first = renumbered[at];
+                auto digit = at + 1 < end && isdigit((unsigned char)renumbered[at + 1]);
+                if (!(digit && (first == 'p' || first == 's' || first == 'g')))
+                    operationCount++;
+                at = end + 1;
+            }
+        }
+        if (operationCount > 490 || renumbered.size() > 12000)
+        {
+            emitError(location) << "npuLaunch: '" << kernelName << "' makes a graph of " << operationCount
+                                << " constants and operations; the NPU's takes 490 at most (an unrolled loop grows "
+                                   "with each pass)";
+            return mlir::failure();
         }
 
         if (inputs.size() > 32)

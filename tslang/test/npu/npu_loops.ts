@@ -1,7 +1,7 @@
 // npuLaunch's kernels with loops (docs/npu.md, "Loops"): `for (let k = a; k < b; k++)`, a and b known when compiling,
 // unrolled into the graph, against the same kernels on the CPU: a 5-tap filter, a polynomial counted down, a 3 x 3
-// box blur of a grid (nested loops, 9 shifted reads: more than 8 inputs), strides in a loop, and a loop with an if
-// and locals of its own
+// box blur of a grid (nested loops, 9 shifted reads: more than 8 inputs), strides in a loop, a loop with an if and
+// locals of its own, and the graph's limits: a 64-pass loop (some 320 operations) and a 5 x 5 blur (27 inputs)
 
 @kernel
 function filter(i: int, x: f16[], out: f16[], n: int) {
@@ -27,12 +27,39 @@ function poly(i: int, x: f16[], out: f16[]) {
 @kernel
 function blur(i: int, x: f16[], out: f16[], w: int, n: int) {
     let s: f16 = 0;
-    for (let dy = -1; dy <= 1; dy++) {
-        for (let dx = -1; dx <= 1; dx++) {
-            s += x[i + dy * w + dx];
+    if (i > w && i < n - w - 1) {
+        for (let dy = -1; dy <= 1; dy++) {
+            for (let dx = -1; dx <= 1; dx++) {
+                s += x[i + dy * w + dx];
+            }
+        }
+        s = s / 9;
+    } else {
+        s = x[i];
+    }
+    out[i] = s;
+}
+
+@kernel
+function blur5(i: int, x: f16[], out: f16[], w: int, n: int) {
+    let s: f16 = 0;
+    if (i >= 2 * w + 2 && i < n - 2 * w - 2) {
+        for (let dy = -2; dy <= 2; dy++) {
+            for (let dx = -2; dx <= 2; dx++) {
+                s += x[i + dy * w + dx];
+            }
         }
     }
-    out[i] = i > w && i < n - w - 1 ? s / 9 : x[i];
+    out[i] = s * 0.03125;
+}
+
+@kernel
+function chain(i: int, x: f16[], out: f16[]) {
+    let s: f16 = 0;
+    for (let k = 0; k < 64; k++) {
+        s = s * 0.5 + x[i] * (k / 64);
+    }
+    out[i] = s;
 }
 
 @kernel
@@ -110,6 +137,18 @@ function main() {
     const cb = make(n, 0);
     for (let i = 0; i < n; i++) blur(i, x, cb, 8, n);
     near("blur", b, cb, n);
+
+    const b5 = make(n, 0);
+    npuLaunch(blur5, n, x, b5, 8, n);
+    const cb5 = make(n, 0);
+    for (let i = 0; i < n; i++) blur5(i, x, cb5, 8, n);
+    near("blur5", b5, cb5, n);
+
+    const ch = make(n, 0);
+    npuLaunch(chain, n, x, ch);
+    const cch = make(n, 0);
+    for (let i = 0; i < n; i++) chain(i, x, cch);
+    near("chain", ch, cch, n);
 
     const q = make(n / 4, 0);
     npuLaunch(pairs, n / 4, x, q);

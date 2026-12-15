@@ -123,6 +123,16 @@ set_tests_properties(test-npu-compile-launch-gather PROPERTIES
                      FAIL_REGULAR_EXPRESSION "${npu_fail_pattern}" TIMEOUT 120)
 tslang_add_npu_error_test(launch-loop launch_loop.ts
     "npuLaunch: 'powers' runs on the NPU element-wise, so a loop is one it unrolls: `for \\(let k = a; k < b; k\\+\\+\\)`, a and b known when compiling")
+tslang_add_npu_error_test(launch-loop-inputs launch_loop_inputs.ts
+    "npuLaunch: 'blur7' reads 49 arrays, numbers, shifted arrays and index comparisons; a graph takes 32 inputs at most")
+tslang_add_npu_error_test(launch-loop-passes launch_loop_passes.ts
+    "npuLaunch: 'many' runs on the NPU element-wise, so it unrolls a loop of 64 passes at most, 1024 in all")
+tslang_add_npu_error_test(launch-loop-size launch_loop_size.ts
+    "npuLaunch: 'long' makes a graph of 769 constants and operations; the NPU's takes 490 at most")
+tslang_add_npu_error_test(launch-loop-fraction launch_loop_fraction.ts
+    "npuLaunch: 'halves' runs on the NPU element-wise, so a loop's start and step are whole numbers")
+tslang_add_npu_error_test(launch-loop-shadow launch_loop_shadow.ts
+    "npuLaunch: 'hidden' runs on the NPU element-wise, so a loop's local is a name of its own, not one of a local before the loop \\('v'\\)")
 # a loop unrolled: three squarings, then x[i + k] for k = 1 and 2 (windows)
 add_test(NAME test-npu-compile-launch-unrolled
          COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${npu_compile_dir}/launch_unrolled.ts" -o -)

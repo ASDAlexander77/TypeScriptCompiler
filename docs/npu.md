@@ -322,16 +322,22 @@ function filter(i: int, x: f16[], out: f16[], n: int) {
 ```
 
 - `for (let k = a; k < b; k++)`: `a` and `b` known when compiling (numbers, `+ - * /` of them, the variables of loops
-  around it), the condition `k < b`, `<=`, `>` or `>=`, the step `k++`, `k--`, `k += c` or `k -= c`. The kernel is
-  made with the body once for each `k`, `k` a number there: in values (`3 - k * k`), offsets (`x[i + k]`,
-  `x[i + dy * w + dx]` with a number parameter `w`), strides (`x[4 * i + k]`) and comparisons.
-- Loops nest. The body is any of the kernel's statements: locals, assignments, `if`s, other loops.
-- The graph grows with each pass, so a loop makes 64 passes at most, and a kernel 1024 in all; a graph has 1022
-  operations at most. Each offset a loop reads is a window, an input of its own (a 3 x 3 box blur is 9).
+  around it), the condition `k < b`, `<=`, `>` or `>=`, the step `k++`, `k--`, `k += c` or `k -= c`. The start and
+  the step are whole numbers: `k` is an int, as on the CPU (where `k += 0.5` would drop the fraction). The kernel is
+  made with the body once for each `k`, `k` a number there: in values (`3 - k * k`, `k / 2` as a `number`),
+  offsets (`x[i + k]`, `x[i + dy * w + dx]` with a number parameter `w`), strides (`x[4 * i + k]`) and comparisons.
+- Loops nest. The body is any of the kernel's statements: locals, assignments, `if`s, other loops. A local of the
+  body is its own: one named as a local made before the loop is an error (on the CPU it would hide that one).
+- The graph grows with each pass: a loop makes 64 passes at most, a kernel 1024 in all, and its graph 490 constants
+  and operations (the NPU's takes 1022 nodes) and 32 inputs, each checked when compiling. Each offset a loop reads
+  is a window, an input of its own (a 3 x 3 box blur is 9, a 5 x 5 one 25). The driver compiled the largest
+  graphs of `test/npu/npu_loops.ts` (27 inputs; some 400 operations) in about a second, once: the graph is kept on
+  disk for the next runs.
 - A loop whose bounds are known only when the program runs (`k < n`), `break`, `continue` and `while` are errors.
 
 `test/npu/npu_loops.ts` checks a 5-tap filter, a polynomial counted down, a 3 x 3 box blur of a grid (nested loops,
-9 windows), strides in a loop, and a loop with an `if` and locals of its own against the CPU.
+9 windows), strides in a loop, a loop with an `if` and locals of its own, a 5 x 5 blur (27 inputs) and a 64-pass
+loop against the CPU.
 
 ## Calls one after another: one graph
 
@@ -353,7 +359,7 @@ npuRun(rows, (p) => npuSum(p, [1]), [out, 8, 8]);
   result) is not in a group: what it reads must have been computed first.
 - When the calls cannot be one graph, they run one at a time, in order, with the same results: an array that is part
   of another one written in the group (a call over fewer elements), a call of no elements, more than 32 inputs or 8
-  results, a program over the graph's 1022 operations. A condition a call leaves is 1 or 0 for the calls after it too,
+  results, a program over the graph's 1022 nodes. A condition a call leaves is 1 or 0 for the calls after it too,
   as alone. A check that throws (an array shorter than `n`) runs the calls before it first.
   `TSLANG_NPU_GROUP=0` runs every call alone; `TSLANG_NPU_VERBOSE=1` prints each group's program, or why it ran its
   calls one at a time.
