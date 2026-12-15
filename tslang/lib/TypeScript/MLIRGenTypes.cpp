@@ -558,6 +558,28 @@ namespace mlirgen
         return {mlir::success(), IsGeneric::False};
     }
 
+    mlir::Type MLIRGenImpl::getTypeParameterDefault(TypeParameterDOM::TypePtr typeParam,
+                                                    const llvm::StringMap<std::pair<TypeParameterDOM::TypePtr, mlir::Type>> &pairs,
+                                                    const GenContext &genContext)
+    {
+        auto typeNode = typeParam->hasDefault() ? typeParam->getDefault()
+                        : typeParam->hasConstraint() ? typeParam->getConstraint() : TypeNode();
+        if (!typeNode)
+        {
+            return mlir::Type();
+        }
+
+        // a default may name the type parameters before it (`<T = number, R = Resp<T>>`): those zipped so far are
+        // known while it is read. It was read in the caller's context alone: "can't find type by name: T"
+        GenContext defaultGenContext(genContext);
+        for (auto &pair : pairs)
+        {
+            defaultGenContext.typeParamsWithArgs.insert_or_assign(pair.getKey(), pair.getValue());
+        }
+
+        return getType(typeNode, defaultGenContext);
+    }
+
     std::pair<mlir::LogicalResult, IsGeneric> MLIRGenImpl::zipTypeParametersWithArguments(
         mlir::Location location, llvm::ArrayRef<TypeParameterDOM::TypePtr> typeParams, llvm::ArrayRef<mlir::Type> typeArgs,
         llvm::StringMap<std::pair<TypeParameterDOM::TypePtr, mlir::Type>> &pairs, const GenContext &genContext)
@@ -569,11 +591,7 @@ namespace mlirgen
             auto isDefault = false;
             auto type = index < argsCount
                             ? typeArgs[index]
-                            : (isDefault = true, typeParam->hasDefault() 
-                                ? getType(typeParam->getDefault(), genContext) 
-                                : typeParam->hasConstraint() 
-                                    ? getType(typeParam->getConstraint(), genContext) 
-                                    : mlir::Type());
+                            : (isDefault = true, getTypeParameterDefault(typeParam, pairs, genContext));
             if (!type)
             {
                 if (isDefault && argsCount > 0)
@@ -676,14 +694,7 @@ namespace mlirgen
             else
             {
                 isDefault = true;
-                if (typeParam->hasDefault())
-                {
-                    type = getType(typeParam->getDefault(), genContext);
-                }
-                else if (typeParam->hasConstraint())
-                {
-                    type = getType(typeParam->getConstraint(), genContext);
-                }
+                type = getTypeParameterDefault(typeParam, pairs, genContext);
             }
 
             if (!type)
@@ -732,12 +743,7 @@ namespace mlirgen
             auto isDefault = false;
             auto type = index < argsCount
                             ? getType(typeArgs[index], genContext)
-                            : (isDefault = true,
-                               typeParam->hasDefault() 
-                               ? getType(typeParam->getDefault(), genContext) 
-                               : typeParam->hasConstraint() 
-                                    ? getType(typeParam->getConstraint(), genContext) 
-                                    : mlir::Type());
+                            : (isDefault = true, getTypeParameterDefault(typeParam, pairs, genContext));
             if (!type)
             {
                 return {mlir::success(), anyNamedGenericType};
@@ -775,14 +781,32 @@ namespace mlirgen
             auto isDefault = false;
             if (index < argsCount)
             {
-                // we need to process only default values
+                // an argument given is zipped by the caller, except where nothing was there to infer from (`get<number>()`
+                // of `get<T = number, R = Resp<T>>()`): a default after it names it
+                if (!pairs.lookup(typeParam->getName()).second)
+                {
+                    auto given = getType(typeArgs[index], genContext);
+                    if (!given)
+                    {
+                        return {mlir::failure(), anyNamedGenericType};
+                    }
+
+                    auto [result, hasNamedGenericType] =
+                        zipTypeParameterWithArgument(location, pairs, typeParam, given, false, genContext);
+                    if (mlir::failed(result))
+                    {
+                        return {mlir::failure(), anyNamedGenericType};
+                    }
+
+                    if (hasNamedGenericType == IsGeneric::True)
+                    {
+                        anyNamedGenericType = hasNamedGenericType;
+                    }
+                }
+
                 continue;
             }
-            auto type = typeParam->hasDefault() 
-                            ? getType(typeParam->getDefault(), genContext) 
-                            : typeParam->hasConstraint() 
-                                ? getType(typeParam->getConstraint(), genContext) 
-                                : mlir::Type();
+            auto type = getTypeParameterDefault(typeParam, pairs, genContext);
             if (!type)
             {
                 continue;

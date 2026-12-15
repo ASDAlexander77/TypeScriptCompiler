@@ -950,19 +950,17 @@ namespace mlirgen
                 if (thisValue && thisValue.getDefiningOp<mlir_ts::ClassRefOp>())
                 {
                     SmallVector<mlir::Type> typeArguments;
+                    llvm::StringMap<std::pair<TypeParameterDOM::TypePtr, mlir::Type>> defaultsSoFar;
                     for (auto &typeParam : genericClassInfo->typeParams)
                     {
-                        mlir::Type typeArgument;
-                        if (typeParam->hasDefault())
+                        auto typeArgument = getTypeParameterDefault(typeParam, defaultsSoFar, genContext);
+                        if (!typeArgument)
                         {
-                            typeArgument = getType(typeParam->getDefault(), genContext);
-                        }
-                        else if (typeParam->hasConstraint())
-                        {
-                            typeArgument = getType(typeParam->getConstraint(), genContext);
+                            typeArgument = getAnyType();
                         }
 
-                        typeArguments.push_back(typeArgument ? typeArgument : mlir::Type(getAnyType()));
+                        defaultsSoFar.insert_or_assign(typeParam->getName(), std::make_pair(typeParam, typeArgument));
+                        typeArguments.push_back(typeArgument);
                     }
 
                     auto [result, specType] =

@@ -1,5 +1,9 @@
 # What's new
 
+- A type parameter's default may name the type parameters before it (`<T = number, R = Resp<T>>`), with type arguments
+  given or not (#1466).
+- A module's top-level `await` of an object literal, a parenthesized value or an array literal (`const foo = await { bar: 42 }`)
+  compiles. The parser's reparse of top-level awaits never ran (#1467).
 - An assertion function with a type (`asserts n is T`) called in the top-level code narrows what follows it, as in a
   function. The compiler crashed, or reported `operation's operand is unlinked`, because the narrowed name of the module's
   discovery pass outlived that pass (#1461).
