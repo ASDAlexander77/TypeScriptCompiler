@@ -1364,7 +1364,10 @@ Arithmetic on `number`s brings 64-bit floats back: `Math.sqrt(v) + 1` is a `numb
 ## What has been run
 
 The NVIDIA path runs on an RTX 5080, as executables and under the JIT, on Windows and on Linux (Ubuntu under WSL2,
-whose CUDA driver is the Windows one's: the running tests below pass there too). The Intel path runs on a Core Ultra
+whose CUDA driver is the Windows one's: the running tests below pass there too). Under `-mm=own` and `-mm=rc` on Linux
+as well: every running test `-mm=own` takes gives the same output as under `-mm=gc` (61 programs), and so do the
+`*_own.ts` and `*_rc.ts` programs, as executables and under the JIT (but [#1477](https://github.com/ASDAlexander77/TypeScriptCompiler/issues/1477):
+`gpu_object_fields_own.ts`, which the JIT refuses on Windows too). The Intel path runs on a Core Ultra
 9 285K's integrated GPU (Intel Graphics, Level Zero on Windows): the running tests below and `tslang/test/gpu/faults` pass there,
 as executables and under the JIT. The AMD path runs on a Radeon RX 7900 XTX (gfx1100, HIP on Windows, with the
 Adrenalin driver's runtime alone and with the HIP SDK 7.2 too): the running tests below and `tslang/test/gpu/faults`

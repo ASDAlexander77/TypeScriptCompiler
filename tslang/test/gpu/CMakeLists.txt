@@ -51,6 +51,13 @@ if ("NVPTX" IN_LIST LLVM_TARGETS_TO_BUILD)
     set_tests_properties(test-gpu-compile-grid-nvidia PROPERTIES
                          PASS_REGULAR_EXPRESSION "\\.entry __gpu_place_3d\\(.*\\.entry __gpu_scale_2d\\(.*\\[5 x i32\\] \\[i32 0, i32 0, i32 96468996, i32 65540, i32 0\\]"
                          FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}" TIMEOUT 120)
+    # -mm=own for Linux: Itanium's marks of own's cleanup tries (ts.internal.eh_try) are no calls in a kernel
+    add_test(NAME test-gpu-compile-own-linux
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib -mm=own --gpu-arch=sm_75
+                     -mtriple=x86_64-unknown-linux-gnu "${gpu_compile_dir}/own_linux.ts" -o -)
+    set_tests_properties(test-gpu-compile-own-linux PROPERTIES PASS_REGULAR_EXPRESSION "\\.entry __gpu_blockScan"
+                                                               FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}"
+                                                               TIMEOUT 120)
     # a call of a @gpu function is a launch, a grid's too, before the function is defined as well
     add_test(NAME test-gpu-compile-call
              COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib --gpu-arch=sm_75 "${gpu_compile_dir}/call.ts" -o -)

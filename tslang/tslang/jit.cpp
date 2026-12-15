@@ -122,6 +122,17 @@ extern "C" int64_t __tslang_gpu_array_length(void *array);
 extern "C" void __tslang_gpu_past_end(void);
 extern "C" void __tslang_gpu_print_to(void *replay);
 extern "C" void __tslang_gpu_sync(void);
+// -mm=rc's and -mm=own's (and a class's for any model): its counts and frees in a batch, its tags
+extern "C" void *__tslang_gpu_array_counted_alloc(size_t bytes);
+extern "C" void __tslang_gpu_array_permute(void *array, void *order, int32_t elementSize);
+extern "C" void __tslang_gpu_array_release(void *given);
+extern "C" void __tslang_gpu_class(const void *vtable, const char *tag);
+extern "C" void __tslang_gpu_counted(void);
+extern "C" void __tslang_gpu_field(const void *vtable, int64_t offset, const char *tag);
+extern "C" void __tslang_gpu_freeing(const void *block);
+extern "C" void __tslang_gpu_hold(const void *key, void *owner, const char *tag);
+extern "C" void __tslang_gpu_keep(const void *key);
+extern "C" void __tslang_gpu_own(void);
 extern "C" void __tslang_npu_matmul(void *c, void *a, void *b, int m, int n, int k, int form);
 extern "C" void __tslang_npu_run_begin(const char *program);
 extern "C" void __tslang_npu_run_input(void *array, int rank, int d0, int d1, int d2, int d3, int d4);
@@ -1357,6 +1368,27 @@ static std::unique_ptr<llvm::orc::LLJIT> createJit(llvm::orc::JITTargetMachineBu
             llvm::orc::ExecutorAddr::fromPtr(&__tslang_gpu_seed), llvm::JITSymbolFlags::Exported};
         dynamicLibrarySymbols[interner("__tslang_gpu_sync")] = {
             llvm::orc::ExecutorAddr::fromPtr(&__tslang_gpu_sync), llvm::JITSymbolFlags::Exported};
+        // (-mm=rc's and -mm=own's, a class's: on Linux the JIT finds only the runtime's functions named here)
+        dynamicLibrarySymbols[interner("__tslang_gpu_array_counted_alloc")] = {
+            llvm::orc::ExecutorAddr::fromPtr(&__tslang_gpu_array_counted_alloc), llvm::JITSymbolFlags::Exported};
+        dynamicLibrarySymbols[interner("__tslang_gpu_array_permute")] = {
+            llvm::orc::ExecutorAddr::fromPtr(&__tslang_gpu_array_permute), llvm::JITSymbolFlags::Exported};
+        dynamicLibrarySymbols[interner("__tslang_gpu_array_release")] = {
+            llvm::orc::ExecutorAddr::fromPtr(&__tslang_gpu_array_release), llvm::JITSymbolFlags::Exported};
+        dynamicLibrarySymbols[interner("__tslang_gpu_class")] = {
+            llvm::orc::ExecutorAddr::fromPtr(&__tslang_gpu_class), llvm::JITSymbolFlags::Exported};
+        dynamicLibrarySymbols[interner("__tslang_gpu_counted")] = {
+            llvm::orc::ExecutorAddr::fromPtr(&__tslang_gpu_counted), llvm::JITSymbolFlags::Exported};
+        dynamicLibrarySymbols[interner("__tslang_gpu_field")] = {
+            llvm::orc::ExecutorAddr::fromPtr(&__tslang_gpu_field), llvm::JITSymbolFlags::Exported};
+        dynamicLibrarySymbols[interner("__tslang_gpu_freeing")] = {
+            llvm::orc::ExecutorAddr::fromPtr(&__tslang_gpu_freeing), llvm::JITSymbolFlags::Exported};
+        dynamicLibrarySymbols[interner("__tslang_gpu_hold")] = {
+            llvm::orc::ExecutorAddr::fromPtr(&__tslang_gpu_hold), llvm::JITSymbolFlags::Exported};
+        dynamicLibrarySymbols[interner("__tslang_gpu_keep")] = {
+            llvm::orc::ExecutorAddr::fromPtr(&__tslang_gpu_keep), llvm::JITSymbolFlags::Exported};
+        dynamicLibrarySymbols[interner("__tslang_gpu_own")] = {
+            llvm::orc::ExecutorAddr::fromPtr(&__tslang_gpu_own), llvm::JITSymbolFlags::Exported};
         dynamicLibrarySymbols[interner("__tslang_npu_matmul")] = {
             llvm::orc::ExecutorAddr::fromPtr(&__tslang_npu_matmul), llvm::JITSymbolFlags::Exported};
         dynamicLibrarySymbols[interner("__tslang_npu_run_begin")] = {
