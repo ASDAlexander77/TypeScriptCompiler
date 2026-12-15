@@ -23809,6 +23809,12 @@ class MLIRGenImpl
         mlir::Location location, llvm::ArrayRef<TypeParameterDOM::TypePtr> typeParams, NodeArray<TypeNode> typeArgs,
         llvm::StringMap<std::pair<TypeParameterDOM::TypePtr, mlir::Type>> &pairs, const GenContext &genContext);
 
+    // The type a type parameter given no argument takes - its default, else its constraint - read with the type
+    // parameters before it known (`<T = number, R = Resp<T>>`)
+    mlir::Type getTypeParameterDefault(TypeParameterDOM::TypePtr typeParam,
+                                       const llvm::StringMap<std::pair<TypeParameterDOM::TypePtr, mlir::Type>> &pairs,
+                                       const GenContext &genContext);
+
     mlir::Type createTypeReferenceType(TypeReferenceNode typeReferenceAST, const GenContext &genContext);
 
     mlir::Type getTypeByTypeReference(mlir::Location location, mlir_ts::TypeReferenceType typeReferenceType, const GenContext &genContext);

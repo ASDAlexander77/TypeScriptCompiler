@@ -500,7 +500,12 @@ struct Parser
             return node;
         };
 
-        syntaxCursor = IncrementalParser::SyntaxCursor{currentNode};
+        // The cursor lets the reparse reuse the nodes of the first parse. createSyntaxCursor has no incremental parser
+        // behind it here (an empty cursor, whose currentNode is no function): the statements are parsed again in full
+        if (baseSyntaxCursor)
+        {
+            syntaxCursor = IncrementalParser::SyntaxCursor{currentNode};
+        }
 
         NodeArray<Statement> statements;
         auto savedParseDiagnostics = parseDiagnostics;
@@ -514,7 +519,7 @@ struct Parser
             // append all statements between pos and start
             auto prevStatement = sourceFile->statements[pos];
             auto nextStatement = sourceFile->statements[start];
-            addRange(statements, sourceFile->statements, pos, start);
+            statements = addRange(statements, sourceFile->statements, pos, start);
             pos = findNextStatementWithoutAwait(sourceFile->statements, start);
 
             // append all diagnostics associated with the copied range
@@ -530,7 +535,7 @@ struct Parser
                     : -1;
             if (diagnosticStart >= 0)
             {
-                addRange(parseDiagnostics, savedParseDiagnostics, diagnosticStart,
+                parseDiagnostics = addRange(parseDiagnostics, savedParseDiagnostics, diagnosticStart,
                          diagnosticEnd >= 0 ? diagnosticEnd : -1);
             }
 
@@ -584,7 +589,7 @@ struct Parser
         if (pos >= 0)
         {
             auto prevStatement = sourceFile->statements[pos];
-            addRange(statements, sourceFile->statements, pos);
+            statements = addRange(statements, sourceFile->statements, pos);
 
             // append all diagnostics associated with the copied range
             auto diagnosticStart = findIndex(savedParseDiagnostics, [&](auto diagnostic, number index) {
@@ -592,7 +597,7 @@ struct Parser
             });
             if (diagnosticStart >= 0)
             {
-                addRange(parseDiagnostics, savedParseDiagnostics, diagnosticStart);
+                parseDiagnostics = addRange(parseDiagnostics, savedParseDiagnostics, diagnosticStart);
             }
         }
 
@@ -611,24 +616,36 @@ struct Parser
         auto sourceFile = factory.createSourceFile(statements, endOfFileToken, flags);
         setTextRangePosWidth(sourceFile, 0, sourceText.size());
 
+        auto setFields = [&](SourceFile file) {
+            file->text = sourceText;
+            file->bindDiagnostics.clear();
+            file->bindSuggestionDiagnostics.clear();
+            file->languageVersion = languageVersion;
+            file->fileName = fileName;
+            file->languageVariant = getLanguageVariant(scriptKind);
+            file->isDeclarationFile = isDeclarationFile;
+            file->scriptKind = scriptKind;
+
+            setExternalModuleIndicator(file);
+            file->setExternalModuleIndicator = setExternalModuleIndicator;
+        };
+
+        // (as TypeScript does: the fields first - whether it is a module is one - so the check below can tell. It ran
+        // before the module indicator was set, and never reparsed: `await { bar: 42 }` at a module's top level was a
+        // name `await` followed by a block)
+        setFields(sourceFile);
+
         // If we parsed this.as<an>() external module, it may contain top-level await
         if (!isDeclarationFile && isExternalModule(sourceFile) &&
             !!(sourceFile->transformFlags & TransformFlags::ContainsPossibleTopLevelAwait))
         {
+            auto oldSourceFile = sourceFile;
             sourceFile = reparseTopLevelAwait(sourceFile);
+            if (sourceFile != oldSourceFile)
+            {
+                setFields(sourceFile);
+            }
         }
-
-        sourceFile->text = sourceText;
-        sourceFile->bindDiagnostics.clear();
-        sourceFile->bindSuggestionDiagnostics.clear();
-        sourceFile->languageVersion = languageVersion;
-        sourceFile->fileName = fileName;
-        sourceFile->languageVariant = getLanguageVariant(scriptKind);
-        sourceFile->isDeclarationFile = isDeclarationFile;
-        sourceFile->scriptKind = scriptKind;
-
-        setExternalModuleIndicator(sourceFile);
-        sourceFile->setExternalModuleIndicator = setExternalModuleIndicator;
 
         return sourceFile;
     }

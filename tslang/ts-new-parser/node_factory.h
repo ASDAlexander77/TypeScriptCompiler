@@ -122,7 +122,9 @@ class NodeFactory
 
     auto propagateChildFlags(Node child) -> TransformFlags;
 
-    template <typename T> auto aggregateChildrenFlags(NodeArray<T> children) -> void
+    // (by reference: a NodeArray is a value, and the flags of a copy were lost - no array of the tree had any, so a
+    // statement never knew it held an `await` and a module's top-level await was never reparsed)
+    template <typename T> auto aggregateChildrenFlags(NodeArray<T> &children) -> void
     {
         auto subtreeFlags = TransformFlags::None;
         for (auto &child : children)
