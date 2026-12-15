@@ -1,7 +1,9 @@
 // -mm=own under the JIT (#1477): a program importing no .ts module is the whole program, as an executable built from
-// source is, so a kernel's virtual call (w.bodies[i].step) reaches only the program's own methods (Body's, Heavy's),
-// and a batch's launches (one exchanging two bodies) are not taken as maybe releasing what the closure borrows. The
-// launches are behind a flag that stays false: the check is the compile's, which runs without a GPU
+// source is, so a kernel's virtual call (w.bodies[i].step) reaches only the program's own methods (Body's, Heavy's,
+// which free nothing). Taken as maybe overridden elsewhere by a method that frees, the batch's launches, `move`'s
+// and then `swapPairs`' exchange of two bodies, were refused ('bw' borrows a field but is used here after it may be
+// released); without Heavy (a call of Body's step only), the launches of `move` or of `swapPairs`, it compiled.
+// The launches are behind a flag that stays false: the check is the compile's, which runs without a GPU
 class Body {
     x: number = 0;
     v: number = 1;

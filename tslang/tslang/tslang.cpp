@@ -100,17 +100,20 @@ int runJitCached(int, char **, CompileOptions&);
 extern llvm::cl::list<std::string> objs;
 extern llvm::cl::list<std::string> libs;
 extern llvm::cl::list<std::string> ownFacts;
+extern llvm::cl::list<std::string> clSharedLibs;
+// the libraries --shared-libs names, counted before the JIT adds the runtime and the default library to them
+static size_t userSharedLibraries = 0;
 
-// -mm=own under the JIT: the program's module, when it imports no .ts module, loads no library itself and is given no
-// other module's facts, is the whole program, as an executable built from source is (programClosed in main): its
-// classes are extended by none but its own, so a virtual call's methods are those it has (#1477). A library
-// --shared-libs loads was compiled before the program, so it extends none of the program's classes. The JIT with its
+// -mm=own under the JIT: the program's module, when it imports no .ts module, loads no library (by --shared-libs or
+// itself) and is given no other module's facts, is the whole program, as an executable built from source is
+// (programClosed in main): its classes are extended by none but its own, so a virtual call's methods are those it
+// has (#1477). The runtime and the default library the JIT loads are those an executable links. The JIT with its
 // cache (jitcache.cpp) and without both ask this of the module the JIT enters.
 bool closeJitProgram(mlir::ModuleOp module, CompileOptions &compileOptions)
 {
     if (compileOptions.memoryModel != MemoryModelOwn || !compileOptions.isJit || !compileOptions.sourceImports.empty() ||
         !compileOptions.sharedLibraryImports.empty() || compileOptions.importsSharedLibrary ||
-        compileOptions.importCycle || !objs.empty() || !libs.empty() || !ownFacts.empty())
+        compileOptions.importCycle || !objs.empty() || !libs.empty() || !ownFacts.empty() || userSharedLibraries)
     {
         return false;
     }
@@ -782,6 +785,7 @@ int main(int argc, char **argv)
     cl::AddExtraVersionPrinter(llvm::TargetRegistry::printRegisteredTargetsForVersion);
 
     cl::ParseCommandLineOptions(argc, argv, "TypeScript native compiler\n");
+    userSharedLibraries = clSharedLibs.size();
 
     // tsconfig.json (-p, or ./tsconfig.json without an input file) sets what the command line did
     // not, before anything below reads an option - see project.cpp
