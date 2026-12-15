@@ -442,6 +442,14 @@ class MLIRGenImpl
     // ...and, the same way, the other walks of a function's AST each pass repeats: whether a declaration holds what a dry
     // run of it would discover first (discoveryTeachesNothing), and the names a body assigns (assignedNamesOf)
     llvm::DenseMap<const void *, std::pair<Node, bool>> holdsNestedCache;
+
+    // the statements a class's field initializers are made into (	his.p = <initializer>), run in its constructor:
+    // the constructor's parameters are not their names (mlirGenFieldInitializer, #1487)
+    // (each node kept, so that its address is not another's once it is freed)
+    llvm::DenseMap<const void *, Node> fieldInitializerStatements;
+    // ...and those a constructor's parameter properties are made into (	his.x = x): run before the field initializers,
+    // which may read them (w = this.x * 2 written before the constructor), as TypeScript emits them
+    llvm::DenseMap<const void *, Node> parameterPropertyStatements;
     struct AssignedNames
     {
         llvm::StringSet<> names;
@@ -1002,6 +1010,84 @@ class MLIRGenImpl
         return false;
     }
 
+    // A statement the constructor runs for its class (generatedStatements). A field's initializer is written in the
+    // class's body, where the constructor's parameters are not seen: `p = x` of `constructor(x: string)` reads the `x`
+    // around the class, as in TypeScript - it read the parameter (#1487). Each name it reads that is a parameter of
+    // this function is the next one out while it is made: the variable of the function around the class, or else
+    // the module's (an empty entry, which name resolution passes over).
+    mlir::LogicalResult mlirGenFieldInitializer(Statement statement, const GenContext &genContext)
+    {
+        if (!fieldInitializerStatements.contains(static_cast<const void *>(statement.operator->())) || !genContext.funcOp)
+        {
+            return mlirGen(statement, genContext);
+        }
+
+        llvm::StringSet<> names;
+        ts::FuncT<> visitNode;
+        ts::ArrayFuncT<> visitArray;
+        visitNode = [&](Node node) -> Node {
+            if (!node)
+            {
+                return undefined;
+            }
+
+            if (node == SyntaxKind::Identifier)
+            {
+                names.insert(MLIRHelper::getName(node.as<Identifier>()));
+                return undefined;
+            }
+
+            // (`this.x`: a property's name is no variable)
+            if (node == SyntaxKind::PropertyAccessExpression)
+            {
+                return visitNode(node.as<PropertyAccessExpression>()->expression);
+            }
+
+            ts::forEachChild(node, visitNode, visitArray);
+            return undefined;
+        };
+        visitArray = [&](NodeArray<Node> array) -> Node {
+            for (auto node : array)
+            {
+                visitNode(node);
+            }
+
+            return undefined;
+        };
+        visitNode(statement.as<ExpressionStatement>()->expression.as<BinaryExpression>()->right);
+
+        auto isParameterOfThisFunction = [&](mlir::Value value) {
+            if (!value)
+            {
+                return false;
+            }
+
+            auto *op = value.getDefiningOp();
+            auto isParameter = op ? isa<mlir_ts::ParamOp>(op) : isa<mlir::BlockArgument>(value);
+            auto *region = value.getParentRegion();
+            mlir_ts::FuncOp funcOp = genContext.funcOp;
+            return isParameter && region && region->getParentOp() == funcOp.getOperation();
+        };
+
+        SymbolTableScopeT parametersHidden(symbolTable);
+        for (auto &entry : names)
+        {
+            auto name = entry.getKey();
+            auto found = symbolTable.begin(name);
+            if (found == symbolTable.end() || !isParameterOfThisFunction((*found).first))
+            {
+                continue;
+            }
+
+            auto outer = found;
+            ++outer;
+            auto ownName = StringRef(name).copy(stringAllocator);
+            symbolTable.insert(ownName, outer == symbolTable.end() ? VariablePairT() : *outer);
+        }
+
+        return mlirGen(statement, genContext);
+    }
+
     mlir::LogicalResult mlirGenNoScopeVarsAndDisposable(ts::Block blockAST, const GenContext &genContext, int skipStatements = 0)
     {
         auto location = loc(blockAST);
@@ -1061,12 +1147,20 @@ class MLIRGenImpl
             // cleared as the body's statements are below
             clearState(generatedStatements);
 
-            // auto generated code
-            for (auto statement : generatedStatements)
+            // auto generated code: the parameter properties first, then the field initializers in their order
+            for (auto parameterProperties : {true, false})
             {
-                if (failed(mlirGen(statement, genContext)))
+                for (auto statement : generatedStatements)
                 {
-                    return mlir::failure();
+                    if (parameterPropertyStatements.contains(static_cast<const void *>(statement.operator->())) != parameterProperties)
+                    {
+                        continue;
+                    }
+
+                    if (failed(mlirGenFieldInitializer(statement, genContext)))
+                    {
+                        return mlir::failure();
+                    }
                 }
             }
         }
@@ -4783,6 +4877,13 @@ class MLIRGenImpl
 
             init = V(result);
 
+            // `const v = f()` of an `f` that returns nothing (`void`, or a function that only throws): `v` is
+            // `undefined`, as in TypeScript. The name had no value, and a read of it was "can't resolve name: v" (#1490)
+            if (!init && item == SyntaxKind::VariableDeclaration && stripParentheses(initializer) == SyntaxKind::CallExpression)
+            {
+                init = builder.create<mlir_ts::UndefOp>(loc(initializer), getUndefinedType());
+            }
+
             // a class field holding a class (`static X = X;`, `cls = Base;`): the class's value, `typeof X`, as a
             // `let` holds one (classRefAsClassValue)
             if (init && !type && item == SyntaxKind::PropertyDeclaration && init.getDefiningOp<mlir_ts::ClassRefOp>()
@@ -4919,7 +5020,46 @@ class MLIRGenImpl
         auto to = stringOrNumber(destType);
         return (from != StringOrNumber::Neither && to != StringOrNumber::Neither && from != to)
                || isStringLiteralMismatch(valueType, destType) || isUnionMemberMismatch(valueType, destType)
-               || isObjectToStringMismatch(valueType, destType);
+               || isObjectToStringMismatch(valueType, destType) || isPrimitiveToLiteralUnionMismatch(valueType, destType);
+    }
+
+    // a string, a number or a boolean - not a literal - given to a union of literals of mixed kinds (`"a" | 0`, which
+    // a `let` initialized from such a value is): TypeScript rejects it (TS2322). It failed with the cast's internal
+    // error, "'ts.Cast' op type ['!ts.string'] can't be stored in [...]" (#1491). A union of string literals only is
+    // isStringLiteralMismatch's.
+    bool isPrimitiveToLiteralUnionMismatch(mlir::Type valueType, mlir::Type destType)
+    {
+        if (auto optionalType = dyn_cast<mlir_ts::OptionalType>(destType))
+        {
+            destType = optionalType.getElementType();
+        }
+
+        if (auto optionalType = dyn_cast<mlir_ts::OptionalType>(valueType))
+        {
+            valueType = optionalType.getElementType();
+        }
+
+        auto unionType = dyn_cast<mlir_ts::UnionType>(destType);
+        if (!unionType
+            || !isa<mlir_ts::StringType, mlir_ts::NumberType, mlir_ts::BooleanType, mlir::IntegerType, mlir::FloatType>(valueType))
+        {
+            return false;
+        }
+
+        auto literals = 0;
+        for (auto member : unionType.getTypes())
+        {
+            if (isa<mlir_ts::LiteralType>(member))
+            {
+                literals++;
+            }
+            else if (!isa<mlir_ts::NullType, mlir_ts::UndefinedType>(member))
+            {
+                return false;
+            }
+        }
+
+        return literals > 0;
     }
 
     // an object - an array, a tuple, a class, an interface, a function - given to a string (TSLANG_ISSUES 263):
@@ -7529,6 +7669,11 @@ class MLIRGenImpl
         // erased value).
         GenContext narrowingGenContext(genContext);
         narrowingGenContext.insertIntoParentScope = false;
+        // ...and owns nothing: it is a view of the value narrowed, which keeps what it holds. Made in the region of
+        // its test (`if (typeof t == "array") return t;`, `x && f(x)`), a local the scope around gives back was given
+        // back where the region's values are not seen: "operand #0 does not dominate this use" of a `const_array`
+        // member narrowed to an array local (#1488)
+        narrowingGenContext.ownedVars = nullptr;
 
         // A generator's local is a field of its state object, and so would the narrowed copy be: a
         // second reference to what the local holds, which -mm=own cannot have, and a value that

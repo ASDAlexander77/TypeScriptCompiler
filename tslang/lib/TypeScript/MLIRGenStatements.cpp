@@ -1652,6 +1652,18 @@ namespace mlirgen
                 return mlir::failure();
             }
 
+            // `return undefined` in a function declared to return nothing (`(): void`, and `(): Promise<void>`
+            // returning `Promise.resolve()`): the value is evaluated and the function returns nothing, as TypeScript
+            // allows. It was "can't find return variable" (#1489)
+            if (exactReturnType && isa<mlir_ts::VoidType>(exactReturnType)
+                && isa<mlir_ts::UndefinedType, mlir_ts::VoidType>(expressionValue.getType())
+                && !symbolTable.lookup(RETURN_VARIABLE_NAME).second)
+            {
+                EXIT_IF_FAILED(mlirGenScopeExit(location, DisposeDepth::FullStack, {}, &genContext));
+                builder.create<mlir_ts::ReturnOp>(location);
+                return mlir::success();
+            }
+
             // `return fail()` in a function that returns nothing: a `never` is a `void` as it is every type, and
             // there is no value to return
             if (isa<mlir_ts::NeverType>(expressionValue.getType()) && !genContext.passResult
@@ -2999,6 +3011,25 @@ namespace mlirgen
         // The loop is still a loop, so `break` and `continue` keep their meaning.
         SmallVector<std::string> fieldKeys;
         auto iteratedType = evaluate(forInStatementAST->expression, genContext);
+        // `for (k in undefined)` (`null`, a call that returns nothing or never returns) has no keys: the expression
+        // runs, and the body never does, as in JavaScript. It read `length` of the undefined value (#1490)
+        // (a call that gives no value has no type to evaluate)
+        auto noValueCall = !iteratedType && stripParentheses(forInStatementAST->expression) == SyntaxKind::CallExpression;
+        if (noValueCall
+            || (iteratedType
+                && isa<mlir_ts::UndefinedType, mlir_ts::VoidType, mlir_ts::NullType, mlir_ts::NeverType>(iteratedType)))
+        {
+            auto iterated = mlirGen(forInStatementAST->expression, genContext);
+            EXIT_IF_FAILED(iterated)
+            if (noValueCall && V(iterated))
+            {
+                emitError(loc(forInStatementAST->expression)) << "the type of the value 'for...in' walks is not known";
+                return mlir::failure();
+            }
+
+            return mlir::success();
+        }
+
         // An `any` holds a value whose keys are known only at run time: its keys adapter lists them
         // (ANY_KEYS_OP_KEYS), and the loop is `for (key of <those keys>) body`. The keys are read once, before the
         // first turn, as JavaScript reads them; the body reads `x[key]` through the adapter too.

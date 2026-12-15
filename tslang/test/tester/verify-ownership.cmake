@@ -41,6 +41,8 @@ set(not_compilable_alone
     00no_stale_constraint_error.ts
     # an error by design: as above, with a type guard's narrowing not made (test-compile-00-no-stale-narrowing-cast-error)
     00no_stale_narrowing_cast_error.ts
+    # an error by design: a string given to a union of literals (test-compile-00-literal-union-assign-error)
+    00literal_union_assign_error.ts
     # a write through a union of field names that is an error by design (00class_keyof_keys.ts)
     00class_keyof_write_intersection_error.ts
     # an error by design: __storeInside of an element that owns memory (test-compile-rc-element-inside-owning-error)
