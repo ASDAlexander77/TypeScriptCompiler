@@ -5402,8 +5402,9 @@ namespace mlirgen
         notIndexUse = [&](Node node, const std::string &name) {
             emitError(loc(node)) << "npuLaunch: '" << name << "' of '" << kernelName
                                  << "' is an f16[] or Float16Array (the NPU computes in f16) or a number, not '"
-                                 << typeText[parameterOf[name]] << "': an int[] or number[] is an index array, read as "
-                                 << "y[" << name << "[" << indexName << "]] only (a gather of an f16[] y)";
+                                 << typeText[parameterOf[name]] << "': an int[] or number[] is read only, as "
+                                 << name << "[" << indexName << "] (a value, or an index: y[" << name << "["
+                                 << indexName << "]])";
             return mlir::failure();
         };
 
@@ -5686,6 +5687,25 @@ namespace mlirgen
                                                     : "";
             return "";
         };
+        // the int[] or number[] whose element i an expression is (idx[i], or a local made of it alone), -1 for none
+        auto indexArrayOf = [&](Expression side) -> int {
+            side = stripped(side);
+            if (side == SyntaxKind::Identifier)
+            {
+                auto local = indexLocals.find(MLIRHelper::getName(side.as<Identifier>()));
+                return local != indexLocals.end() && indexKind[local->second.at] && local->second.scale == "(1)" &&
+                               local->second.offset == "(0)"
+                           ? local->second.at
+                           : -1;
+            }
+            if (side != SyntaxKind::ElementAccessExpression)
+                return -1;
+            auto access = side.as<ElementAccessExpression>();
+            if (access->expression != SyntaxKind::Identifier || !isIndex(access->argumentExpression))
+                return -1;
+            auto parameter = parameterOf.find(MLIRHelper::getName(access->expression.as<Identifier>()));
+            return parameter != parameterOf.end() && indexKind[parameter->second] ? parameter->second : -1;
+        };
         auto indexIsInt = numberTypeText(kernelParameters[0]->type) == "int";
         std::function<bool(Expression, IndexValue &)> valueText = [&](Expression expression,
                                                                       IndexValue &value) -> bool {
@@ -5727,6 +5747,15 @@ namespace mlirgen
                     numberTypeText(kernelParameters[parameter->second + 1]->type).empty())
                     return false;
                 value.text = "__p" + std::to_string(parameter->second);
+                return true;
+            }
+            case SyntaxKind::ElementAccessExpression: {
+                // an int[]'s or number[]'s element i (`__a<parameter>`, the array in the snippet)
+                auto array = indexArrayOf(expression);
+                if (array < 0)
+                    return false;
+                value.text = "__a" + std::to_string(array) + "[__k]";
+                value.ofIndex = true;
                 return true;
             }
             case SyntaxKind::PrefixUnaryExpression: {
@@ -5849,6 +5878,8 @@ namespace mlirgen
                     return indexInts.count(name) || (valueLocals.count(name) && valueLocals[name].ofIndex);
                 return isIndex(expression);
             }
+            if (expression == SyntaxKind::ElementAccessExpression)
+                return indexArrayOf(expression) >= 0;
             if (expression == SyntaxKind::PrefixUnaryExpression)
                 return mentionsIndex(expression.as<PrefixUnaryExpression>()->operand.as<Expression>());
             if (expression == SyntaxKind::BinaryExpression)
@@ -5891,6 +5922,8 @@ namespace mlirgen
             auto isMask = expression == SyntaxKind::BinaryExpression &&
                           (isIndex(expression.as<BinaryExpression>()->left) ||
                            isIndex(expression.as<BinaryExpression>()->right) ||
+                           indexArrayOf(expression.as<BinaryExpression>()->left) >= 0 ||
+                           indexArrayOf(expression.as<BinaryExpression>()->right) >= 0 ||
                            expression.as<BinaryExpression>()->operatorToken == SyntaxKind::AmpersandAmpersandToken ||
                            expression.as<BinaryExpression>()->operatorToken == SyntaxKind::BarBarToken);
             IndexValue ofIndex;
@@ -5953,25 +5986,6 @@ namespace mlirgen
 
                 // an int[]'s or number[]'s element (idx[i], or a local made of it) compared with a bound: a mask the
                 // runtime makes of its values (`j >= 0 ? x[j] : 0`, an index of "none")
-                auto indexArrayOf = [&](Expression side) -> int {
-                    side = stripped(side);
-                    if (side == SyntaxKind::Identifier)
-                    {
-                        auto local = indexLocals.find(MLIRHelper::getName(side.as<Identifier>()));
-                        return local != indexLocals.end() && indexKind[local->second.at] &&
-                                       local->second.scale == "(1)" && local->second.offset == "(0)" &&
-                                       !current->locals.count(local->first)
-                                   ? local->second.at
-                                   : -1;
-                    }
-                    if (side != SyntaxKind::ElementAccessExpression)
-                        return -1;
-                    auto access = side.as<ElementAccessExpression>();
-                    if (access->expression != SyntaxKind::Identifier || !isIndex(access->argumentExpression))
-                        return -1;
-                    auto parameter = parameterOf.find(MLIRHelper::getName(access->expression.as<Identifier>()));
-                    return parameter != parameterOf.end() && indexKind[parameter->second] ? parameter->second : -1;
-                };
                 auto leftArray = indexArrayOf(binary->left);
                 auto rightArray = indexArrayOf(binary->right);
                 if (leftArray >= 0 || rightArray >= 0)
@@ -5979,8 +5993,15 @@ namespace mlirgen
                     std::string bound;
                     if ((leftArray >= 0) == (rightArray >= 0) ||
                         !numberText(leftArray >= 0 ? binary->right : binary->left, bound))
-                        return failAt(expression, "so an index array's element is compared with numbers and its "
-                                                  "number parameters only (+, - and *)");
+                    {
+                        // a bound the runtime's mask does not take (`idx[i] < i`), or an array's value
+                        roundedNumber.clear();
+                        if (valueText(expression, ofIndex))
+                            tokens = valueToken(ofIndex);
+                        else
+                            handled = false;
+                        return mlir::success();
+                    }
                     static const int flippedIndex[] = {2, 3, 0, 1, 4, 5};
                     tokens = sourceToken({leftArray >= 0 ? leftArray : rightArray, 6, bound,
                                           leftArray >= 0 ? op : flippedIndex[op]});
@@ -6034,9 +6055,6 @@ namespace mlirgen
                 }
 
                 auto parameter = parameterOf.find(name);
-                if (indexLocals.count(name) && !current->locals.count(name))
-                    return failAt(expression, "so '" + name + "' (an element of an index array) is an index there: "
-                                              "x[" + name + "] only");
                 if (parameter != parameterOf.end())
                 {
                     if (isArray[parameter->second])
@@ -6163,6 +6181,11 @@ namespace mlirgen
                        (!current->locals.count(name) &&
                         (loopValues.count(name) || (indexIsInt && isIndex(expression)) ||
                          (!inHelper && wholeNumber(expression))));
+            }
+            if (expression == SyntaxKind::ElementAccessExpression)
+            {
+                auto array = indexArrayOf(expression);
+                return array >= 0 && indexKind[array] == 1;
             }
             if (expression == SyntaxKind::PrefixUnaryExpression)
             {
@@ -6514,12 +6537,11 @@ namespace mlirgen
                                     (floatType && floatType.getWidth() == 64) ||
                                     (isa_and_nonnull<mlir::IntegerType>(type) && indexKind[affine.at] == 1 &&
                                      affine.whole);
-                        if (!kept)
-                            return failAt(declaration, "so a local made of an index array's element keeps its value: "
-                                                       "declare '" + localName + "' without a type");
-                        indexLocals[localName] = affine;
-                        current->locals.erase(localName);
-                        continue;
+                        // (a value too, below; one whose type changes it is that value only)
+                        if (kept)
+                            indexLocals[localName] = affine;
+                        else
+                            indexLocals.erase(localName);
                     }
                     roundedNumber.clear();
 
@@ -6927,6 +6949,14 @@ namespace mlirgen
             }
             if (kind == 6)
                 arraysChecked.insert(sources[source].parameter);
+            // the int[] and number[] a value or an index is made of (`__a1[__k]`, valueText's)
+            auto &made = sources[source].text;
+            if (kind == 7 || kind == 8)
+                for (auto at = made.find("__a"); at != std::string::npos; at = made.find("__a", at + 3))
+                {
+                    arraysRead.insert(atoi(made.c_str() + at + 3));
+                    arraysChecked.insert(atoi(made.c_str() + at + 3));
+                }
         }
         arraysRead.erase(-1);
         for (auto parameter : arraysRead)
