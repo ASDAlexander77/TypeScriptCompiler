@@ -272,6 +272,12 @@ across launches, and a `GpuArray` lives there for as long as the program keeps i
       dropped inside the batch is freed then, and one given a new array's address is not taken for it. Inside the
       batch the CPU is not to read or resize the arrays the GPU has, as under gc. Class objects are copied by each
       launch, as under rc.
+    - A borrow of an element of an object type's array (`const first = ps[10]`) stays good across a launch: the copy
+      back writes the fields into the objects the array holds and frees none.
+    - The GPU programs written for gc that give an object two owners (one object in two arrays or two fields, a ring
+      of links) or use a value after moving it have own versions, the same kernels and checks written as own's code
+      is: `tslang/test/gpu/gpu_*_own.ts` (arrays, array fields, objects in a batch, classes, fields, links, object
+      fields, relinks). Each prints the same under gc and own.
 
 ## A kernel written where it is launched: an arrow
 
