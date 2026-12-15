@@ -1,7 +1,8 @@
-# npuMatMul and npuRun (docs/npu.md), tested without an NPU: the calls are compiled (npuMatMul to the runtime's
+# npuMatMul, npuRun and npuLaunch (docs/npu.md), tested without an NPU: the calls are compiled (npuMatMul to the runtime's
 # __tslang_npu_matmul, one form each; npuRun's arrows to the runtime's programs), and the errors are checked. Running
 # them needs an NPU and its driver: npu_matmul.ts and npu_run.ts (against the CPU), npu_matmul_bench.ts and
-# npu_run_bench.ts (speed) by hand; npu_conv_reduce.ts too (convolutions and reductions against the CPU).
+# npu_run_bench.ts (speed) by hand; npu_conv_reduce.ts too (convolutions and reductions against the CPU), and
+# npu_kernels.ts (npuLaunch's kernels against the same kernels on the CPU).
 
 set(npu_compile_dir "${CMAKE_CURRENT_SOURCE_DIR}/compile")
 set(npu_fail_pattern "error:|Stack dump|Assertion failed")
@@ -52,6 +53,35 @@ tslang_add_npu_error_test(run-input-form run_input_form.ts
     "npuRun's input 1 is written in the call as \\[array, its sizes \\(1 to 5\\)\\]")
 tslang_add_npu_error_test(run-numbers run_numbers.ts
     "npuRun's arrays are f16\\[\\] or Float16Array \\(the NPU computes in f16\\): input 1 is 'number\\[\\]'")
+
+# npuRun's conditions: comparisons, && || ! and ? : (a select), and a condition left as the result
+add_test(NAME test-npu-compile-run-conditions
+         COMMAND $<TARGET_FILE:tslang> --emit=mlir --no-default-lib "${npu_compile_dir}/run_conditions.ts")
+set_tests_properties(test-npu-compile-run-conditions PROPERTIES
+                     PASS_REGULAR_EXPRESSION "\"p0 c0 gt p0 c3 eq not and p0 c2 mul p0 neg sel\".*\"p0 c1 le p0 c2 ge or\""
+                     FAIL_REGULAR_EXPRESSION "${npu_fail_pattern}" TIMEOUT 120)
+
+# npuLaunch: element-wise @kernels made programs - a number argument an input, locals inlined and a value used twice
+# named once (s<k>, g<k>), ifs made selects, each written array a result, op=; under -mm=own too
+add_test(NAME test-npu-compile-launch
+         COMMAND $<TARGET_FILE:tslang> --emit=mlir --no-default-lib "${npu_compile_dir}/launch.ts")
+set_tests_properties(test-npu-compile-launch PROPERTIES
+                     PASS_REGULAR_EXPRESSION "\"p0 c0 gt p0 p1 mul p2 add p2 sel s0\".*\"p0 c2 mul s0 c-1 lt s1 c1 p1 sel s5 g1 c-1 g0 c1 gt p0 c0.75 eq not and s2 c1 g0 sel s3 sel s4\".*\"p0 p1 p2 mul add s0\""
+                     FAIL_REGULAR_EXPRESSION "${npu_fail_pattern}" TIMEOUT 120)
+add_test(NAME test-npu-compile-launch-own
+         COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib -mm=own "${npu_compile_dir}/launch.ts" -o -)
+set_tests_properties(test-npu-compile-launch-own PROPERTIES
+                     PASS_REGULAR_EXPRESSION "call void @__tslang_npu_run_begin.*call void @__tslang_npu_run_output.*call void @__tslang_npu_run_end"
+                     FAIL_REGULAR_EXPRESSION "${npu_fail_pattern}" TIMEOUT 120)
+tslang_add_npu_error_test(launch-neighbour launch_neighbour.ts
+    "npuLaunch: 'smooth' runs on the NPU element-wise, so it reads element i of an array only, not another")
+tslang_add_npu_error_test(launch-index launch_index.ts
+    "npuLaunch: 'ramp' runs on the NPU element-wise, so its index 'i' is no value there")
+tslang_add_npu_error_test(launch-loop launch_loop.ts
+    "npuLaunch: 'powers' runs on the NPU element-wise, so its statements are assignments, locals and ifs: not a loop")
+tslang_add_npu_error_test(launch-numbers launch_numbers.ts
+    "npuLaunch: 'x' of 'twice' is an f16\\[\\] or Float16Array \\(the NPU computes in f16\\) or a number, not 'number\\[\\]'")
+tslang_add_npu_error_test(launch-not-kernel launch_not_kernel.ts "npuLaunch: 'twice' is not a @kernel function")
 
 # convolutions, pooling, batch normalization, reductions, reshapes, transposes, concatenations, slices, gathers, scatters, pads, resizes, top-k, layer and group norm, attention and GELU: conv<strides>,<pads>,<dilations> and r<name><axis>k<keepDims>
 add_test(NAME test-npu-compile-conv-reduce

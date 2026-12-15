@@ -2,6 +2,7 @@
 
 #include "MLIRGenImpl.h"
 
+#include "llvm/ADT/ScopeExit.h"
 #include "llvm/Support/xxhash.h"
 
 namespace typescript
@@ -3541,7 +3542,8 @@ namespace mlirgen
             return std::string(text);
         };
         auto unsupported = [&](const std::string &what) {
-            emitError(location) << "npuRun's arrow computes on the NPU: its parameters, numbers, + - * / **, Math's "
+            emitError(location) << "npuRun's arrow computes on the NPU: its parameters, numbers, + - * / **, "
+                                   "comparisons, && || ! and ? :, Math's "
                                    "abs, sqrt, exp, log, tanh, floor, ceil, max, min and pow, npuMatMul, npuConv2d, npuDepthwiseConv2d, npuConv1d, npuConv3d, npuMaxPool3d, npuAvgPool3d, npuMaxPool1d, npuAvgPool1d, npuGlobalMaxPool, npuGlobalAvgPool, "
                                    "npuMaxPool, npuAvgPool, npuBatchNorm, npuReshape, npuTranspose, npuConcat, "
                                    "npuSlice, npuGather, npuPad, npuResize, npuScatter, npuTopK, npuTopKIndices, "
@@ -3554,6 +3556,39 @@ namespace mlirgen
 
         while (expression == SyntaxKind::ParenthesizedExpression)
             expression = expression.as<ParenthesizedExpression>()->expression;
+
+        // npuLaunch's kernel: its locals, scalars and element reads
+        if (npuKernelReads &&
+            (expression == SyntaxKind::Identifier || expression == SyntaxKind::ElementAccessExpression))
+        {
+            auto handled = false;
+            std::string tokens;
+            if (mlir::failed(npuKernelReads(expression, tokens, handled)))
+                return mlir::failure();
+            if (handled)
+            {
+                append(tokens);
+                return mlir::success();
+            }
+        }
+
+        // `c ? x : y`: x where the condition holds, y where not (Select)
+        if (expression == SyntaxKind::ConditionalExpression)
+        {
+            auto conditional = expression.as<ConditionalExpression>();
+            if (mlir::failed(npuProgramOf(location, conditional->condition, parameters, program)) ||
+                mlir::failed(npuProgramOf(location, conditional->whenTrue, parameters, program)) ||
+                mlir::failed(npuProgramOf(location, conditional->whenFalse, parameters, program)))
+                return mlir::failure();
+            append("sel");
+            return mlir::success();
+        }
+
+        if (expression == SyntaxKind::TrueKeyword || expression == SyntaxKind::FalseKeyword)
+        {
+            append(expression == SyntaxKind::TrueKeyword ? "c1" : "c0");
+            return mlir::success();
+        }
 
         if (expression == SyntaxKind::Identifier)
         {
@@ -3593,6 +3628,14 @@ namespace mlirgen
                 return mlir::success();
             }
 
+            if (op == SyntaxKind::ExclamationToken)
+            {
+                if (mlir::failed(npuProgramOf(location, unary->operand, parameters, program)))
+                    return mlir::failure();
+                append("not");
+                return mlir::success();
+            }
+
             return unsupported("this prefix operator");
         }
 
@@ -3616,6 +3659,33 @@ namespace mlirgen
                 break;
             case SyntaxKind::AsteriskAsteriskToken:
                 token = "pow";
+                break;
+            // conditions, each element true or false: in `? :`, or 1 and 0 as numbers
+            case SyntaxKind::GreaterThanToken:
+                token = "gt";
+                break;
+            case SyntaxKind::GreaterThanEqualsToken:
+                token = "ge";
+                break;
+            case SyntaxKind::LessThanToken:
+                token = "lt";
+                break;
+            case SyntaxKind::LessThanEqualsToken:
+                token = "le";
+                break;
+            case SyntaxKind::EqualsEqualsToken:
+            case SyntaxKind::EqualsEqualsEqualsToken:
+                token = "eq";
+                break;
+            case SyntaxKind::ExclamationEqualsToken:
+            case SyntaxKind::ExclamationEqualsEqualsToken:
+                token = "ne";
+                break;
+            case SyntaxKind::AmpersandAmpersandToken:
+                token = "and";
+                break;
+            case SyntaxKind::BarBarToken:
+                token = "or";
                 break;
             default:
                 return unsupported("this operator");
@@ -4896,6 +4966,421 @@ namespace mlirgen
         for (size_t r = 1; r < results.size(); r++)
             calls += "__npuRunOutput(__r" + std::to_string(r) + ");\n";
         text += calls + "__npuRunEnd(__r0);\n";
+        return mlirGenGpuSnippet(location, callExpression, text, holes, {}, genContext);
+    }
+
+    // npuLaunch(kernel, n, ...arguments): an element-wise @kernel run on the NPU as one graph (docs/npu.md). Each
+    // thread i computes from element i of the kernel's arrays and its numbers, and writes element i: so the kernel's
+    // body, followed once, is the graph - its locals inlined, an `if` made a select of what each branch leaves, and
+    // each array it writes a result. Anything else a kernel may do on a GPU (another element, a loop, a call, the
+    // index as a value) is an error naming it.
+    ValueOrLogicalResult MLIRGenImpl::mlirGenNpuLaunch(mlir::Location location, CallExpression callExpression,
+                                                       const GenContext &genContext)
+    {
+        auto &arguments = callExpression->arguments;
+        if (arguments.size() < 2 || arguments[0] != SyntaxKind::Identifier)
+        {
+            emitError(location, "npuLaunch(kernel, n, ...arguments) takes a @kernel function, the number of elements, "
+                                "and the kernel's arguments after its index");
+            return mlir::failure();
+        }
+
+        auto kernelName = MLIRHelper::getName(arguments[0].as<Identifier>());
+        auto found = gpuKernelFunctions.find(kernelName);
+        if (found == gpuKernelFunctions.end() || !found->second->body || found->second->body != SyntaxKind::Block)
+        {
+            emitError(location) << "npuLaunch: '" << kernelName << "' is not a @kernel function";
+            return mlir::failure();
+        }
+
+        FunctionDeclaration kernel = found->second;
+        auto &kernelParameters = kernel->parameters;
+        if (kernelParameters.size() < 2 || kernelParameters.size() != arguments.size() - 1)
+        {
+            emitError(location) << "npuLaunch: '" << kernelName << "' takes its index and "
+                                << (kernelParameters.size() ? kernelParameters.size() - 1 : 0)
+                                << " arguments; the call gives " << arguments.size() - 2;
+            return mlir::failure();
+        }
+
+        auto failAt = [&](Node node, const std::string &what) {
+            emitError(loc(node)) << "npuLaunch: '" << kernelName << "' runs on the NPU element-wise, " << what;
+            return mlir::failure();
+        };
+
+        // the kernel's parameters after its index: arrays (f16[] or Float16Array) and numbers
+        auto indexName = MLIRHelper::getName(kernelParameters[0]->name);
+        std::map<std::string, int> parameterOf;
+        SmallVector<bool> isArray;
+        for (size_t index = 1; index < kernelParameters.size(); index++)
+        {
+            auto name = MLIRHelper::getName(kernelParameters[index]->name);
+            parameterOf[name] = (int)index - 1;
+            auto type = evaluate(arguments[index + 1], genContext);
+            if (isNpuHalfArray(type))
+            {
+                isArray.push_back(true);
+                continue;
+            }
+
+            if (type && (isa<mlir_ts::NumberType>(type) || type.isIntOrFloat() || isa<mlir_ts::LiteralType>(type)))
+            {
+                isArray.push_back(false);
+                continue;
+            }
+
+            emitError(location) << "npuLaunch: '" << name << "' of '" << kernelName
+                                << "' is an f16[] or Float16Array (the NPU computes in f16) or a number, not '"
+                                << (type ? to_print(type) : std::string("?")) << "'";
+            return mlir::failure();
+        }
+
+        // what the body has made so far: each local's value and each array's element i, as the program's tokens (an
+        // input is `p<parameter>` here, renumbered below to the inputs the program reads)
+        struct Values
+        {
+            std::map<std::string, std::string> locals;
+            std::map<std::string, std::string> arrays;
+            SmallVector<std::string> written; // the arrays, in the order first written
+        };
+        Values values;
+        Values *current = &values;
+
+        // a value used more than once is made once: `L<k>` stands for shared[k]'s tokens until the program is put
+        // together, where its first use is the tokens and `s<k>` and the others `g<k>` (NpuRuntime.c)
+        std::vector<std::string> shared;
+        auto share = [&](const std::string &tokens) -> std::string {
+            if (tokens.find(' ') == std::string::npos)
+                return tokens;
+            shared.push_back(tokens);
+            return "L" + std::to_string(shared.size() - 1);
+        };
+
+        auto reads = [&](Expression expression, std::string &tokens, bool &handled) -> mlir::LogicalResult {
+            handled = true;
+            if (expression == SyntaxKind::Identifier)
+            {
+                auto name = MLIRHelper::getName(expression.as<Identifier>());
+                if (name == indexName)
+                    return failAt(expression, "so its index '" + name + "' is no value there: an element is read as "
+                                              "x[" + name + "]");
+                auto local = current->locals.find(name);
+                if (local != current->locals.end())
+                {
+                    tokens = local->second;
+                    return mlir::success();
+                }
+
+                auto parameter = parameterOf.find(name);
+                if (parameter != parameterOf.end())
+                {
+                    if (isArray[parameter->second])
+                        return failAt(expression, "so its array '" + name + "' is read as " + name + "[" + indexName +
+                                                  "] only");
+                    tokens = "p" + std::to_string(parameter->second);
+                    return mlir::success();
+                }
+
+                return failAt(expression, "so it reads only its own parameters and locals, not '" + name + "'");
+            }
+
+            auto access = expression.as<ElementAccessExpression>();
+            auto arrayName = access->expression == SyntaxKind::Identifier
+                                 ? MLIRHelper::getName(access->expression.as<Identifier>())
+                                 : std::string();
+            auto parameter = parameterOf.find(arrayName);
+            if (parameter == parameterOf.end() || !isArray[parameter->second])
+                return failAt(expression, "so it reads elements of its own arrays only");
+            if (access->argumentExpression != SyntaxKind::Identifier ||
+                MLIRHelper::getName(access->argumentExpression.as<Identifier>()) != indexName)
+                return failAt(expression, "so it reads element " + indexName + " of an array only, not another: " +
+                                          arrayName + "[" + indexName + "]");
+            auto written = current->arrays.find(arrayName);
+            tokens = written != current->arrays.end() ? written->second : "p" + std::to_string(parameter->second);
+            return mlir::success();
+        };
+
+        npuKernelReads = reads;
+        auto clearReads = llvm::make_scope_exit([&]() { npuKernelReads = nullptr; });
+
+        auto valueOf = [&](Expression expression, std::string &tokens) {
+            tokens.clear();
+            return npuProgramOf(loc(expression), expression, {}, tokens);
+        };
+
+        // an assignment of a local or of an array's element i, `=` or an arithmetic `op=`
+        auto assign = [&](BinaryExpression binary) -> mlir::LogicalResult {
+            const char *token = nullptr;
+            switch ((SyntaxKind)binary->operatorToken)
+            {
+            case SyntaxKind::EqualsToken:
+                break;
+            case SyntaxKind::PlusEqualsToken:
+                token = "add";
+                break;
+            case SyntaxKind::MinusEqualsToken:
+                token = "sub";
+                break;
+            case SyntaxKind::AsteriskEqualsToken:
+                token = "mul";
+                break;
+            case SyntaxKind::SlashEqualsToken:
+                token = "div";
+                break;
+            default:
+                return failAt(binary, "so this is not an assignment it makes");
+            }
+
+            std::string value;
+            if (mlir::failed(valueOf(binary->right, value)))
+                return mlir::failure();
+            if (token)
+            {
+                std::string before;
+                if (mlir::failed(valueOf(binary->left, before)))
+                    return mlir::failure();
+                value = before + " " + value + " " + token;
+            }
+
+            auto left = binary->left;
+            if (left == SyntaxKind::Identifier)
+            {
+                auto name = MLIRHelper::getName(left.as<Identifier>());
+                if (!current->locals.count(name))
+                    return failAt(left, "so it assigns its own locals and its arrays' element " + indexName +
+                                        " only, not '" + name + "'");
+                current->locals[name] = share(value);
+                return mlir::success();
+            }
+
+            if (left == SyntaxKind::ElementAccessExpression)
+            {
+                auto access = left.as<ElementAccessExpression>();
+                auto arrayName = access->expression == SyntaxKind::Identifier
+                                     ? MLIRHelper::getName(access->expression.as<Identifier>())
+                                     : std::string();
+                auto parameter = parameterOf.find(arrayName);
+                if (parameter != parameterOf.end() && isArray[parameter->second] &&
+                    access->argumentExpression == SyntaxKind::Identifier &&
+                    MLIRHelper::getName(access->argumentExpression.as<Identifier>()) == indexName)
+                {
+                    if (!current->arrays.count(arrayName))
+                        current->written.push_back(arrayName);
+                    current->arrays[arrayName] = share(value);
+                    return mlir::success();
+                }
+
+                return failAt(left, "so it writes element " + indexName + " of its own arrays only");
+            }
+
+            return failAt(left, "so it assigns its own locals and its arrays' element " + indexName + " only");
+        };
+
+        std::function<mlir::LogicalResult(Statement)> run = [&](Statement statement) -> mlir::LogicalResult {
+            switch ((SyntaxKind)statement)
+            {
+            case SyntaxKind::EmptyStatement:
+                return mlir::success();
+            case SyntaxKind::Block: {
+                for (auto inner : statement.as<ts::Block>()->statements)
+                    if (mlir::failed(run(inner)))
+                        return mlir::failure();
+                return mlir::success();
+            }
+            case SyntaxKind::VariableStatement: {
+                for (auto declaration : statement.as<VariableStatement>()->declarationList->declarations)
+                {
+                    if (declaration->name != SyntaxKind::Identifier || !declaration->initializer)
+                        return failAt(declaration, "so each of its locals is a name given a value");
+                    std::string value;
+                    if (mlir::failed(valueOf(declaration->initializer, value)))
+                        return mlir::failure();
+                    current->locals[MLIRHelper::getName(declaration->name.as<Identifier>())] = share(value);
+                }
+
+                return mlir::success();
+            }
+            case SyntaxKind::ExpressionStatement: {
+                auto expression = statement.as<ExpressionStatement>()->expression;
+                while (expression == SyntaxKind::ParenthesizedExpression)
+                    expression = expression.as<ParenthesizedExpression>()->expression;
+                if (expression == SyntaxKind::BinaryExpression)
+                    return assign(expression.as<BinaryExpression>());
+                return failAt(statement, "so its statements are assignments, locals and ifs, not this one");
+            }
+            case SyntaxKind::IfStatement: {
+                // each branch from what was before, then each value a branch changed a select of the two
+                auto ifStatement = statement.as<IfStatement>();
+                std::string condition;
+                if (mlir::failed(valueOf(ifStatement->expression, condition)))
+                    return mlir::failure();
+                condition = share(condition);
+                Values before = *current;
+                Values whenTrue = before;
+                Values whenFalse = before;
+                auto outer = current;
+                current = &whenTrue;
+                auto ranTrue = run(ifStatement->thenStatement);
+                current = &whenFalse;
+                auto ranFalse = ifStatement->elseStatement ? run(ifStatement->elseStatement) : mlir::success();
+                current = outer;
+                if (mlir::failed(ranTrue) || mlir::failed(ranFalse))
+                    return mlir::failure();
+
+                // a local made in a branch goes with it; an array first written in one keeps its input elsewhere
+                for (auto &[name, value] : before.locals)
+                {
+                    auto &t = whenTrue.locals[name];
+                    auto &f = whenFalse.locals[name];
+                    current->locals[name] = t == f ? t : share(condition + " " + t + " " + f + " sel");
+                }
+
+                for (auto *branch : {&whenTrue, &whenFalse})
+                    for (auto &name : branch->written)
+                        if (!llvm::is_contained(current->written, name))
+                            current->written.push_back(name);
+                for (auto &name : current->written)
+                {
+                    auto input = "p" + std::to_string(parameterOf[name]);
+                    auto t = whenTrue.arrays.count(name) ? whenTrue.arrays[name] : input;
+                    auto f = whenFalse.arrays.count(name) ? whenFalse.arrays[name] : input;
+                    current->arrays[name] = t == f ? t : share(condition + " " + t + " " + f + " sel");
+                }
+
+                return mlir::success();
+            }
+            default:
+                return failAt(statement, "so its statements are assignments, locals and ifs: not a loop, a return or "
+                                         "this statement");
+            }
+        };
+
+        if (mlir::failed(run(kernel->body.as<Statement>())))
+            return mlir::failure();
+
+        if (values.written.empty())
+        {
+            emitError(location) << "npuLaunch: '" << kernelName << "' writes none of its arrays";
+            return mlir::failure();
+        }
+
+        if (values.written.size() > 8)
+        {
+            emitError(location) << "npuLaunch: '" << kernelName << "' writes " << values.written.size()
+                                << " arrays; a graph gives 8 results at most";
+            return mlir::failure();
+        }
+
+        // the program: each written array's element i, a result each; its inputs those it reads, renumbered
+        std::string program;
+        {
+            std::vector<bool> made(shared.size(), false);
+            std::function<void(const std::string &)> expand = [&](const std::string &tokens) {
+                size_t at = 0;
+                while (at < tokens.size())
+                {
+                    auto end = tokens.find(' ', at);
+                    if (end == std::string::npos)
+                        end = tokens.size();
+                    auto token = tokens.substr(at, end - at);
+                    at = end + 1;
+                    if (token.size() > 1 && token[0] == 'L' && isdigit((unsigned char)token[1]))
+                    {
+                        auto k = std::stoi(token.substr(1));
+                        if (made[k])
+                        {
+                            program += (program.empty() ? "g" : " g") + std::to_string(k);
+                            continue;
+                        }
+
+                        expand(shared[k]);
+                        made[k] = true;
+                        program += " s" + std::to_string(k);
+                        continue;
+                    }
+
+                    program += (program.empty() ? "" : " ") + token;
+                }
+            };
+            for (auto &name : values.written)
+                expand(values.arrays[name]);
+        }
+
+        SmallVector<int> inputs; // kernel parameters (after the index), in the program's input order
+        std::string renumbered;
+        {
+            std::map<int, int> inputOf;
+            size_t at = 0;
+            while (at < program.size())
+            {
+                auto end = program.find(' ', at);
+                if (end == std::string::npos)
+                    end = program.size();
+                auto token = program.substr(at, end - at);
+                if (token.size() > 1 && token[0] == 'p' && isdigit((unsigned char)token[1]))
+                {
+                    auto parameter = std::stoi(token.substr(1));
+                    auto [entry, added] = inputOf.try_emplace(parameter, (int)inputs.size());
+                    if (added)
+                        inputs.push_back(parameter);
+                    token = "p" + std::to_string(entry->second);
+                }
+
+                renumbered += (renumbered.empty() ? "" : " ") + token;
+                at = end + 1;
+            }
+        }
+
+        if (inputs.size() > 8)
+        {
+            emitError(location) << "npuLaunch: '" << kernelName << "' reads " << inputs.size()
+                                << " arrays and numbers; a graph takes 8 inputs at most";
+            return mlir::failure();
+        }
+
+        // the snippet, as npuRun's: n, the results, then each input - an array of n elements, a number one of 1
+        SmallVector<Expression> holes;
+        std::string text = "const __n: int = __hole0;\n"
+                           "if (__n < 0) throw new RangeError(\"npuLaunch: the number of elements is at least 0\");\n";
+        holes.push_back(arguments[1]);
+        auto argumentOf = [&](int parameter) { return arguments[parameter + 2]; };
+        auto parameterName = [&](int parameter) { return MLIRHelper::getName(kernelParameters[parameter + 1]->name); };
+        for (size_t r = 0; r < values.written.size(); r++)
+        {
+            auto name = values.written[r];
+            auto rs = "__r" + std::to_string(r);
+            text += "const " + rs + " = __hole" + std::to_string(holes.size()) + ";\n";
+            holes.push_back(argumentOf(parameterOf[name]));
+            text += "if (" + rs + ".length < __n) throw new RangeError(\"npuLaunch: '" + name + "' has \" + " + rs +
+                    ".length + \" elements, n is \" + __n);\n";
+        }
+
+        std::string calls = "if (__n > 0) {\n__npuRunBegin(\"" + renumbered + "\");\n";
+        for (size_t index = 0; index < inputs.size(); index++)
+        {
+            auto xs = "__x" + std::to_string(index);
+            auto parameter = inputs[index];
+            if (isArray[parameter])
+            {
+                text += "const " + xs + " = __hole" + std::to_string(holes.size()) + ";\n";
+                holes.push_back(argumentOf(parameter));
+                text += "if (" + xs + ".length < __n) throw new RangeError(\"npuLaunch: '" + parameterName(parameter) +
+                        "' has \" + " + xs + ".length + \" elements, n is \" + __n);\n";
+                calls += "__npuRunInput(" + xs + ", 1, __n, 1, 1, 1, 1);\n";
+            }
+            else
+            {
+                // (a hole is a declaration's value, as a whole)
+                text += "const " + xs + "s = __hole" + std::to_string(holes.size()) + ";\n";
+                holes.push_back(argumentOf(parameter));
+                text += "const " + xs + ": f16[] = [<f16>" + xs + "s];\n";
+                calls += "__npuRunInput(" + xs + ", 1, 1, 1, 1, 1, 1);\n";
+            }
+        }
+
+        for (size_t r = 1; r < values.written.size(); r++)
+            calls += "__npuRunOutput(__r" + std::to_string(r) + ");\n";
+        text += calls + "__npuRunEnd(__r0);\n}\n";
         return mlirGenGpuSnippet(location, callExpression, text, holes, {}, genContext);
     }
 
