@@ -5376,6 +5376,11 @@ class MLIRGenImpl
 
         auto funcProto = std::make_shared<FunctionPrototypeDOM>(fullName, params);
 
+        if (!params.empty() && params.front()->getName() == THIS_NAME && params.front()->getWrittenThisType())
+        {
+            writtenThisOfMethods[fullName] = params.front()->getWrittenThisType();
+        }
+
         funcProto->setNameWithoutNamespace(name);
         funcProto->setIsGeneric(isGenericType);
 
@@ -15000,6 +15005,13 @@ class MLIRGenImpl
         StringRef funcName = methodInfo.funcName;
         auto effectiveFuncType = methodInfo.funcType;
 
+        // a method with a `this:` written that the instance is not (USER RULING on #1469)
+        if (!methodInfo.isStatic && thisValue
+            && mlir::failed(checkWrittenThisOfMethodCall(location, funcName, thisValue.getType())))
+        {
+            return mlir::Value();
+        }
+
         if (methodInfo.isStatic)
         {
 #ifdef ADD_STATIC_MEMBERS_TO_VTABLE
@@ -20751,6 +20763,15 @@ class MLIRGenImpl
 
     mlir::Type selfReadObjectLiteralType(ObjectLiteralExpression objectLiteral, StringRef name,
                                          const GenContext &genContext);
+
+    bool classConvertsToWrittenThis(mlir::Type classType, mlir::Type writtenThisType);
+
+    mlir::LogicalResult checkWrittenThisOfMethodCall(mlir::Location location, StringRef methodFuncName,
+                                                     mlir::Type receiverType);
+
+    // methods with a `this:` written naming another type than their class, by their function's name: the type
+    // (USER RULING on #1469)
+    llvm::StringMap<mlir::Type> writtenThisOfMethods;
 
     bool namesItselfInTailOnly(StringRef name, TypeNode typeNode);
 

@@ -35,6 +35,8 @@ set(not_compilable_alone
     import_vars.ts
     # written for `-nostrictnull`
     raytrace-0.ts
+    # an error by design: a call on an instance its method's written `this:` refuses (test-compile-00-method-written-this-type-error)
+    00method_written_this_type_error.ts
     # an error by design: a failing program reports only its own error (test-compile-00-no-stale-constraint-error)
     00no_stale_constraint_error.ts
     # an error by design: as above, with a type guard's narrowing not made (test-compile-00-no-stale-narrowing-cast-error)

@@ -265,12 +265,25 @@ class FunctionParamDOM : public VariableDeclarationDOM
         return bindingPattern;
     }
 
+    // a method's `this` with a type written for it (`doSomething(this: Example)`) other than its class: what the
+    // body sees `this` as (USER RULING on #1469)
+    mlir::Type getWrittenThisType()
+    {
+        return writtenThisType;
+    }
+
+    void setWrittenThisType(mlir::Type type)
+    {
+        writtenThisType = type;
+    }
+
     bool processed;
 
   private:
     bool isOptional;
     bool isMultiArgsParam;
     Node bindingPattern;
+    mlir::Type writtenThisType;
 };
 
 class FunctionPrototypeDOM
