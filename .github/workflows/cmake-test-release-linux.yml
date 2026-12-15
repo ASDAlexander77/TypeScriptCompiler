@@ -54,6 +54,12 @@ env:
   SCCACHE_VERSION: "0.21.0"
   SCCACHE_CACHE_SIZE: 4G
 
+# A new push to a pull request cancels the run of its previous commit (as cmake-test-release-win.yml); every
+# other run is a group of its own
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('{0}-pr-{1}', github.workflow, github.event.pull_request.number) || format('{0}-run-{1}', github.workflow, github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 # As in the Windows workflow: the compiler is built once, by the build job, and the test jobs then run
 # side by side, each on its own runner with that build - ctest (release or debug programs, built to an
 # executable or run under the JIT) and the wasm legs (wasm32, wasm64, and wasm32-pc-emscripten under
