@@ -242,14 +242,16 @@ result. The kernel is the same function the CPU (or `gpuLaunch`) runs.
   - and in expressions, what `npuRun`'s arrows have element-wise: `x[i]` of its arrays, its numbers and locals,
     numbers, `+ - * / **`, comparisons, `&& || !`, `? :`, `Math.abs`, `sqrt`, `exp`, `log`, `tanh`, `floor`,
     `ceil`, `pow`, `max`, `min`, `npuSigmoid`, `npuRelu`.
-- A kernel may read its neighbours and compare its index too ([below](#neighbours-and-the-index)).
-- Anything else is an error when the program is compiled, naming it: another element than `x[i + k]` (`x[2 * i]`),
-  the index as a value (`out[i] = i * 2`: `its index 'i' is no value there`), a loop, a `return`, a call of another
-  function, an array that is not `f16`.
+- A kernel may read its neighbours and compare its index too ([below](#neighbours-and-the-index)), and run loops it
+  unrolls ([Loops](#loops)).
+- Anything else is an error when the program is compiled, naming it: another element than those (`x[i * i]`), the
+  index as a value (`out[i] = i * 2`: `its index 'i' is no value there`), a loop whose bounds are not known when
+  compiling, a `return`, a call of another function, an array that is not `f16`.
 - `n` elements are computed (an array may be longer: its other elements are kept), `n` of 0 runs nothing. An array
   shorter than `n` is a `RangeError` (`npuLaunch: 'x' has 3 elements, n is 4`).
-- A kernel writes up to 8 arrays and reads up to 8 arrays and numbers (a graph's results and inputs). A value used
-  more than once (a local, an `if`'s condition) is computed once in the graph.
+- A kernel writes up to 8 arrays and reads up to 32 arrays, numbers, windows, strides, gathers and comparisons (a
+  graph's results and inputs). A value used more than once (a local, an `if`'s condition) is computed once in the
+  graph.
 - Any memory model (`-mm=gc`, `-mm=rc` or `-mm=own`), executables and the JIT; the arrays are borrowed by the call.
 
 Each call is a graph run, its arrays copied in and out, compiled once per kernel and `n` (and kept on disk, as
@@ -294,7 +296,7 @@ npuLaunch(smooth, n, x, out, n);
 - An array read at another element than `i`, or used as an index array, is not one the kernel writes: `x[i] = x[i] + x[i - 1]` is an error, as
   on a GPU each element would read another's old or new value. Given as both (`npuLaunch(smooth, n, x, x, n)`), the
   call stops the program.
-- Each window, stride, gather and comparison is an input of the graph: 8 at most with the arrays and numbers.
+- Each window, stride, gather and comparison is an input of the graph: 32 at most with the arrays and numbers.
 - Such a call runs when it is made, after the calls before it in a group (its windows, strides and gathers are copies
   of the arrays as those leave them).
 - Reductions (`s[0] += x[i]`) are races on a GPU, and not kernels here: `npuRun`'s `npuSum`, `npuMean`, `npuReduceMax` and the
@@ -303,6 +305,33 @@ npuLaunch(smooth, n, x, out, n);
 `test/npu/npu_stencils.ts` checks a guarded stencil, a read of `x[n]`, a run-time offset, masks past 2048 and a
 stencil in a group against the CPU; `test/npu/npu_gather.ts` a downsample, a reverse, a permutation, a lookup
 table shorter than `n`, fractional indices, indices outside the array, and a stride and a gather in groups.
+
+### Loops
+
+```ts
+@kernel
+function filter(i: int, x: f16[], out: f16[], n: int) {
+    let s: f16 = 0;
+    if (i >= 2 && i < n - 2) {
+        for (let k = -2; k <= 2; k++) {
+            s += x[i + k] * (3 - k * k);
+        }
+    }
+    out[i] = s * 0.125;
+}
+```
+
+- `for (let k = a; k < b; k++)`: `a` and `b` known when compiling (numbers, `+ - * /` of them, the variables of loops
+  around it), the condition `k < b`, `<=`, `>` or `>=`, the step `k++`, `k--`, `k += c` or `k -= c`. The kernel is
+  made with the body once for each `k`, `k` a number there: in values (`3 - k * k`), offsets (`x[i + k]`,
+  `x[i + dy * w + dx]` with a number parameter `w`), strides (`x[4 * i + k]`) and comparisons.
+- Loops nest. The body is any of the kernel's statements: locals, assignments, `if`s, other loops.
+- The graph grows with each pass, so a loop makes 64 passes at most, and a kernel 1024 in all; a graph has 1022
+  operations at most. Each offset a loop reads is a window, an input of its own (a 3 x 3 box blur is 9).
+- A loop whose bounds are known only when the program runs (`k < n`), `break`, `continue` and `while` are errors.
+
+`test/npu/npu_loops.ts` checks a 5-tap filter, a polynomial counted down, a 3 x 3 box blur of a grid (nested loops,
+9 windows), strides in a loop, and a loop with an `if` and locals of its own against the CPU.
 
 ## Calls one after another: one graph
 
@@ -323,8 +352,8 @@ npuRun(rows, (p) => npuSum(p, [1]), [out, 8, 8]);
   arrow and `npuMatMul`'s options as arguments. A call whose arguments read anything else (`t[0]`, another function's
   result) is not in a group: what it reads must have been computed first.
 - When the calls cannot be one graph, they run one at a time, in order, with the same results: an array that is part
-  of another one written in the group (a call over fewer elements), a call of no elements, more than 8 inputs or 8
-  results, a program over the graph's 126 operations. A condition a call leaves is 1 or 0 for the calls after it too,
+  of another one written in the group (a call over fewer elements), a call of no elements, more than 32 inputs or 8
+  results, a program over the graph's 1022 operations. A condition a call leaves is 1 or 0 for the calls after it too,
   as alone. A check that throws (an array shorter than `n`) runs the calls before it first.
   `TSLANG_NPU_GROUP=0` runs every call alone; `TSLANG_NPU_VERBOSE=1` prints each group's program, or why it ran its
   calls one at a time.
@@ -338,6 +367,9 @@ call's fixed cost, about 0.1 ms here, and the intermediate arrays' copies. `test
 against the same kernels on the CPU.
 
 ## Precision
+
+A kernel's division may round its `f16` result one step from the CPU's (`s / 9`: the NPU multiplies by the
+divisor's reciprocal); `+ - *` gave the CPU's in the tests (`test/npu`), a division is compared within 2⁻¹⁰.
 
 The inputs are `f16`, and the products are summed in `f16` as well: a value past 65504 is `Infinity`, and a sum's
 error grows with `k`. Against sums of the same `f16` inputs in `number`s, on an Intel AI Boost (Core Ultra 9 285K),
@@ -388,8 +420,9 @@ times the integrated GPU's `float` products here (in `f16`). A discrete GPU is f
 
 ## Not done
 
-- `npuLaunch` of kernels with loops, or that read other elements than `x[a * i + b]` and `x[idx[i]]` (`x[i * i]`,
-  `x[2 * idx[i]]`), or with index arrays other than `f16[]` (an `int[]` one would reach past 2048).
+- `npuLaunch` of kernels with loops whose bounds are known only when the program runs, or that read other elements
+  than `x[a * i + b]` and `x[idx[i]]` (`x[i * i]`, `x[2 * idx[i]]`), or with index arrays other than `f16[]` (an
+  `int[]` one would reach past 2048).
 
 - Arrays kept on the NPU between calls that are not one after another (as `GpuArray`s are on the GPU): each such call
   copies. Measured on the 285K the copies are 5 to 20% of a call, as the NPU shares the CPU's memory.
