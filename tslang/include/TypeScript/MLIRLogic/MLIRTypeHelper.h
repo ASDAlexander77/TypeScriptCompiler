@@ -3544,6 +3544,66 @@ class MLIRTypeHelper
 
     }
 
+    // the pairs extendsInterfaceByMembers is comparing: an interface may name itself (`interface N { next?: N }`)
+    SmallVector<std::pair<mlir::Type, mlir::Type>> comparedWithInterfaces;
+
+    // An object (`{ n: 2.5 }`), or one of a class that does not name the interface, extends it when it has its members,
+    // as it does a type literal of them (`M extends H` of `interface H { n: number }`, #1513)
+    ExtendsResult extendsInterfaceByMembers(mlir::Location location, mlir::Type srcType, mlir_ts::InterfaceType interfaceType,
+        llvm::StringMap<std::pair<ts::TypeParameterDOM::TypePtr,mlir::Type>> &typeParamsWithArgs)
+    {
+        auto interfaceInfo = getInterfaceInfoByFullName(interfaceType.getName().getValue());
+        llvm::SmallVector<mlir_ts::FieldInfo> members;
+        if (!interfaceInfo || interfaceInfo->hasNew || !interfaceInfo->accessors.empty() || !interfaceInfo->indexes.empty()
+            || mlir::failed(interfaceInfo->getTupleTypeFields(members, context)))
+        {
+            return ExtendsResult::False;
+        }
+
+        std::pair<mlir::Type, mlir::Type> compared{srcType, interfaceType};
+        if (llvm::is_contained(comparedWithInterfaces, compared))
+        {
+            return ExtendsResult::True;
+        }
+
+        comparedWithInterfaces.push_back(compared);
+        auto result = ExtendsResult::True;
+        for (auto &member : members)
+        {
+            auto fieldType = getFieldTypeByFieldName(srcType, member.id);
+            if (!fieldType && member.isConditional)
+            {
+                continue;
+            }
+
+            auto memberType = member.isConditional ? stripOptionalType(member.type) : member.type;
+
+            // a function of an interface takes the object as its `this` first, where an arrow in a field has none
+            auto memberFuncType = dyn_cast_or_null<mlir_ts::FunctionType>(memberType);
+            auto fieldFuncType = fieldType ? stripOptionalType(fieldType) : mlir::Type();
+            if (memberFuncType && memberFuncType.getNumInputs() > 0 && isa<mlir_ts::OpaqueType>(memberFuncType.getInput(0))
+                && fieldFuncType && isAnyFunctionType(fieldFuncType))
+            {
+                auto thisType = getFirstParamFromFuncRef(fieldFuncType);
+                if (!thisType || !isa<mlir_ts::OpaqueType, mlir_ts::ObjectType, mlir_ts::ObjectStorageType,
+                                      mlir_ts::ClassType, mlir_ts::ClassStorageType>(thisType))
+                {
+                    memberType = mlir_ts::FunctionType::get(context, memberFuncType.getInputs().drop_front(),
+                                                            memberFuncType.getResults(), memberFuncType.isVarArg());
+                }
+            }
+
+            result = fieldType && memberType ? extendsType(location, fieldType, memberType, typeParamsWithArgs) : ExtendsResult::False;
+            if (!isTrue(result))
+            {
+                break;
+            }
+        }
+
+        comparedWithInterfaces.pop_back();
+        return isTrue(result) ? ExtendsResult::True : result;
+    }
+
     ExtendsResult extendsType(mlir::Location location, mlir::Type srcType, mlir::Type extendType, llvm::StringMap<std::pair<ts::TypeParameterDOM::TypePtr,mlir::Type>> &typeParamsWithArgs, bool useTupleWhenMergeTypes = false)
     {
         LLVM_DEBUG(llvm::dbgs() << "\n!! is extending type: [ " << srcType << " ] extend type: [ " << extendType
@@ -4016,9 +4076,25 @@ class MLIRTypeHelper
                         falseResult = ExtendsResult::Never;
                     }                
                 }                
+
+                // ...or it has the members without saying `implements`
+                if (isTrue(extendsInterfaceByMembers(location, srcType, ifaceType, typeParamsWithArgs)))
+                {
+                    return ExtendsResult::True;
+                }
             }
 
             return falseResult;
+        }
+
+        if (auto ifaceType = dyn_cast<mlir_ts::InterfaceType>(extendType))
+        {
+            auto srcObjectType = dyn_cast<mlir_ts::ObjectType>(srcType);
+            if (isa<mlir_ts::TupleType, mlir_ts::ConstTupleType>(srcType)
+                || (srcObjectType && isa<mlir_ts::TupleType, mlir_ts::ConstTupleType>(srcObjectType.getStorageType())))
+            {
+                return extendsInterfaceByMembers(location, srcType, ifaceType, typeParamsWithArgs);
+            }
         }
 
         if (auto objType = dyn_cast<mlir_ts::ObjectType>(extendType))
