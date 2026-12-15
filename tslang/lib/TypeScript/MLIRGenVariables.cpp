@@ -2018,6 +2018,18 @@ namespace mlirgen
             {
                 declarationGenContext.globalWrittenType = getType(item->type, genContext);
             }
+            // ...and one with no type written, an object literal with methods reading it, the type its methods take
+            // for `this` (`const counter = { n: 0, inc() { counter.n++; ... } }`, #1468)
+            else if (!genContext.funcOp && !declarationMode && !item->type && item->initializer
+                     && item->name == SyntaxKind::Identifier)
+            {
+                if (auto selfReadType = inferTypeOfInitializerReadingItself(item, varClass, genContext);
+                    selfReadType && isa<mlir_ts::ObjectType>(selfReadType)
+                    && functionInInitializerReadsName(item->initializer, MLIRHelper::getName(item->name)))
+                {
+                    declarationGenContext.globalWrittenType = selfReadType;
+                }
+            }
 
             if (mlir::failed(processDeclaration(item, valClassItem, initFunc, declarationGenContext, true)))
             {
@@ -2036,10 +2048,38 @@ namespace mlirgen
     mlir::Type MLIRGenImpl::inferTypeOfInitializerReadingItself(VariableDeclaration item, VariableClass varClass,
                                                                  const GenContext &genContext)
     {
+        // (as it is, in parentheses or checked by `satisfies`, which leaves its type as it is)
         Node initializer = item->initializer;
-        while (initializer == SyntaxKind::ParenthesizedExpression)
+        while (initializer == SyntaxKind::ParenthesizedExpression || initializer == SyntaxKind::SatisfiesExpression)
         {
-            initializer = initializer.as<ParenthesizedExpression>()->expression;
+            if (initializer == SyntaxKind::ParenthesizedExpression)
+            {
+                initializer = initializer.as<ParenthesizedExpression>()->expression;
+            }
+            else
+            {
+                initializer = initializer.as<SatisfiesExpression>()->expression;
+            }
+        }
+
+        // An object literal with a method or an accessor (`const counter = { n: 0, inc() { counter.n++; ... } }`,
+        // `const a = { prop: 42, get self() { return a; } }`) is the type its own methods take for `this`: the
+        // object type named for the literal (mlirGen of ObjectLiteralExpression), whose fields are set before the
+        // methods' bodies are made. The local declared as it reads in them as `this` does.
+        if (initializer == SyntaxKind::ObjectLiteralExpression)
+        {
+            auto objectLiteral = initializer.as<ObjectLiteralExpression>();
+            auto hasMethod = llvm::any_of(objectLiteral->properties, [](ObjectLiteralElementLike property) {
+                return property == SyntaxKind::MethodDeclaration || property == SyntaxKind::GetAccessor
+                       || property == SyntaxKind::SetAccessor;
+            });
+            if (!hasMethod)
+            {
+                return mlir::Type();
+            }
+
+            auto name = MLIRHelper::getAnonymousName(loc_check(objectLiteral), ".obj", getFullNamespaceName());
+            return getObjectType(getObjectStorageType(mlir::FlatSymbolRefAttr::get(builder.getContext(), name)));
         }
 
         if (initializer != SyntaxKind::ArrowFunction && initializer != SyntaxKind::FunctionExpression)
