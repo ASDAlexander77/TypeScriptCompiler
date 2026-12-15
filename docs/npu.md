@@ -297,8 +297,16 @@ npuLaunch(smooth, n, x, out, n);
 - An `int[]` or `number[]` index compared with numbers and number parameters (`j >= 0`, `idx[i] < n`) is a mask the
   runtime makes of its values, exact: an index of "none" (-1, `n`) guards its own read as on the CPU,
   `out[i] = j >= 0 && j < n ? x[j] : -1`. Each comparison is an input of the graph.
-- `idx[i]` is not scaled or offset in a gather (`x[2 * idx[i]]`, `x[j + 1]` is an error): arithmetic on an `f16` rounds
-  as an `f16` or not by the other operand's type on the CPU, which the runtime's copy would not follow.
+- **A scaled and offset index** of an `int[]` or `number[]`: `table[idx[i] * 4 + k]`, a row of a table, the numbers as
+  in `x[a * i + b]`; in a loop too (`k` its variable, each pass a gather), and through a local
+  (`const row = idx[i] * 4; out[i] = table[row] + table[row + 1]`). One factor and one offset may be any number, as the
+  CPU computes them; more steps (`(idx[i] + 1) * 4`) are folded into those two, so there the index is an `int[]`'s and
+  the numbers whole: whole literals, loop variables and `int` parameters (a fraction could round otherwise). A scaled
+  local is not compared: compare `idx[i]`. An `f16[]`'s index is not scaled or offset: arithmetic on an `f16` rounds as
+  an `f16` or not by the other operand's type on the CPU, which the runtime's copy would not follow.
+- An `Int32Array` is an index array as an `int[]` is, and a `Float64Array` as a `number[]`.
+- A number parameter an index is made of, or is compared with, is an `int` or a `number`. An `f16` or `float` one is an
+  error: on the CPU `i * s` is then an `f16` or `float` and rounds (`x[4097 * s]` reads element 4096 for `s` 1).
 - **The index compared** with numbers and number parameters (`i > 0`, `i < n - 1`, `i >= w`): the runtime makes a
   mask of 1s and 0s for it, exact for any `n` (an `f16` index would not be past 2048). The index as a value
   (`i * 2`) is still an error.
@@ -315,7 +323,8 @@ npuLaunch(smooth, n, x, out, n);
 stencil in a group against the CPU; `test/npu/npu_gather.ts` a downsample, a reverse, a permutation, a lookup
 table shorter than `n`, fractional indices, indices outside the array, and a stride and a gather in groups;
 `test/npu/npu_index.ts` an `int[]` permutation of 5000 elements, fractional `number[]` indices, and two arrays
-gathered by one local index (of an `int[]` and of an `f16[]`), and indices of "none" guarding their reads.
+gathered by one local index (of an `int[]` and of an `f16[]`), and indices of "none" guarding their reads;
+`test/npu/npu_rows.ts` rows of a table by a scaled index, in a loop, through a local, guarded, and by an `Int32Array`.
 
 ### Loops
 
@@ -471,12 +480,11 @@ times the integrated GPU's `float` products here (in `f16`). A discrete GPU is f
 ## Not done
 
 - `npuLaunch` of kernels with loops whose bounds are known only when the program runs, or that read other elements
-  than `x[a * i + b]` and `x[idx[i]]` (`x[i * i]`, `x[2 * idx[i]]`), or with typed arrays (`Int32Array`) as index
-  arrays.
-
+  than `x[a * i + b]` and `x[a * idx[i] + b]` (`x[i * i]`, `x[idx[i] + i]`), or that use the index as a value
+  (`out[i] = i * 2`).
 - Arrays kept on the NPU between calls that are not one after another (as `GpuArray`s are on the GPU): each such call
   copies. Measured on the 285K the copies are 5 to 20% of a call, as the NPU shares the CPU's memory.
 - Other NPUs: AMD's and Qualcomm's have no Level Zero driver (DirectML reaches them on Windows).
 - Tests on CI, which has no NPU: `test/npu/CMakeLists.txt` compiles the calls and checks the errors; `npu_matmul.ts`,
-  `npu_run.ts`, `npu_conv_reduce.ts`, `npu_kernels.ts`, `npu_stencils.ts`, `npu_gather.ts` and `npu_groups.ts` run by
-  hand.
+  `npu_run.ts`, `npu_conv_reduce.ts`, `npu_kernels.ts`, `npu_stencils.ts`, `npu_gather.ts`, `npu_index.ts`,
+  `npu_rows.ts`, `npu_loops.ts`, `npu_calls.ts` and `npu_groups.ts` run by hand.

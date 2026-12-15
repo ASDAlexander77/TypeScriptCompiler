@@ -2534,12 +2534,13 @@ namespace mlirgen
             return mlir::success();
         }
 
-        // .npuRunGatherOf(x, idx, kind, n): npuLaunch's kernel reading x[idx[i]], idx an int[] (kind 1) or a number[]
-        // (kind 2), the runtime's __tslang_npu_run_gather_int(x, idx, int) or __tslang_npu_run_gather_number
+        // .npuRunGatherOf(x, idx, scale, offset, n): npuLaunch's kernel reading x[scale * idx[i] + offset], idx an
+        // int[] or a number[], the runtime's __tslang_npu_run_gather_int(x, idx, double, double, int) or
+        // __tslang_npu_run_gather_number
         if (functionName == ".npuRunGatherOf")
         {
-            auto kind = operands.size() == 4 ? npuIndexArrayKind(operands[1].getType()) : 0;
-            if (operands.size() != 4 || !isNpuHalfArray(operands[0].getType()) || !kind)
+            auto kind = operands.size() == 5 ? npuIndexArrayKind(operands[1].getType()) : 0;
+            if (operands.size() != 5 || !isNpuHalfArray(operands[0].getType()) || !kind)
             {
                 emitError(location) << functionName << " is npuLaunch's own";
                 return mlir::failure();
@@ -2548,13 +2549,17 @@ namespace mlirgen
             auto half = npuHalfArray(location, operands[0], genContext);
             EXIT_IF_FAILED_OR_NO_VALUE(half)
             operands[0] = V(half);
+            auto indexView = npuIndexArray(location, operands[1], genContext);
+            EXIT_IF_FAILED_OR_NO_VALUE(indexView)
+            operands[1] = V(indexView);
             auto intType = builder.getIntegerType(32, true);
             auto indexType = kind == 1 ? mlir_ts::ArrayType::get(intType) : mlir_ts::ArrayType::get(getNumberType());
-            SmallVector<mlir::Type> inputs{mlir_ts::ArrayType::get(builder.getF16Type()), indexType, intType};
+            SmallVector<mlir::Type> inputs{mlir_ts::ArrayType::get(builder.getF16Type()), indexType, getNumberType(),
+                                           getNumberType(), intType};
             SmallVector<mlir::Value> callArguments;
-            for (size_t index : {0, 1, 3})
+            for (size_t index = 0; index < inputs.size(); index++)
             {
-                CAST_A(argument, location, inputs[callArguments.size()], operands[index], genContext);
+                CAST_A(argument, location, inputs[index], operands[index], genContext);
                 callArguments.push_back(argument);
             }
 
@@ -2585,6 +2590,9 @@ namespace mlirgen
                 return mlir::failure();
             }
 
+            auto indexView = npuIndexArray(location, operands[0], genContext);
+            EXIT_IF_FAILED_OR_NO_VALUE(indexView)
+            operands[0] = V(indexView);
             auto intType = builder.getIntegerType(32, true);
             auto indexType = kind == 1 ? mlir_ts::ArrayType::get(intType) : mlir_ts::ArrayType::get(getNumberType());
             SmallVector<mlir::Type> inputs{indexType, intType, getNumberType(), intType};
@@ -5037,8 +5045,8 @@ namespace mlirgen
         return floatType && floatType.getWidth() == 16;
     }
 
-    // An index array of npuLaunch's gathers (x[idx[i]]) other than an f16[]: 1 an int[] (32-bit), 2 a number[]; 0
-    // for neither
+    // An index array of npuLaunch's gathers (x[idx[i]]) other than an f16[]: 1 an int[] (32-bit) or Int32Array, 2 a
+    // number[] or Float64Array; 0 for neither
     int MLIRGenImpl::npuIndexArrayKind(mlir::Type type)
     {
         if (!type)
@@ -5047,15 +5055,26 @@ namespace mlirgen
         if (auto optionalType = dyn_cast<mlir_ts::OptionalType>(type))
             type = optionalType.getElementType();
         auto arrayType = dyn_cast<mlir_ts::ArrayType>(type);
-        if (!arrayType)
+        auto element = arrayType ? arrayType.getElementType() : typedArrayElementType(type);
+        if (!element)
             return 0;
-        auto element = arrayType.getElementType();
         if (auto integerType = dyn_cast<mlir::IntegerType>(element))
             return integerType.getWidth() == 32 && !integerType.isUnsigned() ? 1 : 0;
         if (isa<mlir_ts::NumberType>(element))
             return 2;
         auto floatType = dyn_cast<mlir::FloatType>(element);
         return floatType && floatType.getWidth() == 64 ? 2 : 0;
+    }
+
+    // The int[] or number[] the runtime is given for such an index array: a typed array's view, as npuHalfArray's
+    ValueOrLogicalResult MLIRGenImpl::npuIndexArray(mlir::Location location, mlir::Value array,
+                                                    const GenContext &genContext)
+    {
+        if (!typedArrayElementType(array.getType()))
+            return array;
+        auto elementType = npuIndexArrayKind(array.getType()) == 1 ? mlir::Type(builder.getIntegerType(32, true))
+                                                                   : mlir::Type(getNumberType());
+        return mlirGenTypedArrayView(location, array, genContext, elementType);
     }
 
     // The f16[] the runtime is given for such an array: an f16[] as it is, a Float16Array's view (its own elements,
@@ -5276,8 +5295,14 @@ namespace mlirgen
             return mlir::failure();
         }
 
+        std::string roundedNumber; // a parameter numberText refused: an f16 or a float
         auto failAt = [&](Node node, const std::string &what) {
-            emitError(loc(node)) << "npuLaunch: '" << kernelName << "' runs on the NPU element-wise, " << what;
+            if (!roundedNumber.empty())
+                emitError(loc(node)) << "npuLaunch: '" << kernelName << "' runs on the NPU element-wise, so an index is "
+                                     << "made of int and number parameters: '" << roundedNumber << "' rounds it on the "
+                                     << "CPU, declare it number";
+            else
+                emitError(loc(node)) << "npuLaunch: '" << kernelName << "' runs on the NPU element-wise, " << what;
             return mlir::failure();
         };
         // an int[] or number[] used other than as an index array: an array of the NPU's is f16
@@ -5371,7 +5396,15 @@ namespace mlirgen
         // where they are read (a constant, an offset, a bound)
         std::map<std::string, double> loopValues;
         // the locals made of an index array's idx[i] alone (`const j = idx[i]`): read as x[j], a gather by idx
-        std::map<std::string, int> indexLocals;
+        // (an element's index as scale * v + offset: affineOf below)
+        struct Affine
+        {
+            int at = -1;
+            std::string scale = "(1)";
+            std::string offset = "(0)";
+            bool whole = true; // an int[]'s element, its steps all whole
+        };
+        std::map<std::string, Affine> indexLocals;
         auto constantText = [](double value) {
             char text[40];
             snprintf(text, sizeof(text), "%.17g", value);
@@ -5413,6 +5446,15 @@ namespace mlirgen
                 if (inHelper || parameter == parameterOf.end() || isArray[parameter->second] ||
                     indexKind[parameter->second])
                     return false;
+                // the CPU's `i * s` is an f16 (or a float) if s is one, and rounds; the runtime's is exact
+                auto typeNode = kernelParameters[parameter->second + 1]->type;
+                auto floatType = typeNode ? dyn_cast_or_null<mlir::FloatType>(getType(typeNode, genContext))
+                                          : mlir::FloatType();
+                if (floatType && floatType.getWidth() < 64)
+                {
+                    roundedNumber = parameter->first;
+                    return false;
+                }
                 numbersUsed.insert(parameter->second);
                 text = "__v" + std::to_string(parameter->second);
                 return true;
@@ -5443,16 +5485,38 @@ namespace mlirgen
         };
         std::set<std::string> windowed; // the arrays read at another element than i, and the index arrays
 
-        // an element's index as scale * v + offset, v the kernel's index, or idx[i] alone (an array of the kernel read
-        // at its index): `at` -1 for the index, else idx's parameter; scale and offset as numberText makes them. An
-        // index array's element is an f16, and arithmetic on it rounds as f16 or not by the operands' types on the
-        // CPU, which the runtime's copy would not follow: idx[i] is not scaled or offset
-        struct Affine
-        {
-            int at = -1;
-            std::string scale = "(1)";
-            std::string offset = "(0)";
+        // a number that is whole whatever the program is given: whole literals, loops' variables, int parameters
+        std::function<bool(Expression)> wholeNumber = [&](Expression expression) -> bool {
+            expression = stripped(expression);
+            if (expression == SyntaxKind::NumericLiteral)
+            {
+                auto text = convertWideToUTF8(expression.as<NumericLiteral>()->text);
+                return !text.empty() && llvm::all_of(text, [](char c) { return c >= '0' && c <= '9'; });
+            }
+            if (expression == SyntaxKind::Identifier)
+            {
+                auto name = MLIRHelper::getName(expression.as<Identifier>());
+                if (loopValues.count(name))
+                    return true;
+                auto parameter = parameterOf.find(name);
+                auto typeNode = parameter != parameterOf.end() ? kernelParameters[parameter->second + 1]->type
+                                                               : decltype(kernelParameters[0]->type)();
+                return typeNode && isa_and_nonnull<mlir::IntegerType>(getType(typeNode, genContext));
+            }
+            if (expression == SyntaxKind::PrefixUnaryExpression)
+                return wholeNumber(expression.as<PrefixUnaryExpression>()->operand.as<Expression>());
+            if (expression == SyntaxKind::BinaryExpression)
+                return wholeNumber(expression.as<BinaryExpression>()->left) &&
+                       wholeNumber(expression.as<BinaryExpression>()->right);
+            return false;
         };
+
+        // an element's index as scale * v + offset, v the kernel's index, or idx[i] (an array of the kernel read at
+        // its index): `at` -1 for the index, else idx's parameter; scale and offset as numberText makes them. An
+        // f16[]'s idx[i] is not scaled or offset: that rounds as an f16 or not by the operands' types on the CPU,
+        // which the runtime's copy would not follow. An int[]'s or number[]'s is: `idx[i] * a + b` as the CPU
+        // computes it, and more steps than those ((idx[i] + 1) * 4) folded into one scale and offset only where
+        // each is whole, as a fraction could round otherwise
         std::function<bool(Expression, Affine &)> affineOf = [&](Expression expression, Affine &affine) -> bool {
             expression = stripped(expression);
             if (isIndex(expression))
@@ -5480,8 +5544,7 @@ namespace mlirgen
                 auto local = indexLocals.find(MLIRHelper::getName(expression.as<Identifier>()));
                 if (local == indexLocals.end())
                     return false;
-                affine = Affine{};
-                affine.at = local->second;
+                affine = local->second;
                 return true;
             }
 
@@ -5491,33 +5554,45 @@ namespace mlirgen
             auto op = (SyntaxKind)binary->operatorToken;
             Affine inner;
             std::string k;
+            // the step `k` of an index array's element: one the runtime computes as the CPU does
+            auto stepOf = [&](Expression step) {
+                if (inner.at < 0)
+                    return true;
+                if (!indexKind[inner.at])
+                    return false;
+                auto first = inner.offset == "(0)" && (op != SyntaxKind::AsteriskToken || inner.scale == "(1)");
+                inner.whole = inner.whole && indexKind[inner.at] == 1 && wholeNumber(step);
+                return first || inner.whole;
+            };
             auto leftAffine = [&]() {
-                return affineOf(binary->left, inner) && inner.at < 0 && numberText(binary->right, k);
+                return affineOf(binary->left, inner) && stepOf(binary->right) && numberText(binary->right, k);
             };
             auto rightAffine = [&]() {
-                return numberText(binary->left, k) && affineOf(binary->right, inner) && inner.at < 0;
+                return affineOf(binary->right, inner) && stepOf(binary->left) && numberText(binary->left, k);
             };
             if (op == SyntaxKind::AsteriskToken && (leftAffine() || rightAffine()))
             {
-                affine = {inner.at, "(" + inner.scale + " * " + k + ")", "(" + inner.offset + " * " + k + ")"};
+                affine = {inner.at, "(" + inner.scale + " * " + k + ")",
+                          inner.offset == "(0)" ? inner.offset : "(" + inner.offset + " * " + k + ")", inner.whole};
                 return true;
             }
 
             if (op == SyntaxKind::PlusToken && (leftAffine() || rightAffine()))
             {
-                affine = {inner.at, inner.scale, "(" + inner.offset + " + " + k + ")"};
+                affine = {inner.at, inner.scale, "(" + inner.offset + " + " + k + ")", inner.whole};
                 return true;
             }
 
             if (op == SyntaxKind::MinusToken && leftAffine())
             {
-                affine = {inner.at, inner.scale, "(" + inner.offset + " - " + k + ")"};
+                affine = {inner.at, inner.scale, "(" + inner.offset + " - " + k + ")", inner.whole};
                 return true;
             }
 
             if (op == SyntaxKind::MinusToken && rightAffine())
             {
-                affine = {inner.at, "(-" + inner.scale + ")", "(" + k + " - " + inner.offset + ")"};
+                affine = {inner.at, "(-" + inner.scale + ")", "(" + k + " - " + inner.offset + ")",
+                          inner.whole};
                 return true;
             }
 
@@ -5590,9 +5665,10 @@ namespace mlirgen
                     if (side == SyntaxKind::Identifier)
                     {
                         auto local = indexLocals.find(MLIRHelper::getName(side.as<Identifier>()));
-                        return local != indexLocals.end() && indexKind[local->second] &&
+                        return local != indexLocals.end() && indexKind[local->second.at] &&
+                                       local->second.scale == "(1)" && local->second.offset == "(0)" &&
                                        !current->locals.count(local->first)
-                                   ? local->second
+                                   ? local->second.at
                                    : -1;
                     }
                     if (side != SyntaxKind::ElementAccessExpression)
@@ -5727,7 +5803,8 @@ namespace mlirgen
                 return failAt(expression, "so it reads " + arrayName + "[" + indexName + "], " + arrayName + "[" +
                                           indexName + " + k], " + arrayName + "[a * " + indexName + " + b] or " +
                                           arrayName + "[idx[" + indexName + "]] of its arrays, k, a and b made of "
-                                          "numbers and its number parameters, not this element");
+                                          "numbers and its number parameters, not this element (idx an int[] or "
+                                          "number[]: " + arrayName + "[a * idx[" + indexName + "] + b] too)");
             if (current->arrays.count(arrayName))
                 return failAt(expression, "so it reads another element than " + indexName + " only of an array it "
                                           "does not write: " + arrayName + " is written");
@@ -6068,14 +6145,28 @@ namespace mlirgen
                         if (parameter != parameterOf.end() && isIndex(access->argumentExpression) &&
                             (isArray[parameter->second] || indexKind[parameter->second]))
                         {
-                            indexLocals[localName] = parameter->second;
-                            if (indexKind[parameter->second])
-                            {
-                                current->locals.erase(localName);
-                                continue;
-                            }
+                            indexLocals[localName] = Affine{parameter->second};
                         }
                     }
+
+                    // an int[]'s or number[]'s element, scaled and offset too (`const row = idx[i] * 4`): an index only
+                    Affine affine;
+                    if (!inHelper && affineOf(initializer, affine) && affine.at >= 0 && indexKind[affine.at])
+                    {
+                        auto type = declaration->type ? getType(declaration->type, genContext) : mlir::Type();
+                        auto floatType = dyn_cast_or_null<mlir::FloatType>(type);
+                        auto kept = !declaration->type || isa_and_nonnull<mlir_ts::NumberType>(type) ||
+                                    (floatType && floatType.getWidth() == 64) ||
+                                    (isa_and_nonnull<mlir::IntegerType>(type) && indexKind[affine.at] == 1 &&
+                                     affine.whole);
+                        if (!kept)
+                            return failAt(declaration, "so a local made of an index array's element keeps its value: "
+                                                       "declare '" + localName + "' without a type");
+                        indexLocals[localName] = affine;
+                        current->locals.erase(localName);
+                        continue;
+                    }
+                    roundedNumber.clear();
 
                     std::string value;
                     if (mlir::failed(valueOf(declaration->initializer, value)))
@@ -6464,7 +6555,7 @@ namespace mlirgen
             case 5:
                 if (indexKind[source.index])
                     calls += "__npuRunGatherOf(" + as + ", __a" + std::to_string(source.index) + ", " +
-                             std::to_string(indexKind[source.index]) + ", __n);\n";
+                             source.scale + ", " + source.text + ", __n);\n";
                 else
                     calls += "__npuRunGather(" + as + ", __a" + std::to_string(source.index) + ", " + source.scale +
                              ", " + source.text + ", __n);\n";
