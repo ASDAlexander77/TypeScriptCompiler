@@ -11,6 +11,31 @@ const selfTop = {
     },
 } satisfies { prop: number; self: any };
 
+// ...and a literal with no methods of its own, holding one whose accessors read the variable (#1475): the tuple of
+// its fields, the inner literal's field being that literal's type
+const nestedTop = {
+    b: {
+        get foo(): string { return nestedTop.foo; },
+        set foo(value: string) { nestedTop.foo = value; }
+    },
+    foo: ''
+};
+
+function nested() {
+    const a = {
+        b: {
+            get foo(): string { return a.foo; },
+            set foo(value: string) { a.foo = value; }
+        },
+        foo: '',
+        n: 1,
+        deeper: { c: { get twice() { return a.n * 2; } } },
+    };
+    a.b.foo = "x";
+    a.n = 4;
+    return a.b.foo + a.foo + a.n + a.deeper.c.twice;
+}
+
 interface HasN {
     n: number;
 }
@@ -54,6 +79,9 @@ function main() {
     assert(rebound() == 106, "rebound");
     assert(selfChain() == 42, "selfChain");
     assert(accessorPair() == 10, "accessorPair");
+    nestedTop.b.foo = "t";
+    assert(nestedTop.foo == "t", "nestedTop");
+    assert(nested() == "xx48", "nested");
 
     // in a loop: each iteration's literal reads its own variable
     let total = 0;

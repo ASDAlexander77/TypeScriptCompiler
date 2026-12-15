@@ -20749,6 +20749,9 @@ class MLIRGenImpl
     mlir::Type inferTypeOfInitializerReadingItself(VariableDeclaration item, VariableClass varClass,
                                                    const GenContext &genContext);
 
+    mlir::Type selfReadObjectLiteralType(ObjectLiteralExpression objectLiteral, StringRef name,
+                                         const GenContext &genContext);
+
     bool namesItselfInTailOnly(StringRef name, TypeNode typeNode);
 
     mlir::Type expandGenericTypeAlias(mlir::Location location, StringRef name, TypeNode typeNode,
