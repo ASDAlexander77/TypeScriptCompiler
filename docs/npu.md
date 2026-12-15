@@ -276,11 +276,13 @@ npuRun(rows, (p) => npuSum(p, [1]), [out, 8, 8]);
   arrow and `npuMatMul`'s options as arguments. A call whose arguments read anything else (`t[0]`, another function's
   result) is not in a group: what it reads must have been computed first.
 - When the calls cannot be one graph, they run one at a time, in order, with the same results: an array that is part
-  of another one written in the group (a call over fewer elements), more than 8 inputs or 8 results, a program over
-  the graph's 126 operations. A check that throws (an array shorter than `n`) runs the calls before it first.
+  of another one written in the group (a call over fewer elements), a call of no elements, more than 8 inputs or 8
+  results, a program over the graph's 126 operations. A condition a call leaves is 1 or 0 for the calls after it too,
+  as alone. A check that throws (an array shorter than `n`) runs the calls before it first.
   `TSLANG_NPU_GROUP=0` runs every call alone; `TSLANG_NPU_VERBOSE=1` prints each group's program, or why it ran its
   calls one at a time.
-- A group is compiled as a graph of its own, once per sizes, as any call's is.
+- A group is compiled as a graph of its own, once per sizes, as any call's is. A group too big for one graph is not
+  split: its calls run one at a time.
 
 On the 285K, two kernels one after another (`first` then `second` above), warm: 0.25 to 0.28 ms as one graph against
 0.35 to 0.38 ms one at a time with 16 elements, 0.42 to 0.53 against 0.50 to 0.55 ms with 64K, 2.2 to 2.35 against

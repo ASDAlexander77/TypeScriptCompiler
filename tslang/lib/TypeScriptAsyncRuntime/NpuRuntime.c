@@ -460,6 +460,7 @@ static int npuInit(void)
 //   s<k> g<k>        s<k> names the one before k (and leaves it), g<k> is it again: a value used more than once
 //                    (npuLaunch's kernel's locals) made once
 //   x                the one before dropped (a group's call's result, named and used by g<k> after: npuGroupRun)
+//   num              the one before as a number: a condition 1 or 0 (a group's call's result, as it is left alone)
 //   c<number>        a constant (an f16 scalar, broadcast)
 //   mm<a><b>         matrix product of the two before, <a> and <b> 1 to transpose the first or the second
 //   add sub mul div pow max min       element-wise of the two before, broadcast as numpy does
@@ -904,6 +905,18 @@ static int npuParseProgram(NpuProgram *program, const char *text, int inputCount
             if (depth >= NPU_MAX_NODES)
                 return npuFail(program, "the program is too deep");
             stack[depth++] = index;
+            continue;
+        }
+
+        // num: the one before as a number
+        if (strcmp(token, "num") == 0)
+        {
+            if (depth < 1)
+                return npuFail(program, "the program makes a number of a value it has not made");
+            int number = npuAsNumber(program, stack[depth - 1]);
+            if (number < 0)
+                return npuFail(program, "the program has too many operations (126 at most)");
+            stack[depth - 1] = number;
             continue;
         }
 
@@ -2991,6 +3004,8 @@ static struct
     int64_t dims[NPU_MAX_INPUTS][NPU_MAX_RANK];
     int outputs;                         // the results after the first (npuRunOutput), in order
     TsArray *others[NPU_MAX_RESULTS - 1];
+    uint16_t numbers[NPU_MAX_INPUTS];    // a number given as an input (npuLaunch's): an f16, and its array of one
+    TsArray numberArrays[NPU_MAX_INPUTS];
 } npuCall;
 
 static void npuNoNpu(void)
@@ -3109,6 +3124,22 @@ TSLANG_NPU_EXPORT void __tslang_npu_run_input(TsArray *array, int32_t rank, int3
     memcpy(npuCall.dims[i], dims, sizeof(dims));
 }
 
+// a number as an input (npuLaunch's kernel's): an f16 of one element, sizes 1, kept by the call itself
+TSLANG_NPU_EXPORT void __tslang_npu_run_number(double value)
+{
+    if (npuCall.inputs >= NPU_MAX_INPUTS)
+        npuStop("npuRun takes 8 inputs at most", 0);
+    int i = npuCall.inputs++;
+    npuCall.numbers[i] = npuHalf((float)value);
+    npuCall.numberArrays[i].data = &npuCall.numbers[i];
+    npuCall.numberArrays[i].length = 1;
+    npuCall.numberArrays[i].capacity = 1;
+    npuCall.arrays[i] = &npuCall.numberArrays[i];
+    npuCall.ranks[i] = 1;
+    for (int d = 0; d < NPU_MAX_RANK; d++)
+        npuCall.dims[i][d] = 1;
+}
+
 // a result's array after the first, in order (npuRun([r0, r1, ...], ...))
 TSLANG_NPU_EXPORT void __tslang_npu_run_output(TsArray *array)
 {
@@ -3138,6 +3169,8 @@ typedef struct
     int64_t dims[NPU_MAX_INPUTS][NPU_MAX_RANK];
     int results;                    // 1 + the outputs
     TsArray resultArrays[NPU_MAX_RESULTS];
+    int isNumber[NPU_MAX_INPUTS];   // an input that is a number: its value kept here (the call's, not an array's)
+    uint16_t numbers[NPU_MAX_INPUTS];
 } NpuGroupCall;
 
 TSLANG_NPU_EXPORT void __tslang_npu_group_flush(void);
@@ -3224,6 +3257,16 @@ static int npuGroupRun(void)
             fprintf(stderr, "tslang npu: %s: %s (program '%s')\n", call->what, parsed->error, call->program);
             exit(1);
         }
+        int nothing = 0;
+        for (int i = 0; i < parsed->inputs; i++)
+            nothing |= npuElements(&parsed->nodes[i]) == 0;
+        for (int i = 0; i < parsed->results; i++)
+            nothing |= npuElements(&parsed->nodes[parsed->resultNodes[i]]) == 0;
+        if (nothing)
+        {
+            snprintf(npuGroupWhy, sizeof(npuGroupWhy), "%s", "a call of no elements");
+            goto separately;
+        }
         if (parsed->results != call->results)
         {
             snprintf(npuGroupWhy, sizeof(npuGroupWhy), "%s", "a call leaves other results than its arrays");
@@ -3247,6 +3290,11 @@ static int npuGroupRun(void)
             }
             token[n] = 0;
             at += n;
+            if (*at && *at != ' ')
+            {
+                snprintf(npuGroupWhy, sizeof(npuGroupWhy), "%s", "a call's operation is too long to merge");
+                goto separately;
+            }
             char made[96];
             if (token[0] == 'p' && token[1] >= '0' && token[1] <= '9')
             {
@@ -3333,6 +3381,7 @@ static int npuGroupRun(void)
             int64_t bytes = npuElementsOf(node) * 2;
             char made[32];
             snprintf(made, sizeof(made), "s%d", nameBase);
+            npuTextAppend(&text, &size, &length, "num");
             npuTextAppend(&text, &size, &length, made);
             npuTextAppend(&text, &size, &length, "x");
             // an array written again: its value is the new one; partly another's: separately
@@ -3385,6 +3434,12 @@ static int npuGroupRun(void)
         int ranks[NPU_MAX_INPUTS];
         for (int i = 0; i < inputCount; i++)
             ranks[i] = inputRanks[i];
+        // (npuRunCall's key: the program and the sizes, 2048 characters)
+        if (length > 1500)
+        {
+            snprintf(npuGroupWhy, sizeof(npuGroupWhy), "%s", "the merged program is too long");
+            goto separately;
+        }
         if (npuVerbose())
             fprintf(stderr, "tslang npu: a group of %d calls: '%s'\n", npuGroupCount, text);
         if (!npuParseProgram(parsed, text, inputCount, ranks, (const int64_t(*)[NPU_MAX_RANK])inputDims))
@@ -3464,6 +3519,8 @@ static void npuSubmit(TsArray *result, const char *what)
         call->arrays[i] = *npuCall.arrays[i];
         call->ranks[i] = npuCall.ranks[i];
         memcpy(call->dims[i], npuCall.dims[i], sizeof(npuCall.dims[i]));
+        call->isNumber[i] = npuCall.arrays[i] == &npuCall.numberArrays[i];
+        call->numbers[i] = npuCall.numbers[i];
     }
     call->results = 1 + npuCall.outputs;
     call->resultArrays[0] = *result;
@@ -3471,7 +3528,11 @@ static void npuSubmit(TsArray *result, const char *what)
         call->resultArrays[1 + r] = *npuCall.others[r];
     if (npuGroupCount == NPU_GROUP_CALLS)
         npuGroupFlush();
-    npuGroupCalls[npuGroupCount++] = kept;
+    NpuGroupCall *placed = &npuGroupCalls[npuGroupCount++];
+    *placed = kept;
+    for (int i = 0; i < placed->inputs; i++)
+        if (placed->isNumber[i])
+            placed->arrays[i].data = &placed->numbers[i];
 }
 
 // (a group is the statements of one block: never one in another; a check's throw ends it, so the end may come

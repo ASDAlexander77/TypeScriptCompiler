@@ -1,6 +1,8 @@
 // NPU calls one after another, run as one graph (docs/npu.md, "Calls one after another"): the results against the same
 // kernels on the CPU, for chains, in-place writes, a kernel read by npuRun and by npuMatMul's result, an array read,
-// written and read again, a call over fewer elements (run one at a time), and a check that throws in a group
+// written and read again, a call over fewer elements (run one at a time), a check that throws in a group, numbers
+// given to kernels, a call of no elements, a condition one call leaves and the next reads, and a group too big for one
+// graph (run one at a time)
 
 @kernel
 function first(i: int, a: f16[], b: f16[], t: f16[]) {
@@ -20,6 +22,18 @@ function twice(i: int, x: f16[]) {
 @kernel
 function addOne(i: int, x: f16[], y: f16[]) {
     y[i] = x[i] + 1;
+}
+
+@kernel
+function scale(i: int, x: f16[], y: f16[], k: number, m: int) {
+    y[i] = x[i] * k + m;
+}
+
+@kernel
+function wobble(i: int, x: f16[]) {
+    // whole numbers only, exact in f16
+    const v = x[i] + 1;
+    x[i] = v > 3 ? v - 5 : (v < -3 ? v + 5 : v * 2 - 1);
 }
 
 function make(n: int, k: int) {
@@ -145,6 +159,61 @@ function main() {
     check("read", r1, cr1, n);
     check("written", q, cq, n);
     check("read again", r2, cr2, n);
+
+    // numbers given to kernels: each call's own
+    const s1 = make(n, 0);
+    const s2 = make(n, 0);
+    npuLaunch(scale, n, a, s1, 1.5, 2);
+    npuLaunch(scale, n, s1, s2, 3, -1);
+    const cs1 = make(n, 0);
+    const cs2 = make(n, 0);
+    for (let i = 0; i < n; i++) scale(i, a, cs1, 1.5, 2);
+    for (let i = 0; i < n; i++) scale(i, cs1, cs2, 3, -1);
+    check("numbers 1", s1, cs1, n);
+    check("numbers 2", s2, cs2, n);
+
+    // a call of no elements in a group: the others still run
+    const e1 = make(n, 0);
+    const none = make(8, 0);
+    npuLaunch(addOne, n, a, e1);
+    npuRun(none, (p) => p * 2, [a, 0, 8]);
+    const ce1 = make(n, 0);
+    for (let i = 0; i < n; i++) addOne(i, a, ce1);
+    check("beside a call of no elements", e1, ce1, n);
+
+    // a condition left by one call (1 or 0), read by the next
+    const flags = make(n, 0);
+    const counts = make(8, 0);
+    npuRun(flags, (p) => p > 0, [a, 8, 8]);
+    npuRun(counts, (p) => npuSum(p, [1]), [flags, 8, 8]);
+    const cflags = make(n, 0);
+    const ccounts = make(8, 0);
+    for (let i = 0; i < n; i++) cflags[i] = a[i] > 0 ? 1 : 0;
+    for (let r = 0; r < 8; r++) {
+        let s: number = 0;
+        for (let c = 0; c < 8; c++) s += cflags[r * 8 + c];
+        ccounts[r] = <f16>s;
+    }
+    check("condition", flags, cflags, n);
+    check("condition read", counts, ccounts, 8);
+
+    // a group too big for one graph: run one at a time
+    const big = make(n, 5);
+    npuLaunch(wobble, n, big);
+    npuLaunch(wobble, n, big);
+    npuLaunch(wobble, n, big);
+    npuLaunch(wobble, n, big);
+    npuLaunch(wobble, n, big);
+    npuLaunch(wobble, n, big);
+    npuLaunch(wobble, n, big);
+    npuLaunch(wobble, n, big);
+    npuLaunch(wobble, n, big);
+    npuLaunch(wobble, n, big);
+    npuLaunch(wobble, n, big);
+    npuLaunch(wobble, n, big);
+    const cbig = make(n, 5);
+    for (let r = 0; r < 12; r++) for (let i = 0; i < n; i++) wobble(i, cbig);
+    check("big", big, cbig, n);
 
     if (bad == 0) print("npu groups: ok");
 }

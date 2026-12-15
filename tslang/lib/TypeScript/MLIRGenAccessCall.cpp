@@ -2434,6 +2434,34 @@ namespace mlirgen
             return mlir::success();
         }
 
+        // .npuRunNumber(value): a number as an input (npuLaunch's), the runtime's __tslang_npu_run_number(double): the
+        // runtime keeps its value (no array of one made for it, which a group of calls would have to keep alive)
+        if (functionName == ".npuRunNumber")
+        {
+            if (operands.size() != 1)
+            {
+                emitError(location) << functionName << " is npuLaunch's own";
+                return mlir::failure();
+            }
+
+            auto numberType = getNumberType();
+            CAST_A(value, location, numberType, operands[0], genContext);
+            auto name = "__tslang_npu_run_number";
+            auto funcOp = theModule.lookupSymbol<mlir_ts::FuncOp>(name);
+            if (!funcOp)
+            {
+                auto funcType = mlir_ts::FunctionType::get(builder.getContext(), {numberType}, {}, false);
+                mlir::OpBuilder::InsertionGuard guard(builder);
+                builder.setInsertionPointToStart(theModule.getBody());
+                funcOp = mlir_ts::FuncOp::create(stripMetadata(location), name, funcType);
+                funcOp.setPrivate();
+                pushFunction(funcOp);
+            }
+
+            builder.create<mlir_ts::CallOp>(location, funcOp, mlir::ValueRange{value});
+            return mlir::success();
+        }
+
         // .npuRunBegin(program), .npuRunInput(x, rank, d0, d1, d2, d3, d4), .npuRunOutput(result) per result after
         // the first, .npuRunEnd(result) (npuRun's snippet, mlirGenNpuRun): the runtime's
         // __tslang_npu_run_begin/_input/_output/_end, the program a C string, the arrays f16[]
@@ -5416,11 +5444,10 @@ namespace mlirgen
             }
             else
             {
-                // (a hole is a declaration's value, as a whole)
-                text += "const " + xs + "s = __hole" + std::to_string(holes.size()) + ";\n";
+                // (a hole is a declaration's value, as a whole); the runtime keeps the number itself
+                text += "const " + xs + ": number = __hole" + std::to_string(holes.size()) + ";\n";
                 holes.push_back(argumentOf(parameter));
-                text += "const " + xs + ": f16[] = [<f16>" + xs + "s];\n";
-                calls += "__npuRunInput(" + xs + ", 1, 1, 1, 1, 1, 1);\n";
+                calls += "__npuRunNumber(" + xs + ");\n";
             }
         }
 

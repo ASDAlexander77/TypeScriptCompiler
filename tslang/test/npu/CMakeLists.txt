@@ -91,6 +91,12 @@ add_test(NAME test-npu-compile-groups-own
 set_tests_properties(test-npu-compile-groups-own PROPERTIES
                      PASS_REGULAR_EXPRESSION "call void @__tslang_npu_group_begin.*call void @__tslang_npu_run_end.*call void @__tslang_npu_group_end"
                      FAIL_REGULAR_EXPRESSION "${npu_fail_pattern}" TIMEOUT 120)
+# a number given to a kernel: its value to the runtime (no array of one made for it)
+add_test(NAME test-npu-compile-launch-number
+         COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${npu_compile_dir}/launch.ts" -o -)
+set_tests_properties(test-npu-compile-launch-number PROPERTIES
+                     PASS_REGULAR_EXPRESSION "call void @__tslang_npu_run_input\\([^\n]*\n *call void @__tslang_npu_run_number\\(double 1.5"
+                     FAIL_REGULAR_EXPRESSION "${npu_fail_pattern}" TIMEOUT 120)
 tslang_add_npu_error_test(launch-neighbour launch_neighbour.ts
     "npuLaunch: 'smooth' runs on the NPU element-wise, so it reads element i of an array only, not another")
 tslang_add_npu_error_test(launch-index launch_index.ts
