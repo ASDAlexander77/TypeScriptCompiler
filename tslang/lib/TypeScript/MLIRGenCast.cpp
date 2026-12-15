@@ -6990,9 +6990,61 @@ namespace mlirgen
         return objectValue;
     }
 
-    // `any` to a union whose members the box's tag tells apart (`number | string | null`, one class at most): each
-    // member's tag tested in turn, the last read as its member (castPrimitiveTypeFromAny throws there if the box holds
-    // another). No value (std::nullopt) for a union two members of which share a tag, or with a member no tag names.
+    // Whether the box `value` holds an object of the class: every class's box says "class", and `instanceof` tells them
+    // apart. False for a class's box holding no object. Made of a generated function, as castPrimitiveTypeFromAny's.
+    ValueOrLogicalResult MLIRGenImpl::anyHoldsInstanceOf(mlir::Location location, mlir_ts::ClassType classType, mlir::Value value,
+                                                         const GenContext &genContext)
+    {
+        auto funcName = ".any_holds_class";
+        removeGenericFunctionMap(funcName);
+
+        // (`b` is `a` before `typeof` narrowed it; an interface's box holds an object behind it: castPrimitiveTypeFromAny)
+        auto src = S("function __any_holds_class<T>(a: any) : boolean {\nconst b = a;\n"
+                     "if (typeof a == 'class') {\n"
+                     "if ((<Opaque>a) === null) return false;\n"
+                     "if (a instanceof TYPE_INST_ALIAS0) return true;\n"
+                     "} else if (typeof a == 'interface') { const i = <TYPE_ANY_INTERFACE_ALIAS>b;\n"
+                     "if (i instanceof TYPE_INST_ALIAS0) return true;\n"
+                     "}\nreturn false;\n}\n");
+
+        MLIRLocationGuard vgLoc(overwriteLoc);
+        overwriteLoc = location;
+
+        if (mlir::failed(parsePartialStatements(src)))
+        {
+            assert(false);
+            return mlir::failure();
+        }
+
+        auto funcResult = resolveIdentifier(location, funcName, genContext);
+
+        assert(funcResult);
+
+        GenContext funcCallGenContext(genContext);
+        funcCallGenContext.typeAliasMap.insert({".TYPE_ALIAS_T", classType});
+        funcCallGenContext.typeAliasMap.insert({"TYPE_INST_ALIAS0", classType});
+        funcCallGenContext.typeAliasMap.insert(
+            {"TYPE_ANY_INTERFACE_ALIAS",
+             mlir_ts::InterfaceType::get(builder.getContext(), mlir::FlatSymbolRefAttr::get(builder.getContext(), ".any_interface"))});
+
+        SmallVector<mlir::Value, 4> operands;
+        operands.push_back(value);
+
+        NodeFactory nf(NodeFactoryFlags::None);
+        return mlirGenCallExpression(
+            location,
+            funcResult,
+            {
+                nf.createTypeReferenceNode(nf.createIdentifier(S(".TYPE_ALIAS_T")).as<Node>()),
+            },
+            operands,
+            funcCallGenContext);
+    }
+
+    // `any` to a union whose members the box's tag tells apart (`number | string | null`), or, for several classes,
+    // `instanceof` (`L | R`, #1522): each member tested in turn, the last read as its member (castPrimitiveTypeFromAny
+    // throws there if the box holds another). No value (std::nullopt) for a union two other members of which share a
+    // tag, or with a member no tag names.
     std::optional<ValueOrLogicalResult> MLIRGenImpl::castAnyToUnionOfPrimitives(mlir::Location location, mlir_ts::UnionType unionType,
                                                                                 mlir::Value value, const GenContext &genContext)
     {
@@ -7011,8 +7063,24 @@ namespace mlirgen
         // boxed as it is), which the unboxing converts, so the only numeric member of a union takes every numeric tag
         SmallVector<std::pair<mlir::Type, SmallVector<std::string>>> members;
         llvm::StringSet<> tags;
+        auto isClass = [](mlir::Type type) { return isa<mlir_ts::ClassType>(type); };
+        auto severalClasses = llvm::count_if(unionType.getTypes(), isClass) > 1;
         for (auto member : unionType.getTypes())
         {
+            if (auto classType = dyn_cast<mlir_ts::ClassType>(member); classType && severalClasses)
+            {
+                // (a @value or @cpp class has no `.instanceOf` to ask)
+                auto classInfo = getClassInfoByFullName(classType.getName().getValue());
+                if (!classInfo || !classInfo->hasRTTI || classInfo->isValue || classInfo->isCppVTable)
+                {
+                    return std::nullopt;
+                }
+
+                tags.insert("class");
+                members.push_back({member, SmallVector<std::string>{"class"}});
+                continue;
+            }
+
             // (a tuple too, its box saying "tuple": `string | [string, string]`, read as a tuple is from a box)
             auto supported = isa<mlir_ts::NumberType, mlir_ts::BooleanType, mlir_ts::StringType, mlir_ts::BigIntType,
                                  mlir::IntegerType, mlir::FloatType, mlir_ts::ClassType, mlir_ts::NullType, mlir_ts::UndefinedType,
@@ -7050,6 +7118,12 @@ namespace mlirgen
         // null and undefined first: read as their member, they would be no test of the box at the end
         std::stable_partition(members.begin(), members.end(),
                               [](auto &member) { return isa<mlir_ts::NullType, mlir_ts::UndefinedType>(member.first); });
+        if (severalClasses)
+        {
+            // ...and the classes last: a class's box holding no object is of none of them, and is read as the last
+            std::stable_partition(members.begin(), members.end(), [&](auto &member) { return !isClass(member.first); });
+        }
+
         if (members.empty() || isa<mlir_ts::NullType, mlir_ts::UndefinedType>(members.back().first))
         {
             return std::nullopt;
@@ -7098,6 +7172,12 @@ namespace mlirgen
         };
 
         auto holdsMember = [&](size_t index) -> mlir::Value {
+            if (auto classType = dyn_cast<mlir_ts::ClassType>(members[index].first); classType && severalClasses)
+            {
+                auto result = anyHoldsInstanceOf(location, classType, value, genContext);
+                return result.failed_or_no_value() ? mlir::Value() : V(result);
+            }
+
             mlir::Value holds;
             for (auto &tag : members[index].second)
             {
@@ -7120,7 +7200,13 @@ namespace mlirgen
                 return asMember(index);
             }
 
-            auto ifOp = builder.create<mlir_ts::IfOp>(location, mlir::TypeRange{unionType}, holdsMember(index), true);
+            auto holds = holdsMember(index);
+            if (!holds)
+            {
+                return mlir::failure();
+            }
+
+            auto ifOp = builder.create<mlir_ts::IfOp>(location, mlir::TypeRange{unionType}, holds, true);
 
             builder.setInsertionPointToStart(&ifOp.getThenRegion().front());
             auto thenValue = asMember(index);

@@ -4310,6 +4310,36 @@ namespace mlirgen
             }
         }
 
+        // two primitives, or literals of them: a literal and its own type are the literal in either order (`"a" & string`
+        // of `keyof T & string`, `1 & number`), and what no value is both of is `never` (`"a" & number`, `"a" & "b"`), as in
+        // TypeScript. It was kept as an intersection, which nothing can store (#1523)
+        auto primitiveKind = [](mlir::Type type) {
+            if (auto literalType = dyn_cast<mlir_ts::LiteralType>(type))
+            {
+                type = literalType.getElementType();
+            }
+
+            return isa<mlir_ts::StringType>(type)                                         ? 1
+                   : isa<mlir_ts::NumberType, mlir::IntegerType, mlir::FloatType>(type) ? 2
+                   : isa<mlir_ts::BooleanType>(type)                                    ? 3
+                   : isa<mlir_ts::BigIntType>(type)                                     ? 4
+                                                                                        : 0;
+        };
+        if (primitiveKind(left) && primitiveKind(right))
+        {
+            auto leftIsLiteral = isa<mlir_ts::LiteralType>(left);
+            auto rightIsLiteral = isa<mlir_ts::LiteralType>(right);
+            if (primitiveKind(left) != primitiveKind(right) || (leftIsLiteral && rightIsLiteral))
+            {
+                return getNeverType();
+            }
+
+            if (leftIsLiteral || rightIsLiteral)
+            {
+                return leftIsLiteral ? left : right;
+            }
+        }
+
         if (auto leftUnionType = dyn_cast<mlir_ts::UnionType>(left))
         {
             return AndUnionType(leftUnionType, right);
