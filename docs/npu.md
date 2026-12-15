@@ -292,9 +292,9 @@ npuLaunch(smooth, n, x, out, n);
   to 2048, and above that only some (even ones to 4096), so an `f16[]` reaches the first 2049 elements exactly; an
   `int[]` or `number[]` reaches any. An `int[]` or `number[]` used as a value is an error naming its type.
 - An index may be read through a local: `const j = idx[i]; out[i] = x[j] + y[j]` (two gathers by one index).
-- An `int[]` or `number[]` index is never a value, so it cannot guard its own read (`j >= 0 ? x[j] : 0`, the CPU's
-  guard for a "-1 is none" index): the NPU reads 0 there, but the same kernel on the CPU needs the guard. Such
-  indices are an `f16[]`'s (up to 2048).
+- An `int[]` or `number[]` index compared with numbers and number parameters (`j >= 0`, `idx[i] < n`) is a mask the
+  runtime makes of its values, exact: an index of "none" (-1, `n`) guards its own read as on the CPU,
+  `out[i] = j >= 0 && j < n ? x[j] : -1`. Each comparison is an input of the graph.
 - `idx[i]` is not scaled or offset in a gather (`x[2 * idx[i]]`, `x[j + 1]` is an error): arithmetic on an `f16` rounds
   as an `f16` or not by the other operand's type on the CPU, which the runtime's copy would not follow.
 - **The index compared** with numbers and number parameters (`i > 0`, `i < n - 1`, `i >= w`): the runtime makes a
@@ -313,7 +313,7 @@ npuLaunch(smooth, n, x, out, n);
 stencil in a group against the CPU; `test/npu/npu_gather.ts` a downsample, a reverse, a permutation, a lookup
 table shorter than `n`, fractional indices, indices outside the array, and a stride and a gather in groups;
 `test/npu/npu_index.ts` an `int[]` permutation of 5000 elements, fractional `number[]` indices, and two arrays
-gathered by one local index (of an `int[]` and of an `f16[]`).
+gathered by one local index (of an `int[]` and of an `f16[]`), and indices of "none" guarding their reads.
 
 ### Loops
 
