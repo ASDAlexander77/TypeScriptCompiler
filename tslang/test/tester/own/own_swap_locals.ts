@@ -1,7 +1,8 @@
-// -mm=own (#1455): `[a, b] = [b, a]` of two locals is three moves, `{ const t = a; a = b; b = t; }`, as written by hand.
-// It was refused ("'a' borrows an element and cannot be stored, returned or captured"): the array literal took a
-// borrow of each local's value. Of class objects, arrays, parameters, numbers and strings; in a loop that makes a new
-// array each round, where a leak or a double free shows.
+// -mm=own (#1455, USER RULING): `[a, b] = [b, a]` of two locals is an exchange, two loads and two stores (ts.Swap), as
+// of two elements or fields: nothing is counted or released. It was refused ("'a' borrows an element and cannot be
+// stored, returned or captured"): the array literal took a borrow of each local's value. Of class objects, arrays,
+// parameters (which still go through the array literal), numbers and strings; in a loop that makes a new array each
+// round, where a leak or a double free shows.
 class C {
     v: number;
     constructor(v: number) {

@@ -11909,40 +11909,22 @@ class MLIRGenImpl
         auto secondPlace = swappablePlace(V(second));
         if (!firstPlace && !secondPlace)
         {
-            // two locals: `[a, b] = [b, a]` (#1455) is `{ const .swapN = a; a = b; b = .swapN; }`, three moves, in a block
-            // of its own so the temporary goes at its end
+            // two locals: `[a, b] = [b, a]` (#1455, USER RULING) is an exchange as two places' is, two loads and two
+            // stores: each local then holds what the other held, and nothing is released or counted
+            // (not a parameter's local - the copy -mm=own makes of a parameter assigned to, which would then keep the
+            // caller's argument: such a swap goes through the array literal, as before)
+            auto parameterCopy = [](mlir::Value slot) {
+                auto varOp = slot.getDefiningOp<mlir_ts::VariableOp>();
+                auto init = varOp && varOp.getInitializer() ? varOp.getInitializer().getDefiningOp<mlir_ts::LoadOp>()
+                                                            : mlir_ts::LoadOp();
+                return init && init.getReference().getDefiningOp<mlir_ts::ParamOp>();
+            };
             auto firstLocal = swappableLocal(V(first));
             auto secondLocal = swappableLocal(V(second));
             if (firstLocal && secondLocal && firstLocal != secondLocal && firstLocal.getType() == secondLocal.getType() &&
-                targets[0] == SyntaxKind::Identifier && targets[1] == SyntaxKind::Identifier)
+                !parameterCopy(firstLocal) && !parameterCopy(secondLocal))
             {
-                NodeFactory nf(NodeFactoryFlags::None);
-                auto placed = [&](auto node) {
-                    node->pos = arrayLiteralExpression->pos;
-                    node->_end = rightExpression->_end;
-                    return node;
-                };
-                auto firstName = MLIRHelper::getName(targets[0].as<Identifier>());
-                auto secondName = MLIRHelper::getName(targets[1].as<Identifier>());
-                auto tempName = std::string(".swap") + std::to_string(arrayLiteralExpression->pos);
-                auto ident = [&](const std::string &name) { return placed(nf.createIdentifier(stows(name))); };
-                auto assign = [&](const std::string &name, const std::string &value) {
-                    return placed(nf.createExpressionStatement(
-                        placed(nf.createBinaryExpression(ident(name), nf.createToken(SyntaxKind::EqualsToken), ident(value)))));
-                };
-
-                NodeArray<VariableDeclaration> declarations;
-                declarations.push_back(placed(nf.createVariableDeclaration(ident(tempName), undefined, undefined, ident(firstName))));
-                NodeArray<Statement> statements;
-                statements.push_back(placed(nf.createVariableStatement(undefined, placed(nf.createVariableDeclarationList(declarations, NodeFlags::Const)))));
-                statements.push_back(assign(firstName, secondName));
-                statements.push_back(assign(secondName, tempName));
-                auto block = placed(nf.createBlock(statements, true));
-                if (mlir::failed(mlirGen(block, genContext)))
-                {
-                    return mlir::failure();
-                }
-
+                builder.create<mlir_ts::SwapOp>(location, firstLocal, secondLocal);
                 swapped = true;
             }
 
@@ -11957,7 +11939,17 @@ class MLIRGenImpl
             auto place = firstPlace ? firstPlace : secondPlace;
             if (local && place && local.getType() == place.getType() && isOwningSlot(location, place))
             {
-                mlirGenSwapWithLocal(location, local, place);
+                // an exchange changes no count: under rc two loads and two stores (USER RULING, #1455); -mm=own's
+                // inference follows a local by its stores, so there the place hands its value over (spec 77)
+                if (compileOptions.memoryModel == MemoryModelOwn)
+                {
+                    mlirGenSwapWithLocal(location, local, place);
+                }
+                else
+                {
+                    builder.create<mlir_ts::SwapOp>(location, local, place);
+                }
+
                 swapped = true;
             }
 
