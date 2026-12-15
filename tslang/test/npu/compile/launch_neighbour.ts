@@ -1,8 +1,8 @@
-// npuLaunch: a kernel reading x[i * i] reads neither x[i + k], x[a * i + b] nor x[idx[i]]: another element than the
+// npuLaunch: a kernel reading x[i + x[i]] reads neither x[i + k], x[a * i + b] nor x[idx[i]]: another element than the
 // NPU can be given
 @kernel
 function squares(i: int, x: f16[], out: f16[]) {
-    out[i] = x[i * i];
+    out[i] = x[i + x[i]];
 }
 
 function main() {

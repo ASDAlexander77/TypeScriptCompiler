@@ -3241,6 +3241,71 @@ TSLANG_NPU_EXPORT void __tslang_npu_run_gather_number(TsArray *x, TsArray *index
     npuGatherInto(x, index, 2, scale, offset, n);
 }
 
+// the f16 nearest to a double, ties to even, rounded once (as the CPU's conversion of an int or a number is)
+static uint16_t npuHalfOfDouble(double value)
+{
+    uint64_t bits;
+    memcpy(&bits, &value, 8);
+    uint16_t sign = (uint16_t)((bits >> 48) & 0x8000);
+    int exponent = (int)((bits >> 52) & 0x7ff);
+    uint64_t mantissa = bits & 0xfffffffffffffULL;
+    if (exponent == 0x7ff)
+        return (uint16_t)(sign | 0x7c00 | (mantissa ? 0x200 : 0));
+    int e = exponent - 1023 + 15;
+    if (e >= 0x1f)
+        return (uint16_t)(sign | 0x7c00);
+    int shift = 42;
+    if (e <= 0)
+    {
+        // a subnormal f16 (or 0)
+        if (e < -10)
+            return sign;
+        mantissa |= 1ULL << 52;
+        shift += 1 - e;
+        e = 0;
+    }
+    uint64_t rest = mantissa & ((1ULL << shift) - 1), half = 1ULL << (shift - 1);
+    uint16_t to = (uint16_t)(((uint32_t)e << 10) + (uint32_t)(mantissa >> shift));
+    if (rest > half || (rest == half && (to & 1)))
+        to++; // (into the next exponent, or Infinity, as it should)
+    return (uint16_t)(sign | to);
+}
+
+// npuLaunch's kernel using a value made of its index and numbers only (i / n, i % w), and an element of x at an index
+// so made (x[i * i]): the program computes each on the CPU, in the kernel's own types, and gives them here one by
+// one, between this call's begin and the graph's run. (A thread has the runtime to itself from __tslang_npu_run_begin
+// on.)
+static uint16_t *npuValuesTo;
+static const TsArray *npuElementsFrom;
+
+TSLANG_NPU_EXPORT void __tslang_npu_run_values(int32_t n)
+{
+    npuValuesTo = npuOwnedInput(n)->data;
+}
+
+TSLANG_NPU_EXPORT void __tslang_npu_run_value(int32_t k, double value)
+{
+    npuValuesTo[k] = npuHalfOfDouble(value);
+}
+
+TSLANG_NPU_EXPORT void __tslang_npu_run_elements(TsArray *x, int32_t n)
+{
+    // the calls of its group before it run first: the copy is of x as they leave it
+    npuGroupFlushBefore();
+    npuValuesTo = npuOwnedInput(n)->data;
+    npuElementsFrom = x;
+    npuWindowSource(x);
+}
+
+// the index truncated, and 0 outside x, as npuGatherInto
+TSLANG_NPU_EXPORT void __tslang_npu_run_element(int32_t k, double index)
+{
+    double j = trunc(index);
+    npuValuesTo[k] = j >= 0 && j < (double)npuElementsFrom->length
+                         ? ((const uint16_t *)npuElementsFrom->data)[(int64_t)j]
+                         : 0;
+}
+
 // npuLaunch's kernel comparing its index with a bound: 1 where `i op bound` holds, 0 where not (op: 0 >, 1 >=, 2 <,
 // 3 <=, 4 ==, 5 !=), exact for any n, which the index as an f16 would not be past 2048
 TSLANG_NPU_EXPORT void __tslang_npu_run_mask(int32_t op, double bound, int32_t n)

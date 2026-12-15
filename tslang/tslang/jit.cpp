@@ -148,6 +148,10 @@ extern "C" void __tslang_npu_run_gather_int(void *x, void *index, double scale, 
 extern "C" void __tslang_npu_run_gather_number(void *x, void *index, double scale, double offset, int n);
 extern "C" void __tslang_npu_run_mask_int(void *index, int op, double bound, int n);
 extern "C" void __tslang_npu_run_mask_number(void *index, int op, double bound, int n);
+extern "C" void __tslang_npu_run_values(int n);
+extern "C" void __tslang_npu_run_value(int k, double value);
+extern "C" void __tslang_npu_run_elements(void *x, int n);
+extern "C" void __tslang_npu_run_element(int k, double index);
 extern "C" void __tslang_npu_group_end();
 extern "C" void __tslang_gpu_seed(int64_t);
 
@@ -1421,6 +1425,14 @@ static std::unique_ptr<llvm::orc::LLJIT> createJit(llvm::orc::JITTargetMachineBu
             llvm::orc::ExecutorAddr::fromPtr(&__tslang_npu_run_mask_int), llvm::JITSymbolFlags::Exported};
         dynamicLibrarySymbols[interner("__tslang_npu_run_mask_number")] = {
             llvm::orc::ExecutorAddr::fromPtr(&__tslang_npu_run_mask_number), llvm::JITSymbolFlags::Exported};
+        dynamicLibrarySymbols[interner("__tslang_npu_run_values")] = {
+            llvm::orc::ExecutorAddr::fromPtr(&__tslang_npu_run_values), llvm::JITSymbolFlags::Exported};
+        dynamicLibrarySymbols[interner("__tslang_npu_run_value")] = {
+            llvm::orc::ExecutorAddr::fromPtr(&__tslang_npu_run_value), llvm::JITSymbolFlags::Exported};
+        dynamicLibrarySymbols[interner("__tslang_npu_run_elements")] = {
+            llvm::orc::ExecutorAddr::fromPtr(&__tslang_npu_run_elements), llvm::JITSymbolFlags::Exported};
+        dynamicLibrarySymbols[interner("__tslang_npu_run_element")] = {
+            llvm::orc::ExecutorAddr::fromPtr(&__tslang_npu_run_element), llvm::JITSymbolFlags::Exported};
         dynamicLibrarySymbols[interner("__tslang_npu_run_number")] = {
             llvm::orc::ExecutorAddr::fromPtr(&__tslang_npu_run_number), llvm::JITSymbolFlags::Exported};
         dynamicLibrarySymbols[interner("__tslang_npu_group_begin")] = {

@@ -2619,6 +2619,59 @@ namespace mlirgen
             return mlir::success();
         }
 
+        // npuLaunch's values made of the kernel's index: .npuRunValues(n), then .npuRunValue(k, value) for each; its
+        // elements at such an index: .npuRunElements(x, n), then .npuRunElement(k, index) for each
+        if (functionName == ".npuRunValues" || functionName == ".npuRunValue" || functionName == ".npuRunElements" ||
+            functionName == ".npuRunElement")
+        {
+            auto intType = builder.getIntegerType(32, true);
+            SmallVector<mlir::Type> inputs;
+            if (functionName == ".npuRunValues")
+                inputs = {intType};
+            else if (functionName == ".npuRunElements")
+                inputs = {mlir_ts::ArrayType::get(builder.getF16Type()), intType};
+            else
+                inputs = {intType, getNumberType()};
+            if (operands.size() != inputs.size() ||
+                (functionName == ".npuRunElements" && !isNpuHalfArray(operands[0].getType())))
+            {
+                emitError(location) << functionName << " is npuLaunch's own";
+                return mlir::failure();
+            }
+
+            if (functionName == ".npuRunElements")
+            {
+                auto half = npuHalfArray(location, operands[0], genContext);
+                EXIT_IF_FAILED_OR_NO_VALUE(half)
+                operands[0] = V(half);
+            }
+
+            SmallVector<mlir::Value> callArguments;
+            for (size_t index = 0; index < inputs.size(); index++)
+            {
+                CAST_A(argument, location, inputs[index], operands[index], genContext);
+                callArguments.push_back(argument);
+            }
+
+            std::string name = functionName == ".npuRunValues"     ? "__tslang_npu_run_values"
+                               : functionName == ".npuRunValue"    ? "__tslang_npu_run_value"
+                               : functionName == ".npuRunElements" ? "__tslang_npu_run_elements"
+                                                                   : "__tslang_npu_run_element";
+            auto funcOp = theModule.lookupSymbol<mlir_ts::FuncOp>(name);
+            if (!funcOp)
+            {
+                auto funcType = mlir_ts::FunctionType::get(builder.getContext(), inputs, {}, false);
+                mlir::OpBuilder::InsertionGuard guard(builder);
+                builder.setInsertionPointToStart(theModule.getBody());
+                funcOp = mlir_ts::FuncOp::create(stripMetadata(location), name, funcType);
+                funcOp.setPrivate();
+                pushFunction(funcOp);
+            }
+
+            builder.create<mlir_ts::CallOp>(location, funcOp, mlir::ValueRange(callArguments));
+            return mlir::success();
+        }
+
         // .npuRunNumber(value): a number as an input (npuLaunch's), the runtime's __tslang_npu_run_number(double): the
         // runtime keeps its value (no array of one made for it, which a group of calls would have to keep alive)
         if (functionName == ".npuRunNumber")
@@ -5374,7 +5427,8 @@ namespace mlirgen
         {
             int parameter; // -1 for a mask
             int kind;      // 0 an array, 1 a number, 2 a window, 3 a mask, 4 a stride, 5 a gather, 6 an index
-                           // array's mask (its element compared with a bound: parameter the index array)
+                           // array's mask (its element compared with a bound: parameter the index array), 7 a value
+                           // made of the index and numbers (text), 8 an array's element at such an index
             std::string text; // a window's, a stride's or a gather's offset, a mask's bound: the snippet's expression
             int op;           // a mask's comparison (NpuRuntime.c's __tslang_npu_run_mask)
             std::string scale = ""; // a stride's or a gather's scale
@@ -5599,6 +5653,225 @@ namespace mlirgen
             return false;
         };
 
+        // A value made of the kernel's index and numbers only (`i / n`, `i % w == 0`, `Math.floor(i / w)`), as text the
+        // snippet computes for each element on the CPU, in the types the kernel itself has: exact where the graph's
+        // f16 would not be (an index past 2048, i * i past 65504), and rounded once, where it meets the graph
+        struct IndexValue
+        {
+            std::string text;
+            bool isBoolean = false;
+            bool ofIndex = false; // not of numbers alone
+        };
+        // the locals made so (`const row = Math.floor(i / w)`), until assigned again; each has its value in locals too
+        std::map<std::string, IndexValue> valueLocals;
+        // the locals that are an int on the CPU (declared so, or `let p = 0`): a value stored in one loses its
+        // fraction there, which the graph does not follow, so one is given whole numbers only (isWhole)
+        std::set<std::string> intLocals;
+        std::map<std::string, std::string> localTypes; // a local's type in the snippet, of those not an int
+        std::set<std::string> indexInts; // those of them ever given a value made of the index
+        std::function<bool(Expression)> isWhole;
+        // a type's name in the snippet, for a number's; empty for others
+        auto numberTypeText = [&](Node typeNode) -> std::string {
+            auto type = typeNode ? getType(typeNode, genContext) : mlir::Type();
+            if (!type)
+                return "";
+            if (isa<mlir_ts::NumberType>(type))
+                return "number";
+            if (auto integerType = dyn_cast<mlir::IntegerType>(type))
+                return integerType.getWidth() == 32 && !integerType.isUnsigned() ? "int" : "";
+            if (auto floatType = dyn_cast<mlir::FloatType>(type))
+                return floatType.getWidth() == 64   ? "number"
+                       : floatType.getWidth() == 32 ? "f32"
+                       : floatType.getWidth() == 16 ? "f16"
+                                                    : "";
+            return "";
+        };
+        auto indexIsInt = numberTypeText(kernelParameters[0]->type) == "int";
+        std::function<bool(Expression, IndexValue &)> valueText = [&](Expression expression,
+                                                                      IndexValue &value) -> bool {
+            expression = stripped(expression);
+            value = IndexValue{};
+            switch ((SyntaxKind)expression)
+            {
+            case SyntaxKind::NumericLiteral:
+                value.text = "(" + convertWideToUTF8(expression.as<NumericLiteral>()->text) + ")";
+                return true;
+            case SyntaxKind::Identifier: {
+                auto name = MLIRHelper::getName(expression.as<Identifier>());
+                auto loop = loopValues.find(name);
+                if (loop != loopValues.end())
+                {
+                    value.text = "(" + constantText(loop->second) + ")";
+                    return true;
+                }
+
+                if (current->locals.count(name))
+                {
+                    auto local = valueLocals.find(name);
+                    if (local == valueLocals.end())
+                        return false;
+                    value = local->second;
+                    return true;
+                }
+
+                if (isIndex(expression))
+                {
+                    value.text = "__k";
+                    value.ofIndex = true;
+                    return indexIsInt;
+                }
+
+                auto parameter = parameterOf.find(name);
+                if (inHelper || parameter == parameterOf.end() || isArray[parameter->second] ||
+                    indexKind[parameter->second] ||
+                    numberTypeText(kernelParameters[parameter->second + 1]->type).empty())
+                    return false;
+                value.text = "__p" + std::to_string(parameter->second);
+                return true;
+            }
+            case SyntaxKind::PrefixUnaryExpression: {
+                auto unary = expression.as<PrefixUnaryExpression>();
+                IndexValue operand;
+                auto op = (SyntaxKind)unary->_operator;
+                auto isNot = op == SyntaxKind::ExclamationToken;
+                if ((op != SyntaxKind::MinusToken && !isNot) || !valueText(unary->operand, operand) ||
+                    operand.isBoolean != isNot)
+                    return false;
+                value = {std::string(isNot ? "(!" : "(-") + operand.text + ")", isNot, operand.ofIndex};
+                return true;
+            }
+            case SyntaxKind::BinaryExpression: {
+                auto binary = expression.as<BinaryExpression>();
+                const char *op = nullptr;
+                auto takesBooleans = false, givesBoolean = false;
+                switch ((SyntaxKind)binary->operatorToken)
+                {
+                case SyntaxKind::PlusToken:
+                    op = " + ";
+                    break;
+                case SyntaxKind::MinusToken:
+                    op = " - ";
+                    break;
+                case SyntaxKind::AsteriskToken:
+                    op = " * ";
+                    break;
+                case SyntaxKind::SlashToken:
+                    op = " / ";
+                    break;
+                case SyntaxKind::PercentToken:
+                    op = " % ";
+                    break;
+                case SyntaxKind::AmpersandAmpersandToken:
+                    op = " && ";
+                    takesBooleans = givesBoolean = true;
+                    break;
+                case SyntaxKind::BarBarToken:
+                    op = " || ";
+                    takesBooleans = givesBoolean = true;
+                    break;
+                case SyntaxKind::GreaterThanToken:
+                    op = " > ";
+                    givesBoolean = true;
+                    break;
+                case SyntaxKind::GreaterThanEqualsToken:
+                    op = " >= ";
+                    givesBoolean = true;
+                    break;
+                case SyntaxKind::LessThanToken:
+                    op = " < ";
+                    givesBoolean = true;
+                    break;
+                case SyntaxKind::LessThanEqualsToken:
+                    op = " <= ";
+                    givesBoolean = true;
+                    break;
+                case SyntaxKind::EqualsEqualsToken:
+                case SyntaxKind::EqualsEqualsEqualsToken:
+                    op = " == ";
+                    givesBoolean = true;
+                    break;
+                case SyntaxKind::ExclamationEqualsToken:
+                case SyntaxKind::ExclamationEqualsEqualsToken:
+                    op = " != ";
+                    givesBoolean = true;
+                    break;
+                default:
+                    return false;
+                }
+
+                IndexValue left, right;
+                if (!valueText(binary->left, left) || !valueText(binary->right, right) ||
+                    left.isBoolean != takesBooleans || right.isBoolean != takesBooleans)
+                    return false;
+                value = {"(" + left.text + op + right.text + ")", givesBoolean, left.ofIndex || right.ofIndex};
+                // computed for every element, one the kernel guards too (`w != 0 ? i % w : 0`): an int's % by 0 traps
+                if (binary->operatorToken == SyntaxKind::PercentToken && isWhole(binary->left) &&
+                    isWhole(binary->right) && stripped(binary->right) != SyntaxKind::NumericLiteral)
+                    value.text = "(" + right.text + " != 0 ? " + value.text + " : 0)";
+                return true;
+            }
+            case SyntaxKind::CallExpression: {
+                auto call = expression.as<CallExpression>();
+                if (call->expression != SyntaxKind::PropertyAccessExpression)
+                    return false;
+                auto access = call->expression.as<PropertyAccessExpression>();
+                if (access->expression != SyntaxKind::Identifier ||
+                    MLIRHelper::getName(access->expression.as<Identifier>()) != "Math")
+                    return false;
+                static const std::set<std::string> functions{"abs", "floor", "ceil", "round", "trunc", "sqrt", "exp",
+                                                             "log", "sin",   "cos",  "tanh",  "pow",   "max",  "min"};
+                auto name = MLIRHelper::getName(access->name);
+                if (!functions.count(name) || call->arguments.size() == 0)
+                    return false;
+                value.text = "Math." + name + "(";
+                for (size_t index = 0; index < call->arguments.size(); index++)
+                {
+                    IndexValue argument;
+                    if (!valueText(call->arguments[index], argument) || argument.isBoolean)
+                        return false;
+                    value.text += (index ? ", " : "") + argument.text;
+                    value.ofIndex = value.ofIndex || argument.ofIndex;
+                }
+                value.text += ")";
+                return true;
+            }
+            default:
+                return false;
+            }
+        };
+        // whether an int (isWhole) is made of the index
+        std::function<bool(Expression)> mentionsIndex = [&](Expression expression) -> bool {
+            expression = stripped(expression);
+            if (expression == SyntaxKind::Identifier)
+            {
+                auto name = MLIRHelper::getName(expression.as<Identifier>());
+                if (current->locals.count(name))
+                    return indexInts.count(name) || (valueLocals.count(name) && valueLocals[name].ofIndex);
+                return isIndex(expression);
+            }
+            if (expression == SyntaxKind::PrefixUnaryExpression)
+                return mentionsIndex(expression.as<PrefixUnaryExpression>()->operand.as<Expression>());
+            if (expression == SyntaxKind::BinaryExpression)
+                return mentionsIndex(expression.as<BinaryExpression>()->left) ||
+                       mentionsIndex(expression.as<BinaryExpression>()->right);
+            if (expression == SyntaxKind::ConditionalExpression)
+                return mentionsIndex(expression.as<ConditionalExpression>()->whenTrue) ||
+                       mentionsIndex(expression.as<ConditionalExpression>()->whenFalse);
+            return false;
+        };
+        // an int made of the index the graph would finish (`i * p`, p an int assigned in an if): the CPU rounds its
+        // result to f16 once, the graph the index first
+        auto roundsIndexEarly = [&](BinaryExpression binary) {
+            IndexValue left, right;
+            auto leftIs = valueText(binary->left, left), rightIs = valueText(binary->right, right);
+            auto leftInt = !leftIs && isWhole(binary->left), rightInt = !rightIs && isWhole(binary->right);
+            return (leftInt || rightInt) && (leftIs || leftInt) && (rightIs || rightInt) &&
+                   (mentionsIndex(binary->left) || mentionsIndex(binary->right) || left.ofIndex || right.ofIndex);
+        };
+        auto valueToken = [&](const IndexValue &value) {
+            return sourceToken({-1, 7, value.isBoolean ? "(" + value.text + " ? 1 : 0)" : value.text, 0});
+        };
+
         // a value used more than once is made once: `L<k>` stands for shared[k]'s tokens until the program is put
         // together, where its first use is the tokens and `s<k>` and the others `g<k>` (NpuRuntime.c)
         std::vector<std::string> shared;
@@ -5612,6 +5885,26 @@ namespace mlirgen
         std::function<mlir::LogicalResult(CallExpression, std::string &, bool &)> inlineCall;
         auto reads = [&](Expression expression, std::string &tokens, bool &handled) -> mlir::LogicalResult {
             handled = true;
+
+            // the index, or a value made of it and numbers (but `i < n`, a mask the runtime makes faster, and `&&` and
+            // `||` of those, which are the graph's)
+            auto isMask = expression == SyntaxKind::BinaryExpression &&
+                          (isIndex(expression.as<BinaryExpression>()->left) ||
+                           isIndex(expression.as<BinaryExpression>()->right) ||
+                           expression.as<BinaryExpression>()->operatorToken == SyntaxKind::AmpersandAmpersandToken ||
+                           expression.as<BinaryExpression>()->operatorToken == SyntaxKind::BarBarToken);
+            IndexValue ofIndex;
+            if (valueText(expression, ofIndex) && ofIndex.ofIndex && !(isMask && ofIndex.isBoolean))
+            {
+                tokens = valueToken(ofIndex);
+                return mlir::success();
+            }
+
+            if (expression == SyntaxKind::BinaryExpression && roundsIndexEarly(expression.as<BinaryExpression>()))
+                return failAt(expression, "so an int made of its index '" + indexName + "' is made of it and numbers "
+                                          "alone: not of an int an if gives a value, or of a parameter that is not an "
+                                          "int or a number (the NPU would round the index first): declare the local "
+                                          "f16");
 
             // a call of a function of the program's: its body inlined
             if (expression == SyntaxKind::CallExpression)
@@ -5704,8 +5997,15 @@ namespace mlirgen
 
                 std::string bound;
                 if (left == right || !numberText(left ? binary->right : binary->left, bound))
-                    return failAt(expression, "so its index '" + indexName + "' is compared with numbers and its "
-                                              "number parameters only (+, - and *)");
+                {
+                    // a bound the runtime's mask does not take (`i < n / 2`, an f16 one), or an array's value
+                    roundedNumber.clear();
+                    if (ofIndex.ofIndex && valueText(expression, ofIndex))
+                        tokens = valueToken(ofIndex);
+                    else
+                        handled = false;
+                    return mlir::success();
+                }
                 // `bound < i` is `i > bound`
                 static const int flipped[] = {2, 3, 0, 1, 4, 5};
                 tokens = sourceToken({-1, 3, bound, left ? op : flipped[op]});
@@ -5799,12 +6099,28 @@ namespace mlirgen
 
             // x[a * i + b] (a stride, a and b numbers and number parameters) or x[idx[i]] (a gather)
             Affine affine;
+            IndexValue at;
             if (!affineOf(argument, affine))
+            {
+                // x[i * i], x[Math.floor(i / 2)]: an index the CPU computes
+                if (valueText(argument, at) && !at.isBoolean)
+                {
+                    roundedNumber.clear();
+                    if (current->arrays.count(arrayName))
+                        return failAt(expression, "so it reads another element than " + indexName + " only of an "
+                                                  "array it does not write: " + arrayName + " is written");
+                    windowed.insert(arrayName);
+                    tokens = sourceToken({parameter->second, 8, at.text, 0});
+                    return mlir::success();
+                }
+
                 return failAt(expression, "so it reads " + arrayName + "[" + indexName + "], " + arrayName + "[" +
                                           indexName + " + k], " + arrayName + "[a * " + indexName + " + b] or " +
                                           arrayName + "[idx[" + indexName + "]] of its arrays, k, a and b made of "
                                           "numbers and its number parameters, not this element (idx an int[] or "
                                           "number[]: " + arrayName + "[a * idx[" + indexName + "] + b] too)");
+            }
+
             if (current->arrays.count(arrayName))
                 return failAt(expression, "so it reads another element than " + indexName + " only of an array it "
                                           "does not write: " + arrayName + " is written");
@@ -5833,10 +6149,7 @@ namespace mlirgen
             return npuProgramOf(loc(expression), expression, {}, tokens);
         };
 
-        // the locals that are an int on the CPU (declared so, or `let p = 0`): a value stored in one loses its
-        // fraction there, which the graph does not follow, so one is given whole numbers only
-        std::set<std::string> intLocals;
-        std::function<bool(Expression)> isWhole = [&](Expression expression) -> bool {
+        isWhole = [&](Expression expression) -> bool {
             expression = stripped(expression);
             if (expression == SyntaxKind::NumericLiteral)
             {
@@ -5846,7 +6159,10 @@ namespace mlirgen
             if (expression == SyntaxKind::Identifier)
             {
                 auto name = MLIRHelper::getName(expression.as<Identifier>());
-                return intLocals.count(name) || (loopValues.count(name) && !current->locals.count(name));
+                return intLocals.count(name) ||
+                       (!current->locals.count(name) &&
+                        (loopValues.count(name) || (indexIsInt && isIndex(expression)) ||
+                         (!inHelper && wholeNumber(expression))));
             }
             if (expression == SyntaxKind::PrefixUnaryExpression)
             {
@@ -5864,7 +6180,7 @@ namespace mlirgen
                 auto binary = expression.as<BinaryExpression>();
                 auto op = (SyntaxKind)binary->operatorToken;
                 return (op == SyntaxKind::PlusToken || op == SyntaxKind::MinusToken ||
-                        op == SyntaxKind::AsteriskToken) &&
+                        op == SyntaxKind::AsteriskToken || op == SyntaxKind::PercentToken) &&
                        isWhole(binary->left) && isWhole(binary->right);
             }
             return false;
@@ -5918,8 +6234,46 @@ namespace mlirgen
                 if (intLocals.count(name) && (binary->operatorToken == SyntaxKind::SlashEqualsToken ||
                                               !isWhole(binary->right)))
                     return failInt(binary, name);
+                // of the index and numbers still (`p += i`): the local's value stays the CPU's, in its type
+                auto before = valueLocals.find(name);
+                IndexValue given;
+                auto isValue = valueText(binary->right, given) && !given.isBoolean;
+                auto isInt = intLocals.count(name) > 0;
+                auto ofIndex = mentionsIndex(binary->right) || (token && indexInts.count(name));
+                if (isValue && token)
+                {
+                    isValue = before != valueLocals.end() && !before->second.isBoolean;
+                    if (isValue)
+                    {
+                        auto op = !strcmp(token, "add")   ? " + "
+                                  : !strcmp(token, "sub") ? " - "
+                                  : !strcmp(token, "mul") ? " * "
+                                                          : " / ";
+                        given = {"(" + before->second.text + op + given.text + ")", false,
+                                 given.ofIndex || before->second.ofIndex};
+                    }
+                }
+                auto type = isInt ? std::string("int") : localTypes[name];
+                // (p = p * p in a loop: text that doubles each pass is left to the graph)
+                isValue = isValue && !type.empty() && given.text.size() < 2000;
+                if (token && isInt && !isValue &&
+                    (indexInts.count(name) || mentionsIndex(binary->right)))
+                    return failAt(binary, "so an int made of its index '" + indexName + "' is made of it and numbers "
+                                          "alone (the NPU would round the index first): declare '" + name + "' f16");
+                if (isValue)
+                    given.text = "(<" + type + ">" + given.text + ")";
+                if (isValue && given.ofIndex)
+                    value = valueToken(given);
                 current->locals[name] = share(value);
                 indexLocals.erase(name);
+                if (isValue)
+                    valueLocals[name] = given;
+                else
+                    valueLocals.erase(name);
+                if (isInt && ofIndex)
+                    indexInts.insert(name);
+                else
+                    indexInts.erase(name);
                 return mlir::success();
             }
 
@@ -6169,10 +6523,49 @@ namespace mlirgen
                     }
                     roundedNumber.clear();
 
-                    std::string value;
-                    if (mlir::failed(valueOf(declaration->initializer, value)))
-                        return mlir::failure();
+                    // a value of the index and numbers: the local is it too, in its own type
+                    IndexValue ofIndex;
+                    auto isValue = valueText(declaration->initializer, ofIndex);
                     auto whole = isWhole(declaration->initializer);
+                    valueLocals.erase(localName);
+                    if (isValue && declaration->type && !ofIndex.isBoolean)
+                    {
+                        auto type = numberTypeText(declaration->type);
+                        isValue = !type.empty();
+                        ofIndex.text = "(<" + type + ">" + ofIndex.text + ")";
+                    }
+
+                    std::string value;
+                    if (isValue && (ofIndex.ofIndex || (declaration->type && !whole &&
+                                                        numberTypeText(declaration->type) == "int")))
+                    {
+                        value = valueToken(ofIndex);
+                        whole = whole || (declaration->type && !ofIndex.isBoolean);
+                    }
+                    else if (mlir::failed(valueOf(declaration->initializer, value)))
+                        return mlir::failure();
+                    // its type: declared, else a number's unless a parameter in it is of a smaller one
+                    auto typeText = declaration->type ? numberTypeText(declaration->type) : std::string();
+                    if (!declaration->type && isValue && !ofIndex.isBoolean)
+                    {
+                        typeText = "number";
+                        for (auto &entry : parameterOf)
+                        {
+                            auto parameterType = numberTypeText(kernelParameters[entry.second + 1]->type);
+                            if (ofIndex.text.find("__p" + std::to_string(entry.second)) != std::string::npos &&
+                                (parameterType == "f16" || parameterType == "f32"))
+                                typeText.clear();
+                        }
+                        if (ofIndex.text.find("<f") != std::string::npos)
+                            typeText.clear();
+                    }
+                    localTypes[localName] = typeText;
+                    if (mentionsIndex(declaration->initializer))
+                        indexInts.insert(localName);
+                    else
+                        indexInts.erase(localName);
+                    if (isValue && ofIndex.text.size() < 2000)
+                        valueLocals[localName] = ofIndex;
                     auto isInt = declaration->type
                                      ? isa_and_nonnull<mlir::IntegerType>(getType(declaration->type, genContext))
                                      : whole;
@@ -6181,7 +6574,10 @@ namespace mlirgen
                     if (isInt)
                         intLocals.insert(localName);
                     else
+                    {
                         intLocals.erase(localName);
+                        indexInts.erase(localName);
+                    }
                     current->locals[localName] = share(value);
                 }
 
@@ -6216,9 +6612,20 @@ namespace mlirgen
                 protectedLocals.insert(names.begin(), names.end());
                 auto outer = current;
                 current = &whenTrue;
+                auto valuesBefore = valueLocals;
                 auto ranTrue = run(ifStatement->thenStatement);
                 current = &whenFalse;
+                auto valuesTrue = valueLocals;
+                valueLocals = valuesBefore;
+                auto indexIntsTrue = indexInts;
                 auto ranFalse = ifStatement->elseStatement ? run(ifStatement->elseStatement) : mlir::success();
+                indexInts.insert(indexIntsTrue.begin(), indexIntsTrue.end());
+                for (auto it = valueLocals.begin(); it != valueLocals.end();)
+                {
+                    auto other = valuesTrue.find(it->first);
+                    it = other != valuesTrue.end() && other->second.text == it->second.text ? std::next(it)
+                                                                                           : valueLocals.erase(it);
+                }
                 current = outer;
                 protectedLocals = outerProtected;
                 for (auto it = indexLocals.begin(); it != indexLocals.end();)
@@ -6298,6 +6705,7 @@ namespace mlirgen
 
             // the arguments' values, where the call is
             Values inner;
+            std::map<std::string, IndexValue> innerValues;
             for (size_t index = 0; index < helper->parameters.size(); index++)
             {
                 auto parameter = helper->parameters[index];
@@ -6310,13 +6718,25 @@ namespace mlirgen
                 std::string value;
                 if (mlir::failed(valueOf(call->arguments[index], value)))
                     return mlir::failure();
-                inner.locals[MLIRHelper::getName(parameter->name.as<Identifier>())] = share(value);
+                auto parameterName = MLIRHelper::getName(parameter->name.as<Identifier>());
+                inner.locals[parameterName] = share(value);
+                IndexValue ofIndex;
+                if (valueText(call->arguments[index], ofIndex) && !ofIndex.isBoolean)
+                {
+                    ofIndex.text = "(<" + numberTypeText(parameter->type) + ">" + ofIndex.text + ")";
+                    innerValues[parameterName] = ofIndex;
+                }
             }
 
             // the body, on its own locals
             auto outer = current;
             auto outerLoops = loopValues;
             auto outerIndexLocals = indexLocals;
+            auto outerValues = valueLocals;
+            valueLocals = innerValues;
+            auto outerIndexInts = indexInts;
+            auto outerTypes = localTypes;
+            indexInts.clear();
             auto outerProtected = protectedLocals;
             auto outerInts = intLocals;
             intLocals.clear();
@@ -6332,6 +6752,9 @@ namespace mlirgen
                 current = outer;
                 loopValues = outerLoops;
                 indexLocals = outerIndexLocals;
+                valueLocals = outerValues;
+                indexInts = outerIndexInts;
+                localTypes = outerTypes;
                 protectedLocals = outerProtected;
                 intLocals = outerInts;
             });
@@ -6535,6 +6958,24 @@ namespace mlirgen
             declareNumber("__v" + std::to_string(parameter), parameter);
         }
 
+        // the numbers the index's values are made of, in the kernel's types (`__p<parameter>`, valueText's)
+        std::set<int> valuesUsed;
+        for (auto input : inputs)
+        {
+            auto &source = sources[input];
+            if (source.kind != 7 && source.kind != 8)
+                continue;
+            for (auto at = source.text.find("__p"); at != std::string::npos; at = source.text.find("__p", at + 3))
+                valuesUsed.insert(atoi(source.text.c_str() + at + 3));
+        }
+        for (auto parameter : valuesUsed)
+        {
+            text += "const __p" + std::to_string(parameter) + ": " +
+                    numberTypeText(kernelParameters[parameter + 1]->type) + " = __hole" +
+                    std::to_string(holes.size()) + ";\n";
+            holes.push_back(argumentOf(parameter));
+        }
+
         std::string calls = "if (__n > 0) {\n__npuRunBegin(\"" + renumbered + "\");\n";
         for (size_t index = 0; index < inputs.size(); index++)
         {
@@ -6554,6 +6995,14 @@ namespace mlirgen
             }
             case 2:
                 calls += "__npuRunWindow(" + as + ", " + source.text + ", __n);\n";
+                break;
+            case 7:
+                calls += "__npuRunValues(__n);\nfor (let __k: int = 0; __k < __n; __k++) __npuRunValue(__k, " +
+                         source.text + ");\n";
+                break;
+            case 8:
+                calls += "__npuRunElements(" + as + ", __n);\nfor (let __k: int = 0; __k < __n; __k++) "
+                         "__npuRunElement(__k, " + source.text + ");\n";
                 break;
             case 4:
                 calls += "__npuRunStride(" + as + ", " + source.scale + ", " + source.text + ", __n);\n";

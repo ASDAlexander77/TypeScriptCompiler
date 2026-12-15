@@ -5,7 +5,8 @@
 # npu_kernels.ts (npuLaunch's kernels against the same kernels on the CPU), npu_stencils.ts (kernels reading
 # neighbours and comparing their index, against the CPU), npu_gather.ts (kernels reading x[a * i + b] and
 # x[idx[i]], against the CPU), npu_rows.ts (gathers by a
-# scaled index, against the CPU), npu_calls.ts (kernels calling functions, inlined, against the CPU), npu_index.ts (gathers by int[] and number[] index arrays and through locals, against
+# scaled index, against the CPU), npu_values.ts (the index as
+# a value, against the CPU), npu_calls.ts (kernels calling functions, inlined, against the CPU), npu_index.ts (gathers by int[] and number[] index arrays and through locals, against
 # the CPU), npu_loops.ts (kernels with loops, unrolled, against the CPU), and npu_groups.ts (calls one after another
 # run as one graph, against the CPU; TSLANG_NPU_GROUP=0 runs them one at a time, the same results).
 
@@ -107,8 +108,22 @@ tslang_add_npu_error_test(launch-gather-scaled launch_gather_scaled.ts
     "npuLaunch: 'evens' runs on the NPU element-wise, so it reads x\\[i\\], x\\[i \\+ k\\], x\\[a \\* i \\+ b\\] or x\\[idx\\[i\\]\\] of its arrays")
 tslang_add_npu_error_test(launch-index-written launch_index_written.ts
     "npuLaunch: 'chase' runs on the NPU element-wise, so it reads another element than i only of an array it does not write: 'idx' is written")
-tslang_add_npu_error_test(launch-index launch_index.ts
-    "npuLaunch: 'ramp' runs on the NPU element-wise, so its index 'i' is no value there")
+# the index as a value (i * 2 + w, i % w == 0), and x[i * i]: made on the CPU, element by element
+add_test(NAME test-npu-compile-launch-index
+         COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${npu_compile_dir}/launch_index.ts" -o -)
+set_tests_properties(test-npu-compile-launch-index PROPERTIES
+                     PASS_REGULAR_EXPRESSION "call void @__tslang_npu_run_values\\(i32 3\\).*call void @__tslang_npu_run_value\\(i32.*call void @__tslang_npu_run_elements\\(ptr [^,]+, i32 3\\).*call void @__tslang_npu_run_element\\(i32"
+                     FAIL_REGULAR_EXPRESSION "${npu_fail_pattern}" TIMEOUT 120)
+tslang_add_npu_error_test(launch-int-branch launch_int_branch.ts
+    "npuLaunch: 'k' runs on the NPU element-wise, so an int made of its index 'i' is made of it and numbers alone")
+# an int assigned again stays the CPU's value: i * p, p 2 and then 3
+add_test(NAME test-npu-compile-launch-int-assigned
+         COMMAND $<TARGET_FILE:tslang> --emit=mlir --no-default-lib "${npu_compile_dir}/launch_int_assigned.ts")
+set_tests_properties(test-npu-compile-launch-int-assigned PROPERTIES
+                     PASS_REGULAR_EXPRESSION "\"p0\""
+                     FAIL_REGULAR_EXPRESSION "${npu_fail_pattern}" TIMEOUT 120)
+tslang_add_npu_error_test(launch-int-value launch_int_value.ts
+    "npuLaunch: 'k' runs on the NPU element-wise, so its int 'p' is given whole numbers only")
 tslang_add_npu_error_test(launch-shift-written launch_shift_written.ts
     "npuLaunch: 'prefix' runs on the NPU element-wise, so it reads another element than i only of an array it does not write")
 # a stencil: its index compared with bounds (masks) and its neighbours (windows), 0 to 1 and n - 1, offsets -1 and 1
@@ -179,6 +194,12 @@ set_tests_properties(test-npu-compile-launch-int-argument PROPERTIES
 tslang_add_npu_error_test(launch-rows-number launch_rows_number.ts "npuLaunch: 'k' runs on the NPU element-wise, so it reads x\\[i\\]")
 tslang_add_npu_error_test(launch-rows-half launch_rows_half.ts
     "npuLaunch: 'k' runs on the NPU element-wise, so an index is made of int and number parameters: 's' rounds it on the CPU, declare it number")
+# x[i * s], s an f16: an index the CPU computes, as it rounds there
+add_test(NAME test-npu-compile-launch-index-half
+         COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${npu_compile_dir}/launch_index_half.ts" -o -)
+set_tests_properties(test-npu-compile-launch-index-half PROPERTIES
+                     PASS_REGULAR_EXPRESSION "call void @__tslang_npu_run_elements\\(ptr [^,]+, i32 3\\).*call void @__tslang_npu_run_element\\(i32"
+                     FAIL_REGULAR_EXPRESSION "${npu_fail_pattern}" TIMEOUT 120)
 tslang_add_npu_error_test(launch-rows-typed launch_rows_typed.ts
     "npuLaunch: 'k' runs on the NPU element-wise, so a local made of an index array's element keeps its value: declare 'j' without a type")
 tslang_add_npu_error_test(launch-rows-mask launch_rows_mask.ts

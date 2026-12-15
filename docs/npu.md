@@ -245,8 +245,8 @@ result. The kernel is the same function the CPU (or `gpuLaunch`) runs.
     `ceil`, `pow`, `max`, `min`, `npuSigmoid`, `npuRelu`.
 - A kernel may read its neighbours and compare its index too ([below](#neighbours-and-the-index)), run loops it
   unrolls ([Loops](#loops)), and call functions of the program ([Calls](#calls-of-functions)).
-- Anything else is an error when the program is compiled, naming it: another element than those (`x[i * i]`), the
-  index as a value (`out[i] = i * 2`: `its index 'i' is no value there`), a loop whose bounds are not known when
+- Anything else is an error when the program is compiled, naming it: another element than those
+  (`x[i + x[i]]`), a loop whose bounds are not known when
   compiling, a `return`, a call of a function the kernel cannot inline, an array that is not `f16`.
 - A local that is an `int` on the CPU (`let p = 0`, or declared so) is given whole numbers only: `p = p + x[i]`, which
   drops the fraction there, is an error. Declare it `let p: f16 = 0`.
@@ -305,11 +305,27 @@ npuLaunch(smooth, n, x, out, n);
   local is not compared: compare `idx[i]`. An `f16[]`'s index is not scaled or offset: arithmetic on an `f16` rounds as
   an `f16` or not by the other operand's type on the CPU, which the runtime's copy would not follow.
 - An `Int32Array` is an index array as an `int[]` is, and a `Float64Array` as a `number[]`.
-- A number parameter an index is made of, or is compared with, is an `int` or a `number`. An `f16` or `float` one is an
-  error: on the CPU `i * s` is then an `f16` or `float` and rounds (`x[4097 * s]` reads element 4096 for `s` 1).
+- A number parameter that scales or offsets `idx[i]`, or is compared with it, is an `int` or a `number`. An `f16` or
+  `float` one is an error: the CPU rounds with it. With the kernel's index (`x[i * s]`) it may be any of them, and
+  rounds as on the CPU (`x[4097 * s]` reads element 4096 for an `f16` `s` of 1).
 - **The index compared** with numbers and number parameters (`i > 0`, `i < n - 1`, `i >= w`): the runtime makes a
-  mask of 1s and 0s for it, exact for any `n` (an `f16` index would not be past 2048). The index as a value
-  (`i * 2`) is still an error.
+  mask of 1s and 0s for it, exact for any `n` (an `f16` index would not be past 2048).
+- **The index as a value**: `i / n`, `i % w`, `Math.floor(i / w)`, `Math.sin(i * k / 100)`, `i % 2 == 0`, made of the
+  index, numbers, number parameters and loop variables with `+ - * / %`, comparisons and `Math`'s `abs`, `floor`,
+  `ceil`, `round`, `trunc`, `sqrt`, `exp`, `log`, `sin`, `cos`, `tanh`, `pow`, `max` and `min`. The program computes
+  it for each element on the CPU, in the kernel's own types, and gives the NPU the result, rounded to `f16` once: so
+  `i / n` is right for any `n`, where an `f16` index would round past 2048 and be `Infinity` past 65504. A local made
+  so (`const row = Math.floor(i / w)`) keeps its exact value where it is used in another such value or an index, until
+  it is assigned again. Met by an array's value (`i * x[i]`), it is an `f16`, as an int is on the CPU; a `number` there
+  (`(i / n) * x[i]`) may give a result one `f16` step from the CPU's.
+- An int made of the index is computed so as a whole: `i * p`, `p` an int an `if` gave a value, is an error, as the
+  graph would round the index first. Declare such a local `f16`.
+- **An element at such an index**: `x[i * i]`, `x[col * w + row]` (a transpose), `x[0]`, `taps[k]` in a loop; also 0
+  outside the array. The CPU
+  computes each index; `x[a * i + b]` is a stride, which the runtime copies faster.
+- Each such value or index costs the CPU about 2 ms for 1M elements (285K): `x[i] + i / n` takes 2.9 ms, `x[i] + n`
+  0.85 ms, and the first, alone, 2.7 to 3.2 ms as a loop on the CPU. It pays in a kernel that does more.
+  `test/npu/npu_values.ts` checks these against the CPU, exactly, over 70000 elements.
 - An array read at another element than `i`, or used as an index array, is not one the kernel writes: `x[i] = x[i] + x[i - 1]` is an error, as
   on a GPU each element would read another's old or new value. Given as both (`npuLaunch(smooth, n, x, x, n)`), the
   call stops the program.
@@ -481,11 +497,10 @@ times the integrated GPU's `float` products here (in `f16`). A discrete GPU is f
 ## Not done
 
 - `npuLaunch` of kernels with loops whose bounds are known only when the program runs, or that read other elements
-  than `x[a * i + b]` and `x[a * idx[i] + b]` (`x[i * i]`, `x[idx[i] + i]`), or that use the index as a value
-  (`out[i] = i * 2`).
+  than `x[a * i + b]` and `x[a * idx[i] + b]`, and at an index made of `i` and numbers (so not `x[idx[i] + i]`).
 - Arrays kept on the NPU between calls that are not one after another (as `GpuArray`s are on the GPU): each such call
   copies. Measured on the 285K the copies are 5 to 20% of a call, as the NPU shares the CPU's memory.
 - Other NPUs: AMD's and Qualcomm's have no Level Zero driver (DirectML reaches them on Windows).
 - Tests on CI, which has no NPU: `test/npu/CMakeLists.txt` compiles the calls and checks the errors; `npu_matmul.ts`,
   `npu_run.ts`, `npu_conv_reduce.ts`, `npu_kernels.ts`, `npu_stencils.ts`, `npu_gather.ts`, `npu_index.ts`,
-  `npu_rows.ts`, `npu_loops.ts`, `npu_calls.ts` and `npu_groups.ts` run by hand.
+  `npu_rows.ts`, `npu_values.ts`, `npu_loops.ts`, `npu_calls.ts` and `npu_groups.ts` run by hand.
