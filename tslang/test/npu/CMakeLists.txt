@@ -147,7 +147,18 @@ set_tests_properties(test-npu-compile-launch-call PROPERTIES
 tslang_add_npu_error_test(launch-call-outer launch_call_outer.ts
     "npuLaunch: 'twice' runs on the NPU element-wise, so a function it calls reads its own parameters and locals only, not 'scale'")
 tslang_add_npu_error_test(launch-call-array launch_call_array.ts
-    "npuLaunch: 'copy' runs on the NPU element-wise, so its array 'x' is read as x\\[i\\] only")
+    "npuLaunch: 'copy' runs on the NPU element-wise, so a function it calls takes f16 and number parameters: not 'a' of 'first'")
+tslang_add_npu_error_test(launch-call-int launch_call_int.ts
+    "npuLaunch: 'k' runs on the NPU element-wise, so a function it calls takes f16 and number parameters: not 'v' of 'f'")
+tslang_add_npu_error_test(launch-call-global launch_call_global.ts
+    "npuLaunch: 'k' runs on the NPU element-wise, so it assigns its own locals and its arrays' element i only, not 'count'")
+tslang_add_npu_error_test(launch-int-local launch_int_local.ts
+    "npuLaunch: 'k' runs on the NPU element-wise, so its int 'p' is given whole numbers only")
+add_test(NAME test-npu-compile-launch-call-loop
+         COMMAND $<TARGET_FILE:tslang> --emit=mlir --no-default-lib "${npu_compile_dir}/launch_call_loop.ts")
+set_tests_properties(test-npu-compile-launch-call-loop PROPERTIES
+                     PASS_REGULAR_EXPRESSION "\"p0 p0 mul c0 add s0 p0 mul c1 add s1 p0 mul c2 add s2\""
+                     FAIL_REGULAR_EXPRESSION "${npu_fail_pattern}" TIMEOUT 120)
 tslang_add_npu_error_test(launch-call-recursive launch_call_recursive.ts
     "npuLaunch: 'ground' runs on the NPU element-wise, so a function it calls is not called again inside its own call: 'down'")
 tslang_add_npu_error_test(launch-call-return launch_call_return.ts

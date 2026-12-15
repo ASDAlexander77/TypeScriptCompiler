@@ -41,7 +41,7 @@ function apply(i: int, x: f16[], out: f16[], lo: number) {
 
 function make(n: int, k: int) {
     const x: f16[] = [];
-    for (let i = 0; i < n; i++) x.push(<f16>(((i * k) % 13) - 6));
+    for (let i = 0; i < n; i++) x.push(<f16>((((i * k) % 37) - 12) * 0.75));
     return x;
 }
 

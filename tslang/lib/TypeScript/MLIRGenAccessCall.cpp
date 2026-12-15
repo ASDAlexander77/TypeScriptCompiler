@@ -5756,6 +5756,47 @@ namespace mlirgen
             return npuProgramOf(loc(expression), expression, {}, tokens);
         };
 
+        // the locals that are an int on the CPU (declared so, or `let p = 0`): a value stored in one loses its
+        // fraction there, which the graph does not follow, so one is given whole numbers only
+        std::set<std::string> intLocals;
+        std::function<bool(Expression)> isWhole = [&](Expression expression) -> bool {
+            expression = stripped(expression);
+            if (expression == SyntaxKind::NumericLiteral)
+            {
+                auto text = convertWideToUTF8(expression.as<NumericLiteral>()->text);
+                return !text.empty() && llvm::all_of(text, [](char c) { return c >= '0' && c <= '9'; });
+            }
+            if (expression == SyntaxKind::Identifier)
+            {
+                auto name = MLIRHelper::getName(expression.as<Identifier>());
+                return intLocals.count(name) || (loopValues.count(name) && !current->locals.count(name));
+            }
+            if (expression == SyntaxKind::PrefixUnaryExpression)
+            {
+                auto unary = expression.as<PrefixUnaryExpression>();
+                return (unary->_operator == SyntaxKind::MinusToken || unary->_operator == SyntaxKind::PlusToken) &&
+                       isWhole(unary->operand.as<Expression>());
+            }
+            if (expression == SyntaxKind::ConditionalExpression)
+            {
+                auto conditional = expression.as<ConditionalExpression>();
+                return isWhole(conditional->whenTrue) && isWhole(conditional->whenFalse);
+            }
+            if (expression == SyntaxKind::BinaryExpression)
+            {
+                auto binary = expression.as<BinaryExpression>();
+                auto op = (SyntaxKind)binary->operatorToken;
+                return (op == SyntaxKind::PlusToken || op == SyntaxKind::MinusToken ||
+                        op == SyntaxKind::AsteriskToken) &&
+                       isWhole(binary->left) && isWhole(binary->right);
+            }
+            return false;
+        };
+        auto failInt = [&](Node node, const std::string &name) {
+            return failAt(node, "so its int '" + name + "' is given whole numbers only (an int drops a fraction, the "
+                                "NPU computes in f16): declare it f16");
+        };
+
         // an assignment of a local or of an array's element i, `=` or an arithmetic `op=`
         auto assign = [&](BinaryExpression binary) -> mlir::LogicalResult {
             const char *token = nullptr;
@@ -5797,6 +5838,9 @@ namespace mlirgen
                 if (!current->locals.count(name))
                     return failAt(left, "so it assigns its own locals and its arrays' element " + indexName +
                                         " only, not '" + name + "'");
+                if (intLocals.count(name) && (binary->operatorToken == SyntaxKind::SlashEqualsToken ||
+                                              !isWhole(binary->right)))
+                    return failInt(binary, name);
                 current->locals[name] = share(value);
                 indexLocals.erase(name);
                 return mlir::success();
@@ -5903,8 +5947,8 @@ namespace mlirgen
             double value;
             if (!constantOf(declarations[0]->initializer, value))
                 return form();
-            if (name == indexName || parameterOf.count(name) || current->locals.count(name) || loopValues.count(name) ||
-                indexLocals.count(name))
+            if ((!inHelper && (name == indexName || parameterOf.count(name))) || current->locals.count(name) ||
+                loopValues.count(name) || indexLocals.count(name))
                 return failAt(declarations[0], "so a loop's variable is a name of its own, not '" + name + "'");
 
             // k < b
@@ -6036,6 +6080,16 @@ namespace mlirgen
                     std::string value;
                     if (mlir::failed(valueOf(declaration->initializer, value)))
                         return mlir::failure();
+                    auto whole = isWhole(declaration->initializer);
+                    auto isInt = declaration->type
+                                     ? isa_and_nonnull<mlir::IntegerType>(getType(declaration->type, genContext))
+                                     : whole;
+                    if (isInt && !whole)
+                        return failInt(declaration, localName);
+                    if (isInt)
+                        intLocals.insert(localName);
+                    else
+                        intLocals.erase(localName);
                     current->locals[localName] = share(value);
                 }
 
@@ -6142,6 +6196,14 @@ namespace mlirgen
                 return failAt(call, "so a function it calls is given each of its parameters: '" + name + "' takes " +
                                         std::to_string(helper->parameters.size()));
 
+            // an f16 or a number, as the graph computes; an int's values lose their fractions on the CPU
+            auto isFloat = [&](Node typeNode) {
+                auto type = getType(typeNode, genContext);
+                return type && (isa<mlir::FloatType>(type) || isa<mlir_ts::NumberType>(type));
+            };
+            if (helper->type && !isFloat(helper->type))
+                return failAt(call, "so a function it calls returns an f16 or a number: not '" + name + "'");
+
             // the arguments' values, where the call is
             Values inner;
             for (size_t index = 0; index < helper->parameters.size(); index++)
@@ -6149,6 +6211,10 @@ namespace mlirgen
                 auto parameter = helper->parameters[index];
                 if (parameter->name != SyntaxKind::Identifier || parameter->dotDotDotToken || parameter->initializer)
                     return failAt(call, "so a function it calls takes plain parameters: not '" + name + "'s");
+                if (!parameter->type || !isFloat(parameter->type))
+                    return failAt(call, "so a function it calls takes f16 and number parameters: not '" +
+                                            MLIRHelper::getName(parameter->name.as<Identifier>()) + "' of '" + name +
+                                            "'");
                 std::string value;
                 if (mlir::failed(valueOf(call->arguments[index], value)))
                     return mlir::failure();
@@ -6160,6 +6226,8 @@ namespace mlirgen
             auto outerLoops = loopValues;
             auto outerIndexLocals = indexLocals;
             auto outerProtected = protectedLocals;
+            auto outerInts = intLocals;
+            intLocals.clear();
             loopValues.clear();
             indexLocals.clear();
             protectedLocals.clear();
@@ -6173,6 +6241,7 @@ namespace mlirgen
                 loopValues = outerLoops;
                 indexLocals = outerIndexLocals;
                 protectedLocals = outerProtected;
+                intLocals = outerInts;
             });
 
             for (size_t index = 0; index + 1 < statements.size(); index++)
@@ -6181,6 +6250,10 @@ namespace mlirgen
             std::string value;
             if (mlir::failed(valueOf(statements[statements.size() - 1].as<ReturnStatement>()->expression, value)))
                 return mlir::failure();
+            // `return p`, p an int: the function's type is int, and so is a local made of the call
+            if (!helper->type && isWhole(statements[statements.size() - 1].as<ReturnStatement>()->expression))
+                return failAt(call, "so a function it calls returns an f16 or a number: '" + name +
+                                        "' returns an int, declare its type");
             tokens = share(value);
             return mlir::success();
         };
