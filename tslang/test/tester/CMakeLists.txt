@@ -2895,6 +2895,14 @@ foreach(sweep_mm gc rc none own)
         tslang_add_test(NAME test-compile-${sweep_test}-${sweep_mm} COMMAND test-runner -mm=${sweep_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${sweep_test}.ts")
     endforeach()
 endforeach()
+# GitHub #1439 (a long binary expression in a function's body: walks of its nodes recursed once per level) and #1444
+# (`typeof` of a parameter in a generic function's return type)
+foreach(issues_mm gc rc none own)
+    foreach(issue_test 00long_binary_expression_function 00typeof_parameter_in_return_type)
+        tslang_add_test(NAME test-jit-${issue_test}-${issues_mm} COMMAND test-runner -jit -mm=${issues_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${issue_test}.ts")
+        tslang_add_test(NAME test-compile-${issue_test}-${issues_mm} COMMAND test-runner -mm=${issues_mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${issue_test}.ts")
+    endforeach()
+endforeach()
 # ...and two casts of an array of objects to any[] in the top-level code (the copy's counter was a module global
 # defined twice). Not -mm=own: a global initialized from another global's array is refused there
 foreach(sweep_mm gc rc none)
@@ -5496,6 +5504,29 @@ foreach(array_call_mm gc rc own)
                          "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build;${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
                          -P "${CMAKE_CURRENT_SOURCE_DIR}/own-defaultlib-facts.cmake")
         set_tests_properties(test-${array_call_mode}-${array_call_mm}-defaultlib-array-call-without-new PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
+    endforeach()
+endforeach()
+
+# GitHub #1443: `Array.from(arguments)`, against the real default library - the local `arguments` is held in, made again
+# while the generic's argument was evaluated for its type, was released by the scope ("null operand found"). Skipped when
+# that model's default library has not been built.
+foreach(arguments_from_mm gc rc own)
+    foreach(arguments_from_mode jit compile)
+        add_test(NAME test-${arguments_from_mode}-${arguments_from_mm}-defaultlib-arguments-array-from
+                 COMMAND ${CMAKE_COMMAND}
+                         "-DMODE=${arguments_from_mode}"
+                         "-DMM=${arguments_from_mm}"
+                         "-DTSLANG=$<TARGET_FILE:tslang>"
+                         "-DTSLANG_BIN=${CMAKE_BINARY_DIR}/bin"
+                         "-DTEST=${CMAKE_CURRENT_SOURCE_DIR}/defaultlib/arguments_array_from.ts"
+                         "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/arguments-array-from-${arguments_from_mm}-${arguments_from_mode}"
+                         "-DGC_LIB=${TEST_GC_LIBDIR}"
+                         "-DLLVM_LIB=${defaultlib_collector_llvm_lib}"
+                         "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
+                         "-DOPT=${defaultlib_collector_opt}"
+                         "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build;${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
+                         -P "${CMAKE_CURRENT_SOURCE_DIR}/own-defaultlib-facts.cmake")
+        set_tests_properties(test-${arguments_from_mode}-${arguments_from_mm}-defaultlib-arguments-array-from PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
     endforeach()
 endforeach()
 

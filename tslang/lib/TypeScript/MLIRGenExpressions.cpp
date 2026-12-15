@@ -5773,29 +5773,12 @@ namespace mlirgen
         llvm::StringSet<> names;
         std::string returnedBy;
 
+        // (each node of a tree from a work list: a recursion overflowed the stack on a long `a + b + c ...`, #1439)
         auto visitAll = [](Node from, std::function<void(Node)> each) {
-            std::function<void(Node)> walk = [&](Node node) {
-                if (!node)
-                {
-                    return;
-                }
-
+            ts::visitPreorder(from, [&](Node node) {
                 each(node);
-                ts::FuncT<> visitNode = [&](Node child) -> Node {
-                    walk(child);
-                    return undefined;
-                };
-                ts::ArrayFuncT<> visitArray = [&](NodeArray<Node> children) -> Node {
-                    for (auto child : children)
-                    {
-                        walk(child);
-                    }
-
-                    return undefined;
-                };
-                ts::forEachChild(node, visitNode, visitArray);
-            };
-            walk(from);
+                return true;
+            });
         };
 
         Node parent = objectLiteral->parent;
@@ -5975,12 +5958,8 @@ namespace mlirgen
             return found;
         };
 
-        std::function<void(Node)> usesIn = [&](Node node) {
-            if (!node)
-            {
-                return;
-            }
-
+        // (a work list, not a recursion: #1439)
+        ts::visitPreorder(scope, [&](Node node) {
             // given to a call or a `new`: the parameter's type at its place
             if (node == SyntaxKind::CallExpression || node == SyntaxKind::NewExpression)
             {
@@ -6032,12 +6011,7 @@ namespace mlirgen
                     else if (callee == SyntaxKind::Identifier)
                     {
                         auto calleeName = MLIRHelper::getName(callee.as<Identifier>());
-                        std::function<void(Node)> declaredIn = [&](Node child) {
-                            if (!child)
-                            {
-                                return;
-                            }
-
+                        ts::visitPreorder(scope, [&](Node child) {
                             if (child == SyntaxKind::VariableDeclaration)
                             {
                                 auto other = child.as<VariableDeclaration>();
@@ -6057,21 +6031,9 @@ namespace mlirgen
                                 }
                             }
 
-                            ts::FuncT<> visitNode = [&](Node grandChild) -> Node {
-                                declaredIn(grandChild);
-                                return undefined;
-                            };
-                            ts::ArrayFuncT<> visitArray = [&](NodeArray<Node> children) -> Node {
-                                for (auto grandChild : children)
-                                {
-                                    declaredIn(grandChild);
-                                }
 
-                                return undefined;
-                            };
-                            ts::forEachChild(child, visitNode, visitArray);
-                        };
-                        declaredIn(scope);
+                            return true;
+                        });
                     }
                 }
             }
@@ -6112,22 +6074,9 @@ namespace mlirgen
                 }
             }
 
-            ts::FuncT<> visitNode = [&](Node child) -> Node {
-                usesIn(child);
-                return undefined;
-            };
-            ts::ArrayFuncT<> visitArray = [&](NodeArray<Node> children) -> Node {
-                for (auto child : children)
-                {
-                    usesIn(child);
-                }
 
-                return undefined;
-            };
-            ts::forEachChild(node, visitNode, visitArray);
-        };
-
-        usesIn(scope);
+            return true;
+        });
     }
 
     mlir::Type MLIRGenImpl::unionMemberNamedByLiteral(mlir_ts::UnionType unionType, ObjectLiteralExpression objectLiteral,

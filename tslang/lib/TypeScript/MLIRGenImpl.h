@@ -5211,6 +5211,9 @@ class MLIRGenImpl
     std::tuple<mlir::LogicalResult, mlir::Type> getPairedGetAccessorType(SignatureDeclarationBase setAccessorAST,
                                                                         const GenContext &genContext);
 
+    mlir::Type getReturnTypeQueryingParams(TypeNode returnTypeAST, const FunctionPrototypeDOM::TypePtr &funcProto,
+                                           const GenContext &genContext);
+
     std::tuple<std::string, std::string> getNameOfFunction(SignatureDeclarationBase signatureDeclarationBaseAST,
                                                            const GenContext &genContext);
 
@@ -5279,55 +5282,7 @@ class MLIRGenImpl
         }
         else if (auto typeParameter = signatureDeclarationBaseAST->type)
         {
-            GenContext paramsGenContext(genContext);
-            paramsGenContext.funcProto = funcProto;
-
-            // the parameters are names in a return type that queries them (`(a: number): typeof a`, `{ a: typeof
-            // a }`). Only there: the type references made for them stay in the module as they are made here.
-            auto queriesNames = false;
-            {
-                ts::FuncT<> visitNode;
-                ts::ArrayFuncT<> visitArray;
-                visitNode = [&](Node node) -> Node {
-                    if (!node || queriesNames)
-                    {
-                        return undefined;
-                    }
-
-                    if (node == SyntaxKind::TypeQuery)
-                    {
-                        queriesNames = true;
-                        return undefined;
-                    }
-
-                    ts::forEachChild(node, visitNode, visitArray);
-                    return undefined;
-                };
-                visitArray = [&](NodeArray<Node> array) -> Node {
-                    for (auto node : array)
-                    {
-                        visitNode(node);
-                    }
-
-                    return undefined;
-                };
-                visitNode(typeParameter);
-            }
-
-            SymbolTableScopeT paramsScope(symbolTable);
-            for (const auto &param : params)
-            {
-                if (!queriesNames || param->getName().empty() || param->getName() == THIS_NAME || !param->getType())
-                {
-                    continue;
-                }
-
-                auto varDecl = std::make_shared<VariableDeclarationDOM>(param->getName(), param->getType(), param->getLoc());
-                auto typeRefVal = builder.create<mlir_ts::TypeRefOp>(param->getLoc(), param->getType());
-                declare(param->getLoc(), varDecl, typeRefVal, paramsGenContext);
-            }
-
-            auto returnType = getType(typeParameter, paramsGenContext);
+            auto returnType = getReturnTypeQueryingParams(typeParameter, funcProto, genContext);
 
             if (!returnType)
             {
@@ -22880,6 +22835,15 @@ class MLIRGenImpl
         GenContext evalGenContext(genContext);
         evalGenContext.allowPartialResolve = true;
         evalGenContext.funcOp = tempFuncOp;
+        // ...and so are the locals it declares: listed in the scope's own list, they were released at its exit, their
+        // slots gone with the scratch module (`Array.from(arguments)`: the local `arguments` is held in, made while
+        // the generic's argument was evaluated - "null operand found", GitHub #1443)
+        SmallVector<mlir::Value> evalOwnedVars;
+        if (evalGenContext.ownedVars)
+        {
+            evalGenContext.ownedVars = &evalOwnedVars;
+        }
+
         auto result = mlirGen(expr, evalGenContext);
         auto initValue = V(result);
         if (initValue)

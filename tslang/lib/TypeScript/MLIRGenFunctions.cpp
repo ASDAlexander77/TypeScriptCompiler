@@ -550,6 +550,65 @@ namespace mlirgen
         return {mlir::success(), isGenericTypes, params};
     }
 
+    // A function's declared return type, its parameters names in it when it queries them (`(a: number): typeof a`,
+    // `{ a: typeof a }`). Only then: the type references made for them stay in the module as they are made here.
+    // Each place that works the return type out again (a generic's instance, a body's discovery) has them too: a
+    // generic's instance could not resolve `typeof a` of `g<T>(a: T): { a: typeof a }` (GitHub #1444)
+    mlir::Type MLIRGenImpl::getReturnTypeQueryingParams(TypeNode returnTypeAST, const FunctionPrototypeDOM::TypePtr &funcProto,
+                                                        const GenContext &genContext)
+    {
+        GenContext paramsGenContext(genContext);
+        paramsGenContext.funcProto = funcProto;
+
+        auto queriesNames = false;
+        {
+            ts::FuncT<> visitNode;
+            ts::ArrayFuncT<> visitArray;
+            visitNode = [&](Node node) -> Node {
+                if (!node || queriesNames)
+                {
+                    return undefined;
+                }
+
+                if (node == SyntaxKind::TypeQuery)
+                {
+                    queriesNames = true;
+                    return undefined;
+                }
+
+                ts::forEachChild(node, visitNode, visitArray);
+                return undefined;
+            };
+            visitArray = [&](NodeArray<Node> array) -> Node {
+                for (auto node : array)
+                {
+                    visitNode(node);
+                }
+
+                return undefined;
+            };
+            visitNode(returnTypeAST);
+        }
+
+        SymbolTableScopeT paramsScope(symbolTable);
+        if (queriesNames && funcProto)
+        {
+            for (const auto &param : funcProto->getParams())
+            {
+                if (param->getName().empty() || param->getName() == THIS_NAME || !param->getType())
+                {
+                    continue;
+                }
+
+                auto varDecl = std::make_shared<VariableDeclarationDOM>(param->getName(), param->getType(), param->getLoc());
+                auto typeRefVal = builder.create<mlir_ts::TypeRefOp>(param->getLoc(), param->getType());
+                declare(param->getLoc(), varDecl, typeRefVal, paramsGenContext);
+            }
+        }
+
+        return getType(returnTypeAST, paramsGenContext);
+    }
+
     // the type a class's set accessor takes when its parameter has none: what the get accessor of the
     // same name returns. No type when the class has no such get accessor; a failure while the get
     // accessor, declared after the set accessor, is not resolved yet (mlirGenClassMembers retries it).
@@ -1028,7 +1087,7 @@ namespace mlirgen
                 }
                 else
                 {
-                    funcProto->setReturnType(getType(functionLikeDeclarationBaseAST->type, funcProtoGenContext));
+                    funcProto->setReturnType(getReturnTypeQueryingParams(functionLikeDeclarationBaseAST->type, funcProto, funcProtoGenContext));
                 }
 
                 getFunctionsDiscardingReturnValue()[fullName] = funcProto->getDiscardsReturnValue();
@@ -1125,7 +1184,7 @@ namespace mlirgen
                 else if (auto typeParameter = functionLikeDeclarationBaseAST->type)
                 {
                     // rewrite ret type with actual value in case of specialized generic
-                    auto returnType = getType(typeParameter, funcProtoGenContext);
+                    auto returnType = getReturnTypeQueryingParams(typeParameter, funcProto, funcProtoGenContext);
                     funcProto->setReturnType(returnType);
                 }
                 else if (funcProtoGenContext.overriddenReturnType

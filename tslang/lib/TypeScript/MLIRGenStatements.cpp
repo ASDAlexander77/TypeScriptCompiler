@@ -72,34 +72,45 @@ namespace mlirgen
         // whether a statement has a break or continue of its own (not a nested function's)
         static bool breaksOrContinues(Node node)
         {
-            auto found = false;
-            ts::FuncT<> visitNode;
-            ts::ArrayFuncT<> visitArray;
-            visitNode = [&](Node child) -> Node {
-                if (found || !child || isFunctionLike(child))
+            // (a work list, not a recursion: a long `a + b + c ...` in the statement overflowed the stack, GitHub #1439)
+            llvm::SmallVector<Node> work{node};
+            ts::FuncT<> pushNode = [&](Node child) -> Node {
+                if (child)
                 {
-                    return undefined;
+                    work.push_back(child);
+                }
+
+                return undefined;
+            };
+            ts::ArrayFuncT<> pushArray = [&](NodeArray<Node> children) -> Node {
+                for (auto child : children)
+                {
+                    if (child)
+                    {
+                        work.push_back(child);
+                    }
+                }
+
+                return undefined;
+            };
+
+            while (!work.empty())
+            {
+                auto child = work.pop_back_val();
+                if (!child || isFunctionLike(child))
+                {
+                    continue;
                 }
 
                 if (child == SyntaxKind::BreakStatement || child == SyntaxKind::ContinueStatement)
                 {
-                    found = true;
-                    return undefined;
+                    return true;
                 }
 
-                ts::forEachChild(child, visitNode, visitArray);
-                return undefined;
-            };
-            visitArray = [&](NodeArray<Node> array) -> Node {
-                for (auto child : array)
-                {
-                    visitNode(child);
-                }
+                ts::forEachChild(child, pushNode, pushArray);
+            }
 
-                return undefined;
-            };
-            visitNode(node);
-            return found;
+            return false;
         }
 
         // the reads and assignments of an expression, in the order they run
@@ -124,6 +135,34 @@ namespace mlirgen
                 auto left = binaryExpression->left;
                 auto right = binaryExpression->right;
                 auto op = (SyntaxKind)binaryExpression->operatorToken;
+
+                // a chain of operators that neither assign nor may skip their right side (`a + b + c ...`): its
+                // innermost left first, then each right in turn, as they run - a loop, not one level of recursion per
+                // operator, which overflowed the stack at about 556 terms (GitHub #1439)
+                auto plain = [](SyntaxKind kind) {
+                    return !ts::isAssignmentOperator(kind) && kind != SyntaxKind::AmpersandAmpersandToken &&
+                           kind != SyntaxKind::BarBarToken && kind != SyntaxKind::QuestionQuestionToken;
+                };
+                if (plain(op) && left == SyntaxKind::BinaryExpression)
+                {
+                    llvm::SmallVector<Node> rights;
+                    Node current = node;
+                    while (current == SyntaxKind::BinaryExpression &&
+                           plain((SyntaxKind)current.as<BinaryExpression>()->operatorToken))
+                    {
+                        rights.push_back(current.as<BinaryExpression>()->right);
+                        current = current.as<BinaryExpression>()->left;
+                    }
+
+                    expression(current);
+                    for (auto it = rights.rbegin(); it != rights.rend(); ++it)
+                    {
+                        expression(*it);
+                    }
+
+                    return;
+                }
+
                 if (op == SyntaxKind::EqualsToken)
                 {
                     if (isName(left))
