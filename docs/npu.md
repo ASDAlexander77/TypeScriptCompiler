@@ -279,20 +279,26 @@ npuLaunch(smooth, n, x, out, n);
   (`x[n]`). Where `i + k` is outside the array, the element read is 0. An `if` computes both of its branches on the
   NPU, so a guarded read (`i > 0 ? x[i - 1] : 0`) needs that value; on the CPU or a GPU that read would be past the
   array (a fault).
+- **`x[a * i + b]`** (a stride: `x[2 * i]`, `x[2 * i + 1]`, `x[n - 1 - i]`) and **`x[a * idx[i] + b]`** (a gather:
+  `x[idx[i]]`, `idx` an `f16[]` of the kernel read at `i`): `a` and `b` made as `k` is. The runtime copies the
+  elements read as an input of their own, as for a window, from the CPU's side of the memory the NPU shares: 0 where
+  the element is outside the array, or where `idx[i]` is no whole number. An `f16` holds every whole number up to
+  2048 exactly, so an index array reaches the first 2049 elements of `x` (`a` and `b` may scale that).
 - **The index compared** with numbers and number parameters (`i > 0`, `i < n - 1`, `i >= w`): the runtime makes a
   mask of 1s and 0s for it, exact for any `n` (an `f16` index would not be past 2048). The index as a value
   (`i * 2`) is still an error.
-- An array read at another element than `i` is not one the kernel writes: `x[i] = x[i] + x[i - 1]` is an error, as
+- An array read at another element than `i`, or used as an index array, is not one the kernel writes: `x[i] = x[i] + x[i - 1]` is an error, as
   on a GPU each element would read another's old or new value. Given as both (`npuLaunch(smooth, n, x, x, n)`), the
   call stops the program.
-- Each window and each comparison is an input of the graph: 8 at most with the arrays and numbers.
-- Such a call runs when it is made, after the calls before it in a group (its windows are copies of the arrays as
-  those leave them).
+- Each window, stride, gather and comparison is an input of the graph: 8 at most with the arrays and numbers.
+- Such a call runs when it is made, after the calls before it in a group (its windows, strides and gathers are copies
+  of the arrays as those leave them).
 - Reductions (`s[0] += x[i]`) are races on a GPU, and not kernels here: `npuRun`'s `npuSum`, `npuMean`, `npuReduceMax` and the
   rest reduce on the NPU.
 
 `test/npu/npu_stencils.ts` checks a guarded stencil, a read of `x[n]`, a run-time offset, masks past 2048 and a
-stencil in a group against the CPU.
+stencil in a group against the CPU; `test/npu/npu_gather.ts` a downsample, a reverse, a permutation, a scaled
+gather, indices outside the array and a stride in a group.
 
 ## Calls one after another: one graph
 
@@ -378,10 +384,12 @@ times the integrated GPU's `float` products here (in `f16`). A discrete GPU is f
 
 ## Not done
 
-- `npuLaunch` of kernels with loops or that read elements other than `x[i + k]` (`x[2 * i]`, `x[idx[i]]`).
+- `npuLaunch` of kernels with loops, or that read other elements than `x[a * i + b]` and `x[a * idx[i] + b]`
+  (`x[i * i]`, `x[idx[idx[i]]]`).
 
 - Arrays kept on the NPU between calls that are not one after another (as `GpuArray`s are on the GPU): each such call
   copies. Measured on the 285K the copies are 5 to 20% of a call, as the NPU shares the CPU's memory.
 - Other NPUs: AMD's and Qualcomm's have no Level Zero driver (DirectML reaches them on Windows).
 - Tests on CI, which has no NPU: `test/npu/CMakeLists.txt` compiles the calls and checks the errors; `npu_matmul.ts`,
-  `npu_run.ts`, `npu_conv_reduce.ts`, `npu_kernels.ts` and `npu_groups.ts` run by hand.
+  `npu_run.ts`, `npu_conv_reduce.ts`, `npu_kernels.ts`, `npu_stencils.ts`, `npu_gather.ts` and `npu_groups.ts` run by
+  hand.

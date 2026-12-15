@@ -2481,6 +2481,59 @@ namespace mlirgen
             return mlir::success();
         }
 
+        // .npuRunStride(x, scale, offset, n) and .npuRunGather(x, idx, scale, offset, n): npuLaunch's kernel reading
+        // x[scale * i + offset] and x[scale * idx[i] + offset], the runtime's __tslang_npu_run_stride(x, double,
+        // double, int) and __tslang_npu_run_gather(x, idx, double, double, int)
+        if (functionName == ".npuRunStride" || functionName == ".npuRunGather")
+        {
+            auto gather = functionName == ".npuRunGather";
+            auto arrays = gather ? 2 : 1;
+            if (operands.size() != (size_t)(arrays + 3))
+            {
+                emitError(location) << functionName << " is npuLaunch's own";
+                return mlir::failure();
+            }
+
+            auto halfArray = mlir_ts::ArrayType::get(builder.getF16Type());
+            SmallVector<mlir::Type> inputs;
+            for (auto index = 0; index < arrays; index++)
+            {
+                if (!isNpuHalfArray(operands[index].getType()))
+                {
+                    emitError(location) << functionName << " is npuLaunch's own";
+                    return mlir::failure();
+                }
+
+                auto half = npuHalfArray(location, operands[index], genContext);
+                EXIT_IF_FAILED_OR_NO_VALUE(half)
+                operands[index] = V(half);
+                inputs.push_back(halfArray);
+            }
+
+            inputs.append({getNumberType(), getNumberType(), builder.getIntegerType(32, true)});
+            SmallVector<mlir::Value> callArguments;
+            for (size_t index = 0; index < inputs.size(); index++)
+            {
+                CAST_A(argument, location, inputs[index], operands[index], genContext);
+                callArguments.push_back(argument);
+            }
+
+            auto name = gather ? "__tslang_npu_run_gather" : "__tslang_npu_run_stride";
+            auto funcOp = theModule.lookupSymbol<mlir_ts::FuncOp>(name);
+            if (!funcOp)
+            {
+                auto funcType = mlir_ts::FunctionType::get(builder.getContext(), inputs, {}, false);
+                mlir::OpBuilder::InsertionGuard guard(builder);
+                builder.setInsertionPointToStart(theModule.getBody());
+                funcOp = mlir_ts::FuncOp::create(stripMetadata(location), name, funcType);
+                funcOp.setPrivate();
+                pushFunction(funcOp);
+            }
+
+            builder.create<mlir_ts::CallOp>(location, funcOp, mlir::ValueRange(callArguments));
+            return mlir::success();
+        }
+
         // .npuRunNumber(value): a number as an input (npuLaunch's), the runtime's __tslang_npu_run_number(double): the
         // runtime keeps its value (no array of one made for it, which a group of calls would have to keep alive)
         if (functionName == ".npuRunNumber")
@@ -5169,20 +5222,24 @@ namespace mlirgen
         Values *current = &values;
 
         // the program's inputs: an array's element i, a number, an array's element i + offset (a window the runtime
-        // copies, __tslang_npu_run_window) and the index compared with a bound (a 0/1 mask the runtime makes,
-        // __tslang_npu_run_mask); `p<source>` in the tokens, renumbered below to the inputs the program reads
+        // copies, __tslang_npu_run_window), the index compared with a bound (a 0/1 mask the runtime makes,
+        // __tslang_npu_run_mask), an array's element scale * i + offset (__tslang_npu_run_stride) and its element
+        // scale * idx[i] + offset (idx an array of the kernel, __tslang_npu_run_gather); `p<source>` in the tokens,
+        // renumbered below to the inputs the program reads
         struct Source
         {
             int parameter; // -1 for a mask
-            int kind;      // 0 an array, 1 a number, 2 a window, 3 a mask
-            std::string text; // a window's offset, a mask's bound: the snippet's expression
+            int kind;      // 0 an array, 1 a number, 2 a window, 3 a mask, 4 a stride, 5 a gather
+            std::string text; // a window's, a stride's or a gather's offset, a mask's bound: the snippet's expression
             int op;           // a mask's comparison (NpuRuntime.c's __tslang_npu_run_mask)
+            std::string scale = ""; // a stride's or a gather's scale
+            int index = -1;         // a gather's index array
         };
         std::vector<Source> sources;
         std::map<std::string, int> sourceOf;
         auto sourceToken = [&](const Source &source) {
             auto key = std::to_string(source.kind) + ":" + std::to_string(source.parameter) + ":" + source.text + ":" +
-                       std::to_string(source.op);
+                       std::to_string(source.op) + ":" + source.scale + ":" + std::to_string(source.index);
             auto [entry, added] = sourceOf.try_emplace(key, (int)sources.size());
             if (added)
                 sources.push_back(source);
@@ -5243,7 +5300,71 @@ namespace mlirgen
                 return false;
             }
         };
-        std::set<std::string> windowed; // the arrays read at another element than i
+        std::set<std::string> windowed; // the arrays read at another element than i, and the index arrays
+
+        // an element's index as scale * v + offset, v the kernel's index or idx[i] (an array of the kernel read at its
+        // index): `at` -1 for the index, else idx's parameter; scale and offset as numberText makes them
+        struct Affine
+        {
+            int at = -1;
+            std::string scale = "(1)";
+            std::string offset = "(0)";
+        };
+        std::function<bool(Expression, Affine &)> affineOf = [&](Expression expression, Affine &affine) -> bool {
+            expression = stripped(expression);
+            if (isIndex(expression))
+            {
+                affine = Affine{};
+                return true;
+            }
+
+            if (expression == SyntaxKind::ElementAccessExpression)
+            {
+                auto access = expression.as<ElementAccessExpression>();
+                if (access->expression != SyntaxKind::Identifier || !isIndex(access->argumentExpression))
+                    return false;
+                auto parameter = parameterOf.find(MLIRHelper::getName(access->expression.as<Identifier>()));
+                if (parameter == parameterOf.end() || !isArray[parameter->second])
+                    return false;
+                affine = Affine{};
+                affine.at = parameter->second;
+                return true;
+            }
+
+            if (expression != SyntaxKind::BinaryExpression)
+                return false;
+            auto binary = expression.as<BinaryExpression>();
+            auto op = (SyntaxKind)binary->operatorToken;
+            Affine inner;
+            std::string k;
+            auto leftAffine = [&]() { return affineOf(binary->left, inner) && numberText(binary->right, k); };
+            auto rightAffine = [&]() { return numberText(binary->left, k) && affineOf(binary->right, inner); };
+            if (op == SyntaxKind::AsteriskToken && (leftAffine() || rightAffine()))
+            {
+                affine = {inner.at, "(" + inner.scale + " * " + k + ")", "(" + inner.offset + " * " + k + ")"};
+                return true;
+            }
+
+            if (op == SyntaxKind::PlusToken && (leftAffine() || rightAffine()))
+            {
+                affine = {inner.at, inner.scale, "(" + inner.offset + " + " + k + ")"};
+                return true;
+            }
+
+            if (op == SyntaxKind::MinusToken && leftAffine())
+            {
+                affine = {inner.at, inner.scale, "(" + inner.offset + " - " + k + ")"};
+                return true;
+            }
+
+            if (op == SyntaxKind::MinusToken && rightAffine())
+            {
+                affine = {inner.at, "(-" + inner.scale + ")", "(" + k + " - " + inner.offset + ")"};
+                return true;
+            }
+
+            return false;
+        };
 
         // a value used more than once is made once: `L<k>` stands for shared[k]'s tokens until the program is put
         // together, where its first use is the tokens and `s<k>` and the others `g<k>` (NpuRuntime.c)
@@ -5313,8 +5434,8 @@ namespace mlirgen
                 auto name = MLIRHelper::getName(expression.as<Identifier>());
                 if (name == indexName)
                     return failAt(expression, "so its index '" + name + "' is no value there: an element is read as "
-                                              "x[" + name + "] or x[" + name + " + k], and " + name +
-                                              " is compared with numbers");
+                                              "x[" + name + "], x[" + name + " + k], x[a * " + name + " + b] or "
+                                              "x[idx[" + name + "]], and " + name + " is compared with numbers");
                 auto local = current->locals.find(name);
                 if (local != current->locals.end())
                 {
@@ -5369,15 +5490,40 @@ namespace mlirgen
 
                 return false;
             };
-            if (!windowOf())
-                return failAt(expression, "so it reads " + arrayName + "[" + indexName + "] or " + arrayName + "[" +
-                                          indexName + " + k] of its arrays, k made of numbers and its number "
-                                          "parameters, not this element");
+            if (windowOf())
+            {
+                if (current->arrays.count(arrayName))
+                    return failAt(expression, "so it reads another element than " + indexName + " only of an array it "
+                                              "does not write: " + arrayName + " is written");
+                windowed.insert(arrayName);
+                tokens = sourceToken({parameter->second, 2, offset, 0});
+                return mlir::success();
+            }
+
+            // x[a * i + b] (a stride) or x[a * idx[i] + b] (a gather): a and b numbers and number parameters
+            Affine affine;
+            if (!affineOf(argument, affine))
+                return failAt(expression, "so it reads " + arrayName + "[" + indexName + "], " + arrayName + "[" +
+                                          indexName + " + k], " + arrayName + "[a * " + indexName + " + b] or " +
+                                          arrayName + "[a * idx[" + indexName + "] + b] of its arrays, k, a and b "
+                                          "made of numbers and its number parameters, not this element");
             if (current->arrays.count(arrayName))
                 return failAt(expression, "so it reads another element than " + indexName + " only of an array it "
                                           "does not write: " + arrayName + " is written");
             windowed.insert(arrayName);
-            tokens = sourceToken({parameter->second, 2, offset, 0});
+            if (affine.at >= 0)
+            {
+                auto indexArray = MLIRHelper::getName(kernelParameters[affine.at + 1]->name);
+                if (current->arrays.count(indexArray))
+                    return failAt(expression, "so its index arrays are arrays it does not write: " + indexArray +
+                                              " is written");
+                windowed.insert(indexArray);
+            }
+
+            Source source{parameter->second, affine.at >= 0 ? 5 : 4, affine.offset, 0};
+            source.scale = affine.scale;
+            source.index = affine.at;
+            tokens = sourceToken(source);
             return mlir::success();
         };
 
@@ -5650,8 +5796,13 @@ namespace mlirgen
         // (`__v<parameter>`, as numberText names it)
         std::set<int> arraysRead;
         for (auto source : inputs)
-            if (sources[source].kind == 0 || sources[source].kind == 2)
+        {
+            auto kind = sources[source].kind;
+            if (kind == 0 || kind == 2 || kind == 4 || kind == 5)
                 arraysRead.insert(sources[source].parameter);
+            if (kind == 5)
+                arraysRead.insert(sources[source].index);
+        }
         for (auto parameter : arraysRead)
         {
             auto as = "__a" + std::to_string(parameter);
@@ -5688,6 +5839,13 @@ namespace mlirgen
             }
             case 2:
                 calls += "__npuRunWindow(" + as + ", " + source.text + ", __n);\n";
+                break;
+            case 4:
+                calls += "__npuRunStride(" + as + ", " + source.scale + ", " + source.text + ", __n);\n";
+                break;
+            case 5:
+                calls += "__npuRunGather(" + as + ", __a" + std::to_string(source.index) + ", " + source.scale + ", " +
+                         source.text + ", __n);\n";
                 break;
             default:
                 calls += "__npuRunMask(" + std::to_string(source.op) + ", " + source.text + ", __n);\n";
