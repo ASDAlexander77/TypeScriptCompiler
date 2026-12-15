@@ -11907,6 +11907,49 @@ class MLIRGenImpl
 
         auto firstPlace = swappablePlace(V(first));
         auto secondPlace = swappablePlace(V(second));
+        if (!firstPlace && !secondPlace)
+        {
+            // two locals: `[a, b] = [b, a]` (#1455) is `{ const .swapN = a; a = b; b = .swapN; }`, three moves, in a block
+            // of its own so the temporary goes at its end
+            auto firstLocal = swappableLocal(V(first));
+            auto secondLocal = swappableLocal(V(second));
+            if (firstLocal && secondLocal && firstLocal != secondLocal && firstLocal.getType() == secondLocal.getType() &&
+                targets[0] == SyntaxKind::Identifier && targets[1] == SyntaxKind::Identifier)
+            {
+                NodeFactory nf(NodeFactoryFlags::None);
+                auto placed = [&](auto node) {
+                    node->pos = arrayLiteralExpression->pos;
+                    node->_end = rightExpression->_end;
+                    return node;
+                };
+                auto firstName = MLIRHelper::getName(targets[0].as<Identifier>());
+                auto secondName = MLIRHelper::getName(targets[1].as<Identifier>());
+                auto tempName = std::string(".swap") + std::to_string(arrayLiteralExpression->pos);
+                auto ident = [&](const std::string &name) { return placed(nf.createIdentifier(stows(name))); };
+                auto assign = [&](const std::string &name, const std::string &value) {
+                    return placed(nf.createExpressionStatement(
+                        placed(nf.createBinaryExpression(ident(name), nf.createToken(SyntaxKind::EqualsToken), ident(value)))));
+                };
+
+                NodeArray<VariableDeclaration> declarations;
+                declarations.push_back(placed(nf.createVariableDeclaration(ident(tempName), undefined, undefined, ident(firstName))));
+                NodeArray<Statement> statements;
+                statements.push_back(placed(nf.createVariableStatement(undefined, placed(nf.createVariableDeclarationList(declarations, NodeFlags::Const)))));
+                statements.push_back(assign(firstName, secondName));
+                statements.push_back(assign(secondName, tempName));
+                auto block = placed(nf.createBlock(statements, true));
+                if (mlir::failed(mlirGen(block, genContext)))
+                {
+                    return mlir::failure();
+                }
+
+                swapped = true;
+            }
+
+            // otherwise the reads are dead: the assignment reads the places again
+            return mlir::success();
+        }
+
         if (!firstPlace || !secondPlace)
         {
             // a local and a place: `[data, this.data] = [this.data, data]`

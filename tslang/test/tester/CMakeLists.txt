@@ -12497,6 +12497,20 @@ foreach(return_cell_mm "-mm=rc" "-mm=own" "-mm=own --own-fallback=count")
                                     FAIL_REGULAR_EXPRESSION "error:|warning:|Stack dump|Exception Code")
 endforeach()
 tslang_add_test(NAME test-compile-own-return-captured-cell COMMAND test-runner -mm=own "${PROJECT_SOURCE_DIR}/test/tester/own/own_return_captured_cell.ts")
+# -mm=own: `[a, b] = [b, a]` of two locals is three moves (#1455); ahead of time too (test-runner), where a double free
+# or a use after free shows
+foreach(swap_locals_mm "-mm=rc" "-mm=own" "-mm=own --own-fallback=count")
+    string(REPLACE " " ";" swap_locals_mm_args "${swap_locals_mm}")
+    string(REGEX REPLACE "[^a-z]+" "-" swap_locals_mm_name "${swap_locals_mm}")
+    add_test(NAME test-jit-own-swap-locals${swap_locals_mm_name}
+             COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib ${swap_locals_mm_args}
+                     --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                     "${PROJECT_SOURCE_DIR}/test/tester/own/own_swap_locals.ts")
+    set_tests_properties(test-jit-own-swap-locals${swap_locals_mm_name}
+                         PROPERTIES PASS_REGULAR_EXPRESSION "(^|\n)2 1 b a 2 1 43[\r\n]+9999800002[\r\n]+done[.]"
+                                    FAIL_REGULAR_EXPRESSION "error:|warning:|Stack dump|Exception Code")
+endforeach()
+tslang_add_test(NAME test-compile-own-swap-locals COMMAND test-runner -mm=own "${PROJECT_SOURCE_DIR}/test/tester/own/own_swap_locals.ts")
 # ...an element read through the alias, the array popped in place: counted, as one read from the local itself
 foreach(alias_cell_mm "-mm=rc" "-mm=own")
     string(REGEX REPLACE "[^a-z]+" "-" alias_cell_mm_name "${alias_cell_mm}")

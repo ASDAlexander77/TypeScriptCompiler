@@ -70,10 +70,7 @@ function main() {
     let b = start.slice();
     for (let s = 0; s < 40; s++) {
         for (let i = 0; i < n; i++) step(i, a, b);
-        // two locals exchanged with a temp (a destructuring exchange of locals is refused today: #1455)
-        const t = a;
-        a = b;
-        b = t;
+        [a, b] = [b, a];
     }
 
     // a class's fields, made by a function
