@@ -101,4 +101,5 @@ the own corpus, which must not lose any file.
 - A `let` outside is copied by each launch (another array may be put in it, and the old one dropped while the GPU
   holds it), as are arrays made inside the function and those of launches in other functions. That is slower than
   keeping them, but never wrong.
-- Found on the way: #1432 (returning a `let` a closure assigned is a second reference under own).
+- Found on the way: #1432 (returning a `let` a closure assigned is a second reference under own). Fixed since: the
+  return moves the value out of the cell when nothing may read the cell after, so `batch_filter.ts` compiles under own.

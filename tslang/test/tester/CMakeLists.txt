@@ -12452,6 +12452,20 @@ foreach(alias_cell_mm "-mm=rc" "-mm=own" "-mm=own --own-fallback=count")
                                     FAIL_REGULAR_EXPRESSION "error:|warning:|Stack dump|Exception Code")
 endforeach()
 tslang_add_test(NAME test-compile-own-const-alias-captured-cell COMMAND test-runner -mm=own "${PROJECT_SOURCE_DIR}/test/tester/own/own_const_alias_captured_cell.ts")
+# -mm=own: `return kept` of a local a closure captures moves its value out of the cell (#1432); ahead of time too
+# (test-runner), where a double free or a use after free shows
+foreach(return_cell_mm "-mm=rc" "-mm=own" "-mm=own --own-fallback=count")
+    string(REPLACE " " ";" return_cell_mm_args "${return_cell_mm}")
+    string(REGEX REPLACE "[^a-z]+" "-" return_cell_mm_name "${return_cell_mm}")
+    add_test(NAME test-jit-own-return-captured-cell${return_cell_mm_name}
+             COMMAND $<TARGET_FILE:tslang> --emit=jit --jit-cache=false --no-default-lib ${return_cell_mm_args}
+                     --shared-libs=$<TARGET_FILE:TypeScriptRuntime>
+                     "${PROJECT_SOURCE_DIR}/test/tester/own/own_return_captured_cell.ts")
+    set_tests_properties(test-jit-own-return-captured-cell${return_cell_mm_name}
+                         PROPERTIES PASS_REGULAR_EXPRESSION "(^|\n)1150000[\r\n]+done[.]"
+                                    FAIL_REGULAR_EXPRESSION "error:|warning:|Stack dump|Exception Code")
+endforeach()
+tslang_add_test(NAME test-compile-own-return-captured-cell COMMAND test-runner -mm=own "${PROJECT_SOURCE_DIR}/test/tester/own/own_return_captured_cell.ts")
 # ...an element read through the alias, the array popped in place: counted, as one read from the local itself
 foreach(alias_cell_mm "-mm=rc" "-mm=own")
     string(REGEX REPLACE "[^a-z]+" "-" alias_cell_mm_name "${alias_cell_mm}")
