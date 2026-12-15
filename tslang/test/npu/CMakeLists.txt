@@ -2,7 +2,8 @@
 # __tslang_npu_matmul, one form each; npuRun's arrows to the runtime's programs), and the errors are checked. Running
 # them needs an NPU and its driver: npu_matmul.ts and npu_run.ts (against the CPU), npu_matmul_bench.ts and
 # npu_run_bench.ts (speed) by hand; npu_conv_reduce.ts too (convolutions and reductions against the CPU), and
-# npu_kernels.ts (npuLaunch's kernels against the same kernels on the CPU).
+# npu_kernels.ts (npuLaunch's kernels against the same kernels on the CPU), and npu_groups.ts (calls one after another
+# run as one graph, against the CPU; TSLANG_NPU_GROUP=0 runs them one at a time, the same results).
 
 set(npu_compile_dir "${CMAKE_CURRENT_SOURCE_DIR}/compile")
 set(npu_fail_pattern "error:|Stack dump|Assertion failed")
@@ -72,6 +73,29 @@ add_test(NAME test-npu-compile-launch-own
          COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib -mm=own "${npu_compile_dir}/launch.ts" -o -)
 set_tests_properties(test-npu-compile-launch-own PROPERTIES
                      PASS_REGULAR_EXPRESSION "call void @__tslang_npu_run_begin.*call void @__tslang_npu_run_output.*call void @__tslang_npu_run_end"
+                     FAIL_REGULAR_EXPRESSION "${npu_fail_pattern}" TIMEOUT 120)
+# calls one after another whose arguments are names and numbers: a group, ended before each check's throw; a call
+# whose arguments read an earlier call's result: none (the group's begin, its calls' and its end, then plain calls)
+add_test(NAME test-npu-compile-groups
+         COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${npu_compile_dir}/groups.ts" -o -)
+set_tests_properties(test-npu-compile-groups PROPERTIES
+                     PASS_REGULAR_EXPRESSION "define[^\n]*grouped.*call void @__tslang_npu_group_begin.*call void @__tslang_npu_group_end.*call void @__tslang_npu_run_end.*call void @__tslang_npu_run_end.*call void @__tslang_npu_run_end.*call void @__tslang_npu_group_end"
+                     FAIL_REGULAR_EXPRESSION "${npu_fail_pattern}" TIMEOUT 120)
+add_test(NAME test-npu-compile-groups-alone
+         COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${npu_compile_dir}/groups.ts" -o -)
+set_tests_properties(test-npu-compile-groups-alone PROPERTIES
+                     PASS_REGULAR_EXPRESSION "define void @alone.*call void @__tslang_npu_run_end"
+                     FAIL_REGULAR_EXPRESSION "${npu_fail_pattern}|define void @alone.*call void @__tslang_npu_group_begin" TIMEOUT 120)
+add_test(NAME test-npu-compile-groups-own
+         COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib -mm=own "${npu_compile_dir}/groups.ts" -o -)
+set_tests_properties(test-npu-compile-groups-own PROPERTIES
+                     PASS_REGULAR_EXPRESSION "call void @__tslang_npu_group_begin.*call void @__tslang_npu_run_end.*call void @__tslang_npu_group_end"
+                     FAIL_REGULAR_EXPRESSION "${npu_fail_pattern}" TIMEOUT 120)
+# a number given to a kernel: its value to the runtime (no array of one made for it)
+add_test(NAME test-npu-compile-launch-number
+         COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${npu_compile_dir}/launch.ts" -o -)
+set_tests_properties(test-npu-compile-launch-number PROPERTIES
+                     PASS_REGULAR_EXPRESSION "call void @__tslang_npu_run_input\\([^\n]*\n *call void @__tslang_npu_run_number\\(double 1.5"
                      FAIL_REGULAR_EXPRESSION "${npu_fail_pattern}" TIMEOUT 120)
 tslang_add_npu_error_test(launch-neighbour launch_neighbour.ts
     "npuLaunch: 'smooth' runs on the NPU element-wise, so it reads element i of an array only, not another")

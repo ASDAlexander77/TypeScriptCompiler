@@ -127,6 +127,9 @@ extern "C" void __tslang_npu_run_begin(const char *program);
 extern "C" void __tslang_npu_run_input(void *array, int rank, int d0, int d1, int d2, int d3, int d4);
 extern "C" void __tslang_npu_run_end(void *result);
 extern "C" void __tslang_npu_run_output(void *array);
+extern "C" void __tslang_npu_group_begin();
+extern "C" void __tslang_npu_run_number(double value);
+extern "C" void __tslang_npu_group_end();
 extern "C" void __tslang_gpu_seed(int64_t);
 
 // the f16 conversions LLVM calls (lib/TypeScriptAsyncRuntime/Half*.c, compiler-rt's), in its half ABI
@@ -1362,6 +1365,12 @@ static std::unique_ptr<llvm::orc::LLJIT> createJit(llvm::orc::JITTargetMachineBu
             llvm::orc::ExecutorAddr::fromPtr(&__tslang_npu_run_end), llvm::JITSymbolFlags::Exported};
         dynamicLibrarySymbols[interner("__tslang_npu_run_output")] = {
             llvm::orc::ExecutorAddr::fromPtr(&__tslang_npu_run_output), llvm::JITSymbolFlags::Exported};
+        dynamicLibrarySymbols[interner("__tslang_npu_run_number")] = {
+            llvm::orc::ExecutorAddr::fromPtr(&__tslang_npu_run_number), llvm::JITSymbolFlags::Exported};
+        dynamicLibrarySymbols[interner("__tslang_npu_group_begin")] = {
+            llvm::orc::ExecutorAddr::fromPtr(&__tslang_npu_group_begin), llvm::JITSymbolFlags::Exported};
+        dynamicLibrarySymbols[interner("__tslang_npu_group_end")] = {
+            llvm::orc::ExecutorAddr::fromPtr(&__tslang_npu_group_end), llvm::JITSymbolFlags::Exported};
         dynamicLibrarySymbols[interner("__tslang_gpu_clock")] = {
             llvm::orc::ExecutorAddr::fromPtr(&__tslang_gpu_clock), llvm::JITSymbolFlags::Exported};
         dynamicLibrarySymbols[interner("__tslang_gpu_vtables_to")] = {

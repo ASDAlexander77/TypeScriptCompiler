@@ -257,6 +257,39 @@ Each call is a graph run, its arrays copied in and out, compiled once per kernel
 when it is part of a bigger graph - after a matrix product, say, in one `npuRun` - more than alone.
 `test/npu/npu_kernels.ts` checks kernels with selects, branches, `op=` and numbers against the CPU.
 
+## Calls one after another: one graph
+
+NPU calls written one after another (`npuLaunch`, `npuRun`, `npuMatMul`, two or more statements in a row) run as one
+graph: each call's result goes straight to the next call that reads it, without leaving the NPU, and the group pays
+one call's fixed cost.
+
+```ts
+npuLaunch(first, n, a, b, t);      // t = a * 2 + b
+npuLaunch(second, n, t, out);      // reads t: in the same graph
+npuRun(rows, (p) => npuSum(p, [1]), [out, 8, 8]);
+```
+
+- The calls are kept, not run, until the last of them; then their programs are one program. A call's input that an
+  earlier call of the group wrote (the same elements, as many) is that call's result, reshaped if the sizes differ;
+  every array the calls write is written back, with its last value.
+- A group is only of statements that call these three with names, numbers, `x.length`, arrays of them, `npuRun`'s
+  arrow and `npuMatMul`'s options as arguments. A call whose arguments read anything else (`t[0]`, another function's
+  result) is not in a group: what it reads must have been computed first.
+- When the calls cannot be one graph, they run one at a time, in order, with the same results: an array that is part
+  of another one written in the group (a call over fewer elements), a call of no elements, more than 8 inputs or 8
+  results, a program over the graph's 126 operations. A condition a call leaves is 1 or 0 for the calls after it too,
+  as alone. A check that throws (an array shorter than `n`) runs the calls before it first.
+  `TSLANG_NPU_GROUP=0` runs every call alone; `TSLANG_NPU_VERBOSE=1` prints each group's program, or why it ran its
+  calls one at a time.
+- A group is compiled as a graph of its own, once per sizes, as any call's is. A group too big for one graph is not
+  split: its calls run one at a time.
+
+On the 285K, two kernels one after another (`first` then `second` above), warm: 0.25 to 0.28 ms as one graph against
+0.35 to 0.38 ms one at a time with 16 elements, 0.42 to 0.53 against 0.50 to 0.55 ms with 64K, 2.2 to 2.35 against
+2.5 to 2.6 ms with 1M. The copies are a small part of a call (the NPU shares the CPU's memory), so the saving is a
+call's fixed cost, about 0.1 ms here, and the intermediate arrays' copies. `test/npu/npu_groups.ts` checks groups
+against the same kernels on the CPU.
+
 ## Precision
 
 The inputs are `f16`, and the products are summed in `f16` as well: a value past 65504 is `Infinity`, and a sum's
@@ -281,7 +314,8 @@ the interface OpenVINO's own NPU plugin uses. `npuMatMul` is the program `p0 p1 
   or `~/.cache/tslang/npu-cache` elsewhere; `TSLANG_NPU_CACHE=<dir>` puts it elsewhere and `TSLANG_NPU_CACHE=0` keeps
   none. A file's name has a hash of the program and sizes, and the compiler's and the driver's versions (a driver
   update compiles again); the file starts with the program and sizes it is for.
-- **The arrays are copied** into memory the NPU reads, and the result back out, for each call.
+- **The arrays are copied** into memory the NPU reads, and the result back out, for each call (for each group of
+  calls one after another, above); `TSLANG_NPU_VERBOSE=1` shows the copies' time and the graph's apart.
 - **One call at a time**: calls from several threads wait for each other.
 - `TSLANG_NPU_VERBOSE=1` prints the NPU, its driver's versions, and for each product whether its graph was compiled or
   loaded, and how long it ran; `TSLANG_NPU_VERBOSE=2` the graphs' IR too.
@@ -310,7 +344,8 @@ times the integrated GPU's `float` products here (in `f16`). A discrete GPU is f
 - `npuLaunch` of kernels that are not element-wise (a neighbour's element, a reduction, a loop): the NPU's graphs
   have operations for some (a convolution for a stencil, a reduction), which a kernel would have to be recognized as.
 
-- Arrays kept on the NPU between products (as `GpuArray`s are on the GPU): each product copies.
+- Arrays kept on the NPU between calls that are not one after another (as `GpuArray`s are on the GPU): each such call
+  copies. Measured on the 285K the copies are 5 to 20% of a call, as the NPU shares the CPU's memory.
 - Other NPUs: AMD's and Qualcomm's have no Level Zero driver (DirectML reaches them on Windows).
 - Tests on CI, which has no NPU: `test/npu/CMakeLists.txt` compiles the calls and checks the errors; `npu_matmul.ts`,
-  `npu_run.ts` and `npu_conv_reduce.ts` run by hand.
+  `npu_run.ts`, `npu_conv_reduce.ts`, `npu_kernels.ts` and `npu_groups.ts` run by hand.

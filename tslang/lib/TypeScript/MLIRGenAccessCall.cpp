@@ -2427,6 +2427,41 @@ namespace mlirgen
             return mlirGenGpuSync(location, functionName, operands, genContext);
         }
 
+        // .npuGroupEnd(): a snippet's check before it throws ends the group its call is in (the calls before it run)
+        if (functionName == ".npuGroupEnd")
+        {
+            mlirGenNpuGroupCall(location, "__tslang_npu_group_end");
+            return mlir::success();
+        }
+
+        // .npuRunNumber(value): a number as an input (npuLaunch's), the runtime's __tslang_npu_run_number(double): the
+        // runtime keeps its value (no array of one made for it, which a group of calls would have to keep alive)
+        if (functionName == ".npuRunNumber")
+        {
+            if (operands.size() != 1)
+            {
+                emitError(location) << functionName << " is npuLaunch's own";
+                return mlir::failure();
+            }
+
+            auto numberType = getNumberType();
+            CAST_A(value, location, numberType, operands[0], genContext);
+            auto name = "__tslang_npu_run_number";
+            auto funcOp = theModule.lookupSymbol<mlir_ts::FuncOp>(name);
+            if (!funcOp)
+            {
+                auto funcType = mlir_ts::FunctionType::get(builder.getContext(), {numberType}, {}, false);
+                mlir::OpBuilder::InsertionGuard guard(builder);
+                builder.setInsertionPointToStart(theModule.getBody());
+                funcOp = mlir_ts::FuncOp::create(stripMetadata(location), name, funcType);
+                funcOp.setPrivate();
+                pushFunction(funcOp);
+            }
+
+            builder.create<mlir_ts::CallOp>(location, funcOp, mlir::ValueRange{value});
+            return mlir::success();
+        }
+
         // .npuRunBegin(program), .npuRunInput(x, rank, d0, d1, d2, d3, d4), .npuRunOutput(result) per result after
         // the first, .npuRunEnd(result) (npuRun's snippet, mlirGenNpuRun): the runtime's
         // __tslang_npu_run_begin/_input/_output/_end, the program a C string, the arrays f16[]
@@ -3416,6 +3451,45 @@ namespace mlirgen
 
     // npuMatMul(c, a, b, m, n, k, options?) (docs/npu.md): c = a·b, a·bᵀ or aᵀ·b of f16 matrices on the NPU. A snippet
     // checking the sizes and lengths as gpuMatMul's does, then `.npuMatMulCall(c, a, b, m, n, k, form)`: the runtime's
+    // an NPU call's snippet whose checks throw: each throw ends the group the call is in first, so the calls before it
+    // run (NpuRuntime.c's groups), and a group is never left open
+    static std::string npuGroupSafe(const std::string &text)
+    {
+        std::string safe;
+        size_t at = 0;
+        for (;;)
+        {
+            auto thrown = text.find(" throw new RangeError(", at);
+            if (thrown == std::string::npos)
+            {
+                break;
+            }
+
+            auto end = text.find(");\n", thrown);
+            safe += text.substr(at, thrown - at) + " { __npuGroupEnd();" + text.substr(thrown, end + 2 - thrown) + " }";
+            at = end + 2;
+        }
+
+        return safe + text.substr(at);
+    }
+
+    // __tslang_npu_group_begin / _end (NpuRuntime.c): the NPU calls between them kept, then run as one graph
+    void MLIRGenImpl::mlirGenNpuGroupCall(mlir::Location location, StringRef name)
+    {
+        auto funcOp = theModule.lookupSymbol<mlir_ts::FuncOp>(name);
+        if (!funcOp)
+        {
+            auto funcType = mlir_ts::FunctionType::get(builder.getContext(), {}, {}, false);
+            mlir::OpBuilder::InsertionGuard guard(builder);
+            builder.setInsertionPointToStart(theModule.getBody());
+            funcOp = mlir_ts::FuncOp::create(stripMetadata(location), name, funcType);
+            funcOp.setPrivate();
+            pushFunction(funcOp);
+        }
+
+        builder.create<mlir_ts::CallOp>(location, funcOp, mlir::ValueRange{});
+    }
+
     // __tslang_npu_matmul (NpuRuntime.c), which builds the product's graph for the NPU's compiler
     ValueOrLogicalResult MLIRGenImpl::mlirGenNpuMatMul(mlir::Location location, CallExpression callExpression,
                                                        const GenContext &genContext)
@@ -3523,7 +3597,7 @@ namespace mlirgen
         text += "__npuMatMulCall(__c, __a, __b, __m, __n, __k, " + std::to_string(form) + ");\n";
 
         SmallVector<Expression> holes(arguments.begin(), arguments.begin() + 6);
-        return mlirGenGpuSnippet(location, callExpression, text, holes, {}, genContext);
+        return mlirGenGpuSnippet(location, callExpression, npuGroupSafe(text), holes, {}, genContext);
     }
 
     // npuRun's arrow as the runtime's program (NpuRuntime.c): postfix, `p<i>` its i-th parameter, `c<number>` a
@@ -4966,7 +5040,7 @@ namespace mlirgen
         for (size_t r = 1; r < results.size(); r++)
             calls += "__npuRunOutput(__r" + std::to_string(r) + ");\n";
         text += calls + "__npuRunEnd(__r0);\n";
-        return mlirGenGpuSnippet(location, callExpression, text, holes, {}, genContext);
+        return mlirGenGpuSnippet(location, callExpression, npuGroupSafe(text), holes, {}, genContext);
     }
 
     // npuLaunch(kernel, n, ...arguments): an element-wise @kernel run on the NPU as one graph (docs/npu.md). Each
@@ -5370,18 +5444,17 @@ namespace mlirgen
             }
             else
             {
-                // (a hole is a declaration's value, as a whole)
-                text += "const " + xs + "s = __hole" + std::to_string(holes.size()) + ";\n";
+                // (a hole is a declaration's value, as a whole); the runtime keeps the number itself
+                text += "const " + xs + ": number = __hole" + std::to_string(holes.size()) + ";\n";
                 holes.push_back(argumentOf(parameter));
-                text += "const " + xs + ": f16[] = [<f16>" + xs + "s];\n";
-                calls += "__npuRunInput(" + xs + ", 1, 1, 1, 1, 1, 1);\n";
+                calls += "__npuRunNumber(" + xs + ");\n";
             }
         }
 
         for (size_t r = 1; r < values.written.size(); r++)
             calls += "__npuRunOutput(__r" + std::to_string(r) + ");\n";
         text += calls + "__npuRunEnd(__r0);\n}\n";
-        return mlirGenGpuSnippet(location, callExpression, text, holes, {}, genContext);
+        return mlirGenGpuSnippet(location, callExpression, npuGroupSafe(text), holes, {}, genContext);
     }
 
     // gpuMap(a, f), gpuFilter(a, p), gpuFold(kernel, n, combine, ...args), gpuSort(a, compare) and gpuSort(keys,

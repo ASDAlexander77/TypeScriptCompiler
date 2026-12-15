@@ -1075,8 +1075,21 @@ class MLIRGenImpl
         // for generic methods/types
         clearState(blockAST->statements);
 
+        // NPU calls one after another (npuLaunch, npuRun, npuMatMul whose arguments are names and numbers): a group,
+        // which the runtime runs as one graph (NpuRuntime.c's npuGroupRun)
+        auto npuGroups = npuGroupsOf(blockAST->statements, skipStatements);
+        auto npuGroupLast = -1;
+        auto statementIndex = -1;
+
         for (auto statement : blockAST->statements)
         {
+            statementIndex++;
+            if (npuGroupLast >= 0 && statementIndex > npuGroupLast)
+            {
+                mlirGenNpuGroupCall(location, "__tslang_npu_group_end");
+                npuGroupLast = -1;
+            }
+
             if (skipStatements-- > 0) 
             {
                 continue;
@@ -1085,6 +1098,12 @@ class MLIRGenImpl
             if (statement->processed)
             {
                 continue;
+            }
+
+            if (npuGroups.count(statementIndex))
+            {
+                mlirGenNpuGroupCall(loc(statement), "__tslang_npu_group_begin");
+                npuGroupLast = npuGroups[statementIndex];
             }
 
             // TODO: we have issue, we can create IfStatement/ForStatment/WhileStatment (etc) which have blocks
@@ -1126,10 +1145,110 @@ class MLIRGenImpl
             statement->processed = true;
         }
 
+        if (npuGroupLast >= 0)
+        {
+            mlirGenNpuGroupCall(location, "__tslang_npu_group_end");
+        }
+
         // clear states to be able to run second time
         clearState(blockAST->statements);
 
         return mlir::success();
+    }
+
+    // an NPU call a group may keep for later (NpuRuntime.c's groups): npuLaunch, npuRun or npuMatMul as a statement,
+    // its arguments names, numbers, `x.length`, arrays of them, npuMatMul's options and npuRun's arrow - nothing a
+    // call before it must have run for (a read of its result), nor what may throw before it is kept
+    bool isNpuGroupable(Statement statement)
+    {
+        if (statement != SyntaxKind::ExpressionStatement)
+        {
+            return false;
+        }
+
+        auto expression = statement.as<ExpressionStatement>()->expression;
+        if (expression != SyntaxKind::CallExpression)
+        {
+            return false;
+        }
+
+        auto callExpression = expression.as<CallExpression>();
+        if (callExpression->expression != SyntaxKind::Identifier)
+        {
+            return false;
+        }
+
+        auto name = MLIRHelper::getName(callExpression->expression.as<Identifier>());
+        if (name != "npuLaunch" && name != "npuRun" && name != "npuMatMul")
+        {
+            return false;
+        }
+
+        std::function<bool(Expression)> plain = [&](Expression argument) {
+            switch ((SyntaxKind)argument)
+            {
+            case SyntaxKind::Identifier:
+            case SyntaxKind::NumericLiteral:
+            case SyntaxKind::TrueKeyword:
+            case SyntaxKind::FalseKeyword:
+            case SyntaxKind::ArrowFunction:
+            case SyntaxKind::ObjectLiteralExpression:
+                return true;
+            case SyntaxKind::PrefixUnaryExpression:
+                return argument.as<PrefixUnaryExpression>()->operand == SyntaxKind::NumericLiteral;
+            case SyntaxKind::PropertyAccessExpression: {
+                auto access = argument.as<PropertyAccessExpression>();
+                return access->expression == SyntaxKind::Identifier &&
+                       MLIRHelper::getName(access->name) == "length";
+            }
+            case SyntaxKind::ArrayLiteralExpression:
+                for (auto element : argument.as<ArrayLiteralExpression>()->elements)
+                {
+                    if (!plain(element))
+                    {
+                        return false;
+                    }
+                }
+
+                return true;
+            default:
+                return false;
+            }
+        };
+
+        for (auto argument : callExpression->arguments)
+        {
+            if (!plain(argument))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    // the groups of NPU calls of a block: its first statement's index and its last's, two calls or more
+    std::map<int, int> npuGroupsOf(NodeArray<Statement> &statements, int skipStatements)
+    {
+        std::map<int, int> groups;
+        auto count = (int)statements.size();
+        for (auto first = std::max(skipStatements, 0); first < count;)
+        {
+            auto last = first;
+            while (last < count && isNpuGroupable(statements[last]))
+            {
+                last++;
+            }
+
+            if (last - first >= 2)
+            {
+                groups[first] = last - 1;
+            }
+
+            first = std::max(last, first + 1);
+        }
+
+        return groups;
     }
 
     // Everything a scope owes on the way out: dispose what `using` declared, then give up the
@@ -15963,6 +16082,8 @@ class MLIRGenImpl
     // npuLaunch's kernel (mlirGenNpuLaunch): while it is set, npuProgramOf asks it first of a name or an element
     // read, which it writes as the program's tokens (a local's value, an array's element i) - `handled` then true
     std::function<mlir::LogicalResult(Expression, std::string &, bool &)> npuKernelReads;
+
+    void mlirGenNpuGroupCall(mlir::Location location, StringRef name);
     ValueOrLogicalResult mlirGenNpuLaunch(mlir::Location location, CallExpression callExpression,
                                           const GenContext &genContext);
     bool isNpuHalfArray(mlir::Type type);
