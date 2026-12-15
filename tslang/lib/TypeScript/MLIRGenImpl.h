@@ -14606,7 +14606,7 @@ class MLIRGenImpl
 
             assert(genContext.allowPartialResolve || methodInfo.virtualIndex >= 0);
 
-            virtualSlotReads.insert(methodInfo.name);
+            recordVirtualSlotRead(classInfo->fullName, methodInfo.name);
             auto virtualSymbOp = builder.create<mlir_ts::VirtualSymbolRefOp>(
                 location, effectiveFuncType, vtableAccess, builder.getI32IntegerAttr(methodInfo.virtualIndex),
                 mlir::FlatSymbolRefAttr::get(builder.getContext(), funcName));
@@ -14647,7 +14647,7 @@ class MLIRGenImpl
 
                 assert(genContext.allowPartialResolve || methodInfo.virtualIndex >= 0);
 
-                virtualSlotReads.insert(methodInfo.name);
+                recordVirtualSlotRead(classInfo->fullName, methodInfo.name);
                 auto thisVirtualSymbOp = builder.create<mlir_ts::ThisVirtualSymbolRefOp>(
                     location, getBoundFunctionType(effectiveFuncType), effectiveThisValue, vtableAccess,
                     builder.getI32IntegerAttr(methodInfo.virtualIndex),
@@ -16927,9 +16927,16 @@ class MLIRGenImpl
     // ...and with them what a program build needs to make null the vtable slots no virtual call names (#1339,
     // ProgramClassFacts.h): the names this module's calls read a slot by, its classes read by name, its vtables
     void recordVirtualSlotFacts();
-    // the method names a virtual call of the module reads a class vtable's slot by (every VirtualSymbolRef and
-    // ThisVirtualSymbolRef of a method made, a discarded one too)
-    llvm::StringSet<> virtualSlotReads;
+    // the slots a virtual call of the module reads: {the receiver's class, the method's name} of every
+    // VirtualSymbolRef and ThisVirtualSymbolRef of a method made, a discarded one too (#1451: by its name alone, a
+    // call of `Motion.setVelocity` kept `Body.setVelocity` of an unrelated class)
+    std::set<std::pair<std::string, std::string>> virtualSlotReads;
+    void recordVirtualSlotRead(StringRef className, StringRef methodName)
+    {
+        virtualSlotReads.insert({className.str(), methodName.str()});
+    }
+    // VIRTUAL_SLOT_READS_ATTR_NAME's value: [[class, method], ...], sorted
+    mlir::ArrayAttr getVirtualSlotReadsAttr();
     // {count, flags, keys, entries} (MEMBERS_NAME)
     mlir_ts::TupleType getMemberTableHeaderType();
 

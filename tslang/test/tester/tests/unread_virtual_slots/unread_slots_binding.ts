@@ -24,6 +24,29 @@ export class Handle {
     helper(): number {
         return this.id * 2;
     }
+
+    // read by nothing (#1451)
+    get facet(): number {
+        print("MARKER_UNREAD_SLOT_D");
+        return this.id * 3;
+    }
+}
+
+// #1451: a method of the same name as Handle's, of a class neither extends: the program calls Handle's only
+export class Body {
+    id: number;
+    constructor(id: number) {
+        this.id = id;
+    }
+
+    used(): number {
+        print("MARKER_UNREAD_SLOT_C");
+        return this.id;
+    }
+
+    mass(): number {
+        return this.id * 10;
+    }
 }
 
 export class Sprite extends Handle {

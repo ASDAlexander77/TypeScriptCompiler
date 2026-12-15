@@ -109,17 +109,67 @@ static void addNames(mlir::Attribute attr, llvm::StringSet<> &names)
     }
 }
 
+// the classes a value of `type` may be an object of: its own, or a union's, an optional's
+static void addClassNames(mlir::Type type, llvm::SmallVectorImpl<llvm::StringRef> &names)
+{
+    if (auto classType = mlir::dyn_cast<mlir_ts::ClassType>(type))
+    {
+        names.push_back(classType.getName().getValue());
+    }
+    else if (auto optionalType = mlir::dyn_cast<mlir_ts::OptionalType>(type))
+    {
+        addClassNames(optionalType.getElementType(), names);
+    }
+    else if (auto unionType = mlir::dyn_cast<mlir_ts::UnionType>(type))
+    {
+        for (auto member : unionType.getTypes())
+        {
+            addClassNames(member, names);
+        }
+    }
+}
+
 bool collectVirtualSlotFacts(mlir::ModuleOp module, VirtualSlotFacts &facts)
 {
-    auto reads = module->getAttr(VIRTUAL_SLOT_READS_ATTR_NAME);
+    auto reads = mlir::dyn_cast_or_null<mlir::ArrayAttr>(module->getAttr(VIRTUAL_SLOT_READS_ATTR_NAME));
     auto readByName = module->getAttr(VIRTUAL_SLOT_READ_BY_NAME_ATTR_NAME);
     if (!reads || !readByName)
     {
         return false;
     }
 
-    addNames(reads, facts.reads);
+    for (auto read : reads.getAsRange<mlir::ArrayAttr>())
+    {
+        auto className = read.size() == 2 ? mlir::dyn_cast<mlir::StringAttr>(read[0]) : mlir::StringAttr();
+        auto methodName = read.size() == 2 ? mlir::dyn_cast<mlir::StringAttr>(read[1]) : mlir::StringAttr();
+        if (!className || !methodName)
+        {
+            return false;
+        }
+
+        facts.reads[methodName.getValue()].insert(className.getValue());
+    }
+
     addNames(readByName, facts.readByName);
+
+    // an object of one class held as another neither extends (their members alike): a call through the other's
+    // slot reads the object's own vtable
+    module.walk([&](mlir_ts::CastOp castOp) {
+        llvm::SmallVector<llvm::StringRef, 2> from;
+        llvm::SmallVector<llvm::StringRef, 2> to;
+        addClassNames(castOp.getIn().getType(), from);
+        addClassNames(castOp.getRes().getType(), to);
+        for (auto fromName : from)
+        {
+            for (auto toName : to)
+            {
+                if (fromName != toName)
+                {
+                    facts.castTo[fromName].insert(toName);
+                }
+            }
+        }
+    });
     for (auto globalOp : module.getOps<mlir_ts::GlobalOp>())
     {
         auto className = globalOp->getAttrOfType<mlir::StringAttr>(VIRTUAL_SLOT_CLASS_ATTR_NAME);
@@ -152,8 +202,91 @@ void dropVirtualSlotFacts(mlir::ModuleOp module)
     }
 }
 
-void planUnreadVirtualSlots(mlir::ModuleOp module, const VirtualSlotFacts &facts, llvm::StringSet<> &unreadFuncs,
-                            llvm::DenseSet<mlir::Operation *> &unreadRefs)
+// Which slots of the program's vtables a call reads (VirtualSlotFacts): a slot of a class's vtable is read when a call
+// reads its method's name with a receiver of a class an object of it may be held as, or be (a downcast): the class,
+// those it extends or is cast to, again and again, and those extending it or cast to it, again and again.
+class VirtualSlotReaders
+{
+  public:
+    explicit VirtualSlotReaders(const VirtualSlotFacts &facts) : facts(facts)
+    {
+        for (auto &entry : facts.classBases)
+        {
+            for (auto &base : entry.second)
+            {
+                above[entry.getKey()].insert(base);
+                below[base].insert(entry.getKey());
+            }
+        }
+
+        for (auto &entry : facts.castTo)
+        {
+            for (auto &other : entry.second)
+            {
+                above[entry.getKey()].insert(other.getKey());
+                below[other.getKey()].insert(entry.getKey());
+            }
+        }
+    }
+
+    bool isRead(llvm::StringRef className, llvm::StringRef methodName)
+    {
+        auto readers = facts.reads.find(methodName);
+        if (readers == facts.reads.end())
+        {
+            return false;
+        }
+
+        auto &holders = holdersOf(className);
+        return llvm::any_of(readers->second, [&](auto &reader) { return holders.contains(reader.getKey()); });
+    }
+
+  private:
+    const llvm::StringSet<> &holdersOf(llvm::StringRef className)
+    {
+        auto found = holders.find(className);
+        if (found != holders.end())
+        {
+            return found->second;
+        }
+
+        auto &result = holders[className];
+        result.insert(className);
+        for (auto *edges : {&above, &below})
+        {
+            llvm::SmallVector<llvm::StringRef> pending{className};
+            llvm::StringSet<> seen;
+            while (!pending.empty())
+            {
+                auto name = pending.pop_back_val();
+                auto next = edges->find(name);
+                if (next == edges->end())
+                {
+                    continue;
+                }
+
+                for (auto &other : next->second)
+                {
+                    if (seen.insert(other.getKey()).second)
+                    {
+                        result.insert(other.getKey());
+                        pending.push_back(other.getKey());
+                    }
+                }
+            }
+        }
+
+        return result;
+    }
+
+    const VirtualSlotFacts &facts;
+    llvm::StringMap<llvm::StringSet<>> above;
+    llvm::StringMap<llvm::StringSet<>> below;
+    llvm::StringMap<llvm::StringSet<>> holders;
+};
+
+void planUnreadVirtualSlots(mlir::ModuleOp module, const VirtualSlotFacts &facts, VirtualSlotReaders &readers,
+                            llvm::StringSet<> &unreadFuncs, llvm::DenseSet<mlir::Operation *> &unreadRefs)
 {
     // a class whose every slot reader the program's modules are: defined in one of them, as is each of its bases (a
     // library's base class has its slots read by the library's code), and read by name by none (an object of it
@@ -192,7 +325,7 @@ void planUnreadVirtualSlots(mlir::ModuleOp module, const VirtualSlotFacts &facts
         {
             auto position = mlir::dyn_cast<mlir::IntegerAttr>(slot[0]);
             auto name = mlir::dyn_cast<mlir::StringAttr>(slot[1]);
-            if (position && name && !facts.reads.contains(name.getValue()))
+            if (position && name && !readers.isRead(className.getValue(), name.getValue()))
             {
                 unread.push_back(position.getInt());
             }
@@ -275,9 +408,10 @@ bool planUnreadVirtualSlotsOfProgram(llvm::ArrayRef<mlir::ModuleOp> modules)
 
     llvm::SmallVector<llvm::StringSet<>> unreadFuncs(modules.size());
     llvm::DenseSet<mlir::Operation *> unreadRefs;
+    VirtualSlotReaders readers(facts);
     for (auto [index, module] : llvm::enumerate(modules))
     {
-        planUnreadVirtualSlots(module, facts, unreadFuncs[index], unreadRefs);
+        planUnreadVirtualSlots(module, facts, readers, unreadFuncs[index], unreadRefs);
     }
 
     llvm::StringSet<> usedElsewhere;

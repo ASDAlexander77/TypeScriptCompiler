@@ -3721,24 +3721,11 @@ namespace mlirgen
         // the slots of virtual calls made before their class had a vtable
         assignPendingVirtualIndexes();
 
-        // the names the module's virtual calls read slots by, recorded with the vtables (makeMemberTables), again
-        // now that the module is complete: a call made since then counts too (#1339)
+        // the slots the module's virtual calls read, recorded with the vtables (makeMemberTables), again now that the
+        // module is complete: a call made since then counts too (#1339)
         if (theModule->hasAttr(VIRTUAL_SLOT_READS_ATTR_NAME))
         {
-            SmallVector<StringRef> names;
-            for (auto &entry : virtualSlotReads)
-            {
-                names.push_back(entry.getKey());
-            }
-
-            llvm::sort(names);
-            SmallVector<mlir::Attribute> attrs;
-            for (auto name : names)
-            {
-                attrs.push_back(builder.getStringAttr(name));
-            }
-
-            theModule->setAttr(VIRTUAL_SLOT_READS_ATTR_NAME, builder.getArrayAttr(attrs));
+            theModule->setAttr(VIRTUAL_SLOT_READS_ATTR_NAME, getVirtualSlotReadsAttr());
 
             // ...and the classes it reads by name
             SmallVector<StringRef> classNames;

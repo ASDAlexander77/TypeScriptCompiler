@@ -27,16 +27,22 @@ bool collectClassesExtendedOutside(mlir::ModuleOp module, llvm::StringSet<> &ext
 // A method no virtual call of the program names leaves its class's vtable (#1339): its slot is made null, and nothing
 // keeps the method - and what it calls - linked. MLIRGen records on each module what it knows
 // (recordVirtualSlotFacts); the driver of a program build that sees every module collects the facts of all of them,
-// then makes null in each the slots of a method whose name no module's virtual call reads, in a vtable of a class
-// every base of which a module of the program defines too and no module reads by name.
+// then makes null in each the slots of a method no module's virtual call reads, in a vtable of a class every base of
+// which a module of the program defines too and no module reads by name.
+//
+// A call reads the slot of its method's name in the vtable of each class an object of its receiver's class may be
+// (#1451): that class, a class it extends or one extending it (a downcast), and, through a cast between classes
+// neither extending the other (`const m: Motion = new Body()`, same members), the other class, as if it extended it.
 struct VirtualSlotFacts
 {
-    // the method names some module's virtual call reads a slot by
-    llvm::StringSet<> reads;
+    // for each method name, the receivers' classes some module's virtual call reads a slot of that name by
+    llvm::StringMap<llvm::StringSet<>> reads;
     // the classes some module reads by name
     llvm::StringSet<> readByName;
     // each class a module defines a vtable of, and its bases
     llvm::StringMap<llvm::SmallVector<std::string, 1>> classBases;
+    // each class some module casts an object of to another class, and those classes
+    llvm::StringMap<llvm::StringSet<>> castTo;
 };
 
 // The driver plans; a pass applies the plan once -mm=own is done with the module (createApplyUnreadVirtualSlotsPass,
@@ -44,7 +50,7 @@ struct VirtualSlotFacts
 //
 // False when the module has no facts (they were not recorded): nothing may then be made null.
 bool collectVirtualSlotFacts(mlir::ModuleOp module, VirtualSlotFacts &facts);
-// for the modules of a program: marks on each vtable the slots no read names, of the classes the facts close, and on
+// for the modules of a program: marks on each vtable the slots no read reaches, of the classes the facts close, and on
 // each module the functions those slots name that it defines and no other module refers to otherwise (a call
 // `super.m()` of another module's base, a subclass's slot the plan keeps) - made private, so that an exported, or
 // dllexport, one is not linked. Drops the facts. False (and nothing planned) when some module has no facts.

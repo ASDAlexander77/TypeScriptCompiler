@@ -95,6 +95,91 @@ class Box {
     }
 }
 
+// #1451: a method of the same name as another class's, called only on the other one's receiver
+class Motion {
+    n = 2;
+    spin(): number {
+        return this.n;
+    }
+}
+
+class FastMotion extends Motion {
+    spin(): number {
+        return this.n * 10;
+    }
+}
+
+class Wheel {
+    n = 3;
+    spin(): number {
+        return this.n * 100;
+    }
+    roll(): number {
+        return this.n;
+    }
+}
+
+// ...and a class held as Motion though it does not extend it (its members are Motion's): its slot stays
+class Rotor {
+    n = 4;
+    spin(): number {
+        return this.n * 1000;
+    }
+}
+
+// an inherited method called on the subclass's receiver
+class Animal {
+    legs(): number {
+        return 4;
+    }
+    sound(): string {
+        return "...";
+    }
+}
+
+class Dog extends Animal {
+    sound(): string {
+        return "woof";
+    }
+}
+
+// accessors no one reads or writes leave; one read through an interface, or overridden and read through the base,
+// stays
+class Gadget {
+    private v = 5;
+    get facet(): number {
+        return this.v * 7;
+    }
+    set facet(value: number) {
+        this.v = value;
+    }
+    get size(): number {
+        return this.v;
+    }
+}
+
+interface Glowing {
+    glow: number;
+}
+
+class Lamp implements Glowing {
+    get glow(): number {
+        return 11;
+    }
+}
+
+class Level {
+    get level(): number {
+        return 1;
+    }
+}
+
+class DeepLevel extends Level {
+    get level(): number {
+        return 2;
+    }
+}
+
 // a class value passed as a parameter of another class type: the call names the parameter class's static
 function callFunc(x = class { static prop: number; static func(): number; }) {
     return x.func();
@@ -131,6 +216,27 @@ function main() {
     assert(boxes[0].size == 8, "accessor");
 
     assert(callFunc(class { static prop = 9; static func(): number { return this.prop; } }) == 9, "a class value of another class type");
+
+    const motions: Motion[] = [new Motion(), new FastMotion()];
+    const wheels: Wheel[] = [new Wheel()];
+    assert(motions[0].spin() == 2 && motions[1].spin() == 20, "Motion's spin");
+    assert(wheels[0].roll() == 3, "Wheel's spin is called by nothing");
+
+    const rotor: Motion = new Rotor();
+    motions.push(rotor);
+    assert(motions[2].spin() == 4000, "a class held as another it does not extend");
+
+    const dogs: Dog[] = [new Dog()];
+    assert(dogs[0].legs() == 4 && dogs[0].sound() == "woof", "an inherited method on the subclass's receiver");
+
+    const gadgets: Gadget[] = [new Gadget()];
+    assert(gadgets[0].size == 5, "a getter read");
+
+    const glowing: Glowing = new Lamp();
+    assert(glowing.glow == 11, "a getter read through an interface");
+
+    const levels: Level[] = [new Level(), new DeepLevel()];
+    assert(levels[0].level == 1 && levels[1].level == 2, "an overridden getter through the base");
 
     print("done.");
 }

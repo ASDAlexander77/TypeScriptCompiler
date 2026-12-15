@@ -8528,8 +8528,8 @@ add_test(NAME test-class-unread-virtual-slots-ir
                  "-DFILE=${PROJECT_SOURCE_DIR}/test/tester/tests/00class_unread_virtual_slots.ts"
                  "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}"
                  "-DMODELS=gc,rc,none,own"
-                 "-DABSENT=Thing.unusedA,Thing.unusedB,Tag.other"
-                 "-DPRESENT=Thing.used,Square.area,Derived2.get.slot1,Holder.value,SubMaker.make"
+                 "-DABSENT=Thing.unusedA,Thing.unusedB,Tag.other,Wheel.spin,Gadget.get_facet,Gadget.set_facet"
+                 "-DPRESENT=Thing.used,Square.area,Derived2.get.slot1,Holder.value,SubMaker.make,Motion.spin,FastMotion.spin,Rotor.spin,Animal.legs,Dog.sound,Gadget.get_size,Lamp.get_glow,DeepLevel.get_level"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/unread-virtual-slots-ir.cmake")
 foreach(mm gc rc none own)
     tslang_add_test(NAME test-compile-${mm}-class-unread-virtual-slots COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00class_unread_virtual_slots.ts")
