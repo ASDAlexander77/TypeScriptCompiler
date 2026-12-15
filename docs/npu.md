@@ -316,9 +316,16 @@ npuLaunch(smooth, n, x, out, n);
   it for each element on the CPU, in the kernel's own types, and gives the NPU the result, rounded to `f16` once: so
   `i / n` is right for any `n`, where an `f16` index would round past 2048 and be `Infinity` past 65504. A local made
   so (`const row = Math.floor(i / w)`) keeps its exact value where it is used in another such value or an index, until
-  it is assigned again. Met by an array's value (`i * x[i]`), it is an `f16`.
-- **An element at such an index**: `x[i * i]`, `x[col * w + row]` (a transpose), also 0 outside the array. The CPU
+  it is assigned again. Met by an array's value (`i * x[i]`), it is an `f16`, as an int is on the CPU; a `number` there
+  (`(i / n) * x[i]`) may give a result one `f16` step from the CPU's.
+- An int made of the index is computed so as a whole: `i * p`, `p` an int an `if` gave a value, is an error, as the
+  graph would round the index first. Declare such a local `f16`.
+- **An element at such an index**: `x[i * i]`, `x[col * w + row]` (a transpose), `x[0]`, `taps[k]` in a loop; also 0
+  outside the array. The CPU
   computes each index; `x[a * i + b]` is a stride, which the runtime copies faster.
+- Each such value or index costs the CPU about 2 ms for 1M elements (285K): `x[i] + i / n` takes 2.9 ms, `x[i] + n`
+  0.85 ms, and the first, alone, 2.7 to 3.2 ms as a loop on the CPU. It pays in a kernel that does more.
+  `test/npu/npu_values.ts` checks these against the CPU, exactly, over 70000 elements.
 - An array read at another element than `i`, or used as an index array, is not one the kernel writes: `x[i] = x[i] + x[i - 1]` is an error, as
   on a GPU each element would read another's old or new value. Given as both (`npuLaunch(smooth, n, x, x, n)`), the
   call stops the program.

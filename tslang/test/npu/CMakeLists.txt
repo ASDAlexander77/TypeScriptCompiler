@@ -114,6 +114,14 @@ add_test(NAME test-npu-compile-launch-index
 set_tests_properties(test-npu-compile-launch-index PROPERTIES
                      PASS_REGULAR_EXPRESSION "call void @__tslang_npu_run_values\\(i32 3\\).*call void @__tslang_npu_run_value\\(i32.*call void @__tslang_npu_run_elements\\(ptr [^,]+, i32 3\\).*call void @__tslang_npu_run_element\\(i32"
                      FAIL_REGULAR_EXPRESSION "${npu_fail_pattern}" TIMEOUT 120)
+tslang_add_npu_error_test(launch-int-branch launch_int_branch.ts
+    "npuLaunch: 'k' runs on the NPU element-wise, so an int made of its index 'i' is made of it and numbers alone")
+# an int assigned again stays the CPU's value: i * p, p 2 and then 3
+add_test(NAME test-npu-compile-launch-int-assigned
+         COMMAND $<TARGET_FILE:tslang> --emit=mlir --no-default-lib "${npu_compile_dir}/launch_int_assigned.ts")
+set_tests_properties(test-npu-compile-launch-int-assigned PROPERTIES
+                     PASS_REGULAR_EXPRESSION "\"p0\""
+                     FAIL_REGULAR_EXPRESSION "${npu_fail_pattern}" TIMEOUT 120)
 tslang_add_npu_error_test(launch-int-value launch_int_value.ts
     "npuLaunch: 'k' runs on the NPU element-wise, so its int 'p' is given whole numbers only")
 tslang_add_npu_error_test(launch-shift-written launch_shift_written.ts

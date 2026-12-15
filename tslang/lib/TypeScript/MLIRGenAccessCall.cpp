@@ -5664,6 +5664,12 @@ namespace mlirgen
         };
         // the locals made so (`const row = Math.floor(i / w)`), until assigned again; each has its value in locals too
         std::map<std::string, IndexValue> valueLocals;
+        // the locals that are an int on the CPU (declared so, or `let p = 0`): a value stored in one loses its
+        // fraction there, which the graph does not follow, so one is given whole numbers only (isWhole)
+        std::set<std::string> intLocals;
+        std::map<std::string, std::string> localTypes; // a local's type in the snippet, of those not an int
+        std::set<std::string> indexInts; // those of them ever given a value made of the index
+        std::function<bool(Expression)> isWhole;
         // a type's name in the snippet, for a number's; empty for others
         auto numberTypeText = [&](Node typeNode) -> std::string {
             auto type = typeNode ? getType(typeNode, genContext) : mlir::Type();
@@ -5798,6 +5804,10 @@ namespace mlirgen
                     left.isBoolean != takesBooleans || right.isBoolean != takesBooleans)
                     return false;
                 value = {"(" + left.text + op + right.text + ")", givesBoolean, left.ofIndex || right.ofIndex};
+                // computed for every element, one the kernel guards too (`w != 0 ? i % w : 0`): an int's % by 0 traps
+                if (binary->operatorToken == SyntaxKind::PercentToken && isWhole(binary->left) &&
+                    isWhole(binary->right) && stripped(binary->right) != SyntaxKind::NumericLiteral)
+                    value.text = "(" + right.text + " != 0 ? " + value.text + " : 0)";
                 return true;
             }
             case SyntaxKind::CallExpression: {
@@ -5828,6 +5838,35 @@ namespace mlirgen
             default:
                 return false;
             }
+        };
+        // whether an int (isWhole) is made of the index
+        std::function<bool(Expression)> mentionsIndex = [&](Expression expression) -> bool {
+            expression = stripped(expression);
+            if (expression == SyntaxKind::Identifier)
+            {
+                auto name = MLIRHelper::getName(expression.as<Identifier>());
+                if (current->locals.count(name))
+                    return indexInts.count(name) || (valueLocals.count(name) && valueLocals[name].ofIndex);
+                return isIndex(expression);
+            }
+            if (expression == SyntaxKind::PrefixUnaryExpression)
+                return mentionsIndex(expression.as<PrefixUnaryExpression>()->operand.as<Expression>());
+            if (expression == SyntaxKind::BinaryExpression)
+                return mentionsIndex(expression.as<BinaryExpression>()->left) ||
+                       mentionsIndex(expression.as<BinaryExpression>()->right);
+            if (expression == SyntaxKind::ConditionalExpression)
+                return mentionsIndex(expression.as<ConditionalExpression>()->whenTrue) ||
+                       mentionsIndex(expression.as<ConditionalExpression>()->whenFalse);
+            return false;
+        };
+        // an int made of the index the graph would finish (`i * p`, p an int assigned in an if): the CPU rounds its
+        // result to f16 once, the graph the index first
+        auto roundsIndexEarly = [&](BinaryExpression binary) {
+            IndexValue left, right;
+            auto leftIs = valueText(binary->left, left), rightIs = valueText(binary->right, right);
+            auto leftInt = !leftIs && isWhole(binary->left), rightInt = !rightIs && isWhole(binary->right);
+            return (leftInt || rightInt) && (leftIs || leftInt) && (rightIs || rightInt) &&
+                   (mentionsIndex(binary->left) || mentionsIndex(binary->right) || left.ofIndex || right.ofIndex);
         };
         auto valueToken = [&](const IndexValue &value) {
             return sourceToken({-1, 7, value.isBoolean ? "(" + value.text + " ? 1 : 0)" : value.text, 0});
@@ -5860,6 +5899,12 @@ namespace mlirgen
                 tokens = valueToken(ofIndex);
                 return mlir::success();
             }
+
+            if (expression == SyntaxKind::BinaryExpression && roundsIndexEarly(expression.as<BinaryExpression>()))
+                return failAt(expression, "so an int made of its index '" + indexName + "' is made of it and numbers "
+                                          "alone: not of an int an if gives a value, or of a parameter that is not an "
+                                          "int or a number (the NPU would round the index first): declare the local "
+                                          "f16");
 
             // a call of a function of the program's: its body inlined
             if (expression == SyntaxKind::CallExpression)
@@ -6104,10 +6149,7 @@ namespace mlirgen
             return npuProgramOf(loc(expression), expression, {}, tokens);
         };
 
-        // the locals that are an int on the CPU (declared so, or `let p = 0`): a value stored in one loses its
-        // fraction there, which the graph does not follow, so one is given whole numbers only
-        std::set<std::string> intLocals;
-        std::function<bool(Expression)> isWhole = [&](Expression expression) -> bool {
+        isWhole = [&](Expression expression) -> bool {
             expression = stripped(expression);
             if (expression == SyntaxKind::NumericLiteral)
             {
@@ -6192,9 +6234,46 @@ namespace mlirgen
                 if (intLocals.count(name) && (binary->operatorToken == SyntaxKind::SlashEqualsToken ||
                                               !isWhole(binary->right)))
                     return failInt(binary, name);
+                // of the index and numbers still (`p += i`): the local's value stays the CPU's, in its type
+                auto before = valueLocals.find(name);
+                IndexValue given;
+                auto isValue = valueText(binary->right, given) && !given.isBoolean;
+                auto isInt = intLocals.count(name) > 0;
+                auto ofIndex = mentionsIndex(binary->right) || (token && indexInts.count(name));
+                if (isValue && token)
+                {
+                    isValue = before != valueLocals.end() && !before->second.isBoolean;
+                    if (isValue)
+                    {
+                        auto op = !strcmp(token, "add")   ? " + "
+                                  : !strcmp(token, "sub") ? " - "
+                                  : !strcmp(token, "mul") ? " * "
+                                                          : " / ";
+                        given = {"(" + before->second.text + op + given.text + ")", false,
+                                 given.ofIndex || before->second.ofIndex};
+                    }
+                }
+                auto type = isInt ? std::string("int") : localTypes[name];
+                // (p = p * p in a loop: text that doubles each pass is left to the graph)
+                isValue = isValue && !type.empty() && given.text.size() < 2000;
+                if (token && isInt && !isValue &&
+                    (indexInts.count(name) || mentionsIndex(binary->right)))
+                    return failAt(binary, "so an int made of its index '" + indexName + "' is made of it and numbers "
+                                          "alone (the NPU would round the index first): declare '" + name + "' f16");
+                if (isValue)
+                    given.text = "(<" + type + ">" + given.text + ")";
+                if (isValue && given.ofIndex)
+                    value = valueToken(given);
                 current->locals[name] = share(value);
                 indexLocals.erase(name);
-                valueLocals.erase(name);
+                if (isValue)
+                    valueLocals[name] = given;
+                else
+                    valueLocals.erase(name);
+                if (isInt && ofIndex)
+                    indexInts.insert(name);
+                else
+                    indexInts.erase(name);
                 return mlir::success();
             }
 
@@ -6465,7 +6544,27 @@ namespace mlirgen
                     }
                     else if (mlir::failed(valueOf(declaration->initializer, value)))
                         return mlir::failure();
-                    if (isValue)
+                    // its type: declared, else a number's unless a parameter in it is of a smaller one
+                    auto typeText = declaration->type ? numberTypeText(declaration->type) : std::string();
+                    if (!declaration->type && isValue && !ofIndex.isBoolean)
+                    {
+                        typeText = "number";
+                        for (auto &entry : parameterOf)
+                        {
+                            auto parameterType = numberTypeText(kernelParameters[entry.second + 1]->type);
+                            if (ofIndex.text.find("__p" + std::to_string(entry.second)) != std::string::npos &&
+                                (parameterType == "f16" || parameterType == "f32"))
+                                typeText.clear();
+                        }
+                        if (ofIndex.text.find("<f") != std::string::npos)
+                            typeText.clear();
+                    }
+                    localTypes[localName] = typeText;
+                    if (mentionsIndex(declaration->initializer))
+                        indexInts.insert(localName);
+                    else
+                        indexInts.erase(localName);
+                    if (isValue && ofIndex.text.size() < 2000)
                         valueLocals[localName] = ofIndex;
                     auto isInt = declaration->type
                                      ? isa_and_nonnull<mlir::IntegerType>(getType(declaration->type, genContext))
@@ -6475,7 +6574,10 @@ namespace mlirgen
                     if (isInt)
                         intLocals.insert(localName);
                     else
+                    {
                         intLocals.erase(localName);
+                        indexInts.erase(localName);
+                    }
                     current->locals[localName] = share(value);
                 }
 
@@ -6510,9 +6612,20 @@ namespace mlirgen
                 protectedLocals.insert(names.begin(), names.end());
                 auto outer = current;
                 current = &whenTrue;
+                auto valuesBefore = valueLocals;
                 auto ranTrue = run(ifStatement->thenStatement);
                 current = &whenFalse;
+                auto valuesTrue = valueLocals;
+                valueLocals = valuesBefore;
+                auto indexIntsTrue = indexInts;
                 auto ranFalse = ifStatement->elseStatement ? run(ifStatement->elseStatement) : mlir::success();
+                indexInts.insert(indexIntsTrue.begin(), indexIntsTrue.end());
+                for (auto it = valueLocals.begin(); it != valueLocals.end();)
+                {
+                    auto other = valuesTrue.find(it->first);
+                    it = other != valuesTrue.end() && other->second.text == it->second.text ? std::next(it)
+                                                                                           : valueLocals.erase(it);
+                }
                 current = outer;
                 protectedLocals = outerProtected;
                 for (auto it = indexLocals.begin(); it != indexLocals.end();)
@@ -6621,6 +6734,9 @@ namespace mlirgen
             auto outerIndexLocals = indexLocals;
             auto outerValues = valueLocals;
             valueLocals = innerValues;
+            auto outerIndexInts = indexInts;
+            auto outerTypes = localTypes;
+            indexInts.clear();
             auto outerProtected = protectedLocals;
             auto outerInts = intLocals;
             intLocals.clear();
@@ -6637,6 +6753,8 @@ namespace mlirgen
                 loopValues = outerLoops;
                 indexLocals = outerIndexLocals;
                 valueLocals = outerValues;
+                indexInts = outerIndexInts;
+                localTypes = outerTypes;
                 protectedLocals = outerProtected;
                 intLocals = outerInts;
             });

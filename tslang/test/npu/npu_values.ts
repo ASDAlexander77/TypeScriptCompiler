@@ -56,6 +56,40 @@ function steps(i: int, out: f16[], n: int) {
     out[i] = middle(t);
 }
 
+@kernel
+function counted(i: int, x: f16[], out: f16[], w: int) {
+    let p = i;
+    for (let k = 0; k < 3; k++) {
+        p = p * 2 + k;
+    }
+    p -= i;
+    let q = 1;
+    if (x[i] > 100) {
+        q = 2;
+    }
+    out[i] = w != 0 && i % w == 1 ? p : q * x[i];
+}
+
+@kernel
+function times(i: int, x: f16[], out: f16[]) {
+    out[i] = i * x[i] + x[0];
+}
+
+@kernel
+function float32(i: int, x: f16[], out: f16[], s: float) {
+    const t: float = i / 3;
+    out[i] = i * s < 1000 ? x[i * s] : t;
+}
+
+@kernel
+function filter(i: int, x: f16[], taps: f16[], out: f16[]) {
+    let s: f16 = 0;
+    for (let k = 0; k < 3; k++) {
+        s += taps[k] * x[i];
+    }
+    out[i] = s;
+}
+
 let bad = 0;
 
 function check(what: string, got: f16[], want: f16[], n: int) {
@@ -115,6 +149,38 @@ function main() {
     npuLaunch(steps, n, got, n);
     for (let i = 0; i < n; i++) steps(i, want, n);
     check("steps", got, want, n);
+
+    npuLaunch(counted, n, x, got, 3);
+    for (let i = 0; i < n; i++) counted(i, x, want, 3);
+    check("counted", got, want, n);
+
+    // w 0: i % w is computed for every element, though the kernel guards it
+    npuLaunch(counted, n, x, got, 0);
+    for (let i = 0; i < n; i++) counted(i, x, want, 0);
+    check("counted by 0", got, want, n);
+
+    // (below 65504: past it i is Infinity, and 0 times it NaN, here as on the CPU)
+    npuLaunch(times, 30000, x, got);
+    for (let i = 0; i < 30000; i++) times(i, x, want);
+    check("times", got, want, 30000);
+
+    npuLaunch(float32, n, x, got, 0.3);
+    for (let i = 0; i < n; i++) float32(i, x, want, 0.3);
+    check("float32", got, want, n);
+
+    const taps: f16[] = [0.25, 0.5, 2];
+    npuLaunch(filter, n, x, taps, got);
+    for (let i = 0; i < n; i++) filter(i, x, taps, want);
+    check("filter", got, want, n);
+
+    // calls one after another: the second reads, at indices made so, what the first wrote
+    const mid = zeros(n), wantMid = zeros(n);
+    npuLaunch(cell, n, x, mid, w);
+    npuLaunch(transpose, n, mid, got, w, h);
+    for (let i = 0; i < n; i++) cell(i, x, wantMid, w);
+    for (let i = 0; i < n; i++) transpose(i, wantMid, want, w, h);
+    check("group's first", mid, wantMid, n);
+    check("group's second", got, want, n);
 
     if (bad == 0) print("npu values: ok");
 }
