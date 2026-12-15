@@ -5247,6 +5247,15 @@ namespace mlirgen
         };
         auto plainToken = [&](int parameter) { return sourceToken({parameter, isArray[parameter] ? 0 : 1, "", 0}); };
 
+        // an unrolled loop's variables (`for (let k = 0; k < 4; k++)`): their values in the pass being made, numbers
+        // where they are read (a constant, an offset, a bound)
+        std::map<std::string, double> loopValues;
+        auto constantText = [](double value) {
+            char text[40];
+            snprintf(text, sizeof(text), "%.17g", value);
+            return std::string(text);
+        };
+
         // an offset or a bound: numbers and the kernel's number parameters, + - * and parentheses, as the snippet's
         // text (a parameter `__v<parameter>`, its argument's value)
         std::set<int> numbersUsed;
@@ -5269,6 +5278,13 @@ namespace mlirgen
                 text = "(" + convertWideToUTF8(expression.as<NumericLiteral>()->text) + ")";
                 return true;
             case SyntaxKind::Identifier: {
+                auto loop = loopValues.find(MLIRHelper::getName(expression.as<Identifier>()));
+                if (loop != loopValues.end())
+                {
+                    text = "(" + constantText(loop->second) + ")";
+                    return true;
+                }
+
                 auto parameter = parameterOf.find(MLIRHelper::getName(expression.as<Identifier>()));
                 if (parameter == parameterOf.end() || isArray[parameter->second])
                     return false;
@@ -5438,6 +5454,13 @@ namespace mlirgen
             if (expression == SyntaxKind::Identifier)
             {
                 auto name = MLIRHelper::getName(expression.as<Identifier>());
+                auto loop = loopValues.find(name);
+                if (loop != loopValues.end())
+                {
+                    tokens = "c" + constantText(loop->second);
+                    return mlir::success();
+                }
+
                 if (name == indexName)
                     return failAt(expression, "so its index '" + name + "' is no value there: an element is read as "
                                               "x[" + name + "], x[" + name + " + k], x[a * " + name + " + b] or "
@@ -5609,7 +5632,163 @@ namespace mlirgen
             return failAt(left, "so it assigns its own locals and its arrays' element " + indexName + " only");
         };
 
-        std::function<mlir::LogicalResult(Statement)> run = [&](Statement statement) -> mlir::LogicalResult {
+        // a number known when compiling: numbers, the variables of the loops around it, + - * / and parentheses
+        std::function<bool(Expression, double &)> constantOf = [&](Expression expression, double &value) -> bool {
+            expression = stripped(expression);
+            switch ((SyntaxKind)expression)
+            {
+            case SyntaxKind::NumericLiteral:
+                value = std::stod(convertWideToUTF8(expression.as<NumericLiteral>()->text));
+                return true;
+            case SyntaxKind::Identifier: {
+                auto loop = loopValues.find(MLIRHelper::getName(expression.as<Identifier>()));
+                if (loop == loopValues.end())
+                    return false;
+                value = loop->second;
+                return true;
+            }
+            case SyntaxKind::PrefixUnaryExpression: {
+                auto unary = expression.as<PrefixUnaryExpression>();
+                if ((SyntaxKind)unary->_operator != SyntaxKind::MinusToken || !constantOf(unary->operand, value))
+                    return false;
+                value = -value;
+                return true;
+            }
+            case SyntaxKind::BinaryExpression: {
+                auto binary = expression.as<BinaryExpression>();
+                double left, right;
+                if (!constantOf(binary->left, left) || !constantOf(binary->right, right))
+                    return false;
+                switch ((SyntaxKind)binary->operatorToken)
+                {
+                case SyntaxKind::PlusToken:
+                    value = left + right;
+                    return true;
+                case SyntaxKind::MinusToken:
+                    value = left - right;
+                    return true;
+                case SyntaxKind::AsteriskToken:
+                    value = left * right;
+                    return true;
+                case SyntaxKind::SlashToken:
+                    value = left / right;
+                    return true;
+                default:
+                    return false;
+                }
+            }
+            default:
+                return false;
+            }
+        };
+
+        // `for (let k = a; k < b; k++)`, a and b known when compiling: the body once for each k, k a number in it (the
+        // graph grows with each pass: 64 passes a loop at most, 1024 in all)
+        std::function<mlir::LogicalResult(Statement)> run;
+        auto passes = 0;
+        std::set<std::string> protectedLocals; // the locals made before the loops being unrolled
+        auto unroll = [&](ForStatement loop) -> mlir::LogicalResult {
+            auto form = [&]() {
+                return failAt(loop, "so a loop is one it unrolls: `for (let k = a; k < b; k++)`, a and b known when "
+                                    "compiling (numbers, the variables of loops around it), the condition k < b, <=, > "
+                                    "or >=, the step k++, k--, k += c or k -= c, c a number");
+            };
+
+            // let k = a
+            if (!loop->initializer || loop->initializer != SyntaxKind::VariableDeclarationList)
+                return form();
+            auto &declarations = loop->initializer.as<VariableDeclarationList>()->declarations;
+            if (declarations.size() != 1 || declarations[0]->name != SyntaxKind::Identifier ||
+                !declarations[0]->initializer)
+                return form();
+            auto name = MLIRHelper::getName(declarations[0]->name.as<Identifier>());
+            double value;
+            if (!constantOf(declarations[0]->initializer, value))
+                return form();
+            if (name == indexName || parameterOf.count(name) || current->locals.count(name) || loopValues.count(name))
+                return failAt(declarations[0], "so a loop's variable is a name of its own, not '" + name + "'");
+
+            // k < b
+            auto isVariable = [&](Expression expression) {
+                expression = stripped(expression);
+                return expression == SyntaxKind::Identifier &&
+                       MLIRHelper::getName(expression.as<Identifier>()) == name;
+            };
+            if (!loop->condition || loop->condition != SyntaxKind::BinaryExpression)
+                return form();
+            auto condition = loop->condition.as<BinaryExpression>();
+            double bound;
+            if (!isVariable(condition->left) || !constantOf(condition->right, bound))
+                return form();
+            auto comparison = (SyntaxKind)condition->operatorToken;
+            if (comparison != SyntaxKind::LessThanToken && comparison != SyntaxKind::LessThanEqualsToken &&
+                comparison != SyntaxKind::GreaterThanToken && comparison != SyntaxKind::GreaterThanEqualsToken)
+                return form();
+
+            // k++, k--, k += c, k -= c
+            double step = 0;
+            auto incrementor = loop->incrementor ? stripped(loop->incrementor) : Expression();
+            if (incrementor == SyntaxKind::PostfixUnaryExpression || incrementor == SyntaxKind::PrefixUnaryExpression)
+            {
+                auto op = incrementor == SyntaxKind::PostfixUnaryExpression
+                              ? (SyntaxKind)incrementor.as<PostfixUnaryExpression>()->_operator
+                              : (SyntaxKind)incrementor.as<PrefixUnaryExpression>()->_operator;
+                Expression operand = incrementor == SyntaxKind::PostfixUnaryExpression
+                                         ? Expression(incrementor.as<PostfixUnaryExpression>()->operand)
+                                         : Expression(incrementor.as<PrefixUnaryExpression>()->operand);
+                if (isVariable(operand))
+                    step = op == SyntaxKind::PlusPlusToken ? 1 : op == SyntaxKind::MinusMinusToken ? -1 : 0;
+            }
+            else if (incrementor == SyntaxKind::BinaryExpression)
+            {
+                auto binary = incrementor.as<BinaryExpression>();
+                auto op = (SyntaxKind)binary->operatorToken;
+                double amount;
+                if (isVariable(binary->left) && constantOf(binary->right, amount) &&
+                    (op == SyntaxKind::PlusEqualsToken || op == SyntaxKind::MinusEqualsToken))
+                    step = op == SyntaxKind::PlusEqualsToken ? amount : -amount;
+            }
+            if (step == 0 || std::isnan(step))
+                return form();
+            // `let k = 0` is an int on the CPU (integer literals are s32): a fraction would be dropped there
+            if (value != std::floor(value) || step != std::floor(step))
+                return failAt(loop, "so a loop's start and step are whole numbers (its variable is an int, as on the "
+                                    "CPU, where `k += 0.5` drops the fraction)");
+
+            auto holds = [&](double k) {
+                return comparison == SyntaxKind::LessThanToken        ? k < bound
+                       : comparison == SyntaxKind::LessThanEqualsToken ? k <= bound
+                       : comparison == SyntaxKind::GreaterThanToken    ? k > bound
+                                                                       : k >= bound;
+            };
+            // a local of the body is the body's: one named as a local before the loop would hide it on the CPU, and
+            // replace it here
+            std::set<std::string> before;
+            for (auto &entry : current->locals)
+                before.insert(entry.first);
+            auto outerProtected = protectedLocals;
+            protectedLocals.insert(before.begin(), before.end());
+            auto restore = llvm::make_scope_exit([&]() { protectedLocals = outerProtected; });
+
+            auto count = 0;
+            for (auto k = value; holds(k); k += step)
+            {
+                if (++count > 64 || ++passes > 1024)
+                    return failAt(loop, "so it unrolls a loop of 64 passes at most, 1024 in all: the graph grows with "
+                                        "each");
+                loopValues[name] = k;
+                auto ran = run(loop->statement);
+                loopValues.erase(name);
+                if (mlir::failed(ran))
+                    return mlir::failure();
+                for (auto it = current->locals.begin(); it != current->locals.end();)
+                    it = before.count(it->first) ? std::next(it) : current->locals.erase(it);
+            }
+
+            return mlir::success();
+        };
+
+        run = [&](Statement statement) -> mlir::LogicalResult {
             switch ((SyntaxKind)statement)
             {
             case SyntaxKind::EmptyStatement:
@@ -5625,6 +5804,10 @@ namespace mlirgen
                 {
                     if (declaration->name != SyntaxKind::Identifier || !declaration->initializer)
                         return failAt(declaration, "so each of its locals is a name given a value");
+                    if (protectedLocals.count(MLIRHelper::getName(declaration->name.as<Identifier>())))
+                        return failAt(declaration, "so a loop's local is a name of its own, not one of a local "
+                                                   "before the loop ('" +
+                                                       MLIRHelper::getName(declaration->name.as<Identifier>()) + "')");
                     std::string value;
                     if (mlir::failed(valueOf(declaration->initializer, value)))
                         return mlir::failure();
@@ -5682,9 +5865,11 @@ namespace mlirgen
 
                 return mlir::success();
             }
+            case SyntaxKind::ForStatement:
+                return unroll(statement.as<ForStatement>());
             default:
-                return failAt(statement, "so its statements are assignments, locals and ifs: not a loop, a return or "
-                                         "this statement");
+                return failAt(statement, "so its statements are assignments, locals, ifs and loops it unrolls: not a "
+                                         "return or this statement");
             }
         };
 
@@ -5773,11 +5958,37 @@ namespace mlirgen
             }
         }
 
-        if (inputs.size() > 8)
+        // the graph the runtime makes of it (NpuRuntime.c): a node for each constant and operation (an input's p<k>
+        // and s<k>, g<k> make none), and one more where a condition is a number: 1022 nodes at most, so 490 such
+        // tokens; and its text in the graph's key. Refused here rather than when the program runs
+        size_t operationCount = 0;
+        {
+            size_t at = 0;
+            while (at < renumbered.size())
+            {
+                auto end = renumbered.find(' ', at);
+                if (end == std::string::npos)
+                    end = renumbered.size();
+                auto first = renumbered[at];
+                auto digit = at + 1 < end && isdigit((unsigned char)renumbered[at + 1]);
+                if (!(digit && (first == 'p' || first == 's' || first == 'g')))
+                    operationCount++;
+                at = end + 1;
+            }
+        }
+        if (operationCount > 490 || renumbered.size() > 12000)
+        {
+            emitError(location) << "npuLaunch: '" << kernelName << "' makes a graph of " << operationCount
+                                << " constants and operations; the NPU's takes 490 at most (an unrolled loop grows "
+                                   "with each pass)";
+            return mlir::failure();
+        }
+
+        if (inputs.size() > 32)
         {
             emitError(location) << "npuLaunch: '" << kernelName << "' reads " << inputs.size()
-                                << " arrays, numbers, shifted arrays and index comparisons; a graph takes 8 inputs at "
-                                   "most";
+                                << " arrays, numbers, shifted arrays and index comparisons; a graph takes 32 inputs "
+                                   "at most";
             return mlir::failure();
         }
 

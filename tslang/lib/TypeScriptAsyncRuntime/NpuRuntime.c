@@ -501,8 +501,8 @@ static int npuInit(void)
 //                    variance [C]: (x - mean) / sqrt(variance + epsilon) * gamma + beta per channel
 // The shapes come from the inputs' at the call: the graph is made (and kept) per program and input shapes.
 
-#define NPU_MAX_INPUTS 8
-#define NPU_MAX_NODES 128
+#define NPU_MAX_INPUTS 32 // npuRun's 8, npuLaunch's 32 (its windows, strides, gathers and masks, unrolled loops')
+#define NPU_MAX_NODES 1024
 #define NPU_MAX_RANK 5  // an input: up to [N, C, D, H, W]
 #define NPU_NODE_RANK 6 // a node inside the graph: GroupConvolution's filters [G, O / G, C / G, kd, kh, kw]
 #define NPU_MAX_CONCAT 8
@@ -674,7 +674,7 @@ static int npuConvolution3d(NpuProgram *program, NpuNode *node, int input, int f
     }
     if (program->count + 24 + 6 * (int)kd > NPU_MAX_NODES)
     {
-        snprintf(program->error, sizeof(program->error), "the program has too many operations (126 at most)");
+        snprintf(program->error, sizeof(program->error), "the program has too many operations (1022 at most)");
         return -1;
     }
 
@@ -915,7 +915,7 @@ static int npuParseProgram(NpuProgram *program, const char *text, int inputCount
                 return npuFail(program, "the program makes a number of a value it has not made");
             int number = npuAsNumber(program, stack[depth - 1]);
             if (number < 0)
-                return npuFail(program, "the program has too many operations (126 at most)");
+                return npuFail(program, "the program has too many operations (1022 at most)");
             stack[depth - 1] = number;
             continue;
         }
@@ -954,7 +954,7 @@ static int npuParseProgram(NpuProgram *program, const char *text, int inputCount
 
         // room for an operation and the constant it may need
         if (program->count + 2 > NPU_MAX_NODES || depth >= NPU_MAX_NODES)
-            return npuFail(program, "the program has too many operations (126 at most)");
+            return npuFail(program, "the program has too many operations (1022 at most)");
         NpuNode *node = &program->nodes[program->count];
         if (token[0] == 'c' && ((token[1] >= '0' && token[1] <= '9') || token[1] == '-' || token[1] == '.'))
         {
@@ -1017,7 +1017,7 @@ static int npuParseProgram(NpuProgram *program, const char *text, int inputCount
                 // a 2-D convolution of height 1: x [N, C, 1, L], w [O, C / g, 1, k], the result [N, O, 1, L'] then
                 // [N, O, L']
                 if (program->count + 8 > NPU_MAX_NODES)
-                    return npuFail(program, "the program has too many operations (126 at most)");
+                    return npuFail(program, "the program has too many operations (1022 at most)");
                 int64_t tall[4] = {x->dims[0], x->dims[1], 1, x->dims[2]};
                 int64_t filtersTall[4] = {w->dims[0], w->dims[1], 1, w->dims[2]};
                 stack[depth - 2] = npuBinary(program, "Reshape", stack[depth - 2], npuI64(program, tall, 4), 4, tall);
@@ -1052,7 +1052,7 @@ static int npuParseProgram(NpuProgram *program, const char *text, int inputCount
             {
                 // GroupConvolution's filters: [G, O / G, C / G, kh, kw]
                 if (program->count + 3 > NPU_MAX_NODES)
-                    return npuFail(program, "the program has too many operations (126 at most)");
+                    return npuFail(program, "the program has too many operations (1022 at most)");
                 int64_t grouped[NPU_NODE_RANK] = {groups, w->dims[0] / groups, w->dims[1]};
                 for (int d = 0; d < spatial; d++)
                     grouped[3 + d] = w->dims[2 + d];
@@ -1145,7 +1145,7 @@ static int npuParseProgram(NpuProgram *program, const char *text, int inputCount
                 // a 2-D pooling of height 1: x [N, C, 1, L], the result [N, C, 1, L'] then [N, C, L'] (of width 1 the
                 // NPU's max pooling is wrong)
                 if (program->count + 24 > NPU_MAX_NODES)
-                    return npuFail(program, "the program has too many operations (126 at most)");
+                    return npuFail(program, "the program has too many operations (1022 at most)");
                 int64_t k = values[0], stride = values[1], pad = values[2];
                 int64_t extent = x->dims[2] + 2 * pad - k;
                 if (k <= 0 || stride <= 0 || pad < 0 || extent < 0)
@@ -1410,7 +1410,7 @@ static int npuParseProgram(NpuProgram *program, const char *text, int inputCount
             if (depth < 1)
                 return npuFail(program, "a slice without its operand");
             if (program->count + 4 > NPU_MAX_NODES)
-                return npuFail(program, "the program has too many operations (126 at most)");
+                return npuFail(program, "the program has too many operations (1022 at most)");
             const NpuNode *x = &program->nodes[stack[depth - 1]];
             char xShape[96];
             npuShapeText(xShape, sizeof(xShape), x);
@@ -1475,7 +1475,7 @@ static int npuParseProgram(NpuProgram *program, const char *text, int inputCount
             if (depth < 2)
                 return npuFail(program, "a gather without its array and indices");
             if (program->count + 4 > NPU_MAX_NODES)
-                return npuFail(program, "the program has too many operations (126 at most)");
+                return npuFail(program, "the program has too many operations (1022 at most)");
             const NpuNode *x = &program->nodes[stack[depth - 2]];
             const NpuNode *indices = &program->nodes[stack[depth - 1]];
             char xShape[96], iShape[96];
@@ -1555,7 +1555,7 @@ static int npuParseProgram(NpuProgram *program, const char *text, int inputCount
             if (depth < 1)
                 return npuFail(program, "a pad without its operand");
             if (program->count + 4 > NPU_MAX_NODES)
-                return npuFail(program, "the program has too many operations (126 at most)");
+                return npuFail(program, "the program has too many operations (1022 at most)");
             const NpuNode *x = &program->nodes[stack[depth - 1]];
             char xShape[96];
             npuShapeText(xShape, sizeof(xShape), x);
@@ -1635,7 +1635,7 @@ static int npuParseProgram(NpuProgram *program, const char *text, int inputCount
             if (depth < 1)
                 return npuFail(program, "a resize without its operand");
             if (program->count + 3 > NPU_MAX_NODES)
-                return npuFail(program, "the program has too many operations (126 at most)");
+                return npuFail(program, "the program has too many operations (1022 at most)");
             const NpuNode *x = &program->nodes[stack[depth - 1]];
             char xShape[96];
             npuShapeText(xShape, sizeof(xShape), x);
@@ -1719,7 +1719,7 @@ static int npuParseProgram(NpuProgram *program, const char *text, int inputCount
             if (depth < 3)
                 return npuFail(program, "a scatter without its array, indices and updates");
             if (program->count + 3 > NPU_MAX_NODES)
-                return npuFail(program, "the program has too many operations (126 at most)");
+                return npuFail(program, "the program has too many operations (1022 at most)");
             const NpuNode *x = &program->nodes[stack[depth - 3]];
             const NpuNode *indices = &program->nodes[stack[depth - 2]];
             const NpuNode *updates = &program->nodes[stack[depth - 1]];
@@ -1797,7 +1797,7 @@ static int npuParseProgram(NpuProgram *program, const char *text, int inputCount
             if (depth < 1)
                 return npuFail(program, "a top-k without its operand");
             if (program->count + 3 > NPU_MAX_NODES)
-                return npuFail(program, "the program has too many operations (126 at most)");
+                return npuFail(program, "the program has too many operations (1022 at most)");
             const NpuNode *x = &program->nodes[stack[depth - 1]];
             char xShape[96];
             npuShapeText(xShape, sizeof(xShape), x);
@@ -1893,7 +1893,7 @@ static int npuParseProgram(NpuProgram *program, const char *text, int inputCount
             if (depth < 3)
                 return npuFail(program, "an attention without its queries, keys and values");
             if (program->count + 6 > NPU_MAX_NODES)
-                return npuFail(program, "the program has too many operations (126 at most)");
+                return npuFail(program, "the program has too many operations (1022 at most)");
             const NpuNode *q = &program->nodes[stack[depth - 3]];
             const NpuNode *k = &program->nodes[stack[depth - 2]];
             const NpuNode *v = &program->nodes[stack[depth - 1]];
@@ -1989,7 +1989,7 @@ static int npuParseProgram(NpuProgram *program, const char *text, int inputCount
             if (depth < operands)
                 return npuFail(program, "a group normalization without its operands");
             if (program->count + 14 > NPU_MAX_NODES)
-                return npuFail(program, "the program has too many operations (126 at most)");
+                return npuFail(program, "the program has too many operations (1022 at most)");
             int xIndex = stack[depth - operands];
             const NpuNode *x = &program->nodes[xIndex];
             char xShape[96];
@@ -2194,7 +2194,7 @@ static int npuParseProgram(NpuProgram *program, const char *text, int inputCount
             if (depth < condition->arity)
                 return npuFail(program, "an operation without its operands");
             if (program->count + 2 * condition->arity + 1 > NPU_MAX_NODES)
-                return npuFail(program, "the program has too many operations (126 at most)");
+                return npuFail(program, "the program has too many operations (1022 at most)");
             int logical = strcmp(condition->token, "and") == 0 || strcmp(condition->token, "or") == 0 ||
                           strcmp(condition->token, "not") == 0;
             int select = strcmp(condition->token, "sel") == 0;
@@ -2241,11 +2241,11 @@ static int npuParseProgram(NpuProgram *program, const char *text, int inputCount
         {
             int number = npuAsNumber(program, stack[depth - operation->arity + o]);
             if (number < 0)
-                return npuFail(program, "the program has too many operations (126 at most)");
+                return npuFail(program, "the program has too many operations (1022 at most)");
             stack[depth - operation->arity + o] = number;
         }
         if (program->count + 2 > NPU_MAX_NODES)
-            return npuFail(program, "the program has too many operations (126 at most)");
+            return npuFail(program, "the program has too many operations (1022 at most)");
         node = &program->nodes[program->count];
         node->type = operation->type;
         node->arity = operation->arity;
@@ -2298,7 +2298,7 @@ static int npuParseProgram(NpuProgram *program, const char *text, int inputCount
         {
             int number = npuAsNumber(program, stack[r]);
             if (number < 0)
-                return npuFail(program, "the program has too many operations (126 at most)");
+                return npuFail(program, "the program has too many operations (1022 at most)");
             stack[r] = number;
         }
 
@@ -2310,7 +2310,7 @@ static int npuParseProgram(NpuProgram *program, const char *text, int inputCount
         if (copy)
         {
             if (program->count + 2 > NPU_MAX_NODES)
-                return npuFail(program, "the program has too many operations (126 at most)");
+                return npuFail(program, "the program has too many operations (1022 at most)");
             const NpuNode *x = &program->nodes[stack[r]];
             NpuNode *zero = &program->nodes[program->count];
             zero->rank = 0;
@@ -3078,7 +3078,7 @@ static void npuRunCall(TsArray *result, const char *what)
     }
 
     // the key: the program and the shapes
-    char key[2048];
+    static char key[16384]; // (one call at a time: npuEnter)
     int at = snprintf(key, sizeof(key), "%s |", npuCall.program);
     for (int i = 0; i < npuCall.inputs && at < (int)sizeof(key); i++)
     {
@@ -3141,7 +3141,7 @@ static void npuGroupFlushBefore(void)
 static TsArray *npuOwnedInput(int32_t n)
 {
     if (npuCall.inputs >= NPU_MAX_INPUTS)
-        npuStop("npuRun takes 8 inputs at most", 0);
+        npuStop("a graph takes 32 inputs at most", 0);
     TsArray *array = &npuCall.ownedArrays[npuCall.owned++];
     array->data = malloc((size_t)(n > 0 ? n : 1) * 2);
     if (!array->data)
@@ -3241,7 +3241,7 @@ TSLANG_NPU_EXPORT void __tslang_npu_run_input(TsArray *array, int32_t rank, int3
                                               int32_t d3, int32_t d4)
 {
     if (npuCall.inputs >= NPU_MAX_INPUTS)
-        npuStop("npuRun takes 8 inputs at most", 0);
+        npuStop("a graph takes 32 inputs at most", 0);
     int i = npuCall.inputs++;
     npuCall.arrays[i] = array;
     npuCall.ranks[i] = rank;
@@ -3253,7 +3253,7 @@ TSLANG_NPU_EXPORT void __tslang_npu_run_input(TsArray *array, int32_t rank, int3
 TSLANG_NPU_EXPORT void __tslang_npu_run_number(double value)
 {
     if (npuCall.inputs >= NPU_MAX_INPUTS)
-        npuStop("npuRun takes 8 inputs at most", 0);
+        npuStop("a graph takes 32 inputs at most", 0);
     int i = npuCall.inputs++;
     npuCall.numbers[i] = npuHalf((float)value);
     npuCall.numberArrays[i].data = &npuCall.numbers[i];
@@ -3470,7 +3470,7 @@ static int npuGroupRun(void)
                 {
                     if (inputCount == NPU_MAX_INPUTS)
                     {
-                        snprintf(npuGroupWhy, sizeof(npuGroupWhy), "%s", "more than 8 inputs");
+                        snprintf(npuGroupWhy, sizeof(npuGroupWhy), "%s", "more than 32 inputs");
                         goto separately;
                     }
                     input = inputCount++;

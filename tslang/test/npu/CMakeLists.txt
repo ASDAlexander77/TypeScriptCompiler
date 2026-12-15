@@ -4,7 +4,7 @@
 # npu_run_bench.ts (speed) by hand; npu_conv_reduce.ts too (convolutions and reductions against the CPU), and
 # npu_kernels.ts (npuLaunch's kernels against the same kernels on the CPU), npu_stencils.ts (kernels reading
 # neighbours and comparing their index, against the CPU), npu_gather.ts (kernels reading x[a * i + b] and
-# x[idx[i]], against the CPU), and npu_groups.ts (calls one after another
+# x[idx[i]], against the CPU), npu_loops.ts (kernels with loops, unrolled, against the CPU), and npu_groups.ts (calls one after another
 # run as one graph, against the CPU; TSLANG_NPU_GROUP=0 runs them one at a time, the same results).
 
 set(npu_compile_dir "${CMAKE_CURRENT_SOURCE_DIR}/compile")
@@ -122,7 +122,23 @@ set_tests_properties(test-npu-compile-launch-gather PROPERTIES
                      PASS_REGULAR_EXPRESSION "call void @__tslang_npu_run_stride\\(ptr [^,]+, double 2.0+e\\+00, double 1.0+e\\+00, i32 2\\).*call void @__tslang_npu_run_stride\\(ptr [^,]+, double -1.0+e\\+00, double 3.0+e\\+00, i32 2\\).*call void @__tslang_npu_run_gather\\(ptr [^,]+, ptr [^,]+, double 1.0+e\\+00, double 0.0+e\\+00, i32 2\\)"
                      FAIL_REGULAR_EXPRESSION "${npu_fail_pattern}" TIMEOUT 120)
 tslang_add_npu_error_test(launch-loop launch_loop.ts
-    "npuLaunch: 'powers' runs on the NPU element-wise, so its statements are assignments, locals and ifs: not a loop")
+    "npuLaunch: 'powers' runs on the NPU element-wise, so a loop is one it unrolls: `for \\(let k = a; k < b; k\\+\\+\\)`, a and b known when compiling")
+tslang_add_npu_error_test(launch-loop-inputs launch_loop_inputs.ts
+    "npuLaunch: 'blur7' reads 49 arrays, numbers, shifted arrays and index comparisons; a graph takes 32 inputs at most")
+tslang_add_npu_error_test(launch-loop-passes launch_loop_passes.ts
+    "npuLaunch: 'many' runs on the NPU element-wise, so it unrolls a loop of 64 passes at most, 1024 in all")
+tslang_add_npu_error_test(launch-loop-size launch_loop_size.ts
+    "npuLaunch: 'long' makes a graph of 769 constants and operations; the NPU's takes 490 at most")
+tslang_add_npu_error_test(launch-loop-fraction launch_loop_fraction.ts
+    "npuLaunch: 'halves' runs on the NPU element-wise, so a loop's start and step are whole numbers")
+tslang_add_npu_error_test(launch-loop-shadow launch_loop_shadow.ts
+    "npuLaunch: 'hidden' runs on the NPU element-wise, so a loop's local is a name of its own, not one of a local before the loop \\('v'\\)")
+# a loop unrolled: three squarings, then x[i + k] for k = 1 and 2 (windows)
+add_test(NAME test-npu-compile-launch-unrolled
+         COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${npu_compile_dir}/launch_unrolled.ts" -o -)
+set_tests_properties(test-npu-compile-launch-unrolled PROPERTIES
+                     PASS_REGULAR_EXPRESSION "p0 p0 mul s0 g0 mul s1 g1 mul s2 p1 add s3 p2 add s4.*call void @__tslang_npu_run_window\\(ptr [^,]+, i32 1, i32 3\\).*call void @__tslang_npu_run_window\\(ptr [^,]+, i32 2, i32 3\\)"
+                     FAIL_REGULAR_EXPRESSION "${npu_fail_pattern}" TIMEOUT 120)
 tslang_add_npu_error_test(launch-numbers launch_numbers.ts
     "npuLaunch: 'x' of 'twice' is an f16\\[\\] or Float16Array \\(the NPU computes in f16\\) or a number, not 'number\\[\\]'")
 tslang_add_npu_error_test(launch-not-kernel launch_not_kernel.ts "npuLaunch: 'twice' is not a @kernel function")
