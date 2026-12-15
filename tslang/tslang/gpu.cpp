@@ -5124,6 +5124,20 @@ llvm::Expected<std::unique_ptr<llvm::Module>> prepareDeviceModule(llvm::Module &
                 }
             }
 
+            // Itanium's (Linux) marks of a try's entry and its pads (ts.internal.eh_try / _pad, read by the host's
+            // ItaniumEndCatchPass): nothing on the GPU, whose cleanup-only ways are calls above (a kernel's own
+            // `catch` is refused below, as on Windows)
+            for (auto &instruction : llvm::make_early_inc_range(llvm::instructions(function)))
+            {
+                auto call = llvm::dyn_cast<llvm::CallInst>(&instruction);
+                auto callee = call ? call->getCalledFunction() : nullptr;
+                if (callee &&
+                    (callee->getName() == "ts.internal.eh_try" || callee->getName() == "ts.internal.eh_try_pad"))
+                {
+                    call->eraseFromParent();
+                }
+            }
+
             llvm::removeUnreachableBlocks(function);
         }
     };
