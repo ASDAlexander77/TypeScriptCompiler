@@ -445,10 +445,11 @@ class MLIRGenImpl
 
     // the statements a class's field initializers are made into (	his.p = <initializer>), run in its constructor:
     // the constructor's parameters are not their names (mlirGenFieldInitializer, #1487)
-    llvm::DenseSet<const void *> fieldInitializerStatements;
+    // (each node kept, so that its address is not another's once it is freed)
+    llvm::DenseMap<const void *, Node> fieldInitializerStatements;
     // ...and those a constructor's parameter properties are made into (	his.x = x): run before the field initializers,
     // which may read them (w = this.x * 2 written before the constructor), as TypeScript emits them
-    llvm::DenseSet<const void *> parameterPropertyStatements;
+    llvm::DenseMap<const void *, Node> parameterPropertyStatements;
     struct AssignedNames
     {
         llvm::StringSet<> names;

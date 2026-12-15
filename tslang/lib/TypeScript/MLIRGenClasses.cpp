@@ -6611,7 +6611,7 @@ genContext);
                     node->_end = propertyDeclaration->_end;
                 }
 
-                fieldInitializerStatements.insert(static_cast<const void *>(expr_statement.operator->()));
+                fieldInitializerStatements[static_cast<const void *>(expr_statement.operator->())] = expr_statement;
 
                 // NOTE: upward mailbox: drained when the constructor body is generated - see GenContext
                 const_cast<GenContext &>(genContext).generatedStatements.push_back(expr_statement.as<Statement>());
@@ -6659,7 +6659,7 @@ genContext);
                     auto _this_name_equal =
                         nf.createBinaryExpression(_this_name, nf.createToken(SyntaxKind::EqualsToken), _name);
                     auto expr_statement = nf.createExpressionStatement(_this_name_equal);
-                    parameterPropertyStatements.insert(static_cast<const void *>(expr_statement.operator->()));
+                    parameterPropertyStatements[static_cast<const void *>(expr_statement.operator->())] = expr_statement;
 
 
                     // NOTE: upward mailbox: drained when the constructor body is generated - see GenContext
