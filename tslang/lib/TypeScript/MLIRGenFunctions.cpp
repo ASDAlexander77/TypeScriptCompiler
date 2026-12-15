@@ -221,9 +221,12 @@ namespace mlirgen
             // and its parameters' default values, see `this` as (USER RULING on #1469). The receiver stays the
             // method's class: it is cast to that type in the body when the class converts to it, and a call on an
             // instance of a class that does not is refused (checkWrittenThisOfMethodCall).
+            // Only a method with a body: a declared one's `this:` (`declare class String { charAt(this: string, ...) }`
+            // of lib.d.ts) annotates the receiver its implementation already has, the String object.
             auto bodyThisType = genContext.thisType;
             if (kind == SyntaxKind::MethodDeclaration && genContext.thisType
-                && isa<mlir_ts::ClassType>(genContext.thisType))
+                && isa<mlir_ts::ClassType>(genContext.thisType)
+                && !!parametersContextAST.as<MethodDeclaration>()->body)
             {
                 for (auto formalParam : parametersContextAST->parameters)
                 {
