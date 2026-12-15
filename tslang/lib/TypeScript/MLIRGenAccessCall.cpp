@@ -4987,10 +4987,11 @@ namespace mlirgen
             resultType = mth.wideStorageType(mth.stripLiteralType(resultType));
 
             // -mm=own: a map to numbers, or to objects of an object type: the copy back makes each object of what the
-            // kernel wrote into its empty slot, and the new array owns it (a class's object, which a kernel cannot store
-            // into an array under any model, #1448, is refused here as anything else that owns memory)
+            // kernel wrote into its empty slot, and the new array owns it; or to a class's objects (#1448), which the
+            // CPU makes, so the new array owns them, and into which the kernel copies each value's fields
             if (compileOptions.memoryModel == MemoryModelOwn && builtin == "gpuMap" &&
-                mth.ownsHeapMemory(location, resultType) && !isa<mlir_ts::ObjectType>(resultType))
+                mth.ownsHeapMemory(location, resultType) && !isa<mlir_ts::ObjectType>(resultType) &&
+                !isa<mlir_ts::ClassType>(resultType))
             {
                 emitError(location) << "gpuMap's function returns a number, an integer, a float or a boolean under "
                                        "-mm=own, not '"
@@ -5409,10 +5410,10 @@ const __result = __from[0];
             if (compileOptions.memoryModel == MemoryModelOwn)
             {
                 auto ownsObject = mth.ownsHeapMemory(location, resultType);
-                if (ownsObject && !isa<mlir_ts::ObjectType>(resultType))
+                if (ownsObject && !isa<mlir_ts::ObjectType>(resultType) && !classResult)
                 {
-                    emitError(location) << "gpuFold's value is a number, an integer, a float, a boolean or an object type "
-                                           "of those under -mm=own, not '"
+                    emitError(location) << "gpuFold's value is a number, an integer, a float, a boolean, an object type "
+                                           "of those or a class under -mm=own, not '"
                                         << to_print(resultType) << "'";
                     return mlir::failure();
                 }
@@ -5457,7 +5458,49 @@ __gpuBack(__bufA);
 __gpuBack(__bufB);
 const __result = __inA ? __bufA[0] : __bufB[0];
 )";
-                if (ownsObject)
+                if (classResult)
+                {
+                    // a class's values (#1448): the buffers own objects the CPU makes, the kernel copies each value's
+                    // fields into one, and the folded value's fields come back into a new object, as under gc
+                    auto replace = [&](StringRef what, StringRef with) {
+                        auto at = source.find(what.str());
+                        assert(at != std::string::npos);
+                        source.replace(at, what.size(), with.str());
+                    };
+                    replace("let __len: int = __threads;\n",
+                            "for (let __b: int = 0; __b < __threads; __b++) __bufA[__b] = __gpuBlank(__bufA);\n"
+                            "for (let __b: int = 0; __b < __bufB.length; __b++) __bufB[__b] = __gpuBlank(__bufB);\n"
+                            "let __len: int = __threads;\n");
+                    // the slot is the run's accumulator, and each pair is copied on its own path: no value moves
+                    // between locals or merges from branches, which -mm=own would have to own (a kernel frees nothing)
+                    replace("let __acc = __k(__start);\n"
+                            "            for (let __j: int = __start + 1; __j < __end; __j++) __acc = __c(__acc, __k(__j));\n"
+                            "            __bufA[__t] = __acc;",
+                            "__gpuCopyFields(__bufA[__t], __k(__start));\n"
+                            "            for (let __j: int = __start + 1; __j < __end; __j++) "
+                            "__gpuCopyFields(__bufA[__t], __c(__bufA[__t], __k(__j)));");
+                    replace("__bufB[__t] = 2 * __t + 1 < __pairs ? __c(__bufA[2 * __t], __bufA[2 * __t + 1]) : "
+                            "__bufA[2 * __t];",
+                            "if (2 * __t + 1 < __pairs) __gpuCopyFields(__bufB[__t], __c(__bufA[2 * __t], "
+                            "__bufA[2 * __t + 1]));\n"
+                            "            else __gpuCopyFields(__bufB[__t], __bufA[2 * __t]);");
+                    replace("__bufA[__t] = 2 * __t + 1 < __pairs ? __c(__bufB[2 * __t], __bufB[2 * __t + 1]) : "
+                            "__bufB[2 * __t];",
+                            "if (2 * __t + 1 < __pairs) __gpuCopyFields(__bufA[__t], __c(__bufB[2 * __t], "
+                            "__bufB[2 * __t + 1]));\n"
+                            "            else __gpuCopyFields(__bufA[__t], __bufB[2 * __t]);");
+                    replace("__gpuBack(__bufA);\n__gpuBack(__bufB);\nconst __result = __inA ? __bufA[0] : __bufB[0];\n",
+                            "const __last: __F[] = [];\n"
+                            "__last.length = 1;\n"
+                            "const __lastA = __inA;\n"
+                            "gpuLaunch((__t: int) => {\n"
+                            "    __last[0] = __lastA ? __gpuFieldsOf(__bufA[0]) : __gpuFieldsOf(__bufB[0]);\n"
+                            "}, 1);\n"
+                            "__gpuBack(__last);\n"
+                            "const __result = __gpuBlank(__bufA);\n"
+                            "__gpuFieldsInto(__result, __last[0]);\n");
+                }
+                else if (ownsObject)
                 {
                     auto last = source.rfind("const __result = ");
                     source = source.substr(0, last) + R"(if (!__inA) {

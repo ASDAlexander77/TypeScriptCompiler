@@ -1,5 +1,10 @@
 # What's new
 
+- GPU: under `-mm=own`, `gpuMap`'s function and `gpuFold`'s value may return objects of a class (#1448), as under
+  gc and rc: the CPU makes the objects, the new array (or the fold's value) owns them, and the kernels copy each
+  value's fields into one. A combine that picks one of its two arguments with `?:` is refused, as in any own code:
+  make a new object of the picked one's fields.
+
 - `--emit=exe` leaves out more unused methods (#1451, after #1339):
   - **Methods sharing a name with another class's.** A method called on one class's objects is no longer kept in
     every class that has a method of that name. A call now keeps the method only in its receiver's class, the classes

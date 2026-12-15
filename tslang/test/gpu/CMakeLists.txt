@@ -1354,6 +1354,15 @@ if ("NVPTX" IN_LIST LLVM_TARGETS_TO_BUILD)
                          PASS_REGULAR_EXPRESSION "\\.entry "
                          FAIL_REGULAR_EXPRESSION "error:|Stack dump|Assertion failed|LLVM ERROR" TIMEOUT 120)
 
+    # gpuMap to class objects under -mm=own (#1448): the new array owns the objects the CPU makes, into which the
+    # kernel copies each value's fields (gpuFold of a class is in gpu_class_results.ts: it needs the default library)
+    add_test(NAME test-gpu-compile-own-callbacks-classes
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib -mm=own --gpu-arch=sm_75
+                     "${gpu_compile_dir}/callbacks_classes.ts" -o -)
+    set_tests_properties(test-gpu-compile-own-callbacks-classes PROPERTIES
+                         PASS_REGULAR_EXPRESSION "\\.entry "
+                         FAIL_REGULAR_EXPRESSION "error:|Stack dump|Assertion failed|LLVM ERROR" TIMEOUT 120)
+
     # what -mm=rc refuses, with the reason
     set(gpu_rc_error_names class-store calls-heap)
     set(gpu_rc_error_files class_store calls_heap)

@@ -23,6 +23,18 @@ class Acc {
     constructor(public sum: number, public count: int, public max: number) {}
 }
 
+// a combine picking one of its values: -mm=own cannot return one of two borrowed values merged by `?:`, so
+// each makes a new object of the one picked's fields (in every model)
+function fartherOf(a: Vec, b: Vec): Vec {
+    const k = a.len2() >= b.len2();
+    return new Vec(k ? a.x : b.x, k ? a.y : b.y);
+}
+
+function heavierOf(a: Body, b: Body): Body {
+    const k = a.pair[1] >= b.pair[1];
+    return new Body(k ? a.id : b.id, k ? a.mass : b.mass);
+}
+
 function check(name: string, ok: boolean) {
     if (!ok) { print("FAIL", name); throw new Error(name); }
 }
@@ -82,7 +94,7 @@ function main() {
     for (const x of xs) sum += x;
     check("fold", acc.sum == sum && acc.count == xs.length && acc.max == 499.5);
     const far = gpuFold((i: int) => new Vec(xs[i], 1), xs.length,
-                        (a: Vec, b: Vec) => a.len2() >= b.len2() ? a : b);
+                        (a: Vec, b: Vec) => fartherOf(a, b));
     check("fold pick", far.x == 499.5 && far.y == 1);
     const one = gpuFold((i: int) => new Vec(i, 2), 1, (a: Vec, b: Vec) => a);
     check("fold one", one.x == 0 && one.y == 2);
@@ -96,10 +108,10 @@ function main() {
     const big = gpuFold((i: int) => new Acc(many[i], 1, many[i]), many.length,
                         (a: Acc, b: Acc) => new Acc(a.sum + b.sum, a.count + b.count, a.max > b.max ? a.max : b.max));
     check("big fold", big.sum == manySum && big.count == many.length && big.max == 1228.5);
-    const bigFar = gpuFold((i: int) => new Vec(many[i], 1), many.length, (a: Vec, b: Vec) => a.len2() >= b.len2() ? a : b);
+    const bigFar = gpuFold((i: int) => new Vec(many[i], 1), many.length, (a: Vec, b: Vec) => fartherOf(a, b));
     check("big fold pick", bigFar.x == 1228.5 && bigFar.y == 1);
     const heavy = gpuFold((i: int) => new Body(i, xs[i]), xs.length,
-                          (a: Body, b: Body) => a.pair[1] >= b.pair[1] ? a : b);
+                          (a: Body, b: Body) => heavierOf(a, b));
     check("fold subclass", heavy.id == 999 && heavy.mass == 499.5 && heavy.pair[1] == 999 && heavy.kind() == "body");
     print("big fold", big.sum, big.count, big.max, bigFar.x, heavy.id);
 
