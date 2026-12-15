@@ -2,7 +2,8 @@
 # names leaves its class's vtable, and so the executable (with what it calls). unread_virtual_slots/ is a program
 # whose binding module exports classes it calls only some methods of: the others' MARKER_ strings must not be in the
 # executable - but are with --whole-program=false - and the program must run (methods it calls through another
-# module's class, a subclass's override, `super.helper()`, a class its module does not export).
+# module's class, a subclass's override, `super.helper()`, a class its module does not export). #1451: a method of
+# another class's name (C) and a getter (D) no call reads leave too.
 
 cmake_minimum_required(VERSION 3.17.3)
 
@@ -57,7 +58,7 @@ function(build_and_run label source exe markers)
         return()
     endif()
 
-    foreach(marker MARKER_UNREAD_SLOT_A MARKER_UNREAD_SLOT_B)
+    foreach(marker MARKER_UNREAD_SLOT_A MARKER_UNREAD_SLOT_B MARKER_UNREAD_SLOT_C MARKER_UNREAD_SLOT_D)
         file(STRINGS "${WORK_DIR}/${exe}" found REGEX "${marker}")
         if(markers AND found STREQUAL "")
             set(failures "${failures};  ${label}: ${marker} is not in the executable, though nothing is left out"

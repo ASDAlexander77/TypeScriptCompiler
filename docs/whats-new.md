@@ -1,5 +1,14 @@
 # What's new
 
+- `--emit=exe` leaves out more unused methods (#1451, after #1339):
+  - **Methods sharing a name with another class's.** A method called on one class's objects is no longer kept in
+    every class that has a method of that name. A call now keeps the method only in its receiver's class, the classes
+    that class extends, the classes that extend it, and a class whose objects the program assigns to a variable of
+    the receiver's class without extending it (`const m: Motion = new Body()`, where the two classes have the same
+    members).
+  - **Accessors.** A getter or setter is dropped when nothing reads or writes its property, as methods already were.
+    A property that is read keeps its setter as well, and the reverse.
+
 - A program's class named as a class of the default library (`class Map<K, V>`, `class TypedArray<T>`,
   `class ErrorEvent`) is an error: "class 'Map' is a class of the default library, which a program's class cannot be
   named as: give it another name" (#1417). The program and the library declare their classes in one namespace: a

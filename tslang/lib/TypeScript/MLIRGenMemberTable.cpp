@@ -196,11 +196,25 @@ namespace mlirgen
     // named every method, so every method of the class - and all it calls - stayed linked. Only the driver of a
     // program build sees every module, so each records here what it knows, and the driver makes the slots null
     // (planUnreadVirtualSlotsOfProgram, carried out after -mm=own's passes) or drops the facts (dropVirtualSlotFacts):
-    // - on the module, the method names its virtual calls read a slot by, and the classes it reads by name (`any`:
+    // - on the module, the slots its virtual calls read (the receiver's class and the method's name, #1451), and the
+    //   classes it reads by name (`any`:
     //   their member tables name the methods);
     // - on the vtable of each class it defines (not a C++ binding, not a shared library's), the class, its bases and
     //   the slots of its methods: the compiler's own (`.instanceOf`, `.new`, `.rtti`, the member table), an
     //   interface's vtable, a static field and an accessor's or index signature's function are no such slot.
+    mlir::ArrayAttr MLIRGenImpl::getVirtualSlotReadsAttr()
+    {
+        auto context = builder.getContext();
+        SmallVector<mlir::Attribute> attrs;
+        for (auto &[className, methodName] : virtualSlotReads)
+        {
+            attrs.push_back(mlir::ArrayAttr::get(
+                context, {mlir::StringAttr::get(context, className), mlir::StringAttr::get(context, methodName)}));
+        }
+
+        return mlir::ArrayAttr::get(context, attrs);
+    }
+
     void MLIRGenImpl::recordVirtualSlotFacts()
     {
         auto context = builder.getContext();
@@ -221,7 +235,7 @@ namespace mlirgen
             return mlir::ArrayAttr::get(context, attrs);
         };
 
-        theModule->setAttr(VIRTUAL_SLOT_READS_ATTR_NAME, sortedNames(virtualSlotReads));
+        theModule->setAttr(VIRTUAL_SLOT_READS_ATTR_NAME, getVirtualSlotReadsAttr());
         theModule->setAttr(VIRTUAL_SLOT_READ_BY_NAME_ATTR_NAME, sortedNames(memberTableRequests));
 
         for (auto &[location, classInfo] : membersTableClasses)
@@ -239,19 +253,10 @@ namespace mlirgen
                 continue;
             }
 
+            // an accessor's slot is read as a method's (`get_x`, `set_x`, ClassAccessorAccess) and goes like one
+            // (#1451); an index signature's functions are kept
             llvm::StringSet<> keptFuncs;
             std::function<void(ClassInfo::TypePtr)> keep = [&](ClassInfo::TypePtr info) {
-                for (auto &accessor : info->accessors)
-                {
-                    for (auto *entry : {&accessor.get, &accessor.set})
-                    {
-                        if (*entry)
-                        {
-                            keptFuncs.insert(entry->name);
-                        }
-                    }
-                }
-
                 for (auto &index : info->indexes)
                 {
                     for (auto *entry : {&index.get, &index.set})
