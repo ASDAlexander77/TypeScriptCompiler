@@ -2574,6 +2574,43 @@ namespace mlirgen
             return mlir::success();
         }
 
+        // .npuRunIndexMask(idx, op, bound, n): npuLaunch's kernel comparing idx[i] with a bound, idx an int[] or a
+        // number[]: the runtime's __tslang_npu_run_mask_int(idx, int, double, int) or __tslang_npu_run_mask_number
+        if (functionName == ".npuRunIndexMask")
+        {
+            auto kind = operands.size() == 4 ? npuIndexArrayKind(operands[0].getType()) : 0;
+            if (!kind)
+            {
+                emitError(location) << functionName << " is npuLaunch's own";
+                return mlir::failure();
+            }
+
+            auto intType = builder.getIntegerType(32, true);
+            auto indexType = kind == 1 ? mlir_ts::ArrayType::get(intType) : mlir_ts::ArrayType::get(getNumberType());
+            SmallVector<mlir::Type> inputs{indexType, intType, getNumberType(), intType};
+            SmallVector<mlir::Value> callArguments;
+            for (size_t index = 0; index < inputs.size(); index++)
+            {
+                CAST_A(argument, location, inputs[index], operands[index], genContext);
+                callArguments.push_back(argument);
+            }
+
+            auto name = kind == 1 ? "__tslang_npu_run_mask_int" : "__tslang_npu_run_mask_number";
+            auto funcOp = theModule.lookupSymbol<mlir_ts::FuncOp>(name);
+            if (!funcOp)
+            {
+                auto funcType = mlir_ts::FunctionType::get(builder.getContext(), inputs, {}, false);
+                mlir::OpBuilder::InsertionGuard guard(builder);
+                builder.setInsertionPointToStart(theModule.getBody());
+                funcOp = mlir_ts::FuncOp::create(stripMetadata(location), name, funcType);
+                funcOp.setPrivate();
+                pushFunction(funcOp);
+            }
+
+            builder.create<mlir_ts::CallOp>(location, funcOp, mlir::ValueRange(callArguments));
+            return mlir::success();
+        }
+
         // .npuRunNumber(value): a number as an input (npuLaunch's), the runtime's __tslang_npu_run_number(double): the
         // runtime keeps its value (no array of one made for it, which a group of calls would have to keep alive)
         if (functionName == ".npuRunNumber")
@@ -5311,7 +5348,8 @@ namespace mlirgen
         struct Source
         {
             int parameter; // -1 for a mask
-            int kind;      // 0 an array, 1 a number, 2 a window, 3 a mask, 4 a stride, 5 a gather
+            int kind;      // 0 an array, 1 a number, 2 a window, 3 a mask, 4 a stride, 5 a gather, 6 an index
+                           // array's mask (its element compared with a bound: parameter the index array)
             std::string text; // a window's, a stride's or a gather's offset, a mask's bound: the snippet's expression
             int op;           // a mask's comparison (NpuRuntime.c's __tslang_npu_run_mask)
             std::string scale = ""; // a stride's or a gather's scale
@@ -5525,6 +5563,41 @@ namespace mlirgen
                     break;
                 default:
                     handled = false;
+                    return mlir::success();
+                }
+
+                // an int[]'s or number[]'s element (idx[i], or a local made of it) compared with a bound: a mask the
+                // runtime makes of its values (`j >= 0 ? x[j] : 0`, an index of "none")
+                auto indexArrayOf = [&](Expression side) -> int {
+                    side = stripped(side);
+                    if (side == SyntaxKind::Identifier)
+                    {
+                        auto local = indexLocals.find(MLIRHelper::getName(side.as<Identifier>()));
+                        return local != indexLocals.end() && indexKind[local->second] &&
+                                       !current->locals.count(local->first)
+                                   ? local->second
+                                   : -1;
+                    }
+                    if (side != SyntaxKind::ElementAccessExpression)
+                        return -1;
+                    auto access = side.as<ElementAccessExpression>();
+                    if (access->expression != SyntaxKind::Identifier || !isIndex(access->argumentExpression))
+                        return -1;
+                    auto parameter = parameterOf.find(MLIRHelper::getName(access->expression.as<Identifier>()));
+                    return parameter != parameterOf.end() && indexKind[parameter->second] ? parameter->second : -1;
+                };
+                auto leftArray = indexArrayOf(binary->left);
+                auto rightArray = indexArrayOf(binary->right);
+                if (leftArray >= 0 || rightArray >= 0)
+                {
+                    std::string bound;
+                    if ((leftArray >= 0) == (rightArray >= 0) ||
+                        !numberText(leftArray >= 0 ? binary->right : binary->left, bound))
+                        return failAt(expression, "so an index array's element is compared with numbers and its "
+                                                  "number parameters only (+, - and *)");
+                    static const int flippedIndex[] = {2, 3, 0, 1, 4, 5};
+                    tokens = sourceToken({leftArray >= 0 ? leftArray : rightArray, 6, bound,
+                                          leftArray >= 0 ? op : flippedIndex[op]});
                     return mlir::success();
                 }
 
@@ -6169,6 +6242,8 @@ namespace mlirgen
                 arraysRead.insert(sources[source].index);
                 arraysChecked.insert(sources[source].index);
             }
+            if (kind == 6)
+                arraysChecked.insert(sources[source].parameter);
         }
         arraysRead.erase(-1);
         for (auto parameter : arraysRead)
@@ -6213,6 +6288,10 @@ namespace mlirgen
                 break;
             case 4:
                 calls += "__npuRunStride(" + as + ", " + source.scale + ", " + source.text + ", __n);\n";
+                break;
+            case 6:
+                calls += "__npuRunIndexMask(" + as + ", " + std::to_string(source.op) + ", " + source.text +
+                         ", __n);\n";
                 break;
             case 5:
                 if (indexKind[source.index])

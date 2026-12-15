@@ -3255,6 +3255,31 @@ TSLANG_NPU_EXPORT void __tslang_npu_run_mask(int32_t op, double bound, int32_t n
     }
 }
 
+// npuLaunch's kernel comparing an index array's element (an int[]'s or number[]'s, never a value on the NPU) with a
+// bound: 1 where `idx[i] op bound` holds, 0 where not (op as __tslang_npu_run_mask's), exact
+static void npuIndexMask(const TsArray *index, int kind, int32_t op, double bound, int32_t n)
+{
+    TsArray *mask = npuOwnedInput(n);
+    uint16_t *to = mask->data;
+    for (int64_t i = 0; i < n; i++)
+    {
+        double x = kind == 1 ? (double)((const int32_t *)index->data)[i] : ((const double *)index->data)[i];
+        int holds = op == 0 ? x > bound : op == 1 ? x >= bound : op == 2 ? x < bound : op == 3 ? x <= bound
+                  : op == 4 ? x == bound : x != bound;
+        to[i] = holds ? 0x3C00 : 0; // f16 1 and 0
+    }
+}
+
+TSLANG_NPU_EXPORT void __tslang_npu_run_mask_int(TsArray *index, int32_t op, double bound, int32_t n)
+{
+    npuIndexMask(index, 1, op, bound, n);
+}
+
+TSLANG_NPU_EXPORT void __tslang_npu_run_mask_number(TsArray *index, int32_t op, double bound, int32_t n)
+{
+    npuIndexMask(index, 2, op, bound, n);
+}
+
 TSLANG_NPU_EXPORT void __tslang_npu_run_input(TsArray *array, int32_t rank, int32_t d0, int32_t d1, int32_t d2,
                                               int32_t d3, int32_t d4)
 {

@@ -132,6 +132,12 @@ add_test(NAME test-npu-compile-launch-index-local
 set_tests_properties(test-npu-compile-launch-index-local PROPERTIES
                      PASS_REGULAR_EXPRESSION "call void @__tslang_npu_run_gather_int\\(ptr [^,]+, ptr [^,]+, i32 3\\).*call void @__tslang_npu_run_gather\\(ptr [^,]+, ptr [^,]+, double 1.0+e\\+00, double 0.0+e\\+00, i32 3\\).*call void @__tslang_npu_run_gather_number\\(ptr [^,]+, ptr [^,]+, i32 3\\)"
                      FAIL_REGULAR_EXPRESSION "${npu_fail_pattern}" TIMEOUT 120)
+# an int[] index of "none" guarding its read: a mask of the index's values (j >= 0), then the gather
+add_test(NAME test-npu-compile-launch-index-mask
+         COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${npu_compile_dir}/launch_index_mask.ts" -o -)
+set_tests_properties(test-npu-compile-launch-index-mask PROPERTIES
+                     PASS_REGULAR_EXPRESSION "call void @__tslang_npu_run_mask_int\\(ptr [^,]+, i32 1, double 0.0+e\\+00, i32 3\\).*call void @__tslang_npu_run_gather_int\\(ptr [^,]+, ptr [^,]+, i32 3\\)"
+                     FAIL_REGULAR_EXPRESSION "${npu_fail_pattern}" TIMEOUT 120)
 tslang_add_npu_error_test(launch-loop-inputs launch_loop_inputs.ts
     "npuLaunch: 'blur7' reads 49 arrays, numbers, shifted arrays and index comparisons; a graph takes 32 inputs at most")
 tslang_add_npu_error_test(launch-loop-passes launch_loop_passes.ts

@@ -1,6 +1,7 @@
 // npuLaunch's gathers by int[] and number[] index arrays (docs/npu.md, "Neighbours and the index"), and an index read
 // through a local (`const j = idx[i]; x[j]`), against the same kernels on the CPU: a permutation of 5000 elements
-// (past an f16's 2048), fractional number[] indices (truncated), and two arrays gathered by one local index
+// (past an f16's 2048), fractional number[] indices (truncated), two arrays gathered by one local index, and indices
+// of "none" (-1, n) guarding their own reads (masks of the index array's values)
 
 @kernel
 function permute(i: int, x: f16[], idx: int[], out: f16[]) {
@@ -22,6 +23,17 @@ function pair(i: int, x: f16[], y: f16[], idx: int[], out: f16[]) {
 function pairHalf(i: int, x: f16[], y: f16[], idx: f16[], out: f16[]) {
     const j = idx[i];
     out[i] = x[j] * y[j] + j;
+}
+
+@kernel
+function lookup(i: int, x: f16[], idx: int[], out: f16[], n: int) {
+    const j = idx[i];
+    out[i] = j >= 0 && j < n ? x[j] : -1;
+}
+
+@kernel
+function within(i: int, x: f16[], at: number[], out: f16[], n: int) {
+    out[i] = at[i] < n ? x[at[i]] * 2 : 0;
 }
 
 function make(n: int, k: int) {
@@ -83,6 +95,23 @@ function main() {
     const cs = make(n, 0);
     for (let i = 0; i < n; i++) pairHalf(i, y, z, half, cs);
     check("pair f16", s, cs, n);
+
+    // -1 and n as "none": each guarded by a mask of the index's values; past 2048 too
+    const some: int[] = [];
+    for (let i = 0; i < big; i++) some.push(i % 3 == 0 ? -1 : i % 3 == 1 ? big : big - 1 - i);
+    const g = make(big, 0);
+    npuLaunch(lookup, big, x, some, g, big);
+    const cg = make(big, 0);
+    for (let i = 0; i < big; i++) lookup(i, x, some, cg, big);
+    check("lookup", g, cg, big);
+
+    const far: number[] = [];
+    for (let i = 0; i < n; i++) far.push(i % 2 == 0 ? n + i : (i * 5) % n);
+    const w = make(n, 0);
+    npuLaunch(within, n, y, far, w, n);
+    const cw = make(n, 0);
+    for (let i = 0; i < n; i++) within(i, y, far, cw, n);
+    check("within", w, cw, n);
 
     if (bad == 0) print("npu index: ok");
 }
