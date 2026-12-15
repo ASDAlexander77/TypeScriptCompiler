@@ -14,6 +14,11 @@ function byDefault(a = 2.5) { log += `${a};`; }
 
 function optional(a?: number) { log += a === undefined ? "none;" : `${a};`; }
 
+// (an optional `number` over integers: a missing one is undefined, not what is past the array's end, #1508)
+function restOfInts(f: (...args: int[]) => void) { f(); f(4); f(0); }
+
+function fixedAndRestOfInts(f: (c: number, ...args: int[]) => void) { f(1); f(1, 4); f(1, 4, 5); }
+
 function main() {
     call(byDefault);
     call(optional);
@@ -33,6 +38,20 @@ function main() {
     f(1.5);
     f(2);
     assert(sum == 3.5, "a closure in a variable");
+
+    log = "";
+    restOfInts(optional);
+    assert(log == "none;4;0;", "an optional over a rest of integers");
+
+    log = "";
+    restOfInts((a = 2.5) => { log += `${a};`; });
+    assert(log == "2.5;4;0;", "a default over a rest of integers");
+
+    log = "";
+    fixedAndRestOfInts((c: number, a?: number, b?: number) => {
+        log += (a === undefined ? "none," : `${a},`) + (b === undefined ? "none;" : `${b};`);
+    });
+    assert(log == "none,none;4,none;4,5;", "two optionals past a fixed parameter");
 
     print("done.");
 }
