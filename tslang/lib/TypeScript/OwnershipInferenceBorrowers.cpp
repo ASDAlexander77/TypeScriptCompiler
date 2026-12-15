@@ -377,6 +377,112 @@ namespace own_inference
         return ends;
     }
 
+    bool OwnershipInferencePass::movesOutOfCell(mlir::Operation *retain, mlir::Value value)
+    {
+        auto read = value.getDefiningOp<mlir_ts::LoadOp>();
+        auto cell = read ? read.getReference().getDefiningOp<mlir_ts::VariableOp>() : mlir_ts::VariableOp();
+        if (!mlir::isa<mlir_ts::RetainOp>(retain) || !cell || !isCellVariable(cell.getResult()) || !isOwningVariable(cell) ||
+            cell->hasAttr(OWN_LOOP_SHARED_BINDING_ATTR_NAME) || isHandle(value))
+        {
+            return false;
+        }
+
+        // the read goes into the function's result, and nowhere else
+        auto returned = 0;
+        for (auto *user : read->getUsers())
+        {
+            if (user == retain || mlir::isa<mlir_ts::DebugVariableOp>(user))
+            {
+                continue;
+            }
+
+            auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(user);
+            auto slot = storeOp && storeOp.getValue() == value ? storeOp.getReference().getDefiningOp<mlir_ts::VariableOp>()
+                                                              : mlir_ts::VariableOp();
+            if (!slot || !isResultSlot(slot))
+            {
+                return false;
+            }
+
+            ++returned;
+        }
+
+        if (returned != 1)
+        {
+            return false;
+        }
+
+        // after the read, the cell is only given back - on paths through the read alone - and never read again (nor is
+        // the read run again, in a loop)
+        if (takerLoops(read, cell))
+        {
+            return false;
+        }
+
+        llvm::SmallVector<mlir::Operation *> releases;
+        for (auto *user : cell->getUsers())
+        {
+            if (user == read.getOperation())
+            {
+                continue;
+            }
+
+            if (!reachableAfter(read, user, cell.getOperation()))
+            {
+                // before it, the cell is read, assigned, counted, changed in place as an array, or put in a closure's box
+                // (below) - nothing else, which could keep it
+                auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(user);
+                if (!storeOp && !mlir::isa<mlir_ts::LoadOp, mlir_ts::RetainSlotOp, mlir_ts::ReleaseSlotOp, mlir_ts::RetainCellOp,
+                                           mlir_ts::ReleaseCellOp, mlir_ts::DebugVariableOp, mlir_ts::ArrayPushOp,
+                                           mlir_ts::ArrayPopOp, mlir_ts::ArrayUnshiftOp, mlir_ts::ArrayShiftOp,
+                                           mlir_ts::ArraySpliceOp, mlir_ts::SetLengthOfOp>(user))
+                {
+                    return false;
+                }
+
+                continue;
+            }
+
+            if (!mlir::isa<mlir_ts::ReleaseCellOp>(user) || !dominance->properlyDominates(read.getOperation(), user))
+            {
+                return false;
+            }
+
+            releases.push_back(user);
+        }
+
+        // the cell put in a box: only that of a closure that does not escape, which nothing may run after the read
+        for (auto *user : cell->getUsers())
+        {
+            auto storeOp = mlir::dyn_cast<mlir_ts::StoreOp>(user);
+            if (!storeOp || storeOp.getValue() != cell.getResult())
+            {
+                continue;
+            }
+
+            auto closure = llvm::find_if(run.closures, [&](auto &candidate) {
+                return llvm::any_of(candidate->fills, [&](auto &fill) { return fill.second == storeOp; });
+            });
+            if (closure == run.closures.end() || (*closure)->escape)
+            {
+                return false;
+            }
+
+            auto runsAfter = [&](mlir::Operation *use) { return reachableAfter(read, use, cell.getOperation()); };
+            if (llvm::any_of((*closure)->uses, runsAfter) || llvm::any_of((*closure)->boxUses, runsAfter))
+            {
+                return false;
+            }
+        }
+
+        for (auto *release : releases)
+        {
+            setAttrTracked(release, OWN_CELL_BORROWS_ATTR_NAME);
+        }
+
+        return true;
+    }
+
     bool OwnershipInferencePass::tryBorrow(mlir_ts::VariableOp borrower, llvm::ArrayRef<mlir::Operation *> ends, llvm::StringRef owner,
                    llvm::SetVector<mlir::Operation *> &toErase, mlir::Operation *from)
     {

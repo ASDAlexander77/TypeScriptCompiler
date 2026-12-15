@@ -2027,6 +2027,13 @@ namespace own_inference
                 continue;
             }
 
+            // `return kept` of an owning captured local, its last use (#1432): the value moves out of the cell
+            if (value && movesOutOfCell(op, value))
+            {
+                toErase.insert(op);
+                continue;
+            }
+
             // a `let` declared from a read of an owning captured local (`const s = xs` of an `xs` a closure reads, #1427):
             // it borrows the cell's value, as it would the local's - until the cell may stop holding it
             if (auto borrower = value && mlir::isa<mlir_ts::RetainSlotOp>(op) ? borrowerOf(op) : mlir_ts::VariableOp())

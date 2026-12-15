@@ -902,6 +902,12 @@ class OwnershipInferencePass
     // closure assigns it (closureAssigns): any call may then give it another value.
     std::optional<llvm::SmallVector<mlir::Operation *>> capturedCellEnds(mlir_ts::VariableOp cell);
 
+    // `return kept` of an owning captured local (#1432): rc's retain of the read is the value moving out of the cell into
+    // the result, when nothing may read the cell after - no other use of it, no closure that may run, no loop back to the
+    // read - but its releases, each on a path through the read only. Those then free the cell alone
+    // (OWN_CELL_BORROWS_ATTR_NAME), which this marks. A closure over the cell that escapes keeps the error.
+    bool movesOutOfCell(mlir::Operation *retain, mlir::Value value);
+
     // A borrow (spec 2.2, verdict 2): `borrower` takes no reference and gives none back, so its
     // retain and every release of its slot go, and the owner keeps its own. Sound while no use of
     // the borrower can run after any of `ends` - the owner's releases and assignments - and while
