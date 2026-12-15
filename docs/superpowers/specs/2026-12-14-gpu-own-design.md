@@ -124,5 +124,9 @@ results are refused under every model: #1448).
   marking of the batch's function and its consts is gone. tslang/gpu.cpp makes the module's `__tslang_free_block`
   call `__tslang_gpu_freeing` first in a module that keeps arrays; the runtime, in a batch, forgets an array whose
   header or elements are freed (waits for the GPU, frees its copy, copies nothing back). One test of the batch depth
-  per free otherwise. A free in a module that keeps no arrays (the default library) is not seen: such a module does not
-  free an array a batch has unless the program gives one away to it inside the batch.
+  per free otherwise. A free in a module that keeps no arrays (the default library) is not seen, and under own it
+  needs not be (checked 2026-12-15): the default library's generic code (`Map<K, V>`, `Array`'s methods) is made in
+  the program's module, whose free is hooked - `tslang/test/gpu/gpu_batch_shared_own.ts` drops 50 kept arrays through
+  a `Map<number, Shared<number[]>>`'s `clear` and the batch forgets each; its code of no type parameter takes no plain
+  array of the program to keep (what it keeps are strings, `ArrayBuffer`s, JSON values, JSX children); and a typed
+  array, a default-library class, is not kept by a batch under own or rc (each launch copies it in and back).
