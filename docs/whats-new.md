@@ -1,5 +1,7 @@
 # What's new
 
+- A constructor's parameter property may have a default value that reads the parameters before it
+  (`constructor(public x: number, public z = x + 1)`). It failed with `can't resolve name: x` (#1494).
 - A class field's initializer reads the names around the class, not the constructor's parameters (`p = x` of
   `constructor(x: string)` read the parameter). A constructor's parameter properties are assigned before the field
   initializers run, as TypeScript emits them (`w = this.x * 2` written before `constructor(public x: number)`) (#1487).

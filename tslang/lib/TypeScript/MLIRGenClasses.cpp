@@ -3872,8 +3872,62 @@ namespace mlirgen
                                                                       SmallVector<mlir_ts::FieldInfo> &fieldInfos,
                                                                       ConstructorDeclaration constructorDeclaration, const GenContext &genContext)
     {
-        for (auto &parameter : constructorDeclaration->parameters)
+        // A parameter property's default may read the parameters before it (`constructor(public x: number, public
+        // z = x + 1)`), and its field's type is that default's: they are declared by their types while it is
+        // evaluated, as mlirGenParameters declares them for a later default ("can't resolve name: x", #1494).
+        // The type references made for them are erased after, unless something still uses one.
+        SymbolTableScopeT earlierParameters(symbolTable);
+        SmallVector<mlir::Operation *> parameterTypeRefs;
+        auto eraseTypeRefs = llvm::make_scope_exit([&]() {
+            for (auto *op : parameterTypeRefs)
+            {
+                if (op->use_empty())
+                {
+                    op->erase();
+                }
+            }
+        });
+
+        auto parameters = constructorDeclaration->parameters;
+        auto laterHasInitializer = [&](size_t index) {
+            return std::any_of(parameters.begin() + index + 1, parameters.end(),
+                               [](auto later) { return !!later->initializer; });
+        };
+
+        for (auto [index, parameter] : llvm::enumerate(parameters))
         {
+            if (index > 0 && laterHasInitializer(index - 1))
+            {
+                auto earlier = parameters[index - 1];
+                auto earlierName = MLIRHelper::getName(earlier->name, stringAllocator);
+                mlir::Type earlierType;
+                if (earlier->type)
+                {
+                    earlierType = getType(earlier->type, genContext);
+                }
+                else if (earlier->initializer)
+                {
+                    earlierType = evaluate(earlier->initializer, genContext);
+                    if (earlierType)
+                    {
+                        earlierType = mth.wideStorageType(earlierType);
+                    }
+                }
+
+                if (!earlierName.empty() && !earlier->dotDotDotToken && earlierType && !mth.isNoneType(earlierType))
+                {
+                    if (earlier->questionToken)
+                    {
+                        earlierType = getUnionType(loc(earlier), earlierType, getUndefinedType());
+                    }
+
+                    auto varDecl = std::make_shared<VariableDeclarationDOM>(earlierName, earlierType, loc(earlier));
+                    auto typeRefOp = builder.create<mlir_ts::TypeRefOp>(loc(earlier), earlierType);
+                    parameterTypeRefs.push_back(typeRefOp);
+                    declare(loc(earlier), varDecl, typeRefOp, genContext);
+                }
+            }
+
             auto isPublic = hasModifier(parameter, SyntaxKind::PublicKeyword);
             auto isProtected = hasModifier(parameter, SyntaxKind::ProtectedKeyword);
             auto isPrivate = hasModifier(parameter, SyntaxKind::PrivateKeyword);
