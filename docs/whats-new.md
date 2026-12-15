@@ -1,5 +1,13 @@
 # What's new
 
+- Array destructuring assignment from an array literal, as a statement (`[a, b, c] = [b, c, a]`, `[f, g] = [g, f + g]`,
+  `[x, y] = [y, new C()]`), reads every value first and then stores each target, with no array or tuple between them
+  (USER RULING on #1455, after the two-target swap of #1458). Values the targets hold move between them as exchanges,
+  and a value of no target is evaluated before any store, in the order written. Under `-mm=own` these forms used to be
+  refused (`'a' borrows an element`) and now compile. Forms that cannot be done this way keep the old path: a target whose
+  place reads another target (`[i, xs[i]]`), a hole, a default, a spread, or an owning value read through a target
+  (`a.next`).
+
 - GPU: under `-mm=own`, `gpuMap`'s function and `gpuFold`'s value may return objects of a class (#1448), as under
   gc and rc: the CPU makes the objects, the new array (or the fold's value) owns them, and the kernels copy each
   value's fields into one. A combine that picks one of its two arguments with `?:` is refused, as in any own code:

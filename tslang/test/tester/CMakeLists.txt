@@ -12511,6 +12511,12 @@ foreach(swap_locals_mm "-mm=rc" "-mm=own" "-mm=own --own-fallback=count")
                                     FAIL_REGULAR_EXPRESSION "error:|warning:|Stack dump|Exception Code")
 endforeach()
 tslang_add_test(NAME test-compile-own-swap-locals COMMAND test-runner -mm=own "${PROJECT_SOURCE_DIR}/test/tester/own/own_swap_locals.ts")
+# `[t1, ..., tn] = [e1, ..., en]`: every value read, then each target stored, with no tuple between (USER RULING on
+# #1455): rotations, values of no target, and what stays the tuple
+foreach(mm gc rc none own)
+    tslang_add_test(NAME test-compile-${mm}-destructuring-loads-then-stores COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00destructuring_loads_then_stores.ts")
+    tslang_add_test(NAME test-jit-${mm}-destructuring-loads-then-stores COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00destructuring_loads_then_stores.ts")
+endforeach()
 # ...an element read through the alias, the array popped in place: counted, as one read from the local itself
 foreach(alias_cell_mm "-mm=rc" "-mm=own")
     string(REGEX REPLACE "[^a-z]+" "-" alias_cell_mm_name "${alias_cell_mm}")

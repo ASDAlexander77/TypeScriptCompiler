@@ -11551,6 +11551,18 @@ class MLIRGenImpl
                 {
                     return mlir::success();
                 }
+
+                auto stored = false;
+                if (mlir::failed(mlirGenLoadsThenStores(location, leftExpression.as<ArrayLiteralExpression>(),
+                                                        rightExpression, stored, genContext)))
+                {
+                    return mlir::failure();
+                }
+
+                if (stored)
+                {
+                    return mlir::success();
+                }
             }
 
             return mlirGenSaveLogicArray(location, leftExpression.as<ArrayLiteralExpression>(), rightExpression,
@@ -11965,6 +11977,290 @@ class MLIRGenImpl
 
         builder.create<mlir_ts::SwapOp>(location, firstPlace, secondPlace);
         swapped = true;
+        return mlir::success();
+    }
+
+    // Whether `expression` reads `place` on its way: `place` itself, or an object or index of a member or element
+    // read, or an operand of arithmetic, that is it (`a.next` and `xs[a]` read `a`).
+    bool readsThroughPlace(Expression expression, Expression place)
+    {
+        while (expression == SyntaxKind::ParenthesizedExpression)
+        {
+            expression = expression.as<ParenthesizedExpression>()->expression;
+        }
+
+        if (isSamePlaceExpression(expression, place))
+        {
+            return true;
+        }
+
+        if (expression == SyntaxKind::PropertyAccessExpression)
+        {
+            return readsThroughPlace(expression.as<PropertyAccessExpression>()->expression, place);
+        }
+
+        if (expression == SyntaxKind::ElementAccessExpression)
+        {
+            auto access = expression.as<ElementAccessExpression>();
+            return readsThroughPlace(access->expression, place) || readsThroughPlace(access->argumentExpression, place);
+        }
+
+        if (expression == SyntaxKind::BinaryExpression)
+        {
+            auto binary = expression.as<BinaryExpression>();
+            return readsThroughPlace(binary->left, place) || readsThroughPlace(binary->right, place);
+        }
+
+        if (expression == SyntaxKind::PrefixUnaryExpression)
+        {
+            return readsThroughPlace(expression.as<PrefixUnaryExpression>()->operand, place);
+        }
+
+        return false;
+    }
+
+    // `[t1, ..., tn] = [e1, ..., en]` as a statement (USER RULING, #1455): every value is read first, then each
+    // target is stored - loads, then stores, with no array or tuple between them.
+    // - Targets of values that own nothing (numbers, booleans): each value is evaluated, then each target given its
+    //   own, in order (`[f, g] = [g, f + g]`).
+    // - Otherwise the values a target already holds move: each target whose value is another target's is in a chain
+    //   or a cycle of them, carried out as exchanges (two loads and two stores each, nothing counted, as
+    //   `[a, b] = [b, a]`); a value of no target (a `new`, a call, another place) is evaluated before any of them and
+    //   given to the last target of its chain, whose old value, which no target takes, that assignment releases.
+    // `stored` stays false (nothing made) when the assignment is not one of these: a target twice, a hole, a default,
+    // a spread or a nested pattern, a target read by another's place (`[i, xs[i]]`), a value of an owning type that
+    // reads through a target (`a.next`), or an exchange the swap above does not make.
+    mlir::LogicalResult mlirGenLoadsThenStores(mlir::Location location, ArrayLiteralExpression arrayLiteralExpression,
+                                               Expression rightExpression, bool &stored, const GenContext &genContext)
+    {
+        rightExpression = stripParentheses(rightExpression);
+        if (rightExpression != SyntaxKind::ArrayLiteralExpression)
+        {
+            return mlir::success();
+        }
+
+        auto &targets = arrayLiteralExpression->elements;
+        auto &sources = rightExpression.as<ArrayLiteralExpression>()->elements;
+        auto count = targets.size();
+        if (count < 2 || sources.size() != count)
+        {
+            return mlir::success();
+        }
+
+        for (size_t index = 0; index < count; index++)
+        {
+            // a target named as a place (no call, nothing changed by naming it), and a value that is no spread or hole
+            if (!isSamePlaceExpression(targets[index], targets[index]) || sources[index] == SyntaxKind::SpreadElement ||
+                sources[index] == SyntaxKind::OmittedExpression)
+            {
+                return mlir::success();
+            }
+
+            for (size_t other = 0; other < count; other++)
+            {
+                if (other != index && readsThroughPlace(targets[index], targets[other]))
+                {
+                    return mlir::success();
+                }
+            }
+        }
+
+        // the targets' types (their reads are dead: each is named again where it is stored)
+        SmallVector<mlir::Value> targetValues;
+        auto owning = false;
+        for (auto target : targets)
+        {
+            auto result = mlirGen(target, genContext);
+            EXIT_IF_FAILED_OR_NO_VALUE(result)
+            targetValues.push_back(V(result));
+            owning |= mth.ownsHeapMemory(location, V(result).getType());
+        }
+
+        if (!owning)
+        {
+            SmallVector<mlir::Value> values;
+            for (auto source : sources)
+            {
+                auto result = mlirGen(source, genContext);
+                EXIT_IF_FAILED_OR_NO_VALUE(result)
+                values.push_back(V(result));
+            }
+
+            for (size_t index = 0; index < count; index++)
+            {
+                auto target = mlirGen(targets[index], genContext);
+                EXIT_IF_FAILED_OR_NO_VALUE(target)
+                EXIT_IF_FAILED(mlirGenSaveLogicOneItem(location, V(target), values[index], genContext))
+            }
+
+            stored = true;
+            return mlir::success();
+        }
+
+        // which target each value is, if it is one; each target given as a value once at most
+        constexpr size_t none = ~size_t(0);
+        SmallVector<size_t> from(count, none);
+        SmallVector<bool> given(count, false);
+        for (size_t index = 0; index < count; index++)
+        {
+            for (size_t other = 0; other < count; other++)
+            {
+                if (isSamePlaceExpression(sources[index], targets[other]))
+                {
+                    if (given[other])
+                    {
+                        return mlir::success();
+                    }
+
+                    from[index] = other;
+                    given[other] = true;
+                    break;
+                }
+            }
+
+            // a value of no target: of an owning type, it may not read through one (a store would free it)
+            if (from[index] == none && mth.ownsHeapMemory(location, targetValues[index].getType()))
+            {
+                for (size_t other = 0; other < count; other++)
+                {
+                    if (readsThroughPlace(sources[index], targets[other]))
+                    {
+                        return mlir::success();
+                    }
+                }
+            }
+        }
+
+        // an exchange of two targets, as the swap above makes one; none when it cannot be made so
+        auto parameterCopy = [](mlir::Value slot) {
+            auto varOp = slot.getDefiningOp<mlir_ts::VariableOp>();
+            auto init = varOp && varOp.getInitializer() ? varOp.getInitializer().getDefiningOp<mlir_ts::LoadOp>()
+                                                        : mlir_ts::LoadOp();
+            return init && init.getReference().getDefiningOp<mlir_ts::ParamOp>();
+        };
+        enum class Exchange
+        {
+            None,
+            Slots,
+            WithLocal
+        };
+        struct Step
+        {
+            Exchange kind;
+            mlir::Value first;
+            mlir::Value second;
+        };
+        auto exchangeOf = [&](size_t left, size_t right) -> Step {
+            auto leftPlace = swappablePlace(targetValues[left]);
+            auto rightPlace = swappablePlace(targetValues[right]);
+            auto leftLocal = leftPlace ? mlir::Value() : swappableLocal(targetValues[left]);
+            auto rightLocal = rightPlace ? mlir::Value() : swappableLocal(targetValues[right]);
+            auto leftSlot = leftPlace ? leftPlace : leftLocal;
+            auto rightSlot = rightPlace ? rightPlace : rightLocal;
+            if (!leftSlot || !rightSlot || leftSlot.getType() != rightSlot.getType())
+            {
+                return {Exchange::None, {}, {}};
+            }
+
+            if (leftLocal && rightLocal)
+            {
+                return parameterCopy(leftLocal) || parameterCopy(rightLocal) ? Step{Exchange::None, {}, {}}
+                                                                             : Step{Exchange::Slots, leftLocal, rightLocal};
+            }
+
+            if (leftPlace && rightPlace)
+            {
+                return {Exchange::Slots, leftPlace, rightPlace};
+            }
+
+            // a local and a place: under -mm=own the place hands its value over (mlirGenSwap)
+            auto local = leftLocal ? leftLocal : rightLocal;
+            auto place = leftPlace ? leftPlace : rightPlace;
+            if (!isOwningSlot(location, place))
+            {
+                return {Exchange::None, {}, {}};
+            }
+
+            return compileOptions.memoryModel == MemoryModelOwn ? Step{Exchange::WithLocal, local, place}
+                                                                : Step{Exchange::Slots, local, place};
+        };
+
+        // the chains (from a target no value names) and then the cycles: each step gives a target the value of the
+        // next, and the last of a chain takes a value of no target
+        SmallVector<Step> steps;
+        SmallVector<size_t> lastOfChain;
+        SmallVector<bool> done(count, false);
+        auto walk = [&](size_t start) -> bool {
+            auto at = start;
+            done[at] = true;
+            while (from[at] != none && from[at] != start)
+            {
+                auto next = from[at];
+                auto step = exchangeOf(at, next);
+                if (step.kind == Exchange::None)
+                {
+                    return false;
+                }
+
+                steps.push_back(step);
+                at = next;
+                done[at] = true;
+            }
+
+            if (from[at] == none)
+            {
+                lastOfChain.push_back(at);
+            }
+
+            return true;
+        };
+        for (size_t index = 0; index < count; index++)
+        {
+            if (!given[index] && !walk(index))
+            {
+                return mlir::success();
+            }
+        }
+
+        for (size_t index = 0; index < count; index++)
+        {
+            if (!done[index] && !walk(index))
+            {
+                return mlir::success();
+            }
+        }
+
+        // the values of no target first, in the order written (a call's effects as JavaScript has them), then the
+        // exchanges, then those values given
+        llvm::sort(lastOfChain);
+        SmallVector<mlir::Value> values(count);
+        for (auto index : lastOfChain)
+        {
+            auto result = mlirGen(sources[index], genContext);
+            EXIT_IF_FAILED_OR_NO_VALUE(result)
+            values[index] = V(result);
+        }
+
+        for (auto &step : steps)
+        {
+            if (step.kind == Exchange::WithLocal)
+            {
+                mlirGenSwapWithLocal(location, step.first, step.second);
+            }
+            else
+            {
+                builder.create<mlir_ts::SwapOp>(location, step.first, step.second);
+            }
+        }
+
+        for (auto index : lastOfChain)
+        {
+            auto target = mlirGen(targets[index], genContext);
+            EXIT_IF_FAILED_OR_NO_VALUE(target)
+            EXIT_IF_FAILED(mlirGenSaveLogicOneItem(location, V(target), values[index], genContext))
+        }
+
+        stored = true;
         return mlir::success();
     }
 
