@@ -994,6 +994,24 @@ namespace mlirgen
             postponedMessages->pop_back();
     }
 
+    // A type argument inferred from an integer (`test(2)`) where the type parameter's constraint says `number` (`M extends
+    // number`, `M extends number | string`): a `number`, as one given to a parameter of that type is. It was refused by
+    // the constraint (#1516). Not an integer in an object or an array: the argument would be copied to hold a number,
+    // and what the function writes lost - an object's field is made a number instead (collectFieldsNumberAtUse).
+    mlir::Type MLIRGenImpl::numberWhereConstraintSays(mlir::Type type, mlir::Type constraintType)
+    {
+        if (!constraintType || !isa<mlir::IntegerType>(type))
+        {
+            return type;
+        }
+
+        constraintType = mth.stripOptionalType(constraintType);
+        auto isNumber = [](mlir::Type member) { return isa<mlir_ts::NumberType>(member); };
+        auto unionType = dyn_cast<mlir_ts::UnionType>(constraintType);
+        auto saysNumber = isNumber(constraintType)
+            || (unionType && llvm::any_of(unionType.getTypes(), isNumber) && !llvm::is_contained(unionType.getTypes(), type));
+        return saysNumber ? mlir::Type(getNumberType()) : type;
+    }
     ValueOrLogicalResult MLIRGenImpl::instantiateSpecializedFunction(mlir::Location location,
         mlir::Value functionRefValue, mlir::Type recieverType, const GenContext &genContext)
     {
@@ -1703,6 +1721,11 @@ namespace mlirgen
                     }
                 }
                 auto widenType = keepsLiteral ? type : mth.wideStorageType(type);
+                if (constraint && isa<mlir::IntegerType>(widenType))
+                {
+                    widenType = numberWhereConstraintSays(widenType, getType(constraint, instantiateGenContext));
+                }
+
                 genericTypeGenContext.typeParamsWithArgs[name] = std::make_pair(typeInfo, widenType);
 
                 if (typeParam.getValue().first->getConstraint())

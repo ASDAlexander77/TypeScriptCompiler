@@ -3853,6 +3853,15 @@ namespace mlirgen
         SmallVector<mlir::Type> constraintReceivers;
         if (noReceiverTypesForGenericCall)
         {
+            // (an object literal finds the call it is given to from it: collectFieldsNumberAtUse)
+            for (auto argument : callExpression->arguments)
+            {
+                if (argument == SyntaxKind::ObjectLiteralExpression)
+                {
+                    argument->parent = callExpression;
+                }
+            }
+
             constraintArgumentReceivers(funcResult, callExpression->arguments, constraintReceivers, genContext);
             inferObjectLiteralArgumentReceivers(location, funcResult, callExpression->arguments, argumentReceivers,
                                                 constraintReceivers, genContext);
@@ -3974,13 +3983,13 @@ namespace mlirgen
             || llvm::any_of(expression.as<ObjectLiteralExpression>()->properties, isResultInferredMember);
     }
 
-    // a function with a parameter typed by its default alone (`(max = 3) => ...`), or an object literal with one
-    static bool hasParameterTypedByDefault(Node node)
+    // a function with a parameter of no written type (`max => ...`, `(max = 3) => ...`), or an object literal with one
+    static bool hasUntypedParameter(Node node)
     {
         if (node == SyntaxKind::ObjectLiteralExpression)
         {
             return llvm::any_of(node.as<ObjectLiteralExpression>()->properties, [](ObjectLiteralElementLike item) {
-                return hasParameterTypedByDefault(item == SyntaxKind::PropertyAssignment
+                return hasUntypedParameter(item == SyntaxKind::PropertyAssignment
                                                       ? Node(item.as<PropertyAssignment>()->initializer)
                                                       : Node(item));
             });
@@ -3993,16 +4002,14 @@ namespace mlirgen
         }
 
         return llvm::any_of(node.as<FunctionLikeDeclarationBase>()->parameters,
-                            [](ParameterDeclaration parameter) { return !parameter->type && parameter->initializer; });
+                            [](ParameterDeclaration parameter) { return !parameter->type; });
     }
 
-    // A generic call whose parameter is a type parameter with a constraint (`test<M extends { c: (max: number) => void
-    // }>(m: M)`), given a function whose parameter has only a default (`{ c: (max = 3) => ... }`): the constraint says
-    // `max` is a number, as TypeScript's contextual type does. Typed by its default it was an integer, which the
-    // constraint refused (#1506). It types those parameters only: M is still what the argument is, with the fields the
-    // constraint does not name.
-    void MLIRGenImpl::constraintArgumentReceivers(mlir::Value funcResult, NodeArray<Expression> arguments,
-                                                  SmallVector<mlir::Type> &receivers, const GenContext &genContext)
+    // The constraint of the type parameter a generic function's parameter is typed by (`{ n: number }` of `test<M extends {
+    // n: number }>(m: M)`), or no type: `index` is the parameter's place among the declared ones. One that names another
+    // type parameter (`M extends { c: (x: T) => void }`) has the type the call's other `arguments` give it (#1515).
+    mlir::Type MLIRGenImpl::constraintOfGenericParameter(mlir::Value funcResult, size_t index, const GenContext &genContext,
+                                                         NodeArray<Expression> arguments)
     {
         // a function, or a method of a class
         StringRef funcName;
@@ -4015,75 +4022,126 @@ namespace mlirgen
             funcName = thisSymbolOp.getIdentifierAttr().getValue();
         }
 
-        if (funcName.empty() || !funcResult.getDefiningOp()->hasAttrOfType<mlir::BoolAttr>(GENERIC_ATTR_NAME)
-            || llvm::none_of(arguments, [](Expression argument) { return hasParameterTypedByDefault(argument); }))
+        if (funcName.empty() || !funcResult.getDefiningOp()->hasAttrOfType<mlir::BoolAttr>(GENERIC_ATTR_NAME))
         {
-            return;
+            return mlir::Type();
         }
 
         auto info = getGenericFunctionInfoByFullName(funcName);
         if (!info || !info->funcOp || !info->functionDeclaration)
         {
-            return;
+            return mlir::Type();
         }
 
         auto params = info->funcOp->getParams();
         auto declarationParams = info->functionDeclaration->parameters;
-        if (params.size() < declarationParams.size())
+        if (params.size() < declarationParams.size() || index >= declarationParams.size()
+            || declarationParams[index]->dotDotDotToken)
         {
-            return;
+            return mlir::Type();
         }
 
-        // `this` ahead of the declared parameters
-        auto offset = params.size() - declarationParams.size();
-        receivers.resize(arguments.size());
-        for (auto [index, argument] : enumerate(arguments))
+        // (`this` ahead of the declared parameters)
+        auto paramType = params[index + params.size() - declarationParams.size()]->getType();
+        auto genericType = paramType ? dyn_cast<mlir_ts::NamedGenericType>(mth.stripOptionalType(paramType))
+                                     : mlir_ts::NamedGenericType();
+        if (!genericType)
         {
-            if (index >= declarationParams.size() || declarationParams[index]->dotDotDotToken)
-            {
-                break;
-            }
+            return mlir::Type();
+        }
 
-            auto paramType = params[index + offset]->getType();
-            auto genericType = paramType ? dyn_cast<mlir_ts::NamedGenericType>(mth.stripOptionalType(paramType))
-                                         : mlir_ts::NamedGenericType();
-            if (!genericType || !hasParameterTypedByDefault(argument))
+        for (auto &typeParam : info->typeParams)
+        {
+            if (typeParam->getName() != genericType.getName().getValue() || !typeParam->hasConstraint())
             {
                 continue;
             }
 
-            for (auto &typeParam : info->typeParams)
+            // read where the function is declared; what fails here is the call's to report
+            auto savedErrorMessagesCount = genContext.postponedMessages ? genContext.postponedMessages->size() : 0;
+            mlir::Type type;
             {
-                if (typeParam->getName() != genericType.getName().getValue() || !typeParam->hasConstraint())
+                GenContext typeGenContext(genContext);
+                typeGenContext.typeParamsWithArgs = info->typeParamsWithArgs;
+                for (auto &otherParam : info->typeParams)
                 {
-                    continue;
+                    typeGenContext.typeParamsWithArgs[otherParam->getName()] = {otherParam, getNamedGenericType(otherParam->getName())};
                 }
 
-                // read where the function is declared; what fails here is the call's to report
-                auto savedErrorMessagesCount = genContext.postponedMessages ? genContext.postponedMessages->size() : 0;
-                {
-                    GenContext typeGenContext(genContext);
-                    typeGenContext.typeParamsWithArgs = info->typeParamsWithArgs;
-                    for (auto &otherParam : info->typeParams)
-                    {
-                        typeGenContext.typeParamsWithArgs[otherParam->getName()] = {otherParam, getNamedGenericType(otherParam->getName())};
-                    }
-
+                auto readConstraint = [&]() {
                     MLIRNamespaceGuard ng(currentNamespace);
                     currentNamespace = info->elementNamespace;
                     SourceFileScope sourceFileScope(*this, info->sourceFile, info->fileName);
-                    auto type = getType(typeParam->getConstraint(), typeGenContext);
-                    receivers[index] = type && !mth.isNoneType(type) ? type : mlir::Type();
-                }
+                    type = getType(typeParam->getConstraint(), typeGenContext);
+                };
 
-                if (genContext.postponedMessages)
+                readConstraint();
+                if (type && mth.isGenericType(type) && arguments)
                 {
-                    rollbackPostponedErrorMessages(genContext.postponedMessages, savedErrorMessagesCount);
+                    StringMap<mlir::Type> inferredTypes;
+                    for (auto [otherIndex, argument] : enumerate(arguments))
+                    {
+                        // (a function's own types are inferred with the call, and made here it would keep them)
+                        if (otherIndex == index || hasUntypedParameter(argument) || isReceiverTypedObjectLiteral(argument)
+                            || argument == SyntaxKind::ArrowFunction || argument == SyntaxKind::FunctionExpression
+                            || argument == SyntaxKind::SpreadElement)
+                        {
+                            continue;
+                        }
+
+                        if (otherIndex >= declarationParams.size() || declarationParams[otherIndex]->dotDotDotToken)
+                        {
+                            break;
+                        }
+
+                        auto otherType = params[otherIndex + params.size() - declarationParams.size()]->getType();
+                        if (auto argumentType = evaluate(argument, genContext))
+                        {
+                            inferType(loc(argument), otherType, mth.wideStorageType(argumentType), inferredTypes, genContext);
+                        }
+                    }
+
+                    for (auto &otherParam : info->typeParams)
+                    {
+                        auto found = inferredTypes.find(otherParam->getName());
+                        if (found != inferredTypes.end() && found->getValue() && !mth.isGenericType(found->getValue()))
+                        {
+                            typeGenContext.typeParamsWithArgs[otherParam->getName()] = {otherParam, found->getValue()};
+                        }
+                    }
+
+                    readConstraint();
                 }
+            }
+
+            if (genContext.postponedMessages)
+            {
+                rollbackPostponedErrorMessages(genContext.postponedMessages, savedErrorMessagesCount);
+            }
+
+            return type && !mth.isNoneType(type) ? type : mlir::Type();
+        }
+
+        return mlir::Type();
+    }
+
+    // A generic call whose parameter is a type parameter with a constraint (`test<M extends { c: (max: number) => void
+    // }>(m: M)`), given a function whose parameter has only a default (`{ c: (max = 3) => ... }`): the constraint says
+    // `max` is a number, as TypeScript's contextual type does. Typed by its default it was an integer, which the
+    // constraint refused (#1506). It types those parameters only: M is still what the argument is, with the fields the
+    // constraint does not name.
+    void MLIRGenImpl::constraintArgumentReceivers(mlir::Value funcResult, NodeArray<Expression> arguments,
+                                                  SmallVector<mlir::Type> &receivers, const GenContext &genContext)
+    {
+        receivers.resize(arguments.size());
+        for (auto [index, argument] : enumerate(arguments))
+        {
+            if (hasUntypedParameter(argument))
+            {
+                receivers[index] = constraintOfGenericParameter(funcResult, index, genContext, arguments);
             }
         }
     }
-
     // A generic call with such a literal for an argument: `foo({ read: () => s, write: value => s = value })` for
     // `foo<T>(x: Computed<T>)`. The members' parameters are of T, which the rest of the call gives - the other
     // arguments, and the literal's other members. Inferred from their types first (no code is made), the
@@ -5847,6 +5905,8 @@ namespace mlirgen
         // the names the literal is reached by, and the function a returned literal comes out of
         llvm::StringSet<> names;
         std::string returnedBy;
+        // the call the literal itself is an argument of
+        Node givenTo;
 
         // (each node of a tree from a work list: a recursion overflowed the stack on a long `a + b + c ...`, #1439)
         auto visitAll = [](Node from, std::function<void(Node)> each) {
@@ -5866,6 +5926,13 @@ namespace mlirgen
             }
 
             names.insert(MLIRHelper::getName(declaration->name.as<Identifier>()));
+        }
+        // ...or given itself to a generic function (`test({ n: 2 })`): its type parameter's constraint says what the
+        // fields are (#1516). A parameter of a known type is the literal's receiver already.
+        else if (parent && parent == SyntaxKind::CallExpression
+                 && llvm::any_of(parent.as<CallExpression>()->arguments, [&](Expression argument) { return argument == objectLiteral; }))
+        {
+            givenTo = parent;
         }
         // ...or returned by a function declared without a result type (`function make() { return { hp: 100 }; }`): the
         // calls of it the file makes, and the untyped variables declared from them, are where it goes
@@ -6033,6 +6100,32 @@ namespace mlirgen
             return found;
         };
 
+        // a generic function's parameter typed by a type parameter: what its constraint says
+        auto expectsConstraint = [&](Expression callee, size_t index) {
+            mlir::Type constraintType;
+            evaluate(callee, [&](mlir::Value value) { constraintType = constraintOfGenericParameter(value, index, evalGenContext); },
+                     evalGenContext);
+            // (none: a type parameter with no constraint, or not a generic function)
+            if (constraintType)
+            {
+                expects(constraintType);
+            }
+        };
+
+        if (givenTo)
+        {
+            auto call = givenTo.as<CallExpression>();
+            for (auto [index, argument] : llvm::enumerate(call->arguments))
+            {
+                if (argument == objectLiteral)
+                {
+                    expectsConstraint(call->expression, index);
+                }
+            }
+
+            return;
+        }
+
         // (a work list, not a recursion: #1439)
         ts::visitPreorder(scope, [&](Node node) {
             // given to a call or a `new`: the parameter's type at its place
@@ -6078,7 +6171,14 @@ namespace mlirgen
                         auto at = index + (isa<mlir_ts::BoundFunctionType>(calleeType) ? 1 : 0);
                         if (at < params.size())
                         {
-                            expects(params[at]);
+                            if (isa<mlir_ts::NamedGenericType>(mth.stripOptionalType(params[at])))
+                            {
+                                expectsConstraint(callee, index);
+                            }
+                            else
+                            {
+                                expects(params[at]);
+                            }
                         }
                     }
                     // ...a function value declared after the literal (`const f = (u: Unit) => ...; f(a)`), not known
