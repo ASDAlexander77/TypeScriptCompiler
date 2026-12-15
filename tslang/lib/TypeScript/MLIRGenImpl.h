@@ -701,6 +701,10 @@ class MLIRGenImpl
         }        
     }
 
+    bool returnsNoValue(mlir::Value value, mlir::Type explicitReturnType, const GenContext &genContext);
+
+    void releaseConciseBodySlots(mlir::Location location, const GenContext &genContext);
+
     mlir::LogicalResult mlirGenBody(Node body, const GenContext &genContext);
 
     void clearState(NodeArray<Statement> statements);

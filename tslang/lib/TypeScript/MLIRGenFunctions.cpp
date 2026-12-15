@@ -411,6 +411,39 @@ namespace mlirgen
                     if (mth.isNoneType(type))
                     {
                         type = evalType;
+
+                        // `(ctx, max = 3) => ...` given where the type says `max` is a number: a number, as TypeScript
+                        // types it from there, not the integer its default is - which a 2.5 given for it would lose
+                        // its fraction in (#1502)
+                        if (isa<mlir::IntegerType>(evalType) && genContext.receiverFuncType
+                            && mth.isAnyFunctionType(genContext.receiverFuncType))
+                        {
+                            auto receiverInputs = mth.getParamsFromFuncRef(genContext.receiverFuncType);
+                            mlir::Type receiverType;
+                            if (mth.getVarArgFromFuncRef(genContext.receiverFuncType) && !receiverInputs.empty()
+                                && index >= receiverInputs.size() - 1)
+                            {
+                                auto restIndex = index - (receiverInputs.size() - 1);
+                                if (auto arrayType = dyn_cast<mlir_ts::ArrayType>(receiverInputs.back()))
+                                {
+                                    receiverType = arrayType.getElementType();
+                                }
+                                else if (auto tupleType = dyn_cast<mlir_ts::TupleType>(receiverInputs.back());
+                                         tupleType && restIndex < tupleType.size())
+                                {
+                                    receiverType = tupleType.getFieldInfo(restIndex).type;
+                                }
+                            }
+                            else if (index < receiverInputs.size())
+                            {
+                                receiverType = receiverInputs[index];
+                            }
+
+                            if (receiverType && isa<mlir_ts::NumberType>(mth.stripOptionalType(receiverType)))
+                            {
+                                type = mth.stripOptionalType(receiverType);
+                            }
+                        }
                     }
                 }
             }

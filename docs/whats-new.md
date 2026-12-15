@@ -1,5 +1,12 @@
 # What's new
 
+- An arrow with an expression body whose value is a call returning `never` (`() => fail()`, `() => Promise.reject(e)`)
+  compiles, as the same `return` in braces does. It failed with `can't find return variable` (#1500).
+- With `--strict-null-checks=false`, `null` can be given to a union of classes, object types, strings or arrays
+  (`let v: A | B | null = null`). It failed with the cast's internal error (#1501).
+- A function with an optional parameter, or one with a default, can be given where the type has a rest parameter
+  (`(ctx, max = 3) => ...` for `(ctx: number, ...args: number[]) => void`): an argument not given is `undefined`, or the
+  default. A default's parameter is a `number` where the type given to the function says so (#1502).
 - A constructor's parameter property may have a default value that reads the parameters before it
   (`constructor(public x: number, public z = x + 1)`). It failed with `can't resolve name: x` (#1494).
 - A class field's initializer reads the names around the class, not the constructor's parameters (`p = x` of
