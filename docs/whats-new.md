@@ -1,6 +1,16 @@
 # What's new
 
-- An endless loop with no side effects (`while (true) { c++; }`) runs forever, as in JavaScript. Functions were
+- A class field's initializer reads the names around the class, not the constructor's parameters (`p = x` of
+  `constructor(x: string)` read the parameter). A constructor's parameter properties are assigned before the field
+  initializers run, as TypeScript emits them (`w = this.x * 2` written before `constructor(public x: number)`) (#1487).
+- `x && [1] || [2]`, `x || [1]` and other `&&`/`||` giving an array literal compile. A name narrowed by a test (here in
+  the cast of the result to a string) no longer owns a copy, which a later `return` gave back outside its region
+  (#1488).
+- `return undefined;` in a function declared `void` (or `Promise<void>`, returning `Promise.resolve()`) compiles (#1489).
+- `const v = f()` of an `f` that returns nothing, or only throws, makes `v` undefined, as in TypeScript; reading it was
+  `can't resolve name`. `for (k in f())` of such a call runs the call and never the body (#1490).
+- A string given to a `let` of a union of literals of mixed kinds (`"a" | 0`) is the error `type 'string' is not
+  assignable to type '"a" | 0'`, not the cast's internal one (#1491).- An endless loop with no side effects (`while (true) { c++; }`) runs forever, as in JavaScript. Functions were
   `mustprogress`, under which LLVM compiled such a loop to a trap that stopped the program at once (#1484).
 - A class method's written `this: T` naming another type than its class is what its body (and its parameters' default
   values) see `this` as. A base class or an interface the class implements casts the receiver at entry; for an
