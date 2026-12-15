@@ -1966,8 +1966,10 @@ namespace mlirgen
                  && item->name == SyntaxKind::Identifier
                  && (varClass.type == VariableType::Const || varClass.type == VariableType::Let
                      || varClass.type == VariableType::Var)
-                 && functionInInitializerReadsName(item->initializer, MLIRHelper::getName(item->name))
-                 && (!!item->type || !!(selfReadType = inferTypeOfInitializerReadingItself(item, varClass, genContext))))
+                 // (an untyped local's initializer is walked only when it is a function with its signature written:
+                 // the walk recurses, and a long expression - `0 + 1 + ... + 999` - overflowed the stack)
+                 && (!!item->type || !!(selfReadType = inferTypeOfInitializerReadingItself(item, varClass, genContext)))
+                 && functionInInitializerReadsName(item->initializer, MLIRHelper::getName(item->name)))
         {
             // a local with a type written whose initializer has a function reading it (`const c: I = { m() {
             // return c.v; } }`, TSLANG 148): it is declared first, as a `let` of that type, and then given the

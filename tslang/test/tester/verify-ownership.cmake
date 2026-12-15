@@ -35,6 +35,8 @@ set(not_compilable_alone
     import_vars.ts
     # written for `-nostrictnull`
     raytrace-0.ts
+    # an error by design: a failing program reports only its own error (test-compile-00-no-stale-constraint-error)
+    00no_stale_constraint_error.ts
     # a write through a union of field names that is an error by design (00class_keyof_keys.ts)
     00class_keyof_write_intersection_error.ts
     # an error by design: __storeInside of an element that owns memory (test-compile-rc-element-inside-owning-error)
