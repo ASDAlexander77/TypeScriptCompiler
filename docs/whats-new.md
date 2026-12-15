@@ -1,5 +1,7 @@
 # What's new
 
+- An endless loop with no side effects (`while (true) { c++; }`) runs forever, as in JavaScript. Functions were
+  `mustprogress`, under which LLVM compiled such a loop to a trap that stopped the program at once (#1484).
 - A class method's written `this: T` naming another type than its class is what its body (and its parameters' default
   values) see `this` as. A base class or an interface the class implements casts the receiver at entry; for an
   unrelated type the method compiles, and a call on an instance is refused, as tsc's TS2684 (#1469).
