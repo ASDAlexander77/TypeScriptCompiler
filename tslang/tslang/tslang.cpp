@@ -97,6 +97,44 @@ std::string readObjectDeclarations(llvm::StringRef);
 int runJit(int, char **, mlir::ModuleOp, CompileOptions&);
 int runJitCached(int, char **, CompileOptions&);
 
+extern llvm::cl::list<std::string> objs;
+extern llvm::cl::list<std::string> libs;
+extern llvm::cl::list<std::string> ownFacts;
+
+// -mm=own under the JIT: the program's module, when it imports no .ts module, loads no library itself and is given no
+// other module's facts, is the whole program, as an executable built from source is (programClosed in main): its
+// classes are extended by none but its own, so a virtual call's methods are those it has (#1477). A library
+// --shared-libs loads was compiled before the program, so it extends none of the program's classes. The JIT with its
+// cache (jitcache.cpp) and without both ask this of the module the JIT enters.
+bool closeJitProgram(mlir::ModuleOp module, CompileOptions &compileOptions)
+{
+    if (compileOptions.memoryModel != MemoryModelOwn || !compileOptions.isJit || !compileOptions.sourceImports.empty() ||
+        !compileOptions.sharedLibraryImports.empty() || compileOptions.importsSharedLibrary ||
+        compileOptions.importCycle || !objs.empty() || !libs.empty() || !ownFacts.empty())
+    {
+        return false;
+    }
+
+    auto loadsLibrary = false;
+    module.walk([&](mlir::typescript::LoadLibraryPermanentlyOp) { loadsLibrary = true; });
+    llvm::StringSet<> extendedOutside;
+    if (loadsLibrary || !mlir::typescript::collectClassesExtendedOutside(module, extendedOutside))
+    {
+        return false;
+    }
+
+    std::vector<std::string> names;
+    for (auto &entry : extendedOutside)
+    {
+        names.push_back(entry.getKey().str());
+    }
+
+    llvm::sort(names);
+    compileOptions.programClosed = true;
+    compileOptions.classesExtendedOutside = names;
+    return true;
+}
+
 // --mlir-timing: where a compilation spends its time - MLIR generation, each MLIR pass, the
 // translation to LLVM IR, LLVM's optimizations and code emission - printed when the compiler
 // exits. Without the option the scopes are empty and cost nothing. First called after the command
@@ -1002,6 +1040,11 @@ int main(int argc, char **argv)
     else if (eraseUnreadSlots)
     {
         mlir::typescript::planUnreadVirtualSlotsOfProgram({*module});
+    }
+
+    if (emitAction == Action::RunJIT)
+    {
+        closeJitProgram(*module, compileOptions);
     }
 
     if (auto error = runMLIRPasses(mlirContext, sourceMgr, module, compileOptions))

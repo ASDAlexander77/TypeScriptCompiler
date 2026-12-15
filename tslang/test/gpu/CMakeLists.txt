@@ -51,6 +51,14 @@ if ("NVPTX" IN_LIST LLVM_TARGETS_TO_BUILD)
     set_tests_properties(test-gpu-compile-grid-nvidia PROPERTIES
                          PASS_REGULAR_EXPRESSION "\\.entry __gpu_place_3d\\(.*\\.entry __gpu_scale_2d\\(.*\\[5 x i32\\] \\[i32 0, i32 0, i32 96468996, i32 65540, i32 0\\]"
                          FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}" TIMEOUT 120)
+    # -mm=own under the JIT takes a program importing no .ts module as the whole program, as --emit=exe does (#1477):
+    # its kernels' virtual calls reach only its own methods (no launch is run: no GPU needed)
+    add_test(NAME test-gpu-own-jit-whole-program
+             COMMAND $<TARGET_FILE:tslang> --emit=jit --no-default-lib -mm=own --jit-cache=false
+                     "${gpu_compile_dir}/own_jit_virtual.ts")
+    set_tests_properties(test-gpu-own-jit-whole-program PROPERTIES PASS_REGULAR_EXPRESSION "own jit virtual: ok"
+                                                                   FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}"
+                                                                   TIMEOUT 120)
     # -mm=own for Linux: Itanium's marks of own's cleanup tries (ts.internal.eh_try) are no calls in a kernel
     add_test(NAME test-gpu-compile-own-linux
              COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib -mm=own --gpu-arch=sm_75
