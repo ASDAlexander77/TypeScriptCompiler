@@ -242,9 +242,10 @@ result. The kernel is the same function the CPU (or `gpuLaunch`) runs.
   - and in expressions, what `npuRun`'s arrows have element-wise: `x[i]` of its arrays, its numbers and locals,
     numbers, `+ - * / **`, comparisons, `&& || !`, `? :`, `Math.abs`, `sqrt`, `exp`, `log`, `tanh`, `floor`,
     `ceil`, `pow`, `max`, `min`, `npuSigmoid`, `npuRelu`.
-- Anything else is an error when the program is compiled, naming it, as it is not element-wise: another element
-  (`x[i + 1]`: `it reads element i of an array only, not another`), the index as a value (`out[i] = i * 2`: `its
-  index 'i' is no value there`), a loop, a `return`, a call of another function, an array that is not `f16`.
+- A kernel may read its neighbours and compare its index too ([below](#neighbours-and-the-index)).
+- Anything else is an error when the program is compiled, naming it: another element than `x[i + k]` (`x[2 * i]`),
+  the index as a value (`out[i] = i * 2`: `its index 'i' is no value there`), a loop, a `return`, a call of another
+  function, an array that is not `f16`.
 - `n` elements are computed (an array may be longer: its other elements are kept), `n` of 0 runs nothing. An array
   shorter than `n` is a `RangeError` (`npuLaunch: 'x' has 3 elements, n is 4`).
 - A kernel writes up to 8 arrays and reads up to 8 arrays and numbers (a graph's results and inputs). A value used
@@ -256,6 +257,42 @@ Each call is a graph run, its arrays copied in and out, compiled once per kernel
 3.5 ms; the same function called for each element on the CPU, 1.1 and 17 ms. A kernel is worth putting on the NPU
 when it is part of a bigger graph - after a matrix product, say, in one `npuRun` - more than alone.
 `test/npu/npu_kernels.ts` checks kernels with selects, branches, `op=` and numbers against the CPU.
+
+### Neighbours and the index
+
+```ts
+@kernel
+function smooth(i: int, x: f16[], out: f16[], n: int) {
+    if (i > 0 && i < n - 1) {
+        out[i] = (x[i - 1] + 2 * x[i] + x[i + 1]) * 0.25;
+    } else {
+        out[i] = x[i];
+    }
+}
+
+npuLaunch(smooth, n, x, out, n);
+```
+
+- **`x[i + k]`, `x[k + i]`, `x[i - k]`**: `k` made of numbers and the kernel's number parameters (`+ - *`), such as
+  `x[i - w]` for the row above in a grid `w` wide. The runtime copies the elements `k` to `k + n` of `x` as an input
+  of their own (a window), so a read inside the array is what the CPU reads, even past `n` when the array is longer
+  (`x[n]`). Where `i + k` is outside the array, the element read is 0. An `if` computes both of its branches on the
+  NPU, so a guarded read (`i > 0 ? x[i - 1] : 0`) needs that value; on the CPU or a GPU that read would be past the
+  array (a fault).
+- **The index compared** with numbers and number parameters (`i > 0`, `i < n - 1`, `i >= w`): the runtime makes a
+  mask of 1s and 0s for it, exact for any `n` (an `f16` index would not be past 2048). The index as a value
+  (`i * 2`) is still an error.
+- An array read at another element than `i` is not one the kernel writes: `x[i] = x[i] + x[i - 1]` is an error, as
+  on a GPU each element would read another's old or new value. Given as both (`npuLaunch(smooth, n, x, x, n)`), the
+  call stops the program.
+- Each window and each comparison is an input of the graph: 8 at most with the arrays and numbers.
+- Such a call runs when it is made, after the calls before it in a group (its windows are copies of the arrays as
+  those leave them).
+- Reductions (`s[0] += x[i]`) are races on a GPU, and not kernels here: `npuRun`'s `npuSum`, `npuMean`, `npuReduceMax` and the
+  rest reduce on the NPU.
+
+`test/npu/npu_stencils.ts` checks a guarded stencil, a read of `x[n]`, a run-time offset, masks past 2048 and a
+stencil in a group against the CPU.
 
 ## Calls one after another: one graph
 
@@ -341,8 +378,7 @@ times the integrated GPU's `float` products here (in `f16`). A discrete GPU is f
 
 ## Not done
 
-- `npuLaunch` of kernels that are not element-wise (a neighbour's element, a reduction, a loop): the NPU's graphs
-  have operations for some (a convolution for a stencil, a reduction), which a kernel would have to be recognized as.
+- `npuLaunch` of kernels with loops or that read elements other than `x[i + k]` (`x[2 * i]`, `x[idx[i]]`).
 
 - Arrays kept on the NPU between calls that are not one after another (as `GpuArray`s are on the GPU): each such call
   copies. Measured on the 285K the copies are 5 to 20% of a call, as the NPU shares the CPU's memory.

@@ -144,7 +144,7 @@ function main() {
 ```
 
 An element-wise `@kernel` runs there too, as one graph, with `npuLaunch(kernel, n, ...args)`: its `if`s become
-selects and its locals are inlined.
+selects, its locals are inlined, and it may read its neighbours (`x[i - 1]`) and compare its index.
 
 On a Core Ultra 9 285K the NPU does `f16` 4096³ products at 2.2 TFLOPS, and 32 batched 128³ products in one graph
 in about 1 ms. See [NPU graphs](docs/npu.md) for every operation, `npuMatMul`, `npuLaunch`, and comparisons with the

@@ -2432,6 +2432,55 @@ namespace mlirgen
             return mlir::success();
         }
 
+        // .npuRunWindow(x, offset, n) and .npuRunMask(op, bound, n): npuLaunch's kernel reading x[i + offset], and
+        // comparing its index with a bound, the runtime's __tslang_npu_run_window(x, int, int) and
+        // __tslang_npu_run_mask(int, double, int)
+        if (functionName == ".npuRunWindow" || functionName == ".npuRunMask")
+        {
+            auto intType = builder.getIntegerType(32, true);
+            auto window = functionName == ".npuRunWindow";
+            if (operands.size() != 3 || (window && !isNpuHalfArray(operands[0].getType())))
+            {
+                emitError(location) << functionName << " is npuLaunch's own";
+                return mlir::failure();
+            }
+
+            SmallVector<mlir::Type> inputs;
+            if (window)
+            {
+                auto half = npuHalfArray(location, operands[0], genContext);
+                EXIT_IF_FAILED_OR_NO_VALUE(half)
+                operands[0] = V(half);
+                inputs = {mlir_ts::ArrayType::get(builder.getF16Type()), intType, intType};
+            }
+            else
+            {
+                inputs = {intType, getNumberType(), intType};
+            }
+
+            SmallVector<mlir::Value> callArguments;
+            for (size_t index = 0; index < inputs.size(); index++)
+            {
+                CAST_A(argument, location, inputs[index], operands[index], genContext);
+                callArguments.push_back(argument);
+            }
+
+            auto name = window ? "__tslang_npu_run_window" : "__tslang_npu_run_mask";
+            auto funcOp = theModule.lookupSymbol<mlir_ts::FuncOp>(name);
+            if (!funcOp)
+            {
+                auto funcType = mlir_ts::FunctionType::get(builder.getContext(), inputs, {}, false);
+                mlir::OpBuilder::InsertionGuard guard(builder);
+                builder.setInsertionPointToStart(theModule.getBody());
+                funcOp = mlir_ts::FuncOp::create(stripMetadata(location), name, funcType);
+                funcOp.setPrivate();
+                pushFunction(funcOp);
+            }
+
+            builder.create<mlir_ts::CallOp>(location, funcOp, mlir::ValueRange(callArguments));
+            return mlir::success();
+        }
+
         // .npuRunNumber(value): a number as an input (npuLaunch's), the runtime's __tslang_npu_run_number(double): the
         // runtime keeps its value (no array of one made for it, which a group of calls would have to keep alive)
         if (functionName == ".npuRunNumber")
@@ -3630,8 +3679,9 @@ namespace mlirgen
             expression = expression.as<ParenthesizedExpression>()->expression;
 
         // npuLaunch's kernel: its locals, scalars and element reads
-        if (npuKernelReads &&
-            (expression == SyntaxKind::Identifier || expression == SyntaxKind::ElementAccessExpression))
+        if (npuKernelReads && (expression == SyntaxKind::Identifier ||
+                               expression == SyntaxKind::ElementAccessExpression ||
+                               expression == SyntaxKind::BinaryExpression))
         {
             auto handled = false;
             std::string tokens;
@@ -5118,6 +5168,83 @@ namespace mlirgen
         Values values;
         Values *current = &values;
 
+        // the program's inputs: an array's element i, a number, an array's element i + offset (a window the runtime
+        // copies, __tslang_npu_run_window) and the index compared with a bound (a 0/1 mask the runtime makes,
+        // __tslang_npu_run_mask); `p<source>` in the tokens, renumbered below to the inputs the program reads
+        struct Source
+        {
+            int parameter; // -1 for a mask
+            int kind;      // 0 an array, 1 a number, 2 a window, 3 a mask
+            std::string text; // a window's offset, a mask's bound: the snippet's expression
+            int op;           // a mask's comparison (NpuRuntime.c's __tslang_npu_run_mask)
+        };
+        std::vector<Source> sources;
+        std::map<std::string, int> sourceOf;
+        auto sourceToken = [&](const Source &source) {
+            auto key = std::to_string(source.kind) + ":" + std::to_string(source.parameter) + ":" + source.text + ":" +
+                       std::to_string(source.op);
+            auto [entry, added] = sourceOf.try_emplace(key, (int)sources.size());
+            if (added)
+                sources.push_back(source);
+            return "p" + std::to_string(entry->second);
+        };
+        auto plainToken = [&](int parameter) { return sourceToken({parameter, isArray[parameter] ? 0 : 1, "", 0}); };
+
+        // an offset or a bound: numbers and the kernel's number parameters, + - * and parentheses, as the snippet's
+        // text (a parameter `__v<parameter>`, its argument's value)
+        std::set<int> numbersUsed;
+        auto stripped = [](Expression expression) {
+            while (expression == SyntaxKind::ParenthesizedExpression)
+                expression = expression.as<ParenthesizedExpression>()->expression;
+            return expression;
+        };
+        auto isIndex = [&](Expression expression) {
+            expression = stripped(expression);
+            return expression == SyntaxKind::Identifier &&
+                   MLIRHelper::getName(expression.as<Identifier>()) == indexName;
+        };
+        std::function<bool(Expression, std::string &)> numberText = [&](Expression expression,
+                                                                          std::string &text) -> bool {
+            expression = stripped(expression);
+            switch ((SyntaxKind)expression)
+            {
+            case SyntaxKind::NumericLiteral:
+                text = "(" + convertWideToUTF8(expression.as<NumericLiteral>()->text) + ")";
+                return true;
+            case SyntaxKind::Identifier: {
+                auto parameter = parameterOf.find(MLIRHelper::getName(expression.as<Identifier>()));
+                if (parameter == parameterOf.end() || isArray[parameter->second])
+                    return false;
+                numbersUsed.insert(parameter->second);
+                text = "__v" + std::to_string(parameter->second);
+                return true;
+            }
+            case SyntaxKind::PrefixUnaryExpression: {
+                auto unary = expression.as<PrefixUnaryExpression>();
+                std::string operand;
+                if ((SyntaxKind)unary->_operator != SyntaxKind::MinusToken || !numberText(unary->operand, operand))
+                    return false;
+                text = "(-" + operand + ")";
+                return true;
+            }
+            case SyntaxKind::BinaryExpression: {
+                auto binary = expression.as<BinaryExpression>();
+                const char *op = (SyntaxKind)binary->operatorToken == SyntaxKind::PlusToken       ? " + "
+                                 : (SyntaxKind)binary->operatorToken == SyntaxKind::MinusToken    ? " - "
+                                 : (SyntaxKind)binary->operatorToken == SyntaxKind::AsteriskToken ? " * "
+                                                                                                   : nullptr;
+                std::string left, right;
+                if (!op || !numberText(binary->left, left) || !numberText(binary->right, right))
+                    return false;
+                text = "(" + left + op + right + ")";
+                return true;
+            }
+            default:
+                return false;
+            }
+        };
+        std::set<std::string> windowed; // the arrays read at another element than i
+
         // a value used more than once is made once: `L<k>` stands for shared[k]'s tokens until the program is put
         // together, where its first use is the tokens and `s<k>` and the others `g<k>` (NpuRuntime.c)
         std::vector<std::string> shared;
@@ -5130,12 +5257,64 @@ namespace mlirgen
 
         auto reads = [&](Expression expression, std::string &tokens, bool &handled) -> mlir::LogicalResult {
             handled = true;
+
+            // the index compared with a bound: a mask
+            if (expression == SyntaxKind::BinaryExpression)
+            {
+                auto binary = expression.as<BinaryExpression>();
+                int op;
+                switch ((SyntaxKind)binary->operatorToken)
+                {
+                case SyntaxKind::GreaterThanToken:
+                    op = 0;
+                    break;
+                case SyntaxKind::GreaterThanEqualsToken:
+                    op = 1;
+                    break;
+                case SyntaxKind::LessThanToken:
+                    op = 2;
+                    break;
+                case SyntaxKind::LessThanEqualsToken:
+                    op = 3;
+                    break;
+                case SyntaxKind::EqualsEqualsToken:
+                case SyntaxKind::EqualsEqualsEqualsToken:
+                    op = 4;
+                    break;
+                case SyntaxKind::ExclamationEqualsToken:
+                case SyntaxKind::ExclamationEqualsEqualsToken:
+                    op = 5;
+                    break;
+                default:
+                    handled = false;
+                    return mlir::success();
+                }
+
+                auto left = isIndex(binary->left);
+                auto right = isIndex(binary->right);
+                if (!left && !right)
+                {
+                    handled = false;
+                    return mlir::success();
+                }
+
+                std::string bound;
+                if (left == right || !numberText(left ? binary->right : binary->left, bound))
+                    return failAt(expression, "so its index '" + indexName + "' is compared with numbers and its "
+                                              "number parameters only (+, - and *)");
+                // `bound < i` is `i > bound`
+                static const int flipped[] = {2, 3, 0, 1, 4, 5};
+                tokens = sourceToken({-1, 3, bound, left ? op : flipped[op]});
+                return mlir::success();
+            }
+
             if (expression == SyntaxKind::Identifier)
             {
                 auto name = MLIRHelper::getName(expression.as<Identifier>());
                 if (name == indexName)
                     return failAt(expression, "so its index '" + name + "' is no value there: an element is read as "
-                                              "x[" + name + "]");
+                                              "x[" + name + "] or x[" + name + " + k], and " + name +
+                                              " is compared with numbers");
                 auto local = current->locals.find(name);
                 if (local != current->locals.end())
                 {
@@ -5149,7 +5328,7 @@ namespace mlirgen
                     if (isArray[parameter->second])
                         return failAt(expression, "so its array '" + name + "' is read as " + name + "[" + indexName +
                                                   "] only");
-                    tokens = "p" + std::to_string(parameter->second);
+                    tokens = plainToken(parameter->second);
                     return mlir::success();
                 }
 
@@ -5163,12 +5342,42 @@ namespace mlirgen
             auto parameter = parameterOf.find(arrayName);
             if (parameter == parameterOf.end() || !isArray[parameter->second])
                 return failAt(expression, "so it reads elements of its own arrays only");
-            if (access->argumentExpression != SyntaxKind::Identifier ||
-                MLIRHelper::getName(access->argumentExpression.as<Identifier>()) != indexName)
-                return failAt(expression, "so it reads element " + indexName + " of an array only, not another: " +
-                                          arrayName + "[" + indexName + "]");
-            auto written = current->arrays.find(arrayName);
-            tokens = written != current->arrays.end() ? written->second : "p" + std::to_string(parameter->second);
+            // x[i], or x[i + k], x[k + i], x[i - k]: k numbers and number parameters (a window)
+            auto argument = stripped(access->argumentExpression);
+            if (isIndex(argument))
+            {
+                auto written = current->arrays.find(arrayName);
+                tokens = written != current->arrays.end() ? written->second : plainToken(parameter->second);
+                return mlir::success();
+            }
+
+            std::string offset;
+            auto windowOf = [&]() {
+                if (argument != SyntaxKind::BinaryExpression)
+                    return false;
+                auto binary = argument.as<BinaryExpression>();
+                auto op = (SyntaxKind)binary->operatorToken;
+                if (op == SyntaxKind::PlusToken && isIndex(binary->left))
+                    return numberText(binary->right, offset);
+                if (op == SyntaxKind::PlusToken && isIndex(binary->right))
+                    return numberText(binary->left, offset);
+                if (op == SyntaxKind::MinusToken && isIndex(binary->left) && numberText(binary->right, offset))
+                {
+                    offset = "(-" + offset + ")";
+                    return true;
+                }
+
+                return false;
+            };
+            if (!windowOf())
+                return failAt(expression, "so it reads " + arrayName + "[" + indexName + "] or " + arrayName + "[" +
+                                          indexName + " + k] of its arrays, k made of numbers and its number "
+                                          "parameters, not this element");
+            if (current->arrays.count(arrayName))
+                return failAt(expression, "so it reads another element than " + indexName + " only of an array it "
+                                          "does not write: " + arrayName + " is written");
+            windowed.insert(arrayName);
+            tokens = sourceToken({parameter->second, 2, offset, 0});
             return mlir::success();
         };
 
@@ -5313,7 +5522,7 @@ namespace mlirgen
                             current->written.push_back(name);
                 for (auto &name : current->written)
                 {
-                    auto input = "p" + std::to_string(parameterOf[name]);
+                    auto input = plainToken(parameterOf[name]);
                     auto t = whenTrue.arrays.count(name) ? whenTrue.arrays[name] : input;
                     auto f = whenFalse.arrays.count(name) ? whenFalse.arrays[name] : input;
                     current->arrays[name] = t == f ? t : share(condition + " " + t + " " + f + " sel");
@@ -5335,6 +5544,15 @@ namespace mlirgen
             emitError(location) << "npuLaunch: '" << kernelName << "' writes none of its arrays";
             return mlir::failure();
         }
+
+        for (auto &name : values.written)
+            if (windowed.count(name))
+            {
+                emitError(location) << "npuLaunch: '" << kernelName << "' runs on the NPU element-wise, so it reads "
+                                    << "another element than " << indexName << " only of an array it does not "
+                                    << "write: '" << name << "' is written";
+                return mlir::failure();
+            }
 
         if (values.written.size() > 8)
         {
@@ -5378,7 +5596,7 @@ namespace mlirgen
                 expand(values.arrays[name]);
         }
 
-        SmallVector<int> inputs; // kernel parameters (after the index), in the program's input order
+        SmallVector<int> inputs; // sources, in the program's input order
         std::string renumbered;
         {
             std::map<int, int> inputOf;
@@ -5391,10 +5609,10 @@ namespace mlirgen
                 auto token = program.substr(at, end - at);
                 if (token.size() > 1 && token[0] == 'p' && isdigit((unsigned char)token[1]))
                 {
-                    auto parameter = std::stoi(token.substr(1));
-                    auto [entry, added] = inputOf.try_emplace(parameter, (int)inputs.size());
+                    auto source = std::stoi(token.substr(1));
+                    auto [entry, added] = inputOf.try_emplace(source, (int)inputs.size());
                     if (added)
-                        inputs.push_back(parameter);
+                        inputs.push_back(source);
                     token = "p" + std::to_string(entry->second);
                 }
 
@@ -5406,7 +5624,8 @@ namespace mlirgen
         if (inputs.size() > 8)
         {
             emitError(location) << "npuLaunch: '" << kernelName << "' reads " << inputs.size()
-                                << " arrays and numbers; a graph takes 8 inputs at most";
+                                << " arrays, numbers, shifted arrays and index comparisons; a graph takes 8 inputs at "
+                                   "most";
             return mlir::failure();
         }
 
@@ -5427,25 +5646,52 @@ namespace mlirgen
                     ".length + \" elements, n is \" + __n);\n";
         }
 
+        // each array read once (`__a<parameter>`, n elements at least), each number an offset or bound uses
+        // (`__v<parameter>`, as numberText names it)
+        std::set<int> arraysRead;
+        for (auto source : inputs)
+            if (sources[source].kind == 0 || sources[source].kind == 2)
+                arraysRead.insert(sources[source].parameter);
+        for (auto parameter : arraysRead)
+        {
+            auto as = "__a" + std::to_string(parameter);
+            text += "const " + as + " = __hole" + std::to_string(holes.size()) + ";\n";
+            holes.push_back(argumentOf(parameter));
+            text += "if (" + as + ".length < __n) throw new RangeError(\"npuLaunch: '" + parameterName(parameter) +
+                    "' has \" + " + as + ".length + \" elements, n is \" + __n);\n";
+        }
+
+        for (auto parameter : numbersUsed)
+        {
+            text += "const __v" + std::to_string(parameter) + ": number = __hole" + std::to_string(holes.size()) +
+                    ";\n";
+            holes.push_back(argumentOf(parameter));
+        }
+
         std::string calls = "if (__n > 0) {\n__npuRunBegin(\"" + renumbered + "\");\n";
         for (size_t index = 0; index < inputs.size(); index++)
         {
-            auto xs = "__x" + std::to_string(index);
-            auto parameter = inputs[index];
-            if (isArray[parameter])
+            auto &source = sources[inputs[index]];
+            auto as = "__a" + std::to_string(source.parameter);
+            switch (source.kind)
             {
-                text += "const " + xs + " = __hole" + std::to_string(holes.size()) + ";\n";
-                holes.push_back(argumentOf(parameter));
-                text += "if (" + xs + ".length < __n) throw new RangeError(\"npuLaunch: '" + parameterName(parameter) +
-                        "' has \" + " + xs + ".length + \" elements, n is \" + __n);\n";
-                calls += "__npuRunInput(" + xs + ", 1, __n, 1, 1, 1, 1);\n";
-            }
-            else
-            {
+            case 0:
+                calls += "__npuRunInput(" + as + ", 1, __n, 1, 1, 1, 1);\n";
+                break;
+            case 1: {
                 // (a hole is a declaration's value, as a whole); the runtime keeps the number itself
+                auto xs = "__x" + std::to_string(index);
                 text += "const " + xs + ": number = __hole" + std::to_string(holes.size()) + ";\n";
-                holes.push_back(argumentOf(parameter));
+                holes.push_back(argumentOf(source.parameter));
                 calls += "__npuRunNumber(" + xs + ");\n";
+                break;
+            }
+            case 2:
+                calls += "__npuRunWindow(" + as + ", " + source.text + ", __n);\n";
+                break;
+            default:
+                calls += "__npuRunMask(" + std::to_string(source.op) + ", " + source.text + ", __n);\n";
+                break;
             }
         }
 
