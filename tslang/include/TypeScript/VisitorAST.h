@@ -4,8 +4,47 @@
 #include "parser.h"
 #include "utilities.h"
 
+#include <functional>
+#include <vector>
+
 namespace ts
 {
+// Visits `from` and every node under it, each before its own children and children first to last, as a recursion
+// would - but from a work list: a recursion took one level per level of a long `a + b + c ...` and overflowed the stack
+// at about 556 terms (GitHub #1439). `each` returns false to skip what is under the node.
+inline void visitPreorder(Node from, const std::function<bool(Node)> &each)
+{
+    std::vector<Node> work;
+    std::vector<Node> children;
+    FuncT<> collect = [&](Node child) -> Node {
+        if (child)
+        {
+            children.push_back(child);
+        }
+
+        return undefined;
+    };
+
+    if (from)
+    {
+        work.push_back(from);
+    }
+
+    while (!work.empty())
+    {
+        auto node = work.back();
+        work.pop_back();
+        if (!each(node))
+        {
+            continue;
+        }
+
+        children.clear();
+        forEachChild(node, collect);
+        work.insert(work.end(), children.rbegin(), children.rend());
+    }
+}
+
 class VisitorASTBase
 {
   protected:
@@ -21,19 +60,39 @@ class VisitorASTBase
     {
         // No callback for arrays: forEachChild then walks a node's arrays where they are, where one
         // made a NodeArray<Node> copy of every array it passed - the copies were the most of a walk
-        ts::FuncT<> visitNode;
-        visitNode = [&](ts::Node child) -> ts::Node {
-            if (isFiltered(child))
+        // (a work list, not a recursion: one level of it per level of a long `a + b + c ...` in a function's body
+        // overflowed the stack at about 556 terms, GitHub #1439. Each node's children are pushed in reverse, so
+        // they are still visited first to last, each before its own children, as the recursion did)
+        std::vector<ts::Node> work;
+        std::vector<ts::Node> children;
+        ts::FuncT<> collect = [&](ts::Node child) -> ts::Node {
+            if (child)
             {
-                return undefined;
+                children.push_back(child);
             }
 
-            visitTree(child);
-            ts::forEachChild(child, visitNode);
             return undefined;
         };
 
-        ts::forEachChild(node, visitNode);
+        auto pushChildren = [&](ts::Node parent) {
+            children.clear();
+            ts::forEachChild(parent, collect);
+            work.insert(work.end(), children.rbegin(), children.rend());
+        };
+
+        pushChildren(node);
+        while (!work.empty())
+        {
+            auto child = work.back();
+            work.pop_back();
+            if (isFiltered(child))
+            {
+                continue;
+            }
+
+            visitTree(child);
+            pushChildren(child);
+        }
     }
 };
 
