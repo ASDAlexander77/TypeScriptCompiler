@@ -4,7 +4,8 @@
 # npu_run_bench.ts (speed) by hand; npu_conv_reduce.ts too (convolutions and reductions against the CPU), and
 # npu_kernels.ts (npuLaunch's kernels against the same kernels on the CPU), npu_stencils.ts (kernels reading
 # neighbours and comparing their index, against the CPU), npu_gather.ts (kernels reading x[a * i + b] and
-# x[idx[i]], against the CPU), npu_loops.ts (kernels with loops, unrolled, against the CPU), and npu_groups.ts (calls one after another
+# x[idx[i]], against the CPU), npu_index.ts (gathers by int[] and number[] index arrays and through locals, against
+# the CPU), npu_loops.ts (kernels with loops, unrolled, against the CPU), and npu_groups.ts (calls one after another
 # run as one graph, against the CPU; TSLANG_NPU_GROUP=0 runs them one at a time, the same results).
 
 set(npu_compile_dir "${CMAKE_CURRENT_SOURCE_DIR}/compile")
@@ -123,6 +124,14 @@ set_tests_properties(test-npu-compile-launch-gather PROPERTIES
                      FAIL_REGULAR_EXPRESSION "${npu_fail_pattern}" TIMEOUT 120)
 tslang_add_npu_error_test(launch-loop launch_loop.ts
     "npuLaunch: 'powers' runs on the NPU element-wise, so a loop is one it unrolls: `for \\(let k = a; k < b; k\\+\\+\\)`, a and b known when compiling")
+tslang_add_npu_error_test(launch-index-value launch_index_value.ts
+    "npuLaunch: 'idx' of 'plus' is an f16\\[\\] or Float16Array \\(the NPU computes in f16\\) or a number, not 's32\\[\\]': an int\\[\\] or number\\[\\] is an index array, read as x\\[idx\\[i\\]\\] only")
+# gathers through locals: by an int[] (the runtime's own, exact past 2048) and by an f16[]
+add_test(NAME test-npu-compile-launch-index-local
+         COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${npu_compile_dir}/launch_index_local.ts" -o -)
+set_tests_properties(test-npu-compile-launch-index-local PROPERTIES
+                     PASS_REGULAR_EXPRESSION "call void @__tslang_npu_run_gather_int\\(ptr [^,]+, ptr [^,]+, i32 3\\).*call void @__tslang_npu_run_gather\\(ptr [^,]+, ptr [^,]+, double 1.0+e\\+00, double 0.0+e\\+00, i32 3\\)"
+                     FAIL_REGULAR_EXPRESSION "${npu_fail_pattern}" TIMEOUT 120)
 tslang_add_npu_error_test(launch-loop-inputs launch_loop_inputs.ts
     "npuLaunch: 'blur7' reads 49 arrays, numbers, shifted arrays and index comparisons; a graph takes 32 inputs at most")
 tslang_add_npu_error_test(launch-loop-passes launch_loop_passes.ts

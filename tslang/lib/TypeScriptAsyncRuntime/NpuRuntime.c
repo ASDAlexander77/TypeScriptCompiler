@@ -3194,32 +3194,50 @@ static double npuHalfValue(uint16_t half)
 // npuLaunch's kernel reading x[scale * i + offset] (stride) or x[idx[i]] (gather, idx an array of the kernel, scale 1
 // and offset 0): the n elements read, the index truncated as the CPU's element access does (x[1.5] is x[1]), 0 where
 // it is outside x (a read the kernel guards; past x's end it would be a fault) or no number
-static void npuGatherInto(TsArray *x, const TsArray *index, double scale, double offset, int32_t n)
+// (an index array's elements: 0 f16, 1 int32, 2 double - an f16[], an int[] or a number[])
+static void npuGatherInto(TsArray *x, const TsArray *index, int kind, double scale, double offset, int32_t n)
 {
     // the calls of its group before it run first: the copy is of x (and idx) as they leave them
     npuGroupFlushBefore();
     TsArray *gathered = npuOwnedInput(n);
     uint16_t *to = gathered->data;
     const uint16_t *from = x->data;
-    const uint16_t *at = index ? index->data : NULL;
     for (int64_t k = 0; k < n; k++)
     {
-        double j = trunc((at ? npuHalfValue(at[k]) : (double)k) * scale + offset);
+        double v = !index      ? (double)k
+                   : kind == 1 ? (double)((const int32_t *)index->data)[k]
+                   : kind == 2 ? ((const double *)index->data)[k]
+                               : npuHalfValue(((const uint16_t *)index->data)[k]);
+        double j = trunc(v * scale + offset);
         to[k] = j >= 0 && j < (double)x->length ? from[(int64_t)j] : 0;
     }
     npuWindowSource(x);
     if (index)
-        npuWindowSource(index);
+    {
+        npuCall.windowData[npuCall.windows] = index->data;
+        npuCall.windowBytes[npuCall.windows++] = index->length * (kind == 1 ? 4 : kind == 2 ? 8 : 2);
+    }
 }
 
 TSLANG_NPU_EXPORT void __tslang_npu_run_stride(TsArray *x, double scale, double offset, int32_t n)
 {
-    npuGatherInto(x, NULL, scale, offset, n);
+    npuGatherInto(x, NULL, 0, scale, offset, n);
 }
 
 TSLANG_NPU_EXPORT void __tslang_npu_run_gather(TsArray *x, TsArray *index, double scale, double offset, int32_t n)
 {
-    npuGatherInto(x, index, scale, offset, n);
+    npuGatherInto(x, index, 0, scale, offset, n);
+}
+
+// x[idx[i]], idx an int[] or a number[]: every index exact, past f16's 2048
+TSLANG_NPU_EXPORT void __tslang_npu_run_gather_int(TsArray *x, TsArray *index, int32_t n)
+{
+    npuGatherInto(x, index, 1, 1, 0, n);
+}
+
+TSLANG_NPU_EXPORT void __tslang_npu_run_gather_number(TsArray *x, TsArray *index, int32_t n)
+{
+    npuGatherInto(x, index, 2, 1, 0, n);
 }
 
 // npuLaunch's kernel comparing its index with a bound: 1 where `i op bound` holds, 0 where not (op: 0 >, 1 >=, 2 <,

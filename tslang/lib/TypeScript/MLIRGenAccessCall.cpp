@@ -2534,6 +2534,46 @@ namespace mlirgen
             return mlir::success();
         }
 
+        // .npuRunGatherOf(x, idx, kind, n): npuLaunch's kernel reading x[idx[i]], idx an int[] (kind 1) or a number[]
+        // (kind 2), the runtime's __tslang_npu_run_gather_int(x, idx, int) or __tslang_npu_run_gather_number
+        if (functionName == ".npuRunGatherOf")
+        {
+            auto kind = operands.size() == 4 ? npuIndexArrayKind(operands[1].getType()) : 0;
+            if (operands.size() != 4 || !isNpuHalfArray(operands[0].getType()) || !kind)
+            {
+                emitError(location) << functionName << " is npuLaunch's own";
+                return mlir::failure();
+            }
+
+            auto half = npuHalfArray(location, operands[0], genContext);
+            EXIT_IF_FAILED_OR_NO_VALUE(half)
+            operands[0] = V(half);
+            auto intType = builder.getIntegerType(32, true);
+            auto indexType = kind == 1 ? mlir_ts::ArrayType::get(intType) : mlir_ts::ArrayType::get(getNumberType());
+            SmallVector<mlir::Type> inputs{mlir_ts::ArrayType::get(builder.getF16Type()), indexType, intType};
+            SmallVector<mlir::Value> callArguments;
+            for (size_t index : {0, 1, 3})
+            {
+                CAST_A(argument, location, inputs[callArguments.size()], operands[index], genContext);
+                callArguments.push_back(argument);
+            }
+
+            auto name = kind == 1 ? "__tslang_npu_run_gather_int" : "__tslang_npu_run_gather_number";
+            auto funcOp = theModule.lookupSymbol<mlir_ts::FuncOp>(name);
+            if (!funcOp)
+            {
+                auto funcType = mlir_ts::FunctionType::get(builder.getContext(), inputs, {}, false);
+                mlir::OpBuilder::InsertionGuard guard(builder);
+                builder.setInsertionPointToStart(theModule.getBody());
+                funcOp = mlir_ts::FuncOp::create(stripMetadata(location), name, funcType);
+                funcOp.setPrivate();
+                pushFunction(funcOp);
+            }
+
+            builder.create<mlir_ts::CallOp>(location, funcOp, mlir::ValueRange(callArguments));
+            return mlir::success();
+        }
+
         // .npuRunNumber(value): a number as an input (npuLaunch's), the runtime's __tslang_npu_run_number(double): the
         // runtime keeps its value (no array of one made for it, which a group of calls would have to keep alive)
         if (functionName == ".npuRunNumber")
@@ -4960,6 +5000,27 @@ namespace mlirgen
         return floatType && floatType.getWidth() == 16;
     }
 
+    // An index array of npuLaunch's gathers (x[idx[i]]) other than an f16[]: 1 an int[] (32-bit), 2 a number[]; 0
+    // for neither
+    int MLIRGenImpl::npuIndexArrayKind(mlir::Type type)
+    {
+        if (!type)
+            return 0;
+        type = mth.stripLiteralType(type);
+        if (auto optionalType = dyn_cast<mlir_ts::OptionalType>(type))
+            type = optionalType.getElementType();
+        auto arrayType = dyn_cast<mlir_ts::ArrayType>(type);
+        if (!arrayType)
+            return 0;
+        auto element = arrayType.getElementType();
+        if (auto integerType = dyn_cast<mlir::IntegerType>(element))
+            return integerType.getWidth() == 32 ? 1 : 0;
+        if (isa<mlir_ts::NumberType>(element))
+            return 2;
+        auto floatType = dyn_cast<mlir::FloatType>(element);
+        return floatType && floatType.getWidth() == 64 ? 2 : 0;
+    }
+
     // The f16[] the runtime is given for such an array: an f16[] as it is, a Float16Array's view (its own elements,
     // a subarray's too: mlirGenTypedArrayView), for the call it is made for
     ValueOrLogicalResult MLIRGenImpl::npuHalfArray(mlir::Location location, mlir::Value array,
@@ -5182,19 +5243,31 @@ namespace mlirgen
             emitError(loc(node)) << "npuLaunch: '" << kernelName << "' runs on the NPU element-wise, " << what;
             return mlir::failure();
         };
+        // an int[] or number[] used other than as an index array: an array of the NPU's is f16
+        std::function<mlir::LogicalResult(Node, const std::string &)> notIndexUse;
 
         // the kernel's parameters after its index: arrays (f16[] or Float16Array) and numbers
         auto indexName = MLIRHelper::getName(kernelParameters[0]->name);
         std::map<std::string, int> parameterOf;
         SmallVector<bool> isArray;
+        SmallVector<int> indexKind; // an int[] or number[] (npuIndexArrayKind): an index array of gathers only
+        SmallVector<std::string> typeText;
         for (size_t index = 1; index < kernelParameters.size(); index++)
         {
             auto name = MLIRHelper::getName(kernelParameters[index]->name);
             parameterOf[name] = (int)index - 1;
             auto type = evaluate(arguments[index + 1], genContext);
+            indexKind.push_back(npuIndexArrayKind(type));
+            typeText.push_back(type ? to_print(type) : std::string("?"));
             if (isNpuHalfArray(type))
             {
                 isArray.push_back(true);
+                continue;
+            }
+
+            if (indexKind.back())
+            {
+                isArray.push_back(false);
                 continue;
             }
 
@@ -5205,10 +5278,19 @@ namespace mlirgen
             }
 
             emitError(location) << "npuLaunch: '" << name << "' of '" << kernelName
-                                << "' is an f16[] or Float16Array (the NPU computes in f16) or a number, not '"
+                                << "' is an f16[] or Float16Array (the NPU computes in f16), a number, or an int[] or "
+                                   "number[] an index array, not '"
                                 << (type ? to_print(type) : std::string("?")) << "'";
             return mlir::failure();
         }
+
+        notIndexUse = [&](Node node, const std::string &name) {
+            emitError(loc(node)) << "npuLaunch: '" << name << "' of '" << kernelName
+                                 << "' is an f16[] or Float16Array (the NPU computes in f16) or a number, not '"
+                                 << typeText[parameterOf[name]] << "': an int[] or number[] is an index array, read as "
+                                 << "x[" << name << "[" << indexName << "]] only";
+            return mlir::failure();
+        };
 
         // what the body has made so far: each local's value and each array's element i, as the program's tokens (an
         // input is `p<parameter>` here, renumbered below to the inputs the program reads)
@@ -5250,6 +5332,8 @@ namespace mlirgen
         // an unrolled loop's variables (`for (let k = 0; k < 4; k++)`): their values in the pass being made, numbers
         // where they are read (a constant, an offset, a bound)
         std::map<std::string, double> loopValues;
+        // the locals made of an index array's idx[i] alone (`const j = idx[i]`): read as x[j], a gather by idx
+        std::map<std::string, int> indexLocals;
         auto constantText = [](double value) {
             char text[40];
             snprintf(text, sizeof(text), "%.17g", value);
@@ -5286,7 +5370,7 @@ namespace mlirgen
                 }
 
                 auto parameter = parameterOf.find(MLIRHelper::getName(expression.as<Identifier>()));
-                if (parameter == parameterOf.end() || isArray[parameter->second])
+                if (parameter == parameterOf.end() || isArray[parameter->second] || indexKind[parameter->second])
                     return false;
                 numbersUsed.insert(parameter->second);
                 text = "__v" + std::to_string(parameter->second);
@@ -5342,10 +5426,21 @@ namespace mlirgen
                 if (access->expression != SyntaxKind::Identifier || !isIndex(access->argumentExpression))
                     return false;
                 auto parameter = parameterOf.find(MLIRHelper::getName(access->expression.as<Identifier>()));
-                if (parameter == parameterOf.end() || !isArray[parameter->second])
+                if (parameter == parameterOf.end() || !(isArray[parameter->second] || indexKind[parameter->second]))
                     return false;
                 affine = Affine{};
                 affine.at = parameter->second;
+                return true;
+            }
+
+            // a local made of idx[i] alone (`const j = idx[i]`)
+            if (expression == SyntaxKind::Identifier)
+            {
+                auto local = indexLocals.find(MLIRHelper::getName(expression.as<Identifier>()));
+                if (local == indexLocals.end())
+                    return false;
+                affine = Affine{};
+                affine.at = local->second;
                 return true;
             }
 
@@ -5473,11 +5568,16 @@ namespace mlirgen
                 }
 
                 auto parameter = parameterOf.find(name);
+                if (indexLocals.count(name) && !current->locals.count(name))
+                    return failAt(expression, "so '" + name + "' (an element of an index array) is an index there: "
+                                              "x[" + name + "] only");
                 if (parameter != parameterOf.end())
                 {
                     if (isArray[parameter->second])
                         return failAt(expression, "so its array '" + name + "' is read as " + name + "[" + indexName +
                                                   "] only");
+                    if (indexKind[parameter->second])
+                        return notIndexUse(expression, name);
                     tokens = plainToken(parameter->second);
                     return mlir::success();
                 }
@@ -5490,6 +5590,8 @@ namespace mlirgen
                                  ? MLIRHelper::getName(access->expression.as<Identifier>())
                                  : std::string();
             auto parameter = parameterOf.find(arrayName);
+            if (parameter != parameterOf.end() && indexKind[parameter->second])
+                return notIndexUse(expression, arrayName);
             if (parameter == parameterOf.end() || !isArray[parameter->second])
                 return failAt(expression, "so it reads elements of its own arrays only");
             // x[i], or x[i + k], x[k + i], x[i - k]: k numbers and number parameters (a window)
@@ -5606,6 +5708,7 @@ namespace mlirgen
                     return failAt(left, "so it assigns its own locals and its arrays' element " + indexName +
                                         " only, not '" + name + "'");
                 current->locals[name] = share(value);
+                indexLocals.erase(name);
                 return mlir::success();
             }
 
@@ -5616,6 +5719,8 @@ namespace mlirgen
                                      ? MLIRHelper::getName(access->expression.as<Identifier>())
                                      : std::string();
                 auto parameter = parameterOf.find(arrayName);
+                if (parameter != parameterOf.end() && indexKind[parameter->second])
+                    return notIndexUse(left, arrayName);
                 if (parameter != parameterOf.end() && isArray[parameter->second] &&
                     access->argumentExpression == SyntaxKind::Identifier &&
                     MLIRHelper::getName(access->argumentExpression.as<Identifier>()) == indexName)
@@ -5766,6 +5871,8 @@ namespace mlirgen
             std::set<std::string> before;
             for (auto &entry : current->locals)
                 before.insert(entry.first);
+            for (auto &entry : indexLocals)
+                before.insert(entry.first);
             auto outerProtected = protectedLocals;
             protectedLocals.insert(before.begin(), before.end());
             auto restore = llvm::make_scope_exit([&]() { protectedLocals = outerProtected; });
@@ -5783,6 +5890,8 @@ namespace mlirgen
                     return mlir::failure();
                 for (auto it = current->locals.begin(); it != current->locals.end();)
                     it = before.count(it->first) ? std::next(it) : current->locals.erase(it);
+                for (auto it = indexLocals.begin(); it != indexLocals.end();)
+                    it = before.count(it->first) ? std::next(it) : indexLocals.erase(it);
             }
 
             return mlir::success();
@@ -5808,10 +5917,32 @@ namespace mlirgen
                         return failAt(declaration, "so a loop's local is a name of its own, not one of a local "
                                                    "before the loop ('" +
                                                        MLIRHelper::getName(declaration->name.as<Identifier>()) + "')");
+                    auto localName = MLIRHelper::getName(declaration->name.as<Identifier>());
+                    indexLocals.erase(localName);
+                    // idx[i] alone: an index (x[j]); of an f16[], a value too
+                    auto initializer = stripped(declaration->initializer);
+                    if (initializer == SyntaxKind::ElementAccessExpression)
+                    {
+                        auto access = initializer.as<ElementAccessExpression>();
+                        auto parameter = access->expression == SyntaxKind::Identifier
+                                             ? parameterOf.find(MLIRHelper::getName(access->expression.as<Identifier>()))
+                                             : parameterOf.end();
+                        if (parameter != parameterOf.end() && isIndex(access->argumentExpression) &&
+                            (isArray[parameter->second] || indexKind[parameter->second]))
+                        {
+                            indexLocals[localName] = parameter->second;
+                            if (indexKind[parameter->second])
+                            {
+                                current->locals.erase(localName);
+                                continue;
+                            }
+                        }
+                    }
+
                     std::string value;
                     if (mlir::failed(valueOf(declaration->initializer, value)))
                         return mlir::failure();
-                    current->locals[MLIRHelper::getName(declaration->name.as<Identifier>())] = share(value);
+                    current->locals[localName] = share(value);
                 }
 
                 return mlir::success();
@@ -6029,7 +6160,7 @@ namespace mlirgen
         arraysRead.erase(-1);
         for (auto parameter : arraysRead)
         {
-            if (!isArray[parameter])
+            if (!isArray[parameter] && !indexKind[parameter])
                 continue;
             auto as = "__a" + std::to_string(parameter);
             text += "const " + as + " = __hole" + std::to_string(holes.size()) + ";\n";
@@ -6071,8 +6202,12 @@ namespace mlirgen
                 calls += "__npuRunStride(" + as + ", " + source.scale + ", " + source.text + ", __n);\n";
                 break;
             case 5:
-                calls += "__npuRunGather(" + as + ", __a" + std::to_string(source.index) + ", " + source.scale + ", " +
-                         source.text + ", __n);\n";
+                if (indexKind[source.index])
+                    calls += "__npuRunGatherOf(" + as + ", __a" + std::to_string(source.index) + ", " +
+                             std::to_string(indexKind[source.index]) + ", __n);\n";
+                else
+                    calls += "__npuRunGather(" + as + ", __a" + std::to_string(source.index) + ", " + source.scale +
+                             ", " + source.text + ", __n);\n";
                 break;
             default:
                 calls += "__npuRunMask(" + std::to_string(source.op) + ", " + source.text + ", __n);\n";
