@@ -1141,12 +1141,13 @@ neither happens: the field is borrowed across the call. Both forms print `red ar
 A program built by one `tslang --emit=exe -mm=own main.ts` command needs no `@final` for this: the
 compiler builds every module the program imports, sees which classes a module extends that another
 defines, and takes every other class as extended by none - a call of its method runs one of the
-methods it sees. `@final` is still needed where the compiler cannot see the whole program:
+methods it sees. So does the JIT for a program that imports no `.ts` module (`tslang --emit=jit -mm=own main.ts`):
+that file is the whole program. `@final` is still needed where the compiler cannot see the whole program:
 
 - a library (`--emit=obj`, `--emit=dll`): whatever links it may extend its classes;
 - a program linked with an object or library it did not build from source (`--obj`, `--lib`,
   `--own-facts`, a shared library), or whose imports lead back to it (an import cycle);
-- the JIT, which compiles and caches a program's modules one by one;
+- the JIT for a program that imports `.ts` modules, which it compiles and caches one by one;
 - a class another module of the program does extend, for a method that subclass does not override:
   `@final area()` says the call still runs this body.
 

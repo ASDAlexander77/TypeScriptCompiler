@@ -81,6 +81,9 @@ extern cl::opt<unsigned> jitJobs;
 std::unique_ptr<mlir::MLIRContext> createMLIRContext();
 int compileTypeScriptFileIntoMLIR(mlir::MLIRContext &, llvm::StringRef, llvm::SourceMgr &, mlir::OwningOpRef<mlir::ModuleOp> &, CompileOptions &);
 int runMLIRPasses(mlir::MLIRContext &, llvm::SourceMgr &, mlir::OwningOpRef<mlir::ModuleOp> &, CompileOptions &);
+bool closeJitProgram(mlir::ModuleOp module, CompileOptions &compileOptions);
+extern llvm::cl::list<std::string> ownFacts;
+extern llvm::cl::list<std::string> clSharedLibs;
 mlir::TimingScope &compileTiming();
 int registerMLIRDialects(mlir::ModuleOp);
 std::string takeLibraryDeclarations(llvm::Module &, llvm::StringRef);
@@ -1072,6 +1075,9 @@ class JitUnitBuilder
            << " stack-promotion-max-frame=" << stackPromotionMaxFrame.getValue()
            << "\n";
         os << "export=" << llvm::join(compileOptions.exportFilters, ",") << "\n";
+        // what closes an own program (closeJitProgram, #1477): the libraries it loads and the other modules' facts
+        // it is given
+        os << "shared-libs=" << llvm::join(clSharedLibs, ",") << " own-facts=" << llvm::join(ownFacts, ",") << "\n";
         os << "default-lib=" << compileOptions.defaultDeclarationTSFile << "\n";
         // the GPUs gpuLaunch's kernels are compiled for (tslang/gpu.cpp): their code is in the object. As opts.cpp
         // resolved --gpu-arch / TSLANG_GPU_ARCH; empty = the defaults, which go with the compiler
@@ -1306,6 +1312,12 @@ class JitUnitBuilder
                          [&](const std::string &import) { return !options.moduleDeclarations.count(canonicalPath(import)); }))
         {
             options.heldPassDiagnostics = heldDiagnostics;
+        }
+
+        // the program's file importing no .ts module: the whole program, under own as an executable is (#1477)
+        if (isMain)
+        {
+            closeJitProgram(*module, options);
         }
 
         if (auto error = runMLIRPasses(*context, *sourceMgr, module, options))
