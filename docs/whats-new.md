@@ -1,5 +1,8 @@
 # What's new
 
+- A function with an optional parameter, or one with a default, can be given where the type's parameter is required
+  (`(max = 3) => ...` for `(max: number) => void`), in a generic's constraint too. It was `can't assign ... argument #1
+  does not match` (#1506).
 - An arrow in an object literal given to a generic call (`test({ c: (n: number) => n })` of a `test<M>(m: M)`) reads its
   own arguments. Each parameter read the argument before its own: a wrong value with no error, a crash with an optional
   parameter, or `'ts.ParamOpt' op operand #0 must be any optional type` with a default (#1503).
