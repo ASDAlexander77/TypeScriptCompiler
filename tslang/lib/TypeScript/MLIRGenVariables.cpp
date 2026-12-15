@@ -2024,7 +2024,7 @@ namespace mlirgen
                      && item->name == SyntaxKind::Identifier)
             {
                 if (auto selfReadType = inferTypeOfInitializerReadingItself(item, varClass, genContext);
-                    selfReadType && isa<mlir_ts::ObjectType>(selfReadType)
+                    selfReadType && isa<mlir_ts::ObjectType, mlir_ts::TupleType>(selfReadType)
                     && functionInInitializerReadsName(item->initializer, MLIRHelper::getName(item->name)))
                 {
                     declarationGenContext.globalWrittenType = selfReadType;
@@ -2038,6 +2038,125 @@ namespace mlirgen
         }
 
         return mlir::success();
+    }
+    // The type of an object literal that is the initializer of a variable named `name` read in it (#1468, #1475): one
+    // with a method or an accessor is the object type named for the literal, which its methods take for `this`; one
+    // without is the tuple of its fields, where a field holding such a literal (`const a = { b: { get foo() { return
+    // a.foo; } }, foo: '' }`) is that literal's type, and any other the widened type of its value, as the literal's own
+    // field is (addObjectFieldInfo). Null when a field's type can't be known so: a function or a computed name reading
+    // the variable, a spread, a shorthand.
+    mlir::Type MLIRGenImpl::selfReadObjectLiteralType(ObjectLiteralExpression objectLiteral, StringRef name,
+                                                      const GenContext &genContext)
+    {
+        auto unwrap = [](Node value) {
+            while (value == SyntaxKind::ParenthesizedExpression)
+            {
+                value = value.as<ParenthesizedExpression>()->expression;
+            }
+
+            return value;
+        };
+
+        auto hasOwnMethod = [](ObjectLiteralExpression literal) {
+            return llvm::any_of(literal->properties, [](ObjectLiteralElementLike property) {
+                return property == SyntaxKind::MethodDeclaration || property == SyntaxKind::GetAccessor
+                       || property == SyntaxKind::SetAccessor;
+            });
+        };
+
+        if (hasOwnMethod(objectLiteral))
+        {
+            auto literalName = MLIRHelper::getAnonymousName(loc_check(objectLiteral), ".obj", getFullNamespaceName());
+            return getObjectType(getObjectStorageType(mlir::FlatSymbolRefAttr::get(builder.getContext(), literalName)));
+        }
+
+        // (a literal with methods somewhere in its fields' literals, looked for in the literals alone: nothing else
+        // of a literal without one is walked or evaluated - every untyped global's initializer comes here)
+        std::function<bool(ObjectLiteralExpression)> holdsMethods = [&](ObjectLiteralExpression literal) {
+            if (hasOwnMethod(literal))
+            {
+                return true;
+            }
+
+            return llvm::any_of(literal->properties, [&](ObjectLiteralElementLike property) {
+                if (property != SyntaxKind::PropertyAssignment)
+                {
+                    return false;
+                }
+
+                auto value = unwrap(property.as<PropertyAssignment>()->initializer);
+                return value == SyntaxKind::ObjectLiteralExpression && holdsMethods(value.as<ObjectLiteralExpression>());
+            });
+        };
+
+        if (!holdsMethods(objectLiteral))
+        {
+            return mlir::Type();
+        }
+
+        // ...and one of them reads the variable
+        auto readsName = llvm::any_of(objectLiteral->properties, [&](ObjectLiteralElementLike property) {
+            if (property != SyntaxKind::PropertyAssignment)
+            {
+                return false;
+            }
+
+            auto value = unwrap(property.as<PropertyAssignment>()->initializer);
+            return value == SyntaxKind::ObjectLiteralExpression && holdsMethods(value.as<ObjectLiteralExpression>())
+                   && functionInInitializerReadsName(value, name.str());
+        });
+        if (!readsName)
+        {
+            return mlir::Type();
+        }
+
+        SmallVector<mlir_ts::FieldInfo> fields;
+        for (auto property : objectLiteral->properties)
+        {
+            if (property != SyntaxKind::PropertyAssignment)
+            {
+                return mlir::Type();
+            }
+
+            auto propertyAssignment = property.as<PropertyAssignment>();
+            if (propertyAssignment->name == SyntaxKind::ComputedPropertyName)
+            {
+                return mlir::Type();
+            }
+
+            auto value = unwrap(propertyAssignment->initializer);
+            mlir::Type fieldType;
+            if (value == SyntaxKind::ObjectLiteralExpression && holdsMethods(value.as<ObjectLiteralExpression>()))
+            {
+                fieldType = selfReadObjectLiteralType(value.as<ObjectLiteralExpression>(), name, genContext);
+            }
+            else if (value == SyntaxKind::FunctionExpression || value == SyntaxKind::ArrowFunction
+                     || value == SyntaxKind::ClassExpression)
+            {
+                // (a function made to find its type would stay behind, named as the literal's own is)
+                return mlir::Type();
+            }
+            else
+            {
+                // (its errors are the literal's, reported when it is made; one reading the variable gives no type)
+                mlir::ScopedDiagnosticHandler quiet(builder.getContext(), [](mlir::Diagnostic &) { return mlir::success(); });
+                fieldType = evaluate(propertyAssignment->initializer, genContext);
+                if (fieldType)
+                {
+                    fieldType = mth.wideStorageType(fieldType);
+                }
+            }
+
+            auto fieldId = TupleFieldName(propertyAssignment->name, genContext);
+            if (!fieldType || !fieldId)
+            {
+                return mlir::Type();
+            }
+
+            fields.push_back(mlir_ts::FieldInfo{fieldId, fieldType, false, mlir_ts::AccessLevel::Public});
+        }
+
+        return getTupleType(fields);
     }
 
     // The type of a local's initializer that has a function reading the local (#1468), when its signature gives it
@@ -2068,18 +2187,8 @@ namespace mlirgen
         // methods' bodies are made. The local declared as it reads in them as `this` does.
         if (initializer == SyntaxKind::ObjectLiteralExpression)
         {
-            auto objectLiteral = initializer.as<ObjectLiteralExpression>();
-            auto hasMethod = llvm::any_of(objectLiteral->properties, [](ObjectLiteralElementLike property) {
-                return property == SyntaxKind::MethodDeclaration || property == SyntaxKind::GetAccessor
-                       || property == SyntaxKind::SetAccessor;
-            });
-            if (!hasMethod)
-            {
-                return mlir::Type();
-            }
-
-            auto name = MLIRHelper::getAnonymousName(loc_check(objectLiteral), ".obj", getFullNamespaceName());
-            return getObjectType(getObjectStorageType(mlir::FlatSymbolRefAttr::get(builder.getContext(), name)));
+            return selfReadObjectLiteralType(initializer.as<ObjectLiteralExpression>(), MLIRHelper::getName(item->name),
+                                             genContext);
         }
 
         if (initializer != SyntaxKind::ArrowFunction && initializer != SyntaxKind::FunctionExpression)

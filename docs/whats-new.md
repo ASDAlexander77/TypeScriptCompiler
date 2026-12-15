@@ -1,5 +1,8 @@
 # What's new
 
+- A variable declared without a type whose object literal holds a literal with accessors reading the variable
+  (`const a = { b: { get foo(): string { return a.foo; } }, foo: '' }`) compiles: the outer literal is the tuple of its
+  fields, the inner literal's field its own type (#1475).
 - A variable declared without a type whose initializer is an object literal with methods or accessors reading the
   variable (`const counter = { n: 0, inc() { counter.n++; return counter.n; } }`, `const a = { prop: 42, get self() {
   return a; } }`, also checked by `satisfies`) compiles, in a function and at the top level of a module. It failed with
