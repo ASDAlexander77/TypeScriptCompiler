@@ -1,5 +1,8 @@
 # What's new
 
+- An object a function returns is changed itself, not a copy, by a function that takes its integer field as a `number`,
+  also where the returning function is declared first or is an arrow (`const make = () => ({ n: 2 })`). It was copied,
+  with the "Cloned object is used" warning (#1518).
 - An integer can be given where a generic's constraint says `number`: `test(2)` for `M extends number`, `test({ n: 2 })`
   for `M extends { n: number }`. It is a `number` there, and the function changes the object it is given, not a copy
   (#1516). An array of integers is still refused for `M extends number[]`.
