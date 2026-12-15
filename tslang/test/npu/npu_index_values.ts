@@ -51,6 +51,21 @@ function chosen(i: int, x: f16[], idx: int[], out: f16[]) {
     out[i] = j;
 }
 
+@kernel
+function compared(i: int, big: f16[], idx: int[], out: f16[]) {
+    out[i] = idx[i] < big[i] ? 1 : idx[i] == big[i] ? 2 : i > big[i] ? 3 : 4;
+}
+
+@kernel
+function remainder(i: int, idx: int[], out: f16[]) {
+    out[i] = idx[i] != 0 ? i % idx[i] : 0;
+}
+
+@kernel
+function typed64(i: int, x: f16[], at: Float64Array, out: f16[]) {
+    out[i] = x[i] > 100 ? at[i] * 3 : x[at[i] + i % 2];
+}
+
 let bad = 0;
 
 function check(what: string, got: f16[], want: f16[], n: int) {
@@ -114,6 +129,25 @@ function main() {
     npuLaunch(chosen, n, x, idx, got);
     for (let i = 0; i < n; i++) chosen(i, x, idx, want);
     check("chosen", got, want, n);
+
+    // an int and an f16 compared, both past 2048
+    const big: f16[] = [];
+    for (let i = 0; i < n; i++) big.push(<f16>(idx[i] + i % 5 - 2));
+    npuLaunch(compared, n, big, idx, got);
+    for (let i = 0; i < n; i++) compared(i, big, idx, want);
+    check("compared", got, want, n);
+
+    const some: int[] = [];
+    for (let i = 0; i < n; i++) some.push(i % 4);
+    npuLaunch(remainder, n, some, got);
+    for (let i = 0; i < n; i++) remainder(i, some, want);
+    check("remainder", got, want, n);
+
+    const at64 = new Float64Array(n);
+    for (let i = 0; i < n; i++) at64[i] = (i * 0.37) % 4000;
+    npuLaunch(typed64, n, x, at64, got);
+    for (let i = 0; i < n; i++) typed64(i, x, at64, want);
+    check("typed64", got, want, n);
 
     // calls one after another: the second reads, at indices of both, what the first wrote
     const mid = zeros(n), wantMid = zeros(n);

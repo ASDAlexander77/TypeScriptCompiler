@@ -317,7 +317,8 @@ npuLaunch(smooth, n, x, out, n);
   `i / n` is right for any `n`, where an `f16` index would round past 2048 and be `Infinity` past 65504. A local made
   so (`const row = Math.floor(i / w)`) keeps its exact value where it is used in another such value or an index, until
   an `if` or an array's value changes it. Met by an array's value (`i * x[i]`), it is an `f16`, as an int is on the CPU; a `number` there
-  (`(i / n) * x[i]`) may give a result one `f16` step from the CPU's.
+  (`(i / n) * x[i]`) may give a result one `f16` step from the CPU's, and compared with one (`i / n < x[i]`) is compared
+  as an `f16`, which can decide otherwise where the two are that close. (An int is compared as an `f16` on the CPU too.)
 - An int made of the index is computed so as a whole: `i * p`, `p` an int an `if` gave a value, is an error, as the
   graph would round the index first. Declare such a local `f16`.
 - **An element at such an index**: `x[i * i]`, `x[col * w + row]` (a transpose), `x[0]`, `taps[k]` in a loop; also 0
