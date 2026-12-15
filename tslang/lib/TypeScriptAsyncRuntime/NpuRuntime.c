@@ -3009,8 +3009,8 @@ static struct
     int owned;                           // inputs the runtime made (windows, masks): their arrays and storage
     TsArray ownedArrays[NPU_MAX_INPUTS];
     int windows;                         // the arrays windows were copied from: none may be a result
-    const char *windowData[NPU_MAX_INPUTS];
-    int64_t windowBytes[NPU_MAX_INPUTS];
+    const char *windowData[2 * NPU_MAX_INPUTS]; // (a gather's array and its index array, two each)
+    int64_t windowBytes[2 * NPU_MAX_INPUTS];
 } npuCall;
 
 static void npuNoNpu(void)
@@ -3157,6 +3157,12 @@ static TsArray *npuOwnedInput(int32_t n)
     return array;
 }
 
+static void npuWindowSource(const TsArray *x)
+{
+    npuCall.windowData[npuCall.windows] = x->data;
+    npuCall.windowBytes[npuCall.windows++] = x->length * 2;
+}
+
 // npuLaunch's kernel reading x[i + offset] (MLIRGenImpl::mlirGenNpuLaunch): the elements offset to offset + n of x,
 // 0 where that is outside x (a read the kernel guards; past x's end it would be a fault)
 TSLANG_NPU_EXPORT void __tslang_npu_run_window(TsArray *x, int32_t offset, int32_t n)
@@ -3171,8 +3177,49 @@ TSLANG_NPU_EXPORT void __tslang_npu_run_window(TsArray *x, int32_t offset, int32
         int64_t j = (int64_t)offset + k;
         to[k] = j >= 0 && j < x->length ? from[j] : 0;
     }
-    npuCall.windowData[npuCall.windows] = x->data;
-    npuCall.windowBytes[npuCall.windows++] = x->length * 2;
+    npuWindowSource(x);
+}
+
+// an f16's value (an index array's element, __tslang_npu_run_gather)
+static double npuHalfValue(uint16_t half)
+{
+    int exponent = (half >> 10) & 0x1F;
+    int mantissa = half & 0x3FF;
+    double value = exponent == 0    ? ldexp((double)mantissa, -24)
+                   : exponent == 31 ? (mantissa ? NAN : INFINITY)
+                                    : ldexp((double)(mantissa | 0x400), exponent - 25);
+    return half & 0x8000 ? -value : value;
+}
+
+// npuLaunch's kernel reading x[scale * i + offset] (stride) or x[idx[i]] (gather, idx an array of the kernel, scale 1
+// and offset 0): the n elements read, the index truncated as the CPU's element access does (x[1.5] is x[1]), 0 where
+// it is outside x (a read the kernel guards; past x's end it would be a fault) or no number
+static void npuGatherInto(TsArray *x, const TsArray *index, double scale, double offset, int32_t n)
+{
+    // the calls of its group before it run first: the copy is of x (and idx) as they leave them
+    npuGroupFlushBefore();
+    TsArray *gathered = npuOwnedInput(n);
+    uint16_t *to = gathered->data;
+    const uint16_t *from = x->data;
+    const uint16_t *at = index ? index->data : NULL;
+    for (int64_t k = 0; k < n; k++)
+    {
+        double j = trunc((at ? npuHalfValue(at[k]) : (double)k) * scale + offset);
+        to[k] = j >= 0 && j < (double)x->length ? from[(int64_t)j] : 0;
+    }
+    npuWindowSource(x);
+    if (index)
+        npuWindowSource(index);
+}
+
+TSLANG_NPU_EXPORT void __tslang_npu_run_stride(TsArray *x, double scale, double offset, int32_t n)
+{
+    npuGatherInto(x, NULL, scale, offset, n);
+}
+
+TSLANG_NPU_EXPORT void __tslang_npu_run_gather(TsArray *x, TsArray *index, double scale, double offset, int32_t n)
+{
+    npuGatherInto(x, index, scale, offset, n);
 }
 
 // npuLaunch's kernel comparing its index with a bound: 1 where `i op bound` holds, 0 where not (op: 0 >, 1 >=, 2 <,
@@ -3654,8 +3701,8 @@ TSLANG_NPU_EXPORT void __tslang_npu_run_end(TsArray *result)
             const TsArray *written = r == 0 ? result : npuCall.others[r - 1];
             if (npuOverlap(npuCall.windowData[w], npuCall.windowBytes[w], written->data, written->length * 2))
             {
-                fprintf(stderr, "tslang npu: npuLaunch: an array the kernel reads shifted (x[i + k]) is one it "
-                                "writes\n");
+                fprintf(stderr, "tslang npu: npuLaunch: an array the kernel reads at another element than i (x[i "
+                                "+ k], x[2 * i], x[idx[i]]), or an index array, is one it writes\n");
                 exit(1);
             }
         }
