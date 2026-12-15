@@ -451,10 +451,16 @@ static int npuInit(void)
 //
 // A program is postfix, its tokens separated by spaces:
 //   p<i>             the arrow's i-th input
+//   s<k> g<k>        s<k> names the one before k (and leaves it), g<k> is it again: a value used more than once
+//                    (npuLaunch's kernel's locals) made once
 //   c<number>        a constant (an f16 scalar, broadcast)
 //   mm<a><b>         matrix product of the two before, <a> and <b> 1 to transpose the first or the second
 //   add sub mul div pow max min       element-wise of the two before, broadcast as numpy does
 //   neg abs sqrt exp log tanh sigmoid relu floor ceil softmax   of the one before (softmax: along the last axis)
+//   gt ge lt le eq ne  a condition (true or false each element) of the two before, broadcast; and or of two
+//                    conditions, not of one; sel of three: a condition, then what each element is where it is true
+//                    and where false, broadcast. A number where a condition is wanted is one where it is not 0; a
+//                    condition where a number is wanted, or left as a result, is 1 or 0
 //   conv<sh>,<sw>,<ph>,<pw>,<dh>,<dw>[,<groups>]  2-D convolution of the two before: x [N, C, H, W], filters
 //                    [O, C / groups, kh, kw], strides, pads (both sides) and dilations, height then width; in groups
 //                    (0: one a channel, depthwise), each group of C / groups channels by O / groups filters
@@ -520,6 +526,7 @@ typedef struct
     int secondOutput; // Convert's of TopK's indices (its second output, i32) to f16
     int causalMask;   // a constant f16 [L, S]: 0 where the column is at most the row, -65504 after (attention's)
     int tanhApproximation; // Gelu's
+    int boolean;           // a condition: its elements true or false (BOOL), a comparison's, a logical operation's
 } NpuNode;
 
 #define NPU_MAX_RESULTS 8
@@ -539,6 +546,12 @@ typedef struct
     const char *token, *type;
     int arity;
 } NpuOperation;
+
+// conditions: comparisons of two numbers, logical operations of conditions, and the select
+static const NpuOperation npuConditions[] = {
+    {"gt", "Greater", 2}, {"ge", "GreaterEqual", 2}, {"lt", "Less", 2},         {"le", "LessEqual", 2},
+    {"eq", "Equal", 2},   {"ne", "NotEqual", 2},     {"and", "LogicalAnd", 2}, {"or", "LogicalOr", 2},
+    {"not", "LogicalNot", 1}, {"sel", "Select", 3},  {NULL, NULL, 0}};
 
 static const NpuOperation npuOperations[] = {
     {"add", "Add", 2},         {"sub", "Subtract", 2},  {"mul", "Multiply", 2},   {"div", "Divide", 2},
@@ -776,11 +789,76 @@ static int npuMatMulNode(NpuProgram *program, NpuNode *node, const NpuNode *a, c
 }
 
 // the program's nodes and their shapes, from its text and the inputs' shapes
+// numpy's broadcast of two shapes into node's: dimensions from the last, each the same or 1; 0 when they do not
+static int npuBroadcast(NpuProgram *program, NpuNode *node, const NpuNode *x, const NpuNode *y, const char *token)
+{
+    int rank = x->rank > y->rank ? x->rank : y->rank;
+    int64_t dims[NPU_NODE_RANK];
+    for (int d = 0; d < rank; d++)
+    {
+        int xd = x->rank - rank + d, yd = y->rank - rank + d;
+        int64_t xs = xd >= 0 ? x->dims[xd] : 1, ys = yd >= 0 ? y->dims[yd] : 1;
+        if (xs != ys && xs != 1 && ys != 1)
+        {
+            char xShape[96], yShape[96];
+            npuShapeText(xShape, sizeof(xShape), x);
+            npuShapeText(yShape, sizeof(yShape), y);
+            snprintf(program->error, sizeof(program->error), "'%s' of shapes %s and %s: they do not broadcast", token,
+                     xShape, yShape);
+            return 0;
+        }
+        dims[d] = xs == 1 ? ys : xs;
+    }
+    node->rank = rank;
+    memcpy(node->dims, dims, sizeof(dims[0]) * (size_t)rank);
+    return 1;
+}
+
+// a node as a number: a condition converted (1 or 0); its index, or -1 with no room
+static int npuAsNumber(NpuProgram *program, int index)
+{
+    if (!program->nodes[index].boolean)
+        return index;
+    if (program->count + 1 > NPU_MAX_NODES)
+        return -1;
+    NpuNode *node = &program->nodes[program->count];
+    node->type = "Convert";
+    node->arity = 1;
+    node->operands[0] = index;
+    node->rank = program->nodes[index].rank;
+    memcpy(node->dims, program->nodes[index].dims, sizeof(node->dims));
+    return program->count++;
+}
+
+// a node as a condition: a number compared with 0 (true where it is not); its index, or -1 with no room
+static int npuAsCondition(NpuProgram *program, int index)
+{
+    if (program->nodes[index].boolean)
+        return index;
+    if (program->count + 2 > NPU_MAX_NODES)
+        return -1;
+    NpuNode *zero = &program->nodes[program->count];
+    zero->rank = 0;
+    zero->constant = 0;
+    int zeroIndex = program->count++;
+    NpuNode *node = &program->nodes[program->count];
+    node->type = "NotEqual";
+    node->arity = 2;
+    node->boolean = 1;
+    node->operands[0] = index;
+    node->operands[1] = zeroIndex;
+    node->rank = program->nodes[index].rank;
+    memcpy(node->dims, program->nodes[index].dims, sizeof(node->dims));
+    return program->count++;
+}
+
 static int npuParseProgram(NpuProgram *program, const char *text, int inputCount, const int *ranks,
                            const int64_t (*dims)[NPU_MAX_RANK])
 {
     int stack[NPU_MAX_NODES];
     int depth = 0;
+    int named[NPU_MAX_NODES]; // s<k>'s
+    int namedCount = 0;
     memset(program, 0, sizeof(*program));
     program->inputs = inputCount;
 
@@ -819,6 +897,29 @@ static int npuParseProgram(NpuProgram *program, const char *text, int inputCount
             if (depth >= NPU_MAX_NODES)
                 return npuFail(program, "the program is too deep");
             stack[depth++] = index;
+            continue;
+        }
+
+        // s<k>: the one before named k; g<k>: it again
+        if ((token[0] == 's' || token[0] == 'g') && token[1] >= '0' && token[1] <= '9')
+        {
+            int k = atoi(token + 1);
+            if (k < 0 || k >= NPU_MAX_NODES)
+                return npuFail(program, "the program names too many values");
+            if (token[0] == 's')
+            {
+                if (depth < 1)
+                    return npuFail(program, "the program names a value it has not made");
+                while (namedCount <= k)
+                    named[namedCount++] = -1;
+                named[k] = stack[depth - 1];
+                continue;
+            }
+            if (k >= namedCount || named[k] < 0)
+                return npuFail(program, "the program uses a value it has not named");
+            if (depth >= NPU_MAX_NODES)
+                return npuFail(program, "the program is too deep");
+            stack[depth++] = named[k];
             continue;
         }
 
@@ -2054,6 +2155,51 @@ static int npuParseProgram(NpuProgram *program, const char *text, int inputCount
             continue;
         }
 
+        // a condition: its operands made what it takes first (a comparison's numbers, a logical operation's
+        // conditions, a select's condition then numbers), then the operation itself
+        const NpuOperation *condition = npuConditions;
+        while (condition->token && strcmp(condition->token, token) != 0)
+            condition++;
+        if (condition->token)
+        {
+            if (depth < condition->arity)
+                return npuFail(program, "an operation without its operands");
+            if (program->count + 2 * condition->arity + 1 > NPU_MAX_NODES)
+                return npuFail(program, "the program has too many operations (126 at most)");
+            int logical = strcmp(condition->token, "and") == 0 || strcmp(condition->token, "or") == 0 ||
+                          strcmp(condition->token, "not") == 0;
+            int select = strcmp(condition->token, "sel") == 0;
+            int operands[3];
+            for (int o = 0; o < condition->arity; o++)
+            {
+                int at = stack[depth - condition->arity + o];
+                operands[o] = logical || (select && o == 0) ? npuAsCondition(program, at) : npuAsNumber(program, at);
+            }
+            NpuNode *made = &program->nodes[program->count];
+            made->type = condition->type;
+            made->arity = condition->arity;
+            made->boolean = !select;
+            memcpy(made->operands, operands, sizeof(int) * (size_t)condition->arity);
+            const NpuNode *first = &program->nodes[operands[0]];
+            if (condition->arity == 1)
+            {
+                made->rank = first->rank;
+                memcpy(made->dims, first->dims, sizeof(made->dims));
+            }
+            else if (!npuBroadcast(program, made, first, &program->nodes[operands[1]], condition->token))
+                return 0;
+            if (select)
+            {
+                // the condition's shape, then's and else's broadcast together
+                NpuNode shape = *made;
+                if (!npuBroadcast(program, made, &shape, &program->nodes[operands[2]], condition->token))
+                    return 0;
+            }
+            depth -= condition->arity;
+            stack[depth++] = program->count++;
+            continue;
+        }
+
         const NpuOperation *operation = npuOperations;
         while (operation->token && strcmp(operation->token, token) != 0)
             operation++;
@@ -2061,6 +2207,17 @@ static int npuParseProgram(NpuProgram *program, const char *text, int inputCount
             return npuFail(program, "the program has an operation the runtime does not know");
         if (depth < operation->arity)
             return npuFail(program, "an operation without its operands");
+        // a condition given to an operation on numbers is 1 or 0
+        for (int o = 0; o < operation->arity; o++)
+        {
+            int number = npuAsNumber(program, stack[depth - operation->arity + o]);
+            if (number < 0)
+                return npuFail(program, "the program has too many operations (126 at most)");
+            stack[depth - operation->arity + o] = number;
+        }
+        if (program->count + 2 > NPU_MAX_NODES)
+            return npuFail(program, "the program has too many operations (126 at most)");
+        node = &program->nodes[program->count];
         node->type = operation->type;
         node->arity = operation->arity;
         if (operation->arity == 1)
@@ -2107,6 +2264,15 @@ static int npuParseProgram(NpuProgram *program, const char *text, int inputCount
     program->results = depth;
     for (int r = 0; r < depth; r++)
     {
+        // a condition left as a result is 1 or 0
+        if (program->nodes[stack[r]].boolean)
+        {
+            int number = npuAsNumber(program, stack[r]);
+            if (number < 0)
+                return npuFail(program, "the program has too many operations (126 at most)");
+            stack[r] = number;
+        }
+
         // an input or a constant left alone, or an operation already a result, is copied through an operation of its
         // own: x + 0
         int copy = program->nodes[stack[r]].arity == 0;
@@ -2178,7 +2344,8 @@ static void npuAppend(NpuText *text, const char *format, ...)
 
 static void npuAppendPort(NpuText *xml, int id, const NpuNode *node, const char *names)
 {
-    npuAppend(xml, "<port id=\"%d\" precision=\"%s\"%s%s%s>", id, node->axisConstant || node->integer ? "I64" : "FP16",
+    npuAppend(xml, "<port id=\"%d\" precision=\"%s\"%s%s%s>", id,
+              node->boolean ? "BOOL" : node->axisConstant || node->integer ? "I64" : "FP16",
               names ? " names=\"" : "", names ? names : "", names ? "\"" : "");
     for (int d = 0; d < node->rank; d++)
         npuAppend(xml, "<dim>%lld</dim>", (long long)node->dims[d]);
@@ -2384,7 +2551,7 @@ static char *npuProgramXml(const NpuProgram *program, size_t *size, uint8_t **we
                           (long long)node->axis, node->largest ? "max" : "min");
             else if (strcmp(node->type, "Transpose") == 0 || strcmp(node->type, "ScatterUpdate") == 0)
                 ;
-            else if (node->arity == 2)
+            else if (node->arity == 2 || strcmp(node->type, "Select") == 0)
                 npuAppend(&xml, "<data auto_broadcast=\"numpy\"/>");
             npuAppend(&xml, "<input>");
             for (int o = 0; o < node->arity; o++)

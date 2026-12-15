@@ -1,4 +1,4 @@
-# The NPU: matrix products and graphs of operations (`npuMatMul`, `npuRun`)
+# The NPU: matrix products, graphs of operations and element-wise kernels (`npuMatMul`, `npuRun`, `npuLaunch`)
 
 `npuMatMul` multiplies `f16` matrices on an NPU (a neural processing unit, such as the Intel AI Boost in Core Ultra
 processors). It has `gpuMatMul`'s form ([docs/gpu.md](gpu.md)):
@@ -20,7 +20,7 @@ function main() {
 ```
 
 `npuRun` runs more than a product: an arrow of matrix products and element-wise operations, made one NPU graph
-(below). Both work for executables (`--emit=exe`) and under the JIT (`--emit=jit`). No SDK is needed, OpenVINO included: the
+(below). `npuLaunch` runs an element-wise `@kernel` as one such graph ([below](#element-wise-kernels-npulaunch)). Both work for executables (`--emit=exe`) and under the JIT (`--emit=jit`). No SDK is needed, OpenVINO included: the
 program loads Level Zero's loader (`ze_loader`) and finds the NPU's driver through it, as it does for Intel's GPUs.
 
 ## The call
@@ -112,6 +112,11 @@ so a kernel shaped for NVIDIA's GPUs is a poor fit there. The NPU is the integra
 - The arrow is one expression, `(x, ...) => expression` or `(x, ...) => { return expression; }`, made of:
   - its parameters and numbers (constants, `f16` when computed);
   - `+`, `-`, `*`, `/`, `**` and a prefix `-`, element-wise;
+  - comparisons (`<`, `<=`, `>`, `>=`, `==`, `!=`), `&&`, `||` and `!`, element-wise: conditions, each element true or
+    false, for `c ? x : y` (each element `x`'s where `c` holds, `y`'s where not: `(p) => p < 0 ? 0 : p`). A number
+    where a condition is wanted is one where it is not 0; a condition where a number is wanted, or left as the
+    result, is 1 or 0 (`npuRun(y, (p) => p > 0 && p < 0.5, [x, n])`). `&&` and `||` are of conditions, not
+    JavaScript's operand-picking;
   - `Math.abs`, `sqrt`, `exp`, `log`, `tanh`, `floor`, `ceil`, `pow`, and `Math.max` / `Math.min` of 2 or more;
   - `npuMatMul(x, y, options?)`: the product of two matrices, with `transposeA` / `transposeB` as above; inputs of
     3 or 4 dimensions are batches of matrices (the last two), the leading sizes broadcast;
@@ -211,6 +216,47 @@ npuRun(z, (m) => (m - npuMean(m, -1, true)) / Math.sqrt(npuMean((m - npuMean(m, 
   reuse it.
 - Any memory model (`-mm=gc`, `-mm=rc` or `-mm=own`); the arrays are borrowed by the call.
 
+## Element-wise kernels: `npuLaunch`
+
+```ts
+@kernel
+function blend(i: int, a: f16[], b: f16[], out: f16[], scale: number) {
+    out[i] = a[i] > 0 ? a[i] * scale + b[i] : b[i];
+}
+
+npuLaunch(blend, n, a, b, out, 1.5);   // as gpuLaunch(blend, n, a, b, out, 1.5) on a GPU
+```
+
+An NPU runs no kernels, only graphs, so `npuLaunch` runs a `@kernel` that is element-wise: each thread `i` computes
+from element `i` of its arrays and from its numbers, and writes element `i`. Followed once, such a body is the graph:
+its locals are inlined, an `if` becomes a select of what each branch leaves (`Select`), and each array it writes is a
+result. The kernel is the same function the CPU (or `gpuLaunch`) runs.
+
+- The kernel's parameters after its index are `f16[]` or `Float16Array` arrays and numbers (`number`, `int`,
+  `float`, `f16`: each an `f16` given to every element). An array may be read and written (`x[i] = x[i] * 2`).
+- The body is made of:
+  - `const` and `let` locals given a value, and assigned again (`=`, `+=`, `-=`, `*=`, `/=`);
+  - assignments of an array's element `i`, with the same operators;
+  - `if` / `else` (nested too): where the condition holds, what the then branch left, elsewhere the else branch's
+    (or what was there before: an array written in one branch keeps its other elements);
+  - and in expressions, what `npuRun`'s arrows have element-wise: `x[i]` of its arrays, its numbers and locals,
+    numbers, `+ - * / **`, comparisons, `&& || !`, `? :`, `Math.abs`, `sqrt`, `exp`, `log`, `tanh`, `floor`,
+    `ceil`, `pow`, `max`, `min`, `npuSigmoid`, `npuRelu`.
+- Anything else is an error when the program is compiled, naming it, as it is not element-wise: another element
+  (`x[i + 1]`: `it reads element i of an array only, not another`), the index as a value (`out[i] = i * 2`: `its
+  index 'i' is no value there`), a loop, a `return`, a call of another function, an array that is not `f16`.
+- `n` elements are computed (an array may be longer: its other elements are kept), `n` of 0 runs nothing. An array
+  shorter than `n` is a `RangeError` (`npuLaunch: 'x' has 3 elements, n is 4`).
+- A kernel writes up to 8 arrays and reads up to 8 arrays and numbers (a graph's results and inputs). A value used
+  more than once (a local, an `if`'s condition) is computed once in the graph.
+- Any memory model (`-mm=gc`, `-mm=rc` or `-mm=own`), executables and the JIT; the arrays are borrowed by the call.
+
+Each call is a graph run, its arrays copied in and out, compiled once per kernel and `n` (and kept on disk, as
+`npuRun`'s are). On the 285K, warm, the kernel above over 64K elements takes 0.55 to 0.65 ms with its copies, over 1M
+3.5 ms; the same function called for each element on the CPU, 1.1 and 17 ms. A kernel is worth putting on the NPU
+when it is part of a bigger graph - after a matrix product, say, in one `npuRun` - more than alone.
+`test/npu/npu_kernels.ts` checks kernels with selects, branches, `op=` and numbers against the CPU.
+
 ## Precision
 
 The inputs are `f16`, and the products are summed in `f16` as well: a value past 65504 is `Infinity`, and a sum's
@@ -260,6 +306,9 @@ times the integrated GPU's `float` products here (in `f16`). A discrete GPU is f
 `float` 1024³ in 0.09 ms (24 TFLOPS), 2048³ in 0.52 ms (33).
 
 ## Not done
+
+- `npuLaunch` of kernels that are not element-wise (a neighbour's element, a reduction, a loop): the NPU's graphs
+  have operations for some (a convolution for a stencil, a reduction), which a kernel would have to be recognized as.
 
 - Arrays kept on the NPU between products (as `GpuArray`s are on the GPU): each product copies.
 - Other NPUs: AMD's and Qualcomm's have no Level Zero driver (DirectML reaches them on Windows).

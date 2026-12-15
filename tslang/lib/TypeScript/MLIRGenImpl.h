@@ -15960,6 +15960,11 @@ class MLIRGenImpl
                                        const GenContext &genContext);
     mlir::LogicalResult npuProgramOf(mlir::Location location, Expression expression,
                                      const std::map<std::string, int> &parameters, std::string &program);
+    // npuLaunch's kernel (mlirGenNpuLaunch): while it is set, npuProgramOf asks it first of a name or an element
+    // read, which it writes as the program's tokens (a local's value, an array's element i) - `handled` then true
+    std::function<mlir::LogicalResult(Expression, std::string &, bool &)> npuKernelReads;
+    ValueOrLogicalResult mlirGenNpuLaunch(mlir::Location location, CallExpression callExpression,
+                                          const GenContext &genContext);
     bool isNpuHalfArray(mlir::Type type);
     ValueOrLogicalResult npuHalfArray(mlir::Location location, mlir::Value array, const GenContext &genContext);
     ValueOrLogicalResult mlirGenGpuKernelWithCallbacks(mlir::Location location, CallExpression callExpression,
