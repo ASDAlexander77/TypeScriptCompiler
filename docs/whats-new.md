@@ -1,8 +1,14 @@
 # What's new
 
+- A variable declared without a type whose initializer is an object literal with methods or accessors reading the
+  variable (`const counter = { n: 0, inc() { counter.n++; return counter.n; } }`, `const a = { prop: 42, get self() {
+  return a; } }`, also checked by `satisfies`) compiles, in a function and at the top level of a module. It failed with
+  `can't resolve name` (#1468).
+- A program that fails for its own reason no longer also reports an error from a type guard's narrowing that is not made
+  (`isOf<A, object>(x)` of an `x: object`) (#1473).
 - A local declared without a type whose initializer is a recursive arrow or function expression with its signature
   written (`const f = (n: number): number => n <= 0 ? 0 : n + f(n - 1)` inside a function) compiles. It failed with
-  `can't resolve name: f` (#1468). An object literal whose method reads the local still needs a written type.
+  `can't resolve name: f` (#1468).
 - A program that fails for its own reason no longer also reports `can't find type by name: T` at a generic whose
   constraint names a later type parameter (`<V extends T, T>`, as the default library's `__is` is declared) (#1470).
 - A type parameter's default may name the type parameters before it (`<T = number, R = Resp<T>>`), with type arguments

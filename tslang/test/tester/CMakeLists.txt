@@ -2213,6 +2213,12 @@ foreach(mm gc rc none)
     tslang_add_test(NAME test-compile-${mm}-00-self-recursive-local-arrow COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00self_recursive_local_arrow.ts")
     tslang_add_test(NAME test-jit-${mm}-00-self-recursive-local-arrow COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00self_recursive_local_arrow.ts")
 endforeach()
+# an untyped variable whose initializer is an object literal with methods reading it (#1468); -mm=own refuses the
+# escaping methods capturing their own variable, as it does with the type written
+foreach(mm gc rc none)
+    tslang_add_test(NAME test-compile-${mm}-00-self-referencing-object-literal COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00self_referencing_object_literal.ts")
+    tslang_add_test(NAME test-jit-${mm}-00-self-referencing-object-literal COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00self_referencing_object_literal.ts")
+endforeach()
 # a failing program reports its own error, not a stale one from a default library constraint (#1470)
 add_test(NAME test-compile-00-no-stale-constraint-error COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00no_stale_constraint_error.ts")
 set_tests_properties(test-compile-00-no-stale-constraint-error PROPERTIES PASS_REGULAR_EXPRESSION "is not assignable to type 'number'" FAIL_REGULAR_EXPRESSION "can't find type by name|Stack dump|Assertion failed")
