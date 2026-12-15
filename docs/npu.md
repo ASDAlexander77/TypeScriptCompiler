@@ -238,7 +238,8 @@ result. The kernel is the same function the CPU (or `gpuLaunch`) runs.
   - `const` and `let` locals given a value, and assigned again (`=`, `+=`, `-=`, `*=`, `/=`);
   - assignments of an array's element `i`, with the same operators;
   - `if` / `else` (nested too): where the condition holds, what the then branch left, elsewhere the else branch's
-    (or what was there before: an array written in one branch keeps its other elements);
+    (or what was there before: an array written in one branch keeps its other elements). A branch's locals are its
+    own: one named as a local made before the `if` is an error (on the CPU it would hide that one);
   - and in expressions, what `npuRun`'s arrows have element-wise: `x[i]` of its arrays, its numbers and locals,
     numbers, `+ - * / **`, comparisons, `&& || !`, `? :`, `Math.abs`, `sqrt`, `exp`, `log`, `tanh`, `floor`,
     `ceil`, `pow`, `max`, `min`, `npuSigmoid`, `npuRelu`.
@@ -282,14 +283,20 @@ npuLaunch(smooth, n, x, out, n);
   NPU, so a guarded read (`i > 0 ? x[i - 1] : 0`) needs that value; on the CPU or a GPU that read would be past the
   array (a fault).
 - **`x[a * i + b]`** (a stride: `x[2 * i]`, `x[2 * i + 1]`, `x[n - 1 - i]`, `a` and `b` made as `k` is) and
-  **`x[idx[i]]`** (a gather, `idx` an `f16[]` of the kernel): the runtime copies the elements read as an input of
+  **`x[idx[i]]`** (a gather, `idx` an array of the kernel): the runtime copies the elements read as an input of
   their own, as for a window, on the CPU's side of the memory the NPU shares. A fractional index is truncated, as the
   CPU's element access does (`x[1.5]` is `x[1]`), and the element read outside the array is 0. The array read may be
-  shorter than `n` (a lookup table: `table[code[i]]`). An `f16` holds every whole number up to 2048, and above that
-  only some (even ones to 4096), so an index array reaches the first 2049 elements exactly.
-- `idx[i]` is not scaled or offset in a gather (`x[2 * idx[i]]` is an error): arithmetic on an `f16` rounds as an
-  `f16` or not by the other operand's type on the CPU, which the runtime's copy would not follow. Nor is it read
-  through a local (`const j = idx[i]; x[j]`).
+  shorter than `n` (a lookup table: `table[code[i]]`).
+- **Index arrays**: an `f16[]` (also an array of values: `x[idx[i]] + idx[i]`), or an `int[]` or `number[]`, an index
+  array only (read as `x[idx[i]]`, never as a value: the NPU computes in `f16`). An `f16` holds every whole number up
+  to 2048, and above that only some (even ones to 4096), so an `f16[]` reaches the first 2049 elements exactly; an
+  `int[]` or `number[]` reaches any. An `int[]` or `number[]` used as a value is an error naming its type.
+- An index may be read through a local: `const j = idx[i]; out[i] = x[j] + y[j]` (two gathers by one index).
+- An `int[]` or `number[]` index is never a value, so it cannot guard its own read (`j >= 0 ? x[j] : 0`, the CPU's
+  guard for a "-1 is none" index): the NPU reads 0 there, but the same kernel on the CPU needs the guard. Such
+  indices are an `f16[]`'s (up to 2048).
+- `idx[i]` is not scaled or offset in a gather (`x[2 * idx[i]]`, `x[j + 1]` is an error): arithmetic on an `f16` rounds
+  as an `f16` or not by the other operand's type on the CPU, which the runtime's copy would not follow.
 - **The index compared** with numbers and number parameters (`i > 0`, `i < n - 1`, `i >= w`): the runtime makes a
   mask of 1s and 0s for it, exact for any `n` (an `f16` index would not be past 2048). The index as a value
   (`i * 2`) is still an error.
@@ -304,7 +311,9 @@ npuLaunch(smooth, n, x, out, n);
 
 `test/npu/npu_stencils.ts` checks a guarded stencil, a read of `x[n]`, a run-time offset, masks past 2048 and a
 stencil in a group against the CPU; `test/npu/npu_gather.ts` a downsample, a reverse, a permutation, a lookup
-table shorter than `n`, fractional indices, indices outside the array, and a stride and a gather in groups.
+table shorter than `n`, fractional indices, indices outside the array, and a stride and a gather in groups;
+`test/npu/npu_index.ts` an `int[]` permutation of 5000 elements, fractional `number[]` indices, and two arrays
+gathered by one local index (of an `int[]` and of an `f16[]`).
 
 ### Loops
 
@@ -427,8 +436,8 @@ times the integrated GPU's `float` products here (in `f16`). A discrete GPU is f
 ## Not done
 
 - `npuLaunch` of kernels with loops whose bounds are known only when the program runs, or that read other elements
-  than `x[a * i + b]` and `x[idx[i]]` (`x[i * i]`, `x[2 * idx[i]]`), or with index arrays other than `f16[]` (an
-  `int[]` one would reach past 2048).
+  than `x[a * i + b]` and `x[idx[i]]` (`x[i * i]`, `x[2 * idx[i]]`), or with typed arrays (`Int32Array`) as index
+  arrays.
 
 - Arrays kept on the NPU between calls that are not one after another (as `GpuArray`s are on the GPU): each such call
   copies. Measured on the 285K the copies are 5 to 20% of a call, as the NPU shares the CPU's memory.
