@@ -4,7 +4,7 @@
 # npu_run_bench.ts (speed) by hand; npu_conv_reduce.ts too (convolutions and reductions against the CPU), and
 # npu_kernels.ts (npuLaunch's kernels against the same kernels on the CPU), npu_stencils.ts (kernels reading
 # neighbours and comparing their index, against the CPU), npu_gather.ts (kernels reading x[a * i + b] and
-# x[idx[i]], against the CPU), npu_index.ts (gathers by int[] and number[] index arrays and through locals, against
+# x[idx[i]], against the CPU), npu_calls.ts (kernels calling functions, inlined, against the CPU), npu_index.ts (gathers by int[] and number[] index arrays and through locals, against
 # the CPU), npu_loops.ts (kernels with loops, unrolled, against the CPU), and npu_groups.ts (calls one after another
 # run as one graph, against the CPU; TSLANG_NPU_GROUP=0 runs them one at a time, the same results).
 
@@ -138,6 +138,20 @@ add_test(NAME test-npu-compile-launch-index-mask
 set_tests_properties(test-npu-compile-launch-index-mask PROPERTIES
                      PASS_REGULAR_EXPRESSION "call void @__tslang_npu_run_mask_int\\(ptr [^,]+, i32 1, double 0.0+e\\+00, i32 3\\).*call void @__tslang_npu_run_gather_int\\(ptr [^,]+, ptr [^,]+, i32 3\\)"
                      FAIL_REGULAR_EXPRESSION "${npu_fail_pattern}" TIMEOUT 120)
+# calls inlined: square(x[i]) (a parameter named i, the function's own), a function calling another
+add_test(NAME test-npu-compile-launch-call
+         COMMAND $<TARGET_FILE:tslang> --emit=mlir --no-default-lib "${npu_compile_dir}/launch_call.ts")
+set_tests_properties(test-npu-compile-launch-call PROPERTIES
+                     PASS_REGULAR_EXPRESSION "\"p0 p0 mul s0 g0 mul s1 p0 p0 mul s2 add s3\""
+                     FAIL_REGULAR_EXPRESSION "${npu_fail_pattern}" TIMEOUT 120)
+tslang_add_npu_error_test(launch-call-outer launch_call_outer.ts
+    "npuLaunch: 'twice' runs on the NPU element-wise, so a function it calls reads its own parameters and locals only, not 'scale'")
+tslang_add_npu_error_test(launch-call-array launch_call_array.ts
+    "npuLaunch: 'copy' runs on the NPU element-wise, so its array 'x' is read as x\\[i\\] only")
+tslang_add_npu_error_test(launch-call-recursive launch_call_recursive.ts
+    "npuLaunch: 'ground' runs on the NPU element-wise, so a function it calls is not called again inside its own call: 'down'")
+tslang_add_npu_error_test(launch-call-return launch_call_return.ts
+    "npuLaunch: 'relu' runs on the NPU element-wise, so a function it calls has one return, `return value`, its last statement")
 tslang_add_npu_error_test(launch-loop-inputs launch_loop_inputs.ts
     "npuLaunch: 'blur7' reads 49 arrays, numbers, shifted arrays and index comparisons; a graph takes 32 inputs at most")
 tslang_add_npu_error_test(launch-loop-passes launch_loop_passes.ts

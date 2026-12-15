@@ -1635,6 +1635,8 @@ namespace mlirgen
             if (statement == SyntaxKind::FunctionDeclaration && statement.as<FunctionDeclaration>()->name)
             {
                 auto functionDeclaration = statement.as<FunctionDeclaration>();
+                if (functionDeclaration->body && functionDeclaration->body == SyntaxKind::Block)
+                    moduleFunctionDeclarations[MLIRHelper::getName(functionDeclaration->name)] = functionDeclaration;
                 iterateDecorators(functionDeclaration, GenContext(), [&](StringRef name, SmallVector<StringRef>) {
                     if (name == "gpu")
                     {

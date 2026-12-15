@@ -3811,7 +3811,7 @@ namespace mlirgen
         // npuLaunch's kernel: its locals, scalars and element reads
         if (npuKernelReads && (expression == SyntaxKind::Identifier ||
                                expression == SyntaxKind::ElementAccessExpression ||
-                               expression == SyntaxKind::BinaryExpression))
+                               expression == SyntaxKind::BinaryExpression || expression == SyntaxKind::CallExpression))
         {
             auto handled = false;
             std::string tokens;
@@ -5386,9 +5386,11 @@ namespace mlirgen
                 expression = expression.as<ParenthesizedExpression>()->expression;
             return expression;
         };
+        // a helper's body inlined (inlineCall below): it sees its own parameters and locals, not the kernel's
+        auto inHelper = 0;
         auto isIndex = [&](Expression expression) {
             expression = stripped(expression);
-            return expression == SyntaxKind::Identifier &&
+            return !inHelper && expression == SyntaxKind::Identifier &&
                    MLIRHelper::getName(expression.as<Identifier>()) == indexName;
         };
         std::function<bool(Expression, std::string &)> numberText = [&](Expression expression,
@@ -5408,7 +5410,8 @@ namespace mlirgen
                 }
 
                 auto parameter = parameterOf.find(MLIRHelper::getName(expression.as<Identifier>()));
-                if (parameter == parameterOf.end() || isArray[parameter->second] || indexKind[parameter->second])
+                if (inHelper || parameter == parameterOf.end() || isArray[parameter->second] ||
+                    indexKind[parameter->second])
                     return false;
                 numbersUsed.insert(parameter->second);
                 text = "__v" + std::to_string(parameter->second);
@@ -5531,8 +5534,22 @@ namespace mlirgen
             return "L" + std::to_string(shared.size() - 1);
         };
 
+        std::function<mlir::LogicalResult(CallExpression, std::string &, bool &)> inlineCall;
         auto reads = [&](Expression expression, std::string &tokens, bool &handled) -> mlir::LogicalResult {
             handled = true;
+
+            // a call of a function of the program's: its body inlined
+            if (expression == SyntaxKind::CallExpression)
+                return inlineCall(expression.as<CallExpression>(), tokens, handled);
+
+            // a helper reads its parameters and locals only
+            if (inHelper && expression == SyntaxKind::Identifier &&
+                !current->locals.count(MLIRHelper::getName(expression.as<Identifier>())) &&
+                !loopValues.count(MLIRHelper::getName(expression.as<Identifier>())))
+                return failAt(expression, "so a function it calls reads its own parameters and locals only, not '" +
+                                              MLIRHelper::getName(expression.as<Identifier>()) + "'");
+            if (inHelper && expression == SyntaxKind::ElementAccessExpression)
+                return failAt(expression, "so a function it calls is given values, and reads no array's elements");
 
             // the index compared with a bound: a mask
             if (expression == SyntaxKind::BinaryExpression)
@@ -5629,7 +5646,7 @@ namespace mlirgen
                     return mlir::success();
                 }
 
-                if (name == indexName)
+                if (name == indexName && !inHelper)
                     return failAt(expression, "so its index '" + name + "' is no value there: an element is read as "
                                               "x[" + name + "], x[" + name + " + k], x[a * " + name + " + b] or "
                                               "x[idx[" + name + "]], and " + name + " is compared with numbers");
@@ -5784,6 +5801,9 @@ namespace mlirgen
                 indexLocals.erase(name);
                 return mlir::success();
             }
+
+            if (left == SyntaxKind::ElementAccessExpression && inHelper)
+                return failAt(left, "so a function it calls writes its own locals only, not an array");
 
             if (left == SyntaxKind::ElementAccessExpression)
             {
@@ -6084,10 +6104,85 @@ namespace mlirgen
             }
             case SyntaxKind::ForStatement:
                 return unroll(statement.as<ForStatement>());
+            case SyntaxKind::ReturnStatement:
+                if (inHelper)
+                    return failAt(statement, "so a function it calls has one return, `return value`, its last "
+                                             "statement: not one inside an if or a loop");
+                return failAt(statement, "so its statements are assignments, locals, ifs and loops it unrolls: not "
+                                         "a return");
             default:
                 return failAt(statement, "so its statements are assignments, locals, ifs and loops it unrolls: not a "
                                          "return or this statement");
             }
+        };
+
+        // `f(a, b)`, f a function of the program's: its body with its parameters given a's and b's values, and the
+        // value its last statement, `return v`, gives. The body is any of the kernel's statements on its own locals
+        std::set<std::string> calling;
+        inlineCall = [&](CallExpression call, std::string &tokens, bool &handled) -> mlir::LogicalResult {
+            auto callee = call->expression;
+            auto name = callee == SyntaxKind::Identifier ? MLIRHelper::getName(callee.as<Identifier>()) : "";
+            auto found = name.empty() || gpuKernelFunctions.count(name) ? moduleFunctionDeclarations.end()
+                                                                        : moduleFunctionDeclarations.find(name);
+            if (found == moduleFunctionDeclarations.end())
+            {
+                handled = false;
+                return mlir::success();
+            }
+
+            FunctionDeclaration helper = found->second;
+            auto &statements = helper->body.as<ts::Block>()->statements;
+            if (statements.empty() || statements[statements.size() - 1] != SyntaxKind::ReturnStatement ||
+                !statements[statements.size() - 1].as<ReturnStatement>()->expression)
+                return failAt(call, "so a function it calls ends in `return value`, its only return: not '" + name +
+                                        "'");
+            if (calling.count(name))
+                return failAt(call, "so a function it calls is not called again inside its own call: '" + name + "'");
+            if (call->arguments.size() != helper->parameters.size())
+                return failAt(call, "so a function it calls is given each of its parameters: '" + name + "' takes " +
+                                        std::to_string(helper->parameters.size()));
+
+            // the arguments' values, where the call is
+            Values inner;
+            for (size_t index = 0; index < helper->parameters.size(); index++)
+            {
+                auto parameter = helper->parameters[index];
+                if (parameter->name != SyntaxKind::Identifier || parameter->dotDotDotToken || parameter->initializer)
+                    return failAt(call, "so a function it calls takes plain parameters: not '" + name + "'s");
+                std::string value;
+                if (mlir::failed(valueOf(call->arguments[index], value)))
+                    return mlir::failure();
+                inner.locals[MLIRHelper::getName(parameter->name.as<Identifier>())] = share(value);
+            }
+
+            // the body, on its own locals
+            auto outer = current;
+            auto outerLoops = loopValues;
+            auto outerIndexLocals = indexLocals;
+            auto outerProtected = protectedLocals;
+            loopValues.clear();
+            indexLocals.clear();
+            protectedLocals.clear();
+            current = &inner;
+            inHelper++;
+            calling.insert(name);
+            auto restore = llvm::make_scope_exit([&]() {
+                calling.erase(name);
+                inHelper--;
+                current = outer;
+                loopValues = outerLoops;
+                indexLocals = outerIndexLocals;
+                protectedLocals = outerProtected;
+            });
+
+            for (size_t index = 0; index + 1 < statements.size(); index++)
+                if (mlir::failed(run(statements[index])))
+                    return mlir::failure();
+            std::string value;
+            if (mlir::failed(valueOf(statements[statements.size() - 1].as<ReturnStatement>()->expression, value)))
+                return mlir::failure();
+            tokens = share(value);
+            return mlir::success();
         };
 
         if (mlir::failed(run(kernel->body.as<Statement>())))
