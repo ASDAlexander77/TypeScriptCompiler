@@ -4802,6 +4802,16 @@ namespace mlirgen
         return unionType && llvm::is_contained(unionType.getTypes(), from);
     }
 
+    // whether the parameter `srcInput` is an optional that takes a value of `valueType`: the same type, or a `number`
+    // taking an integer
+    static bool isOptionalTaking(mlir::Type srcInput, mlir::Type valueType)
+    {
+        auto optionalType = dyn_cast<mlir_ts::OptionalType>(srcInput);
+        return optionalType
+            && (optionalType.getElementType() == valueType
+                || (isa<mlir_ts::NumberType>(optionalType.getElementType()) && isa<mlir::IntegerType>(valueType)));
+    }
+
     // Whether a function with the parameters `srcInputs` (those a caller gives) and the results `srcResults` can be
     // given as one with `destInputs` and `destResults` through an adapter that calls it - and needs one: fewer
     // parameters ignore the rest of the arguments, as JavaScript does; more are left out when each extra one is
@@ -4852,11 +4862,7 @@ namespace mlirgen
                               && isa<mlir_ts::TupleType, mlir_ts::ConstTupleType>(destInput);
             // (and a value where the function takes one or `undefined` - `(max = 3) => ...` given as `(max: number) =>
             // void`: it is given it, #1506)
-            auto optionalInput = dyn_cast<mlir_ts::OptionalType>(srcInput);
-            auto takesValueOrNone = optionalInput
-                && (optionalInput.getElementType() == destInput
-                    || (isa<mlir_ts::NumberType>(optionalInput.getElementType()) && isa<mlir::IntegerType>(destInput)));
-            if (srcInput != destInput && !takesValueOrNone
+            if (srcInput != destInput && !isOptionalTaking(srcInput, destInput)
                 && !(isa<mlir_ts::NumberType>(srcInput) && isa<mlir::IntegerType>(destInput))
                 && !(isa<mlir_ts::AnyType>(destInput) && !isa<mlir_ts::AnyType>(srcInput))
                 && !boxesInput)
@@ -4905,8 +4911,8 @@ namespace mlirgen
     // of it where the parameter is an optional of the same (expandRestArguments reads it only where it is there)
     static mlir::Type restArgumentType(mlir::Type rest, mlir::Type elementType, mlir::Type srcInput)
     {
-        auto optionalType = dyn_cast<mlir_ts::OptionalType>(srcInput);
-        return optionalType && isa<mlir_ts::ArrayType>(rest) && optionalType.getElementType() == elementType ? srcInput : elementType;
+        // (every parameter isOptionalTaking accepts: one read with no check is the memory past the array's end, #1508)
+        return isa<mlir_ts::ArrayType>(rest) && isOptionalTaking(srcInput, elementType) ? srcInput : elementType;
     }
 
     // adaptableSignature for a function given as a type with a rest array or tuple (TSLANG 94, 184): the parameters
@@ -4938,7 +4944,9 @@ namespace mlirgen
         }
 
         dropResult = false;
-        return llvm::equal(srcInputs, destExpanded) && srcResults == destResults;
+        // (a declared function that returns nothing has no result, where the type's is `void`)
+        return llvm::equal(srcInputs, destExpanded)
+            && (srcResults == destResults || (isVoidResults(srcResults) && isVoidResults(destResults)));
     }
 
     // The arguments an adapter gives a function from the type's fixed ones and its rest array or tuple `rest`: the
@@ -4988,7 +4996,15 @@ namespace mlirgen
             {
                 mlir::OpBuilder::InsertionGuard guard(builder);
                 builder.setInsertionPointToStart(&ifOp.getThenRegion().front());
-                mlir::Value given = builder.create<mlir_ts::OptionalValueOp>(location, argumentType, readElement());
+                auto element = readElement();
+                auto valueType = cast<mlir_ts::OptionalType>(argumentType).getElementType();
+                if (element.getType() != valueType)
+                {
+                    // an integer for a `number`
+                    element = builder.create<mlir_ts::CastOp>(location, valueType, element);
+                }
+
+                mlir::Value given = builder.create<mlir_ts::OptionalValueOp>(location, argumentType, element);
                 builder.create<mlir_ts::ResultOp>(location, mlir::ValueRange{given});
                 builder.setInsertionPointToStart(&ifOp.getElseRegion().front());
                 mlir::Value missing = builder.create<mlir_ts::OptionalUndefOp>(location, argumentType);
