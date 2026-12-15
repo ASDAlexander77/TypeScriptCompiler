@@ -24,6 +24,9 @@
 - A function with an optional parameter, or one with a default, can be given where the type has a rest parameter
   (`(ctx, max = 3) => ...` for `(ctx: number, ...args: number[]) => void`): an argument not given is `undefined`, or the
   default. A default's parameter is a `number` where the type given to the function says so (#1502).
+- A callback whose parameter takes a wider type than it is given is accepted, as in TypeScript: `(a: any) => ...`, `(a:
+  unknown) => ...` or `(a: string | null) => ...` for `(s: string) => void`, `(a: string) => ...` for `(s: "a" | "b") =>
+  void`, also in an object literal's field. It was `can't assign ... argument #1 does not match` (#1526).
 - A constructor's parameter property may have a default value that reads the parameters before it
   (`constructor(public x: number, public z = x + 1)`). It failed with `can't resolve name: x` (#1494).
 - A class field's initializer reads the names around the class, not the constructor's parameters (`p = x` of
