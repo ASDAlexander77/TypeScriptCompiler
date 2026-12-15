@@ -2419,7 +2419,8 @@ namespace mlirgen
 
         if (functionName == "gpuSync" || functionName == "gpuTime" || functionName == "gpuSeed" ||
             functionName == "gpuScan" || functionName == "gpuSort" || functionName == ".gpuBack" ||
-            functionName == ".gpuPermute" ||
+            functionName == ".gpuPermute" || functionName == ".gpuBlank" || functionName == ".gpuCopyFields" ||
+            functionName == ".gpuFieldsOf" || functionName == ".gpuFieldsInto" ||
             functionName == ".gpuMatMulCall")
         {
             return mlirGenGpuSync(location, functionName, operands, genContext);
@@ -3077,9 +3078,11 @@ namespace mlirgen
         }
 
         GenContext snippetGenContext(genContext);
+        // (assigned: a snippet in another's hole, gpuMap(gpuMap(a, f), g)'s inner one, has its own `__R`, not the
+        // outer one's)
         for (auto &[name, type] : types)
         {
-            snippetGenContext.typeAliasMap.insert({"." + name, type});
+            snippetGenContext.typeAliasMap["." + name] = type;
         }
 
         MLIRLocationGuard snippetLocation(overwriteLoc);
@@ -5006,6 +5009,22 @@ namespace mlirgen
                 return V(builder.create<mlir_ts::UndefOp>(location, arrayType));
             }
 
+            // a map to class objects (#1448): the result's objects made on the CPU first, each value's fields copied
+            // into its own
+            auto classResult = builtin == "gpuMap" && isa<mlir_ts::ClassType>(resultType);
+            if (classResult && mlir::failed(gpuResultClass(location, mlir::cast<mlir_ts::ClassType>(resultType), builtin)))
+            {
+                return mlir::failure();
+            }
+
+            auto blanks = std::string(classResult ? "for (let __b: int = 0; __b < __n; __b++) __result[__b] = "
+                                                    "__gpuBlank(__result);\n"
+                                                  : "");
+            auto putResult = [&](const std::string &place, const std::string &value) {
+                return classResult ? "__gpuCopyFields(" + place + ", " + value + ");\n"
+                                   : place + " = " + value + ";\n";
+            };
+
             // a chain written as one expression, gpuMap(gpuFilter(gpuMap(a, f), p), g): its maps are one kernel, or,
             // with a filter, its two kernels have the maps before the filter and those after it, and the arrays
             // between are not made. A chain has one filter at most: after one, an index is the place in the
@@ -5069,6 +5088,13 @@ namespace mlirgen
                     break;
                 }
 
+                // a map to class objects inside the chain: its own call, which makes them (a fused kernel's value
+                // between stages would be an object the thread made, kept in an array)
+                if (!innerFilter && isa<mlir_ts::ClassType>(innerResult))
+                {
+                    break;
+                }
+
                 stages.push_back({innerFilter, innerArguments[1], innerCount, innerFilter ? innerElement : innerResult});
                 filters += innerFilter ? 1 : 0;
                 chainSource = innerArguments[0];
@@ -5110,9 +5136,10 @@ namespace mlirgen
                 {
                     std::string body;
                     auto value = applied(0, (int)stages.size(), "__src[__i]", "__i", body);
-                    text += "const __result: " + last + "[] = [];\n__result.length = __n;\nif (__n > 0) {\n"
+                    text += "const __result: " + last + "[] = [];\n__result.length = __n;\n" + blanks +
+                            "if (__n > 0) {\n"
                             "    gpuLaunch((__i: int) => {\n" +
-                            body + "        __result[__i] = " + value + ";\n    }, __n);\n}\n";
+                            body + "        " + putResult("__result[__i]", value) + "    }, __n);\n}\n";
                 }
                 else
                 {
@@ -5139,7 +5166,8 @@ namespace mlirgen
                         text += "const __mid: __T" + filterNumber + "[] = [];\n__mid.length = __n;\n";
                     }
 
-                    text += "const __result: " + last + "[] = [];\n__result.length = __n;\nif (__n > 0) {\n"
+                    text += "const __result: " + last + "[] = [];\n__result.length = __n;\n" + blanks +
+                            "if (__n > 0) {\n"
                             "    __gpuBatch(() => {\n"
                             "    gpuLaunch((__i: int) => {\n" +
                             marks +
@@ -5148,8 +5176,8 @@ namespace mlirgen
                             "    gpuLaunch((__i: int) => {\n"
                             "        const __before: int = __i > 0 ? __keep[__i - 1] : 0;\n"
                             "        if (__keep[__i] == __before) return;\n" +
-                            places + "        __result[__before] = " + value +
-                            ";\n    }, __n);\n    });\n"
+                            places + "        " + putResult("__result[__before]", value) +
+                            "    }, __n);\n    });\n"
                             "    __gpuBack(__keep);\n    __gpuBack(__result);\n"
                             "    __result.length = __keep[__n - 1];\n} else {\n    __result.length = 0;\n}\n";
                 }
@@ -5165,15 +5193,17 @@ const __src = __hole0;
 const __n: int = __src.length;
 const __result: __R[] = [];
 __result.length = __n;
-if (__n > 0) {
+BLANKSif (__n > 0) {
     gpuLaunch((__i: int) => {
         const __f = __hole1;
-        __result[__i] = __f(ARGS);
+        PUT
     }, __n);
 }
 )";
                 auto text = std::string(source);
+                text.replace(text.find("PUT"), 3, putResult("__result[__i]", "__f(ARGS)"));
                 text.replace(text.find("ARGS"), 4, args);
+                text.replace(text.find("BLANKS"), 6, blanks);
                 return mlirGenGpuSnippet(location, callExpression, text, {arguments[0], arguments[1]},
                                          {{"R", resultType}}, genContext);
             }
@@ -5275,7 +5305,15 @@ if (__n > 0) {
             }
 
             resultType = mth.wideStorageType(mth.stripLiteralType(resultType));
-            if (!gpuElementSize(resultType))
+            // a value of a class (#1448): the buffers' objects made on the CPU first, each value's fields copied into
+            // one, as gpuMap's
+            auto classResult = isa<mlir_ts::ClassType>(resultType);
+            if (classResult && mlir::failed(gpuResultClass(location, mlir::cast<mlir_ts::ClassType>(resultType), builtin)))
+            {
+                return mlir::failure();
+            }
+
+            if (!classResult && !gpuElementSize(resultType))
             {
                 emitError(location) << "gpuFold's kernel returns a number, an integer, a float, a boolean, or a tuple "
                                        "or object type of those, not '"
@@ -5334,6 +5372,35 @@ __gpuBatch(() => {
 __gpuBack(__from);
 const __result = __from[0];
 )");
+            if (classResult)
+            {
+                auto replace = [&](StringRef what, StringRef with) {
+                    auto at = source.find(what.str());
+                    assert(at != std::string::npos);
+                    source.replace(at, what.size(), with.str());
+                };
+                replace("let __len: int = __threads;\n",
+                        "for (let __b: int = 0; __b < __threads; __b++) __from[__b] = __gpuBlank(__from);\n"
+                        "for (let __b: int = 0; __b < __to.length; __b++) __to[__b] = __gpuBlank(__to);\n"
+                        "let __len: int = __threads;\n");
+                replace("__in[__t] = __acc;", "__gpuCopyFields(__in[__t], __acc);");
+                replace("__out[__t] = 2 * __t + 1 < __pairs ? __c(__in[2 * __t], __in[2 * __t + 1]) : __in[2 * __t];",
+                        "__gpuCopyFields(__out[__t], 2 * __t + 1 < __pairs ? __c(__in[2 * __t], __in[2 * __t + 1]) "
+                        ": __in[2 * __t]);");
+                // the folded value's fields come back as a tuple of numbers, into a new object: a batch of the
+                // caller's keeps the buffers' objects on the GPU until it ends
+                replace("__gpuBack(__from);\nconst __result = __from[0];\n",
+                        "const __last: __F[] = [];\n"
+                        "__last.length = 1;\n"
+                        "const __top = __from;\n"
+                        "gpuLaunch((__t: int) => {\n"
+                        "    __last[0] = __gpuFieldsOf(__top[0]);\n"
+                        "}, 1);\n"
+                        "__gpuBack(__last);\n"
+                        "const __result = __gpuBlank(__from);\n"
+                        "__gpuFieldsInto(__result, __last[0]);\n");
+            }
+
             // -mm=own: two buffers that stay where they are, and which one holds the values so far (the swap of
             // `__from` and `__to` gives an owning local what another owns); a value of a number type only, as the
             // first element is read out of the buffer that owns it
@@ -5389,7 +5456,10 @@ const __result = __inA ? __bufA[0] : __bufB[0];
             }
 
             source.replace(source.find("ARGUMENTS"), 9, argumentsSource);
-            return mlirGenGpuSnippet(location, callExpression, source, holes, {{"R", resultType}}, genContext);
+            std::vector<std::pair<std::string, mlir::Type>> types{{"R", resultType}};
+            if (classResult)
+                types.push_back({"F", gpuClassFieldsTuple(mlir::cast<mlir_ts::ClassType>(resultType))});
+            return mlirGenGpuSnippet(location, callExpression, source, holes, types, genContext);
         }
 
         // gpuSort(a, compare), gpuSort(keys, values), gpuSort(keys, values, compare): the order of the indices is
@@ -6333,6 +6403,90 @@ function __gpu_sort_T(__a: T[]) {
                 location, gpuArrayStub(location, "permute", arrayType.getElementType(), {arrayType, orderType}, mlir::Type()),
                 mlir::ValueRange{operands[0], operands[1]});
             return mlir::success();
+        }
+
+        // .gpuBlank(a) (gpuMap's and gpuFold's snippets, a class result): a new object of the class a's elements are,
+        // its constructor not run (its fields zero), for the kernel to copy a result's fields into (.gpuCopyFields)
+        if (functionName == ".gpuBlank")
+        {
+            auto arrayType = operands.size() == 1 ? dyn_cast<mlir_ts::ArrayType>(operands[0].getType())
+                                                  : mlir_ts::ArrayType();
+            auto classType = arrayType ? dyn_cast<mlir_ts::ClassType>(arrayType.getElementType()) : mlir_ts::ClassType();
+            auto classInfo = classType ? getClassInfoByFullName(classType.getName().getValue()) : ClassInfo::TypePtr();
+            if (!classInfo)
+            {
+                emitError(location, ".gpuBlank(a) takes an array of class objects, not ")
+                    << (operands.empty() ? std::string("nothing") : to_print(operands[0].getType()));
+                return mlir::failure();
+            }
+
+            return V(NewClassInstanceAsMethodCallOp(location, classInfo, true, genContext));
+        }
+
+        // .gpuCopyFields(to, from) (in gpuMap's and gpuFold's kernels, a class result): from's fields copied into to's,
+        // the vtable's slot not (an object a kernel makes has the CPU's vtable only where a call chooses by it,
+        // tslang/gpu.cpp), so that no kernel stores an object it made where it does not keep it
+        if (functionName == ".gpuCopyFields")
+        {
+            auto classType = operands.size() == 2 ? dyn_cast<mlir_ts::ClassType>(operands[0].getType())
+                                                  : mlir_ts::ClassType();
+            auto storage = classType ? dyn_cast<mlir_ts::ClassStorageType>(classType.getStorageType())
+                                     : mlir_ts::ClassStorageType();
+            if (!storage)
+            {
+                emitError(location, ".gpuCopyFields(to, from) takes two objects of a class");
+                return mlir::failure();
+            }
+
+            CAST_A(from, location, classType, operands[1], genContext);
+            gpuCopyFields(location, operands[0], from, storage);
+            return mlir::success();
+        }
+
+        // .gpuFieldsOf(o) and .gpuFieldsInto(o, t) (gpuFold's snippet, a class value): an object's fields as a tuple of
+        // numbers (gpuClassFieldsTuple's), and a tuple's into an object's: the folded value comes back to the CPU as an
+        // array of numbers does, inside a batch too, where the objects it keeps come back only when it ends
+        if (functionName == ".gpuFieldsOf" || functionName == ".gpuFieldsInto")
+        {
+            auto into = functionName == ".gpuFieldsInto";
+            auto classType = operands.size() == (into ? 2u : 1u) ? dyn_cast<mlir_ts::ClassType>(operands[0].getType())
+                                                                : mlir_ts::ClassType();
+            auto storage = classType ? dyn_cast<mlir_ts::ClassStorageType>(classType.getStorageType())
+                                     : mlir_ts::ClassStorageType();
+            if (!storage)
+            {
+                emitError(location) << functionName << " takes an object of a class";
+                return mlir::failure();
+            }
+
+            SmallVector<unsigned> path;
+            SmallVector<std::pair<SmallVector<unsigned>, mlir::Type>> leaves;
+            gpuClassLeaves(storage, path, leaves);
+            auto tupleType = gpuClassFieldsTuple(classType);
+            if (into)
+            {
+                CAST_A(tuple, location, tupleType, operands[1], genContext);
+                for (auto [index, leaf] : llvm::enumerate(leaves))
+                {
+                    auto value = builder.create<mlir_ts::ExtractPropertyOp>(location, leaf.second, tuple,
+                                                                           MLIRHelper::getStructIndex(builder, index));
+                    builder.create<mlir_ts::StoreOp>(location, value,
+                                                     gpuClassFieldRef(location, operands[0], storage, leaf.first));
+                }
+
+                return mlir::success();
+            }
+
+            mlir::Value tuple = builder.create<mlir_ts::UndefOp>(location, tupleType);
+            for (auto [index, leaf] : llvm::enumerate(leaves))
+            {
+                auto value = builder.create<mlir_ts::LoadOp>(location, leaf.second,
+                                                             gpuClassFieldRef(location, operands[0], storage, leaf.first));
+                tuple = builder.create<mlir_ts::InsertPropertyOp>(location, tupleType, value, tuple,
+                                                                  MLIRHelper::getStructIndex(builder, index));
+            }
+
+            return V(tuple);
         }
 
         if (functionName == ".gpuBack")
@@ -7590,6 +7744,147 @@ function __gpu_sort_T(__a: T[]) {
             type = found ? found : type;
         }
         return isa_and_nonnull<mlir_ts::ClassType>(type) ? type : mlir::Type();
+    }
+
+    // A class gpuMap's function or gpuFold's kernel returns (#1448): the result's objects are made on the CPU before
+    // the launch, as objects of that class (.gpuBlank), and the kernel copies each value's fields into one
+    // (.gpuCopyFields). So the class is one whose objects can be made without their constructor and whose fields
+    // the GPU copies by value: not abstract, no subclass (whose object, returned, would be copied as the class's), a
+    // class of this program, and fields of numbers, integers, floats, booleans and tuples of those (a base class's
+    // too). A field holding an object, an array or a string would hold one the thread made, on its stack.
+    mlir::LogicalResult MLIRGenImpl::gpuResultClass(mlir::Location location, mlir_ts::ClassType classType,
+                                                     StringRef builtin)
+    {
+        auto what = builtin == "gpuMap" ? "gpuMap's function" : "gpuFold's kernel";
+        auto classInfo = getClassInfoByFullName(classType.getName().getValue());
+        if (!classInfo || classInfo->isDeclaration || classInfo->isImport || classInfo->isDynamicImport ||
+            classInfo->isCppVTable || classInfo->isValue)
+        {
+            emitError(location) << what << " returns an object of '" << to_print(classType)
+                                << "', a class the GPU's results cannot be made of (a class of this program's)";
+            return mlir::failure();
+        }
+
+        if (classInfo->isAbstract)
+        {
+            emitError(location) << what << " returns an object of the abstract class '" << to_print(classType)
+                                << "': the results are made as objects of the class it returns";
+            return mlir::failure();
+        }
+
+        for (auto &other : moduleClasses)
+        {
+            for (auto base = other.get(); base; base = base->baseClasses.empty() ? nullptr : base->baseClasses.front().get())
+            {
+                if (base != other.get() && base == classInfo.get())
+                {
+                    emitError(location) << what << " returns an object of '" << to_print(classType)
+                                        << "', which '" << to_print(other->classType)
+                                        << "' extends: the results are made as objects of the class it returns, and "
+                                           "a subclass's object would lose its own fields";
+                    return mlir::failure();
+                }
+            }
+        }
+
+        auto vtableId = MLIRHelper::TupleFieldName(VTABLE_NAME, builder.getContext());
+        std::function<mlir::LogicalResult(mlir_ts::ClassStorageType)> fieldsFit =
+            [&](mlir_ts::ClassStorageType storage) -> mlir::LogicalResult {
+            for (auto field : storage.getFields())
+            {
+                if (isa<mlir_ts::OpaqueType>(field.type) && field.id == vtableId)
+                    continue;
+                if (auto base = dyn_cast<mlir_ts::ClassStorageType>(field.type))
+                {
+                    if (mlir::failed(fieldsFit(base)))
+                        return mlir::failure();
+                    continue;
+                }
+                if (!gpuElementSize(field.type))
+                {
+                    auto name = dyn_cast_or_null<mlir::StringAttr>(field.id);
+                    emitError(location) << what << " returns an object of '" << to_print(classType)
+                                        << "', whose field '" << (name ? name.getValue() : StringRef("?"))
+                                        << "' is not a number, an integer, a float, a boolean or a tuple of those: "
+                                           "the GPU copies the results' fields";
+                    return mlir::failure();
+                }
+            }
+            return mlir::success();
+        };
+
+        auto storage = dyn_cast<mlir_ts::ClassStorageType>(classType.getStorageType());
+        return storage ? fieldsFit(storage) : mlir::failure();
+    }
+
+    // .gpuCopyFields's copy: each field of `from` stored into `to`'s, a base class's (a field of its storage) field by
+    // field too, the vtable's slot left as `to` has it
+    void MLIRGenImpl::gpuCopyFields(mlir::Location location, mlir::Value to, mlir::Value from,
+                                    mlir_ts::ClassStorageType storage)
+    {
+        auto vtableId = MLIRHelper::TupleFieldName(VTABLE_NAME, builder.getContext());
+        for (auto [index, field] : llvm::enumerate(storage.getFields()))
+        {
+            if (isa<mlir_ts::OpaqueType>(field.type) && field.id == vtableId)
+                continue;
+            auto position = builder.getI32IntegerAttr(index);
+            auto toField = builder.create<mlir_ts::PropertyRefOp>(location, mlir_ts::RefType::get(field.type), to, position);
+            auto fromField =
+                builder.create<mlir_ts::PropertyRefOp>(location, mlir_ts::RefType::get(field.type), from, position);
+            if (auto base = dyn_cast<mlir_ts::ClassStorageType>(field.type))
+            {
+                gpuCopyFields(location, toField, fromField, base);
+                continue;
+            }
+
+            auto value = builder.create<mlir_ts::LoadOp>(location, field.type, fromField);
+            builder.create<mlir_ts::StoreOp>(location, value, toField);
+        }
+    }
+
+    // A class's fields the GPU copies (gpuResultClass's), a base class's in their place, as the path of field indices
+    // to each through the storage, and the tuple of them all in that order (.gpuFieldsOf, .gpuFieldsInto)
+    void MLIRGenImpl::gpuClassLeaves(mlir_ts::ClassStorageType storage, SmallVector<unsigned> &path,
+                                     SmallVector<std::pair<SmallVector<unsigned>, mlir::Type>> &leaves)
+    {
+        auto vtableId = MLIRHelper::TupleFieldName(VTABLE_NAME, builder.getContext());
+        for (auto [index, field] : llvm::enumerate(storage.getFields()))
+        {
+            if (isa<mlir_ts::OpaqueType>(field.type) && field.id == vtableId)
+                continue;
+            path.push_back(index);
+            if (auto base = dyn_cast<mlir_ts::ClassStorageType>(field.type))
+                gpuClassLeaves(base, path, leaves);
+            else
+                leaves.push_back({path, field.type});
+            path.pop_back();
+        }
+    }
+
+    mlir_ts::TupleType MLIRGenImpl::gpuClassFieldsTuple(mlir_ts::ClassType classType)
+    {
+        SmallVector<unsigned> path;
+        SmallVector<std::pair<SmallVector<unsigned>, mlir::Type>> leaves;
+        gpuClassLeaves(mlir::cast<mlir_ts::ClassStorageType>(classType.getStorageType()), path, leaves);
+        SmallVector<mlir_ts::FieldInfo> fields;
+        for (auto &leaf : leaves)
+            fields.push_back({mlir::Attribute(), leaf.second, false, mlir_ts::AccessLevel::Public});
+        return mlir_ts::TupleType::get(builder.getContext(), fields);
+    }
+
+    // a reference to the field at `path` of a class object
+    mlir::Value MLIRGenImpl::gpuClassFieldRef(mlir::Location location, mlir::Value object,
+                                              mlir_ts::ClassStorageType storage, ArrayRef<unsigned> path)
+    {
+        mlir::Value reference = object;
+        mlir::Type type = storage;
+        for (auto index : path)
+        {
+            type = mlir::cast<mlir_ts::ClassStorageType>(type).getFields()[index].type;
+            reference = builder.create<mlir_ts::PropertyRefOp>(location, mlir_ts::RefType::get(type), reference,
+                                                               builder.getI32IntegerAttr(index));
+        }
+        return reference;
     }
 
     // An object type's fields as the GPU holds them, by value (object-literal references stage 5): its tuple, an

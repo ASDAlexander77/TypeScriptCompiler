@@ -418,6 +418,30 @@ if (gpu_any_backend)
     set_tests_properties(test-gpu-error-callbacks-sort-keys PROPERTIES
                          PASS_REGULAR_EXPRESSION "gpuSort\\(keys, values\\) sorts keys of numbers, floats or integers by their order"
                          FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed" TIMEOUT 120)
+    # gpuMap and gpuFold to class objects (#1448): made on the CPU, their fields copied by the kernels (run by hand:
+    # gpu_class_results.ts); the classes
+    # whose objects cannot be made so refused
+    add_test(NAME test-gpu-compile-callbacks-classes
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/callbacks_classes.ts" -o -)
+    set_tests_properties(test-gpu-compile-callbacks-classes PROPERTIES
+                         PASS_REGULAR_EXPRESSION "c\"__gpu__gpu_arrow_[0-9_]+\\\\00\""
+                         FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}|LLVM ERROR" TIMEOUT 120)
+    if (TSLANG_GPU_LLD AND gpu_lld_result EQUAL 0)
+        set_tests_properties(test-gpu-compile-callbacks-classes PROPERTIES ENVIRONMENT "TSLANG_LLD=${TSLANG_GPU_LLD}")
+    endif()
+    set(gpu_class_result_errors abstract subclass field)
+    set(gpu_class_result_patterns
+        "gpuMap's function returns an object of the abstract class 'Shape'"
+        "gpuMap's function returns an object of 'P', which 'Q' extends"
+        "gpuFold's kernel returns an object of 'Named', whose field 'name' is not a number")
+    foreach(gpu_class_result_error gpu_class_result_pattern IN ZIP_LISTS gpu_class_result_errors gpu_class_result_patterns)
+        add_test(NAME test-gpu-error-callbacks-class-${gpu_class_result_error}
+                 COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib
+                         "${gpu_compile_dir}/callbacks_class_${gpu_class_result_error}.ts" -o -)
+        set_tests_properties(test-gpu-error-callbacks-class-${gpu_class_result_error} PROPERTIES
+                             PASS_REGULAR_EXPRESSION "${gpu_class_result_pattern}"
+                             FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed" TIMEOUT 120)
+    endforeach()
     add_test(NAME test-gpu-error-typed-array
              COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/small_gaps_typed_array.ts" -o -)
     set_tests_properties(test-gpu-error-typed-array PROPERTIES
@@ -1221,7 +1245,7 @@ endif()
 if ("NVPTX" IN_LIST LLVM_TARGETS_TO_BUILD)
     set(gpu_rc_compiles batch batch_filter kernel classes class_links class_virtual callbacks fused local shared objects objects_recursive
         recursive_stack math_random scan_sort structs typed_arrays reduce small_gaps matmul_kinds helper_array warp print array
-        class_relink class_relink_null class_relink_optional)
+        class_relink class_relink_null class_relink_optional callbacks_classes)
     foreach(gpu_rc_compile IN LISTS gpu_rc_compiles)
         add_test(NAME test-gpu-compile-rc-${gpu_rc_compile}
                  COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib -mm=rc --gpu-arch=sm_75

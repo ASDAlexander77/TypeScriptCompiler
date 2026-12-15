@@ -993,6 +993,13 @@ gpuSort(bodies, (p, q) => p.x - q.x);                        // objects by a fie
   sorts keys of any type by `compare`. `values` has as many elements as `keys`, or it is a `RangeError`. These
   sorts are stable: equal keys keep their order. The GPU sorts the order of the indices (a bitonic sort, ties by
   the index); the CPU then puts the elements in that order.
+- `gpuMap`'s function and `gpuFold`'s kernel may return objects of a class (`(x) => new Vec(x, -x)`). The results
+  are objects of that class made on the CPU before the launch (their constructor not run), and the kernels copy
+  each value's fields into one, so the results have the class's methods and vtable (`instanceof`, virtual calls).
+  A value is copied, not kept: `gpuMap(ps, (p) => p)` gives copies of `ps`'s objects. The class is one whose
+  objects can be made so: not abstract, not extended by another class (whose object, returned, would lose its own
+  fields), and with fields of numbers, integers, floats, booleans and tuples of those (a base class's too); a field
+  holding an object, an array or a string is an error. A map to class objects inside a chain is a call of its own.
 - All of these are supported under `-mm=gc` (the default) and `-mm=rc`.
 
 A `@kernel` function can take a function as a parameter. Give `gpuLaunch`, `gpuReduce`, `gpuMin` or `gpuMax` an
