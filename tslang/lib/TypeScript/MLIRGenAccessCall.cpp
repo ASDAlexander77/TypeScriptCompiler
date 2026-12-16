@@ -652,6 +652,10 @@ namespace mlirgen
 
                     mlir::Value access = mlirGenPropertyAccessExpression(location, casted, name, false, genContext);
 
+                    // ...but of the type it has in all of them: `r.ok` of `{ ok: false ... } | { ok: true ... }` read as the
+                    // first's literal, `false`, was a constant to an `if` and to `m[u.kind]` (#1604)
+                    access = unionLiteralFieldAsDeclared(access, unionType, name);
+
                     // a method of every class the union may hold (`o.name()` of `A | B`) is the method of
                     // the one it holds: a call of it dispatches on the tag (mlirGenUnionMethodCall)
                     SmallVector<ClassInfo::TypePtr> memberClassInfos;
@@ -1929,6 +1933,58 @@ namespace mlirgen
     // The first member of a union of tuples, all of elements only, when each has the element at the constant index
     // `index` holds and the same element types up to it: one laid out alike there, whichever member a value holds.
     // No type otherwise.
+    // `access`, a field of literal type read through the first member of a union, as the union of the literals the
+    // members have for it (`boolean` for `true | false`); `access` as it is where they are all the same one
+    mlir::Value MLIRGenImpl::unionLiteralFieldAsDeclared(mlir::Value access, mlir_ts::UnionType unionType, StringRef name)
+    {
+        auto loadOp = access ? access.getDefiningOp<mlir_ts::LoadOp>() : mlir_ts::LoadOp();
+        auto propertyRefOp = loadOp ? loadOp.getReference().getDefiningOp<mlir_ts::PropertyRefOp>() : mlir_ts::PropertyRefOp();
+        auto accessLiteral = access ? dyn_cast<mlir_ts::LiteralType>(access.getType()) : mlir_ts::LiteralType();
+        if (!propertyRefOp || !accessLiteral)
+        {
+            return access;
+        }
+
+        SmallVector<mlir::Type> types;
+        for (auto member : unionType.getTypes())
+        {
+            if (isa<mlir_ts::NullType, mlir_ts::UndefinedType>(member))
+            {
+                continue;
+            }
+
+            auto tupleType = dyn_cast<mlir_ts::TupleType>(objectTypesAsTuples(member));
+            auto index = tupleType ? tupleType.getIndex(builder.getStringAttr(name)) : -1;
+            if (index < 0)
+            {
+                return access;
+            }
+
+            auto type = tupleType.getFieldInfo(index).type;
+            if (mth.stripLiteralType(type) != accessLiteral.getElementType())
+            {
+                return access;
+            }
+
+            if (!llvm::is_contained(types, type))
+            {
+                types.push_back(type);
+            }
+        }
+
+        if (types.size() < 2)
+        {
+            return access;
+        }
+
+        auto type = isa<mlir_ts::BooleanType>(accessLiteral.getElementType()) || !llvm::all_of(types, llvm::IsaPred<mlir_ts::LiteralType>)
+            ? accessLiteral.getElementType() : getUnionType(types);
+        auto location = loadOp.getLoc();
+        auto reference = builder.clone(*propertyRefOp.getOperation())->getResult(0);
+        reference.setType(mlir_ts::RefType::get(type));
+        return builder.create<mlir_ts::LoadOp>(location, type, reference);
+    }
+
     mlir::Type MLIRGenImpl::unionTuplesCommonPrefixMember(mlir_ts::UnionType unionType, mlir::Value index)
     {
         auto constantOp = index.getDefiningOp<mlir_ts::ConstantOp>();

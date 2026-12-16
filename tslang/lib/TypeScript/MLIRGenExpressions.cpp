@@ -2760,6 +2760,22 @@ namespace mlirgen
         if (method == "fromEntries")
         {
             auto entriesType = evaluate(arguments.front(), genContext);
+            // a Map, or what its `entries()` gives: the array of the pairs it walks (#1612)
+            if (entriesType && arguments.front() != SyntaxKind::ArrayLiteralExpression
+                && !isa<mlir_ts::ArrayType, mlir_ts::ConstArrayType>(entriesType))
+            {
+                NodeArray<Expression> spread;
+                spread.push_back(nf.createSpreadElement(arguments.front()));
+                auto pairs = nf.createArrayLiteralExpression(spread, false);
+                pairs->pos = arguments.front()->pos;
+                pairs->_end = arguments.front()->_end;
+                if (auto pairsType = evaluate(pairs.as<Expression>(), genContext))
+                {
+                    arguments[0] = pairs;
+                    entriesType = pairsType;
+                }
+            }
+
             mlir::Type pairType;
             if (auto arrayType = dyn_cast_or_null<mlir_ts::ArrayType>(entriesType))
             {
@@ -3167,7 +3183,33 @@ namespace mlirgen
         // the positions of the call, for the diagnostics of what is made of it
         arrayLiteral->pos = argument->pos;
         arrayLiteral->_end = argument->_end;
-        auto arrayResult = mlirGen(arrayLiteral.as<Expression>(), genContext);
+        GenContext arrayGenContext(genContext);
+        arrayGenContext.receiverType = mlir::Type();
+        if (method == "entries" && !keys.empty())
+        {
+            // `[string, T][]`, T of every value: a pair made on its own is an array of keys and values both (#1609)
+            SmallVector<mlir::Type> valueTypes;
+            for (auto element : elements)
+            {
+                auto valueType = evaluate(element.as<ArrayLiteralExpression>()->elements[1], genContext);
+                if (!valueType)
+                {
+                    return mlir::failure();
+                }
+
+                valueType = mth.wideStorageType(mth.stripLiteralType(valueType));
+                if (!llvm::is_contained(valueTypes, valueType))
+                {
+                    valueTypes.push_back(valueType);
+                }
+            }
+
+            auto valueType = valueTypes.size() == 1 ? valueTypes.front() : mth.getUnionTypeWithMerge(location, valueTypes);
+            SmallVector<mlir_ts::FieldInfo> pairFields{{mlir::Attribute(), getStringType(), false, mlir_ts::AccessLevel::Public}, {mlir::Attribute(), valueType, false, mlir_ts::AccessLevel::Public}};
+            arrayGenContext.receiverType = getArrayType(getTupleType(pairFields));
+        }
+
+        auto arrayResult = mlirGen(arrayLiteral.as<Expression>(), arrayGenContext);
         EXIT_IF_FAILED_OR_NO_VALUE(arrayResult)
 
         // a new array each call, as mutable as any (`Object.keys(o).push("b")`): not a constant literal's
@@ -3415,6 +3457,12 @@ namespace mlirgen
             && MLIRHelper::getName(callExpr.as<PropertyAccessExpression>()->expression.as<Identifier>()) == "console"
             && llvm::is_contained({"log", "info", "warn", "error", "debug", "trace"},
                                   MLIRHelper::getName(callExpr.as<PropertyAccessExpression>()->name));
+
+        // `xs.filter(isString)`: strings
+        if (auto narrowed = mlirGenFilterByPredicate(callExpression, genContext))
+        {
+            return *narrowed;
+        }
 
         // `f!(x)`: f read out checked, a TypeError where it is missing (CalleeNonNull, TSLANG 187)
         if (callExpr == SyntaxKind::NonNullExpression)
@@ -4154,12 +4202,28 @@ namespace mlirgen
                 if (argument == SyntaxKind::ObjectLiteralExpression)
                 {
                     argument->parent = callExpression;
+                    // (and the literals in it)
+                    std::function<void(ObjectLiteralExpression)> setParents = [&](ObjectLiteralExpression literal) {
+                        for (auto property : literal->properties)
+                        {
+                            property->parent = literal;
+                            if (property == SyntaxKind::PropertyAssignment
+                                && property.as<PropertyAssignment>()->initializer == SyntaxKind::ObjectLiteralExpression)
+                            {
+                                auto inner = property.as<PropertyAssignment>()->initializer;
+                                inner->parent = property;
+                                setParents(inner.as<ObjectLiteralExpression>());
+                            }
+                        }
+                    };
+                    setParents(argument.as<ObjectLiteralExpression>());
                 }
             }
 
             constraintArgumentReceivers(funcResult, callExpression->arguments, constraintReceivers, genContext);
             inferObjectLiteralArgumentReceivers(location, funcResult, callExpression->arguments, argumentReceivers,
                                                 constraintReceivers, genContext);
+            functionArgumentsTypeLiterals(funcResult, callExpression->arguments, argumentReceivers, genContext);
         }
 
         // `fs.push(() => i)`, `fs.unshift(...)` of a `(() => number)[]`: a function written as the item takes its
@@ -4492,6 +4556,81 @@ namespace mlirgen
     // parameter's type with T known is the literal's receiver, which types the members' parameters
     // (getObjectLiteralMemberReceiverFuncType). A receiver that can't be known is left out; one with type parameters
     // still unknown types the members' parameters only (mlirGenOperand).
+    // `xs.reduce(reducer, { count: 0, log: [] })` of `reduce<T, V = T>(this: T[], func: (v: V, ...) => V, initial?: V)`: V is what
+    // the reducer, a function named there, says it takes, and the literal is made as one (#1611). On its own its `log` is an
+    // `any[]` and its count an integer
+    void MLIRGenImpl::functionArgumentsTypeLiterals(mlir::Value funcResult, NodeArray<Expression> arguments,
+                                                    SmallVector<mlir::Type> &receivers, const GenContext &genContext)
+    {
+        if (llvm::none_of(arguments, [](Expression argument) { return argument == SyntaxKind::ObjectLiteralExpression; })
+            || llvm::none_of(arguments, [](Expression argument) { return argument == SyntaxKind::Identifier; }))
+        {
+            return;
+        }
+
+        if (auto extensionOp = funcResult.getDefiningOp<mlir_ts::CreateExtensionFunctionOp>())
+        {
+            funcResult = extensionOp.getFunc();
+        }
+
+        auto symbolOp = funcResult.getDefiningOp<mlir_ts::SymbolRefOp>();
+        if (!symbolOp || !symbolOp->hasAttrOfType<mlir::BoolAttr>(GENERIC_ATTR_NAME))
+        {
+            return;
+        }
+
+        auto info = getGenericFunctionInfoByFullName(symbolOp.getIdentifierAttr().getValue());
+        if (!info || !info->funcOp)
+        {
+            return;
+        }
+
+        auto params = info->funcOp->getParams();
+        auto offset = !params.empty() && params.front()->getName() == THIS_NAME ? 1 : 0;
+        StringMap<mlir::Type> inferredTypes;
+        for (auto [index, argument] : enumerate(arguments))
+        {
+            if (argument == SyntaxKind::SpreadElement || index + offset >= params.size())
+            {
+                break;
+            }
+
+            if (argument != SyntaxKind::Identifier)
+            {
+                continue;
+            }
+
+            auto type = evaluate(argument, genContext);
+            auto paramType = params[index + offset]->getType();
+            if (type && paramType && mth.isAnyFunctionType(type) && !mth.isGenericType(type) && mth.isAnyFunctionType(paramType))
+            {
+                inferType(loc(argument), paramType, type, inferredTypes, genContext);
+            }
+        }
+
+        receivers.resize(std::max<size_t>(receivers.size(), arguments.size()));
+        for (auto [index, argument] : enumerate(arguments))
+        {
+            if (argument == SyntaxKind::SpreadElement || index + offset >= params.size())
+            {
+                break;
+            }
+
+            auto paramType = params[index + offset]->getType();
+            auto genericType = paramType ? dyn_cast<mlir_ts::NamedGenericType>(mth.stripOptionalType(paramType)) : mlir_ts::NamedGenericType();
+            if (argument != SyntaxKind::ObjectLiteralExpression || receivers[index] || !genericType)
+            {
+                continue;
+            }
+
+            auto type = inferredTypes.lookup(genericType.getName().getValue());
+            if (type && !mth.isGenericType(type) && isa<mlir_ts::ObjectType, mlir_ts::TupleType, mlir_ts::InterfaceType>(type))
+            {
+                receivers[index] = type;
+            }
+        }
+    }
+
     void MLIRGenImpl::inferObjectLiteralArgumentReceivers(mlir::Location location, mlir::Value funcResult,
                                                           NodeArray<Expression> arguments, SmallVector<mlir::Type> &receivers,
                                                           ArrayRef<mlir::Type> constraints, const GenContext &genContext)
@@ -6297,6 +6436,9 @@ namespace mlirgen
         std::string returnedBy;
         // the call the literal itself is an argument of
         Node givenTo;
+        // the argument it is in, and the properties it is reached by there (`f({ props: { c: 1 } })`, #1594)
+        Expression givenArgument = objectLiteral;
+        SmallVector<std::string> givenPath;
 
         // (each node of a tree from a work list: a recursion overflowed the stack on a long `a + b + c ...`, #1439)
         auto visitAll = [](Node from, std::function<void(Node)> each) {
@@ -6307,6 +6449,21 @@ namespace mlirgen
         };
 
         Node parent = objectLiteral->parent;
+        while (parent && parent == SyntaxKind::PropertyAssignment
+               && parent.as<PropertyAssignment>()->initializer == givenArgument
+               && parent.as<PropertyAssignment>()->name == SyntaxKind::Identifier
+               && parent->parent && parent->parent == SyntaxKind::ObjectLiteralExpression)
+        {
+            givenPath.insert(givenPath.begin(), MLIRHelper::getName(parent.as<PropertyAssignment>()->name));
+            givenArgument = parent->parent.as<Expression>();
+            parent = parent->parent->parent;
+        }
+
+        if (!givenPath.empty() && (!parent || parent != SyntaxKind::CallExpression))
+        {
+            return;
+        }
+
         if (parent && parent == SyntaxKind::VariableDeclaration)
         {
             auto declaration = parent.as<VariableDeclaration>();
@@ -6320,7 +6477,7 @@ namespace mlirgen
         // ...or given itself to a generic function (`test({ n: 2 })`): its type parameter's constraint says what the
         // fields are (#1516). A parameter of a known type is the literal's receiver already.
         else if (parent && parent == SyntaxKind::CallExpression
-                 && llvm::any_of(parent.as<CallExpression>()->arguments, [&](Expression argument) { return argument == objectLiteral; }))
+                 && llvm::any_of(parent.as<CallExpression>()->arguments, [&](Expression argument) { return argument == givenArgument; }))
         {
             givenTo = parent;
         }
@@ -6524,6 +6681,13 @@ namespace mlirgen
             evaluate(callee, [&](mlir::Value value) { constraintType = constraintOfGenericParameter(value, index, evalGenContext); },
                      evalGenContext);
             // (none: a type parameter with no constraint, or not a generic function)
+            for (auto &name : givenPath)
+            {
+                constraintType = constraintType ? mth.stripOptionalType(constraintType) : constraintType;
+                constraintType = constraintType && isa<mlir_ts::InterfaceType, mlir_ts::ObjectType, mlir_ts::TupleType, mlir_ts::ClassType>(constraintType)
+                    ? mth.getFieldTypeByFieldName(constraintType, MLIRHelper::TupleFieldName(name, builder.getContext())) : mlir::Type();
+            }
+
             if (constraintType)
             {
                 expects(constraintType);
@@ -6535,7 +6699,7 @@ namespace mlirgen
             auto call = givenTo.as<CallExpression>();
             for (auto [index, argument] : llvm::enumerate(call->arguments))
             {
-                if (argument == objectLiteral)
+                if (argument == givenArgument)
                 {
                     expectsConstraint(call->expression, index);
                 }

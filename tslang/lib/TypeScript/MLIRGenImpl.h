@@ -2755,6 +2755,37 @@ class MLIRGenImpl
 
     // inferType helpers; return true when the template kind matched and inference was handled
 
+    // `{ c: 0 }` beside a `{ c: number }` already inferred: the literal's integer is that number, and its empty array that
+    // array (`xs.reduce(reducer, { c: 0, log: [] })`, #1611)
+    bool literalObjectFits(mlir::Type literalType, mlir::Type type)
+    {
+        auto literalTuple = dyn_cast<mlir_ts::TupleType>(mth.removeConstType(objectTypesAsTuples(literalType)));
+        auto tuple = dyn_cast<mlir_ts::TupleType>(objectTypesAsTuples(type));
+        if (!literalTuple || !tuple || literalTuple == tuple || literalTuple.size() != tuple.size())
+        {
+            return false;
+        }
+
+        for (auto [literalField, field] : llvm::zip(literalTuple.getFields(), tuple.getFields()))
+        {
+            auto from = mth.stripLiteralType(literalField.type);
+            auto to = field.type;
+            auto emptyArray = [](mlir::Type type) {
+                auto constArrayType = dyn_cast<mlir_ts::ConstArrayType>(type);
+                auto arrayType = dyn_cast<mlir_ts::ArrayType>(type);
+                return (constArrayType && constArrayType.getSize() == 0) || (arrayType && isa<mlir_ts::AnyType, mlir_ts::NeverType>(arrayType.getElementType()));
+            };
+            if (literalField.id != field.id
+                || !(from == to || (isa<mlir_ts::NumberType>(to) && isa<mlir::IntegerType, mlir::FloatType>(from))
+                     || (isa<mlir_ts::ArrayType>(to) && emptyArray(from)) || literalObjectFits(literalField.type, to)))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
     bool tryInferNamedGeneric(mlir::Location location, mlir::Type templateType, mlir::Type concreteType,
                               StringMap<mlir::Type> &results);
 
@@ -9618,7 +9649,7 @@ class MLIRGenImpl
                         })
                         .Case<mlir::StringAttr>([&](auto strAttr) {
                             return builder.create<mlir_ts::ConstantOp>(
-                                location, getBooleanType(), builder.getBoolAttr(!(strAttr.getValue().empty())));
+                                location, getBooleanType(), builder.getBoolAttr(strAttr.getValue().empty()));
                         })                         
                         .Default([](auto) {
                             return mlir::Value();
@@ -9793,7 +9824,8 @@ class MLIRGenImpl
                 collectElseSafeCases(leftExpression, leftExpressionValue, elseSafeCases, genContext);
                 addElseSafeCastStatements(elseSafeCases, genContext);
 
-                auto result = mlirGen(rightExpression, genContext);
+                auto result = mlirGen(rightExpression, saveResult || !genContext.receiverType
+                    ? logicalRightContext(rightExpression, leftExpressionValue.getType(), genContext) : GenContext(genContext));
                 EXIT_IF_FAILED_OR_NO_VALUE(result)
                 resultFalse = V(result);
 
@@ -9805,6 +9837,13 @@ class MLIRGenImpl
                 // `a ||= b` of an accessor (mlirGenLogicalAssignment): assigned only where `a` is false
                 if (saveResult)
                 {
+                    // (a literal as the type of `a`, so that what is stored is what the expression is, #1605)
+                    auto storedType = getNonNullishType(leftExpressionValue.getType());
+                    if (resultFalse.getType() != storedType && isa<mlir_ts::ConstArrayType, mlir_ts::ConstTupleType>(resultFalse.getType()))
+                    {
+                        CAST(resultFalse, location, storedType, resultFalse, genContext);
+                    }
+
                     auto saved = mlirGenSaveLogicOneItem(location, leftExpressionValue, resultFalse, genContext);
                     EXIT_IF_FAILED(saved)
                 }
@@ -10080,6 +10119,24 @@ class MLIRGenImpl
     // result, as TypeScript has it - nothing is stored (no setter runs) where it does. Storing the merge
     // of `a` and `b` back would also give -mm=own a place assigned a merge of its own value. The value of
     // the expression is the place read again after it: `b` where it was assigned, `a` where not.
+    // the right side of `a ??= []`, `a ||= {}` and `a ?? []` takes its type from `a` (#1605): a literal made of its own type
+    // was converted where it is stored and again as the value of the expression, two arrays
+    GenContext logicalRightContext(Expression rightExpression, mlir::Type leftType, const GenContext &genContext)
+    {
+        GenContext rightGenContext(genContext);
+        auto right = stripParentheses(rightExpression);
+        if (right == SyntaxKind::ArrayLiteralExpression || right == SyntaxKind::ObjectLiteralExpression)
+        {
+            auto type = getNonNullishType(leftType);
+            if (isa<mlir_ts::ArrayType, mlir_ts::TupleType, mlir_ts::ObjectType, mlir_ts::InterfaceType, mlir_ts::ClassType>(type))
+            {
+                rightGenContext.receiverType = type;
+            }
+        }
+
+        return rightGenContext;
+    }
+
     ValueOrLogicalResult mlirGenLogicalAssignment(BinaryExpression binaryExpressionAST, SyntaxKind opCode,
                                                   const GenContext &genContext)
     {
@@ -10152,7 +10209,7 @@ class MLIRGenImpl
                 addElseSafeCastStatements(elseSafeCases, genContext);
             }
 
-            auto result2 = mlirGen(rightExpression, genContext);
+            auto result2 = mlirGen(rightExpression, logicalRightContext(rightExpression, leftExpressionValue.getType(), genContext));
             EXIT_IF_FAILED_OR_NO_VALUE(result2)
             auto rightExpressionValue = V(result2);
             if (mlir::failed(instantiateGenericsForBinaryOp(location, leftExpressionValue, rightExpressionValue, genContext)))
@@ -10201,7 +10258,9 @@ class MLIRGenImpl
         // `a` that is only null or undefined - `x` narrowed so by `x = null` - always gives `b`
         auto leftAlwaysNullish =
             isa<mlir_ts::NullType>(leftNonNullishType) || isa<mlir_ts::UndefinedType>(leftNonNullishType);
-        auto resultWhenFalseType = evaluate(rightExpression, genContext);
+        auto rightGenContext = saveResult || !genContext.receiverType
+            ? logicalRightContext(rightExpression, leftExpressionValue.getType(), genContext) : GenContext(genContext);
+        auto resultWhenFalseType = evaluate(rightExpression, rightGenContext);
         auto defaultUnionType = getUnionType(location, leftNonNullishType, resultWhenFalseType);
         auto merged = false;
         auto resultType = leftAlwaysNullish
@@ -10226,7 +10285,7 @@ class MLIRGenImpl
         auto ifOp = builder.create<mlir_ts::IfOp>(location, mlir::TypeRange{resultType}, ifCond, true);
 
         builder.setInsertionPointToStart(&ifOp.getThenRegion().front());
-        auto result2 = mlirGen(rightExpression, genContext);
+        auto result2 = mlirGen(rightExpression, rightGenContext);
         EXIT_IF_FAILED_OR_NO_VALUE(result2)
         auto resultTrue = V(result2);
 
@@ -10234,6 +10293,12 @@ class MLIRGenImpl
         {
             return mlir::failure();
         }        
+
+        // (a literal that is not of `a`'s type yet, so that what is stored is what the expression is)
+        if (saveResult && resultTrue.getType() != leftNonNullishType && resultType == leftNonNullishType)
+        {
+            CAST(resultTrue, location, resultType, resultTrue, genContext);
+        }
 
         // `a ??= b` of an accessor (mlirGenLogicalAssignment): assigned only where `a` is null or undefined
         if (saveResult)
@@ -11006,6 +11071,93 @@ class MLIRGenImpl
         return ValueOrLogicalResult(callResult.getResult(0));
     }
 
+    // calls of `filter` whose result is converted already (mlirGenFilterByPredicate)
+    llvm::DenseSet<const void *> narrowedFilterCalls;
+
+    // `xs.filter(isString)`, isString a type predicate, is an array of what the predicate says, as TypeScript's overload
+    // has it (#1607): `xs.filter(isString).map(v => <string>v)`. No value where the call is not one
+    std::optional<ValueOrLogicalResult> mlirGenFilterByPredicate(CallExpression callExpression, const GenContext &genContext)
+    {
+        auto callee = callExpression->expression;
+        if (callee != SyntaxKind::PropertyAccessExpression || callExpression->arguments.size() != 1
+            || callExpression->typeArguments.size() > 0
+            || MLIRHelper::getName(callee.as<PropertyAccessExpression>()->name) != "filter"
+            || narrowedFilterCalls.contains(callExpression.operator->()))
+        {
+            return std::nullopt;
+        }
+
+        auto callback = stripParentheses(callExpression->arguments.front());
+        TypeNode predicateNode;
+        mlir::Type predicateType;
+        if (callback == SyntaxKind::ArrowFunction || callback == SyntaxKind::FunctionExpression)
+        {
+            auto typeNode = callback.as<FunctionLikeDeclarationBase>()->type;
+            if (!typeNode || typeNode != SyntaxKind::TypePredicate)
+            {
+                return std::nullopt;
+            }
+
+            predicateNode = typeNode.as<TypePredicateNode>()->type;
+            predicateType = predicateNode ? getType(predicateNode, genContext) : mlir::Type();
+        }
+        else if (callback == SyntaxKind::Identifier || callback == SyntaxKind::PropertyAccessExpression)
+        {
+            auto callbackType = evaluate(callback, genContext);
+            auto resultType = callbackType && mth.isAnyFunctionType(callbackType) ? mth.getReturnTypeFromFuncRef(callbackType) : mlir::Type();
+            if (auto typePredicateType = dyn_cast_or_null<mlir_ts::TypePredicateType>(resultType))
+            {
+                predicateType = typePredicateType.getElementType();
+            }
+        }
+
+        if (!predicateType || mth.isGenericType(predicateType))
+        {
+            return std::nullopt;
+        }
+
+        auto arrayType = dyn_cast_or_null<mlir_ts::ArrayType>(evaluate(callee.as<PropertyAccessExpression>()->expression, genContext));
+        if (!arrayType || arrayType.getElementType() == predicateType)
+        {
+            return std::nullopt;
+        }
+
+        NodeFactory nf(NodeFactoryFlags::None);
+        auto placed = [&](auto made) {
+            made->pos = callExpression->pos;
+            made->_end = callExpression->_end;
+            return made;
+        };
+        GenContext narrowedGenContext(genContext);
+        narrowedGenContext.typeAliasMap.insert({".FILTER_S", predicateType});
+        NodeArray<ParameterDeclaration> parameters;
+        parameters.push_back(placed(nf.createParameterDeclaration(undefined, undefined, placed(nf.createIdentifier(S("v"))))));
+        auto typeNode = predicateNode ? predicateNode : nf.createTypeReferenceNode(nf.createIdentifier(S(".FILTER_S")).as<Node>()).as<TypeNode>();
+        auto body = placed(nf.createAsExpression(placed(nf.createIdentifier(S("v"))), typeNode));
+        NodeArray<Expression> arguments;
+        arguments.push_back(placed(nf.createArrowFunction(undefined, undefined, parameters, undefined,
+                                                          nf.createToken(SyntaxKind::EqualsGreaterThanToken), body)));
+        narrowedFilterCalls.insert(callExpression.operator->());
+        auto call = placed(nf.createCallExpression(placed(nf.createPropertyAccessExpression(callExpression, nf.createIdentifier(S("map")))),
+                                                   undefined, arguments));
+        // (while it is made only: the call may be made again, where its type is asked first)
+        auto result = mlirGen(call.as<Expression>(), narrowedGenContext);
+        narrowedFilterCalls.erase(callExpression.operator->());
+        return result;
+    }
+
+    Expression instanceofArrayAsCall(BinaryExpression binaryExpressionAST)
+    {
+        NodeFactory nf(NodeFactoryFlags::None);
+        NodeArray<Expression> arguments;
+        arguments.push_back(binaryExpressionAST->left);
+        auto call = nf.createCallExpression(
+            nf.createPropertyAccessExpression(nf.createIdentifier(S("Array")), nf.createIdentifier(S("isArray"))), undefined, arguments);
+        call->pos = binaryExpressionAST->pos;
+        call->_end = binaryExpressionAST->_end;
+        return call;
+    }
+
     ValueOrLogicalResult mlirGenInstanceOfLogic(BinaryExpression binaryExpressionAST, const GenContext &genContext)
     {
         auto location = loc(binaryExpressionAST);
@@ -11075,6 +11227,17 @@ class MLIRGenImpl
             EXIT_IF_FAILED_OR_NO_VALUE(resultLeft)
 
             return mlirGenBooleanValue(location, isObject);
+        }
+
+        // `x instanceof Array` is `Array.isArray(x)`: an array is no object of a class here (#1614)
+        if (binaryExpressionAST->right == SyntaxKind::Identifier
+            && MLIRHelper::getName(binaryExpressionAST->right.as<Identifier>()) == "Array")
+        {
+            auto leftType = evaluate(binaryExpressionAST->left, genContext);
+            if (leftType && !isa<mlir_ts::ClassType, mlir_ts::InterfaceType>(leftType))
+            {
+                return mlirGen(instanceofArrayAsCall(binaryExpressionAST), genContext);
+            }
         }
 
         // check if we need to call hasInstance
@@ -16254,6 +16417,9 @@ class MLIRGenImpl
                                                                  const GenContext &genContext);
 
     ValueOrLogicalResult mlirGen(CallExpression callExpression, const GenContext &genContext);
+    void functionArgumentsTypeLiterals(mlir::Value funcResult, NodeArray<Expression> arguments,
+                                       SmallVector<mlir::Type> &receivers, const GenContext &genContext);
+
     void inferObjectLiteralArgumentReceivers(mlir::Location location, mlir::Value funcResult, NodeArray<Expression> arguments,
                                              SmallVector<mlir::Type> &receivers, ArrayRef<mlir::Type> constraints,
                                              const GenContext &genContext);
@@ -17529,6 +17695,19 @@ class MLIRGenImpl
             if (mlir::failed(processArrayElementForValues(*it, values, arrayInfo, genContext)))
             {
                 return mlir::failure();
+            }
+        }
+
+        // (`console.log(a, f())` prints what `a` holds when f has run, #1618)
+        GenContext plainGenContext(genContext);
+        plainGenContext.inspectArguments = false;
+        for (auto &value : values)
+        {
+            if (value.inspectLater)
+            {
+                auto inspected = mlirGenInspectString(location, value.value, false, plainGenContext);
+                EXIT_IF_FAILED_OR_NO_VALUE(inspected)
+                value.value = V(inspected);
             }
         }
 
@@ -18940,6 +19119,8 @@ class MLIRGenImpl
         bool isVariableSizeOfSpreadElement;
         // a spread of an array literal written there (`[...[1, 2]]`): a new array, which nothing else holds
         bool spreadOfLiteral = false;
+        // an argument of console.log, not text yet: made so when every argument has its value (#1618)
+        bool inspectLater = false;
     };
 
     mlir::LogicalResult accumulateArrayItemType(mlir::Location location, mlir::Type type, struct ArrayInfo &arrayInfo,
@@ -19281,12 +19462,11 @@ class MLIRGenImpl
             // an argument of console.log: printed as console.log prints it (`[ 1, 2 ]`), not as String() makes it
             if (genContext.inspectArguments && !isa<mlir_ts::StringType>(type))
             {
-                GenContext plainGenContext(genContext);
-                plainGenContext.inspectArguments = false;
-                auto inspected = mlirGenInspectString(location, itemValue, false, plainGenContext);
-                EXIT_IF_FAILED_OR_NO_VALUE(inspected)
-                itemValue = V(inspected);
-                type = itemValue.getType();
+                values.push_back({itemValue, false, false});
+                values.back().inspectLater = true;
+                arrayInfo.isConst = false;
+                accumulateArrayItemType(location, getStringType(), arrayInfo, false);
+                return mlir::success();
             }
 
             if (auto castType = recevierContext.isCastNeeded(type))
@@ -24275,6 +24455,8 @@ class MLIRGenImpl
     mlir::Value emptyFieldValue(mlir::Location location, mlir::Type type, const GenContext &genContext);
     bool hasElementFill(mlir::Type type);
     mlir::Value elementFillValue(mlir::Location location, mlir::Type type, const GenContext &genContext);
+    mlir::Value unionLiteralFieldAsDeclared(mlir::Value access, mlir_ts::UnionType unionType, StringRef name);
+
     mlir::Type unionTuplesCommonPrefixMember(mlir_ts::UnionType unionType, mlir::Value index);
 
     // TODO: needs to unified with selectFieldsValues

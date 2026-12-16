@@ -3017,6 +3017,12 @@ namespace mlirgen
             if (auto name = dyn_cast_or_null<mlir::StringAttr>(field.id))
             {
                 key = name.getValue().str();
+                // (nor one named by a `Symbol("s")`, whose name is `Symbol(s)@<where>`, mlirGenSymbolCall; #1613)
+                if (StringRef(key).starts_with("Symbol(") && StringRef(key).contains(")@"))
+                {
+                    continue;
+                }
+
                 // an accessor is a function field named get_x / set_x; a value field may be named so too
                 auto isAccessor = isa<mlir_ts::FunctionType, mlir_ts::HybridFunctionType, mlir_ts::BoundFunctionType>(field.type)
                     && key.size() > 4 && (StringRef(key).starts_with("get_") || StringRef(key).starts_with("set_"));

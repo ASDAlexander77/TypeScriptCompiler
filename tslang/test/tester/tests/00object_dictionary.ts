@@ -130,8 +130,18 @@ function spreadOfRecord() {
     assert(b["q1"] == 2 && b["z"] == 1);
 }
 
+// `(d[k] ??= []).push(x)`: the list kept is the one pushed into (#1605)
+function listsByKey() {
+    const lists: { [k: string]: number[] } = {};
+    (lists["a"] ??= []).push(1);
+    (lists["a"] ??= []).push(2);
+    (lists["b"] ||= []).push(3);
+    assert(lists["a"]!.length == 2 && lists["b"]!.length == 1);
+}
+
 function main() {
     spreadOfRecord();
+    listsByKey();
     const d: { [key: string]: number } = { a: 1, get: 5 };
     const k = "x" + 1;
     d[k] = 2;

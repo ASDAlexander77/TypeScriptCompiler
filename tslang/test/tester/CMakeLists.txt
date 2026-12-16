@@ -2425,6 +2425,17 @@ foreach(mm gc rc none own)
     tslang_add_test(NAME test-jit-${mm}-shared-import-same-names COMMAND test-runner -jit -shared -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/import_same_names.ts" "${PROJECT_SOURCE_DIR}/test/tester/tests/export_same_names.ts" "${PROJECT_SOURCE_DIR}/test/tester/tests/export_same_names_b.ts")
 endforeach()
 
+# more of them: tagged unions, nested literals, self-reading arrows, entries, symbols, optional methods (#1594, #1604-#1615)
+foreach(mm gc rc none own)
+    tslang_add_test(NAME test-compile-${mm}-00-everyday-types2 COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00everyday_types2.ts")
+    tslang_add_test(NAME test-jit-${mm}-00-everyday-types2 COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00everyday_types2.ts")
+endforeach()
+
+foreach(mm gc rc none)
+    tslang_add_test(NAME test-compile-${mm}-00-entries-of-functions COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00entries_of_functions.ts")
+    tslang_add_test(NAME test-jit-${mm}-00-entries-of-functions COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00entries_of_functions.ts")
+endforeach()
+
 # everyday programs: unions asserted, defaults of options, recursive mapped types, enum keys, pick (#1597, #1598, #1600-#1602)
 foreach(mm gc rc none own)
     tslang_add_test(NAME test-compile-${mm}-00-everyday-types COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00everyday_types.ts")

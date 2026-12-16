@@ -2115,10 +2115,22 @@ namespace mlirgen
                      && item->name == SyntaxKind::Identifier)
             {
                 if (auto selfReadType = inferTypeOfInitializerReadingItself(item, varClass, genContext);
-                    selfReadType && isa<mlir_ts::ObjectType, mlir_ts::TupleType>(selfReadType)
+                    // (or a function whose signature is written, read by one in it: `const sum = (t: Tree): number => ...
+                    // t.children.reduce((a, c) => a + sum(c), 0)`, #1608)
+                    selfReadType
                     && functionInInitializerReadsName(item->initializer, MLIRHelper::getName(item->name)))
                 {
-                    declarationGenContext.globalWrittenType = selfReadType;
+                    // (a `const` function is the function of that name: it is known by it while its body is found, as one
+                    // declared `function` is)
+                    if (varClass.type == VariableType::Const
+                        && (item->initializer == SyntaxKind::ArrowFunction || item->initializer == SyntaxKind::FunctionExpression))
+                    {
+                        item->initializer->internalFlags |= InternalFlags::NamesItselfInFunction;
+                    }
+                    else
+                    {
+                        declarationGenContext.globalWrittenType = selfReadType;
+                    }
                 }
             }
 

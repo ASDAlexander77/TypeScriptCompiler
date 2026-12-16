@@ -1,5 +1,20 @@
 # What's new
 
+- A literal field of a tagged union is read as what every member has for it: `if (r.ok)` runs the right branch and `names[u.kind]`
+  reads the right member. It was the first member's literal, with no error (#1604).
+- `(lists[key] ??= []).push(x)` pushes into the list that is kept; it was a copy (#1605).
+- `!""` is true when written as a constant.
+- `xs.filter(isString)` with a type predicate is a `string[]` (#1607).
+- A `const` arrow of the module can be called by an arrow inside it (#1608).
+- `Object.entries(o)` of an object gives `[string, T]` pairs, which can be destructured; `Object.fromEntries` takes a `Map`
+  and an iterator too (#1609, #1612).
+- `xs.reduce<Record<string, T>>(f, {})`, and `xs.reduce(reducer, { count: 0, log: [] })` with a named reducer (#1610, #1611).
+- Keys that are symbols are left out of `Object.keys`, `for...in` and `JSON.stringify` (#1613).
+- `x instanceof Array` is `Array.isArray(x)` (#1614).
+- An object without an optional method of its interface (`run?(x: number): number`) can be given for it; the method reads as
+  `undefined` (#1615).
+- `console.log` makes text of its arguments when all of them are evaluated (#1618).
+- `f({ props: { c: 1 } })` where a constraint says `c` is a `number` (#1594).
 - An object, or an element of an array of objects, can be asserted to a union of object types: `o as Shape`. It is the member
   whose required fields it has (#1597).
 - An arrow function can be the default of a destructured option whose type is an interface: `{ format = (x) => ... }: Options`

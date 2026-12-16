@@ -601,7 +601,7 @@ namespace mlirgen
                     // ...in either order
                 }
                 else if (!isa<mlir_ts::NamedGenericType>(existType.second) && mergeTypes && !arrayMerge &&
-                    mth.numberLiteralFits(type, existType.second))
+                    (mth.numberLiteralFits(type, existType.second) || literalObjectFits(type, existType.second)))
                 {
                     // a number literal argument yields to the type T already has from another one, when
                     // it holds the literal's value: `add<T>(ta: TA<T>, i: int, v: T)` called as
@@ -610,7 +610,7 @@ namespace mlirgen
                     type = existType.second;
                 }
                 else if (!isa<mlir_ts::NamedGenericType>(existType.second) && mergeTypes && !arrayMerge &&
-                         mth.numberLiteralFits(existType.second, type))
+                         (mth.numberLiteralFits(existType.second, type) || literalObjectFits(existType.second, type)))
                 {
                     // ...in either order: `add2<T>(v: T, ta: TA<T>)`
                 }
