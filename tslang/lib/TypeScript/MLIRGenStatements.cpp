@@ -667,7 +667,18 @@ namespace mlirgen
 
         if (isExpression(body))
         {
-            auto result = mlirGen(body.as<Expression>(), genContext);
+            // expected to be what the function says it returns, as the return statement's value is (`(): [number, string] =>
+            // [1, "x"]` was made an array, #1548). Not an object literal, which is cast to it once made: made as it, the
+            // parameters it holds are borrows -mm=own refuses (own_fallback_returned_record_loop.ts)
+            GenContext receiverTypeGenContext(genContext);
+            if (auto exactReturnType = getExplicitReturnTypeOfCurrentFunction(genContext);
+                exactReturnType && stripParentheses(body.as<Expression>()) != SyntaxKind::ObjectLiteralExpression)
+            {
+                receiverTypeGenContext.clearReceiverTypes();
+                receiverTypeGenContext.receiverType = exactReturnType;
+            }
+
+            auto result = mlirGen(body.as<Expression>(), receiverTypeGenContext);
             EXIT_IF_FAILED(result)
             auto resultValue = V(result);
             // a read with no value in a discovery pass is one not resolved yet (`() => this.prop`, a get

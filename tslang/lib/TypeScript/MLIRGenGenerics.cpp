@@ -420,7 +420,9 @@ namespace mlirgen
                 return true;
             }
 
-            if (funcType.size() > 0 || tempfuncType.size() == 0)
+            // a callback may take fewer parameters than it is given (`map(() => [1, 2])`): its result infers all the same.
+            // With none it did not, and V was `any` (#1550). Its parameters do not: they are what it can take (`unknown`,
+            // a T of its own), not what it is given
             {
                 inferTypeFuncType(location, tempfuncType, funcType, results, genContext);
 

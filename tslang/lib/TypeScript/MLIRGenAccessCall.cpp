@@ -12645,6 +12645,13 @@ function __gpu_sort_T(__a: T[]) {
                                                : name == "String"  ? mlir::Type(getStringType())
                                                : name == "Boolean" ? mlir::Type(getBooleanType())
                                                                    : mlir::Type();
+                    // `String(null)`: the text, which is no null cast to a string (#1549)
+                    if (name == "String" && isa<mlir_ts::NullType>(operands.front().getType()))
+                    {
+                        value = V(builder.create<mlir_ts::ConstantOp>(location, getStringType(), builder.getStringAttr("null")));
+                        return;
+                    }
+
                     if (primitiveType)
                     {
                         value = operands.front().getType() == primitiveType
@@ -13871,6 +13878,17 @@ function __gpu_sort_T(__a: T[]) {
             if (!key && name == SyntaxKind::ComputedPropertyName)
             {
                 auto keyResult = mlirGen(name.as<ComputedPropertyName>()->expression, genContext);
+                if (keyResult.failed_or_no_value())
+                {
+                    return ValueOrLogicalResult(mlir::failure());
+                }
+
+                key = V(keyResult);
+            }
+            else if (!key && name == SyntaxKind::NumericLiteral)
+            {
+                // `{ 1: "a" }`: the number, made a key as `d[1]` makes it one
+                auto keyResult = mlirGen(name.as<Expression>(), genContext);
                 if (keyResult.failed_or_no_value())
                 {
                     return ValueOrLogicalResult(mlir::failure());

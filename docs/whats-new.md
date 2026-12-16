@@ -50,6 +50,16 @@
   undefined is `=== undefined` (#1538). `null` can be given for an optional `unknown`.
 - Two characters of a string joined, `s[0] + s[1]`, are a string; their codes were added (#1540). A character has a string's
   members: `s[0].toUpperCase()`, `s[0].length` (#1541).
+- A variable that is assigned later, a field or an element that began as a character of a string is a string: after
+  `let t = s[0]`, `t += "z"` left one garbage character (#1547). A `char[]` is written as one: `const b: char[] = [...s]`.
+- `{ ...defaults, ...options }` keeps the default of an option that is not given; it was `undefined` (#1552). One given as
+  `undefined` keeps it too. `-mm=own` refuses it for strings and arrays, as it does `{ n: o.name ?? "d" }`.
+- An object of number keys, `{ [n: number]: T }` or `Record<number, T>` (not yet a generic interface), is a dictionary: it can be
+  indexed by a variable (#1551). An array given for a dictionary is an error; the program crashed.
+- A callback with no parameters given where some are expected gives the call its result's type: `map(() => [1, 2])` made
+  `any`s (#1550). An untyped callback can be given through `?.`, `a?.forEach(x => ...)` (#1546); an arrow's body is what its
+  declared result says, `(): [number, string] => [1, "x"]` (#1548); `String(null)`, `"" + null` and a `null` in a template
+  compile (#1549).
 - A constructor's parameter property may have a default value that reads the parameters before it
   (`constructor(public x: number, public z = x + 1)`). It failed with `can't resolve name: x` (#1494).
 - A class field's initializer reads the names around the class, not the constructor's parameters (`p = x` of

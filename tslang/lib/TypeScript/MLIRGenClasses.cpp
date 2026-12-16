@@ -2710,7 +2710,7 @@ namespace mlirgen
         // implements an interface's `type: "bar"`), as a parameter property's is
         if (init && !typeProvided)
         {
-            type = mth.wideStorageType(type);
+            type = mth.characterAsString(mth.wideStorageType(type));
         }
 
         // a field's type inferred from `fn = () => 0` is `() => number`, which a capturing closure

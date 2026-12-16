@@ -1489,7 +1489,10 @@ namespace mlirgen
         auto indexSignature = member.as<IndexSignatureDeclaration>();
         if (indexSignature->parameters.size() != 1 || !indexSignature->type ||
             !indexSignature->parameters.front()->type ||
-            indexSignature->parameters.front()->type != SyntaxKind::StringKeyword)
+            (indexSignature->parameters.front()->type != SyntaxKind::StringKeyword &&
+             // (a generic one of number keys stays an interface: others extend it, `interface C extends B, A<string>`)
+             (indexSignature->parameters.front()->type != SyntaxKind::NumberKeyword ||
+              interfaceDeclarationAST->typeParameters.size() > 0)))
         {
             return false;
         }
