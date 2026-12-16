@@ -12,6 +12,7 @@
 #include "TypeScript/LibraryDeclarations.h"
 
 #include "MLIRGenImpl.h"
+#include "TypeScript/RecursiveTypeAliases.h"
 
 
 
@@ -1025,6 +1026,11 @@ namespace mlirgen
         Parser parser;
         auto sourceFile = parser.parseSourceFile(fileName, decodeSourceText(text), ScriptTarget::Latest);
         sourceFile->resolvedPath = convertUTF8toWide(canonicalPath.str());
+        // (an object type names itself as an interface only)
+        if (text.contains("type "))
+        {
+            RecursiveTypeAliases().rewrite(sourceFile);
+        }
 
         ReadFacts facts;
         facts.canonicalPath = canonicalPath.str();

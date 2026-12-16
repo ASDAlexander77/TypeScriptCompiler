@@ -2376,6 +2376,15 @@ foreach(mm gc rc none own)
     tslang_add_test(NAME test-jit-${mm}-00-for-in-union COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00for_in_union.ts")
 endforeach()
 
+# a type alias that names itself through an object type (#1556)
+foreach(mm gc rc none)
+    tslang_add_test(NAME test-compile-${mm}-00-recursive-alias COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00recursive_alias.ts")
+    tslang_add_test(NAME test-jit-${mm}-00-recursive-alias COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00recursive_alias.ts")
+    tslang_add_test(NAME test-compile-${mm}-export-import-recursive-alias COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/import_recursive_alias.ts" "${PROJECT_SOURCE_DIR}/test/tester/tests/export_recursive_alias.ts")
+    tslang_add_test(NAME test-compile-${mm}-shared-export-import-recursive-alias COMMAND test-runner -shared -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/import_recursive_alias.ts" "${PROJECT_SOURCE_DIR}/test/tester/tests/export_recursive_alias.ts")
+    tslang_add_test(NAME test-jit-${mm}-shared-export-import-recursive-alias COMMAND test-runner -jit -shared -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/import_recursive_alias.ts" "${PROJECT_SOURCE_DIR}/test/tester/tests/export_recursive_alias.ts")
+endforeach()
+
 # pop and shift of an empty array are undefined (#1545)
 foreach(mm gc rc none own)
     tslang_add_test(NAME test-compile-${mm}-00-pop-shift-undefined COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00pop_shift_undefined.ts")
@@ -7259,8 +7268,7 @@ add_test(NAME test-compile-gc-api-gc
 # A type alias that contains itself is one error, not a stack overflow (issue #370). The follow-on
 # messages ("can't find type", "generic type ... can't be found") would only repeat it. A stack
 # overflow prints nothing, so it fails the PASS expression.
-foreach(type_alias_circular_name tuple_reference object object_optional declared_param mutual exported
-                                 generic union_array namespaced)
+foreach(type_alias_circular_name tuple_reference declared_param union_array)
     add_test(NAME test-compile-type-alias-circular-${type_alias_circular_name}
              COMMAND $<TARGET_FILE:tslang> --emit=obj --no-default-lib -mm=none
                      "${PROJECT_SOURCE_DIR}/test/tester/type-alias-circular/${type_alias_circular_name}.ts"
@@ -7268,6 +7276,15 @@ foreach(type_alias_circular_name tuple_reference object object_optional declared
     set_tests_properties(test-compile-type-alias-circular-${type_alias_circular_name}
                          PROPERTIES PASS_REGULAR_EXPRESSION "type alias '[A-Za-z]+' circularly references itself"
                                     FAIL_REGULAR_EXPRESSION "can't find type|can't be found|can't resolve name|Stack dump|Assertion failed")
+endforeach()
+# ...and one that does through an object type is an interface of that name (#1556)
+foreach(type_alias_circular_name object object_optional mutual exported generic namespaced)
+    add_test(NAME test-compile-type-alias-recursive-${type_alias_circular_name}
+             COMMAND $<TARGET_FILE:tslang> --emit=obj --no-default-lib -mm=none
+                     "${PROJECT_SOURCE_DIR}/test/tester/type-alias-circular/${type_alias_circular_name}.ts"
+                     -o "${CMAKE_CURRENT_BINARY_DIR}/type-alias-recursive-${type_alias_circular_name}.obj")
+    set_tests_properties(test-compile-type-alias-recursive-${type_alias_circular_name}
+                         PROPERTIES FAIL_REGULAR_EXPRESSION "error|Stack dump|Assertion failed")
 endforeach()
 tslang_add_test(NAME test-jit-type-alias-not-circular COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/type-alias-circular/positive.ts")
 tslang_add_test(NAME test-compile-type-alias-not-circular COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/type-alias-circular/positive.ts")
