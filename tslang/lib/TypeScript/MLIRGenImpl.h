@@ -2742,6 +2742,8 @@ class MLIRGenImpl
     bool tryInferMapped(mlir::Location location, mlir::Type templateType, mlir::Type concreteType,
                         StringMap<mlir::Type> &results, const GenContext &genContext);
 
+    Expression allSettledOfCalls(CallExpression callExpression);
+
     bool isKeysOfMappedParameter(GenericFunctionInfo::TypePtr functionGenericTypeInfo, StringRef typeParamName);
 
     bool tryInferRef(mlir::Location location, mlir::Type templateType, mlir::Type concreteType,

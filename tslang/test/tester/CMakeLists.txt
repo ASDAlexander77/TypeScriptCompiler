@@ -5762,6 +5762,29 @@ foreach(map_result_mm gc own)
     endforeach()
 endforeach()
 
+# Promise.allSettled of a promise that is rejected (#1555), JSON.stringify of objects of different shapes (#1569)
+foreach(settled_test all_settled json_shapes)
+foreach(settled_mm gc rc own)
+    foreach(settled_mode jit compile)
+        add_test(NAME test-${settled_mode}-${settled_mm}-defaultlib-${settled_test}
+                 COMMAND ${CMAKE_COMMAND}
+                         "-DMODE=${settled_mode}"
+                         "-DMM=${settled_mm}"
+                         "-DTSLANG=$<TARGET_FILE:tslang>"
+                         "-DTSLANG_BIN=${CMAKE_BINARY_DIR}/bin"
+                         "-DTEST=${CMAKE_CURRENT_SOURCE_DIR}/defaultlib/${settled_test}.ts"
+                         "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/${settled_test}-${settled_mm}-${settled_mode}"
+                         "-DGC_LIB=${TEST_GC_LIBDIR}"
+                         "-DLLVM_LIB=${defaultlib_collector_llvm_lib}"
+                         "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
+                         "-DOPT=${defaultlib_collector_opt}"
+                         "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build;${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
+                         -P "${CMAKE_CURRENT_SOURCE_DIR}/own-defaultlib-facts.cmake")
+        set_tests_properties(test-${settled_mode}-${settled_mm}-defaultlib-${settled_test} PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
+    endforeach()
+endforeach()
+endforeach()
+
 # `Array(n)` without `new` is `new Array(n)`, and `new Array(n)` given to a `string[]` has its elements, against the
 # real default library (whose static class Array the call was). Skipped when that model's default library has not
 # been built.
