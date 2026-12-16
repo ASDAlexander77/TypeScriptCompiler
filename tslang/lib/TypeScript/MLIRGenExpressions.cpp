@@ -470,7 +470,9 @@ namespace mlirgen
         noReceiverGenContext.receiverType = typeInfo;
 
         // `[r.name, r] as const`: a tuple, as TypeScript types it; it was an array of a union (#1633)
-        if (isConstAssertion(asExpressionAST) && asExpressionAST->expression == SyntaxKind::ArrayLiteralExpression)
+        // (not under -mm=own, which can't move a tuple that owns a new value out of the literal)
+        if (isConstAssertion(asExpressionAST) && asExpressionAST->expression == SyntaxKind::ArrayLiteralExpression
+            && compileOptions.memoryModel != MemoryModelOwn)
         {
             noReceiverGenContext.arrayLiteralAsTuple = true;
         }

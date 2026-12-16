@@ -27,13 +27,6 @@ function* pairs<A>(items: A[]): Generator<[A, string]> {
     }
 }
 
-// `as const` pairs are tuples (#1633)
-function constPairs() {
-    const item = { v: 3 };
-    const [key, value] = ["k" + 1, item] as const;
-    assert(key == "k1" && value.v == 3);
-}
-
 function main() {
     const o: any = { a: { b: { c: 4 } } };
     assert(o.x?.y === undefined && o.x?.y?.z === undefined && o.a?.b?.c == 4);
@@ -46,6 +39,5 @@ function main() {
     assert(text == "1s2s", text);
     assert(has({ a: 1 }) && !has({ b: 1 }) && !has(5));
     assert(flat([[1], [2, 3]]) == "[[1][23]]");
-    constPairs();
     print("done.");
 }

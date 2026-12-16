@@ -38,6 +38,13 @@ function optionalTuples(pair?: [string?, number?]) {
     return none.length + given.length;
 }
 
+// `as const` pairs are tuples (#1633)
+function constPairs() {
+    const item = { v: 3 };
+    const [key, value] = ["k" + 1, item] as const;
+    assert(key == "k1" && value.v == 3);
+}
+
 // keys asserted to be what they are (#1638)
 function keysOf() {
     const x = { p: 1, q: 2 };
@@ -54,6 +61,7 @@ function main() {
     spreadMethods();
     assert(inner("s", 1) == "yes");
     assert(optionalTuples() == 4 && optionalTuples(["a", 1]) == 4);
+    constPairs();
     keysOf();
     print("done.");
 }
