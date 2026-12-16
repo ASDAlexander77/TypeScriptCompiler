@@ -2425,6 +2425,24 @@ foreach(mm gc rc none own)
     tslang_add_test(NAME test-jit-${mm}-shared-import-same-names COMMAND test-runner -jit -shared -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/import_same_names.ts" "${PROJECT_SOURCE_DIR}/test/tester/tests/export_same_names.ts" "${PROJECT_SOURCE_DIR}/test/tester/tests/export_same_names_b.ts")
 endforeach()
 
+# a literal's method given for an optional one, and what an asserted literal lacks (#1585, #1588)
+foreach(mm gc rc none own)
+    tslang_add_test(NAME test-compile-${mm}-00-literal-methods-optional COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00literal_methods_optional.ts")
+    tslang_add_test(NAME test-jit-${mm}-00-literal-methods-optional COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00literal_methods_optional.ts")
+endforeach()
+
+# the type of a method read from an interface, interfaces in an intersection (#1586, #1587, #1590)
+foreach(mm gc rc none own)
+    tslang_add_test(NAME test-compile-${mm}-00-member-types COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00member_types.ts")
+    tslang_add_test(NAME test-jit-${mm}-00-member-types COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00member_types.ts")
+endforeach()
+
+# arrays given for unknown[] (#1589); not own: an array of arrays is not copied there
+foreach(mm gc rc none)
+    tslang_add_test(NAME test-compile-${mm}-00-unknown-arrays COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00unknown_arrays.ts")
+    tslang_add_test(NAME test-jit-${mm}-00-unknown-arrays COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00unknown_arrays.ts")
+endforeach()
+
 # `{} as T` with an optional member in T (#1581)
 foreach(mm gc rc none own)
     tslang_add_test(NAME test-compile-${mm}-00-assert-empty-literal COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00assert_empty_literal.ts")

@@ -2064,6 +2064,7 @@ namespace mlirgen
                     if (found != fields.end())
                     {
                         pickedFields.push_back(*found);
+                        pickedFields.back().type = functionTypeWithoutThis(pickedFields.back().type);
                     }
                 }
             };
@@ -2124,6 +2125,7 @@ namespace mlirgen
                 if (!existKey(field, keys))
                 {
                     pickedFields.push_back(field);
+                    pickedFields.back().type = functionTypeWithoutThis(field.type);
                 }
             }
         }
@@ -2643,6 +2645,28 @@ namespace mlirgen
                    : mlir::Type();
     }
 
+    // The type of a method read from an object type, an interface or a class as a type of its own (`P["m"]`, `{ [K in keyof P]:
+    // P[K] }`, `Pick<P, "m">`): a function, with no `this`. The method's type has the object first, and a function given for
+    // it was called with the object for its first argument (#1586)
+    mlir::Type MLIRGenImpl::functionTypeWithoutThis(mlir::Type type)
+    {
+        if (auto optionalType = dyn_cast_or_null<mlir_ts::OptionalType>(type))
+        {
+            return getOptionalType(functionTypeWithoutThis(optionalType.getElementType()));
+        }
+
+        auto funcType = dyn_cast_or_null<mlir_ts::FunctionType>(type);
+        // (not a method of an object literal: its type says that the literal, made again for what is inferred from it, makes
+        // the member a method again - markClosureMembers)
+        if (!funcType || funcType.getNumInputs() == 0 || !isa<mlir_ts::OpaqueType, mlir_ts::ClassType>(funcType.getInput(0)))
+        {
+            return type;
+        }
+
+        return mlir_ts::HybridFunctionType::get(builder.getContext(), funcType.getInputs().drop_front(), funcType.getResults(),
+                                                funcType.isVarArg());
+    }
+
     mlir::Type MLIRGenImpl::getIndexedAccessType(mlir::Location location, mlir::Type type, mlir::Type indexType, const GenContext &genContext)
     {
         // in case of Generic Methods but not specialized yet
@@ -2730,23 +2754,30 @@ namespace mlirgen
 
         if (auto objType = dyn_cast<mlir_ts::ObjectType>(type))
         {
-            return mth.getFieldTypeByIndexType(type, indexType);
+            return functionTypeWithoutThis(mth.getFieldTypeByIndexType(type, indexType));
         }
 
         if (auto classType = dyn_cast<mlir_ts::ClassType>(type))
         {
-            return mth.getFieldTypeByIndexType(type, indexType);
+            // (its methods are no fields of its storage: `C["m"]` was `never`)
+            if (auto literalType = dyn_cast<mlir_ts::LiteralType>(indexType))
+            {
+                auto fieldType = mth.getFieldTypeByFieldName(type, literalType.getValue());
+                return fieldType ? functionTypeWithoutThis(fieldType) : getNeverType();
+            }
+
+            return functionTypeWithoutThis(mth.getFieldTypeByIndexType(type, indexType));
         }
 
         // TODO: sync it with mth.getFields
         if (isa<mlir_ts::TupleType, mlir_ts::ValueType>(type))
         {
-            return mth.getFieldTypeByIndexType(type, indexType);
+            return functionTypeWithoutThis(mth.getFieldTypeByIndexType(type, indexType));
         }
 
         if (auto interfaceType = dyn_cast<mlir_ts::InterfaceType>(type))
         {
-            return mth.getFieldTypeByIndexType(type, indexType);
+            return functionTypeWithoutThis(mth.getFieldTypeByIndexType(type, indexType));
         }
 
         if (auto anyType = dyn_cast<mlir_ts::AnyType>(type))
@@ -4309,6 +4340,60 @@ namespace mlirgen
         return isa<mlir_ts::NeverType>(type) && !(isPrimitiveOrUnionOfThem(left) && isPrimitiveOrUnionOfThem(right)) ? left : type;
     }
 
+    bool MLIRGenImpl::haveFieldOfTwoTypes(ArrayRef<mlir::Type> types)
+    {
+        llvm::SmallDenseMap<mlir::Attribute, mlir::Type> fieldTypes;
+        for (auto type : types)
+        {
+            SmallVector<mlir_ts::FieldInfo> fields;
+            if (mlir::failed(mth.getFields(type, fields, true)))
+            {
+                continue;
+            }
+
+            for (auto &field : fields)
+            {
+                if (!field.id || mth.isAnyFunctionType(mth.stripOptionalType(field.type)))
+                {
+                    continue;
+                }
+
+                auto [found, inserted] = fieldTypes.try_emplace(field.id, field.type);
+                if (!inserted && found->second != field.type)
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    // the members of an interface, and of those it extends, as another one's own
+    void MLIRGenImpl::addInterfaceMembers(InterfaceInfo::TypePtr dest, InterfaceInfo::TypePtr src)
+    {
+        for (auto &extent : src->extends)
+        {
+            addInterfaceMembers(dest, std::get<1>(extent));
+        }
+
+        for (auto &method : src->methods)
+        {
+            if (!dest->findMethod(method.name))
+            {
+                dest->methods.push_back(method);
+            }
+        }
+
+        SmallVector<mlir_ts::FieldInfo> fields;
+        for (auto &field : src->fields)
+        {
+            fields.push_back({field.id, field.type, field.isConditional, mlir_ts::AccessLevel::Public});
+        }
+
+        mergeInterfaces(dest, mlir_ts::TupleType::get(builder.getContext(), fields));
+    }
+
     mlir::Type MLIRGenImpl::getIntersectionType(IntersectionTypeNode intersectionTypeNode, const GenContext &genContext)
     {
         mlir_ts::InterfaceType baseInterfaceType;
@@ -4453,6 +4538,23 @@ namespace mlirgen
             auto newInterfaceInfo = newInterfaceType(intersectionTypeNode, declareInterface, genContext);
             if (declareInterface)
             {
+                // A field two of them have, of two types (`P & { a: number }`, P's `a` a `string | number`): an interface that
+                // extends P reads P's `a` in the object as P lays it out. So it extends none of them: their members are its
+                // own, such a field of both types (#1587)
+                if (haveFieldOfTwoTypes(types))
+                {
+                    for (auto type : types)
+                    {
+                        auto interfaceType = dyn_cast<mlir_ts::InterfaceType>(type);
+                        if (auto info = interfaceType ? getInterfaceInfoByFullName(interfaceType.getName().getValue()) : nullptr)
+                        {
+                            addInterfaceMembers(newInterfaceInfo, info);
+                        }
+                    }
+
+                    llvm::erase_if(types, [](mlir::Type type) { return isa<mlir_ts::InterfaceType>(type); });
+                }
+
                 // merge all interfaces;
                 for (auto type : types)
                 {
@@ -4828,8 +4930,35 @@ namespace mlirgen
             // of every cast - see docs/interface-vtable-simplification-design.md §4.
             // an optional member of a @value type is read as the optional value every missing T is
             // (mlirGenInterfaceAddFieldMember)
-            auto isConditional = item.isConditional || conditional;
-            auto type = isConditional && isa<mlir_ts::ValueType>(item.type) ? getOptionalType(item.type) : item.type;
+            // (so may be one of a type literal, `{ z?: number }`, whose type says so: it had to be in a class given)
+            auto optionalType = dyn_cast<mlir_ts::OptionalType>(item.type);
+            auto itemType = optionalType && !isa<mlir_ts::ValueType>(optionalType.getElementType())
+                                ? optionalType.getElementType() : item.type;
+            auto isConditional = item.isConditional || conditional || !!optionalType;
+            auto type = isConditional && isa<mlir_ts::ValueType>(itemType) ? getOptionalType(itemType) : itemType;
+
+            // one of an interface before it too (`P & { a: number }`, P has an `a`): the member of both (#1587)
+            if (auto name = dyn_cast_or_null<mlir::StringAttr>(item.id))
+            {
+                // (a method stays what it is)
+                if (dest->findMethod(name.getValue()))
+                {
+                    continue;
+                }
+
+                if (auto *field = dest->findField(item.id))
+                {
+                    type = intersectFieldTypes(field->type, type);
+                    isConditional = isConditional && field->isConditional;
+                    if (dest->getFieldIndex(item.id) >= 0)
+                    {
+                        field->type = type;
+                        field->isConditional = isConditional;
+                        continue;
+                    }
+                }
+            }
+
             dest->fields.push_back({item.id, type, isConditional, 0, dest->getNextVTableMemberIndex()});
         }
 

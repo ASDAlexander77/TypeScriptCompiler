@@ -14,6 +14,10 @@ namespace mlirgen
 
     ValueOrLogicalResult MLIRGenImpl::mlirGen(Expression expressionAST, const GenContext &genContext)
     {
+        // (an argument in an asserted literal, `{ v: f({}) } as T`, is not asserted)
+        MLIRValueGuard<bool> literalGuard(literalIsAsserted);
+        literalIsAsserted = literalIsAsserted && isLiteralExpression(expressionAST);
+
         // the object of a `?.` that the optional chain around it has read and tested
         if (!optionalChainObjects.empty())
         {
@@ -371,15 +375,21 @@ namespace mlirgen
         return resolveFunctionWithCapture(location, funcOp.getName(), funcOp.getFunctionType(), mlir::Value(), isGeneric, genContext);
     }
 
-    // an object or an array literal, in parentheses or not
-    static bool isLiteralExpression(Expression expression)
+    // What a field of an asserted literal holds that the literal lacks: undefined, 0, false, "", null
+    mlir::Value MLIRGenImpl::emptyFieldValue(mlir::Location location, mlir::Type type, const GenContext &genContext)
     {
-        while (expression == SyntaxKind::ParenthesizedExpression)
+        if (auto value = elementFillValue(location, type, genContext))
         {
-            expression = expression.as<ParenthesizedExpression>()->expression;
+            return value;
         }
 
-        return expression == SyntaxKind::ObjectLiteralExpression || expression == SyntaxKind::ArrayLiteralExpression;
+        if (isa<mlir_ts::ObjectType, mlir_ts::ClassType, mlir_ts::InterfaceType, mlir_ts::ArrayType>(type))
+        {
+            // (no object: a null, which strict null checks refuse to cast, and -mm=own knows holds nothing)
+            return builder.create<mlir_ts::CastOp>(location, type, builder.create<mlir_ts::NullOp>(location, getNullType()));
+        }
+
+        return builder.create<mlir_ts::DefaultOp>(location, type);
     }
 
     ValueOrLogicalResult MLIRGenImpl::mlirGen(TypeAssertion typeAssertionAST, const GenContext &genContext)
@@ -4335,7 +4345,45 @@ namespace mlirgen
                                      : mlir_ts::NamedGenericType();
         if (!genericType)
         {
-            return mlir::Type();
+            // T deeper in the parameter's type (`props: Readonly<T>`): that type, of T's constraint (#1590)
+            auto hasConstraint = llvm::any_of(info->typeParams, [](auto &typeParam) { return typeParam->hasConstraint(); });
+            if (!paramType || !hasConstraint || !mth.isGenericType(paramType) || mth.isAnyFunctionType(paramType)
+                || !declarationParams[index]->type)
+            {
+                return mlir::Type();
+            }
+
+            auto savedErrorMessagesCount = genContext.postponedMessages ? genContext.postponedMessages->size() : 0;
+            GenContext typeGenContext(genContext);
+            typeGenContext.typeParamsWithArgs = info->typeParamsWithArgs;
+            for (auto &typeParam : info->typeParams)
+            {
+                typeGenContext.typeParamsWithArgs[typeParam->getName()] = {typeParam, getNamedGenericType(typeParam->getName())};
+            }
+
+            mlir::Type type;
+            {
+                MLIRNamespaceGuard ng(currentNamespace);
+                currentNamespace = info->elementNamespace;
+                SourceFileScope sourceFileScope(*this, info->sourceFile, info->fileName);
+                for (auto &typeParam : info->typeParams)
+                {
+                    auto constraintType = typeParam->hasConstraint() ? getType(typeParam->getConstraint(), typeGenContext) : mlir::Type();
+                    if (constraintType && !mth.isGenericType(constraintType))
+                    {
+                        typeGenContext.typeParamsWithArgs[typeParam->getName()] = {typeParam, constraintType};
+                    }
+                }
+
+                type = getType(declarationParams[index]->type, typeGenContext);
+            }
+
+            if (genContext.postponedMessages)
+            {
+                rollbackPostponedErrorMessages(genContext.postponedMessages, savedErrorMessagesCount);
+            }
+
+            return type && !mth.isNoneType(type) && !mth.isGenericType(type) ? type : mlir::Type();
         }
 
         for (auto &typeParam : info->typeParams)
@@ -7016,15 +7064,7 @@ namespace mlirgen
                         SmallVector<mlir::Value> values;
                         for (auto &field : destTupleFields)
                         {
-                            auto value = elementFillValue(location, field.type, genContext);
-                            if (!value && isa<mlir_ts::ObjectType, mlir_ts::ClassType, mlir_ts::InterfaceType, mlir_ts::ArrayType>(field.type))
-                            {
-                                // (no object: a null, which strict null checks refuse to cast, and -mm=own knows holds nothing)
-                                value = builder.create<mlir_ts::CastOp>(location, field.type,
-                                                                        builder.create<mlir_ts::NullOp>(location, getNullType()));
-                            }
-
-                            values.push_back(value ? value : V(builder.create<mlir_ts::DefaultOp>(location, field.type)));
+                            values.push_back(emptyFieldValue(location, field.type, genContext));
                         }
 
                         return V(builder.create<mlir_ts::CreateTupleOp>(location, getTupleType(destTupleFields), values));
@@ -7056,17 +7096,48 @@ namespace mlirgen
         // its own, undefined, when it has every other one: it is then laid out as the receiver below and is the value.
         // Built without them, it was converted by reading its fields out of its slot into a new tuple - under -mm=own
         // a borrow of the slot, which can't be stored ("a value that borrows a field cannot be stored").
+        // (its methods are its own too, though they are added below: taken for missing, `{ run() { } }` for `{ run?: () =>
+        // void }` had an undefined `run` in front of its own, and the call found no function, #1585)
+        auto methodIds = objectLiteralMethodIds(oli, genContext);
+        auto hasField = [&](mlir::Attribute id) {
+            return llvm::is_contained(methodIds, id)
+                   || llvm::any_of(oli.fieldInfos, [&](const mlir_ts::FieldInfo &fieldInfo) { return fieldInfo.id == id; });
+        };
+
+        // `{ x: 1 } as { x: number; y: number }`, `{ x: 1 } as I`: TypeScript takes a literal that lacks members when the type
+        // is asserted. They have no value: empty, as those of `{} as T` (#1588)
+        // (not a method of an interface: no value stands for it)
+        if (literalIsAsserted && isa_and_nonnull<mlir_ts::TupleType, mlir_ts::InterfaceType>(oli.receiverType))
+        {
+            SmallVector<mlir_ts::FieldInfo> wantedFields;
+            if (mlir::succeeded(mth.getFields(oli.receiverType, wantedFields, true)))
+            {
+                auto isMethod = [](mlir::Type type) { return isa<mlir_ts::FunctionType>(type); };
+                for (auto &field : wantedFields)
+                {
+                    if (!field.id || hasField(field.id) || field.isConditional || isMethod(field.type)
+                        || isa<mlir_ts::OptionalType, mlir_ts::NeverType>(field.type))
+                    {
+                        continue;
+                    }
+
+                    auto emptyValue = emptyFieldValue(location, field.type, genContext);
+                    if (mlir::failed(addObjectFieldInfo(location, oli, field.id, emptyValue, field.type, genContext)))
+                    {
+                        return mlir::failure();
+                    }
+                }
+            }
+        }
+
         if (auto receiverTuple = dyn_cast_or_null<mlir_ts::TupleType>(oli.receiverType))
         {
-            auto hasField = [&](mlir::Attribute id) {
-                return llvm::any_of(oli.fieldInfos, [&](const mlir_ts::FieldInfo &fieldInfo) { return fieldInfo.id == id; });
-            };
 
             auto missingOnlyOptional = llvm::all_of(receiverTuple.getFields(), [&](const mlir_ts::FieldInfo &field) {
                 return hasField(field.id) || isa<mlir_ts::OptionalType>(field.type);
             });
             auto anyMissing = llvm::any_of(receiverTuple.getFields(), [&](const mlir_ts::FieldInfo &field) { return !hasField(field.id); });
-            if (missingOnlyOptional && anyMissing && oli.methodInfos.empty() && oli.methodInfosWithCaptures.empty())
+            if (missingOnlyOptional && anyMissing)
             {
                 for (auto &field : receiverTuple.getFields())
                 {

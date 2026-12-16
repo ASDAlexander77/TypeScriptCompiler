@@ -1,5 +1,15 @@
 # What's new
 
+- A method of an object literal given for an optional member is called: `const r: { run?: () => void } = { run() { ... } }` threw
+  "a function that is not there is called", and so did some arrow functions under `-mm=own` (#1585).
+- The type of a method read from an interface, a type literal or a class (`P["m"]`, `{ [K in keyof P]: P[K] }`, `Pick<P, "m">`,
+  `Omit`) is a function without `this`. One given for it read the object as its first argument (#1586).
+- A member that an interface and another type of an intersection have is of both types: `P & { a: number }` (#1587).
+- An asserted literal may lack required members, at any depth: `{ x: 1 } as { x: number, y: number }`. They are empty: 0, `""`,
+  `false` or null. Not a method of an interface (#1588).
+- Any array can be given for `unknown[]`, and an array of arrays for `any[]` (a copy, as of other arrays for `any[]`) (#1589).
+- A type parameter is inferred through `Readonly<T>` and other mapped types of `keyof T`, and types the arrow functions in the
+  argument by its constraint (#1590).
 - `{} as T` compiles when `T` has an optional member too. That member is undefined; the others have no value yet: 0, `""`,
   `false` or null. It was `field can't be found in tuple '[]'` (#1581).
 - A member that several types of an intersection have is of the intersection of its types: `{ a: string } & { a: "q" }` has an

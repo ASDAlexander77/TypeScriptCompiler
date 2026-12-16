@@ -21202,6 +21202,53 @@ class MLIRGenImpl
     }
 
     // pass 2: register method prototypes as fields
+    // an object or an array literal, in parentheses or not
+    static bool isLiteralExpression(Expression expression)
+    {
+        while (expression == SyntaxKind::ParenthesizedExpression)
+        {
+            expression = expression.as<ParenthesizedExpression>()->expression;
+        }
+
+        return expression == SyntaxKind::ObjectLiteralExpression || expression == SyntaxKind::ArrayLiteralExpression;
+    }
+
+    // The names of the members mlirGenObjectLiteralMethodPrototypes makes of a literal (an accessor's: the property's)
+    SmallVector<mlir::Attribute> objectLiteralMethodIds(ObjectLiteralInfo &oli, const GenContext &genContext)
+    {
+        auto isFunction = [](auto initializer) {
+            return initializer == SyntaxKind::FunctionExpression || initializer == SyntaxKind::ArrowFunction;
+        };
+
+        SmallVector<mlir::Attribute> ids;
+        auto addId = [&](auto name) {
+            if (auto id = TupleFieldName(name, genContext))
+            {
+                ids.push_back(id);
+            }
+        };
+
+        auto propertyIndex = 0;
+        for (auto &item : oli.objectLiteral->properties)
+        {
+            auto closureMember = isClosureMember(oli, propertyIndex++);
+            if (item == SyntaxKind::PropertyAssignment)
+            {
+                auto propertyAssignment = item.as<PropertyAssignment>();
+                if (!closureMember && isFunction(propertyAssignment->initializer))
+                {
+                    addId(propertyAssignment->name);
+                }
+            }
+            else if (item == SyntaxKind::MethodDeclaration || item == SyntaxKind::GetAccessor || item == SyntaxKind::SetAccessor)
+            {
+                addId(item.as<FunctionLikeDeclarationBase>()->name);
+            }
+        }
+
+        return ids;
+    }
+
     mlir::LogicalResult mlirGenObjectLiteralMethodPrototypes(ObjectLiteralInfo &oli, const GenContext &genContext)
     {
         auto propertyIndex = 0;
@@ -24216,6 +24263,8 @@ class MLIRGenImpl
         ::llvm::ArrayRef<::mlir::typescript::FieldInfo> fields, bool filterSpecialCases, const GenContext &genContext, bool errorAsWarning = false);
 
     mlir::Value absentFieldValue(mlir::Location location, mlir::Type fieldType, const GenContext &genContext);
+
+    mlir::Value emptyFieldValue(mlir::Location location, mlir::Type type, const GenContext &genContext);
     bool hasElementFill(mlir::Type type);
     mlir::Value elementFillValue(mlir::Location location, mlir::Type type, const GenContext &genContext);
     mlir::Type unionTuplesCommonPrefixMember(mlir_ts::UnionType unionType, mlir::Value index);
@@ -25136,6 +25185,12 @@ class MLIRGenImpl
     void addIntersectionField(SmallVector<::mlir::typescript::FieldInfo> &fields, ::mlir::typescript::FieldInfo field);
 
     mlir::Type intersectFieldTypes(mlir::Type left, mlir::Type right);
+
+    mlir::Type functionTypeWithoutThis(mlir::Type type);
+
+    bool haveFieldOfTwoTypes(ArrayRef<mlir::Type> types);
+
+    void addInterfaceMembers(InterfaceInfo::TypePtr dest, InterfaceInfo::TypePtr src);
 
     mlir::Type indexSignatureValueType(mlir::Type type, mlir::Type indexType, const GenContext &genContext);
 
