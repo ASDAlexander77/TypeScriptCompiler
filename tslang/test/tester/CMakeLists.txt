@@ -2327,6 +2327,40 @@ foreach(mm gc rc none)
     tslang_add_test(NAME test-compile-${mm}-00-spread-optional-defaults COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00spread_optional_defaults.ts")
     tslang_add_test(NAME test-jit-${mm}-00-spread-optional-defaults COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00spread_optional_defaults.ts")
 endforeach()
+
+# an object indexed by a union of its keys (#1554)
+foreach(mm gc rc none own)
+    tslang_add_test(NAME test-compile-${mm}-00-object-key-union COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00object_key_union.ts")
+    tslang_add_test(NAME test-jit-${mm}-00-object-key-union COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00object_key_union.ts")
+endforeach()
+
+# an enum's keys, values and entries (#1560)
+foreach(mm gc rc none own)
+    tslang_add_test(NAME test-compile-${mm}-00-enum-keys COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00enum_keys.ts")
+    tslang_add_test(NAME test-jit-${mm}-00-enum-keys COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00enum_keys.ts")
+endforeach()
+
+# a character held in an any is a string (#1558)
+foreach(mm gc rc none own)
+    tslang_add_test(NAME test-compile-${mm}-00-char-in-any COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00char_in_any.ts")
+    tslang_add_test(NAME test-jit-${mm}-00-char-in-any COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00char_in_any.ts")
+endforeach()
+
+# a program's functions named as libc's (#1561); the executable, which is what they broke: exe-libc-names.cmake
+foreach(mm gc rc none own)
+    tslang_add_test(NAME test-jit-${mm}-00-libc-names COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00libc_names.ts")
+endforeach()
+if(UNIX AND NOT APPLE)
+    add_test(NAME test-compile-exe-libc-names
+             COMMAND ${CMAKE_COMMAND}
+                     "-DTSLANG=$<TARGET_FILE:tslang>"
+                     "-DTESTS_DIR=${PROJECT_SOURCE_DIR}/test/tester/tests"
+                     "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/exe-libc-names"
+                     "-DLLVM_LIB=${LLVM_LIBRARY_DIR}"
+                     "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
+                     "-DGC_LIB=${TEST_GC_LIBDIR}"
+                     -P "${CMAKE_CURRENT_SOURCE_DIR}/exe-libc-names.cmake")
+endif()
 # a function with an optional parameter, or one with a default, given where the type's is required (#1506)
 foreach(mm gc rc none own)
     tslang_add_test(NAME test-compile-${mm}-00-optional-param-for-required COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00optional_param_for_required.ts")

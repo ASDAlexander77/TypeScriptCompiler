@@ -230,6 +230,16 @@ namespace mlirgen
             fullNameEnumsMap.insert(fullNamePtr, newEnumPtr);        
         }
 
+        auto &membersInOrder = enumMembersInOrder[fullNamePtr];
+        for (auto enumMember : enumDeclarationAST->members)
+        {
+            auto memberName = MLIRHelper::getName(enumMember->name);
+            if (!llvm::is_contained(membersInOrder, memberName))
+            {
+                membersInOrder.push_back(memberName);
+            }
+        }
+
         if (getExportModifier(enumDeclarationAST))
         {
             addEnumDeclarationToExport(namePtr, currentNamespace, enumType);
