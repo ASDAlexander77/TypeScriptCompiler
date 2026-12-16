@@ -2,6 +2,8 @@
 // in a namespace, names the L there (#1577). And what a module imports of a script, or takes out of a module by
 // destructuring.
 
+// (the reference compiles the script in: its object is not linked too)
+/// <reference path="import_module_type_args_script.ts" />
 import { Shape as Form, sides as count } from './import_module_type_args_script'
 import * as lib from './import_module_type_args_lib'
 import tag from './import_module_type_args_lib'

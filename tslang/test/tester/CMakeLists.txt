@@ -2405,7 +2405,7 @@ foreach(mm gc rc none own)
     tslang_add_test(NAME test-jit-${mm}-import-module-reexports COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/import_module_reexports.ts")
     # a generic's type arguments are read where it is named, not where it is declared
     tslang_add_test(NAME test-jit-${mm}-import-module-type-args COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/import_module_type_args.ts")
-    tslang_add_test(NAME test-compile-${mm}-import-module-type-args COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/import_module_type_args.ts" "${PROJECT_SOURCE_DIR}/test/tester/tests/import_module_type_args_script.ts" "${PROJECT_SOURCE_DIR}/test/tester/tests/import_module_type_args_lib.ts")
+    tslang_add_test(NAME test-compile-${mm}-import-module-type-args COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/import_module_type_args.ts" "${PROJECT_SOURCE_DIR}/test/tester/tests/import_module_type_args_lib.ts")
 endforeach()
 foreach(mm gc rc none own)
     foreach(program import_module_names import_module_reexports)
