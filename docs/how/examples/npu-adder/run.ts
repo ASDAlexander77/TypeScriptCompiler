@@ -7,7 +7,7 @@ import { vocab, steps, asked, width, inner, total, perLayer, positionsAt, layers
 import { weights } from "./weights";
 
 const count = 1024; // sums asked
-const batch = 64; // of them at once: the NPU's compiler takes 6 s for this graph, once, and 36 s for one of 200
+const batch = 64; // of them at once: the NPU's compiler takes 6 s for this graph, once
 
 function letter(c: int): int {
     return c >= 97 ? c - 71 : c >= 65 && c <= 90 ? c - 65 : c == 45 ? 62 : c == 95 ? 63 : c + 4;

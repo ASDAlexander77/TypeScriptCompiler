@@ -3022,6 +3022,171 @@ static void npuNoNpu(void)
     }
 }
 
+// ---- a batch too big to compile whole, run in slices
+//
+// The NPU's compiler takes each matrix of a batch on its own where both operands are batches (attention's two
+// products), about 5 ms each and more the more there are: a transformer's 1000 sequences of 4 heads took 28 minutes
+// to compile, 64 of them 6 seconds. So where a graph has more such matrices than this, and each element of the batch
+// (the first axis) is computed from that element alone, the graph is made for a part of the batch and run once for
+// each part.
+#define NPU_BATCH_MATRICES 1024
+
+static int npuOneOf(const char *type, const char *const *names)
+{
+    for (; *names; names++)
+        if (strcmp(type, *names) == 0)
+            return 1;
+    return 0;
+}
+
+// whether every result's elements along the first axis (`batch` of them) are each made of the inputs' elements at the
+// same place alone, or of inputs all share: `batched` says which inputs those are. Only operations known to keep
+// them apart, so 0 for any other; `matrices` is the count above
+static int npuBatchApart(const NpuProgram *program, int64_t batch, int *batched, int64_t *matrices)
+{
+    static const char *const each[] = {
+        "Add",     "Subtract",  "Multiply",  "Divide",       "Power",      "Maximum",   "Minimum",    "Negative",
+        "Abs",     "Sqrt",      "Exp",       "Log",          "Tanh",       "Sigmoid",   "Relu",       "Floor",
+        "Ceiling", "Gelu",      "Greater",   "GreaterEqual", "Less",       "LessEqual", "Equal",      "NotEqual",
+        "Select",  "LogicalOr", "LogicalAnd", "LogicalNot",  "Convert",    NULL};
+    static const char *const along[] = {"MVN", "ReduceSum", "ReduceMean", "ReduceMax", "ReduceMin", NULL};
+    static NPU_THREAD_LOCAL char apart[NPU_MAX_NODES]; // 1: of the batch, its first axis the batch's
+    *matrices = 0;
+    for (int i = 0; i < program->count; i++)
+    {
+        const NpuNode *node = &program->nodes[i];
+        apart[i] = 0;
+        if (i < program->inputs)
+        {
+            apart[i] = node->rank >= 2 && node->dims[0] == batch;
+            batched[i] = apart[i];
+            continue;
+        }
+
+        int any = 0;
+        for (int o = 0; o < node->arity; o++)
+            any |= apart[node->operands[o]];
+        if (!any)
+            continue;
+        if (node->secondOutput || node->rank < 1 || node->dims[0] != batch)
+            return 0;
+
+        const NpuNode *first = &program->nodes[node->operands[0]];
+        const NpuNode *second = node->arity > 1 ? &program->nodes[node->operands[1]] : NULL;
+        int isProduct = strcmp(node->type, "MatMul") == 0;
+        if (isProduct || npuOneOf(node->type, each))
+        {
+            // one of the batch lines its first axis up with the result's; one all share has none there
+            for (int o = 0; o < node->arity; o++)
+            {
+                const NpuNode *operand = &program->nodes[node->operands[o]];
+                if (apart[node->operands[o]] ? operand->rank != node->rank
+                                             : operand->rank == node->rank && operand->dims[0] != 1)
+                    return 0;
+            }
+            if (isProduct)
+            {
+                if (node->rank < 3)
+                    return 0;
+                int64_t count = 1;
+                for (int d = 0; d < node->rank - 2; d++)
+                    count *= node->dims[d];
+                if (apart[node->operands[0]] && apart[node->operands[1]])
+                    *matrices += count;
+            }
+        }
+        else if (strcmp(node->type, "Softmax") == 0) // (along the last axis)
+        {
+            if (node->rank < 2)
+                return 0;
+        }
+        else if (npuOneOf(node->type, along))
+        {
+            if (!apart[node->operands[0]])
+                return 0;
+            for (int a = 0; a < second->valueCount; a++)
+                if (second->values[a] == 0 || second->values[a] == -first->rank)
+                    return 0;
+        }
+        else if (strcmp(node->type, "Reshape") == 0 || strcmp(node->type, "StridedSlice") == 0)
+        {
+            // (the first axis as it was, so each element's own are reshaped or cut)
+            if (!apart[node->operands[0]])
+                return 0;
+        }
+        else if (strcmp(node->type, "Transpose") == 0)
+        {
+            if (!apart[node->operands[0]] || second->valueCount < 1 || second->values[0] != 0)
+                return 0;
+        }
+        else if (strcmp(node->type, "Concat") == 0)
+        {
+            for (int o = 0; o < node->arity; o++)
+                if (!apart[node->operands[o]])
+                    return 0;
+            if (node->axis == 0)
+                return 0;
+        }
+        else if (strcmp(node->type, "Gather") == 0)
+        {
+            // rows of a table all share (an embedding), by the batch's indices
+            const NpuNode *axis = &program->nodes[node->operands[2]];
+            if (apart[node->operands[0]] || !apart[node->operands[1]] || axis->valueCount != 1 ||
+                axis->values[0] != 0)
+                return 0;
+        }
+        else
+            return 0;
+        apart[i] = 1;
+    }
+
+    for (int r = 0; r < program->results; r++)
+        if (!apart[program->resultNodes[r]])
+            return 0;
+    return 1;
+}
+
+// how many of the batch a graph is made for, 0 for all: `part` is then the program for so many, `dims` its inputs'
+static int64_t npuBatchPart(const NpuProgram *program, NpuProgram *part, int64_t (*dims)[NPU_MAX_RANK], int *batched)
+{
+    const NpuNode *output = &program->nodes[program->resultNodes[0]];
+    int64_t batch = output->rank ? output->dims[0] : 0, matrices;
+    if (batch < 2 || !npuBatchApart(program, batch, batched, &matrices) || matrices <= NPU_BATCH_MATRICES)
+        return 0;
+
+    int64_t size = NPU_BATCH_MATRICES / (matrices / batch);
+    if (size < 1)
+        size = 1;
+    for (int i = 0; i < npuCall.inputs; i++)
+    {
+        memcpy(dims[i], npuCall.dims[i], sizeof(dims[i]));
+        if (batched[i])
+            dims[i][0] = size;
+    }
+
+    // the same operations, each of the batch `size` of them and the others as they were: sizes the program writes
+    // (a reshape to [1000, ...]) are not, and then it is compiled whole
+    if (!npuParseProgram(part, npuCall.program, npuCall.inputs, npuCall.ranks,
+                         (const int64_t(*)[NPU_MAX_RANK])dims) ||
+        part->count != program->count || part->results != program->results)
+        return 0;
+    for (int i = 0; i < program->count; i++)
+    {
+        const NpuNode *whole = &program->nodes[i], *cut = &part->nodes[i];
+        if (whole->rank != cut->rank || (whole->type && (!cut->type || strcmp(whole->type, cut->type) != 0)))
+            return 0;
+        for (int d = 0; d < whole->rank; d++)
+            if (whole->dims[d] != cut->dims[d] && (d != 0 || whole->dims[d] != batch || cut->dims[d] != size))
+                return 0;
+    }
+    for (int r = 0; r < program->results; r++)
+        if (part->nodes[part->resultNodes[r]].dims[0] != size)
+            return 0;
+    return size;
+}
+
+static int npuOverlap(const char *a, int64_t aBytes, const char *b, int64_t bBytes);
+
 // the graph of the call's program and inputs, run: its result copied to `result` (which the front end has not
 // checked: its length is known here)
 static void npuRunCall(TsArray *result, const char *what)
@@ -3077,6 +3242,25 @@ static void npuRunCall(TsArray *result, const char *what)
         return;
     }
 
+    // a batch too big to compile whole: a graph of a part of it, run for each
+    int batched[NPU_MAX_INPUTS] = {0};
+    int64_t partDims[NPU_MAX_INPUTS][NPU_MAX_RANK];
+    int64_t batch = 0, size = 0;
+    NpuProgram *part = malloc(sizeof(NpuProgram));
+    if (!part)
+        npuStop("out of memory", 0);
+    size = npuBatchPart(program, part, partDims, batched);
+    if (size)
+    {
+        batch = program->nodes[program->resultNodes[0]].dims[0];
+        NpuProgram *whole = program;
+        program = part;
+        part = whole;
+    }
+    free(part);
+    const int64_t(*graphDims)[NPU_MAX_RANK] =
+        size ? (const int64_t(*)[NPU_MAX_RANK])partDims : (const int64_t(*)[NPU_MAX_RANK])npuCall.dims;
+
     // the key: the program and the shapes
     static char key[16384]; // (one call at a time: npuEnter)
     int at = snprintf(key, sizeof(key), "%s |", npuCall.program);
@@ -3084,7 +3268,7 @@ static void npuRunCall(TsArray *result, const char *what)
     {
         at += snprintf(key + at, sizeof(key) - at, " ");
         for (int d = 0; d < npuCall.ranks[i] && at < (int)sizeof(key); d++)
-            at += snprintf(key + at, sizeof(key) - at, d ? "x%lld" : "%lld", (long long)npuCall.dims[i][d]);
+            at += snprintf(key + at, sizeof(key) - at, d ? "x%lld" : "%lld", (long long)graphDims[i][d]);
     }
     if (at >= (int)sizeof(key))
         npuStop("the program is too long", 0);
@@ -3094,6 +3278,53 @@ static void npuRunCall(TsArray *result, const char *what)
     free(program);
 
     double start = npuNow();
+    if (size)
+    {
+        // a result written over an input (`npuRun(x, (x) => ..., [x, ...])`) is kept aside until every part has read it
+        char *kept[NPU_MAX_RESULTS] = {NULL};
+        for (int r = 0; r < entry->results; r++)
+        {
+            int64_t resultBytes = (int64_t)(entry->outputBytes[r] / size) * batch;
+            int over = 0;
+            for (int i = 0; i < entry->inputs; i++)
+                over |= npuOverlap((const char *)results[r]->data, resultBytes, (const char *)npuCall.arrays[i]->data,
+                                   batched[i] ? (int64_t)(entry->inputBytes[i] / size) * batch
+                                              : (int64_t)entry->inputBytes[i]);
+            if (over && !(kept[r] = malloc((size_t)resultBytes)))
+                npuStop("out of memory", 0);
+        }
+
+        int runs = 0;
+        for (int64_t from = 0; from < batch; from += size, runs++)
+        {
+            // the last part is as big as the others: it starts where it ends with the batch
+            int64_t first = from + size > batch ? batch - size : from;
+            for (int i = 0; i < entry->inputs; i++)
+                if (batched[i] || runs == 0)
+                    memcpy(entry->buffers[i],
+                           (const char *)npuCall.arrays[i]->data +
+                               (batched[i] ? entry->inputBytes[i] / (size_t)size * (size_t)first : 0),
+                           entry->inputBytes[i]);
+            NPU(npu.zeCommandQueueExecuteCommandLists(npu.queue, 1, &entry->list, NULL), "running the graph");
+            NPU(npu.zeCommandQueueSynchronize(npu.queue, UINT64_MAX), "running the graph");
+            for (int r = 0; r < entry->results; r++)
+                memcpy((kept[r] ? kept[r] : (char *)results[r]->data) +
+                           entry->outputBytes[r] / (size_t)size * (size_t)first,
+                       entry->buffers[entry->inputs + r], entry->outputBytes[r]);
+        }
+
+        for (int r = 0; r < entry->results; r++)
+            if (kept[r])
+            {
+                memcpy(results[r]->data, kept[r], entry->outputBytes[r] / (size_t)size * (size_t)batch);
+                free(kept[r]);
+            }
+        if (npuVerbose())
+            fprintf(stderr, "tslang npu: %s ran in %.3f ms, %d parts of a batch of %lld\n", key, npuNow() - start, runs,
+                    (long long)batch);
+        return;
+    }
+
     for (int i = 0; i < entry->inputs; i++)
         memcpy(entry->buffers[i], npuCall.arrays[i]->data, entry->inputBytes[i]);
     double copiedIn = npuNow();
