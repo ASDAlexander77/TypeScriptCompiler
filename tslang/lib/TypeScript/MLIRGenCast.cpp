@@ -4802,35 +4802,6 @@ namespace mlirgen
         return unionType && llvm::is_contained(unionType.getTypes(), from);
     }
 
-    // the type a literal, or a union of literals of one type (`1 | 2`), is held as; any other type is its own
-    static mlir::Type literalsBaseType(mlir::Type type)
-    {
-        if (auto literalType = dyn_cast<mlir_ts::LiteralType>(type))
-        {
-            return literalType.getElementType();
-        }
-
-        auto unionType = dyn_cast<mlir_ts::UnionType>(type);
-        if (!unionType || unionType.getTypes().empty())
-        {
-            return type;
-        }
-
-        mlir::Type baseType;
-        for (auto memberType : unionType.getTypes())
-        {
-            auto literalType = dyn_cast<mlir_ts::LiteralType>(memberType);
-            if (!literalType || (baseType && literalType.getElementType() != baseType))
-            {
-                return type;
-            }
-
-            baseType = literalType.getElementType();
-        }
-
-        return baseType;
-    }
-
     // whether the parameter `srcInput` is an optional that takes a value of `valueType`: the same type, a `number`
     // taking an integer, or one taking a literal of its type (`(max = 3) => ...` given as `(max: 1 | 2) => void`)
     static bool isOptionalTaking(mlir::Type srcInput, mlir::Type valueType)
@@ -4838,7 +4809,7 @@ namespace mlirgen
         auto optionalType = dyn_cast<mlir_ts::OptionalType>(srcInput);
         if (optionalType && optionalType.getElementType() != valueType)
         {
-            valueType = literalsBaseType(valueType);
+            valueType = MLIRTypeHelper::literalsBaseType(valueType);
         }
 
         return optionalType
@@ -4896,7 +4867,7 @@ namespace mlirgen
                               && isa<mlir_ts::TupleType, mlir_ts::ConstTupleType>(destInput);
             // (and a value where the function takes one or `undefined` - `(max = 3) => ...` given as `(max: number) =>
             // void`: it is given it, #1506)
-            if (srcInput != destInput && !isOptionalTaking(srcInput, destInput)
+            if (srcInput != destInput && !isOptionalTaking(srcInput, destInput) && !MLIRTypeHelper::takesWiderType(srcInput, destInput)
                 && !(isa<mlir_ts::NumberType>(srcInput) && isa<mlir::IntegerType>(destInput))
                 && !(isa<mlir_ts::AnyType>(destInput) && !isa<mlir_ts::AnyType>(srcInput))
                 && !boxesInput)
@@ -5058,8 +5029,16 @@ namespace mlirgen
                                                               mlir::ArrayRef<mlir::Type> srcInputs,
                                                               mlir::TypeRange srcResults, mlir::ValueRange args,
                                                               mlir::TypeRange destResults, mlir::Value resultRef,
-                                                              const GenContext &genContext)
+                                                              const GenContext &callerGenContext)
     {
+        // the adapter is a function of its own: a local a cast of an argument makes (the copy of an object given for
+        // another layout, under -mm=own) is given back where the adapter ends, not by the function it is made in
+        GenContext genContext(callerGenContext);
+        SmallVector<mlir::Value> ownedVars;
+        genContext.clearScopeVars();
+        genContext.ownedVars = &ownedVars;
+        genContext.parentBlockContext = nullptr;
+
         SmallVector<mlir::Value, 4> operands(leading.begin(), leading.end());
         for (auto [index, paramType] : llvm::enumerate(srcInputs))
         {
@@ -5139,14 +5118,18 @@ namespace mlirgen
                 }
             }
 
+            releaseScopeOwnedVars(location, ownedVars);
             builder.create<mlir_ts::ReturnValOp>(location, result, resultRef);
+            return mlir::success();
         }
-        else if (dropResult && ownsResult)
+
+        if (dropResult && ownsResult)
         {
             // dropped as a call statement drops it: an owned temporary nothing takes, released
             callOp->setAttr(OWNED_RESULT_ATTR_NAME, builder.getUnitAttr());
         }
 
+        releaseScopeOwnedVars(location, ownedVars);
         return mlir::success();
     }
 

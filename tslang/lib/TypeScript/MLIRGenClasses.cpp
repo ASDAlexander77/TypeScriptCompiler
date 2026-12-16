@@ -5112,6 +5112,52 @@ genContext);
                         // the method's first input is its `this`, the field's type has none
                         auto match = mth.TestFunctionTypesMatchWithObjectMethods(
                             location, foundMethodPtr->funcType, mlir::cast<mlir_ts::FunctionType>(fieldType), 1, 0);
+                        // a method whose parameters take wider types than the property's (`on(a: any)` for `on: (s: string)
+                        // => void`, #1527): the cell holds an adapter calling it, as an interface's method's slot does
+                        if (match.result != MatchResultType::Match)
+                        {
+                            auto fieldFuncType = mlir::cast<mlir_ts::FunctionType>(fieldType);
+                            auto hasThis = fieldFuncType.getNumInputs() > 0 && MLIRTypeHelper::isThisParamType(fieldFuncType.getInput(0));
+                            SmallVector<mlir::Type> inputs;
+                            if (!hasThis)
+                            {
+                                inputs.push_back(getOpaqueType());
+                            }
+
+                            inputs.append(fieldFuncType.getInputs().begin(), fieldFuncType.getInputs().end());
+                            auto adapterType = getFunctionType(inputs, fieldFuncType.getResults(), fieldFuncType.isVarArg());
+                            // the method as an object's would be: its `this` is the interface's, not the class
+                            SmallVector<mlir::Type> methodInputs(foundMethodPtr->funcType.getInputs());
+                            if (!methodInputs.empty())
+                            {
+                                methodInputs.front() = adapterType.getInput(0);
+                            }
+
+                            auto methodType = getFunctionType(methodInputs, foundMethodPtr->funcType.getResults(),
+                                                              foundMethodPtr->funcType.isVarArg());
+                            if (mth.isArityAdaptableObjectMethod(location, methodType, adapterType))
+                            {
+                                auto adapterName = concat(newClassPtr->fullName, newInterfacePtr->fullName, fieldName.getValue()).str()
+                                                   + "..field_adapt";
+                                // made in this module (a discovery pass's module is thrown away)
+                                if (lookupModuleSymbol<mlir_ts::FuncOp>(adapterName)
+                                    || mlir::succeeded(generateSynthMethodToCallField(location, newClassPtr->classType,
+                                                                                      fieldName.getValue(), adapterName,
+                                                                                      adapterType, genContext,
+                                                                                      methodInputs.size() - 1)))
+                                {
+                                    if (!newClassPtr->findMethod(adapterName))
+                                    {
+                                        newClassPtr->methods.push_back({adapterName, adapterType, adapterName, false, false, false,
+                                                                        -1, -1, mlir_ts::AccessLevel::Public});
+                                    }
+
+                                    foundMethodPtr = newClassPtr->findMethod(adapterName);
+                                    match.result = MatchResultType::Match;
+                                }
+                            }
+                        }
+
                         if (match.result != MatchResultType::Match)
                         {
                             emitError(location) << "method signature not matching '" << fieldName.getValue() << ":"

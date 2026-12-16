@@ -1462,22 +1462,123 @@ class MLIRTypeHelper
         return TestFunctionTypesMatchWithObjectMethods(location, aligned, memberType).result == MatchResultType::Match;
     }
 
+    // the type a literal, or a union of literals of one type (`1 | 2`), is held as; any other type is its own
+    static mlir::Type literalsBaseType(mlir::Type type)
+    {
+        if (auto literalType = dyn_cast<mlir_ts::LiteralType>(type))
+        {
+            return literalType.getElementType();
+        }
+
+        auto unionType = dyn_cast<mlir_ts::UnionType>(type);
+        if (!unionType || unionType.getTypes().empty())
+        {
+            return type;
+        }
+
+        mlir::Type baseType;
+        for (auto memberType : unionType.getTypes())
+        {
+            auto literalType = dyn_cast<mlir_ts::LiteralType>(memberType);
+            if (!literalType || (baseType && literalType.getElementType() != baseType))
+            {
+                return type;
+            }
+
+            baseType = literalType.getElementType();
+        }
+
+        return baseType;
+    }
+
+    // whether the parameter `srcInput` takes every value of `valueType` and more: `any` and `unknown` anything, a union its
+    // members (`(a: string | null) => ...` given as `(s: string) => void`), and a string or a number its literals
+    static bool takesWiderType(mlir::Type srcInput, mlir::Type valueType)
+    {
+        if (isa<mlir_ts::AnyType, mlir_ts::UnknownType>(srcInput))
+        {
+            return true;
+        }
+
+        if (literalsBaseType(valueType) == srcInput)
+        {
+            return true;
+        }
+
+        // an interface, an object of a class (`(b: I) => ...` given as `(s: P) => void`, #1527): the cast of the argument
+        // says whether the class has the interface's members
+        if (isa<mlir_ts::InterfaceType>(srcInput) && isa<mlir_ts::ClassType>(valueType))
+        {
+            return true;
+        }
+
+        // an object type, one with more fields (`(o: { a: number }) => ...` given as `(s: { a: number, b: string }) =>
+        // void`): the same object, or a copy of the fields it names with the "Cloned object" warning, as any object given
+        // for another layout is
+        auto srcObject = dyn_cast<mlir_ts::ObjectType>(srcInput);
+        auto valueObject = dyn_cast<mlir_ts::ObjectType>(valueType);
+        if (srcObject && valueObject)
+        {
+            auto srcTuple = dyn_cast<mlir_ts::TupleType>(srcObject.getStorageType());
+            auto valueTuple = dyn_cast<mlir_ts::TupleType>(valueObject.getStorageType());
+            return srcTuple && valueTuple && srcTuple.size() > 0
+                   && llvm::all_of(srcTuple.getFields(), [&](mlir_ts::FieldInfo field) {
+                          auto index = field.id ? valueTuple.getIndex(field.id) : -1;
+                          return index >= 0 && valueTuple.getFieldInfo(index).type == field.type;
+                      });
+        }
+
+        auto unionType = dyn_cast<mlir_ts::UnionType>(srcInput);
+        if (!unionType)
+        {
+            return false;
+        }
+
+        auto hasMember = [&](mlir::Type type) {
+            return llvm::is_contained(unionType.getTypes(), type)
+                   || llvm::is_contained(unionType.getTypes(), literalsBaseType(type))
+                   || (isa<mlir::IntegerType>(type) && llvm::any_of(unionType.getTypes(), [](mlir::Type member) {
+                          return isa<mlir_ts::NumberType>(member);
+                      }));
+        };
+        auto valueUnion = dyn_cast<mlir_ts::UnionType>(valueType);
+        return hasMember(valueType) || (valueUnion && llvm::all_of(valueUnion.getTypes(), hasMember));
+    }
+
     // An object-literal method (`this` first) an interface's function member can call through a thunk that gives
     // it as many arguments as it takes: it takes fewer parameters than the member (`next()` for `next(value?)`,
     // the rest ignored, as JavaScript does), or more, each of them optional (`next(value?)` for `next()`). The
-    // parameters both have, and the results, match. A generator's `next` is given as an iterator's this way.
+    // parameters both have, and the results, match. A generator's `next` is given as an iterator's this way. So is one
+    // whose parameter takes a wider type than the member's (`{ w: (a: any) => ... }` for `w: (s: string) => void`, #1526):
+    // the thunk's call converts the argument.
     bool isArityAdaptableObjectMethod(mlir::Location location, mlir::Type methodType, mlir::Type memberType)
     {
         auto srcType = dyn_cast<mlir_ts::FunctionType>(methodType);
         auto destType = dyn_cast<mlir_ts::FunctionType>(memberType);
         if (!srcType || !destType || srcType == destType || isObjectFieldFunctionWithoutThis(srcType)
-            || destType.getNumInputs() == 0 || srcType.isVarArg() || destType.isVarArg()
-            || srcType.getNumInputs() == destType.getNumInputs())
+            || destType.getNumInputs() == 0 || srcType.isVarArg() || destType.isVarArg())
         {
             return false;
         }
 
+        // (after `this`)
         auto common = std::min(srcType.getNumInputs(), destType.getNumInputs());
+        SmallVector<mlir::Type> inputs(srcType.getInputs().take_front(common));
+        auto takesWider = false;
+        for (auto index = 1u; index < common; index++)
+        {
+            if (inputs[index] != destType.getInput(index) && takesWiderType(inputs[index], destType.getInput(index)))
+            {
+                inputs[index] = destType.getInput(index);
+                takesWider = true;
+            }
+        }
+
+        if (srcType.getNumInputs() == destType.getNumInputs() && !takesWider)
+        {
+            return false;
+        }
+
         for (auto extra : srcType.getInputs().drop_front(common))
         {
             auto unionType = dyn_cast<mlir_ts::UnionType>(extra);
@@ -1489,7 +1590,6 @@ class MLIRTypeHelper
         }
 
         // the method as if it took the member's parameters past the common ones: then it has to match
-        SmallVector<mlir::Type> inputs(srcType.getInputs().take_front(common));
         inputs.append(destType.getInputs().begin() + common, destType.getInputs().end());
         auto aligned = mlir_ts::FunctionType::get(context, inputs, srcType.getResults(), false);
         return TestFunctionTypesMatchWithObjectMethods(location, aligned, destType).result == MatchResultType::Match;
