@@ -7484,13 +7484,21 @@ class MLIRGenImpl
         return result2;
     }    
 
+    // an `any` narrowed to `safeType`. To a number, it may hold one of any width (typeOfCompareByKind): 10, boxed as an
+    // `s32`, read as an f64 was 5e-323. (The compiler's own helpers have asked for the box's very type.)
+    mlir::Value unboxNarrowedAny(mlir::Location location, mlir::Value anyValue, mlir::Type safeType, const GenContext &genContext)
+    {
+        auto anyNumber = isa<mlir_ts::NumberType>(safeType) && !isInHelperSource(location, genContext);
+        return builder.create<mlir_ts::UnboxOp>(location, safeType, anyValue, anyNumber ? builder.getUnitAttr() : mlir::UnitAttr());
+    }
+
     // the value a narrowing to `safeType` gives `exprValue`, cast the way addSafeCastStatement casts it
     mlir::Value castToNarrowedType(mlir::Location location, mlir::Value exprValue, mlir::Type safeType, const GenContext &genContext)
     {
         auto exprType = exprValue.getType();
         if (isa<mlir_ts::AnyType>(exprType))
         {
-            return builder.create<mlir_ts::UnboxOp>(location, safeType, exprValue);
+            return unboxNarrowedAny(location, exprValue, safeType, genContext);
         }
 
         if (auto optType = dyn_cast<mlir_ts::OptionalType>(exprType))
@@ -7557,7 +7565,7 @@ class MLIRGenImpl
         if (isa<mlir_ts::AnyType>(exprValue.getType()))
         {
             if (inverse) return mlir::failure();
-            castedValue = builder.create<mlir_ts::UnboxOp>(location, safeType, exprValue);
+            castedValue = unboxNarrowedAny(location, exprValue, safeType, genContext);
         }
         else if (isa<mlir_ts::OptionalType>(exprValue.getType()) 
                  && mlir::cast<mlir_ts::OptionalType>(exprValue.getType()).getElementType() == safeType)
@@ -7854,6 +7862,15 @@ class MLIRGenImpl
         }
 
         return mlir::failure();
+    }
+
+    // whether `typeof v === "name"` is true of a value of the type (typeOfCompareByKind)
+    bool isTypeOfName(mlir::Type type, StringRef name)
+    {
+        TypeOfOpHelper toh(builder);
+        auto typeName = toh.typeOfAsString(type);
+        auto kind = TypeOfOpHelper::typeKindFromName(typeName);
+        return typeName == name || (name == "number" && kind == TYPE_KIND_NUMBER) || (name == "string" && kind == TYPE_KIND_CHAR);
     }
 
     // the numeric member of a union that has one
@@ -17870,9 +17887,7 @@ class MLIRGenImpl
         auto isNumber = name.getValue() == "number";
         if (auto descriptorOp = leftValue.getDefiningOp<mlir_ts::TypeDescriptorOp>())
         {
-            TypeOfOpHelper toh(builder);
-            auto kind = TypeOfOpHelper::typeKindFromName(toh.typeOfAsString(descriptorOp.getDescriptorType()));
-            auto same = isNumber ? kind == TYPE_KIND_NUMBER : kind == TYPE_KIND_STRING || kind == TYPE_KIND_CHAR;
+            auto same = isTypeOfName(descriptorOp.getDescriptorType(), name.getValue());
             if (descriptorOp->use_empty())
             {
                 descriptorOp->erase();

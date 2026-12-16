@@ -3827,6 +3827,94 @@ namespace mlirgen
                 }
             };
         }
+        else if (switchExpr == SyntaxKind::TypeOfExpression)
+        {
+            // `switch (typeof v) { case "string": v.length }`: v is a string in the case, as in `if (typeof v === "string")`
+            // - unless the case before it runs on into it - and in the default what the cases leave of a union, when that
+            // is one type
+            auto operand = stripParentheses(switchExpr.as<TypeOfExpression>()->expression);
+            auto isName = operand == SyntaxKind::Identifier || operand == SyntaxKind::PropertyAccessExpression;
+            auto operandType = isName ? evaluate(operand, switchGenContext) : mlir::Type();
+
+            safeCastLogic = [=, &clauses, &switchGenContext](Expression caseExpr, mlir::Value constVal) {
+                if (!operandType)
+                {
+                    return;
+                }
+
+                GenContext safeCastGenContext(switchGenContext);
+                safeCastGenContext.insertIntoParentScope = false;
+
+                auto isOneMember = isa<mlir_ts::UnionType, mlir_ts::OptionalType>(operandType);
+                if (!caseExpr)
+                {
+                    auto left = isOneMember ? membersOf(operandType) : SmallVector<mlir::Type>();
+                    for (auto &clause : clauses)
+                    {
+                        if ((SyntaxKind)clause != SyntaxKind::CaseClause)
+                        {
+                            continue;
+                        }
+
+                        auto name = stripParentheses(clause.as<CaseClause>()->expression);
+                        if (name != SyntaxKind::StringLiteral)
+                        {
+                            return;
+                        }
+
+                        auto text = wstos(name.as<ts::StringLiteral>()->text);
+                        llvm::erase_if(left, [&](mlir::Type member) { return isTypeOfName(member, text); });
+                    }
+
+                    if (left.size() == 1)
+                    {
+                        auto insertionPointBefore = builder.saveInsertionPoint();
+                        if (mlir::failed(addSafeCastStatement(operand, left.front(), false, nullptr, safeCastGenContext)))
+                        {
+                            builder.restoreInsertionPoint(insertionPointBefore);
+                        }
+                    }
+
+                    return;
+                }
+
+                auto name = stripParentheses(caseExpr);
+                if (name != SyntaxKind::StringLiteral)
+                {
+                    return;
+                }
+
+                for (auto index = 0; index < (int)clauses.size(); index++)
+                {
+                    if ((SyntaxKind)clauses[index] == SyntaxKind::CaseClause
+                        && clauses[index].as<CaseClause>()->expression == caseExpr && previousCaseFallsThrough(clauses, index))
+                    {
+                        return;
+                    }
+                }
+
+                // an `any` is narrowed to a primitive only; a union (an optional) to its one member of the name
+                auto text = wstos(name.as<ts::StringLiteral>()->text);
+                auto isPrimitive = text == "number" || text == "string" || text == "boolean" || text == "bigint";
+                if (isOneMember)
+                {
+                    auto members = membersOf(operandType);
+                    llvm::erase_if(members, [&](mlir::Type member) { return !isTypeOfName(member, text); });
+                    if (members.size() == 1 && !isa<mlir_ts::UndefinedType, mlir_ts::NullType>(members.front()))
+                    {
+                        auto insertionPointBefore = builder.saveInsertionPoint();
+                        if (mlir::failed(addSafeCastStatement(operand, members.front(), false, nullptr, safeCastGenContext)))
+                        {
+                            builder.restoreInsertionPoint(insertionPointBefore);
+                        }
+                    }
+                }
+                else if (isPrimitive && isa<mlir_ts::AnyType, mlir_ts::UnknownType>(operandType))
+                {
+                    checkSafeCastTypeOf(switchExpr, name, false, nullptr, safeCastGenContext);
+                }
+            };
+        }
         else
         {
             safeCastLogic = [&](Expression caseExpr, mlir::Value constVal) {};

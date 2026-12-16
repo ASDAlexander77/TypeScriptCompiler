@@ -798,6 +798,67 @@ class ReleaseContentsOpLowering : public TsLlvmPattern<mlir_ts::ReleaseContentsO
 
 // A load or a store through an interface's field (not optional, not function-typed): the slot may name a cell
 // of accessors instead of an offset (INTERFACE_ACCESSOR_CELL_TAG). Read the slot again, and tell which.
+// A numeric `any` as an f64, whatever width and signedness it was boxed with. Its tag names
+// the type ("number", "f32", "s64", "u8", "index", ...): the first letter says float ("f" and
+// "number"), unsigned ("u") or signed (the rest), and the box's data size says the width.
+static mlir::Value unboxAnyNumberAsF64(mlir::Value anyValue, mlir::Value tag, mlir::Location loc, AnyLogic &al,
+                              CodeLogicHelper &clh, TypeHelper &th, LLVMTypeConverterHelper &llvmtch,
+                              ConversionPatternRewriter &rewriter)
+{
+    auto f64Type = th.getF64Type();
+    auto llvmIndexType = llvmtch.typeConverter->convertType(th.getIndexType());
+
+    auto firstLetter = rewriter.create<LLVM::LoadOp>(loc, th.getI8Type(), tag);
+    auto size = al.getDataSizeOfAny(anyValue);
+
+    auto letterIs = [&](char letter) {
+        return (mlir::Value)rewriter.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::eq, firstLetter,
+                                                          clh.createI8ConstantOf(letter));
+    };
+    auto sizeIs = [&](int64_t bytes) {
+        return (mlir::Value)rewriter.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::eq, size,
+                                                          clh.createIndexConstantOf(llvmIndexType, bytes));
+    };
+
+    auto readInteger = [&](bool isSigned) {
+        auto read = [&](unsigned bits) -> mlir::Value {
+            auto raw = al.UnboxAny(anyValue, rewriter.getIntegerType(bits));
+            return isSigned ? (mlir::Value)rewriter.create<LLVM::SIToFPOp>(loc, f64Type, raw)
+                            : (mlir::Value)rewriter.create<LLVM::UIToFPOp>(loc, f64Type, raw);
+        };
+
+        return clh.conditionalExpressionLowering(
+            loc, f64Type, sizeIs(8), [&](OpBuilder &, Location) { return read(64); },
+            [&](OpBuilder &, Location) {
+                return clh.conditionalExpressionLowering(
+                    loc, f64Type, sizeIs(4), [&](OpBuilder &, Location) { return read(32); },
+                    [&](OpBuilder &, Location) {
+                        return clh.conditionalExpressionLowering(
+                            loc, f64Type, sizeIs(2), [&](OpBuilder &, Location) { return read(16); },
+                            [&](OpBuilder &, Location) { return read(8); });
+                    });
+            });
+    };
+
+    auto isFloat = rewriter.create<LLVM::OrOp>(loc, letterIs('f'), letterIs('n'));
+    return clh.conditionalExpressionLowering(
+        loc, f64Type, isFloat,
+        [&](OpBuilder &, Location) {
+            return clh.conditionalExpressionLowering(
+                loc, f64Type, sizeIs(4),
+                [&](OpBuilder &, Location) {
+                    return (mlir::Value)rewriter.create<LLVM::FPExtOp>(loc, f64Type,
+                                                                       al.UnboxAny(anyValue, th.getF32Type()));
+                },
+                [&](OpBuilder &, Location) { return al.UnboxAny(anyValue, f64Type); });
+        },
+        [&](OpBuilder &, Location) {
+            return clh.conditionalExpressionLowering(
+                loc, f64Type, letterIs('u'), [&](OpBuilder &, Location) { return readInteger(false); },
+                [&](OpBuilder &, Location) { return readInteger(true); });
+        });
+}
+
 struct InterfaceAccessorCell
 {
     mlir::Value isCell;
@@ -2494,67 +2555,6 @@ class AnyCompareOpLowering : public TsLlvmPattern<mlir_ts::AnyCompareOp>
             });
     }
 
-    // A numeric `any` as an f64, whatever width and signedness it was boxed with. Its tag names
-    // the type ("number", "f32", "s64", "u8", "index", ...): the first letter says float ("f" and
-    // "number"), unsigned ("u") or signed (the rest), and the box's data size says the width.
-    mlir::Value unboxNumericAsF64(mlir::Value anyValue, mlir::Value tag, mlir::Location loc, AnyLogic &al,
-                                  CodeLogicHelper &clh, TypeHelper &th, LLVMTypeConverterHelper &llvmtch,
-                                  ConversionPatternRewriter &rewriter) const
-    {
-        auto f64Type = th.getF64Type();
-        auto llvmIndexType = llvmtch.typeConverter->convertType(th.getIndexType());
-
-        auto firstLetter = rewriter.create<LLVM::LoadOp>(loc, th.getI8Type(), tag);
-        auto size = al.getDataSizeOfAny(anyValue);
-
-        auto letterIs = [&](char letter) {
-            return (mlir::Value)rewriter.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::eq, firstLetter,
-                                                              clh.createI8ConstantOf(letter));
-        };
-        auto sizeIs = [&](int64_t bytes) {
-            return (mlir::Value)rewriter.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::eq, size,
-                                                              clh.createIndexConstantOf(llvmIndexType, bytes));
-        };
-
-        auto readInteger = [&](bool isSigned) {
-            auto read = [&](unsigned bits) -> mlir::Value {
-                auto raw = al.UnboxAny(anyValue, rewriter.getIntegerType(bits));
-                return isSigned ? (mlir::Value)rewriter.create<LLVM::SIToFPOp>(loc, f64Type, raw)
-                                : (mlir::Value)rewriter.create<LLVM::UIToFPOp>(loc, f64Type, raw);
-            };
-
-            return clh.conditionalExpressionLowering(
-                loc, f64Type, sizeIs(8), [&](OpBuilder &, Location) { return read(64); },
-                [&](OpBuilder &, Location) {
-                    return clh.conditionalExpressionLowering(
-                        loc, f64Type, sizeIs(4), [&](OpBuilder &, Location) { return read(32); },
-                        [&](OpBuilder &, Location) {
-                            return clh.conditionalExpressionLowering(
-                                loc, f64Type, sizeIs(2), [&](OpBuilder &, Location) { return read(16); },
-                                [&](OpBuilder &, Location) { return read(8); });
-                        });
-                });
-        };
-
-        auto isFloat = rewriter.create<LLVM::OrOp>(loc, letterIs('f'), letterIs('n'));
-        return clh.conditionalExpressionLowering(
-            loc, f64Type, isFloat,
-            [&](OpBuilder &, Location) {
-                return clh.conditionalExpressionLowering(
-                    loc, f64Type, sizeIs(4),
-                    [&](OpBuilder &, Location) {
-                        return (mlir::Value)rewriter.create<LLVM::FPExtOp>(loc, f64Type,
-                                                                           al.UnboxAny(anyValue, th.getF32Type()));
-                    },
-                    [&](OpBuilder &, Location) { return al.UnboxAny(anyValue, f64Type); });
-            },
-            [&](OpBuilder &, Location) {
-                return clh.conditionalExpressionLowering(
-                    loc, f64Type, letterIs('u'), [&](OpBuilder &, Location) { return readInteger(false); },
-                    [&](OpBuilder &, Location) { return readInteger(true); });
-            });
-    }
-
     // Two numeric `any`s compare by value, as JavaScript numbers: `1.0 === 1`, whatever widths they
     // were boxed with. Comparing their bytes made a number and an integer never equal - and never
     // unequal either, `!==` included - and ordered them by their bytes.
@@ -2562,8 +2562,8 @@ class AnyCompareOpLowering : public TsLlvmPattern<mlir_ts::AnyCompareOp>
                                mlir::Location loc, AnyLogic &al, CodeLogicHelper &clh, TypeHelper &th,
                                LLVMTypeConverterHelper &llvmtch, ConversionPatternRewriter &rewriter) const
     {
-        auto value1 = unboxNumericAsF64(op1, tag1, loc, al, clh, th, llvmtch, rewriter);
-        auto value2 = unboxNumericAsF64(op2, tag2, loc, al, clh, th, llvmtch, rewriter);
+        auto value1 = unboxAnyNumberAsF64(op1, tag1, loc, al, clh, th, llvmtch, rewriter);
+        auto value2 = unboxAnyNumberAsF64(op2, tag2, loc, al, clh, th, llvmtch, rewriter);
 
         LLVM::FCmpPredicate predicate;
         switch (code)
@@ -2622,7 +2622,7 @@ class AnyCompareOpLowering : public TsLlvmPattern<mlir_ts::AnyCompareOp>
 
         LLVMTypeConverterHelper llvmtch(static_cast<const LLVMTypeConverter *>(getTypeConverter()));
         auto unboxNumericAsF64 = [&](mlir::Value numberSideAny, mlir::Value numberTag) {
-            return this->unboxNumericAsF64(numberSideAny, numberTag, loc, al, clh, th, llvmtch, rewriter);
+            return unboxAnyNumberAsF64(numberSideAny, numberTag, loc, al, clh, th, llvmtch, rewriter);
         };
 
         auto compareAsNumber = [&](mlir::Value numVal1, mlir::Value numVal2) {
@@ -5185,6 +5185,16 @@ struct UnboxOpLowering : public TsLlvmPattern<mlir_ts::UnboxOp>
         auto resType = op.getRes().getType();
 
         AnyLogic al(op, rewriter, tch, loc, tsLlvmContext->compileOptions);
+
+        // `typeof a === "number"`: the box may hold a number of any width
+        if (op.getAnyNumber())
+        {
+            TypeHelper th(rewriter);
+            CodeLogicHelper clh(op, rewriter);
+            LLVMTypeConverterHelper llvmtch(static_cast<const LLVMTypeConverter *>(getTypeConverter()));
+            rewriter.replaceOp(op, unboxAnyNumberAsF64(in, al.getTypeOfAny(in), loc, al, clh, th, llvmtch, rewriter));
+            return success();
+        }
 
         // `f as any as (...) => R`: a hybrid function is { function, this, closure tag }, but a box
         // made from a plain function holds the function's pointer alone. Loading the whole struct

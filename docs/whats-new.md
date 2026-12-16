@@ -48,7 +48,7 @@
   `undefined` where no argument is given; it was read past the array's end (#1537).
 - `typeof x === "number"` is true of a number of any type, and `typeof x === "string"` of a character: an `any` or `unknown`
   holding `5` was no number. So is `switch (typeof x) { case "number": }`. `typeof x` itself still names the type the value is
-  held as, `s32`, and `typeof x == "s32"` works as before (#1553).
+  held as, `s32`, and `typeof x == "s32"` works as before. And `switch (typeof x)` narrows `x` in its cases (#1553).
 - An object can be indexed, read and written, by a variable of a union of its keys: `next[s]` of a `Record<State, State>`
   (#1554), an interface by its `keyof`. An object typed by an enum, `Record<E, T>` or `{ [K in E]: T }`, has a field for each
   of its values; it had none, and what was read of it was empty.

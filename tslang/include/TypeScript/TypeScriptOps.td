@@ -1824,8 +1824,10 @@ def TypeScript_UnboxOp : TypeScript_Op<"Unbox", [Pure]> {
   let description = [{
     Example:
       ts.unbox %v : ts.any to i32
+
+    With $anyNumber the box holds a number of any width and the result is a `number`: converted, not read as one.
   }];
-  let arguments = (ins TypeScript_Any:$in);
+  let arguments = (ins TypeScript_Any:$in, UnitAttr:$anyNumber);
   let results = (outs AnyType:$res);
   
 }

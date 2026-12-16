@@ -49,6 +49,23 @@ function main() {
 
     assert(total == 3.5 && text == "ab", "a union's integer");
 
+    if (typeof i === "number") {
+        assert(i + 1 == 11 - 5, "an integer read as a number");
+    }
+
+    const small: any = <u8>200;
+    const wide: any = <s64>-3;
+    const single: any = <f32>1.5;
+    if (typeof small === "number" && typeof wide === "number" && typeof single === "number") {
+        assert(small == 200 && wide == -3 && single == 1.5, "a number of any width");
+    }
+
+    const c: any = "abc"[1];
+    assert(typeof c === "string", "a character");
+    if (typeof c === "string") {
+        assert(c == "b" && c.length == 1, "a character read as a string");
+    }
+
     const n = 3;
     assert(typeof n === "number" && typeof "abc"[0] === "string", "known when it is compiled");
     print("done.");
