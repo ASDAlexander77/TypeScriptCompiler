@@ -1613,6 +1613,12 @@ namespace mlirgen
         // known now, and the run-time compare is a plain string compare, so fold it. The boolean
         // literal lets `if` skip a branch that can never run - in a generic specialised for an array,
         // such a branch can hold casts an array cannot take, which crash LLVM lowering.
+        if (auto compared = typeOfCompareByKind(location, opCode, leftExpression, leftExpressionValue, rightExpression,
+                                                rightExpressionValue, genContext))
+        {
+            return *compared;
+        }
+
         if (auto folded = foldStaticTypeOfCompare(location, opCode, leftExpressionValue, rightExpressionValue))
         {
             return *folded;

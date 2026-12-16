@@ -7096,6 +7096,16 @@ class MLIRGenImpl
     mlir::LogicalResult checkReturnedType(mlir::Location location, mlir::Type valueType, mlir::Type returnType,
                                           const GenContext &genContext)
     {
+        if (isInHelperSource(location, genContext))
+        {
+            return mlir::success();
+        }
+
+        return checkStringNumberAssignment(location, valueType, returnType, genContext);
+    }
+
+    bool isInHelperSource(mlir::Location location, const GenContext &genContext)
+    {
         auto inHelper = false;
         auto findHelperSource = [&](mlir::Location where) {
             where->walk([&](mlir::Location child) {
@@ -7117,12 +7127,7 @@ class MLIRGenImpl
             findHelperSource(funcOp.getLoc());
         }
 
-        if (inHelper)
-        {
-            return mlir::success();
-        }
-
-        return checkStringNumberAssignment(location, valueType, returnType, genContext);
+        return inHelper;
     }
 
     // Casts `expressionValue` in place to the function's declared return type, if it has one
@@ -7818,6 +7823,15 @@ class MLIRGenImpl
 
                 if (typeToken)
                 {
+                    // `typeof v === "number"` of a `s32 | string`: v is the union's number, and where it is false it is not
+                    if (text == S("number"))
+                    {
+                        if (auto numberMember = onlyNumberOfUnion(expr, genContext))
+                        {
+                            return addSafeCastStatement(expr, numberMember, inverse, elseSafeCase, genContext);
+                        }
+                    }
+
                     if (text == S("function") || text == S("class") || text == S("interface") || text == S("object") || text == S("array"))
                     {
                         if (auto membersType = getUnionMembersOfTypeOf(expr, wstos(text), genContext))
@@ -7840,6 +7854,32 @@ class MLIRGenImpl
         }
 
         return mlir::failure();
+    }
+
+    // the numeric member of a union that has one
+    mlir::Type onlyNumberOfUnion(Expression expr, const GenContext &genContext)
+    {
+        auto unionType = dyn_cast_or_null<mlir_ts::UnionType>(evaluate(expr, genContext));
+        if (!unionType)
+        {
+            return mlir::Type();
+        }
+
+        mlir::Type numberMember;
+        for (auto member : unionType.getTypes())
+        {
+            if (mth.isNumericType(member))
+            {
+                if (numberMember)
+                {
+                    return mlir::Type();
+                }
+
+                numberMember = member;
+            }
+        }
+
+        return numberMember;
     }
 
     // "function", "class", "interface", "object" and "array" name a kind, not a type, so they narrow to
@@ -9085,7 +9125,14 @@ class MLIRGenImpl
             // `case null:` asks whether a `T | null` holds a value. A union too: cast to the case's type,
             // `"1.50"` of a `number | string` matched `case 1.5` (TSLANG 161)
             mlir::Value condition;
-            if (MLIRTypeHelper::holdsValueType(switchValue.getType()) || MLIRTypeHelper::holdsValueType(caseValue.getType()) ||
+            // `switch (typeof x) { case "number": }`: as `typeof x === "number"` compares
+            if (auto compared = typeOfCompareByKind(location, SyntaxKind::EqualsEqualsEqualsToken, switchExpr, switchValue,
+                                                    caseExpr, caseValue, genContext))
+            {
+                EXIT_IF_FAILED_OR_NO_VALUE((*compared))
+                condition = V((*compared));
+            }
+            else if (MLIRTypeHelper::holdsValueType(switchValue.getType()) || MLIRTypeHelper::holdsValueType(caseValue.getType()) ||
                 isa<mlir_ts::UnionType>(switchValue.getType()))
             {
                 auto compared = mlirGenBinaryValues(location, SyntaxKind::EqualsEqualsEqualsToken, switchValue, caseValue, genContext);
@@ -17788,6 +17835,72 @@ class MLIRGenImpl
         // a function of untyped parameters is the type the branch that runs gives it (instantiateBranchFunction)
         auto value = instantiateBranchFunction(loc(expr), V(result), evalGenContext);
         return value ? value.getType() : mlir::Type();
+    }
+
+    // `typeof x === "number"` is true of a number of any type, and `typeof x === "string"` of a character too, as a
+    // JavaScript program means them: `typeof x` itself still names the type (`s32`, `char`), and so does any other compare
+    // (USER RULING 2026-12-16, #1553). An `any` holding 5 was no number. Not in a helper the compiler makes (`.unbox<T>`),
+    // which asks for the box's own type. None for anything else.
+    std::optional<ValueOrLogicalResult> typeOfCompareByKind(mlir::Location location, SyntaxKind opCode, Expression left,
+                                                            mlir::Value leftValue, Expression right, mlir::Value rightValue,
+                                                            const GenContext &genContext)
+    {
+        auto isEquals = opCode == SyntaxKind::EqualsEqualsToken || opCode == SyntaxKind::EqualsEqualsEqualsToken;
+        auto isNotEquals = opCode == SyntaxKind::ExclamationEqualsToken || opCode == SyntaxKind::ExclamationEqualsEqualsToken;
+        if (!isEquals && !isNotEquals)
+        {
+            return std::nullopt;
+        }
+
+        if (stripParentheses(left) != SyntaxKind::TypeOfExpression)
+        {
+            std::swap(left, right);
+            std::swap(leftValue, rightValue);
+        }
+
+        auto literalOp = rightValue.getDefiningOp<mlir_ts::ConstantOp>();
+        auto name = literalOp ? dyn_cast<mlir::StringAttr>(literalOp.getValue()) : mlir::StringAttr();
+        // (a value narrowed to nothing has no tag: UndefOp)
+        if (stripParentheses(left) != SyntaxKind::TypeOfExpression || !name || (name.getValue() != "number" && name.getValue() != "string")
+            || leftValue.getDefiningOp<mlir_ts::UndefOp>() || isInHelperSource(location, genContext))
+        {
+            return std::nullopt;
+        }
+
+        auto isNumber = name.getValue() == "number";
+        if (auto descriptorOp = leftValue.getDefiningOp<mlir_ts::TypeDescriptorOp>())
+        {
+            TypeOfOpHelper toh(builder);
+            auto kind = TypeOfOpHelper::typeKindFromName(toh.typeOfAsString(descriptorOp.getDescriptorType()));
+            auto same = isNumber ? kind == TYPE_KIND_NUMBER : kind == TYPE_KIND_STRING || kind == TYPE_KIND_CHAR;
+            if (descriptorOp->use_empty())
+            {
+                descriptorOp->erase();
+            }
+
+            return mlirGenBooleanValue(location, isEquals ? same : !same);
+        }
+
+        auto isOfKind = [&](mlir::Type type) -> mlir::Value {
+            return builder.create<mlir_ts::IsTypeTagOfOp>(location, getBooleanType(), leftValue, mlir::TypeAttr::get(type),
+                                                          builder.getUnitAttr());
+        };
+        auto same = isNumber ? isOfKind(getNumberType()) : isOfKind(getStringType());
+        if (!isNumber)
+        {
+            same = builder.create<mlir_ts::LogicalBinaryOp>(location, getBooleanType(),
+                                                            builder.getI32IntegerAttr((int)SyntaxKind::BarBarToken), same,
+                                                            isOfKind(mlir_ts::CharType::get(builder.getContext())));
+        }
+
+        if (isNotEquals)
+        {
+            same = builder.create<mlir_ts::LogicalBinaryOp>(location, getBooleanType(),
+                                                            builder.getI32IntegerAttr((int)SyntaxKind::EqualsEqualsToken), same,
+                                                            V(mlirGenBooleanValue(location, false)));
+        }
+
+        return ValueOrLogicalResult(same);
     }
 
     // `typeof x ==/===/!=/!== "name"` (either operand order) where `typeof x` is a TypeDescriptor, i.e.

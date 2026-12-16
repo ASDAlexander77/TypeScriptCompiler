@@ -10164,6 +10164,13 @@ struct IsTypeTagOfOpLowering : public TsLlvmPattern<mlir_ts::IsTypeTagOfOp>
         TypeConverterHelper tch(getTypeConverter());
 
         TypeDescriptorLogic tdl(rewriter, tch, loc, tsLlvmContext->compileOptions);
+        if (op.getSameKind())
+        {
+            TypeOfOpHelper toh(rewriter);
+            rewriter.replaceOp(op, tdl.isKind(transformed.getTag(), TypeOfOpHelper::typeKindFromName(toh.typeOfAsString(op.getType()))));
+            return success();
+        }
+
         auto layout = tdl.getLayoutFromTag(transformed.getTag());
         auto expected = rewriter.create<LLVM::ConstantOp>(
             loc, th.getI32Type(),
