@@ -22351,6 +22351,9 @@ class MLIRGenImpl
     mlir::Value virtualDispatchThunk(mlir::Location location, ClassInfo::TypePtr newClassPtr, MethodInfo &methodInfo,
                                      mlir::StringRef thunkName, const GenContext &genContext);
 
+    mlir::Value restArrayOnto(mlir::Location location, mlir::Type arrayType, mlir::ValueRange leading, mlir::Value rest,
+                              size_t start, const GenContext &genContext);
+
     mlir::Value virtualSlotAdapterThunk(mlir::Location location, mlir::StringRef calleeName,
                                         mlir_ts::FunctionType calleeType, mlir_ts::FunctionType thunkType,
                                         const GenContext &genContext);
@@ -22562,6 +22565,8 @@ class MLIRGenImpl
         // the parameter that is the rest array, where what is called takes its elements (`on(a: any)` for `on(...r: any[])`,
         // `calledType` with its `this`, #1532)
         auto restIndex = calledType && funcType.isVarArg() && !calledType.isVarArg() ? funcType.getNumInputs() - 1 : ~0u;
+        // ...and where both have one, at different places: what is called takes an array of its own (restArrayOnto, #1536)
+        auto restsDiffer = calledType && funcType.isVarArg() && calledType.isVarArg() && calledType.getNumInputs() != funcType.getNumInputs();
 
         auto retType = mth.getReturnTypeFromFuncRef(funcType);
 
@@ -22597,7 +22602,8 @@ class MLIRGenImpl
                     return nf.createIdentifier(stows(paramName));
                 };
 
-                auto argumentsEnd = restIndex != ~0u ? std::min(restIndex, calledType.getNumInputs()) : funcType.getNumInputs();
+                auto argumentsEnd = restIndex != ~0u ? std::min(restIndex, calledType.getNumInputs())
+                    : restsDiffer ? std::min(funcType.getNumInputs(), calledType.getNumInputs()) - 1 : funcType.getNumInputs();
                 for (unsigned index = 1; index < argumentsEnd && index - 1 < maxArguments; index++)
                 {
                     argumentsArray.push_back(parameter(index));
@@ -22633,6 +22639,48 @@ class MLIRGenImpl
                             mlir::StringRef(".rest" + std::to_string(position)).copy(stringAllocator), element.getType(), location);
                         DECLARE(elementDecl, element);
                         argumentsArray.push_back(nf.createIdentifier(elementName));
+                    }
+                }
+
+                if (restsDiffer)
+                {
+                    auto fixedCount = size_t(funcType.getNumInputs() - 1);
+                    auto calledFixed = size_t(calledType.getNumInputs() - 1);
+                    auto rest = mlirGen(parameter(fixedCount), genContext);
+                    EXIT_IF_FAILED_OR_NO_VALUE(rest);
+                    SmallVector<mlir::Value> elements;
+                    SmallVector<mlir::Value> leading;
+                    if (calledFixed > fixedCount)
+                    {
+                        if (mlir::failed(expandRestArguments(location, genContext, mlir::ValueRange{}, V(rest), V(rest).getType(),
+                                                             fixedCount, calledType.getInputs().drop_back(), elements)))
+                        {
+                            return mlir::failure();
+                        }
+                    }
+
+                    for (auto index = calledFixed; index < fixedCount; index++)
+                    {
+                        auto argument = mlirGen(parameter(index), genContext);
+                        EXIT_IF_FAILED_OR_NO_VALUE(argument);
+                        leading.push_back(V(argument));
+                    }
+
+                    auto made = restArrayOnto(location, calledType.getInputs().back(), leading, V(rest),
+                                              calledFixed > fixedCount ? calledFixed - fixedCount : 0, genContext);
+                    if (!made)
+                    {
+                        return mlir::failure();
+                    }
+
+                    elements.push_back(made);
+                    for (auto [position, element] : llvm::enumerate(elements))
+                    {
+                        auto elementName = ".rest" + std::to_string(position);
+                        auto elementDecl = std::make_shared<VariableDeclarationDOM>(
+                            mlir::StringRef(elementName).copy(stringAllocator), element.getType(), location);
+                        DECLARE(elementDecl, element);
+                        argumentsArray.push_back(nf.createIdentifier(stows(elementName)));
                     }
                 }
 

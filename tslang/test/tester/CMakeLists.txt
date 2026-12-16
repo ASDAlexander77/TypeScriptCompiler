@@ -2385,6 +2385,12 @@ foreach(mm gc rc none)
     tslang_add_test(NAME test-jit-${mm}-shared-export-import-recursive-alias COMMAND test-runner -jit -shared -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/import_recursive_alias.ts" "${PROJECT_SOURCE_DIR}/test/tester/tests/export_recursive_alias.ts")
 endforeach()
 
+# a method's rest parameter begins at another parameter than its base's or its interface's (#1536)
+foreach(mm gc rc none own)
+    tslang_add_test(NAME test-compile-${mm}-00-rest-begins-elsewhere COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00rest_begins_elsewhere.ts")
+    tslang_add_test(NAME test-jit-${mm}-00-rest-begins-elsewhere COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00rest_begins_elsewhere.ts")
+endforeach()
+
 # pop and shift of an empty array are undefined (#1545)
 foreach(mm gc rc none own)
     tslang_add_test(NAME test-compile-${mm}-00-pop-shift-undefined COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00pop_shift_undefined.ts")

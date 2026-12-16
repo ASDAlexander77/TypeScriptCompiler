@@ -4812,6 +4812,64 @@ genContext);
                                                     mlir::FlatSymbolRefAttr::get(builder.getContext(), thunkName));
     }
 
+    // The rest array of a function called through a type whose rest parameter begins at another one (#1536): `leading`, the
+    // arguments the type has as parameters of its own, and then the elements of its rest array `rest` from `start` on, those
+    // before it being the function's own parameters. A new array, as each call's is.
+    mlir::Value MLIRGenImpl::restArrayOnto(mlir::Location location, mlir::Type arrayType, mlir::ValueRange leading,
+                                           mlir::Value rest, size_t start, const GenContext &genContext)
+    {
+        auto elementType = mlir::cast<mlir_ts::ArrayType>(arrayType).getElementType();
+        SmallVector<mlir::Value> elements;
+        for (auto argument : leading)
+        {
+            auto castResult = cast(location, elementType, argument, genContext);
+            if (castResult.failed_or_no_value())
+            {
+                return mlir::Value();
+            }
+
+            elements.push_back(V(castResult));
+        }
+
+        mlirGenRetainCaptured(location, elements);
+        mlir::Value made = builder.create<mlir_ts::CreateArrayOp>(location, arrayType, elements);
+
+        auto funcName = ".rest_onto";
+        removeGenericFunctionMap(funcName);
+        {
+            MLIRLocationGuard vgLoc(overwriteLoc);
+            overwriteLoc = location;
+            if (mlir::failed(parsePartialStatements(S("function __rest_onto<T, U>(to: U[], from: T[], start: index): void {\n"
+                                                      "for (let i = start; i < from.length; i++) to.push(<U>from[i]);\n}\n"))))
+            {
+                return mlir::Value();
+            }
+
+            auto funcResult = resolveIdentifier(location, funcName, genContext);
+            if (!funcResult)
+            {
+                return mlir::Value();
+            }
+
+            GenContext callGenContext(genContext);
+            callGenContext.typeAliasMap.insert({".TYPE_ALIAS_T", mlir::cast<mlir_ts::ArrayType>(rest.getType()).getElementType()});
+            callGenContext.typeAliasMap.insert({".TYPE_ALIAS_U", elementType});
+            SmallVector<mlir::Value, 4> operands{made, rest,
+                builder.create<mlir_ts::ConstantOp>(location, builder.getIndexType(), builder.getIndexAttr(start))};
+            NodeFactory nf(NodeFactoryFlags::None);
+            auto result = mlirGenCallExpression(location, funcResult,
+                {nf.createTypeReferenceNode(nf.createIdentifier(S(".TYPE_ALIAS_T")).as<Node>()),
+                 nf.createTypeReferenceNode(nf.createIdentifier(S(".TYPE_ALIAS_U")).as<Node>())},
+                operands, callGenContext);
+            if (mlir::failed(result.result))
+            {
+                return mlir::Value();
+            }
+        }
+
+        return made;
+    }
+
     // A slot of a class's vtable whose type has another arity than the override it calls (see
     // VirtualMethodOrInterfaceVTableInfo::slotType): a function of the slot's type that calls the override
     // with the arguments it takes - the slot's, as many as the override has, then for a parameter the slot
@@ -4867,10 +4925,44 @@ genContext);
                 auto tupleType = dyn_cast<mlir_ts::TupleType>(restType);
                 if (calleeType.isVarArg() && calleeType.getNumInputs() != thunkType.getNumInputs())
                 {
-                    emitError(location) << "'" << calleeName << "' overrides a method whose rest parameter begins at another "
-                                        << "parameter: this is not supported yet. Begin both at the same one";
-                    eraseGeneratedFunction(funcOp);
-                    return mlir::Value();
+                    auto calleeRest = calleeType.getInputs().back();
+                    auto calleeFixed = size_t(calleeType.getNumInputs() - 1);
+                    auto rest = arguments.back();
+                    if (!isa<mlir_ts::ArrayType>(restType) || !isa<mlir_ts::ArrayType>(calleeRest))
+                    {
+                        emitError(location) << "'" << calleeName << "' overrides a method whose rest parameter begins at another "
+                                            << "parameter: this is supported for arrays only. Begin both at the same one";
+                        eraseGeneratedFunction(funcOp);
+                        return mlir::Value();
+                    }
+
+                    SmallVector<mlir::Value> expanded;
+                    SmallVector<mlir::Value> leading;
+                    if (calleeFixed > fixedCount)
+                    {
+                        if (mlir::failed(expandRestArguments(noLocation, genContext, arguments, rest, restType, fixedCount,
+                                                             calleeType.getInputs().drop_back(), expanded)))
+                        {
+                            eraseGeneratedFunction(funcOp);
+                            return mlir::Value();
+                        }
+                    }
+                    else
+                    {
+                        expanded.append(arguments.begin(), arguments.begin() + calleeFixed);
+                        leading.append(arguments.begin() + calleeFixed, arguments.end() - 1);
+                    }
+
+                    auto made = restArrayOnto(noLocation, calleeRest, leading, rest,
+                                              calleeFixed > fixedCount ? calleeFixed - fixedCount : 0, genContext);
+                    if (!made)
+                    {
+                        eraseGeneratedFunction(funcOp);
+                        return mlir::Value();
+                    }
+
+                    expanded.push_back(made);
+                    arguments = expanded;
                 }
 
                 if (!calleeType.isVarArg() && calleeType.getNumInputs() > fixedCount
@@ -5433,9 +5525,11 @@ genContext);
                 auto resultsAdapt = !interfaceResult || isa<mlir_ts::VoidType>(interfaceResult)
                     || (methodResult && mth.stripLiteralType(methodResult) == mth.stripLiteralType(interfaceResult));
                 // two rest parameters that begin at different places (`on(a: any, ...r: any[])` for `on(...r: any[])`): an array
-                // of other elements, not made here - passed as it is, it was read as the other's (#1532)
+                // of other elements, which the adapter makes (restArrayOnto, #1536) - of arrays, not of tuples
                 auto restsDiffer = foundMethodFunctionType.isVarArg() && funcType.isVarArg()
-                                   && foundMethodFunctionType.getNumInputs() != funcType.getNumInputs();
+                                   && foundMethodFunctionType.getNumInputs() != funcType.getNumInputs()
+                                   && !(isa<mlir_ts::ArrayType>(foundMethodFunctionType.getInputs().back())
+                                        && isa<mlir_ts::ArrayType>(funcType.getInputs().back()));
                 if (result.result != MatchResultType::Match && resultsAdapt && !restsDiffer && !foundMethodPtr->isStatic
                     && name != NEW_CTOR_METHOD_NAME && funcType.getNumInputs() > 0)
                 {
