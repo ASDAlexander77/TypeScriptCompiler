@@ -24676,6 +24676,10 @@ class MLIRGenImpl
 
     mlir::Type getTypeByTypeName(Node node, const GenContext &genContext);
 
+    NamespaceInfo::TypePtr namespaceOfEntityName(Node node, const GenContext &genContext);
+
+    NamespaceInfo::TypePtr namespaceNamed(NamespaceInfo::TypePtr in, StringRef name);
+
     mlir::Type getFirstTypeFromTypeArguments(NodeArray<TypeNode> &typeArguments, const GenContext &genContext);
 
     mlir::Type getSecondTypeFromTypeArguments(NodeArray<TypeNode> &typeArguments, const GenContext &genContext);
@@ -26577,9 +26581,25 @@ class MLIRGenImpl
         return fullNameEnumsMap.lookup(fullName);
     }
 
+    // What the compiler looks for by a fixed name (`Error`, `ObjectDictionary`) is the library's, at the top, or the
+    // program's own when it has no library (`--no-default-lib`): in the namespace of its file then, a module's (#1577)
+    template <typename M> auto lookupFullName(M &map, StringRef fullName) -> decltype(map.lookup(fullName))
+    {
+        auto found = map.lookup(fullName);
+        if (!found && !fullName.contains('.'))
+        {
+            if (auto file = fileNamespace(); file->isModule)
+            {
+                found = map.lookup((file->fullName + "." + fullName).str());
+            }
+        }
+
+        return found;
+    }
+
     auto getClassInfoByFullName(StringRef fullName) -> ClassInfo::TypePtr
     {
-        auto classInfo = fullNameClassesMap.lookup(fullName);
+        auto classInfo = lookupFullName(fullNameClassesMap, fullName);
         if (!classInfo && !deferredClassSpecializations.empty())
         {
             // a specialization made as its type alone (deferClassSpecialization) is made in full when first looked up
@@ -26591,12 +26611,12 @@ class MLIRGenImpl
 
     auto getGenericClassInfoByFullName(StringRef fullName) -> GenericClassInfo::TypePtr
     {
-        return fullNameGenericClassesMap.lookup(fullName);
+        return lookupFullName(fullNameGenericClassesMap, fullName);
     }
 
     auto getInterfaceInfoByFullName(StringRef fullName) -> InterfaceInfo::TypePtr
     {
-        auto interfaceInfo = fullNameInterfacesMap.lookup(fullName);
+        auto interfaceInfo = lookupFullName(fullNameInterfacesMap, fullName);
         if (!interfaceInfo && !deferredInterfaceSpecializations.empty())
         {
             // made as its type alone (deferInterfaceSpecialization): made in full when first looked up
@@ -26608,7 +26628,7 @@ class MLIRGenImpl
 
     auto getGenericInterfaceInfoByFullName(StringRef fullName) -> GenericInterfaceInfo::TypePtr
     {
-        return fullNameGenericInterfacesMap.lookup(fullName);
+        return lookupFullName(fullNameGenericInterfacesMap, fullName);
     }
 
   protected:

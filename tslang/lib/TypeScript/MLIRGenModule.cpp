@@ -3529,6 +3529,13 @@ namespace mlirgen
             identifiers.visit(statement);
         };
 
+        // (`implements m1_123.Speaker`: its module is no name that reaches the class)
+        llvm::StringSet<> moduleNames;
+        for (auto &modulePath : modules)
+        {
+            moduleNames.insert(moduleNamespaceName(moduleSymbolSuffix(modulePath)));
+        }
+
         for (auto &modulePath : modules)
         {
             auto libraryModules = parseLibraryDeclarations(moduleDeclarations[modulePath].text);
@@ -3580,7 +3587,8 @@ namespace mlirgen
                             auto classDeclaration = statement.as<ClassDeclaration>();
                             byName[MLIRHelper::getName(classDeclaration->name)].push_back(declared);
                             ts::VisitorAST heritageNames([&](ts::Node node) {
-                                if (node == SyntaxKind::Identifier)
+                                if (node == SyntaxKind::Identifier
+                                    && !moduleNames.contains(MLIRHelper::getName(node.as<Identifier>())))
                                 {
                                     byName[MLIRHelper::getName(node.as<Identifier>())].push_back(declared);
                                 }
@@ -3599,7 +3607,8 @@ namespace mlirgen
                             auto interfaceDeclaration = statement.as<InterfaceDeclaration>();
                             auto interfaceName = MLIRHelper::getName(interfaceDeclaration->name);
                             ts::VisitorAST heritageNames([&](ts::Node node) {
-                                if (node == SyntaxKind::Identifier)
+                                if (node == SyntaxKind::Identifier
+                                    && !moduleNames.contains(MLIRHelper::getName(node.as<Identifier>())))
                                 {
                                     extendedBy[MLIRHelper::getName(node.as<Identifier>())].push_back(interfaceName);
                                 }
@@ -4327,7 +4336,20 @@ namespace mlirgen
         }
 
         MLIRNamespaceGuard nsGuard(currentNamespace);
+        // `declare module "m" { ... }`: "m" is the module for every file, whichever declares it, so not in this file's
+        // namespace (#1577); its declarations may name what the file declares
+        auto declaredIn = currentNamespace;
+        auto isAmbientModule = declaredIn->isModule && moduleDeclarationAST->name == SyntaxKind::StringLiteral;
+        if (isAmbientModule)
+        {
+            currentNamespace = rootNamespace;
+        }
+
         registerNamespace(namePtr);
+        if (isAmbientModule)
+        {
+            openModules(declaredIn);
+        }
 
         DITableScopeT debugNamespaceScope(debugScope);
         if (compileOptions.generateDebugInfo)

@@ -283,6 +283,71 @@ namespace mlirgen
         return getResolveTypeParameter(name, true, genContext);
     }
 
+    // the namespace `a.b` names, found by its names alone; none where one of them is something else
+    NamespaceInfo::TypePtr MLIRGenImpl::namespaceOfEntityName(Node node, const GenContext &genContext)
+    {
+        if (node == SyntaxKind::QualifiedName)
+        {
+            auto outer = namespaceOfEntityName(node.as<QualifiedName>()->left, genContext);
+            if (!outer)
+            {
+                return NamespaceInfo::TypePtr();
+            }
+
+            return namespaceNamed(outer, MLIRHelper::getName(node.as<QualifiedName>()->right));
+        }
+
+        if (node != SyntaxKind::Identifier)
+        {
+            return NamespaceInfo::TypePtr();
+        }
+
+        auto name = MLIRHelper::getName(node);
+        for (auto info = currentNamespace; info; info = info->parentNamespace)
+        {
+            if (auto found = namespaceNamed(info, name))
+            {
+                return found;
+            }
+
+            // another declaration of the name is nearer
+            if (info->classesMap.count(name) || info->enumsMap.count(name) || info->typeAliasMap.count(name)
+                || info->interfacesMap.count(name))
+            {
+                break;
+            }
+        }
+
+        return NamespaceInfo::TypePtr();
+    }
+
+    NamespaceInfo::TypePtr MLIRGenImpl::namespaceNamed(NamespaceInfo::TypePtr in, StringRef name)
+    {
+        auto leaf = [&](StringRef member) -> NamespaceInfo::TypePtr {
+            if (auto found = currentNamespace->namespacesMap.find(member);
+                found != currentNamespace->namespacesMap.end() && !found->second->isFunctionNamespace && !found->second->isModuleImport)
+            {
+                return found->second;
+            }
+
+            if (auto fullName = currentNamespace->importEqualsMap.find(member); fullName != currentNamespace->importEqualsMap.end())
+            {
+                return getNamespaceByFullName(fullName->second);
+            }
+
+            return NamespaceInfo::TypePtr();
+        };
+
+        MLIRNamespaceGuard ng(currentNamespace);
+        currentNamespace = in;
+        if (auto found = leaf(name))
+        {
+            return found;
+        }
+
+        return searchModules(name, leaf);
+    }
+
     mlir::Type MLIRGenImpl::getTypeByTypeName(Node node, const GenContext &genContext)
     {
         if (node == SyntaxKind::Identifier)
@@ -292,7 +357,20 @@ namespace mlirgen
         }        
         else if (node == SyntaxKind::QualifiedName)
         {
-            // TODO: it seems namespace access, can u optimize it somehow?
+            // a name of a namespace is the type it would be in the namespace: a @value class the value of its fields, an
+            // interface of one call signature the function. Read as an expression, below, the class was the reference to
+            // it, and a function of a module returning one crashed its importer.
+            auto qualifiedName = node.as<QualifiedName>();
+            if (auto namespaceInfo = namespaceOfEntityName(qualifiedName->left, genContext))
+            {
+                MLIRNamespaceGuard ng(currentNamespace);
+                currentNamespace = namespaceInfo;
+                if (auto type = resolveTypeByNameInNamespace(loc(node), MLIRHelper::getName(qualifiedName->right, stringAllocator), genContext))
+                {
+                    return type;
+                }
+            }
+
             auto result = mlirGen(node.as<QualifiedName>(), genContext);
             if (result.failed_or_no_value())
             {

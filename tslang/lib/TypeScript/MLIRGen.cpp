@@ -1,5 +1,7 @@
 #include "MLIRGenImpl.h"
 
+#include "TypeScript/ModuleNames.h"
+
 #include "llvm/ADT/DenseMap.h"
 
 #include <atomic>
@@ -40,16 +42,38 @@ void setCompileOptions(mlir::MLIRContext *context, CompileOptions &compileOption
 
 SourceMgrDiagnosticHandlerEx::SourceMgrDiagnosticHandlerEx(llvm::SourceMgr &mgr, mlir::MLIRContext *ctx) : mlir::SourceMgrDiagnosticHandler(mgr, ctx)
 {
+    setHandler([this](mlir::Diagnostic &diag) { emit(diag); });
 }
 
 SourceMgrDiagnosticHandlerEx::SourceMgrDiagnosticHandlerEx(llvm::SourceMgr &mgr, mlir::MLIRContext *ctx, llvm::raw_ostream &os)
     : mlir::SourceMgrDiagnosticHandler(mgr, ctx, os)
 {
+    setHandler([this](mlir::Diagnostic &diag) { emit(diag); });
 }
 
 void SourceMgrDiagnosticHandlerEx::emit(mlir::Diagnostic &diag)
 {
-    emitDiagnostic(diag);
+    // names as the program has them, not with their module (withoutModuleNames)
+    auto text = diag.str();
+    auto shown = ::typescript::withoutModuleNames(text);
+    auto anyNote = llvm::any_of(diag.getNotes(), [](auto &note) {
+        auto noteText = note.str();
+        return ::typescript::withoutModuleNames(noteText) != noteText;
+    });
+    if (shown == text && !anyNote)
+    {
+        emitDiagnostic(diag);
+        return;
+    }
+
+    mlir::Diagnostic shownDiag(diag.getLocation(), diag.getSeverity());
+    shownDiag << shown;
+    for (auto &note : diag.getNotes())
+    {
+        shownDiag.attachNote(note.getLocation()) << ::typescript::withoutModuleNames(note.str());
+    }
+
+    emitDiagnostic(shownDiag);
 }
 
 namespace typescript

@@ -16,6 +16,8 @@
 #include <cstdlib>
 #include <cstring>
 
+#include "TypeScript/ModuleNames.h"
+
 namespace typescript_member_table
 {
 
@@ -58,14 +60,16 @@ inline const Entry *find(const Header *table, const char *name)
 
 [[noreturn]] inline void stop(const char *library, const char *className, const char *member, const char *what)
 {
+    auto shownName = typescript::withoutModuleNames(className);
     if (member)
     {
-        std::fprintf(stderr, "library '%s': %s.%s %s; rebuild this program against the new library\n", library, className,
-                     member, what);
+        std::fprintf(stderr, "library '%s': %s.%s %s; rebuild this program against the new library\n", library,
+                     shownName.c_str(), member, what);
     }
     else
     {
-        std::fprintf(stderr, "library '%s': %s %s; rebuild this program against the new library\n", library, className, what);
+        std::fprintf(stderr, "library '%s': %s %s; rebuild this program against the new library\n", library, shownName.c_str(),
+                     what);
     }
 
     std::fflush(stderr);

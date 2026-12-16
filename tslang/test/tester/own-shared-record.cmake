@@ -39,7 +39,7 @@ if(NOT status EQUAL 0 OR "${out}${err}" MATCHES "error:|Stack dump")
 endif()
 
 # one release of a Pair box in each loop
-string(REGEX MATCHALL "\"ts.Release\"[(]%[0-9]+[)] : [(]!ts.iface<@Pair>[)]" released "${out}${err}")
+string(REGEX MATCHALL "\"ts.Release\"[(]%[0-9]+[)] : [(]!ts.iface<@[a-z_0-9.]*Pair>[)]" released "${out}${err}")
 list(LENGTH released count)
 if(NOT count EQUAL 2)
     message(FATAL_ERROR "import_own_record: ${count} releases of a Pair box, expected 2\n${out}${err}")
