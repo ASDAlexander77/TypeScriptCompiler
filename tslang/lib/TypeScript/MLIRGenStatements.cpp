@@ -2038,6 +2038,10 @@ namespace mlirgen
 
         // special case: in case of LiteralValue do not process If value is False
         auto literalValue = getStaticBoolean(condValue);
+        if (!literalValue.has_value() && isTypeOfTestOfNoMember(ifStatementAST->expression, genContext))
+        {
+            literalValue = false;
+        }
 
         // default implementation of IfOp
         if (condValue.getType() != getBooleanType())

@@ -319,6 +319,10 @@ struct GenContext
     // declaration only, not for a function nested in it
     mlir::Type overriddenReturnType;
     const void *overriddenReturnFor = nullptr;
+
+    // the result type of the function literal given to `map`, where the array asked for says it (mapCallbackResult)
+    mlir::Type callbackResultType;
+    const void *callbackResultFor = nullptr;
     mlir::Type receiverType;
     // the innermost `with` around the code generated (WithScope)
     std::shared_ptr<WithScope> withScope;

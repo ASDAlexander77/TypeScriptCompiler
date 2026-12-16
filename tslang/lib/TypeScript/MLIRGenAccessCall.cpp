@@ -311,7 +311,22 @@ namespace mlirgen
 
         mlir::Value value =
             mlir::TypeSwitch<mlir::Type, mlir::Value>(actualType)
-                .Case<mlir_ts::EnumType>([&](auto enumType) { return cl.Enum(enumType); })
+                .Case<mlir_ts::EnumType>([&](auto enumType) -> mlir::Value {
+                    auto constantOp = objectValue.getDefiningOp<mlir_ts::ConstantOp>();
+                    if (constantOp && isa<mlir::DictionaryAttr>(constantOp.getValue()))
+                    {
+                        return cl.Enum(enumType);
+                    }
+
+                    // a value of the enum, not the enum: a member of the number or the string it is (`s.length`)
+                    auto plainValue = cast(location, enumType.getElementType(), objectValue, genContext);
+                    if (plainValue.failed_or_no_value())
+                    {
+                        return mlir::Value();
+                    }
+
+                    return mlirGenPropertyAccessExpression(location, V(plainValue), name, false, genContext);
+                })
                 .Case<mlir_ts::ConstTupleType>(tupleAccess)
                 .Case<mlir_ts::TupleType>(tupleAccess)
                 // a field of a @value value is a field of its storage tuple
