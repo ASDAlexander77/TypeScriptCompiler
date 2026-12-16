@@ -21,7 +21,7 @@ being compiled or an imported one. The symbols of its functions, classes, global
 - **`import { a, b as c }`, default imports**: names of the importing module only, each bound to the other module's member,
   as `bindAmbientModuleImport` binds those of a `declare module "m"`.
 - **`import * as M`**: M is the module's namespace, not an empty one that looks names up at the top level.
-- **`import "./m"`**: 83 test files have such an import, and most then use the names, which TypeScript refuses. They stay
+- **`import "./m"`**: 83 test files have such an import, and most then use the names, which TypeScript refuses. USER RULING 2026-12-16: they stay
   visible, looked up last, so existing programs compile.
 - **`export ... from`, `export *`**: bindings in the re-exporting module to the other's members.
 
