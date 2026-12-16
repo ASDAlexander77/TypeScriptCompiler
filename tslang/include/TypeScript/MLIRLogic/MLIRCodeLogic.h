@@ -873,6 +873,21 @@ class MLIRCustomMethods
                 continue;
             }
 
+            // an element taken out of one array and put into another (`b.push(a.pop())`): the element itself, which is
+            // zeroed when there was none, as the cast gives it. Through the optional, -mm=own saw two owners of it
+            if (auto optionalOp = value.getDefiningOp<mlir_ts::OptionalValueOp>();
+                optionalOp && optionalOp.getIn().getType() == type
+                && mlir::isa_and_nonnull<mlir_ts::ArrayPopOp, mlir_ts::ArrayShiftOp>(optionalOp.getIn().getDefiningOp()))
+            {
+                castedValues.push_back(optionalOp.getIn());
+                if (value.use_empty())
+                {
+                    optionalOp.erase();
+                }
+
+                continue;
+            }
+
             auto casted = castFn(location, type, value, genContext, false);
             if (casted.failed_or_no_value())
             {

@@ -2411,6 +2411,12 @@ foreach(mm gc rc none)
     tslang_add_test(NAME test-jit-${mm}-00-recursion-in-arrow COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00recursion_in_arrow.ts")
 endforeach()
 
+# an element taken out of one array and put into another moves (#1545)
+foreach(mm gc rc none own)
+    tslang_add_test(NAME test-compile-${mm}-00-move-between-arrays COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00move_between_arrays.ts")
+    tslang_add_test(NAME test-jit-${mm}-00-move-between-arrays COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00move_between_arrays.ts")
+endforeach()
+
 # pop and shift of an empty array are undefined (#1545)
 foreach(mm gc rc none own)
     tslang_add_test(NAME test-compile-${mm}-00-pop-shift-undefined COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00pop_shift_undefined.ts")
