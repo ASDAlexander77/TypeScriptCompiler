@@ -532,6 +532,9 @@ typedef struct
     int alignCorners;                                 // Interpolate's
     int largest;                                      // TopK's: max (1) or min (0)
     int secondOutput; // Convert's of TopK's indices (its second output, i32) to f16
+    int sequence;     // a constant i64 of dims[0] numbers, not its values: 1 values[0] + i * values[1]; 2 the places a
+                      // symmetric padding of values[1] elements takes, values[0] of it before them
+    int64_t padsEnd[3]; // pooling's after the input (pads before it)
     int causalMask;   // a constant f16 [L, S]: 0 where the column is at most the row, -65504 after (attention's)
     int tanhApproximation; // Gelu's
     int boolean;           // a condition: its elements true or false (BOOL), a comparison's, a logical operation's
@@ -623,6 +626,28 @@ static int npuI64(NpuProgram *program, const int64_t *values, int count)
     return program->count++;
 }
 
+// count i64 numbers as npuNode's sequence says
+static int npuSequence(NpuProgram *program, int sequence, int64_t a, int64_t b, int64_t count)
+{
+    NpuNode *constant = &program->nodes[program->count];
+    constant->axisConstant = 1;
+    constant->sequence = sequence;
+    constant->values[0] = a;
+    constant->values[1] = b;
+    constant->valueCount = (int)count;
+    constant->rank = 1;
+    constant->dims[0] = count;
+    return program->count++;
+}
+
+static int64_t npuSequenceValue(const NpuNode *node, int64_t i)
+{
+    if (node->sequence == 1)
+        return node->values[0] + i * node->values[1];
+    int64_t at = i - node->values[0], n = node->values[1];
+    return at < 0 ? -at - 1 : at < n ? at : 2 * n - 1 - at;
+}
+
 // an operation of two operands and this shape, its index
 static int npuBinary(NpuProgram *program, const char *type, int a, int b, int rank, const int64_t *dims)
 {
@@ -648,6 +673,80 @@ static int npuOperation(NpuProgram *program, const char *type, int arity, const 
     node->rank = rank;
     memcpy(node->dims, dims, sizeof(int64_t) * (size_t)rank);
     return program->count++;
+}
+
+// x's elements along the axis at the places of a sequence
+static int npuTakeAlong(NpuProgram *program, int x, int axis, int sequence, int64_t count)
+{
+    int64_t dims[NPU_NODE_RANK], at = axis;
+    int rank = program->nodes[x].rank;
+    memcpy(dims, program->nodes[x].dims, sizeof(dims));
+    dims[axis] = count;
+    int operands[3] = {x, sequence, npuI64(program, &at, 1)};
+    return npuOperation(program, "Gather", 3, operands, rank, dims);
+}
+
+// the input of a pooling without what its windows do not reach at the end, which the NPU's compiler (8.5) gets wrong
+// or refuses: padsEnd the pads after it, less than those before it or 0, and the input cut where that is not enough
+static int npuReached(NpuProgram *program, int x, int spatial, const int64_t *kernel, const int64_t *strides,
+                      const int64_t *pads, int64_t *padsEnd)
+{
+    int rank = program->nodes[x].rank, cut = 0;
+    int64_t begin[NPU_NODE_RANK] = {0}, end[NPU_NODE_RANK], steps[NPU_NODE_RANK];
+    for (int d = 0; d < rank; d++)
+    {
+        end[d] = program->nodes[x].dims[d];
+        steps[d] = 1;
+    }
+    for (int d = 0; d < spatial; d++)
+    {
+        int64_t rest = (end[2 + d] + 2 * pads[d] - kernel[d]) % strides[d];
+        padsEnd[d] = pads[d] > rest ? pads[d] - rest : 0;
+        if (rest > pads[d])
+        {
+            end[2 + d] -= rest - pads[d];
+            cut = 1;
+        }
+    }
+    if (!cut)
+        return x;
+    int operands[4] = {x, npuI64(program, begin, rank), npuI64(program, end, rank), npuI64(program, steps, rank)};
+    return npuOperation(program, "StridedSlice", 4, operands, rank, end);
+}
+
+// an average pooling with pads as the input padded with 0s pooled without, divided by the same of 1s (the share of
+// each window in the input): the NPU's compiler gets most with pads wrong or refuses them. `pool` is the pooling, of x
+static int npuPaddedAverage(NpuProgram *program, int x, const NpuNode *pool)
+{
+    int rank = pool->rank;
+    int64_t dims[NPU_NODE_RANK], begin[NPU_NODE_RANK] = {0}, end[NPU_NODE_RANK] = {0}, padded[NPU_NODE_RANK];
+    memcpy(dims, program->nodes[x].dims, sizeof(dims));
+    memcpy(padded, dims, sizeof(padded));
+    for (int d = 0; d < pool->spatial; d++)
+    {
+        begin[2 + d] = pool->pads[d];
+        end[2 + d] = pool->padsEnd[d];
+        padded[2 + d] += pool->pads[d] + pool->padsEnd[d];
+    }
+    int zero = program->count++;
+    int one = program->count++;
+    program->nodes[one].constant = 1;
+    int scaled = npuBinary(program, "Multiply", x, zero, rank, dims);
+    int sources[2] = {x, npuBinary(program, "Add", scaled, one, rank, dims)};
+    int sides[2];
+    for (int side = 0; side < 2; side++)
+    {
+        int operands[4] = {sources[side], npuI64(program, begin, rank), npuI64(program, end, rank), zero};
+        int made = npuOperation(program, "Pad", 4, operands, rank, padded);
+        program->nodes[made].padMode = 'c';
+        NpuNode *average = &program->nodes[program->count];
+        *average = *pool;
+        memset(average->pads, 0, sizeof(average->pads));
+        memset(average->padsEnd, 0, sizeof(average->padsEnd));
+        average->operands[0] = made;
+        sides[side] = program->count++;
+    }
+    return npuBinary(program, "Divide", sides[0], sides[1], rank, pool->dims);
 }
 
 // x [N, C, D, H, W] convolved in 3 dimensions as one 2-D convolution: the NPU's compiler unrolls a Convolution of 3
@@ -698,13 +797,20 @@ static int npuConvolution3d(NpuProgram *program, NpuNode *node, int input, int f
     int slices[NPU_MAX_CONCAT];
     for (int64_t i = 0; i < kd; i++)
     {
+        int64_t one[6] = {n, c, out, 1, h, wd};
+        if (stride > 1)
+        {
+            // (a slice with a step here: wrong, or refused)
+            int slice = npuTakeAlong(program, at, 2, npuSequence(program, 1, i * dilation, stride, out), out);
+            slices[i] = npuBinary(program, "Reshape", slice, npuI64(program, one, 6), 6, one);
+            continue;
+        }
         int64_t begin[5] = {0, 0, i * dilation, 0, 0};
         int64_t end[5] = {n, c, i * dilation + (out - 1) * stride + 1, h, wd};
         int64_t steps[5] = {1, 1, stride, 1, 1};
         int64_t dims[5] = {n, c, out, h, wd};
         int operands[4] = {at, npuI64(program, begin, 5), npuI64(program, end, 5), npuI64(program, steps, 5)};
         int slice = npuOperation(program, "StridedSlice", 4, operands, 5, dims);
-        int64_t one[6] = {n, c, out, 1, h, wd};
         slices[i] = npuBinary(program, "Reshape", slice, npuI64(program, one, 6), 6, one);
     }
     int64_t stacked[6] = {n, c, out, kd, h, wd};
@@ -795,6 +901,29 @@ static int npuMatMulNode(NpuProgram *program, NpuNode *node, const NpuNode *a, c
     node->dims[node->rank - 2] = m;
     node->dims[node->rank - 1] = n;
     return 1;
+}
+
+// a product's operand with its batch sizes repeated to these, when only some of them are stretched: the NPU's compiler
+// refuses [4, 4, m, k] by [1, 4, k, n], and takes [4, 4, k, n] or [1, 1, k, n]
+static int npuWholeBatch(NpuProgram *program, int operand, int rank, const int64_t *batch)
+{
+    const NpuNode *x = &program->nodes[operand];
+    int64_t sizes[NPU_NODE_RANK], repeats[NPU_NODE_RANK], whole[NPU_NODE_RANK];
+    int same = 1, stretched = 0;
+    for (int d = 0; d < rank; d++)
+    {
+        int xd = x->rank - rank + d;
+        sizes[d] = xd >= 0 ? x->dims[xd] : 1;
+        whole[d] = d < rank - 2 ? batch[d] : sizes[d];
+        repeats[d] = whole[d] / sizes[d];
+        stretched |= repeats[d] > 1;
+        same &= d >= rank - 2 || sizes[d] == 1;
+    }
+    if (!stretched || same)
+        return operand;
+    if (x->rank != rank)
+        operand = npuBinary(program, "Reshape", operand, npuI64(program, sizes, rank), rank, sizes);
+    return npuBinary(program, "Tile", operand, npuI64(program, repeats, rank), rank, whole);
 }
 
 // the program's nodes and their shapes, from its text and the inputs' shapes
@@ -992,8 +1121,13 @@ static int npuParseProgram(NpuProgram *program, const char *text, int inputCount
             const NpuNode *b = &program->nodes[stack[depth - 1]];
             if (!npuMatMulNode(program, node, a, b, token[2] == '1', token[2] && token[3] == '1'))
                 return 0;
-            node->operands[0] = stack[depth - 2];
-            node->operands[1] = stack[depth - 1];
+            if (program->count + 8 > NPU_MAX_NODES)
+                return npuFail(program, "the program has too many operations (1022 at most)");
+            NpuNode product = *node;
+            memset(node, 0, sizeof(*node));
+            for (int o = 0; o < 2; o++)
+                product.operands[o] = npuWholeBatch(program, stack[depth - 2 + o], product.rank, product.dims);
+            program->nodes[program->count] = product;
             depth -= 2;
             stack[depth++] = program->count++;
             continue;
@@ -1175,78 +1309,75 @@ static int npuParseProgram(NpuProgram *program, const char *text, int inputCount
                              (long long)k);
                     return 0;
                 }
-                int64_t n = x->dims[0], c = x->dims[1], l = x->dims[2], out = extent / stride + 1;
-                int64_t tall[4] = {n, c, 1, l};
-                int at = npuBinary(program, "Reshape", stack[depth - 1], npuI64(program, tall, 4), 4, tall);
+                int64_t n = x->dims[0], c = x->dims[1], out = extent / stride + 1, padsEnd;
+                int reached = npuReached(program, stack[depth - 1], 1, &k, &stride, &pad, &padsEnd);
+                if (out == 1)
+                {
+                    // one window, all of it: the NPU's compiler refuses some of these as a pooling
+                    int64_t axis = 2, one[3] = {n, c, 1};
+                    int whole = npuBinary(program, token[0] == 'm' ? "ReduceMax" : "ReduceMean", reached,
+                                          npuI64(program, &axis, 1), 3, one);
+                    program->nodes[whole].keepDims = 1;
+                    stack[depth - 1] = whole;
+                    continue;
+                }
+                if (token[0] == 'm' && pad > 0 && pad < k)
+                {
+                    // a maximum's pads: the compiler takes them as 0s at some sizes. A window that reaches one has the
+                    // element at that edge too, so that repeated changes none
+                    int64_t begin[3] = {0, 0, pad}, end[3] = {0, 0, padsEnd};
+                    int64_t wide[3] = {n, c, program->nodes[reached].dims[2] + pad + padsEnd};
+                    int operands[3] = {reached, npuI64(program, begin, 3), npuI64(program, end, 3)};
+                    reached = npuOperation(program, "Pad", 3, operands, 3, wide);
+                    program->nodes[reached].padMode = 'e';
+                    pad = padsEnd = 0;
+                }
+                int64_t tall[4] = {n, c, 1, program->nodes[reached].dims[2]};
+                int at = npuBinary(program, "Reshape", reached, npuI64(program, tall, 4), 4, tall);
+                int64_t pooled[4] = {n, c, 1, out};
+                NpuNode pool;
+                memset(&pool, 0, sizeof(pool));
+                pool.type = token[0] == 'm' ? "MaxPool" : "AvgPool";
+                pool.arity = 1;
+                pool.spatial = 2;
+                pool.rank = 4;
+                memcpy(pool.dims, pooled, sizeof(pooled));
+                pool.kernel[0] = 1;
+                pool.kernel[1] = k;
+                pool.strides[0] = 1;
+                pool.strides[1] = stride;
+                pool.pads[1] = pad;
+                pool.padsEnd[1] = padsEnd;
+                pool.operands[0] = at;
                 int result;
                 if (token[0] == 'a' && pad > 0)
-                {
-                    // an average with pads: the NPU's compiler refuses one of height 1, so the input padded with 0s
-                    // pooled without pads, divided by the same of 1s (the share of a window in the input)
-                    int64_t begin[4] = {0, 0, 0, pad}, padded[4] = {n, c, 1, l + 2 * pad};
-                    int zero = program->count++;
-                    int one = program->count++;
-                    program->nodes[one].constant = 1;
-                    int scaled = npuBinary(program, "Multiply", at, zero, 4, tall);
-                    int ones = npuBinary(program, "Add", scaled, one, 4, tall);
-                    int sides[2];
-                    int sources[2] = {at, ones};
-                    for (int side = 0; side < 2; side++)
-                    {
-                        int operands[4] = {sources[side], npuI64(program, begin, 4), npuI64(program, begin, 4), zero};
-                        int made = npuOperation(program, "Pad", 4, operands, 4, padded);
-                        program->nodes[made].padMode = 'c';
-                        int64_t pooled[4] = {n, c, 1, out};
-                        NpuNode *average = &program->nodes[program->count];
-                        average->type = "AvgPool";
-                        average->arity = 1;
-                        average->spatial = 2;
-                        average->rank = 4;
-                        memcpy(average->dims, pooled, sizeof(pooled));
-                        average->kernel[0] = 1;
-                        average->kernel[1] = k;
-                        average->strides[0] = 1;
-                        average->strides[1] = stride;
-                        average->operands[0] = made;
-                        sides[side] = program->count++;
-                    }
-                    int64_t pooled[4] = {n, c, 1, out};
-                    result = npuBinary(program, "Divide", sides[0], sides[1], 4, pooled);
-                }
+                    result = npuPaddedAverage(program, at, &pool);
                 else
                 {
-                    int64_t pooled[4] = {n, c, 1, out};
-                    NpuNode *pool = &program->nodes[program->count];
-                    pool->type = token[0] == 'm' ? "MaxPool" : "AvgPool";
-                    pool->arity = 1;
-                    pool->spatial = 2;
-                    pool->rank = 4;
-                    memcpy(pool->dims, pooled, sizeof(pooled));
-                    pool->kernel[0] = 1;
-                    pool->kernel[1] = k;
-                    pool->strides[0] = 1;
-                    pool->strides[1] = stride;
-                    pool->pads[1] = pad;
-                    pool->operands[0] = at;
+                    program->nodes[program->count] = pool;
                     result = program->count++;
                 }
                 int64_t flat[3] = {n, c, out};
                 stack[depth - 1] = npuBinary(program, "Reshape", result, npuI64(program, flat, 3), 3, flat);
                 continue;
             }
-            node->type = token[0] == 'm' ? "MaxPool" : "AvgPool";
-            node->arity = 1;
-            node->spatial = spatial;
-            node->rank = 2 + spatial;
-            node->dims[0] = x->dims[0];
-            node->dims[1] = x->dims[1];
+            if (program->count + 24 > NPU_MAX_NODES)
+                return npuFail(program, "the program has too many operations (1022 at most)");
+            NpuNode pool;
+            memset(&pool, 0, sizeof(pool));
+            pool.type = token[0] == 'm' ? "MaxPool" : "AvgPool";
+            pool.arity = 1;
+            pool.spatial = spatial;
+            pool.rank = 2 + spatial;
+            pool.dims[0] = x->dims[0];
+            pool.dims[1] = x->dims[1];
             for (int d = 0; d < spatial; d++)
             {
-                node->kernel[d] = values[d];
-                node->strides[d] = values[spatial + d];
-                node->pads[d] = values[2 * spatial + d];
-                int64_t extent = x->dims[2 + d] + 2 * node->pads[d] - node->kernel[d];
-                if (node->kernel[d] <= 0 || node->strides[d] <= 0 || node->pads[d] < 0 || extent < 0)
+                pool.kernel[d] = values[d];
+                pool.strides[d] = values[spatial + d];
+                pool.pads[d] = values[2 * spatial + d];
+                int64_t extent = x->dims[2 + d] + 2 * pool.pads[d] - pool.kernel[d];
+                if (pool.kernel[d] <= 0 || pool.strides[d] <= 0 || pool.pads[d] < 0 || extent < 0)
                 {
                     char kernel[64] = "";
                     for (int k = 0; k < spatial; k++)
@@ -1256,9 +1387,22 @@ static int npuParseProgram(NpuProgram *program, const char *text, int inputCount
                              "%s of %s with a kernel of %s: the kernel does not fit the input", name, xShape, kernel);
                     return 0;
                 }
-                node->dims[2 + d] = extent / node->strides[d] + 1;
+                pool.dims[2 + d] = extent / pool.strides[d] + 1;
             }
-            node->operands[0] = stack[depth - 1];
+            int at = npuReached(program, stack[depth - 1], spatial, pool.kernel, pool.strides, pool.pads, pool.padsEnd);
+            pool.operands[0] = at;
+            int pads = 0, same = 1;
+            for (int d = 0; d < spatial; d++)
+            {
+                pads |= pool.pads[d] > 0;
+                same &= pool.pads[d] == pool.pads[0] && pool.padsEnd[d] == pool.pads[0];
+            }
+            if (token[0] == 'a' && pads && !same)
+            {
+                stack[depth - 1] = npuPaddedAverage(program, at, &pool);
+                continue;
+            }
+            program->nodes[program->count] = pool;
             stack[depth - 1] = program->count++;
             continue;
         }
@@ -1610,6 +1754,22 @@ static int npuParseProgram(NpuProgram *program, const char *text, int inputCount
                 out[d] = x->dims[d] + before + after;
             }
 
+            if (mode == 's')
+            {
+                // the compiler reads past the input for this mode: each axis's elements taken at their places
+                if (program->count + 3 * x->rank + 1 > NPU_MAX_NODES)
+                    return npuFail(program, "the program has too many operations (1022 at most)");
+                int at = stack[depth - 1];
+                for (int d = 0; d < x->rank; d++)
+                    if (pads[2 * d] || pads[2 * d + 1])
+                    {
+                        int places = npuSequence(program, 2, pads[2 * d], x->dims[d], out[d]);
+                        at = npuTakeAlong(program, at, d, places, out[d]);
+                    }
+                stack[depth - 1] = at;
+                continue;
+            }
+
             int operands[4];
             operands[0] = stack[depth - 1];
             for (int side = 0; side < 2; side++)
@@ -1700,16 +1860,56 @@ static int npuParseProgram(NpuProgram *program, const char *text, int inputCount
                     return 0;
                 }
 
+            // only the axes whose size changes
+            int64_t resized[NPU_MAX_RANK], axes[NPU_MAX_RANK];
+            int changed = 0;
+            for (int d = 0; d < count; d++)
+                if (sizes[d] != x->dims[x->rank - count + d])
+                {
+                    resized[changed] = sizes[d];
+                    axes[changed++] = x->rank - count + d;
+                }
+            if (changed == 0)
+                continue;
+
+            // linear with a last axis that does not change (a height alone): wrong at every size, so the axes that
+            // change are made the last ones for it
+            int rank = x->rank, turned = mode == 'l' && axes[changed - 1] != rank - 1, at = stack[depth - 1];
+            int64_t whole[NPU_MAX_RANK], order[NPU_MAX_RANK], back[NPU_MAX_RANK], moved[NPU_MAX_RANK];
+            memcpy(whole, x->dims, sizeof(whole[0]) * (size_t)rank);
+            for (int d = 0; d < changed; d++)
+                whole[axes[d]] = resized[d];
+            if (turned)
+            {
+                if (program->count + 8 > NPU_MAX_NODES)
+                    return npuFail(program, "the program has too many operations (1022 at most)");
+                int stay = 0;
+                for (int d = 0, c = 0; d < rank; d++)
+                    if (c < changed && axes[c] == d)
+                        order[rank - changed + c++] = d;
+                    else
+                        order[stay++] = d;
+                for (int d = 0; d < rank; d++)
+                {
+                    moved[d] = x->dims[order[d]];
+                    back[order[d]] = d;
+                }
+                at = npuBinary(program, "Transpose", at, npuI64(program, order, rank), rank, moved);
+                for (int d = 0; d < changed; d++)
+                    axes[d] = rank - changed + d;
+                x = &program->nodes[at];
+            }
+
             int constants[2];
             for (int c = 0; c < 2; c++)
             {
                 NpuNode *constant = &program->nodes[program->count];
                 constant->axisConstant = 1;
-                constant->valueCount = count;
+                constant->valueCount = changed;
                 constant->rank = 1;
-                constant->dims[0] = count;
-                for (int d = 0; d < count; d++)
-                    constant->values[d] = c == 0 ? sizes[d] : x->rank - count + d;
+                constant->dims[0] = changed;
+                for (int d = 0; d < changed; d++)
+                    constant->values[d] = c == 0 ? resized[d] : axes[d];
                 constants[c] = program->count++;
             }
 
@@ -1720,12 +1920,15 @@ static int npuParseProgram(NpuProgram *program, const char *text, int inputCount
             node->alignCorners = align == '1';
             node->rank = x->rank;
             memcpy(node->dims, x->dims, sizeof(node->dims));
-            for (int d = 0; d < count; d++)
-                node->dims[x->rank - count + d] = sizes[d];
-            node->operands[0] = stack[depth - 1];
+            for (int d = 0; d < changed; d++)
+                node->dims[axes[d]] = resized[d];
+            node->operands[0] = at;
             node->operands[1] = constants[0];
             node->operands[2] = constants[1];
-            stack[depth - 1] = program->count++;
+            at = program->count++;
+            if (turned)
+                at = npuBinary(program, "Transpose", at, npuI64(program, back, rank), rank, whole);
+            stack[depth - 1] = at;
             continue;
         }
 
@@ -2464,6 +2667,8 @@ static char *npuProgramXml(const NpuProgram *program, size_t *size, uint8_t **we
     for (int i = 0; i < program->count; i++)
         if (program->nodes[i].causalMask)
             maskBytes += (size_t)(program->nodes[i].dims[0] * program->nodes[i].dims[1]) * 2 + 8;
+        else if (program->nodes[i].sequence)
+            maskBytes += (size_t)program->nodes[i].dims[0] * 8 + 8;
     uint8_t *constants = calloc(NPU_MAX_NODES * (8 * NPU_NODE_RANK + 8) + maskBytes, 1);
     size_t constantBytes = 0;
     if (!constants)
@@ -2505,8 +2710,12 @@ static char *npuProgramXml(const NpuProgram *program, size_t *size, uint8_t **we
             // an i64 [count]: 8-byte aligned in the weights
             constantBytes = (constantBytes + 7) & ~(size_t)7;
             size_t bytes = (size_t)node->valueCount * 8;
-            memcpy(constants + constantBytes, node->values, bytes);
-            char shape[8] = ""; // a scalar's (TopK's k) empty
+            if (node->sequence)
+                for (int64_t v = 0; v < node->valueCount; v++)
+                    ((int64_t *)(constants + constantBytes))[v] = npuSequenceValue(node, v);
+            else
+                memcpy(constants + constantBytes, node->values, bytes);
+            char shape[16] = ""; // a scalar's (TopK's k) empty
             if (node->rank)
                 snprintf(shape, sizeof(shape), "%d", node->valueCount);
             npuAppend(&xml,
@@ -2566,7 +2775,7 @@ static char *npuProgramXml(const NpuProgram *program, size_t *size, uint8_t **we
             else if (strcmp(node->type, "MaxPool") == 0 || strcmp(node->type, "AvgPool") == 0)
             {
                 // each attribute a number an axis after N and C
-                char strides[64] = "", pads[64] = "", kernel[64] = "";
+                char strides[64] = "", pads[64] = "", padsEnd[64] = "", kernel[64] = "";
                 for (int d = 0; d < node->spatial; d++)
                 {
                     const char *comma = d ? "," : "";
@@ -2574,16 +2783,20 @@ static char *npuProgramXml(const NpuProgram *program, size_t *size, uint8_t **we
                              (long long)node->strides[d]);
                     snprintf(pads + strlen(pads), sizeof(pads) - strlen(pads), "%s%lld", comma,
                              (long long)node->pads[d]);
+                    snprintf(padsEnd + strlen(padsEnd), sizeof(padsEnd) - strlen(padsEnd), "%s%lld", comma,
+                             (long long)node->padsEnd[d]);
                     snprintf(kernel + strlen(kernel), sizeof(kernel) - strlen(kernel), "%s%lld", comma,
                              (long long)node->kernel[d]);
                 }
                 npuAppend(&xml,
                           "<data strides=\"%s\" pads_begin=\"%s\" pads_end=\"%s\" kernel=\"%s\" "
                           "rounding_type=\"floor\" auto_pad=\"explicit\"%s/>",
-                          strides, pads, pads, kernel, node->type[0] == 'A' ? " exclude-pad=\"true\"" : "");
+                          strides, pads, padsEnd, kernel, node->type[0] == 'A' ? " exclude-pad=\"true\"" : "");
             }
             else if (strcmp(node->type, "BatchNormInference") == 0)
                 npuAppend(&xml, "<data epsilon=\"%.9g\"/>", (double)node->epsilon);
+            else if (strcmp(node->type, "Tile") == 0)
+                ;
             else if (strcmp(node->type, "Reshape") == 0)
                 npuAppend(&xml, "<data special_zero=\"false\"/>");
             else if (strncmp(node->type, "Reduce", 6) == 0)
@@ -2742,7 +2955,10 @@ static uint64_t npuHash(const char *text)
     return hash;
 }
 
-// the disk cache: <dir>/graph_<hash of the key>_c<compiler>_d<driver>.blob, the key, then the native blob;
+// what a program's graph is made as: one more each time that changes, so that none an earlier version kept is loaded
+#define NPU_GRAPH_VERSION 2
+
+// the disk cache: <dir>/graph<version>_<hash of the key>_c<compiler>_d<driver>.blob, the key, then the native blob;
 // TSLANG_NPU_CACHE: a directory, or 0 for none; by default %LOCALAPPDATA%\tslang\npu-cache (Windows),
 // $XDG_CACHE_HOME/tslang/npu-cache or ~/.cache/tslang/npu-cache
 static int npuCachePath(char *path, size_t size, const char *key, int create)
@@ -2796,8 +3012,8 @@ static int npuCachePath(char *path, size_t size, const char *key, int create)
         mkdir(dir, 0755);
     const char separator = '/';
 #endif
-    int length = snprintf(path, size, "%s%cgraph_%016llx_c%u.%u_d%u.blob", dir, separator,
-                          (unsigned long long)npuHash(key), npu.properties.compilerVersion.major,
+    int length = snprintf(path, size, "%s%cgraph%d_%016llx_c%u.%u_d%u.blob", dir, separator,
+                          NPU_GRAPH_VERSION, (unsigned long long)npuHash(key), npu.properties.compilerVersion.major,
                           npu.properties.compilerVersion.minor, npu.driverVersion);
     return length > 0 && (size_t)length < size;
 }
@@ -2985,6 +3201,14 @@ static int npuIsView(const NpuNode *node)
                           strcmp(node->type, "StridedSlice") == 0);
 }
 
+// the operations whose views of inputs are folded
+static int npuTakesViews(const NpuNode *node)
+{
+    return node->type && !node->secondOutput &&
+           (npuOneOf(node->type, npuEachOperations) || strcmp(node->type, "MaxPool") == 0 ||
+            strcmp(node->type, "AvgPool") == 0);
+}
+
 // the input `node` is a view of, -1 when it is an input itself, or of something computed
 static int npuViewedInput(const NpuProgram *program, int node)
 {
@@ -3003,7 +3227,7 @@ static int npuFoldedViews(const NpuProgram *program, int *views)
     for (int i = program->inputs; i < program->count; i++)
     {
         const NpuNode *node = &program->nodes[i];
-        if (!node->type || node->secondOutput || !npuOneOf(node->type, npuEachOperations))
+        if (!npuTakesViews(node))
             continue;
         for (int o = 0; o < node->arity; o++)
         {
@@ -3101,7 +3325,7 @@ static void npuFoldInputs(NpuProgram *program, int *sources, int32_t **indices)
         NpuNode *node = &whole->nodes[i];
         if (!used[i])
             continue;
-        int takes = node->type && !node->secondOutput && npuOneOf(node->type, npuEachOperations);
+        int takes = npuTakesViews(node);
         for (int o = 0; o < node->arity; o++)
         {
             for (int v = 0; takes && v < count; v++)
@@ -3540,6 +3764,25 @@ static int npuStages(const NpuProgram *program, NpuStage *stages)
         {
             int operand = node->operands[o], at = level[operand];
             int viewed = takes ? npuViewed(program, operand) : -1;
+            // a product of a view of x * 2: wrong at some small sizes, and only of a multiplication by a number
+            if (node->type && strcmp(node->type, "MatMul") == 0 && npuIsView(&program->nodes[operand]))
+            {
+                viewed = npuViewed(program, operand);
+                const NpuNode *scaled = &program->nodes[viewed];
+                if (!scaled->type || (strcmp(scaled->type, "Multiply") != 0 && strcmp(scaled->type, "Divide") != 0) ||
+                    npuOnlyOperand(program, scaled) < 0)
+                    viewed = -1;
+            }
+            // a max pooling of an array padded with a number: made one of both, and the number forgotten
+            if (node->type && strcmp(node->type, "MaxPool") == 0)
+            {
+                int padded = operand;
+                while (npuIsView(&program->nodes[padded]))
+                    padded = program->nodes[padded].operands[0];
+                const NpuNode *pad = &program->nodes[padded];
+                if (pad->type && strcmp(pad->type, "Pad") == 0 && pad->padMode == 'c')
+                    viewed = padded;
+            }
             if (viewed >= 0 && npuCrosses(&program->nodes[viewed]))
             {
                 crosses[viewed] = 1;
