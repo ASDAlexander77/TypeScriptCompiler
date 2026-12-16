@@ -372,11 +372,18 @@ function filter(i: int, x: f16[], out: f16[], n: int) {
   is a window, an input of its own (a 3 x 3 box blur is 9, a 5 x 5 one 25). The driver compiled the largest
   graphs of `test/npu/npu_loops.ts` (27 inputs; some 400 operations) in about a second, once: the graph is kept on
   disk for the next runs.
-- A loop whose bounds are known only when the program runs (`k < n`), `break`, `continue` and `while` are errors.
+- **A bound that is a parameter**: where the launch gives it a constant (`npuLaunch(filter, n, x, out, 5)`, or a `const`
+  of a number), it is known when compiling, and each launch is unrolled for its own.
+- **A bound known only when the program runs** needs the most passes the loop may make too: `k < taps && k < 16`. The
+  16 are all in the graph, and the CPU counts how many of them run, exactly, as the loop itself does; what the others
+  make is dropped. They cost what they would if they ran, so the most is best kept near what is used. The bound is made
+  of the numbers and index values above, so it may be each element's own: `k <= i && k < 6`, `k < length[i] && k < 5`.
+  The body may not change it. A loop saying no most is an error, and so are `break`, `continue` and `while`.
 
 `test/npu/npu_loops.ts` checks a 5-tap filter, a polynomial counted down, a 3 x 3 box blur of a grid (nested loops,
 9 windows), strides in a loop, a loop with an `if` and locals of its own, a 5 x 5 blur (27 inputs) and a 64-pass
-loop against the CPU.
+loop against the CPU; `test/npu/npu_loop_bounds.ts` loops bounded by a parameter and by an element's own bound,
+nested, counted down, and of no pass.
 
 ### Calls of functions
 
@@ -498,11 +505,11 @@ times the integrated GPU's `float` products here (in `f16`). A discrete GPU is f
 
 ## Not done
 
-- `npuLaunch` of kernels with loops whose bounds are known only when the program runs, or that read an
+- `npuLaunch` of kernels with a loop of unknown length (more than 64 passes, or no most passes), or that read an
   element at an index made of an `f16` (`x[i + x[i]]`, `x[2 * half[i]]`), or an `int[]` at another element than `i`.
 - Arrays kept on the NPU between calls that are not one after another (as `GpuArray`s are on the GPU): each such call
   copies. Measured on the 285K the copies are 5 to 20% of a call, as the NPU shares the CPU's memory.
 - Other NPUs: AMD's and Qualcomm's have no Level Zero driver (DirectML reaches them on Windows).
 - Tests on CI, which has no NPU: `test/npu/CMakeLists.txt` compiles the calls and checks the errors; `npu_matmul.ts`,
   `npu_run.ts`, `npu_conv_reduce.ts`, `npu_kernels.ts`, `npu_stencils.ts`, `npu_gather.ts`, `npu_index.ts`,
-  `npu_rows.ts`, `npu_values.ts`, `npu_index_values.ts`, `npu_loops.ts`, `npu_calls.ts` and `npu_groups.ts` run by hand.
+  `npu_rows.ts`, `npu_values.ts`, `npu_index_values.ts`, `npu_loops.ts`, `npu_loop_bounds.ts`, `npu_calls.ts` and `npu_groups.ts` run by hand.

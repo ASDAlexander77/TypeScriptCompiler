@@ -5429,7 +5429,8 @@ namespace mlirgen
             int parameter; // -1 for a mask
             int kind;      // 0 an array, 1 a number, 2 a window, 3 a mask, 4 a stride, 5 a gather, 6 an index
                            // array's mask (its element compared with a bound: parameter the index array), 7 a value
-                           // made of the index and numbers (text), 8 an array's element at such an index
+                           // made of the index and numbers (text), 8 an array's element at such an index, 9 a
+                           // number made of numbers (text)
             std::string text; // a window's, a stride's or a gather's offset, a mask's bound: the snippet's expression
             int op;           // a mask's comparison (NpuRuntime.c's __tslang_npu_run_mask)
             std::string scale = ""; // a stride's or a gather's scale
@@ -6328,7 +6329,34 @@ namespace mlirgen
             return failAt(left, "so it assigns its own locals and its arrays' element " + indexName + " only");
         };
 
-        // a number known when compiling: numbers, the variables of the loops around it, + - * / and parentheses
+        // an argument that is a constant: a number, or a `const` of one
+        auto argumentConstant = [&](Expression argument, double &value) {
+            argument = stripped(argument);
+            auto negative = argument == SyntaxKind::PrefixUnaryExpression &&
+                            argument.as<PrefixUnaryExpression>()->_operator == SyntaxKind::MinusToken;
+            if (negative)
+                argument = stripped(argument.as<PrefixUnaryExpression>()->operand.as<Expression>());
+            if (argument == SyntaxKind::NumericLiteral)
+                value = std::stod(convertWideToUTF8(argument.as<NumericLiteral>()->text));
+            else if (argument == SyntaxKind::Identifier)
+            {
+                auto literalType = dyn_cast_or_null<mlir_ts::LiteralType>(evaluate(argument, genContext));
+                auto attribute = literalType ? literalType.getValue() : mlir::Attribute();
+                if (auto integer = dyn_cast_or_null<mlir::IntegerAttr>(attribute))
+                    value = (double)integer.getValue().getSExtValue();
+                else if (auto number = dyn_cast_or_null<mlir::FloatAttr>(attribute))
+                    value = number.getValueAsDouble();
+                else
+                    return false;
+            }
+            else
+                return false;
+            value = negative ? -value : value;
+            return true;
+        };
+
+        // a number known when compiling: numbers, the variables of the loops around it, the parameters given
+        // constants, + - * / and parentheses
         std::function<bool(Expression, double &)> constantOf = [&](Expression expression, double &value) -> bool {
             expression = stripped(expression);
             switch ((SyntaxKind)expression)
@@ -6337,11 +6365,24 @@ namespace mlirgen
                 value = std::stod(convertWideToUTF8(expression.as<NumericLiteral>()->text));
                 return true;
             case SyntaxKind::Identifier: {
-                auto loop = loopValues.find(MLIRHelper::getName(expression.as<Identifier>()));
-                if (loop == loopValues.end())
+                auto name = MLIRHelper::getName(expression.as<Identifier>());
+                auto loop = loopValues.find(name);
+                if (loop != loopValues.end())
+                {
+                    value = loop->second;
+                    return true;
+                }
+
+                // a number parameter this launch gives a constant (`npuLaunch(filter, n, x, out, 5)`)
+                auto parameter = parameterOf.find(name);
+                if (inHelper || current->locals.count(name) || parameter == parameterOf.end() ||
+                    isArray[parameter->second] || indexKind[parameter->second] ||
+                    !argumentConstant(arguments[parameter->second + 2], value))
                     return false;
-                value = loop->second;
-                return true;
+                auto type = numberTypeText(kernelParameters[parameter->second + 1]->type);
+                if (type == "int")
+                    value = std::trunc(value);
+                return type == "int" || type == "number";
             }
             case SyntaxKind::PrefixUnaryExpression: {
                 auto unary = expression.as<PrefixUnaryExpression>();
@@ -6383,6 +6424,66 @@ namespace mlirgen
         std::function<mlir::LogicalResult(Statement)> run;
         auto passes = 0;
         std::set<std::string> protectedLocals; // the locals made before the loops and branches being made
+        // each branch from what was before, then each value a branch changed a select of the two by `condition`
+        auto branches = [&](const std::string &condition, std::function<mlir::LogicalResult()> whenHolds,
+                            std::function<mlir::LogicalResult()> otherwise) -> mlir::LogicalResult {
+            Values before = *current;
+            Values whenTrue = before;
+            Values whenFalse = before;
+            // a branch's locals are its own: none named as a local before it (on the CPU it would hide that one,
+            // here replace it), and its index locals end with it
+            std::set<std::string> names;
+            for (auto &entry : before.locals)
+                names.insert(entry.first);
+            for (auto &entry : indexLocals)
+                names.insert(entry.first);
+            auto outerProtected = protectedLocals;
+            protectedLocals.insert(names.begin(), names.end());
+            auto outer = current;
+            current = &whenTrue;
+            auto valuesBefore = valueLocals;
+            auto ranTrue = whenHolds();
+            current = &whenFalse;
+            auto valuesTrue = valueLocals;
+            valueLocals = valuesBefore;
+            auto indexIntsTrue = indexInts;
+            auto ranFalse = otherwise();
+            indexInts.insert(indexIntsTrue.begin(), indexIntsTrue.end());
+            for (auto it = valueLocals.begin(); it != valueLocals.end();)
+            {
+                auto other = valuesTrue.find(it->first);
+                it = other != valuesTrue.end() && other->second.text == it->second.text ? std::next(it)
+                                                                                       : valueLocals.erase(it);
+            }
+            current = outer;
+            protectedLocals = outerProtected;
+            for (auto it = indexLocals.begin(); it != indexLocals.end();)
+                it = names.count(it->first) ? std::next(it) : indexLocals.erase(it);
+            if (mlir::failed(ranTrue) || mlir::failed(ranFalse))
+                return mlir::failure();
+
+            // a local made in a branch goes with it; an array first written in one keeps its input elsewhere
+            for (auto &[name, value] : before.locals)
+            {
+                auto &t = whenTrue.locals[name];
+                auto &f = whenFalse.locals[name];
+                current->locals[name] = t == f ? t : share(condition + " " + t + " " + f + " sel");
+            }
+
+            for (auto *branch : {&whenTrue, &whenFalse})
+                for (auto &name : branch->written)
+                    if (!llvm::is_contained(current->written, name))
+                        current->written.push_back(name);
+            for (auto &name : current->written)
+            {
+                auto input = plainToken(parameterOf[name]);
+                auto t = whenTrue.arrays.count(name) ? whenTrue.arrays[name] : input;
+                auto f = whenFalse.arrays.count(name) ? whenFalse.arrays[name] : input;
+                current->arrays[name] = t == f ? t : share(condition + " " + t + " " + f + " sel");
+            }
+
+            return mlir::success();
+        };
         auto unroll = [&](ForStatement loop) -> mlir::LogicalResult {
             auto form = [&]() {
                 return failAt(loop, "so a loop is one it unrolls: `for (let k = a; k < b; k++)`, a and b known when "
@@ -6411,16 +6512,48 @@ namespace mlirgen
                 return expression == SyntaxKind::Identifier &&
                        MLIRHelper::getName(expression.as<Identifier>()) == name;
             };
-            if (!loop->condition || loop->condition != SyntaxKind::BinaryExpression)
+            // (or several, `k < taps && k < 16`: one known when compiling at least, which ends the passes made, and
+            // the others, of numbers and the index, say how many of those count)
+            struct Bound
+            {
+                SyntaxKind comparison;
+                double value;
+                Expression expression;
+                std::string text; // of one not known when compiling
+            };
+            SmallVector<Bound> bounds;
+            auto ofIndex = false, known = false;
+            std::function<bool(Expression)> boundsOf = [&](Expression expression) -> bool {
+                expression = stripped(expression);
+                if (expression != SyntaxKind::BinaryExpression)
+                    return false;
+                auto binary = expression.as<BinaryExpression>();
+                auto comparison = (SyntaxKind)binary->operatorToken;
+                if (comparison == SyntaxKind::AmpersandAmpersandToken)
+                    return boundsOf(binary->left) && boundsOf(binary->right);
+                if (!isVariable(binary->left) ||
+                    (comparison != SyntaxKind::LessThanToken && comparison != SyntaxKind::LessThanEqualsToken &&
+                     comparison != SyntaxKind::GreaterThanToken && comparison != SyntaxKind::GreaterThanEqualsToken))
+                    return false;
+                Bound bound{comparison, 0, binary->right, ""};
+                IndexValue value;
+                if (constantOf(binary->right, bound.value))
+                    known = true;
+                else if (valueText(binary->right, value) && !value.isBoolean && value.text.size() < 200)
+                {
+                    bound.text = value.text;
+                    ofIndex = ofIndex || value.ofIndex;
+                }
+                else
+                    return false;
+                bounds.push_back(bound);
+                return true;
+            };
+            if (!loop->condition || !boundsOf(loop->condition))
                 return form();
-            auto condition = loop->condition.as<BinaryExpression>();
-            double bound;
-            if (!isVariable(condition->left) || !constantOf(condition->right, bound))
-                return form();
-            auto comparison = (SyntaxKind)condition->operatorToken;
-            if (comparison != SyntaxKind::LessThanToken && comparison != SyntaxKind::LessThanEqualsToken &&
-                comparison != SyntaxKind::GreaterThanToken && comparison != SyntaxKind::GreaterThanEqualsToken)
-                return form();
+            if (!known)
+                return failAt(loop, "so a loop whose bound is known only when the program runs says its most passes "
+                                    "too: `" + name + " < n && " + name + " < 16`");
 
             // k++, k--, k += c, k -= c
             double step = 0;
@@ -6453,11 +6586,39 @@ namespace mlirgen
                                     "CPU, where `k += 0.5` drops the fraction)");
 
             auto holds = [&](double k) {
-                return comparison == SyntaxKind::LessThanToken        ? k < bound
-                       : comparison == SyntaxKind::LessThanEqualsToken ? k <= bound
-                       : comparison == SyntaxKind::GreaterThanToken    ? k > bound
-                                                                       : k >= bound;
+                return llvm::all_of(bounds, [&](const Bound &bound) {
+                    return !bound.text.empty() ||
+                           (bound.comparison == SyntaxKind::LessThanToken          ? k < bound.value
+                            : bound.comparison == SyntaxKind::LessThanEqualsToken  ? k <= bound.value
+                            : bound.comparison == SyntaxKind::GreaterThanToken     ? k > bound.value
+                                                                                   : k >= bound.value);
+                });
             };
+            // how many passes run, of those made: the CPU counts them, one input of the graph (a number, or a value
+            // of each element where a bound is of the index)
+            auto dynamic = llvm::any_of(bounds, [](const Bound &bound) { return !bound.text.empty(); });
+            std::string passCount;
+            if (dynamic)
+            {
+                std::string ends;
+                auto made = 0;
+                for (auto k = value; holds(k) && made < 64; k += step, made++)
+                {
+                    std::string test;
+                    for (auto &bound : bounds)
+                        if (!bound.text.empty())
+                            test += (test.empty() ? "((" : " && (") + constantText(k) +
+                                    (bound.comparison == SyntaxKind::LessThanToken         ? ") < "
+                                     : bound.comparison == SyntaxKind::LessThanEqualsToken ? ") <= "
+                                     : bound.comparison == SyntaxKind::GreaterThanToken    ? ") > "
+                                                                                           : ") >= ") +
+                                    bound.text;
+                    passCount += "(" + test + ") ? ";
+                    ends = " : " + std::to_string(made) + ")" + ends;
+                }
+                passCount = sourceToken({-1, ofIndex ? 7 : 9, passCount + std::to_string(made) + ends, 0});
+            }
+
             // a local of the body is the body's: one named as a local before the loop would hide it on the CPU, and
             // replace it here
             std::set<std::string> before;
@@ -6475,11 +6636,24 @@ namespace mlirgen
                 if (++count > 64 || ++passes > 1024)
                     return failAt(loop, "so it unrolls a loop of 64 passes at most, 1024 in all: the graph grows with "
                                         "each");
-                loopValues[name] = k;
-                auto ran = run(loop->statement);
-                loopValues.erase(name);
+                auto pass = [&]() {
+                    loopValues[name] = k;
+                    auto ran = run(loop->statement);
+                    loopValues.erase(name);
+                    return ran;
+                };
+                auto ran = dynamic ? branches(share(passCount + " c" + std::to_string(count - 1) + " gt"), pass,
+                                              []() { return mlir::success(); })
+                                   : pass();
                 if (mlir::failed(ran))
                     return mlir::failure();
+                // (the passes were counted before the first)
+                for (auto &bound : bounds)
+                {
+                    IndexValue again;
+                    if (!bound.text.empty() && (!valueText(bound.expression, again) || again.text != bound.text))
+                        return failAt(loop, "so a loop's body does not change its bound");
+                }
                 for (auto it = current->locals.begin(); it != current->locals.end();)
                     it = before.count(it->first) ? std::next(it) : current->locals.erase(it);
                 for (auto it = indexLocals.begin(); it != indexLocals.end();)
@@ -6614,68 +6788,15 @@ namespace mlirgen
                 return failAt(statement, "so its statements are assignments, locals and ifs, not this one");
             }
             case SyntaxKind::IfStatement: {
-                // each branch from what was before, then each value a branch changed a select of the two
                 auto ifStatement = statement.as<IfStatement>();
                 std::string condition;
                 if (mlir::failed(valueOf(ifStatement->expression, condition)))
                     return mlir::failure();
-                condition = share(condition);
-                Values before = *current;
-                Values whenTrue = before;
-                Values whenFalse = before;
-                // a branch's locals are its own: none named as a local before it (on the CPU it would hide that one,
-                // here replace it), and its index locals end with it
-                std::set<std::string> names;
-                for (auto &entry : before.locals)
-                    names.insert(entry.first);
-                for (auto &entry : indexLocals)
-                    names.insert(entry.first);
-                auto outerProtected = protectedLocals;
-                protectedLocals.insert(names.begin(), names.end());
-                auto outer = current;
-                current = &whenTrue;
-                auto valuesBefore = valueLocals;
-                auto ranTrue = run(ifStatement->thenStatement);
-                current = &whenFalse;
-                auto valuesTrue = valueLocals;
-                valueLocals = valuesBefore;
-                auto indexIntsTrue = indexInts;
-                auto ranFalse = ifStatement->elseStatement ? run(ifStatement->elseStatement) : mlir::success();
-                indexInts.insert(indexIntsTrue.begin(), indexIntsTrue.end());
-                for (auto it = valueLocals.begin(); it != valueLocals.end();)
-                {
-                    auto other = valuesTrue.find(it->first);
-                    it = other != valuesTrue.end() && other->second.text == it->second.text ? std::next(it)
-                                                                                           : valueLocals.erase(it);
-                }
-                current = outer;
-                protectedLocals = outerProtected;
-                for (auto it = indexLocals.begin(); it != indexLocals.end();)
-                    it = names.count(it->first) ? std::next(it) : indexLocals.erase(it);
-                if (mlir::failed(ranTrue) || mlir::failed(ranFalse))
-                    return mlir::failure();
-
-                // a local made in a branch goes with it; an array first written in one keeps its input elsewhere
-                for (auto &[name, value] : before.locals)
-                {
-                    auto &t = whenTrue.locals[name];
-                    auto &f = whenFalse.locals[name];
-                    current->locals[name] = t == f ? t : share(condition + " " + t + " " + f + " sel");
-                }
-
-                for (auto *branch : {&whenTrue, &whenFalse})
-                    for (auto &name : branch->written)
-                        if (!llvm::is_contained(current->written, name))
-                            current->written.push_back(name);
-                for (auto &name : current->written)
-                {
-                    auto input = plainToken(parameterOf[name]);
-                    auto t = whenTrue.arrays.count(name) ? whenTrue.arrays[name] : input;
-                    auto f = whenFalse.arrays.count(name) ? whenFalse.arrays[name] : input;
-                    current->arrays[name] = t == f ? t : share(condition + " " + t + " " + f + " sel");
-                }
-
-                return mlir::success();
+                return branches(
+                    share(condition), [&]() { return run(ifStatement->thenStatement); },
+                    [&]() {
+                        return ifStatement->elseStatement ? run(ifStatement->elseStatement) : mlir::success();
+                    });
             }
             case SyntaxKind::ForStatement:
                 return unroll(statement.as<ForStatement>());
@@ -6993,7 +7114,7 @@ namespace mlirgen
         for (auto input : inputs)
         {
             auto &source = sources[input];
-            if (source.kind != 7 && source.kind != 8)
+            if (source.kind != 7 && source.kind != 8 && source.kind != 9)
                 continue;
             for (auto at = source.text.find("__p"); at != std::string::npos; at = source.text.find("__p", at + 3))
                 valuesUsed.insert(atoi(source.text.c_str() + at + 3));
@@ -7025,6 +7146,9 @@ namespace mlirgen
             }
             case 2:
                 calls += "__npuRunWindow(" + as + ", " + source.text + ", __n);\n";
+                break;
+            case 9:
+                calls += "__npuRunNumber(" + source.text + ");\n";
                 break;
             case 7:
                 calls += "__npuRunValues(__n);\nfor (let __k: int = 0; __k < __n; __k++) __npuRunValue(__k, " +
