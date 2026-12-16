@@ -1948,6 +1948,13 @@ namespace mlirgen
                     functionsWithUnresolvedReturnRediscovered.insert(name);
                 }
                 auto discoveredType = passResult->functionReturnType;
+                // a callback's (`xs.map(s => s[0])`) is a string, the type of what is made of its results. A declared function's
+                // stays a character: the default library's `dataAt(s, i) { return s[i]; }` is read as its code, and a variable,
+                // a field or an array given it holds a string all the same (#1547)
+                if (functionLikeDeclarationBaseAST == SyntaxKind::ArrowFunction || functionLikeDeclarationBaseAST == SyntaxKind::FunctionExpression)
+                {
+                    discoveredType = mth.characterAsString(discoveredType);
+                }
                 if (namesDryRuns)
                 {
                     llvm::errs() << "mlirgen-stats: dry run " << name << " found "

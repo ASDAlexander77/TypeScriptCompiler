@@ -6,6 +6,15 @@ let first = "xyz"[0];
 
 function firstOf(s: string) { return s[0]; }
 
+// as the default library's charCodeAt reads it
+function codeOf(s: string): int { return firstOf(s); }
+
+function over<V>(xs: string[], f: (x: string) => V): V[] {
+    const r: V[] = [];
+    for (const x of xs) r.push(f(x));
+    return r;
+}
+
 function main() {
     const s = "abc" + "";
 
@@ -63,6 +72,11 @@ function main() {
     let r = firstOf(s);
     r = "returned";
     assert(r == "returned", "a function's result");
+    assert(codeOf("A") == 65, "a function's result as a code");
+
+    const firsts = over(["ab", "cd"], x => x[0]);
+    firsts.push("long");
+    assert(firsts[0] == "a" && firsts[1] == "c" && firsts[2] == "long", "a callback's results");
 
     print("done.");
 }

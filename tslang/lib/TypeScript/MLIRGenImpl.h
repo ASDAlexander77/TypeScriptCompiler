@@ -7041,7 +7041,7 @@ class MLIRGenImpl
                 return mlir::success();
             }
 
-            type = mth.characterAsString(mth.wideStorageType(type));
+            type = mth.wideStorageType(type);
 
             // if return type is not detected, take first and exit
             if (!genContext.passResult->functionReturnType)
