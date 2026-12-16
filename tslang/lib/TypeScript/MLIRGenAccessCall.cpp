@@ -648,6 +648,15 @@ namespace mlirgen
                         return V(fieldRead);
                     }
 
+                    // (a tuple's length is how many elements it has; read as the first member's, it was a garbage number)
+                    if (name == LENGTH_FIELD_NAME)
+                    {
+                        if (auto length = mlirGenUnionTupleElement(location, objectValue, UNION_TUPLE_LENGTH, genContext))
+                        {
+                            return length->failed_or_no_value() ? mlir::Value() : V((*length));
+                        }
+                    }
+
                     // a member of Array reading a union of tuples (`x.slice(1)`): of the array of the member it holds
                     if (isArrayReadMember(name))
                     {
@@ -2083,6 +2092,11 @@ namespace mlirgen
                     expression = builder.create<mlir_ts::CastOp>(location, baseType, expression);
                 }
             }
+            // `o["kind"]` is `o.kind`
+            else if (auto keyOp = argumentExpression.getDefiningOp<mlir_ts::ConstantOp>(); keyOp && isa<mlir::StringAttr>(keyOp.getValue()))
+            {
+                return mlirGenPropertyAccessExpression(location, expression, keyOp.getValue(), isConditionalAccess, genContext);
+            }
             // `x[1]` of a union of tuples (`[number, string] | [number, string, string]`), each holding that element after
             // the same elements: it is where the first member has it, whichever member the value holds (it was "access
             // expression is not applicable")
@@ -2374,6 +2388,19 @@ namespace mlirgen
         {
             // looked up at run time (user ruling 11-19)
             return mlirGenAnyKey(location, expression, argumentExpression, ANY_KEYS_OP_GET, genContext);
+        }
+        else if (auto constantIndex = argumentExpression.getDefiningOp<mlir_ts::ConstantOp>();
+                 isa<mlir_ts::UnionType>(arrayType) && constantIndex && isa<mlir::IntegerAttr>(constantIndex.getValue())
+                 && mlir::cast<mlir::IntegerAttr>(constantIndex.getValue()).getValue().isNonNegative())
+        {
+            auto index = (int)mlir::cast<mlir::IntegerAttr>(constantIndex.getValue()).getValue().getZExtValue();
+            if (auto element = mlirGenUnionTupleElement(location, expression, index, genContext))
+            {
+                return *element;
+            }
+
+            emitError(location) << "access expression is not applicable to " << to_print(arrayType);
+            return mlir::failure();
         }
         else
         {
@@ -13747,6 +13774,31 @@ function __gpu_sort_T(__a: T[]) {
         ObjectLiteralExpression objectLiteral, const GenContext &genContext)
     {
         auto receiverType = genContext.receiverType ? mth.stripOptionalType(genContext.receiverType) : mlir::Type();
+        // a union's one dictionary (`string | { [k: string]: T }`), when no other member takes an object literal
+        if (auto unionType = dyn_cast_or_null<mlir_ts::UnionType>(receiverType))
+        {
+            mlir::Type dictionaryMember;
+            auto takesObject = 0;
+            for (auto member : unionType.getTypes())
+            {
+                if (dictionaryClassInfoOf(member, genContext))
+                {
+                    dictionaryMember = member;
+                    takesObject++;
+                }
+                else if (isa<mlir_ts::TupleType, mlir_ts::ConstTupleType, mlir_ts::ObjectType, mlir_ts::InterfaceType,
+                             mlir_ts::ClassType, mlir_ts::AnyType, mlir_ts::UnknownType>(member))
+                {
+                    takesObject++;
+                }
+            }
+
+            if (dictionaryMember && takesObject == 1)
+            {
+                receiverType = dictionaryMember;
+            }
+        }
+
         auto dictionaryType = dictionaryClassInfoOf(receiverType, genContext) ? receiverType : mlir::Type();
 
         auto nameOf = [](Node property) -> Node {

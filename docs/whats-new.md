@@ -1,5 +1,20 @@
 # What's new
 
+- A union of tuples (`["ok", string] | ["err", number]`, `[string, number] | number[]`) is read by element, length and pattern,
+  and `x[0] === "ok"` or `switch (x[0])` narrows it (#1642). All members of a union that share a tag's value are kept when it is
+  tested; only the first was, with no error.
+- `const { kind, ...rest } = shape` of a union gives `rest` the fields its member has; it was empty, with no error.
+- `f().catch(g)` and `f().finally(g)` of a rejected promise call `g`, as do `Promise.reject(e).catch(g)` and a `.then(h)` before
+  them; the exception went on past them (#1640).
+- A template's texts as written, `strings.raw`, in a tag whose parameter is a `TemplateStringsArray` (#1617).
+- An interface can declare an inherited field again with a narrower type (`interface X extends P { a: number }`), and
+  `{ a: string } & { [k: string]: string }` and `string | { [k: string]: string }` take an object literal (#1595).
+- `print` and `console.log` can be given as a callback: `items.forEach(console.log)` (#1639).
+- An array in an `any` is read as an array after `Array.isArray` whatever its elements are (#1646).
+- `delete o.name` and `o.name = undefined` of an interface's optional string or object leave it `undefined`; it was the text
+  "undefined".
+- `task.run === undefined` of an optional method works under `-mm=own` (#1620); a returned arrow takes the type its function
+  declares; `"b" in c` sees accessors; `keyof typeof` a constant object; `console.log` of a dictionary.
 - `typeof x === "object"` is true of an array, a class's instance, an interface and null too, as in JavaScript, and narrows a
   union to those members. An `any` or an `unknown` tested so, or with `Array.isArray`, is still read by key (#1629).
 - A function equals itself, so a listener is found in an array or a `Set` and can be removed; `===` of two functions was

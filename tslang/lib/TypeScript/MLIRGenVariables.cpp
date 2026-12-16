@@ -542,6 +542,171 @@ namespace mlirgen
         return varDecl->getType();
     }
 
+    std::optional<ValueOrLogicalResult> MLIRGenImpl::mlirGenUnionTupleElement(mlir::Location location, mlir::Value unionValue,
+                                                                              int index, const GenContext &genContext)
+    {
+        auto unionType = dyn_cast<mlir_ts::UnionType>(unionValue.getType());
+        auto isTuple = [](mlir::Type type) { return isa<mlir_ts::TupleType, mlir_ts::ConstTupleType>(type); };
+        mlir::Type baseType;
+        if (!unionType || !llvm::any_of(unionType.getTypes(), isTuple) || !mth.isUnionTypeNeedsTag(location, unionType, baseType))
+        {
+            return std::nullopt;
+        }
+
+        // the members, an empty literal's (`pair || []`) last: its tag doesn't tell it, and it is what is left
+        SmallVector<mlir::Type> members;
+        mlir::Type emptyArray;
+        llvm::SmallDenseSet<uint32_t> ids;
+        for (auto member : unionType.getTypes())
+        {
+            if (auto constArrayType = dyn_cast<mlir_ts::ConstArrayType>(member); constArrayType && constArrayType.getSize() == 0 && !emptyArray)
+            {
+                emptyArray = member;
+                continue;
+            }
+
+            auto id = TypeOfOpHelper::layoutIdOf(TypeOfOpHelper::typeOfBaseType(member));
+            if (!(isTuple(member) || isa<mlir_ts::ArrayType>(member)) || !id || !ids.insert(id).second)
+            {
+                return std::nullopt;
+            }
+
+            // (an object's fields have names: no length of one. A tuple's may too, `[x: number, y: number]`)
+            SmallVector<mlir_ts::FieldInfo> fields;
+            if (index == UNION_TUPLE_LENGTH && isTuple(member) && (mlir::failed(mth.getFields(member, fields))
+                                    || llvm::any_of(fields, [](auto &field) { return !!field.id; })))
+            {
+                return std::nullopt;
+            }
+
+            members.push_back(member);
+        }
+
+        if (emptyArray)
+        {
+            members.push_back(emptyArray);
+        }
+
+        auto readsLength = index == UNION_TUPLE_LENGTH;
+
+        // (an element past the end of a tuple is undefined, and an array may be shorter)
+        SmallVector<mlir::Type> elementTypes;
+        auto mayBeUndefined = false;
+        for (auto member : members)
+        {
+            if (readsLength || member == emptyArray)
+            {
+                mayBeUndefined = !readsLength;
+                continue;
+            }
+
+            if (auto arrayType = dyn_cast<mlir_ts::ArrayType>(member))
+            {
+                elementTypes.push_back(arrayType.getElementType());
+                mayBeUndefined = true;
+                continue;
+            }
+
+            SmallVector<mlir_ts::FieldInfo> fields;
+            if (mlir::failed(mth.getFields(member, fields)))
+            {
+                return std::nullopt;
+            }
+
+            if (index < (int)fields.size())
+            {
+                elementTypes.push_back(mth.wideStorageType(fields[index].type));
+            }
+            else
+            {
+                mayBeUndefined = true;
+            }
+        }
+
+        if (readsLength)
+        {
+            elementTypes.push_back(getNumberType());
+        }
+        else if (elementTypes.empty())
+        {
+            return ValueOrLogicalResult(V(builder.create<mlir_ts::UndefOp>(location, getUndefinedType())));
+        }
+
+        mlir::Type resultType = elementTypes.front();
+        for (auto type : llvm::ArrayRef<mlir::Type>(elementTypes).drop_front())
+        {
+            resultType = getUnionType(location, resultType, type);
+        }
+
+        resultType = mayBeUndefined && !isa<mlir_ts::OptionalType>(resultType) ? getOptionalType(resultType) : resultType;
+
+        auto undefinedResult = [&]() -> ValueOrLogicalResult {
+            return cast(location, resultType, builder.create<mlir_ts::UndefOp>(location, getUndefinedType()), genContext);
+        };
+        auto elementOf = [&](mlir::Type member) -> ValueOrLogicalResult {
+            auto lengthOf = [&](size_t length) -> ValueOrLogicalResult {
+                return V(builder.create<mlir_ts::ConstantOp>(location, getNumberType(), builder.getF64FloatAttr(length)));
+            };
+            if (member == emptyArray)
+            {
+                return readsLength ? lengthOf(0) : undefinedResult();
+            }
+
+            if (readsLength && isTuple(member))
+            {
+                SmallVector<mlir_ts::FieldInfo> fields;
+                return mlir::failed(mth.getFields(member, fields)) ? ValueOrLogicalResult(mlir::failure()) : lengthOf(fields.size());
+            }
+
+            auto value = builder.create<mlir_ts::GetValueFromUnionOp>(location, member, unionValue);
+            if (isa<mlir_ts::ArrayType>(member))
+            {
+                auto length = builder.create<mlir_ts::LengthOfOp>(location, builder.getIndexType(), value);
+                if (readsLength)
+                {
+                    return cast(location, resultType, length, genContext);
+                }
+
+                auto indexValue = builder.create<mlir_ts::ConstantOp>(location, mth.getIndexType(), mth.getIndexAttrValue(index));
+                auto inBounds = builder.create<mlir_ts::LogicalBinaryOp>(
+                    location, getBooleanType(), builder.getI32IntegerAttr((int)SyntaxKind::GreaterThanToken), length, indexValue);
+                return conditionalValue(location, inBounds,
+                    [&]() -> ValueOrLogicalResult {
+                        auto elementType = mlir::cast<mlir_ts::ArrayType>(member).getElementType();
+                        auto constIndex = builder.create<mlir_ts::ConstantOp>(location, builder.getI32Type(), builder.getI32IntegerAttr(index));
+                        auto elementRef = builder.create<mlir_ts::ElementRefOp>(location, mlir_ts::RefType::get(elementType), value, constIndex);
+                        return cast(location, resultType, builder.create<mlir_ts::LoadOp>(location, elementType, elementRef), genContext);
+                    },
+                    [&](mlir::Type) -> ValueOrLogicalResult { return undefinedResult(); });
+            }
+
+            SmallVector<mlir_ts::FieldInfo> fields;
+            if (mlir::failed(mth.getFields(member, fields)) || index >= (int)fields.size())
+            {
+                return undefinedResult();
+            }
+
+            MLIRPropertyAccessCodeLogic cl(compileOptions, builder, location, value, builder.getI32IntegerAttr(index));
+            auto tupleType = dyn_cast<mlir_ts::TupleType>(member);
+            auto element = tupleType ? cl.Tuple(tupleType, true) : cl.Tuple(mlir::cast<mlir_ts::ConstTupleType>(member), true);
+            return element ? cast(location, resultType, element, genContext) : ValueOrLogicalResult(mlir::failure());
+        };
+
+        std::function<ValueOrLogicalResult(size_t)> elementFrom = [&](size_t position) -> ValueOrLogicalResult {
+            auto member = members[position];
+            if (position + 1 == members.size())
+            {
+                return elementOf(member);
+            }
+
+            auto holds = mlirGenUnionHoldsOneOf(location, unionValue, {member});
+            EXIT_IF_FAILED_OR_NO_VALUE(holds)
+            return conditionalValue(location, V(holds), [&]() { return elementOf(member); },
+                                    [&](mlir::Type) { return elementFrom(position + 1); });
+        };
+        return elementFrom(0);
+    }
+
     ValueOrLogicalResult MLIRGenImpl::processDeclarationArrayBindingPatternSubPath(
         mlir::Location location, int index, mlir::Type type, mlir::Value init, 
         bool isDotDotDot, bool isIterator, bool isArrayLike, mlir::Value arrayLikeLengthValue, mlir::Type arrayLikeElementType,
@@ -572,6 +737,22 @@ namespace mlirgen
 
             return value;
         };
+
+        // (its `...rest` is not read so: an array of no one type)
+        if (isa<mlir_ts::UnionType>(type) && !isDotDotDot && !isIterator && !isArrayLike)
+        {
+            if (auto element = mlirGenUnionTupleElement(location, init, index, genContext))
+            {
+                EXIT_IF_FAILED_OR_NO_VALUE((*element))
+                if (defaultValue && isa<mlir_ts::OptionalType>(V((*element)).getType()))
+                {
+                    return optionalValueOrDefault(location, mlir::cast<mlir_ts::OptionalType>(V((*element)).getType()).getElementType(),
+                                                  V((*element)), defaultValue, genContext);
+                }
+
+                return *element;
+            }
+        }
 
         MLIRPropertyAccessCodeLogic cl(compileOptions, builder, location, init, builder.getI32IntegerAttr(index));
         mlir::Value subInit =
@@ -964,7 +1145,12 @@ namespace mlirgen
                 return isa<mlir_ts::ArrayType, mlir_ts::ConstArrayType>(member);
             });
         }();
-        if (!isArrayOrTuple)
+        // ...and a union with a tuple in it: each element out of the member it holds (mlirGenUnionTupleElement)
+        auto isUnionWithTuple = !isArrayOrTuple && !isUnionOfArrays
+            && llvm::none_of(arrayBindingPattern->elements, [](auto element) {
+                   return element == SyntaxKind::BindingElement && !!element.template as<BindingElement>()->dotDotDotToken; })
+            && isa<mlir_ts::UnionType>(typeRef) && mlirGenUnionTupleElement(location, init, 0, genContext).has_value();
+        if (!isArrayOrTuple && !isUnionWithTuple)
         {
             if (isUnionOfArrays && isArrayLike(location, init, genContext))
             {
@@ -1432,6 +1618,50 @@ namespace mlirgen
             auto fieldId = getFieldNameFromBindingElement(objectBindingElement);
             names.push_back(fieldId);
         }                
+
+        // of a union (`const { kind, ...rest } = shape`): the rest of the member it holds, a union of them (it was empty, with
+        // nothing said)
+        if (auto unionType = dyn_cast<mlir_ts::UnionType>(init.getType()))
+        {
+            auto restTypeOf = [&](mlir::Type member) -> mlir::Type {
+                auto tupleType = dyn_cast<mlir_ts::TupleType>(objectTypesAsTuples(member));
+                if (!tupleType)
+                {
+                    return mlir::Type();
+                }
+
+                llvm::SmallVector<mlir_ts::FieldInfo> restFields;
+                for (auto &field : tupleType.getFields())
+                {
+                    if (!llvm::is_contained(names, field.id))
+                    {
+                        restFields.push_back(field);
+                    }
+                }
+
+                return getTupleType(restFields);
+            };
+
+            mlir::Type restUnion;
+            for (auto member : unionType.getTypes())
+            {
+                auto restType = restTypeOf(member);
+                if (!restType || !isUnionToldApartByTag(location, unionType))
+                {
+                    emitError(location) << "the rest of a value of type '" << to_print(unionType)
+                                        << "' can't be taken: narrow it to one of its types first";
+                    return mlir::failure();
+                }
+
+                restUnion = restUnion ? getUnionType(location, restUnion, restType) : restType;
+            }
+
+            return mlirGenOfUnionMember(location, restUnion, init, [&](mlir::Value memberValue) -> ValueOrLogicalResult {
+                auto rest = cast(location, restTypeOf(memberValue.getType()), memberValue, genContext);
+                EXIT_IF_FAILED_OR_NO_VALUE(rest)
+                return V(builder.create<mlir_ts::CastOp>(location, restUnion, V(rest)));
+            }, genContext);
+        }
 
         // filter all fields
         llvm::SmallVector<mlir_ts::FieldInfo> tupleFields;

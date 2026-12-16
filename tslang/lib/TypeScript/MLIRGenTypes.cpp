@@ -2441,6 +2441,12 @@ namespace mlirgen
     {
         LLVM_DEBUG(llvm::dbgs() << "\n!! 'keyof' from: " << type << "\n";);
 
+        // `keyof typeof flags` of `const flags = { A: 1 } as const`
+        if (auto constTupleType = dyn_cast<mlir_ts::ConstTupleType>(type))
+        {
+            type = mth.convertConstTupleTypeToTupleType(constTupleType);
+        }
+
         if (isa<mlir_ts::AnyType>(type))
         {
             // TODO: and all methods etc
@@ -2839,6 +2845,12 @@ namespace mlirgen
         if (!indexType)
         {
             return indexType;
+        }
+
+        // (`(typeof flags)[keyof typeof flags]` of `const flags = { A: 1 } as const`)
+        if (auto constTupleType = dyn_cast<mlir_ts::ConstTupleType>(type))
+        {
+            type = mth.convertConstTupleTypeToTupleType(constTupleType);
         }
 
         return getIndexedAccessType(loc(indexedAccessTypeNode), type, indexType, genContext);
@@ -3597,9 +3609,7 @@ namespace mlirgen
                            const GenContext &genContext)
     {
         MLIRCodeLogic mcl(builder, compileOptions);
-        mlir::Attribute attrVal;
         auto arrayMode = true;
-        auto index = 0;
         for (auto typeItem : tupleType->elements)
         {
             if (typeItem == SyntaxKind::NamedTupleMember)
@@ -3633,15 +3643,8 @@ namespace mlirgen
                     return {arrayMode, mlir::failure()};
                 }
 
-                attrVal = constantOp.getValueAttr();
-
-                if (arrayMode)
-                {
-                    types.push_back({builder.getIntegerAttr(builder.getI32Type(), index), constantOp.getType(), false, mlir_ts::AccessLevel::Public});
-                }
-
-                index++;
-                continue;
+                // (an element as any other: `["ok", string]` had named the next one `ok`)
+                types.push_back({mlir::Attribute(), constantOp.getType(), false, mlir_ts::AccessLevel::Public});
             }
             else if (typeItem == SyntaxKind::RestType && [&]() {
                          auto spreadType = getType(typeItem.as<RestTypeNode>()->type, genContext);
@@ -3663,10 +3666,8 @@ namespace mlirgen
                     return {arrayMode, mlir::failure()};
                 }
 
-                types.push_back({attrVal, type, false, mlir_ts::AccessLevel::Public});
+                types.push_back({mlir::Attribute(), type, false, mlir_ts::AccessLevel::Public});
             }
-
-            attrVal = mlir::Attribute();
         }
 
         return {arrayMode, mlir::success()};
@@ -4631,6 +4632,40 @@ namespace mlirgen
             && llvm::all_of(types, [&](mlir::Type type) { return isPrimitive(type) || isBrand(type); }))
         {
             return *llvm::find_if(types, isPrimitive);
+        }
+
+        // `{ a: string } & { [s: string]: string }`: a dictionary, its named fields entries of it, when they are of its values'
+        // type (or it holds `any`). It was `never`, which takes no object (#1595)
+        if (llvm::count_if(types, [&](mlir::Type type) { return !!dictionaryClassInfoOf(type, genContext); }) == 1)
+        {
+            auto dictionaryType = *llvm::find_if(types, [&](mlir::Type type) { return !!dictionaryClassInfoOf(type, genContext); });
+            auto entriesOf = [&](mlir::Type type) {
+                if (type == dictionaryType)
+                {
+                    return true;
+                }
+
+                if (auto objectType = dyn_cast<mlir_ts::ObjectType>(type))
+                {
+                    type = objectType.getStorageType();
+                }
+
+                auto tupleType = dyn_cast_or_null<mlir_ts::TupleType>(type);
+                return tupleType && llvm::all_of(tupleType.getFields(), [&](auto &field) {
+                    if (!dyn_cast_or_null<mlir::StringAttr>(field.id))
+                    {
+                        return false;
+                    }
+
+                    auto ofField = getObjectDictionaryType(loc(intersectionTypeNode), mth.stripOptionalType(field.type), genContext);
+                    return ofField == dictionaryType
+                        || getObjectDictionaryType(loc(intersectionTypeNode), getAnyType(), genContext) == dictionaryType;
+                });
+            };
+            if (llvm::all_of(types, entriesOf))
+            {
+                return dictionaryType;
+            }
         }
 
         // find base type

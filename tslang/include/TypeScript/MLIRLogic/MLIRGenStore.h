@@ -262,6 +262,9 @@ struct InterfaceFieldInfo
     bool isConditional;
     int interfacePosIndex;
     int virtualIndex;
+    // `interface X extends P { a: number }` of an inherited `a: string | number`: what a read of it is. `type` is the inherited
+    // one, as the object holds it: the object is given as a P too (#1595)
+    mlir::Type narrowedType = {};
 };
 
 struct InterfaceMethodInfo

@@ -200,6 +200,19 @@ namespace mlirgen
         auto isGenericTypes = false;
         std::vector<std::shared_ptr<FunctionParamDOM>> params;
 
+        // a tag's strings, which have a `raw` (templateStringsArray)
+        for (auto parameter : parametersContextAST->parameters)
+        {
+            if (parameter->name == SyntaxKind::Identifier && parameter->type && parameter->type == SyntaxKind::TypeReference)
+            {
+                auto typeName = parameter->type.as<TypeReferenceNode>()->typeName;
+                if (typeName == SyntaxKind::Identifier && MLIRHelper::getName(typeName.as<ts::Identifier>()) == "TemplateStringsArray")
+                {
+                    templateStringsParameters.insert(MLIRHelper::getName(parameter->name.as<ts::Identifier>()));
+                }
+            }
+        }
+
         SyntaxKind kind = parametersContextAST;
         // add this param
         auto isStatic = 
@@ -1888,6 +1901,12 @@ namespace mlirgen
 
             GenContext genContextWithPassResult{};
             genContextWithPassResult.funcOp = dummyFuncOp;
+            if (functionLikeDeclarationBaseAST->type && !functionLikeDeclarationBaseAST->asteriskToken)
+            {
+                genContextWithPassResult.dryRunReturnType = functionLikeDeclarationBaseAST->type;
+                genContextWithPassResult.dryRunReturnTypeOf = dummyFuncOp.getOperation();
+            }
+
             genContextWithPassResult.thisType = genContext.thisType;
             genContextWithPassResult.thisClassType = genContext.thisClassType;
             genContextWithPassResult.staticThis = genContext.staticThis;

@@ -1730,16 +1730,35 @@ namespace mlirgen
             type = getOptionalType(type);
         }
 
+        // an inherited field declared again as one member of its union, which is stored as the union
+        mlir::Type narrowedType;
+        for (auto &extent : newInterfacePtr->extends)
+        {
+            int offset;
+            auto inherited = !isConditional && std::get<1>(extent) ? std::get<1>(extent)->findField(fieldId, offset) : nullptr;
+            auto unionType = inherited && !inherited->isConditional ? dyn_cast_if_present<mlir_ts::UnionType>(inherited->type)
+                                                                    : mlir_ts::UnionType();
+            mlir::Type baseType;
+            if (unionType && unionType != type && mth.isUnionTypeNeedsTag(mlir::UnknownLoc::get(builder.getContext()), unionType, baseType)
+                && llvm::is_contained(unionType.getTypes(), type))
+            {
+                narrowedType = type;
+                type = unionType;
+                break;
+            }
+        }
+
         auto fieldIndex = newInterfacePtr->getFieldIndex(fieldId);
         if (fieldIndex == -1)
         {
-            fieldInfos.push_back({fieldId, type, isConditional, orderWeight, newInterfacePtr->getNextVTableMemberIndex()});
+            fieldInfos.push_back({fieldId, type, isConditional, orderWeight, newInterfacePtr->getNextVTableMemberIndex(), narrowedType});
         }
         else
         {
             // update
             fieldInfos[fieldIndex].type = type;
             fieldInfos[fieldIndex].isConditional = isConditional;
+            fieldInfos[fieldIndex].narrowedType = narrowedType;
         }
 
         return mlir::success();

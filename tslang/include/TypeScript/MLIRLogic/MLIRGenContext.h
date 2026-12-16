@@ -255,6 +255,9 @@ struct GenContext
     // front of a `try` it is declared in (currentOperation there), which the resume points inside it don't
     mlir::Operation *generatorSwitchOperation = nullptr;
     mlir_ts::FuncOp funcOp;
+    // in a dry run, whose function has no result yet: the type its declaration gives for it, and that function
+    TypeNode dryRunReturnType;
+    mlir::Operation *dryRunReturnTypeOf = nullptr;
     // funcOp's `return` statements evaluate their value and drop it (an arrow given to a function
     // type that returns nothing, see FunctionPrototypeDOM::discardsReturnValue)
     bool discardReturnValue = false;

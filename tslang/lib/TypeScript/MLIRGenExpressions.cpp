@@ -285,9 +285,9 @@ namespace mlirgen
         if (!funcOp)
         {
             // return reference to generic method
-            if (getGenericFunctionMap().count(funcName))
+            if (existGenericFunctionMap(funcName))
             {
-                auto genericFunctionInfo = getGenericFunctionMap().lookup(funcName);
+                auto genericFunctionInfo = lookupGenericFunctionMap(funcName);
                 auto funcType = genericFunctionInfo->funcType ? genericFunctionInfo->funcType : getFunctionType({}, {}, false);
 
                 // info: it will not take any capture now
@@ -353,9 +353,9 @@ namespace mlirgen
         if (!funcOp)
         {
             // return reference to generic method
-            if (getGenericFunctionMap().count(funcName))
+            if (existGenericFunctionMap(funcName))
             {
-                auto genericFunctionInfo = getGenericFunctionMap().lookup(funcName);
+                auto genericFunctionInfo = lookupGenericFunctionMap(funcName);
 
                 auto funcType = genericFunctionInfo->funcType ? genericFunctionInfo->funcType : getFunctionType({}, {}, false);
 
@@ -1381,6 +1381,15 @@ namespace mlirgen
                 resultType = genContext.receiverType;
             }
 
+            // (`c ? ["ok", 1] : ["err", "x"]` given to a union of tuples: each is one of its members already)
+            if (auto receiverUnion = dyn_cast_if_present<mlir_ts::UnionType>(
+                    genContext.receiverType ? mth.stripOptionalType(genContext.receiverType) : mlir::Type());
+                receiverUnion && trueType != falseType && isa<mlir_ts::TupleType>(trueType) && isa<mlir_ts::TupleType>(falseType)
+                && llvm::is_contained(receiverUnion.getTypes(), trueType) && llvm::is_contained(receiverUnion.getTypes(), falseType))
+            {
+                resultType = receiverUnion;
+            }
+
             ifOp.getResult(0).setType(resultType);
 
             // The array a branch makes of its literal is a new block, and the branch hands it out
@@ -1563,6 +1572,33 @@ namespace mlirgen
         auto location = loc(binaryExpressionAST);
 
         auto opCode = (SyntaxKind)binaryExpressionAST->operatorToken;
+
+        // -mm=own: `o.run === undefined` of an optional function member is `!o.run`, which only looks at the member: compared as
+        // a value, the function took the object ("'o' is used here after its value was moved", #1620)
+        auto isEqual = opCode == SyntaxKind::EqualsEqualsEqualsToken || opCode == SyntaxKind::EqualsEqualsToken;
+        if (compileOptions.memoryModel == MemoryModelOwn
+            && (isEqual || opCode == SyntaxKind::ExclamationEqualsEqualsToken || opCode == SyntaxKind::ExclamationEqualsToken)
+            && binaryExpressionAST->left == SyntaxKind::PropertyAccessExpression)
+        {
+            auto right = binaryExpressionAST->right;
+            auto loose = opCode == SyntaxKind::EqualsEqualsToken || opCode == SyntaxKind::ExclamationEqualsToken;
+            auto isMissing = (right == SyntaxKind::Identifier && MLIRHelper::getName(right.as<Identifier>()) == UNDEFINED_NAME)
+                || (loose && right == SyntaxKind::NullKeyword);
+            auto memberType = isMissing
+                ? dyn_cast_if_present<mlir_ts::OptionalType>(evaluate(binaryExpressionAST->left, genContext)) : mlir_ts::OptionalType();
+            if (memberType && mth.isAnyFunctionType(memberType.getElementType()))
+            {
+                NodeFactory nf(NodeFactoryFlags::None);
+                auto negate = [&](Expression operand) -> Expression {
+                    auto negated = nf.createPrefixUnaryExpression(nf.createToken(SyntaxKind::ExclamationToken), operand);
+                    negated->pos = binaryExpressionAST->pos;
+                    negated->_end = binaryExpressionAST->_end;
+                    return negated.as<Expression>();
+                };
+                auto missing = negate(binaryExpressionAST->left);
+                return mlirGen(isEqual ? missing : negate(missing), genContext);
+            }
+        }
 
         // a write to a kernel's Uint8ClampedArray: clamped (once: the rewritten write's value is the clamp's call)
         if (isClampedElement(binaryExpressionAST->left, gpuClampedParams, genContext))
@@ -2181,6 +2217,13 @@ namespace mlirgen
         auto expressionValue = V(result);
 
         auto namePtr = MLIRHelper::getName(propertyAccessExpression->name, stringAllocator);
+
+        if (namePtr == "raw" && expression == SyntaxKind::Identifier && isa<mlir_ts::ArrayType>(expressionValue.getType())
+            && isa<mlir_ts::StringType>(mlir::cast<mlir_ts::ArrayType>(expressionValue.getType()).getElementType())
+            && templateStringsParameters.contains(MLIRHelper::getName(expression.as<ts::Identifier>())))
+        {
+            return templateRawStrings(location, expressionValue, genContext);
+        }
 
         // `Symbol.iterator`, where the program or a library declares a `Symbol` without that member:
         // still the language's own (TSLANG_ISSUES 38)
@@ -3403,6 +3446,12 @@ namespace mlirgen
                 return mlir::failure();
             }
 
+            return mlirGen(settled, genContext);
+        }
+
+        // `f().catch(g)`, `f().finally(g)`
+        if (auto settled = settledCallAsTry(callExpression, genContext))
+        {
             return mlirGen(settled, genContext);
         }
 
@@ -5795,6 +5844,22 @@ namespace mlirgen
                 // check, so it fell through to here instead. There's also no way to actually
                 // "delete" a field from this compiler's fixed-layout value tuple regardless
                 // (unlike a real heap object) - fail cleanly rather than crash.
+                // an optional one (`delete users[0].email`, a member of an interface) is left `undefined`, as one not given is
+                // (one held by its address only: a number's place has no value that says it was deleted)
+                auto deletedType = dyn_cast<mlir_ts::OptionalType>(expr.getType());
+                if (deletedType && isa<mlir_ts::StringType, mlir_ts::ClassType, mlir_ts::ObjectType>(deletedType.getElementType())
+                    && (deleteExpression->expression == SyntaxKind::PropertyAccessExpression
+                        || deleteExpression->expression == SyntaxKind::ElementAccessExpression))
+                {
+                    NodeFactory nf(NodeFactoryFlags::None);
+                    auto cleared = nf.createBinaryExpression(deleteExpression->expression.as<Expression>(), nf.createToken(SyntaxKind::EqualsToken),
+                                                             nf.createIdentifier(S(UNDEFINED_NAME)));
+                    cleared->pos = deleteExpression->pos;
+                    cleared->_end = deleteExpression->_end;
+                    auto assigned = mlirGen(cleared.as<Expression>(), genContext);
+                    return assigned.failed() ? mlir::failure() : mlir::success();
+                }
+
                 emitError(location, "the operand of a 'delete' operator must be optional");
                 return mlir::failure();
             }
@@ -6260,6 +6325,24 @@ namespace mlirgen
         auto location = loc(taggedTemplateExpressionAST);
 
         auto templateExpressionAST = taggedTemplateExpressionAST->_template;
+        // (a line break as written is "\n", whichever the file has)
+        auto rawTextOf = [](ts::TemplateLiteralLikeNode node) {
+            auto text = convertWideToUTF8(node->rawText);
+            std::string raw;
+            for (size_t index = 0; index < text.size(); index++)
+            {
+                if (text[index] == '\r')
+                {
+                    raw += '\n';
+                    index += index + 1 < text.size() && text[index + 1] == '\n' ? 1 : 0;
+                    continue;
+                }
+
+                raw += text[index];
+            }
+
+            return raw;
+        };
 
         // a generic tag (`id\`hello\`` with `function id<T>(x: T)`) is the call `id(["hello"])`, which
         // infers its type arguments; called as is, its reference named no function ('ts.Call' op 'id'
@@ -6280,10 +6363,15 @@ namespace mlirgen
                     strings.push_back(nf.createStringLiteral(span->literal->text));
                 }
 
-                callArguments.push_back(nf.createArrayLiteralExpression(strings, false));
+                auto stringsLiteral = nf.createArrayLiteralExpression(strings, false);
+                callArguments.push_back(stringsLiteral);
+                auto &rawTexts = templateRawTexts[static_cast<const void *>(stringsLiteral.operator->())];
+                rawTexts.push_back(rawTextOf(templateExpressionAST->head ? templateExpressionAST->head.as<ts::TemplateLiteralLikeNode>()
+                                                                         : templateExpressionAST.as<ts::TemplateLiteralLikeNode>()));
                 for (auto span : templateExpressionAST->templateSpans)
                 {
                     callArguments.push_back(span->expression);
+                    rawTexts.push_back(rawTextOf(span->literal.as<ts::TemplateLiteralLikeNode>()));
                 }
 
                 auto callExpression = nf.createCallExpression(taggedTemplateExpressionAST->tag,
@@ -6303,6 +6391,9 @@ namespace mlirgen
                 ? templateExpressionAST->head->text
                 : templateExpressionAST->text);
 
+        SmallVector<mlir::Attribute, 4> rawStrs;
+        rawStrs.push_back(getStringAttr(rawTextOf(templateExpressionAST->head ? templateExpressionAST->head.as<ts::TemplateLiteralLikeNode>()
+                                                                              : templateExpressionAST.as<ts::TemplateLiteralLikeNode>())));
         // first string
         strs.push_back(getStringAttr(text));
         for (auto span : templateExpressionAST->templateSpans)
@@ -6318,14 +6409,13 @@ namespace mlirgen
             auto spanText = convertWideToUTF8(span->literal->text);
             // text
             strs.push_back(getStringAttr(spanText));
+            rawStrs.push_back(getStringAttr(rawTextOf(span->literal.as<ts::TemplateLiteralLikeNode>())));
         }
 
         // tag method
-        auto arrayAttr = mlir::ArrayAttr::get(builder.getContext(), strs);
-        auto constStringArray =
-            builder.create<mlir_ts::ConstantOp>(location, getConstArrayType(getStringType(), strs.size()), arrayAttr);
-
-        CAST_A(strArrayValue, location, getArrayType(getStringType()), constStringArray, genContext);
+        auto stringsResult = templateStringsArray(location, strs, rawStrs, genContext);
+        EXIT_IF_FAILED_OR_NO_VALUE(stringsResult)
+        auto strArrayValue = V(stringsResult);
         // the array is a copy of the constant on the heap (castToArrayType) that only this call holds: under -mm=own
         // it arrives with its reference, given back after the call (as a constant's cast it was taken for an
         // immortal literal and never freed). rc's call takes a reference of the argument and gives it back.
@@ -6451,6 +6541,27 @@ namespace mlirgen
     ValueOrLogicalResult MLIRGenImpl::mlirGen(ts::ArrayLiteralExpression arrayLiteral, const GenContext &genContext)
     {
         auto location = loc(arrayLiteral);
+
+        // the strings of a tagged template, given to a generic tag
+        if (auto raw = templateRawTexts.find(static_cast<const void *>(arrayLiteral.operator->())); raw != templateRawTexts.end())
+        {
+            SmallVector<mlir::Attribute> texts;
+            SmallVector<mlir::Attribute> rawTexts;
+            for (auto [element, rawText] : llvm::zip(arrayLiteral->elements, raw->second))
+            {
+                texts.push_back(getStringAttr(convertWideToUTF8(element.as<ts::StringLiteral>()->text)));
+                rawTexts.push_back(getStringAttr(rawText));
+            }
+
+            auto strings = templateStringsArray(location, texts, rawTexts, genContext);
+            if (auto *castOp = strings.failed_or_no_value() ? nullptr : V(strings).getDefiningOp();
+                castOp && compileOptions.tracksOwnership() && !compileOptions.isRefCounted() && mlir::isa<mlir_ts::CastOp>(castOp))
+            {
+                castOp->setAttr(OWNED_RESULT_ATTR_NAME, builder.getUnitAttr());
+            }
+
+            return strings;
+        }
 
         // `[E.A, E.B]`: an array of E. Each is a constant, the enum's value, and the array was of those: a `string[]`, whose
         // element could not index a `Record<E, T>` (#1601)
@@ -7773,6 +7884,13 @@ namespace mlirgen
         if (name == "arguments" && !resolveIdentifier(location, name, genContext))
         {
             return mlirGenArguments(location, identifier, genContext);
+        }
+
+        // `const log: (m: string) => void = print`: a function that prints (#1639)
+        if (auto printing = printFunctionAsCallback(identifier, genContext.receiverFuncType ? genContext.receiverFuncType : genContext.receiverType,
+                                                    genContext))
+        {
+            return mlirGen(printing, genContext);
         }
 
         // info: can't validate it here, in case of "print" etc
