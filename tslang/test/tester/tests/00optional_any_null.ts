@@ -15,7 +15,7 @@ function both(c?: any, d?: any) { log += `${c === d}${c == d};`; }
 
 function unknowns(c?: unknown) { log += `${c == null}${c === undefined}${c === null};`; }
 
-function read(o: Options) { log += `${o.f == null}${o.f === undefined};`; }
+function readField(o: Options) { log += `${o.f == null}${o.f === undefined};`; }
 
 function main() {
     const nothing: any = undefined;
@@ -44,7 +44,7 @@ function main() {
     log += `${h.f == null}${h.f === undefined};`;
     h.f = 2.5;
     log += `${h.f == null};`;
-    read({ f: 1.5 });
+    readField({ f: 1.5 });
     assert(log == "truetrue;false;falsefalse;", "a field");
 
     print("done.");
