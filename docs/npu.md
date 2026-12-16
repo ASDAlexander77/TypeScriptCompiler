@@ -23,6 +23,9 @@ function main() {
 (below). `npuLaunch` runs an element-wise `@kernel` as one such graph ([below](#element-wise-kernels-npulaunch)). Both work for executables (`--emit=exe`) and under the JIT (`--emit=jit`). No SDK is needed, OpenVINO included: the
 program loads Level Zero's loader (`ze_loader`) and finds the NPU's driver through it, as it does for Intel's GPUs.
 
+Two examples run whole models: [npu-adder](how/examples/npu-adder/README.md), a small transformer trained here, and
+[npu-chat](how/examples/npu-chat/README.md), a language model downloaded from Hugging Face.
+
 ## The call
 
 - The matrices are flat `f16[]` arrays or `Float16Array`s (a subarray too: its own elements are read or written,
@@ -545,6 +548,9 @@ against the same kernels on the CPU.
 A kernel's division may round its `f16` result one step from the CPU's (`s / 9`: the NPU multiplies by the
 divisor's reciprocal), and so may a long chain of `+ - *`: `test/npu/npu_calls.ts`, a sum of polynomials, has
 elements one step apart (18.0625 and 18.078125). The tests compare those two within 2⁻¹⁰, the others exactly.
+
+That reciprocal is 0 for a divisor over 16384 (it would be below 2⁻¹⁴, the smallest normal `f16`), and so is the
+quotient: divide both by 64 first (`(x / 64) / (y / 64)`).
 
 The inputs are `f16`, and the products are summed in `f16` as well: a value past 65504 is `Infinity`, and a sum's
 error grows with `k`. Against sums of the same `f16` inputs in `number`s, on an Intel AI Boost (Core Ultra 9 285K),
