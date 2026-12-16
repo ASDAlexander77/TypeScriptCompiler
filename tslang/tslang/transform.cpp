@@ -542,9 +542,9 @@ static void applyNoMathErrno(llvm::Module &m)
     }
 }
 
-// An executable built with --opt: a function no other module can name (not `export`ed, not the
+// An executable: a function no other module can name (not `export`ed, not the
 // entry point) is internal, as a `static` C function and a Rust function that is not `pub` are.
-// The inliner then knows every caller: a function with one call left is inlined whatever its
+// With --opt the inliner then knows every caller: a function with one call left is inlined whatever its
 // size and its body dropped, which is how the ray tracer's `shade` and `getNaturalColor` end up
 // inside `traceRay`. A library's object, a shared library and JIT modules are loaded beside other
 // modules that find functions by name, and stay as they were.
@@ -1311,7 +1311,9 @@ std::function<llvm::Error(llvm::Module *)> makeCustomPassesWithOptimizingTransfo
         applyNoMathErrno(*m);
         applyBorrowedParams(*m);
 
-        if (compileOptions.isExecutable && *ol != llvm::OptimizationLevel::O0)
+        // (at -O0 too: in a Linux executable a program's `function read()` took the place of libc's, which the collector
+        // calls before main, #1561)
+        if (compileOptions.isExecutable)
         {
             internalizeModulePrivateFunctions(*m);
         }

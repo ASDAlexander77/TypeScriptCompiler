@@ -1465,6 +1465,15 @@ namespace mlirgen
             }
         }
 
+        // a character of a string held in an `any` is a string there, as TypeScript says (`const o: any = s[0]; o == "a"`):
+        // boxed as a char it was equal to no string (#1558)
+        if (isa<mlir_ts::AnyType, mlir_ts::UnknownType>(type) && mth.characterAsString(valueType) != valueType)
+        {
+            auto asString = cast(location, mth.characterAsString(valueType), value, genContext);
+            EXIT_IF_FAILED_OR_NO_VALUE(asString)
+            return cast(location, type, V(asString), genContext, disableStrictNullCheck);
+        }
+
         // `const m: { [n: number]: string } = ["a"]`: an array is no dictionary (taken for one, the program crashed)
         if (auto classType = dyn_cast<mlir_ts::ClassType>(type);
             classType && isa<mlir_ts::ArrayType, mlir_ts::ConstArrayType>(valueType) && dictionaryClassInfoOf(classType, genContext))

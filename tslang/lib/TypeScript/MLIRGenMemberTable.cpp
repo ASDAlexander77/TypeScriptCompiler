@@ -486,11 +486,104 @@ namespace mlirgen
             tableGenContext);
     }
 
+    // a key's text, as JavaScript names the property (`{ [E.A]: 1 }` of a numeric enum has the property "0")
+    std::string MLIRGenImpl::fieldNameOfKey(mlir::Attribute key)
+    {
+        if (auto text = dyn_cast<mlir::StringAttr>(key))
+        {
+            return text.getValue().str();
+        }
+
+        if (auto intAttr = dyn_cast<mlir::IntegerAttr>(key))
+        {
+            return llvm::toString(intAttr.getValue(), 10, !intAttr.getType().isUnsignedInteger());
+        }
+
+        auto floatAttr = dyn_cast<mlir::FloatAttr>(key);
+        return floatAttr ? numberToJSString(floatAttr.getValueAsDouble()) : std::string();
+    }
+
+    // the id of the field an object has for the name: a number's, where the field is named by one (`{ 7: "x" }`), of
+    // whichever integer type it was written in
+    mlir::Attribute MLIRGenImpl::objectFieldId(mlir::Type objectType, StringRef name)
+    {
+        SmallVector<mlir_ts::FieldInfo> fields;
+        if (isa<mlir_ts::TupleType, mlir_ts::ConstTupleType, mlir_ts::ObjectType>(objectType)
+            && mlir::succeeded(mth.getFields(objectType, fields)))
+        {
+            for (auto &field : fields)
+            {
+                if (field.id && !isa<mlir::StringAttr>(field.id) && fieldNameOfKey(field.id) == name)
+                {
+                    return field.id;
+                }
+            }
+        }
+
+        return getStringAttr(name);
+    }
+
+    mlir::Type MLIRGenImpl::objectFieldType(mlir::Value object, StringRef name, const GenContext &genContext)
+    {
+        auto id = objectFieldId(object.getType(), name);
+        if (isa<mlir::StringAttr>(id))
+        {
+            return evaluateProperty(object.getLoc(), object, name.str(), genContext);
+        }
+
+        SmallVector<mlir_ts::FieldInfo> fields;
+        if (mlir::succeeded(mth.getFields(object.getType(), fields)))
+        {
+            for (auto &field : fields)
+            {
+                if (field.id == id)
+                {
+                    return field.type;
+                }
+            }
+        }
+
+        return mlir::Type();
+    }
+
+    // an enum's values, each once, in the order its members are declared
+    SmallVector<mlir::Attribute> MLIRGenImpl::enumValuesInOrder(mlir_ts::EnumType enumType)
+    {
+        SmallVector<mlir::Attribute> values;
+        for (auto &name : enumMembersInOrder.lookup(enumType.getName().getValue()))
+        {
+            auto value = enumType.getValues().get(name);
+            if (value && !llvm::is_contained(values, value))
+            {
+                values.push_back(value);
+            }
+        }
+
+        return values;
+    }
+
     // `c[k]` with `k` a union of string literals (`keyof C`, `"a" | "b"`) known only at run time: the names
     // it may be, each a member of the class
     bool MLIRGenImpl::classKeyNames(mlir::Value object, mlir::Type keyType, SmallVector<std::string> &names,
                                     const GenContext &genContext)
     {
+        // a value of an enum (`m[e]` of a `Record<E, T>`): its members' values, the names of the fields
+        if (auto enumType = dyn_cast<mlir_ts::EnumType>(keyType))
+        {
+            for (auto value : enumValuesInOrder(enumType))
+            {
+                auto name = fieldNameOfKey(value);
+                if (!objectFieldType(object, name, genContext))
+                {
+                    return false;
+                }
+
+                names.push_back(name);
+            }
+
+            return !names.empty();
+        }
+
         SmallVector<mlir::Type> literals;
         if (!stringLiteralsOf(keyType, literals))
         {
@@ -509,6 +602,20 @@ namespace mlirgen
         }
 
         return !names.empty();
+    }
+
+    // `o[k]` of an object literal or a tuple of named fields, with `k` a union of its field names (`next[s]` of a
+    // `Record<S, S>`): the switch a class's is (mlirGenClassKeyRead), #1554. None where k is not one
+    std::optional<ValueOrLogicalResult> MLIRGenImpl::mlirGenObjectKeyRead(mlir::Location location, mlir::Value object,
+                                                                          mlir::Value key, const GenContext &genContext)
+    {
+        SmallVector<std::string> names;
+        if (key.getDefiningOp<mlir_ts::ConstantOp>() || !classKeyNames(object, key.getType(), names, genContext))
+        {
+            return std::nullopt;
+        }
+
+        return mlirGenClassKeyRead(location, object, key, names, genContext);
     }
 
     // A switch over the names the key may be: `k == "a" ? c.a : k == "b" ? c.b : ...`, each read as `c.name`
@@ -537,15 +644,16 @@ namespace mlirgen
         SmallVector<mlir::Type> types;
         for (auto &name : names)
         {
-            types.push_back(evaluateProperty(location, object, name, genContext));
+            types.push_back(objectFieldType(object, name, genContext));
         }
 
-        auto resultType = types.size() == 1 ? types.front() : mth.getUnionTypeWithMerge(location, types);
+        // (fields of one type give it as it is: merged, a `"a" | "b"` was a string)
+        auto resultType = llvm::all_equal(types) ? types.front() : mth.getUnionTypeWithMerge(location, types);
 
         CAST_A(keyString, location, getStringType(), key, genContext);
 
         auto readOf = [&](StringRef name) -> ValueOrLogicalResult {
-            auto value = mlirGenPropertyAccessExpression(location, object, getStringAttr(name), false, genContext);
+            auto value = mlirGenPropertyAccessExpression(location, object, objectFieldId(object.getType(), name), false, genContext);
             EXIT_IF_FAILED_OR_NO_VALUE(value)
             if (V(value).getType() == resultType)
             {
@@ -608,7 +716,7 @@ namespace mlirgen
                 return mlir::failure();
             }
 
-            auto fieldType = evaluateProperty(location, object, name, genContext);
+            auto fieldType = objectFieldType(object, name, genContext);
             if (mlir::failed(checkStringNumberAssignment(location, value.getType(), fieldType, genContext)))
             {
                 return mlir::failure();
@@ -627,7 +735,7 @@ namespace mlirgen
                 valueOp->removeAttr(OWNED_RESULT_CONSUMED_ATTR_NAME);
             }
 
-            auto place = mlirGenPropertyAccessExpression(location, object, getStringAttr(name), false, genContext);
+            auto place = mlirGenPropertyAccessExpression(location, object, objectFieldId(object.getType(), name), false, genContext);
             EXIT_IF_FAILED_OR_NO_VALUE(place)
             auto stored = mlirGenSaveLogicOneItem(location, V(place), value, genContext);
             EXIT_IF_FAILED(stored)

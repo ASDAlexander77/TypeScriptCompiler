@@ -1894,6 +1894,13 @@ namespace mlirgen
         {
             addTypeProcessKey(litType);
         }
+        else if (auto enumType = dyn_cast<mlir_ts::EnumType>(keys))
+        {
+            for (auto value : enumValuesInOrder(enumType))
+            {
+                fields.push_back({ value, valueType, false, mlir_ts::AccessLevel::Public });
+            }
+        }
         // else: keys isn't a literal or a union of literals (`number`, or `string` without the default library's
         // dictionary class) - this builtin can't enumerate an unbounded key set into fields. With the default
         // library, Record<K, T> is the mapped type of lib.generics.ts, made by getMappedType, not here.
@@ -2873,6 +2880,19 @@ namespace mlirgen
         else if (auto litType = dyn_cast<mlir_ts::LiteralType>(constrainType))
         {
             processKeyItem(fields, litType);
+        }
+        else if (auto enumType = dyn_cast<mlir_ts::EnumType>(constrainType))
+        {
+            // `Record<E, T>`, `{ [K in E]: T }`: a field for each value of the enum (it had none, and what was read of it
+            // was nothing)
+            for (auto value : enumValuesInOrder(enumType))
+            {
+                if (auto typedValue = dyn_cast<mlir::TypedAttr>(value))
+                {
+                    auto valueType = isa<mlir::StringAttr>(value) ? mlir::Type(getStringType()) : typedValue.getType();
+                    processKeyItem(fields, mlir_ts::LiteralType::get(value, valueType));
+                }
+            }
         }
 
         if (fields.size() == 0)

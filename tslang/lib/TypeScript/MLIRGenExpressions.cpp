@@ -2836,6 +2836,58 @@ namespace mlirgen
         auto result = mlirGen(argument, genContext);
         EXIT_IF_FAILED_OR_NO_VALUE(result)
         auto objectValue = V(result);
+        // the enum itself, named (a value of it is a number or a string): its members
+        if (auto enumType = dyn_cast<mlir_ts::EnumType>(objectValue.getType());
+            enumType && objectValue.getDefiningOp<mlir_ts::ConstantOp>()
+            && isa<mlir::DictionaryAttr>(objectValue.getDefiningOp<mlir_ts::ConstantOp>().getValue())
+            && (method == "keys" || method == "values" || method == "entries"))
+        {
+            SmallVector<std::pair<std::string, mlir::Attribute>> entries;
+            enumKeysAndValues(enumType, entries);
+
+            auto constantOf = [&](mlir::Attribute attr) -> Expression {
+                if (auto text = dyn_cast<mlir::StringAttr>(attr))
+                {
+                    return nf.createStringLiteral(stows(text.getValue().str()));
+                }
+
+                auto intAttr = dyn_cast<mlir::IntegerAttr>(attr);
+                auto number = intAttr ? llvm::toString(intAttr.getValue(), 10, !intAttr.getType().isUnsignedInteger())
+                                      : numberToJSString(mlir::cast<mlir::FloatAttr>(attr).getValueAsDouble());
+                auto negative = StringRef(number).starts_with("-");
+                auto literal = nf.createNumericLiteral(stows(negative ? number.substr(1) : number), TokenFlags::None);
+                return negative ? nf.createPrefixUnaryExpression(nf.createToken(SyntaxKind::MinusToken), literal).as<Expression>()
+                                : literal.as<Expression>();
+            };
+
+            NodeArray<Expression> members;
+            for (auto &[key, value] : entries)
+            {
+                if (method == "entries")
+                {
+                    NodeArray<Expression> pair;
+                    pair.push_back(nf.createStringLiteral(stows(key)));
+                    pair.push_back(constantOf(value));
+                    members.push_back(nf.createArrayLiteralExpression(pair, false));
+                    continue;
+                }
+
+                members.push_back(method == "keys" ? nf.createStringLiteral(stows(key)).as<Expression>() : constantOf(value));
+            }
+
+            auto membersLiteral = nf.createArrayLiteralExpression(members, false);
+            membersLiteral->pos = argument->pos;
+            membersLiteral->_end = argument->_end;
+            auto membersResult = mlirGen(membersLiteral.as<Expression>(), genContext);
+            EXIT_IF_FAILED_OR_NO_VALUE(membersResult)
+            auto membersValue = V(membersResult);
+            auto constArrayType = dyn_cast<mlir_ts::ConstArrayType>(membersValue.getType());
+            return constArrayType
+                ? cast(location, mlir_ts::ArrayType::get(mth.wideStorageType(mth.stripLiteralType(constArrayType.getElementType()))),
+                       membersValue, genContext)
+                : ValueOrLogicalResult(membersValue);
+        }
+
         auto isAny = isa<mlir_ts::AnyType, mlir_ts::UnknownType>(objectValue.getType());
         // a value of type `object` (object<any>): its keys, as an `any`'s, are known at run time only
         if (method == "keys")

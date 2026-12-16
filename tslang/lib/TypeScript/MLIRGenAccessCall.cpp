@@ -2066,6 +2066,11 @@ namespace mlirgen
                 return *element;
             }
 
+            if (auto field = mlirGenObjectKeyRead(location, expression, argumentExpression, genContext))
+            {
+                return *field;
+            }
+
             return mlirGenElementAccessTuple(location, expression, argumentExpression, tupleType);
         }
         // `v["f"]` of a @value value is a field of its storage tuple
@@ -2079,6 +2084,11 @@ namespace mlirgen
             if (auto element = mlirGenTupleElementAtIndex(location, expression, argumentExpression, constTupleType, genContext))
             {
                 return *element;
+            }
+
+            if (auto field = mlirGenObjectKeyRead(location, expression, argumentExpression, genContext))
+            {
+                return *field;
             }
 
             return mlirGenElementAccessTuple(location, expression, argumentExpression, constTupleType);
@@ -2097,8 +2107,18 @@ namespace mlirgen
                 auto attr = fieldName.getValue();
                 if (isa<mlir::StringAttr, mlir::IntegerAttr, mlir::FloatAttr>(attr))
                 {
+                    if (auto id = objectFieldId(objectType, fieldNameOfKey(attr)); !isa<mlir::StringAttr>(id))
+                    {
+                        attr = id;
+                    }
+
                     return mlirGenPropertyAccessExpression(location, expression, attr, isConditionalAccess, genContext);
                 }
+            }
+
+            if (auto field = mlirGenObjectKeyRead(location, expression, argumentExpression, genContext))
+            {
+                return *field;
             }
 
             // same architectural limitation as the tuple/object-literal case
@@ -2218,6 +2238,11 @@ namespace mlirgen
                 {
                     return mlirGenPropertyAccessExpression(location, expression, attr, isConditionalAccess, genContext);
                 }
+            }
+
+            if (auto field = mlirGenObjectKeyRead(location, expression, argumentExpression, genContext))
+            {
+                return *field;
             }
 
             // else access of index

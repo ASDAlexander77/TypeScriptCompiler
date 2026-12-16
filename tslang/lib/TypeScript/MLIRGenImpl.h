@@ -15984,7 +15984,15 @@ class MLIRGenImpl
         if (auto indexConstOp = argumentExpression.getDefiningOp<mlir_ts::ConstantOp>())
         {
             // this is property access
-            MLIRPropertyAccessCodeLogic cl(compileOptions, builder, location, expression, indexConstOp.getValue());
+            auto key = indexConstOp.getValue();
+            if (isa<mlir::IntegerAttr>(key) && llvm::any_of(tupleType.getFields(), [](auto &field) { return !!field.id; }))
+            {
+                // (`m[0]` of `{ [E.A]: "a" }`, whose field is named by the enum's integer)
+                key = objectFieldId(tupleType, fieldNameOfKey(key));
+                key = isa<mlir::StringAttr>(key) ? mlir::Attribute(indexConstOp.getValue()) : key;
+            }
+
+            MLIRPropertyAccessCodeLogic cl(compileOptions, builder, location, expression, key);
             return cl.Tuple(tupleType, true);
         }
         else
@@ -17646,6 +17654,12 @@ class MLIRGenImpl
 
     // `c[k]` with `k` a union of the class's member names (MLIRGenMemberTable.cpp)
     bool classKeyNames(mlir::Value object, mlir::Type keyType, SmallVector<std::string> &names, const GenContext &genContext);
+    std::string fieldNameOfKey(mlir::Attribute key);
+    mlir::Attribute objectFieldId(mlir::Type objectType, StringRef name);
+    mlir::Type objectFieldType(mlir::Value object, StringRef name, const GenContext &genContext);
+    SmallVector<mlir::Attribute> enumValuesInOrder(mlir_ts::EnumType enumType);
+    std::optional<ValueOrLogicalResult> mlirGenObjectKeyRead(mlir::Location location, mlir::Value object, mlir::Value key,
+                                                             const GenContext &genContext);
     ValueOrLogicalResult mlirGenClassKeyRead(mlir::Location location, mlir::Value object, mlir::Value key,
                                              ArrayRef<std::string> names, const GenContext &genContext);
     ValueOrLogicalResult mlirGenClassKeyWrite(mlir::Location location, mlir::Value object, mlir::Value keyString,
@@ -25813,6 +25827,75 @@ class MLIRGenImpl
     auto lookupGenericInterfacesMap(StringRef name) -> GenericInterfaceInfo::TypePtr
     {
         lookupLogic(genericInterfacesMap);
+    }
+
+    // an enum's members in the order they are declared, by its full name: its values are a dictionary, sorted by name
+    llvm::StringMap<SmallVector<std::string>> enumMembersInOrder;
+
+    // `Object.keys(E)` and the like of an enum: its keys and their values, in JavaScript's order (#1560). It is an object of
+    // `E[E["A"] = 1] = "A"` for each member: the numbers of no sign or fraction first, ascending, then the others as they
+    // are added; a string member has no number
+    void enumKeysAndValues(mlir_ts::EnumType enumType, SmallVector<std::pair<std::string, mlir::Attribute>> &entries)
+    {
+        auto values = enumType.getValues();
+        SmallVector<std::string> names;
+        for (auto &name : enumMembersInOrder.lookup(enumType.getName().getValue()))
+        {
+            if (values.contains(name))
+            {
+                names.push_back(name);
+            }
+        }
+
+        // (the numbers in order of their value; an ascending one found later is not added again)
+        std::map<uint64_t, mlir::Attribute> numbers;
+        SmallVector<std::pair<std::string, mlir::Attribute>> others;
+        auto set = [&](const std::string &key, mlir::Attribute value) {
+            auto found = llvm::find_if(others, [&](auto &entry) { return entry.first == key; });
+            if (found != others.end())
+            {
+                found->second = value;
+                return;
+            }
+
+            others.push_back({key, value});
+        };
+
+        for (auto &name : names)
+        {
+            auto value = values.get(name);
+            set(name, value);
+            auto nameAttr = builder.getStringAttr(name);
+            if (auto intAttr = dyn_cast<mlir::IntegerAttr>(value))
+            {
+                auto isUnsigned = intAttr.getType().isUnsignedInteger();
+                if (isUnsigned || !intAttr.getValue().isNegative())
+                {
+                    numbers[intAttr.getValue().getZExtValue()] = nameAttr;
+                    continue;
+                }
+
+                set(llvm::toString(intAttr.getValue(), 10, true), nameAttr);
+            }
+            else if (auto floatAttr = dyn_cast<mlir::FloatAttr>(value))
+            {
+                auto number = floatAttr.getValueAsDouble();
+                if (number >= 0 && number < 4294967295.0 && number == (double)(uint64_t)number)
+                {
+                    numbers[(uint64_t)number] = nameAttr;
+                    continue;
+                }
+
+                set(numberToJSString(number), nameAttr);
+            }
+        }
+
+        for (auto &[number, name] : numbers)
+        {
+            entries.push_back({std::to_string(number), name});
+        }
+
+        entries.append(others.begin(), others.end());
     }
 
     auto getEnumsMap() -> llvm::StringMap<std::pair<mlir::Type, mlir::DictionaryAttr>> &

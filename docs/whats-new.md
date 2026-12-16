@@ -46,6 +46,13 @@
   is given the arguments; its first parameter silently had the whole array. A rest parameter that begins at another
   parameter than the base's is an error (#1532). An optional parameter of a function given for `(...r: any[]) => void` is
   `undefined` where no argument is given; it was read past the array's end (#1537).
+- An object can be indexed, read and written, by a variable of a union of its keys: `next[s]` of a `Record<State, State>`
+  (#1554), an interface by its `keyof`. An object typed by an enum, `Record<E, T>` or `{ [K in E]: T }`, has a field for each
+  of its values; it had none, and what was read of it was empty.
+- `Object.keys`, `Object.values` and `Object.entries` of an enum, in JavaScript's order (#1560).
+- A character of a string held in an `any` or `unknown` is a string there: `const o: any = s[0]; o == "a"` was false (#1558).
+- A program's function named as one of libc's (`read`, `open`) no longer takes its place in a Linux executable built without
+  `--opt`, which crashed before `main` (#1561). An exported one still does.
 - `c == null`, `c == undefined` and their `!=` compile for an optional `any` (`c?: any`), and one given a value that is
   undefined is `=== undefined` (#1538). `null` can be given for an optional `unknown`.
 - Two characters of a string joined, `s[0] + s[1]`, are a string; their codes were added (#1540). A character has a string's
