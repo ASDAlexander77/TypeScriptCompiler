@@ -6338,6 +6338,9 @@ namespace mlirgen
                     }
                 }
                 auto type = isInt ? std::string("int") : localTypes[name];
+                // (its text grows with each pass of a loop: not where it is a number known now)
+                if (isInt && given.constant)
+                    given.text = "(" + constantText(*given.constant) + ")";
                 // (p = p * p in a loop: text that doubles each pass is left to the graph)
                 isValue = isValue && !type.empty() && given.text.size() < 2000;
                 if (token && isInt && !isValue &&

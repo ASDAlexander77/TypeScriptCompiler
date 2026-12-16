@@ -250,7 +250,8 @@ result. The kernel is the same function the CPU (or `gpuLaunch`) runs.
   compiling, a `return`, a call of a function the kernel cannot inline, an array that is not `f16`.
 - A local that is an `int` on the CPU (`let p = 0`, or declared so) is given whole numbers only: `p = p + x[i]`, which
   drops the fraction there, is an error. Declare it `let p: f16 = 0`. An int made of numbers alone (`w * h - 1`) is
-  computed exactly and rounded to `f16` once, as on the CPU; one an `if` on an array's value changed is an `f16`, and
+  computed exactly and rounded to `f16` once, as on the CPU (with a parameter in it, an input of the graph of its own:
+  `x[i] * (w + k)` in a loop takes one for each pass); one an `if` on an array's value changed is an `f16`, and
   arithmetic on it rounds at each step past 2048 (#1534).
 - `n` elements are computed (an array may be longer: its other elements are kept), `n` of 0 runs nothing. An array
   shorter than `n` is a `RangeError` (`npuLaunch: 'x' has 3 elements, n is 4`).
@@ -307,7 +308,8 @@ npuLaunch(smooth, n, x, out, n);
   ```
 
   It is read for every element, one the kernel guards too (`i < n - 1 ? idx[i + 1] : 0`), so it is 0 outside the array.
-  An array read only so may be shorter or longer than `n`.
+  An array read only so may be shorter or longer than `n`. Each pass of the loop above takes two of the graph's 32
+  inputs, so it makes 15 at most (a row of 15 values), and the CPU does the reads: the NPU multiplies and adds.
 - An index may be read through a local: `const j = idx[i]; out[i] = x[j] + y[j]` (two gathers by one index).
 - An `int[]` or `number[]` index compared with numbers and number parameters (`j >= 0`, `idx[i] < n`) is a mask the
   runtime makes of its values, exact: an index of "none" (-1, `n`) guards its own read as on the CPU,
