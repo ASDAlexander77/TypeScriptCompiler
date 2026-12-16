@@ -2358,6 +2358,12 @@ foreach(mm gc rc none own)
     tslang_add_test(NAME test-jit-${mm}-00-char-in-any COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00char_in_any.ts")
 endforeach()
 
+# a literal of one character given to a char (#1574)
+foreach(mm gc rc none own)
+    tslang_add_test(NAME test-compile-${mm}-00-char-literal COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00char_literal.ts")
+    tslang_add_test(NAME test-jit-${mm}-00-char-literal COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00char_literal.ts")
+endforeach()
+
 # pop and shift of an empty array are undefined (#1545)
 foreach(mm gc rc none own)
     tslang_add_test(NAME test-compile-${mm}-00-pop-shift-undefined COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00pop_shift_undefined.ts")
