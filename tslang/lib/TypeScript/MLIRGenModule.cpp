@@ -579,6 +579,73 @@ namespace mlirgen
         }
     }
 
+    // A function that returns nothing and calls itself in a function of its body (`function walk(t) { t.kids.forEach(k =>
+    // walk(k)); }`): the arrow's type is that of the call, which is found only with the body's. It is `void`, as its own
+    // statements say (#1576).
+    static void declareVoidOfRecursiveFunctions(SourceFile sourceFile)
+    {
+        NodeFactory nf(NodeFactoryFlags::None);
+        auto declareVoid = [&](auto declaration, SyntaxKind nameHolder) {
+            if (!declaration->name || !declaration->body || declaration->asteriskToken ||
+                hasModifier(declaration, SyntaxKind::AsyncKeyword))
+            {
+                return;
+            }
+
+            ts::Node nameNode = declaration->name;
+            if (nameNode != SyntaxKind::Identifier)
+            {
+                return;
+            }
+
+            auto returnsValue = false;
+            FilterVisitorSkipFuncsAST<ReturnStatement> returns(SyntaxKind::ReturnStatement, [&](auto returnStatement) {
+                returnsValue |= !!returnStatement->expression;
+            });
+            returns.visit(declaration->body);
+            if (returnsValue && !declaration->type)
+            {
+                return;
+            }
+
+            auto name = MLIRHelper::getName(nameNode);
+            auto namesItself = false;
+            auto lookForName = [&](Node inner) {
+                VisitorAST names([&](Node node) {
+                    namesItself |= node == nameHolder && MLIRHelper::getName(node == SyntaxKind::Identifier
+                        ? node : node.as<PropertyAccessExpression>()->name.template as<Node>()) == name;
+                });
+                names.visit(inner);
+            };
+            VisitorAST innerFunctions([&](Node node) {
+                if (node == SyntaxKind::ArrowFunction || node == SyntaxKind::FunctionExpression)
+                {
+                    lookForName(node);
+                }
+            });
+            innerFunctions.visit(declaration->body);
+            if (namesItself)
+            {
+                declaration->internalFlags |= InternalFlags::NamesItselfInFunction;
+            }
+
+            if (namesItself && !declaration->type)
+            {
+                declaration->type = nf.createToken(SyntaxKind::VoidKeyword);
+                declaration->type->pos = nameNode->pos;
+                declaration->type->_end = nameNode->_end;
+            }
+        };
+
+        FilterVisitorAST<FunctionDeclaration> functions(SyntaxKind::FunctionDeclaration,
+                                                        [&](auto declaration) { declareVoid(declaration, SyntaxKind::Identifier); });
+        functions.visit(sourceFile);
+        FilterVisitorAST<MethodDeclaration> methods(SyntaxKind::MethodDeclaration, [&](auto declaration) {
+            declareVoid(declaration, SyntaxKind::PropertyAccessExpression);
+        });
+        methods.visit(sourceFile);
+    }
+
     void MLIRGenImpl::lowerDefaultExports(SourceFile sourceFile, StringRef filePath)
     {
         if (!sourceFile)
@@ -587,6 +654,7 @@ namespace mlirgen
         }
 
         widenOverloadImplementations(sourceFile);
+        declareVoidOfRecursiveFunctions(sourceFile);
         lowerExpandoAssignments(sourceFile);
         for (auto statement : sourceFile->statements)
         {

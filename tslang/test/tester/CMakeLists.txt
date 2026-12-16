@@ -2405,6 +2405,12 @@ foreach(mm gc rc none own)
     tslang_add_test(NAME test-jit-${mm}-00-any-number-to-string COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00any_number_to_string.ts")
 endforeach()
 
+# a function that calls itself as the value of an arrow in its body (#1576)
+foreach(mm gc rc none)
+    tslang_add_test(NAME test-compile-${mm}-00-recursion-in-arrow COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00recursion_in_arrow.ts")
+    tslang_add_test(NAME test-jit-${mm}-00-recursion-in-arrow COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00recursion_in_arrow.ts")
+endforeach()
+
 # pop and shift of an empty array are undefined (#1545)
 foreach(mm gc rc none own)
     tslang_add_test(NAME test-compile-${mm}-00-pop-shift-undefined COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00pop_shift_undefined.ts")

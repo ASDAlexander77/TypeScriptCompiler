@@ -2431,6 +2431,17 @@ class MLIRPropertyAccessCodeLogic
         
         if (propName == "push" || propName == "pop" || propName == "unshift" || propName == "shift" || propName == "splice" || propName == "view")
         {
+            // (a literal's own array, `[4, 5].pop()`: an array made of it)
+            if (isa<mlir_ts::ConstArrayType>(expression.getType()))
+            {
+                MLIRTypeHelper mth(builder.getContext(), compileOptions);
+                expression = castFn(location, mth.convertConstArrayTypeToArrayType(expression.getType()), expression, genContext, false);
+                if (!expression)
+                {
+                    return mlir::Value();
+                }
+            }
+
             if (isa<mlir_ts::ArrayType>(expression.getType()))
             {
                 std::string name = "__array_";

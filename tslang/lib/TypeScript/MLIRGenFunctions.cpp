@@ -1038,6 +1038,23 @@ namespace mlirgen
                 getFunctionMap().insert({funcProto->getNameWithoutNamespace(), FunctionEntry{fullName.str(), funcType, std::string()}});
             }
         }
+        // A method that calls itself in a function of its body (`walk(f): void { this.kids.forEach(k => k.walk(f)); }`)
+        // and whose type is declared: the arrow's type is the call's ("Class member 'walk' can't be found", #1576)
+        else if (detectReturnType && functionLikeDeclarationBaseAST == SyntaxKind::MethodDeclaration
+                 && (functionLikeDeclarationBaseAST->internalFlags & InternalFlags::NamesItselfInFunction) == InternalFlags::NamesItselfInFunction
+                 && functionLikeDeclarationBaseAST->type && funcType && !funcProto->getIsGeneric()
+                 && (funcType.getNumResults() == 0 || !mth.isNoneType(funcType.getResult(0))))
+        {
+            auto classType = genContext.thisType ? dyn_cast<mlir_ts::ClassType>(genContext.thisType) : mlir_ts::ClassType();
+            auto classInfo = classType ? getClassInfoByFullName(classType.getName().getValue()) : ClassInfo::TypePtr();
+            auto methodName = MLIRHelper::getName(functionLikeDeclarationBaseAST->name);
+            auto isStatic = hasModifier(functionLikeDeclarationBaseAST, SyntaxKind::StaticKeyword);
+            if (classInfo && !methodName.empty() && classInfo->getMethodIndexExact(methodName, isStatic) < 0)
+            {
+                classInfo->methods.push_back({methodName, funcType, fullName.str(), isStatic, false, false, -1,
+                                              GENERATOR_SELF_METHOD_ORDER, mlir_ts::AccessLevel::Public, std::string()});
+            }
+        }
         // ...and so is a function of the module's top level whose type is declared, parameters and result: two that
         // read each other as values (`function fa(): F { return fb; }`, `function fb(): G { return fa; }`) each
         // failed the discovery of its body for want of the other, and neither was ever known by its name ("can't

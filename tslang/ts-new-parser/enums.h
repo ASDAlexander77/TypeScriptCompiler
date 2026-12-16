@@ -611,7 +611,9 @@ enum class InternalFlags : number
     DefaultExport = 1 << 27,
     // the first of a declared class's method signatures, given the others' too (their parameter types and results as
     // unions, mlirGenDeclaredMethodOverloads): the one function the class that implements it exports
-    MergedSignatures = 1 << 28
+    MergedSignatures = 1 << 28,
+    // a method that calls itself in a function of its body: known to its class while the body is discovered
+    NamesItselfInFunction = 1 << 29,
 };
 
 ENUM_OPS(InternalFlags)
