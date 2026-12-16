@@ -29,6 +29,7 @@
 
 #include "TypeScript/TypeScriptCompiler/Defines.h"
 #include "TypeScript/DataStructs.h"
+#include "TypeScript/Defines.h"
 
 #define DEBUG_TYPE "tslang"
 
@@ -612,6 +613,85 @@ static bool reportOversizedValues(llvm::Module &module)
     return false;
 }
 
+// #1543: the module's global constructors as one, at compileOptions.constructorOrder. Each module counts its own from
+// the same number (LAST_GLOBAL_CONSTRUCTOR_PRIORITY), and the linker sorts those of every object together, so a
+// program's ran among, and before, those of the modules it imports: `const n = w.length` read an import's `w` not
+// made yet. As one, a module's run together, the imports' before the program's (tslang.cpp gives each its place).
+static void joinGlobalConstructors(llvm::Module &module, int order)
+{
+    auto *list = module.getNamedGlobal("llvm.global_ctors");
+    auto *entries = list && list->hasInitializer() ? llvm::dyn_cast<llvm::ConstantArray>(list->getInitializer()) : nullptr;
+    if (!entries)
+    {
+        return;
+    }
+
+    llvm::SmallVector<std::pair<uint64_t, llvm::Function *>> joined;
+    llvm::SmallVector<llvm::Constant *> kept;
+    for (auto &operand : entries->operands())
+    {
+        auto *entry = llvm::cast<llvm::Constant>(operand.get());
+        auto *structEntry = llvm::dyn_cast<llvm::ConstantStruct>(entry);
+        auto *priority = structEntry ? llvm::dyn_cast<llvm::ConstantInt>(structEntry->getOperand(0)) : nullptr;
+        auto *function = structEntry ? llvm::dyn_cast<llvm::Function>(structEntry->getOperand(1)) : nullptr;
+        // one tied to a symbol goes where that does; one before LAST is the runtime's (the collector's start)
+        if (!priority || !function || priority->getZExtValue() < LAST_GLOBAL_CONSTRUCTOR_PRIORITY ||
+            !structEntry->getOperand(2)->isNullValue() || !function->arg_empty() ||
+            !function->getReturnType()->isVoidTy())
+        {
+            kept.push_back(entry);
+            continue;
+        }
+
+        joined.push_back({priority->getZExtValue(), function});
+    }
+
+    if (joined.empty())
+    {
+        return;
+    }
+
+    llvm::stable_sort(joined, [](auto &left, auto &right) { return left.first < right.first; });
+
+    auto &context = module.getContext();
+    auto *first = joined.front().second;
+    auto *all = llvm::Function::Create(first->getFunctionType(), llvm::GlobalValue::InternalLinkage,
+                                       "__tslang_module_constructors", module);
+    // (the target's, and unwind tables; not what is said of one constructor's body)
+    for (auto kind : {llvm::Attribute::UWTable})
+    {
+        if (first->hasFnAttribute(kind))
+        {
+            all->addFnAttr(first->getFnAttribute(kind));
+        }
+    }
+    for (auto name : {"target-cpu", "target-features", "frame-pointer"})
+    {
+        if (first->hasFnAttribute(name))
+        {
+            all->addFnAttr(first->getFnAttribute(name));
+        }
+    }
+
+    llvm::IRBuilder<> builder(llvm::BasicBlock::Create(context, "entry", all));
+    for (auto &[priority, function] : joined)
+    {
+        builder.CreateCall(function)->setCallingConv(function->getCallingConv());
+    }
+    builder.CreateRetVoid();
+
+    auto *entryType = llvm::cast<llvm::StructType>(entries->getType()->getElementType());
+    kept.push_back(llvm::ConstantStruct::get(
+        entryType, {llvm::ConstantInt::get(entryType->getElementType(0), order),
+                    llvm::ConstantExpr::getPointerBitCastOrAddrSpaceCast(all, entryType->getElementType(1)),
+                    llvm::Constant::getNullValue(entryType->getElementType(2))}));
+    auto *type = llvm::ArrayType::get(entryType, kept.size());
+    auto *replaced = new llvm::GlobalVariable(module, type, false, llvm::GlobalValue::AppendingLinkage,
+                                              llvm::ConstantArray::get(type, kept));
+    replaced->takeName(list);
+    list->eraseFromParent();
+}
+
 int dumpObjOrAssembly(int argc, char **argv, enum Action emitAction, std::string outputFile, mlir::ModuleOp module, CompileOptions &compileOptions)
 {
     registerMLIRDialects(module);
@@ -636,6 +716,11 @@ int dumpObjOrAssembly(int argc, char **argv, enum Action emitAction, std::string
         {
             return result;
         }
+    }
+
+    if (compileOptions.constructorOrder)
+    {
+        joinGlobalConstructors(*llvmModule, compileOptions.constructorOrder);
     }
 
     // Initialize LLVM targets.

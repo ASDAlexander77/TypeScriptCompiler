@@ -5670,12 +5670,53 @@ namespace mlirgen
         // A value made of the kernel's index and numbers only (`i / n`, `i % w == 0`, `Math.floor(i / w)`), as text the
         // snippet computes for each element on the CPU, in the types the kernel itself has: exact where the graph's
         // f16 would not be (an index past 2048, i * i past 65504), and rounded once, where it meets the graph
+        struct Choice;
         struct IndexValue
         {
             std::string text;
             bool isBoolean = false;
             bool ofIndex = false; // not of numbers alone
             std::optional<double> constant; // of whole numbers known when compiling
+            std::shared_ptr<Choice> choice; // an int's of two, chosen by an array's value: its text only tells it
+                                            // from others
+            std::string graph; // an int's the graph makes (its tokens), exact: all its steps are within an f16's
+                               // whole numbers. Its text only tells it from others
+            std::optional<std::pair<double, double>> range; // the least and the most an int may be, where known
+            int choices = 0;                                // how many values a choice is of, all told
+            bool onCpu() const
+            {
+                return !choice && graph.empty();
+            }
+        };
+        // an int an `if` on an array's value changed is one of two, each made exactly on the CPU, and the graph chooses
+        // (`condition`, its tokens): arithmetic on it is done on both, so none is done in steps of f16s
+        struct Choice
+        {
+            std::string condition;
+            IndexValue whenTrue, whenFalse;
+        };
+        const size_t longestText = 8000;
+        auto rangeOf = [&](const IndexValue &value) {
+            return value.constant ? std::optional<std::pair<double, double>>({*value.constant, *value.constant})
+                                  : value.range;
+        };
+        // what `left op right` of two ints may be, where each is known to be within some numbers
+        auto rangeMade = [&](SyntaxKind op, const IndexValue &left, const IndexValue &right) {
+            std::optional<std::pair<double, double>> range, leftRange = rangeOf(left), rightRange = rangeOf(right);
+            if (!leftRange || !rightRange)
+                return range;
+            auto [a, b] = *leftRange;
+            auto [c, d] = *rightRange;
+            if (op == SyntaxKind::PlusToken)
+                range = {a + c, b + d};
+            else if (op == SyntaxKind::MinusToken)
+                range = {a - d, b - c};
+            else if (op == SyntaxKind::AsteriskToken)
+                range = {(std::min)({a * c, a * d, b * c, b * d}), (std::max)({a * c, a * d, b * c, b * d})};
+            // (past an int it wraps on the CPU)
+            if (range && (range->first < -2147483648.0 || range->second > 2147483647.0))
+                range.reset();
+            return range;
         };
         // the locals made so (`const row = Math.floor(i / w)`), until assigned again; each has its value in locals too
         std::map<std::string, IndexValue> valueLocals;
@@ -5756,7 +5797,7 @@ namespace mlirgen
                 if (current->locals.count(name))
                 {
                     auto local = valueLocals.find(name);
-                    if (local == valueLocals.end())
+                    if (local == valueLocals.end() || !local->second.onCpu())
                         return false;
                     value = local->second;
                     return true;
@@ -5877,6 +5918,7 @@ namespace mlirgen
                     left.isBoolean != takesBooleans || right.isBoolean != takesBooleans)
                     return false;
                 value = {"(" + left.text + op + right.text + ")", givesBoolean, left.ofIndex || right.ofIndex};
+                value.range = rangeMade((SyntaxKind)binary->operatorToken, left, right);
                 if (left.constant && right.constant)
                 {
                     auto token = (SyntaxKind)binary->operatorToken;
@@ -5963,13 +6005,205 @@ namespace mlirgen
         // a value used more than once is made once: `L<k>` stands for shared[k]'s tokens until the program is put
         // together, where its first use is the tokens and `s<k>` and the others `g<k>` (NpuRuntime.c)
         std::vector<std::string> shared;
+        std::map<std::string, size_t> sharedAs;
         auto share = [&](const std::string &tokens) -> std::string {
             if (tokens.find(' ') == std::string::npos)
                 return tokens;
-            shared.push_back(tokens);
-            return "L" + std::to_string(shared.size() - 1);
+            // (the same tokens once: a condition asked in each pass of a loop is one)
+            auto [entry, added] = sharedAs.try_emplace(tokens, shared.size());
+            if (added)
+                shared.push_back(tokens);
+            return "L" + std::to_string(entry->second);
         };
 
+        std::function<std::string(const IndexValue &)> intToken = [&](const IndexValue &value) -> std::string {
+            if (value.choice)
+                return share(value.choice->condition + " " + intToken(value.choice->whenTrue) + " " +
+                             intToken(value.choice->whenFalse) + " sel");
+            return !value.graph.empty() ? value.graph
+                   : value.constant     ? "c" + constantText(*value.constant)
+                   : value.ofIndex      ? valueToken(value)
+                                        : sourceToken({-1, 9, value.text, 0});
+        };
+        // an f16 has every whole number to 2048: what the graph makes within them is exact
+        auto isSmall = [](const std::optional<std::pair<double, double>> &range) {
+            return range && range->first >= -2048 && range->second <= 2048;
+        };
+        auto inGraph = [&](const std::string &tokens, const std::optional<std::pair<double, double>> &range,
+                           bool ofIndex) {
+            IndexValue value;
+            value.graph = share(tokens);
+            value.text = "#" + value.graph;
+            value.range = range;
+            value.ofIndex = ofIndex;
+            return value;
+        };
+        // one of two ints by `condition` (tokens, or the text of one the CPU knows): nothing where it is too long
+        std::function<std::optional<IndexValue>(const std::string &, const std::string &, bool, const IndexValue &,
+                                                const IndexValue &)>
+            chosen = [&](const std::string &condition, const std::string &conditionText, bool conditionOfIndex,
+                         const IndexValue &whenTrue, const IndexValue &whenFalse) -> std::optional<IndexValue> {
+            // (one chosen by the same condition already, `if (x[i] > 1) p += 7` in a loop: the one it chose)
+            if (whenTrue.choice && whenTrue.choice->condition == condition)
+                return chosen(condition, conditionText, conditionOfIndex, IndexValue(whenTrue.choice->whenTrue),
+                              whenFalse);
+            if (whenFalse.choice && whenFalse.choice->condition == condition)
+                return chosen(condition, conditionText, conditionOfIndex, whenTrue,
+                              IndexValue(whenFalse.choice->whenFalse));
+            if (whenTrue.text == whenFalse.text)
+                return whenTrue;
+            // what the CPU knows is asked in each of a choice's two, so that they stay two (the passes of a loop)
+            if (!conditionText.empty() && (whenTrue.choice || whenFalse.choice) && whenTrue.graph.empty() &&
+                whenFalse.graph.empty())
+            {
+                auto choice = whenTrue.choice ? whenTrue.choice : whenFalse.choice;
+                auto side = [&](const IndexValue &value, bool first) -> IndexValue {
+                    return value.choice && value.choice->condition == choice->condition
+                               ? (first ? value.choice->whenTrue : value.choice->whenFalse)
+                               : value;
+                };
+                auto first = chosen(condition, conditionText, conditionOfIndex, side(whenTrue, true),
+                                    side(whenFalse, true));
+                auto second = chosen(condition, conditionText, conditionOfIndex, side(whenTrue, false),
+                                     side(whenFalse, false));
+                if (first && second)
+                    return chosen(choice->condition, "", false, *first, *second);
+            }
+            IndexValue value;
+            value.ofIndex = whenTrue.ofIndex || whenFalse.ofIndex || (!conditionText.empty() && conditionOfIndex);
+            auto rangeTrue = rangeOf(whenTrue), rangeFalse = rangeOf(whenFalse);
+            if (rangeTrue && rangeFalse)
+                value.range = {(std::min)(rangeTrue->first, rangeFalse->first),
+                               (std::max)(rangeTrue->second, rangeFalse->second)};
+            if (!conditionText.empty() && whenTrue.onCpu() && whenFalse.onCpu())
+            {
+                value.text = "(" + conditionText + " ? " + whenTrue.text + " : " + whenFalse.text + ")";
+                if (value.text.size() < longestText)
+                    return value;
+            }
+            // (a count an `if` in a loop makes, `if (x[i + k] > 0) hits += 1`, is of twice as many with each pass)
+            value.choices = (std::max)(whenTrue.choices, 1) + (std::max)(whenFalse.choices, 1);
+            value.text = "?" + condition + "?" + whenTrue.text + ":" + whenFalse.text;
+            if (value.choices > 8 || value.text.size() >= longestText * 2)
+                return isSmall(value.range)
+                           ? std::optional<IndexValue>(inGraph(condition + " " + intToken(whenTrue) + " " +
+                                                                   intToken(whenFalse) + " sel",
+                                                               value.range, value.ofIndex))
+                           : std::nullopt;
+            value.choice = std::make_shared<Choice>(Choice{condition, whenTrue, whenFalse});
+            return value;
+        };
+        // `left op right` of ints (add, sub, mul, mod), on each of a choice's two
+        std::function<std::optional<IndexValue>(SyntaxKind, const IndexValue &, const IndexValue &)> combined =
+            [&](SyntaxKind op, const IndexValue &left, const IndexValue &right) -> std::optional<IndexValue> {
+            auto range = rangeMade(op, left, right);
+            // by the graph, of two it has exactly
+            auto byGraph = [&]() -> std::optional<IndexValue> {
+                if (op == SyntaxKind::PercentToken || !isSmall(rangeOf(left)) || !isSmall(rangeOf(right)) ||
+                    !isSmall(range))
+                    return std::nullopt;
+                return inGraph(intToken(left) + " " + intToken(right) +
+                                   (op == SyntaxKind::PlusToken    ? " add"
+                                    : op == SyntaxKind::MinusToken ? " sub"
+                                                                   : " mul"),
+                               range, left.ofIndex || right.ofIndex);
+            };
+            if (!left.graph.empty() || !right.graph.empty())
+                return byGraph();
+            if (left.choice || right.choice)
+            {
+                auto &choice = left.choice ? *left.choice : *right.choice;
+                // (the other's, where it is chosen by the same condition)
+                auto side = [&](const IndexValue &value, bool whenTrue) -> const IndexValue & {
+                    return value.choice && value.choice->condition == choice.condition
+                               ? (whenTrue ? value.choice->whenTrue : value.choice->whenFalse)
+                               : value;
+                };
+                auto whenTrue = combined(op, side(left, true), side(right, true));
+                auto whenFalse = combined(op, side(left, false), side(right, false));
+                auto both = whenTrue && whenFalse ? chosen(choice.condition, "", false, *whenTrue, *whenFalse)
+                                                  : std::nullopt;
+                return both ? both : byGraph();
+            }
+
+            IndexValue value;
+            value.ofIndex = left.ofIndex || right.ofIndex;
+            auto text = op == SyntaxKind::PlusToken       ? " + "
+                        : op == SyntaxKind::MinusToken    ? " - "
+                        : op == SyntaxKind::AsteriskToken ? " * "
+                                                          : " % ";
+            value.text = "(" + left.text + text + right.text + ")";
+            if (op == SyntaxKind::PercentToken)
+                value.text = "(" + right.text + " != 0 ? " + value.text + " : 0)";
+            else if (left.constant && right.constant)
+            {
+                auto number = op == SyntaxKind::PlusToken    ? *left.constant + *right.constant
+                              : op == SyntaxKind::MinusToken ? *left.constant - *right.constant
+                                                             : *left.constant * *right.constant;
+                if (std::fabs(number) <= 2147483647.0)
+                {
+                    value.constant = number;
+                    value.text = "(" + constantText(number) + ")";
+                }
+            }
+            value.range = range;
+            return value.text.size() < longestText ? std::optional<IndexValue>(value) : byGraph();
+        };
+        // an int (isWhole) as the CPU's value or a choice of them; nothing where it is neither
+        std::function<std::optional<IndexValue>(Expression)> intValueOf =
+            [&](Expression expression) -> std::optional<IndexValue> {
+            expression = stripped(expression);
+            IndexValue value;
+            if (valueText(expression, value) && (value.isBoolean || value.text.size() < longestText))
+                return value.isBoolean ? std::nullopt : std::optional<IndexValue>(value);
+            if (expression == SyntaxKind::Identifier)
+            {
+                auto local = valueLocals.find(MLIRHelper::getName(expression.as<Identifier>()));
+                return local != valueLocals.end() && !local->second.onCpu() &&
+                               current->locals.count(local->first)
+                           ? std::optional<IndexValue>(local->second)
+                           : std::nullopt;
+            }
+            if (expression == SyntaxKind::PrefixUnaryExpression)
+            {
+                auto unary = expression.as<PrefixUnaryExpression>();
+                auto operand = intValueOf(unary->operand.as<Expression>());
+                IndexValue zero{"(0)"};
+                zero.constant = 0;
+                return !operand || unary->_operator != SyntaxKind::MinusToken
+                           ? operand
+                           : combined(SyntaxKind::MinusToken, zero, *operand);
+            }
+            if (expression == SyntaxKind::ConditionalExpression)
+            {
+                auto conditional = expression.as<ConditionalExpression>();
+                auto whenTrue = intValueOf(conditional->whenTrue);
+                auto whenFalse = intValueOf(conditional->whenFalse);
+                if (!whenTrue || !whenFalse)
+                    return std::nullopt;
+                IndexValue condition;
+                auto isText = valueText(conditional->condition, condition) && condition.isBoolean;
+                std::string tokens;
+                if (mlir::failed(npuProgramOf(loc(expression), conditional->condition, {}, tokens)))
+                    return std::nullopt;
+                return chosen(share(tokens), isText ? condition.text : "", condition.ofIndex, *whenTrue, *whenFalse);
+            }
+            if (expression == SyntaxKind::BinaryExpression)
+            {
+                auto binary = expression.as<BinaryExpression>();
+                auto op = (SyntaxKind)binary->operatorToken;
+                if (op != SyntaxKind::PlusToken && op != SyntaxKind::MinusToken && op != SyntaxKind::AsteriskToken &&
+                    op != SyntaxKind::PercentToken)
+                    return std::nullopt;
+                auto left = intValueOf(binary->left);
+                auto right = left ? intValueOf(binary->right) : std::nullopt;
+                return right ? combined(op, *left, *right) : std::nullopt;
+            }
+            return std::nullopt;
+        };
+        const std::string longInt = "so an int is made on the CPU, in a text this one's is too long for (p = p * p in a "
+                                    "loop doubles it), or is one of 8 values at most where it may pass 2048: declare "
+                                    "it f16";
         std::function<mlir::LogicalResult(CallExpression, std::string &, bool &)> inlineCall;
         auto reads = [&](Expression expression, std::string &tokens, bool &handled) -> mlir::LogicalResult {
             handled = true;
@@ -5996,6 +6230,40 @@ namespace mlirgen
             {
                 tokens = ofIndex.constant ? "c" + constantText(*ofIndex.constant)
                                           : sourceToken({-1, 9, ofIndex.text, 0});
+                return mlir::success();
+            }
+
+            // ...or of ints an `if` on an array's value changed: on both of its two
+            if (expression == SyntaxKind::BinaryExpression && isWhole(expression))
+            {
+                if (auto value = intValueOf(expression))
+                {
+                    tokens = intToken(*value);
+                    return mlir::success();
+                }
+
+                // one step of two the graph has exactly: rounded once, as the CPU's is
+                auto binary = expression.as<BinaryExpression>();
+                auto left = intValueOf(binary->left), right = intValueOf(binary->right);
+                if (binary->operatorToken != SyntaxKind::PercentToken && left && right && isSmall(rangeOf(*left)) &&
+                    isSmall(rangeOf(*right)))
+                {
+                    tokens = intToken(*left) + " " + intToken(*right) +
+                             (binary->operatorToken == SyntaxKind::PlusToken    ? " add"
+                              : binary->operatorToken == SyntaxKind::MinusToken ? " sub"
+                                                                                : " mul");
+                    return mlir::success();
+                }
+
+                return failAt(expression, longInt);
+            }
+
+            // two ints of numbers alone compared (`w > 2048`): as ints, not rounded to f16 first
+            if (expression == SyntaxKind::BinaryExpression && ofIndex.isBoolean && !ofIndex.ofIndex &&
+                isWhole(expression.as<BinaryExpression>()->left) && isWhole(expression.as<BinaryExpression>()->right) &&
+                valueText(expression, ofIndex))
+            {
+                tokens = sourceToken({-1, 9, "(" + ofIndex.text + " ? 1 : 0)", 0});
                 return mlir::success();
             }
 
@@ -6331,7 +6599,7 @@ namespace mlirgen
                 auto ofIndex = mentionsIndex(binary->right) || (token && indexInts.count(name));
                 if (isValue && token)
                 {
-                    isValue = before != valueLocals.end() && !before->second.isBoolean;
+                    isValue = before != valueLocals.end() && !before->second.isBoolean && before->second.onCpu();
                     if (isValue)
                     {
                         auto op = !strcmp(token, "add")   ? " + "
@@ -6339,8 +6607,14 @@ namespace mlirgen
                                   : !strcmp(token, "mul") ? " * "
                                                           : " / ";
                         auto was = before->second.constant, by = given.constant;
+                        auto range = rangeMade(!strcmp(token, "add")   ? SyntaxKind::PlusToken
+                                               : !strcmp(token, "sub") ? SyntaxKind::MinusToken
+                                               : !strcmp(token, "mul") ? SyntaxKind::AsteriskToken
+                                                                       : SyntaxKind::SlashToken,
+                                               before->second, given);
                         given = {"(" + before->second.text + op + given.text + ")", false,
                                  given.ofIndex || before->second.ofIndex};
+                        given.range = range;
                         if (was && by && strcmp(token, "div"))
                             given.constant = !strcmp(token, "add")   ? *was + *by
                                              : !strcmp(token, "sub") ? *was - *by
@@ -6354,11 +6628,32 @@ namespace mlirgen
                 if (isInt && given.constant)
                     given.text = "(" + constantText(*given.constant) + ")";
                 // (p = p * p in a loop: text that doubles each pass is left to the graph)
-                isValue = isValue && !type.empty() && given.text.size() < 2000;
-                if (token && isInt && !isValue &&
-                    (indexInts.count(name) || mentionsIndex(binary->right)))
-                    return failAt(binary, "so an int made of its index '" + indexName + "' is made of it and numbers "
-                                          "alone (the NPU would round the index first): declare '" + name + "' f16");
+                isValue = isValue && !type.empty() && given.text.size() < (isInt ? longestText : 2000);
+                // of an int an `if` on an array's value changed: on both of its two
+                if (isInt && !isValue)
+                {
+                    auto made = intValueOf(binary->right);
+                    if (made && token)
+                        made = before == valueLocals.end() || before->second.isBoolean
+                                   ? std::nullopt
+                                   : combined(!strcmp(token, "add")   ? SyntaxKind::PlusToken
+                                              : !strcmp(token, "sub") ? SyntaxKind::MinusToken
+                                                                      : SyntaxKind::AsteriskToken,
+                                              before->second, *made);
+                    if (made)
+                    {
+                        current->locals[name] = share(intToken(*made));
+                        indexLocals.erase(name);
+                        valueLocals[name] = *made;
+                        if (ofIndex)
+                            indexInts.insert(name);
+                        else
+                            indexInts.erase(name);
+                        return mlir::success();
+                    }
+                    if (token)
+                        return failAt(binary, longInt);
+                }
                 if (isValue)
                     given.text = "(<" + type + ">" + given.text + ")";
                 if (isValue && given.ofIndex)
@@ -6526,7 +6821,27 @@ namespace mlirgen
             }
         };
         // each branch from what was before, then each value a branch changed a select of the two by `condition`
-        auto branches = [&](const std::string &condition, std::function<mlir::LogicalResult()> whenHolds,
+        // (conditionText: one the CPU knows, its text)
+        auto mergeInts = [&](const std::string &condition, const std::string &conditionText, bool conditionOfIndex,
+                             Values &before, const std::map<std::string, IndexValue> &valuesTrue,
+                             const std::map<std::string, IndexValue> &valuesFalse) {
+            std::map<std::string, IndexValue> merged;
+            for (auto &[name, whenTrue] : valuesTrue)
+            {
+                auto whenFalse = valuesFalse.find(name);
+                if (whenFalse == valuesFalse.end())
+                    continue;
+                if (whenFalse->second.text == whenTrue.text)
+                    merged[name] = whenTrue;
+                else if (before.locals.count(name) && intLocals.count(name) && !whenTrue.isBoolean &&
+                         !whenFalse->second.isBoolean)
+                    if (auto value = chosen(condition, conditionText, conditionOfIndex, whenTrue, whenFalse->second))
+                        merged[name] = *value;
+            }
+            return merged;
+        };
+        auto branches = [&](const std::string &condition, const std::string &conditionText, bool conditionOfIndex,
+                            std::function<mlir::LogicalResult()> whenHolds,
                             std::function<mlir::LogicalResult()> otherwise) -> mlir::LogicalResult {
             Values before = *current;
             Values whenTrue = before;
@@ -6550,12 +6865,11 @@ namespace mlirgen
             auto indexIntsTrue = indexInts;
             auto ranFalse = otherwise();
             indexInts.insert(indexIntsTrue.begin(), indexIntsTrue.end());
-            for (auto it = valueLocals.begin(); it != valueLocals.end();)
-            {
-                auto other = valuesTrue.find(it->first);
-                it = other != valuesTrue.end() && other->second.text == it->second.text ? std::next(it)
-                                                                                       : valueLocals.erase(it);
-            }
+            valueLocals = mergeInts(condition, conditionText, conditionOfIndex, before, valuesTrue, valueLocals);
+            if (conditionOfIndex)
+                for (auto &[name, value] : valueLocals)
+                    if (value.ofIndex && intLocals.count(name))
+                        indexInts.insert(name);
             current = outer;
             protectedLocals = outerProtected;
             for (auto it = indexLocals.begin(); it != indexLocals.end();)
@@ -6685,6 +6999,7 @@ namespace mlirgen
             // of each element where a bound is of the index)
             auto dynamic = llvm::any_of(bounds, [](const Bound &bound) { return !bound.text.empty(); });
             std::string passCount;
+            SmallVector<std::string> passTests; // whether each runs (the passes before it do then)
             if (dynamic)
             {
                 std::string ends;
@@ -6701,6 +7016,7 @@ namespace mlirgen
                                                                                            : ") >= ") +
                                     bound.text;
                     passCount += "(" + test + ") ? ";
+                    passTests.push_back(test + ")"); // (test opens one more than it closes)
                     ends = " : " + std::to_string(made) + ")" + ends;
                 }
                 passCount = sourceToken({-1, ofIndex ? 7 : 9, passCount + std::to_string(made) + ends, 0});
@@ -6719,7 +7035,8 @@ namespace mlirgen
 
             auto entered = *current;
             SmallVector<Values> states;
-            auto valuesKept = valueLocals;
+            SmallVector<std::map<std::string, IndexValue>> passValues;
+            auto valuesEntered = valueLocals;
             auto intsEver = indexInts;
             auto count = 0;
             for (auto k = value; holds(k); k += step)
@@ -6750,12 +7067,7 @@ namespace mlirgen
                 {
                     states.push_back(*current);
                     intsEver.insert(indexInts.begin(), indexInts.end());
-                    for (auto it = valuesKept.begin(); it != valuesKept.end();)
-                    {
-                        auto now = valueLocals.find(it->first);
-                        it = now != valueLocals.end() && now->second.text == it->second.text ? std::next(it)
-                                                                                           : valuesKept.erase(it);
-                    }
+                    passValues.push_back(valueLocals);
                 }
             }
 
@@ -6764,18 +7076,24 @@ namespace mlirgen
             if (dynamic)
             {
                 auto left = entered;
+                auto valuesLeft = valuesEntered;
                 for (size_t index = 0; index < states.size(); index++)
                 {
                     auto state = entered;
                     auto outer = current;
                     current = &state;
-                    merge(share(passCount + " c" + std::to_string(index) + " gt"), entered, states[index], left);
+                    auto ran = share(passCount + " c" + std::to_string(index) + " gt");
+                    merge(ran, entered, states[index], left);
+                    valuesLeft = mergeInts(ran, passTests[index], ofIndex, entered, passValues[index], valuesLeft);
                     current = outer;
                     left = state;
                 }
                 *current = left;
-                valueLocals = valuesKept;
+                valueLocals = valuesLeft;
                 indexInts = intsEver;
+                for (auto &[name, value] : valueLocals)
+                    if (value.ofIndex && intLocals.count(name))
+                        indexInts.insert(name);
             }
 
             return mlir::success();
@@ -6880,6 +7198,12 @@ namespace mlirgen
                         indexInts.erase(localName);
                     if (isValue && ofIndex.text.size() < 2000)
                         valueLocals[localName] = ofIndex;
+                    else if (!isValue && whole && (!declaration->type || typeText == "int"))
+                        if (auto made = intValueOf(declaration->initializer))
+                        {
+                            valueLocals[localName] = *made;
+                            value = intToken(*made);
+                        }
                     auto isInt = declaration->type
                                      ? isa_and_nonnull<mlir::IntegerType>(getType(declaration->type, genContext))
                                      : whole;
@@ -6910,8 +7234,12 @@ namespace mlirgen
                 std::string condition;
                 if (mlir::failed(valueOf(ifStatement->expression, condition)))
                     return mlir::failure();
+                roundedNumber.clear();
+                IndexValue ofNumbers;
+                auto isText = valueText(ifStatement->expression, ofNumbers) && ofNumbers.isBoolean;
+                roundedNumber.clear();
                 return branches(
-                    share(condition), [&]() { return run(ifStatement->thenStatement); },
+                    share(condition), isText ? ofNumbers.text : "", isText && ofNumbers.ofIndex, [&]() { return run(ifStatement->thenStatement); },
                     [&]() {
                         return ifStatement->elseStatement ? run(ifStatement->elseStatement) : mlir::success();
                     });

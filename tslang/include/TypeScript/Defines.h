@@ -999,5 +999,9 @@
 
 #define FIRST_GLOBAL_CONSTRUCTOR_PRIORITY 100
 #define LAST_GLOBAL_CONSTRUCTOR_PRIORITY 1000
+// --emit=exe and dll (CompileOptions::constructorOrder): above those an object given or a library has, each import's
+// in turn, then the program's
+#define FIRST_IMPORT_CONSTRUCTOR_ORDER 50000
+#define PROGRAM_CONSTRUCTOR_ORDER 60000
 
 #endif // DEFINES_H_
