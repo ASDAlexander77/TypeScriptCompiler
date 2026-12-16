@@ -5228,6 +5228,8 @@ TSLANG_NPU_EXPORT void __tslang_npu_group_flush(void)
         npuViewsDone();
         npuLeave();
     }
+    else
+        npuViewsDone();
 }
 
 TSLANG_NPU_EXPORT void __tslang_npu_run_end(TsArray *result)
@@ -5269,7 +5271,11 @@ TSLANG_NPU_EXPORT void __tslang_npu_matmul(TsArray *c, TsArray *a, TsArray *b, i
                                            int32_t form)
 {
     if (m <= 0 || n <= 0)
+    {
+        if (npuGroupCount == 0)
+            npuViewsDone();
         return;
+    }
     if (form < 0 || form > 2)
         npuStop("npuMatMul's form is not one it knows", (NpuResult)form);
     if (k <= 0)

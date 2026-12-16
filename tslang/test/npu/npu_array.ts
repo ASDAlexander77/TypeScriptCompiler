@@ -159,6 +159,11 @@ function shapes() {
     npuRun(got, (a, b) => npuTranspose(a, [1, 0]) * b, [ad, 12, 20], [bd, 20, 12]);
     same("a view", got, wanted);
 
+    // in stages: an operation of two arrays, one a view of something computed
+    npuRun(wanted, (a, b) => npuTranspose(Math.tanh(a), [1, 0]) * b, [a, 12, 20], [b, 20, 12]);
+    npuRun(got, (a, b) => npuTranspose(Math.tanh(a), [1, 0]) * b, [ad, 12, 20], [bd, 20, 12]);
+    same("stages", got, wanted);
+
     const typed = new Float16Array(240);
     for (let i = 0; i < 240; i++) typed[i] = a[i];
     const td = npuArray(typed), back = new Float16Array(240);
