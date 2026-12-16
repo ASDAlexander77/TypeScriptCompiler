@@ -469,6 +469,14 @@ namespace mlirgen
         noReceiverGenContext.clearReceiverTypes();
         noReceiverGenContext.receiverType = typeInfo;
 
+        // `[r.name, r] as const`: a tuple, as TypeScript types it; it was an array of a union (#1633)
+        // (not under -mm=own, which can't move a tuple that owns a new value out of the literal)
+        if (isConstAssertion(asExpressionAST) && asExpressionAST->expression == SyntaxKind::ArrayLiteralExpression
+            && compileOptions.memoryModel != MemoryModelOwn)
+        {
+            noReceiverGenContext.arrayLiteralAsTuple = true;
+        }
+
         MLIRValueGuard<bool> literalGuard(literalIsAsserted, isLiteralExpression(asExpressionAST->expression));
         auto result = mlirGen(asExpressionAST->expression, noReceiverGenContext);
         EXIT_IF_FAILED_OR_NO_VALUE(result)
@@ -576,7 +584,19 @@ namespace mlirgen
             yieldRetValue->pos = yieldExpressionAST->pos;
             yieldRetValue->_end = yieldExpressionAST->_end;
         }
-        auto result = mlirGen(yieldRetValue, genContext);
+        // `yield [k, v]` of a `Generator<[string, number]>`: a tuple, as `return` gives a literal its type. Made of its own
+        // type, an array of a union, it ended the generator with nothing given
+        GenContext yieldGenContext(genContext);
+        if (yieldExpressionAST->expression == SyntaxKind::ArrayLiteralExpression)
+        {
+            if (auto exactReturnType = getExplicitReturnTypeOfCurrentFunction(genContext))
+            {
+                yieldGenContext.clearReceiverTypes();
+                yieldGenContext.receiverType = exactReturnType;
+            }
+        }
+
+        auto result = mlirGen(yieldRetValue, yieldGenContext);
         EXIT_IF_FAILED_OR_NO_VALUE(result)
         auto yieldValue = V(result);
 
@@ -2797,8 +2817,16 @@ namespace mlirgen
                 pairType = constArrayType.getElementType();
             }
 
+            // each entry an array of two (`line.split("=")`): made a pair first (#1634)
+            auto pairsAreArrays = isa_and_nonnull<mlir_ts::ArrayType, mlir_ts::ConstArrayType>(pairType);
+
             mlir::Type valueType;
-            if (auto tupleType = dyn_cast_or_null<mlir_ts::TupleType>(pairType); tupleType && tupleType.getFields().size() == 2)
+            if (pairsAreArrays)
+            {
+                auto arrayPairType = dyn_cast<mlir_ts::ArrayType>(pairType);
+                valueType = arrayPairType ? arrayPairType.getElementType() : mlir::cast<mlir_ts::ConstArrayType>(pairType).getElementType();
+            }
+            else if (auto tupleType = dyn_cast_or_null<mlir_ts::TupleType>(pairType); tupleType && tupleType.getFields().size() == 2)
             {
                 valueType = tupleType.getFields()[1].type;
             }
@@ -2824,6 +2852,26 @@ namespace mlirgen
             auto entriesResult = mlirGen(arguments.front(), genContext);
             EXIT_IF_FAILED_OR_NO_VALUE(entriesResult)
             auto entriesValue = V(entriesResult);
+            if (pairsAreArrays)
+            {
+                auto pairsOf = helperFunction(".array_pairs", "function __array_pairs<T>(items: T[][]): [string, T][] {\n"
+                                                              "const out: [string, T][] = [];\n"
+                                                              "for (let i = 0; i < items.length; i++) {\n"
+                                                              "const item = items[i];\n"
+                                                              "out.push([`${item[0]}`, item[1]]);\n"
+                                                              "}\n"
+                                                              "return out;\n}\n");
+                if (!pairsOf)
+                {
+                    return mlir::failure();
+                }
+
+                CAST(entriesValue, location, getArrayType(getArrayType(mth.wideStorageType(mth.stripLiteralType(valueType)))), entriesValue, genContext);
+                SmallVector<mlir::Value, 4> pairOperands{entriesValue};
+                auto pairsResult = mlirGenCallExpression(location, pairsOf, {}, pairOperands, genContext);
+                EXIT_IF_FAILED_OR_NO_VALUE(pairsResult)
+                entriesValue = V(pairsResult);
+            }
 
             // T, the dictionary's values, is the pairs' value type; E the pairs'
             GenContext fromGenContext(genContext);
@@ -3359,7 +3407,7 @@ namespace mlirgen
         }
 
         // `Array.isArray(x)`: `typeof x === "array"` (arrayIsArrayAsTypeOf)
-        if (auto asTypeOf = arrayIsArrayAsTypeOf(callExpression))
+        if (auto asTypeOf = arrayIsArrayAsTypeOf(callExpression, genContext))
         {
             return mlirGen(asTypeOf, genContext);
         }
@@ -3469,6 +3517,38 @@ namespace mlirgen
             && llvm::is_contained({"log", "info", "warn", "error", "debug", "trace"},
                                   MLIRHelper::getName(callExpr.as<PropertyAccessExpression>()->name));
 
+        // `s.replace(/a/g, m => m + m)`: a function in place of the text (#1635), the default library's `__replaceWith`
+        if (callExpr == SyntaxKind::PropertyAccessExpression && callExpression->arguments.size() == 2)
+        {
+            auto access = callExpr.as<PropertyAccessExpression>();
+            auto name = MLIRHelper::getName(access->name);
+            auto given = stripParentheses(callExpression->arguments[1]);
+            auto isText = [&](mlir::Type type) { return type && isa<mlir_ts::StringType>(mth.stripLiteralType(type)); };
+            auto isReplace = (name == "replace" || name == "replaceAll") && isText(evaluate(access->expression, genContext));
+            auto isFunction = isReplace && (given == SyntaxKind::ArrowFunction || given == SyntaxKind::FunctionExpression);
+            if (isReplace && !isFunction)
+            {
+                auto givenType = evaluate(given, genContext);
+                isFunction = givenType && mth.isAnyFunctionType(givenType);
+            }
+
+            if (isFunction)
+            {
+                NodeFactory nf(NodeFactoryFlags::None);
+                NodeArray<Expression> arguments;
+                arguments.push_back(callExpression->arguments[0]);
+                arguments.push_back(nf.createToken(name == "replaceAll" ? SyntaxKind::TrueKeyword : SyntaxKind::FalseKeyword).as<Expression>());
+                arguments.push_back(callExpression->arguments[1]);
+                auto replaceWith = nf.createPropertyAccessExpression(access->expression, nf.createIdentifier(S("__replaceWith")));
+                replaceWith->pos = access->pos;
+                replaceWith->_end = access->_end;
+                auto call = nf.createCallExpression(replaceWith, undefined, arguments);
+                call->pos = callExpression->pos;
+                call->_end = callExpression->_end;
+                return mlirGen(call.as<Expression>(), genContext);
+            }
+        }
+
         // `new Array(2).fill("z")`, `Array(2).fill("z")`: an array of what it is filled with
         if (callExpr == SyntaxKind::PropertyAccessExpression && callExpression->arguments.size() > 0
             && MLIRHelper::getName(callExpr.as<PropertyAccessExpression>()->name) == "fill")
@@ -3503,6 +3583,23 @@ namespace mlirgen
                 auto access = placed(nf.createPropertyAccessExpression(newArray, nf.createIdentifier(S("fill"))), callExpr);
                 auto call = placed(nf.createCallExpression(access, callExpression->typeArguments, callExpression->arguments), callExpression);
                 return mlirGen(call.as<Expression>(), filledGenContext);
+            }
+        }
+
+        // `xs[Symbol.iterator]()` of an `Iterable<T>`: an object with `next` here, its own iterator (#1632)
+        if (callExpr == SyntaxKind::ElementAccessExpression && callExpression->arguments.size() == 0)
+        {
+            auto access = callExpr.as<ElementAccessExpression>();
+            auto key = access->argumentExpression;
+            if (key == SyntaxKind::PropertyAccessExpression && key.as<PropertyAccessExpression>()->expression == SyntaxKind::Identifier
+                && MLIRHelper::getName(key.as<PropertyAccessExpression>()->expression.as<Identifier>()) == "Symbol"
+                && MLIRHelper::getName(key.as<PropertyAccessExpression>()->name) == SYMBOL_ITERATOR)
+            {
+                auto interfaceType = dyn_cast_or_null<mlir_ts::InterfaceType>(evaluate(access->expression, genContext));
+                if (interfaceType && iteratorElementType(interfaceType) && !withScopeHasProperty(interfaceType, SYMBOL_ITERATOR))
+                {
+                    return mlirGen(access->expression, genContext);
+                }
             }
         }
 

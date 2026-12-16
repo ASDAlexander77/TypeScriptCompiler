@@ -1326,6 +1326,21 @@ class CastLogicHelper
             return true;
         }
 
+        // (`string[]` asserted to be a `("a" | "b")[]`: the same strings)
+        auto isText = [](mlir::Type type) {
+            auto isString = [](mlir::Type member) {
+                auto literalType = dyn_cast<mlir_ts::LiteralType>(member);
+                return isa<mlir_ts::StringType>(literalType ? literalType.getElementType() : member);
+            };
+            auto unionType = dyn_cast<mlir_ts::UnionType>(type);
+            return unionType ? llvm::all_of(unionType.getTypes(), isString) : isString(type);
+        };
+        if (dstArrayType && isText(srcArrayType.getElementType()) && isText(dstArrayType.getElementType())
+            && tch.convertType(srcArrayType.getElementType()) == tch.convertType(dstArrayType.getElementType()))
+        {
+            return true;
+        }
+
         return dstArrayType && elementClass(srcArrayType.getElementType()) && elementClass(dstArrayType.getElementType())
                && tch.convertType(srcArrayType) == tch.convertType(dstArrayType);
     }
