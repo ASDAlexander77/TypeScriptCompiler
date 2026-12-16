@@ -1065,7 +1065,14 @@ namespace mlirgen
         // (one with a body: a declaration - another module's, `declare function f(): T` - is registered as the external
         // function it is, by its own name, and an entry here named a function this module never makes: "'ts.Call' op
         // 'chain20' does not reference a valid function" of a shared library's import)
-        else if (detectReturnType && functionLikeDeclarationBaseAST == SyntaxKind::FunctionDeclaration
+        // (...and a `const` arrow of the module read by a function in it, `const sum = (t: Tree): number => ... t.children.map(c
+        // => sum(c))`, #1608)
+        else if (detectReturnType
+                 && (functionLikeDeclarationBaseAST == SyntaxKind::FunctionDeclaration
+                     || ((functionLikeDeclarationBaseAST == SyntaxKind::ArrowFunction
+                          || functionLikeDeclarationBaseAST == SyntaxKind::FunctionExpression)
+                         && (functionLikeDeclarationBaseAST->internalFlags & InternalFlags::NamesItselfInFunction)
+                                == InternalFlags::NamesItselfInFunction))
                  && functionLikeDeclarationBaseAST->body && !hasModifier(functionLikeDeclarationBaseAST, SyntaxKind::DeclareKeyword)
                  && functionLikeDeclarationBaseAST->type && funcType && funcType.getNumResults() > 0
                  && !mth.isNoneType(funcType.getResult(0)) && !genContext.funcOp && !funcProto->getIsGeneric()
@@ -3930,6 +3937,9 @@ namespace mlirgen
         // pass has it): an arrow returned from an arrow instantiated for `(cb) => (x: Out) => R` took that whole
         // type as its result
         funcGenContext.clearReceiverTypes();
+        // ...nor is the name of the variable it is given to a name for them: an arrow in `const sum = (t) => ...` was a `sum`
+        // too, which the body's calls of `sum` then called (#1608)
+        funcGenContext.receiverName = StringRef();
 
         auto *blockPtr = funcOp.addEntryBlock();
         auto &entryBlock = *blockPtr;

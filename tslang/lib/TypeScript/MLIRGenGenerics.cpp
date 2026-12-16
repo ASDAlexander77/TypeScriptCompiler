@@ -21,7 +21,7 @@ namespace mlirgen
         auto currentType = concreteType;
         auto name = namedGenType.getName().getValue();
         auto existType = results.lookup(name);
-        if (existType && mth.numberLiteralFits(currentType, existType))
+        if (existType && (mth.numberLiteralFits(currentType, existType) || literalObjectFits(currentType, existType)))
         {
             // a number literal yields to the type T already has, when it holds its value: in
             // `add<T>(ta: TA<T>, v: T)`, `add(new TA<u16>(...), 2)` is T = u16 with 2 cast to it, where
@@ -29,7 +29,7 @@ namespace mlirgen
             LLVM_DEBUG(llvm::dbgs() << "\n!! literal " << currentType << " yields to: " << existType << "\n";);
             currentType = existType;
         }
-        else if (existType && mth.numberLiteralFits(existType, currentType))
+        else if (existType && (mth.numberLiteralFits(existType, currentType) || literalObjectFits(existType, currentType)))
         {
             // ...in either order: `add2<T>(v: T, ta: TA<T>)`
             LLVM_DEBUG(llvm::dbgs() << "\n!! literal " << existType << " yields to: " << currentType << "\n";);
@@ -1512,8 +1512,37 @@ namespace mlirgen
     {
         // add provided type arguments, ignoring defaults
         auto typeParams = functionGenericTypeInfo->typeParams;
+        // `xs.reduce<Record<string, number>>(f, {})` of `reduce<T, V = T>(this: T[], ...)`: T is the array's, which the call
+        // has before the dot; the types given are for those after it, as TypeScript's `reduce<U>` has them (#1610)
+        if (typeArguments && typeArguments.size() < typeParams.size() && functionGenericTypeInfo->funcOp
+            && !functionGenericTypeInfo->funcOp->getParams().empty()
+            && functionGenericTypeInfo->funcOp->getParams().front()->getName() == THIS_NAME)
+        {
+            llvm::StringSet<> ofThis;
+            mth.forEachTypes(functionGenericTypeInfo->funcOp->getParams().front()->getType(), [&](mlir::Type type) {
+                if (auto namedGeneric = dyn_cast_or_null<mlir_ts::NamedGenericType>(type))
+                {
+                    ofThis.insert(namedGeneric.getName().getValue());
+                }
+
+                return true;
+            });
+            llvm::SmallVector<TypeParameterDOM::TypePtr> others;
+            llvm::copy_if(typeParams, std::back_inserter(others), [&](auto &typeParam) { return !ofThis.contains(typeParam->getName()); });
+            if (others.size() >= typeArguments.size())
+            {
+                typeParams = others;
+            }
+        }
+
+        llvm::StringSet<> givenNames;
         if (typeArguments)
         {
+            for (auto &typeParam : llvm::ArrayRef<TypeParameterDOM::TypePtr>(typeParams).take_front(typeArguments.size()))
+            {
+                givenNames.insert(typeParam->getName());
+            }
+
             auto [result, hasAnyNamedGenericType] = zipTypeParametersWithArgumentsNoDefaults(
                 location, typeParams, typeArguments, genericTypeGenContext.typeParamsWithArgs, genericTypeGenContext, referredIn);
             if (mlir::failed(result))
@@ -1526,6 +1555,20 @@ namespace mlirgen
                 anyNamedGenericType = hasAnyNamedGenericType;
             }
         }
+
+        // (a type argument written is what it says, whatever the arguments are: `reduce<Record<string, number>>(f, {})`)
+        auto givenTypes = typeArguments ? genericTypeGenContext.typeParamsWithArgs
+                                        : llvm::StringMap<std::pair<TypeParameterDOM::TypePtr, mlir::Type>>();
+        auto keepGivenTypes = [&]() {
+            for (auto &given : givenTypes)
+            {
+                auto givenType = std::get<1>(given.getValue());
+                if (givenType && !mth.isGenericType(givenType) && givenNames.contains(given.getKey()))
+                {
+                    genericTypeGenContext.typeParamsWithArgs[given.getKey()] = given.getValue();
+                }
+            }
+        };
 
         // TODO: investigate, in [...].reduce, lambda function does not have funcOp, why?
         auto funcOp = functionGenericTypeInfo->funcOp;
@@ -1593,6 +1636,7 @@ namespace mlirgen
                     {
                         auto [result, cont] = resolveGenericParamFromFunctionCall(
                             location, paramType, argOp, paramIndex + startParamIndex, functionGenericTypeInfo, anyNamedGenericType, genericTypeGenContext);
+                        keepGivenTypes();
                         if (mlir::succeeded(result))
                         {
                             paramInfo->processed = true;

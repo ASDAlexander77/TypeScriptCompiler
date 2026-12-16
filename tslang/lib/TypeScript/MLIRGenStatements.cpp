@@ -2936,7 +2936,7 @@ namespace mlirgen
     // The keys `for...in` walks in a value of an object literal's or a tuple's type, in field order: a field's
     // name, an unnamed field's position ("0", "1", ...) and an accessor's name once for its get_/set_ pair.
     // False when the type has no fields known at compile time.
-    bool MLIRGenImpl::forInFieldKeys(mlir::Type type, SmallVector<std::string> &keys)
+    bool MLIRGenImpl::forInFieldKeys(mlir::Type type, SmallVector<std::string> &keys, bool withSymbols)
     {
         // an expression that does not resolve has no type; the loop below reports it
         if (!type)
@@ -3017,6 +3017,12 @@ namespace mlirgen
             if (auto name = dyn_cast_or_null<mlir::StringAttr>(field.id))
             {
                 key = name.getValue().str();
+                // (nor one named by a `Symbol("s")`, whose name is `Symbol(s)@<where>`, mlirGenSymbolCall; #1613)
+                if (!withSymbols && isSymbolFieldName(key))
+                {
+                    continue;
+                }
+
                 // an accessor is a function field named get_x / set_x; a value field may be named so too
                 auto isAccessor = isa<mlir_ts::FunctionType, mlir_ts::HybridFunctionType, mlir_ts::BoundFunctionType>(field.type)
                     && key.size() > 4 && (StringRef(key).starts_with("get_") || StringRef(key).starts_with("set_"));

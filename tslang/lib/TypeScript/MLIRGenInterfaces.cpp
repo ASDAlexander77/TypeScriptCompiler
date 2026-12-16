@@ -1768,6 +1768,25 @@ namespace mlirgen
 
         SyntaxKind kind = interfaceMember;
 
+        // `run?(x: number): number` is `run?: (x: number) => number`: a member that may be absent, which a method's slot has
+        // no mark for (#1615)
+        if (kind == SyntaxKind::MethodSignature && !!interfaceMember.as<MethodSignature>()->questionToken
+            && interfaceMember.as<MethodSignature>()->typeParameters.size() == 0 && !newInterfacePtr->isValue)
+        {
+            auto method = interfaceMember.as<MethodSignature>();
+            NodeFactory nf(NodeFactoryFlags::None);
+            auto functionType = nf.createFunctionTypeNode(undefined, method->parameters,
+                                                          method->type ? method->type : nf.createToken(SyntaxKind::AnyKeyword).as<TypeNode>());
+            functionType->pos = method->pos;
+            functionType->_end = method->_end;
+            auto property = nf.createPropertySignature(undefined, method->name, method->questionToken, functionType);
+            property->pos = method->pos;
+            property->_end = method->_end;
+            property->parent = interfaceMember->parent;
+            interfaceMember = property;
+            kind = interfaceMember;
+        }
+
         // a @value interface is a value of its fields, with no vtable: a method, an accessor or a
         // signature would have nothing to be called through
         if (newInterfacePtr->isValue && kind != SyntaxKind::PropertySignature)
