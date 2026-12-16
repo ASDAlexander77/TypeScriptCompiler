@@ -22093,8 +22093,13 @@ class MLIRGenImpl
     mlir::LogicalResult generateSynthMethodToCallField(mlir::Location location, mlir::Type thisType,
                                                        StringRef fieldName, StringRef thunkName,
                                                        mlir_ts::FunctionType funcType, const GenContext &genContext,
-                                                       unsigned maxArguments = ~0u)
+                                                       unsigned maxArguments = ~0u,
+                                                       mlir_ts::FunctionType calledType = mlir_ts::FunctionType())
     {
+        // the parameter that is the rest array, where what is called takes its elements (`on(a: any)` for `on(...r: any[])`,
+        // `calledType` with its `this`, #1532)
+        auto restIndex = calledType && funcType.isVarArg() && !calledType.isVarArg() ? funcType.getNumInputs() - 1 : ~0u;
+
         auto retType = mth.getReturnTypeFromFuncRef(funcType);
 
         mlir::OpBuilder::InsertionGuard guard(builder);
@@ -22104,7 +22109,9 @@ class MLIRGenImpl
         funcGenContext.clearScopeVars();
         funcGenContext.thisType = thisType;
         funcGenContext.thisClassType = dyn_cast<mlir_ts::ClassType>(thisType);
-        funcGenContext.disableSpreadParams = true;
+        // the rest array this one is given is the rest array of what it calls; an array that is a parameter of its own
+        // is an element of that (`on(a: any[])` by `on(...r: any[])`, #1531)
+        funcGenContext.disableSpreadParams = funcType.isVarArg();
 
         return mlirGenFunctionBody(
             location, fieldName, thunkName, funcType,
@@ -22121,11 +22128,49 @@ class MLIRGenImpl
                 NodeArray<Expression> argumentsArray;
                 // as many as the field's function takes (maxArguments): a method with fewer parameters than the
                 // interface's member ignores the rest
-                for (unsigned index = 1; index < funcType.getNumInputs() && index - 1 < maxArguments; index++)
-                {
+                auto parameter = [&](unsigned index) {
                     std::string paramName("p");
                     paramName += std::to_string(index - 1);
-                    argumentsArray.push_back(nf.createIdentifier(stows(paramName)));
+                    return nf.createIdentifier(stows(paramName));
+                };
+
+                auto argumentsEnd = restIndex != ~0u ? std::min(restIndex, calledType.getNumInputs()) : funcType.getNumInputs();
+                for (unsigned index = 1; index < argumentsEnd && index - 1 < maxArguments; index++)
+                {
+                    argumentsArray.push_back(parameter(index));
+                }
+
+                // ...and an element of the rest array for each parameter past the fixed ones, `undefined` past its end for an
+                // optional one (expandRestArguments), each declared under a name of its own
+                if (restIndex != ~0u && calledType.getNumInputs() > restIndex)
+                {
+                    auto rest = mlirGen(parameter(restIndex), genContext);
+                    EXIT_IF_FAILED_OR_NO_VALUE(rest);
+                    auto restType = V(rest).getType();
+                    auto tupleType = dyn_cast<mlir_ts::TupleType>(restType);
+                    if (!isa<mlir_ts::ArrayType>(restType)
+                        && !(tupleType && calledType.getNumInputs() - restIndex <= tupleType.size()))
+                    {
+                        emitError(location) << "'" << fieldName << "' takes more parameters than the rest parameter it is called "
+                                            << "through has";
+                        return mlir::failure();
+                    }
+
+                    SmallVector<mlir::Value> elements;
+                    if (mlir::failed(expandRestArguments(location, genContext, mlir::ValueRange{}, V(rest), restType, restIndex,
+                                                         calledType.getInputs(), elements)))
+                    {
+                        return mlir::failure();
+                    }
+
+                    for (auto [position, element] : llvm::enumerate(elements))
+                    {
+                        auto elementName = stows(".rest" + std::to_string(position));
+                        auto elementDecl = std::make_shared<VariableDeclarationDOM>(
+                            mlir::StringRef(".rest" + std::to_string(position)).copy(stringAllocator), element.getType(), location);
+                        DECLARE(elementDecl, element);
+                        argumentsArray.push_back(nf.createIdentifier(elementName));
+                    }
                 }
 
                 auto fieldAccess = nf.createPropertyAccessExpression(
@@ -23741,10 +23786,13 @@ class MLIRGenImpl
     // the first shape of the union an object literal is, its missing fields optional
     mlir::Type tupleMemberFitting(mlir::Location location, mlir_ts::UnionType unionType, mlir::Type valueType);
 
+    mlir::LogicalResult expandRestArguments(mlir::Location location, const GenContext &genContext, mlir::ValueRange fixedArgs, mlir::Value rest, mlir::Type restArray, size_t fixedCount,
+                                    mlir::ArrayRef<mlir::Type> srcInputs, SmallVectorImpl<mlir::Value> &expandedArgs);
     mlir::LogicalResult emitSignatureAdapterBody(mlir::Location location, mlir::Value callee, mlir::ValueRange leading,
                                                  mlir::ArrayRef<mlir::Type> srcInputs, mlir::TypeRange srcResults,
                                                  mlir::ValueRange args, mlir::TypeRange destResults,
-                                                 mlir::Value resultRef, const GenContext &genContext);
+                                                 mlir::Value resultRef, const GenContext &genContext,
+                                                 mlir::Type sourceRest = mlir::Type(), size_t restFrom = 0);
     mlir::Value fewerParametersThunk(mlir::Location location, mlir::Value value, mlir::Type type,
                                      const GenContext &genContext);
     mlir::Value functionValueAdapter(mlir::Location location, mlir::Value value, mlir::Type type,

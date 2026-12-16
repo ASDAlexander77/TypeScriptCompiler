@@ -39,6 +39,13 @@
 - So is one that takes an interface where it is given a class that has its members, or an object type with fewer fields.
   A class's method that takes a wider type, or fewer parameters, implements an interface's property of a function type
   (`on(a: any)` for `on: (s: string) => void`); it was `method signature not matching` (#1527).
+- A function with a rest parameter is accepted for a type with fixed parameters: `(...r: any[]) => ...` for `(a: string, b:
+  number) => void` (#1530). Given for a type that takes an array, the function, or a method, silently had that array as its
+  rest array; the array is now the rest array's only element (#1531).
+- A method with fixed parameters called through a rest parameter of its base or interface (`on(a: any)` for `on(...r: any[])`)
+  is given the arguments; its first parameter silently had the whole array. A rest parameter that begins at another
+  parameter than the base's is an error (#1532). An optional parameter of a function given for `(...r: any[]) => void` is
+  `undefined` where no argument is given; it was read past the array's end (#1537).
 - A constructor's parameter property may have a default value that reads the parameters before it
   (`constructor(public x: number, public z = x + 1)`). It failed with `can't resolve name: x` (#1494).
 - A class field's initializer reads the names around the class, not the constructor's parameters (`p = x` of
