@@ -571,10 +571,11 @@ def TypeScript_IsTypeTagOfOp : TypeScript_Op<"IsTypeTagOf", [Pure]> {
   let description = [{
     True when $tag (a union's type tag, ts.GetTypeInfoFromUnionOp) names $type: the TYPE_DESCR_LAYOUT
     of its descriptor is $type's. Every interface's tag reads "interface"; its descriptor says which
-    (`"swim" in a`, `a instanceof Fish` for `a: Fish | Bird`).
+    (`"swim" in a`, `a instanceof Fish` for `a: Fish | Bird`). With $sameKind, when the type it names is of $type's kind
+    (TYPE_KIND): a number of any width is one of `number`'s (`typeof x === "number"`).
   }];
 
-  let arguments = (ins TypeScript_String:$tag, TypeAttr:$type);
+  let arguments = (ins TypeScript_String:$tag, TypeAttr:$type, UnitAttr:$sameKind);
   let results = (outs TypeScript_Boolean:$res);
 }
 
@@ -1823,8 +1824,10 @@ def TypeScript_UnboxOp : TypeScript_Op<"Unbox", [Pure]> {
   let description = [{
     Example:
       ts.unbox %v : ts.any to i32
+
+    With $anyNumber the box holds a number of any width and the result is a `number`: converted, not read as one.
   }];
-  let arguments = (ins TypeScript_Any:$in);
+  let arguments = (ins TypeScript_Any:$in, UnitAttr:$anyNumber);
   let results = (outs AnyType:$res);
   
 }

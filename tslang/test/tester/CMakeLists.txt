@@ -2358,6 +2358,14 @@ foreach(mm gc rc none own)
     tslang_add_test(NAME test-jit-${mm}-00-char-in-any COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00char_in_any.ts")
 endforeach()
 
+# typeof x === "number" of an any holding an integer (#1553)
+foreach(mm gc rc none own)
+    tslang_add_test(NAME test-compile-${mm}-00-typeof-number-any COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00typeof_number_any.ts")
+    tslang_add_test(NAME test-jit-${mm}-00-typeof-number-any COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00typeof_number_any.ts")
+    tslang_add_test(NAME test-compile-${mm}-00-switch-typeof COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00switch_typeof.ts")
+    tslang_add_test(NAME test-jit-${mm}-00-switch-typeof COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00switch_typeof.ts")
+endforeach()
+
 # a program's functions named as libc's (#1561); the executable, which is what they broke: exe-libc-names.cmake
 foreach(mm gc rc none own)
     tslang_add_test(NAME test-jit-${mm}-00-libc-names COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00libc_names.ts")

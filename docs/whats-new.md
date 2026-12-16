@@ -46,6 +46,10 @@
   is given the arguments; its first parameter silently had the whole array. A rest parameter that begins at another
   parameter than the base's is an error (#1532). An optional parameter of a function given for `(...r: any[]) => void` is
   `undefined` where no argument is given; it was read past the array's end (#1537).
+- `typeof x === "number"` is true of a number of any type, and `typeof x === "string"` of a character: an `any` or `unknown`
+  holding `5` was no number. So is `switch (typeof x) { case "number": }`. `typeof x` itself still names the type the value is
+  held as, `s32`, and `typeof x == "s32"` works as before. And `switch (typeof x)` narrows `x` in its cases, and
+  a variable narrowed in a case of any `switch` can be assigned there (#1553).
 - An array made by `map` for a declared type is right: `const p: [string, number][] = keys.map((k): [string, number] => ...)`
   compiled and read garbage, as `new Map(keys.map(...))` did (#1568). A callback that does not say what it returns returns an
   element of the array asked for, `const r: [string, number][] = keys.map(k => [k, k.length])` (#1557).
