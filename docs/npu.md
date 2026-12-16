@@ -238,6 +238,19 @@ a shared table. A graph with a convolution or a mean over the batch, say, is com
 `npuReshape` writes the batch's size: write `-1` there. The results are the same. `TSLANG_NPU_VERBOSE=1` says how many
 parts ran.
 
+### Inputs reshaped, transposed or sliced
+
+The NPU's compiler (8.5) gets some element-wise operations wrong, with no error, where an operand is reordered or
+reshaped first: for `k` of `[2, 4, 1]`, `npuReshape(x, [2, 4, 4, 1]) * npuReshape(k, [2, 4, 1, 1])` multiplied by `k`'s
+elements in another order ([#1572](https://github.com/ASDAlexander77/TypeScriptCompiler/issues/1572)). So where an
+element-wise operation takes an input through `npuReshape`, `npuTranspose` and `npuSlice` alone, the runtime does them as
+it copies the input in, and the NPU has it in its final shape. A reshape costs nothing more; a transpose of a million
+elements took 0.3 to 0.5 ms more a run. `TSLANG_NPU_VERBOSE=1` says `folded` for such a graph.
+
+It can't do that for a value computed in the graph (`npuTranspose(x * 2, ...) / y`), and there the compiler can still be
+wrong, rarely: in 1 of 300 random graphs made to provoke it, and 4 more were refused. Transpose or reshape the inputs
+rather than what is computed from them where you can, and check such a graph against the CPU once.
+
 ## Element-wise kernels: `npuLaunch`
 
 ```ts
@@ -557,4 +570,4 @@ times the integrated GPU's `float` products here (in `f16`). A discrete GPU is f
 - Other NPUs: AMD's and Qualcomm's have no Level Zero driver (DirectML reaches them on Windows).
 - Tests on CI, which has no NPU: `test/npu/CMakeLists.txt` compiles the calls and checks the errors; `npu_matmul.ts`,
   `npu_run.ts`, `npu_conv_reduce.ts`, `npu_kernels.ts`, `npu_stencils.ts`, `npu_gather.ts`, `npu_index.ts`,
-  `npu_rows.ts`, `npu_values.ts`, `npu_index_values.ts`, `npu_loops.ts`, `npu_loop_bounds.ts`, `npu_sparse.ts`, `npu_ints.ts`, `npu_batches.ts`, `npu_calls.ts` and `npu_groups.ts` run by hand.
+  `npu_rows.ts`, `npu_values.ts`, `npu_index_values.ts`, `npu_loops.ts`, `npu_loop_bounds.ts`, `npu_sparse.ts`, `npu_ints.ts`, `npu_batches.ts`, `npu_views.ts`, `npu_calls.ts` and `npu_groups.ts` run by hand.
