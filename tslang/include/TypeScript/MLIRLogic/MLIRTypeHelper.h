@@ -1505,6 +1505,29 @@ class MLIRTypeHelper
             return true;
         }
 
+        // an interface, an object of a class (`(b: I) => ...` given as `(s: P) => void`, #1527): the cast of the argument
+        // says whether the class has the interface's members
+        if (isa<mlir_ts::InterfaceType>(srcInput) && isa<mlir_ts::ClassType>(valueType))
+        {
+            return true;
+        }
+
+        // an object type, one with more fields (`(o: { a: number }) => ...` given as `(s: { a: number, b: string }) =>
+        // void`): the same object, or a copy of the fields it names with the "Cloned object" warning, as any object given
+        // for another layout is
+        auto srcObject = dyn_cast<mlir_ts::ObjectType>(srcInput);
+        auto valueObject = dyn_cast<mlir_ts::ObjectType>(valueType);
+        if (srcObject && valueObject)
+        {
+            auto srcTuple = dyn_cast<mlir_ts::TupleType>(srcObject.getStorageType());
+            auto valueTuple = dyn_cast<mlir_ts::TupleType>(valueObject.getStorageType());
+            return srcTuple && valueTuple && srcTuple.size() > 0
+                   && llvm::all_of(srcTuple.getFields(), [&](mlir_ts::FieldInfo field) {
+                          auto index = field.id ? valueTuple.getIndex(field.id) : -1;
+                          return index >= 0 && valueTuple.getFieldInfo(index).type == field.type;
+                      });
+        }
+
         auto unionType = dyn_cast<mlir_ts::UnionType>(srcInput);
         if (!unionType)
         {

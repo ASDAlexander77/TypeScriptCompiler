@@ -27,6 +27,9 @@
 - A callback whose parameter takes a wider type than it is given is accepted, as in TypeScript: `(a: any) => ...`, `(a:
   unknown) => ...` or `(a: string | null) => ...` for `(s: string) => void`, `(a: string) => ...` for `(s: "a" | "b") =>
   void`, also in an object literal's field. It was `can't assign ... argument #1 does not match` (#1526).
+- So is one that takes an interface where it is given a class that has its members, or an object type with fewer fields.
+  A class's method that takes a wider type, or fewer parameters, implements an interface's property of a function type
+  (`on(a: any)` for `on: (s: string) => void`); it was `method signature not matching` (#1527).
 - A constructor's parameter property may have a default value that reads the parameters before it
   (`constructor(public x: number, public z = x + 1)`). It failed with `can't resolve name: x` (#1494).
 - A class field's initializer reads the names around the class, not the constructor's parameters (`p = x` of

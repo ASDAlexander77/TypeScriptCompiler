@@ -5029,8 +5029,16 @@ namespace mlirgen
                                                               mlir::ArrayRef<mlir::Type> srcInputs,
                                                               mlir::TypeRange srcResults, mlir::ValueRange args,
                                                               mlir::TypeRange destResults, mlir::Value resultRef,
-                                                              const GenContext &genContext)
+                                                              const GenContext &callerGenContext)
     {
+        // the adapter is a function of its own: a local a cast of an argument makes (the copy of an object given for
+        // another layout, under -mm=own) is given back where the adapter ends, not by the function it is made in
+        GenContext genContext(callerGenContext);
+        SmallVector<mlir::Value> ownedVars;
+        genContext.clearScopeVars();
+        genContext.ownedVars = &ownedVars;
+        genContext.parentBlockContext = nullptr;
+
         SmallVector<mlir::Value, 4> operands(leading.begin(), leading.end());
         for (auto [index, paramType] : llvm::enumerate(srcInputs))
         {
@@ -5110,14 +5118,18 @@ namespace mlirgen
                 }
             }
 
+            releaseScopeOwnedVars(location, ownedVars);
             builder.create<mlir_ts::ReturnValOp>(location, result, resultRef);
+            return mlir::success();
         }
-        else if (dropResult && ownsResult)
+
+        if (dropResult && ownsResult)
         {
             // dropped as a call statement drops it: an owned temporary nothing takes, released
             callOp->setAttr(OWNED_RESULT_ATTR_NAME, builder.getUnitAttr());
         }
 
+        releaseScopeOwnedVars(location, ownedVars);
         return mlir::success();
     }
 
