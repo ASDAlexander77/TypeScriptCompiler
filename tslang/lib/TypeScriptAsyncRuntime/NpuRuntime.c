@@ -546,6 +546,7 @@ typedef struct
     int inputs;
     int results;                      // the graph's outputs, in order: what the program left
     int resultNodes[NPU_MAX_RESULTS]; // each an operation of its own
+    int keptRelus;                    // relus written as a select (npuDropsRelu)
     char error[256];
 } NpuProgram;
 
@@ -858,6 +859,25 @@ static int npuAsCondition(NpuProgram *program, int index)
     node->rank = program->nodes[index].rank;
     memcpy(node->dims, program->nodes[index].dims, sizeof(node->dims));
     return program->count++;
+}
+
+// whether the NPU's compiler (8.5) loses a relu of this: it did of a sum with one array stretched, q [16, 16] + r
+// [16, 1], whose negative elements stayed, and not of a difference, a product or other bounds
+static int npuDropsRelu(const NpuProgram *program, int node)
+{
+    const NpuNode *sum = &program->nodes[node];
+    while (sum->type && (strcmp(sum->type, "Reshape") == 0 || strcmp(sum->type, "Transpose") == 0 ||
+                         strcmp(sum->type, "StridedSlice") == 0))
+        sum = &program->nodes[sum->operands[0]];
+    if (!sum->type || strcmp(sum->type, "Add") != 0)
+        return 0;
+    for (int o = 0; o < 2; o++)
+    {
+        const NpuNode *operand = &program->nodes[sum->operands[o]];
+        if (operand->rank && npuElementsOf(operand) != npuElementsOf(sum))
+            return 1;
+    }
+    return 0;
 }
 
 static int npuParseProgram(NpuProgram *program, const char *text, int inputCount, const int *ranks,
@@ -2258,6 +2278,19 @@ static int npuParseProgram(NpuProgram *program, const char *text, int inputCount
             if (strcmp(node->type, "Softmax") == 0 && node->rank == 0)
                 return npuFail(program, "npuSoftmax of a number: it needs an axis");
             depth -= 1;
+            if (strcmp(node->type, "Relu") == 0 && npuDropsRelu(program, node->operands[0]))
+            {
+                if (program->count + 4 > NPU_MAX_NODES)
+                    return npuFail(program, "the program has too many operations (1022 at most)");
+                NpuNode relu = *node;
+                memset(node, 0, sizeof(*node)); // the number 0
+                int operands[3] = {0, relu.operands[0], program->count++};
+                operands[0] = npuBinary(program, "Greater", operands[1], operands[2], relu.rank, relu.dims);
+                program->nodes[operands[0]].boolean = 1;
+                npuOperation(program, "Select", 3, operands, relu.rank, relu.dims);
+                program->count--; // (counted below)
+                program->keptRelus++;
+            }
         }
         else
         {
@@ -2283,6 +2316,25 @@ static int npuParseProgram(NpuProgram *program, const char *text, int inputCount
             node->operands[0] = stack[depth - 2];
             node->operands[1] = stack[depth - 1];
             depth -= 2;
+
+            // max(x, 0) where it would be lost: x > 0 ? x : 0, which is not
+            for (int o = 0; o < 2 && strcmp(node->type, "Maximum") == 0; o++)
+            {
+                int zero = node->operands[1 - o], of = node->operands[o];
+                const NpuNode *bound = &program->nodes[zero];
+                if (zero < program->inputs || bound->type || bound->rank || bound->axisConstant || bound->causalMask ||
+                    bound->constant != 0 || !npuDropsRelu(program, of))
+                    continue;
+                node->type = "Greater";
+                node->boolean = 1;
+                node->operands[0] = of;
+                node->operands[1] = zero;
+                int operands[3] = {program->count++, of, zero};
+                npuOperation(program, "Select", 3, operands, node->rank, node->dims);
+                program->count--; // (counted below)
+                program->keptRelus++;
+                break;
+            }
         }
         stack[depth++] = program->count++;
     }
@@ -3434,47 +3486,74 @@ static int npuOnlyOperand(const NpuProgram *program, const NpuNode *node)
     return only;
 }
 
-// what `node` is a view of, through such operations too: -1 when it is no view
+// what the nearest view at or below `node` is a view of, looking through such operations: -1 when there is none
 static int npuViewed(const NpuProgram *program, int node)
 {
-    int viewed = 0;
-    for (;;)
+    while (!npuIsView(&program->nodes[node]))
     {
-        int only = npuOnlyOperand(program, &program->nodes[node]);
-        if (npuIsView(&program->nodes[node]))
-        {
-            viewed = 1;
-            only = program->nodes[node].operands[0];
-        }
-        if (only < 0)
-            return viewed ? node : -1;
-        node = only;
+        node = npuOnlyOperand(program, &program->nodes[node]);
+        if (node < 0)
+            return -1;
     }
+    while (npuIsView(&program->nodes[node]))
+        node = program->nodes[node].operands[0];
+    return node;
+}
+
+// whether a graph can make the node as a result and another take it as an input
+static int npuCrosses(const NpuNode *node)
+{
+    return node->type && !node->boolean && !node->integer && !npuIsView(node) && node->rank >= 1 &&
+           node->rank <= NPU_MAX_RANK;
+}
+
+// whether an operation of two arrays stretches one of them, the result's last size 1: relu(x) * w of [4, 2, 3, 1] and
+// [4, 2, 1, 1] is wrong with no view, and right when relu(x) is an input
+static int npuStretchesBeforeOne(const NpuProgram *program, const NpuNode *node)
+{
+    if (node->rank < 3 || node->dims[node->rank - 1] != 1)
+        return 0;
+    for (int o = 0; o < node->arity; o++)
+    {
+        const NpuNode *operand = &program->nodes[node->operands[o]];
+        if (operand->rank && npuElementsOf(operand) != npuElementsOf(node))
+            return 1;
+    }
+    return 0;
 }
 
 // the stages of the program in the order they run, 0 when it is not cut
 static int npuStages(const NpuProgram *program, NpuStage *stages)
 {
     static NPU_THREAD_LOCAL int level[NPU_MAX_NODES], number[NPU_MAX_NODES];
-    static NPU_THREAD_LOCAL char used[NPU_MAX_NODES], needed[NPU_MAX_NODES];
+    static NPU_THREAD_LOCAL char used[NPU_MAX_NODES], needed[NPU_MAX_NODES], crosses[NPU_MAX_NODES];
     int last = 0;
+    memset(crosses, 0, sizeof(crosses)); // made by a stage of its own for an operation that takes it
     for (int i = 0; i < program->count; i++)
     {
         const NpuNode *node = &program->nodes[i];
         level[i] = 0;
         int takes = node->type && !node->secondOutput && npuOneOf(node->type, npuEachOperations) &&
                     npuOnlyOperand(program, node) < 0;
+        int stretches = takes && npuStretchesBeforeOne(program, node);
         for (int o = 0; o < node->arity; o++)
         {
-            int operand = node->operands[o], cut = 0;
-            int from = takes ? npuViewed(program, operand) : -1;
-            if (from >= 0)
+            int operand = node->operands[o], at = level[operand];
+            int viewed = takes ? npuViewed(program, operand) : -1;
+            if (viewed >= 0 && npuCrosses(&program->nodes[viewed]))
             {
-                const NpuNode *viewed = &program->nodes[from];
-                cut = viewed->type && !viewed->boolean && !viewed->integer;
+                crosses[viewed] = 1;
+                if (at < level[viewed] + 1)
+                    at = level[viewed] + 1;
             }
-            if (level[i] < level[operand] + cut)
-                level[i] = level[operand] + cut;
+            if (stretches && npuCrosses(&program->nodes[operand]))
+            {
+                crosses[operand] = 1;
+                level[operand] = at;
+                at++;
+            }
+            if (level[i] < at)
+                level[i] = at;
         }
         if (last < level[i])
             last = level[i];
@@ -3515,8 +3594,7 @@ static int npuStages(const NpuProgram *program, NpuStage *stages)
                 // (a condition, or an integer, is no graph's result: made again)
                 if (i < program->inputs)
                     used[i] = 2;
-                else if (node->type && level[i] < at && npuViewed(program, i) < 0 && !node->boolean && !node->integer &&
-                         node->rank >= 1 && node->rank <= NPU_MAX_RANK)
+                else if (level[i] < at && npuCrosses(node) && (crosses[i] || npuViewed(program, i) < 0))
                 {
                     used[i] = 2;
                     needed[i] = 1;
@@ -3742,6 +3820,8 @@ static void npuRunCall(TsArray *result, const char *what)
     int views[NPU_MAX_INPUTS];
     if (npuFoldedViews(program, views) && at < (int)sizeof(key))
         at += snprintf(key + at, sizeof(key) - at, " folded");
+    if (program->keptRelus && at < (int)sizeof(key))
+        at += snprintf(key + at, sizeof(key) - at, " relus");
     if (at >= (int)sizeof(key) - 32) // (a stage's number after it)
         npuStop("the program is too long", 0);
 
