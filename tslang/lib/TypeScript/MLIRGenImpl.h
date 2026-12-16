@@ -11,6 +11,7 @@
 #endif
 
 #include "TypeScript/MLIRGen.h"
+#include "TypeScript/ModuleNames.h"
 #include "TypeScript/Config.h"
 #include "TypeScript/TypeScriptDialect.h"
 #include "TypeScript/TypeScriptOps.h"
