@@ -13,6 +13,7 @@
 
 #include "MLIRGenImpl.h"
 #include "TypeScript/RecursiveTypeAliases.h"
+#include "TypeScript/FileOwnNames.h"
 
 
 
@@ -964,6 +965,84 @@ namespace mlirgen
         return compileOptions.jitCache && !disabled;
     }
 
+    // The file's own names that a module it imports, directly or through another, declares too: each is given another
+    // name in the file (FileOwnNames, #1542). Before anything else reads the tree, and by the file and the modules
+    // alone, so every compile that parses the file names them alike.
+    void MLIRGenImpl::renameOwnNamesOfImports(SourceFile sourceFile, StringRef text, StringRef canonicalPath)
+    {
+        if (!text.contains("import"))
+        {
+            return;
+        }
+
+        ModuleTextNames own;
+        FileOwnNames::scanText(text, own.names, own.imports);
+        if (own.imports.empty())
+        {
+            return;
+        }
+
+        auto names = FileOwnNames::privateNames(sourceFile);
+        if (names.empty())
+        {
+            return;
+        }
+
+        llvm::StringSet<> taken;
+        llvm::StringSet<> visited;
+        visited.insert(canonicalPath);
+        SmallVector<std::string> pending;
+        // (the paths a file's imports name are found from its directory, as generating it finds them)
+        auto addImports = [&](StringRef path, const std::vector<std::string> &imports) {
+            MLIRValueGuard<llvm::StringRef> fileNameGuard(mainSourceFileName);
+            mainSourceFileName = path;
+            for (auto &specifier : imports)
+            {
+                auto libraryPath = importLibraryPath(specifier);
+                pending.push_back(!libraryPath.empty() && sys::fs::exists(libraryPath)
+                                      ? libraryDeclarationsPath(libraryPath) : canonicalFilePath(includeFilePath(specifier)));
+            }
+        };
+
+        addImports(canonicalPath, own.imports);
+        while (!pending.empty())
+        {
+            auto path = pending.pop_back_val();
+            if (!visited.insert(path).second)
+            {
+                continue;
+            }
+
+            auto cached = moduleTextNames.find(path);
+            if (cached == moduleTextNames.end())
+            {
+                ModuleTextNames found;
+                // (one that does not open is the import's to report)
+                if (auto buffer = llvm::MemoryBuffer::getFile(path))
+                {
+                    FileOwnNames::scanText((*buffer)->getBuffer(), found.names, found.imports);
+                }
+
+                cached = moduleTextNames.insert({path, std::move(found)}).first;
+            }
+
+            for (auto &name : cached->second.names)
+            {
+                if (names.contains(name.getKey()))
+                {
+                    taken.insert(name.getKey());
+                }
+            }
+
+            addImports(path, cached->second.imports);
+        }
+
+        if (!taken.empty())
+        {
+            FileOwnNames().rename(sourceFile, taken, "$" + std::to_string(llvm::xxh3_64bits(canonicalPath) % 1000000));
+        }
+    }
+
     SourceFile MLIRGenImpl::parseSourceText(const std::wstring &fileName, StringRef text, StringRef canonicalPath, bool count)
     {
         // A parse taken from the pool is that file's text parsed and read as this would parse and read it: the same
@@ -1026,6 +1105,7 @@ namespace mlirgen
         Parser parser;
         auto sourceFile = parser.parseSourceFile(fileName, decodeSourceText(text), ScriptTarget::Latest);
         sourceFile->resolvedPath = convertUTF8toWide(canonicalPath.str());
+        renameOwnNamesOfImports(sourceFile, text, canonicalPath);
         // (an object type names itself as an interface only)
         if (text.contains("type "))
         {

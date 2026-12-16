@@ -257,6 +257,8 @@ class MLIRGenImpl
     // threads) share their parses: a parse no other compile is using is taken from the pool (parsePool), and every
     // parse a compile took or made goes back to it when the compile ends (~MLIRGenImpl). `count`: in filesParsed.
     SourceFile parseSourceText(const std::wstring &fileName, StringRef text, StringRef canonicalPath, bool count);
+
+    void renameOwnNamesOfImports(SourceFile sourceFile, StringRef text, StringRef canonicalPath);
     // the parses this compile took from the pool or made for it, with their pool keys
     std::vector<std::pair<std::string, PooledParse>> pooledParses;
     // loadImportReferences: the top of a file, not the file, is not counted in filesParsed
@@ -27821,6 +27823,14 @@ class MLIRGenImpl
 
     // The declaration symbols each library libraryHoldingModule looked into exports.
     llvm::StringMap<llvm::StringSet<>> libraryDeclSymbolsCache;
+
+    // what a module's text declares at its top level and imports, by its canonical path (renameOwnNamesOfImports)
+    struct ModuleTextNames
+    {
+        llvm::StringSet<> names;
+        std::vector<std::string> imports;
+    };
+    llvm::StringMap<ModuleTextNames> moduleTextNames;
 
     // Source imports whose own discovery pass has run once (mlirGenInclude). Their declarations
     // are in the maps from then on, so an import generated into another module - each discovery
