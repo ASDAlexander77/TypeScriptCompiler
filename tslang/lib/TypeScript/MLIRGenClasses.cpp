@@ -4814,7 +4814,8 @@ genContext);
 
     // The rest array of a function called through a type whose rest parameter begins at another one (#1536): `leading`, the
     // arguments the type has as parameters of its own, and then the elements of its rest array `rest` from `start` on, those
-    // before it being the function's own parameters. A new array, as each call's is.
+    // before it being the function's own parameters. A new array, as each call's is, made by a function: its result is
+    // given back after the call that takes it, as any call's is - one made here and filled had nothing to do that.
     mlir::Value MLIRGenImpl::restArrayOnto(mlir::Location location, mlir::Type arrayType, mlir::ValueRange leading,
                                            mlir::Value rest, size_t start, const GenContext &genContext)
     {
@@ -4832,15 +4833,18 @@ genContext);
         }
 
         mlirGenRetainCaptured(location, elements);
-        mlir::Value made = builder.create<mlir_ts::CreateArrayOp>(location, arrayType, elements);
+        mlir::Value first = builder.create<mlir_ts::CreateArrayOp>(location, arrayType, elements);
 
         auto funcName = ".rest_onto";
         removeGenericFunctionMap(funcName);
         {
             MLIRLocationGuard vgLoc(overwriteLoc);
             overwriteLoc = location;
-            if (mlir::failed(parsePartialStatements(S("function __rest_onto<T, U>(to: U[], from: T[], start: index): void {\n"
-                                                      "for (let i = start; i < from.length; i++) to.push(<U>from[i]);\n}\n"))))
+            if (mlir::failed(parsePartialStatements(S("function __rest_onto<T, U>(first: U[], from: T[], start: index): U[] {\n"
+                                                      "const made: U[] = [];\n"
+                                                      "for (let i = 0; i < first.length; i++) made.push(first[i]);\n"
+                                                      "for (let i = start; i < from.length; i++) made.push(<U>from[i]);\n"
+                                                      "return made;\n}\n"))))
             {
                 return mlir::Value();
             }
@@ -4854,20 +4858,15 @@ genContext);
             GenContext callGenContext(genContext);
             callGenContext.typeAliasMap.insert({".TYPE_ALIAS_T", mlir::cast<mlir_ts::ArrayType>(rest.getType()).getElementType()});
             callGenContext.typeAliasMap.insert({".TYPE_ALIAS_U", elementType});
-            SmallVector<mlir::Value, 4> operands{made, rest,
+            SmallVector<mlir::Value, 4> operands{first, rest,
                 builder.create<mlir_ts::ConstantOp>(location, builder.getIndexType(), builder.getIndexAttr(start))};
             NodeFactory nf(NodeFactoryFlags::None);
             auto result = mlirGenCallExpression(location, funcResult,
                 {nf.createTypeReferenceNode(nf.createIdentifier(S(".TYPE_ALIAS_T")).as<Node>()),
                  nf.createTypeReferenceNode(nf.createIdentifier(S(".TYPE_ALIAS_U")).as<Node>())},
                 operands, callGenContext);
-            if (mlir::failed(result.result))
-            {
-                return mlir::Value();
-            }
+            return result.failed_or_no_value() ? mlir::Value() : V(result);
         }
-
-        return made;
     }
 
     // A slot of a class's vtable whose type has another arity than the override it calls (see
