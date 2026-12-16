@@ -5416,7 +5416,8 @@ class MLIRGenImpl
             return hasExportKeyword;
         }
 
-        auto fullName = name.empty() ? StringRef() : getFullNamespaceName(name);
+        // (`--export=M.*`: as the program names it, without its module)
+        auto fullName = name.empty() ? std::string() : withoutModuleNames(concatFullNamespaceName(name));
         return isExportedByFilters(compileOptions.exportFilters, name, fullName, hasExportKeyword);
     }
 

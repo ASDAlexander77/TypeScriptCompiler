@@ -1,12 +1,25 @@
 # What's new
 
+- Two modules can export the same names. Everything a file with an `import` or an `export` declares is now named with its
+  module in the program (`m1_<hash of its path>.name`); messages, uncaught exceptions and stack traces show the name
+  alone. It was `redefinition of symbol`, and on Linux a program's private function could replace a shared library's
+  (#1577, #1579). What this changes:
+  - C or C++ that calls an exported function by name needs `@dllexport` on it (or `@dllname("name")`), which keeps the
+    name as written. `main`, `declare`d names and files without `import` or `export` keep theirs.
+  - A source with a hand-written `.d.ts` beside it (`lib.ts` and `lib.d.ts`) keeps its names too: what uses it binds the
+    names written there.
+  - The hash is of the file's full path. Compile a program again with the new `.d.ts` after building a library from
+    another folder.
+- `import { a }` makes only `a` visible. After a bare `import "./m"` every name of `m` is, after the file's own names and
+  those it imports by name (#1577).
+- A type named through a namespace (`N.V`) of a `@value` class is its value, as `V` is in the namespace. A function that
+  returned one crashed its importer (#1577).
 - A type alias of object types can name itself: `type Tree = { v: number, kids: Tree[] }`, `type Expr = { t: "num", v:
   number } | { t: "add", l: Expr, r: Expr }`, also generic, through another alias, and exported. Its object types are
   interfaces. It was `circularly references itself`, which an alias with no object type on the way (`type J = string |
   J[]`) still is (#1556).
 - A module's own names are its own where a module it imports, directly or through another, declares them too, exported or
-  not. It was `redefinition of symbol`, or the other module's declaration was used. Two imported modules that export the
-  same name still clash (#1542, #1577).
+  not. It was `redefinition of symbol`, or the other module's declaration was used (#1542).
 - `Promise.allSettled([f(1), g()])` and `Promise.allSettled(xs.map(f))` give `{ status: "rejected", reason }` for a promise
   that is rejected; the call threw. Promises put in an array before the call still throw where they are made (#1555).
 - A method's rest parameter can begin at another parameter than its base's or its interface's (`on(a: any, ...r: any[])`
