@@ -23,6 +23,9 @@ function main() {
 (below). `npuLaunch` runs an element-wise `@kernel` as one such graph ([below](#element-wise-kernels-npulaunch)). Both work for executables (`--emit=exe`) and under the JIT (`--emit=jit`). No SDK is needed, OpenVINO included: the
 program loads Level Zero's loader (`ze_loader`) and finds the NPU's driver through it, as it does for Intel's GPUs.
 
+Two examples run whole models: [npu-adder](how/examples/npu-adder/README.md), a small transformer trained here, and
+[npu-chat](how/examples/npu-chat/README.md), a language model downloaded from Hugging Face.
+
 ## The call
 
 - The matrices are flat `f16[]` arrays or `Float16Array`s (a subarray too: its own elements are read or written,
@@ -259,7 +262,29 @@ The compiler also leaves out the `Math.max(q + r, 0)` of some sums where `r` is 
 `[16, 1]`, [#1592](https://github.com/ASDAlexander77/TypeScriptCompiler/issues/1592)): the runtime writes it as
 `q + r > 0 ? q + r : 0`, which is right.
 
-These are the mistakes random graphs found. Check a new graph against the CPU once.
+### Operations sent another way
+
+The compiler gets more operations wrong, or refuses them, at some sizes
+([#1625](https://github.com/ASDAlexander77/TypeScriptCompiler/issues/1625)). The runtime sends these another way, which
+gives the numbers they are documented to give:
+
+- `npuPad`'s `"symmetric"`: each axis's elements gathered.
+- Poolings: the end of the input that no window reaches is cut off. An average with pads that differ is one of the
+  input padded with 0s, divided by the same of 1s; `npuMaxPool1d` has its edge repeated for a pad, and one window of the
+  whole input is a reduction. A maximum of an `npuPad` with a number is cut into two stages.
+- `npuResize`'s `linear` of a height alone: the array is transposed for it, and back.
+- `npuConv3d` with a stride along the depth: the depths are gathered, not sliced.
+- `npuMatMul` of batches where one of several sizes is stretched: that array is repeated first. One of a reshape of
+  `x * 2` is cut there.
+
+These are the mistakes random graphs found, with `tslang/test/fuzz/npu_fuzz.py`: it makes graphs of 29 operations, computes
+them itself, and prints those the NPU has other numbers for. Run it after a driver update:
+
+```
+python tslang/test/fuzz/npu_fuzz.py --tslang <path of tslang> --count 200
+```
+
+Check a new graph against the CPU once.
 
 ## Element-wise kernels: `npuLaunch`
 
@@ -524,6 +549,9 @@ A kernel's division may round its `f16` result one step from the CPU's (`s / 9`:
 divisor's reciprocal), and so may a long chain of `+ - *`: `test/npu/npu_calls.ts`, a sum of polynomials, has
 elements one step apart (18.0625 and 18.078125). The tests compare those two within 2⁻¹⁰, the others exactly.
 
+That reciprocal is 0 for a divisor over 16384 (it would be below 2⁻¹⁴, the smallest normal `f16`), and so is the
+quotient: divide both by 64 first (`(x / 64) / (y / 64)`).
+
 The inputs are `f16`, and the products are summed in `f16` as well: a value past 65504 is `Infinity`, and a sum's
 error grows with `k`. Against sums of the same `f16` inputs in `number`s, on an Intel AI Boost (Core Ultra 9 285K),
 the largest error was about 3·10⁻⁴ of the largest `|c|` (k up to 4096). `test/npu/npu_matmul.ts` allows
@@ -580,4 +608,5 @@ times the integrated GPU's `float` products here (in `f16`). A discrete GPU is f
 - Other NPUs: AMD's and Qualcomm's have no Level Zero driver (DirectML reaches them on Windows).
 - Tests on CI, which has no NPU: `test/npu/CMakeLists.txt` compiles the calls and checks the errors; `npu_matmul.ts`,
   `npu_run.ts`, `npu_conv_reduce.ts`, `npu_kernels.ts`, `npu_stencils.ts`, `npu_gather.ts`, `npu_index.ts`,
-  `npu_rows.ts`, `npu_values.ts`, `npu_index_values.ts`, `npu_loops.ts`, `npu_loop_bounds.ts`, `npu_sparse.ts`, `npu_ints.ts`, `npu_batches.ts`, `npu_views.ts`, `npu_calls.ts` and `npu_groups.ts` run by hand.
+  `npu_rows.ts`, `npu_values.ts`, `npu_index_values.ts`, `npu_loops.ts`, `npu_loop_bounds.ts`, `npu_sparse.ts`, `npu_ints.ts`, `npu_batches.ts`, `npu_views.ts`, `npu_pools.ts`, `npu_calls.ts`
+  and `npu_groups.ts` run by hand, and so does `test/fuzz/npu_fuzz.py`.
