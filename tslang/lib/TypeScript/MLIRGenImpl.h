@@ -25133,6 +25133,12 @@ class MLIRGenImpl
 
     mlir::Type getIntersectionType(IntersectionTypeNode intersectionTypeNode, const GenContext &genContext);
 
+    void addIntersectionField(SmallVector<::mlir::typescript::FieldInfo> &fields, ::mlir::typescript::FieldInfo field);
+
+    mlir::Type intersectFieldTypes(mlir::Type left, mlir::Type right);
+
+    mlir::Type indexSignatureValueType(mlir::Type type, mlir::Type indexType, const GenContext &genContext);
+
     mlir::Type getIntersectionType(mlir::Type type1, mlir::Type type2);
 
     mlir::Type getIntersectionType(mlir::SmallVector<mlir::Type> &types);
@@ -28281,6 +28287,9 @@ class MLIRGenImpl
     // the cast is an assertion's (`x as T`, `<T>x`): castArrayElementwise reads an array of a union as an array of members
     // of it only where the program says so
     bool castIsAssertion = false;
+
+    // while an object or an array literal that is asserted (`{ ... } as T`) is generated, and those in it
+    bool literalIsAsserted = false;
 
     // the declaration (no body) each declared function's full name came from, and the module it was
     // generated into - discovery's is thrown away, and a library's __decls is parsed again for the

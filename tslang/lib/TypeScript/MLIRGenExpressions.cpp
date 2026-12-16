@@ -371,6 +371,17 @@ namespace mlirgen
         return resolveFunctionWithCapture(location, funcOp.getName(), funcOp.getFunctionType(), mlir::Value(), isGeneric, genContext);
     }
 
+    // an object or an array literal, in parentheses or not
+    static bool isLiteralExpression(Expression expression)
+    {
+        while (expression == SyntaxKind::ParenthesizedExpression)
+        {
+            expression = expression.as<ParenthesizedExpression>()->expression;
+        }
+
+        return expression == SyntaxKind::ObjectLiteralExpression || expression == SyntaxKind::ArrayLiteralExpression;
+    }
+
     ValueOrLogicalResult MLIRGenImpl::mlirGen(TypeAssertion typeAssertionAST, const GenContext &genContext)
     {
         auto location = loc(typeAssertionAST);
@@ -385,6 +396,7 @@ namespace mlirgen
         noReceiverGenContext.clearReceiverTypes();
         noReceiverGenContext.receiverType = typeInfo;
 
+        MLIRValueGuard<bool> literalGuard(literalIsAsserted, isLiteralExpression(typeAssertionAST->expression));
         auto result = mlirGen(typeAssertionAST->expression, noReceiverGenContext);
         EXIT_IF_FAILED_OR_NO_VALUE(result)
         auto exprValue = V(result);
@@ -435,6 +447,7 @@ namespace mlirgen
         noReceiverGenContext.clearReceiverTypes();
         noReceiverGenContext.receiverType = typeInfo;
 
+        MLIRValueGuard<bool> literalGuard(literalIsAsserted, isLiteralExpression(asExpressionAST->expression));
         auto result = mlirGen(asExpressionAST->expression, noReceiverGenContext);
         EXIT_IF_FAILED_OR_NO_VALUE(result)
         auto exprValue = V(result);
@@ -6994,6 +7007,28 @@ namespace mlirgen
                     auto hasAbsentableField = !isInterface && llvm::any_of(destTupleFields, [](const mlir_ts::FieldInfo &fieldInfo) {
                         return isa<mlir_ts::OptionalType>(fieldInfo.type) || isa<mlir_ts::AnyType>(fieldInfo.type);
                     });
+
+                    // `{} as { x?: number; d: number }`: TypeScript takes it (not `const o: { ... } = {}`). x is undefined, and
+                    // d has no value: empty, as every field is where none may be absent (#1581)
+                    auto hasNever = llvm::any_of(destTupleFields, [](const mlir_ts::FieldInfo &field) { return isa<mlir_ts::NeverType>(field.type); });
+                    if (literalIsAsserted && hasAbsentableField && !hasNever)
+                    {
+                        SmallVector<mlir::Value> values;
+                        for (auto &field : destTupleFields)
+                        {
+                            auto value = elementFillValue(location, field.type, genContext);
+                            if (!value && isa<mlir_ts::ObjectType, mlir_ts::ClassType, mlir_ts::InterfaceType, mlir_ts::ArrayType>(field.type))
+                            {
+                                // (no object: a null, which strict null checks refuse to cast, and -mm=own knows holds nothing)
+                                value = builder.create<mlir_ts::CastOp>(location, field.type,
+                                                                        builder.create<mlir_ts::NullOp>(location, getNullType()));
+                            }
+
+                            values.push_back(value ? value : V(builder.create<mlir_ts::DefaultOp>(location, field.type)));
+                        }
+
+                        return V(builder.create<mlir_ts::CreateTupleOp>(location, getTupleType(destTupleFields), values));
+                    }
 
                     if (!hasAbsentableField)
                     {
