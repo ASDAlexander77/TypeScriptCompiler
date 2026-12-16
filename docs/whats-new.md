@@ -12,6 +12,11 @@
     another folder.
 - `import { a }` makes only `a` visible. After a bare `import "./m"` every name of `m` is, after the file's own names and
   those it imports by name (#1577).
+- A generic's type arguments are read where they are written: `Map<string, L>` in a namespace, with `L` of that namespace,
+  was `can't find type by name: L` (#1577).
+- `const { C } = M` outside a function takes a class out of a namespace or a module, for `new C()` and `extends C`. It was
+  `failed to legalize operation 'ts.ClassRef'` (#1577).
+- `import { x } from "a"` in `a.ts` is the package `a`, not the file itself (#1577).
 - A type named through a namespace (`N.V`) of a `@value` class is its value, as `V` is in the namespace. A function that
   returned one crashed its importer (#1577).
 - A type alias of object types can name itself: `type Tree = { v: number, kids: Tree[] }`, `type Expr = { t: "num", v:
