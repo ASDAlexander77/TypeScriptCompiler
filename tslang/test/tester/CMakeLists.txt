@@ -6152,13 +6152,13 @@ set_tests_properties(test-compile-diagnostic-location-index-signature-object
                      PROPERTIES PASS_REGULAR_EXPRESSION "index_signature_object\\.ts:4:19: error: an object can't be given as interface 'IMap' yet: it has an index signature"
                                 FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed")
 
-# An object without an optional method of an interface is an error at the object.
+# An object without a generic optional method of an interface is an error at the object.
 add_test(NAME test-compile-diagnostic-location-absent-optional-method
          COMMAND $<TARGET_FILE:tslang> --emit=obj --no-default-lib -mm=none
                  "${PROJECT_SOURCE_DIR}/test/tester/diagnostic-location/absent_optional_method.ts"
                  -o "${CMAKE_CURRENT_BINARY_DIR}/diagnostic-location-absent-optional-method.obj")
 set_tests_properties(test-compile-diagnostic-location-absent-optional-method
-                     PROPERTIES PASS_REGULAR_EXPRESSION "absent_optional_method\\.ts:5:5: error: the object has no method 'b', an optional method of interface 'D'"
+                     PROPERTIES PASS_REGULAR_EXPRESSION "absent_optional_method\\.ts:6:5: error: the object has no method 'b', an optional method of interface 'D'"
                                 FAIL_REGULAR_EXPRESSION "Stack dump|Assertion failed")
 
 # A generic construct signature in a type literal is an error at the signature.

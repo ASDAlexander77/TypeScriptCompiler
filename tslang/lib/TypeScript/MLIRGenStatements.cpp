@@ -2936,7 +2936,7 @@ namespace mlirgen
     // The keys `for...in` walks in a value of an object literal's or a tuple's type, in field order: a field's
     // name, an unnamed field's position ("0", "1", ...) and an accessor's name once for its get_/set_ pair.
     // False when the type has no fields known at compile time.
-    bool MLIRGenImpl::forInFieldKeys(mlir::Type type, SmallVector<std::string> &keys)
+    bool MLIRGenImpl::forInFieldKeys(mlir::Type type, SmallVector<std::string> &keys, bool withSymbols)
     {
         // an expression that does not resolve has no type; the loop below reports it
         if (!type)
@@ -3018,7 +3018,7 @@ namespace mlirgen
             {
                 key = name.getValue().str();
                 // (nor one named by a `Symbol("s")`, whose name is `Symbol(s)@<where>`, mlirGenSymbolCall; #1613)
-                if (StringRef(key).starts_with("Symbol(") && StringRef(key).contains(")@"))
+                if (!withSymbols && isSymbolFieldName(key))
                 {
                     continue;
                 }

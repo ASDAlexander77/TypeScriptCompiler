@@ -9000,7 +9000,13 @@ class MLIRGenImpl
     mlir::LogicalResult mlirGen(ForStatement forStatementAST, const GenContext &genContext);
 
     // the keys `for...in` walks in an object literal's or a tuple's type (MLIRGenStatements.cpp)
-    static bool forInFieldKeys(mlir::Type type, SmallVector<std::string> &keys);
+    static bool forInFieldKeys(mlir::Type type, SmallVector<std::string> &keys, bool withSymbols = false);
+
+    // the name a field keyed by a `Symbol("s")` has: `Symbol(s)@<where>` (mlirGenSymbolCall)
+    static bool isSymbolFieldName(StringRef name)
+    {
+        return name.starts_with("Symbol(") && name.contains(")@");
+    }
 
     mlir::LogicalResult mlirGen(ForInStatement forInStatementAST, const GenContext &genContext);
 
@@ -10692,7 +10698,7 @@ class MLIRGenImpl
             // every key `for...in` walks in an object literal or a tuple, the position of an unnamed field too
             SmallVector<std::string> fieldKeys;
             auto keyAttr = dyn_cast<mlir::StringAttr>(constantOp.getValue());
-            if (keyAttr && forInFieldKeys(rightExpressionValue.getType(), fieldKeys)
+            if (keyAttr && forInFieldKeys(rightExpressionValue.getType(), fieldKeys, true)
                 && llvm::is_contained(fieldKeys, keyAttr.getValue().str()))
             {
                 return mlirGenBooleanValue(loc(binaryExpressionAST->right), true);

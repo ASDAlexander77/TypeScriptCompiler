@@ -8775,7 +8775,8 @@ namespace mlirgen
         if (isa<mlir_ts::TupleType, mlir_ts::ConstTupleType, mlir_ts::ObjectType>(type))
         {
             SmallVector<std::string> keys;
-            if (!forInFieldKeys(type, keys))
+            // (those that are symbols too: `p[sym]` reads one; they are left out of its keys)
+            if (!forInFieldKeys(type, keys, true))
             {
                 return false;
             }
@@ -9047,7 +9048,7 @@ namespace mlirgen
             }
             else
             {
-                enumerable.append(values.begin(), values.end());
+                llvm::copy_if(values, std::back_inserter(enumerable), [](auto &key) { return !isSymbolFieldName(key); });
             }
 
             src += "if (op == " + keysOp + ") {\nconst r: string[] = [];\n";
