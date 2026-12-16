@@ -41,6 +41,8 @@ program loads Level Zero's loader (`ze_loader`) and finds the NPU's driver throu
 
 ## Graphs of operations: `npuRun`
 
+A whole model made so, trained and run: [a small transformer that adds numbers](how/examples/npu-adder/README.md).
+
 ```ts
 npuRun(result, (x, w, b) => npuRelu(npuMatMul(x, w) + b), [x, m, k], [w, k, n], [b, n]);
 ```
