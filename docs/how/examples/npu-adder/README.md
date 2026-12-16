@@ -33,8 +33,8 @@ That is a Core Ultra 9 285K. Each sum takes 4 runs of the network, one for each 
 once. The times include making the inputs and choosing the digits, on the CPU.
 
 The first run of all waits about 6 s while the NPU's driver compiles the graph; it is kept on disk, and later runs load
-it in a fraction of a second. That wait grows fast with the batch: 2 s for 32 sums, 17 s for 128, 36 s for 200, and
-256 were not ready in 45 s.
+it in a fraction of a second. A bigger batch waits no longer: the runtime compiles the graph for 64 sums and runs it
+for each 64 of them ([Batches of many matrices](../../../npu.md#batches-of-many-matrices)).
 
 ## Train it
 
