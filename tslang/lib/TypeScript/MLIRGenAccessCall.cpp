@@ -5663,6 +5663,7 @@ namespace mlirgen
             std::string text;
             bool isBoolean = false;
             bool ofIndex = false; // not of numbers alone
+            std::optional<double> constant; // of whole numbers known when compiling
         };
         // the locals made so (`const row = Math.floor(i / w)`), until assigned again; each has its value in locals too
         std::map<std::string, IndexValue> valueLocals;
@@ -5716,12 +5717,15 @@ namespace mlirgen
             {
             case SyntaxKind::NumericLiteral:
                 value.text = "(" + convertWideToUTF8(expression.as<NumericLiteral>()->text) + ")";
+                if (isWhole(expression))
+                    value.constant = std::stod(convertWideToUTF8(expression.as<NumericLiteral>()->text));
                 return true;
             case SyntaxKind::Identifier: {
                 auto name = MLIRHelper::getName(expression.as<Identifier>());
                 auto loop = loopValues.find(name);
                 if (loop != loopValues.end())
                 {
+                    value.constant = loop->second;
                     value.text = "(" + constantText(loop->second) + ")";
                     return true;
                 }
@@ -5768,6 +5772,8 @@ namespace mlirgen
                     operand.isBoolean != isNot)
                     return false;
                 value = {std::string(isNot ? "(!" : "(-") + operand.text + ")", isNot, operand.ofIndex};
+                if (!isNot && operand.constant)
+                    value.constant = -*operand.constant;
                 return true;
             }
             case SyntaxKind::BinaryExpression: {
@@ -5834,6 +5840,19 @@ namespace mlirgen
                     left.isBoolean != takesBooleans || right.isBoolean != takesBooleans)
                     return false;
                 value = {"(" + left.text + op + right.text + ")", givesBoolean, left.ofIndex || right.ofIndex};
+                if (left.constant && right.constant)
+                {
+                    auto token = (SyntaxKind)binary->operatorToken;
+                    if (token == SyntaxKind::PlusToken)
+                        value.constant = *left.constant + *right.constant;
+                    else if (token == SyntaxKind::MinusToken)
+                        value.constant = *left.constant - *right.constant;
+                    else if (token == SyntaxKind::AsteriskToken)
+                        value.constant = *left.constant * *right.constant;
+                    // (past an int it wraps on the CPU: the snippet's text only)
+                    if (value.constant && std::fabs(*value.constant) > 2147483647.0)
+                        value.constant.reset();
+                }
                 // computed for every element, one the kernel guards too (`w != 0 ? i % w : 0`): an int's % by 0 traps
                 if (binary->operatorToken == SyntaxKind::PercentToken && isWhole(binary->left) &&
                     isWhole(binary->right) && stripped(binary->right) != SyntaxKind::NumericLiteral)
@@ -5936,7 +5955,7 @@ namespace mlirgen
 
             if (expression == SyntaxKind::BinaryExpression && roundsIndexEarly(expression.as<BinaryExpression>()))
                 return failAt(expression, "so an int made of its index '" + indexName + "' is made of it and numbers "
-                                          "alone: not of an int an if gives a value, or of a parameter that is not an "
+                                          "alone: not of an int an if or a loop gives a value, or of a parameter that is not an "
                                           "int or a number (the NPU would round the index first): declare the local "
                                           "f16");
 
@@ -6273,8 +6292,15 @@ namespace mlirgen
                                   : !strcmp(token, "sub") ? " - "
                                   : !strcmp(token, "mul") ? " * "
                                                           : " / ";
+                        auto was = before->second.constant, by = given.constant;
                         given = {"(" + before->second.text + op + given.text + ")", false,
                                  given.ofIndex || before->second.ofIndex};
+                        if (was && by && strcmp(token, "div"))
+                            given.constant = !strcmp(token, "add")   ? *was + *by
+                                             : !strcmp(token, "sub") ? *was - *by
+                                                                     : *was * *by;
+                        if (given.constant && std::fabs(*given.constant) > 2147483647.0)
+                            given.constant.reset();
                     }
                 }
                 auto type = isInt ? std::string("int") : localTypes[name];
@@ -6288,6 +6314,8 @@ namespace mlirgen
                     given.text = "(<" + type + ">" + given.text + ")";
                 if (isValue && given.ofIndex)
                     value = valueToken(given);
+                else if (isValue && isInt && given.constant)
+                    value = "c" + constantText(*given.constant); // (the graph would round each step: p = p * 3)
                 current->locals[name] = share(value);
                 indexLocals.erase(name);
                 if (isValue)
@@ -6522,7 +6550,7 @@ namespace mlirgen
                 std::string text; // of one not known when compiling
             };
             SmallVector<Bound> bounds;
-            auto ofIndex = false, known = false;
+            auto ofIndex = false, known = false, unread = false;
             std::function<bool(Expression)> boundsOf = [&](Expression expression) -> bool {
                 expression = stripped(expression);
                 if (expression != SyntaxKind::BinaryExpression)
@@ -6545,12 +6573,17 @@ namespace mlirgen
                     ofIndex = ofIndex || value.ofIndex;
                 }
                 else
+                {
+                    unread = true;
                     return false;
+                }
                 bounds.push_back(bound);
                 return true;
             };
             if (!loop->condition || !boundsOf(loop->condition))
-                return form();
+                return unread ? failAt(loop, "so a loop's bound is made of numbers, its index and its number "
+                                             "parameters, not of an array's value or an int an if or a loop changed")
+                              : form();
             if (!known)
                 return failAt(loop, "so a loop whose bound is known only when the program runs says its most passes "
                                     "too: `" + name + " < n && " + name + " < 16`");

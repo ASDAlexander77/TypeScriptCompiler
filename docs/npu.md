@@ -378,7 +378,10 @@ function filter(i: int, x: f16[], out: f16[], n: int) {
   16 are all in the graph, and the CPU counts how many of them run, exactly, as the loop itself does; what the others
   make is dropped. They cost what they would if they ran, so the most is best kept near what is used. The bound is made
   of the numbers and index values above, so it may be each element's own: `k <= i && k < 6`, `k < length[i] && k < 5`.
-  The body may not change it. A loop saying no most is an error, and so are `break`, `continue` and `while`.
+  The body may not change it. Each such loop is an input of the graph (one in another loop, an input for each pass of
+  that one). A function a kernel calls bounds its loops so too, but a constant it is given is not known when compiling.
+  An int such a loop changes (`p = p * 3`) is an `f16` of the graph's from there, and rounds past 2048. A loop saying
+  no most is an error, and so are `break`, `continue` and `while`.
 
 `test/npu/npu_loops.ts` checks a 5-tap filter, a polynomial counted down, a 3 x 3 box blur of a grid (nested loops,
 9 windows), strides in a loop, a loop with an `if` and locals of its own, a 5 x 5 blur (27 inputs) and a 64-pass

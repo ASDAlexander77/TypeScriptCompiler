@@ -53,6 +53,31 @@ function nested(i: int, x: f16[], out: f16[], a: int, b: number) {
     out[i] = s + passes;
 }
 
+@kernel
+function grown(i: int, x: f16[], count: int) {
+    let p = 1;
+    for (let k = 0; k < 8; k++) {
+        p = p * 3;
+    }
+    for (let k = 0; k < count && k < 4; k++) {
+        x[i] = x[i] * (k + 2);
+    }
+    x[i] = x[i] + p;
+}
+
+function sum(v: f16, c: number) {
+    let s: f16 = 0;
+    for (let k = 0; k < c && k < 4; k++) {
+        s += v * k;
+    }
+    return s;
+}
+
+@kernel
+function called(i: int, x: f16[], out: f16[], count: int) {
+    out[i] = sum(x[i], count) + sum(x[i], 2);
+}
+
 let bad = 0;
 
 function check(what: string, got: f16[], want: f16[], n: int) {
@@ -111,6 +136,27 @@ function main() {
         npuLaunch(nested, n, x, got, a, a * 0.5);
         for (let i = 0; i < n; i++) nested(i, x, want, a, a * 0.5);
         check("nested", got, want, n);
+    }
+
+    for (let count = 0; count < 5; count++) {
+        const g: f16[] = [], cg: f16[] = [];
+        for (let i = 0; i < n; i++) { g.push(x[i]); cg.push(x[i]); }
+        npuLaunch(grown, n, g, count);
+        for (let i = 0; i < n; i++) grown(i, cg, count);
+        check("grown", g, cg, n);
+
+        npuLaunch(called, n, x, got, count);
+        for (let i = 0; i < n; i++) called(i, x, want, count);
+        check("called", got, want, n);
+
+        // calls one after another: the second's loop reads what the first wrote
+        const mid = zeros(n), wantMid = zeros(n);
+        npuLaunch(called, n, x, mid, count);
+        npuLaunch(filter, n, mid, taps, got, count, n);
+        for (let i = 0; i < n; i++) called(i, x, wantMid, count);
+        for (let i = 0; i < n; i++) filter(i, wantMid, taps, want, count, n);
+        check("group's first", mid, wantMid, n);
+        check("group's second", got, want, n);
     }
 
     if (bad == 0) print("npu loop bounds: ok");
