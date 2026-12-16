@@ -1475,12 +1475,25 @@ namespace mlirgen
         }
 
         // `const ch: char = 'a'`: a literal of one character is that character (#1574: the low byte of the text's address
-        // was taken). Any other string is no character - s[0] is. (A helper the compiler makes, `.unbox<char>`, takes the
-        // first one of the string the box holds.)
+        // was taken). Any other string is no character - s[0] is.
         auto unionOfChar = dyn_cast<mlir_ts::UnionType>(type);
         auto takesChar = isa<mlir_ts::CharType>(type)
             || (unionOfChar && llvm::any_of(unionOfChar.getTypes(), [](mlir::Type member) { return isa<mlir_ts::CharType>(member); })
                 && llvm::none_of(unionOfChar.getTypes(), [&](mlir::Type member) { return isa<mlir_ts::StringType>(mth.stripLiteralType(member)); }));
+        auto firstCharacterOf = [&](mlir::Value text) -> mlir::Value {
+            auto charType = mlir_ts::CharType::get(builder.getContext());
+            auto first = builder.create<mlir_ts::ConstantOp>(location, builder.getI32Type(), builder.getI32IntegerAttr(0));
+            auto elementRef = builder.create<mlir_ts::ElementRefOp>(location, mlir_ts::RefType::get(charType), text, first);
+            return builder.create<mlir_ts::LoadOp>(location, charType, elementRef);
+        };
+        // (an `any` given a character holds it as a string: read back, it is that string's first)
+        if (isa<mlir_ts::CharType>(type) && isa<mlir_ts::AnyType, mlir_ts::UnknownType>(valueType))
+        {
+            auto text = cast(location, getStringType(), value, genContext);
+            EXIT_IF_FAILED_OR_NO_VALUE(text)
+            return firstCharacterOf(V(text));
+        }
+
         if (takesChar && isa<mlir_ts::StringType>(mth.stripLiteralType(valueType)))
         {
             auto charType = mlir_ts::CharType::get(builder.getContext());
@@ -1495,9 +1508,7 @@ namespace mlirgen
             }
             else if (!text && isInHelperSource(location, genContext))
             {
-                auto first = builder.create<mlir_ts::ConstantOp>(location, builder.getIndexType(), builder.getIndexAttr(0));
-                auto elementRef = builder.create<mlir_ts::ElementRefOp>(location, mlir_ts::RefType::get(charType), value, first);
-                character = builder.create<mlir_ts::LoadOp>(location, charType, elementRef);
+                character = firstCharacterOf(value);
             }
             else
             {
