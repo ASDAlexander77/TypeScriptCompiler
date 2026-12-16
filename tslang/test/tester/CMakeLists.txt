@@ -2334,6 +2334,18 @@ foreach(mm gc rc none own)
     tslang_add_test(NAME test-jit-${mm}-00-object-key-union COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00object_key_union.ts")
 endforeach()
 
+# `let e = E.B` is of the enum (#1566)
+foreach(mm gc rc none own)
+    tslang_add_test(NAME test-compile-${mm}-00-enum-let COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00enum_let.ts")
+    tslang_add_test(NAME test-jit-${mm}-00-enum-let COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00enum_let.ts")
+endforeach()
+
+# typeof tests of a union in a generic function (#1559)
+foreach(mm gc rc none own)
+    tslang_add_test(NAME test-compile-${mm}-00-typeof-union-generic COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00typeof_union_generic.ts")
+    tslang_add_test(NAME test-jit-${mm}-00-typeof-union-generic COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00typeof_union_generic.ts")
+endforeach()
+
 # an enum's keys, values and entries (#1560)
 foreach(mm gc rc none own)
     tslang_add_test(NAME test-compile-${mm}-00-enum-keys COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00enum_keys.ts")
@@ -5692,6 +5704,28 @@ foreach(array_from_mm gc own)
                          "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build;${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
                          -P "${CMAKE_CURRENT_SOURCE_DIR}/own-defaultlib-facts.cmake")
         set_tests_properties(test-${array_from_mode}-${array_from_mm}-defaultlib-array-from-map PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
+    endforeach()
+endforeach()
+
+# An array made by `map` for a declared type (#1568, #1557), and JSON.stringify of mixed arrays (#1559), against the real
+# default library (the same driver, in each model). Skipped when that model's default library has not been built.
+foreach(map_result_mm gc own)
+    foreach(map_result_mode jit compile)
+        add_test(NAME test-${map_result_mode}-${map_result_mm}-defaultlib-map-declared-result
+                 COMMAND ${CMAKE_COMMAND}
+                         "-DMODE=${map_result_mode}"
+                         "-DMM=${map_result_mm}"
+                         "-DTSLANG=$<TARGET_FILE:tslang>"
+                         "-DTSLANG_BIN=${CMAKE_BINARY_DIR}/bin"
+                         "-DTEST=${CMAKE_CURRENT_SOURCE_DIR}/defaultlib/map_declared_result.ts"
+                         "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/map-declared-result-${map_result_mm}-${map_result_mode}"
+                         "-DGC_LIB=${TEST_GC_LIBDIR}"
+                         "-DLLVM_LIB=${defaultlib_collector_llvm_lib}"
+                         "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
+                         "-DOPT=${defaultlib_collector_opt}"
+                         "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build;${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
+                         -P "${CMAKE_CURRENT_SOURCE_DIR}/own-defaultlib-facts.cmake")
+        set_tests_properties(test-${map_result_mode}-${map_result_mm}-defaultlib-map-declared-result PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
     endforeach()
 endforeach()
 

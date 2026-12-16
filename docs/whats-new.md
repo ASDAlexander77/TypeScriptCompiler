@@ -48,7 +48,14 @@
   `undefined` where no argument is given; it was read past the array's end (#1537).
 - `typeof x === "number"` is true of a number of any type, and `typeof x === "string"` of a character: an `any` or `unknown`
   holding `5` was no number. So is `switch (typeof x) { case "number": }`. `typeof x` itself still names the type the value is
-  held as, `s32`, and `typeof x == "s32"` works as before. And `switch (typeof x)` narrows `x` in its cases (#1553).
+  held as, `s32`, and `typeof x == "s32"` works as before. And `switch (typeof x)` narrows `x` in its cases, and
+  a variable narrowed in a case of any `switch` can be assigned there (#1553).
+- An array made by `map` for a declared type is right: `const p: [string, number][] = keys.map((k): [string, number] => ...)`
+  compiled and read garbage, as `new Map(keys.map(...))` did (#1568). A callback that does not say what it returns returns an
+  element of the array asked for, `const r: [string, number][] = keys.map(k => [k, k.length])` (#1557).
+- `let e = E.B` is of the type `E`, so it can index a `Record<E, T>` (#1566). A value of a string enum has a string's members,
+  and `typeof` of a value of an enum is that of its number or string; it was empty.
+- `JSON.stringify` of an array of an object and other kinds, `[1, { d: "x" }]` (#1559); not of objects of different shapes yet.
 - An object can be indexed, read and written, by a variable of a union of its keys: `next[s]` of a `Record<State, State>`
   (#1554), an interface by its `keyof`. An object typed by an enum, `Record<E, T>` or `{ [K in E]: T }`, has a field for each
   of its values; it had none, and what was read of it was empty.

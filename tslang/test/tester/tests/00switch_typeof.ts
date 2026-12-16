@@ -75,6 +75,43 @@ function shape(v: Point | string): number {
     }
 }
 
+function counted(v: any): any {
+    switch (typeof v) {
+        case "number": v = v + 1;
+    }
+
+    return v;
+}
+
+class Holder {
+    v: number | string = 1;
+
+    next(): number {
+        switch (typeof this.v) {
+            case "number":
+                this.v = "text";
+                break;
+            case "string":
+                return this.v.length;
+        }
+
+        return 0;
+    }
+}
+
+type First = { kind: "first", n: number };
+type Last = { kind: "last", t: string };
+
+function another(s: First | Last): string {
+    switch (s.kind) {
+        case "first":
+            s = { kind: "last", t: "new" };
+            break;
+    }
+
+    return s.kind;
+}
+
 function main() {
     assert(size(5) == 6 && size("abc") == 3, "a union");
     assert(byDefault(5) == 10 && byDefault("abc") == 3, "the default");
@@ -84,5 +121,9 @@ function main() {
     assert(ofAny(5) == 5.5 && ofAny(1.5) == 2 && ofAny("abc") == 3 && ofAny(true) == 1 && ofAny(null) == -1, "an any");
     assert(assigned(5) == "was a number", "assigned in the case");
     assert(shape(new Point(4)) == 4 && shape("abc") == 3, "a class");
+    assert(counted(5) == 6 && counted(1.5) == 2.5, "kept after the switch");
+    const h = new Holder();
+    assert(h.next() == 0 && h.next() == 4, "a field");
+    assert(another({ kind: "first", n: 1 }) == "last", "told apart by a field, and assigned");
     print("done.");
 }

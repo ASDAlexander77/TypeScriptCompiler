@@ -2038,6 +2038,10 @@ namespace mlirgen
 
         // special case: in case of LiteralValue do not process If value is False
         auto literalValue = getStaticBoolean(condValue);
+        if (!literalValue.has_value() && isTypeOfTestOfNoMember(ifStatementAST->expression, genContext))
+        {
+            literalValue = false;
+        }
 
         // default implementation of IfOp
         if (condValue.getType() != getBooleanType())
@@ -3781,6 +3785,8 @@ namespace mlirgen
                 // `using` up by name.
                 GenContext safeCastGenContext(switchGenContext);
                 safeCastGenContext.insertIntoParentScope = false;
+                // (nor a variable of its own in front of the switch: an assignment to the name was stored there, and lost)
+                safeCastGenContext.allocateVarsOutsideOfOperation = false;
 
                 // the default (mlirGenSwitchCase)
                 if (!caseExpr)
@@ -3819,6 +3825,8 @@ namespace mlirgen
 
                 GenContext safeCastGenContext(switchGenContext);
                 safeCastGenContext.insertIntoParentScope = false;
+                // (nor a variable of its own in front of the switch: an assignment to the name was stored there, and lost)
+                safeCastGenContext.allocateVarsOutsideOfOperation = false;
 
                 auto insertionPointBefore = builder.saveInsertionPoint();
                 if (mlir::failed(addSafeCastStatement(switchExpr, getNeverType(), false, nullptr, safeCastGenContext)))
@@ -3832,7 +3840,7 @@ namespace mlirgen
             // `switch (typeof v) { case "string": v.length }`: v is a string in the case, as in `if (typeof v === "string")`
             // - unless the case before it runs on into it - and in the default what the cases leave of a union, when that
             // is one type
-            auto operand = stripParentheses(switchExpr.as<TypeOfExpression>()->expression);
+            auto operand = stripParentheses(Node(switchExpr).as<TypeOfExpression>()->expression);
             auto isName = operand == SyntaxKind::Identifier || operand == SyntaxKind::PropertyAccessExpression;
             auto operandType = isName ? evaluate(operand, switchGenContext) : mlir::Type();
 
@@ -3844,6 +3852,8 @@ namespace mlirgen
 
                 GenContext safeCastGenContext(switchGenContext);
                 safeCastGenContext.insertIntoParentScope = false;
+                // (nor a variable of its own in front of the switch: an assignment to the name was stored there, and lost)
+                safeCastGenContext.allocateVarsOutsideOfOperation = false;
 
                 auto isOneMember = isa<mlir_ts::UnionType, mlir_ts::OptionalType>(operandType);
                 if (!caseExpr)

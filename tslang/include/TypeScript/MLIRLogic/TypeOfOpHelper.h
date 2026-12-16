@@ -193,6 +193,12 @@ class TypeOfOpHelper
 
     std::string typeOfAsString(mlir::Type type)
     {
+        // a value of an enum is the number or the string it is stored as (`typeof e` was an empty string)
+        if (auto enumType = dyn_cast<mlir_ts::EnumType>(type))
+        {
+            return typeOfAsString(enumType.getElementType());
+        }
+
         if (type.isIntOrIndex() && !type.isIndex())
         {
             std::stringstream val;

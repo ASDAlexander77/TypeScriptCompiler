@@ -1247,6 +1247,11 @@ namespace mlirgen
                     auto returnType = getReturnTypeQueryingParams(typeParameter, funcProto, funcProtoGenContext);
                     funcProto->setReturnType(returnType);
                 }
+                else if (funcProtoGenContext.callbackResultType
+                    && funcProtoGenContext.callbackResultFor == functionLikeDeclarationBaseAST.operator->())
+                {
+                    funcProto->setReturnType(funcProtoGenContext.callbackResultType);
+                }
                 else if (funcProtoGenContext.overriddenReturnType
                     && funcProtoGenContext.overriddenReturnFor == functionLikeDeclarationBaseAST.operator->()
                     && mth.isNumericType(funcProto->getReturnType()))
