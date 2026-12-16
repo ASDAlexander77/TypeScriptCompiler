@@ -1319,6 +1319,13 @@ class CastLogicHelper
     bool sameClassElements(mlir_ts::ArrayType srcArrayType, mlir::Type dstType)
     {
         auto dstArrayType = dyn_cast<mlir_ts::ArrayType>(dstType);
+        // (`any[]` given as `unknown[]`, or back: the same boxes)
+        auto isBox = [](mlir::Type type) { return isa<mlir_ts::AnyType, mlir_ts::UnknownType>(type); };
+        if (dstArrayType && isBox(srcArrayType.getElementType()) && isBox(dstArrayType.getElementType()))
+        {
+            return true;
+        }
+
         return dstArrayType && elementClass(srcArrayType.getElementType()) && elementClass(dstArrayType.getElementType())
                && tch.convertType(srcArrayType) == tch.convertType(dstArrayType);
     }

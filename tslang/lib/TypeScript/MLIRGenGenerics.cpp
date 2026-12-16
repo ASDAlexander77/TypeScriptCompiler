@@ -268,6 +268,26 @@ namespace mlirgen
                         StringMap<mlir::Type> &results, const GenContext &genContext)
     {
         auto mappedType = dyn_cast<mlir_ts::MappedType>(templateType);
+
+        // `{ readonly [K in keyof T]: T[K] }` (`Readonly<T>`, `Partial<T>`) given an object: T is what is given. Nothing was
+        // inferred, and T was its constraint, whose every member the object then had to have (#1590)
+        if (auto keyOfType = mappedType ? dyn_cast<mlir_ts::KeyOfType>(mappedType.getConstrainType()) : mlir_ts::KeyOfType())
+        {
+            auto memberType = dyn_cast<mlir_ts::IndexAccessType>(mth.stripOptionalType(mappedType.getElementType()));
+            auto isWhole = mappedType.getNameType() == mappedType.getConstrainType() && memberType
+                           && memberType.getType() == keyOfType.getElementType()
+                           && memberType.getIndexType() == mlir::Type(keyOfType);
+            if (!isWhole || !isa<mlir_ts::NamedGenericType>(keyOfType.getElementType())
+                || !isa<mlir_ts::TupleType, mlir_ts::ConstTupleType, mlir_ts::ObjectType, mlir_ts::InterfaceType, mlir_ts::ClassType>(
+                       concreteType))
+            {
+                return false;
+            }
+
+            inferType(location, keyOfType.getElementType(), concreteType, results, genContext);
+            return true;
+        }
+
         auto keysType = mappedType ? dyn_cast<mlir_ts::NamedGenericType>(mappedType.getConstrainType()) : mlir_ts::NamedGenericType();
         if (!keysType || mappedType.getNameType() != mappedType.getConstrainType())
         {
