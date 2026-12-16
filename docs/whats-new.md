@@ -1,5 +1,15 @@
 # What's new
 
+- An optional member of an interface set to `undefined` reads as `undefined` whatever its type is, for an object literal as for
+  a class; a number read as `0`, with no error. One the object was made without can be set to `undefined` too, and `"n" in o`
+  says whether the object was given one; it was always true (#1649).
+- `() => x!` returns a `number` for an `x: number | undefined` (#1651).
+- `const f: Function = () => {}` at the top of a module, and a `Function` as a `(...a: any[]) => void` (#1652). A callback that
+  returns nothing gives `undefined` where `any` is expected; it gave whatever was in memory.
+- `return c ? ["ok", s] : ["err", n]` of a union of tuples under `-mm=own` (#1655).
+- A tuple whose elements have names, `[x: number, y: string]`, has a `length`, and is iterated, indexed and spread as any
+  other tuple (#1650). The names stay readable as fields, `p.x`, which TypeScript refuses.
+- `new Promise(executor)` is refused with a message that says what to write instead (#1653).
 - A union of tuples (`["ok", string] | ["err", number]`, `[string, number] | number[]`) is read by element, length and pattern,
   and `x[0] === "ok"` or `switch (x[0])` narrows it (#1642). All members of a union that share a tag's value are kept when it is
   tested; only the first was, with no error.

@@ -249,14 +249,13 @@ namespace mlirgen
     }
 
     ValueOrLogicalResult MLIRGenImpl::mlirGenCreateInterfaceVTableForObject(mlir::Location location, mlir::Value in, 
-            mlir_ts::ObjectType objectType, InterfaceInfo::TypePtr newInterfacePtr, const GenContext &genContext,
-            mlir::Value vtableStorage)
+            mlir_ts::ObjectType objectType, InterfaceInfo::TypePtr newInterfacePtr, const GenContext &genContext)
     {
         auto fullObjectInterfaceVTableFieldName = interfaceVTableNameForObject(objectType, newInterfacePtr);
         auto existValue = resolveFullNameIdentifier(location, fullObjectInterfaceVTableFieldName, true, genContext);
         if (existValue)
         {
-            return patchAbsentOptionalFieldSlots(location, in, objectType, newInterfacePtr, existValue, false, vtableStorage, genContext);
+            return existValue;
         }
 
         if (mlir::succeeded(
@@ -341,7 +340,7 @@ namespace mlirgen
                 {
                     // every method slot is already a compile-time constant - no per-cast
                     // heap allocation needed, same footing as a method-less interface.
-                    return patchAbsentOptionalFieldSlots(location, in, objectType, newInterfacePtr, globalVTableRefValue, false, vtableStorage, genContext);
+                    return globalVTableRefValue;
                 }
 
                 // match VTable
@@ -386,16 +385,19 @@ namespace mlirgen
                 }
 
                 // patched VTable
-                return patchAbsentOptionalFieldSlots(location, in, objectType, newInterfacePtr, varVTable, true, vtableStorage, genContext);
+                return V(varVTable);
             }
 
-            return patchAbsentOptionalFieldSlots(location, in, objectType, newInterfacePtr, globalVTableRefValue, false, vtableStorage, genContext);
+            return globalVTableRefValue;
         }
 
         return mlir::failure();
     }
 
-    // {field index in the object, slot index in the vtable} of each `?` member the object holds as optional<T>
+    // {field index in the object, slot index in the vtable} of each `?` member the object holds as optional<T>: {T, flag},
+    // value first. Such a slot is the field's offset plus INTERFACE_OPTIONAL_STORAGE_TAG, as a class's `v?: T` is, so a read
+    // through the interface reads the flag and a write sets or clears it. (It was set to absent in a copy of the vtable made
+    // at the cast, which saw no value given later, and an `undefined` written read as 0: #1649)
     SmallVector<std::pair<int, int>> MLIRGenImpl::getOptionalFieldSlots(mlir_ts::TupleType storeType, InterfaceInfo::TypePtr newInterfacePtr)
     {
         SmallVector<std::pair<int, int>> optionalSlots;
@@ -419,86 +421,6 @@ namespace mlirgen
         }
 
         return optionalSlots;
-    }
-
-    // A `?` member matched by an optional<T> field (`v?: T` of a type literal) has a slot holding the field's
-    // offset - optional<T> holds its T first, which is what the member is read as. Whether the field has a value
-    // is known only at run time, so a field without one gets its slot set to -1 in a copy of the vtable made for
-    // this object: the member is then absent and reads as undefined, as for an object without the field. The slot
-    // is decided at the cast: a value given to the field later is not seen through the interface.
-    // The copy goes to vtableStorage when the cast provides one - a field of the object's own block
-    // (castTupleToInterface), so it is freed with the object; otherwise to a block of its own, which nothing frees.
-    mlir::Value MLIRGenImpl::patchAbsentOptionalFieldSlots(mlir::Location location, mlir::Value in, mlir_ts::ObjectType objectType,
-                                                           InterfaceInfo::TypePtr newInterfacePtr, mlir::Value vtableRef,
-                                                           bool ownsVTable, mlir::Value vtableStorage, const GenContext &genContext)
-    {
-        mlir_ts::TupleType storeType;
-        if (auto objectStoreType = dyn_cast<mlir_ts::ObjectStorageType>(objectType.getStorageType()))
-        {
-            storeType = mlir_ts::TupleType::get(builder.getContext(), objectStoreType.getFields());
-        }
-        else
-        {
-            storeType = dyn_cast<mlir_ts::TupleType>(mth.convertConstTupleTypeToTupleType(objectType.getStorageType()));
-        }
-
-        if (!storeType)
-        {
-            return vtableRef;
-        }
-
-        auto optionalSlots = getOptionalFieldSlots(storeType, newInterfacePtr);
-        if (optionalSlots.empty())
-        {
-            return vtableRef;
-        }
-
-        auto vtableType = mlir::cast<mlir_ts::TupleType>(mlir::cast<mlir_ts::RefType>(vtableRef.getType()).getElementType());
-
-        auto varVTable = vtableRef;
-        if (!ownsVTable && vtableStorage)
-        {
-            auto valueVTable = builder.create<mlir_ts::LoadOp>(location, vtableType, vtableRef);
-            builder.create<mlir_ts::StoreOp>(location, valueVTable, vtableStorage);
-            varVTable = vtableStorage.getType() == vtableRef.getType()
-                ? vtableStorage
-                : builder.create<mlir_ts::CastOp>(location, vtableRef.getType(), vtableStorage).getResult();
-        }
-        else if (!ownsVTable)
-        {
-            // on the heap for the same reason as the method-patched copy above
-            auto valueVTable = builder.create<mlir_ts::LoadOp>(location, vtableType, vtableRef);
-            auto heapVTable = builder.create<mlir_ts::NewOp>(location, mlir_ts::ValueRefType::get(vtableType), builder.getBoolAttr(false));
-            builder.create<mlir_ts::StoreOp>(location, valueVTable, heapVTable);
-            varVTable = builder.create<mlir_ts::CastOp>(location, vtableRef.getType(), heapVTable);
-        }
-
-        for (auto [fieldIndex, slotIndex] : optionalSlots)
-        {
-            auto fieldType = storeType.getFieldInfo(fieldIndex).type;
-            auto fieldRef = builder.create<mlir_ts::PropertyRefOp>(location, mlir_ts::RefType::get(fieldType), in, fieldIndex);
-            auto fieldValue = builder.create<mlir_ts::LoadOp>(location, fieldType, fieldRef);
-            auto hasValue = builder.create<mlir_ts::HasValueOp>(location, getBooleanType(), fieldValue);
-
-            auto ifOp = builder.create<mlir_ts::IfOp>(location, hasValue, true);
-
-            mlir::OpBuilder::InsertionGuard guard(builder);
-            builder.setInsertionPointToStart(&ifOp.getElseRegion().front());
-
-            auto slotType = vtableType.getFieldInfo(slotIndex).type;
-            auto slotRef = builder.create<mlir_ts::PropertyRefOp>(location, mlir_ts::RefType::get(slotType), varVTable, slotIndex);
-            auto ptrIntType = builder.getIntegerType(compileOptions.sizeBits());
-            auto negative1 = builder.create<mlir_ts::ConstantOp>(location, ptrIntType, builder.getIntegerAttr(ptrIntType, -1));
-            auto absentSlot = cast(location, slotType, negative1, genContext);
-            if (absentSlot.failed())
-            {
-                return vtableRef;
-            }
-
-            builder.create<mlir_ts::StoreOp>(location, V(absentSlot), slotRef);
-        }
-
-        return varVTable;
     }
 
     // The `.instanceOf` of an object literal cast to an interface: it is an instance of no class.
@@ -948,6 +870,12 @@ namespace mlirgen
             return found != thunksForFields.end() ? found->second : StringRef();
         };
 
+        SmallVector<int> optionalSlotIndexes;
+        for (auto [storageIndex, slotIndex] : getOptionalFieldSlots(tupleStorageType, newInterfacePtr))
+        {
+            optionalSlotIndexes.push_back(slotIndex);
+        }
+
         // register global
         registerVariable(
             location, fullClassInterfaceVTableFieldName, true, VariableType::Var,
@@ -1077,6 +1005,19 @@ namespace mlirgen
                             {
                                 assert(mlir::cast<mlir_ts::RefType>(fieldRef.getType()).getElementType() ==
                                        methodOrField.fieldInfo.type);
+                            }
+
+                            if (llvm::is_contained(optionalSlotIndexes, fieldIndex))
+                            {
+                                auto ptrIntType = builder.getIntegerType(compileOptions.sizeBits());
+                                auto offsetValue = builder.create<mlir_ts::CastOp>(location, ptrIntType, fieldRef);
+                                auto tagValue = builder.create<mlir_ts::ConstantOp>(
+                                    location, ptrIntType,
+                                    builder.getIntegerAttr(ptrIntType, INTERFACE_OPTIONAL_STORAGE_TAG(compileOptions.sizeBits())));
+                                auto taggedValue = builder.create<mlir_ts::ArithmeticBinaryOp>(
+                                    location, ptrIntType, builder.getI32IntegerAttr((int)SyntaxKind::PlusToken), offsetValue,
+                                    tagValue);
+                                fieldRef = builder.create<mlir_ts::CastOp>(location, fieldRef.getType(), taggedValue);
                             }
 
                             // insert &(null)->field
