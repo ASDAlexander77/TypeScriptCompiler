@@ -199,11 +199,29 @@ namespace mlirgen
 
     static std::string fileKey(SourceFile sourceFile);
 
+    // Has the source declarations written by hand beside it, `lib.d.ts` of `lib.ts`? What uses it binds the names written
+    // there, as a program does those of the default library, which is built so. One tslang wrote says the names itself.
+    bool MLIRGenImpl::hasWrittenDeclarations(StringRef canonicalPath)
+    {
+        auto [known, isNew] = writtenDeclarations.try_emplace(canonicalPath, false);
+        if (isNew)
+        {
+            SmallString<256> path(canonicalPath);
+            sys::path::replace_extension(path, ".d.ts");
+            if (auto buffer = llvm::MemoryBuffer::getFile(path))
+            {
+                known->second = !isLibraryDeclarationsText((*buffer)->getBuffer());
+            }
+        }
+
+        return known->second;
+    }
+
     bool MLIRGenImpl::isModuleFile(SourceFile module)
     {
         auto key = fileKey(module);
         // (a .d.ts declares what something else defines, by the names that has)
-        if (StringRef(key).ends_with(".d.ts") || defaultLibFiles.contains(key))
+        if (StringRef(key).ends_with(".d.ts") || defaultLibFiles.contains(key) || hasWrittenDeclarations(key))
         {
             return false;
         }

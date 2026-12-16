@@ -26221,6 +26221,11 @@ class MLIRGenImpl
     // default library.
     bool isModuleFile(SourceFile module);
 
+    bool hasWrittenDeclarations(StringRef canonicalPath);
+
+    // by the source's canonical path
+    llvm::StringMap<bool> writtenDeclarations;
+
     // makes the module's namespace the current one; the root for a script
     void enterModuleNamespace(SourceFile module);
 
