@@ -752,6 +752,18 @@ namespace mlirgen
             numberValue->erase();
         }
 
+        // ...and a character of a string (`s[0].toUpperCase()`, `for (const c of s) c.length`) the members a string has: it is
+        // one in TypeScript (#1541)
+        if (!value && isa<mlir_ts::CharType>(objectValue.getType()))
+        {
+            auto stringValue = cast(location, getStringType(), objectValue, genContext);
+            EXIT_IF_FAILED_OR_NO_VALUE(stringValue)
+            if (evaluateProperty(location, V(stringValue), name.str(), genContext))
+            {
+                return mlirGenPropertyAccessExpression(location, V(stringValue), name, false, genContext);
+            }
+        }
+
         // Without the default library, an array's map/filter/forEach/every/some are builtins, and
         // what map and filter give is a generator. An iterator has them too, as the default
         // library's __Iterator gives them (`a.map(f).map(g)`, `g().filter(f)`): each builtin is a

@@ -2281,13 +2281,13 @@ namespace mlirgen
 
             if (isa<mlir_ts::NullType>(valueType))
             {
-                if (!isa<mlir_ts::NullType>(effectiveType) && !isa<mlir_ts::AnyType>(effectiveType))
+                if (!isa<mlir_ts::NullType, mlir_ts::AnyType, mlir_ts::UnknownType>(effectiveType))
                 {
                     auto hasNullOrAny = false;
                     if (auto unionType = dyn_cast<mlir_ts::UnionType>(effectiveType))
                     {
                         auto foundType = llvm::find_if(unionType.getTypes(), [&] (auto elementOfUnionType) {
-                            return elementOfUnionType == valueType || isa<mlir_ts::AnyType>(elementOfUnionType);
+                            return elementOfUnionType == valueType || isa<mlir_ts::AnyType, mlir_ts::UnknownType>(elementOfUnionType);
                         });
                         hasNullOrAny |= foundType != unionType.getTypes().end();
                     }

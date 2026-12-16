@@ -46,6 +46,10 @@
   is given the arguments; its first parameter silently had the whole array. A rest parameter that begins at another
   parameter than the base's is an error (#1532). An optional parameter of a function given for `(...r: any[]) => void` is
   `undefined` where no argument is given; it was read past the array's end (#1537).
+- `c == null`, `c == undefined` and their `!=` compile for an optional `any` (`c?: any`), and one given a value that is
+  undefined is `=== undefined` (#1538). `null` can be given for an optional `unknown`.
+- Two characters of a string joined, `s[0] + s[1]`, are a string; their codes were added (#1540). A character has a string's
+  members: `s[0].toUpperCase()`, `s[0].length` (#1541).
 - A constructor's parameter property may have a default value that reads the parameters before it
   (`constructor(public x: number, public z = x + 1)`). It failed with `can't resolve name: x` (#1494).
 - A class field's initializer reads the names around the class, not the constructor's parameters (`p = x` of
