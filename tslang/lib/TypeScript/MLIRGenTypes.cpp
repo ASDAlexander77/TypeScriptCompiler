@@ -2917,6 +2917,8 @@ namespace mlirgen
         }
     }
 
+    static bool isPrimitiveOrUnionOfThem(mlir::Type type);
+
     mlir::Type MLIRGenImpl::getMappedType(MappedTypeNode mappedTypeNode, const GenContext &genContext)
     {
         // PTR(Node) /**ReadonlyToken | PlusToken | MinusToken*/ readonlyToken;
@@ -2928,31 +2930,7 @@ namespace mlirgen
         auto typeParam = processTypeParameter(mappedTypeNode->typeParameter, genContext);
         auto hasNameType = !!mappedTypeNode->nameType;
 
-        auto constrainType = getType(typeParam->getConstraint(), genContext);
-        if (!constrainType)
-        {
-            return mlir::Type();
-        }
-
-        // `{ [K in string]: T }` (`Record<string, T>`) is `{ [key: string]: T }`: a dictionary of T, its keys known
-        // at run time (see getTupleType of a type literal). Without the default library's dictionary class, no
-        // fields, as before.
-        // (`{ [K in number]: T }` too, but not `keyof` of a type of number keys: its members, an array's elements)
         auto constraintNode = mappedTypeNode->typeParameter->constraint;
-        auto isNumberKeys = isa<mlir_ts::NumberType>(constrainType) && constraintNode != SyntaxKind::TypeOperator;
-        if ((isa<mlir_ts::StringType>(constrainType) || isNumberKeys) && !hasNameType)
-        {
-            GenContext stringKeyGenContext(genContext);
-            stringKeyGenContext.typeParamsWithArgs.insert_or_assign(typeParam->getName(), std::make_pair(typeParam, constrainType));
-            if (auto valueType = getType(mappedTypeNode->type, stringKeyGenContext))
-            {
-                if (auto dictionaryType = getObjectDictionaryType(loc(mappedTypeNode), valueType, genContext))
-                {
-                    return dictionaryType;
-                }
-            }
-        }
-
         // `{ [K in ...]?: T }`: each field may be missing, `-?`: none may
         auto questionToken = mappedTypeNode->questionToken;
         auto withQuestion = [&](mlir::Type type) -> mlir::Type {
@@ -2988,6 +2966,48 @@ namespace mlirgen
             if (keysOf->_operator == SyntaxKind::KeyOfKeyword && keysOf->type == SyntaxKind::TypeReference
                 && (!hasNameType || isKeyItself(mappedTypeNode->nameType)))
             {
+                // of a type parameter given a primitive or a function, that type itself (`Deep<string>` of `type Deep<T> = { [K
+                // in keyof T]: Deep<T[K]> }`, #1600), and given a union, the union of what each member is
+                auto typeName = keysOf->type.as<TypeReferenceNode>()->typeName;
+                auto paramName = typeName == SyntaxKind::Identifier ? MLIRHelper::getName(typeName.as<Identifier>(), stringAllocator) : StringRef();
+                if (auto given = genContext.typeParamsWithArgs.find(paramName); given != genContext.typeParamsWithArgs.end())
+                {
+                    auto givenParam = std::get<0>(given->getValue());
+                    auto givenType = std::get<1>(given->getValue());
+                    if (isPrimitiveOrUnionOfThem(givenType) || mth.isAnyFunctionType(givenType))
+                    {
+                        return givenType;
+                    }
+
+                    auto mappedOf = [&](mlir::Type member) {
+                        GenContext memberGenContext(genContext);
+                        memberGenContext.typeParamsWithArgs.insert_or_assign(paramName, std::make_pair(givenParam, member));
+                        return getMappedType(mappedTypeNode, memberGenContext);
+                    };
+                    if (auto optionalType = dyn_cast_or_null<mlir_ts::OptionalType>(givenType))
+                    {
+                        auto type = mappedOf(optionalType.getElementType());
+                        return type ? getOptionalType(type) : type;
+                    }
+
+                    if (auto unionType = dyn_cast_or_null<mlir_ts::UnionType>(givenType))
+                    {
+                        SmallVector<mlir::Type> members;
+                        for (auto member : unionType.getTypes())
+                        {
+                            auto type = mappedOf(member);
+                            if (!type)
+                            {
+                                return mlir::Type();
+                            }
+
+                            members.push_back(type);
+                        }
+
+                        return getUnionType(members);
+                    }
+                }
+
                 if (isa_and_nonnull<mlir_ts::ArrayType>(getType(keysOf->type, genContext)))
                 {
                     GenContext elementGenContext(genContext);
@@ -2995,6 +3015,30 @@ namespace mlirgen
                         typeParam->getName(), std::make_pair(typeParam, mlir::Type(getNumberType())));
                     auto elementType = withQuestion(getType(mappedTypeNode->type, elementGenContext));
                     return elementType ? mlir::Type(getArrayType(elementType)) : mlir::Type();
+                }
+            }
+        }
+
+        auto constrainType = getType(typeParam->getConstraint(), genContext);
+        if (!constrainType)
+        {
+            return mlir::Type();
+        }
+
+        // `{ [K in string]: T }` (`Record<string, T>`) is `{ [key: string]: T }`: a dictionary of T, its keys known
+        // at run time (see getTupleType of a type literal). Without the default library's dictionary class, no
+        // fields, as before.
+        // (`{ [K in number]: T }` too, but not `keyof` of a type of number keys: its members, an array's elements)
+        auto isNumberKeys = isa<mlir_ts::NumberType>(constrainType) && constraintNode != SyntaxKind::TypeOperator;
+        if ((isa<mlir_ts::StringType>(constrainType) || isNumberKeys) && !hasNameType)
+        {
+            GenContext stringKeyGenContext(genContext);
+            stringKeyGenContext.typeParamsWithArgs.insert_or_assign(typeParam->getName(), std::make_pair(typeParam, constrainType));
+            if (auto valueType = getType(mappedTypeNode->type, stringKeyGenContext))
+            {
+                if (auto dictionaryType = getObjectDictionaryType(loc(mappedTypeNode), valueType, genContext))
+                {
+                    return dictionaryType;
                 }
             }
         }
@@ -3023,6 +3067,24 @@ namespace mlirgen
         // the same name) is never touched
         // (put in place of one of that name: `Readonly<P>` of an interface's own P, whose key is a P too, read every
         // member by the interface's)
+        SmallVector<mlir::Attribute> optionalMembers;
+        if (constraintNode == SyntaxKind::TypeOperator
+            && constraintNode.as<TypeOperatorNode>()->_operator == SyntaxKind::KeyOfKeyword)
+        {
+            SmallVector<mlir_ts::FieldInfo> members;
+            auto membersOf = getType(constraintNode.as<TypeOperatorNode>()->type, genContext);
+            if (membersOf && mlir::succeeded(mth.getFields(membersOf, members, true)))
+            {
+                for (auto &member : members)
+                {
+                    if (member.id && (member.isConditional || isa<mlir_ts::OptionalType>(member.type)))
+                    {
+                        optionalMembers.push_back(member.id);
+                    }
+                }
+            }
+        }
+
         GenContext mappedTypeGenContext(genContext);
         auto processKeyItem = [&] (mlir::SmallVector<mlir_ts::FieldInfo> &fields, mlir::Type typeParamItem) {
             mappedTypeGenContext.typeParamsWithArgs.insert_or_assign(typeParam->getName(), std::make_pair(typeParam, typeParamItem));
@@ -3036,6 +3098,15 @@ namespace mlirgen
                 // TODO: do we need to return error?
                 // finish it
                 return;
+            }
+
+            // an optional member of T stays one (`{ [K in keyof T]: ... }`), whatever the template makes of its type: a conditional
+            // type gave its branch, and an interface's member says it apart from its type
+            if (questionToken != SyntaxKind::MinusToken && isa<mlir_ts::LiteralType>(typeParamItem)
+                && llvm::is_contained(optionalMembers, mlir::cast<mlir_ts::LiteralType>(typeParamItem).getValue())
+                && !isa<mlir_ts::OptionalType, mlir_ts::NeverType, mlir_ts::AnyType, mlir_ts::UnknownType>(type))
+            {
+                type = getOptionalType(type);
             }
 
             // `?: never`: a member that may only be absent is none. A `never` one is a member, whose type an indexed access
