@@ -64,6 +64,9 @@ struct CompileOptions
     // `--entry-point`. Without that, a library whose root merely initializes a variable would
     // define `main` too, and two of them fail to link with "duplicate symbol: main".
     bool generateEntryPoint;
+    // the driver compiles this module for a program that imports it: its `main` is a function like any other, named
+    // with its module as the importer names it (#1577), and not the program's
+    bool compiledAsImport = false;
     // --export filters: `all`, `none`, names or globs, `!name` to exclude; empty means the
     // `export` keyword decides (see MLIRExportFilter.h)
     std::vector<std::string> exportFilters;

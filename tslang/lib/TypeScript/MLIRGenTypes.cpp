@@ -884,9 +884,13 @@ namespace mlirgen
         auto name = typeReferenceType.getName().getValue();
 
         // try to resolve from type alias first
-        auto genericTypeAliasInfo = lookupGenericTypeAliasMap(name);
+        NamespaceInfo::TypePtr declaredIn;
+        auto genericTypeAliasInfo = findGenericTypeAlias(name, declaredIn);
         if (!is_default(genericTypeAliasInfo))
         {
+            // (its arguments are types already: all that is read here is the alias's)
+            MLIRNamespaceGuard aliasNamespace(currentNamespace);
+            currentNamespace = declaredIn;
             GenContext genericTypeGenContext(genContext);
 
             auto typeParams = std::get<0>(genericTypeAliasInfo);
@@ -911,7 +915,8 @@ namespace mlirgen
     mlir::Type MLIRGenImpl::resolveGenericTypeInNamespace(mlir::Location location, StringRef name, TypeReferenceNode typeReferenceAST, const GenContext &genContext)
     {
         // try to resolve from type alias first
-        auto genericTypeAliasInfo = lookupGenericTypeAliasMap(name);
+        NamespaceInfo::TypePtr declaredIn;
+        auto genericTypeAliasInfo = findGenericTypeAlias(name, declaredIn);
         if (!is_default(genericTypeAliasInfo))
         {
             GenContext genericTypeGenContext(genContext);
@@ -933,6 +938,10 @@ namespace mlirgen
                 typeArgs.push_back(typeArg);
             }
 
+            // ...and the alias's own type and defaults where it is declared
+            auto referenceNamespace = currentNamespace;
+            MLIRNamespaceGuard aliasNamespace(currentNamespace);
+            currentNamespace = declaredIn;
             shadowTypeParameters(typeParams, genericTypeGenContext);
 
             auto [result, hasAnyNamedGenericType] =
@@ -947,6 +956,8 @@ namespace mlirgen
 
             if (hasAnyNamedGenericType == IsGeneric::True)
             {
+                // (which reads the reference's arguments again)
+                currentNamespace = referenceNamespace;
                 return createTypeReferenceType(typeReferenceAST, genericTypeGenContext);
             }
 
@@ -996,8 +1007,8 @@ namespace mlirgen
     {
         MLIRNamespaceGuard ng(currentNamespace);
 
-        // search in outer namespaces
-        while (currentNamespace->isFunctionNamespace)
+        // search in outer namespaces: every one around this one, the file's module among them (#1577)
+        while (currentNamespace->parentNamespace)
         {
             currentNamespace = currentNamespace->parentNamespace;
             if (auto type = resolveGenericTypeInNamespace(location, name, typeReferenceAST, genContext))
@@ -1131,9 +1142,17 @@ namespace mlirgen
                     return true;
                 }
 
-                MLIRNamespaceGuard rootGuard(currentNamespace);
-                currentNamespace = rootNamespace;
-                return onlyDefaults(lookupGenericClassesMap(name)) || onlyDefaults(lookupGenericInterfacesMap(name));
+                MLIRNamespaceGuard outerGuard(currentNamespace);
+                while (currentNamespace->parentNamespace)
+                {
+                    currentNamespace = currentNamespace->parentNamespace;
+                    if (onlyDefaults(lookupGenericClassesMap(name)) || onlyDefaults(lookupGenericInterfacesMap(name)))
+                    {
+                        return true;
+                    }
+                }
+
+                return false;
             };
             if (namesGenericWithDefaults())
             {

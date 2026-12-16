@@ -3207,10 +3207,13 @@ namespace mlirgen
         kernelDeclaration->_end = arrow->_end;
 
         // made in each of the module's passes, as a source helper is
-        if (!theModule.lookupSymbol<mlir_ts::FuncOp>(kernelName))
+        // (at the top level of the file, whose names its body reads)
+        MLIRNamespaceGuard nsGuard(currentNamespace);
+        auto callNamespace = currentNamespace;
+        currentNamespace = fileNamespace();
+        auto kernelSymbol = concatFullNamespaceName(kernelName);
+        if (!theModule.lookupSymbol<mlir_ts::FuncOp>(kernelSymbol))
         {
-            MLIRNamespaceGuard nsGuard(currentNamespace);
-            currentNamespace = rootNamespace;
             mlir::OpBuilder::InsertionGuard guard(builder);
             if (mlir::failed(mlirGen(kernelDeclaration, kernelGenContext)))
             {
@@ -3218,6 +3221,7 @@ namespace mlirgen
             }
         }
 
+        currentNamespace = callNamespace;
         NodeArray<Expression> arguments;
         arguments.push_back(nf.createIdentifier(stows(kernelName)));
         for (auto argument : llvm::drop_begin(callExpression->arguments))

@@ -2057,8 +2057,9 @@ namespace mlirgen
             }
         }
 
+        // (what the file declares at its top level too, which is in its module's namespace: #1577)
         MLIRNamespaceGuard nsGuard(currentNamespace);
-        currentNamespace = rootNamespace;
+        currentNamespace = fileNamespace();
         return resolveIdentifier(location, StringRef(name).copy(stringAllocator), genContext);
     }
 

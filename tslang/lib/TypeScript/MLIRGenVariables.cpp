@@ -3870,7 +3870,18 @@ namespace mlirgen
         return expandTypeAlias(location, name, [&]() { return getType(typeNode, genericTypeGenContext); });
     }
 
+    // a type the namespace declares, or else one of the modules it imports (#1577)
     mlir::Type MLIRGenImpl::resolveTypeByNameInNamespace(mlir::Location location, StringRef name, const GenContext &genContext)
+    {
+        if (auto type = resolveOwnTypeByName(location, name, genContext))
+        {
+            return type;
+        }
+
+        return searchModules(name, [&](StringRef member) { return resolveOwnTypeByName(location, member, genContext); });
+    }
+
+    mlir::Type MLIRGenImpl::resolveOwnTypeByName(mlir::Location location, StringRef name, const GenContext &genContext)
     {
         // support generic types
         if (genContext.typeParamsWithArgs.size() > 0)
@@ -4029,7 +4040,7 @@ namespace mlirgen
         if (auto target = resolveImportAlias(name); !target.empty() && !resolvingImportAlias)
         {
             MLIRValueGuard<bool> aliasGuard(resolvingImportAlias, true);
-            return resolveTypeByNameInNamespace(location, target, genContext);
+            return resolveOwnTypeByName(location, target, genContext);
         }
 
         return mlir::Type();
@@ -4079,7 +4090,18 @@ namespace mlirgen
         return mlir::Type();    
     }
 
+    // a name the namespace declares, or else one of the modules it imports (#1577)
     mlir::Value MLIRGenImpl::resolveIdentifierInNamespace(mlir::Location location, StringRef name, const GenContext &genContext)
+    {
+        if (auto value = resolveOwnIdentifier(location, name, genContext))
+        {
+            return value;
+        }
+
+        return searchModules(name, [&](StringRef member) { return resolveOwnIdentifier(location, member, genContext); });
+    }
+
+    mlir::Value MLIRGenImpl::resolveOwnIdentifier(mlir::Location location, StringRef name, const GenContext &genContext)
     {
         // a function of the program named as one of the default library is `.u.<name>` (getNameOfFunction): the
         // program's code calls it, the library's code (a generic of it instantiated here) still the library's
@@ -4088,7 +4110,7 @@ namespace mlirgen
             auto programName = (".u." + name).str();
             if (getGenericFunctionMap().count(programName) || getFunctionMap().count(programName))
             {
-                return resolveIdentifierInNamespace(location, programName, genContext);
+                return resolveOwnIdentifier(location, programName, genContext);
             }
         }
 
@@ -4178,10 +4200,10 @@ namespace mlirgen
         if (auto target = resolveImportAlias(name); !target.empty() && !resolvingImportAlias)
         {
             MLIRValueGuard<bool> aliasGuard(resolvingImportAlias, true);
-            return resolveIdentifierInNamespace(location, target, genContext);
+            return resolveOwnIdentifier(location, target, genContext);
         }
 
-        auto type = resolveTypeByNameInNamespace(location, name, genContext);
+        auto type = resolveOwnTypeByName(location, name, genContext);
 
         // a type parameter is no value: `new A()` in `<A,>(x: A) => new A()` is the class `A` of this namespace or one
         // around it, not the type the parameter is given ("'new' on a value of type 'any'", TSLANG 191). One given a

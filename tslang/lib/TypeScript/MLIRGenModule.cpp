@@ -13,7 +13,6 @@
 
 #include "MLIRGenImpl.h"
 #include "TypeScript/RecursiveTypeAliases.h"
-#include "TypeScript/FileOwnNames.h"
 
 
 
@@ -172,10 +171,107 @@ namespace mlirgen
 
     std::string MLIRGenImpl::moduleSymbolSuffix(StringRef filePath)
     {
-        std::string suffix(llvm::sys::path::stem(llvm::sys::path::filename(filePath)));
+        // (the stem too as the file system has it: Windows finds `M1.ts` as `m1.ts`, and the module's symbols are named
+        // by this in every compile that reads it)
+        auto canonicalPath = canonicalFilePath(filePath);
+        std::string suffix(llvm::sys::path::stem(llvm::sys::path::filename(canonicalPath)));
         suffix.append("_");
-        suffix.append(std::to_string(llvm::xxh3_64bits(canonicalFilePath(filePath))));
+        suffix.append(std::to_string(llvm::xxh3_64bits(canonicalPath)));
         return suffix;
+    }
+
+    std::string MLIRGenImpl::moduleNamespaceName(StringRef suffix)
+    {
+        // an identifier: the declarations of a library are written with it (`namespace m1_123 { ... }`)
+        std::string name;
+        if (suffix.empty() || !llvm::isAlpha(suffix.front()))
+        {
+            name = "m_";
+        }
+
+        for (auto c : suffix)
+        {
+            name.push_back(llvm::isAlnum(c) ? c : '_');
+        }
+
+        return name;
+    }
+
+    static std::string fileKey(SourceFile sourceFile);
+
+    bool MLIRGenImpl::isModuleFile(SourceFile module)
+    {
+        auto key = fileKey(module);
+        // (a .d.ts declares what something else defines, by the names that has)
+        if (StringRef(key).ends_with(".d.ts") || defaultLibFiles.contains(key))
+        {
+            return false;
+        }
+
+        if (defaultExportByFile.count(key) || exportEqualsByFile.count(key))
+        {
+            return true;
+        }
+
+        return llvm::any_of(module->statements, [](Statement &statement) {
+            switch ((SyntaxKind)statement)
+            {
+            case SyntaxKind::ImportDeclaration:
+            case SyntaxKind::ExportDeclaration:
+            case SyntaxKind::ExportAssignment:
+                return true;
+            case SyntaxKind::ImportEqualsDeclaration:
+                return statement.as<ImportEqualsDeclaration>()->moduleReference == SyntaxKind::ExternalModuleReference;
+            default:
+                return hasModifier(statement, SyntaxKind::ExportKeyword);
+            }
+        });
+    }
+
+    void MLIRGenImpl::enterModuleNamespace(SourceFile module)
+    {
+        // a module is at the top, whichever module imports it
+        currentNamespace = rootNamespace;
+        if (!isModuleFile(module))
+        {
+            return;
+        }
+
+        registerNamespace(moduleNamespaceName(moduleSymbolSuffix(fileKey(module))));
+        currentNamespace->isModule = true;
+    }
+
+    SmallVector<NamespaceInfo::TypePtr> MLIRGenImpl::importedModules(StringRef specifier)
+    {
+        SmallVector<NamespaceInfo::TypePtr> modules;
+        auto add = [&](StringRef name) {
+            // (a script, or a module that exports nothing: none)
+            if (auto found = rootNamespace->namespacesMap.find(name); found != rootNamespace->namespacesMap.end())
+            {
+                modules.push_back(found->second);
+            }
+        };
+
+        auto libraryPath = importLibraryPath(specifier);
+        if (sys::fs::exists(libraryPath))
+        {
+            for (auto &name : libraryModuleNames.lookup(canonicalFilePath(libraryPath)))
+            {
+                add(name);
+            }
+
+            return modules;
+        }
+
+        add(moduleNamespaceName(moduleSymbolSuffix(includeFilePath(specifier))));
+        return modules;
+    }
+
+    void MLIRGenImpl::bindImport(StringRef name, ArrayRef<NamespaceInfo::TypePtr> modules, StringRef member)
+    {
+        auto &binding = currentNamespace->importBindings[name];
+        binding.modules.assign(modules.begin(), modules.end());
+        binding.member = member.str();
     }
 
     std::string MLIRGenImpl::defaultExportName(StringRef filePath)
@@ -1033,84 +1129,6 @@ namespace mlirgen
         return compileOptions.jitCache && !disabled;
     }
 
-    // The file's own names that a module it imports, directly or through another, declares too: each is given another
-    // name in the file (FileOwnNames, #1542). Before anything else reads the tree, and by the file and the modules
-    // alone, so every compile that parses the file names them alike.
-    void MLIRGenImpl::renameOwnNamesOfImports(SourceFile sourceFile, StringRef text, StringRef canonicalPath)
-    {
-        if (!text.contains("import"))
-        {
-            return;
-        }
-
-        ModuleTextNames own;
-        FileOwnNames::scanText(text, own.names, own.imports);
-        if (own.imports.empty())
-        {
-            return;
-        }
-
-        auto names = FileOwnNames::privateNames(sourceFile);
-        if (names.empty())
-        {
-            return;
-        }
-
-        llvm::StringSet<> taken;
-        llvm::StringSet<> visited;
-        visited.insert(canonicalPath);
-        SmallVector<std::string> pending;
-        // (the paths a file's imports name are found from its directory, as generating it finds them)
-        auto addImports = [&](StringRef path, const std::vector<std::string> &imports) {
-            MLIRValueGuard<llvm::StringRef> fileNameGuard(mainSourceFileName);
-            mainSourceFileName = path;
-            for (auto &specifier : imports)
-            {
-                auto libraryPath = importLibraryPath(specifier);
-                pending.push_back(!libraryPath.empty() && sys::fs::exists(libraryPath)
-                                      ? libraryDeclarationsPath(libraryPath) : canonicalFilePath(includeFilePath(specifier)));
-            }
-        };
-
-        addImports(canonicalPath, own.imports);
-        while (!pending.empty())
-        {
-            auto path = pending.pop_back_val();
-            if (!visited.insert(path).second)
-            {
-                continue;
-            }
-
-            auto cached = moduleTextNames.find(path);
-            if (cached == moduleTextNames.end())
-            {
-                ModuleTextNames found;
-                // (one that does not open is the import's to report)
-                if (auto buffer = llvm::MemoryBuffer::getFile(path))
-                {
-                    FileOwnNames::scanText((*buffer)->getBuffer(), found.names, found.imports);
-                }
-
-                cached = moduleTextNames.insert({path, std::move(found)}).first;
-            }
-
-            for (auto &name : cached->second.names)
-            {
-                if (names.contains(name.getKey()))
-                {
-                    taken.insert(name.getKey());
-                }
-            }
-
-            addImports(path, cached->second.imports);
-        }
-
-        if (!taken.empty())
-        {
-            FileOwnNames().rename(sourceFile, taken, "$" + std::to_string(llvm::xxh3_64bits(canonicalPath) % 1000000));
-        }
-    }
-
     SourceFile MLIRGenImpl::parseSourceText(const std::wstring &fileName, StringRef text, StringRef canonicalPath, bool count)
     {
         // A parse taken from the pool is that file's text parsed and read as this would parse and read it: the same
@@ -1173,7 +1191,6 @@ namespace mlirgen
         Parser parser;
         auto sourceFile = parser.parseSourceFile(fileName, decodeSourceText(text), ScriptTarget::Latest);
         sourceFile->resolvedPath = convertUTF8toWide(canonicalPath.str());
-        renameOwnNamesOfImports(sourceFile, text, canonicalPath);
         // (an object type names itself as an interface only)
         if (text.contains("type "))
         {
@@ -1572,6 +1589,8 @@ namespace mlirgen
 
     mlir::LogicalResult MLIRGenImpl::mlirGenRecordedInclude(SourceFile includeFile, const GenContext &genContext)
     {
+        MLIRNamespaceGuard rootGuard(currentNamespace);
+        currentNamespace = rootNamespace;
         auto key = fileKey(includeFile);
         importRecordStack.push_back(importUnits[key].recorded ? std::string() : key);
 
@@ -1778,6 +1797,9 @@ namespace mlirgen
 
         // an imported module importing the program back does not generate the program again
         filesInProgress.insert(fileKey(module));
+        enterModuleNamespace(module);
+        mainModuleNamespace = currentNamespace->isModule ? currentNamespace : NamespaceInfo::TypePtr();
+        currentNamespace = rootNamespace;
         // nor does a library holding the program declare the program again
         auto programSuffix = moduleSymbolSuffix(fileKey(module));
         declSymbolsInProgress.insert(std::string(SHARED_LIB_DECLARATIONS_2UNDERSCORE "_") + programSuffix);
@@ -2893,7 +2915,8 @@ namespace mlirgen
         //auto name = MLIRHelper::getAnonymousName(location, ".main", "");
         auto useGlobalCtor = false;
         std::string name = MAIN_ENTRY_NAME;
-        auto fullGlobalFuncName = getFullNamespaceName(name);
+        // (`main` whatever the file is: what starts the program calls it)
+        auto fullGlobalFuncName = StringRef(name).copy(stringAllocator);
 
         // A library - a module linked beside the program, or one the JIT cache compiles for an
         // import - runs its top level from a global constructor: a `main` of its own was a second
@@ -3448,6 +3471,21 @@ namespace mlirgen
         llvm::StringMap<SmallVector<Statement, 1>> byName;
         // the interfaces extending each name: an object reached as one of those is reached as the name too
         llvm::StringMap<SmallVector<std::string, 1>> extendedBy;
+        // a module's declaration is printed in its namespace, one to a block (`namespace m1_123 { function f(): void; }`):
+        // it is that declaration which is reached or not (#1577)
+        auto declarationIn = [](Statement statement) -> Statement {
+            if (statement == SyntaxKind::ModuleDeclaration && statement.as<ModuleDeclaration>()->body
+                && statement.as<ModuleDeclaration>()->body == SyntaxKind::ModuleBlock)
+            {
+                auto statements = statement.as<ModuleDeclaration>()->body.as<ModuleBlock>()->statements;
+                if (statements.size() == 1)
+                {
+                    return statements.front();
+                }
+            }
+
+            return statement;
+        };
         auto reachStatement = [&](Statement statement) {
             if (!reached.insert(declarationKey(statement)).second)
             {
@@ -3458,9 +3496,10 @@ namespace mlirgen
             // implementing it is kept only when something reached names it (or an interface extending it, extendedBy).
             // A class reached names itself: a class extending it inherits what it implements.
             const void *ownName = nullptr;
-            if (statement == SyntaxKind::InterfaceDeclaration && statement.as<InterfaceDeclaration>()->name)
+            if (auto declaration = declarationIn(statement);
+                declaration == SyntaxKind::InterfaceDeclaration && declaration.as<InterfaceDeclaration>()->name)
             {
-                ownName = declarationKey(statement.as<InterfaceDeclaration>()->name);
+                ownName = declarationKey(declaration.as<InterfaceDeclaration>()->name);
             }
 
             ts::VisitorAST identifiers([&](ts::Node node) {
@@ -3501,14 +3540,15 @@ namespace mlirgen
 
                     auto source = parsePartialSource(convertUTF8toWide(declarationText(text)), !isGeneric);
                     parsedDeclarationTexts[declSymbol] = source;
-                    for (auto statement : source->statements)
+                    for (auto declared : source->statements)
                     {
+                        auto statement = declarationIn(declared);
                         auto isDefault = hasModifier(statement, SyntaxKind::DefaultKeyword);
                         if (!isGeneric && !isDefault && statement == SyntaxKind::FunctionDeclaration
                             && statement.as<FunctionDeclaration>()->name
                             && statement.as<FunctionDeclaration>()->name == SyntaxKind::Identifier)
                         {
-                            byName[MLIRHelper::getName(statement.as<FunctionDeclaration>()->name)].push_back(statement);
+                            byName[MLIRHelper::getName(statement.as<FunctionDeclaration>()->name)].push_back(declared);
                             continue;
                         }
 
@@ -3520,11 +3560,11 @@ namespace mlirgen
                             && statement.as<ClassDeclaration>()->name == SyntaxKind::Identifier)
                         {
                             auto classDeclaration = statement.as<ClassDeclaration>();
-                            byName[MLIRHelper::getName(classDeclaration->name)].push_back(statement);
+                            byName[MLIRHelper::getName(classDeclaration->name)].push_back(declared);
                             ts::VisitorAST heritageNames([&](ts::Node node) {
                                 if (node == SyntaxKind::Identifier)
                                 {
-                                    byName[MLIRHelper::getName(node.as<Identifier>())].push_back(statement);
+                                    byName[MLIRHelper::getName(node.as<Identifier>())].push_back(declared);
                                 }
                             });
                             for (auto heritageClause : classDeclaration->heritageClauses)
@@ -3561,14 +3601,14 @@ namespace mlirgen
                             {
                                 for (auto declaration : declarations)
                                 {
-                                    byName[MLIRHelper::getName(declaration->name)].push_back(statement);
+                                    byName[MLIRHelper::getName(declaration->name)].push_back(declared);
                                 }
 
                                 continue;
                             }
                         }
 
-                        reachStatement(statement);
+                        reachStatement(declared);
                     }
                 }
             }
@@ -3633,6 +3673,8 @@ namespace mlirgen
         genContextPartial.rootContext = &genContextPartial;
         genContextPartial.postponedMessages = &postponedMessages;
 
+        MLIRNamespaceGuard rootGuard(currentNamespace);
+        currentNamespace = rootNamespace;
         for (auto includeFile : includeFiles)
         {
             if (emittedFiles.contains(fileKey(includeFile)))
@@ -3651,7 +3693,9 @@ namespace mlirgen
             emittedFiles.insert(fileKey(includeFile));
         }
 
+        enterModuleNamespace(module);
         auto notResolved = processStatements(module->statements, genContextPartial);
+        currentNamespace = rootNamespace;
         if (notResolved)
         {
             // (one that did not fail the discovery is reported by the generation that follows)
@@ -3744,6 +3788,8 @@ namespace mlirgen
         // An imported module's top-level code is never generated at this module's level: read as
         // declarations it is its own object's to run, and included with its bodies it runs from a
         // global constructor (generateModuleInitCode).
+        MLIRNamespaceGuard moduleGuard(currentNamespace);
+        enterModuleNamespace(module);
         auto notResolved = processStatements(module->statements, genContext, isMain && anyGlobalCode, !isMain);
         namespaceCodeContainer = savedContainer;
         if (notResolved == 0 && !isMain && anyGlobalCode && !declarationMode &&
@@ -3751,6 +3797,9 @@ namespace mlirgen
         {
             notResolved = 1;
         }
+
+        // what is made for the module as a whole is at the top
+        currentNamespace = rootNamespace;
 
         // the keys adapters of what the statements boxed into `any` (MLIRGenImpl::ensureAnyKeysAdapter)
         if (notResolved == 0)
@@ -3786,8 +3835,11 @@ namespace mlirgen
             // generateEntryPoint carries. Guessing it from the emit action instead put a `main` in
             // every library object, and two of those failed to link.
             auto needsEntryPoint = compileOptions.generateEntryPoint && hasGlobalInitialization(module->statements);
-            if ((anyGlobalCode || needsEntryPoint) && mlir::failed(
-                generateGlobalEntryCode(loc(module), module->statements, anyGlobalCode, genContext)))
+            enterModuleNamespace(module);
+            auto entryGenerated = !(anyGlobalCode || needsEntryPoint) || mlir::succeeded(
+                generateGlobalEntryCode(loc(module), module->statements, anyGlobalCode, genContext));
+            currentNamespace = rootNamespace;
+            if (!entryGenerated)
             {
                 outputDiagnosticsOnFailure();
                 return mlir::failure();
@@ -4245,7 +4297,7 @@ namespace mlirgen
         auto namespaceName = MLIRHelper::getName(moduleDeclarationAST->name, stringAllocator);
         auto namePtr = namespaceName;
 
-        if (currentNamespace == rootNamespace)
+        if (isAtFileLevel())
         {
             recordAmbientModule(moduleDeclarationAST);
         }
@@ -4376,6 +4428,10 @@ namespace mlirgen
 
     mlir::LogicalResult MLIRGenImpl::mlirGenInclude(mlir::Location location, StringRef filePath, const GenContext &genContext)
     {
+        // what it declares is its own module's, not the importer's (#1577)
+        MLIRNamespaceGuard rootGuard(currentNamespace);
+        currentNamespace = rootNamespace;
+
         auto fullPath = includeFilePath(filePath);
         auto canonicalPath = canonicalFilePath(fullPath);
 
@@ -4589,6 +4645,9 @@ namespace mlirgen
     std::optional<mlir::LogicalResult> MLIRGenImpl::mlirGenIncludeDeclarations(mlir::Location location, StringRef canonicalPath,
                                                                                const GenContext &genContext)
     {
+        MLIRNamespaceGuard rootGuard(currentNamespace);
+        currentNamespace = rootNamespace;
+
         auto &moduleDeclarations = compileOptions.moduleDeclarations;
         auto found = moduleDeclarations.find(canonicalPath.str());
         if (found == moduleDeclarations.end())
@@ -4782,12 +4841,31 @@ namespace mlirgen
             emittedFiles.insert(declSymbol);
         }
 
+        // What a module re-exports (`export * from "./m"`) is not in its declarations: its importers find it in the modules
+        // it imports. One that declares nothing of its own (an index.ts) has its namespace made here.
+        for (auto &module : modules)
+        {
+            MLIRNamespaceGuard moduleGuard(currentNamespace);
+            registerNamespace(moduleNamespaceName(moduleSymbolSuffix(module)));
+            for (auto &import : moduleDeclarations[module].imports)
+            {
+                auto imported = rootNamespace->namespacesMap.find(moduleNamespaceName(moduleSymbolSuffix(import)));
+                if (imported != rootNamespace->namespacesMap.end())
+                {
+                    openModules(imported->second);
+                }
+            }
+        }
+
         stats.declaredModules[discoveryDepth > 0 ? 1 : 0] += modules.size();
         return mlir::success();
     }
 
     mlir::LogicalResult MLIRGenImpl::mlirGenImportSharedLib(mlir::Location location, StringRef filePath, bool dynamic, const GenContext &genContext)
     {
+        MLIRNamespaceGuard rootGuard(currentNamespace);
+        currentNamespace = rootNamespace;
+
         // Imported into this module already - directly and through another module, say: it is
         // loaded, and its declarations are here. A second copy of them redefines every symbol.
         auto canonicalPath = canonicalFilePath(filePath);
@@ -4884,6 +4962,13 @@ namespace mlirgen
             }
 
             hasGCtors |= libraryModule.hasGCtors;
+        }
+
+        auto &moduleNames = libraryModuleNames[canonicalPath];
+        moduleNames.clear();
+        for (auto &libraryModule : *libraryModules)
+        {
+            moduleNames.push_back(moduleNamespaceName(libraryModule.suffix));
         }
 
         if (libraryModel != memoryModelName(compileOptions.memoryModel))
@@ -5423,6 +5508,14 @@ namespace mlirgen
             return mlir::failure();
         }
 
+        // what the import names is the module's, bound to the name here in this module alone (#1577); a script's names
+        // and a .d.ts's are at the top, found there
+        if (auto modules = importedModules(stringVal); !modules.empty())
+        {
+            return bindImportClause(importDeclarationAST->importClause, modules,
+                                    canonicalFilePath(includeFilePath(stringVal)));
+        }
+
         // `import x from "./m"`: x is another name for m's default export, read when m was loaded
         // (lowerDefaultExports). Without one, x is left to name what m declares by that name.
         if (auto importClause = importDeclarationAST->importClause; importClause && importClause->name)
@@ -5459,8 +5552,89 @@ namespace mlirgen
         return mlirGenImportBindings(importDeclarationAST->importClause);
     }
 
-    // An imported module's declarations are generated at this module's top level, whatever the
-    // import names - there is no per-module scope - so `import { a }` and `import './m'` need
+    // A module's names, made names of the one importing it, which is being generated (currentNamespace). A bare `import
+    // "./m"` makes every one of them visible (USER RULING on #1577), after what the importer declares or imports by name.
+    mlir::LogicalResult MLIRGenImpl::bindImportClause(ImportClause importClause, ArrayRef<NamespaceInfo::TypePtr> modules,
+                                                      StringRef canonicalPath)
+    {
+        if (!importClause)
+        {
+            openModules(modules);
+            return mlir::success();
+        }
+
+        if (importClause->name)
+        {
+            // (a module with no default export: what it declares by the name)
+            auto name = MLIRHelper::getName(importClause->name);
+            auto defaultExport = defaultExportByFile.find(canonicalPath);
+            bindImport(name, modules, defaultExport != defaultExportByFile.end() ? StringRef(defaultExport->second) : StringRef(name));
+        }
+
+        auto namedBindings = importClause->namedBindings;
+        if (!namedBindings)
+        {
+            return mlir::success();
+        }
+
+        if (namedBindings == SyntaxKind::NamespaceImport)
+        {
+            // `import * as x` of a module that says `export = X`: x is X (TSLANG 191)
+            auto name = MLIRHelper::getName(namedBindings.as<NamespaceImport>()->name);
+            if (auto exportEquals = exportEqualsByFile.find(canonicalPath); exportEquals != exportEqualsByFile.end())
+            {
+                bindImport(name, modules, exportEquals->second);
+            }
+            else
+            {
+                nameModules(name, modules);
+            }
+        }
+        else if (namedBindings == SyntaxKind::NamedImports)
+        {
+            auto defaultExport = defaultExportByFile.find(canonicalPath);
+            for (auto element : namedBindings.as<NamedImports>()->elements)
+            {
+                auto member = MLIRHelper::getName(element->propertyName ? element->propertyName : element->name);
+                if (member == "default" && defaultExport != defaultExportByFile.end())
+                {
+                    member = defaultExport->second;
+                }
+
+                bindImport(MLIRHelper::getName(element->name), modules, member);
+            }
+        }
+
+        return mlir::success();
+    }
+
+    void MLIRGenImpl::openModules(ArrayRef<NamespaceInfo::TypePtr> modules)
+    {
+        for (auto &module : modules)
+        {
+            if (module != currentNamespace && !llvm::is_contained(currentNamespace->openModules, module))
+            {
+                currentNamespace->openModules.push_back(module);
+            }
+        }
+    }
+
+    // `import * as M`: M is the module's namespace; of a library of several modules, one that has the names of each
+    void MLIRGenImpl::nameModules(StringRef name, ArrayRef<NamespaceInfo::TypePtr> modules)
+    {
+        if (modules.size() == 1)
+        {
+            getNamespaceMap()[name] = modules.front();
+            return;
+        }
+
+        MLIRNamespaceGuard nsGuard(currentNamespace);
+        registerNamespace(name);
+        openModules(modules);
+    }
+
+    // What follows is for a file that is no module of its own - a script, a .d.ts: its declarations are generated at
+    // the top level, whatever the import names, so `import { a }` and `import './m'` need
     // nothing more. `import { a as b }` makes b another name for a. `import * as M` makes M a
     // namespace of its own with nothing in it: a name looked for in it is then looked for at the
     // top level (resolveIdentifier, resolveTypeByName), which is where the module's declarations
@@ -5637,6 +5811,37 @@ namespace mlirgen
             if (defaultExport != defaultExportByFile.end())
             {
                 defaultOfModule = defaultExport->second;
+            }
+
+            // the names are this module's to give, in its namespace: its importers find them there (#1577)
+            if (auto modules = importedModules(modulePath); !modules.empty())
+            {
+                auto exportClause = exportDeclarationAST->exportClause;
+                if (!exportClause)
+                {
+                    openModules(modules);
+                }
+                else if (exportClause == SyntaxKind::NamespaceExport)
+                {
+                    nameModules(MLIRHelper::getName(exportClause.as<NamespaceExport>()->name), modules);
+                }
+                else if (exportClause == SyntaxKind::NamedExports)
+                {
+                    for (auto element : exportClause.as<NamedExports>()->elements)
+                    {
+                        auto member = MLIRHelper::getName(element->propertyName ? element->propertyName : element->name);
+                        auto name = MLIRHelper::getName(element->name);
+                        if (member == "default" && !defaultOfModule.empty())
+                        {
+                            member = defaultOfModule;
+                        }
+
+                        // (as this module's default export it goes by the name it has: defaultExportByFile)
+                        bindImport(name == "default" ? member : name, modules, member);
+                    }
+                }
+
+                return mlir::success();
             }
         }
 

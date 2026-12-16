@@ -83,6 +83,7 @@
 #include <cstdlib>
 #include <iterator>
 #include <optional>
+#include <set>
 #include <type_traits>
 
 #define DEBUG_TYPE "mlir"
@@ -258,7 +259,6 @@ class MLIRGenImpl
     // parse a compile took or made goes back to it when the compile ends (~MLIRGenImpl). `count`: in filesParsed.
     SourceFile parseSourceText(const std::wstring &fileName, StringRef text, StringRef canonicalPath, bool count);
 
-    void renameOwnNamesOfImports(SourceFile sourceFile, StringRef text, StringRef canonicalPath);
     // the parses this compile took from the pool or made for it, with their pool keys
     std::vector<std::pair<std::string, PooledParse>> pooledParses;
     // loadImportReferences: the top of a file, not the file, is not counted in filesParsed
@@ -4474,7 +4474,7 @@ class MLIRGenImpl
             // statements, and a variable it initializes after that code (`count++; export var label = "" + count`)
             // must run after it, as it did
             if (variableDeclarationInfo.scope == VariableScope::Global && !variableDeclarationInfo.isExternal &&
-                !variableDeclarationInfo.isImport && currentNamespace == rootNamespace)
+                !variableDeclarationInfo.isImport && isAtFileLevel())
             {
                 attrs.push_back({mlir::StringAttr::get(builder.getContext(), GLOBAL_CONSTRUCTOR_PRIORITY_ATTR_NAME),
                                  builder.getI64IntegerAttr(reserveGlobalConstructorPriority())});
@@ -21435,9 +21435,13 @@ class MLIRGenImpl
 
     mlir::Type resolveTypeByNameInNamespace(mlir::Location location, StringRef name, const GenContext &genContext);
 
+    mlir::Type resolveOwnTypeByName(mlir::Location location, StringRef name, const GenContext &genContext);
+
     mlir::Type resolveTypeByName(mlir::Location location, StringRef name, const GenContext &genContext);
 
     mlir::Value resolveIdentifierInNamespace(mlir::Location location, StringRef name, const GenContext &genContext);
+
+    mlir::Value resolveOwnIdentifier(mlir::Location location, StringRef name, const GenContext &genContext);
 
     mlir::Value resolveFullNameIdentifier(mlir::Location location, StringRef name, bool asAddess,
                                           const GenContext &genContext);
@@ -21729,7 +21733,7 @@ class MLIRGenImpl
                     // registered unresolved first, so a mention of itself inside is found - and
                     // found to be circular - as for an alias that is not exported
                     getTypeAliasMap()[namePtr] = { mlir::Type(), typeAliasDeclarationAST->type };
-                    auto type = resolveTypeByNameInNamespace(loc(typeAliasDeclarationAST), namePtr, genContext);
+                    auto type = resolveOwnTypeByName(loc(typeAliasDeclarationAST), namePtr, genContext);
                     if (type)
                     {
                         getTypeAliasMap()[namePtr] = { type, undefined };
@@ -21801,6 +21805,19 @@ class MLIRGenImpl
 
             auto canonicalPath = canonicalFilePath(includeFilePath(modulePath));
             auto exportEquals = exportEqualsByFile.find(canonicalPath);
+            auto modules = importedModules(modulePath);
+            if (!modules.empty())
+            {
+                if (exportEquals != exportEqualsByFile.end())
+                {
+                    bindImport(name, modules, exportEquals->second);
+                    return mlir::success();
+                }
+
+                nameModules(name, modules);
+                return mlir::success();
+            }
+
             if (exportEquals != exportEqualsByFile.end())
             {
                 if (exportEquals->second != name)
@@ -25192,8 +25209,56 @@ class MLIRGenImpl
         return mlir::success();
     }
 
-    void iterateDecorators(Node node, const GenContext &genContext, std::function<void(StringRef, SmallVector<StringRef>)> functor)
+    // The symbol a `declare`d name at a module's top level binds: something else's, so without the module, as
+    // `@dllname("<name>")` says it (#1577). Several modules may declare one C function: the lowering makes them one. A
+    // variable marked `@dllexport` is named so too; such a function by keepsPlainFunctionName. Empty: none.
+    StringRef plainSymbolName(Node node)
     {
+        if (!currentNamespace->isModule)
+        {
+            return StringRef();
+        }
+
+        auto isPlain = hasModifier(node, SyntaxKind::DeclareKeyword)
+                       || (node == SyntaxKind::VariableStatement && MLIRHelper::hasDecorator(node, DLL_EXPORT));
+        if (!isPlain)
+        {
+            return StringRef();
+        }
+
+        if (node == SyntaxKind::FunctionDeclaration)
+        {
+            return node.as<FunctionDeclaration>()->name ? MLIRHelper::getName(node.as<FunctionDeclaration>()->name, stringAllocator)
+                                                        : StringRef();
+        }
+
+        // (several in one statement would all be given the one name: each keeps the module's)
+        if (node == SyntaxKind::VariableStatement)
+        {
+            auto &declarations = node.as<VariableStatement>()->declarationList->declarations;
+            if (declarations.size() == 1 && declarations.front()->name == SyntaxKind::Identifier)
+            {
+                return MLIRHelper::getName(declarations.front()->name, stringAllocator);
+            }
+        }
+
+        return StringRef();
+    }
+
+    void iterateDecorators(Node node, const GenContext &genContext, std::function<void(StringRef, SmallVector<StringRef>)> given)
+    {
+        auto named = false;
+        auto functor = [&](StringRef name, SmallVector<StringRef> args) {
+            named |= name == DLL_NAME || name == CPP_NAME;
+            given(name, args);
+        };
+        auto namePlain = llvm::make_scope_exit([&]() {
+            if (auto plain = named ? StringRef() : plainSymbolName(node); !plain.empty())
+            {
+                given(DLL_NAME, {plain});
+            }
+        });
+
         for (auto decorator : node->modifiers)
         {
             if (decorator != SyntaxKind::Decorator)
@@ -26042,6 +26107,155 @@ class MLIRGenImpl
                                                                                                                        \
     return false;
 
+    // `name` of the namespace `from`, where it is another module's: one it imports by that name, one it exports under that
+    // name, or one of a module all of whose names are visible in it (NamespaceInfo::openModules). `leaf(member)` looks
+    // in currentNamespace alone, which is the module then.
+    template <typename F>
+    auto searchModulesOf(NamespaceInfo::TypePtr from, StringRef name, F &leaf,
+                         std::set<std::pair<NamespaceInfo *, std::string>> &visited) -> decltype(leaf(name))
+    {
+        auto inModules = [&](ArrayRef<NamespaceInfo::TypePtr> modules, StringRef member) -> decltype(leaf(name)) {
+            for (auto &module : modules)
+            {
+                if (!visited.insert({module.get(), member.str()}).second)
+                {
+                    continue;
+                }
+
+                {
+                    MLIRNamespaceGuard moduleGuard(currentNamespace);
+                    currentNamespace = module;
+                    if (auto found = leaf(member))
+                    {
+                        return found;
+                    }
+                }
+
+                if (auto found = searchModulesOf(module, member, leaf, visited))
+                {
+                    return found;
+                }
+            }
+
+            return {};
+        };
+
+        if (auto binding = from->importBindings.find(name); binding != from->importBindings.end())
+        {
+            // (copied: what is found may be generated now, and import more)
+            auto modules = binding->second.modules;
+            auto member = binding->second.member;
+            if (auto found = inModules(modules, member))
+            {
+                return found;
+            }
+        }
+
+        // `export { a as b }` of an `a` the module imports
+        if (auto alias = from->importAliasMap.lookup(name); !alias.empty() && alias != name)
+        {
+            if (auto binding = from->importBindings.find(alias); binding != from->importBindings.end())
+            {
+                auto modules = binding->second.modules;
+                auto member = binding->second.member;
+                if (auto found = inModules(modules, member))
+                {
+                    return found;
+                }
+            }
+        }
+
+        auto openModules = from->openModules;
+        return inModules(openModules, name);
+    }
+
+    // (of currentNamespace alone: a search outward asks each namespace in turn, whose own names come before those)
+    template <typename F> auto searchModules(StringRef name, F leaf) -> decltype(leaf(name))
+    {
+        if (currentNamespace->importBindings.empty() && currentNamespace->openModules.empty())
+        {
+            return {};
+        }
+
+        std::set<std::pair<NamespaceInfo *, std::string>> visited;
+        visited.insert({currentNamespace.get(), name.str()});
+        return searchModulesOf(currentNamespace, name, leaf, visited);
+    }
+
+    // ...and of the namespace a function is in, as lookupLogic looks
+    template <typename F> auto searchModulesAround(StringRef name, F leaf) -> decltype(leaf(name))
+    {
+        MLIRNamespaceGuard around(currentNamespace);
+        while (currentNamespace->isFunctionNamespace)
+        {
+            currentNamespace = currentNamespace->parentNamespace;
+        }
+
+        return searchModules(name, leaf);
+    }
+
+    // the namespace at the top of the file being generated: its module's, or the root's for a script
+    NamespaceInfo::TypePtr fileNamespace()
+    {
+        for (auto info = currentNamespace; info; info = info->parentNamespace)
+        {
+            if (info->isModule)
+            {
+                return info;
+            }
+        }
+
+        return rootNamespace;
+    }
+
+    bool isAtFileLevel()
+    {
+        return currentNamespace == rootNamespace || currentNamespace->isModule;
+    }
+
+    // `m1_<hash>`: the file's stem and a hash of its path, as its __decls_ symbols name it (moduleSymbolSuffix). The stem
+    // alone is not enough: a/index.ts and b/index.ts.
+    static std::string moduleNamespaceName(StringRef suffix);
+
+    // Is the file a module: has it an `import` or an `export` at its top level? Not a library's declarations, nor the
+    // default library.
+    bool isModuleFile(SourceFile module);
+
+    // makes the module's namespace the current one; the root for a script
+    void enterModuleNamespace(SourceFile module);
+
+    // the namespaces of what `specifier` names, once it is imported: one, or a library's several
+    SmallVector<NamespaceInfo::TypePtr> importedModules(StringRef specifier);
+
+    void bindImport(StringRef name, ArrayRef<NamespaceInfo::TypePtr> modules, StringRef member);
+
+    mlir::LogicalResult bindImportClause(ImportClause importClause, ArrayRef<NamespaceInfo::TypePtr> modules,
+                                         StringRef canonicalPath);
+
+    void openModules(ArrayRef<NamespaceInfo::TypePtr> modules);
+
+    void nameModules(StringRef name, ArrayRef<NamespaceInfo::TypePtr> modules);
+
+    // A function of a module that keeps the name it is written with: one marked for another language, `@dllexport` (USER
+    // RULING on #1577), and the program's `main`, its entry point.
+    bool keepsPlainFunctionName(SignatureDeclarationBase declaration)
+    {
+        if (!currentNamespace->isModule || declaration != SyntaxKind::FunctionDeclaration)
+        {
+            return false;
+        }
+
+        return MLIRHelper::hasDecorator(declaration, DLL_EXPORT)
+               || (currentNamespace == mainModuleNamespace && !compileOptions.compiledAsImport
+                   && MLIRHelper::getName(declaration->name) == MAIN_ENTRY_NAME);
+    }
+
+    // the namespace of the file being compiled, when that is a module
+    NamespaceInfo::TypePtr mainModuleNamespace;
+
+    // the modules of each library imported, by its canonical path
+    llvm::StringMap<SmallVector<std::string>> libraryModuleNames;
+
     auto getNamespaceByFullName(StringRef fullName) -> NamespaceInfo::TypePtr
     {
         return fullNamespacesMap.lookup(fullName);
@@ -26085,7 +26299,13 @@ class MLIRGenImpl
 
     auto lookupGenericFunctionMap(StringRef name) -> GenericFunctionInfo::TypePtr
     {
-        lookupLogic(genericFunctionMap);
+        auto lookup = [&]() -> GenericFunctionInfo::TypePtr { lookupLogic(genericFunctionMap); };
+        if (auto found = lookup())
+        {
+            return found;
+        }
+
+        return searchModulesAround(name, [&](StringRef member) { return currentNamespace->genericFunctionMap.lookup(member); });
     }
 
     auto existGenericFunctionMap(StringRef name) -> bool
@@ -26175,7 +26395,13 @@ class MLIRGenImpl
 
     auto lookupGenericClassesMap(StringRef name) -> GenericClassInfo::TypePtr
     {
-        lookupLogic(genericClassesMap);
+        auto lookup = [&]() -> GenericClassInfo::TypePtr { lookupLogic(genericClassesMap); };
+        if (auto found = lookup())
+        {
+            return found;
+        }
+
+        return searchModulesAround(name, [&](StringRef member) { return currentNamespace->genericClassesMap.lookup(member); });
     }
 
     auto getInterfacesMap() -> llvm::StringMap<InterfaceInfo::TypePtr> &
@@ -26190,7 +26416,13 @@ class MLIRGenImpl
 
     auto lookupGenericInterfacesMap(StringRef name) -> GenericInterfaceInfo::TypePtr
     {
-        lookupLogic(genericInterfacesMap);
+        auto lookup = [&]() -> GenericInterfaceInfo::TypePtr { lookupLogic(genericInterfacesMap); };
+        if (auto found = lookup())
+        {
+            return found;
+        }
+
+        return searchModulesAround(name, [&](StringRef member) { return currentNamespace->genericInterfacesMap.lookup(member); });
     }
 
     // an enum's members in the order they are declared, by its full name: its values are a dictionary, sorted by name
@@ -26286,6 +26518,38 @@ class MLIRGenImpl
     auto lookupGenericTypeAliasMap(StringRef name) -> std::pair<llvm::SmallVector<TypeParameterDOM::TypePtr>, TypeNode>
     {
         lookupLogic(genericTypeAliasMap);
+    }
+
+    // ...and the namespace it is declared in, where its type is read: another module's, or this one
+    auto findGenericTypeAlias(StringRef name, NamespaceInfo::TypePtr &declaredIn)
+        -> std::pair<llvm::SmallVector<TypeParameterDOM::TypePtr>, TypeNode>
+    {
+        declaredIn = currentNamespace;
+        auto own = lookupGenericTypeAliasMap(name);
+        if (!is_default(own))
+        {
+            return own;
+        }
+
+        declaredIn = searchModulesAround(name, [&](StringRef member) {
+            return currentNamespace->genericTypeAliasMap.count(member) ? currentNamespace : NamespaceInfo::TypePtr();
+        });
+        if (!declaredIn)
+        {
+            declaredIn = currentNamespace;
+            return own;
+        }
+
+        // (under the name that module has for it)
+        return searchModulesAround(name, [&](StringRef member) -> std::optional<std::pair<llvm::SmallVector<TypeParameterDOM::TypePtr>, TypeNode>> {
+            auto found = currentNamespace->genericTypeAliasMap.find(member);
+            if (found == currentNamespace->genericTypeAliasMap.end())
+            {
+                return std::nullopt;
+            }
+
+            return found->second;
+        }).value();
     }
 
     auto getImportEqualsMap() -> llvm::StringMap<mlir::StringRef> &
@@ -27823,14 +28087,6 @@ class MLIRGenImpl
 
     // The declaration symbols each library libraryHoldingModule looked into exports.
     llvm::StringMap<llvm::StringSet<>> libraryDeclSymbolsCache;
-
-    // what a module's text declares at its top level and imports, by its canonical path (renameOwnNamesOfImports)
-    struct ModuleTextNames
-    {
-        llvm::StringSet<> names;
-        std::vector<std::string> imports;
-    };
-    llvm::StringMap<ModuleTextNames> moduleTextNames;
 
     // Source imports whose own discovery pass has run once (mlirGenInclude). Their declarations
     // are in the maps from then on, so an import generated into another module - each discovery

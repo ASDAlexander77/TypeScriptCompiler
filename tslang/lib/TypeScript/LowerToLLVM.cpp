@@ -11823,6 +11823,38 @@ void TypeScriptToLLVMLoweringPass::runOnOperation()
     {
         auto dllName = globalOp->getAttrOfType<mlir::StringAttr>(DLL_NAME);
         globalOp->removeAttr(DLL_NAME);
+        if (dllName == globalOp.getSymNameAttr())
+        {
+            continue;
+        }
+
+        // declared by several modules: one global, the one with a value if any has
+        if (auto existing = dyn_cast_or_null<mlir_ts::GlobalOp>(SymbolTable::lookupSymbolIn(m, dllName)))
+        {
+            auto isDeclared = [](mlir_ts::GlobalOp op) { return op.getInitializerRegion().empty() && !op.getValueAttr(); };
+            if (existing.getType() != globalOp.getType() || (!isDeclared(existing) && !isDeclared(globalOp)))
+            {
+                globalOp.emitError("'") << globalOp.getSymName() << "' binds symbol '" << dllName.getValue()
+                                        << "', which another declaration has with another type or value";
+                signalPassFailure();
+                return;
+            }
+
+            if (isDeclared(globalOp))
+            {
+                if (failed(SymbolTable::replaceAllSymbolUses(globalOp, dllName, m)))
+                {
+                    signalPassFailure();
+                    return;
+                }
+
+                globalOp.erase();
+                continue;
+            }
+
+            existing.erase();
+        }
+
         if (failed(SymbolTable::replaceAllSymbolUses(globalOp, dllName, m)))
         {
             globalOp.emitError("can't rename global to @dllname '") << dllName.getValue() << "'";
