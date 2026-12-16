@@ -40,5 +40,7 @@ function main() {
     let r = "";
     for (const k in h.o) r += k;
     assert(r == "y", "a field");
+    const shapes: ({ x: number } | { y: string, z: number })[] = [{ x: 1 }, { y: "s", z: 2 }];
+    assert(Object.keys(shapes[0]).length == 1 && Object.keys(shapes[1])[1] == "z", "Object.keys");
     print("done.");
 }

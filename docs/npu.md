@@ -218,6 +218,26 @@ npuRun(z, (m) => (m - npuMean(m, -1, true)) / Math.sqrt(npuMean((m - npuMean(m, 
   reuse it.
 - Any memory model (`-mm=gc`, `-mm=rc` or `-mm=own`); the arrays are borrowed by the call.
 
+### Batches of many matrices
+
+The NPU's compiler takes the matrices of a batch one by one where both operands are batches, as attention's two products
+are: about 5 ms each, and more the more there are. A transformer's 1000 sequences of 4 heads were 16000 of them, and
+took 28 minutes to compile. So a graph with more than 1024 such matrices is compiled for a part of the batch, as many
+elements as make 1024, and run for each part:
+
+| [the adder](how/examples/npu-adder/README.md), sequences | compiled whole | in parts |
+|---|---|---|
+| 64 | 6 s, 8.4 ms a run | (not cut) |
+| 200 | 43 s, 19 ms | 5.8 s, 24 ms |
+| 1000 | 28 min, 83 ms, 4.9 GB | 6.1 s, 87 ms, 0.2 GB |
+
+It is done only where each element of the batch (the first axis, of every result) is computed from that element alone
+and from inputs they all share, by the operations of a transformer: element-wise ones, `npuMatMul`, `npuAttention`,
+`npuSoftmax`, `npuLayerNorm`, reductions, reshapes, transposes, slices and joins of the other axes, and `npuGather` of
+a shared table. A graph with a convolution or a mean over the batch, say, is compiled whole. So is one whose
+`npuReshape` writes the batch's size: write `-1` there. The results are the same. `TSLANG_NPU_VERBOSE=1` says how many
+parts ran.
+
 ## Element-wise kernels: `npuLaunch`
 
 ```ts
@@ -537,4 +557,4 @@ times the integrated GPU's `float` products here (in `f16`). A discrete GPU is f
 - Other NPUs: AMD's and Qualcomm's have no Level Zero driver (DirectML reaches them on Windows).
 - Tests on CI, which has no NPU: `test/npu/CMakeLists.txt` compiles the calls and checks the errors; `npu_matmul.ts`,
   `npu_run.ts`, `npu_conv_reduce.ts`, `npu_kernels.ts`, `npu_stencils.ts`, `npu_gather.ts`, `npu_index.ts`,
-  `npu_rows.ts`, `npu_values.ts`, `npu_index_values.ts`, `npu_loops.ts`, `npu_loop_bounds.ts`, `npu_sparse.ts`, `npu_ints.ts`, `npu_calls.ts` and `npu_groups.ts` run by hand.
+  `npu_rows.ts`, `npu_values.ts`, `npu_index_values.ts`, `npu_loops.ts`, `npu_loop_bounds.ts`, `npu_sparse.ts`, `npu_ints.ts`, `npu_batches.ts`, `npu_calls.ts` and `npu_groups.ts` run by hand.

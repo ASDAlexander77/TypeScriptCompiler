@@ -3067,6 +3067,33 @@ namespace mlirgen
             return mlirGenCallExpression(location, function, {}, operands, genContext);
         }
 
+        // the keys of an object of one of several shapes are those of the shape it is (as `for...in` walks them, #1569)
+        if (auto unionType = dyn_cast<mlir_ts::UnionType>(objectValue.getType());
+            unionType && method == "keys" && isUnionToldApartByTag(location, unionType)
+            && llvm::all_of(unionType.getTypes(), [&](mlir::Type member) {
+                   SmallVector<std::string> memberKeys;
+                   return forInFieldKeys(member, memberKeys);
+               }))
+        {
+            auto keysType = mlir_ts::ArrayType::get(getStringType());
+            return mlirGenOfUnionMember(location, keysType, objectValue, [&](mlir::Value memberValue) -> ValueOrLogicalResult {
+                SmallVector<std::string> memberKeys;
+                forInFieldKeys(memberValue.getType(), memberKeys);
+                NodeArray<Expression> names;
+                for (auto &key : memberKeys)
+                {
+                    names.push_back(nf.createStringLiteral(stows(key)));
+                }
+
+                auto namesLiteral = nf.createArrayLiteralExpression(names, false);
+                namesLiteral->pos = argument->pos;
+                namesLiteral->_end = argument->_end;
+                auto result = mlirGen(namesLiteral.as<Expression>(), genContext);
+                EXIT_IF_FAILED_OR_NO_VALUE(result)
+                return cast(location, keysType, V(result), genContext);
+            }, genContext);
+        }
+
         SmallVector<std::string> keys;
         if (!forInFieldKeys(objectValue.getType(), keys))
         {
