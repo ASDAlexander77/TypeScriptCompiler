@@ -10595,6 +10595,14 @@ class MLIRGenImpl
         EXIT_IF_FAILED_OR_NO_VALUE(resultRight)
         auto rightExpressionValue = V(resultRight);
 
+        // `s in o` of a module's `const s = Symbol("d")`: its type says which symbol, as for `o[s]` (mlirGenElementAccess, #1622)
+        if (auto literalType = dyn_cast<mlir_ts::LiteralType>(leftExpressionValue.getType());
+            literalType && isa<mlir_ts::SymbolType>(literalType.getElementType())
+            && !leftExpressionValue.getDefiningOp<mlir_ts::ConstantOp>())
+        {
+            leftExpressionValue = builder.create<mlir_ts::ConstantOp>(location, literalType, literalType.getValue());
+        }
+
         // `k in d` of a dictionary: whether it holds an entry k
         if (dictionaryClassInfoOf(rightExpressionValue.getType(), genContext))
         {

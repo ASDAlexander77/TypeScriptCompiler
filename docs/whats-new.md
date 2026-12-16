@@ -9,7 +9,8 @@
 - `Object.entries(o)` of an object gives `[string, T]` pairs, which can be destructured; `Object.fromEntries` takes a `Map`
   and an iterator too (#1609, #1612).
 - `xs.reduce<Record<string, T>>(f, {})`, and `xs.reduce(reducer, { count: 0, log: [] })` with a named reducer (#1610, #1611).
-- Keys that are symbols are left out of `Object.keys`, `for...in` and `JSON.stringify` (#1613).
+- Keys that are symbols are left out of `Object.keys`, `for...in` and `JSON.stringify` (#1613), and
+  `sym in o` finds one declared in the module (#1622).
 - `x instanceof Array` is `Array.isArray(x)` (#1614).
 - An object without an optional method of its interface (`run?(x: number): number`) can be given for it; the method reads as
   `undefined` (#1615).

@@ -61,7 +61,11 @@ function entries() {
     assert(text == "a2b4");
 }
 
+const moduleSymbol = Symbol("m");
+const keyedBySymbol = { [moduleSymbol]: 1, b: 2 };
+
 function symbols() {
+    assert(moduleSymbol in keyedBySymbol && "b" in keyedBySymbol && !("c" in keyedBySymbol));
     const s = Symbol("s");
     const o = { [s]: 1, b: 2 };
     let keys = "";
