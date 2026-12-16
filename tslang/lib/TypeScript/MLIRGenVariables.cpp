@@ -1298,6 +1298,23 @@ namespace mlirgen
         if (objectBindingElement->initializer && optionalFieldType)
         {
             auto subType = optionalFieldType.getElementType();
+            // a function of an interface (`{ cb = (x) => ... }: Opts`), read bound to the object: a function without `this`,
+            // as the default is (#1598)
+            auto plainType = functionTypeWithoutThis(subType);
+            if (auto boundType = dyn_cast<mlir_ts::BoundFunctionType>(subType); boundType && boundType.getNumInputs() > 0
+                && isa<mlir_ts::OpaqueType>(boundType.getInput(0)))
+            {
+                plainType = mlir_ts::HybridFunctionType::get(builder.getContext(), boundType.getInputs().drop_front(),
+                                                             boundType.getResults(), boundType.isVarArg());
+            }
+
+            if (plainType != subType)
+            {
+                CAST_A(plainValue, location, getOptionalType(plainType), value, genContext);
+                value = plainValue;
+                subType = plainType;
+            }
+
             auto res = optionalValueOrDefault(location, subType, value, objectBindingElement->initializer, genContext);
             EXIT_IF_FAILED_OR_NO_VALUE(res)
             subInit = V(res);
@@ -2302,6 +2319,30 @@ namespace mlirgen
         return getType(signature, genContext);
     }
     // An object literal of constants only (`{ a: 1, b: "x", c: { d: true } }`): what a `const` folds into a constant
+    // `{} as T`, `<T>{}`, `({})`: the literal
+    Node MLIRGenImpl::withoutAssertions(Node node)
+    {
+        while (true)
+        {
+            if (node == SyntaxKind::ParenthesizedExpression)
+            {
+                node = node.as<ParenthesizedExpression>()->expression;
+            }
+            else if (node == SyntaxKind::AsExpression)
+            {
+                node = node.as<AsExpression>()->expression;
+            }
+            else if (node == SyntaxKind::TypeAssertionExpression)
+            {
+                node = node.as<TypeAssertion>()->expression;
+            }
+            else
+            {
+                return node;
+            }
+        }
+    }
+
     bool MLIRGenImpl::isConstantObjectLiteral(Node node)
     {
         if (node != SyntaxKind::ObjectLiteralExpression)
@@ -2550,7 +2591,7 @@ namespace mlirgen
             // One of the module (no function: a global) is written by any function of the file: it was a read-only
             // constant global, whose write faulted or was lost (GitHub #1144)
             if (itemVarClass.type == VariableType::Const && !isUsing && !itemVarClass.isExport
-                && !item->type && isConstantObjectLiteral(item->initializer) && item->name == SyntaxKind::Identifier
+                && !item->type && isConstantObjectLiteral(withoutAssertions(item->initializer)) && item->name == SyntaxKind::Identifier
                 && constLiteralFieldsWritten(genContext.funcOp ? Node(genContext.functionBody) : Node(),
                                              MLIRHelper::getName(item->name.as<Identifier>())))
             {
@@ -3841,9 +3882,10 @@ namespace mlirgen
     //
     // One error says it. Every error on the way back out of the expansion follows from it, and so
     // does "can't find type" at each later mention of the alias; those are left out.
-    mlir::Type MLIRGenImpl::expandTypeAlias(mlir::Location location, StringRef name, llvm::function_ref<mlir::Type()> expand)
+    mlir::Type MLIRGenImpl::expandTypeAlias(mlir::Location location, StringRef name, llvm::function_ref<mlir::Type()> expand,
+                                            StringRef typeArguments)
     {
-        auto fullName = getFullNamespaceName(name).str();
+        auto fullName = getFullNamespaceName(name).str() + typeArguments.str();
         if (!typeAliasesInProgress.insert(fullName).second)
         {
             reportingCircularTypeAlias = true;
@@ -3941,7 +3983,28 @@ namespace mlirgen
             }
         }
 
-        return expandTypeAlias(location, name, [&]() { return getType(typeNode, genericTypeGenContext); });
+        // `DeepPartial<T>`, `{ [K in keyof T]?: T[K] extends object ? DeepPartial<T[K]> : T[K] }`: each level is of other type
+        // arguments, the type of a member, and it ends where the members do (#1600). One of the same arguments holds itself,
+        // and one that goes on without end (`List<T[]>` in `List<T>`) is stopped by the depth: the error, both
+        auto &depth = genericTypeAliasDepth[getFullNamespaceName(name)];
+        std::string typeArguments;
+        if (concreteArguments && depth < MaxGenericTypeAliasDepth)
+        {
+            SmallVector<std::string> arguments;
+            for (auto &typeParam : genericTypeGenContext.typeParamsWithArgs)
+            {
+                std::string text;
+                llvm::raw_string_ostream stream(text);
+                stream << typeParam.getKey() << "=" << std::get<1>(typeParam.getValue()) << ";";
+                arguments.push_back(stream.str());
+            }
+
+            llvm::sort(arguments);
+            typeArguments = "<" + llvm::join(arguments, "") + ">";
+        }
+
+        MLIRValueGuard<int> depthGuard(depth, depth + 1);
+        return expandTypeAlias(location, name, [&]() { return getType(typeNode, genericTypeGenContext); }, typeArguments);
     }
 
     // a type the namespace declares, or else one of the modules it imports (#1577)

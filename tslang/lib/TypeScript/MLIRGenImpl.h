@@ -2847,6 +2847,11 @@ class MLIRGenImpl
         mlir::Value functionRefValue, mlir::Type recieverType, const GenContext &genContext);
 
     mlir::Type numberWhereConstraintSays(mlir::Type type, mlir::Type constraintType);
+
+    bool isLiteralOrUnionOfThem(mlir::Type type);
+
+    mlir::Type literalsGivenFor(GenericFunctionInfo::TypePtr info, StringRef typeParamName, bool skipThisParam,
+                                mlir::ArrayRef<mlir::Value> operands);
     mlir::LogicalResult appendInferredTypes(mlir::Location location,
                                             llvm::SmallVector<TypeParameterDOM::TypePtr> &typeParams,
                                             StringMap<mlir::Type> &inferredTypes, IsGeneric &anyNamedGenericType,
@@ -21487,9 +21492,12 @@ class MLIRGenImpl
 
     mlir::Value resolveFunctionNameInNamespace(mlir::Location location, StringRef name, const GenContext &genContext);
 
-    mlir::Type expandTypeAlias(mlir::Location location, StringRef name, llvm::function_ref<mlir::Type()> expand);
+    mlir::Type expandTypeAlias(mlir::Location location, StringRef name, llvm::function_ref<mlir::Type()> expand,
+                               StringRef typeArguments = StringRef());
 
     bool constLiteralFieldsWritten(Node scope, StringRef name);
+
+    Node withoutAssertions(Node node);
 
     bool isConstantObjectLiteral(Node node);
 
@@ -28260,6 +28268,10 @@ class MLIRGenImpl
     // itself on the way is circular (resolveTypeByNameInNamespace).
     llvm::StringSet<> typeAliasesInProgress;
 
+    // how many levels of a generic alias are being expanded, each naming the next (expandGenericTypeAlias)
+    llvm::StringMap<int> genericTypeAliasDepth;
+    static constexpr int MaxGenericTypeAliasDepth = 32;
+
     // how deep a conditional type alias is inside itself (expandGenericTypeAlias)
     llvm::StringMap<int> conditionalTypeAliasDepth;
     static constexpr int MaxConditionalTypeAliasDepth = 8;
@@ -28341,6 +28353,9 @@ class MLIRGenImpl
 
     // the cast is an assertion's (`x as T`, `<T>x`): castArrayElementwise reads an array of a union as an array of members
     // of it only where the program says so
+    // while what `x as T` or `<T>x` says is made of x (not of a literal)
+    bool valueIsAsserted = false;
+
     bool castIsAssertion = false;
 
     // while an object or an array literal that is asserted (`{ ... } as T`) is generated, and those in it

@@ -419,6 +419,7 @@ namespace mlirgen
         // (asserted: an array of a union may be read as an array of members of it, castArrayElementwise)
         MLIRValueGuard<bool> assertionGuard(castIsAssertion);
         castIsAssertion = isa<mlir_ts::ArrayType>(typeInfo) && isa<mlir_ts::ArrayType>(exprValue.getType());
+        MLIRValueGuard<bool> valueGuard(valueIsAsserted, isa<mlir_ts::UnionType>(typeInfo));
         CAST_A(castedValue, location, typeInfo, exprValue, genContext);
         return castedValue;
     }
@@ -470,6 +471,7 @@ namespace mlirgen
         // (asserted: an array of a union may be read as an array of members of it, castArrayElementwise)
         MLIRValueGuard<bool> assertionGuard(castIsAssertion);
         castIsAssertion = isa<mlir_ts::ArrayType>(typeInfo) && isa<mlir_ts::ArrayType>(exprValue.getType());
+        MLIRValueGuard<bool> valueGuard(valueIsAsserted, isa<mlir_ts::UnionType>(typeInfo));
         CAST_A(castedValue, location, typeInfo, exprValue, genContext);
         return castedValue;
     }
@@ -2949,6 +2951,12 @@ namespace mlirgen
             EXIT_IF_FAILED_OR_NO_VALUE(membersResult)
             auto membersValue = V(membersResult);
             auto constArrayType = dyn_cast<mlir_ts::ConstArrayType>(membersValue.getType());
+            // (its values are of the enum, #1601; not of one of numbers and strings, as enumOfMemberAccess says)
+            if (method == "values" && constArrayType && !isa<mlir_ts::UnionType>(enumType.getElementType()))
+            {
+                return cast(location, getArrayType(enumType), membersValue, genContext);
+            }
+
             return constArrayType
                 ? cast(location, mlir_ts::ArrayType::get(mth.wideStorageType(mth.stripLiteralType(constArrayType.getElementType()))),
                        membersValue, genContext)
@@ -6149,6 +6157,34 @@ namespace mlirgen
     {
         auto location = loc(arrayLiteral);
 
+        // `[E.A, E.B]`: an array of E. Each is a constant, the enum's value, and the array was of those: a `string[]`, whose
+        // element could not index a `Record<E, T>` (#1601)
+        Node pattern = genContext.destructuringPattern;
+        if (!genContext.receiverType && !genContext.arrayLiteralAsTuple && !pattern
+            && arrayLiteral->elements.size() > 0)
+        {
+            mlir_ts::EnumType enumType;
+            auto allOfOneEnum = true;
+            for (auto element : arrayLiteral->elements)
+            {
+                auto elementEnum = enumOfMemberAccess(element, genContext);
+                allOfOneEnum = elementEnum && (!enumType || enumType == elementEnum);
+                if (!allOfOneEnum)
+                {
+                    break;
+                }
+
+                enumType = elementEnum;
+            }
+
+            if (allOfOneEnum)
+            {
+                GenContext enumGenContext(genContext);
+                enumGenContext.receiverType = getArrayType(enumType);
+                return mlirGen(arrayLiteral, enumGenContext);
+            }
+        }
+
         SmallVector<ArrayElement> values;
         struct ArrayInfo arrayInfo{};
         if (mlir::failed(processArrayValues(arrayLiteral->elements, values, arrayInfo, genContext)))
@@ -7059,7 +7095,7 @@ namespace mlirgen
                     // `{} as { x?: number; d: number }`: TypeScript takes it (not `const o: { ... } = {}`). x is undefined, and
                     // d has no value: empty, as every field is where none may be absent (#1581)
                     auto hasNever = llvm::any_of(destTupleFields, [](const mlir_ts::FieldInfo &field) { return isa<mlir_ts::NeverType>(field.type); });
-                    if (literalIsAsserted && hasAbsentableField && !hasNever)
+                    if (literalIsAsserted && (hasAbsentableField || !isInterface) && !hasNever)
                     {
                         SmallVector<mlir::Value> values;
                         for (auto &field : destTupleFields)

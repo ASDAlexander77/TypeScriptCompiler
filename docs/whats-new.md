@@ -1,5 +1,15 @@
 # What's new
 
+- An object, or an element of an array of objects, can be asserted to a union of object types: `o as Shape`. It is the member
+  whose required fields it has (#1597).
+- An arrow function can be the default of a destructured option whose type is an interface: `{ format = (x) => ... }: Options`
+  (#1598).
+- `{ ...record, [key]: value }` of a `Record<string, T>` is a `Record<string, T>`, as in the usual `reduce` (#1599).
+- A mapped type can name itself for its members: `DeepPartial<T>`, `DeepReadonly<T>`. A mapped type of a primitive is the
+  primitive, and optional members stay optional (#1600).
+- `[E.A, E.B]` and `Object.values(E)` are arrays of the enum E, whose elements index a `Record<E, T>` (#1601).
+- `pick(o, ["a", "b"])` and `pick(o, "a", "b")` of `K extends keyof T`: K is `"a" | "b"`, and `r[k] = o[k]` can be written to a
+  `const r = {} as Pick<T, K>` (#1602).
 - A method of an object literal given for an optional member is called: `const r: { run?: () => void } = { run() { ... } }` threw
   "a function that is not there is called", and so did some arrow functions under `-mm=own` (#1585).
 - The type of a method read from an interface, a type literal or a class (`P["m"]`, `{ [K in keyof P]: P[K] }`, `Pick<P, "m">`,

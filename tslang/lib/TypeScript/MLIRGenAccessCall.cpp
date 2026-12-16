@@ -13847,10 +13847,14 @@ function __gpu_sort_T(__a: T[]) {
                 if (property == SyntaxKind::SpreadAssignment)
                 {
                     auto spreadType = evaluate(property.as<SpreadAssignment>()->expression, genContext);
-                    if (auto classInfo = dictionaryClassInfoOf(spreadType, genContext); classInfo && classInfo->typeParamsWithArgs.size() == 1)
+                    // (a `Record<string, T>` carries the alias's own type arguments too, and was read as its members, #1599)
+                    if (dictionaryClassInfoOf(spreadType, genContext))
                     {
-                        valueTypes.push_back(std::get<1>(classInfo->typeParamsWithArgs.begin()->getValue()));
-                        continue;
+                        if (auto entryType = indexSignatureValueType(spreadType, getStringType(), genContext))
+                        {
+                            valueTypes.push_back(entryType);
+                            continue;
+                        }
                     }
 
                     llvm::SmallVector<mlir_ts::FieldInfo> fields;

@@ -4289,6 +4289,44 @@ namespace mlirgen
                         }
                     }
 
+                    // an object asserted to be of a union of object types (`o as Shape`, o a `{ kind: string; r: number }`): the one
+                    // member whose required fields it all has (#1597). What its literal fields hold is what the program says it is
+                    if (valueIsAsserted && isa<mlir_ts::TupleType, mlir_ts::ConstTupleType, mlir_ts::ObjectType>(valueType))
+                    {
+                        llvm::SmallVector<mlir_ts::FieldInfo> sourceFields;
+                        if (mlir::succeeded(mth.getFields(valueType, sourceFields, true)))
+                        {
+                            mlir::Type fitting;
+                            auto fittingCount = 0;
+                            for (auto subType : types)
+                            {
+                                llvm::SmallVector<mlir_ts::FieldInfo> memberFields;
+                                if (!isa<mlir_ts::TupleType, mlir_ts::ObjectType>(subType)
+                                    || mlir::failed(mth.getFields(subType, memberFields, true)))
+                                {
+                                    continue;
+                                }
+
+                                auto hasAll = llvm::all_of(memberFields, [&](auto &memberField) {
+                                    return memberField.isConditional || isa<mlir_ts::OptionalType>(memberField.type)
+                                           || llvm::any_of(sourceFields, [&](auto &sourceField) { return sourceField.id == memberField.id; });
+                                });
+                                if (hasAll)
+                                {
+                                    fitting = subType;
+                                    fittingCount++;
+                                }
+                            }
+
+                            if (fittingCount == 1)
+                            {
+                                MLIRValueGuard<bool> valueGuard(valueIsAsserted, false);
+                                CAST(value, location, fitting, value, genContext);
+                                return V(builder.create<mlir_ts::CastOp>(location, type, value));
+                            }
+                        }
+                    }
+
                     // an array given to a union with one array in it (`f(["a"])` for `["a"] | I`, whose `["a"]` is an array of
                     // "a"): that array, its elements converted (it was "'ts.Cast' op type [const_array] can't be stored")
                     if (isa<mlir_ts::ConstArrayType, mlir_ts::ArrayType>(valueType))
@@ -7630,7 +7668,11 @@ namespace mlirgen
                             return targetMember == member || numberWidensInto(member, targetMember);
                         });
                     });
-                if ((hasUnsupportedType || widensIntoTarget) && isUnionToldApartByTag(location, unionType))
+                // ...and a union of object types asserted to be another (`l[0] as Shape`, l of two literals, #1597)
+                auto assertedObjects = valueIsAsserted && targetUnion && llvm::all_of(unionType.getTypes(), [](mlir::Type member) {
+                    return isa<mlir_ts::ObjectType, mlir_ts::TupleType, mlir_ts::ConstTupleType>(member);
+                });
+                if ((hasUnsupportedType || widensIntoTarget || assertedObjects) && isUnionToldApartByTag(location, unionType))
                 {
                     return mlirGenOfUnionMember(location, type, value, [&](mlir::Value memberValue) -> ValueOrLogicalResult {
                         return cast(location, type, memberValue, genContext);

@@ -1090,6 +1090,103 @@ namespace mlirgen
     // number`, `M extends number | string`): a `number`, as one given to a parameter of that type is. It was refused by
     // the constraint (#1516). Not an integer in an object or an array: the argument would be copied to hold a number,
     // and what the function writes lost - an object's field is made a number instead (collectFieldsNumberAtUse).
+    bool MLIRGenImpl::isLiteralOrUnionOfThem(mlir::Type type)
+    {
+        if (auto unionType = dyn_cast<mlir_ts::UnionType>(type))
+        {
+            return llvm::all_of(unionType.getTypes(), [](mlir::Type member) { return isa<mlir_ts::LiteralType>(member); });
+        }
+
+        return isa<mlir_ts::LiteralType>(type);
+    }
+
+    // The string literals given for the parameters of a type parameter's type, or of an array of it, as a union. No type where
+    // anything else is given for one.
+    mlir::Type MLIRGenImpl::literalsGivenFor(GenericFunctionInfo::TypePtr info, StringRef typeParamName, bool skipThisParam,
+                                             mlir::ArrayRef<mlir::Value> operands)
+    {
+        auto isTypeParam = [&](mlir::Type type) {
+            auto genericType = dyn_cast_or_null<mlir_ts::NamedGenericType>(type);
+            return genericType && genericType.getName().getValue() == typeParamName;
+        };
+
+        SmallVector<mlir::Type> literals;
+        auto addText = [&](mlir::Attribute attr) {
+            auto text = dyn_cast_or_null<mlir::StringAttr>(attr);
+            if (!text)
+            {
+                return false;
+            }
+
+            mlir::Type literal = mlir_ts::LiteralType::get(builder.getStringAttr(text.getValue()), getStringType());
+            if (!llvm::is_contained(literals, literal))
+            {
+                literals.push_back(literal);
+            }
+
+            return true;
+        };
+
+        std::function<bool(mlir::Value, bool)> addLiterals = [&](mlir::Value value, bool elements) {
+            while (auto castOp = value.getDefiningOp<mlir_ts::CastOp>())
+            {
+                value = castOp.getIn();
+            }
+
+            if (elements)
+            {
+                if (auto arrayOp = value.getDefiningOp<mlir_ts::CreateArrayOp>())
+                {
+                    return llvm::all_of(arrayOp.getItems(), [&](mlir::Value item) { return addLiterals(item, false); });
+                }
+
+                auto constantOp = value.getDefiningOp<mlir_ts::ConstantOp>();
+                auto items = constantOp ? dyn_cast<mlir::ArrayAttr>(constantOp.getValue()) : mlir::ArrayAttr();
+                return items && llvm::all_of(items, addText);
+            }
+
+            if (auto literalType = dyn_cast<mlir_ts::LiteralType>(value.getType()))
+            {
+                return addText(literalType.getValue());
+            }
+
+            auto constantOp = value.getDefiningOp<mlir_ts::ConstantOp>();
+            return constantOp && addText(constantOp.getValue());
+        };
+
+        auto params = info->funcOp ? info->funcOp->getParams() : ArrayRef<FunctionParamDOM::TypePtr>();
+        size_t first = skipThisParam ? 1 : 0;
+        for (size_t index = first; index < params.size(); index++)
+        {
+            auto param = params[index];
+            auto paramType = param->getType() ? mth.stripOptionalType(param->getType()) : mlir::Type();
+            auto arrayType = dyn_cast_or_null<mlir_ts::ArrayType>(paramType);
+            auto ofElements = arrayType && isTypeParam(arrayType.getElementType());
+            if (!ofElements && !isTypeParam(paramType))
+            {
+                continue;
+            }
+
+            auto operandIndex = index - first;
+            if (param->getIsMultiArgsParam())
+            {
+                for (; operandIndex < operands.size(); operandIndex++)
+                {
+                    if (!addLiterals(operands[operandIndex], false) && !addLiterals(operands[operandIndex], true))
+                    {
+                        return mlir::Type();
+                    }
+                }
+            }
+            else if (operandIndex < operands.size() && !addLiterals(operands[operandIndex], ofElements))
+            {
+                return mlir::Type();
+            }
+        }
+
+        return literals.empty() ? mlir::Type() : literals.size() == 1 ? literals.front() : getUnionType(literals);
+    }
+
     mlir::Type MLIRGenImpl::numberWhereConstraintSays(mlir::Type type, mlir::Type constraintType)
     {
         if (!constraintType || !isa<mlir::IntegerType>(type))
@@ -1834,6 +1931,19 @@ namespace mlirgen
                     else
                     {
                         keepsLiteral = constraintType && isLiteral(constraintType);
+                    }
+                }
+                // ...and one given several, each a literal (`pick(o, "a", "b")`, `pick(o, ["a", "b"])` of `K extends keyof T`,
+                // `ks: K[]`): K is `"a" | "b"`. Their array is one of `string`, which has no key of T to read (#1602)
+                if (!keepsLiteral && constraint && isa<mlir_ts::StringType>(type))
+                {
+                    if (auto constraintType = getType(constraint, constraintGenContext); constraintType && isLiteralOrUnionOfThem(constraintType))
+                    {
+                        if (auto literalsType = literalsGivenFor(functionGenericTypeInfo, name, skipThisParam, instantiateGenContext.callOperands))
+                        {
+                            type = literalsType;
+                            keepsLiteral = true;
+                        }
                     }
                 }
                 // ...and the keys of a mapped type, inferred from the fields given (tryInferMapped)

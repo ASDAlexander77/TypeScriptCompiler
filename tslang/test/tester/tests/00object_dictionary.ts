@@ -119,7 +119,19 @@ function total(c: Counts) {
     return sum;
 }
 
+// `{ ...record, [k]: v }` of a Record is one (#1599): the alias's type arguments hid its value type, and the members of the
+// class were spread
+type NumbersByKey<K extends string, V> = { [P in K]: V };
+
+function spreadOfRecord() {
+    const a: NumbersByKey<string, number> = { z: 1 };
+    const k = "q" + 1;
+    const b = { ...a, [k]: 2 };
+    assert(b["q1"] == 2 && b["z"] == 1);
+}
+
 function main() {
+    spreadOfRecord();
     const d: { [key: string]: number } = { a: 1, get: 5 };
     const k = "x" + 1;
     d[k] = 2;
