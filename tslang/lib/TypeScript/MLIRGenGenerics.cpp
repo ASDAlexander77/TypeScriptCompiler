@@ -262,6 +262,70 @@ namespace mlirgen
         return false;
     }
 
+    // `{ [P in K]: V }` given `{ a: 1, b: 2 }`: K is the names of the fields, `"a" | "b"`, and V is inferred from each of
+    // them. Given a union of objects (the element of `[{ a: 1 }, { b: 2 }]`), the names of them all (#1562)
+    bool MLIRGenImpl::tryInferMapped(mlir::Location location, mlir::Type templateType, mlir::Type concreteType,
+                        StringMap<mlir::Type> &results, const GenContext &genContext)
+    {
+        auto mappedType = dyn_cast<mlir_ts::MappedType>(templateType);
+        auto keysType = mappedType ? dyn_cast<mlir_ts::NamedGenericType>(mappedType.getConstrainType()) : mlir_ts::NamedGenericType();
+        if (!keysType || mappedType.getNameType() != mappedType.getConstrainType())
+        {
+            return false;
+        }
+
+        SmallVector<mlir::Type> objects;
+        if (auto unionType = dyn_cast<mlir_ts::UnionType>(concreteType))
+        {
+            objects.append(unionType.getTypes().begin(), unionType.getTypes().end());
+        }
+        else
+        {
+            objects.push_back(concreteType);
+        }
+
+        SmallVector<mlir::Type> keys;
+        SmallVector<mlir::Type> values;
+        for (auto object : objects)
+        {
+            auto tupleType = dyn_cast<mlir_ts::TupleType>(mth.removeConstType(objectTypesAsTuples(object)));
+            if (!tupleType)
+            {
+                return false;
+            }
+
+            for (auto &field : tupleType.getFields())
+            {
+                auto name = dyn_cast_or_null<mlir::StringAttr>(field.id);
+                if (!name)
+                {
+                    return false;
+                }
+
+                mlir::Type key = mlir_ts::LiteralType::get(builder.getStringAttr(name.getValue()), getStringType());
+                if (!llvm::is_contained(keys, key))
+                {
+                    keys.push_back(key);
+                }
+
+                values.push_back(field.type);
+            }
+        }
+
+        if (keys.empty())
+        {
+            return false;
+        }
+
+        inferType(location, keysType, keys.size() == 1 ? keys.front() : getUnionType(keys), results, genContext);
+        for (auto value : values)
+        {
+            inferType(location, mth.stripOptionalType(mappedType.getElementType()), mth.stripOptionalType(value), results, genContext);
+        }
+
+        return true;
+    }
+
     // `Ref<T>` from a `Ref<Item>`. Without it a parameter `Ref<T>`, or a tuple alias holding one
     // (`Vec<T> = [first: Ref<T> | null, ...]`), inferred nothing, and T had to be given explicitly.
     bool MLIRGenImpl::tryInferRef(mlir::Location location, mlir::Type templateType, mlir::Type concreteType,
@@ -580,6 +644,12 @@ namespace mlirgen
 
         // array -> array
         if (tryInferArray(location, templateType, concreteType, results, genContext))
+        {
+            return;
+        }
+
+        // { [P in K]: T } -> { a: ..., b: ... }
+        if (tryInferMapped(location, templateType, concreteType, results, genContext))
         {
             return;
         }
@@ -1540,6 +1610,23 @@ namespace mlirgen
         return mlir::success();
     }
 
+    // whether a parameter of the function is of a mapped type over the type parameter, `{ [P in K]: T }` or an array of it
+    bool MLIRGenImpl::isKeysOfMappedParameter(GenericFunctionInfo::TypePtr functionGenericTypeInfo, StringRef typeParamName)
+    {
+        auto funcType = functionGenericTypeInfo->funcType;
+        return funcType && llvm::any_of(funcType.getInputs(), [&](mlir::Type input) {
+            auto type = mth.stripOptionalType(input);
+            if (auto arrayType = dyn_cast<mlir_ts::ArrayType>(type))
+            {
+                type = arrayType.getElementType();
+            }
+
+            auto mappedType = dyn_cast<mlir_ts::MappedType>(type);
+            auto keysType = mappedType ? dyn_cast<mlir_ts::NamedGenericType>(mappedType.getConstrainType()) : mlir_ts::NamedGenericType();
+            return keysType && keysType.getName().getValue() == typeParamName;
+        });
+    }
+
     std::tuple<mlir::LogicalResult, mlir_ts::FunctionType, std::string> MLIRGenImpl::instantiateErasedGenericFunction(
         mlir::Location location, StringRef name, const GenContext &genContext)
     {
@@ -1726,6 +1813,14 @@ namespace mlirgen
                         keepsLiteral = constraintType && isLiteral(constraintType);
                     }
                 }
+                // ...and the keys of a mapped type, inferred from the fields given (tryInferMapped)
+                if (!keepsLiteral && isKeysOfMappedParameter(functionGenericTypeInfo, name))
+                {
+                    auto unionType = dyn_cast<mlir_ts::UnionType>(type);
+                    keepsLiteral = isa<mlir_ts::LiteralType>(type)
+                        || (unionType && llvm::all_of(unionType.getTypes(), [](mlir::Type member) { return isa<mlir_ts::LiteralType>(member); }));
+                }
+
                 auto widenType = keepsLiteral ? type : mth.wideStorageType(type);
                 if (constraint && isa<mlir::IntegerType>(widenType))
                 {

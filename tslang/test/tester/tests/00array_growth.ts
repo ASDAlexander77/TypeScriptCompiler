@@ -24,11 +24,11 @@ function main() {
     for (let i = 0; i < 50; i++) boxes.pop();
     assert(boxes.length == 50 && boxes[49].v == 49, "class elements across growth and pops");
 
-    // pop and shift on an empty array return a zeroed element and leave the length at 0
+    // pop and shift on an empty array give undefined and leave the length at 0
     const e: number[] = [];
     const p = e.pop();
     const sh = e.shift();
-    assert(e.length == 0 && p == 0 && sh == 0, "pop and shift on an empty array");
+    assert(e.length == 0 && p === undefined && sh === undefined, "pop and shift on an empty array");
     e.push(1);
     assert(e.length == 1 && e[0] == 1, "a push after pop and shift on an empty array");
 

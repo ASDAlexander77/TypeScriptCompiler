@@ -509,7 +509,20 @@ namespace mlirgen
                 LLVM_DEBUG(llvm::dbgs() << "\n!! replacing existing type for: " << name
                                         << " exist type: " << existType.second << " new type: " << type << "\n";);
 
-                if (!isa<mlir_ts::NamedGenericType>(existType.second) && mergeTypes && !arrayMerge &&
+                // a key already among the keys T is (`read({ a: 1, b: 2 }, "b")` for `{ [P in K]: V }` and `k: K`)
+                auto isLiteralAmong = [](mlir::Type literal, mlir::Type keys) {
+                    auto unionType = dyn_cast<mlir_ts::UnionType>(keys);
+                    return unionType && isa<mlir_ts::LiteralType>(literal) && llvm::is_contained(unionType.getTypes(), literal);
+                };
+                if (mergeTypes && isLiteralAmong(type, existType.second))
+                {
+                    type = existType.second;
+                }
+                else if (mergeTypes && isLiteralAmong(existType.second, type))
+                {
+                    // ...in either order
+                }
+                else if (!isa<mlir_ts::NamedGenericType>(existType.second) && mergeTypes && !arrayMerge &&
                     mth.numberLiteralFits(type, existType.second))
                 {
                     // a number literal argument yields to the type T already has from another one, when
@@ -2756,14 +2769,32 @@ namespace mlirgen
             }
         }
 
-        if (auto keyOfType = dyn_cast<mlir_ts::KeyOfType>(constrainType))
+        // `{ [K in ...]?: T }`: each field may be missing, `-?`: none may
+        auto questionToken = mappedTypeNode->questionToken;
+        auto withQuestion = [&](mlir::Type type) -> mlir::Type {
+            if (!type || !questionToken || isa<mlir_ts::NeverType, mlir_ts::AnyType, mlir_ts::UnknownType>(type))
+            {
+                return type;
+            }
+
+            if (questionToken == SyntaxKind::MinusToken)
+            {
+                return mth.stripOptionalType(type);
+            }
+
+            return isa<mlir_ts::OptionalType>(type) ? type : mlir::Type(getOptionalType(type));
+        };
+
+        // `{ [P in K]: T }` of a K not known yet: as of `keyof T`, below. K is inferred from the fields of what is given
+        // (tryInferMapped, #1562)
+        if (isa<mlir_ts::KeyOfType, mlir_ts::NamedGenericType>(constrainType))
         {
             // `{ [K in keyof T]: T[K] }` of a T not known yet: K stands for its constraint (`keyof T`) while the
             // template and the `as` clause are read, and is the key when there is no `as` clause
             GenContext keyOfGenContext(genContext);
             keyOfGenContext.typeParamsWithArgs.insert({typeParam->getName(), std::make_pair(typeParam, constrainType)});
 
-            auto type = getType(mappedTypeNode->type, keyOfGenContext);
+            auto type = withQuestion(getType(mappedTypeNode->type, keyOfGenContext));
             auto nameType = hasNameType ? getType(mappedTypeNode->nameType, keyOfGenContext) : constrainType;
             if (!type || !nameType)
             {
@@ -2780,7 +2811,7 @@ namespace mlirgen
         auto processKeyItem = [&] (mlir::SmallVector<mlir_ts::FieldInfo> &fields, mlir::Type typeParamItem) {
             mappedTypeGenContext.typeParamsWithArgs.insert({typeParam->getName(), std::make_pair(typeParam, typeParamItem)});
 
-            auto type = getType(mappedTypeNode->type, mappedTypeGenContext);
+            auto type = withQuestion(getType(mappedTypeNode->type, mappedTypeGenContext));
             if (!type)
             {
                 // TODO: do we need to return error?

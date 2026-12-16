@@ -1474,6 +1474,52 @@ namespace mlirgen
             return cast(location, type, V(asString), genContext, disableStrictNullCheck);
         }
 
+        // `const ch: char = 'a'`: a literal of one character is that character (#1574: the low byte of the text's address
+        // was taken). Any other string is no character - s[0] is.
+        auto unionOfChar = dyn_cast<mlir_ts::UnionType>(type);
+        auto takesChar = isa<mlir_ts::CharType>(type)
+            || (unionOfChar && llvm::any_of(unionOfChar.getTypes(), [](mlir::Type member) { return isa<mlir_ts::CharType>(member); })
+                && llvm::none_of(unionOfChar.getTypes(), [&](mlir::Type member) { return isa<mlir_ts::StringType>(mth.stripLiteralType(member)); }));
+        auto firstCharacterOf = [&](mlir::Value text) -> mlir::Value {
+            auto charType = mlir_ts::CharType::get(builder.getContext());
+            auto first = builder.create<mlir_ts::ConstantOp>(location, builder.getI32Type(), builder.getI32IntegerAttr(0));
+            auto elementRef = builder.create<mlir_ts::ElementRefOp>(location, mlir_ts::RefType::get(charType), text, first);
+            return builder.create<mlir_ts::LoadOp>(location, charType, elementRef);
+        };
+        // (an `any` given a character holds it as a string: read back, it is that string's first)
+        if (isa<mlir_ts::CharType>(type) && isa<mlir_ts::AnyType, mlir_ts::UnknownType>(valueType))
+        {
+            auto text = cast(location, getStringType(), value, genContext);
+            EXIT_IF_FAILED_OR_NO_VALUE(text)
+            return firstCharacterOf(V(text));
+        }
+
+        if (takesChar && isa<mlir_ts::StringType>(mth.stripLiteralType(valueType)))
+        {
+            auto charType = mlir_ts::CharType::get(builder.getContext());
+            auto constantOp = value.getDefiningOp<mlir_ts::ConstantOp>();
+            auto text = constantOp ? dyn_cast<mlir::StringAttr>(constantOp.getValue()) : mlir::StringAttr();
+            mlir::Value character;
+            if (text && text.getValue().size() == 1)
+            {
+                auto code = builder.create<mlir_ts::ConstantOp>(location, builder.getI8Type(),
+                                                                builder.getI8IntegerAttr(text.getValue().front()));
+                character = builder.create<mlir_ts::CastOp>(location, charType, code);
+            }
+            else if (!text && isInHelperSource(location, genContext))
+            {
+                character = firstCharacterOf(value);
+            }
+            else
+            {
+                emitError(location) << "type '" << to_print(valueType) << "' is not assignable to type '" << to_print(type)
+                                    << "': a character of a string is s[0]";
+                return mlir::failure();
+            }
+
+            return cast(location, type, character, genContext, disableStrictNullCheck);
+        }
+
         // `const m: { [n: number]: string } = ["a"]`: an array is no dictionary (taken for one, the program crashed)
         if (auto classType = dyn_cast<mlir_ts::ClassType>(type);
             classType && isa<mlir_ts::ArrayType, mlir_ts::ConstArrayType>(valueType) && dictionaryClassInfoOf(classType, genContext))

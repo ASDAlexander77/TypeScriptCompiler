@@ -3067,6 +3067,33 @@ namespace mlirgen
             return mlirGenCallExpression(location, function, {}, operands, genContext);
         }
 
+        // the keys of an object of one of several shapes are those of the shape it is (as `for...in` walks them, #1569)
+        if (auto unionType = dyn_cast<mlir_ts::UnionType>(objectValue.getType());
+            unionType && method == "keys" && isUnionToldApartByTag(location, unionType)
+            && llvm::all_of(unionType.getTypes(), [&](mlir::Type member) {
+                   SmallVector<std::string> memberKeys;
+                   return forInFieldKeys(member, memberKeys);
+               }))
+        {
+            auto keysType = mlir_ts::ArrayType::get(getStringType());
+            return mlirGenOfUnionMember(location, keysType, objectValue, [&](mlir::Value memberValue) -> ValueOrLogicalResult {
+                SmallVector<std::string> memberKeys;
+                forInFieldKeys(memberValue.getType(), memberKeys);
+                NodeArray<Expression> names;
+                for (auto &key : memberKeys)
+                {
+                    names.push_back(nf.createStringLiteral(stows(key)));
+                }
+
+                auto namesLiteral = nf.createArrayLiteralExpression(names, false);
+                namesLiteral->pos = argument->pos;
+                namesLiteral->_end = argument->_end;
+                auto result = mlirGen(namesLiteral.as<Expression>(), genContext);
+                EXIT_IF_FAILED_OR_NO_VALUE(result)
+                return cast(location, keysType, V(result), genContext);
+            }, genContext);
+        }
+
         SmallVector<std::string> keys;
         if (!forInFieldKeys(objectValue.getType(), keys))
         {
@@ -3122,9 +3149,129 @@ namespace mlirgen
         return arrayValue;
     }
 
+    // `Promise.allSettled([f(1), g()])`: a promise is its value, settled already, so one that is rejected threw while the
+    // array was made, and allSettled never ran (#1555). Each element is made in a function that catches what it throws:
+    //   [settle(() => f(1)), settle(() => g())]       xs.map(x => f(x)) -> xs.map(x => settle(() => f(x)))
+    // Nothing for any other argument - an array made before has thrown already.
+    Expression MLIRGenImpl::allSettledOfCalls(CallExpression callExpression)
+    {
+        auto callee = callExpression->expression;
+        if (callee != SyntaxKind::PropertyAccessExpression || callExpression->arguments.size() != 1)
+        {
+            return undefined;
+        }
+
+        auto access = callee.as<PropertyAccessExpression>();
+        if (access->expression != SyntaxKind::Identifier || MLIRHelper::getName(access->expression.as<Identifier>()) != "Promise"
+            || MLIRHelper::getName(access->name) != "allSettled" || symbolTable.lookup("Promise").first)
+        {
+            return undefined;
+        }
+
+        NodeFactory nf(NodeFactoryFlags::None);
+        auto placed = [&](auto made, auto source) {
+            made->pos = source->pos;
+            made->_end = source->_end;
+            return made;
+        };
+        // (what runs in a function of its own can't await for the one around it)
+        auto awaits = [&](Node node) {
+            auto found = false;
+            FilterVisitorSkipFuncsAST<Node> visitor(SyntaxKind::AwaitExpression, [&](auto) { found = true; });
+            visitor.visit(node);
+            return found;
+        };
+        auto settled = [&](ModifiersArray modifiers, Node body) -> Expression {
+            auto thunk = placed(nf.createArrowFunction(modifiers, undefined, NodeArray<ParameterDeclaration>(), undefined,
+                                                       nf.createToken(SyntaxKind::EqualsGreaterThanToken), body), body);
+            NodeArray<Expression> arguments;
+            arguments.push_back(thunk);
+            return placed(nf.createCallExpression(placed(nf.createIdentifier(S(".settle")), body), undefined, arguments), body);
+        };
+
+        auto argument = stripParentheses(callExpression->arguments.front());
+        if (argument == SyntaxKind::ArrayLiteralExpression)
+        {
+            // (values that call nothing can't throw: the library's own, whose result says each is fulfilled)
+            auto calls = false;
+            FilterVisitorSkipFuncsAST<CallExpression> callVisitor(SyntaxKind::CallExpression, [&](auto) { calls = true; });
+            callVisitor.visit(argument);
+            if (!calls)
+            {
+                return undefined;
+            }
+
+            NodeArray<Expression> elements;
+            for (auto element : argument.as<ArrayLiteralExpression>()->elements)
+            {
+                if (element == SyntaxKind::SpreadElement || element == SyntaxKind::OmittedExpression || awaits(element))
+                {
+                    return undefined;
+                }
+
+                elements.push_back(settled(undefined, element));
+            }
+
+            return elements.empty() ? Expression() : placed(nf.createArrayLiteralExpression(elements, false), argument).as<Expression>();
+        }
+
+        if (argument == SyntaxKind::CallExpression)
+        {
+            auto mapCall = argument.as<CallExpression>();
+            if (mapCall->expression != SyntaxKind::PropertyAccessExpression || mapCall->arguments.size() != 1
+                || MLIRHelper::getName(mapCall->expression.as<PropertyAccessExpression>()->name) != "map")
+            {
+                return undefined;
+            }
+
+            auto callback = stripParentheses(mapCall->arguments.front());
+            NodeArray<ParameterDeclaration> parameters;
+            Expression body = undefined;
+            if (callback == SyntaxKind::ArrowFunction)
+            {
+                auto arrow = callback.as<ArrowFunction>();
+                parameters = arrow->parameters;
+                body = settled(arrow->modifiers, arrow->body);
+            }
+            else if (callback == SyntaxKind::Identifier)
+            {
+                auto name = placed(nf.createIdentifier(S(".settled")), callback);
+                parameters.push_back(placed(nf.createParameterDeclaration(undefined, undefined, name), callback));
+                NodeArray<Expression> callArguments;
+                callArguments.push_back(placed(nf.createIdentifier(S(".settled")), callback));
+                body = settled(undefined, placed(nf.createCallExpression(callback, undefined, callArguments), callback));
+            }
+            else
+            {
+                return undefined;
+            }
+
+            NodeArray<Expression> mapArguments;
+            mapArguments.push_back(placed(nf.createArrowFunction(undefined, undefined, parameters, undefined,
+                                                                 nf.createToken(SyntaxKind::EqualsGreaterThanToken), body), callback));
+            return placed(nf.createCallExpression(mapCall->expression, undefined, mapArguments), argument).as<Expression>();
+        }
+
+        return undefined;
+    }
+
     ValueOrLogicalResult MLIRGenImpl::mlirGen(CallExpression callExpression, const GenContext &genContext)
     {
         auto location = loc(callExpression);
+
+        if (auto settled = allSettledOfCalls(callExpression))
+        {
+            removeGenericFunctionMap(".settle");
+            if (mlir::failed(parsePartialStatements(
+                    S("function __settle<T>(f: () => T): { status: string, value?: T, reason?: any } {\n"
+                      "try { return { status: 'fulfilled', value: f() }; }\n"
+                      "catch (e) { return { status: 'rejected', reason: e }; }\n}\n"))))
+            {
+                return mlir::failure();
+            }
+
+            return mlirGen(settled, genContext);
+        }
 
         // `Array.isArray(x)`: `typeof x === "array"` (arrayIsArrayAsTypeOf)
         if (auto asTypeOf = arrayIsArrayAsTypeOf(callExpression))

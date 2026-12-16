@@ -1,5 +1,26 @@
 # What's new
 
+- A type alias of object types can name itself: `type Tree = { v: number, kids: Tree[] }`, `type Expr = { t: "num", v:
+  number } | { t: "add", l: Expr, r: Expr }`, also generic, through another alias, and exported. Its object types are
+  interfaces. It was `circularly references itself`, which an alias with no object type on the way (`type J = string |
+  J[]`) still is (#1556).
+- A module's own names are its own where a module it imports, directly or through another, declares them too, exported or
+  not. It was `redefinition of symbol`, or the other module's declaration was used. Two imported modules that export the
+  same name still clash (#1542, #1577).
+- `Promise.allSettled([f(1), g()])` and `Promise.allSettled(xs.map(f))` give `{ status: "rejected", reason }` for a promise
+  that is rejected; the call threw. Promises put in an array before the call still throw where they are made (#1555).
+- A method's rest parameter can begin at another parameter than its base's or its interface's (`on(a: any, ...r: any[])`
+  for `on(...r: any[])`, and the other way): each call through the other makes an array of its own (#1536).
+- `for...in`, `Object.keys` and `JSON.stringify` work on a value that is one of several object shapes, as an element of
+  `[{ a: 1 }, { b: "x" }]` is (#1569).
+- A mapped type over a type parameter (`{ [P in K]?: V }`) can be a parameter's type, an array's element too, and its `?`
+  and `-?` are read (#1562).
+- A string literal of one character given to a `char` is that character; it was a byte of the string's address. Any other
+  string is an error (#1574).
+- A function, or a method, that calls itself as the value of an arrow in its body (`t.kids.forEach(k => walk(k))`)
+  compiles; a method needs its return type only where it returns a value. `pop`, `shift` and `push` can be called on an
+  array literal (#1576).
+- `-mm=own`: an `any` narrowed to a number can be made a string (`${i}`) (#1573).
 - An object a function returns is changed itself, not a copy, by a function that takes its integer field as a `number`,
   also where the returning function is declared first or is an arrow (`const make = () => ({ n: 2 })`). It was copied,
   with the "Cloned object is used" warning (#1518).
@@ -46,6 +67,10 @@
   is given the arguments; its first parameter silently had the whole array. A rest parameter that begins at another
   parameter than the base's is an error (#1532). An optional parameter of a function given for `(...r: any[]) => void` is
   `undefined` where no argument is given; it was read past the array's end (#1537).
+- `pop` and `shift` are `T | undefined`, as in TypeScript: `undefined` of an empty array, where a number array gave `0` and
+  a string array an empty string. `while ((x = a.pop()) !== undefined)` ends. Where a `T` is asked for, the result is taken as
+  one without a `!`, as any `T | undefined` is. Under `-mm=own`, a function popped and called whose result is kept needs the
+  `!`, `keep.push(makers.pop()!())` (#1545).
 - `typeof x === "number"` is true of a number of any type, and `typeof x === "string"` of a character: an `any` or `unknown`
   holding `5` was no number. So is `switch (typeof x) { case "number": }`. `typeof x` itself still names the type the value is
   held as, `s32`, and `typeof x == "s32"` works as before. And `switch (typeof x)` narrows `x` in its cases, and

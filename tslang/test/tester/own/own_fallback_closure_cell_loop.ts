@@ -112,7 +112,7 @@ function storesCaptured(i: number) {
     p = new S(i + 1);
     churn();
     const keep: S[] = [];
-    keep.push(objectHandlers.pop()());
+    keep.push(objectHandlers.pop()!());
     churn();
     return keep[0].x + p.x;
 }

@@ -945,6 +945,12 @@ namespace own_inference
         if (mlir::isa<mlir_ts::UnboxOp, mlir_ts::SafeCastOp, mlir_ts::GetValueFromUnionOp>(user))
         {
             auto result = user->getResult(0);
+            // (a number or a boolean read out of the box owns nothing, whatever is made of it: `${i}`, #1573)
+            if (!ownsHeap(result))
+            {
+                return true;
+            }
+
             return !result.use_empty() && llvm::all_of(result.getUses(), [&](mlir::OpOperand &use) {
                 auto *resultUser = use.getOwner();
                 return mlir::isa<mlir_ts::DebugVariableOp>(resultUser) || isBorrow(resultUser, use.get());

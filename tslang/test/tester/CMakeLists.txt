@@ -2358,6 +2358,74 @@ foreach(mm gc rc none own)
     tslang_add_test(NAME test-jit-${mm}-00-char-in-any COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00char_in_any.ts")
 endforeach()
 
+# a literal of one character given to a char (#1574)
+foreach(mm gc rc none own)
+    tslang_add_test(NAME test-compile-${mm}-00-char-literal COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00char_literal.ts")
+    tslang_add_test(NAME test-jit-${mm}-00-char-literal COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00char_literal.ts")
+endforeach()
+
+# keys of a mapped type inferred from the fields given (#1562)
+foreach(mm gc rc none own)
+    tslang_add_test(NAME test-compile-${mm}-00-mapped-keys COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00mapped_keys.ts")
+    tslang_add_test(NAME test-jit-${mm}-00-mapped-keys COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00mapped_keys.ts")
+endforeach()
+
+# for...in of an object of one of several shapes (#1569)
+foreach(mm gc rc none own)
+    tslang_add_test(NAME test-compile-${mm}-00-for-in-union COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00for_in_union.ts")
+    tslang_add_test(NAME test-jit-${mm}-00-for-in-union COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00for_in_union.ts")
+endforeach()
+
+# a type alias that names itself through an object type (#1556)
+foreach(mm gc rc none)
+    tslang_add_test(NAME test-compile-${mm}-00-recursive-alias COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00recursive_alias.ts")
+    tslang_add_test(NAME test-jit-${mm}-00-recursive-alias COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00recursive_alias.ts")
+    tslang_add_test(NAME test-compile-${mm}-export-import-recursive-alias COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/import_recursive_alias.ts" "${PROJECT_SOURCE_DIR}/test/tester/tests/export_recursive_alias.ts")
+    tslang_add_test(NAME test-compile-${mm}-shared-export-import-recursive-alias COMMAND test-runner -shared -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/import_recursive_alias.ts" "${PROJECT_SOURCE_DIR}/test/tester/tests/export_recursive_alias.ts")
+    tslang_add_test(NAME test-jit-${mm}-shared-export-import-recursive-alias COMMAND test-runner -jit -shared -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/import_recursive_alias.ts" "${PROJECT_SOURCE_DIR}/test/tester/tests/export_recursive_alias.ts")
+endforeach()
+
+# a method's rest parameter begins at another parameter than its base's or its interface's (#1536)
+foreach(mm gc rc none own)
+    tslang_add_test(NAME test-compile-${mm}-00-rest-begins-elsewhere COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00rest_begins_elsewhere.ts")
+    tslang_add_test(NAME test-jit-${mm}-00-rest-begins-elsewhere COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00rest_begins_elsewhere.ts")
+endforeach()
+
+# a module's own names, declared by a module it imports too, are its own (#1542)
+foreach(mm gc rc none)
+    tslang_add_test(NAME test-compile-${mm}-export-import-own-names COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/import_own_names.ts" "${PROJECT_SOURCE_DIR}/test/tester/tests/export_own_names.ts" "${PROJECT_SOURCE_DIR}/test/tester/tests/export_own_names_deep.ts")
+endforeach()
+# (as a shared library on Windows only: on Linux the program's `hidden` takes the place of the library's, #1579)
+if (WIN32)
+foreach(mm gc rc none)
+    tslang_add_test(NAME test-compile-${mm}-shared-export-import-own-names COMMAND test-runner -shared -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/import_own_names.ts" "${PROJECT_SOURCE_DIR}/test/tester/tests/export_own_names.ts" "${PROJECT_SOURCE_DIR}/test/tester/tests/export_own_names_deep.ts")
+endforeach()
+endif()
+
+# an any narrowed to a number and made a string of (#1573)
+foreach(mm gc rc none own)
+    tslang_add_test(NAME test-compile-${mm}-00-any-number-to-string COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00any_number_to_string.ts")
+    tslang_add_test(NAME test-jit-${mm}-00-any-number-to-string COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00any_number_to_string.ts")
+endforeach()
+
+# a function that calls itself as the value of an arrow in its body (#1576)
+foreach(mm gc rc none)
+    tslang_add_test(NAME test-compile-${mm}-00-recursion-in-arrow COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00recursion_in_arrow.ts")
+    tslang_add_test(NAME test-jit-${mm}-00-recursion-in-arrow COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00recursion_in_arrow.ts")
+endforeach()
+
+# an element taken out of one array and put into another moves (#1545)
+foreach(mm gc rc none own)
+    tslang_add_test(NAME test-compile-${mm}-00-move-between-arrays COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00move_between_arrays.ts")
+    tslang_add_test(NAME test-jit-${mm}-00-move-between-arrays COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00move_between_arrays.ts")
+endforeach()
+
+# pop and shift of an empty array are undefined (#1545)
+foreach(mm gc rc none own)
+    tslang_add_test(NAME test-compile-${mm}-00-pop-shift-undefined COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00pop_shift_undefined.ts")
+    tslang_add_test(NAME test-jit-${mm}-00-pop-shift-undefined COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00pop_shift_undefined.ts")
+endforeach()
+
 # typeof x === "number" of an any holding an integer (#1553)
 foreach(mm gc rc none own)
     tslang_add_test(NAME test-compile-${mm}-00-typeof-number-any COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00typeof_number_any.ts")
@@ -5729,6 +5797,29 @@ foreach(map_result_mm gc own)
     endforeach()
 endforeach()
 
+# Promise.allSettled of a promise that is rejected (#1555), JSON.stringify of objects of different shapes (#1569)
+foreach(settled_test all_settled json_shapes)
+foreach(settled_mm gc rc own)
+    foreach(settled_mode jit compile)
+        add_test(NAME test-${settled_mode}-${settled_mm}-defaultlib-${settled_test}
+                 COMMAND ${CMAKE_COMMAND}
+                         "-DMODE=${settled_mode}"
+                         "-DMM=${settled_mm}"
+                         "-DTSLANG=$<TARGET_FILE:tslang>"
+                         "-DTSLANG_BIN=${CMAKE_BINARY_DIR}/bin"
+                         "-DTEST=${CMAKE_CURRENT_SOURCE_DIR}/defaultlib/${settled_test}.ts"
+                         "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/${settled_test}-${settled_mm}-${settled_mode}"
+                         "-DGC_LIB=${TEST_GC_LIBDIR}"
+                         "-DLLVM_LIB=${defaultlib_collector_llvm_lib}"
+                         "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
+                         "-DOPT=${defaultlib_collector_opt}"
+                         "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build;${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
+                         -P "${CMAKE_CURRENT_SOURCE_DIR}/own-defaultlib-facts.cmake")
+        set_tests_properties(test-${settled_mode}-${settled_mm}-defaultlib-${settled_test} PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
+    endforeach()
+endforeach()
+endforeach()
+
 # `Array(n)` without `new` is `new Array(n)`, and `new Array(n)` given to a `string[]` has its elements, against the
 # real default library (whose static class Array the call was). Skipped when that model's default library has not
 # been built.
@@ -7235,8 +7326,7 @@ add_test(NAME test-compile-gc-api-gc
 # A type alias that contains itself is one error, not a stack overflow (issue #370). The follow-on
 # messages ("can't find type", "generic type ... can't be found") would only repeat it. A stack
 # overflow prints nothing, so it fails the PASS expression.
-foreach(type_alias_circular_name tuple_reference object object_optional declared_param mutual exported
-                                 generic union_array namespaced)
+foreach(type_alias_circular_name tuple_reference declared_param union_array)
     add_test(NAME test-compile-type-alias-circular-${type_alias_circular_name}
              COMMAND $<TARGET_FILE:tslang> --emit=obj --no-default-lib -mm=none
                      "${PROJECT_SOURCE_DIR}/test/tester/type-alias-circular/${type_alias_circular_name}.ts"
@@ -7244,6 +7334,15 @@ foreach(type_alias_circular_name tuple_reference object object_optional declared
     set_tests_properties(test-compile-type-alias-circular-${type_alias_circular_name}
                          PROPERTIES PASS_REGULAR_EXPRESSION "type alias '[A-Za-z]+' circularly references itself"
                                     FAIL_REGULAR_EXPRESSION "can't find type|can't be found|can't resolve name|Stack dump|Assertion failed")
+endforeach()
+# ...and one that does through an object type is an interface of that name (#1556)
+foreach(type_alias_circular_name object object_optional mutual exported generic namespaced)
+    add_test(NAME test-compile-type-alias-recursive-${type_alias_circular_name}
+             COMMAND $<TARGET_FILE:tslang> --emit=obj --no-default-lib -mm=none
+                     "${PROJECT_SOURCE_DIR}/test/tester/type-alias-circular/${type_alias_circular_name}.ts"
+                     -o "${CMAKE_CURRENT_BINARY_DIR}/type-alias-recursive-${type_alias_circular_name}.obj")
+    set_tests_properties(test-compile-type-alias-recursive-${type_alias_circular_name}
+                         PROPERTIES FAIL_REGULAR_EXPRESSION "error|Stack dump|Assertion failed")
 endforeach()
 tslang_add_test(NAME test-jit-type-alias-not-circular COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/type-alias-circular/positive.ts")
 tslang_add_test(NAME test-compile-type-alias-not-circular COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/type-alias-circular/positive.ts")

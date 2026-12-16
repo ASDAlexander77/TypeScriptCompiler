@@ -257,6 +257,8 @@ class MLIRGenImpl
     // threads) share their parses: a parse no other compile is using is taken from the pool (parsePool), and every
     // parse a compile took or made goes back to it when the compile ends (~MLIRGenImpl). `count`: in filesParsed.
     SourceFile parseSourceText(const std::wstring &fileName, StringRef text, StringRef canonicalPath, bool count);
+
+    void renameOwnNamesOfImports(SourceFile sourceFile, StringRef text, StringRef canonicalPath);
     // the parses this compile took from the pool or made for it, with their pool keys
     std::vector<std::pair<std::string, PooledParse>> pooledParses;
     // loadImportReferences: the top of a file, not the file, is not counted in filesParsed
@@ -2738,6 +2740,13 @@ class MLIRGenImpl
 
     bool tryInferArray(mlir::Location location, mlir::Type templateType, mlir::Type concreteType,
                        StringMap<mlir::Type> &results, const GenContext &genContext);
+
+    bool tryInferMapped(mlir::Location location, mlir::Type templateType, mlir::Type concreteType,
+                        StringMap<mlir::Type> &results, const GenContext &genContext);
+
+    Expression allSettledOfCalls(CallExpression callExpression);
+
+    bool isKeysOfMappedParameter(GenericFunctionInfo::TypePtr functionGenericTypeInfo, StringRef typeParamName);
 
     bool tryInferRef(mlir::Location location, mlir::Type templateType, mlir::Type concreteType,
                      StringMap<mlir::Type> &results, const GenContext &genContext);
@@ -7831,7 +7840,7 @@ class MLIRGenImpl
                     // (an object of a union may say "tuple" at run time: JSON.stringify of `[1, { d: "x" }]`, #1559)
                     // - or "object", so where the test is false it may still be that member
                     auto memberType = inverse ? mlir::Type() : getUnionMembersOfTypeOf(expr, "tuple", genContext);
-                    if (memberType)
+                    if (memberType && memberType != evaluate(expr, genContext))
                     {
                         return addSafeCastStatement(expr, memberType, false, isa<mlir_ts::ObjectType>(memberType) ? nullptr : elseSafeCase,
                                                     genContext);
@@ -7898,6 +7907,11 @@ class MLIRGenImpl
                     {
                         if (auto membersType = getUnionMembersOfTypeOf(expr, wstos(text), genContext))
                         {
+                            if (membersType == evaluate(expr, genContext))
+                            {
+                                return mlir::success();
+                            }
+
                             return addSafeCastStatement(expr, membersType, inverse, elseSafeCase, genContext);
                         }
                     }
@@ -7979,7 +7993,19 @@ class MLIRGenImpl
             }
         }
 
-        return members.size() == 1 ? members.front() : mlir::Type();
+        if (members.size() == 1)
+        {
+            return members.front();
+        }
+
+        // ...but several object shapes are the union of them (JSON.stringify of `[1, { a: 1 }, { b: "x" }]`, #1569): an
+        // object's fields can't be walked through Opaque. Not in the helper, which returns what it is given.
+        if (members.size() > 1 && (typeOfName == "tuple" || typeOfName == "object") && !isInHelperSource(loc(expr), genContext))
+        {
+            return members.size() == unionType.getTypes().size() ? mlir::Type(unionType) : getUnionType(members);
+        }
+
+        return mlir::Type();
     }
 
     // in an instance of a generic function, `typeof v == "array"` of a `v` whose type is a union with no array in it: false,
@@ -8391,6 +8417,13 @@ class MLIRGenImpl
         auto exprType = evaluate(exprVal, genContext);
         if (exprType == literalType)
         {
+            // `if (k == "id") continue; o[k]`, in the copy of a `for...in` body made for "id": the rest is written for the
+            // other keys, and the key narrowed to nothing was none to read by
+            if (inForInFieldCopy)
+            {
+                return mlir::success();
+            }
+
             // the test is true of every value of the type
             if (elseSafeCase)
             {
@@ -22320,6 +22353,9 @@ class MLIRGenImpl
     mlir::Value virtualDispatchThunk(mlir::Location location, ClassInfo::TypePtr newClassPtr, MethodInfo &methodInfo,
                                      mlir::StringRef thunkName, const GenContext &genContext);
 
+    mlir::Value restArrayOnto(mlir::Location location, mlir::Type arrayType, mlir::ValueRange leading, mlir::Value rest,
+                              size_t start, const GenContext &genContext);
+
     mlir::Value virtualSlotAdapterThunk(mlir::Location location, mlir::StringRef calleeName,
                                         mlir_ts::FunctionType calleeType, mlir_ts::FunctionType thunkType,
                                         const GenContext &genContext);
@@ -22531,6 +22567,8 @@ class MLIRGenImpl
         // the parameter that is the rest array, where what is called takes its elements (`on(a: any)` for `on(...r: any[])`,
         // `calledType` with its `this`, #1532)
         auto restIndex = calledType && funcType.isVarArg() && !calledType.isVarArg() ? funcType.getNumInputs() - 1 : ~0u;
+        // ...and where both have one, at different places: what is called takes an array of its own (restArrayOnto, #1536)
+        auto restsDiffer = calledType && funcType.isVarArg() && calledType.isVarArg() && calledType.getNumInputs() != funcType.getNumInputs();
 
         auto retType = mth.getReturnTypeFromFuncRef(funcType);
 
@@ -22566,7 +22604,8 @@ class MLIRGenImpl
                     return nf.createIdentifier(stows(paramName));
                 };
 
-                auto argumentsEnd = restIndex != ~0u ? std::min(restIndex, calledType.getNumInputs()) : funcType.getNumInputs();
+                auto argumentsEnd = restIndex != ~0u ? std::min(restIndex, calledType.getNumInputs())
+                    : restsDiffer ? std::min(funcType.getNumInputs(), calledType.getNumInputs()) - 1 : funcType.getNumInputs();
                 for (unsigned index = 1; index < argumentsEnd && index - 1 < maxArguments; index++)
                 {
                     argumentsArray.push_back(parameter(index));
@@ -22602,6 +22641,48 @@ class MLIRGenImpl
                             mlir::StringRef(".rest" + std::to_string(position)).copy(stringAllocator), element.getType(), location);
                         DECLARE(elementDecl, element);
                         argumentsArray.push_back(nf.createIdentifier(elementName));
+                    }
+                }
+
+                if (restsDiffer)
+                {
+                    auto fixedCount = size_t(funcType.getNumInputs() - 1);
+                    auto calledFixed = size_t(calledType.getNumInputs() - 1);
+                    auto rest = mlirGen(parameter(fixedCount), genContext);
+                    EXIT_IF_FAILED_OR_NO_VALUE(rest);
+                    SmallVector<mlir::Value> elements;
+                    SmallVector<mlir::Value> leading;
+                    if (calledFixed > fixedCount)
+                    {
+                        if (mlir::failed(expandRestArguments(location, genContext, mlir::ValueRange{}, V(rest), V(rest).getType(),
+                                                             fixedCount, calledType.getInputs().drop_back(), elements)))
+                        {
+                            return mlir::failure();
+                        }
+                    }
+
+                    for (auto index = calledFixed; index < fixedCount; index++)
+                    {
+                        auto argument = mlirGen(parameter(index), genContext);
+                        EXIT_IF_FAILED_OR_NO_VALUE(argument);
+                        leading.push_back(V(argument));
+                    }
+
+                    auto made = restArrayOnto(location, calledType.getInputs().back(), leading, V(rest),
+                                              calledFixed > fixedCount ? calledFixed - fixedCount : 0, genContext);
+                    if (!made)
+                    {
+                        return mlir::failure();
+                    }
+
+                    elements.push_back(made);
+                    for (auto [position, element] : llvm::enumerate(elements))
+                    {
+                        auto elementName = ".rest" + std::to_string(position);
+                        auto elementDecl = std::make_shared<VariableDeclarationDOM>(
+                            mlir::StringRef(elementName).copy(stringAllocator), element.getType(), location);
+                        DECLARE(elementDecl, element);
+                        argumentsArray.push_back(nf.createIdentifier(stows(elementName)));
                     }
                 }
 
@@ -27743,6 +27824,14 @@ class MLIRGenImpl
     // The declaration symbols each library libraryHoldingModule looked into exports.
     llvm::StringMap<llvm::StringSet<>> libraryDeclSymbolsCache;
 
+    // what a module's text declares at its top level and imports, by its canonical path (renameOwnNamesOfImports)
+    struct ModuleTextNames
+    {
+        llvm::StringSet<> names;
+        std::vector<std::string> imports;
+    };
+    llvm::StringMap<ModuleTextNames> moduleTextNames;
+
     // Source imports whose own discovery pass has run once (mlirGenInclude). Their declarations
     // are in the maps from then on, so an import generated into another module - each discovery
     // module, then theModule - is generated without discovering it again. Discovered again each
@@ -27859,6 +27948,10 @@ class MLIRGenImpl
     // a narrowing by `x instanceof C` is being cast (addSafeCastStatement): an interface x holds a C, checked at run
     // time, so it is cast to the object it holds, with no other way for what is not a C (castInterfaceToClass)
     bool castCheckedByInstanceOf = false;
+
+    // in one field's copy of a `for...in` body (InternalFlags::ForInFieldCopy): the key there is one literal, but the body is
+    // written for every key
+    bool inForInFieldCopy = false;
 
     // the cast is an assertion's (`x as T`, `<T>x`): castArrayElementwise reads an array of a union as an array of members
     // of it only where the program says so
