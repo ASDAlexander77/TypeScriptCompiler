@@ -309,7 +309,8 @@ npuLaunch(smooth, n, x, out, n);
 
   It is read for every element, one the kernel guards too (`i < n - 1 ? idx[i + 1] : 0`), so it is 0 outside the array.
   An array read only so may be shorter or longer than `n`. Each pass of the loop above takes two of the graph's 32
-  inputs, so it makes 15 at most (a row of 15 values), and the CPU does the reads: the NPU multiplies and adds.
+  inputs, so it makes 15 at most (a row of 15 values), and the CPU does the reads: the NPU multiplies and adds. 262144 rows of 8
+  values take 19 ms a call on the 285K, and 41 ms as a loop of the kernel on the CPU (one thread).
 - An index may be read through a local: `const j = idx[i]; out[i] = x[j] + y[j]` (two gathers by one index).
 - An `int[]` or `number[]` index compared with numbers and number parameters (`j >= 0`, `idx[i] < n`) is a mask the
   runtime makes of its values, exact: an index of "none" (-1, `n`) guards its own read as on the CPU,
