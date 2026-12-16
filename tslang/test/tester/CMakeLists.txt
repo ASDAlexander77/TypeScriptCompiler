@@ -2364,6 +2364,12 @@ foreach(mm gc rc none own)
     tslang_add_test(NAME test-jit-${mm}-00-char-literal COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00char_literal.ts")
 endforeach()
 
+# keys of a mapped type inferred from the fields given (#1562)
+foreach(mm gc rc none own)
+    tslang_add_test(NAME test-compile-${mm}-00-mapped-keys COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00mapped_keys.ts")
+    tslang_add_test(NAME test-jit-${mm}-00-mapped-keys COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00mapped_keys.ts")
+endforeach()
+
 # pop and shift of an empty array are undefined (#1545)
 foreach(mm gc rc none own)
     tslang_add_test(NAME test-compile-${mm}-00-pop-shift-undefined COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00pop_shift_undefined.ts")
