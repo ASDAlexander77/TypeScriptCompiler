@@ -13,6 +13,7 @@
 - `x instanceof Array` is `Array.isArray(x)` (#1614).
 - An object without an optional method of its interface (`run?(x: number): number`) can be given for it; the method reads as
   `undefined` (#1615).
+- `Array(3)` is `new Array(3)`, and `new Array(2).fill("z")` is a `string[]` (#1624).
 - `console.log` makes text of its arguments when all of them are evaluated (#1618).
 - `f({ props: { c: 1 } })` where a constraint says `c` is a `number` (#1594).
 - An object, or an element of an array of objects, can be asserted to a union of object types: `o as Shape`. It is the member

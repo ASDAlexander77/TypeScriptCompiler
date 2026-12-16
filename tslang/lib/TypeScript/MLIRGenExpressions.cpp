@@ -3458,6 +3458,54 @@ namespace mlirgen
             && llvm::is_contained({"log", "info", "warn", "error", "debug", "trace"},
                                   MLIRHelper::getName(callExpr.as<PropertyAccessExpression>()->name));
 
+        // `new Array(2).fill("z")`, `Array(2).fill("z")`: an array of what it is filled with
+        if (callExpr == SyntaxKind::PropertyAccessExpression && callExpression->arguments.size() > 0
+            && MLIRHelper::getName(callExpr.as<PropertyAccessExpression>()->name) == "fill")
+        {
+            auto made = stripParentheses(callExpr.as<PropertyAccessExpression>()->expression);
+            auto isArray = [&](Expression callee, auto typeArguments, auto arguments) {
+                return callee == SyntaxKind::Identifier && MLIRHelper::getName(callee.as<Identifier>()) == "Array"
+                       && typeArguments.size() == 0 && arguments.size() == 1 && !symbolTable.lookup("Array").first;
+            };
+            auto isNewArray = made == SyntaxKind::NewExpression
+                && isArray(made.as<NewExpression>()->expression, made.as<NewExpression>()->typeArguments, made.as<NewExpression>()->arguments);
+            auto isCalledArray = made == SyntaxKind::CallExpression
+                && isArray(made.as<CallExpression>()->expression, made.as<CallExpression>()->typeArguments, made.as<CallExpression>()->arguments);
+            auto filledWith = isNewArray || isCalledArray ? evaluate(callExpression->arguments[0], genContext) : mlir::Type();
+            if (filledWith && !mth.isNoneType(filledWith) && !mth.isGenericType(filledWith))
+            {
+                NodeFactory nf(NodeFactoryFlags::None);
+                auto placed = [&](auto node, auto source) {
+                    node->pos = source->pos;
+                    node->_end = source->_end;
+                    return node;
+                };
+                GenContext filledGenContext(genContext);
+                // (`fill(null)`, to be mapped or written later: of anything)
+                auto elementType = isa<mlir_ts::NullType, mlir_ts::UndefinedType>(filledWith)
+                    ? mlir::Type(getAnyType()) : mth.wideStorageType(mth.stripLiteralType(filledWith));
+                filledGenContext.typeAliasMap.insert_or_assign(".FILL_T", elementType);
+                NodeArray<TypeNode> typeArguments;
+                typeArguments.push_back(nf.createTypeReferenceNode(nf.createIdentifier(S(".FILL_T")).as<Node>()));
+                auto arguments = isNewArray ? made.as<NewExpression>()->arguments : made.as<CallExpression>()->arguments;
+                auto newArray = placed(nf.createNewExpression(placed(nf.createIdentifier(S("Array")), made), typeArguments, arguments), made);
+                auto access = placed(nf.createPropertyAccessExpression(newArray, nf.createIdentifier(S("fill"))), callExpr);
+                auto call = placed(nf.createCallExpression(access, callExpression->typeArguments, callExpression->arguments), callExpression);
+                return mlirGen(call.as<Expression>(), filledGenContext);
+            }
+        }
+
+        // `Array(3)` is `new Array(3)`, as in JavaScript (#1624)
+        if (callExpr == SyntaxKind::Identifier && MLIRHelper::getName(callExpr.as<Identifier>()) == "Array"
+            && !symbolTable.lookup("Array").first && !getFunctionMap().count("Array"))
+        {
+            NodeFactory nf(NodeFactoryFlags::None);
+            auto newExpression = nf.createNewExpression(callExpr, callExpression->typeArguments, callExpression->arguments);
+            newExpression->pos = callExpression->pos;
+            newExpression->_end = callExpression->_end;
+            return mlirGen(newExpression.as<Expression>(), genContext);
+        }
+
         // `xs.filter(isString)`: strings
         if (auto narrowed = mlirGenFilterByPredicate(callExpression, genContext))
         {
