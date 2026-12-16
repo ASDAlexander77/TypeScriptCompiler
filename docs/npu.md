@@ -249,7 +249,9 @@ result. The kernel is the same function the CPU (or `gpuLaunch`) runs.
   (`x[i + x[i]]`), a loop whose bounds are not known when
   compiling, a `return`, a call of a function the kernel cannot inline, an array that is not `f16`.
 - A local that is an `int` on the CPU (`let p = 0`, or declared so) is given whole numbers only: `p = p + x[i]`, which
-  drops the fraction there, is an error. Declare it `let p: f16 = 0`.
+  drops the fraction there, is an error. Declare it `let p: f16 = 0`. An int made of numbers alone (`w * h - 1`) is
+  computed exactly and rounded to `f16` once, as on the CPU; one an `if` on an array's value changed is an `f16`, and
+  arithmetic on it rounds at each step past 2048 (#1534).
 - `n` elements are computed (an array may be longer: its other elements are kept), `n` of 0 runs nothing. An array
   shorter than `n` is a `RangeError` (`npuLaunch: 'x' has 3 elements, n is 4`).
 - A kernel writes up to 8 arrays and reads up to 32 arrays, numbers, windows, strides, gathers and comparisons (a
@@ -291,9 +293,21 @@ npuLaunch(smooth, n, x, out, n);
   shorter than `n` (a lookup table: `table[code[i]]`).
 - **Index arrays**: an `f16[]`, an `int[]` or a `number[]`. An `f16` holds every whole number up to 2048, and above
   that only some (even ones to 4096), so an `f16[]` reaches the first 2049 elements exactly; an `int[]` or `number[]`
-  reaches any. An `int[]` or `number[]` is only read, at `i`: writing one is an error naming its type.
+  reaches any. An `int[]` or `number[]` is only read: writing one is an error naming its type.
 - **Their elements as values**: `x[i] + idx[i]`, `idx[i] % w`, `idx[i] < i`, and in an index with `i`
   (`x[idx[i] + i]`): computed on the CPU as the index as a value is (below), in the array's own type.
+- **At another element than `i`**: `idx[i + 1]`, `col[start[i] + k]`, `idx[idx[i]]`, at any index made of `i`, numbers
+  and such arrays, so one kernel multiplies a sparse matrix (`test/npu/npu_sparse.ts`):
+
+  ```ts
+  for (let k = 0; k < start[i + 1] - start[i] && k < 8; k++) {
+      const at = start[i] + k;
+      s += val[at] * x[col[at]];
+  }
+  ```
+
+  It is read for every element, one the kernel guards too (`i < n - 1 ? idx[i + 1] : 0`), so it is 0 outside the array.
+  An array read only so may be shorter or longer than `n`.
 - An index may be read through a local: `const j = idx[i]; out[i] = x[j] + y[j]` (two gathers by one index).
 - An `int[]` or `number[]` index compared with numbers and number parameters (`j >= 0`, `idx[i] < n`) is a mask the
   runtime makes of its values, exact: an index of "none" (-1, `n`) guards its own read as on the CPU,
@@ -380,7 +394,7 @@ function filter(i: int, x: f16[], out: f16[], n: int) {
   of the numbers and index values above, so it may be each element's own: `k <= i && k < 6`, `k < length[i] && k < 5`.
   The body may not change it. Each such loop is an input of the graph (one in another loop, an input for each pass of
   that one). A function a kernel calls bounds its loops so too, but a constant it is given is not known when compiling.
-  An int such a loop changes (`p = p * 3`) is an `f16` of the graph's from there, and rounds past 2048. A loop saying
+  An int it changes (`p = p * 3`) is exact in the loop, and an `f16` after it. A loop saying
   no most is an error, and so are `break`, `continue` and `while`.
 
 `test/npu/npu_loops.ts` checks a 5-tap filter, a polynomial counted down, a 3 x 3 box blur of a grid (nested loops,
@@ -509,10 +523,10 @@ times the integrated GPU's `float` products here (in `f16`). A discrete GPU is f
 ## Not done
 
 - `npuLaunch` of kernels with a loop of unknown length (more than 64 passes, or no most passes), or that read an
-  element at an index made of an `f16` (`x[i + x[i]]`, `x[2 * half[i]]`), or an `int[]` at another element than `i`.
+  element at an index made of an `f16` (`x[i + x[i]]`, `x[2 * half[i]]`).
 - Arrays kept on the NPU between calls that are not one after another (as `GpuArray`s are on the GPU): each such call
   copies. Measured on the 285K the copies are 5 to 20% of a call, as the NPU shares the CPU's memory.
 - Other NPUs: AMD's and Qualcomm's have no Level Zero driver (DirectML reaches them on Windows).
 - Tests on CI, which has no NPU: `test/npu/CMakeLists.txt` compiles the calls and checks the errors; `npu_matmul.ts`,
   `npu_run.ts`, `npu_conv_reduce.ts`, `npu_kernels.ts`, `npu_stencils.ts`, `npu_gather.ts`, `npu_index.ts`,
-  `npu_rows.ts`, `npu_values.ts`, `npu_index_values.ts`, `npu_loops.ts`, `npu_loop_bounds.ts`, `npu_calls.ts` and `npu_groups.ts` run by hand.
+  `npu_rows.ts`, `npu_values.ts`, `npu_index_values.ts`, `npu_loops.ts`, `npu_loop_bounds.ts`, `npu_sparse.ts`, `npu_calls.ts` and `npu_groups.ts` run by hand.
