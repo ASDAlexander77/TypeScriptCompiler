@@ -303,7 +303,7 @@ namespace mlirgen
         return name;
     }
 
-    // `export default <expression>` (user ruling 11-20: supported): there is no per-module scope, so it is an
+    // `export default <expression>` (user ruling 11-20: supported): it is an
     // exported constant of a name the module's path gives, `export const default_<stem>_<hash> = <expression>`.
     // Made here, after parsing, every pass sees an exported constant: the module's own object defines it, an
     // importer compiling the module as declarations declares it, and its initializer runs as any module
@@ -5825,8 +5825,8 @@ namespace mlirgen
 
     // `export { a, b as c }`: the file's own a and b are exported (lowerDefaultExports marked them); c is another name
     // for b, as `import { b as c }` makes it. `export { a, b as c } from "./m"` and `export * from "./m"` are m's
-    // declarations, which the importer of this module then has as an import of m gives them: an imported module's
-    // declarations are generated at the top level (mlirGenImportBindings). `export * as ns from "./m"` is ns, as
+    // declarations, made names of this module's namespace, where its importers look for them (NamespaceInfo::importBindings
+    // and openModules, #1577). `export * as ns from "./m"` is ns, as
     // `import * as ns` makes it. They were "'export { ... }' and 'export ... from' statements are not supported"
     // (TSLANG 191).
     mlir::LogicalResult MLIRGenImpl::mlirGenExportDeclaration(ExportDeclaration exportDeclarationAST, const GenContext &genContext)
