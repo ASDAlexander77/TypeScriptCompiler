@@ -2056,6 +2056,33 @@ namespace mlirgen
         return resolveIdentifier(location, StringRef(name).copy(stringAllocator), genContext);
     }
 
+    // does a chain of members and calls begin at an empty array literal, or a `new` with no type arguments?
+    static bool startsFromUntypedValue(Expression expression)
+    {
+        while (true)
+        {
+            if (expression == SyntaxKind::ParenthesizedExpression)
+            {
+                expression = expression.as<ParenthesizedExpression>()->expression;
+            }
+            else if (expression == SyntaxKind::PropertyAccessExpression)
+            {
+                expression = expression.as<PropertyAccessExpression>()->expression.as<Expression>();
+            }
+            else if (expression == SyntaxKind::CallExpression)
+            {
+                expression = expression.as<CallExpression>()->expression.as<Expression>();
+            }
+            else
+            {
+                break;
+            }
+        }
+
+        return (expression == SyntaxKind::ArrayLiteralExpression && expression.as<ArrayLiteralExpression>()->elements.size() == 0) ||
+               (expression == SyntaxKind::NewExpression && expression.as<NewExpression>()->typeArguments.size() == 0);
+    }
+
     ValueOrLogicalResult MLIRGenImpl::mlirGen(PropertyAccessExpression propertyAccessExpression, const GenContext &genContext)
     {
         auto location = loc(propertyAccessExpression);
@@ -2066,7 +2093,17 @@ namespace mlirgen
             return global;
         }
 
-        auto result = mlirGen(expression, genContext);
+        // the type the access, or the call of it, is expected to be is not the object's: `const p: [A, B][] = ["a"].map(f)`
+        // made the literal `["a"]` a [A, B][], and read garbage (#1568). Kept where the object has no type of its own:
+        // `[].concat(xs)`, `new Map().set(k, v)`
+        std::optional<GenContext> objectGenContext;
+        if ((genContext.receiverType || genContext.receiverFuncType) && !startsFromUntypedValue(expression))
+        {
+            objectGenContext.emplace(genContext);
+            objectGenContext->clearReceiverTypes();
+        }
+
+        auto result = mlirGen(expression, objectGenContext ? *objectGenContext : genContext);
         EXIT_IF_FAILED(result)
         // a call that returns nothing (`f().then(cb)` of an `async function f()` returning nothing, #1238): its
         // value is undefined, whose members are any value's - `then` the default library's, which runs `cb`. With
@@ -3981,6 +4018,16 @@ namespace mlirgen
 
         GenContext operandsGenContext(genContext);
         operandsGenContext.inspectArguments = isConsoleOutput;
+        std::optional<GenContext> callGenContext;
+        if (auto callbackResult = mapCallbackResult(funcResult, callExpression->arguments, genContext))
+        {
+            operandsGenContext.callbackResultType = callbackResult;
+            operandsGenContext.callbackResultFor = callExpression->arguments[0].as<FunctionLikeDeclarationBase>().operator->();
+            // (the callback may be made by the call: a generic one's parameters are known there)
+            callGenContext.emplace(operandsGenContext);
+            callGenContext->inspectArguments = genContext.inspectArguments;
+        }
+
         if (mlir::failed(mlirGenOperands(callExpression->arguments, operands, operandsFuncType, operandsGenContext, offsetArgs,
                                          noReceiverTypesForGenericCall, argumentReceivers, constraintReceivers)))
         {
@@ -3992,7 +4039,8 @@ namespace mlirgen
                                                                                   << "\n param type: " << o.getType();
                    llvm::dbgs() << "\n";);
 
-        return mlirGenCallExpression(location, funcResult, callExpression->typeArguments, operands, genContext);
+        return mlirGenCallExpression(location, funcResult, callExpression->typeArguments, operands,
+                                     callGenContext ? *callGenContext : genContext);
     }
 
     // An object literal with a function member whose parameters are not all typed (`{ write: value => s = value }`):

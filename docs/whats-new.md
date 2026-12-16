@@ -46,6 +46,12 @@
   is given the arguments; its first parameter silently had the whole array. A rest parameter that begins at another
   parameter than the base's is an error (#1532). An optional parameter of a function given for `(...r: any[]) => void` is
   `undefined` where no argument is given; it was read past the array's end (#1537).
+- An array made by `map` for a declared type is right: `const p: [string, number][] = keys.map((k): [string, number] => ...)`
+  compiled and read garbage, as `new Map(keys.map(...))` did (#1568). A callback that does not say what it returns returns an
+  element of the array asked for, `const r: [string, number][] = keys.map(k => [k, k.length])` (#1557).
+- `let e = E.B` is of the type `E`, so it can index a `Record<E, T>` (#1566). A value of a string enum has a string's members,
+  and `typeof` of a value of an enum is that of its number or string; it was empty.
+- `JSON.stringify` of an array of an object and other kinds, `[1, { d: "x" }]` (#1559); not of objects of different shapes yet.
 - An object can be indexed, read and written, by a variable of a union of its keys: `next[s]` of a `Record<State, State>`
   (#1554), an interface by its `keyof`. An object typed by an enum, `Record<E, T>` or `{ [K in E]: T }`, has a field for each
   of its values; it had none, and what was read of it was empty.

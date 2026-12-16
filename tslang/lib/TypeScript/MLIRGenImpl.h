@@ -4942,6 +4942,13 @@ class MLIRGenImpl
 
             if (init)
             {
+                if (!type && item == SyntaxKind::VariableDeclaration && item->parent == SyntaxKind::VariableDeclarationList
+                    && (item->parent.template as<VariableDeclarationList>()->flags & NodeFlags::Let) == NodeFlags::Let)
+                {
+                    // `let e = E.B`: any value of E, as TypeScript widens it (#1566)
+                    type = enumOfMemberAccess(initializer, genContext);
+                }
+
                 if (!type)
                 {
                     type = init.getType();
@@ -4993,6 +5000,39 @@ class MLIRGenImpl
 #endif
 
         return std::make_tuple(type, init, typeProvided);
+    }
+
+    // `E.B`: E, the enum it is a member of; null for anything else
+    mlir_ts::EnumType enumOfMemberAccess(Expression expression, const GenContext &genContext)
+    {
+        auto access = stripParentheses(expression);
+        if (access != SyntaxKind::PropertyAccessExpression)
+        {
+            return mlir_ts::EnumType();
+        }
+
+        auto object = access.as<PropertyAccessExpression>()->expression.as<Expression>();
+        while (object == SyntaxKind::PropertyAccessExpression)
+        {
+            object = object.as<PropertyAccessExpression>()->expression.as<Expression>();
+        }
+
+        // (a chain of names only: nothing is run twice)
+        if (object != SyntaxKind::Identifier)
+        {
+            return mlir_ts::EnumType();
+        }
+
+        mlir_ts::EnumType enumType;
+        evaluate(access.as<PropertyAccessExpression>()->expression.as<Expression>(), [&](mlir::Value value) {
+            auto constantOp = value.getDefiningOp<mlir_ts::ConstantOp>();
+            if (constantOp && isa<mlir::DictionaryAttr>(constantOp.getValue()))
+            {
+                enumType = dyn_cast<mlir_ts::EnumType>(value.getType());
+            }
+        }, genContext);
+        // (not one of numbers and strings: a value of it can't be converted to the union it is stored as)
+        return enumType && isa<mlir_ts::UnionType>(enumType.getElementType()) ? mlir_ts::EnumType() : enumType;
     }
 
     // a string, a number of any width or a boolean, as TypeScript sees it: what a value of each
@@ -7773,6 +7813,20 @@ class MLIRGenImpl
                 NodeFactory nf(NodeFactoryFlags::None);
 
                 auto text = stringLiteral->text;
+                if (text == S("tuple"))
+                {
+                    // (an object of a union may say "tuple" at run time: JSON.stringify of `[1, { d: "x" }]`, #1559)
+                    // - or "object", so where the test is false it may still be that member
+                    auto memberType = inverse ? mlir::Type() : getUnionMembersOfTypeOf(expr, "tuple", genContext);
+                    if (memberType)
+                    {
+                        return addSafeCastStatement(expr, memberType, false, isa<mlir_ts::ObjectType>(memberType) ? nullptr : elseSafeCase,
+                                                    genContext);
+                    }
+
+                    return mlir::success();
+                }
+
                 Node typeToken;
                 if (text == S("boolean"))
                 {
@@ -7862,13 +7916,62 @@ class MLIRGenImpl
         SmallVector<mlir::Type> members;
         for (auto member : unionType.getTypes())
         {
-            if (toh.typeOfAsString(member) == typeOfName)
+            if (toh.typeOfAsString(member) == typeOfName || (typeOfName == "tuple" && isa<mlir_ts::ObjectType>(member)))
             {
                 members.push_back(member);
             }
         }
 
         return members.size() == 1 ? members.front() : mlir::Type();
+    }
+
+    // in an instance of a generic function, `typeof v == "array"` of a `v` whose type is a union with no array in it: false,
+    // as it is of a type that is no array - its branch is not made. It was, for an array of nothing known:
+    // JSON.stringify of `[1, { d: "x" }]` (#1559)
+    bool isTypeOfTestOfNoMember(Expression condition, const GenContext &genContext)
+    {
+        auto test = stripParentheses(condition);
+        if (genContext.typeParamsWithArgs.empty() || test != SyntaxKind::BinaryExpression)
+        {
+            return false;
+        }
+
+        auto binary = test.as<BinaryExpression>();
+        auto opCode = (SyntaxKind)binary->operatorToken;
+        auto left = stripParentheses(binary->left);
+        auto right = stripParentheses(binary->right);
+        if ((opCode != SyntaxKind::EqualsEqualsToken && opCode != SyntaxKind::EqualsEqualsEqualsToken)
+            || left != SyntaxKind::TypeOfExpression || right != SyntaxKind::StringLiteral)
+        {
+            return false;
+        }
+
+        auto kind = wstos(right.as<ts::StringLiteral>()->text);
+        auto operand = stripParentheses(left.as<TypeOfExpression>()->expression);
+        if (operand != SyntaxKind::Identifier || (kind != "array" && kind != "tuple" && kind != "class"))
+        {
+            return false;
+        }
+
+        auto unionType = dyn_cast_or_null<mlir_ts::UnionType>(evaluate(operand, genContext));
+        if (!unionType)
+        {
+            return false;
+        }
+
+        // (of members whose value says at run time what their type says; an object may say "tuple")
+        TypeOfOpHelper toh(builder);
+        return llvm::all_of(unionType.getTypes(), [&](mlir::Type member) {
+            if (isa<mlir_ts::ObjectType>(member))
+            {
+                return kind != "tuple";
+            }
+
+            return (mth.isNumericType(member) ||
+                    isa<mlir_ts::StringType, mlir_ts::BooleanType, mlir_ts::NullType, mlir_ts::UndefinedType, mlir_ts::ArrayType,
+                        mlir_ts::ConstArrayType, mlir_ts::TupleType, mlir_ts::ConstTupleType, mlir_ts::ClassType>(member))
+                && toh.typeOfAsString(member) != kind;
+        });
     }
 
     mlir::LogicalResult checkSafeCastUndefined(Expression optVal, Expression undefVal, bool inverse, ElseSafeCase *elseSafeCase, const GenContext &genContext)
@@ -16180,6 +16283,42 @@ class MLIRGenImpl
         return resolveIdentifier(location, varName, genContext);
     }
 
+    // `const p: [A, B][] = a.map(x => [x, f(x)])`, `const r: P[] = a.map(k => ({ k }))` of an interface P: the callback,
+    // which does not say what it returns, returns the array's element, as TypeScript types it. On its own the first
+    // literal is an array of a union (#1557). Null where that is not so
+    mlir::Type mapCallbackResult(mlir::Value funcResult, NodeArray<Expression> arguments, const GenContext &genContext)
+    {
+        if (!genContext.receiverType || arguments.size() != 1 ||
+            (arguments[0] != SyntaxKind::ArrowFunction && arguments[0] != SyntaxKind::FunctionExpression))
+        {
+            return mlir::Type();
+        }
+
+        auto callback = arguments[0].as<FunctionLikeDeclarationBase>();
+        auto resultArray = dyn_cast<mlir_ts::ArrayType>(mth.stripOptionalType(genContext.receiverType));
+        auto element = resultArray ? resultArray.getElementType() : mlir::Type();
+        if (!!callback->type || !!callback->asteriskToken || !element ||
+            !isa<mlir_ts::TupleType, mlir_ts::ObjectType, mlir_ts::InterfaceType>(element) || mth.isGenericType(element))
+        {
+            return mlir::Type();
+        }
+
+        auto isMapOfArray = false;
+        if (auto builtin = funcResult.getDefiningOp<mlir_ts::ThisSymbolRefOp>())
+        {
+            auto name = builtin->getAttrOfType<mlir::FlatSymbolRefAttr>(StringRef(IDENTIFIER_ATTR_NAME));
+            isMapOfArray = name && name.getValue() == "__array_map";
+        }
+        else if (auto extension = funcResult.getDefiningOp<mlir_ts::CreateExtensionFunctionOp>())
+        {
+            auto symbolOp = extension.getFunc().getDefiningOp<mlir_ts::SymbolRefOp>();
+            isMapOfArray = symbolOp && isa<mlir_ts::ArrayType, mlir_ts::ConstArrayType>(extension.getThisVal().getType()) &&
+                           symbolOp.getIdentifier() == "__Array.map";
+        }
+
+        return isMapOfArray ? element : mlir::Type();
+    }
+
     ValueOrLogicalResult mlirGenArrayMap(mlir::Location location, ArrayRef<mlir::Value> operands,
                                          const GenContext &genContext)
     {
@@ -16238,7 +16377,11 @@ class MLIRGenImpl
         NodeArray<Expression> emptyArguments;
         auto callOfIter = nf.createCallExpression(funcIter, undefined, emptyArguments);
 
-        return mlirGen(callOfIter, genContext);
+        // (the type asked of the result is the array's, not what the iterator's own code makes: its objects and its
+        // elements were built as it, and `const p: [A, B][] = a.map(...)` read garbage, #1568)
+        GenContext iterGenContext(genContext);
+        iterGenContext.clearReceiverTypes();
+        return mlirGen(callOfIter, iterGenContext);
     }
 
     ValueOrLogicalResult mlirGenArrayFilter(mlir::Location location, ArrayRef<mlir::Value> operands,
@@ -16299,7 +16442,11 @@ class MLIRGenImpl
         NodeArray<Expression> emptyArguments;
         auto callOfIter = nf.createCallExpression(funcIter, undefined, emptyArguments);
 
-        return mlirGen(callOfIter, genContext);
+        // (the type asked of the result is the array's, not what the iterator's own code makes: its objects and its
+        // elements were built as it, and `const p: [A, B][] = a.map(...)` read garbage, #1568)
+        GenContext iterGenContext(genContext);
+        iterGenContext.clearReceiverTypes();
+        return mlirGen(callOfIter, iterGenContext);
     }
 
     ValueOrLogicalResult mlirGenArrayReduce(mlir::Location location, SmallVector<mlir::Value, 4> &operands,
@@ -22968,6 +23115,13 @@ class MLIRGenImpl
             else
             {
                 name = MLIRHelper::getAnonymousName(loc_check(declarationAST), ".unk", "");
+            }
+
+            // given the result type the array asked for says (mapCallbackResult), it is another function than the one a run
+            // that does not know that type yet makes of it: "redefinition of symbol"
+            if (genContext.callbackResultType && genContext.callbackResultFor == declarationAST.operator->())
+            {
+                name += ".as";
             }
         }
 
