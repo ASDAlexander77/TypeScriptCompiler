@@ -421,6 +421,44 @@ mlir::Value LogicOp(Operation *binOp, SyntaxKind op, mlir::Value left, mlir::Typ
         auto zero = builder.create<LLVM::ZeroOp>(loc, codePointer.getType());
         return builder.create<StdIOpTy>(loc, v1, codePointer, zero);
     }
+    // two functions are the same one when they have the same code and the same `this` (a closure's captures, a bound
+    // method's object): each was unlike itself, so a listener could not be found in a Set or an array (#1644)
+    else if (isa<mlir_ts::HybridFunctionType, mlir_ts::BoundFunctionType, mlir_ts::FunctionType>(leftType)
+             && isa<mlir_ts::HybridFunctionType, mlir_ts::BoundFunctionType, mlir_ts::FunctionType>(rightType)
+             && (op == SyntaxKind::EqualsEqualsToken || op == SyntaxKind::EqualsEqualsEqualsToken
+                 || op == SyntaxKind::ExclamationEqualsToken || op == SyntaxKind::ExclamationEqualsEqualsToken)
+             && !left.getDefiningOp<mlir_ts::NullOp>() && !left.getDefiningOp<LLVM::ZeroOp>() && !matchPattern(left, m_Zero())
+             && !right.getDefiningOp<mlir_ts::NullOp>() && !right.getDefiningOp<LLVM::ZeroOp>() && !matchPattern(right, m_Zero()))
+    {
+        auto intPtrType = llvmtch.getIntPtrType(0);
+        auto partsOf = [&](mlir::Value value, mlir::Type type) -> std::pair<mlir::Value, mlir::Value> {
+            auto llvmFuncType = typeConverter.convertType(type);
+            mlir::Value llvmFunc = value.getType() == llvmFuncType
+                ? value
+                : builder.create<mlir_ts::DialectCastOp>(loc, llvmFuncType, value).getResult();
+            mlir::Value code = llvmFunc;
+            mlir::Value thisValue;
+            if (!isa<mlir_ts::FunctionType>(type))
+            {
+                code = builder.create<LLVM::ExtractValueOp>(loc, llvmFunc, ArrayRef<int64_t>{DATA_VALUE_INDEX});
+                thisValue = builder.create<LLVM::ExtractValueOp>(loc, llvmFunc, ArrayRef<int64_t>{THIS_VALUE_INDEX});
+            }
+
+            auto codeAsInt = builder.create<LLVM::PtrToIntOp>(loc, intPtrType, code);
+            mlir::Value thisAsInt = thisValue
+                ? mlir::Value(builder.create<LLVM::PtrToIntOp>(loc, intPtrType, thisValue))
+                : mlir::Value(builder.create<LLVM::ConstantOp>(loc, intPtrType, builder.getIntegerAttr(intPtrType, 0)));
+            return {codeAsInt, thisAsInt};
+        };
+
+        auto [leftCode, leftThis] = partsOf(left, leftType);
+        auto [rightCode, rightThis] = partsOf(right, rightType);
+        auto differentCode = builder.create<LLVM::XOrOp>(loc, leftCode, rightCode);
+        auto differentThis = builder.create<LLVM::XOrOp>(loc, leftThis, rightThis);
+        mlir::Value different = builder.create<LLVM::OrOp>(loc, differentCode, differentThis);
+        mlir::Value zero = builder.create<LLVM::ConstantOp>(loc, intPtrType, builder.getIntegerAttr(intPtrType, 0));
+        return builder.create<StdIOpTy>(loc, v1, different, zero);
+    }
     // ...and a plain function's pointer (`h == null` of a `typeof f | null`): it was constant false (TSLANG 191)
     else if (isa<mlir_ts::FunctionType>(leftType)
              && (right.getDefiningOp<mlir_ts::NullOp>() || right.getDefiningOp<LLVM::ZeroOp>() || matchPattern(right, m_Zero())))

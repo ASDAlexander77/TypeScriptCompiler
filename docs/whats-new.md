@@ -1,5 +1,16 @@
 # What's new
 
+- `typeof x === "object"` is true of an array, a class's instance, an interface and null too, as in JavaScript, and narrows a
+  union to those members. An `any` or an `unknown` tested so, or with `Array.isArray`, is still read by key (#1629).
+- A function equals itself, so a listener is found in an array or a `Set` and can be removed; `===` of two functions was
+  always false. Two closures made by the same expression that capture nothing are one function (#1644).
+- A method copied by a spread written first (`{ ...counter, n: 5 }`) is called with the new object as `this`; elsewhere in the
+  literal it keeps the old one's, with a warning (#1619). A method written after the spread is the one the object has.
+- `V extends T` of a generic is checked with its own `T`, not its caller's (#1645).
+- `[k, v] as const` is a tuple, which a `Map` can be made of (#1633); `yield [k, v]` gives a declared `Generator<[K, V]>` its pair.
+- A `Set`, a `Map` and a string can be given for an `Iterable<T>` (#1632).
+- `o.x?.y?.z` of an `any` (#1637), `Object.keys(x) as (keyof T)[]` (#1638), `Object.fromEntries` of arrays of two values (#1634).
+- `text.replace(pattern, m => ...)` and `replaceAll`, with a default library that has them (#1635).
 - A literal field of a tagged union is read as what every member has for it: `if (r.ok)` runs the right branch and `names[u.kind]`
   reads the right member. It was the first member's literal, with no error (#1604).
 - `(lists[key] ??= []).push(x)` pushes into the list that is kept; it was a copy (#1605).

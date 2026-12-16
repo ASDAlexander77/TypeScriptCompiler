@@ -7939,6 +7939,18 @@ class MLIRGenImpl
                 {
                     typeToken = nf.createToken(SyntaxKind::SymbolKeyword);
                 }
+                else if ((text == S("object") || text == S("array")) && isa_and_nonnull<mlir_ts::AnyType, mlir_ts::UnknownType>(evaluate(expr, genContext))
+                         && !isInHelperSource(loc(expr), genContext))
+                {
+                    // an `any` that is an object of some kind, or an array: still read by key (an array's elements, of no type known
+                    // here, were read as bare pointers); and an `unknown` is an `any` there
+                    if (isa<mlir_ts::AnyType>(evaluate(expr, genContext)) || inverse)
+                    {
+                        return mlir::success();
+                    }
+
+                    return addSafeCastStatement(expr, getAnyType(), false, nullptr, genContext);
+                }
                 else if (text == S("function") || text == S("class") || text == S("interface") || text == S("object"))
                 {
                     typeToken = nf.createTypeReferenceNode(nf.createIdentifier(S("Opaque")));
@@ -8001,13 +8013,21 @@ class MLIRGenImpl
         return mlir::failure();
     }
 
+    // the kinds whose `typeof` is "object" in JavaScript: an array, a class's instance and null too (#1629)
+    static bool isObjectKind(int kind)
+    {
+        return kind == TYPE_KIND_OBJECT || kind == TYPE_KIND_TUPLE || kind == TYPE_KIND_ARRAY || kind == TYPE_KIND_CLASS
+               || kind == TYPE_KIND_INTERFACE || kind == TYPE_KIND_NULL;
+    }
+
     // whether `typeof v === "name"` is true of a value of the type (typeOfCompareByKind)
     bool isTypeOfName(mlir::Type type, StringRef name)
     {
         TypeOfOpHelper toh(builder);
         auto typeName = toh.typeOfAsString(type);
         auto kind = TypeOfOpHelper::typeKindFromName(typeName);
-        return typeName == name || (name == "number" && kind == TYPE_KIND_NUMBER) || (name == "string" && kind == TYPE_KIND_CHAR);
+        return typeName == name || (name == "number" && kind == TYPE_KIND_NUMBER) || (name == "string" && kind == TYPE_KIND_CHAR)
+               || (name == "object" && isObjectKind(kind));
     }
 
     // the numeric member of a union that has one
@@ -8053,10 +8073,11 @@ class MLIRGenImpl
         }
 
         TypeOfOpHelper toh(builder);
+        auto anyObject = typeOfName == "object" && !isInHelperSource(loc(expr), genContext);
         SmallVector<mlir::Type> members;
         for (auto member : unionType.getTypes())
         {
-            if (toh.typeOfAsString(member) == typeOfName || (typeOfName == "tuple" && isa<mlir_ts::ObjectType>(member)))
+            if (toh.typeOfAsString(member) == typeOfName || (anyObject && isTypeOfName(member, typeOfName)) || (typeOfName == "tuple" && isa<mlir_ts::ObjectType>(member)))
             {
                 members.push_back(member);
             }
@@ -8529,8 +8550,50 @@ class MLIRGenImpl
     // a union's or an `any`'s tag - and which narrows x as TypeScript's type guard does ("Class member 'isArray'
     // can't be found": the default library's Array<T> has no such static). Null when it is not that call (a
     // variable named `Array` hides the built-in one).
-    Expression arrayIsArrayAsTypeOf(Expression expr)
+    // `x instanceof Array` is the same test, of a value that is no object of a class (#1614)
+    Expression arrayIsArrayAsTypeOf(Expression expr, const GenContext &genContext)
     {
+        auto typeOfComparison = [&](Expression tested) -> Expression {
+            // one comparison for the test, which the test and its narrowing (checkSafeCast) both read: the narrowing
+            // of the `else` matches the comparison it is given
+            auto key = static_cast<const void *>(expr.operator->());
+            if (auto known = arrayIsArrayRewrites.find(key); known != arrayIsArrayRewrites.end())
+            {
+                return known->second;
+            }
+
+            NodeFactory nf(NodeFactoryFlags::None);
+            auto typeOf = nf.createTypeOfExpression(tested);
+            typeOf->pos = expr->pos;
+            typeOf->_end = expr->_end;
+            auto arrayName = nf.createStringLiteral(S("array"));
+            arrayName->pos = expr->pos;
+            arrayName->_end = expr->_end;
+            auto compare = nf.createBinaryExpression(typeOf, nf.createToken(SyntaxKind::EqualsEqualsEqualsToken), arrayName);
+            compare->pos = expr->pos;
+            compare->_end = expr->_end;
+            arrayIsArrayRewrites[key] = compare;
+            return compare;
+        };
+
+        if (expr == SyntaxKind::BinaryExpression)
+        {
+            auto binary = expr.as<BinaryExpression>();
+            if ((SyntaxKind)binary->operatorToken != SyntaxKind::InstanceOfKeyword || binary->right != SyntaxKind::Identifier
+                || MLIRHelper::getName(binary->right.as<Identifier>()) != "Array")
+            {
+                return undefined;
+            }
+
+            auto leftType = evaluate(binary->left, genContext);
+            if (!leftType || isa<mlir_ts::ClassType, mlir_ts::InterfaceType>(leftType))
+            {
+                return undefined;
+            }
+
+            return typeOfComparison(binary->left);
+        }
+
         if (expr != SyntaxKind::CallExpression)
         {
             return undefined;
@@ -8552,26 +8615,7 @@ class MLIRGenImpl
             return undefined;
         }
 
-        // one comparison for the call, which the test and its narrowing (checkSafeCast) both read: the narrowing
-        // of the `else` matches the comparison it is given
-        auto key = static_cast<const void *>(callExpression.operator->());
-        if (auto known = arrayIsArrayRewrites.find(key); known != arrayIsArrayRewrites.end())
-        {
-            return known->second;
-        }
-
-        NodeFactory nf(NodeFactoryFlags::None);
-        auto typeOf = nf.createTypeOfExpression(callExpression->arguments.front());
-        typeOf->pos = callExpression->pos;
-        typeOf->_end = callExpression->_end;
-        auto arrayName = nf.createStringLiteral(S("array"));
-        arrayName->pos = callExpression->pos;
-        arrayName->_end = callExpression->_end;
-        auto compare = nf.createBinaryExpression(typeOf, nf.createToken(SyntaxKind::EqualsEqualsEqualsToken), arrayName);
-        compare->pos = callExpression->pos;
-        compare->_end = callExpression->_end;
-        arrayIsArrayRewrites[key] = compare;
-        return compare;
+        return typeOfComparison(callExpression->arguments.front());
     }
 
     mlir::LogicalResult checkSafeCast(Expression exprIn, mlir::Value conditionValue, ElseSafeCases *elseSafeCases, const GenContext &genContext)
@@ -8583,7 +8627,7 @@ class MLIRGenImpl
             expr = stripParentheses(expr.as<NonNullExpression>()->expression);
         }
 
-        if (auto asTypeOf = arrayIsArrayAsTypeOf(expr))
+        if (auto asTypeOf = arrayIsArrayAsTypeOf(expr, genContext))
         {
             expr = asTypeOf;
         }
@@ -8594,7 +8638,7 @@ class MLIRGenImpl
         if (expr == SyntaxKind::PrefixUnaryExpression && expr.as<PrefixUnaryExpression>()->_operator == SyntaxKind::ExclamationToken)
         {
             auto operand = stripParentheses(expr.as<PrefixUnaryExpression>()->operand);
-            if (auto asTypeOf = arrayIsArrayAsTypeOf(operand))
+            if (auto asTypeOf = arrayIsArrayAsTypeOf(operand, genContext))
             {
                 operand = asTypeOf;
             }
@@ -10134,6 +10178,17 @@ class MLIRGenImpl
         if (right == SyntaxKind::ArrayLiteralExpression || right == SyntaxKind::ObjectLiteralExpression)
         {
             auto type = getNonNullishType(leftType);
+            // (`pair || []` of a `[string, number]`: no such pair)
+            if (auto tupleType = dyn_cast<mlir_ts::TupleType>(type); tupleType && right == SyntaxKind::ArrayLiteralExpression)
+            {
+                auto given = right.as<ArrayLiteralExpression>()->elements.size();
+                if (given < tupleType.size() && llvm::any_of(tupleType.getFields().drop_front(given), [](auto &field) {
+                        return !isa<mlir_ts::OptionalType>(field.type); }))
+                {
+                    return rightGenContext;
+                }
+            }
+
             if (isa<mlir_ts::ArrayType, mlir_ts::TupleType, mlir_ts::ObjectType, mlir_ts::InterfaceType, mlir_ts::ClassType>(type))
             {
                 rightGenContext.receiverType = type;
@@ -11181,18 +11236,6 @@ class MLIRGenImpl
         return result;
     }
 
-    Expression instanceofArrayAsCall(BinaryExpression binaryExpressionAST)
-    {
-        NodeFactory nf(NodeFactoryFlags::None);
-        NodeArray<Expression> arguments;
-        arguments.push_back(binaryExpressionAST->left);
-        auto call = nf.createCallExpression(
-            nf.createPropertyAccessExpression(nf.createIdentifier(S("Array")), nf.createIdentifier(S("isArray"))), undefined, arguments);
-        call->pos = binaryExpressionAST->pos;
-        call->_end = binaryExpressionAST->_end;
-        return call;
-    }
-
     ValueOrLogicalResult mlirGenInstanceOfLogic(BinaryExpression binaryExpressionAST, const GenContext &genContext)
     {
         auto location = loc(binaryExpressionAST);
@@ -11265,14 +11308,9 @@ class MLIRGenImpl
         }
 
         // `x instanceof Array` is `Array.isArray(x)`: an array is no object of a class here (#1614)
-        if (binaryExpressionAST->right == SyntaxKind::Identifier
-            && MLIRHelper::getName(binaryExpressionAST->right.as<Identifier>()) == "Array")
+        if (auto asTypeOf = arrayIsArrayAsTypeOf(binaryExpressionAST, genContext))
         {
-            auto leftType = evaluate(binaryExpressionAST->left, genContext);
-            if (leftType && !isa<mlir_ts::ClassType, mlir_ts::InterfaceType>(leftType))
-            {
-                return mlirGen(instanceofArrayAsCall(binaryExpressionAST), genContext);
-            }
+            return mlirGen(asTypeOf, genContext);
         }
 
         // check if we need to call hasInstance
@@ -18311,7 +18349,8 @@ class MLIRGenImpl
         auto literalOp = rightValue.getDefiningOp<mlir_ts::ConstantOp>();
         auto name = literalOp ? dyn_cast<mlir::StringAttr>(literalOp.getValue()) : mlir::StringAttr();
         // (a value narrowed to nothing has no tag: UndefOp)
-        if (stripParentheses(left) != SyntaxKind::TypeOfExpression || !name || (name.getValue() != "number" && name.getValue() != "string")
+        if (stripParentheses(left) != SyntaxKind::TypeOfExpression || !name
+            || (name.getValue() != "number" && name.getValue() != "string" && name.getValue() != "object")
             || leftValue.getDefiningOp<mlir_ts::UndefOp>() || isInHelperSource(location, genContext))
         {
             return std::nullopt;
@@ -18333,12 +18372,32 @@ class MLIRGenImpl
             return builder.create<mlir_ts::IsTypeTagOfOp>(location, getBooleanType(), leftValue, mlir::TypeAttr::get(type),
                                                           builder.getUnitAttr());
         };
-        auto same = isNumber ? isOfKind(getNumberType()) : isOfKind(getStringType());
-        if (!isNumber)
+        SmallVector<mlir::Type> kinds;
+        if (isNumber)
         {
-            same = builder.create<mlir_ts::LogicalBinaryOp>(location, getBooleanType(),
-                                                            builder.getI32IntegerAttr((int)SyntaxKind::BarBarToken), same,
-                                                            isOfKind(mlir_ts::CharType::get(builder.getContext())));
+            kinds.push_back(getNumberType());
+        }
+        else if (name.getValue() == "string")
+        {
+            kinds.append({getStringType(), mlir_ts::CharType::get(builder.getContext())});
+        }
+        else
+        {
+            // (the types stand for their kinds, isObjectKind: the class and the interface are of no name)
+            auto noName = mlir::FlatSymbolRefAttr::get(builder.getContext(), ".");
+            kinds.append({mlir_ts::TupleType::get(builder.getContext(), {}), mlir_ts::ObjectType::get(getAnyType()), getArrayType(getAnyType()),
+                          mlir_ts::ClassType::get(noName, mlir_ts::ClassStorageType::get(builder.getContext(), noName)),
+                          mlir_ts::InterfaceType::get(noName), getNullType()});
+        }
+
+        mlir::Value same;
+        for (auto kind : kinds)
+        {
+            auto isKind = isOfKind(kind);
+            same = same ? builder.create<mlir_ts::LogicalBinaryOp>(location, getBooleanType(),
+                                                                   builder.getI32IntegerAttr((int)SyntaxKind::BarBarToken), same, isKind)
+                              .getResult()
+                        : isKind;
         }
 
         if (isNotEquals)
@@ -19576,6 +19635,8 @@ class MLIRGenImpl
 
             auto undefVal = builder.create<mlir_ts::OptionalUndefOp>(location, recevierContext.receiverElementType);
             values.push_back({undefVal, false, false});
+            // (`const t: [string?] = []`: no constant)
+            arrayInfo.isConst = false;
         }
 
         return mlir::success();
@@ -20449,6 +20510,8 @@ class MLIRGenImpl
     struct ObjectLiteralInfo
     {
         ts::ObjectLiteralExpression objectLiteral;
+        // a method of a spread object is in it, which reads the fields as that object has them (#1619)
+        bool hasSpreadMethods = false;
         mlir_ts::ObjectType objThis;
         mlir::Type receiverType;
         // what the untyped parameters of its function members take their types from when it has no receiver: one
@@ -20597,13 +20660,71 @@ class MLIRGenImpl
         }
     }
 
+    // the field, put in by a spread, that a method written after it is in place of; the number of fields when there is none
+    size_t fieldOverwrittenByMethod(ObjectLiteralInfo &oli, mlir::Attribute fieldId)
+    {
+        auto none = oli.fieldInfos.size();
+        auto name = dyn_cast_or_null<mlir::StringAttr>(fieldId);
+        if (!name)
+        {
+            return none;
+        }
+
+        auto afterSpread = false;
+        auto spreadSeen = false;
+        for (auto &item : oli.objectLiteral->properties)
+        {
+            if (item == SyntaxKind::SpreadAssignment)
+            {
+                spreadSeen = true;
+                afterSpread = false;
+            }
+            else if (spreadSeen && (item == SyntaxKind::MethodDeclaration || item == SyntaxKind::PropertyAssignment))
+            {
+                auto itemName = item == SyntaxKind::MethodDeclaration ? Node(item.as<MethodDeclaration>()->name)
+                                                                      : Node(item.as<PropertyAssignment>()->name);
+                afterSpread = afterSpread || (itemName == SyntaxKind::Identifier && MLIRHelper::getName(itemName) == name.getValue());
+            }
+        }
+
+        for (auto index = 0u; afterSpread && index < none; index++)
+        {
+            if (oli.fieldInfos[index].id == fieldId && !llvm::is_contained(oli.methodInfos, index))
+            {
+                return index;
+            }
+        }
+
+        return none;
+    }
+
     mlir::LogicalResult addObjectFuncFieldInfo(ObjectLiteralInfo &oli, mlir::Attribute fieldId, const std::string &funcName,
                                                mlir_ts::FunctionType funcType)
     {
         auto type = funcType;
 
-        oli.values.push_back(mlir::FlatSymbolRefAttr::get(builder.getContext(), funcName));
-        oli.fieldInfos.push_back({fieldId, type, false, mlir_ts::AccessLevel::Public});
+        // `{ ...base, show() {} }`: a method written after the spread is the one the object has; it was a second field of
+        // that name, and a read found the spread's
+        auto fieldIndex = fieldOverwrittenByMethod(oli, fieldId);
+        if (fieldIndex < oli.fieldInfos.size())
+        {
+            if (oli.hasSpreadMethods && fieldIndex + 1 < oli.fieldInfos.size()
+                && !isa<mlir_ts::FunctionType>(oli.fieldInfos[fieldIndex].type))
+            {
+                emitError(loc(oli.objectLiteral)) << "the method " << fieldId << " can't replace the field of the object spread before it, "
+                                                     "whose methods read the fields after it";
+                return mlir::failure();
+            }
+
+            oli.values[fieldIndex] = mlir::FlatSymbolRefAttr::get(builder.getContext(), funcName);
+            oli.fieldInfos[fieldIndex].type = type;
+            llvm::erase_if(oli.fieldsToSet, [&](auto &fieldToSet) { return fieldToSet.first == fieldId; });
+        }
+        else
+        {
+            oli.values.push_back(mlir::FlatSymbolRefAttr::get(builder.getContext(), funcName));
+            oli.fieldInfos.push_back({fieldId, type, false, mlir_ts::AccessLevel::Public});
+        }
 
         // record (this literal's object-storage type, field name) -> the lifted function's
         // symbol so a later interface vtable build (mlirGenObjectVirtualTableDefinitionForInterface)
@@ -20622,11 +20743,11 @@ class MLIRGenImpl
 
         if (getCaptureVarsMap().find(funcName) != getCaptureVarsMap().end())
         {
-            oli.methodInfosWithCaptures.push_back({funcName, oli.fieldInfos.size() - 1});
+            oli.methodInfosWithCaptures.push_back({funcName, fieldIndex});
         }
         else
         {
-            oli.methodInfos.push_back(oli.fieldInfos.size() - 1);
+            oli.methodInfos.push_back(fieldIndex);
         }
 
         return mlir::success();
@@ -20771,6 +20892,22 @@ class MLIRGenImpl
         {
             if (oli.fieldInfos[index].id == fieldId && !isMethodIndex(index))
             {
+                // `{ ...counter, n: 5 }` with a method that reads `n`, a number: the 5 is one too
+                auto fieldType = oli.fieldInfos[index].type;
+                if (oli.hasSpreadMethods && type != fieldType && itemValue)
+                {
+                    auto castResult = cast(location, fieldType, itemValue, genContext);
+                    if (castResult.failed_or_no_value())
+                    {
+                        return mlir::failure();
+                    }
+
+                    itemValue = V(castResult);
+                    isConstValue = false;
+                    value = builder.getUnitAttr();
+                    type = fieldType;
+                }
+
                 oli.values[index] = value;
                 oli.fieldInfos[index].type = type;
                 llvm::erase_if(oli.fieldsToSet, [&](auto &fieldToSet) { return fieldToSet.first == fieldId; });
@@ -21256,6 +21393,7 @@ class MLIRGenImpl
                     return mlir::success();
                 };
 
+                auto spreadIsFirst = oli.fieldInfos.empty();
                 auto resultForTuple = mlir::TypeSwitch<mlir::Type, mlir::LogicalResult>(tupleValue.getType())
                     .template Case<mlir_ts::TupleType>([&](auto tupleType) { return tupleFields(tupleType.getFields()); })
                     .template Case<mlir_ts::ConstTupleType>(
@@ -21349,6 +21487,37 @@ class MLIRGenImpl
 
                                 MLIRPropertyAccessCodeLogic cl(compileOptions, builder, location, tupleValue, fieldInfo.id);
                                 mlir::Value propertyAccess = mlirGenPropertyAccessExpressionLogic(location, tupleValue, false, cl, genContext);
+                                // a method is called with the new object for its `this`: copied as it was read, it had the old
+                                // one's (#1619). It reads `this` laid out as the old object, which the new one starts as
+                                auto boundLoad = propertyAccess ? propertyAccess.getDefiningOp<mlir_ts::LoadOp>() : mlir_ts::LoadOp();
+                                auto methodRef = boundLoad && isa<mlir_ts::BoundRefType>(boundLoad.getReference().getType())
+                                    ? boundLoad.getReference().getDefiningOp<mlir_ts::PropertyRefOp>() : mlir_ts::PropertyRefOp();
+                                if (methodRef && (!spreadIsFirst || oli.receiverType) && isLiteralMethodType(fieldInfo.type) && !genContext.allowPartialResolve
+                                    && !genContext.dummyRun)
+                                {
+                                    // (laid out otherwise, the method can't read the new object)
+                                    emitWarning(location) << "the method " << fieldInfo.id << " copied by this spread keeps the old object as its "
+                                                             "'this': write the spread first, in a literal given no type";
+                                }
+
+                                if (methodRef && spreadIsFirst && !oli.receiverType
+                                    && isLiteralMethodType(fieldInfo.type))
+                                {
+                                    auto unboundRef = builder.create<mlir_ts::PropertyRefOp>(
+                                        location, mlir_ts::RefType::get(fieldInfo.type), methodRef.getObjectRef(), methodRef.getPosition());
+                                    propertyAccess = builder.create<mlir_ts::LoadOp>(location, fieldInfo.type, unboundRef);
+                                    oli.hasSpreadMethods = true;
+                                    if (boundLoad->use_empty())
+                                    {
+                                        boundLoad->erase();
+                                    }
+
+                                    if (methodRef->use_empty())
+                                    {
+                                        methodRef->erase();
+                                    }
+                                }
+
                                 if (mlir::failed(addSpreadFieldInfo(location, oli, fieldInfo.id, propertyAccess, receiverElementType, genContext))) {
                                     return mlir::failure();
                                 }

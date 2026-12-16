@@ -101,6 +101,24 @@ namespace mlirgen
             CAST_A(condValue, location, getBooleanType(), objectValue, genContext);
 
             auto propType = evaluateProperty(location, objectValue, cl.getName().str(), genContext);
+            // `o.x?.y` of an `any`: undefined where `o.x` is null or undefined, else looked up at run time (#1637)
+            if (!propType && isa<mlir_ts::AnyType>(objectValue.getType()))
+            {
+                auto isNullish = mlirGenIsNullish(location, objectValue, genContext);
+                if (!isNullish)
+                {
+                    return mlir::failure();
+                }
+
+                return conditionalValue(location, isNullish,
+                    [&]() -> ValueOrLogicalResult {
+                        return cast(location, getAnyType(), builder.create<mlir_ts::UndefOp>(location, getUndefinedType()), genContext);
+                    },
+                    [&](mlir::Type) -> ValueOrLogicalResult {
+                        return mlirGenPropertyAccessExpressionBaseLogic(location, objectValue, cl, genContext);
+                    });
+            }
+
             if (!propType)
             {
                 // (the trial access ignores its errors: one that found the member private says so here)

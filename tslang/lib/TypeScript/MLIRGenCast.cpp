@@ -2611,6 +2611,19 @@ namespace mlirgen
                     return mlir::failure();
                 }
 
+                // a Set or a Map given where an iterator is wanted (`Iterable<T>`: an object with `next`, as the default
+                // library declares it): iterated by a generator over it, as an array is (#1632)
+                if (auto classInfo = getClassInfoByFullName(classType.getName().getValue());
+                    classInfo && compileOptions.memoryModel != MemoryModelOwn && !value.getDefiningOp<mlir_ts::ClassRefOp>()
+                    && classInfo->getImplementIndex(interfaceType.getName().getValue()) < 0 && iteratorElementType(interfaceType)
+                    && withScopeHasProperty(classType, SYMBOL_ITERATOR))
+                {
+                    if (auto iterated = castIterableToIterator(location, value, classType, interfaceType, genContext))
+                    {
+                        return *iterated;
+                    }
+                }
+
                 // the class itself (`const c: Constructor<A> = A`, `interface Constructor<T> { new (...args: any[]): T }`):
                 // an interface is made over an object, and the class reference is none ("failed to legalize operation
                 // 'ts.ClassRef'"). Its type is `typeof A`, or a constructor type (`new (...args: any[]) => A`).
@@ -2905,23 +2918,27 @@ namespace mlirgen
         }
 
         auto isString = isa<mlir_ts::StringType>(baseValueType);
+        auto isClass = isa<mlir_ts::ClassType>(baseValueType);
         auto ownModel = compileOptions.memoryModel == MemoryModelOwn;
         auto ownsCopy = !isString && ownModel;
         // info, we add "_" extra as scanner append "_" in front of "__";
-        auto funcName = isString ? (ownModel ? ".string_values_owned" : ".string_values")
+        auto funcName = isClass ? ".iterable_values" : isString ? (ownModel ? ".string_values_owned" : ".string_values")
                                  : ownsCopy ? ".array_values_owned" : ".array_values";
         auto funcRef = resolveIdentifier(location, funcName, genContext);
         if (!funcRef)
         {
             // under -mm=own declared to return the interface (I): there a generator object becomes an interface only
             // at its function's own return ("a value takes a second reference" anywhere else)
-            std::string src = isString && ownModel ? "@keeps(\"s\")\n"
+            std::string src = isClass ? "function* __iterable_values<T, C>(c: C) {\n"
+                                        "for (const v of c) yield <T>v;\n"
+                                        "}\n"
+                              : isString && ownModel ? "@keeps(\"s\")\n"
                                                      "function* __string_values_owned<T, I>(s: string): I {\n"
-                                                     "for (const c of s) yield <string>c;\n"
+                                                     "for (const c of s) yield <T><string>c;\n"
                                                      "}\n"
                               : isString ? "@borrows(\"s\")\n"
                                          "function* __string_values<T>(s: string) {\n"
-                                         "for (const c of s) yield <string>c;\n"
+                                         "for (const c of s) yield <T><string>c;\n"
                                          "}\n"
                               : ownsCopy ? "@keeps(\"c\")\n"
                                            "function* __array_values_of_copy<T, I>(c: T[]): I {\n"
@@ -2963,6 +2980,10 @@ namespace mlirgen
 
             operands.push_back(V(stringValue));
         }
+        else if (isClass)
+        {
+            operands.push_back(value);
+        }
         else
         {
             // the array of the interface's elements: `s32[]` given to `Iterable<number>` is converted first
@@ -2979,8 +3000,14 @@ namespace mlirgen
         // generic, the string one too (its T unused): a function made only in a pass whose module is thrown away
         // (an evaluation, a discovery pass) left a call to nothing; a specialization is made again where it is used
         NodeFactory nf(NodeFactoryFlags::None);
-        iterGenContext.typeAliasMap.insert({".ITER_T", isString ? mlir::Type(getStringType()) : elementType});
+        iterGenContext.typeAliasMap.insert({".ITER_T", elementType});
         typeArguments.push_back(nf.createTypeReferenceNode(nf.createIdentifier(S(".ITER_T")).as<Node>()));
+        if (isClass)
+        {
+            iterGenContext.typeAliasMap.insert({".ITER_C", baseValueType});
+            typeArguments.push_back(nf.createTypeReferenceNode(nf.createIdentifier(S(".ITER_C")).as<Node>()));
+        }
+
         if (ownModel)
         {
             iterGenContext.typeAliasMap.insert({".ITER_I", interfaceType});
@@ -3528,6 +3555,24 @@ namespace mlirgen
             return objectType && isa<mlir_ts::TupleType>(objectType.getStorageType())
                 && isa<mlir_ts::TupleType, mlir_ts::ConstTupleType>(srcElementType);
         };
+
+        // `Object.keys(x) as (keyof typeof x)[]`: a key is a string, whatever its type says, and the array is the same one
+        // (#1638). Only asserted: TypeScript refuses a `string[]` for a `("a" | "b")[]`
+        auto isText = [&](mlir::Type type) {
+            auto unionType = dyn_cast<mlir_ts::UnionType>(type);
+            return unionType ? llvm::all_of(unionType.getTypes(), [&](mlir::Type member) { return isa<mlir_ts::StringType>(mth.stripLiteralType(member)); })
+                             : isa<mlir_ts::StringType>(mth.stripLiteralType(type));
+        };
+        if (srcElementType != elementType && isText(srcElementType) && isText(elementType))
+        {
+            if (!asserted && isa<mlir_ts::StringType>(srcElementType))
+            {
+                emitError(location) << "type '" << to_print(srcArrayType) << "' is not assignable to type '" << to_print(arrayType) << "'";
+                return ValueOrLogicalResult(mlir::failure());
+            }
+
+            return ValueOrLogicalResult(V(builder.create<mlir_ts::CastOp>(location, arrayType, value)));
+        }
 
         if (srcElementType == elementType
             || !((isNumericSource(srcElementType) && isNumericTarget(elementType)) || boxesElements() || narrowsElements()

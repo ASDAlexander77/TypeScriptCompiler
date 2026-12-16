@@ -446,10 +446,11 @@ namespace mlirgen
         GenContext constraintGenContext(genContext);
         for (auto &typeParamWithArg : pairs)
         {
-            constraintGenContext.typeParamsWithArgs.insert({typeParamWithArg.getKey(), typeParamWithArg.getValue()});
+            // (in place of the caller's type parameter of that name, #1645)
+            constraintGenContext.typeParamsWithArgs.insert_or_assign(typeParamWithArg.getKey(), typeParamWithArg.getValue());
         }
 
-        constraintGenContext.typeParamsWithArgs.insert({typeParam->getName(), std::make_pair(typeParam, type)});
+        constraintGenContext.typeParamsWithArgs.insert_or_assign(typeParam->getName(), std::make_pair(typeParam, type));
 
         auto constraintType = getType(typeParam->getConstraint(), constraintGenContext);
         if (!constraintType)
@@ -835,11 +836,41 @@ namespace mlirgen
     {
         auto anyNamedGenericType = IsGeneric::False;
         auto argsCount = typeArgs.size();
+
+        // each argument is read where it is written, where a `T` is the caller's; then the parameters are these ones: `V extends
+        // T` was tested with a T of the caller's (`__is<V, number>(x)` in a function of its own T), and the argument given
+        // for T merged with it (#1645)
+        llvm::SmallVector<mlir::Type> givenTypes;
+        GenContext givenGenContext(genContext);
+        for (auto [index, typeParam] : enumerate(typeParams))
+        {
+            if (index >= argsCount)
+            {
+                break;
+            }
+
+            givenTypes.push_back(getTypeArgument(typeArgs[index], referredIn, genContext));
+            if (!givenTypes.back())
+            {
+                break;
+            }
+
+            givenGenContext.typeParamsWithArgs.insert_or_assign(typeParam->getName(), std::make_pair(typeParam, givenTypes.back()));
+        }
+
+        for (auto [given, typeParam] : llvm::zip(givenTypes, typeParams))
+        {
+            if (given)
+            {
+                pairs.erase(typeParam->getName());
+            }
+        }
+
         for (auto [index, typeParam] : enumerate(typeParams))
         {
             auto isDefault = false;
             auto type = index < argsCount
-                            ? getTypeArgument(typeArgs[index], referredIn, genContext)
+                            ? givenTypes[index]
                             : (isDefault = true, getTypeParameterDefault(typeParam, pairs, genContext));
             if (!type)
             {
@@ -852,7 +883,7 @@ namespace mlirgen
             }
 
             auto [result, hasNamedGenericType] =
-                zipTypeParameterWithArgument(location, pairs, typeParam, type, isDefault, genContext);
+                zipTypeParameterWithArgument(location, pairs, typeParam, type, isDefault, givenGenContext);
             if (mlir::failed(result))
             {
                 return {mlir::failure(), anyNamedGenericType};
