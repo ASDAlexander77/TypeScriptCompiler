@@ -1,4 +1,4 @@
-// npuLaunch: a scaled index local compared: an index only
+// npuLaunch: a scaled index local compared (a value) and read by (a gather)
 @kernel
 function k(i: int, x: f16[], idx: int[], out: f16[], s: int) {
     const j = idx[i] * 4;

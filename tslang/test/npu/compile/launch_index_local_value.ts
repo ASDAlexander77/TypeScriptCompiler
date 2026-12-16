@@ -1,4 +1,4 @@
-// npuLaunch: a local made of an int[] index array's element, used as a value: an index only (x[j])
+// npuLaunch: a local made of an int[]'s element, an index (a gather) and a value
 @kernel
 function plus(i: int, x: f16[], idx: int[], out: f16[]) {
     const j = idx[i];

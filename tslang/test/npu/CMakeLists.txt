@@ -6,7 +6,7 @@
 # neighbours and comparing their index, against the CPU), npu_gather.ts (kernels reading x[a * i + b] and
 # x[idx[i]], against the CPU), npu_rows.ts (gathers by a
 # scaled index, against the CPU), npu_values.ts (the index as
-# a value, against the CPU), npu_calls.ts (kernels calling functions, inlined, against the CPU), npu_index.ts (gathers by int[] and number[] index arrays and through locals, against
+# a value, against the CPU), npu_index_values.ts (an int[]'s elements as values), npu_calls.ts (kernels calling functions, inlined, against the CPU), npu_index.ts (gathers by int[] and number[] index arrays and through locals, against
 # the CPU), npu_loops.ts (kernels with loops, unrolled, against the CPU), and npu_groups.ts (calls one after another
 # run as one graph, against the CPU; TSLANG_NPU_GROUP=0 runs them one at a time, the same results).
 
@@ -140,8 +140,6 @@ set_tests_properties(test-npu-compile-launch-gather PROPERTIES
                      FAIL_REGULAR_EXPRESSION "${npu_fail_pattern}" TIMEOUT 120)
 tslang_add_npu_error_test(launch-loop launch_loop.ts
     "npuLaunch: 'powers' runs on the NPU element-wise, so a loop is one it unrolls: `for \\(let k = a; k < b; k\\+\\+\\)`, a and b known when compiling")
-tslang_add_npu_error_test(launch-index-value launch_index_value.ts
-    "npuLaunch: 'idx' of 'plus' is an f16\\[\\] or Float16Array \\(the NPU computes in f16\\) or a number, not 's32\\[\\]': an int\\[\\] or number\\[\\] is an index array, read as y\\[idx\\[i\\]\\] only")
 # gathers through locals: by an int[] and a number[] (the runtime's own, exact past 2048) and by an f16[]
 add_test(NAME test-npu-compile-launch-index-local
          COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${npu_compile_dir}/launch_index_local.ts" -o -)
@@ -191,19 +189,33 @@ add_test(NAME test-npu-compile-launch-int-argument
 set_tests_properties(test-npu-compile-launch-int-argument PROPERTIES
                      PASS_REGULAR_EXPRESSION "run_stride\\(ptr [^,]+, double 2.0+e\\+00, double 0.0+e\\+00, i32 2\\).*run_number\\(double 2.0+e\\+00\\)"
                      FAIL_REGULAR_EXPRESSION "${npu_fail_pattern}" TIMEOUT 120)
-tslang_add_npu_error_test(launch-rows-number launch_rows_number.ts "npuLaunch: 'k' runs on the NPU element-wise, so it reads x\\[i\\]")
-tslang_add_npu_error_test(launch-rows-half launch_rows_half.ts
-    "npuLaunch: 'k' runs on the NPU element-wise, so an index is made of int and number parameters: 's' rounds it on the CPU, declare it number")
 # x[i * s], s an f16: an index the CPU computes, as it rounds there
 add_test(NAME test-npu-compile-launch-index-half
          COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${npu_compile_dir}/launch_index_half.ts" -o -)
 set_tests_properties(test-npu-compile-launch-index-half PROPERTIES
                      PASS_REGULAR_EXPRESSION "call void @__tslang_npu_run_elements\\(ptr [^,]+, i32 3\\).*call void @__tslang_npu_run_element\\(i32"
                      FAIL_REGULAR_EXPRESSION "${npu_fail_pattern}" TIMEOUT 120)
-tslang_add_npu_error_test(launch-rows-typed launch_rows_typed.ts
-    "npuLaunch: 'k' runs on the NPU element-wise, so a local made of an index array's element keeps its value: declare 'j' without a type")
-tslang_add_npu_error_test(launch-rows-mask launch_rows_mask.ts
-    "npuLaunch: 'k' runs on the NPU element-wise, so 'j' \\(an element of an index array\\) is an index there")
+# an int[]'s or number[]'s element as a value (x[i] + idx[i]), one through a local also an index, and indices made of it
+# the runtime's gathers do not take ((idx[i] + 1) * 4 of a number[], idx[i] * s of an f16 s, one an int local truncates)
+function(tslang_add_npu_llvm_test name pattern)
+    string(REPLACE "-" "_" file "${name}")
+    add_test(NAME test-npu-compile-${name}
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${npu_compile_dir}/${file}.ts" -o -)
+    set_tests_properties(test-npu-compile-${name} PROPERTIES PASS_REGULAR_EXPRESSION "${pattern}"
+                         FAIL_REGULAR_EXPRESSION "${npu_fail_pattern}" TIMEOUT 120)
+endfunction()
+tslang_add_npu_llvm_test(launch-index-value
+    "call void @__tslang_npu_run_values\\(i32 3\\).*call void @__tslang_npu_run_value\\(i32")
+tslang_add_npu_llvm_test(launch-index-local-value
+    "call void @__tslang_npu_run_gather_int\\(.*call void @__tslang_npu_run_values\\(i32 3\\).*call void @__tslang_npu_run_value\\(i32")
+tslang_add_npu_llvm_test(launch-rows-number
+    "call void @__tslang_npu_run_elements\\(ptr [^,]+, i32 3\\).*call void @__tslang_npu_run_element\\(i32")
+tslang_add_npu_llvm_test(launch-rows-half
+    "call void @__tslang_npu_run_elements\\(ptr [^,]+, i32 3\\).*call void @__tslang_npu_run_element\\(i32")
+tslang_add_npu_llvm_test(launch-rows-typed
+    "call void @__tslang_npu_run_elements\\(ptr [^,]+, i32 3\\).*call void @__tslang_npu_run_element\\(i32")
+tslang_add_npu_llvm_test(launch-rows-mask
+    "call void @__tslang_npu_run_values\\(i32 3\\).*call void @__tslang_npu_run_value\\(i32.*call void @__tslang_npu_run_gather_int\\(")
 tslang_add_npu_error_test(launch-loop-inputs launch_loop_inputs.ts
     "npuLaunch: 'blur7' reads 49 arrays, numbers, shifted arrays and index comparisons; a graph takes 32 inputs at most")
 tslang_add_npu_error_test(launch-loop-passes launch_loop_passes.ts
@@ -216,8 +228,6 @@ tslang_add_npu_error_test(launch-loop-shadow launch_loop_shadow.ts
     "npuLaunch: 'hidden' runs on the NPU element-wise, so a local of a loop or of an if's branch is a name of its own, not one of a local before it \\('v'\\)")
 tslang_add_npu_error_test(launch-branch-shadow launch_branch_shadow.ts
     "npuLaunch: 'hidden' runs on the NPU element-wise, so a local of a loop or of an if's branch is a name of its own, not one of a local before it \\('v'\\)")
-tslang_add_npu_error_test(launch-index-local-value launch_index_local_value.ts
-    "npuLaunch: 'plus' runs on the NPU element-wise, so 'j' \\(an element of an index array\\) is an index there: x\\[j\\] only")
 tslang_add_npu_error_test(launch-index-local-offset launch_index_local_offset.ts
     "npuLaunch: 'next' runs on the NPU element-wise, so it reads x\\[i\\], x\\[i \\+ k\\], x\\[a \\* i \\+ b\\] or x\\[idx\\[i\\]\\] of its arrays")
 # a loop unrolled: three squarings, then x[i + k] for k = 1 and 2 (windows)

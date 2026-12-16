@@ -1,4 +1,4 @@
-// npuLaunch: an int[] index array's element as a value (the NPU computes in f16): an index only, x[idx[i]]
+// npuLaunch: an int[]'s element as a value: computed on the CPU, element by element
 @kernel
 function plus(i: int, x: f16[], idx: int[]) {
     x[i] = x[i] + idx[i];
