@@ -438,6 +438,17 @@ namespace mlirgen
 
     ValueOrLogicalResult MLIRGenImpl::mlirGen(AsExpression asExpressionAST, const GenContext &genContext)
     {
+        // what `filter` with a type predicate gives, each element of it what the predicate says (mlirGenFilterByPredicate)
+        if (asExpressionAST->type == SyntaxKind::TypeReference && asExpressionAST->type.as<TypeReferenceNode>()->typeName == SyntaxKind::Identifier
+            && MLIRHelper::getName(asExpressionAST->type.as<TypeReferenceNode>()->typeName.as<Identifier>()) == ".FILTER_S")
+        {
+            auto narrowedType = getType(asExpressionAST->type, genContext);
+            auto result = mlirGen(asExpressionAST->expression, genContext);
+            EXIT_IF_FAILED_OR_NO_VALUE(result)
+            auto narrowed = narrowedType ? castToNarrowedType(loc(asExpressionAST), V(result), narrowedType, genContext) : mlir::Value();
+            return narrowed ? ValueOrLogicalResult(narrowed) : ValueOrLogicalResult(mlir::failure());
+        }
+
         auto location = loc(asExpressionAST);
 
         // `{ mode: "a", output: x } as const` given to a type (`const c: Candidate = ...`): typed by that type, as

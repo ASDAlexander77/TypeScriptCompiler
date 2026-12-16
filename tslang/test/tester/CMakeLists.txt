@@ -2432,6 +2432,8 @@ foreach(mm gc rc none own)
 endforeach()
 
 foreach(mm gc rc none)
+    tslang_add_test(NAME test-compile-${mm}-00-filter-predicate COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00filter_predicate.ts")
+    tslang_add_test(NAME test-jit-${mm}-00-filter-predicate COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00filter_predicate.ts")
     tslang_add_test(NAME test-compile-${mm}-00-entries-of-functions COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00entries_of_functions.ts")
     tslang_add_test(NAME test-jit-${mm}-00-entries-of-functions COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00entries_of_functions.ts")
 endforeach()

@@ -11136,6 +11136,26 @@ class MLIRGenImpl
             return std::nullopt;
         }
 
+        // -mm=own: an element that owns something can't be handed on twice, and neither can one of an iterator (without the
+        // default library `filter` gives one, whose `map` borrows it): left as it was, of the array's own type
+        if (compileOptions.memoryModel == MemoryModelOwn)
+        {
+            auto isPlain = [&](mlir::Type type) {
+                type = mth.stripLiteralType(type);
+                return mth.isNumericType(type) || isa<mlir_ts::StringType, mlir_ts::BooleanType, mlir_ts::UndefinedType, mlir_ts::NullType>(type);
+            };
+            auto elementType = mth.stripOptionalType(arrayType.getElementType());
+            auto unionType = dyn_cast<mlir_ts::UnionType>(elementType);
+            auto plain = unionType ? llvm::all_of(unionType.getTypes(), isPlain) : isPlain(elementType);
+            narrowedFilterCalls.insert(callExpression.operator->());
+            auto givesArray = plain && isa_and_nonnull<mlir_ts::ArrayType>(evaluate(callExpression.as<Expression>(), genContext));
+            narrowedFilterCalls.erase(callExpression.operator->());
+            if (!givesArray)
+            {
+                return std::nullopt;
+            }
+        }
+
         NodeFactory nf(NodeFactoryFlags::None);
         auto placed = [&](auto made) {
             made->pos = callExpression->pos;
@@ -11146,7 +11166,8 @@ class MLIRGenImpl
         narrowedGenContext.typeAliasMap.insert({".FILTER_S", predicateType});
         NodeArray<ParameterDeclaration> parameters;
         parameters.push_back(placed(nf.createParameterDeclaration(undefined, undefined, placed(nf.createIdentifier(S("v"))))));
-        auto typeNode = predicateNode ? predicateNode : nf.createTypeReferenceNode(nf.createIdentifier(S(".FILTER_S")).as<Node>()).as<TypeNode>();
+        // (a type name of its own: the value is narrowed to it, as by a test, not asserted - mlirGen(AsExpression))
+        auto typeNode = nf.createTypeReferenceNode(nf.createIdentifier(S(".FILTER_S")).as<Node>()).as<TypeNode>();
         auto body = placed(nf.createAsExpression(placed(nf.createIdentifier(S("v"))), typeNode));
         NodeArray<Expression> arguments;
         arguments.push_back(placed(nf.createArrowFunction(undefined, undefined, parameters, undefined,
