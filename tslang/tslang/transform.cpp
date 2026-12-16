@@ -44,6 +44,7 @@
 #endif
 
 #include "llvm/Analysis/LoopAnalysisManager.h"
+#include "llvm/ADT/StringSet.h"
 #include "llvm/Analysis/TargetLibraryInfo.h"
 #include "llvm/IR/Intrinsics.h"
 #include "llvm/Analysis/CGSCCPassManager.h"
@@ -548,14 +549,34 @@ static void applyNoMathErrno(llvm::Module &m)
 // size and its body dropped, which is how the ray tracer's `shade` and `getNaturalColor` end up
 // inside `traceRay`. A library's object, a shared library and JIT modules are loaded beside other
 // modules that find functions by name, and stay as they were.
-static void internalizeModulePrivateFunctions(llvm::Module &m)
+// Without --opt only a function named as one of the C library's is (libcNamesOnly): in a Linux executable a
+// program's `function read()` took the place of libc's, which the collector calls before main (#1561). Any other
+// stays external there: a library linked to the program may call one it only declares.
+static bool isCLibraryName(llvm::StringRef name, const llvm::TargetLibraryInfoImpl &libraryInfo)
 {
+    llvm::LibFunc libFunc;
+    if (libraryInfo.getLibFunc(name, libFunc))
+    {
+        return true;
+    }
+
+    // what the collector and the runtimes call besides the functions LLVM knows
+    static const llvm::StringSet<> systemNames = {
+        "clock_gettime", "close",  "dl_iterate_phdr", "dlopen",    "dlsym",      "fcntl",       "getcontext", "getpagesize",
+        "getpid",        "lseek",  "madvise",         "mmap",      "mprotect",   "munmap",      "sched_yield", "select",
+        "sigaction",     "sigaddset", "sigdelset",    "sigemptyset", "sigfillset", "signal",    "sigsuspend", "usleep"};
+    return systemNames.contains(name) || name.starts_with("pthread_") || name.starts_with("sem_");
+}
+
+static void internalizeModulePrivateFunctions(llvm::Module &m, bool libcNamesOnly)
+{
+    llvm::TargetLibraryInfoImpl libraryInfo(m.getTargetTriple());
     for (auto &func : m)
     {
         if (func.isDeclaration() || !func.hasExternalLinkage() || func.hasDLLExportStorageClass()
             || func.getName() == MAIN_ENTRY_NAME || func.getName() == mainFuncName.getValue()
             || func.hasFnAttribute("export") || func.hasFnAttribute(DLL_EXPORT) || func.hasFnAttribute(DLL_NAME)
-            || func.hasSection())
+            || func.hasSection() || (libcNamesOnly && !isCLibraryName(func.getName(), libraryInfo)))
         {
             continue;
         }
@@ -1311,11 +1332,9 @@ std::function<llvm::Error(llvm::Module *)> makeCustomPassesWithOptimizingTransfo
         applyNoMathErrno(*m);
         applyBorrowedParams(*m);
 
-        // (at -O0 too: in a Linux executable a program's `function read()` took the place of libc's, which the collector
-        // calls before main, #1561)
         if (compileOptions.isExecutable)
         {
-            internalizeModulePrivateFunctions(*m);
+            internalizeModulePrivateFunctions(*m, /*libcNamesOnly=*/*ol == llvm::OptimizationLevel::O0);
         }
 
         if (*ol != llvm::OptimizationLevel::O0)
