@@ -2600,6 +2600,49 @@ namespace mlirgen
         return getCharType();
     }
 
+    // What a key of no member of its own is in a type with a string index signature: a dictionary, or without the default
+    // library's class the record of `get` and `set`. No type where there is no such signature, or the key has a member.
+    mlir::Type MLIRGenImpl::indexSignatureValueType(mlir::Type type, mlir::Type indexType, const GenContext &genContext)
+    {
+        auto keyType = indexType;
+        if (auto literalType = dyn_cast<mlir_ts::LiteralType>(indexType))
+        {
+            keyType = literalType.getElementType();
+        }
+
+        if (!isa<mlir_ts::StringType, mlir_ts::NumberType, mlir::IntegerType>(keyType))
+        {
+            return mlir::Type();
+        }
+
+        if (auto classInfo = dictionaryClassInfoOf(type, genContext))
+        {
+            auto genericClassInfo = getGenericClassInfoByFullName(OBJECT_DICTIONARY_CLASS_NAME);
+            if (!genericClassInfo || genericClassInfo->typeParams.size() != 1)
+            {
+                return mlir::Type();
+            }
+
+            auto found = classInfo->typeParamsWithArgs.find(genericClassInfo->typeParams.front()->getName());
+            return found != classInfo->typeParamsWithArgs.end() ? std::get<1>(found->getValue()) : mlir::Type();
+        }
+
+        auto objectType = dyn_cast<mlir_ts::ObjectType>(type);
+        auto tupleType = dyn_cast<mlir_ts::TupleType>(objectType ? objectType.getStorageType() : type);
+        if (!tupleType || tupleType.size() != 2
+            || tupleType.getFieldInfo(0).id != MLIRHelper::TupleFieldName(INDEX_ACCESS_GET_FIELD_NAME, builder.getContext())
+            || tupleType.getFieldInfo(1).id != MLIRHelper::TupleFieldName(INDEX_ACCESS_SET_FIELD_NAME, builder.getContext()))
+        {
+            return mlir::Type();
+        }
+
+        auto getterType = dyn_cast<mlir_ts::FunctionType>(tupleType.getFieldInfo(0).type);
+        return getterType && getterType.getNumInputs() == 2 && getterType.getNumResults() == 1
+                       && isa<mlir_ts::StringType>(getterType.getInput(1))
+                   ? getterType.getResult(0)
+                   : mlir::Type();
+    }
+
     mlir::Type MLIRGenImpl::getIndexedAccessType(mlir::Location location, mlir::Type type, mlir::Type indexType, const GenContext &genContext)
     {
         // in case of Generic Methods but not specialized yet
@@ -2611,6 +2654,12 @@ namespace mlirgen
         if (auto namedGenericType = dyn_cast<mlir_ts::NamedGenericType>(indexType))
         {
             return getIndexAccessType(type, indexType);
+        }
+
+        // of `{ [s: string]: T }`, any key is T
+        if (auto valueType = indexSignatureValueType(type, indexType, genContext))
+        {
+            return valueType;
         }
 
         if (isa<mlir_ts::StringType>(indexType))
@@ -2863,7 +2912,7 @@ namespace mlirgen
         if ((isa<mlir_ts::StringType>(constrainType) || isNumberKeys) && !hasNameType)
         {
             GenContext stringKeyGenContext(genContext);
-            stringKeyGenContext.typeParamsWithArgs.insert({typeParam->getName(), std::make_pair(typeParam, constrainType)});
+            stringKeyGenContext.typeParamsWithArgs.insert_or_assign(typeParam->getName(), std::make_pair(typeParam, constrainType));
             if (auto valueType = getType(mappedTypeNode->type, stringKeyGenContext))
             {
                 if (auto dictionaryType = getObjectDictionaryType(loc(mappedTypeNode), valueType, genContext))
@@ -2889,6 +2938,36 @@ namespace mlirgen
             return isa<mlir_ts::OptionalType>(type) ? type : mlir::Type(getOptionalType(type));
         };
 
+        // `{ [K in keyof T]: ... }` of a T that is an array is an array, of what the template is for an element. Made of the
+        // array's own members, it was an object with no elements
+        // (`as K` too: the keys as they are)
+        if (constraintNode == SyntaxKind::TypeOperator)
+        {
+            auto keysOf = constraintNode.as<TypeOperatorNode>();
+            auto isKeyItself = [&](TypeNode node) {
+                if (node != SyntaxKind::TypeReference)
+                {
+                    return false;
+                }
+
+                auto name = node.as<TypeReferenceNode>()->typeName;
+                return name == SyntaxKind::Identifier
+                       && MLIRHelper::getName(name.as<Identifier>(), stringAllocator) == typeParam->getName();
+            };
+            if (keysOf->_operator == SyntaxKind::KeyOfKeyword && keysOf->type == SyntaxKind::TypeReference
+                && (!hasNameType || isKeyItself(mappedTypeNode->nameType)))
+            {
+                if (isa_and_nonnull<mlir_ts::ArrayType>(getType(keysOf->type, genContext)))
+                {
+                    GenContext elementGenContext(genContext);
+                    elementGenContext.typeParamsWithArgs.insert_or_assign(
+                        typeParam->getName(), std::make_pair(typeParam, mlir::Type(getNumberType())));
+                    auto elementType = withQuestion(getType(mappedTypeNode->type, elementGenContext));
+                    return elementType ? mlir::Type(getArrayType(elementType)) : mlir::Type();
+                }
+            }
+        }
+
         // `{ [P in K]: T }` of a K not known yet: as of `keyof T`, below. K is inferred from the fields of what is given
         // (tryInferMapped, #1562)
         if (isa<mlir_ts::KeyOfType, mlir_ts::NamedGenericType>(constrainType))
@@ -2896,7 +2975,7 @@ namespace mlirgen
             // `{ [K in keyof T]: T[K] }` of a T not known yet: K stands for its constraint (`keyof T`) while the
             // template and the `as` clause are read, and is the key when there is no `as` clause
             GenContext keyOfGenContext(genContext);
-            keyOfGenContext.typeParamsWithArgs.insert({typeParam->getName(), std::make_pair(typeParam, constrainType)});
+            keyOfGenContext.typeParamsWithArgs.insert_or_assign(typeParam->getName(), std::make_pair(typeParam, constrainType));
 
             auto type = withQuestion(getType(mappedTypeNode->type, keyOfGenContext));
             auto nameType = hasNameType ? getType(mappedTypeNode->nameType, keyOfGenContext) : constrainType;
@@ -2911,9 +2990,14 @@ namespace mlirgen
         // the key type param is visible only while resolving this mapped type; use a local
         // context copy so the caller's typeParamsWithArgs (incl. a pre-existing entry with
         // the same name) is never touched
+        // (put in place of one of that name: `Readonly<P>` of an interface's own P, whose key is a P too, read every
+        // member by the interface's)
         GenContext mappedTypeGenContext(genContext);
         auto processKeyItem = [&] (mlir::SmallVector<mlir_ts::FieldInfo> &fields, mlir::Type typeParamItem) {
-            mappedTypeGenContext.typeParamsWithArgs.insert({typeParam->getName(), std::make_pair(typeParam, typeParamItem)});
+            mappedTypeGenContext.typeParamsWithArgs.insert_or_assign(typeParam->getName(), std::make_pair(typeParam, typeParamItem));
+
+            // (the key is this member's alone: left there by one that has no field, the next was read as it)
+            auto forgetKey = llvm::make_scope_exit([&]() { mappedTypeGenContext.typeParamsWithArgs.erase(typeParam->getName()); });
 
             auto type = withQuestion(getType(mappedTypeNode->type, mappedTypeGenContext));
             if (!type)
@@ -2923,7 +3007,9 @@ namespace mlirgen
                 return;
             }
 
-            if (isa<mlir_ts::NeverType>(type))
+            // `?: never`: a member that may only be absent is none. A `never` one is a member, whose type an indexed access
+            // and an intersection read (`({ a: "a" } & { [P in "a"]: never })["a"]` is `never`, #1582)
+            if (isa<mlir_ts::NeverType>(type) && questionToken && questionToken != SyntaxKind::MinusToken)
             {
                 return;
             }
@@ -2933,9 +3019,6 @@ namespace mlirgen
             {
                 nameType = getType(mappedTypeNode->nameType, mappedTypeGenContext);
             }
-
-            // remove type param
-            mappedTypeGenContext.typeParamsWithArgs.erase(typeParam->getName());
 
             LLVM_DEBUG(llvm::dbgs() << "\n!! mapped type... \n\t type param: [" << typeParam->getName()
                                     << " \n\t\tconstraint item: " << typeParamItem << ", \n\t\tname: " << nameType
@@ -4061,6 +4144,15 @@ namespace mlirgen
 
     mlir::Type MLIRGenImpl::getUnionType(mlir::SmallVector<mlir::Type> &types)
     {
+        // (`never | T` is T: `({ a: never; b: number })["a" | "b"]`)
+        auto isNever = [](mlir::Type type) { return isa_and_nonnull<mlir_ts::NeverType>(type); };
+        if (llvm::any_of(types, isNever) && !llvm::all_of(types, isNever))
+        {
+            SmallVector<mlir::Type> others;
+            llvm::copy_if(types, std::back_inserter(others), [&](mlir::Type type) { return !isNever(type); });
+            return getUnionType(others);
+        }
+
         return mth.getUnionType(types);
     }
 
@@ -4109,6 +4201,112 @@ namespace mlirgen
         }      
 
         return mlir::success();
+    }
+
+    // A member several types of an intersection have is one member, of the intersection of its types (`{ a: "a" } & { a: never }`
+    // has an `a` of `never`). Kept once for each type, the first of them was found (#1582).
+    void MLIRGenImpl::addIntersectionField(SmallVector<::mlir::typescript::FieldInfo> &fields, ::mlir::typescript::FieldInfo field)
+    {
+        // (an element of a tuple has no name)
+        auto existing = field.id ? llvm::find_if(fields, [&](const auto &other) { return other.id == field.id; }) : fields.end();
+        if (existing == fields.end())
+        {
+            fields.push_back(field);
+            return;
+        }
+
+        existing->type = intersectFieldTypes(existing->type, field.type);
+        existing->isConditional = existing->isConditional && field.isConditional;
+    }
+
+    static bool isPrimitiveOrUnionOfThem(mlir::Type type)
+    {
+        if (auto unionType = dyn_cast<mlir_ts::UnionType>(type))
+        {
+            return llvm::all_of(unionType.getTypes(), isPrimitiveOrUnionOfThem);
+        }
+
+        return isa<mlir_ts::LiteralType, mlir_ts::StringType, mlir_ts::NumberType, mlir_ts::BooleanType, mlir_ts::BigIntType,
+                   mlir_ts::NullType, mlir_ts::UndefinedType, mlir::IntegerType, mlir::FloatType>(type);
+    }
+
+    mlir::Type MLIRGenImpl::intersectFieldTypes(mlir::Type left, mlir::Type right)
+    {
+        if (left == right)
+        {
+            return left;
+        }
+
+        // optional where both are
+        auto leftOptional = dyn_cast<mlir_ts::OptionalType>(left);
+        auto rightOptional = dyn_cast<mlir_ts::OptionalType>(right);
+        if (leftOptional || rightOptional)
+        {
+            auto type = intersectFieldTypes(leftOptional ? leftOptional.getElementType() : left,
+                                            rightOptional ? rightOptional.getElementType() : right);
+            return leftOptional && rightOptional ? getOptionalType(type) : type;
+        }
+
+        if (isa<mlir_ts::NeverType>(left) || isa<mlir_ts::NeverType>(right))
+        {
+            return getNeverType();
+        }
+
+        if (isa<mlir_ts::AnyType>(left) || isa<mlir_ts::UnknownType>(right))
+        {
+            return left;
+        }
+
+        if (isa<mlir_ts::AnyType>(right) || isa<mlir_ts::UnknownType>(left))
+        {
+            return right;
+        }
+
+        auto storage = [](mlir::Type type) {
+            if (auto objectType = dyn_cast<mlir_ts::ObjectType>(type))
+            {
+                type = objectType.getStorageType();
+            }
+
+            auto tupleType = dyn_cast<mlir_ts::TupleType>(type);
+            return tupleType && llvm::all_of(tupleType.getFields(), [](const auto &field) { return !!field.id; })
+                       ? tupleType
+                       : mlir_ts::TupleType();
+        };
+        // (`{}` is any value: `{ c: {} } & { c: () => void }` has a function)
+        auto isEmptyObject = [&](mlir::Type type) {
+            auto tupleType = storage(type);
+            return tupleType && tupleType.size() == 0;
+        };
+        if (isEmptyObject(left) || isEmptyObject(right))
+        {
+            return isEmptyObject(left) ? right : left;
+        }
+
+        if (auto leftTuple = storage(left), rightTuple = storage(right); leftTuple && rightTuple)
+        {
+            SmallVector<::mlir::typescript::FieldInfo> fields(leftTuple.getFields());
+            for (auto &field : rightTuple.getFields())
+            {
+                addIntersectionField(fields, field);
+            }
+
+            auto tupleType = getTupleType(fields);
+            return isa<mlir_ts::ObjectType>(left) || isa<mlir_ts::ObjectType>(right) ? mlir::Type(getObjectType(tupleType))
+                                                                                    : mlir::Type(tupleType);
+        }
+
+        // what no one type here stands for (two functions, two classes): the first, as before
+        auto type = AndType(left, right);
+        auto isUnresolved = [](mlir::Type type) { return isa<mlir_ts::IntersectionType>(type); };
+        auto unionType = dyn_cast<mlir_ts::UnionType>(type);
+        if (isUnresolved(type) || (unionType && llvm::any_of(unionType.getTypes(), isUnresolved)))
+        {
+            return left;
+        }
+
+        // (nothing is both of two primitives; of a function or an object that is not known here)
+        return isa<mlir_ts::NeverType>(type) && !(isPrimitiveOrUnionOfThem(left) && isPrimitiveOrUnionOfThem(right)) ? left : type;
     }
 
     mlir::Type MLIRGenImpl::getIntersectionType(IntersectionTypeNode intersectionTypeNode, const GenContext &genContext)
@@ -4299,14 +4497,14 @@ namespace mlirgen
                     allTupleTypesConst = false;
                     for (auto field : tupleType.getFields())
                     {
-                        typesForNewTuple.push_back(field);
+                        addIntersectionField(typesForNewTuple, field);
                     }
                 }
                 else if (auto constTupleType = dyn_cast<mlir_ts::ConstTupleType>(type))
                 {
                     for (auto field : constTupleType.getFields())
                     {
-                        typesForNewTuple.push_back(field);
+                        addIntersectionField(typesForNewTuple, field);
                     }
                 }
                 else if (auto objectType = dyn_cast<mlir_ts::ObjectType>(type))
@@ -4321,7 +4519,7 @@ namespace mlirgen
                     {
                         for (auto field : objectFields)
                         {
-                            typesForNewTuple.push_back(field);
+                            addIntersectionField(typesForNewTuple, field);
                         }
                     }
                 }
@@ -4506,11 +4704,19 @@ namespace mlirgen
 
         if (auto unionType = dyn_cast<mlir_ts::UnionType>(right))
         {
-            mlir::SmallPtrSet<mlir::Type, 2> newUniqueTypes;
+            llvm::SmallSetVector<mlir::Type, 2> newUniqueTypes;
             for (auto unionTypeItem : unionType.getTypes())
             {
                 auto resType = AndType(left, unionTypeItem);
-                newUniqueTypes.insert(resType);
+                if (!isa<mlir_ts::NeverType>(resType))
+                {
+                    newUniqueTypes.insert(resType);
+                }
+            }
+
+            if (newUniqueTypes.empty())
+            {
+                return getNeverType();
             }
 
             SmallVector<mlir::Type> newTypes;
@@ -4573,11 +4779,19 @@ namespace mlirgen
 
     mlir::Type MLIRGenImpl::AndUnionType(mlir_ts::UnionType leftUnion, mlir::Type right)
     {
-        mlir::SmallPtrSet<mlir::Type, 2> newUniqueTypes;
+        llvm::SmallSetVector<mlir::Type, 2> newUniqueTypes;
         for (auto unionTypeItem : leftUnion.getTypes())
         {
             auto resType = AndType(unionTypeItem, right);
-            newUniqueTypes.insert(resType);
+            if (!isa<mlir_ts::NeverType>(resType))
+            {
+                newUniqueTypes.insert(resType);
+            }
+        }
+
+        if (newUniqueTypes.empty())
+        {
+            return getNeverType();
         }
 
         SmallVector<mlir::Type> newTypes;
