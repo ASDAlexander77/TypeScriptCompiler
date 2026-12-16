@@ -8306,7 +8306,8 @@ class MLIRGenImpl
             auto isNull = [](mlir::Type member) { return isa<mlir_ts::NullType>(member); };
             mlir::Type baseType;
             auto arrayOrNull = llvm::all_of(unionType.getTypes(), [&](mlir::Type member) {
-                return isNull(member) || isa<mlir_ts::ArrayType>(member) || mth.isAnyFunctionType(member);
+                return isNull(member) || isa<mlir_ts::ArrayType, mlir_ts::GpuArrayType, mlir_ts::NpuArrayType>(member) ||
+                       mth.isAnyFunctionType(member);
             });
             if ((mth.isUnionTypeNeedsTag(loc(exprVal), unionType, baseType) || arrayOrNull)
                 && llvm::any_of(unionType.getTypes(), isNull))
@@ -17002,6 +17003,13 @@ class MLIRGenImpl
     ValueOrLogicalResult mlirGenGpuArray(mlir::Location location, StringRef functionName,
                                          NodeArray<TypeNode> typeArguments, SmallVector<mlir::Value, 4> &operands,
                                          const GenContext &genContext);
+
+    ValueOrLogicalResult mlirGenNpuArray(mlir::Location location, StringRef functionName,
+                                         NodeArray<TypeNode> typeArguments, SmallVector<mlir::Value, 4> &operands,
+                                         const GenContext &genContext);
+
+    mlir_ts::FuncOp npuArrayFunction(mlir::Location location, StringRef name, ArrayRef<mlir::Type> inputs,
+                                     mlir::Type result);
 
     mlir::Value gpuArrayMake(mlir::Location location, mlir_ts::FuncOp stubOp, mlir::Value operand);
 

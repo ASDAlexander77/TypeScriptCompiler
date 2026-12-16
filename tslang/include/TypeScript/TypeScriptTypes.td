@@ -120,6 +120,13 @@ def TypeScript_WeakRef : TypeScript_Type<"WeakRef"> {
   ];
 }
 
+// NpuArray (docs/npu.md): an array of f16 in memory the NPU reads and writes itself, made by npuArray() and given to
+// npuRun, npuMatMul and npuLaunch in place of an f16[]. The pointer to the runtime's record of it (NpuRuntime.c); the
+// CPU's code reads and writes its elements with npuRead and npuWrite.
+def TypeScript_NpuArray : TypeScript_Type<"NpuArray"> {
+  let mnemonic = "npu_array";
+}
+
 // GpuArray<T> (docs/gpu.md): an array that lives on the GPU, made by gpuArray() and given to gpuLaunch in place
 // of a T[]. The pointer to the runtime's record of it (GpuRuntime.c); the CPU cannot read its elements.
 def TypeScript_GpuArray : TypeScript_Type<"GpuArray"> {

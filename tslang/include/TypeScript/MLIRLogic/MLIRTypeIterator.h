@@ -253,6 +253,7 @@ class MLIRTypeIterator
                                   return false;
                               return true;
                           })
+                          .Case<mlir_ts::NpuArrayType>([&](auto) { return true; })
                           .Case<mlir_ts::GpuArrayType>([&](auto t) {
                               if (!iterate(t.getElementType()))
                                   return false;

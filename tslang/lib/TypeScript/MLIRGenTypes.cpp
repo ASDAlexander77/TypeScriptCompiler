@@ -1391,6 +1391,7 @@ namespace mlirgen
 
             {"TypeOf", true },
             {"Opaque", true }, // to support void*
+            {"NpuArray", true }, // an array the NPU reads and writes itself, docs/npu.md
             {"Reference", true }, // to support dll import
             {"Ref", true }, // alias of Reference
             {"BoxedObject", true }, // an object held by reference, see MLIRPrinter::printBoxedObjectTypes
@@ -1487,6 +1488,7 @@ namespace mlirgen
 
             {"TypeOf", true },
             {"Opaque", true }, // to support void*
+            {"NpuArray", true }, // an array the NPU reads and writes itself, docs/npu.md
             {"Reference", true }, // to support dll import
             {"Ref", true }, // alias of Reference
             {"BoxedObject", true }, // an object held by reference, see MLIRPrinter::printBoxedObjectTypes
@@ -1567,6 +1569,7 @@ namespace mlirgen
             {"Float128Array", getArrayType(builder.getF128Type())},
 #endif
             {"Opaque", getOpaqueType()},
+            {"NpuArray", mlir_ts::NpuArrayType::get(builder.getContext())},
         };
 
         return embeddedTypeMap.lookup(name);
@@ -1630,6 +1633,7 @@ namespace mlirgen
 #endif
 
             {"Opaque", getOpaqueType()},
+            {"NpuArray", mlir_ts::NpuArrayType::get(builder.getContext())},
         };
 
         return embeddedTypeMap.lookup(name);

@@ -6925,6 +6925,95 @@ static void passCollectorToBatches(llvm::Module &module, bool refCounted)
     }
 }
 
+// The collector's functions a device's runtime keeps the program's arrays on it with: a constant table. Under -mm=rc
+// and own there is no collector: the handle is a counted block the runtime makes (`countedAlloc`), and its last release
+// gives the array's memory back (OwnershipRoutineLogic's GpuArrayType and NpuArrayType)
+static llvm::Constant *collectorFunctions(llvm::Module &module, bool refCounted, const char *countedAlloc,
+                                          const char *name)
+{
+    auto &context = module.getContext();
+    auto ptr = llvm::PointerType::getUnqual(context);
+    auto sizeType = module.getDataLayout().getIntPtrType(context);
+    auto tableType = llvm::ArrayType::get(ptr, 3);
+    llvm::Constant *table;
+    if (refCounted)
+    {
+        auto alloc = module.getOrInsertFunction(countedAlloc, llvm::FunctionType::get(ptr, {sizeType}, false));
+        auto none = llvm::ConstantPointerNull::get(ptr);
+        table = llvm::ConstantArray::get(tableType, {llvm::cast<llvm::Constant>(alloc.getCallee()), none, none});
+    }
+    else
+    {
+        auto alloc = module.getOrInsertFunction("GC_malloc_atomic", llvm::FunctionType::get(ptr, {sizeType}, false));
+        auto link = module.getOrInsertFunction("GC_general_register_disappearing_link",
+                                               llvm::FunctionType::get(llvm::Type::getInt32Ty(context), {ptr, ptr}, false));
+        auto collect = module.getOrInsertFunction("GC_gcollect",
+                                                  llvm::FunctionType::get(llvm::Type::getVoidTy(context), {}, false));
+        table = llvm::ConstantArray::get(
+            tableType, {llvm::cast<llvm::Constant>(alloc.getCallee()), llvm::cast<llvm::Constant>(link.getCallee()),
+                        llvm::cast<llvm::Constant>(collect.getCallee())});
+    }
+
+    return new llvm::GlobalVariable(module, tableType, true, llvm::GlobalValue::PrivateLinkage, table, name);
+}
+
+// npuArray (MLIRGenImpl::mlirGenNpuArray) calls `__tslang_npu_array_from(array)` or `__tslang_npu_array_zeros(n)`; each
+// becomes a call of the runtime's __tslang_npu_array_new(array or null, n, collector) (NpuRuntime.c), with the
+// collector's functions as a GpuArray's
+static llvm::Error lowerNpuArrayStubs(llvm::Module &module, bool refCounted)
+{
+    auto &context = module.getContext();
+    auto i64 = llvm::Type::getInt64Ty(context);
+    auto ptr = llvm::PointerType::getUnqual(context);
+    llvm::Constant *collector = nullptr;
+    for (auto name : {"__tslang_npu_array_from", "__tslang_npu_array_zeros"})
+    {
+        auto stub = module.getFunction(name);
+        if (!stub || !stub->isDeclaration())
+        {
+            continue;
+        }
+
+        auto runtime =
+            module.getOrInsertFunction("__tslang_npu_array_new", llvm::FunctionType::get(ptr, {ptr, i64, ptr}, false));
+        for (auto user : llvm::make_early_inc_range(stub->users()))
+        {
+            auto call = llvm::dyn_cast<llvm::CallBase>(user);
+            if (!call || call->getCalledOperand() != stub)
+            {
+                return makeError("an NpuArray stub is used other than called: " + stub->getName());
+            }
+
+            // inside a try it is an invoke; the runtime throws nothing (it stops the program)
+            if (auto invoke = llvm::dyn_cast<llvm::InvokeInst>(call))
+            {
+                call = llvm::changeToCall(invoke);
+            }
+
+            if (!collector)
+            {
+                collector = collectorFunctions(module, refCounted, "__tslang_npu_array_counted_alloc", ".npu.collector");
+            }
+
+            llvm::IRBuilder<> builder(call);
+            auto given = call->getArgOperand(0);
+            llvm::Value *from = llvm::ConstantPointerNull::get(ptr), *count = llvm::ConstantInt::get(i64, 0);
+            if (given->getType()->isPointerTy())
+                from = given;
+            else
+                count = builder.CreateSExtOrTrunc(given, i64);
+            auto replacement = builder.CreateCall(runtime, {from, count, collector});
+            replacement->setDebugLoc(call->getDebugLoc());
+            call->replaceAllUsesWith(replacement);
+            call->eraseFromParent();
+        }
+
+        stub->eraseFromParent();
+    }
+
+    return llvm::Error::success();
+}
+
 // gpuArray, gpuRead, gpuWrite and gpuFree (mlirGenGpuArray) call stubs named
 // `__tslang_gpu_array_<what>|<element size>|<element type>`, one per element type; each becomes a call of the
 // runtime's (GpuRuntime.c):
@@ -6949,37 +7038,10 @@ static llvm::Error lowerGpuArrayStubs(llvm::Module &module, llvm::Constant *imag
     auto ptr = llvm::PointerType::getUnqual(context);
     auto voidType = llvm::Type::getVoidTy(context);
 
-    llvm::GlobalVariable *collector = nullptr;
-    auto collectorTable = [&]() -> llvm::Constant * {
-        if (collector)
-        {
-            return collector;
-        }
-
-        auto sizeType = module.getDataLayout().getIntPtrType(context);
-        auto tableType = llvm::ArrayType::get(ptr, 3);
-        llvm::Constant *table;
-        if (refCounted)
-        {
-            // -mm=rc: no collector. The handle is a counted block the runtime makes, and its last release gives the
-            // GPU memory back (__tslang_gpu_array_release, OwnershipRoutineLogic's GpuArrayType)
-            auto alloc = module.getOrInsertFunction("__tslang_gpu_array_counted_alloc",
-                                                    llvm::FunctionType::get(ptr, {sizeType}, false));
-            auto none = llvm::ConstantPointerNull::get(ptr);
-            table = llvm::ConstantArray::get(tableType, {llvm::cast<llvm::Constant>(alloc.getCallee()), none, none});
-        }
-        else
-        {
-            auto alloc = module.getOrInsertFunction("GC_malloc_atomic", llvm::FunctionType::get(ptr, {sizeType}, false));
-            auto link = module.getOrInsertFunction("GC_general_register_disappearing_link",
-                                                   llvm::FunctionType::get(i32, {ptr, ptr}, false));
-            auto collect = module.getOrInsertFunction("GC_gcollect", llvm::FunctionType::get(voidType, {}, false));
-            table = llvm::ConstantArray::get(
-                tableType, {llvm::cast<llvm::Constant>(alloc.getCallee()), llvm::cast<llvm::Constant>(link.getCallee()),
-                            llvm::cast<llvm::Constant>(collect.getCallee())});
-        }
-        collector = new llvm::GlobalVariable(module, tableType, true, llvm::GlobalValue::PrivateLinkage, table,
-                                             ".gpu.collector");
+    llvm::Constant *collector = nullptr;
+    auto collectorTable = [&]() {
+        if (!collector)
+            collector = collectorFunctions(module, refCounted, "__tslang_gpu_array_counted_alloc", ".gpu.collector");
         return collector;
     };
 
@@ -7656,6 +7718,10 @@ llvm::Error outlineGpuKernels(llvm::Module &module, const std::vector<std::strin
     mergeGpuHolds(module);
     passCollectorToBatches(module, refCounted);
     lowerTypedArrayViews(module);
+    if (auto error = lowerNpuArrayStubs(module, refCounted))
+    {
+        return error;
+    }
     lowerLocalArrays(module);
 
     std::vector<LaunchStub> stubs;
