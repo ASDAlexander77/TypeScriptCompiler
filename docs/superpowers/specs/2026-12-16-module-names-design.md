@@ -25,6 +25,9 @@ being compiled or an imported one. The symbols of its functions, classes, global
   visible, looked up last, so existing programs compile.
 - **`export ... from`, `export *`**: bindings in the re-exporting module to the other's members.
 
+Names that are not exported carry the module too. Their symbols are visible in debug builds, and on Linux a shared
+library's private `hidden` was replaced by the program's (#1579).
+
 Plain, as now: `main`; `@dllexport` and `@dllname` functions; `declare`d names; files with no import or export (scripts) and
 `/// <reference>`d ones, the default library among them.
 
