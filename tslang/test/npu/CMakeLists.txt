@@ -7,7 +7,7 @@
 # x[idx[i]], against the CPU), npu_rows.ts (gathers by a
 # scaled index, against the CPU), npu_values.ts (the index as
 # a value, against the CPU), npu_index_values.ts (an int[]'s elements as values), npu_loop_bounds.ts (loops bounded by a
-# parameter), npu_sparse.ts (an int[] at other elements than i), npu_ints.ts (ints past 2048, changed by ifs and loops), npu_batches.ts (npuRun of batches run in parts), npu_calls.ts (kernels calling functions, inlined, against the CPU), npu_index.ts (gathers by int[] and number[] index arrays and through locals, against
+# parameter), npu_sparse.ts (an int[] at other elements than i), npu_ints.ts (ints past 2048, changed by ifs and loops), npu_batches.ts (npuRun of batches run in parts), npu_views.ts (npuRun of inputs reshaped, transposed and sliced), npu_calls.ts (kernels calling functions, inlined, against the CPU), npu_index.ts (gathers by int[] and number[] index arrays and through locals, against
 # the CPU), npu_loops.ts (kernels with loops, unrolled, against the CPU), and npu_groups.ts (calls one after another
 # run as one graph, against the CPU; TSLANG_NPU_GROUP=0 runs them one at a time, the same results).
 
