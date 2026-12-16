@@ -3401,6 +3401,260 @@ static int64_t npuBatchPart(const NpuProgram *program, NpuProgram *part, int64_t
 
 static int npuOverlap(const char *a, int64_t aBytes, const char *b, int64_t bBytes);
 
+// ---- a graph cut where an element-wise operation takes a view of something computed
+//
+// The compiler's mistake npuFoldInputs keeps inputs from (#1572) is made with a value computed in the graph too, and
+// no rule of shapes tells when: an operation of two arrays of [4, 3, 32, 3] was wrong. So such a value is computed by
+// a graph of its own, and is an input of the next one, which npuFoldInputs then gives its final shape.
+#define NPU_MAX_STAGES 12 // (npuGraphs keeps 16 graphs)
+
+typedef struct
+{
+    NpuProgram *program;
+    int inputs[NPU_MAX_INPUTS]; // each the whole program's node: one of its inputs, or a value an earlier stage made
+    int results[NPU_MAX_RESULTS];
+} NpuStage;
+
+// the operand of an element-wise operation that takes no other but numbers (relu(x), x * 2), -1 for other operations.
+// The compiler gets such an operation right, but moves a reordering through it to the next one
+static int npuOnlyOperand(const NpuProgram *program, const NpuNode *node)
+{
+    if (!node->type || node->secondOutput || !npuOneOf(node->type, npuEachOperations))
+        return -1;
+    int only = -1;
+    for (int o = 0; o < node->arity; o++)
+    {
+        const NpuNode *operand = &program->nodes[node->operands[o]];
+        if (node->operands[o] >= program->inputs && !operand->type && operand->rank == 0)
+            continue;
+        if (only >= 0)
+            return -1;
+        only = node->operands[o];
+    }
+    return only;
+}
+
+// what `node` is a view of, through such operations too: -1 when it is no view
+static int npuViewed(const NpuProgram *program, int node)
+{
+    int viewed = 0;
+    for (;;)
+    {
+        int only = npuOnlyOperand(program, &program->nodes[node]);
+        if (npuIsView(&program->nodes[node]))
+        {
+            viewed = 1;
+            only = program->nodes[node].operands[0];
+        }
+        if (only < 0)
+            return viewed ? node : -1;
+        node = only;
+    }
+}
+
+// the stages of the program in the order they run, 0 when it is not cut
+static int npuStages(const NpuProgram *program, NpuStage *stages)
+{
+    static NPU_THREAD_LOCAL int level[NPU_MAX_NODES], number[NPU_MAX_NODES];
+    static NPU_THREAD_LOCAL char used[NPU_MAX_NODES], needed[NPU_MAX_NODES];
+    int last = 0;
+    for (int i = 0; i < program->count; i++)
+    {
+        const NpuNode *node = &program->nodes[i];
+        level[i] = 0;
+        int takes = node->type && !node->secondOutput && npuOneOf(node->type, npuEachOperations) &&
+                    npuOnlyOperand(program, node) < 0;
+        for (int o = 0; o < node->arity; o++)
+        {
+            int operand = node->operands[o], cut = 0;
+            int from = takes ? npuViewed(program, operand) : -1;
+            if (from >= 0)
+            {
+                const NpuNode *viewed = &program->nodes[from];
+                cut = viewed->type && !viewed->boolean && !viewed->integer;
+            }
+            if (level[i] < level[operand] + cut)
+                level[i] = level[operand] + cut;
+        }
+        if (last < level[i])
+            last = level[i];
+    }
+    if (last == 0)
+        return 0;
+
+    // from the last stage to the first: a stage makes what later ones need of its level, from inputs, constants and
+    // what earlier ones make
+    memset(needed, 0, sizeof(needed));
+    for (int r = 0; r < program->results; r++)
+        needed[program->resultNodes[r]] = 1;
+    int count = 0, failed = 0;
+    for (int at = last; at >= 0 && !failed; at--)
+        for (int from = program->inputs; from < program->count && !failed;)
+        {
+            int results[NPU_MAX_RESULTS], resultCount = 0;
+            for (; from < program->count && resultCount < NPU_MAX_RESULTS; from++)
+                if (needed[from] && level[from] == at)
+                    results[resultCount++] = from;
+            if (resultCount == 0)
+                break;
+            if (count == NPU_MAX_STAGES)
+            {
+                failed = 1;
+                break;
+            }
+
+            // used: 1 an operation of this stage (or a constant), 2 an input of it
+            memset(used, 0, sizeof(used));
+            for (int r = 0; r < resultCount; r++)
+                used[results[r]] = 1;
+            for (int i = program->count - 1; i >= 0; i--)
+            {
+                const NpuNode *node = &program->nodes[i];
+                if (!used[i])
+                    continue;
+                // (a condition, or an integer, is no graph's result: made again)
+                if (i < program->inputs)
+                    used[i] = 2;
+                else if (node->type && level[i] < at && npuViewed(program, i) < 0 && !node->boolean && !node->integer &&
+                         node->rank >= 1 && node->rank <= NPU_MAX_RANK)
+                {
+                    used[i] = 2;
+                    needed[i] = 1;
+                }
+                else
+                    for (int o = 0; o < node->arity; o++)
+                        used[node->operands[o]] = 1;
+            }
+
+            NpuStage *stage = &stages[count];
+            NpuProgram *made = stage->program = malloc(sizeof(NpuProgram));
+            if (!made)
+                npuStop("out of memory", 0);
+            count++;
+            made->count = 0;
+            made->error[0] = 0;
+            for (int i = 0; i < program->count && !failed; i++)
+                if (used[i] == 2)
+                {
+                    if (made->count == NPU_MAX_INPUTS)
+                    {
+                        failed = 1;
+                        break;
+                    }
+                    NpuNode *input = &made->nodes[made->count];
+                    memset(input, 0, sizeof(*input));
+                    input->input = made->count;
+                    input->rank = program->nodes[i].rank;
+                    memcpy(input->dims, program->nodes[i].dims, sizeof(input->dims));
+                    stage->inputs[made->count] = i;
+                    number[i] = made->count++;
+                }
+            made->inputs = made->count;
+            for (int i = 0; i < program->count; i++)
+                if (used[i] == 1)
+                {
+                    NpuNode *node = &made->nodes[made->count];
+                    *node = program->nodes[i];
+                    for (int o = 0; o < node->arity; o++)
+                        node->operands[o] = number[node->operands[o]];
+                    number[i] = made->count++;
+                }
+            made->results = resultCount;
+            for (int r = 0; r < resultCount; r++)
+            {
+                stage->results[r] = results[r];
+                made->resultNodes[r] = number[results[r]];
+            }
+            failed |= made->inputs == 0;
+        }
+
+    if (failed || count < 2)
+    {
+        for (int s = 0; s < count; s++)
+            free(stages[s].program);
+        return 0;
+    }
+    for (int s = 0; s < count / 2; s++)
+    {
+        NpuStage other = stages[s];
+        stages[s] = stages[count - 1 - s];
+        stages[count - 1 - s] = other;
+    }
+    return count;
+}
+
+// the stages run, for each part of the batch (one, `size` 0, when it is not cut in parts); the results are written
+// when all are made, as one may be an input's array
+static void npuRunStages(const NpuProgram *program, NpuStage *stages, int count, char *key, size_t keySize,
+                         TsArray **results, const int *batched, int64_t size, int64_t batch)
+{
+    static NPU_THREAD_LOCAL char *values[NPU_MAX_NODES]; // what the stages made
+    char *whole[NPU_MAX_RESULTS];
+    memset(values, 0, sizeof(values));
+    int64_t parts = size ? (batch + size - 1) / size : 1;
+    double start = npuNow();
+    size_t keyLength = strlen(key);
+    for (int r = 0; r < program->results; r++)
+    {
+        size_t bytes = (size_t)npuElements(&program->nodes[program->resultNodes[r]]) * 2;
+        whole[r] = malloc(size ? bytes / (size_t)size * (size_t)batch : bytes);
+        if (!whole[r])
+            npuStop("out of memory", 0);
+    }
+
+    for (int64_t p = 0; p < parts; p++)
+    {
+        int64_t first = size && (p + 1) * size > batch ? batch - size : p * size;
+        for (int s = 0; s < count; s++)
+        {
+            NpuStage *stage = &stages[s];
+            snprintf(key + keyLength, keySize - keyLength, " stage %d of %d", s + 1, count);
+            // (npuGraphFor changes the program of a graph it makes: no longer this one's inputs and results)
+            NpuGraph *entry = npuGraphFor(stage->program, key);
+            for (int i = 0; i < entry->inputs; i++)
+            {
+                int from = stage->inputs[entry->sources[i]];
+                const char *data = values[from];
+                if (from < program->inputs)
+                {
+                    data = (const char *)npuCall.arrays[from]->data;
+                    if (size && batched[from])
+                        data += entry->sourceBytes[i] / (size_t)size * (size_t)first;
+                }
+                npuCopyIn(entry, i, data);
+            }
+            NPU(npu.zeCommandQueueExecuteCommandLists(npu.queue, 1, &entry->list, NULL), "running the graph");
+            NPU(npu.zeCommandQueueSynchronize(npu.queue, UINT64_MAX), "running the graph");
+            for (int r = 0; r < entry->results; r++)
+            {
+                char **value = &values[stage->results[r]];
+                if (!*value && !(*value = malloc(entry->outputBytes[r])))
+                    npuStop("out of memory", 0);
+                memcpy(*value, entry->buffers[entry->inputs + r], entry->outputBytes[r]);
+            }
+        }
+        for (int r = 0; r < program->results; r++)
+        {
+            size_t bytes = (size_t)npuElements(&program->nodes[program->resultNodes[r]]) * 2;
+            memcpy(whole[r] + (size ? bytes / (size_t)size * (size_t)first : 0), values[program->resultNodes[r]],
+                   bytes);
+        }
+    }
+
+    for (int r = 0; r < program->results; r++)
+    {
+        size_t bytes = (size_t)npuElements(&program->nodes[program->resultNodes[r]]) * 2;
+        memcpy(results[r]->data, whole[r], size ? bytes / (size_t)size * (size_t)batch : bytes);
+        free(whole[r]);
+    }
+    for (int i = 0; i < program->count; i++)
+        free(values[i]);
+    key[keyLength] = 0;
+    if (npuVerbose())
+        fprintf(stderr, "tslang npu: %s ran in %.3f ms, %d stages, %lld parts\n", key, npuNow() - start, count,
+                (long long)parts);
+}
+
 // the graph of the call's program and inputs, run: its result copied to `result` (which the front end has not
 // checked: its length is known here)
 static void npuRunCall(TsArray *result, const char *what)
@@ -3488,10 +3742,20 @@ static void npuRunCall(TsArray *result, const char *what)
     int views[NPU_MAX_INPUTS];
     if (npuFoldedViews(program, views) && at < (int)sizeof(key))
         at += snprintf(key + at, sizeof(key) - at, " folded");
-    if (at >= (int)sizeof(key))
+    if (at >= (int)sizeof(key) - 32) // (a stage's number after it)
         npuStop("the program is too long", 0);
 
     npuNoNpu();
+    NpuStage stages[NPU_MAX_STAGES];
+    int stageCount = npuStages(program, stages);
+    if (stageCount)
+    {
+        npuRunStages(program, stages, stageCount, key, sizeof(key), results, batched, size, batch);
+        for (int s = 0; s < stageCount; s++)
+            free(stages[s].program);
+        free(program);
+        return;
+    }
     NpuGraph *entry = npuGraphFor(program, key);
     free(program);
 

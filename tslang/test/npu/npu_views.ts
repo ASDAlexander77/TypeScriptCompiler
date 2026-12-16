@@ -156,5 +156,12 @@ function main() {
             [e, n, 6]);
     check("a batch in parts, its inputs' views", c, wantC);
 
+    // views of what the graph computes: cut into stages
+    const u = made(32, 7919, 1013), v = made(8, 104729, 997), o = zeros(32), wantO = zeros(32);
+    for (let i = 0; i < 32; i++)
+        wantO[i] = <f16>(at(u, i) * at(u, i) * at(v, i / 4 as int) * at(v, i / 4 as int));
+    npuRun(o, (u, v) => npuReshape(u * u, [2, 4, 4, 1]) * npuReshape(v * v, [2, 4, 1, 1]), [u, 2, 4, 4], [v, 2, 4, 1]);
+    check("rows times weights, both computed", o, wantO);
+
     if (bad == 0) print("npu views: ok");
 }

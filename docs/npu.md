@@ -247,9 +247,14 @@ element-wise operation takes an input through `npuReshape`, `npuTranspose` and `
 it copies the input in, and the NPU has it in its final shape. A reshape costs nothing more; a transpose of a million
 elements took 0.3 to 0.5 ms more a run. `TSLANG_NPU_VERBOSE=1` says `folded` for such a graph.
 
-It can't do that for a value computed in the graph (`npuTranspose(x * 2, ...) / y`), and there the compiler can still be
-wrong, rarely: in 1 of 300 random graphs made to provoke it, and 4 more were refused. Transpose or reshape the inputs
-rather than what is computed from them where you can, and check such a graph against the CPU once.
+A value computed in the graph (`npuTranspose(x * 2, ...) / y`) is given to the operation the same way: where an operation
+of two arrays takes a reshape, transpose or slice of one, the graph is cut there, and the value computed by a graph of
+its own is an input of the next. `TSLANG_NPU_VERBOSE=1` says how many stages ran. Each is compiled, and is a run of the
+NPU. An operation of one array and numbers (`Math.max(x, 0)`) is not cut.
+
+The compiler can still be wrong with no view at all: `Math.max(x, 0) * w` of `[4, 2, 3, 1]` and `[4, 2, 1, 1]`, and
+`Math.max(x, 0) - w` of `[8, 3, 3, 1]` and `[8, 3, 1, 1]`, take `w`'s elements in another order. Both have 1 as the last
+size: leave it out (`[4, 2, 3]` and `[4, 2, 1]`), and check a graph against the CPU once.
 
 ## Element-wise kernels: `npuLaunch`
 
