@@ -3192,6 +3192,15 @@ namespace mlirgen
         auto argument = stripParentheses(callExpression->arguments.front());
         if (argument == SyntaxKind::ArrayLiteralExpression)
         {
+            // (values that call nothing can't throw: the library's own, whose result says each is fulfilled)
+            auto calls = false;
+            FilterVisitorSkipFuncsAST<CallExpression> callVisitor(SyntaxKind::CallExpression, [&](auto) { calls = true; });
+            callVisitor.visit(argument);
+            if (!calls)
+            {
+                return undefined;
+            }
+
             NodeArray<Expression> elements;
             for (auto element : argument.as<ArrayLiteralExpression>()->elements)
             {
