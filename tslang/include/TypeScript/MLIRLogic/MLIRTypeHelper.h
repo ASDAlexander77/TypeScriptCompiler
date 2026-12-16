@@ -712,6 +712,20 @@ class MLIRTypeHelper
         return actualType;
     }    
 
+    // the type of a place made for a value (a field, an element, what a function returns) with no type written for it: a
+    // character of a string is a string in TypeScript, and a place of type char held one byte of a string put there
+    // later (#1547)
+    mlir::Type characterAsString(mlir::Type type)
+    {
+        if (auto optionalType = dyn_cast_or_null<mlir_ts::OptionalType>(type); optionalType && isa<mlir_ts::CharType>(optionalType.getElementType()))
+        {
+            // (`let [a, b] = s`, whose elements may be missing)
+            return mlir_ts::OptionalType::get(mlir_ts::StringType::get(context));
+        }
+
+        return isa_and_nonnull<mlir_ts::CharType>(type) ? mlir::Type(mlir_ts::StringType::get(context)) : type;
+    }
+
     mlir::Type removeConstType(mlir::Type type)
     {
         auto actualType = type;

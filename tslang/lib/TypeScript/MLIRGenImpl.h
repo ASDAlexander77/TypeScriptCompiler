@@ -3894,6 +3894,12 @@ class MLIRGenImpl
         variableDeclarationInfo.inferredFromIntegerLiteral = isInferredFromIntegerLiteral(variableDeclarationInfo, type);
 
         auto actualType = variableDeclarationInfo.typeProvided == TypeProvided::Yes ? type : mth.wideStorageType(type);
+        // a character only read (`let c = s[i];` in a loop) stays one: no string is made of it
+        if (mth.characterAsString(actualType) != actualType && variableDeclarationInfo.typeProvided != TypeProvided::Yes
+            && isAssignedInFunction(variableDeclarationInfo.variableName, genContext))
+        {
+            actualType = mth.characterAsString(actualType);
+        }
 
         // this is 'let', if 'let' is func, it should be HybridFunction. Not a C variadic
         // function: it is one pointer, as in C (see getCVarArgsType).
@@ -3911,6 +3917,36 @@ class MLIRGenImpl
         variableDeclarationInfo.setType(actualType);
 
         return mlir::success();
+    }
+
+    // `name = ...`, `name += ...` or a destructuring into it, anywhere in the function being made (its closures too). By
+    // name: another variable of that name counts. True where the function's body is not known
+    bool isAssignedInFunction(StringRef name, const GenContext &genContext)
+    {
+        Node body = genContext.functionBody;
+        if (!body)
+        {
+            return true;
+        }
+
+        auto assigned = false;
+        visitPreorder(body, [&](Node node) {
+            if (!assigned && node == SyntaxKind::BinaryExpression)
+            {
+                auto binary = node.as<BinaryExpression>();
+                auto op = (SyntaxKind)binary->operatorToken;
+                if (op >= SyntaxKind::FirstAssignment && op <= SyntaxKind::LastAssignment)
+                {
+                    visitPreorder(binary->left, [&](Node target) {
+                        assigned = assigned || (target == SyntaxKind::Identifier && MLIRHelper::getName(target.as<Identifier>()) == name);
+                        return !assigned;
+                    });
+                }
+            }
+
+            return !assigned;
+        });
+        return assigned;
     }
 
     mlir::LogicalResult adjustGlobalVariableType(mlir::Location location, struct VariableDeclarationInfo &variableDeclarationInfo, const GenContext &genContext)
@@ -3949,7 +3985,8 @@ class MLIRGenImpl
 
         variableDeclarationInfo.inferredFromIntegerLiteral = isInferredFromIntegerLiteral(variableDeclarationInfo, type);
 
-        auto actualType = variableDeclarationInfo.typeProvided == TypeProvided::Yes ? type : mth.wideStorageType(type);
+        auto actualType = variableDeclarationInfo.typeProvided == TypeProvided::Yes
+            ? type : mth.characterAsString(mth.wideStorageType(type));
 
         // an exported `const` is stored as a `let` but never assigned: a string literal keeps its literal type, as in
         // TypeScript - `{ kind: KA, method(a) {...} }` for a union told apart by `kind` picks the member it names (TSLANG 193)
@@ -7004,7 +7041,7 @@ class MLIRGenImpl
                 return mlir::success();
             }
 
-            type = mth.wideStorageType(type);
+            type = mth.characterAsString(mth.wideStorageType(type));
 
             // if return type is not detected, take first and exit
             if (!genContext.passResult->functionReturnType)
@@ -13836,6 +13873,19 @@ class MLIRGenImpl
             rightExpressionValue = rightString;
         }
 
+        // a character that may be missing (`let [x, y] = s; y == "b"`) beside anything: a string that may be. Compared, it was a
+        // byte beside an address ("'llvm.icmp' op requires all operands to have the same type")
+        for (auto *value : {&leftExpressionValue, &rightExpressionValue})
+        {
+            auto optionalType = dyn_cast<mlir_ts::OptionalType>(value->getType());
+            auto other = value == &leftExpressionValue ? rightExpressionValue : leftExpressionValue;
+            if (optionalType && isa<mlir_ts::CharType>(optionalType.getElementType())
+                && !isa<mlir_ts::UndefinedType, mlir_ts::NullType>(other.getType()))
+            {
+                CAST(*value, location, mth.characterAsString(optionalType), *value, genContext)
+            }
+        }
+
         // an `any` in arithmetic, or compared by order, is the number it holds - or, beside a string in `+`, the
         // string. Left an `any`, the operator reached the lowering as a pointer and failed there, with no location.
         if (isArithmeticOrOrderingOp(opCode))
@@ -18639,7 +18689,9 @@ class MLIRGenImpl
             // TODO: implement method to concat array with const-length array in one operation without using 'push' for each element
             values.push_back({itemValue, true, true});
 
-            accumulateArrayItemType(location, getCharType(), arrayInfo);
+            // (characters only where the array is said to be of them: `const b: char[] = [...s]`)
+            accumulateArrayItemType(location, arrayInfo.recevierContext.receiverElementType ? mlir::Type(getCharType())
+                                                                                            : mlir::Type(getStringType()), arrayInfo);
 
             return mlir::success();
         }        
@@ -18765,7 +18817,9 @@ class MLIRGenImpl
 
             values.push_back({itemValue, true, true});
 
-            accumulateArrayItemType(location, indexAccessType, arrayInfo);
+            // (`[..."abc"]`: a string's literal type)
+            accumulateArrayItemType(location, isa<mlir_ts::StringType>(mth.stripLiteralType(type)) && !arrayInfo.recevierContext.receiverElementType
+                                                  ? mth.characterAsString(indexAccessType) : indexAccessType, arrayInfo);
 
             return mlir::success();            
         }
@@ -18889,6 +18943,13 @@ class MLIRGenImpl
             {
                 arrayInfo.isConst = false;
             }                
+
+            // `[s[0]]`: strings
+            if (isa<mlir_ts::CharType>(type) && !recevierContext.receiverElementType)
+            {
+                type = mth.characterAsString(type);
+                CAST(itemValue, location, type, itemValue, genContext)
+            }
 
             values.push_back({itemValue, false, false});
             accumulateArrayItemType(location, type, arrayInfo, isConstAssertion(item));
@@ -20032,6 +20093,11 @@ class MLIRGenImpl
         }
 
         type = mth.wideStorageType(type);
+        // `{ c: s[0] }`: a string
+        if (!receiverElementType && isa<mlir_ts::CharType>(type))
+        {
+            receiverElementType = getStringType();
+        }
 
         // the receiver's slot takes the object as the function's `this` (an interface's function-typed member),
         // the value does not - a closure, whose `this` is its captures (MLIRTypeHelper::isObjectFieldFunctionWithoutThis):
@@ -20149,6 +20215,71 @@ class MLIRGenImpl
         }
 
         return mlir::success();
+    }
+
+    // A field of a spread object. An optional one over a field the literal has already (`{ ...defaults, ...options }`)
+    // is the earlier one's value where it has none: the object was made without it, which adds nothing in JavaScript, and
+    // TypeScript types it so. The default was lost (#1552). One given as `undefined` can't be told from one not given
+    mlir::LogicalResult addSpreadFieldInfo(mlir::Location location, ObjectLiteralInfo &oli, mlir::Attribute fieldId,
+                                           mlir::Value itemValue, mlir::Type receiverElementType, const GenContext &genContext)
+    {
+        auto optionalType = itemValue ? dyn_cast<mlir_ts::OptionalType>(itemValue.getType()) : mlir_ts::OptionalType();
+        auto earlier = optionalType && fieldId ? earlierFieldValue(location, oli, fieldId) : mlir::Value();
+        if (!earlier)
+        {
+            return addObjectFieldInfo(location, oli, fieldId, itemValue, receiverElementType, genContext);
+        }
+
+        auto elementType = optionalType.getElementType();
+        auto earlierType = mth.stripOptionalType(mth.wideStorageType(earlier.getType()));
+        // (a default of another kind, `{ a: "none", ...o }` of `a?: number`, makes a union; an integer is a number there)
+        auto isPrimitive = [](mlir::Type type) {
+            return isa<mlir_ts::NumberType, mlir_ts::StringType, mlir_ts::BooleanType, mlir_ts::BigIntType, mlir::IntegerType,
+                       mlir::FloatType, mlir_ts::NullType>(type);
+        };
+        auto isNumeric = [](mlir::Type type) { return isa<mlir_ts::NumberType, mlir::IntegerType, mlir::FloatType>(type); };
+        auto resultType = elementType;
+        if (earlierType != elementType && isPrimitive(earlierType) && !(isNumeric(earlierType) && isNumeric(elementType)))
+        {
+            resultType = getUnionType(location, elementType, earlierType);
+        }
+
+        if (isa<mlir_ts::OptionalType>(earlier.getType()) && !isa<mlir_ts::OptionalType>(resultType))
+        {
+            resultType = getOptionalType(resultType);
+        }
+
+        auto hasValue = builder.create<mlir_ts::HasValueOp>(location, getBooleanType(), itemValue);
+        auto result = conditionalValue(location, hasValue,
+            [&]() -> ValueOrLogicalResult {
+                return cast(location, resultType, builder.create<mlir_ts::ValueOp>(location, elementType, itemValue), genContext);
+            },
+            [&](mlir::Type) -> ValueOrLogicalResult { return cast(location, resultType, earlier, genContext); });
+        EXIT_IF_FAILED_OR_NO_VALUE(result)
+
+        return addObjectFieldInfo(location, oli, fieldId, V(result), receiverElementType, genContext);
+    }
+
+    // the value the literal being made has for a field so far; none for a method, or for no such field
+    mlir::Value earlierFieldValue(mlir::Location location, ObjectLiteralInfo &oli, mlir::Attribute fieldId)
+    {
+        for (auto &fieldToSet : oli.fieldsToSet)
+        {
+            if (fieldToSet.first == fieldId)
+            {
+                return fieldToSet.second;
+            }
+        }
+
+        for (auto [index, fieldInfo] : enumerate(oli.fieldInfos))
+        {
+            if (fieldInfo.id == fieldId && isa<mlir::TypedAttr, mlir::StringAttr, mlir::ArrayAttr>(oli.values[index]))
+            {
+                return builder.create<mlir_ts::ConstantOp>(location, fieldInfo.type, oli.values[index]);
+            }
+        }
+
+        return mlir::Value();
     }
 
     // The function type an object literal's function member takes the types of its untyped parameters from
@@ -20533,7 +20664,7 @@ class MLIRGenImpl
                     // read all fields
                     for (auto pair : llvm::zip(fields, res.getResults()))
                     {
-                        if (mlir::failed(addObjectFieldInfo(
+                        if (mlir::failed(addSpreadFieldInfo(
                             location,
                             oli,
                             std::get<0>(pair).id,
@@ -20585,7 +20716,7 @@ class MLIRGenImpl
                                             return mlir::failure();
                                         }
 
-                                        if (mlir::failed(addObjectFieldInfo(location, oli, fieldInfo.id, propertyAccess, receiverElementType, genContext))) {
+                                        if (mlir::failed(addSpreadFieldInfo(location, oli, fieldInfo.id, propertyAccess, receiverElementType, genContext))) {
                                             return mlir::failure();
                                         }
                                     }
@@ -20609,7 +20740,7 @@ class MLIRGenImpl
                                         MLIRPropertyAccessCodeLogic cl(compileOptions, builder, location, tupleValue, fieldInfo.id);
                                         // TODO: implemenet conditional
                                         mlir::Value propertyAccess = mlirGenPropertyAccessExpressionLogic(location, tupleValue, false, cl, genContext);
-                                        if (mlir::failed(addObjectFieldInfo(location, oli, fieldInfo.id, propertyAccess, receiverElementType, genContext))) {
+                                        if (mlir::failed(addSpreadFieldInfo(location, oli, fieldInfo.id, propertyAccess, receiverElementType, genContext))) {
                                             return mlir::failure();
                                         }
                                     }
@@ -20642,7 +20773,7 @@ class MLIRGenImpl
 
                                 MLIRPropertyAccessCodeLogic cl(compileOptions, builder, location, tupleValue, fieldInfo.id);
                                 mlir::Value propertyAccess = mlirGenPropertyAccessExpressionLogic(location, tupleValue, false, cl, genContext);
-                                if (mlir::failed(addObjectFieldInfo(location, oli, fieldInfo.id, propertyAccess, receiverElementType, genContext))) {
+                                if (mlir::failed(addSpreadFieldInfo(location, oli, fieldInfo.id, propertyAccess, receiverElementType, genContext))) {
                                     return mlir::failure();
                                 }
                             }
@@ -27326,6 +27457,8 @@ class MLIRGenImpl
     // the object of a `?.` its optional chain has read and tested, while the rest of the chain is made
     // on it (mlirGenOptionalChain)
     llvm::DenseMap<const void *, mlir::Value> optionalChainObjects;
+    // ...those known to be there (the chain is made where the test found them): their `?.` tests nothing
+    llvm::DenseSet<const void *> optionalChainPresent;
 
     // `Array.isArray(x)` calls and the `typeof x === "array"` each is (arrayIsArrayAsTypeOf)
     llvm::DenseMap<const void *, Expression> arrayIsArrayRewrites;

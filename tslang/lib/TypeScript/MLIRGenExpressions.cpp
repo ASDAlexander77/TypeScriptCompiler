@@ -1596,6 +1596,19 @@ namespace mlirgen
         EXIT_IF_FAILED_OR_NO_VALUE(result2)
         auto rightExpressionValue = V(result2);
 
+        // `"" + null`: null's text (#1549)
+        if (opCode == SyntaxKind::PlusToken)
+        {
+            auto nullAsText = [&](mlir::Value &value, mlir::Value other) {
+                if (isa<mlir_ts::NullType>(value.getType()) && isa<mlir_ts::StringType>(mth.stripLiteralType(other.getType())))
+                {
+                    value = builder.create<mlir_ts::ConstantOp>(location, getStringType(), getStringAttr("null"));
+                }
+            };
+            nullAsText(leftExpressionValue, rightExpressionValue);
+            nullAsText(rightExpressionValue, leftExpressionValue);
+        }
+
         // `typeof x === "name"` where x has a type known at compile time: the descriptor's name is
         // known now, and the run-time compare is a plain string compare, so fold it. The boolean
         // literal lets `if` skip a branch that can never run - in a generic specialised for an array,
@@ -1664,7 +1677,7 @@ namespace mlirgen
                 return intType.getWidth() > 1;
             }
 
-            return isa<mlir_ts::StringType, mlir_ts::NumberType, mlir_ts::BooleanType>(type);
+            return isa<mlir_ts::StringType, mlir_ts::NumberType, mlir_ts::BooleanType, mlir_ts::NullType>(type);
         };
 
         // the run being built: string values, constant text not yet given a value
@@ -1681,6 +1694,14 @@ namespace mlirgen
         };
 
         auto addPart = [&](mlir::Location location, mlir::Value value) -> mlir::LogicalResult {
+            // `"" + null` (#1549)
+            if (isa<mlir_ts::NullType>(value.getType()))
+            {
+                pendingText += "null";
+                hasPendingText = true;
+                return mlir::success();
+            }
+
             if (auto constantOp = foldableConstant(value))
             {
                 if (auto text = constantAsJSString(constantOp))
@@ -2079,8 +2100,8 @@ namespace mlirgen
 
         auto propAccessStrRef = mlir::StringRef(print(propertyAccessExpression)).copy(stringAllocator);
 
-        auto fieldResult = mlirGenPropertyAccessExpression(location, expressionValue, namePtr,
-                                                           !!propertyAccessExpression->questionDotToken, genContext);
+        auto isConditional = propertyAccessExpression->questionDotToken && !optionalChainPresent.contains(optionalChainKey(expression));
+        auto fieldResult = mlirGenPropertyAccessExpression(location, expressionValue, namePtr, isConditional, genContext);
 
         // a narrowed field: read as it is now, cast to the type the test narrowed it to
         auto safeType = safeTypesMap.lookup({ expressionValue.getType(), propAccessStrRef });
@@ -5445,7 +5466,10 @@ namespace mlirgen
 
         auto key = optionalChainKey(questionDotObject);
         optionalChainObjects[key] = objectValue;
-        auto forget = llvm::make_scope_exit([&]() { optionalChainObjects.erase(key); });
+        auto forget = llvm::make_scope_exit([&]() {
+            optionalChainObjects.erase(key);
+            optionalChainPresent.erase(key);
+        });
 
         if (!MLIRTypeCore::isNullableOrOptionalType(objectValue.getType()))
         {
@@ -5464,6 +5488,16 @@ namespace mlirgen
         };
 
         builder.setInsertionPointToStart(&ifOp.getThenRegion().front());
+        // it is there: an optional's value, whose `?.` is a `.` (tested again, `a?.forEach(x => ...)` had the method as an
+        // optional of it, which types no callback, #1546)
+        if (auto optionalType = dyn_cast<mlir_ts::OptionalType>(objectValue.getType());
+            optionalType && !MLIRTypeHelper::getMissingValueElement(optionalType)
+            && !isa<mlir_ts::UnionType>(optionalType.getElementType()))
+        {
+            optionalChainObjects[key] = builder.create<mlir_ts::ValueOp>(location, optionalType.getElementType(), objectValue);
+            optionalChainPresent.insert(key);
+        }
+
         auto chainResult = mlirGen(chainAST, genContext);
         if (chainResult.failed())
         {
@@ -5541,6 +5575,11 @@ namespace mlirgen
             if (auto constantOp = foldableConstant(exprValue))
             {
                 constantText = constantAsJSString(constantOp);
+            }
+            else if (isa<mlir_ts::NullType>(exprValue.getType()))
+            {
+                // the text of null, which is no string to be cast to one (#1549)
+                constantText = "null";
             }
 
             if (constantText)

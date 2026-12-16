@@ -1465,6 +1465,15 @@ namespace mlirgen
             }
         }
 
+        // `const m: { [n: number]: string } = ["a"]`: an array is no dictionary (taken for one, the program crashed)
+        if (auto classType = dyn_cast<mlir_ts::ClassType>(type);
+            classType && isa<mlir_ts::ArrayType, mlir_ts::ConstArrayType>(valueType) && dictionaryClassInfoOf(classType, genContext))
+        {
+            emitError(location) << "an array can't be given for an object of any keys ('" << to_print(type)
+                                << "'): declare it as an array, or give an object";
+            return mlir::failure();
+        }
+
         // a GpuArray (docs/gpu.md) is the GPU's: it is no array of the CPU's, nor anything else but a GpuArray of
         // its own elements (an optional of one, or a union with one, keeps it as it is)
         if (isa<mlir_ts::GpuArrayType>(valueType) && !isa<mlir_ts::OptionalType>(type) && !isa<mlir_ts::UnionType>(type))

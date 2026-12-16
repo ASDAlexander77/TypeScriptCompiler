@@ -1864,7 +1864,7 @@ namespace mlirgen
         LLVM_DEBUG(llvm::dbgs() << "\n!! Record: " << valueType << ", keys: " << keys << "\n";);
 
         // `Record<string, T>` is `{ [key: string]: T }`: a dictionary of T (see getTupleType of a type literal)
-        if (isa<mlir_ts::StringType>(keys))
+        if (isa<mlir_ts::StringType, mlir_ts::NumberType>(keys))
         {
             if (auto dictionaryType = getObjectDictionaryType(location, valueType, genContext))
             {
@@ -2733,7 +2733,10 @@ namespace mlirgen
         // `{ [K in string]: T }` (`Record<string, T>`) is `{ [key: string]: T }`: a dictionary of T, its keys known
         // at run time (see getTupleType of a type literal). Without the default library's dictionary class, no
         // fields, as before.
-        if (isa<mlir_ts::StringType>(constrainType) && !hasNameType)
+        // (`{ [K in number]: T }` too, but not `keyof` of a type of number keys: its members, an array's elements)
+        auto constraintNode = mappedTypeNode->typeParameter->constraint;
+        auto isNumberKeys = isa<mlir_ts::NumberType>(constrainType) && constraintNode != SyntaxKind::TypeOperator;
+        if ((isa<mlir_ts::StringType>(constrainType) || isNumberKeys) && !hasNameType)
         {
             GenContext stringKeyGenContext(genContext);
             stringKeyGenContext.typeParamsWithArgs.insert({typeParam->getName(), std::make_pair(typeParam, constrainType)});
@@ -3523,7 +3526,8 @@ namespace mlirgen
             auto getType = dyn_cast_or_null<mlir_ts::FunctionType>(types.front().type);
             auto keyType = getType && getType.getNumInputs() == 2 ? getType.getInput(1) : mlir::Type();
             auto valueType = getType && getType.getNumResults() == 1 ? getType.getResult(0) : mlir::Type();
-            if (keyType && isa<mlir_ts::StringType>(keyType) && valueType)
+            // `{ [key: number]: T }` too: a number key is its text, as in JavaScript (#1551)
+            if (keyType && isa<mlir_ts::StringType, mlir_ts::NumberType>(keyType) && valueType)
             {
                 if (auto dictionaryType = getObjectDictionaryType(loc(typeLiteral), valueType, genContext))
                 {

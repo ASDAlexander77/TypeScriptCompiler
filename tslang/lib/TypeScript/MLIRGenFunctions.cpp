@@ -3844,7 +3844,12 @@ namespace mlirgen
         // anew
         auto outerOptionalChainObjects = std::move(optionalChainObjects);
         optionalChainObjects.clear();
-        auto restoreOptionalChainObjects = llvm::make_scope_exit([&]() { optionalChainObjects = std::move(outerOptionalChainObjects); });
+        auto outerOptionalChainPresent = std::move(optionalChainPresent);
+        optionalChainPresent.clear();
+        auto restoreOptionalChainObjects = llvm::make_scope_exit([&]() {
+            optionalChainObjects = std::move(outerOptionalChainObjects);
+            optionalChainPresent = std::move(outerOptionalChainPresent);
+        });
 
         auto location = loc(functionLikeDeclarationBaseAST);
 
