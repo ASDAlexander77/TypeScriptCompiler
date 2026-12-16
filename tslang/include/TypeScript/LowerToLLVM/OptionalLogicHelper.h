@@ -47,6 +47,16 @@ class OptionalLogicHelper
 
         assert(leftOptType || rightOptType);
 
+        // an optional `any` (`c?: any`) has undefined in two ways, with no value and with one that is undefined: it is compared
+        // as the `any` it is (#1538)
+        if (isOptionalAny(leftType) || isOptionalAny(rightType))
+        {
+            if (auto compared = compareOptionalAny<StdIOpTy, V1, v1, StdFOpTy, V2, v2>(opCmpCode, left, right))
+            {
+                return compared;
+            }
+        }
+
         // case 1, when both are optional
         if (leftOptType && rightOptType)
         {
@@ -67,6 +77,82 @@ class OptionalLogicHelper
         }
 
         return whenOneOptValue<StdIOpTy, V1, v1, StdFOpTy, V2, v2>(opCmpCode);
+    }
+
+    static bool isOptionalAny(mlir::Type type)
+    {
+        auto optType = dyn_cast<mlir_ts::OptionalType>(type);
+        return optType && isa<mlir_ts::AnyType, mlir_ts::UnknownType>(optType.getElementType());
+    }
+
+    // ==, !=, === and !== of an optional `any`: with no value it is the null pointer, which AnyCompareOp takes for undefined
+    // (UndefLogicHelper), and the other side is compared with the box as it is with any other. Null where it is another
+    // comparison, or the other side is an optional of another type.
+    template <typename StdIOpTy, typename V1, V1 v1, typename StdFOpTy, typename V2, V2 v2>
+    mlir::Value compareOptionalAny(SyntaxKind opCmpCode, mlir::Value left, mlir::Value right)
+    {
+        auto isEquality = isLooseEquality(opCmpCode) || opCmpCode == SyntaxKind::EqualsEqualsEqualsToken
+                          || opCmpCode == SyntaxKind::ExclamationEqualsEqualsToken;
+        if (!isEquality)
+        {
+            return mlir::Value();
+        }
+
+        // an equality is the same from either side
+        if (!isOptionalAny(left.getType()))
+        {
+            std::swap(left, right);
+        }
+
+        if (isa<mlir_ts::OptionalType>(right.getType()) && !isOptionalAny(right.getType()))
+        {
+            return mlir::Value();
+        }
+
+        auto loc = binOp->getLoc();
+
+        TypeHelper th(rewriter);
+
+        auto ptrType = LLVM::LLVMPointerType::get(rewriter.getContext());
+        auto anyType = mlir_ts::AnyType::get(rewriter.getContext());
+        auto llvmBoolType = typeConverter.convertType(th.getBooleanType());
+        auto asAny = [&](mlir::Value value) -> mlir::Value {
+            return rewriter.create<mlir_ts::DialectCastOp>(loc, anyType, value);
+        };
+        auto undefinedBox = [&]() -> mlir::Value { return rewriter.create<LLVM::ZeroOp>(loc, ptrType); };
+        auto boxOf = [&](mlir::Value optValue) -> mlir::Value {
+            auto elementType = mlir::cast<mlir_ts::OptionalType>(optValue.getType()).getElementType();
+            auto hasValueBool = rewriter.create<mlir_ts::HasValueOp>(loc, th.getBooleanType(), optValue);
+            auto hasValue = rewriter.create<mlir_ts::DialectCastOp>(loc, llvmBoolType, hasValueBool);
+            auto value = rewriter.create<mlir_ts::ValueOp>(loc, elementType, optValue);
+            auto box = rewriter.create<mlir_ts::DialectCastOp>(loc, ptrType, value);
+            return asAny(rewriter.create<LLVM::SelectOp>(loc, hasValue, box, undefinedBox()));
+        };
+
+        auto rightType = right.getType();
+        if (isOptionalAny(rightType))
+        {
+            right = boxOf(right);
+            rightType = anyType;
+        }
+        else if (isa<mlir_ts::UndefinedType>(rightType))
+        {
+            right = asAny(undefinedBox());
+            rightType = anyType;
+        }
+        else if (isa<mlir_ts::UnknownType>(rightType))
+        {
+            right = asAny(rewriter.create<mlir_ts::DialectCastOp>(loc, ptrType, right));
+            rightType = anyType;
+        }
+        else if (!isa<mlir_ts::AnyType, mlir_ts::UnionType>(rightType))
+        {
+            // LogicOp boxes it on the stack, as the value it is lowered to
+            right = rewriter.create<mlir_ts::DialectCastOp>(loc, typeConverter.convertType(rightType), right);
+        }
+
+        return LogicOp<StdIOpTy, V1, v1, StdFOpTy, V2, v2>(binOp, opCmpCode, boxOf(left), anyType, right, rightType, rewriter,
+                                                           typeConverter, compileOptions);
     }
 
     static bool isLooseEquality(SyntaxKind opCmpCode)

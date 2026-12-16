@@ -13825,6 +13825,17 @@ class MLIRGenImpl
             return mlir::success();
         }
 
+        // two characters of a string joined (`s[0] + s[1]`) are a string, as a character and a number are: they were added as
+        // the numbers of their codes, a character again (#1540)
+        auto isChar = [&](mlir::Value value) { return isa<mlir_ts::CharType>(mth.stripLiteralType(value.getType())); };
+        if (opCode == SyntaxKind::PlusToken && isChar(leftExpressionValue) && isChar(rightExpressionValue))
+        {
+            CAST_A(leftString, location, getStringType(), leftExpressionValue, genContext);
+            CAST_A(rightString, location, getStringType(), rightExpressionValue, genContext);
+            leftExpressionValue = leftString;
+            rightExpressionValue = rightString;
+        }
+
         // an `any` in arithmetic, or compared by order, is the number it holds - or, beside a string in `+`, the
         // string. Left an `any`, the operator reached the lowering as a pointer and failed there, with no location.
         if (isArithmeticOrOrderingOp(opCode))
