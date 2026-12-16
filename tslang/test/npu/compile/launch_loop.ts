@@ -1,4 +1,4 @@
-// npuLaunch: a loop whose bound is a number of the call (n), not one known when compiling: not unrolled
+// npuLaunch: a loop whose bound is known only when the program runs (a let the launch gives): it says no most passes
 @kernel
 function powers(i: int, x: f16[], n: int) {
     for (let k = 0; k < n; k++) {
@@ -8,5 +8,7 @@ function powers(i: int, x: f16[], n: int) {
 
 function main() {
     const x: f16[] = [1, 2, 3];
-    npuLaunch(powers, 3, x, 3);
+    let n = 2;
+    n = 3;
+    npuLaunch(powers, 3, x, n);
 }

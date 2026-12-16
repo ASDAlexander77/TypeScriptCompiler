@@ -6,7 +6,8 @@
 # neighbours and comparing their index, against the CPU), npu_gather.ts (kernels reading x[a * i + b] and
 # x[idx[i]], against the CPU), npu_rows.ts (gathers by a
 # scaled index, against the CPU), npu_values.ts (the index as
-# a value, against the CPU), npu_index_values.ts (an int[]'s elements as values), npu_calls.ts (kernels calling functions, inlined, against the CPU), npu_index.ts (gathers by int[] and number[] index arrays and through locals, against
+# a value, against the CPU), npu_index_values.ts (an int[]'s elements as values), npu_loop_bounds.ts (loops bounded by a
+# parameter), npu_calls.ts (kernels calling functions, inlined, against the CPU), npu_index.ts (gathers by int[] and number[] index arrays and through locals, against
 # the CPU), npu_loops.ts (kernels with loops, unrolled, against the CPU), and npu_groups.ts (calls one after another
 # run as one graph, against the CPU; TSLANG_NPU_GROUP=0 runs them one at a time, the same results).
 
@@ -139,7 +140,15 @@ set_tests_properties(test-npu-compile-launch-gather PROPERTIES
                      PASS_REGULAR_EXPRESSION "call void @__tslang_npu_run_stride\\(ptr [^,]+, double 2.0+e\\+00, double 1.0+e\\+00, i32 2\\).*call void @__tslang_npu_run_stride\\(ptr [^,]+, double -1.0+e\\+00, double 3.0+e\\+00, i32 2\\).*call void @__tslang_npu_run_gather\\(ptr [^,]+, ptr [^,]+, double 1.0+e\\+00, double 0.0+e\\+00, i32 2\\)"
                      FAIL_REGULAR_EXPRESSION "${npu_fail_pattern}" TIMEOUT 120)
 tslang_add_npu_error_test(launch-loop launch_loop.ts
-    "npuLaunch: 'powers' runs on the NPU element-wise, so a loop is one it unrolls: `for \\(let k = a; k < b; k\\+\\+\\)`, a and b known when compiling")
+    "npuLaunch: 'powers' runs on the NPU element-wise, so a loop whose bound is known only when the program runs says its most passes too: `k < n && k < 16`")
+tslang_add_npu_error_test(launch-loop-changed launch_loop_changed.ts
+    "npuLaunch: 'k' runs on the NPU element-wise, so a loop's body does not change its bound")
+# a bound the launch gives a constant: 2 passes, and 3
+add_test(NAME test-npu-compile-launch-loop-argument
+         COMMAND $<TARGET_FILE:tslang> --emit=mlir --no-default-lib "${npu_compile_dir}/launch_loop_argument.ts")
+set_tests_properties(test-npu-compile-launch-loop-argument PROPERTIES
+                     PASS_REGULAR_EXPRESSION "c1 c5 add mul s1\".*c1 c5 add mul s1 c2 c5 add mul s2\""
+                     FAIL_REGULAR_EXPRESSION "${npu_fail_pattern}" TIMEOUT 120)
 # gathers through locals: by an int[] and a number[] (the runtime's own, exact past 2048) and by an f16[]
 add_test(NAME test-npu-compile-launch-index-local
          COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${npu_compile_dir}/launch_index_local.ts" -o -)
@@ -216,6 +225,8 @@ tslang_add_npu_llvm_test(launch-rows-typed
     "call void @__tslang_npu_run_elements\\(ptr [^,]+, i32 3\\).*call void @__tslang_npu_run_element\\(i32")
 tslang_add_npu_llvm_test(launch-rows-mask
     "call void @__tslang_npu_run_values\\(i32 3\\).*call void @__tslang_npu_run_value\\(i32.*call void @__tslang_npu_run_gather_int\\(")
+# a bound known when the program runs, 2 passes at most: their count is a number the graph is given
+tslang_add_npu_llvm_test(launch-loop-most "call void @__tslang_npu_run_number\\(double")
 tslang_add_npu_error_test(launch-loop-inputs launch_loop_inputs.ts
     "npuLaunch: 'blur7' reads 49 arrays, numbers, shifted arrays and index comparisons; a graph takes 32 inputs at most")
 tslang_add_npu_error_test(launch-loop-passes launch_loop_passes.ts
