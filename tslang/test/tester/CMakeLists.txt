@@ -2425,6 +2425,18 @@ foreach(mm gc rc none own)
     tslang_add_test(NAME test-jit-${mm}-shared-import-same-names COMMAND test-runner -jit -shared -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/import_same_names.ts" "${PROJECT_SOURCE_DIR}/test/tester/tests/export_same_names.ts" "${PROJECT_SOURCE_DIR}/test/tester/tests/export_same_names_b.ts")
 endforeach()
 
+# `{} as T` with an optional member in T (#1581)
+foreach(mm gc rc none own)
+    tslang_add_test(NAME test-compile-${mm}-00-assert-empty-literal COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00assert_empty_literal.ts")
+    tslang_add_test(NAME test-jit-${mm}-00-assert-empty-literal COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00assert_empty_literal.ts")
+endforeach()
+
+# a member several types of an intersection have (#1582)
+foreach(mm gc rc none own)
+    tslang_add_test(NAME test-compile-${mm}-00-intersection-same-member COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00intersection_same_member.ts")
+    tslang_add_test(NAME test-jit-${mm}-00-intersection-same-member COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00intersection_same_member.ts")
+endforeach()
+
 # an any narrowed to a number and made a string of (#1573)
 foreach(mm gc rc none own)
     tslang_add_test(NAME test-compile-${mm}-00-any-number-to-string COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00any_number_to_string.ts")

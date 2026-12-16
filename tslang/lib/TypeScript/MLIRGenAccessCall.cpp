@@ -13301,6 +13301,12 @@ function __gpu_sort_T(__a: T[]) {
             return mlir::Type();
         }
 
+        // nor of `never` (`{ [x: string]: never }`): it has no entry, and the class's methods can't be made of it
+        if (isa<mlir_ts::NeverType>(valueType))
+        {
+            return mlir::Type();
+        }
+
         SmallVector<mlir::Type> typeArguments{valueType};
         auto [result, specializedType] =
             instantiateSpecializedClassType(location, genericClassInfo->classType, typeArguments, genContext, true);

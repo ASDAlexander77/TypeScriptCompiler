@@ -1,5 +1,11 @@
 # What's new
 
+- `{} as T` compiles when `T` has an optional member too. That member is undefined; the others have no value yet: 0, `""`,
+  `false` or null. It was `field can't be found in tuple '[]'` (#1581).
+- A member that several types of an intersection have is of the intersection of its types: `{ a: string } & { a: "q" }` has an
+  `a` of `"q"`, and `{ a: "a" } & { a: never }` one of `never`. The first type was taken. A mapped type keeps its members of
+  type `never`, as TypeScript does, unless they are optional. A mapped type of an array (`{ [K in keyof T]: ... }`, T an
+  array) is an array, and a key of a type with an index signature (`{ [s: string]: number }["any"]`) is its value's type (#1582).
 - Two modules can export the same names. Everything a file with an `import` or an `export` declares is now named with its
   module in the program (`m1_<hash of its path>.name`); messages, uncaught exceptions and stack traces show the name
   alone. It was `redefinition of symbol`, and on Linux a program's private function could replace a shared library's
