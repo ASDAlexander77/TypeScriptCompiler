@@ -1661,9 +1661,24 @@ namespace mlirgen
             GenContext receiverTypeGenContext(genContext);
             receiverTypeGenContext.clearReceiverTypes();
             auto exactReturnType = getExplicitReturnTypeOfCurrentFunction(genContext);
+            // (a returned arrow, what it returns found here, in the dry run: by the declared type already)
+            if (auto returned = stripParentheses(expression); !exactReturnType && genContext.dryRunReturnTypeOf && genContext.funcOp
+                && (returned == SyntaxKind::ArrowFunction || returned == SyntaxKind::FunctionExpression)
+                && genContext.dryRunReturnTypeOf == mlir_ts::FuncOp(genContext.funcOp).getOperation())
+            {
+                auto declaredType = getType(genContext.dryRunReturnType, genContext);
+                exactReturnType = declaredType && mth.isAnyFunctionType(declaredType) ? declaredType : mlir::Type();
+            }
+
             if (exactReturnType)
             {
                 receiverTypeGenContext.receiverType = exactReturnType;
+                // (a returned arrow is typed by it, as one a variable of the type is given is: `return () => x!;` returned a
+                // `number | undefined`, which is no `() => number`)
+                if (mth.isAnyFunctionType(exactReturnType) && !mth.isGenericType(exactReturnType))
+                {
+                    receiverTypeGenContext.receiverFuncType = exactReturnType;
+                }
             }
 
             auto result = mlirGen(expression, receiverTypeGenContext);
@@ -3805,12 +3820,11 @@ namespace mlirgen
 
         // to support safe cast
         std::function<void(Expression, mlir::Value)> safeCastLogic;
-        if (switchExpr == SyntaxKind::PropertyAccessExpression)
+        if (auto switchAccess = accessByConstantName(switchExpr); switchAccess.first)
         {
-            auto propertyAccessExpressionOp = switchExpr.as<PropertyAccessExpression>();
-            auto objAccessExpression = propertyAccessExpressionOp->expression;
+            auto objAccessExpression = switchAccess.first;
             auto typeOfObject = evaluate(objAccessExpression, switchGenContext);
-            auto name = propertyAccessExpressionOp->name;
+            auto name = switchAccess.second;
 
             // the discriminant of each member the switched-on object may be is one a case compares with
             if (defaultHandlesNothing)
@@ -3826,7 +3840,7 @@ namespace mlirgen
 
                     if (auto tupleType = dyn_cast<mlir_ts::TupleType>(objectTypesAsTuples(member)))
                     {
-                        auto fieldIndex = tupleType.getIndex(fieldNameAttr);
+                        auto fieldIndex = fieldIndexByName(tupleType, name, fieldNameAttr);
                         return fieldIndex >= 0 && isHandledByCase(tupleType.getType(fieldIndex));
                     }
 

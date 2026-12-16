@@ -7201,6 +7201,19 @@ struct LoadOpLowering : public TsLlvmPattern<mlir_ts::LoadOp>
                     return dataValue;
                 }
 
+                // an interface's member the object has, set to `undefined` (`u.email = undefined`, `delete u.email`): the
+                // object holds a plain value, so it is a null in one held by its address. It read as a value that prints
+                // `undefined` and is not `=== undefined`
+                if (interfaceSymbolRefOp && isa<mlir_ts::StringType, mlir_ts::ClassType, mlir_ts::ObjectType>(elementType)
+                    && isa<LLVM::LLVMPointerType>(dataValue.getType()))
+                {
+                    auto nullValue = rewriter.create<LLVM::ZeroOp>(loc, dataValue.getType());
+                    auto isGiven = rewriter.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::ne, dataValue, nullValue);
+                    auto given = rewriter.create<mlir_ts::DialectCastOp>(loc, mlir_ts::BooleanType::get(rewriter.getContext()), isGiven);
+                    mlir::Value val = rewriter.create<mlir_ts::OptionalValueOp>(loc, resultType, dataValue, given);
+                    return builder.create<mlir_ts::DialectCastOp>(loc, resultTypeLlvm, val);
+                }
+
                 mlir::Value val = rewriter.create<mlir_ts::OptionalValueOp>(loc, resultType, dataValue);
                 mlir::Value valAsLLVMType = builder.create<mlir_ts::DialectCastOp>(loc, resultTypeLlvm, val);
                 return valAsLLVMType;

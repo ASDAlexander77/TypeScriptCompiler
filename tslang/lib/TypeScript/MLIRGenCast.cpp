@@ -1103,6 +1103,39 @@ namespace mlirgen
             }, genContext);
         }
 
+        // one that may be missing: "undefined", or as what it is (a string in an object was printed without its quotes)
+        if (auto optionalType = dyn_cast<mlir_ts::OptionalType>(type); optionalType && !mth.isAnyFunctionType(optionalType.getElementType()))
+        {
+            auto hasValue = builder.create<mlir_ts::HasValueOp>(location, getBooleanType(), value);
+            return conditionalValue(location, hasValue,
+                [&]() -> ValueOrLogicalResult {
+                    auto present = builder.create<mlir_ts::ValueOp>(location, optionalType.getElementType(), value);
+                    return mlirGenInspectString(location, present, nested, genContext);
+                },
+                [&](mlir::Type) -> ValueOrLogicalResult {
+                    return V(builder.create<mlir_ts::ConstantOp>(location, getStringType(), getStringAttr("undefined")));
+                });
+        }
+
+        // a dictionary (`Record<string, number>`): its entries, as an object's fields (it was no value to print)
+        if (dictionaryClassInfoOf(type, genContext))
+        {
+            return callInspectHelper(location, "inspect_dictionary",
+                "function __inspect_dictionary<TInspectDictionary>(__d: TInspectDictionary): string {\n"
+                "    let __s = \"\";\n"
+                "    for (const __k in __d) {\n"
+                "        let __plain = __k.length > 0 && !(__k[0] >= \"0\" && __k[0] <= \"9\");\n"
+                "        for (let __i = 0; __i < __k.length; __i++) {\n"
+                "            const __c = __k[__i];\n"
+                "            if (!((__c >= \"a\" && __c <= \"z\") || (__c >= \"A\" && __c <= \"Z\") || (__c >= \"0\" && __c <= \"9\") || __c == \"_\" || __c == \"$\")) __plain = false;\n"
+                "        }\n"
+                "        __s += (__s.length > 0 ? \", \" : \"{ \") + (__plain ? __k : \"'\" + __k + \"'\") + \": \" + __inspect(__d[__k]);\n"
+                "    }\n"
+                "    return __s.length > 0 ? __s + \" }\" : \"{}\";\n"
+                "}\n",
+                value, genContext);
+        }
+
         if (isa<mlir_ts::ArrayType>(type))
         {
             return callInspectHelper(location, "inspect_array",
@@ -8995,6 +9028,22 @@ namespace mlirgen
                           : isa<mlir_ts::StringType>(elementType)    ? "_s"
                           : isa<mlir_ts::BooleanType>(elementType)   ? "_b"
                                                                      : "_n";
+            // a union an `any` is not cast to (`(number | string[])[]`: what array a box holds is not known): its elements are
+            // read, not written (the adapter did not compile, and the module with it, #1646)
+            auto elementUnion = dyn_cast<mlir_ts::UnionType>(mth.stripOptionalType(elementType));
+            auto readOnlyElements = elementUnion && llvm::any_of(elementUnion.getTypes(), [](mlir::Type member) {
+                return isa<mlir_ts::ArrayType, mlir_ts::ConstArrayType>(member); });
+            if (readOnlyElements)
+            {
+                suffix = "_r";
+            }
+
+            auto write = readOnlyElements
+                ? throwTypeErrorSource("an element of a union type with an array in it can't be written through a value of type any: cast the array to its type") + "\n"
+                : kindCheck + "\n"
+                  "if (inside) { a[i] = value; return undefined; }\n"
+                  "if (i == a.length) { a.push(value); return undefined; }\n" +
+                  throwTypeErrorSource("an element of an array can only be written in its range or just past its end") + "\n";
             name = "__any_keys_array" + std::string(suffix);
             src = "function " + name + "<T>(box: any, op: number, key: any, value: any): any {\n"
                   "const kt = typeof key;\n"
@@ -9004,10 +9053,7 @@ namespace mlirgen
                   "if (" + anyKeyIsNumberSource + ") {\n"
                   "const i = <number>key;\n"
                   "const inside = i >= 0 && i < a.length && i % 1 == 0;\n"
-                  "if (op == " + set + ") {\n" + kindCheck + "\n"
-                  "if (inside) { a[i] = value; return undefined; }\n"
-                  "if (i == a.length) { a.push(value); return undefined; }\n" +
-                  throwTypeErrorSource("an element of an array can only be written in its range or just past its end") + "\n"
+                  "if (op == " + set + ") {\n" + write +
                   "}\n"
                   "if (op == " + has + ") return <any>inside;\n"
                   "if (inside) return <any>a[i];\n"

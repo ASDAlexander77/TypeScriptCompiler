@@ -4790,6 +4790,12 @@ class MLIRGenImpl
     // null) is read as `T | undefined` then - its own type has only null for "nothing", and the element read as null.
     // A primitive one (number, boolean, string, a union of those) keeps its type and reads as its type's default: the
     // variable could not hold undefined.
+    // the element `index` of a union of tuples and arrays (`[string, number] | number[]`): of the member the value holds
+    // (#1642); UNION_TUPLE_LENGTH: how many it has. Null when the union is none, or its members are not told apart.
+    static constexpr int UNION_TUPLE_LENGTH = -1;
+    std::optional<ValueOrLogicalResult> mlirGenUnionTupleElement(mlir::Location location, mlir::Value unionValue, int index,
+                                                                 const GenContext &genContext);
+
     static bool readsUndefinedPastEnd(mlir::Type elementType)
     {
         if (isa<mlir_ts::ClassType, mlir_ts::InterfaceType, mlir_ts::ObjectType, mlir_ts::ArrayType, mlir_ts::TupleType,
@@ -8365,6 +8371,44 @@ class MLIRGenImpl
         return expr;
     }    
 
+    // the field `o.name`, `o["name"]` or `o[0]` of a tuple or an object's tuple reads; below 0 for none
+    int fieldIndexByName(mlir_ts::TupleType tupleType, Node name, mlir::Attribute nameAttr)
+    {
+        if (name == SyntaxKind::NumericLiteral)
+        {
+            unsigned index = 0;
+            StringRef text = MLIRHelper::getName(name, stringAllocator);
+            auto digits = text.empty() ? convertWideToUTF8(name.as<NumericLiteral>()->text) : text.str();
+            if (!StringRef(digits).getAsInteger(10, index) && index < tupleType.size())
+            {
+                return (int)index;
+            }
+        }
+
+        return tupleType.getIndex(nameAttr);
+    }
+
+    // what `o.k`, `o["k"]` and `o[0]` read it by: the object and the name. Null names for any other expression
+    std::pair<Expression, Node> accessByConstantName(Expression expr)
+    {
+        if (expr == SyntaxKind::PropertyAccessExpression)
+        {
+            auto propertyAccess = expr.as<PropertyAccessExpression>();
+            return {propertyAccess->expression, propertyAccess->name};
+        }
+
+        if (expr == SyntaxKind::ElementAccessExpression)
+        {
+            auto elementAccess = expr.as<ElementAccessExpression>();
+            if (elementAccess->argumentExpression == SyntaxKind::NumericLiteral || elementAccess->argumentExpression == SyntaxKind::StringLiteral)
+            {
+                return {elementAccess->expression, elementAccess->argumentExpression};
+            }
+        }
+
+        return {Expression(), Node()};
+    }
+
     mlir::LogicalResult checkSafeCastPropertyAccessLogic(TextRange textRange, Expression objAccessExpression,
                                                          mlir::Type typeOfObject, Node name, mlir::Value constVal,
                                                          bool inverse, ElseSafeCase *elseSafeCase, const GenContext &genContext)
@@ -8383,64 +8427,45 @@ class MLIRGenImpl
                 MLIRCodeLogic mcl(builder, compileOptions);
                 auto fieldNameAttr = TupleFieldName(name, genContext);
 
+                // the members whose field is that literal: all of them (two errors, each `ok: false`: read as the first,
+                // the other's fields were garbage)
+                SmallVector<mlir::Type> matching;
                 for (auto unionSubType : unionType.getTypes())
                 {
+                    mlir::Type fieldType;
                     // (an object type's fields are its tuple's: the member narrowed to is the object type)
                     if (auto tupleType = dyn_cast<mlir_ts::TupleType>(objectTypesAsTuples(unionSubType)))
                     {
-                        auto fieldIndex = tupleType.getIndex(fieldNameAttr);
-                        if (fieldIndex < 0)
-                        {
-                            continue;
-                        }
-
-                        auto fieldType = tupleType.getType(fieldIndex);
-                        if (auto literalType = dyn_cast<mlir_ts::LiteralType>(fieldType))
-                        {
-                            if (literalType.getValue() == valueAttr)
-                            {
-                                // enable safe cast found
-                                auto typeAliasNameUTF8 = MLIRHelper::getAnonymousName(loc_check(textRange), "ta_", getNamespaceName());
-                                auto typeAliasName = convertUTF8toWide(typeAliasNameUTF8);
-                                // NOTE: upward mailbox: alias must stay visible for following statements - see GenContext
-                                const_cast<GenContext &>(genContext)
-                                    .typeAliasMap.insert({typeAliasNameUTF8, unionSubType});
-
-                                NodeFactory nf(NodeFactoryFlags::None);
-                                auto typeRef = nf.createTypeReferenceNode(nf.createIdentifier(typeAliasName));
-                                return addSafeCastStatement(objAccessExpression, typeRef, inverse, elseSafeCase, genContext);
-                            }
-                        }
+                        auto fieldIndex = fieldIndexByName(tupleType, name, fieldNameAttr);
+                        fieldType = fieldIndex >= 0 ? tupleType.getType(fieldIndex) : mlir::Type();
                     }
-
-                    if (auto interfaceType = dyn_cast<mlir_ts::InterfaceType>(unionSubType))
+                    else if (auto interfaceType = dyn_cast<mlir_ts::InterfaceType>(unionSubType))
                     {
-                        if (auto interfaceInfo = getInterfaceInfoByFullName(interfaceType.getName().getValue()))
-                        {
-                            auto fieldInfo = interfaceInfo->findField(fieldNameAttr);
-                            if (!fieldInfo)
-                            {
-                                continue;
-                            }
-
-                            if (auto literalType = dyn_cast<mlir_ts::LiteralType>(fieldInfo->type))
-                            {
-                                if (literalType.getValue() == valueAttr)
-                                {
-                                    // enable safe cast found
-                                    auto typeAliasNameUTF8 = MLIRHelper::getAnonymousName(loc_check(textRange), "ta_", getNamespaceName());
-                                    auto typeAliasName = convertUTF8toWide(typeAliasNameUTF8);
-                                    // NOTE: upward mailbox: alias must stay visible for following statements - see GenContext
-                                    const_cast<GenContext &>(genContext)
-                                        .typeAliasMap.insert({typeAliasNameUTF8, interfaceType});
-
-                                    NodeFactory nf(NodeFactoryFlags::None);
-                                    auto typeRef = nf.createTypeReferenceNode(nf.createIdentifier(typeAliasName));
-                                    return addSafeCastStatement(objAccessExpression, typeRef, inverse, elseSafeCase, genContext);
-                                }
-                            }
-                        }
+                        auto interfaceInfo = getInterfaceInfoByFullName(interfaceType.getName().getValue());
+                        auto fieldInfo = interfaceInfo ? interfaceInfo->findField(fieldNameAttr) : nullptr;
+                        fieldType = fieldInfo ? fieldInfo->type : mlir::Type();
                     }
+
+                    auto literalType = dyn_cast_if_present<mlir_ts::LiteralType>(fieldType);
+                    if (literalType && literalType.getValue() == valueAttr)
+                    {
+                        matching.push_back(unionSubType);
+                    }
+                }
+
+                // (every member: nothing to narrow)
+                if (!matching.empty() && (matching.size() == 1 || matching.size() < unionType.getTypes().size()))
+                {
+                    // enable safe cast found
+                    auto typeAliasNameUTF8 = MLIRHelper::getAnonymousName(loc_check(textRange), "ta_", getNamespaceName());
+                    auto typeAliasName = convertUTF8toWide(typeAliasNameUTF8);
+                    // NOTE: upward mailbox: alias must stay visible for following statements - see GenContext
+                    const_cast<GenContext &>(genContext)
+                        .typeAliasMap.insert({typeAliasNameUTF8, matching.size() == 1 ? matching.front() : getUnionType(matching)});
+
+                    NodeFactory nf(NodeFactoryFlags::None);
+                    auto typeRef = nf.createTypeReferenceNode(nf.createIdentifier(typeAliasName));
+                    return addSafeCastStatement(objAccessExpression, typeRef, inverse, elseSafeCase, genContext);
                 }
             }
         }
@@ -8450,7 +8475,7 @@ class MLIRGenImpl
         if (auto tupleType = dyn_cast<mlir_ts::TupleType>(objectTypesAsTuples(typeOfObject)); tupleType && elseSafeCase && !inverse)
         {
             auto constantOp = isConstValue(constVal) ? constVal.getDefiningOp<mlir_ts::ConstantOp>() : mlir_ts::ConstantOp();
-            auto fieldIndex = constantOp ? tupleType.getIndex(TupleFieldName(name, genContext)) : -1;
+            auto fieldIndex = constantOp ? fieldIndexByName(tupleType, name, TupleFieldName(name, genContext)) : -1;
             auto literalType = fieldIndex >= 0 ? dyn_cast<mlir_ts::LiteralType>(tupleType.getType(fieldIndex)) : mlir_ts::LiteralType();
             if (literalType && literalType.getValue() == constantOp.getValueAttr())
             {
@@ -8467,7 +8492,7 @@ class MLIRGenImpl
                                                     bool inverse, ElseSafeCase *elseSafeCase, const GenContext &genContext)
     {
         auto expr = stripParentheses(exprVal);
-        if (expr == SyntaxKind::PropertyAccessExpression)
+        if (auto [objAccessExpression, name] = accessByConstantName(expr); objAccessExpression)
         {
             auto isConstVal = isConstValue(constVal, genContext);
             if (!isConstVal)
@@ -8475,15 +8500,13 @@ class MLIRGenImpl
                 return mlir::failure();
             }
 
-            auto propertyAccessExpressionOp = expr.as<PropertyAccessExpression>();
-            auto objAccessExpression = propertyAccessExpressionOp->expression;
             auto typeOfObject = evaluate(objAccessExpression, genContext);
 
             LLVM_DEBUG(llvm::dbgs() << "\n!! SafeCastCheck: " << typeOfObject << "");
 
             auto val = mlirGen(constVal, genContext);
             return checkSafeCastPropertyAccessLogic(constVal, objAccessExpression, typeOfObject,
-                                                    propertyAccessExpressionOp->name, val, inverse, elseSafeCase, genContext);
+                                                    name, val, inverse, elseSafeCase, genContext);
         }
 
         return mlir::failure();
@@ -8618,6 +8641,57 @@ class MLIRGenImpl
         return typeOfComparison(callExpression->arguments.front());
     }
 
+    // `if (r.ok)` of `{ ok: true, ... } | { ok: false, ... }` narrows as `r.ok === true` does: the comparison, or none where a
+    // member's field is no `true` or `false`
+    Expression booleanTagAsComparison(Expression expr, bool negated, const GenContext &genContext)
+    {
+        auto [object, name] = accessByConstantName(expr);
+        if (!object || !isNarrowableReference(object))
+        {
+            return undefined;
+        }
+
+        auto unionType = dyn_cast_if_present<mlir_ts::UnionType>(evaluate(object, genContext));
+        if (!unionType)
+        {
+            return undefined;
+        }
+
+        auto nameAttr = TupleFieldName(name, genContext);
+        for (auto member : unionType.getTypes())
+        {
+            mlir::Type fieldType;
+            if (auto tupleType = dyn_cast<mlir_ts::TupleType>(objectTypesAsTuples(member)))
+            {
+                auto index = fieldIndexByName(tupleType, name, nameAttr);
+                fieldType = index >= 0 ? tupleType.getType(index) : mlir::Type();
+            }
+            else if (auto interfaceType = dyn_cast<mlir_ts::InterfaceType>(member))
+            {
+                auto interfaceInfo = getInterfaceInfoByFullName(interfaceType.getName().getValue());
+                auto fieldInfo = interfaceInfo ? interfaceInfo->findField(nameAttr) : nullptr;
+                fieldType = fieldInfo ? fieldInfo->type : mlir::Type();
+            }
+
+            auto literalType = dyn_cast_if_present<mlir_ts::LiteralType>(fieldType);
+            if (!literalType || !isa<mlir_ts::BooleanType>(literalType.getElementType()))
+            {
+                return undefined;
+            }
+        }
+
+        NodeFactory nf(NodeFactoryFlags::None);
+        auto trueToken = nf.createToken(SyntaxKind::TrueKeyword);
+        trueToken->pos = expr->pos;
+        trueToken->_end = expr->_end;
+        auto comparison = nf.createBinaryExpression(
+            expr, nf.createToken(negated ? SyntaxKind::ExclamationEqualsEqualsToken : SyntaxKind::EqualsEqualsEqualsToken),
+            trueToken.as<Expression>());
+        comparison->pos = expr->pos;
+        comparison->_end = expr->_end;
+        return comparison;
+    }
+
     mlir::LogicalResult checkSafeCast(Expression exprIn, mlir::Value conditionValue, ElseSafeCases *elseSafeCases, const GenContext &genContext)
     {
         auto expr = stripParentheses(exprIn);
@@ -8641,6 +8715,11 @@ class MLIRGenImpl
             if (auto asTypeOf = arrayIsArrayAsTypeOf(operand, genContext))
             {
                 operand = asTypeOf;
+            }
+
+            if (auto comparison = booleanTagAsComparison(operand, true, genContext))
+            {
+                return checkSafeCast(comparison, conditionValue, elseSafeCases, genContext);
             }
 
             if (operand == SyntaxKind::BinaryExpression)
@@ -8688,6 +8767,11 @@ class MLIRGenImpl
                     return mlir::success();
                 }
             }
+        }
+
+        if (auto comparison = booleanTagAsComparison(expr, false, genContext))
+        {
+            expr = comparison;
         }
 
         if (expr == SyntaxKind::BinaryExpression)
@@ -10767,7 +10851,10 @@ class MLIRGenImpl
                 return mlirGenBooleanValue(loc(binaryExpressionAST->right), true);
             }
 
-            auto hasField = !!mth.getFieldTypeByFieldName(rightExpressionValue.getType(), constantOp.getValue());
+            // (a class's accessor too)
+            auto hasField = !!mth.getFieldTypeByFieldName(rightExpressionValue.getType(), constantOp.getValue())
+                || (keyAttr && isa<mlir_ts::ClassType>(rightExpressionValue.getType())
+                    && withScopeHasProperty(rightExpressionValue.getType(), keyAttr.getValue()));
             return mlirGenBooleanValue(loc(binaryExpressionAST->right), hasField);
         }
 
@@ -11981,6 +12068,16 @@ class MLIRGenImpl
                     {
                         return mlir::failure();
                     }
+
+                    // a plain place (a literal's field) has no flag: one held by its address is null, which reads as
+                    // `undefined` (LoadOpLowering). Cast to a string, `undefined` was the text "undefined"
+                    if (storesUndefined && isa<mlir_ts::StringType, mlir_ts::ClassType, mlir_ts::ObjectType>(destType))
+                    {
+                        auto nullValue = builder.create<mlir_ts::NullOp>(location, getNullType());
+                        auto cleared = cast(location, destType, nullValue, genContext, /*disableStrictNullCheck*/ true);
+                        EXIT_IF_FAILED_OR_NO_VALUE(cleared)
+                        savingValue = V(cleared);
+                    }
                 }
             }
 
@@ -13093,6 +13190,32 @@ class MLIRGenImpl
     {
 
         LLVM_DEBUG(dbgs() << "\n!! right expr.: " << rightExpressionValue << "\n";);
+
+        // a union of tuples and arrays: a tuple of the elements the targets take, of the member it holds (#1642)
+        if (isa<mlir_ts::UnionType>(rightExpressionValue.getType())
+            && llvm::none_of(arrayLiteralExpression->elements, [](auto item) { return item == SyntaxKind::SpreadElement; }))
+        {
+            SmallVector<mlir::Value> elements;
+            SmallVector<mlir_ts::FieldInfo> fields;
+            for (auto index = 0; index < (int)arrayLiteralExpression->elements.size(); index++)
+            {
+                auto element = mlirGenUnionTupleElement(location, rightExpressionValue, index, genContext);
+                if (!element)
+                {
+                    break;
+                }
+
+                EXIT_IF_FAILED_OR_NO_VALUE((*element))
+                elements.push_back(V((*element)));
+                fields.push_back({mlir::Attribute(), elements.back().getType(), false, mlir_ts::AccessLevel::Public});
+            }
+
+            if (!elements.empty())
+            {
+                auto taken = builder.create<mlir_ts::CreateTupleOp>(location, getTupleType(fields), elements);
+                return mlirGenSaveLogicArray(location, arrayLiteralExpression, V(taken), genContext);
+            }
+        }
 
         auto isTuple = false;
         auto hasUnsupportedType = false;
@@ -16146,6 +16269,13 @@ class MLIRGenImpl
                 value.getDefiningOp()->setAttr(OWN_CELL_READ_ATTR_NAME, builder.getUnitAttr());
                 value.getDefiningOp()->setAttr(OWNED_READ_ID_ATTR_NAME, builder.getI32IntegerAttr(++ownedReads));
             }
+
+            // (a write goes to the place it was read from, as of a narrowed variable)
+            if (fieldInfo->narrowedType)
+            {
+                auto member = builder.create<mlir_ts::GetValueFromUnionOp>(location, fieldInfo->narrowedType, value);
+                return builder.create<mlir_ts::SafeCastOp>(location, fieldInfo->narrowedType, member, value);
+            }
         }
         else
         {
@@ -17677,6 +17807,207 @@ class MLIRGenImpl
         return builder.create<mlir_ts::LoadOp>(location, value.getType(), localOp);
     }
 
+    // `f().catch(g)` of a call: `(() => { try { return await f(); } catch (e) { return g(e); } })()`, and `f().finally(g)` with a
+    // `finally`. A rejected promise is an exception here, thrown as the call is awaited: the default library's `catch`, a
+    // function of the value, was never reached, and the exception went on past it (#1640). Null for anything else, as for an
+    // object with a `catch` of its own.
+    Expression settledCallAsTry(CallExpression callExpression, const GenContext &genContext)
+    {
+        if (callExpression->expression != SyntaxKind::PropertyAccessExpression || callExpression->arguments.size() != 1)
+        {
+            return undefined;
+        }
+
+        auto access = callExpression->expression.as<PropertyAccessExpression>();
+        auto member = MLIRHelper::getName(access->name);
+        // (`Promise.reject(e).then(f)`: never called)
+        if (member == "then" && stripParentheses(access->expression) == SyntaxKind::CallExpression
+            && isa_and_nonnull<mlir_ts::NeverType>(evaluate(access->expression, genContext)))
+        {
+            return access->expression;
+        }
+
+        if (member != "catch" && member != "finally")
+        {
+            return undefined;
+        }
+
+        auto promiseType = evaluate(access->expression, genContext);
+        // (a promise kept in a variable is of its value's type)
+        auto isCall = stripParentheses(access->expression) == SyntaxKind::CallExpression;
+        if (isa_and_nonnull<mlir_ts::NamespaceType, mlir_ts::ClassValueType>(promiseType)
+            || (!isCall && (!promiseType || isa<mlir_ts::AnyType, mlir_ts::UnknownType>(promiseType)))
+            || (isa_and_nonnull<mlir_ts::ClassType, mlir_ts::InterfaceType, mlir_ts::ObjectType, mlir_ts::TupleType>(promiseType)
+                && withScopeHasProperty(promiseType, member)))
+        {
+            return undefined;
+        }
+
+        NodeFactory nf(NodeFactoryFlags::None);
+        auto placed = [&](auto node) {
+            node->pos = callExpression->pos;
+            node->_end = callExpression->_end;
+            return node;
+        };
+
+        auto handler = callExpression->arguments.front();
+        auto handlerArrow = stripParentheses(handler);
+        auto takesReason = member == "catch";
+        if (takesReason && (handlerArrow == SyntaxKind::ArrowFunction || handlerArrow == SyntaxKind::FunctionExpression))
+        {
+            auto function = handlerArrow.as<FunctionLikeDeclarationBase>();
+            takesReason = function->parameters.size() > 0;
+            if (takesReason && !function->parameters.front()->type)
+            {
+                function->parameters.front()->type = placed(nf.createToken(SyntaxKind::AnyKeyword)).as<TypeNode>();
+            }
+        }
+        else if (takesReason)
+        {
+            auto handlerType = evaluate(handler, genContext);
+            takesReason = !handlerType || !mth.isAnyFunctionType(handlerType) || !mth.getParamsFromFuncRef(handlerType).empty();
+        }
+
+        auto reason = [&]() { return placed(nf.createIdentifier(S("__reason"))); };
+        NodeArray<Expression> handlerArguments;
+        if (takesReason)
+        {
+            handlerArguments.push_back(reason());
+        }
+
+        Expression handlerCallee = handler;
+        if (handlerArrow == SyntaxKind::ArrowFunction || handlerArrow == SyntaxKind::FunctionExpression)
+        {
+            handlerCallee = placed(nf.createParenthesizedExpression(handlerArrow));
+        }
+
+        auto handled = placed(nf.createCallExpression(handlerCallee, undefined, handlerArguments));
+        // (an async function that returns nothing: no value to return)
+        auto hasValue = promiseType && !isa<mlir_ts::VoidType, mlir::NoneType>(promiseType)
+            && promiseType.getAbstractType().getName() != "async.token";
+        NodeArray<Statement> tried;
+        auto awaited = placed(nf.createAwaitExpression(access->expression));
+        if (hasValue)
+        {
+            tried.push_back(placed(nf.createReturnStatement(awaited)));
+        }
+        else
+        {
+            tried.push_back(placed(nf.createExpressionStatement(awaited)));
+        }
+
+        ts::CatchClause catchClause;
+        ts::Block finallyBlock;
+        NodeArray<Statement> handling;
+        if (member == "catch")
+        {
+            if (hasValue)
+            {
+                handling.push_back(placed(nf.createReturnStatement(handled)));
+            }
+            else
+            {
+                handling.push_back(placed(nf.createExpressionStatement(handled)));
+            }
+
+            auto variable = placed(nf.createVariableDeclaration(reason(), undefined, placed(nf.createToken(SyntaxKind::AnyKeyword)).as<TypeNode>()));
+            catchClause = placed(nf.createCatchClause(variable, placed(nf.createBlock(handling, false))));
+        }
+        else
+        {
+            handling.push_back(placed(nf.createExpressionStatement(handled)));
+            finallyBlock = placed(nf.createBlock(handling, false));
+        }
+
+        NodeArray<Statement> body;
+        body.push_back(placed(nf.createTryStatement(placed(nf.createBlock(tried, false)), catchClause, finallyBlock)));
+        auto arrow = placed(nf.createArrowFunction(undefined, undefined, NodeArray<ParameterDeclaration>(), undefined,
+                                                   nf.createToken(SyntaxKind::EqualsGreaterThanToken), placed(nf.createBlock(body, false))));
+        return placed(nf.createCallExpression(placed(nf.createParenthesizedExpression(arrow)), undefined, NodeArray<Expression>()))
+            .template as<Expression>();
+    }
+
+    // the strings a tag is called with, the texts as written behind them in the array's block, past its length: what `.raw` of a
+    // parameter declared `TemplateStringsArray` reads (templateRawStrings, #1617)
+    ValueOrLogicalResult templateStringsArray(mlir::Location location, ArrayRef<mlir::Attribute> texts, ArrayRef<mlir::Attribute> rawTexts,
+                                              const GenContext &genContext)
+    {
+        SmallVector<mlir::Attribute> all(texts.begin(), texts.end());
+        all.append(rawTexts.begin(), rawTexts.end());
+        auto constant = builder.create<mlir_ts::ConstantOp>(location, getConstArrayType(getStringType(), all.size()),
+                                                            mlir::ArrayAttr::get(builder.getContext(), all));
+        CAST_A(array, location, getArrayType(getStringType()), constant, genContext);
+        auto place = builder.create<mlir_ts::VariableOp>(location, mlir_ts::RefType::get(array.getType()), array,
+                                                         builder.getBoolAttr(false), builder.getIndexAttr(0));
+        auto length = builder.create<mlir_ts::ConstantOp>(location, builder.getIndexType(), builder.getIndexAttr(texts.size()));
+        builder.create<mlir_ts::SetLengthOfOp>(location, place, length);
+        // (the slots past a length are cleared as it is set)
+        for (auto [index, text] : llvm::enumerate(rawTexts))
+        {
+            auto position = builder.create<mlir_ts::ConstantOp>(location, builder.getI32Type(), builder.getI32IntegerAttr(texts.size() + index));
+            auto slot = builder.create<mlir_ts::ElementRefOp>(location, mlir_ts::RefType::get(getStringType()), array, position);
+            builder.create<mlir_ts::StoreOp>(location, builder.create<mlir_ts::ConstantOp>(location, getStringType(), mlir::cast<mlir::StringAttr>(text)), slot);
+        }
+
+        return array;
+    }
+
+    ValueOrLogicalResult templateRawStrings(mlir::Location location, mlir::Value strings, const GenContext &genContext)
+    {
+        return callInspectHelper(location, "template_raw",
+            "function __template_raw<TTemplateRaw>(__s: string[]): string[] {\n"
+            "    const __n = __s.length;\n"
+            "    const __r: string[] = [];\n"
+            "    for (let __i = 0; __i < __n; __i++) __r.push(__s[__n + __i]);\n"
+            "    return __r;\n"
+            "}\n",
+            strings, genContext);
+    }
+
+    // the parameters declared `TemplateStringsArray`, by name
+    llvm::StringSet<> templateStringsParameters;
+    // an array literal the compiler made of a template's strings: their texts as written
+    llvm::DenseMap<const void *, SmallVector<std::string>> templateRawTexts;
+
+    // `print` or `console.log` given for a function of N parameters: `(a, b) => print(a, b)`. Neither is a function value: each
+    // call makes text of its own arguments. Null for anything else, or where what asks is no function
+    Expression printFunctionAsCallback(Expression expression, mlir::Type receiverType, const GenContext &genContext)
+    {
+        auto isPrint = expression == SyntaxKind::Identifier && MLIRHelper::getName(expression.as<Identifier>()) == "print"
+            && !resolveIdentifier(loc(expression), "print", genContext);
+        if (!isPrint && expression == SyntaxKind::PropertyAccessExpression)
+        {
+            auto access = expression.as<PropertyAccessExpression>();
+            isPrint = access->expression == SyntaxKind::Identifier
+                && MLIRHelper::getName(access->expression.as<Identifier>()) == "console"
+                && llvm::is_contained({"log", "info", "warn", "error", "debug"}, MLIRHelper::getName(access->name));
+        }
+
+        auto functionType = isPrint && receiverType ? mth.stripOptionalType(receiverType) : mlir::Type();
+        if (!functionType || !mth.isAnyFunctionType(functionType))
+        {
+            return undefined;
+        }
+
+        NodeFactory nf(NodeFactoryFlags::None);
+        NodeArray<ParameterDeclaration> parameters;
+        NodeArray<Expression> callArguments;
+        for (size_t index = 0; index < mth.getParamsFromFuncRef(functionType).size(); index++)
+        {
+            auto name = convertUTF8toWide("__printed" + std::to_string(index));
+            parameters.push_back(nf.createParameterDeclaration(undefined, undefined, nf.createIdentifier(name)));
+            callArguments.push_back(nf.createIdentifier(name));
+        }
+
+        NodeArray<Statement> statements;
+        statements.push_back(nf.createExpressionStatement(nf.createCallExpression(expression, undefined, callArguments)));
+        auto arrow = nf.createArrowFunction(undefined, undefined, parameters, undefined,
+                                            nf.createToken(SyntaxKind::EqualsGreaterThanToken), nf.createBlock(statements, false));
+        arrow->pos = expression->pos;
+        arrow->_end = expression->_end;
+        return arrow.as<Expression>();
+    }
+
     mlir::LogicalResult mlirGenOperand(Expression expression, OperandsProcessingInfo &operandsProcessingInfo, const GenContext &genContext,
                                        mlir::Type receiverType = mlir::Type(), mlir::Type constraintType = mlir::Type())
     {
@@ -17698,6 +18029,12 @@ class MLIRGenImpl
         {
             argGenContext.receiverType = mlir::Type();
             argGenContext.receiverFuncType = constraintType;
+        }
+
+        // `xs.forEach(console.log)`, `p.then(print)`: a function that prints what it is called with (#1639)
+        if (auto printing = printFunctionAsCallback(expression, operandsProcessingInfo.getReceiverType(), genContext))
+        {
+            expression = printing;
         }
 
         auto result = mlirGen(expression, argGenContext);
@@ -19663,6 +20000,47 @@ class MLIRGenImpl
                     {
                         ofLength = tupleType;
                         count++;
+                    }
+                }
+
+                // (`["ok", 1]` of `["ok", number] | ["err", string]`: the one whose literals it gives)
+                if (!anySpread && count > 1)
+                {
+                    SmallVector<mlir::Type> givenTypes;
+                    for (auto element : arrayElements)
+                    {
+                        auto isLiteral = element == SyntaxKind::StringLiteral || element == SyntaxKind::NumericLiteral
+                            || element == SyntaxKind::TrueKeyword || element == SyntaxKind::FalseKeyword;
+                        givenTypes.push_back(isLiteral ? evaluate(element, genContext) : mlir::Type());
+                    }
+
+                    auto literalValueOf = [](mlir::Type type) {
+                        auto literalType = dyn_cast_if_present<mlir_ts::LiteralType>(type);
+                        return literalType ? literalType.getValue() : mlir::Attribute();
+                    };
+                    count = 0;
+                    for (auto memberType : unionType.getTypes())
+                    {
+                        auto tupleType = dyn_cast<mlir_ts::TupleType>(memberType);
+                        if (!tupleType || tupleType.size() != arrayElements.size())
+                        {
+                            continue;
+                        }
+
+                        auto named = false;
+                        auto fits = true;
+                        for (auto [field, given] : llvm::zip(tupleType.getFields(), givenTypes))
+                        {
+                            auto asked = literalValueOf(field.type);
+                            named = named || (asked && asked == literalValueOf(given));
+                            fits = fits && (!asked || !literalValueOf(given) || asked == literalValueOf(given));
+                        }
+
+                        if (named && fits)
+                        {
+                            ofLength = tupleType;
+                            count++;
+                        }
                     }
                 }
 
