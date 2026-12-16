@@ -4954,6 +4954,47 @@ namespace mlirgen
             && (srcResults == destResults || (isVoidResults(srcResults) && isVoidResults(destResults)));
     }
 
+    // adaptableSignature for a function with a rest parameter given as a type with fixed parameters only (`(...r: any[])
+    // => ...` as `(a: string, b: number) => void`, #1530): the arguments past the function's fixed ones are elements of its
+    // rest array or tuple `sourceRest`, which the adapter makes of them. `srcExpanded` is the parameters with one for each.
+    // With the same parameters as the type's there is still an adapter to make.
+    static bool adaptableFromRest(mlir::ArrayRef<mlir::Type> srcInputs, mlir::TypeRange srcResults,
+                                  mlir::ArrayRef<mlir::Type> destInputs, mlir::TypeRange destResults, mlir::Type sourceRest,
+                                  bool &dropResult, SmallVectorImpl<mlir::Type> &srcExpanded)
+    {
+        dropResult = false;
+        auto isNull = [](mlir::Type type) { return !type; };
+        if (srcInputs.empty() || llvm::any_of(srcInputs, isNull) || llvm::any_of(destInputs, isNull))
+        {
+            return false;
+        }
+
+        auto fixedCount = srcInputs.size() - 1;
+        srcExpanded.assign(srcInputs.begin(), srcInputs.end() - 1);
+        // (a tuple has all its fields, given or not)
+        auto tupleType = dyn_cast<mlir_ts::TupleType>(sourceRest);
+        auto restCount = tupleType ? tupleType.size() : destInputs.size() > fixedCount ? destInputs.size() - fixedCount : 0;
+        for (auto index = size_t(0); index < restCount; index++)
+        {
+            auto elementType = restElementType(sourceRest, index);
+            if (!elementType)
+            {
+                return false;
+            }
+
+            srcExpanded.push_back(elementType);
+        }
+
+        if (adaptableSignature(srcExpanded, srcResults, destInputs, destResults, dropResult))
+        {
+            return true;
+        }
+
+        dropResult = false;
+        return llvm::equal(srcExpanded, destInputs)
+            && (srcResults == destResults || (isVoidResults(srcResults) && isVoidResults(destResults)));
+    }
+
     // The arguments an adapter gives a function from the type's fixed ones and its rest array or tuple `rest`: the
     // fixed ones, then an element of it for each parameter the function takes past them
     static void expandRestArguments(mlir::OpBuilder &builder, mlir::Location location, mlir::Type structIndexType,
@@ -5029,7 +5070,8 @@ namespace mlirgen
                                                               mlir::ArrayRef<mlir::Type> srcInputs,
                                                               mlir::TypeRange srcResults, mlir::ValueRange args,
                                                               mlir::TypeRange destResults, mlir::Value resultRef,
-                                                              const GenContext &callerGenContext)
+                                                              const GenContext &callerGenContext, mlir::Type sourceRest,
+                                                              size_t restFrom)
     {
         // the adapter is a function of its own: a local a cast of an argument makes (the copy of an object given for
         // another layout, under -mm=own) is given back where the adapter ends, not by the function it is made in
@@ -5068,6 +5110,23 @@ namespace mlirgen
             }
 
             operands.push_back(argument);
+        }
+
+        // the callee's own rest parameter: made of the arguments past its fixed ones, as a call makes it (adaptableFromRest)
+        if (sourceRest)
+        {
+            auto firstRest = leading.size() + restFrom;
+            SmallVector<mlir::Value> elements(operands.begin() + firstRest, operands.end());
+            operands.truncate(firstRest);
+            if (isa<mlir_ts::TupleType>(sourceRest))
+            {
+                operands.push_back(builder.create<mlir_ts::CreateTupleOp>(location, sourceRest, elements));
+            }
+            else
+            {
+                mlirGenRetainCaptured(location, elements);
+                operands.push_back(builder.create<mlir_ts::CreateArrayOp>(location, sourceRest, elements));
+            }
         }
 
         auto callOp = builder.create<mlir_ts::CallIndirectOp>(location, callee, operands);
@@ -5202,8 +5261,10 @@ namespace mlirgen
         // ...or one with a rest parameter, whose array holds what the function takes after the others (`(...args: A)
         // => T` with A an array, given `(n: number) => number`, TSLANG 94): the adapter reads them out of it
         auto restArray = restArrayOf(resFuncType);
-        if (!symbolRefOp || !inFuncType || !resFuncType || inFuncType.isVarArg() || inFuncType.isCVarArg()
-            || (resFuncType.isVarArg() && !restArray) || resFuncType.isCVarArg()
+        // ...or given by a function with a rest parameter of its own, which the adapter makes (#1530)
+        auto sourceRest = restArrayOf(inFuncType);
+        if (!symbolRefOp || !inFuncType || !resFuncType || (inFuncType.isVarArg() && (!sourceRest || resFuncType.isVarArg()))
+            || inFuncType.isCVarArg() || (resFuncType.isVarArg() && !restArray) || resFuncType.isCVarArg()
             || (boundOp && (!closure || inFuncType.getInputs().empty())))
         {
             return mlir::Value();
@@ -5221,13 +5282,23 @@ namespace mlirgen
 
         bool dropResult;
         size_t fixedCount = destInputs.size();
-        auto adaptable = restArray
+        SmallVector<mlir::Type> srcExpanded;
+        auto restFrom = srcInputs.empty() ? size_t(0) : srcInputs.size() - 1;
+        auto adaptable = sourceRest
+            ? adaptableFromRest(srcInputs, inFuncType.getResults(), destInputs, resFuncType.getResults(), sourceRest, dropResult,
+                                srcExpanded)
+            : restArray
             ? adaptableToRestArray(srcInputs, inFuncType.getResults(), destInputs, resFuncType.getResults(), restArray,
                                    dropResult, fixedCount)
             : adaptableSignature(srcInputs, inFuncType.getResults(), destInputs, resFuncType.getResults(), dropResult);
         if (!adaptable)
         {
             return mlir::Value();
+        }
+
+        if (sourceRest)
+        {
+            srcInputs = srcExpanded;
         }
 
         SmallVector<mlir::Type> resInputs;
@@ -5286,7 +5357,7 @@ namespace mlirgen
             // parameter given to a callee that keeps it as one this function keeps (its callers then
             // give it, or a copy of a string they lend), where a bare argument is given without being owned
             SmallVector<mlir::Value> passed;
-            auto passedCount = std::min(entryBlock.getNumArguments(), (unsigned)inInputs.size());
+            auto passedCount = std::min(entryBlock.getNumArguments(), (unsigned)srcInputs.size() + (boundOp ? 1u : 0u));
             for (auto [index, argument] : llvm::enumerate(entryBlock.getArguments().take_front(passedCount)))
             {
                 auto paramOp = builder.create<mlir_ts::ParamOp>(noLocation, mlir_ts::RefType::get(argument.getType()), argument,
@@ -5321,7 +5392,8 @@ namespace mlirgen
             }
             if (mlir::failed(emitSignatureAdapterBody(noLocation, callee, leading, srcInputs, inFuncType.getResults(),
                                                       args, destResults,
-                                                      hasResult ? entryOp.getReference() : mlir::Value(), genContext)))
+                                                      hasResult ? entryOp.getReference() : mlir::Value(), genContext,
+                                                      sourceRest, restFrom)))
             {
                 eraseGeneratedFunction(funcOp);
                 return mlir::Value();
@@ -5379,7 +5451,10 @@ namespace mlirgen
         auto destType = mth.GetFunctionType(type);
         // a type whose rest parameter is an array the function's parameters are read out of (TSLANG 94)
         auto restArray = restArrayOf(destType);
-        if (!srcType || !destType || srcType.isVarArg() || srcType.isCVarArg() || (destType.isVarArg() && !restArray)
+        // a function with a rest parameter of its own, which the adapter makes (#1530)
+        auto sourceRest = restArrayOf(srcType);
+        if (!srcType || !destType || (srcType.isVarArg() && (!sourceRest || destType.isVarArg())) || srcType.isCVarArg()
+            || (destType.isVarArg() && !restArray)
             || destType.isCVarArg())
         {
             return mlir::Value();
@@ -5407,11 +5482,20 @@ namespace mlirgen
 
         bool dropResult;
         size_t fixedCount = destInputs.size();
-        if (!(restArray ? adaptableToRestArray(srcInputs, srcType.getResults(), destInputs, destType.getResults(), restArray,
+        SmallVector<mlir::Type> srcExpanded;
+        auto restFrom = srcInputs.empty() ? size_t(0) : srcInputs.size() - 1;
+        if (!(sourceRest ? adaptableFromRest(srcInputs, srcType.getResults(), destInputs, destType.getResults(), sourceRest,
+                                             dropResult, srcExpanded)
+              : restArray ? adaptableToRestArray(srcInputs, srcType.getResults(), destInputs, destType.getResults(), restArray,
                                                dropResult, fixedCount)
                         : adaptableSignature(srcInputs, srcType.getResults(), destInputs, destType.getResults(), dropResult)))
         {
             return mlir::Value();
+        }
+
+        if (sourceRest)
+        {
+            srcInputs = srcExpanded;
         }
 
         // the function value itself: a bound method keeps its receiver as every memory model expects one to
@@ -5429,7 +5513,7 @@ namespace mlirgen
         std::string typesText;
         llvm::raw_string_ostream typesStream(typesText);
         typesStream << valueType << "|" << thunkType;
-        auto thunkName = ".value_adapter." + llvm::utohexstr(llvm::xxh3_64bits(typesText));
+        auto thunkName = (sourceRest ? ".value_adapter.rest." : ".value_adapter.") + llvm::utohexstr(llvm::xxh3_64bits(typesText));
         if (!lookupModuleSymbol(thunkName))
         {
             mlir::OpBuilder::InsertionGuard guard(builder);
@@ -5490,7 +5574,8 @@ namespace mlirgen
 
             if (mlir::failed(emitSignatureAdapterBody(noLocation, callee, leading, srcInputs, srcType.getResults(),
                                                       args, destResults,
-                                                      hasResult ? entryOp.getReference() : mlir::Value(), genContext)))
+                                                      hasResult ? entryOp.getReference() : mlir::Value(), genContext,
+                                                      sourceRest, restFrom)))
             {
                 eraseGeneratedFunction(funcOp);
                 return mlir::Value();
@@ -5745,11 +5830,26 @@ namespace mlirgen
                     toRestArray = true;
                 }
 
+                // ...and one with a rest parameter given as a type without one: an array the type passes is the rest
+                // array's element, not the array (`(...r: any[]) => ...` as `(a: any[]) => void`), so the same
+                // parameter types are no match
+                auto fromRest = false;
+                if (auto srcFuncType = mth.GetFunctionType(valueType), destFuncType = mth.GetFunctionType(type);
+                    srcFuncType && destFuncType && restArrayOf(srcFuncType) && !destFuncType.isVarArg()
+                    && !destFuncType.isCVarArg())
+                {
+                    fromRest = true;
+                    if (test.result == MatchResultType::Match)
+                    {
+                        test = {MatchResultType::NotMatchArg, srcFuncType.getNumInputs() - 1};
+                    }
+                }
+
                 // fewer parameters, more optional ones, a result given as `void` (`let f: () => void = n`) or
                 // widened (`() => string` as `() => string | number`): adaptableSignature
                 // (and a parameter of another type, which an adapter converts: `any` given where the function takes
                 // a `string` - adaptableSignature says which)
-                if (guardAsBoolean || toRestArray || test.result == MatchResultType::NotMatchArgCount
+                if (guardAsBoolean || toRestArray || fromRest || test.result == MatchResultType::NotMatchArgCount
                     || test.result == MatchResultType::NotMatchArg
                     || test.result == MatchResultType::NotMatchResultCount
                     || test.result == MatchResultType::NotMatchResult)

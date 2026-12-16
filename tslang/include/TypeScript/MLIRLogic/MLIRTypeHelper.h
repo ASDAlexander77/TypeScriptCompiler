@@ -1556,9 +1556,31 @@ class MLIRTypeHelper
         auto srcType = dyn_cast<mlir_ts::FunctionType>(methodType);
         auto destType = dyn_cast<mlir_ts::FunctionType>(memberType);
         if (!srcType || !destType || srcType == destType || isObjectFieldFunctionWithoutThis(srcType)
-            || destType.getNumInputs() == 0 || srcType.isVarArg() || destType.isVarArg())
+            || destType.getNumInputs() == 0 || destType.isVarArg())
         {
             return false;
+        }
+
+        // one with a rest parameter (`on(...r: any[])` for `on(a: string, b: number)`): as if it took an element of it for
+        // each argument past its fixed ones. Even `on(a: any[])` is not the same: its array is the rest array's element
+        // (#1531). The thunk's call makes the rest array.
+        if (srcType.isVarArg())
+        {
+            auto restType = dyn_cast<mlir_ts::ArrayType>(srcType.getInputs().back());
+            if (!restType)
+            {
+                return false;
+            }
+
+            SmallVector<mlir::Type> expanded(srcType.getInputs().drop_back());
+            while (expanded.size() < destType.getNumInputs())
+            {
+                expanded.push_back(restType.getElementType());
+            }
+
+            auto expandedType = mlir_ts::FunctionType::get(context, expanded, srcType.getResults(), false);
+            return TestFunctionTypesMatchWithObjectMethods(location, expandedType, destType).result == MatchResultType::Match
+                || isArityAdaptableObjectMethod(location, expandedType, destType);
         }
 
         // (after `this`)

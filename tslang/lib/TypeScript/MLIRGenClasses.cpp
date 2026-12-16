@@ -4860,7 +4860,33 @@ genContext);
             SmallVector<mlir::Value, 4> operands;
             for (auto [index, paramType] : llvm::enumerate(calleeType.getInputs()))
             {
-                if (index < entryBlock.getNumArguments())
+                // the override's rest parameter, where the slot has none: an array of the arguments left (#1531)
+                auto restType = calleeType.isVarArg() && !thunkType.isVarArg() && index + 1 == calleeType.getNumInputs()
+                                    ? dyn_cast<mlir_ts::ArrayType>(paramType) : mlir_ts::ArrayType();
+                if (restType && index < entryBlock.getNumArguments())
+                {
+                    SmallVector<mlir::Value> elements;
+                    for (mlir::Value argument : entryBlock.getArguments().drop_front(index))
+                    {
+                        if (argument.getType() != restType.getElementType())
+                        {
+                            auto castResult = cast(noLocation, restType.getElementType(), argument, genContext);
+                            if (castResult.failed_or_no_value())
+                            {
+                                eraseGeneratedFunction(funcOp);
+                                return mlir::Value();
+                            }
+
+                            argument = V(castResult);
+                        }
+
+                        elements.push_back(argument);
+                    }
+
+                    mlirGenRetainCaptured(noLocation, elements);
+                    operands.push_back(builder.create<mlir_ts::CreateArrayOp>(noLocation, paramType, elements));
+                }
+                else if (index < entryBlock.getNumArguments())
                 {
                     mlir::Value argument = entryBlock.getArgument(index);
                     if (argument.getType() != paramType)
@@ -5112,6 +5138,13 @@ genContext);
                         // the method's first input is its `this`, the field's type has none
                         auto match = mth.TestFunctionTypesMatchWithObjectMethods(
                             location, foundMethodPtr->funcType, mlir::cast<mlir_ts::FunctionType>(fieldType), 1, 0);
+                        // (a rest parameter is no match for an array, #1531: isArityAdaptableObjectMethod)
+                        if (foundMethodPtr->funcType.isVarArg() && !mlir::cast<mlir_ts::FunctionType>(fieldType).isVarArg()
+                            && match.result == MatchResultType::Match)
+                        {
+                            match = {MatchResultType::NotMatchArg, foundMethodPtr->funcType.getNumInputs() - 1};
+                        }
+
                         // a method whose parameters take wider types than the property's (`on(a: any)` for `on: (s: string)
                         // => void`, #1527): the cell holds an adapter calling it, as an interface's method's slot does
                         if (match.result != MatchResultType::Match)
@@ -5144,7 +5177,8 @@ genContext);
                                     || mlir::succeeded(generateSynthMethodToCallField(location, newClassPtr->classType,
                                                                                       fieldName.getValue(), adapterName,
                                                                                       adapterType, genContext,
-                                                                                      methodInputs.size() - 1)))
+                                                                                      methodType.isVarArg() ? ~0u
+                                                                                          : methodInputs.size() - 1)))
                                 {
                                     if (!newClassPtr->findMethod(adapterName))
                                     {
@@ -5348,6 +5382,14 @@ genContext);
                 auto foundMethodFunctionType = foundMethodPtr->funcType;
 
                 auto result = mth.TestFunctionTypesMatch(funcType, foundMethodFunctionType, 1);
+                // (a rest parameter is no match for an array: `on(...r: any[])` given `on(a: any[])`'s argument has it as its
+                // first element, #1531)
+                if (foundMethodFunctionType.isVarArg() && !funcType.isVarArg() && result.result == MatchResultType::Match
+                    && name != NEW_CTOR_METHOD_NAME && !foundMethodPtr->isStatic)
+                {
+                    result = {MatchResultType::NotMatchArg, foundMethodFunctionType.getNumInputs() - 1};
+                }
+
                 // a method the interface calls otherwise than it is declared - with a result the interface drops
                 // (`foo(): void` of `foo() { return "x"; }`), or without the optional parameters the method has
                 // further (`method(a = 0)` for `method()`): the slot holds an adapter calling it as the class does

@@ -22104,7 +22104,9 @@ class MLIRGenImpl
         funcGenContext.clearScopeVars();
         funcGenContext.thisType = thisType;
         funcGenContext.thisClassType = dyn_cast<mlir_ts::ClassType>(thisType);
-        funcGenContext.disableSpreadParams = true;
+        // the rest array this one is given is the rest array of what it calls; an array that is a parameter of its own
+        // is an element of that (`on(a: any[])` by `on(...r: any[])`, #1531)
+        funcGenContext.disableSpreadParams = funcType.isVarArg();
 
         return mlirGenFunctionBody(
             location, fieldName, thunkName, funcType,
@@ -23744,7 +23746,8 @@ class MLIRGenImpl
     mlir::LogicalResult emitSignatureAdapterBody(mlir::Location location, mlir::Value callee, mlir::ValueRange leading,
                                                  mlir::ArrayRef<mlir::Type> srcInputs, mlir::TypeRange srcResults,
                                                  mlir::ValueRange args, mlir::TypeRange destResults,
-                                                 mlir::Value resultRef, const GenContext &genContext);
+                                                 mlir::Value resultRef, const GenContext &genContext,
+                                                 mlir::Type sourceRest = mlir::Type(), size_t restFrom = 0);
     mlir::Value fewerParametersThunk(mlir::Location location, mlir::Value value, mlir::Type type,
                                      const GenContext &genContext);
     mlir::Value functionValueAdapter(mlir::Location location, mlir::Value value, mlir::Type type,
