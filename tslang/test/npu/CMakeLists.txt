@@ -7,7 +7,7 @@
 # x[idx[i]], against the CPU), npu_rows.ts (gathers by a
 # scaled index, against the CPU), npu_values.ts (the index as
 # a value, against the CPU), npu_index_values.ts (an int[]'s elements as values), npu_loop_bounds.ts (loops bounded by a
-# parameter), npu_sparse.ts (an int[] at other elements than i), npu_calls.ts (kernels calling functions, inlined, against the CPU), npu_index.ts (gathers by int[] and number[] index arrays and through locals, against
+# parameter), npu_sparse.ts (an int[] at other elements than i), npu_ints.ts (ints past 2048, changed by ifs and loops), npu_calls.ts (kernels calling functions, inlined, against the CPU), npu_index.ts (gathers by int[] and number[] index arrays and through locals, against
 # the CPU), npu_loops.ts (kernels with loops, unrolled, against the CPU), and npu_groups.ts (calls one after another
 # run as one graph, against the CPU; TSLANG_NPU_GROUP=0 runs them one at a time, the same results).
 
@@ -165,7 +165,7 @@ set_tests_properties(test-npu-compile-launch-index-mask PROPERTIES
 add_test(NAME test-npu-compile-launch-call
          COMMAND $<TARGET_FILE:tslang> --emit=mlir --no-default-lib "${npu_compile_dir}/launch_call.ts")
 set_tests_properties(test-npu-compile-launch-call PROPERTIES
-                     PASS_REGULAR_EXPRESSION "\"p0 p0 mul s0 g0 mul s1 p0 p0 mul s2 add s3\""
+                     PASS_REGULAR_EXPRESSION "\"p0 p0 mul s0 g0 mul s1 g0 add s2\""
                      FAIL_REGULAR_EXPRESSION "${npu_fail_pattern}" TIMEOUT 120)
 tslang_add_npu_error_test(launch-call-outer launch_call_outer.ts
     "npuLaunch: 'twice' runs on the NPU element-wise, so a function it calls reads its own parameters and locals only, not 'scale'")
@@ -247,6 +247,35 @@ add_test(NAME test-npu-compile-launch-int-inputs
 set_tests_properties(test-npu-compile-launch-int-inputs PROPERTIES
                      PASS_REGULAR_EXPRESSION "\"c0 p0 p1 mul add s0 p0 p2 mul add s1 p0 p3 mul add s2 p0 p4 mul add s3 p0 p5 mul add s4\""
                      FAIL_REGULAR_EXPRESSION "${npu_fail_pattern}" TIMEOUT 120)
+# an int an if or ?: gives one of two values, then multiplied: each made exactly, the graph choosing by an array's
+# value; one number where the CPU knows which
+add_test(NAME test-npu-compile-launch-int-if
+         COMMAND $<TARGET_FILE:tslang> --emit=mlir --no-default-lib "${npu_compile_dir}/launch_int_if.ts")
+set_tests_properties(test-npu-compile-launch-int-if PROPERTIES
+                     PASS_REGULAR_EXPRESSION "\"p0 p0 c1 gt s0 p1 c35 sel s2 add s3\""
+                     FAIL_REGULAR_EXPRESSION "${npu_fail_pattern}" TIMEOUT 120)
+add_test(NAME test-npu-compile-launch-int-if-number
+         COMMAND $<TARGET_FILE:tslang> --emit=mlir --no-default-lib "${npu_compile_dir}/launch_int_if_number.ts")
+set_tests_properties(test-npu-compile-launch-int-if-number PROPERTIES
+                     PASS_REGULAR_EXPRESSION "\"p0 p1 add s1\""
+                     FAIL_REGULAR_EXPRESSION "${npu_fail_pattern}" TIMEOUT 120)
+add_test(NAME test-npu-compile-launch-int-conditional
+         COMMAND $<TARGET_FILE:tslang> --emit=mlir --no-default-lib "${npu_compile_dir}/launch_int_conditional.ts")
+set_tests_properties(test-npu-compile-launch-int-conditional PROPERTIES
+                     PASS_REGULAR_EXPRESSION "\"p0 p0 c1 gt s0 c3004 c10 sel s2 add s3\""
+                     FAIL_REGULAR_EXPRESSION "${npu_fail_pattern}" TIMEOUT 120)
+add_test(NAME test-npu-compile-launch-int-if-index
+         COMMAND $<TARGET_FILE:tslang> --emit=mlir --no-default-lib "${npu_compile_dir}/launch_int_if_index.ts")
+set_tests_properties(test-npu-compile-launch-int-if-index PROPERTIES
+                     PASS_REGULAR_EXPRESSION "\"p0 c2 gt s0 p1 p2 sel s2\""
+                     FAIL_REGULAR_EXPRESSION "${npu_fail_pattern}" TIMEOUT 120)
+add_test(NAME test-npu-compile-launch-int-count
+         COMMAND $<TARGET_FILE:tslang> --emit=mlir --no-default-lib "${npu_compile_dir}/launch_int_count.ts")
+set_tests_properties(test-npu-compile-launch-int-count PROPERTIES
+                     PASS_REGULAR_EXPRESSION "\"p0 c2 gt .* c3 mul .* sel s[0-9]+\""
+                     FAIL_REGULAR_EXPRESSION "${npu_fail_pattern}" TIMEOUT 120)
+tslang_add_npu_error_test(launch-int-long launch_int_long.ts
+    "npuLaunch: 'k' runs on the NPU element-wise, so an int is made on the CPU, in a text this one's is too long for")
 tslang_add_npu_error_test(launch-index-f16 launch_index_f16.ts
     "npuLaunch: 'idx' of 'chase' is an f16\\[\\] or Float16Array .* is read only, as idx\\[i\\] or at an index made of i and numbers")
 tslang_add_npu_error_test(launch-loop-inputs launch_loop_inputs.ts

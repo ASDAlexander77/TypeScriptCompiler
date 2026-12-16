@@ -640,6 +640,11 @@ static int finishImportedModules(int argc, char **argv, std::vector<std::unique_
             return error;
         }
 
+        // its top-level code runs after that of the modules it imports and before the program's (#1543): the imports
+        // come here in that order
+        static auto constructorOrder = FIRST_IMPORT_CONSTRUCTOR_ORDER;
+        options.constructorOrder = (std::min)(constructorOrder++, PROGRAM_CONSTRUCTOR_ORDER - 1);
+
         auto stem = llvm::sys::path::stem(entry.import);
         auto objectFile = GetTemporaryPath(stem, getDefaultExt(Action::DumpObj));
         if (auto error = dumpObjOrAssembly(argc, argv, Action::DumpObj, objectFile, *entry.module, options))
@@ -1087,6 +1092,7 @@ int main(int argc, char **argv)
         auto fileName = llvm::sys::path::stem(defaultFilePath);
         auto ext = getDefaultExt(Action::DumpObj);
         auto tempOutputFile = GetTemporaryPath(fileName, ext);
+        compileOptions.constructorOrder = PROGRAM_CONSTRUCTOR_ORDER;
         auto result = dumpObjOrAssembly(argc, argv, Action::DumpObj, tempOutputFile, *module, compileOptions);
         if (result != 0)
         {

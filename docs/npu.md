@@ -251,8 +251,11 @@ result. The kernel is the same function the CPU (or `gpuLaunch`) runs.
 - A local that is an `int` on the CPU (`let p = 0`, or declared so) is given whole numbers only: `p = p + x[i]`, which
   drops the fraction there, is an error. Declare it `let p: f16 = 0`. An int made of numbers alone (`w * h - 1`) is
   computed exactly and rounded to `f16` once, as on the CPU (with a parameter in it, an input of the graph of its own:
-  `x[i] * (w + k)` in a loop takes one for each pass); one an `if` on an array's value changed is an `f16`, and
-  arithmetic on it rounds at each step past 2048 (#1534).
+  `x[i] * (w + k)` in a loop takes one for each pass). So is one an `if` or `? :` gives one of two values: both are
+  made, and what is computed of it later from both (`p = p * 3`), the graph choosing where an array's value decides.
+  Two such ints compared (`w > 2048`) are compared as ints. A count (`if (x[i + k] > 0) hits += 1` in a loop) is
+  made in the graph, exact while it is known to stay within 2048. One that may pass 2048 and is of more than 8 values,
+  or whose text grows too long (`p = p * p` in a loop doubles it), is an error: declare it `f16`.
 - `n` elements are computed (an array may be longer: its other elements are kept), `n` of 0 runs nothing. An array
   shorter than `n` is a `RangeError` (`npuLaunch: 'x' has 3 elements, n is 4`).
 - A kernel writes up to 8 arrays and reads up to 32 arrays, numbers, windows, strides, gathers and comparisons (a
@@ -336,8 +339,8 @@ npuLaunch(smooth, n, x, out, n);
   an `if` or an array's value changes it. Met by an array's value (`i * x[i]`), it is an `f16`, as an int is on the CPU; a `number` there
   (`(i / n) * x[i]`) may give a result one `f16` step from the CPU's, and compared with one (`i / n < x[i]`) is compared
   as an `f16`, which can decide otherwise where the two are that close. (An int is compared as an `f16` on the CPU too.)
-- An int made of the index is computed so as a whole: `i * p`, `p` an int an `if` gave a value, is an error, as the
-  graph would round the index first. Declare such a local `f16`.
+- An int made of the index is computed so as a whole, `i * p` too where an `if` gave `p` its value (both products are
+  made). Divided by such an int (`i / p`) it is an error, as the graph would round the index first: declare `p` `f16`.
 - **An element at such an index**: `x[i * i]`, `x[col * w + row]` (a transpose), `x[0]`, `taps[k]` in a loop; also 0
   outside the array. The CPU
   computes each index; `x[a * i + b]` is a stride, which the runtime copies faster.
@@ -397,7 +400,7 @@ function filter(i: int, x: f16[], out: f16[], n: int) {
   of the numbers and index values above, so it may be each element's own: `k <= i && k < 6`, `k < length[i] && k < 5`.
   The body may not change it. Each such loop is an input of the graph (one in another loop, an input for each pass of
   that one). A function a kernel calls bounds its loops so too, but a constant it is given is not known when compiling.
-  An int it changes (`p = p * 3`) is exact in the loop, and an `f16` after it. A loop saying
+  An int it changes (`p = p * 3`) is exact, in the loop and after it. A loop saying
   no most is an error, and so are `break`, `continue` and `while`.
 
 `test/npu/npu_loops.ts` checks a 5-tap filter, a polynomial counted down, a 3 x 3 box blur of a grid (nested loops,
@@ -532,4 +535,4 @@ times the integrated GPU's `float` products here (in `f16`). A discrete GPU is f
 - Other NPUs: AMD's and Qualcomm's have no Level Zero driver (DirectML reaches them on Windows).
 - Tests on CI, which has no NPU: `test/npu/CMakeLists.txt` compiles the calls and checks the errors; `npu_matmul.ts`,
   `npu_run.ts`, `npu_conv_reduce.ts`, `npu_kernels.ts`, `npu_stencils.ts`, `npu_gather.ts`, `npu_index.ts`,
-  `npu_rows.ts`, `npu_values.ts`, `npu_index_values.ts`, `npu_loops.ts`, `npu_loop_bounds.ts`, `npu_sparse.ts`, `npu_calls.ts` and `npu_groups.ts` run by hand.
+  `npu_rows.ts`, `npu_values.ts`, `npu_index_values.ts`, `npu_loops.ts`, `npu_loop_bounds.ts`, `npu_sparse.ts`, `npu_ints.ts`, `npu_calls.ts` and `npu_groups.ts` run by hand.
