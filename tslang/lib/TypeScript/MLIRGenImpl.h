@@ -7836,7 +7836,7 @@ class MLIRGenImpl
                     // (an object of a union may say "tuple" at run time: JSON.stringify of `[1, { d: "x" }]`, #1559)
                     // - or "object", so where the test is false it may still be that member
                     auto memberType = inverse ? mlir::Type() : getUnionMembersOfTypeOf(expr, "tuple", genContext);
-                    if (memberType)
+                    if (memberType && memberType != evaluate(expr, genContext))
                     {
                         return addSafeCastStatement(expr, memberType, false, isa<mlir_ts::ObjectType>(memberType) ? nullptr : elseSafeCase,
                                                     genContext);
@@ -7903,6 +7903,11 @@ class MLIRGenImpl
                     {
                         if (auto membersType = getUnionMembersOfTypeOf(expr, wstos(text), genContext))
                         {
+                            if (membersType == evaluate(expr, genContext))
+                            {
+                                return mlir::success();
+                            }
+
                             return addSafeCastStatement(expr, membersType, inverse, elseSafeCase, genContext);
                         }
                     }
@@ -7984,7 +7989,19 @@ class MLIRGenImpl
             }
         }
 
-        return members.size() == 1 ? members.front() : mlir::Type();
+        if (members.size() == 1)
+        {
+            return members.front();
+        }
+
+        // ...but several object shapes are the union of them (JSON.stringify of `[1, { a: 1 }, { b: "x" }]`, #1569): an
+        // object's fields can't be walked through Opaque. Not in the helper, which returns what it is given.
+        if (members.size() > 1 && (typeOfName == "tuple" || typeOfName == "object") && !isInHelperSource(loc(expr), genContext))
+        {
+            return members.size() == unionType.getTypes().size() ? mlir::Type(unionType) : getUnionType(members);
+        }
+
+        return mlir::Type();
     }
 
     // in an instance of a generic function, `typeof v == "array"` of a `v` whose type is a union with no array in it: false,
@@ -8396,6 +8413,13 @@ class MLIRGenImpl
         auto exprType = evaluate(exprVal, genContext);
         if (exprType == literalType)
         {
+            // `if (k == "id") continue; o[k]`, in the copy of a `for...in` body made for "id": the rest is written for the
+            // other keys, and the key narrowed to nothing was none to read by
+            if (inForInFieldCopy)
+            {
+                return mlir::success();
+            }
+
             // the test is true of every value of the type
             if (elseSafeCase)
             {
@@ -27864,6 +27888,10 @@ class MLIRGenImpl
     // a narrowing by `x instanceof C` is being cast (addSafeCastStatement): an interface x holds a C, checked at run
     // time, so it is cast to the object it holds, with no other way for what is not a C (castInterfaceToClass)
     bool castCheckedByInstanceOf = false;
+
+    // in one field's copy of a `for...in` body (InternalFlags::ForInFieldCopy): the key there is one literal, but the body is
+    // written for every key
+    bool inForInFieldCopy = false;
 
     // the cast is an assertion's (`x as T`, `<T>x`): castArrayElementwise reads an array of a union as an array of members
     // of it only where the program says so

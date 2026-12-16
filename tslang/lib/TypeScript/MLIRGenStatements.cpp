@@ -911,6 +911,9 @@ namespace mlirgen
             MLIRValueGuard<std::string> copyGuard(MLIRHelper::anonymousNameCopy);
             MLIRHelper::anonymousNameCopy += copyName;
 
+            MLIRValueGuard<bool> fieldCopyGuard(inForInFieldCopy);
+            inForInFieldCopy = true;
+
             blockAST->internalFlags &= ~InternalFlags::ForInFieldCopy;
             auto result = mlirGen(blockAST, genContext, skipStatements);
             blockAST->internalFlags |= InternalFlags::ForInFieldCopy;
@@ -3119,6 +3122,60 @@ namespace mlirgen
             forOf->_end = forInStatementAST->_end;
             forOf->parent = forInStatementAST->parent;
             return mlirGen(forOf.as<Statement>(), genContext);
+        }
+
+        // An object of one of several shapes (`{ a: number } | { b: string }`, the element of `[{ a: 1 }, { b: "x" }]`): the
+        // loop of the shape it is, told by the union's tag, with the name narrowed to it - so the keys are that shape's, in
+        // its order, and `obj[key]` is of the field's own type (#1569)
+        if (auto unionType = dyn_cast_if_present<mlir_ts::UnionType>(iteratedType);
+            unionType && llvm::any_of(unionType.getTypes(), [](mlir::Type member) {
+                return isa<mlir_ts::TupleType, mlir_ts::ConstTupleType, mlir_ts::ObjectType>(member); })
+            && isUnionToldApartByTag(location, unionType))
+        {
+            auto walked = stripParentheses(forInStatementAST->expression);
+            auto iterated = mlirGen(walked, genContext);
+            EXIT_IF_FAILED_OR_NO_VALUE(iterated)
+            auto iteratedValue = V(iterated);
+            // not a name: the body can't ask for it either, the loop walks a constant of it
+            if (walked != SyntaxKind::Identifier && walked != SyntaxKind::PropertyAccessExpression)
+            {
+                auto objectName = StringRef(".for_in_object");
+                declare(location, std::make_shared<VariableDeclarationDOM>(objectName, iteratedValue.getType(), location), iteratedValue, genContext);
+                walked = nf.createIdentifier(S(".for_in_object"));
+            }
+
+            auto tag = builder.create<mlir_ts::GetTypeInfoFromUnionOp>(location, getStringType(), iteratedValue);
+            for (auto member : unionType.getTypes())
+            {
+                // a number, a boolean, null or undefined has no keys
+                if (mth.isNumericType(member) || isa<mlir_ts::BooleanType, mlir_ts::NullType, mlir_ts::UndefinedType>(member))
+                {
+                    continue;
+                }
+
+                auto holds = builder.create<mlir_ts::IsTypeTagOfOp>(location, getBooleanType(), tag, mlir::TypeAttr::get(member));
+                auto ifOp = builder.create<mlir_ts::IfOp>(location, holds, false);
+                builder.setInsertionPointToStart(&ifOp.getThenRegion().front());
+                {
+                    SymbolTableScopeT memberScope(symbolTable);
+                    SafeTypesMapScopeT safeTypesMapScope(safeTypesMap);
+                    EXIT_IF_FAILED(addSafeCastStatement(walked, member, false, nullptr, genContext))
+
+                    auto memberForIn = nf.createForInStatement(forInStatementAST->initializer, walked, forInStatementAST->statement);
+                    memberForIn->pos = forInStatementAST->pos;
+                    memberForIn->_end = forInStatementAST->_end;
+                    memberForIn->parent = forInStatementAST->parent;
+                    NodeArray<ts::Statement> statements;
+                    statements.push_back(memberForIn);
+                    auto memberBlock = nf.createBlock(statements);
+                    memberBlock->internalFlags |= InternalFlags::ForInFieldCopy;
+                    EXIT_IF_FAILED(mlirGenBranchStatement(memberBlock, genContext))
+                }
+
+                builder.setInsertionPointAfter(ifOp);
+            }
+
+            return mlir::success();
         }
 
         if (forInFieldKeys(iteratedType, fieldKeys))

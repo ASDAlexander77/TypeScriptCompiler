@@ -2370,6 +2370,12 @@ foreach(mm gc rc none own)
     tslang_add_test(NAME test-jit-${mm}-00-mapped-keys COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00mapped_keys.ts")
 endforeach()
 
+# for...in of an object of one of several shapes (#1569)
+foreach(mm gc rc none own)
+    tslang_add_test(NAME test-compile-${mm}-00-for-in-union COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00for_in_union.ts")
+    tslang_add_test(NAME test-jit-${mm}-00-for-in-union COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00for_in_union.ts")
+endforeach()
+
 # pop and shift of an empty array are undefined (#1545)
 foreach(mm gc rc none own)
     tslang_add_test(NAME test-compile-${mm}-00-pop-shift-undefined COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00pop_shift_undefined.ts")
