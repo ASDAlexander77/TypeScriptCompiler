@@ -1556,9 +1556,30 @@ class MLIRTypeHelper
         auto srcType = dyn_cast<mlir_ts::FunctionType>(methodType);
         auto destType = dyn_cast<mlir_ts::FunctionType>(memberType);
         if (!srcType || !destType || srcType == destType || isObjectFieldFunctionWithoutThis(srcType)
-            || destType.getNumInputs() == 0 || destType.isVarArg())
+            || destType.getNumInputs() == 0 || (srcType.isVarArg() && destType.isVarArg()))
         {
             return false;
+        }
+
+        // ...and one without, for a member with a rest parameter (`on(a: any)` for `on(...r: any[])`, #1532): as if the member
+        // gave an element of it for each parameter past its fixed ones
+        if (destType.isVarArg())
+        {
+            auto restType = dyn_cast<mlir_ts::ArrayType>(destType.getInputs().back());
+            if (!restType)
+            {
+                return false;
+            }
+
+            SmallVector<mlir::Type> expanded(destType.getInputs().drop_back());
+            while (expanded.size() < srcType.getNumInputs())
+            {
+                expanded.push_back(restType.getElementType());
+            }
+
+            auto expandedType = mlir_ts::FunctionType::get(context, expanded, destType.getResults(), false);
+            return TestFunctionTypesMatchWithObjectMethods(location, srcType, expandedType).result == MatchResultType::Match
+                || isArityAdaptableObjectMethod(location, srcType, expandedType);
         }
 
         // one with a rest parameter (`on(...r: any[])` for `on(a: string, b: number)`): as if it took an element of it for

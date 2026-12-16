@@ -884,7 +884,9 @@ namespace mlirgen
             auto thunkName = concat(fullClassInterfaceVTableFieldName, fieldName.getValue(), "thunk");
             auto maxArguments = arityAdapted && !mlir::cast<mlir_ts::FunctionType>(storageFieldType).isVarArg() ? mlir::cast<mlir_ts::FunctionType>(storageFieldType).getNumInputs() - 1 : ~0u;
             if (mlir::failed(generateSynthMethodToCallField(location, objectType, fieldName.getValue(), thunkName,
-                                                             funcType, genContext, maxArguments)))
+                                                             funcType, genContext, maxArguments,
+                                                             arityAdapted ? mlir::cast<mlir_ts::FunctionType>(storageFieldType)
+                                                                          : mlir_ts::FunctionType())))
             {
                 return mlir::failure();
             }

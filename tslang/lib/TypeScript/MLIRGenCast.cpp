@@ -4917,7 +4917,11 @@ namespace mlirgen
     static mlir::Type restArgumentType(mlir::Type rest, mlir::Type elementType, mlir::Type srcInput)
     {
         // (every parameter isOptionalTaking accepts: one read with no check is the memory past the array's end, #1508)
-        return isa<mlir_ts::ArrayType>(rest) && isOptionalTaking(srcInput, elementType) ? srcInput : elementType;
+        // (and an optional of any type where the elements are `any`, cast at run time: `c?: number` of `(...r: any[])`)
+        return isa<mlir_ts::ArrayType>(rest)
+                   && (isOptionalTaking(srcInput, elementType)
+                       || (isa<mlir_ts::AnyType>(elementType) && isa<mlir_ts::OptionalType>(srcInput)))
+               ? srcInput : elementType;
     }
 
     // adaptableSignature for a function given as a type with a rest array or tuple (TSLANG 94, 184): the parameters
@@ -4997,10 +5001,10 @@ namespace mlirgen
 
     // The arguments an adapter gives a function from the type's fixed ones and its rest array or tuple `rest`: the
     // fixed ones, then an element of it for each parameter the function takes past them
-    static void expandRestArguments(mlir::OpBuilder &builder, mlir::Location location, mlir::Type structIndexType,
-                                    mlir::ValueRange fixedArgs, mlir::Value rest, mlir::Type restArray,
-                                    size_t fixedCount, mlir::ArrayRef<mlir::Type> srcInputs,
-                                    SmallVectorImpl<mlir::Value> &expandedArgs)
+    mlir::LogicalResult MLIRGenImpl::expandRestArguments(mlir::Location location, const GenContext &genContext,
+                                          mlir::ValueRange fixedArgs, mlir::Value rest, mlir::Type restArray,
+                                          size_t fixedCount, mlir::ArrayRef<mlir::Type> srcInputs,
+                                          SmallVectorImpl<mlir::Value> &expandedArgs)
     {
         auto srcCount = srcInputs.size();
         for (auto index = size_t(0); index < std::min((size_t)fixedArgs.size(), fixedCount); index++)
@@ -5020,7 +5024,7 @@ namespace mlirgen
             }
 
             auto readElement = [&]() -> mlir::Value {
-                auto position = builder.create<mlir_ts::ConstantOp>(location, structIndexType, builder.getI32IntegerAttr((int)elementIndex));
+                auto position = builder.create<mlir_ts::ConstantOp>(location, mth.getStructIndexType(), builder.getI32IntegerAttr((int)elementIndex));
                 auto elementRef = builder.create<mlir_ts::ElementRefOp>(location, mlir_ts::RefType::get(elementType), rest, position);
                 return builder.create<mlir_ts::LoadOp>(location, elementType, elementRef);
             };
@@ -5043,11 +5047,17 @@ namespace mlirgen
                 mlir::OpBuilder::InsertionGuard guard(builder);
                 builder.setInsertionPointToStart(&ifOp.getThenRegion().front());
                 auto element = readElement();
-                auto valueType = cast<mlir_ts::OptionalType>(argumentType).getElementType();
+                auto valueType = mlir::cast<mlir_ts::OptionalType>(argumentType).getElementType();
                 if (element.getType() != valueType)
                 {
-                    // an integer for a `number`
-                    element = builder.create<mlir_ts::CastOp>(location, valueType, element);
+                    // an integer for a `number`, an `any` for a type of its own
+                    auto castResult = cast(location, valueType, element, genContext);
+                    if (castResult.failed_or_no_value())
+                    {
+                        return mlir::failure();
+                    }
+
+                    element = V(castResult);
                 }
 
                 mlir::Value given = builder.create<mlir_ts::OptionalValueOp>(location, argumentType, element);
@@ -5059,6 +5069,8 @@ namespace mlirgen
 
             expandedArgs.push_back(ifOp.getResults().front());
         }
+
+        return mlir::success();
     }
 
     // The body of an adapter adaptableSignature allowed: calls `callee` with `leading` (a closure's captures, a
@@ -5386,8 +5398,13 @@ namespace mlirgen
                     rest = builder.create<mlir_ts::LoadOp>(noLocation, restArray, restParam);
                 }
 
-                expandRestArguments(builder, noLocation, mth.getStructIndexType(), args, rest, restArray, fixedCount,
-                                    srcInputs, expandedArgs);
+                if (mlir::failed(expandRestArguments(noLocation, genContext, args, rest, restArray, fixedCount, srcInputs,
+                                                     expandedArgs)))
+                {
+                    eraseGeneratedFunction(funcOp);
+                    return mlir::Value();
+                }
+
                 args = mlir::ValueRange(expandedArgs);
             }
             if (mlir::failed(emitSignatureAdapterBody(noLocation, callee, leading, srcInputs, inFuncType.getResults(),
@@ -5567,8 +5584,13 @@ namespace mlirgen
             SmallVector<mlir::Value> expandedArgs;
             if (restArray)
             {
-                expandRestArguments(builder, noLocation, mth.getStructIndexType(), args, args.back(), restArray, fixedCount,
-                                    srcInputs, expandedArgs);
+                if (mlir::failed(expandRestArguments(noLocation, genContext, args, args.back(), restArray, fixedCount, srcInputs,
+                                                     expandedArgs)))
+                {
+                    eraseGeneratedFunction(funcOp);
+                    return mlir::Value();
+                }
+
                 args = mlir::ValueRange(expandedArgs);
             }
 

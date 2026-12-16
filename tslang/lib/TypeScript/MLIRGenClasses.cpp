@@ -4857,16 +4857,48 @@ genContext);
             auto entryOp = builder.create<mlir_ts::EntryOp>(
                 noLocation, hasResult ? mlir::Type(mlir_ts::RefType::get(results.front())) : mlir::Type());
 
+            // the slot's rest parameter, where the override has none (`on(a: any)` for `on(...r: any[])`): an element of its
+            // array for each parameter past the fixed ones (#1532)
+            SmallVector<mlir::Value> arguments(entryBlock.getArguments().begin(), entryBlock.getArguments().end());
+            if (thunkType.isVarArg() && !arguments.empty())
+            {
+                auto fixedCount = arguments.size() - 1;
+                auto restType = arguments.back().getType();
+                auto tupleType = dyn_cast<mlir_ts::TupleType>(restType);
+                if (calleeType.isVarArg() && calleeType.getNumInputs() != thunkType.getNumInputs())
+                {
+                    emitError(location) << "'" << calleeName << "' overrides a method whose rest parameter begins at another "
+                                        << "parameter: this is not supported yet. Begin both at the same one";
+                    eraseGeneratedFunction(funcOp);
+                    return mlir::Value();
+                }
+
+                if (!calleeType.isVarArg() && calleeType.getNumInputs() > fixedCount
+                    && (isa<mlir_ts::ArrayType>(restType)
+                        || (tupleType && calleeType.getNumInputs() - fixedCount <= tupleType.size())))
+                {
+                    SmallVector<mlir::Value> expanded;
+                    if (mlir::failed(expandRestArguments(noLocation, genContext, arguments, arguments.back(), restType, fixedCount,
+                                                         calleeType.getInputs(), expanded)))
+                    {
+                        eraseGeneratedFunction(funcOp);
+                        return mlir::Value();
+                    }
+
+                    arguments = expanded;
+                }
+            }
+
             SmallVector<mlir::Value, 4> operands;
             for (auto [index, paramType] : llvm::enumerate(calleeType.getInputs()))
             {
                 // the override's rest parameter, where the slot has none: an array of the arguments left (#1531)
                 auto restType = calleeType.isVarArg() && !thunkType.isVarArg() && index + 1 == calleeType.getNumInputs()
                                     ? dyn_cast<mlir_ts::ArrayType>(paramType) : mlir_ts::ArrayType();
-                if (restType && index < entryBlock.getNumArguments())
+                if (restType && index < arguments.size())
                 {
                     SmallVector<mlir::Value> elements;
-                    for (mlir::Value argument : entryBlock.getArguments().drop_front(index))
+                    for (mlir::Value argument : llvm::ArrayRef<mlir::Value>(arguments).drop_front(index))
                     {
                         if (argument.getType() != restType.getElementType())
                         {
@@ -4886,9 +4918,9 @@ genContext);
                     mlirGenRetainCaptured(noLocation, elements);
                     operands.push_back(builder.create<mlir_ts::CreateArrayOp>(noLocation, paramType, elements));
                 }
-                else if (index < entryBlock.getNumArguments())
+                else if (index < arguments.size())
                 {
-                    mlir::Value argument = entryBlock.getArgument(index);
+                    mlir::Value argument = arguments[index];
                     if (argument.getType() != paramType)
                     {
                         auto castResult = cast(noLocation, paramType, argument, genContext);
@@ -5139,7 +5171,7 @@ genContext);
                         auto match = mth.TestFunctionTypesMatchWithObjectMethods(
                             location, foundMethodPtr->funcType, mlir::cast<mlir_ts::FunctionType>(fieldType), 1, 0);
                         // (a rest parameter is no match for an array, #1531: isArityAdaptableObjectMethod)
-                        if (foundMethodPtr->funcType.isVarArg() && !mlir::cast<mlir_ts::FunctionType>(fieldType).isVarArg()
+                        if (foundMethodPtr->funcType.isVarArg() != mlir::cast<mlir_ts::FunctionType>(fieldType).isVarArg()
                             && match.result == MatchResultType::Match)
                         {
                             match = {MatchResultType::NotMatchArg, foundMethodPtr->funcType.getNumInputs() - 1};
@@ -5178,7 +5210,8 @@ genContext);
                                                                                       fieldName.getValue(), adapterName,
                                                                                       adapterType, genContext,
                                                                                       methodType.isVarArg() ? ~0u
-                                                                                          : methodInputs.size() - 1)))
+                                                                                          : methodInputs.size() - 1,
+                                                                                      methodType)))
                                 {
                                     if (!newClassPtr->findMethod(adapterName))
                                     {
@@ -5383,8 +5416,8 @@ genContext);
 
                 auto result = mth.TestFunctionTypesMatch(funcType, foundMethodFunctionType, 1);
                 // (a rest parameter is no match for an array: `on(...r: any[])` given `on(a: any[])`'s argument has it as its
-                // first element, #1531)
-                if (foundMethodFunctionType.isVarArg() && !funcType.isVarArg() && result.result == MatchResultType::Match
+                // first element, #1531, and `on(a: any[])` takes the first element of `on(...r: any[])`'s, #1532)
+                if (foundMethodFunctionType.isVarArg() != funcType.isVarArg() && result.result == MatchResultType::Match
                     && name != NEW_CTOR_METHOD_NAME && !foundMethodPtr->isStatic)
                 {
                     result = {MatchResultType::NotMatchArg, foundMethodFunctionType.getNumInputs() - 1};
@@ -5399,7 +5432,11 @@ genContext);
                 auto methodResult = mth.getReturnTypeFromFuncRef(foundMethodFunctionType);
                 auto resultsAdapt = !interfaceResult || isa<mlir_ts::VoidType>(interfaceResult)
                     || (methodResult && mth.stripLiteralType(methodResult) == mth.stripLiteralType(interfaceResult));
-                if (result.result != MatchResultType::Match && resultsAdapt && !foundMethodPtr->isStatic
+                // two rest parameters that begin at different places (`on(a: any, ...r: any[])` for `on(...r: any[])`): an array
+                // of other elements, not made here - passed as it is, it was read as the other's (#1532)
+                auto restsDiffer = foundMethodFunctionType.isVarArg() && funcType.isVarArg()
+                                   && foundMethodFunctionType.getNumInputs() != funcType.getNumInputs();
+                if (result.result != MatchResultType::Match && resultsAdapt && !restsDiffer && !foundMethodPtr->isStatic
                     && name != NEW_CTOR_METHOD_NAME && funcType.getNumInputs() > 0)
                 {
                     auto adapterName = concat(newClassPtr->fullName, newInterfacePtr->fullName, name, interfacePosIndex)
@@ -5408,7 +5445,8 @@ genContext);
                     // made in this module (a discovery pass's module is thrown away)
                     if (lookupModuleSymbol<mlir_ts::FuncOp>(adapterName)
                         || mlir::succeeded(generateSynthMethodToCallField(location, newClassPtr->classType, name,
-                                                                          adapterName, adapterType, genContext)))
+                                                                          adapterName, adapterType, genContext, ~0u,
+                                                                          foundMethodFunctionType)))
                     {
                         if (auto existing = newClassPtr->findMethod(adapterName))
                         {
