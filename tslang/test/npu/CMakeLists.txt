@@ -7,7 +7,7 @@
 # x[idx[i]], against the CPU), npu_rows.ts (gathers by a
 # scaled index, against the CPU), npu_values.ts (the index as
 # a value, against the CPU), npu_index_values.ts (an int[]'s elements as values), npu_loop_bounds.ts (loops bounded by a
-# parameter), npu_calls.ts (kernels calling functions, inlined, against the CPU), npu_index.ts (gathers by int[] and number[] index arrays and through locals, against
+# parameter), npu_sparse.ts (an int[] at other elements than i), npu_calls.ts (kernels calling functions, inlined, against the CPU), npu_index.ts (gathers by int[] and number[] index arrays and through locals, against
 # the CPU), npu_loops.ts (kernels with loops, unrolled, against the CPU), and npu_groups.ts (calls one after another
 # run as one graph, against the CPU; TSLANG_NPU_GROUP=0 runs them one at a time, the same results).
 
@@ -147,7 +147,7 @@ tslang_add_npu_error_test(launch-loop-changed launch_loop_changed.ts
 add_test(NAME test-npu-compile-launch-loop-argument
          COMMAND $<TARGET_FILE:tslang> --emit=mlir --no-default-lib "${npu_compile_dir}/launch_loop_argument.ts")
 set_tests_properties(test-npu-compile-launch-loop-argument PROPERTIES
-                     PASS_REGULAR_EXPRESSION "c1 c5 add mul s1\".*c1 c5 add mul s1 c2 c5 add mul s2\""
+                     PASS_REGULAR_EXPRESSION "\"p0 c5 mul s0 c6 mul s1\".*\"p0 c5 mul s0 c6 mul s1 c7 mul s2\""
                      FAIL_REGULAR_EXPRESSION "${npu_fail_pattern}" TIMEOUT 120)
 # gathers through locals: by an int[] and a number[] (the runtime's own, exact past 2048) and by an f16[]
 add_test(NAME test-npu-compile-launch-index-local
@@ -227,6 +227,28 @@ tslang_add_npu_llvm_test(launch-rows-mask
     "call void @__tslang_npu_run_values\\(i32 3\\).*call void @__tslang_npu_run_value\\(i32.*call void @__tslang_npu_run_gather_int\\(")
 # a bound known when the program runs, 2 passes at most: their count is a number the graph is given
 tslang_add_npu_llvm_test(launch-loop-most "call void @__tslang_npu_run_number\\(double")
+# an int[] at another element than i (start[i + 1]), as a value and in an index
+tslang_add_npu_llvm_test(launch-index-offset
+    "call void @__tslang_npu_run_elements\\(ptr [^,]+, i32 3\\).*call void @__tslang_npu_run_values\\(i32 3\\)")
+# ints made exactly, not in the graph's f16 steps: of a parameter (one number), in a loop bounded at run time (3 and
+# 9), and of a parameter and a loop's variable (a number for each pass)
+add_test(NAME test-npu-compile-launch-int-parameter
+         COMMAND $<TARGET_FILE:tslang> --emit=mlir --no-default-lib "${npu_compile_dir}/launch_int_parameter.ts")
+set_tests_properties(test-npu-compile-launch-int-parameter PROPERTIES
+                     PASS_REGULAR_EXPRESSION "\"p0 p1 add s0\""
+                     FAIL_REGULAR_EXPRESSION "${npu_fail_pattern}" TIMEOUT 120)
+add_test(NAME test-npu-compile-launch-int-loop
+         COMMAND $<TARGET_FILE:tslang> --emit=mlir --no-default-lib "${npu_compile_dir}/launch_int_loop.ts")
+set_tests_properties(test-npu-compile-launch-int-loop PROPERTIES
+                     PASS_REGULAR_EXPRESSION "\"p0 p1 c1 gt s2 c9 p1 c0 gt s0 c3 c1 sel s1 sel s3 add s4\""
+                     FAIL_REGULAR_EXPRESSION "${npu_fail_pattern}" TIMEOUT 120)
+add_test(NAME test-npu-compile-launch-int-inputs
+         COMMAND $<TARGET_FILE:tslang> --emit=mlir --no-default-lib "${npu_compile_dir}/launch_int_inputs.ts")
+set_tests_properties(test-npu-compile-launch-int-inputs PROPERTIES
+                     PASS_REGULAR_EXPRESSION "\"c0 p0 p1 mul add s0 p0 p2 mul add s1 p0 p3 mul add s2 p0 p4 mul add s3 p0 p5 mul add s4\""
+                     FAIL_REGULAR_EXPRESSION "${npu_fail_pattern}" TIMEOUT 120)
+tslang_add_npu_error_test(launch-index-f16 launch_index_f16.ts
+    "npuLaunch: 'idx' of 'chase' is an f16\\[\\] or Float16Array .* is read only, as idx\\[i\\] or at an index made of i and numbers")
 tslang_add_npu_error_test(launch-loop-inputs launch_loop_inputs.ts
     "npuLaunch: 'blur7' reads 49 arrays, numbers, shifted arrays and index comparisons; a graph takes 32 inputs at most")
 tslang_add_npu_error_test(launch-loop-passes launch_loop_passes.ts

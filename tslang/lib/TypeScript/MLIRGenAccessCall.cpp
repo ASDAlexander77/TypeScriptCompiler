@@ -5403,8 +5403,8 @@ namespace mlirgen
             emitError(loc(node)) << "npuLaunch: '" << name << "' of '" << kernelName
                                  << "' is an f16[] or Float16Array (the NPU computes in f16) or a number, not '"
                                  << typeText[parameterOf[name]] << "': an int[] or number[] is read only, as "
-                                 << name << "[" << indexName << "] (a value, or an index: y[" << name << "["
-                                 << indexName << "]])";
+                                 << name << "[" << indexName << "] or at an index made of " << indexName
+                                 << " and numbers (a value, or an index: y[" << name << "[" << indexName << "]])";
             return mlir::failure();
         };
 
@@ -5708,6 +5708,17 @@ namespace mlirgen
             auto parameter = parameterOf.find(MLIRHelper::getName(access->expression.as<Identifier>()));
             return parameter != parameterOf.end() && indexKind[parameter->second] ? parameter->second : -1;
         };
+        // the int[] or number[] an expression reads an element of, at any index (idx[i + 1]), -1 for none
+        auto indexArrayRead = [&](Expression side) -> int {
+            side = stripped(side);
+            if (inHelper || side != SyntaxKind::ElementAccessExpression)
+                return -1;
+            auto access = side.as<ElementAccessExpression>();
+            if (access->expression != SyntaxKind::Identifier)
+                return -1;
+            auto parameter = parameterOf.find(MLIRHelper::getName(access->expression.as<Identifier>()));
+            return parameter != parameterOf.end() && indexKind[parameter->second] ? parameter->second : -1;
+        };
         auto indexIsInt = numberTypeText(kernelParameters[0]->type) == "int";
         std::function<bool(Expression, IndexValue &)> valueText = [&](Expression expression,
                                                                       IndexValue &value) -> bool {
@@ -5756,12 +5767,26 @@ namespace mlirgen
             }
             case SyntaxKind::ElementAccessExpression: {
                 // an int[]'s or number[]'s element i (`__a<parameter>`, the array in the snippet)
-                auto array = indexArrayOf(expression);
+                auto array = indexArrayRead(expression);
                 if (array < 0)
                     return false;
-                value.text = "__a" + std::to_string(array) + "[__k]";
+                auto name = "__a" + std::to_string(array);
                 value.ofIndex = true;
-                return true;
+                if (indexArrayOf(expression) >= 0)
+                {
+                    value.text = name + "[__k]";
+                    return true;
+                }
+
+                // idx[i + 1], col[start[i] + k]: read for every element, one the kernel guards too, so 0 outside
+                // the array
+                IndexValue at;
+                if (!valueText(expression.as<ElementAccessExpression>()->argumentExpression, at) || at.isBoolean)
+                    return false;
+                auto type = std::string(indexKind[array] == 1 ? "<int>" : "<number>");
+                value.text = "(" + at.text + " > -1 && " + at.text + " < " + name + ".length ? (" + type + name + "[" +
+                             at.text + "]) : (" + type + "0))";
+                return value.text.size() < 4000;
             }
             case SyntaxKind::PrefixUnaryExpression: {
                 auto unary = expression.as<PrefixUnaryExpression>();
@@ -5899,7 +5924,7 @@ namespace mlirgen
                 return isIndex(expression);
             }
             if (expression == SyntaxKind::ElementAccessExpression)
-                return indexArrayOf(expression) >= 0;
+                return indexArrayRead(expression) >= 0;
             if (expression == SyntaxKind::PrefixUnaryExpression)
                 return mentionsIndex(expression.as<PrefixUnaryExpression>()->operand.as<Expression>());
             if (expression == SyntaxKind::BinaryExpression)
@@ -5950,6 +5975,15 @@ namespace mlirgen
             if (valueText(expression, ofIndex) && ofIndex.ofIndex && !(isMask && ofIndex.isBoolean))
             {
                 tokens = valueToken(ofIndex);
+                return mlir::success();
+            }
+
+            // an int of numbers alone (`w * h - 1`): made exactly, not in steps of f16s
+            if (expression == SyntaxKind::BinaryExpression && !ofIndex.ofIndex && isWhole(expression) &&
+                valueText(expression, ofIndex) && !ofIndex.isBoolean)
+            {
+                tokens = ofIndex.constant ? "c" + constantText(*ofIndex.constant)
+                                          : sourceToken({-1, 9, ofIndex.text, 0});
                 return mlir::success();
             }
 
@@ -6204,7 +6238,7 @@ namespace mlirgen
             }
             if (expression == SyntaxKind::ElementAccessExpression)
             {
-                auto array = indexArrayOf(expression);
+                auto array = indexArrayRead(expression);
                 return array >= 0 && indexKind[array] == 1;
             }
             if (expression == SyntaxKind::PrefixUnaryExpression)
@@ -6304,6 +6338,9 @@ namespace mlirgen
                     }
                 }
                 auto type = isInt ? std::string("int") : localTypes[name];
+                // (its text grows with each pass of a loop: not where it is a number known now)
+                if (isInt && given.constant)
+                    given.text = "(" + constantText(*given.constant) + ")";
                 // (p = p * p in a loop: text that doubles each pass is left to the graph)
                 isValue = isValue && !type.empty() && given.text.size() < 2000;
                 if (token && isInt && !isValue &&
@@ -6316,6 +6353,8 @@ namespace mlirgen
                     value = valueToken(given);
                 else if (isValue && isInt && given.constant)
                     value = "c" + constantText(*given.constant); // (the graph would round each step: p = p * 3)
+                else if (isValue && isInt)
+                    value = sourceToken({-1, 9, given.text, 0});
                 current->locals[name] = share(value);
                 indexLocals.erase(name);
                 if (isValue)
@@ -6452,6 +6491,28 @@ namespace mlirgen
         std::function<mlir::LogicalResult(Statement)> run;
         auto passes = 0;
         std::set<std::string> protectedLocals; // the locals made before the loops and branches being made
+        // what two ways from `before` leave, each value they leave different a select of the two by `condition`
+        auto merge = [&](const std::string &condition, Values &before, Values &whenTrue, Values &whenFalse) {
+            // a local made in a branch goes with it; an array first written in one keeps its input elsewhere
+            for (auto &[name, value] : before.locals)
+            {
+                auto &t = whenTrue.locals[name];
+                auto &f = whenFalse.locals[name];
+                current->locals[name] = t == f ? t : share(condition + " " + t + " " + f + " sel");
+            }
+
+            for (auto *branch : {&whenTrue, &whenFalse})
+                for (auto &name : branch->written)
+                    if (!llvm::is_contained(current->written, name))
+                        current->written.push_back(name);
+            for (auto &name : current->written)
+            {
+                auto input = plainToken(parameterOf[name]);
+                auto t = whenTrue.arrays.count(name) ? whenTrue.arrays[name] : input;
+                auto f = whenFalse.arrays.count(name) ? whenFalse.arrays[name] : input;
+                current->arrays[name] = t == f ? t : share(condition + " " + t + " " + f + " sel");
+            }
+        };
         // each branch from what was before, then each value a branch changed a select of the two by `condition`
         auto branches = [&](const std::string &condition, std::function<mlir::LogicalResult()> whenHolds,
                             std::function<mlir::LogicalResult()> otherwise) -> mlir::LogicalResult {
@@ -6490,26 +6551,7 @@ namespace mlirgen
             if (mlir::failed(ranTrue) || mlir::failed(ranFalse))
                 return mlir::failure();
 
-            // a local made in a branch goes with it; an array first written in one keeps its input elsewhere
-            for (auto &[name, value] : before.locals)
-            {
-                auto &t = whenTrue.locals[name];
-                auto &f = whenFalse.locals[name];
-                current->locals[name] = t == f ? t : share(condition + " " + t + " " + f + " sel");
-            }
-
-            for (auto *branch : {&whenTrue, &whenFalse})
-                for (auto &name : branch->written)
-                    if (!llvm::is_contained(current->written, name))
-                        current->written.push_back(name);
-            for (auto &name : current->written)
-            {
-                auto input = plainToken(parameterOf[name]);
-                auto t = whenTrue.arrays.count(name) ? whenTrue.arrays[name] : input;
-                auto f = whenFalse.arrays.count(name) ? whenFalse.arrays[name] : input;
-                current->arrays[name] = t == f ? t : share(condition + " " + t + " " + f + " sel");
-            }
-
+            merge(condition, before, whenTrue, whenFalse);
             return mlir::success();
         };
         auto unroll = [&](ForStatement loop) -> mlir::LogicalResult {
@@ -6663,6 +6705,10 @@ namespace mlirgen
             protectedLocals.insert(before.begin(), before.end());
             auto restore = llvm::make_scope_exit([&]() { protectedLocals = outerProtected; });
 
+            auto entered = *current;
+            SmallVector<Values> states;
+            auto valuesKept = valueLocals;
+            auto intsEver = indexInts;
             auto count = 0;
             for (auto k = value; holds(k); k += step)
             {
@@ -6675,10 +6721,7 @@ namespace mlirgen
                     loopValues.erase(name);
                     return ran;
                 };
-                auto ran = dynamic ? branches(share(passCount + " c" + std::to_string(count - 1) + " gt"), pass,
-                                              []() { return mlir::success(); })
-                                   : pass();
-                if (mlir::failed(ran))
+                if (mlir::failed(pass()))
                     return mlir::failure();
                 // (the passes were counted before the first)
                 for (auto &bound : bounds)
@@ -6691,6 +6734,36 @@ namespace mlirgen
                     it = before.count(it->first) ? std::next(it) : current->locals.erase(it);
                 for (auto it = indexLocals.begin(); it != indexLocals.end();)
                     it = before.count(it->first) ? std::next(it) : indexLocals.erase(it);
+                if (dynamic)
+                {
+                    states.push_back(*current);
+                    intsEver.insert(indexInts.begin(), indexInts.end());
+                    for (auto it = valuesKept.begin(); it != valuesKept.end();)
+                    {
+                        auto now = valueLocals.find(it->first);
+                        it = now != valueLocals.end() && now->second.text == it->second.text ? std::next(it)
+                                                                                           : valuesKept.erase(it);
+                    }
+                }
+            }
+
+            // each pass was made as if it runs, as those before it do then; what the loop leaves is what the last of
+            // those counted left
+            if (dynamic)
+            {
+                auto left = entered;
+                for (size_t index = 0; index < states.size(); index++)
+                {
+                    auto state = entered;
+                    auto outer = current;
+                    current = &state;
+                    merge(share(passCount + " c" + std::to_string(index) + " gt"), entered, states[index], left);
+                    current = outer;
+                    left = state;
+                }
+                *current = left;
+                valueLocals = valuesKept;
+                indexInts = intsEver;
             }
 
             return mlir::success();
@@ -7108,8 +7181,11 @@ namespace mlirgen
             if (kind == 7 || kind == 8)
                 for (auto at = made.find("__a"); at != std::string::npos; at = made.find("__a", at + 3))
                 {
-                    arraysRead.insert(atoi(made.c_str() + at + 3));
-                    arraysChecked.insert(atoi(made.c_str() + at + 3));
+                    auto array = atoi(made.c_str() + at + 3);
+                    arraysRead.insert(array);
+                    // (at i it has n elements; elsewhere the text checks each index)
+                    if (made.compare(at, std::to_string(array).size() + 8, "__a" + std::to_string(array) + "[__k]") == 0)
+                        arraysChecked.insert(array);
                 }
         }
         arraysRead.erase(-1);
