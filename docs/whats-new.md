@@ -46,6 +46,10 @@
   is given the arguments; its first parameter silently had the whole array. A rest parameter that begins at another
   parameter than the base's is an error (#1532). An optional parameter of a function given for `(...r: any[]) => void` is
   `undefined` where no argument is given; it was read past the array's end (#1537).
+- `pop` and `shift` are `T | undefined`, as in TypeScript: `undefined` of an empty array, where a number array gave `0` and
+  a string array an empty string. `while ((x = a.pop()) !== undefined)` ends. Where a `T` is asked for, the result is taken as
+  one without a `!`, as any `T | undefined` is. Under `-mm=own`, a function popped and called whose result is kept needs the
+  `!`, `keep.push(makers.pop()!())` (#1545).
 - `typeof x === "number"` is true of a number of any type, and `typeof x === "string"` of a character: an `any` or `unknown`
   holding `5` was no number. So is `switch (typeof x) { case "number": }`. `typeof x` itself still names the type the value is
   held as, `s32`, and `typeof x == "s32"` works as before. And `switch (typeof x)` narrows `x` in its cases, and

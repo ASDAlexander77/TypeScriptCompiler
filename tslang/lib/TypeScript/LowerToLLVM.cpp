@@ -8005,8 +8005,8 @@ struct ValueOptionalOpLowering : public TsLlvmPattern<mlir_ts::OptionalValueOp>
         auto structValue2 = rewriter.create<LLVM::InsertValueOp>(loc, llvmOptType, structValue, value,
                                                                  MLIRHelper::getStructIndex(rewriter, OPTIONAL_VALUE_INDEX));
 
-        auto trueValue = clh.createI1ConstantOf(true);
-        rewriter.replaceOpWithNewOp<LLVM::InsertValueOp>(createOptionalOp, llvmOptType, structValue2, trueValue,
+        auto hasValue = transformed.getHasValue() ? transformed.getHasValue() : (mlir::Value)clh.createI1ConstantOf(true);
+        rewriter.replaceOpWithNewOp<LLVM::InsertValueOp>(createOptionalOp, llvmOptType, structValue2, hasValue,
                                                          MLIRHelper::getStructIndex(rewriter, OPTIONAL_HASVALUE_INDEX));
 
         return success();

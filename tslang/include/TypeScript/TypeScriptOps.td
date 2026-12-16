@@ -1357,9 +1357,18 @@ def TypeScript_OptionalValueOp : TypeScript_Op<"OptionalValue",
   let description = [{
     Example:
       ts.optional_value %v : i32 to ts.optional<i32>
+
+    With $hasValue the optional holds the value only when that is true, and is undefined otherwise (what `pop` of an
+    array that may be empty gives; $in is zeroed then).
   }];
-  let arguments = (ins AnyType:$in);
+  let arguments = (ins AnyType:$in, Optional<TypeScript_Boolean>:$hasValue);
   let results = (outs TypeScript_AnyOptional:$res);
+
+  let builders = [
+    OpBuilder<(ins "mlir::Type":$res, "mlir::Value":$in), [{
+      build($_builder, $_state, res, in, mlir::Value());
+    }]>
+  ];
 }
 
 def TypeScript_OptionalUndefOp : TypeScript_Op<"OptionalUndef", [Pure]> {

@@ -2358,6 +2358,12 @@ foreach(mm gc rc none own)
     tslang_add_test(NAME test-jit-${mm}-00-char-in-any COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00char_in_any.ts")
 endforeach()
 
+# pop and shift of an empty array are undefined (#1545)
+foreach(mm gc rc none own)
+    tslang_add_test(NAME test-compile-${mm}-00-pop-shift-undefined COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00pop_shift_undefined.ts")
+    tslang_add_test(NAME test-jit-${mm}-00-pop-shift-undefined COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00pop_shift_undefined.ts")
+endforeach()
+
 # typeof x === "number" of an any holding an integer (#1553)
 foreach(mm gc rc none own)
     tslang_add_test(NAME test-compile-${mm}-00-typeof-number-any COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00typeof_number_any.ts")

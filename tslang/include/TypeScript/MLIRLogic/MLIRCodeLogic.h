@@ -939,6 +939,32 @@ class MLIRCustomMethods
         return mlirGenArrayPush(location, operands.front(), operands.slice(1), castFn, genContext);
     }
 
+    // `pop` and `shift` give `T | undefined`, undefined of an empty array (USER RULING 2026-12-16, #1545): whether there is
+    // an element, asked before it is taken. None where the element's type holds undefined itself - the zeroed element an
+    // empty array gives is undefined then - and without strict null checks, where the type is T, as in TypeScript.
+    mlir::Value hasElementToTake(mlir::Location location, mlir::Value arrayValue)
+    {
+        auto elementType = cast<mlir_ts::ArrayType>(arrayValue.getType()).getElementType();
+        if (!compileOptions.strictNullChecks
+            || isa<mlir_ts::AnyType, mlir_ts::UnknownType, mlir_ts::OptionalType, mlir_ts::UndefinedType, mlir_ts::NullType,
+                   mlir_ts::NeverType>(elementType))
+        {
+            return mlir::Value();
+        }
+
+        auto length = builder.create<mlir_ts::LengthOfOp>(location, builder.getIndexType(), arrayValue);
+        auto zero = builder.create<mlir_ts::ConstantOp>(location, builder.getIndexType(), builder.getIndexAttr(0));
+        return builder.create<mlir_ts::LogicalBinaryOp>(location, mlir_ts::BooleanType::get(builder.getContext()),
+                                                        builder.getI32IntegerAttr((int)SyntaxKind::GreaterThanToken), length, zero);
+    }
+
+    mlir::Value elementOrUndefined(mlir::Location location, mlir::Value element, mlir::Value hasElement)
+    {
+        return hasElement ? builder.create<mlir_ts::OptionalValueOp>(location, mlir_ts::OptionalType::get(element.getType()),
+                                                                     element, hasElement).getRes()
+                          : element;
+    }
+
     ValueOrLogicalResult mlirGenArrayPop(const mlir::Location &location, ArrayRef<mlir::Value> operands)
     {
         MLIRCodeLogic mcl(builder, compileOptions);
@@ -949,6 +975,7 @@ class MLIRCustomMethods
             return mlir::failure();
         }
 
+        auto hasElement = hasElementToTake(location, operands.front());
         mlir::Value value = builder.create<mlir_ts::ArrayPopOp>(
             location, cast<mlir_ts::ArrayType>(operands.front().getType()).getElementType(), thisValue);
 
@@ -958,7 +985,7 @@ class MLIRCustomMethods
         // rather than add one of its own (§9.26).
         markResultOwned(value);
 
-        return value;
+        return elementOrUndefined(location, value, hasElement);
     }
 
     ValueOrLogicalResult mlirGenArrayUnshift(const mlir::Location &location, mlir::Value thisValue, ArrayRef<mlir::Value> values,
@@ -1005,13 +1032,14 @@ class MLIRCustomMethods
             return mlir::failure();
         }
 
+        auto hasElement = hasElementToTake(location, operands.front());
         mlir::Value value = builder.create<mlir_ts::ArrayShiftOp>(
             location, cast<mlir_ts::ArrayType>(operands.front().getType()).getElementType(), thisValue);
 
         // same transfer as pop, from the front
         markResultOwned(value);
 
-        return value;
+        return elementOrUndefined(location, value, hasElement);
     }    
 
     ValueOrLogicalResult mlirGenArraySplice(const mlir::Location &location, mlir::Value thisValue, mlir::Value startValue, mlir::Value deleteCountValue, ArrayRef<mlir::Value> values,
