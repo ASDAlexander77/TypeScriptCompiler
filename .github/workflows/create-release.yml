@@ -89,14 +89,21 @@ jobs:
         run: |
           git clean -ffdx tslang scripts
           foreach ($old in '__build', 'TypeScriptCompilerDefaultLib', "3rdParty\gc", "3rdParty\gcdll", "3rdParty\gc-$env:GC_VERSION", "3rdParty\libatomic_ops-$env:LIBATOMIC_OPS_VERSION") {
-            # a file of an earlier run may still be open for a while (#1626): try for 2 minutes
+            # a file of an earlier run may still be open (#1626): a test program that never ended, which is
+            # ended here (the runner does one job at a time, so nothing started from this folder is needed), or a
+            # scanner, for a while: try for 2 minutes
             for ($try = 1; Test-Path $old; $try++) {
               "removing $old"
               try { Remove-Item -Recurse -Force $old -ErrorAction Stop }
               catch {
                 "$_"
+                Get-Process | Where-Object { $_.Path -like "$pwd\*" } | ForEach-Object {
+                  "ending $($_.Id) $($_.Path), started $($_.StartTime)"
+                  Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue
+                }
                 if ($try -ge 12) {
-                  Get-Process | Where-Object { $_.Path -like "$pwd*" } | Format-Table Id, StartTime, Path | Out-String
+                  # (one whose program is elsewhere, run from that folder)
+                  Get-Process | Sort-Object StartTime | Format-Table Id, StartTime, ProcessName, Path | Out-String -Width 200
                   "::error::$old is still in use"; exit 1
                 }
                 Start-Sleep -Seconds 10
