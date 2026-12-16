@@ -5564,10 +5564,7 @@ namespace mlirgen
             if (defaultExport != defaultExportByFile.end())
             {
                 auto alias = MLIRHelper::getName(importClause->name, stringAllocator);
-                if (alias != defaultExport->second)
-                {
-                    getImportAliasMap()[alias] = StringRef(defaultExport->second).copy(stringAllocator);
-                }
+                bindTopLevelName(alias, defaultExport->second);
             }
         }
 
@@ -5580,11 +5577,7 @@ namespace mlirgen
             if (exportEquals != exportEqualsByFile.end())
             {
                 auto alias = MLIRHelper::getName(importClause->namedBindings.as<NamespaceImport>()->name, stringAllocator);
-                if (alias != exportEquals->second)
-                {
-                    getImportAliasMap()[alias] = StringRef(exportEquals->second).copy(stringAllocator);
-                }
-
+                bindTopLevelName(alias, exportEquals->second);
                 return mlir::success();
             }
         }
@@ -5709,14 +5702,25 @@ namespace mlirgen
 
                 auto target = MLIRHelper::getName(element->propertyName, stringAllocator);
                 auto alias = MLIRHelper::getName(element->name, stringAllocator);
-                if (alias != target)
-                {
-                    getImportAliasMap()[alias] = target;
-                }
+                bindTopLevelName(alias, target);
             }
         }
 
         return mlir::success();
+    }
+
+    // `alias`, in the file being generated, is another name for what is `target` at the top level: a script's or a .d.ts's
+    void MLIRGenImpl::bindTopLevelName(StringRef alias, StringRef target)
+    {
+        if (currentNamespace != rootNamespace)
+        {
+            // (also where they are the same: the module may declare the name too)
+            bindImport(alias, {rootNamespace}, target);
+        }
+        else if (alias != target)
+        {
+            getImportAliasMap()[alias.copy(stringAllocator)] = target.copy(stringAllocator);
+        }
     }
 
     StringRef MLIRGenImpl::resolveImportAlias(StringRef name)
@@ -5795,7 +5799,14 @@ namespace mlirgen
             auto typeReference = nf.createTypeReferenceNode(reference, noTypeArguments);
             GenContext typeGenContext(genContext);
             typeGenContext.allowPartialResolve = true;
-            auto type = getType(typeReference, typeGenContext);
+            mlir::Type type;
+            {
+                // (the module's name, not the importer's: `import T = require("T")` in a module has made T the type)
+                MLIRNamespaceGuard atRoot(currentNamespace);
+                currentNamespace = rootNamespace;
+                type = getType(typeReference, typeGenContext);
+            }
+
             if (genContext.postponedMessages)
             {
                 rollbackPostponedErrorMessages(genContext.postponedMessages, savedErrorMessagesCount);
@@ -5913,7 +5924,17 @@ namespace mlirgen
                     target = StringRef(defaultOfModule).copy(stringAllocator);
                 }
 
-                if (alias != target && alias != "default")
+                if (alias == target || alias == "default")
+                {
+                    continue;
+                }
+
+                // (a script's or a .d.ts's name, or one of this file)
+                if (exportDeclarationAST->moduleSpecifier)
+                {
+                    bindTopLevelName(alias, target);
+                }
+                else
                 {
                     getImportAliasMap()[alias] = target;
                 }

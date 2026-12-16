@@ -95,6 +95,7 @@ H.late = new Child();
 SHARE_IT
 
 // every Box takes a reference to each of them, and gives it back when it goes
+@dllexport
 export function churn(n: number): number {
     let sum: number = 0;
     for (let i = 0; i < n; i++) {
@@ -106,6 +107,7 @@ export function churn(n: number): number {
     return sum;
 }
 
+@dllexport
 export function count(): number {
     return Shared.count(H.s);
 }
@@ -229,6 +231,7 @@ ATOMIC_IT class Holder {
 const H = new Holder();
 SHARE_IT
 
+@dllexport
 export function churn(n: number): number {
     let sum: number = 0;
     for (let i = 0; i < n; i++) {
@@ -242,6 +245,7 @@ export function churn(n: number): number {
     return sum;
 }
 
+@dllexport
 export function count(): number {
     return Shared.count(H.s) * 1000 + Shared.count(H.rx);
 }

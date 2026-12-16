@@ -767,7 +767,8 @@ namespace mlirgen
 
     std::tuple<mlir::LogicalResult, IsGeneric> MLIRGenImpl::zipTypeParametersWithArguments(
         mlir::Location location, llvm::ArrayRef<TypeParameterDOM::TypePtr> typeParams, NodeArray<TypeNode> typeArgs,
-        llvm::StringMap<std::pair<TypeParameterDOM::TypePtr, mlir::Type>> &pairs, const GenContext &genContext)
+        llvm::StringMap<std::pair<TypeParameterDOM::TypePtr, mlir::Type>> &pairs, const GenContext &genContext,
+        const ReferenceScope &referredIn)
     {
         auto anyNamedGenericType = IsGeneric::False;
         auto argsCount = typeArgs.size();
@@ -777,7 +778,7 @@ namespace mlirgen
             mlir::Type type;
             if (index < argsCount)
             {
-                type = getType(typeArgs[index], genContext);
+                type = getTypeArgument(typeArgs[index], referredIn, genContext);
                 // `Map<string, (a: number) => Base>` before `class Base` is declared: under partial resolve the
                 // function type is made with no result, and an instance made of it would be kept so (GitHub #1144
                 // item 6). Not resolved yet: the declaration is tried again once Base is.
@@ -829,7 +830,8 @@ namespace mlirgen
 
     std::pair<mlir::LogicalResult, IsGeneric> MLIRGenImpl::zipTypeParametersWithArgumentsNoDefaults(
         mlir::Location location, llvm::ArrayRef<TypeParameterDOM::TypePtr> typeParams, NodeArray<TypeNode> typeArgs,
-        llvm::StringMap<std::pair<TypeParameterDOM::TypePtr, mlir::Type>> &pairs, const GenContext &genContext)
+        llvm::StringMap<std::pair<TypeParameterDOM::TypePtr, mlir::Type>> &pairs, const GenContext &genContext,
+        const ReferenceScope &referredIn)
     {
         auto anyNamedGenericType = IsGeneric::False;
         auto argsCount = typeArgs.size();
@@ -837,7 +839,7 @@ namespace mlirgen
         {
             auto isDefault = false;
             auto type = index < argsCount
-                            ? getType(typeArgs[index], genContext)
+                            ? getTypeArgument(typeArgs[index], referredIn, genContext)
                             : (isDefault = true, getTypeParameterDefault(typeParam, pairs, genContext));
             if (!type)
             {
@@ -867,7 +869,8 @@ namespace mlirgen
 
     std::pair<mlir::LogicalResult, IsGeneric> MLIRGenImpl::zipTypeParametersWithDefaultArguments(
         mlir::Location location, llvm::ArrayRef<TypeParameterDOM::TypePtr> typeParams, NodeArray<TypeNode> typeArgs,
-        llvm::StringMap<std::pair<TypeParameterDOM::TypePtr, mlir::Type>> &pairs, const GenContext &genContext)
+        llvm::StringMap<std::pair<TypeParameterDOM::TypePtr, mlir::Type>> &pairs, const GenContext &genContext,
+        const ReferenceScope &referredIn)
     {
         auto anyNamedGenericType = IsGeneric::False;
         auto argsCount = typeArgs ? typeArgs.size() : 0;
@@ -880,7 +883,7 @@ namespace mlirgen
                 // of `get<T = number, R = Resp<T>>()`): a default after it names it
                 if (!pairs.lookup(typeParam->getName()).second)
                 {
-                    auto given = getType(typeArgs[index], genContext);
+                    auto given = getTypeArgument(typeArgs[index], referredIn, genContext);
                     if (!given)
                     {
                         return {mlir::failure(), anyNamedGenericType};
@@ -934,12 +937,13 @@ namespace mlirgen
         return {mlir::success(), anyNamedGenericType};
     }
 
-    mlir::Type MLIRGenImpl::createTypeReferenceType(TypeReferenceNode typeReferenceAST, const GenContext &genContext)
+    mlir::Type MLIRGenImpl::createTypeReferenceType(TypeReferenceNode typeReferenceAST, const GenContext &genContext,
+                                                    const ReferenceScope &referredIn)
     {
         mlir::SmallVector<mlir::Type> typeArgs;
         for (auto typeArgNode : typeReferenceAST->typeArguments)
         {
-            auto typeArg = getType(typeArgNode, genContext);
+            auto typeArg = getTypeArgument(typeArgNode, referredIn, genContext);
             if (!typeArg)
             {
                 return mlir::Type();
@@ -990,7 +994,8 @@ namespace mlirgen
         return mlir::Type();      
     }
 
-    mlir::Type MLIRGenImpl::resolveGenericTypeInNamespace(mlir::Location location, StringRef name, TypeReferenceNode typeReferenceAST, const GenContext &genContext)
+    mlir::Type MLIRGenImpl::resolveGenericTypeInNamespace(mlir::Location location, StringRef name, TypeReferenceNode typeReferenceAST, const GenContext &genContext,
+                                                          const ReferenceScope &referredIn)
     {
         // try to resolve from type alias first
         NamespaceInfo::TypePtr declaredIn;
@@ -1007,7 +1012,7 @@ namespace mlirgen
             SmallVector<mlir::Type> typeArgs;
             for (auto typeArgument : typeReferenceAST->typeArguments)
             {
-                auto typeArg = getType(typeArgument, genContext);
+                auto typeArg = getTypeArgument(typeArgument, referredIn, genContext);
                 if (!typeArg)
                 {
                     return mlir::Type();
@@ -1017,7 +1022,6 @@ namespace mlirgen
             }
 
             // ...and the alias's own type and defaults where it is declared
-            auto referenceNamespace = currentNamespace;
             MLIRNamespaceGuard aliasNamespace(currentNamespace);
             currentNamespace = declaredIn;
             shadowTypeParameters(typeParams, genericTypeGenContext);
@@ -1035,8 +1039,7 @@ namespace mlirgen
             if (hasAnyNamedGenericType == IsGeneric::True)
             {
                 // (which reads the reference's arguments again)
-                currentNamespace = referenceNamespace;
-                return createTypeReferenceType(typeReferenceAST, genericTypeGenContext);
+                return createTypeReferenceType(typeReferenceAST, genericTypeGenContext, referredIn);
             }
 
             return expandGenericTypeAlias(location, name, typeNode, hasAnyNamedGenericType != IsGeneric::True,
@@ -1056,7 +1059,7 @@ namespace mlirgen
         {
             auto classType = genericClassTypeInfo->classType;
             auto [result, specType] = instantiateSpecializedClassType(location, classType,
-                                                                    typeReferenceAST->typeArguments, genContext, true);
+                                                                    typeReferenceAST->typeArguments, genContext, true, referredIn);
             if (mlir::succeeded(result))
             {
                 return specType;
@@ -1069,7 +1072,7 @@ namespace mlirgen
         {
             auto interfaceType = genericInterfaceTypeInfo->interfaceType;
             auto [result, specType] = instantiateSpecializedInterfaceType(location, interfaceType,
-                                                                        typeReferenceAST->typeArguments, genContext, true);
+                                                                        typeReferenceAST->typeArguments, genContext, true, referredIn);
             if (mlir::succeeded(result))
             {
                 return specType;
@@ -1081,7 +1084,8 @@ namespace mlirgen
         return mlir::Type();
     }
 
-    mlir::Type MLIRGenImpl::resolveGenericType(mlir::Location location, StringRef name, TypeReferenceNode typeReferenceAST, const GenContext &genContext) 
+    mlir::Type MLIRGenImpl::resolveGenericType(mlir::Location location, StringRef name, TypeReferenceNode typeReferenceAST, const GenContext &genContext,
+                                                          const ReferenceScope &referredIn) 
     {
         MLIRNamespaceGuard ng(currentNamespace);
 
@@ -1089,7 +1093,7 @@ namespace mlirgen
         while (currentNamespace->parentNamespace)
         {
             currentNamespace = currentNamespace->parentNamespace;
-            if (auto type = resolveGenericTypeInNamespace(location, name, typeReferenceAST, genContext))
+            if (auto type = resolveGenericTypeInNamespace(location, name, typeReferenceAST, genContext, referredIn))
             {
                 return type;
             }
@@ -1097,7 +1101,7 @@ namespace mlirgen
 
         // search in root namespace
         currentNamespace = rootNamespace;
-        if (auto type = resolveGenericTypeInNamespace(location, name, typeReferenceAST, genContext))
+        if (auto type = resolveGenericTypeInNamespace(location, name, typeReferenceAST, genContext, referredIn))
         {
             return type;
         }
@@ -1111,6 +1115,9 @@ namespace mlirgen
 
         // check utility types
         auto name = MLIRHelper::getName(typeReferenceAST->typeName);
+
+        // (before the namespace a qualified name names, `N.Box<L>`, and those searched for the generic)
+        auto referredIn = currentReferenceScope();
 
         {
             MLIRNamespaceGuard ng(currentNamespace);
@@ -1174,12 +1181,12 @@ namespace mlirgen
                     }
                 }
 
-                if (auto type = resolveGenericTypeInNamespace(location, name, typeReferenceAST, genContext))
+                if (auto type = resolveGenericTypeInNamespace(location, name, typeReferenceAST, genContext, referredIn))
                 {
                     return type;
                 }
 
-                if (auto type = resolveGenericType(location, name, typeReferenceAST, genContext))
+                if (auto type = resolveGenericType(location, name, typeReferenceAST, genContext, referredIn))
                 {
                     return type;
                 }
@@ -1234,12 +1241,12 @@ namespace mlirgen
             };
             if (namesGenericWithDefaults())
             {
-                if (auto type = resolveGenericTypeInNamespace(location, name, typeReferenceAST, genContext))
+                if (auto type = resolveGenericTypeInNamespace(location, name, typeReferenceAST, genContext, referredIn))
                 {
                     return type;
                 }
 
-                if (auto type = resolveGenericType(location, name, typeReferenceAST, genContext))
+                if (auto type = resolveGenericType(location, name, typeReferenceAST, genContext, referredIn))
                 {
                     return type;
                 }

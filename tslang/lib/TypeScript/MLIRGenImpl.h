@@ -227,6 +227,33 @@ class MLIRGenImpl
         MLIRValueGuard<llvm::StringRef> fileNameGuard;
     };
 
+    // Where a generic is referred to, in which its type arguments are read: `Map<string, L>` in a module or a namespace
+    // names the module's L, and what makes the Map is where Map is declared by then ("can't find type by name: L").
+    struct ReferenceScope
+    {
+        NamespaceInfo::TypePtr inNamespace;
+        ts::SourceFile sourceFile;
+        StringRef fileName;
+    };
+
+    ReferenceScope currentReferenceScope()
+    {
+        return {currentNamespace, sourceFile, mainSourceFileName};
+    }
+
+    mlir::Type getTypeArgument(TypeNode typeArgument, const ReferenceScope &referredIn, const GenContext &genContext)
+    {
+        if (!referredIn.inNamespace)
+        {
+            return getType(typeArgument, genContext);
+        }
+
+        MLIRNamespaceGuard referenceNamespace(currentNamespace);
+        currentNamespace = referredIn.inNamespace;
+        SourceFileScope sourceFileScope(*this, referredIn.sourceFile, referredIn.fileName);
+        return getType(typeArgument, genContext);
+    }
+
     mlir::LogicalResult report(SourceFile module, const std::vector<SourceFile> &includeFiles);
 
     std::pair<SourceFile, std::vector<SourceFile>> loadMainSourceFile();
@@ -2834,7 +2861,8 @@ class MLIRGenImpl
                                                              NodeArray<TypeNode> typeArguments,
                                                              bool skipThisParam,
                                                              IsGeneric &anyNamedGenericType,
-                                                             GenContext &genericTypeGenContext);
+                                                             GenContext &genericTypeGenContext,
+                                                             const ReferenceScope &referredIn);
 
     std::tuple<mlir::LogicalResult, mlir_ts::FunctionType, std::string> instantiateSpecializedFunction(
         mlir::Location location, StringRef name, NodeArray<TypeNode> typeArguments, bool skipThisParam, 
@@ -2858,7 +2886,8 @@ class MLIRGenImpl
                                                                                mlir_ts::ClassType genericClassType,
                                                                                NodeArray<TypeNode> typeArguments,
                                                                                const GenContext &genContext,
-                                                                               bool allowNamedGenerics = false);
+                                                                               bool allowNamedGenerics = false,
+                                                                               ReferenceScope referredIn = {});
 
     std::pair<mlir::LogicalResult, mlir::Type> instantiateSpecializedClassType(mlir::Location location,
                                                                                mlir_ts::ClassType genericClassType,
@@ -2878,7 +2907,7 @@ class MLIRGenImpl
 
     std::pair<mlir::LogicalResult, mlir::Type> instantiateSpecializedInterfaceType(
         mlir::Location location, mlir_ts::InterfaceType genericInterfaceType, NodeArray<TypeNode> typeArguments,
-        const GenContext &genContext, bool allowNamedGenerics = false);
+        const GenContext &genContext, bool allowNamedGenerics = false, ReferenceScope referredIn = {});
 
     ValueOrLogicalResult mlirGenSpecialized(mlir::Location location, mlir::Value genResult,
                                             NodeArray<TypeNode> typeArguments, SmallVector<mlir::Value, 4> &operands,
@@ -4795,6 +4824,8 @@ class MLIRGenImpl
 
     ValueOrLogicalResult processDeclarationObjectBindingPatternSubPathSpread(
         mlir::Location location, ObjectBindingPattern objectBindingPattern, mlir::Type type, mlir::Value init, const GenContext &genContext);
+
+    void bindClassesOfNamespace(VariableDeclaration item, VariableClass varClass);
 
     mlir::LogicalResult processDeclarationObjectBindingPattern(mlir::Location location, ObjectBindingPattern objectBindingPattern,
                                                 VariableClass varClass,
@@ -21822,12 +21853,7 @@ class MLIRGenImpl
 
             if (exportEquals != exportEqualsByFile.end())
             {
-                if (exportEquals->second != name)
-                {
-                    auto alias = StringRef(name).copy(stringAllocator);
-                    getImportAliasMap()[alias] = StringRef(exportEquals->second).copy(stringAllocator);
-                }
-
+                bindTopLevelName(name, exportEquals->second);
                 return mlir::success();
             }
 
@@ -24733,18 +24759,21 @@ class MLIRGenImpl
 
     std::tuple<mlir::LogicalResult, IsGeneric> zipTypeParametersWithArguments(
         mlir::Location location, llvm::ArrayRef<TypeParameterDOM::TypePtr> typeParams, NodeArray<TypeNode> typeArgs,
-        llvm::StringMap<std::pair<TypeParameterDOM::TypePtr, mlir::Type>> &pairs, const GenContext &genContext);
+        llvm::StringMap<std::pair<TypeParameterDOM::TypePtr, mlir::Type>> &pairs, const GenContext &genContext,
+        const ReferenceScope &referredIn = {});
 
     void emitTooFewTypeArguments(mlir::Location location, llvm::ArrayRef<TypeParameterDOM::TypePtr> typeParams,
                                  size_t argsCount);
 
     std::pair<mlir::LogicalResult, IsGeneric> zipTypeParametersWithArgumentsNoDefaults(
         mlir::Location location, llvm::ArrayRef<TypeParameterDOM::TypePtr> typeParams, NodeArray<TypeNode> typeArgs,
-        llvm::StringMap<std::pair<TypeParameterDOM::TypePtr, mlir::Type>> &pairs, const GenContext &genContext);
+        llvm::StringMap<std::pair<TypeParameterDOM::TypePtr, mlir::Type>> &pairs, const GenContext &genContext,
+        const ReferenceScope &referredIn);
 
     std::pair<mlir::LogicalResult, IsGeneric> zipTypeParametersWithDefaultArguments(
         mlir::Location location, llvm::ArrayRef<TypeParameterDOM::TypePtr> typeParams, NodeArray<TypeNode> typeArgs,
-        llvm::StringMap<std::pair<TypeParameterDOM::TypePtr, mlir::Type>> &pairs, const GenContext &genContext);
+        llvm::StringMap<std::pair<TypeParameterDOM::TypePtr, mlir::Type>> &pairs, const GenContext &genContext,
+        const ReferenceScope &referredIn = {});
 
     // The type a type parameter given no argument takes - its default, else its constraint - read with the type
     // parameters before it known (`<T = number, R = Resp<T>>`)
@@ -24752,13 +24781,16 @@ class MLIRGenImpl
                                        const llvm::StringMap<std::pair<TypeParameterDOM::TypePtr, mlir::Type>> &pairs,
                                        const GenContext &genContext);
 
-    mlir::Type createTypeReferenceType(TypeReferenceNode typeReferenceAST, const GenContext &genContext);
+    mlir::Type createTypeReferenceType(TypeReferenceNode typeReferenceAST, const GenContext &genContext,
+                                       const ReferenceScope &referredIn);
 
     mlir::Type getTypeByTypeReference(mlir::Location location, mlir_ts::TypeReferenceType typeReferenceType, const GenContext &genContext);
 
-    mlir::Type resolveGenericTypeInNamespace(mlir::Location location, StringRef name, TypeReferenceNode typeReferenceAST, const GenContext &genContext);
+    mlir::Type resolveGenericTypeInNamespace(mlir::Location location, StringRef name, TypeReferenceNode typeReferenceAST, const GenContext &genContext,
+                                             const ReferenceScope &referredIn);
 
-    mlir::Type resolveGenericType(mlir::Location location, StringRef name, TypeReferenceNode typeReferenceAST, const GenContext &genContext);
+    mlir::Type resolveGenericType(mlir::Location location, StringRef name, TypeReferenceNode typeReferenceAST, const GenContext &genContext,
+                                  const ReferenceScope &referredIn);
 
     mlir::Type getTypeByTypeReference(TypeReferenceNode typeReferenceAST, const GenContext &genContext);
 
@@ -25234,6 +25266,12 @@ class MLIRGenImpl
 
         if (node == SyntaxKind::FunctionDeclaration)
         {
+            // (a generic one is no C function: each instance of it has its own name, `mapped<number>`)
+            if (node.as<FunctionDeclaration>()->typeParameters.size() > 0)
+            {
+                return StringRef();
+            }
+
             return node.as<FunctionDeclaration>()->name ? MLIRHelper::getName(node.as<FunctionDeclaration>()->name, stringAllocator)
                                                         : StringRef();
         }
@@ -26239,6 +26277,8 @@ class MLIRGenImpl
     SmallVector<NamespaceInfo::TypePtr> importedModules(StringRef specifier);
 
     void bindImport(StringRef name, ArrayRef<NamespaceInfo::TypePtr> modules, StringRef member);
+
+    void bindTopLevelName(StringRef alias, StringRef target);
 
     mlir::LogicalResult bindImportClause(ImportClause importClause, ArrayRef<NamespaceInfo::TypePtr> modules,
                                          StringRef canonicalPath);
@@ -27482,7 +27522,9 @@ class MLIRGenImpl
 
             SmallString<256> tsPath(fullPath);
             tsPath += ".ts";
-            if (sys::fs::exists(tsPath))
+            // (a package is not the file that imports it: `import ... from "a"` in a.ts)
+            auto isPackageName = !fileName.starts_with(".") && !sys::path::has_root_path(fileName);
+            if (sys::fs::exists(tsPath) && !(isPackageName && sys::fs::equivalent(tsPath, mainSourceFileName)))
             {
                 return tsPath.str().str();
             }

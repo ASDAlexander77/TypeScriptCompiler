@@ -393,14 +393,14 @@ if (gpu_any_backend)
     add_test(NAME test-gpu-compile-fused
              COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/fused.ts" -o -)
     set_tests_properties(test-gpu-compile-fused PROPERTIES
-                         PASS_REGULAR_EXPRESSION "define void @\\.gpu_arrow_.*call void @__tslang_gpu_run"
-                         FAIL_REGULAR_EXPRESSION "define void @\\.gpu_arrow_.*define void @\\.gpu_arrow_|${gpu_fail_pattern}|LLVM ERROR|${gpu_not_compiled}"
+                         PASS_REGULAR_EXPRESSION "define void @[A-Za-z0-9_.]*gpu_arrow_.*call void @__tslang_gpu_run"
+                         FAIL_REGULAR_EXPRESSION "define void @[A-Za-z0-9_.]*gpu_arrow_.*define void @[A-Za-z0-9_.]*gpu_arrow_|${gpu_fail_pattern}|LLVM ERROR|${gpu_not_compiled}"
                          TIMEOUT 120)
     add_test(NAME test-gpu-compile-fused-filter
              COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${gpu_compile_dir}/fused_filter.ts" -o -)
     set_tests_properties(test-gpu-compile-fused-filter PROPERTIES
-                         PASS_REGULAR_EXPRESSION "define void @\\.gpu_arrow_.*define void @\\.gpu_arrow_.*call void @\\.gpu_scan_s32"
-                         FAIL_REGULAR_EXPRESSION "define void @\\.gpu_arrow_.*define void @\\.gpu_arrow_.*define void @\\.gpu_arrow_|${gpu_fail_pattern}|LLVM ERROR|${gpu_not_compiled}"
+                         PASS_REGULAR_EXPRESSION "define void @[A-Za-z0-9_.]*gpu_arrow_.*define void @[A-Za-z0-9_.]*gpu_arrow_.*call void @[A-Za-z0-9_.]*gpu_scan_s32"
+                         FAIL_REGULAR_EXPRESSION "define void @[A-Za-z0-9_.]*gpu_arrow_.*define void @[A-Za-z0-9_.]*gpu_arrow_.*define void @[A-Za-z0-9_.]*gpu_arrow_|${gpu_fail_pattern}|LLVM ERROR|${gpu_not_compiled}"
                          TIMEOUT 120)
     # gpuFilter inside gpuBatch: its arrays come back from the batch before the CPU sizes the result
     add_test(NAME test-gpu-compile-batch-filter

@@ -236,7 +236,8 @@ namespace mlirgen
         // not the library's class taking the program's place unannounced (#1417)
         if (genContext.typeParamsWithArgs.size() == 0 && classDeclarationAST->name)
         {
-            auto fullName = getFullNamespaceName(className(classDeclarationAST, genContext));
+            // (a module's class too: what the compiler makes of the library's by name looks in the module as well)
+            auto fullName = withoutModuleNames(getFullNamespaceName(className(classDeclarationAST, genContext)));
             if (isGeneratingDefaultLib())
             {
                 defaultLibClassNames.insert(fullName);

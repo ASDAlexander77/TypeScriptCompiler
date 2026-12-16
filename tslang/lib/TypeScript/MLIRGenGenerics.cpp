@@ -1390,14 +1390,15 @@ namespace mlirgen
                                                              NodeArray<TypeNode> typeArguments,
                                                              bool skipThisParam,
                                                              IsGeneric &anyNamedGenericType,
-                                                             GenContext &genericTypeGenContext)
+                                                             GenContext &genericTypeGenContext,
+                                                             const ReferenceScope &referredIn)
     {
         // add provided type arguments, ignoring defaults
         auto typeParams = functionGenericTypeInfo->typeParams;
         if (typeArguments)
         {
             auto [result, hasAnyNamedGenericType] = zipTypeParametersWithArgumentsNoDefaults(
-                location, typeParams, typeArguments, genericTypeGenContext.typeParamsWithArgs, genericTypeGenContext);
+                location, typeParams, typeArguments, genericTypeGenContext.typeParamsWithArgs, genericTypeGenContext, referredIn);
             if (mlir::failed(result))
             {
                 return mlir::failure();
@@ -1554,7 +1555,7 @@ namespace mlirgen
 
         // add default params if not provided
         auto [resultDefArg, hasNamedGenericType] = zipTypeParametersWithDefaultArguments(
-            location, typeParams, typeArguments, genericTypeGenContext.typeParamsWithArgs, genericTypeGenContext);
+            location, typeParams, typeArguments, genericTypeGenContext.typeParamsWithArgs, genericTypeGenContext, referredIn);
         if (mlir::failed(resultDefArg))
         {
             return mlir::failure();
@@ -1695,6 +1696,8 @@ namespace mlirgen
 
         MLIRValueGuard<int> instantiationDepthGuard(instantiationDepth, instantiationDepth + 1);
 
+        auto referredIn = currentReferenceScope();
+
         // local copy so the 'this'-type override below stays scoped to this instantiation
         GenContext instantiateGenContext(genContext);
 
@@ -1731,7 +1734,7 @@ namespace mlirgen
             {
                 // create typeParamsWithArgs from typeArguments
                 auto [result, hasAnyNamedGenericType] = zipTypeParametersWithArguments(
-                    location, typeParams, typeArguments, genericTypeGenContext.typeParamsWithArgs, instantiateGenContext);
+                    location, typeParams, typeArguments, genericTypeGenContext.typeParamsWithArgs, instantiateGenContext, referredIn);
                 if (mlir::failed(result) || typeArgumentsTooLong(location, genericTypeGenContext.typeParamsWithArgs))
                 {
                     return {mlir::failure(), mlir_ts::FunctionType(), ""};
@@ -1747,7 +1750,7 @@ namespace mlirgen
             {
                 auto result =
                     resolveGenericParamsFromFunctionCall(location, functionGenericTypeInfo, typeArguments,
-                                                         skipThisParam, anyNamedGenericType, genericTypeGenContext);
+                                                         skipThisParam, anyNamedGenericType, genericTypeGenContext, referredIn);
                 if (mlir::failed(result))
                 {
                     return {mlir::failure(), mlir_ts::FunctionType(), ""};
@@ -1759,7 +1762,7 @@ namespace mlirgen
                 // `foo()` - no explicit type argument and no parameters/call operands to infer
                 // `T` from: TS takes the default, then the constraint
                 auto [resultDefArg, hasNamedGenericType] = zipTypeParametersWithDefaultArguments(
-                    location, typeParams, typeArguments, genericTypeGenContext.typeParamsWithArgs, instantiateGenContext);
+                    location, typeParams, typeArguments, genericTypeGenContext.typeParamsWithArgs, instantiateGenContext, referredIn);
                 if (mlir::failed(resultDefArg))
                 {
                     return {mlir::failure(), mlir_ts::FunctionType(), ""};
@@ -2095,8 +2098,14 @@ namespace mlirgen
                                                                                mlir_ts::ClassType genericClassType,
                                                                                NodeArray<TypeNode> typeArguments,
                                                                                const GenContext &genContext,
-                                                                               bool allowNamedGenerics)
+                                                                               bool allowNamedGenerics,
+                                                                               ReferenceScope referredIn)
     {
+        if (!referredIn.inNamespace)
+        {
+            referredIn = currentReferenceScope();
+        }
+
         if (instantiationTooDeep(location))
         {
             return {mlir::failure(), mlir::Type()};
@@ -2131,7 +2140,7 @@ namespace mlirgen
             auto typeParams = genericClassInfo->typeParams;
             shadowTypeParameters(typeParams, genericTypeGenContext);
             auto [result, hasAnyNamedGenericType] = zipTypeParametersWithArguments(
-                location, typeParams, typeArguments, genericTypeGenContext.typeParamsWithArgs, genContext);
+                location, typeParams, typeArguments, genericTypeGenContext.typeParamsWithArgs, genContext, referredIn);
             shadowTypeParameterAliases(typeParams, genericTypeGenContext);
             if (mlir::failed(result) && hasAnyNamedGenericType == IsGeneric::NoDefaults)
             {
@@ -2776,8 +2785,13 @@ namespace mlirgen
 
     std::pair<mlir::LogicalResult, mlir::Type> MLIRGenImpl::instantiateSpecializedInterfaceType(
         mlir::Location location, mlir_ts::InterfaceType genericInterfaceType, NodeArray<TypeNode> typeArguments,
-        const GenContext &genContext, bool allowNamedGenerics)
+        const GenContext &genContext, bool allowNamedGenerics, ReferenceScope referredIn)
     {
+        if (!referredIn.inNamespace)
+        {
+            referredIn = currentReferenceScope();
+        }
+
         if (instantiationTooDeep(location))
         {
             return {mlir::failure(), mlir::Type()};
@@ -2798,7 +2812,7 @@ namespace mlirgen
             auto typeParams = genericInterfaceInfo->typeParams;
             shadowTypeParameters(typeParams, genericTypeGenContext);
             auto [result, hasAnyNamedGenericType] = zipTypeParametersWithArguments(
-                location, typeParams, typeArguments, genericTypeGenContext.typeParamsWithArgs, genContext);
+                location, typeParams, typeArguments, genericTypeGenContext.typeParamsWithArgs, genContext, referredIn);
             shadowTypeParameterAliases(typeParams, genericTypeGenContext);
             if (mlir::failed(result) || (hasAnyNamedGenericType == IsGeneric::True && !allowNamedGenerics)
                 || typeArgumentsTooLong(location, genericTypeGenContext.typeParamsWithArgs))

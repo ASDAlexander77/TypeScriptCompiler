@@ -1557,6 +1557,67 @@ namespace mlirgen
         return mlir::success();;
     }
 
+    // `const { C } = M` outside a function, where C is a class of the namespace or the module M: C is another name for it, as
+    // `import C = M.C` makes it, and is left out of the pattern. (A global can't hold a class's name: "failed to legalize
+    // operation 'ts.ClassRef'"; in a function the constant is the class already.)
+    void MLIRGenImpl::bindClassesOfNamespace(VariableDeclaration item, VariableClass varClass)
+    {
+        if (varClass.type != VariableType::Const || varClass.isExport || item->name != SyntaxKind::ObjectBindingPattern
+            || !item->initializer || item->initializer != SyntaxKind::Identifier)
+        {
+            return;
+        }
+
+        auto lookup = [&](StringRef name, auto &&find) {
+            auto found = find(name);
+            return found ? found : searchModules(name, find);
+        };
+
+        NamespaceInfo::TypePtr namespaceInfo;
+        {
+            MLIRNamespaceGuard outward(currentNamespace);
+            auto name = MLIRHelper::getName(item->initializer.as<Identifier>());
+            for (; currentNamespace && !namespaceInfo; currentNamespace = currentNamespace->parentNamespace)
+            {
+                namespaceInfo = lookup(name, [&](StringRef name) {
+                    return getNamespaceMap().count(name) ? getNamespaceMap().lookup(name) : NamespaceInfo::TypePtr();
+                });
+            }
+        }
+
+        if (!namespaceInfo)
+        {
+            return;
+        }
+
+        auto pattern = item->name.as<ObjectBindingPattern>();
+        NodeArray<BindingElement> others;
+        for (auto element : pattern->elements)
+        {
+            ClassInfo::TypePtr classInfo;
+            if (!element->dotDotDotToken && !element->initializer && element->name == SyntaxKind::Identifier
+                && (!element->propertyName || element->propertyName == SyntaxKind::Identifier))
+            {
+                MLIRNamespaceGuard inNamespace(currentNamespace);
+                currentNamespace = namespaceInfo;
+                classInfo = lookup(element->propertyName ? MLIRHelper::getName(element->propertyName) : MLIRHelper::getName(element->name),
+                                   [&](StringRef name) {
+                                       return getClassesMap().count(name) ? getClassesMap().lookup(name) : ClassInfo::TypePtr();
+                                   });
+            }
+
+            if (!classInfo)
+            {
+                others.push_back(element);
+                continue;
+            }
+
+            getImportEqualsMap()[MLIRHelper::getName(element->name, stringAllocator)] = classInfo->fullName;
+        }
+
+        pattern->elements = others;
+    }
+
     mlir::LogicalResult MLIRGenImpl::processDeclarationName(DeclarationName name, VariableClass varClass,
                             TypeValueInitFuncType func, const GenContext &genContext, bool showWarnings)
     {
@@ -1935,6 +1996,19 @@ namespace mlirgen
         if ((item->internalFlags & InternalFlags::ForceConstRef) == InternalFlags::ForceConstRef)
         {
             valClassItem = VariableType::ConstRef;
+        }
+
+        auto isObjectPattern = !genContext.funcOp && item->name == SyntaxKind::ObjectBindingPattern;
+        auto hadNames = isObjectPattern && item->name.as<ObjectBindingPattern>()->elements.size() > 0;
+        if (isObjectPattern)
+        {
+            bindClassesOfNamespace(item, varClass);
+        }
+
+        if (hadNames && item->name.as<ObjectBindingPattern>()->elements.empty())
+        {
+            // every one a class of the namespace
+            return mlir::success();
         }
 
         if (!genContext.funcOp && (item->name == SyntaxKind::ObjectBindingPattern || item->name == SyntaxKind::ArrayBindingPattern))
@@ -4095,7 +4169,22 @@ namespace mlirgen
     {
         if (auto value = resolveOwnIdentifier(location, name, genContext))
         {
-            return value;
+            // (an interface is a type alone: the value is what the file imports by the name, `import a from "./m";
+            // interface a {}`)
+            auto interfaceRefOp = value.getDefiningOp<mlir_ts::InterfaceRefOp>();
+            if (!interfaceRefOp || !currentNamespace->importBindings.count(name))
+            {
+                return value;
+            }
+
+            auto imported = searchModules(name, [&](StringRef member) { return resolveOwnIdentifier(location, member, genContext); });
+            if (!imported)
+            {
+                return value;
+            }
+
+            interfaceRefOp->erase();
+            return imported;
         }
 
         return searchModules(name, [&](StringRef member) { return resolveOwnIdentifier(location, member, genContext); });
