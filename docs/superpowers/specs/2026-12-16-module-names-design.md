@@ -49,3 +49,15 @@ Wrong: `import G = m1.G; new G<string>("g")` of a generic class: `can't resolve 
 - JIT cache: its version changes; manifests and declared modules name modules the same way.
 - Import cycles; a diamond; `import type`; two `index.ts`.
 - Android, wasm, and Linux loader scripts that list symbols.
+
+## Where
+
+- **Enter the module's namespace**: `mlirGenInclude` around its discovery and its code generation of the import, and the
+  same two calls for the file being compiled (`MLIRGenModule.cpp`). Not for a `/// <reference>`d file.
+- **Bind imported names**: `mlirGenImportBindings` fills the importing module's maps, in place of `getImportAliasMap` by
+  plain name; `import * as M` drops `isModuleImport` (`MLIRGenAccessCall.cpp`, the `NamespaceType` case).
+- **Look up**: the two resolvers in `MLIRGenVariables.cpp`, types and values. Both need generic classes, interfaces and
+  functions through an import, and, after the root namespace, the modules of bare imports (the ruling above).
+- **Tests for the root namespace**: `main` (`MLIRGenFunctions.cpp`), ambient modules (`mlirGenNamespace`), and globals
+  (`MLIRGenImpl.h`) ask `currentNamespace == rootNamespace`; each means "a module's top level".
+- **Shared libraries**: `mlirGenImportSharedLib` reads each module's declarations in that module's namespace.
