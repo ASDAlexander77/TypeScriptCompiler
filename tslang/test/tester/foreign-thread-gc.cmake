@@ -51,6 +51,7 @@ class Node {
 }
 
 // a 200-node list per call: a loop of calls collects many times
+@dllexport
 export function work(seed: number): number {
     let head: Node | undefined = undefined;
     for (let i = 0; i < 200; i++) {
@@ -106,6 +107,7 @@ async function sumOnThePool(seed: number): number {
     return sum;
 }
 
+@dllexport
 export function work(seed: number): number {
     return await sumOnThePool(seed);
 }

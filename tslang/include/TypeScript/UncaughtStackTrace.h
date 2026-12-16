@@ -22,6 +22,8 @@
 // throw (RaiseException, _CxxThrowException, __cxa_throw), the C runtime's startup after main and, in the
 // JIT, tslang's own frames around the program.
 
+#include "TypeScript/ModuleNames.h"
+
 #include "TypeScript/UncaughtException.h"
 
 #ifdef TSLANG_DESCRIBES_UNCAUGHT
@@ -943,6 +945,7 @@ inline void sayStack(StackOut &out, const uintptr_t *pcs, int count, const Uncau
         if (frame.named)
         {
             namedAny = true;
+            removeModuleNames(frame.name.function);
             if (frame.name.file[0])
             {
                 out.say("    at %s (%s:%u)\n", frame.name.function, frame.name.file, frame.name.line);

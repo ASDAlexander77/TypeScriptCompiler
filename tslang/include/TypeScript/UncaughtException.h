@@ -24,6 +24,8 @@
 #include <cstdlib>
 #include <cstring>
 
+#include "TypeScript/ModuleNames.h"
+
 namespace typescript
 {
 
@@ -160,6 +162,7 @@ inline void describeUncaught(EXCEPTION_POINTERS *pointers, char *uncaughtDescrip
             auto *end = strstr(className, "@@");
             auto length = end ? static_cast<int>(end - className) : static_cast<int>(strlen(className));
             snprintf(uncaughtDescription, size, "%.*s", length, className);
+            removeModuleNames(uncaughtDescription);
             // an Error (core.ts): after the vtable, `message?: string` - the text, and whether it is set
             for (int i = 0; i < count; i++)
             {
@@ -254,6 +257,7 @@ inline bool describeCurrentException(char *uncaughtDescription, size_t size)
         char *className;
         auto length = strtol(name + 1, &className, 10);
         snprintf(uncaughtDescription, size, "%.*s", static_cast<int>(length), className);
+        removeModuleNames(uncaughtDescription);
 
         // an Error (core.ts) among it and its bases: after the vtable, `message?: string` - the text, and
         // whether it is set

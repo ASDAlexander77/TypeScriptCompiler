@@ -1241,6 +1241,7 @@ class JitUnitBuilder
         {
             options.isJit = false;
             options.generateEntryPoint = false;
+            options.compiledAsImport = true;
         }
 
         // the modules the cache had when the run started, and those compiled earlier in this run, are declared from

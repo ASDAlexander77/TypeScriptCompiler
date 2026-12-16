@@ -602,6 +602,7 @@ static int generateImportedModules(const std::vector<std::string> &imports, cons
         entry.import = import;
         entry.options = baseOptions;
         entry.options.generateEntryPoint = false;
+        entry.options.compiledAsImport = true;
         entry.options.sourceImports.clear();
         entry.options.sharedLibraryImports.clear();
         entry.context = createMLIRContext();

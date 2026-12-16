@@ -921,12 +921,13 @@ namespace mlirgen
         // and the library's code the library's (resolveIdentifierInNamespace). Under the library's name it was
         // "redefinition of symbol named 'log'", or took the library function's type, or a call of it called the
         // library's. (A generic one's instances are `.u.sleep<s32>`, apart from the library's `sleep<s32>`.)
+        auto plainName = keepsPlainFunctionName(signatureDeclarationBaseAST);
         if (signatureDeclarationBaseAST == SyntaxKind::FunctionDeclaration
             && signatureDeclarationBaseAST.as<FunctionDeclaration>()->body
             && !libraryFunctionNames.empty() && !isGeneratingDefaultLib())
         {
             auto baseName = MLIRHelper::getName(signatureDeclarationBaseAST->name);
-            if (!baseName.empty() && libraryFunctionNames.contains(concatFullNamespaceName(baseName)))
+            if (!baseName.empty() && libraryFunctionNames.contains(plainName ? baseName : concatFullNamespaceName(baseName)))
             {
                 shadowedLibraryFunctionNames.insert(baseName);
                 name = ".u." + name;
@@ -937,14 +938,14 @@ namespace mlirgen
         // of its own, `.u.main`, run by that call (resolveIdentifierInNamespace), so not the program's entry point,
         // which is the top-level code (generateGlobalEntryCode): `main` ran twice, as the entry point after the code
         if (mainCalledByFile && signatureDeclarationBaseAST == SyntaxKind::FunctionDeclaration
-            && signatureDeclarationBaseAST.as<FunctionDeclaration>()->body && currentNamespace == rootNamespace
+            && signatureDeclarationBaseAST.as<FunctionDeclaration>()->body && isAtFileLevel()
             && name == MAIN_ENTRY_NAME)
         {
             shadowedLibraryFunctionNames.insert(name);
             name = ".u." + name;
         }
 
-        auto fullName = concatFullNamespaceName(name);
+        auto fullName = plainName ? name : concatFullNamespaceName(name);
 
         // a named function expression held by a variable of its name (`namespace N { export let f = function f() {} }`,
         // `example.isFoo = function isFoo() {}`): the variable is the symbol `N.f` already ("redefinition of symbol
@@ -1415,7 +1416,11 @@ namespace mlirgen
                     || functionLikeDeclarationBaseAST == SyntaxKind::ArrowFunction)
                 {
                     auto dllNameAttr = funcOp->getAttrOfType<mlir::StringAttr>(DLL_NAME);
-                    addFunctionDeclarationToExport(funcProto, currentNamespace, dllNameAttr ? dllNameAttr.getValue() : StringRef(), funcOp);
+                    // (one that keeps its plain name in a module: the importer is told it, #1577)
+                    auto plainName = currentNamespace->isModule && !StringRef(fullName).starts_with(currentNamespace->fullName);
+                    addFunctionDeclarationToExport(
+                        funcProto, currentNamespace,
+                        dllNameAttr ? dllNameAttr.getValue() : plainName ? StringRef(fullName) : StringRef(), funcOp);
                 }
             }
         }

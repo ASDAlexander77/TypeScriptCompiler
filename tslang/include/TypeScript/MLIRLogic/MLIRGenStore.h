@@ -1676,6 +1676,21 @@ struct NamespaceInfo
     // `import * as M`: M has nothing in it, its names are the module's, which are at the top level
     bool isModuleImport = false;
 
+    // a file with an `import` or an `export`: what it declares is in a namespace of its own (#1577)
+    bool isModule = false;
+
+    // `import { a as b } from "./m"`: b is m's a. The modules are several for a library built of several files.
+    struct ImportBinding
+    {
+        llvm::SmallVector<NamespaceInfo::TypePtr> modules;
+        std::string member;
+    };
+    llvm::StringMap<ImportBinding> importBindings;
+
+    // the modules whose every export is a name here too, after this namespace's own names and its bindings:
+    // `export * from "./m"`, a bare `import "./m"` (USER RULING on #1577), and the one behind an `import * as M`
+    llvm::SmallVector<NamespaceInfo::TypePtr> openModules;
+
     NamespaceInfo::TypePtr parentNamespace;
 };
 

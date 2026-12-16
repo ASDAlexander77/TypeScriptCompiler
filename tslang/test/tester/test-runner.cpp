@@ -1,4 +1,5 @@
 #include "helper.h"
+#include <set>
 #include <stdexcept>
 #ifndef WIN32
 #include <unistd.h> // for usleep
@@ -652,6 +653,20 @@ void testFile(std::string file)
     }
 }
 
+// what a file's object is called in the test's folder: its stem, unless another file of the test has it (a/index.ts and
+// b/index.ts, whose objects were one file, written twice)
+static std::string objectStem(const std::string &file, std::set<std::string> &taken)
+{
+    auto stem = fs::path(file).stem().string();
+    auto name = stem;
+    for (auto count = 2; !taken.insert(name).second; count++)
+    {
+        name = stem + "_" + std::to_string(count);
+    }
+
+    return name;
+}
+
 void createMultiCompileBatchFile(std::string tempOutputFileNameNoExt, std::vector<std::string> &files)
 {
     if (gctorsAsMethod)
@@ -679,9 +694,10 @@ void createMultiCompileBatchFile(std::string tempOutputFileNameNoExt, std::vecto
 
     std::stringstream objs;
     auto isFirst = true;
+    std::set<std::string> objectStems;
     for (auto &file : files)
     {
-        auto fileNameWithoutExt = fs::path(file).stem().string();
+        auto fileNameWithoutExt = objectStem(file, objectStems);
         objs << fileNameWithoutExt << ".obj ";
         batFile << "%TSLANGEXEPATH%\\tslang.exe --emit=obj " << (isFirst ? "--entry-point " : "") << tslang_opt << " " << (isFirst ? "" : tslang_opt_ext) << " " << file << " -o=" << fileNameWithoutExt << ".obj" << std::endl;
         isFirst = false;
@@ -716,10 +732,11 @@ void createMultiCompileBatchFile(std::string tempOutputFileNameNoExt, std::vecto
 
     std::stringstream objs;
     auto isFirst = true;
+    std::set<std::string> objectStems;
     for (auto &file : files)
     {
         // prefix with the unique temp name so parallel tests reusing the same source files don't stomp each other's object files
-        auto fileNameWithoutExt = tempOutputFileNameNoExt + "_" + fs::path(file).stem().string();
+        auto fileNameWithoutExt = tempOutputFileNameNoExt + "_" + objectStem(file, objectStems);
         objs << fileNameWithoutExt << ".o ";
         batFile << "$TSLANGEXEPATH/tslang --emit=obj " << (isFirst ? "--entry-point " : "") << tslang_opt << " " << (isFirst ? "" : tslang_opt_ext) << " " << file << " -relocation-model=pic -o=" << fileNameWithoutExt << ".o" << std::endl;
         isFirst = false;
@@ -782,9 +799,10 @@ void createSharedMultiBatchFile(std::string tempOutputFileNameNoExt, std::vector
     std::string shared_filenameNoExt;
     std::stringstream execBat;
     std::stringstream sharedBat;
+    std::set<std::string> objectStems;
     for (auto &file : files)
     {
-        auto fileNameWithoutExt = fs::path(file).stem().string();
+        auto fileNameWithoutExt = objectStem(file, objectStems);
         if (first)
         {
             exec_objs << fileNameWithoutExt << ".obj ";
@@ -882,10 +900,11 @@ void createSharedMultiBatchFile(std::string tempOutputFileNameNoExt, std::vector
     std::string shared_filenameNoExt;
     std::stringstream execBat;
     std::stringstream sharedBat;    
+    std::set<std::string> objectStems;
     for (auto &file : files)
     {
         // prefix with the unique temp name so parallel tests reusing the same source files don't stomp each other's object/shared-lib files
-        auto fileNameWithoutExt = tempOutputFileNameNoExt + "_" + fs::path(file).stem().string();
+        auto fileNameWithoutExt = tempOutputFileNameNoExt + "_" + objectStem(file, objectStems);
         if (first)
         {
             exec_objs << fileNameWithoutExt << ".o ";

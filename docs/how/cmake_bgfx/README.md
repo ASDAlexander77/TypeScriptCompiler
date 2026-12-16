@@ -116,7 +116,8 @@ built. Valid values are `gc` (default), `rc` and `none`; only `gc` links Boehm.
 
 ## How it works
 
-1. **`main_entry.cpp`** calls TypeScript `Main()`, then C++ `run_loop()`.
+1. **`main_entry.cpp`** calls TypeScript `Main()`, then C++ `run_loop()`. `Main` is `@dllexport`, so C++ finds it by that
+   name; any other exported name also carries its module.
 2. **`Main()`** constructs `AppWindow`, which registers `onMessage` and calls `create_bgfx`.
 3. **`run_loop()`** polls GLFW, dispatches `Messages.Frame` each tick, then `Messages.Destroy` on exit.
 4. **CMake `TSLANG` language** compiles `.ts` sources to object files with `tslang --emit=obj`.

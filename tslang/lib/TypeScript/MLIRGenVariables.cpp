@@ -1557,6 +1557,67 @@ namespace mlirgen
         return mlir::success();;
     }
 
+    // `const { C } = M` outside a function, where C is a class of the namespace or the module M: C is another name for it, as
+    // `import C = M.C` makes it, and is left out of the pattern. (A global can't hold a class's name: "failed to legalize
+    // operation 'ts.ClassRef'"; in a function the constant is the class already.)
+    void MLIRGenImpl::bindClassesOfNamespace(VariableDeclaration item, VariableClass varClass)
+    {
+        if (varClass.type != VariableType::Const || varClass.isExport || item->name != SyntaxKind::ObjectBindingPattern
+            || !item->initializer || item->initializer != SyntaxKind::Identifier)
+        {
+            return;
+        }
+
+        auto lookup = [&](StringRef name, auto &&find) {
+            auto found = find(name);
+            return found ? found : searchModules(name, find);
+        };
+
+        NamespaceInfo::TypePtr namespaceInfo;
+        {
+            MLIRNamespaceGuard outward(currentNamespace);
+            auto name = MLIRHelper::getName(item->initializer.as<Identifier>());
+            for (; currentNamespace && !namespaceInfo; currentNamespace = currentNamespace->parentNamespace)
+            {
+                namespaceInfo = lookup(name, [&](StringRef name) {
+                    return getNamespaceMap().count(name) ? getNamespaceMap().lookup(name) : NamespaceInfo::TypePtr();
+                });
+            }
+        }
+
+        if (!namespaceInfo)
+        {
+            return;
+        }
+
+        auto pattern = item->name.as<ObjectBindingPattern>();
+        NodeArray<BindingElement> others;
+        for (auto element : pattern->elements)
+        {
+            ClassInfo::TypePtr classInfo;
+            if (!element->dotDotDotToken && !element->initializer && element->name == SyntaxKind::Identifier
+                && (!element->propertyName || element->propertyName == SyntaxKind::Identifier))
+            {
+                MLIRNamespaceGuard inNamespace(currentNamespace);
+                currentNamespace = namespaceInfo;
+                classInfo = lookup(element->propertyName ? MLIRHelper::getName(element->propertyName) : MLIRHelper::getName(element->name),
+                                   [&](StringRef name) {
+                                       return getClassesMap().count(name) ? getClassesMap().lookup(name) : ClassInfo::TypePtr();
+                                   });
+            }
+
+            if (!classInfo)
+            {
+                others.push_back(element);
+                continue;
+            }
+
+            getImportEqualsMap()[MLIRHelper::getName(element->name, stringAllocator)] = classInfo->fullName;
+        }
+
+        pattern->elements = others;
+    }
+
     mlir::LogicalResult MLIRGenImpl::processDeclarationName(DeclarationName name, VariableClass varClass,
                             TypeValueInitFuncType func, const GenContext &genContext, bool showWarnings)
     {
@@ -1935,6 +1996,19 @@ namespace mlirgen
         if ((item->internalFlags & InternalFlags::ForceConstRef) == InternalFlags::ForceConstRef)
         {
             valClassItem = VariableType::ConstRef;
+        }
+
+        auto isObjectPattern = !genContext.funcOp && item->name == SyntaxKind::ObjectBindingPattern;
+        auto hadNames = isObjectPattern && item->name.as<ObjectBindingPattern>()->elements.size() > 0;
+        if (isObjectPattern)
+        {
+            bindClassesOfNamespace(item, varClass);
+        }
+
+        if (hadNames && item->name.as<ObjectBindingPattern>()->elements.empty())
+        {
+            // every one a class of the namespace
+            return mlir::success();
         }
 
         if (!genContext.funcOp && (item->name == SyntaxKind::ObjectBindingPattern || item->name == SyntaxKind::ArrayBindingPattern))
@@ -3870,7 +3944,18 @@ namespace mlirgen
         return expandTypeAlias(location, name, [&]() { return getType(typeNode, genericTypeGenContext); });
     }
 
+    // a type the namespace declares, or else one of the modules it imports (#1577)
     mlir::Type MLIRGenImpl::resolveTypeByNameInNamespace(mlir::Location location, StringRef name, const GenContext &genContext)
+    {
+        if (auto type = resolveOwnTypeByName(location, name, genContext))
+        {
+            return type;
+        }
+
+        return searchModules(name, [&](StringRef member) { return resolveOwnTypeByName(location, member, genContext); });
+    }
+
+    mlir::Type MLIRGenImpl::resolveOwnTypeByName(mlir::Location location, StringRef name, const GenContext &genContext)
     {
         // support generic types
         if (genContext.typeParamsWithArgs.size() > 0)
@@ -4029,7 +4114,7 @@ namespace mlirgen
         if (auto target = resolveImportAlias(name); !target.empty() && !resolvingImportAlias)
         {
             MLIRValueGuard<bool> aliasGuard(resolvingImportAlias, true);
-            return resolveTypeByNameInNamespace(location, target, genContext);
+            return resolveOwnTypeByName(location, target, genContext);
         }
 
         return mlir::Type();
@@ -4079,7 +4164,33 @@ namespace mlirgen
         return mlir::Type();    
     }
 
+    // a name the namespace declares, or else one of the modules it imports (#1577)
     mlir::Value MLIRGenImpl::resolveIdentifierInNamespace(mlir::Location location, StringRef name, const GenContext &genContext)
+    {
+        if (auto value = resolveOwnIdentifier(location, name, genContext))
+        {
+            // (an interface is a type alone: the value is what the file imports by the name, `import a from "./m";
+            // interface a {}`)
+            auto interfaceRefOp = value.getDefiningOp<mlir_ts::InterfaceRefOp>();
+            if (!interfaceRefOp || !currentNamespace->importBindings.count(name))
+            {
+                return value;
+            }
+
+            auto imported = searchModules(name, [&](StringRef member) { return resolveOwnIdentifier(location, member, genContext); });
+            if (!imported)
+            {
+                return value;
+            }
+
+            interfaceRefOp->erase();
+            return imported;
+        }
+
+        return searchModules(name, [&](StringRef member) { return resolveOwnIdentifier(location, member, genContext); });
+    }
+
+    mlir::Value MLIRGenImpl::resolveOwnIdentifier(mlir::Location location, StringRef name, const GenContext &genContext)
     {
         // a function of the program named as one of the default library is `.u.<name>` (getNameOfFunction): the
         // program's code calls it, the library's code (a generic of it instantiated here) still the library's
@@ -4088,7 +4199,7 @@ namespace mlirgen
             auto programName = (".u." + name).str();
             if (getGenericFunctionMap().count(programName) || getFunctionMap().count(programName))
             {
-                return resolveIdentifierInNamespace(location, programName, genContext);
+                return resolveOwnIdentifier(location, programName, genContext);
             }
         }
 
@@ -4178,10 +4289,10 @@ namespace mlirgen
         if (auto target = resolveImportAlias(name); !target.empty() && !resolvingImportAlias)
         {
             MLIRValueGuard<bool> aliasGuard(resolvingImportAlias, true);
-            return resolveIdentifierInNamespace(location, target, genContext);
+            return resolveOwnIdentifier(location, target, genContext);
         }
 
-        auto type = resolveTypeByNameInNamespace(location, name, genContext);
+        auto type = resolveOwnTypeByName(location, name, genContext);
 
         // a type parameter is no value: `new A()` in `<A,>(x: A) => new A()` is the class `A` of this namespace or one
         // around it, not the type the parameter is given ("'new' on a value of type 'any'", TSLANG 191). One given a

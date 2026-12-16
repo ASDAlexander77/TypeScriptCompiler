@@ -2395,12 +2395,35 @@ endforeach()
 foreach(mm gc rc none)
     tslang_add_test(NAME test-compile-${mm}-export-import-own-names COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/import_own_names.ts" "${PROJECT_SOURCE_DIR}/test/tester/tests/export_own_names.ts" "${PROJECT_SOURCE_DIR}/test/tester/tests/export_own_names_deep.ts")
 endforeach()
-# (as a shared library on Windows only: on Linux the program's `hidden` takes the place of the library's, #1579)
-if (WIN32)
 foreach(mm gc rc none)
     tslang_add_test(NAME test-compile-${mm}-shared-export-import-own-names COMMAND test-runner -shared -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/import_own_names.ts" "${PROJECT_SOURCE_DIR}/test/tester/tests/export_own_names.ts" "${PROJECT_SOURCE_DIR}/test/tester/tests/export_own_names_deep.ts")
 endforeach()
-endif()
+
+# what a module declares is named with the module: two modules may export the same names (#1577)
+foreach(mm gc rc none own)
+    tslang_add_test(NAME test-jit-${mm}-import-module-names COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/import_module_names.ts")
+    tslang_add_test(NAME test-jit-${mm}-import-module-reexports COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/import_module_reexports.ts")
+    # a generic's type arguments are read where it is named, not where it is declared
+    tslang_add_test(NAME test-jit-${mm}-import-module-type-args COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/import_module_type_args.ts")
+    tslang_add_test(NAME test-compile-${mm}-import-module-type-args COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/import_module_type_args.ts" "${PROJECT_SOURCE_DIR}/test/tester/tests/import_module_type_args_lib.ts")
+endforeach()
+foreach(mm gc rc none own)
+    foreach(program import_module_names import_module_reexports)
+        set(files one/index.ts two/index.ts)
+        if (program STREQUAL import_module_reexports)
+            list(APPEND files one/extra.ts index.ts)
+        endif()
+        list(TRANSFORM files PREPEND "${PROJECT_SOURCE_DIR}/test/tester/tests/module_names/")
+        string(REPLACE "_" "-" name "${program}")
+        tslang_add_test(NAME test-compile-${mm}-${name} COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/${program}.ts" ${files})
+    endforeach()
+endforeach()
+foreach(mm gc rc none own)
+    tslang_add_test(NAME test-jit-${mm}-import-same-names COMMAND test-runner -jit -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/import_same_names.ts")
+    tslang_add_test(NAME test-compile-${mm}-import-same-names COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/import_same_names.ts" "${PROJECT_SOURCE_DIR}/test/tester/tests/export_same_names.ts" "${PROJECT_SOURCE_DIR}/test/tester/tests/export_same_names_b.ts")
+    tslang_add_test(NAME test-compile-${mm}-shared-import-same-names COMMAND test-runner -shared -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/import_same_names.ts" "${PROJECT_SOURCE_DIR}/test/tester/tests/export_same_names.ts" "${PROJECT_SOURCE_DIR}/test/tester/tests/export_same_names_b.ts")
+    tslang_add_test(NAME test-jit-${mm}-shared-import-same-names COMMAND test-runner -jit -shared -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/import_same_names.ts" "${PROJECT_SOURCE_DIR}/test/tester/tests/export_same_names.ts" "${PROJECT_SOURCE_DIR}/test/tester/tests/export_same_names_b.ts")
+endforeach()
 
 # an any narrowed to a number and made a string of (#1573)
 foreach(mm gc rc none own)
@@ -4228,7 +4251,7 @@ if (WIN32)
     add_test(NAME test-export-generator-method
              COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib
                      "${PROJECT_SOURCE_DIR}/test/tester/tests/export_final_class.ts" -o -)
-    set_tests_properties(test-export-generator-method PROPERTIES PASS_REGULAR_EXPRESSION "define dllexport ptr @Counter.upTo"
+    set_tests_properties(test-export-generator-method PROPERTIES PASS_REGULAR_EXPRESSION "define dllexport ptr @export_final_class_[0-9]+.Counter.upTo"
                                                                  FAIL_REGULAR_EXPRESSION "error|Stack dump")
 endif()
 # ...and linked against its import library (`@static import`), with members from a base its
@@ -7451,7 +7474,7 @@ add_test(NAME test-endless-loop-no-mustprogress
                  "${PROJECT_SOURCE_DIR}/test/tester/tests/00endless_loop_no_mustprogress.ts" -o -)
 set_tests_properties(test-endless-loop-no-mustprogress
                      PROPERTIES PASS_REGULAR_EXPRESSION "define"
-                                FAIL_REGULAR_EXPRESSION "mustprogress|llvm\\.trap|unreachable|Stack dump|Assertion failed")
+                                FAIL_REGULAR_EXPRESSION "[ {]mustprogress|llvm\\.trap|unreachable|Stack dump|Assertion failed")
 # ...and the program around such loops runs
 tslang_add_test(NAME test-jit-00-endless-loop-no-mustprogress COMMAND test-runner -jit "${PROJECT_SOURCE_DIR}/test/tester/tests/00endless_loop_no_mustprogress.ts")
 
@@ -8018,8 +8041,8 @@ foreach(mortal_test export typeof static_twice static_method)
              COMMAND $<TARGET_FILE:tslang> --emit=mlir-affine --no-default-lib -mm=own
                      "${PROJECT_SOURCE_DIR}/test/tester/own/own_global_mortal_${mortal_test}.ts")
     set_tests_properties(test-own-global-mortal-${mortal_name}
-                         PROPERTIES PASS_REGULAR_EXPRESSION "global_name = @I([.]w)?}> {__own_immortal}"
-                                    FAIL_REGULAR_EXPRESSION "global_name = @M[^}]*}> {__own_immortal}|error|Stack dump")
+                         PROPERTIES PASS_REGULAR_EXPRESSION "global_name = @(own_global_mortal_export_[0-9]+[.])?I([.]w)?}> {__own_immortal}"
+                                    FAIL_REGULAR_EXPRESSION "global_name = @(own_global_mortal_export_[0-9]+[.])?M[^}]*}> {__own_immortal}|error|Stack dump")
 endforeach()
 
 # An object literal that owns its fields moves anywhere a fresh object does under own (spec 27);
