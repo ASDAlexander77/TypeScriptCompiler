@@ -163,5 +163,24 @@ function main() {
     npuRun(o, (u, v) => npuReshape(u * u, [2, 4, 4, 1]) * npuReshape(v * v, [2, 4, 1, 1]), [u, 2, 4, 4], [v, 2, 4, 1]);
     check("rows times weights, both computed", o, wantO);
 
+    // by an operation of one array first, then the view
+    for (let i = 0; i < 32; i++) wantO[i] = <f16>(Math.max(at(u, i), 0) * at(v, i / 4 as int) * 2);
+    npuRun(o, (u, v) => npuReshape(Math.max(u, 0), [2, 4, 4, 1]) * npuReshape(v * 2, [2, 4, 1, 1]),
+        [u, 2, 4, 4], [v, 2, 4, 1]);
+    check("rows above 0 times weights", o, wantO);
+    // no view: a last size of 1
+    const t = made(24, 7919, 1013), b = made(8, 104729, 997), r = zeros(24), wantR = zeros(24);
+    for (let i = 0; i < 24; i++) wantR[i] = <f16>(Math.max(at(t, i), 0) * at(b, i / 3 as int));
+    npuRun(r, (t, b) => Math.max(t, 0) * b, [t, 4, 2, 3, 1], [b, 4, 2, 1, 1]);
+    check("above 0 times weights, the last size 1", r, wantR);
+
+    // a relu of a sum stretched along the rows, which the compiler left out (#1592)
+    const q16 = made(256, 7919, 1013), r16 = made(16, 104729, 997), s16 = zeros(256), want16 = zeros(256);
+    for (let i = 0; i < 256; i++) want16[i] = <f16>Math.max(at(q16, i) + at(r16, i / 16 as int), 0);
+    npuRun(s16, (q, r) => Math.max(q + r, 0), [q16, 16, 16], [r16, 16, 1]);
+    check("a sum above 0", s16, want16);
+    npuRun(s16, (q, r) => npuRelu(q + r), [q16, 16, 16], [r16, 16, 1]);
+    check("npuRelu of a sum", s16, want16);
+
     if (bad == 0) print("npu views: ok");
 }
