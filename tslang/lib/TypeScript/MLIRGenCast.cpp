@@ -3454,8 +3454,8 @@ namespace mlirgen
         // ...and an array of any other elements given as `any[]` (`("a" | "b")[]` for a parameter
         // `ReadonlyArray<T>` inferred `any`): each element is boxed on its own
         auto boxesElements = [&]() {
-            return isa<mlir_ts::AnyType>(elementType) && !isa<mlir_ts::AnyType>(srcElementType)
-                && !isa<mlir_ts::ArrayType>(srcElementType);
+            return isa<mlir_ts::AnyType, mlir_ts::UnknownType>(elementType)
+                && !isa<mlir_ts::AnyType, mlir_ts::UnknownType>(srcElementType);
         };
 
         // ...and an array of a union said to be an array of members of it (`x.slice(1) as readonly string[]` of
@@ -6068,7 +6068,10 @@ namespace mlirgen
             {
                 llvm::StringMap<std::pair<ts::TypeParameterDOM::TypePtr,mlir::Type>> typeParamsWithArgs;
                 auto extendsResult = mth.extendsType(location, valueArrayType.getElementType(), arrayType.getElementType(), typeParamsWithArgs);
-                if (extendsResult != ExtendsResult::True)
+                // (`any[]` and `unknown[]` are one array)
+                auto isBox = [](mlir::Type type) { return isa<mlir_ts::AnyType, mlir_ts::UnknownType>(type); };
+                if (extendsResult != ExtendsResult::True
+                    && !(isBox(valueArrayType.getElementType()) && isBox(arrayType.getElementType())))
                 {
                     emitError(location, "invalid cast from ") << to_print(valueType) << " to " << to_print(type)
                         << " as element type " << to_print(arrayType.getElementType()) << " is not base of type "
