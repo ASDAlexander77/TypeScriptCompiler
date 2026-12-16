@@ -36,7 +36,27 @@ function parse(s: string): Reply {
 
 const short = (s: string): Reply => s.length > 2 ? ["ok", s + "!"] : ["err", s.length];
 
+// a tuple made in a branch holds what the branch made: read after other strings are made in its place
+function pair(s: string, c: boolean) {
+    const p: [string, string] = c ? [s + "!", "k" + s] : [s + "?", "n" + s];
+    let other = "";
+    for (let i = 0; i < 4; i++) other = other + "#" + i;
+    return p[0] + p[1] + other.length;
+}
+
+function maybe(s: string): [string, number] | undefined {
+    return s.length > 2 ? [s + "!", 1] : undefined;
+}
+
 function main() {
+    for (let i = 0; i < 20; i++) {
+        assert(pair("ab" + i, true) == "ab" + i + "!kab" + i + "8" && pair("cd" + i, false) == "cd" + i + "?ncd" + i + "8");
+        const m = maybe("m" + i + "xx");
+        assert(m![0] == "m" + i + "xx!" && m![1] == 1 && maybe("z") === undefined);
+        const w = i % 2 == 0 ? short("w" + i + "ww") : parse("v");
+        assert(w[0] == (i % 2 == 0 ? "ok" : "err"));
+    }
+
     assert(getter(3)() == 3);
     const z: number | undefined = 4;
     const k: { n?: number; s?: string } = { n: 2, s: "q" };

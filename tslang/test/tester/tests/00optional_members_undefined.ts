@@ -31,7 +31,16 @@ function has(u: Item) {
     return "n" in u;
 }
 
+// a type parameter given by an optional member is the member's type, not it or undefined
+interface Options<S> { state?: S; view?: (s: S) => S }
+function run<S>(o: Options<S>, or: S): S {
+    return o.view!(o.state ?? or);
+}
+
 function main() {
+    const ran = run({ state: 100, view: s => s + 1 }, 5);
+    assert(ran == 101);
+
     for (let i = 0; i < 3; i++) {
         const u: Item = { id: 1, n: 4, b: true, s: "q" + i, a: [i] };
         assert(u.n == 4 && u.b && u.s == "q" + i && u.a!.length == 1);

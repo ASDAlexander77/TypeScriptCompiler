@@ -6,7 +6,8 @@
 - `() => x!` returns a `number` for an `x: number | undefined` (#1651).
 - `const f: Function = () => {}` at the top of a module, and a `Function` as a `(...a: any[]) => void` (#1652). A callback that
   returns nothing gives `undefined` where `any` is expected; it gave whatever was in memory.
-- `return c ? ["ok", s] : ["err", n]` of a union of tuples under `-mm=own` (#1655).
+- `return c ? ["ok", s] : ["err", n]` of a union of tuples under `-mm=own` (#1655). Under `-mm=rc` a tuple made in a branch of a
+  `?:` held freed memory when an element was made there too (`s + "!"`).
 - A tuple whose elements have names, `[x: number, y: string]`, has a `length`, and is iterated, indexed and spread as any
   other tuple (#1650). The names stay readable as fields, `p.x`, which TypeScript refuses.
 - `new Promise(executor)` is refused with a message that says what to write instead (#1653).

@@ -1428,6 +1428,31 @@ namespace mlirgen
                 return array;
             };
 
+            // -mm=rc: so is a tuple a branch makes (`c ? ["ok", s + "!"] : ["err", n]`): what it holds was given back at the
+            // end of the branch, and the tuple outside it held freed memory
+            auto ownTupleOfBranch = [&](mlir::Value value) {
+                auto castOp = value.getDefiningOp<mlir_ts::CastOp>();
+                if (castOp && isa<mlir_ts::UnionType, mlir_ts::OptionalType>(castOp.getType()))
+                {
+                    value = castOp.getIn();
+                }
+                else if (auto optionalValueOp = value.getDefiningOp<mlir_ts::OptionalValueOp>())
+                {
+                    value = optionalValueOp.getIn();
+                }
+
+                auto tupleOp = value.getDefiningOp<mlir_ts::CreateTupleOp>();
+                if (compileOptions.isRefCounted() && compileOptions.memoryModel != MemoryModelOwn && tupleOp
+                    && !tupleOp->hasAttr(OWNED_RESULT_ATTR_NAME) && mth.ownsHeapMemory(location, value.getType()))
+                {
+                    // taken over before it is made: what was made for it is given back right after its last use, which this is
+                    mlir::OpBuilder::InsertionGuard guard(builder);
+                    builder.setInsertionPoint(tupleOp);
+                    mlirGenRetainCaptured(location, tupleOp->getOperands());
+                    tupleOp->setAttr(OWNED_RESULT_ATTR_NAME, builder.getUnitAttr());
+                }
+            };
+
             auto falseArray = arrayOfLiteral(resultFalse);
             if (!falseArray)
             {
@@ -1435,6 +1460,7 @@ namespace mlirgen
             }
 
             CAST_A(falseRes, location, resultType, falseArray, genContext)
+            ownTupleOfBranch(falseRes);
             builder.create<mlir_ts::ResultOp>(location, mlir::ValueRange{falseRes});
 
             // finish type of IfOp and WhenTrue clause
@@ -1447,6 +1473,7 @@ namespace mlirgen
             }
 
             CAST_A(trueRes, location, resultType, trueArray, genContext);
+            ownTupleOfBranch(trueRes);
             builder.create<mlir_ts::ResultOp>(location, mlir::ValueRange{trueRes});
         }
         else
