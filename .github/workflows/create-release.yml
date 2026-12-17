@@ -99,9 +99,15 @@ jobs:
                 "$_"
                 Get-Process | Where-Object { $_.Path -like "$pwd\*" } | ForEach-Object {
                   "ending $($_.Id) $($_.Path), started $($_.StartTime)"
-                  Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue
+                  try { Stop-Process -Id $_.Id -Force -ErrorAction Stop } catch { "not ended: $_" }
                 }
                 if ($try -ge 12) {
+                  # a process that can't be ended (an lld.exe, for days) keeps the folder it was started in: emptied, that
+                  # folder is as good as none. A file that stays is an error
+                  Get-ChildItem -Recurse -Force -File $old | Remove-Item -Force -ErrorAction SilentlyContinue
+                  $left = @(Get-ChildItem -Recurse -Force -File $old)
+                  if (!$left) { "::warning::$old is emptied, but a process keeps a folder of it open"; break }
+                  "files left:"; $left | Select-Object -First 20 -ExpandProperty FullName
                   # (one whose program is elsewhere, run from that folder)
                   Get-Process | Sort-Object StartTime | Format-Table Id, StartTime, ProcessName, Path | Out-String -Width 200
                   "::error::$old is still in use"; exit 1

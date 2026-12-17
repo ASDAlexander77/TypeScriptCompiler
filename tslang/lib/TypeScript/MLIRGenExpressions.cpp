@@ -3147,9 +3147,11 @@ namespace mlirgen
         }
 
         auto isAny = isa<mlir_ts::AnyType, mlir_ts::UnknownType>(objectValue.getType());
-        // a value of type `object` (object<any>): its keys, as an `any`'s, are known at run time only
+        // a value of type `object` (object<any>): its keys, as an `any`'s, are known at run time only. So are those of the
+        // object an interface value holds (#1663)
         if (method == "keys")
         {
+            isAny = isAny || isInterfaceOrMissing(objectValue.getType());
             if (auto objectType = dyn_cast<mlir_ts::ObjectType>(objectValue.getType()))
             {
                 isAny = isAny || isa<mlir_ts::AnyType>(objectType.getStorageType());
@@ -4141,6 +4143,15 @@ namespace mlirgen
             auto object = mlirGen(callExpression->arguments.front(), genContext);
             EXIT_IF_FAILED_OR_NO_VALUE(object)
             return V(builder.create<mlir_ts::ActualClassKeysOp>(location, getOpaqueType(), V(object)));
+        }
+
+        // `__interface_object_box(o)` of an interface's keys adapter (makeAnyKeysAdapter): the object it holds, as `any`
+        if (callExpr == SyntaxKind::Identifier && MLIRHelper::getName(callExpr.as<Identifier>()) == ".interface_object_box"
+            && callExpression->arguments.size() == 1)
+        {
+            auto object = mlirGen(callExpression->arguments.front(), genContext);
+            EXIT_IF_FAILED_OR_NO_VALUE(object)
+            return V(builder.create<mlir_ts::InterfaceObjectBoxOp>(location, getAnyType(), V(object)));
         }
 
         // `Shared.count(s)` (own spec 23.1), unless the program declares its own `Shared`, which

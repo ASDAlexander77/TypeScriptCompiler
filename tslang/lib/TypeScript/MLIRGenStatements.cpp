@@ -3160,7 +3160,16 @@ namespace mlirgen
         // first turn, as JavaScript reads them; the body reads `x[key]` through the adapter too.
         // A dictionary's keys are its entries', listed by it (`keys`), in the order they were added.
         auto dictionary = iteratedType && dictionaryClassInfoOf(iteratedType, genContext);
-        if (iteratedType && (isa<mlir_ts::AnyType>(iteratedType) || isa<mlir_ts::UnknownType>(iteratedType) || dictionary))
+        // So is the object an interface value holds: its keys, not the interface's alone (it was taken for an array, #1663).
+        auto interfaceValue = iteratedType && isInterfaceOrMissing(iteratedType);
+        if (interfaceValue && compileOptions.memoryModel == MemoryModelOwn)
+        {
+            emitError(location) << "'for...in' of a value of type '" << to_print(iteratedType)
+                                << "' is not supported under -mm=own: the keys are those of the object it holds, known at run time only";
+            return mlir::failure();
+        }
+
+        if (iteratedType && (isa<mlir_ts::AnyType, mlir_ts::UnknownType>(iteratedType) || interfaceValue || dictionary))
         {
             auto iteratedLocation = loc(forInStatementAST->expression);
             auto iterated = mlirGen(forInStatementAST->expression, genContext);

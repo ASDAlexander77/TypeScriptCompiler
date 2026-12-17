@@ -10619,6 +10619,17 @@ class MLIRGenImpl
         return holds;
     }
 
+    // an interface, or one that may be null or undefined (`I | null`)
+    bool isInterfaceOrMissing(mlir::Type type)
+    {
+        type = mth.stripOptionalType(type);
+        auto unionType = dyn_cast<mlir_ts::UnionType>(type);
+        return isa<mlir_ts::InterfaceType>(type)
+            || (unionType && llvm::any_of(unionType.getTypes(), [](mlir::Type member) { return isa<mlir_ts::InterfaceType>(member); })
+                && llvm::all_of(unionType.getTypes(), [](mlir::Type member) {
+                       return isa<mlir_ts::InterfaceType, mlir_ts::NullType, mlir_ts::UndefinedType>(member); }));
+    }
+
     // Whether every member of a tagged union is told apart by its tag alone (ts.IsTypeTagOf): an object shape or an
     // array by its layout, an interface by its name, a primitive by its type - and no two members alike. (Classes are
     // told by `instanceof`, functions not at all.) `oneClass`: one class among them is what is left when no other is it
@@ -18617,6 +18628,11 @@ class MLIRGenImpl
 
     // types boxed whose keys adapters are still to be made
     SmallVector<std::pair<mlir::Location, mlir::Type>> anyKeysAdaptersPending;
+
+    // what interface values are made of in the module (mlirGenInterfaceVTableTypeTag), and whether the keys of an
+    // interface value are read in it: then each of those has a keys adapter (makePendingAnyKeysAdapters)
+    llvm::SetVector<mlir::Type> interfaceImplementers;
+    bool interfaceKeysRead = false;
 
     // Member tables (MLIRGenMemberTable.cpp, MEMBERS_NAME). An entry as it is collected.
     struct MemberTableEntry
