@@ -1922,6 +1922,27 @@ namespace mlirgen
         addInheritedStaticsReadingThis(classDeclarationAST, newClassPtr);
         inheritAbstractFieldAccessorMarkers(classDeclarationAST, newClassPtr);
 
+        // the indexer's `get` and `set` next: a member before them (`static of(v) { const r = new V<T>(1); r[0] = v; }`)
+        // reads and writes through them, and found none (#1677). One that can't be made yet is made in its turn, below
+        if (!newClassPtr->indexes.empty())
+        {
+            auto orderWeight = static_cast<int>(newClassPtr->extraMembers.size());
+            for (auto &classMember : classDeclarationAST->members)
+            {
+                orderWeight++;
+                if (classMember != SyntaxKind::MethodDeclaration || hasModifier(classMember, SyntaxKind::StaticKeyword))
+                {
+                    continue;
+                }
+
+                auto memberName = MLIRHelper::getName(classMember->name);
+                if (memberName == INDEX_ACCESS_GET_FIELD_NAME || memberName == INDEX_ACCESS_SET_FIELD_NAME)
+                {
+                    (void)mlirGenClassMethodMember(classDeclarationAST, newClassPtr, classMember, orderWeight, genContext);
+                }
+            }
+        }
+
         // add methods when we have classType
         auto notResolved = 0;
         do

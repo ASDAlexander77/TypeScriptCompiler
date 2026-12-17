@@ -385,7 +385,10 @@ class TypeOfOpHelper
         return typeDescriptorValue(loc, type);
     }
 
-    mlir::Value typeOfLogic(mlir::Location loc, mlir::Value value, mlir::Type origType, CompileOptions& compileOptions)
+    // `asksNull`: the program's `typeof s` of a `string | null` or a function that may be null, one pointer with no tag, asks
+    // whether it is null (#1673)
+    mlir::Value typeOfLogic(mlir::Location loc, mlir::Value value, mlir::Type origType, CompileOptions& compileOptions,
+                            bool asksNull = false)
     {
         // `unknown` holds the box `any` does
         if (isa<mlir_ts::AnyType, mlir_ts::UnknownType>(origType))
@@ -408,7 +411,9 @@ class TypeOfOpHelper
 
             // `T | null` of a @value type that holds null in a pointer of its own (MLIRTypeHelper::
             // getValueNullNiche) is T with no tag: null is that pointer null, so asked here
-            if (isa<mlir_ts::ValueType>(baseType))
+            auto isNullablePointer = asksNull && (isa<mlir_ts::StringType>(baseType) || mth.isAnyFunctionType(baseType))
+                && llvm::any_of(unionType.getTypes(), [](mlir::Type member) { return isa<mlir_ts::NullType>(member); });
+            if (isa<mlir_ts::ValueType>(baseType) || isNullablePointer)
             {
                 auto stringType = mlir_ts::StringType::get(rewriter.getContext());
                 auto nullValue = rewriter.create<mlir_ts::NullOp>(loc, mlir_ts::NullType::get(rewriter.getContext()));
@@ -445,7 +450,7 @@ class TypeOfOpHelper
             rewriter.setInsertionPointToStart(&thenRegion.back());
 
             mlir::Value valueOfOpt = rewriter.create<mlir_ts::ValueOp>(loc, subType.getElementType(), value);
-            auto typeOfValue = typeOfLogic(loc, valueOfOpt, valueOfOpt.getType(), compileOptions);
+            auto typeOfValue = typeOfLogic(loc, valueOfOpt, valueOfOpt.getType(), compileOptions, asksNull);
             rewriter.create<mlir_ts::ResultOp>(loc, typeOfValue);
 
             // else block

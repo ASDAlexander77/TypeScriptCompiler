@@ -4310,7 +4310,9 @@ class MLIRGenImpl
         {
             // the short name: getNameOfFunction qualifies it with the namespace itself, and the
             // function's name-without-namespace is what __decls prints inside `namespace X { }`
-            genContextWithNameReceiver.receiverName = variableDeclarationInfo.variableName;
+            // (`const log = (s: string) => ...` named as a function of the default library: `.u.log`, as the variable)
+            genContextWithNameReceiver.receiverName = variableDeclarationInfo.isGlobal && isShadowingVariable(variableDeclarationInfo.variableName)
+                ? variableDeclarationInfo.fullName : variableDeclarationInfo.variableName;
         }
         else
         {
@@ -5859,13 +5861,28 @@ class MLIRGenImpl
             }
 
             // `@sharesElements` names nothing: made for an element type that owns a block of its own,
-            // the function is marked with it (spec 73)
+            // the function is marked with it (spec 73). `@sharesElements("inner")` is for one that shares the elements of
+            // the elements that are arrays, not those arrays (`flat`): each member of the element type is asked about,
+            // an array as what it holds
             if (name == SHARES_ELEMENTS_DECORATOR)
             {
                 MLIRTypeHelper mth(builder.getContext(), compileOptions);
+                auto inner = !args.empty() && args.front() == "inner";
+                SmallVector<mlir::Type> sharedTypes;
                 for (auto &entry : genContext.typeParamsWithArgs)
                 {
-                    auto type = mth.stripLiteralType(std::get<1>(entry.getValue()));
+                    auto type = std::get<1>(entry.getValue());
+                    auto unionType = inner ? mlir::dyn_cast_or_null<mlir_ts::UnionType>(type) : mlir_ts::UnionType();
+                    for (auto member : unionType ? unionType.getTypes() : mlir::ArrayRef<mlir::Type>(type))
+                    {
+                        auto arrayType = inner ? mlir::dyn_cast_or_null<mlir_ts::ArrayType>(member) : mlir_ts::ArrayType();
+                        sharedTypes.push_back(arrayType ? arrayType.getElementType() : member);
+                    }
+                }
+
+                for (auto sharedType : sharedTypes)
+                {
+                    auto type = mth.stripLiteralType(sharedType);
                     // a string, and a union of one with data nothing owns (`number | string`), is copied
                     // rather than given a second owner (own_facts::isCopyableValue)
                     if (!type || mlir::isa<mlir_ts::NamedGenericType, mlir_ts::StringType, mlir_ts::AnyType, mlir_ts::UnknownType>(type) ||
@@ -29028,6 +29045,14 @@ class MLIRGenImpl
     // ...and the names the program's functions have taken so: the program's code calls its own by them
     // (resolveIdentifierInNamespace)
     llvm::StringSet<> shadowedLibraryFunctionNames;
+    // ...and those its file-level variables have (enterModuleNamespace): such a variable is `.u.<name>` (registerVariable)
+    llvm::StringSet<> shadowingVariableNames;
+    // whether the program's code names a variable of its own by `name`, not the library's function
+    bool isShadowingVariable(StringRef name)
+    {
+        return !shadowingVariableNames.empty() && currentNamespace == rootNamespace && shadowingVariableNames.contains(name)
+            && !isGeneratingDefaultLib();
+    }
     // the main file's top-level code calls `main()` itself (`function main() {} ... main();`, #1215): its `main` is
     // a function of its own, `.u.main`, which that call runs, and the program's entry point is the top-level code.
     // As the entry point too, `main` ran twice.

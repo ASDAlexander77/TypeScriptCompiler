@@ -1191,7 +1191,11 @@ namespace mlirgen
 
     mlir::Type MLIRGenImpl::numberWhereConstraintSays(mlir::Type type, mlir::Type constraintType)
     {
-        if (!constraintType || !isa<mlir::IntegerType>(type))
+        // (an index too, what `.length` is, and an f32: #1669; not an f128, which a number does not hold)
+        auto isPartOfNumber = [](mlir::Type member) {
+            return member.isIntOrIndex() || (isa<mlir::FloatType>(member) && member.getIntOrFloatBitWidth() <= 64);
+        };
+        if (!constraintType || !isPartOfNumber(type))
         {
             return type;
         }
@@ -1466,6 +1470,46 @@ namespace mlirgen
 
             LLVM_DEBUG(llvm::dbgs()
                             << "\n!! param type for arrow func[" << paramIndex << "]: " << recreatedParamType << "\n";);
+
+            // `xs.reduce((a, b) => a + b, 0)`: V is known from the integer literal alone, an s32, and the arrow was given
+            // it for its result, so each sum of fractions was cut to an integer (#1672). The arrow's own result says
+            // what V is, with an s32 for the V it takes: a number, or an integer, which V stays
+            if (auto resultName = dyn_cast_or_null<mlir_ts::NamedGenericType>(
+                    mth.isAnyFunctionType(paramType) ? mth.getReturnTypeFromFuncRef(paramType) : mlir::Type()))
+            {
+                auto &typeParams = genericTypeGenContext.typeParamsWithArgs;
+                auto found = typeParams.find(resultName.getName().getValue());
+                auto literalType = found != typeParams.end() ? dyn_cast_or_null<mlir_ts::LiteralType>(found->getValue().second)
+                                                             : mlir_ts::LiteralType();
+                if (literalType && isa<mlir::IntegerType>(literalType.getElementType()))
+                {
+                    SmallVector<mlir::Type> inputs;
+                    for (auto input : mth.getParamsFromFuncRef(recreatedParamType))
+                    {
+                        inputs.push_back(input == literalType ? mth.wideStorageType(input) : input);
+                    }
+
+                    auto openType = mlir_ts::HybridFunctionType::get(
+                        builder.getContext(), inputs, {mlir::Type(resultName)}, false);
+                    GenContext openGenContext(genericTypeGenContext);
+                    openGenContext.typeParamsWithArgs[resultName.getName().getValue()] =
+                        std::make_pair(found->getValue().first, mlir::Type(resultName));
+                    auto ownType = instantiateSpecializedFunctionTypeHelper(location, argOp, openType, true, openGenContext);
+                    auto ownResult = ownType ? mth.getReturnTypeFromFuncRef(ownType) : mlir::Type();
+                    if (ownResult && isa<mlir_ts::NumberType, mlir::FloatType>(ownResult))
+                    {
+                        found->getValue().second = getNumberType();
+                        inputs.clear();
+                        for (auto input : mth.getParamsFromFuncRef(recreatedParamType))
+                        {
+                            inputs.push_back(input == literalType ? mlir::Type(getNumberType()) : input);
+                        }
+
+                        recreatedParamType = mlir_ts::HybridFunctionType::get(
+                            builder.getContext(), inputs, {mlir::Type(getNumberType())}, false);
+                    }
+                }
+            }
 
             auto capturesFirst = false;
             auto newArrowFuncType = instantiateSpecializedFunctionTypeHelper(location, argOp, recreatedParamType,
@@ -2001,7 +2045,7 @@ namespace mlirgen
                 }
 
                 auto widenType = keepsLiteral ? type : mth.wideStorageType(type);
-                if (constraint && isa<mlir::IntegerType>(widenType))
+                if (constraint && widenType && widenType.isIntOrIndexOrFloat())
                 {
                     widenType = numberWhereConstraintSays(widenType, getType(constraint, constraintGenContext));
                 }
