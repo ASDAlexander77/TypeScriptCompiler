@@ -538,7 +538,7 @@ npuRun(rows, (p) => npuSum(p, [1]), [out, 8, 8]);
   split: its calls run one at a time.
 - What is worked out for a group is kept for the run (16 groups), and so is which graph a call is: the same calls with
   the same sizes, on other arrays that are one another's in the same way, go to their graph at once. For a group of 7
-  calls that is about 0.1 ms less each time.
+  calls that is about 0.15 ms less each time (`TSLANG_NPU_VERBOSE=1` says `as before` of such a group).
 
 On the 285K, two kernels one after another (`first` then `second` above), warm: 0.25 to 0.28 ms as one graph against
 0.35 to 0.38 ms one at a time with 16 elements, 0.42 to 0.53 against 0.50 to 0.55 ms with 64K, 2.2 to 2.35 against

@@ -38,7 +38,7 @@ function wobble(i: int, x: f16[]) {
 
 function make(n: int, k: int) {
     const x: f16[] = [];
-    for (let i = 0; i < n; i++) x.push(<f16>(((i * k) % 13) - 6));
+    for (let i = 0; i < n; i++) x.push(<f16>(((i * k + again * 5) % 13) - 6));
     return x;
 }
 
@@ -54,7 +54,9 @@ function check(what: string, got: f16[], want: f16[], n: int) {
     }
 }
 
-function main() {
+let again = 0; // the second time through: other numbers, the groups' plans kept from the first
+
+function groups() {
     const n = 64;
     const a = make(n, 3);
     const b = make(n, 5);
@@ -215,5 +217,38 @@ function main() {
     for (let r = 0; r < 12; r++) for (let i = 0; i < n; i++) wobble(i, cbig);
     check("big", big, cbig, n);
 
+    // npuMatMul, then two results of its product seen with other sizes, then one of them and a number
+    const ma = make(16, 2), mb = make(16, 6);
+    const mc = make(16, 0), sums = make(2, 0), tops = make(2, 0), last = make(2, 0);
+    npuMatMul(mc, ma, mb, 4, 4, 4);
+    npuRun([sums, tops], (c) => [npuSum(c, [1]), npuReduceMax(c, [1])], [mc, 2, 8]);
+    npuLaunch(scale, 2, sums, last, 0.5, 3);
+    const cc = make(16, 0), csums = make(2, 0), ctops = make(2, 0), clast = make(2, 0);
+    for (let r = 0; r < 4; r++)
+        for (let c = 0; c < 4; c++) {
+            let s: number = 0;
+            for (let k = 0; k < 4; k++) s += <number>ma[r * 4 + k] * mb[k * 4 + c];
+            cc[r * 4 + c] = <f16>s;
+        }
+    for (let r = 0; r < 2; r++) {
+        let s: number = 0, top: number = cc[r * 8];
+        for (let k = 0; k < 8; k++) {
+            s += cc[r * 8 + k];
+            if (cc[r * 8 + k] > top) top = cc[r * 8 + k];
+        }
+        csums[r] = <f16>s;
+        ctops[r] = <f16>top;
+    }
+    for (let i = 0; i < 2; i++) scale(i, csums, clast, 0.5, 3);
+    check("product", mc, cc, 16);
+    check("sums", sums, csums, 2);
+    check("largest", tops, ctops, 2);
+    check("last", last, clast, 2);
+}
+
+function main() {
+    groups();
+    again = 1;
+    groups();
     if (bad == 0) print("npu groups: ok");
 }

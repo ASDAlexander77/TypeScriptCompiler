@@ -6,7 +6,7 @@ weights with the design of Llama, read from its Hugging Face files and run on an
 ```
 > chat smollm2 "What is the capital of France?"
 The capital of France is Paris.
-NPU: read 37 tokens in 86 ms, wrote 7 in 139 ms, 19.9 ms a token
+NPU: read 37 tokens in 85 ms, wrote 7 in 130 ms, 18.6 ms a token
 ```
 
 It is a small model: it writes fluent text, and is often wrong or repeats itself.
@@ -39,8 +39,8 @@ sentences why the sky is blue, and why it is red at sunset.":
 
 | | NPU | CPU, one thread |
 |---|---|---|
-| reads 49 tokens | 65 ms | 2349 ms |
-| writes 88 tokens | 1638 ms (19 ms each) | 4539 ms (52 ms each) |
+| reads 49 tokens | 66 ms | 2517 ms |
+| writes 88 tokens | 1601 ms (18 ms each) | 4714 ms (54 ms each) |
 
 The CPU would have written 87 of the 88 tokens. The CPU's code is plain loops on one thread, so a tuned library on all
 cores is faster than that.

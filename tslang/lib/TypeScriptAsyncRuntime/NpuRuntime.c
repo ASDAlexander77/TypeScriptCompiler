@@ -4895,7 +4895,7 @@ static int npuGroupRunPlanned(void)
 
     plan->lastUse = ++npuUses;
     if (npuVerbose())
-        fprintf(stderr, "tslang npu: a group of %d calls: '%s'\n", npuGroupCount, plan->text);
+        fprintf(stderr, "tslang npu: a group of %d calls, as before: '%s'\n", npuGroupCount, plan->text);
     npuCall.program = plan->text;
     npuCall.inputs = plan->graphInputs;
     for (int i = 0; i < plan->graphInputs; i++)
