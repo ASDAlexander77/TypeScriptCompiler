@@ -26794,7 +26794,9 @@ class MLIRGenImpl
         //LLVM_DEBUG(llvm::dbgs() << "\n!! declare variable: " << name << " = [" << value << "]\n";);
 
         // (a generator's local hiding one around it is a field of its own: createLocalVariable)
-        if (showWarnings && symbolTable.count(name) && !genContext.allocateVarsInContextThis)
+        // (nor a name made by the compiler, `.a`, which no program can write: a `for...of`'s and that of a helper's source in
+        // it, #1732)
+        if (showWarnings && !name.starts_with(".") && symbolTable.count(name) && !genContext.allocateVarsInContextThis)
         {
             auto previousVariable = symbolTable.lookup(name).first;
             // (the same place named again is no other variable: the `.a` of two nested `for...of` over one array
