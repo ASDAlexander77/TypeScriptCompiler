@@ -536,12 +536,16 @@ npuRun(rows, (p) => npuSum(p, [1]), [out, 8, 8]);
   calls one at a time.
 - A group is compiled as a graph of its own, once per sizes, as any call's is. A group too big for one graph is not
   split: its calls run one at a time.
+- What is worked out for a group is kept for the run (16 groups), and so is which graph a call is: the same calls with
+  the same sizes, on other arrays that are one another's in the same way, go to their graph at once. For a group of 7
+  calls that is about 0.1 ms less each time.
 
 On the 285K, two kernels one after another (`first` then `second` above), warm: 0.25 to 0.28 ms as one graph against
 0.35 to 0.38 ms one at a time with 16 elements, 0.42 to 0.53 against 0.50 to 0.55 ms with 64K, 2.2 to 2.35 against
 2.5 to 2.6 ms with 1M. The copies are a small part of a call (the NPU shares the CPU's memory), so the saving is a
 call's fixed cost, about 0.1 ms here, and the intermediate arrays' copies. `test/npu/npu_groups.ts` checks groups
-against the same kernels on the CPU.
+against the same kernels on the CPU, and `npu_group_repeat.ts` groups repeated on arrays that are one another's in
+changing ways.
 
 ## Arrays that stay on the NPU: `NpuArray`
 
@@ -569,8 +573,8 @@ npuFree(weights);                     // the memory given back now
   under `-mm=rc` and `-mm=own` with its last reference. Using one after `npuFree` stops the program with a message.
 
 What it saves is the copies, so it depends on how much a call computes with what it reads. A language model writing one
-token reads each weight once: [SmolLM2-135M](how/examples/npu-chat/README.md), 270 MB of weights, writes a token in 22 to
-23 ms with its weights in `NpuArray`s and in 37 to 40 ms without, on the 285K. `test/npu/npu_array.ts` compares every kind of
+token reads each weight once: [SmolLM2-135M](how/examples/npu-chat/README.md), 270 MB of weights, wrote a token in 22 to
+23 ms with its weights in `NpuArray`s and in 37 to 40 ms without, on the 285K (before groups were kept, above). `test/npu/npu_array.ts` compares every kind of
 call with the same call on `f16[]`s, bit for bit.
 
 ## Precision
@@ -639,4 +643,4 @@ times the integrated GPU's `float` products here (in `f16`). A discrete GPU is f
 - Tests on CI, which has no NPU: `test/npu/CMakeLists.txt` compiles the calls and checks the errors; `npu_matmul.ts`,
   `npu_run.ts`, `npu_conv_reduce.ts`, `npu_kernels.ts`, `npu_stencils.ts`, `npu_gather.ts`, `npu_index.ts`,
   `npu_rows.ts`, `npu_values.ts`, `npu_index_values.ts`, `npu_loops.ts`, `npu_loop_bounds.ts`, `npu_sparse.ts`, `npu_ints.ts`, `npu_batches.ts`, `npu_views.ts`, `npu_pools.ts`, `npu_calls.ts`, `npu_array.ts`
-  and `npu_groups.ts` run by hand, and so does `test/fuzz/npu_fuzz.py`.
+  `npu_groups.ts` and `npu_group_repeat.ts` run by hand, and so does `test/fuzz/npu_fuzz.py`.

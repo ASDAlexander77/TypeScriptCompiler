@@ -2951,6 +2951,12 @@ typedef struct
     void *buffers[NPU_MAX_INPUTS + NPU_MAX_RESULTS]; // host memory the NPU reads (the inputs) and writes (the
                                                      // results, after them)
     uint64_t lastUse;
+    // the call this graph computes whole, once one has been run by it (npuGraphOfCall): program NULL before
+    char *program;
+    int callInputs;
+    int ranks[NPU_MAX_INPUTS];
+    int64_t dims[NPU_MAX_INPUTS][NPU_MAX_RANK];
+    int64_t elements[NPU_MAX_RESULTS]; // of each result
 } NpuGraph;
 
 #define NPU_GRAPHS 16
@@ -3431,6 +3437,7 @@ static void npuDropGraph(NpuGraph *entry)
         npu.graph->pfnDestroy(entry->graph);
     free(entry->input);
     free(entry->key);
+    free(entry->program);
     for (int i = 0; i < NPU_MAX_INPUTS; i++)
         free(entry->indices[i]);
     for (int i = 0; i < NPU_MAX_INPUTS + NPU_MAX_RESULTS; i++)
@@ -4197,10 +4204,97 @@ static void npuRunStages(const NpuProgram *program, NpuStage *stages, int count,
                 (long long)parts);
 }
 
+// the graph run for the call's arrays, a call of it whole
+static void npuRunGraph(NpuGraph *entry, TsArray *const *results)
+{
+    double start = npuNow();
+    // an NpuArray's memory is the input itself (but one of whose elements the graph takes others, or in another order)
+    void *arguments[NPU_MAX_INPUTS];
+    int bound = 0;
+    for (int i = 0; i < entry->inputs; i++)
+    {
+        void *data = npuCall.arrays[entry->sources[i]]->data;
+        arguments[i] = entry->buffers[i];
+        if (!entry->indices[i] && npuIsArrayMemory(data))
+        {
+            arguments[i] = data;
+            bound++;
+        }
+        else
+            npuCopyIn(entry, i, data);
+    }
+    ze_handle list = bound ? npuBoundList(entry, arguments) : entry->list;
+    double copiedIn = npuNow();
+    NPU(npu.zeCommandQueueExecuteCommandLists(npu.queue, 1, &list, NULL), "running the graph");
+    NPU(npu.zeCommandQueueSynchronize(npu.queue, UINT64_MAX), "running the graph");
+    double ran = npuNow();
+    for (int r = 0; r < entry->results; r++)
+        memcpy(results[r]->data, entry->buffers[entry->inputs + r], entry->outputBytes[r]);
+    if (npuVerbose())
+        fprintf(stderr, "tslang npu: %s ran in %.3f ms (in %.3f, graph %.3f, out %.3f)\n", entry->key, npuNow() - start,
+                copiedIn - start, ran - copiedIn, npuNow() - ran);
+}
+
+// The same call is often made again, a model's layers one after another: its graph is found by the program and the
+// sizes as they are given, with nothing parsed or worked out again. Only a call run whole, by one graph, is kept so.
+static NpuGraph *npuGraphOfCall(void)
+{
+    for (int g = 0; g < NPU_GRAPHS; g++)
+    {
+        NpuGraph *entry = &npuGraphs[g];
+        if (!entry->program || entry->callInputs != npuCall.inputs || entry->results != 1 + npuCall.outputs)
+            continue;
+        int same = 1;
+        for (int i = 0; same && i < npuCall.inputs; i++)
+        {
+            same = entry->ranks[i] == npuCall.ranks[i];
+            for (int d = 0; same && d < npuCall.ranks[i]; d++)
+                same = entry->dims[i][d] == npuCall.dims[i][d];
+        }
+        if (same && strcmp(entry->program, npuCall.program) == 0)
+            return entry;
+    }
+    return NULL;
+}
+
+static void npuKeepCall(NpuGraph *entry, const int64_t *elements)
+{
+    if (entry->program)
+        return;
+    entry->program = malloc(strlen(npuCall.program) + 1);
+    if (!entry->program)
+        npuStop("out of memory", 0);
+    strcpy(entry->program, npuCall.program);
+    entry->callInputs = npuCall.inputs;
+    memcpy(entry->ranks, npuCall.ranks, sizeof(entry->ranks));
+    memcpy(entry->dims, npuCall.dims, sizeof(entry->dims));
+    memcpy(entry->elements, elements, sizeof(entry->elements));
+}
+
 // the graph of the call's program and inputs, run: its result copied to `result` (which the front end has not
 // checked: its length is known here)
 static void npuRunCall(TsArray *result, const char *what)
 {
+    NpuGraph *known = npuGraphOfCall();
+    if (known)
+    {
+        TsArray *results[NPU_MAX_RESULTS] = {result};
+        int fit = 1;
+        for (int r = 0; r < known->results; r++)
+        {
+            if (r > 0)
+                results[r] = npuCall.others[r - 1];
+            fit &= results[r]->length >= known->elements[r];
+        }
+        // (a result that is too short is told of below)
+        if (fit)
+        {
+            known->lastUse = ++npuUses;
+            npuRunGraph(known, results);
+            return;
+        }
+    }
+
     NpuProgram *program = malloc(sizeof(NpuProgram));
     if (!program)
         npuStop("out of memory", 0);
@@ -4224,10 +4318,11 @@ static void npuRunCall(TsArray *result, const char *what)
     }
 
     int empty = 0;
+    int64_t elementsOf[NPU_MAX_RESULTS] = {0};
     for (int r = 0; r < program->results; r++)
     {
         const NpuNode *output = &program->nodes[program->resultNodes[r]];
-        int64_t elements = npuElements(output);
+        int64_t elements = elementsOf[r] = npuElements(output);
         if (results[r]->length < elements)
         {
             char shape[96];
@@ -4354,31 +4449,8 @@ static void npuRunCall(TsArray *result, const char *what)
         return;
     }
 
-    // an NpuArray's memory is the input itself (but one of whose elements the graph takes others, or in another order)
-    void *arguments[NPU_MAX_INPUTS];
-    int bound = 0;
-    for (int i = 0; i < entry->inputs; i++)
-    {
-        void *data = npuCall.arrays[entry->sources[i]]->data;
-        arguments[i] = entry->buffers[i];
-        if (!entry->indices[i] && npuIsArrayMemory(data))
-        {
-            arguments[i] = data;
-            bound++;
-        }
-        else
-            npuCopyIn(entry, i, data);
-    }
-    ze_handle list = bound ? npuBoundList(entry, arguments) : entry->list;
-    double copiedIn = npuNow();
-    NPU(npu.zeCommandQueueExecuteCommandLists(npu.queue, 1, &list, NULL), "running the graph");
-    NPU(npu.zeCommandQueueSynchronize(npu.queue, UINT64_MAX), "running the graph");
-    double ran = npuNow();
-    for (int r = 0; r < entry->results; r++)
-        memcpy(results[r]->data, entry->buffers[entry->inputs + r], entry->outputBytes[r]);
-    if (npuVerbose())
-        fprintf(stderr, "tslang npu: %s ran in %.3f ms (in %.3f, graph %.3f, out %.3f)\n", key, npuNow() - start,
-                copiedIn - start, ran - copiedIn, npuNow() - ran);
+    npuKeepCall(entry, elementsOf);
+    npuRunGraph(entry, results);
 }
 
 // npuRun(result, arrow, [x, ...dims], ...) (MLIRGenImpl::mlirGenNpuRun): begin with the arrow's program, then each
@@ -4735,9 +4807,171 @@ static void npuTextAppend(char **text, size_t *size, size_t *length, const char 
     (*text)[*length] = 0;
 }
 
+// What npuGroupRun worked out for a group, kept for the next that is the same: the same programs and sizes, and arrays
+// that are one another's in the same way. A group's program depends on the arrays only by which of them are the same
+// memory and which lie over a part of another, so that is kept, for each two, and not where they are.
+#define NPU_GROUP_PLANS 16
+#define NPU_GROUP_PLAN_ARRAYS 96 // (a group of more is worked out each time)
+
+typedef struct
+{
+    char *text;                        // the merged program; NULL: no plan
+    uint64_t lastUse;
+    int calls;
+    char *programs[NPU_GROUP_CALLS];
+    int inputs[NPU_GROUP_CALLS], results[NPU_GROUP_CALLS];
+    int ranks[NPU_GROUP_CALLS][NPU_MAX_INPUTS];
+    int64_t dims[NPU_GROUP_CALLS][NPU_MAX_INPUTS][NPU_MAX_RANK];
+    int arrays;                        // every input and result, call after call
+    int64_t bytes[NPU_GROUP_PLAN_ARRAYS];
+    uint8_t relation[NPU_GROUP_PLAN_ARRAYS][NPU_GROUP_PLAN_ARRAYS]; // [b][a] of an earlier a: npuRelation
+    int graphInputs, graphResults;
+    int inputFrom[NPU_MAX_INPUTS];     // the graph's inputs and results: call * 64 + which of its
+    int resultFrom[NPU_MAX_RESULTS];
+} NpuGroupPlan;
+
+static NpuGroupPlan npuGroupPlans[NPU_GROUP_PLANS];
+
+static uint8_t npuRelation(const char *a, int64_t aBytes, const char *b, int64_t bBytes)
+{
+    return (uint8_t)((a == b ? 1 : 0) | (npuOverlap(a, aBytes, b, bBytes) ? 2 : 0));
+}
+
+// the group's arrays' memory in the plan's order; 0 when they are more than a plan has
+static int npuGroupArrays(const char **data)
+{
+    int count = 0;
+    for (int c = 0; c < npuGroupCount; c++)
+    {
+        const NpuGroupCall *call = &npuGroupCalls[c];
+        if (count + call->inputs + call->results > NPU_GROUP_PLAN_ARRAYS)
+            return 0;
+        for (int i = 0; i < call->inputs; i++)
+            data[count++] = (const char *)call->arrays[i].data;
+        for (int r = 0; r < call->results; r++)
+            data[count++] = (const char *)call->resultArrays[r].data;
+    }
+    return count;
+}
+
+static int npuGroupIsPlan(const NpuGroupPlan *plan, const char *const *data, int arrays)
+{
+    if (!plan->text || plan->calls != npuGroupCount || plan->arrays != arrays)
+        return 0;
+    for (int c = 0; c < plan->calls; c++)
+    {
+        const NpuGroupCall *call = &npuGroupCalls[c];
+        if (plan->inputs[c] != call->inputs || plan->results[c] != call->results)
+            return 0;
+        for (int i = 0; i < call->inputs; i++)
+        {
+            if (plan->ranks[c][i] != call->ranks[i])
+                return 0;
+            for (int d = 0; d < call->ranks[i]; d++)
+                if (plan->dims[c][i][d] != call->dims[i][d])
+                    return 0;
+        }
+        if (strcmp(plan->programs[c], call->program) != 0)
+            return 0;
+    }
+    for (int b = 1; b < arrays; b++)
+        for (int a = 0; a < b; a++)
+            if (plan->relation[b][a] != npuRelation(data[a], plan->bytes[a], data[b], plan->bytes[b]))
+                return 0;
+    return 1;
+}
+
+// the group run as its plan says; 0 when there is none
+static int npuGroupRunPlanned(void)
+{
+    const char *data[NPU_GROUP_PLAN_ARRAYS];
+    int arrays = npuGroupArrays(data);
+    NpuGroupPlan *plan = NULL;
+    for (int p = 0; arrays && p < NPU_GROUP_PLANS && !plan; p++)
+        if (npuGroupIsPlan(&npuGroupPlans[p], data, arrays))
+            plan = &npuGroupPlans[p];
+    if (!plan)
+        return 0;
+
+    plan->lastUse = ++npuUses;
+    if (npuVerbose())
+        fprintf(stderr, "tslang npu: a group of %d calls: '%s'\n", npuGroupCount, plan->text);
+    npuCall.program = plan->text;
+    npuCall.inputs = plan->graphInputs;
+    for (int i = 0; i < plan->graphInputs; i++)
+    {
+        NpuGroupCall *call = &npuGroupCalls[plan->inputFrom[i] / 64];
+        int from = plan->inputFrom[i] % 64;
+        npuCall.arrays[i] = &call->arrays[from];
+        npuCall.ranks[i] = call->ranks[from];
+        memcpy(npuCall.dims[i], call->dims[from], sizeof(npuCall.dims[i]));
+    }
+    TsArray *results[NPU_MAX_RESULTS];
+    for (int r = 0; r < plan->graphResults; r++)
+        results[r] = &npuGroupCalls[plan->resultFrom[r] / 64].resultArrays[plan->resultFrom[r] % 64];
+    npuCall.outputs = plan->graphResults - 1;
+    for (int r = 1; r < plan->graphResults; r++)
+        npuCall.others[r - 1] = results[r];
+    npuRunCall(results[0], "a group of NPU calls");
+    return 1;
+}
+
+// the group's plan kept: its merged program, its arrays' bytes (the inputs' and the results') and where the graph's
+// inputs and results come from
+static void npuGroupKeepPlan(const char *text, const int64_t *bytes, int graphInputs, const int *inputFrom,
+                             int graphResults, const int *resultFrom)
+{
+    const char *data[NPU_GROUP_PLAN_ARRAYS];
+    int arrays = npuGroupArrays(data);
+    if (!arrays)
+        return;
+    NpuGroupPlan *plan = &npuGroupPlans[0];
+    for (int p = 1; p < NPU_GROUP_PLANS && plan->text; p++)
+        if (!npuGroupPlans[p].text || npuGroupPlans[p].lastUse < plan->lastUse)
+            plan = &npuGroupPlans[p];
+    free(plan->text);
+    for (int c = 0; c < plan->calls; c++)
+        free(plan->programs[c]);
+    memset(plan, 0, sizeof(*plan));
+
+    plan->text = malloc(strlen(text) + 1);
+    if (!plan->text)
+        npuStop("out of memory", 0);
+    strcpy(plan->text, text);
+    plan->lastUse = ++npuUses;
+    plan->calls = npuGroupCount;
+    for (int c = 0; c < npuGroupCount; c++)
+    {
+        const NpuGroupCall *call = &npuGroupCalls[c];
+        plan->programs[c] = malloc(strlen(call->program) + 1);
+        if (!plan->programs[c])
+            npuStop("out of memory", 0);
+        strcpy(plan->programs[c], call->program);
+        plan->inputs[c] = call->inputs;
+        plan->results[c] = call->results;
+        memcpy(plan->ranks[c], call->ranks, sizeof(call->ranks));
+        memcpy(plan->dims[c], call->dims, sizeof(call->dims));
+    }
+    plan->arrays = arrays;
+    memcpy(plan->bytes, bytes, sizeof(int64_t) * (size_t)arrays);
+    for (int b = 1; b < arrays; b++)
+        for (int a = 0; a < b; a++)
+            plan->relation[b][a] = npuRelation(data[a], bytes[a], data[b], bytes[b]);
+    plan->graphInputs = graphInputs;
+    plan->graphResults = graphResults;
+    memcpy(plan->inputFrom, inputFrom, sizeof(int) * (size_t)graphInputs);
+    memcpy(plan->resultFrom, resultFrom, sizeof(int) * (size_t)graphResults);
+}
+
 // the group's calls as one program, run; 0 when they cannot be one graph (nothing run then)
 static int npuGroupRun(void)
 {
+    if (npuGroupRunPlanned())
+        return 1;
+
+    int64_t arrayBytes[NPU_GROUP_CALLS * (NPU_MAX_INPUTS + NPU_MAX_RESULTS)]; // (the plan's, npuGroupKeepPlan)
+    int arrayCount = 0;
+    int inputFrom[NPU_MAX_INPUTS];
     NpuGroupValue values[NPU_GROUP_CALLS * NPU_MAX_RESULTS];
     int valueCount = 0;
     TsArray inputs[NPU_MAX_INPUTS];
@@ -4779,6 +5013,11 @@ static int npuGroupRun(void)
             snprintf(npuGroupWhy, sizeof(npuGroupWhy), "%s", "a call leaves other results than its arrays");
             goto separately;
         }
+
+        for (int i = 0; i < parsed->inputs; i++)
+            arrayBytes[arrayCount++] = npuElements(&parsed->nodes[i]) * 2;
+        for (int i = 0; i < parsed->results; i++)
+            arrayBytes[arrayCount++] = npuElementsOf(&parsed->nodes[parsed->resultNodes[i]]) * 2;
 
         int names = 0; // the s<k>s this call's program uses
         const char *at = call->program;
@@ -4857,6 +5096,7 @@ static int npuGroupRun(void)
                         goto separately;
                     }
                     input = inputCount++;
+                    inputFrom[input] = c * 64 + i;
                     inputs[input] = *array;
                     inputRanks[input] = call->ranks[i];
                     memcpy(inputDims[input], call->dims[i], sizeof(call->dims[i]));
@@ -4957,11 +5197,14 @@ static int npuGroupRun(void)
         free(parsed);
 
         TsArray results[NPU_MAX_RESULTS];
+        int resultFrom[NPU_MAX_RESULTS];
         for (int v = 0; v < valueCount; v++)
         {
             const NpuGroupCall *call = &npuGroupCalls[values[v].array / NPU_MAX_RESULTS];
             results[v] = call->resultArrays[values[v].array % NPU_MAX_RESULTS];
+            resultFrom[v] = values[v].array / NPU_MAX_RESULTS * 64 + values[v].array % NPU_MAX_RESULTS;
         }
+        npuGroupKeepPlan(text, arrayBytes, inputCount, inputFrom, valueCount, resultFrom);
         npuCall.program = text;
         npuCall.inputs = inputCount;
         for (int i = 0; i < inputCount; i++)
