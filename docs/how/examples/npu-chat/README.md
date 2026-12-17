@@ -6,7 +6,7 @@ weights with the design of Llama, read from its Hugging Face files and run on an
 ```
 > chat smollm2 "What is the capital of France?"
 The capital of France is Paris.
-NPU: read 37 tokens in 65 ms, wrote 7 in 131 ms, 18.7 ms a token
+NPU: read 37 tokens in 86 ms, wrote 7 in 139 ms, 19.9 ms a token
 ```
 
 It is a small model: it writes fluent text, and is often wrong or repeats itself.
