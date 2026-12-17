@@ -21,7 +21,9 @@ It is a small model: it writes fluent text, and is often wrong or repeats itself
 
 ## Run it
 
-It needs an Intel NPU (AI Boost) and its driver, and two files of the model (Apache 2.0 licence, 271 MB), in a folder
+It needs a tslang newer than `v0.0-pre-alpha158`, which has no `NpuArray` (with alpha158, use
+[its copy of this folder](https://github.com/ASDAlexander77/TypeScriptCompiler/tree/v0.0-pre-alpha158/docs/how/examples/npu-chat)),
+an Intel NPU (AI Boost) and its driver, and two files of the model (Apache 2.0 licence, 271 MB), in a folder
 `smollm2`:
 
 ```

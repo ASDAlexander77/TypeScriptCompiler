@@ -564,6 +564,8 @@ typedef struct
     int results;                      // the graph's outputs, in order: what the program left
     int resultNodes[NPU_MAX_RESULTS]; // each an operation of its own
     int keptRelus;                    // relus written as a select (npuDropsRelu)
+    int64_t line;                     // a line laid out in rows (npuLineOf): its elements, the last row's rest not among
+                                      // them; 0 for other programs
     char error[256];
 } NpuProgram;
 
@@ -3217,6 +3219,49 @@ static const char *const npuEachOperations[] = {
     "Ceiling", "Gelu",      "Greater",   "GreaterEqual", "Less",       "LessEqual", "Equal",      "NotEqual",
     "Select",  "LogicalOr", "LogicalAnd", "LogicalNot",  "Convert",    NULL};
 
+// ---- long lines, laid out in rows
+//
+// The NPU's compiler (8.5) makes a slow graph of element-wise operations on a long array of one dimension, as every
+// npuLaunch's is: a * b + 1 of 1,000,000 elements takes 5.9 ms, of [1954, 512] 0.6 ms (#1729; of 1,048,576, 1.2 ms).
+// So where a program is of such operations alone, and its inputs are lines of as many elements each (or of one), its
+// graph is made for rows of NPU_ROW elements. The last row may have elements past the line's end: whatever is there is
+// computed with, and not copied out. The width matters little (128 to 4096 measured), and below NPU_LINE_MIN so do
+// rows.
+#define NPU_ROW 512
+#define NPU_LINE_MIN 4096
+
+// the elements of the lines a program computes with, 0 when it is not one to lay out in rows
+static int64_t npuLineOf(const NpuProgram *program)
+{
+    int64_t line = 0;
+    for (int i = 0; i < program->count; i++)
+    {
+        const NpuNode *node = &program->nodes[i];
+        int64_t elements = npuElementsOf(node);
+        if (i >= program->inputs)
+        {
+            // (numbers have no dimensions; any other constant is one an operation with axes takes)
+            int number = !node->type && node->rank == 0 && !node->axisConstant && !node->sequence && !node->causalMask;
+            if (!number && (!node->type || node->secondOutput || !npuOneOf(node->type, npuEachOperations)))
+                return 0;
+        }
+        if (elements == 1)
+            continue;
+        // [n], [1, n], [n, 1]: one dimension is all of it
+        int whole = 0;
+        for (int d = 0; d < node->rank; d++)
+            whole |= node->dims[d] == elements;
+        if (!whole || (line && line != elements))
+            return 0;
+        line = elements;
+    }
+
+    for (int r = 0; r < program->results; r++)
+        if (npuElementsOf(&program->nodes[program->resultNodes[r]]) != line)
+            return 0;
+    return line >= NPU_LINE_MIN ? line : 0;
+}
+
 // ---- an input's reshapes, transposes and slices, done as it is copied in
 //
 // The NPU's compiler (8.5) moves the reordering of an operand across an element-wise operation, and with some shapes
@@ -3473,6 +3518,10 @@ static NpuGraph *npuGraphFor(NpuProgram *program, const char *key)
     size_t given[NPU_MAX_INPUTS];
     for (int i = 0; i < program->inputs; i++)
         given[i] = (size_t)npuElements(&program->nodes[i]) * 2;
+    // (a line's rows may be longer than it)
+    for (int i = 0; i < program->inputs && program->line; i++)
+        if (given[i] > (size_t)program->line * 2)
+            given[i] = (size_t)program->line * 2;
     npuFoldInputs(program, entry->sources, entry->indices);
     for (int i = 0; i < program->inputs; i++)
         entry->sourceBytes[i] = given[entry->sources[i]];
@@ -3495,13 +3544,15 @@ static NpuGraph *npuGraphFor(NpuProgram *program, const char *key)
         const NpuNode *node = i < program->inputs ? &program->nodes[i]
                                                   : &program->nodes[program->resultNodes[i - program->inputs]];
         size_t bytes = (size_t)npuElements(node) * 2;
+        size_t used = program->line && bytes > (size_t)program->line * 2 ? (size_t)program->line * 2 : bytes;
         if (i < program->inputs)
-            entry->inputBytes[i] = bytes;
+            entry->inputBytes[i] = used;
         else
-            entry->outputBytes[i - program->inputs] = bytes;
+            entry->outputBytes[i - program->inputs] = used;
         ze_host_mem_alloc_desc_t hostDesc = {ZE_STRUCTURE_TYPE_HOST_MEM_ALLOC_DESC, NULL, 0};
         NPU(npu.zeMemAllocHost(npu.context, &hostDesc, bytes ? bytes : 2, 4096, &entry->buffers[i]),
             "zeMemAllocHost failed");
+        memset((char *)entry->buffers[i] + used, 0, bytes - used);
         NPU(npu.graph->pfnSetArgumentValue(entry->graph, (uint32_t)i, entry->buffers[i]), "pfnSetArgumentValue failed");
     }
 
@@ -4347,14 +4398,34 @@ static void npuRunCall(TsArray *result, const char *what)
         return;
     }
 
-    // a batch too big to compile whole: a graph of a part of it, run for each
     int batched[NPU_MAX_INPUTS] = {0};
     int64_t partDims[NPU_MAX_INPUTS][NPU_MAX_RANK];
+    int ranks[NPU_MAX_INPUTS];
+    memcpy(ranks, npuCall.ranks, sizeof(ranks));
+
+    // a long line: the same program of its rows
+    int64_t line = npuLineOf(program);
+    if (line)
+    {
+        for (int i = 0; i < npuCall.inputs; i++)
+        {
+            int one = npuElements(&program->nodes[i]) == 1;
+            ranks[i] = one ? 1 : 2;
+            partDims[i][0] = one ? 1 : (line + NPU_ROW - 1) / NPU_ROW;
+            partDims[i][1] = NPU_ROW;
+        }
+        if (!npuParseProgram(program, npuCall.program, npuCall.inputs, ranks, (const int64_t(*)[NPU_MAX_RANK])partDims))
+            npuStop("a line's rows do not make the program its elements do", 0);
+        program->line = line;
+    }
+
+    // a batch too big to compile whole: a graph of a part of it, run for each
     int64_t batch = 0, size = 0;
     NpuProgram *part = malloc(sizeof(NpuProgram));
     if (!part)
         npuStop("out of memory", 0);
-    size = npuBatchPart(program, part, partDims, batched);
+    if (!line)
+        size = npuBatchPart(program, part, partDims, batched);
     if (size)
     {
         batch = program->nodes[program->resultNodes[0]].dims[0];
@@ -4364,7 +4435,7 @@ static void npuRunCall(TsArray *result, const char *what)
     }
     free(part);
     const int64_t(*graphDims)[NPU_MAX_RANK] =
-        size ? (const int64_t(*)[NPU_MAX_RANK])partDims : (const int64_t(*)[NPU_MAX_RANK])npuCall.dims;
+        size || line ? (const int64_t(*)[NPU_MAX_RANK])partDims : (const int64_t(*)[NPU_MAX_RANK])npuCall.dims;
 
     // the key: the program and the shapes
     static char key[16384]; // (one call at a time: npuEnter)
@@ -4372,9 +4443,12 @@ static void npuRunCall(TsArray *result, const char *what)
     for (int i = 0; i < npuCall.inputs && at < (int)sizeof(key); i++)
     {
         at += snprintf(key + at, sizeof(key) - at, " ");
-        for (int d = 0; d < npuCall.ranks[i] && at < (int)sizeof(key); d++)
+        for (int d = 0; d < ranks[i] && at < (int)sizeof(key); d++)
             at += snprintf(key + at, sizeof(key) - at, d ? "x%lld" : "%lld", (long long)graphDims[i][d]);
     }
+    // (lines of other lengths may have as many rows)
+    if (line && at < (int)sizeof(key))
+        at += snprintf(key + at, sizeof(key) - at, " of %lld", (long long)line);
     // (another graph than the program's own, and than one an earlier version kept on disk)
     int views[NPU_MAX_INPUTS];
     if (npuFoldedViews(program, views) && at < (int)sizeof(key))
@@ -5253,11 +5327,15 @@ static void npuArrayReady(void)
         npuViewsDone();
 }
 
+// (with room for a row more, zeros: a graph of a line laid out in rows reads its last row whole, npuLineOf)
 static void *npuArrayMemory(size_t bytes)
 {
     void *data = NULL;
     ze_host_mem_alloc_desc_t hostDesc = {ZE_STRUCTURE_TYPE_HOST_MEM_ALLOC_DESC, NULL, 0};
-    return npu.zeMemAllocHost(npu.context, &hostDesc, bytes ? bytes : 2, 4096, &data) == 0 ? data : NULL;
+    if (npu.zeMemAllocHost(npu.context, &hostDesc, bytes + NPU_ROW * 2, 4096, &data) != 0)
+        return NULL;
+    memset((char *)data + bytes, 0, NPU_ROW * 2);
+    return data;
 }
 
 TSLANG_NPU_EXPORT void *__tslang_npu_array_new(const TsArray *from, int64_t length, const NpuCollector *collector)

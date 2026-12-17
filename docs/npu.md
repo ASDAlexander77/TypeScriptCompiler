@@ -592,6 +592,9 @@ elements one step apart (18.0625 and 18.078125). The tests compare those two wit
 That reciprocal is 0 for a divisor over 16384 (it would be below 2⁻¹⁴, the smallest normal `f16`), and so is the
 quotient: divide both by 64 first (`(x / 64) / (y / 64)`).
 
+A number smaller than 2⁻¹⁴ (about 0.00006) is 0 to the NPU: `x[i] > 0` is false for it. `x * y + 1` is rounded once by
+the graph of a short array (about 4000 elements) and twice, as the CPU does, by a longer one's, so the last bit may differ between the two.
+
 The inputs are `f16`, and the products are summed in `f16` as well: a value past 65504 is `Infinity`, and a sum's
 error grows with `k`. Against sums of the same `f16` inputs in `number`s, on an Intel AI Boost (Core Ultra 9 285K),
 the largest error was about 3·10⁻⁴ of the largest `|c|` (k up to 4096). `test/npu/npu_matmul.ts` allows
@@ -616,6 +619,11 @@ the interface OpenVINO's own NPU plugin uses. `npuMatMul` is the program `p0 p1 
   update compiles again); the file starts with the program and sizes it is for.
 - **The arrays are copied** into memory the NPU reads, and the result back out, for each call (for each group of
   calls one after another, above), but for inputs that are `NpuArray`s; `TSLANG_NPU_VERBOSE=1` shows the copies' time and the graph's apart.
+- **Long arrays are laid out in rows.** The NPU's compiler makes slow graphs of element-wise operations on a long array
+  of one dimension, as every `npuLaunch`'s is. So from 4096 elements on, where a call has no other operations, its graph
+  is made for rows of 512, the last one filled up, and the program sees no difference. On the 285K `a[i] * b[i] + 1` of
+  `NpuArray`s takes 0.7 ms with 1,000,000 elements (5.85 ms as one line) and 1.0 ms with 2,000,000 (11.55 ms).
+  `test/npu/npu_long_lines.ts` checks it.
 - **One call at a time**: calls from several threads wait for each other.
 - `TSLANG_NPU_VERBOSE=1` prints the NPU, its driver's versions, and for each product whether its graph was compiled or
   loaded, and how long it ran; `TSLANG_NPU_VERBOSE=2` the graphs' IR too.
@@ -648,5 +656,6 @@ times the integrated GPU's `float` products here (in `f16`). A discrete GPU is f
 - Other NPUs: AMD's and Qualcomm's have no Level Zero driver (DirectML reaches them on Windows).
 - Tests on CI, which has no NPU: `test/npu/CMakeLists.txt` compiles the calls and checks the errors; `npu_matmul.ts`,
   `npu_run.ts`, `npu_conv_reduce.ts`, `npu_kernels.ts`, `npu_stencils.ts`, `npu_gather.ts`, `npu_index.ts`,
-  `npu_rows.ts`, `npu_values.ts`, `npu_index_values.ts`, `npu_loops.ts`, `npu_loop_bounds.ts`, `npu_sparse.ts`, `npu_ints.ts`, `npu_batches.ts`, `npu_views.ts`, `npu_pools.ts`, `npu_calls.ts`, `npu_array.ts`
+  `npu_rows.ts`, `npu_values.ts`, `npu_index_values.ts`, `npu_loops.ts`, `npu_loop_bounds.ts`, `npu_sparse.ts`, `npu_ints.ts`, `npu_batches.ts`, `npu_views.ts`, `npu_pools.ts`, `npu_calls.ts`, `npu_array.ts`,
+  `npu_long_lines.ts`,
   `npu_groups.ts` and `npu_group_repeat.ts` run by hand, and so does `test/fuzz/npu_fuzz.py`.
