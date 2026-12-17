@@ -4863,6 +4863,30 @@ namespace mlirgen
                 return V(builder.create<mlir_ts::CastOp>(location, type, value));
             }
 
+            // `<number[]>a` of a box that holds an int[], as `[1, 2]` boxed does: its elements are converted, as an
+            // object's are below. They were read as doubles (#1710)
+            if (auto arrayType = dyn_cast<mlir_ts::ArrayType>(type); arrayType && !genContext.allowPartialResolve
+                && isa<mlir_ts::NumberType>(arrayType.getElementType()))
+            {
+                auto intArrayType = getArrayType(builder.getIntegerType(32, true));
+                auto holdsInts = builder.create<mlir_ts::IsTupleOfLayoutOp>(location, getBooleanType(), value,
+                                                                            mlir::TypeAttr::get(intArrayType));
+                auto ifOp = builder.create<mlir_ts::IfOp>(location, mlir::TypeRange{type}, holdsInts, true);
+
+                builder.setInsertionPointToStart(&ifOp.getThenRegion().front());
+                mlir::Value ints = builder.create<mlir_ts::CastOp>(location, intArrayType, value);
+                auto converted = cast(location, type, ints, genContext);
+                EXIT_IF_FAILED_OR_NO_VALUE(converted)
+                builder.create<mlir_ts::ResultOp>(location, mlir::ValueRange{V(converted)});
+
+                builder.setInsertionPointToStart(&ifOp.getElseRegion().front());
+                mlir::Value same = builder.create<mlir_ts::CastOp>(location, type, value);
+                builder.create<mlir_ts::ResultOp>(location, mlir::ValueRange{same});
+
+                builder.setInsertionPointAfter(ifOp);
+                return V(ifOp.getResults().front());
+            }
+
             if (isa<mlir_ts::TupleType>(type) && !genContext.allowPartialResolve)
             {
                 return castAnyToTupleOfNumbers(location, type, value, genContext);

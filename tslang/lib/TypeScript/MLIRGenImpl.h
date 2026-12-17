@@ -7787,6 +7787,11 @@ class MLIRGenImpl
         }
 
         mlir::Value castedValue;
+        if (isa<mlir_ts::UnknownType>(exprValue.getType()) && !inverse && isa<mlir_ts::ClassType>(safeType))
+        {
+            exprValue = builder.create<mlir_ts::CastOp>(location, getAnyType(), exprValue);
+        }
+
         if (isa<mlir_ts::AnyType>(exprValue.getType()))
         {
             if (inverse) return mlir::failure();
@@ -11707,6 +11712,13 @@ class MLIRGenImpl
                 }
 
                 return mlirGenCallThisMethod(location, resultLeftValue, INSTANCEOF_NAME, undefined, argumentsArray, genContext);
+            }
+
+            // an `unknown` is an `any` nothing is known of: what it holds is asked the same (it was false of every one, #1708)
+            if (isa<mlir_ts::UnknownType>(resultLeftfType))
+            {
+                resultLeftfType = getAnyType();
+                resultLeftValue = builder.create<mlir_ts::CastOp>(location, resultLeftfType, resultLeftValue);
             }
 
             if (isa<mlir_ts::AnyType>(resultLeftfType))
@@ -15933,6 +15945,21 @@ class MLIRGenImpl
             if (result)
             {
                 return result;
+            }
+
+            // a variable of that name, no function: its read goes. `const m = e.m` in a block at the top level read the
+            // global being declared, which is never made under that name (#1711)
+            auto loadOp = funcRef.getDefiningOp<mlir_ts::LoadOp>();
+            if (loadOp && loadOp->use_empty())
+            {
+                if (auto addressOfOp = loadOp.getReference().getDefiningOp<mlir_ts::AddressOfOp>())
+                {
+                    loadOp->erase();
+                    if (addressOfOp->use_empty())
+                    {
+                        addressOfOp->erase();
+                    }
+                }
             }
         }
 

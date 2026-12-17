@@ -21,6 +21,10 @@
   Each class has two more texts in its member table, so a library built by an earlier compiler has to be built again.
 - `-mm=rc`: an object read through `any` after one of its methods was taken as a value (`const f = a.f`) threw (#1703).
 - `(a: A) => String(a)` with no declared result compiles (#1704), and so does a rest parameter typed `Array<T>` (#1705).
+- `x instanceof C` of an `unknown` asks what it holds; it was always false (#1708). `catch (e: unknown)` compiles (#1709).
+- An `any` that holds an array of integers (`[1, 2]`) cast to `number[]` is converted; its elements were garbage (#1710). The
+  result is a copy then: a change of it is not seen through the `any`.
+- `const m = e.m` of an `any` in a block at the top level, and `catch ({ message })` there, compile (#1711).
 - `xs.reduce((a, b) => a + b, 0)` over fractions gives their sum: the 0 made the result an integer, with no warning. A type
   parameter known from an integer literal alone is a `number` where the callback gives one (#1672).
 - `typeof cb === "function"` and `typeof s === "string"` are false for a null `cb` or `s`, and `typeof s === "object"` is true:
