@@ -25,6 +25,8 @@
 - An `any` that holds an array of integers (`[1, 2]`) cast to `number[]` is converted; its elements were garbage (#1710). The
   result is a copy then: a change of it is not seen through the `any`.
 - `const m = e.m` of an `any` in a block at the top level, and `catch ({ message })` there, compile (#1711).
+- A `const` function that calls itself (`const g = (n: number): number => n ? g(n - 1) : 0`) can be called from other
+  functions in a file with top-level code again; a build of 15 December could, later ones could not (#1715).
 - `xs.reduce((a, b) => a + b, 0)` over fractions gives their sum: the 0 made the result an integer, with no warning. A type
   parameter known from an integer literal alone is a `number` where the callback gives one (#1672).
 - `typeof cb === "function"` and `typeof s === "string"` are false for a null `cb` or `s`, and `typeof s === "object"` is true:

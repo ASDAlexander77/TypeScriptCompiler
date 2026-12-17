@@ -2247,6 +2247,13 @@ namespace mlirgen
             valClassItem = VariableType::ConstRef;
         }
 
+        // a `const` function of the module, beside top-level code too, where the module's variables are made in the function
+        // of that code: it is the function of its name, which the module's other functions call. As a local that reads
+        // itself it was a variable of that code (`const g = (n: number): number => n ? g(n - 1) : 0`, #1715)
+        auto isModuleFunctionConst = varClass.type == VariableType::Const && item->initializer
+            && (item->initializer == SyntaxKind::ArrowFunction || item->initializer == SyntaxKind::FunctionExpression)
+            && (!genContext.funcOp || genContext.rootFunctionConst && genContext.funcOp == genContext.rootStatementsFuncOp);
+
         auto isObjectPattern = !genContext.funcOp && item->name == SyntaxKind::ObjectBindingPattern;
         auto hadNames = isObjectPattern && item->name.as<ObjectBindingPattern>()->elements.size() > 0;
         if (isObjectPattern)
@@ -2285,7 +2292,7 @@ namespace mlirgen
             }
         }
         else if (mlir::Type selfReadType;
-                 genContext.funcOp && !declarationMode && item->initializer
+                 genContext.funcOp && !isModuleFunctionConst && !declarationMode && item->initializer
                  && item->name == SyntaxKind::Identifier
                  && (varClass.type == VariableType::Const || varClass.type == VariableType::Let
                      || varClass.type == VariableType::Var)
@@ -2343,7 +2350,7 @@ namespace mlirgen
             }
             // ...and one with no type written, an object literal with methods reading it, the type its methods take
             // for `this` (`const counter = { n: 0, inc() { counter.n++; ... } }`, #1468)
-            else if (!genContext.funcOp && !declarationMode && !item->type && item->initializer
+            else if ((!genContext.funcOp || isModuleFunctionConst) && !declarationMode && !item->type && item->initializer
                      && item->name == SyntaxKind::Identifier)
             {
                 if (auto selfReadType = inferTypeOfInitializerReadingItself(item, varClass, genContext);
