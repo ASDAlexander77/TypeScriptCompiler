@@ -425,9 +425,9 @@ set_tests_properties(test-members-table-vtable-slot PROPERTIES PASS_REGULAR_EXPR
 # a class read by name has its public and protected members in the table, never a private one
 add_test(NAME test-members-table-entries COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${PROJECT_SOURCE_DIR}/test/tester/tests/00class_members_table.ts" -o -)
 set_tests_properties(test-members-table-entries PROPERTIES PASS_REGULAR_EXPRESSION "@P\\.\\.members = [^\n]*\\{ i32 4," FAIL_REGULAR_EXPRESSION "error:|Stack dump")
-# a class never read by name has an empty one
+# a class never read by name has an empty one: its names alone (#1691)
 add_test(NAME test-members-table-empty COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${PROJECT_SOURCE_DIR}/test/tester/tests/00class_members_table.ts" -o -)
-set_tests_properties(test-members-table-empty PROPERTIES PASS_REGULAR_EXPRESSION "@Q\\.\\.members = [^\n]*zeroinitializer" FAIL_REGULAR_EXPRESSION "error:|Stack dump")
+set_tests_properties(test-members-table-empty PROPERTIES PASS_REGULAR_EXPRESSION "@Q\\.\\.members = [^\n]*\\{ i32 0, i32 0, ptr null, ptr null, ptr" FAIL_REGULAR_EXPRESSION "error:|Stack dump")
 # inline_asm's flags (mlirGenInlineAsmWithFlags), in the LLVM IR: asm of no result is `sideeffect`...
 add_test(NAME test-inline-asm-flags-no-result COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib "${PROJECT_SOURCE_DIR}/test/tester/tests/00inline_asm_flags.ts" -o -)
 set_tests_properties(test-inline-asm-flags-no-result PROPERTIES PASS_REGULAR_EXPRESSION "call void asm sideeffect \"pause\"" FAIL_REGULAR_EXPRESSION "error:|Stack dump")
