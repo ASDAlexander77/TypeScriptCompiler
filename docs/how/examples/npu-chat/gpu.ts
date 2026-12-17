@@ -1,6 +1,6 @@
 // SmolLM2-135M on the GPU (model.ts is the same on the CPU), in f32: any number of tokens at once, so a prompt is read
-// in one go, and then one at a time. The weights, the keys and values of the tokens before and all between the layers are
-// GpuArrays, so a token copies its number to the GPU, and back how likely each token is to come next.
+// in one go, and then one at a time. The weights, the keys and values of the tokens before and all between the layers
+// are GpuArrays, so a token copies its number to the GPU, and back how likely each token is to come next.
 // The products are gpuMatMul's; the rest of a layer is four kernels.
 
 import { width, inner, layers, heads, groups, size, vocab } from "./model";
@@ -40,7 +40,8 @@ function normalize(i: int, y: float[], x: float[], weights: float[], from: int) 
 // a token's queries, keys and values, side by side in qkv: the first two are turned by its place, a number of a head's
 // first half with the one 32 after it, and the last two are put where the tokens after it find them
 @kernel
-function place(c: int, row: int, q: float[], keys: float[], values: float[], qkv: float[], cos: float[], sin: float[], at: int) {
+function place(c: int, row: int, q: float[], keys: float[], values: float[], qkv: float[], cos: float[], sin: float[],
+    at: int) {
     const here = row * 960 + c, spot = at + row, j = c & 63;
     if (c >= 768) {
         values[(((c - 768) >> 6) * 256 + spot) * 64 + j] = qkv[here];

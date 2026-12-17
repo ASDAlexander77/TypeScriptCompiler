@@ -1,7 +1,7 @@
 // Asks SmolLM2-135M-Instruct a question (README.md):
 //   chat <folder of the model> "a question" [--npu] [--gpu] [--cpu]
-// on the NPU when none is named. The first one named writes the answer; each other is given the same tokens, and says how
-// many of them it would have written itself. The CPU uses one thread.
+// on the NPU when none is named. The first one named writes the answer; each other is given the same tokens, and says
+// how many of them it would have written itself. The CPU uses one thread.
 
 import { Tokenizer } from "./tokenizer";
 import { Weights } from "./weights";
