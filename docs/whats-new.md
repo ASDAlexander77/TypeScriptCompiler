@@ -1,5 +1,8 @@
 # What's new
 
+- `let x = b ? 1.25 : 2.1` is a `number`, as `let x = 1.25` is, and `let s = b ? "a" : "b"` a `string`: with no type written, a
+  variable was held to the values it starts as, and `x += 0.5` was an error. A number that a written type does not name is an
+  error: `let x: 0 | 4 = 0; x = 3` stored 3 (#1763).
 - Everyday programs, compared with Node:
   - `a.map(f)`, `a.filter(f)`, `a.join()`, `s.toUpperCase()`, `n.toFixed(2)` and the other methods of an array, a string or a
     number that read it, called on an `any` that holds one: "the value called is not a function". An object of a class that has
@@ -19,6 +22,8 @@
   - A recursive `const` arrow with no value (#1750), or written with `as` (#1751); a parameter property made from an earlier
     parameter, `private cells = new Array<string>(rows)` (#1756; under -mm=own a default made by a constructor that may
     throw failed to compile); a generator with no type whose `yield` is given a value, `const x: number = yield t` (#1757).
+  - `-mm=rc`: an arrow of no value whose parameter is destructured, `({ user }) => print(user)`, gave back its names after its
+    return, which never ran (#1770).
 - `-mm=own`: `JSON.stringify` of an interface value writes the object it holds, with the default library of the same release; it
   threw a TypeError. An object literal made in another module still throws: its type is not known (#1740).
 - A null interface value in an `any` is null: `x === null` was false, and its `typeof` "interface" (#1742).

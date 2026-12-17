@@ -2093,6 +2093,15 @@ namespace mlirgen
             item->initializer->internalFlags |= InternalFlags::UntypedVariableInitializer;
         }
 
+        auto isConstVariable = varClass.type == VariableType::Const || varClass.type == VariableType::ConstRef
+            || (item->internalFlags & InternalFlags::ForceConst) == InternalFlags::ForceConst
+            || (item->internalFlags & InternalFlags::ForceConstRef) == InternalFlags::ForceConstRef;
+        // (asked before the variable is declared: in `let x = x0` the name of another one)
+        auto wideningLiterals = [&]() -> unsigned {
+            return !item->type && item->initializer && item->name == SyntaxKind::Identifier
+                ? wideningLiteralsOf(item->initializer) : NoLiterals;
+        };
+
         auto initFunc = [&](mlir::Location location, const GenContext &genContext) {
             // A module imported as source only declares what it defines, so a module-level
             // variable gets its type and no initializer code. Not a local: a function body is only
@@ -2116,6 +2125,11 @@ namespace mlirgen
                     && varClass.type != VariableType::Const && varClass.type != VariableType::ConstRef)
                 {
                     t = getAnyType();
+                }
+
+                if (t && !p && !isConstVariable)
+                {
+                    t = widenLiterals(location, t, wideningLiterals());
                 }
 
                 return std::make_tuple(t, mlir::Value(), p ? TypeProvided::Yes : TypeProvided::No);
@@ -2183,6 +2197,23 @@ namespace mlirgen
                 }
 
                 return std::make_tuple(mlir::Type(getAnyType()), V(anyValue), TypeProvided::No);
+            }
+
+            // `let x = b ? 1.25 : 2.1` is a number, as `let x = 1.25` is: no type is written, so the values it starts as
+            // are no restriction (#1763). It was `1.25 | 2.1`, and `x += 0.5` was refused
+            if (auto initValue = std::get<1>(typeAndInit);
+                initValue && std::get<2>(typeAndInit) == TypeProvided::No && !isConstVariable)
+            {
+                if (auto widened = widenLiterals(location, initValue.getType(), wideningLiterals()); widened != initValue.getType())
+                {
+                    auto widenedValue = cast(location, widened, initValue, genContext);
+                    if (widenedValue.failed_or_no_value())
+                    {
+                        return std::make_tuple(mlir::Type(), mlir::Value(), TypeProvided::No);
+                    }
+
+                    return std::make_tuple(widened, V(widenedValue), TypeProvided::No);
+                }
             }
 
             // `const K = Foo` of `type Foo = number` in a module: a type has no value for a global to hold (it was
@@ -2385,9 +2416,19 @@ namespace mlirgen
                 }
             }
 
+            auto constLiterals = isConstVariable ? wideningLiterals() : NoLiterals;
             if (mlir::failed(processDeclaration(item, valClassItem, initFunc, declarationGenContext, true)))
             {
                 return mlir::failure();
+            }
+
+            // `const y = b ? 1.25 : 2.1; let x = y;`: x is a number too
+            if (constLiterals != NoLiterals)
+            {
+                if (auto declaration = declarationOfVariable(MLIRHelper::getName(item->name)))
+                {
+                    declaration->setWideningLiterals(constLiterals);
+                }
             }
         }
 
