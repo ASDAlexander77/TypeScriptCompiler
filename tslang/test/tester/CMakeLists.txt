@@ -5930,6 +5930,38 @@ foreach(own_defaultlib_mode jit compile)
     set_tests_properties(test-${own_defaultlib_mode}-own-defaultlib-facts PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
 endforeach()
 
+# process.argv() is the program's arguments, not tslang's command line (#1737), as the JIT, --jit-native and an
+# executable run it (the same driver). Skipped when no default library has been built.
+set(process_argv_modes jit compile)
+if (WIN32)
+    list(APPEND process_argv_modes jit-native)
+endif()
+foreach(process_argv_mode ${process_argv_modes})
+    set(process_argv_extra)
+    set(process_argv_run ${process_argv_mode})
+    if (process_argv_mode STREQUAL "jit-native")
+        # its DLL is linked from the cached objects: EXTRA turns the cache off, so it goes with OPT
+        set(process_argv_extra ";--jit-native;--gc-shared-lib-path=${TEST_GC_SHARED_PREFIX}/lib")
+        set(process_argv_run jit)
+    endif()
+    add_test(NAME test-${process_argv_mode}-gc-defaultlib-process-argv
+             COMMAND ${CMAKE_COMMAND}
+                     "-DMODE=${process_argv_run}"
+                     "-DMM=gc"
+                     "-DARGS=first;two words;--third"
+                     "-DTSLANG=$<TARGET_FILE:tslang>"
+                     "-DTSLANG_BIN=${CMAKE_BINARY_DIR}/bin"
+                     "-DTEST=${CMAKE_CURRENT_SOURCE_DIR}/defaultlib/process_argv.ts"
+                     "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/process-argv-${process_argv_mode}"
+                     "-DGC_LIB=${TEST_GC_LIBDIR}"
+                     "-DLLVM_LIB=${defaultlib_collector_llvm_lib}"
+                     "-DTSLANG_LIB=${CMAKE_BINARY_DIR}/lib"
+                     "-DOPT=${defaultlib_collector_opt}${process_argv_extra}"
+                     "-DDEFAULT_LIB_CANDIDATES=${PROJECT_SOURCE_DIR}/../TypeScriptCompilerDefaultLib/__build;${PROJECT_SOURCE_DIR}/../../TypeScriptCompilerDefaultLib/__build"
+                     -P "${CMAKE_CURRENT_SOURCE_DIR}/own-defaultlib-facts.cmake")
+    set_tests_properties(test-${process_argv_mode}-gc-defaultlib-process-argv PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
+endforeach()
+
 # Array.from with a map function, and of `{ length: n }`, against the real default library (the same driver, in
 # each model). Skipped when that model's default library has not been built.
 foreach(array_from_mm gc own)
