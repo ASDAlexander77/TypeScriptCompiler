@@ -157,8 +157,10 @@ elseif (CMAKE_SYSTEM_NAME STREQUAL "Linux")
         target_link_libraries(tslang PRIVATE -Wl,--whole-archive TypeScriptMimalloc -Wl,--no-whole-archive)
     endif()
     # the default library's shared object, loaded by the JIT, finds this in tslang for an Error's `stack`
-    # (jit.cpp); an executable's symbols are not looked up by dlsym unless exported
-    target_link_options(tslang PRIVATE "-Wl,--export-dynamic-symbol=__tslang_stack_text")
+    # (jit.cpp), and the other for process.argv(); an executable's symbols are not looked up by dlsym unless
+    # exported
+    target_link_options(tslang PRIVATE "-Wl,--export-dynamic-symbol=__tslang_stack_text"
+                                       "-Wl,--export-dynamic-symbol=__tslang_program_arguments")
 endif()
 target_compile_definitions(tslang PUBLIC TSLANG_PACKAGE_VERSION="${TSLANG_PACKAGE_VERSION}")
 target_compile_definitions(tslang PRIVATE ${TSLANG_TARGET_DEFINITIONS})

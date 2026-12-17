@@ -908,6 +908,39 @@ static std::terminate_handler runtimeTerminateHandler;
 }
 #endif
 
+// The arguments of the program the JIT runs, as a C runtime passes them: the program (here the input
+// file) first, and a null after the last
+static std::vector<char *> &getProgramArgv()
+{
+    static auto argv = [] {
+        std::vector<char *> list;
+        list.push_back(const_cast<char *>(inputFilename.getValue().c_str()));
+        for (auto &programArg : programArgs)
+        {
+            list.push_back(const_cast<char *>(programArg.c_str()));
+        }
+
+        list.push_back(nullptr);
+        return list;
+    }();
+    return argv;
+}
+
+// The same for the default library's process.argv(), which would otherwise give tslang's own command line,
+// options and all: its wrappers find this in tslang by name, from its DLL or shared object, or from the DLL
+// --jit-native links. How many there are; `argv` is the program's, as `main` gets it. Exported for that:
+// tslang/CMakeLists.txt on Linux.
+#ifdef _WIN32
+extern "C" __declspec(dllexport) int __tslang_program_arguments(const char *const **argv)
+#else
+extern "C" __attribute__((visibility("default"))) int __tslang_program_arguments(const char *const **argv)
+#endif
+{
+    auto &programArgv = getProgramArgv();
+    *argv = programArgv.data();
+    return static_cast<int>(programArgv.size()) - 1;
+}
+
 // Calls the program's entry point; false when an exception nothing in the program catches came
 // out of it. Left alone, that exception reaches LLVM's crash handler, which reports it as a crash
 // of the compiler, with a stack dump and a request for a bug report. Windows only: SEH rather
@@ -1605,16 +1638,8 @@ static int runProgram(ProgramSymbolLookup lookup, llvm::ArrayRef<std::string> in
         return -1;
     }
 
-    // as a C runtime passes them: the program (here the input file) first, and a null after the last
-    llvm::SmallVector<char *> programArgv;
-    programArgv.push_back(const_cast<char *>(inputFilename.getValue().c_str()));
-    for (auto &programArg : programArgs)
-    {
-        programArgv.push_back(const_cast<char *>(programArg.c_str()));
-    }
-
-    auto programArgc = static_cast<int>(programArgv.size());
-    programArgv.push_back(nullptr);
+    auto &programArgv = getProgramArgv();
+    auto programArgc = static_cast<int>(programArgv.size()) - 1;
 
     auto exitCode = 0;
     auto finished = callEntryThunk(reinterpret_cast<JitEntryThunkFn>(entryThunk), programArgc, programArgv.data(), exitCode);
