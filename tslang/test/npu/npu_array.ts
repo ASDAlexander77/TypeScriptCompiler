@@ -2,8 +2,8 @@
 // npuLaunch where they take an f16[]. Every call gives the same bits as the same call with f16[]s: plain, in groups,
 // in stages, in parts of a batch, with folded views, windows and gathers; arrays longer than their sizes, one array
 // given twice, a result written over an input; an array freed and another made in its place; more arrays than a graph
-// keeps recordings for. Needs an NPU and its driver, so it is not part of the test suite (test/npu/CMakeLists.txt
-// compiles programs with these).
+// keeps recordings for; parts of one written (npuWrite's at, from and count). Needs an NPU and its driver, so it is not
+// part of the test suite (test/npu/CMakeLists.txt compiles programs with these).
 //
 //   tslang --emit=exe npu_array.ts -o npu_array.exe     (with -mm=rc and -mm=own too)
 
@@ -180,6 +180,53 @@ function shapes() {
     same("a batch in parts", parts, all);
 }
 
+// parts of one written, between calls and by groups' results, against the same copies of f16[]s
+function written() {
+    const n = 200;
+    const host = values(n), d = npuArray(host), two = values(n), got = zeros(n), wanted = zeros(n);
+    for (let round = 0; round < 30; round++) {
+        const source = values(1 + round * 5);
+        const from: int = (round * 3) % source.length, at: int = (round * 37) % n;
+        let count: int = source.length - from;
+        if (count > n - at) count = n - at;
+        npuWrite(d, source, at, from, count);
+        for (let i = 0; i < count; i++) host[at + i] = source[from + i];
+        npuRun(got, (a, b) => a * b, [d, n], [two, n]);
+        npuRun(wanted, (a, b) => a * b, [host, n], [two, n]);
+        same("a part, round " + round, got, wanted);
+    }
+
+    // all of an array, the rest of one, none, and up to the end; a number for a place
+    const few = values(10);
+    const place: number = 50;
+    npuWrite(d, few, place);
+    for (let i = 0; i < 10; i++) host[50 + i] = few[i];
+    npuWrite(d, few, 100, 4);
+    for (let i = 4; i < 10; i++) host[100 + i - 4] = few[i];
+    npuWrite(d, few, n, 3, 0);
+    npuWrite(d, few, 0, 10);
+    npuWrite(d, few, n - 10);
+    for (let i = 0; i < 10; i++) host[n - 10 + i] = few[i];
+    const typed = new Float16Array(6);
+    for (let i = 0; i < 6; i++) typed[i] = few[i];
+    npuWrite(d, typed, 20, 1, 4);
+    for (let i = 0; i < 4; i++) host[20 + i] = few[1 + i];
+    same("parts", npuRead(d), host);
+
+    // from a group's result, into what the group reads: the group is run first
+    const g = zeros(n), h = zeros(n), ga = zeros(n), ha = zeros(n);
+    for (let round = 0; round < 5; round++) {
+        npuRun(g, (a, b) => a + b, [d, n], [two, n]);
+        npuRun(h, (g, a) => g * 0.5 - a, [g, n], [d, n]);
+        npuWrite(d, h, round * 40, round, 40);
+        npuRun(ga, (a, b) => a + b, [host, n], [two, n]);
+        npuRun(ha, (g, a) => g * 0.5 - a, [ga, n], [host, n]);
+        for (let i = 0; i < 40; i++) host[round * 40 + i] = ha[round + i];
+        same("a group's result, round " + round, h, ha);
+    }
+    same("from groups", npuRead(d), host);
+}
+
 // freed, and others made where they were; and forgotten ones
 function churn() {
     const wanted = zeros(64), got = zeros(64);
@@ -233,6 +280,7 @@ function main() {
     groups();
     launches();
     shapes();
+    written();
     churn();
     many();
     graphs();

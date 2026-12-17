@@ -439,6 +439,15 @@ foreach(npu_array_mm gc rc own)
                          PASS_REGULAR_EXPRESSION "@\\.npu\\.collector = [^\n]*@${npu_array_handle}.*call ptr @__tslang_npu_array_new\\(ptr [^\n]*, i64 0, ptr @\\.npu\\.collector\\).*call ptr @__tslang_npu_array_new\\(ptr null, i64 4, ptr @\\.npu\\.collector\\).*call ptr @__tslang_npu_array_view.*call void @__tslang_npu_run_end.*call ptr @__tslang_npu_array_view.*call void @__tslang_npu_matmul.*call void @__tslang_npu_array_write.*call void @__tslang_npu_array_read.*call void @__tslang_npu_array_free"
                          FAIL_REGULAR_EXPRESSION "${npu_fail_pattern}|@__tslang_npu_array_from|@__tslang_npu_array_zeros" TIMEOUT 120)
 endforeach()
+foreach(npu_array_mm gc rc own)
+    add_test(NAME test-npu-compile-array-part-${npu_array_mm}
+             COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib -mm=${npu_array_mm} "${npu_compile_dir}/array_part.ts" -o -)
+    set_tests_properties(test-npu-compile-array-part-${npu_array_mm} PROPERTIES
+                         PASS_REGULAR_EXPRESSION "call void @__tslang_npu_array_write_part\\(ptr [^\n]*, i64 0, i64 9223372036854775807\\).*call void @__tslang_npu_array_write_part\\(ptr [^\n]*, i64 8, i64 2, i64 9223372036854775807\\).*call void @__tslang_npu_array_write_part\\(ptr [^\n]*, i64 4\\)"
+                         FAIL_REGULAR_EXPRESSION "${npu_fail_pattern}" TIMEOUT 120)
+endforeach()
+tslang_add_npu_error_test(array-part-place array_part_place.ts "'at' is a number, not a ")
+tslang_add_npu_error_test(array-part-count array_part_count.ts "npuWrite\\(npuArray, array\\[, at\\[, from\\[, count\\]\\]\\]\\) takes an NpuArray")
 tslang_add_npu_error_test(array-index array_index.ts "access expression is not applicable to NpuArray")
 tslang_add_npu_error_test(array-cpu array_cpu.ts
     "an 'NpuArray' lives on the NPU and can't be given for 'f16\\[\\]': npuRun, npuMatMul and npuLaunch take it")
