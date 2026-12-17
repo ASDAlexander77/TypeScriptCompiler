@@ -3146,6 +3146,19 @@ namespace mlirgen
                 : ValueOrLogicalResult(membersValue);
         }
 
+        // `Object.keys(g[k])`, an element of a dictionary: what it holds, as `g[k].x` reads it. TypeScript's type of it
+        // has no `undefined` (#1680)
+        if (auto optionalType = dyn_cast<mlir_ts::OptionalType>(objectValue.getType());
+            optionalType && (method == "keys" || method == "values" || method == "entries"))
+        {
+            SmallVector<std::string> keysOfIt;
+            auto elementType = optionalType.getElementType();
+            if (dictionaryClassInfoOf(elementType, genContext) || forInFieldKeys(elementType, keysOfIt))
+            {
+                CAST(objectValue, location, elementType, objectValue, genContext);
+            }
+        }
+
         auto isAny = isa<mlir_ts::AnyType, mlir_ts::UnknownType>(objectValue.getType());
         // a value of type `object` (object<any>): its keys, as an `any`'s, are known at run time only. So are those of the
         // object an interface value holds (#1663)

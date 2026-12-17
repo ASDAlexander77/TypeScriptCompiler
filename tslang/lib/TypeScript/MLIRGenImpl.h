@@ -4992,6 +4992,16 @@ class MLIRGenImpl
                     || MLIRHelper::getName(typeName.template as<ts::Identifier>()) != "Function";
             }
 
+            // ...as is any function type the function is adapted to: one with other parameters, or with a rest parameter
+            // (`const f: (...a: number[]) => number = (a, b) => a + b`, #1683)
+            if (isNamedByReceiver && type && mth.isAnyFunctionType(type))
+            {
+                auto &parameters = initializer.template as<FunctionLikeDeclarationBase>()->parameters;
+                auto hasRest = parameters.size() > 0 && !!parameters.back()->dotDotDotToken;
+                isNamedByReceiver = hasRest == mth.getVarArgFromFuncRef(type)
+                    && parameters.size() == mth.getParamsFromFuncRef(type).size();
+            }
+
             if (!isNamedByReceiver)
             {
                 genContextWithTypeReceiver.receiverName = StringRef();
@@ -5572,6 +5582,46 @@ class MLIRGenImpl
 
     mlir::Type mlirGenParameterObjectOrArrayBinding(Node name, const GenContext &genContext);
 
+    // The type an untyped parameter takes from the function type it is given as, null where that has none for it. One
+    // given from the type's rest parameter (`function (a) { ... }` for `(...args: Args) => unknown`) is one of its
+    // elements, not the whole of it: Args not inferred yet is `any` each, and its constraint `Array<any>` (the library's
+    // class) made `a` that class, which inferred Args as an array of it, nested again on each pass (GitHub #1198). Read
+    // so everywhere: `const h: Record<string, (...a: number[]) => number> = { neg: a => -a }` negated an array (#1683)
+    mlir::Type receiverParameterType(mlir::Type receiverFuncType, size_t index, bool isMultiArgs)
+    {
+        auto type = mth.getParamFromFuncRef(receiverFuncType, index);
+        auto inputs = mth.getParamsFromFuncRef(receiverFuncType);
+        if (!mth.getVarArgFromFuncRef(receiverFuncType) || inputs.empty() || index < inputs.size() - 1)
+        {
+            return type;
+        }
+
+        // (`(a, ...others)`: what is left of the array is one)
+        if (isMultiArgs)
+        {
+            return type || !isa_and_nonnull<mlir_ts::ArrayType>(inputs.back()) ? type : inputs.back();
+        }
+
+        type = inputs.back();
+        auto restIndex = index - (inputs.size() - 1);
+        if (auto arrayType = dyn_cast_or_null<mlir_ts::ArrayType>(type))
+        {
+            return arrayType.getElementType();
+        }
+
+        if (auto tupleType = dyn_cast_or_null<mlir_ts::TupleType>(type))
+        {
+            return restIndex < tupleType.size() ? tupleType.getFieldInfo(restIndex).type : mlir::Type(getUndefinedType());
+        }
+
+        if (auto arrayElement = type ? libraryArrayElementType(type) : mlir::Type())
+        {
+            return arrayElement;
+        }
+
+        return isa_and_nonnull<mlir_ts::NamedGenericType>(type) ? mlir::Type(getAnyType()) : type;
+    }
+
     bool isGenericParameters(SignatureDeclarationBase parametersContextAST, const GenContext &genContext)
     {
         if (parametersContextAST == SyntaxKind::GetAccessor || parametersContextAST == SyntaxKind::SetAccessor)
@@ -5604,7 +5654,7 @@ class MLIRGenImpl
 
             if (mth.isNoneType(type) && genContext.receiverFuncType && mth.isAnyFunctionType(genContext.receiverFuncType))
             {
-                type = mth.getParamFromFuncRef(genContext.receiverFuncType, index);
+                type = receiverParameterType(genContext.receiverFuncType, index, !!arg->dotDotDotToken);
                 if (!type)
                 {
                     return false;
@@ -22601,7 +22651,7 @@ class MLIRGenImpl
 
             if (mth.isNoneType(type) && genContext.receiverFuncType && mth.isAnyFunctionType(genContext.receiverFuncType))
             {
-                type = mth.getParamFromFuncRef(genContext.receiverFuncType, index);
+                type = receiverParameterType(genContext.receiverFuncType, index, isMultiArgs);
                 if (!type) continue;
             }
 
@@ -22686,7 +22736,8 @@ class MLIRGenImpl
 
             if (mth.isNoneType(type) && genContext.receiverFuncType && mth.isAnyFunctionType(genContext.receiverFuncType))
             {
-                type = mth.getParamFromFuncRef(genContext.receiverFuncType, index);
+                // (`...n` was made generic as an array of its type parameter: that is the element)
+                type = receiverParameterType(genContext.receiverFuncType, index, false);
                 if (!type) continue;
                 isGenericTypes |= mth.isGenericType(type);
 
@@ -25352,6 +25403,10 @@ class MLIRGenImpl
 
     mlir::LogicalResult expandRestArguments(mlir::Location location, const GenContext &genContext, mlir::ValueRange fixedArgs, mlir::Value rest, mlir::Type restArray, size_t fixedCount,
                                     mlir::ArrayRef<mlir::Type> srcInputs, SmallVectorImpl<mlir::Value> &expandedArgs);
+    mlir::LogicalResult passRestTail(mlir::Location location, mlir::Value rest, mlir::ArrayRef<mlir::Type> srcInputs, size_t fixedCount,
+                                     SmallVectorImpl<mlir::Value> &expandedArgs, const GenContext &genContext);
+    // `class C implements Iterable<T>` with a [Symbol.iterator] and no `next` of its own (#1682)
+    bool implementsByIterator(ClassLikeDeclaration classDeclarationAST, mlir_ts::InterfaceType interfaceType);
     mlir::LogicalResult emitSignatureAdapterBody(mlir::Location location, mlir::Value callee, mlir::ValueRange leading,
                                                  mlir::ArrayRef<mlir::Type> srcInputs, mlir::TypeRange srcResults,
                                                  mlir::ValueRange args, mlir::TypeRange destResults,

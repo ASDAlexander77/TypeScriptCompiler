@@ -1715,6 +1715,20 @@ namespace mlirgen
                 exactReturnType = declaredType && mth.isAnyFunctionType(declaredType) ? declaredType : mlir::Type();
             }
 
+            // (...and an object literal, for the arrows in it: `return { next: () => ({ value: c++, done: false }) }` of a
+            // function declared to return an Iterator<number> gave a next() of integers, #1681)
+            if (auto returned = stripParentheses(expression); !exactReturnType && genContext.dryRunReturnTypeOf && genContext.funcOp
+                && returned == SyntaxKind::ObjectLiteralExpression
+                && genContext.dryRunReturnTypeOf == mlir_ts::FuncOp(genContext.funcOp).getOperation())
+            {
+                auto declaredType = getType(genContext.dryRunReturnType, genContext);
+                if (declaredType && !mth.isGenericType(declaredType)
+                    && isa<mlir_ts::ObjectType, mlir_ts::InterfaceType, mlir_ts::TupleType>(declaredType))
+                {
+                    receiverTypeGenContext.receiverType = declaredType;
+                }
+            }
+
             if (exactReturnType)
             {
                 receiverTypeGenContext.receiverType = exactReturnType;

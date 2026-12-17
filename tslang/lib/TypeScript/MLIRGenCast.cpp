@@ -5249,6 +5249,22 @@ namespace mlirgen
             && (srcResults == destResults || (isVoidResults(srcResults) && isVoidResults(destResults)));
     }
 
+    // adaptableSignature for a function with a rest parameter given as a type with one, of the same arrays, and fewer
+    // parameters before it (`(a, ...others) => ...` as `(...args: number[]) => number`, #1683): those the type has not are the
+    // array's first elements, and the function's rest is a copy of the others
+    static bool adaptableRestToRest(mlir::ArrayRef<mlir::Type> srcInputs, mlir::TypeRange srcResults,
+                                    mlir::ArrayRef<mlir::Type> destInputs, mlir::TypeRange destResults,
+                                    mlir::Type sourceRest, mlir::Type restArray, bool &dropResult, size_t &fixedCount)
+    {
+        dropResult = false;
+        if (!sourceRest || sourceRest != restArray || !isa<mlir_ts::ArrayType>(restArray) || srcInputs.size() <= destInputs.size())
+        {
+            return false;
+        }
+
+        return adaptableToRestArray(srcInputs.drop_back(), srcResults, destInputs, destResults, restArray, dropResult, fixedCount);
+    }
+
     // The arguments an adapter gives a function from the type's fixed ones and its rest array or tuple `rest`: the
     // fixed ones, then an element of it for each parameter the function takes past them
     mlir::LogicalResult MLIRGenImpl::expandRestArguments(mlir::Location location, const GenContext &genContext,
@@ -5327,6 +5343,32 @@ namespace mlirgen
     // method's `this`) and then `args` - as many as the callee takes, `undefined` for its optional ones past them -
     // and returns its result as `destResults` says: as it is, widened, or dropped (released). Fails where an
     // argument or the result can't be cast.
+    // ...and the function's own rest parameter: a copy of what is left of the type's (adaptableRestToRest)
+    mlir::LogicalResult MLIRGenImpl::passRestTail(mlir::Location location, mlir::Value rest, mlir::ArrayRef<mlir::Type> srcInputs,
+                                                  size_t fixedCount, SmallVectorImpl<mlir::Value> &expandedArgs,
+                                                  const GenContext &callerGenContext)
+    {
+        // the locals of the copy are the adapter's, not captures of the function it is made in
+        GenContext genContext(callerGenContext);
+        SmallVector<mlir::Value> ownedVars;
+        genContext.clearScopeVars();
+        genContext.ownedVars = &ownedVars;
+        genContext.parentBlockContext = nullptr;
+        genContext.passResult = nullptr;
+        genContext.capturedVars = nullptr;
+        genContext.funcOp = builder.getInsertionBlock()->getParentOp()->getParentOfType<mlir_ts::FuncOp>();
+        if (!genContext.funcOp)
+        {
+            genContext.funcOp = dyn_cast<mlir_ts::FuncOp>(builder.getInsertionBlock()->getParentOp());
+        }
+
+        auto tail = mlirGenArrayRestCopy(location, mlir::cast<mlir_ts::ArrayType>(srcInputs.back()), rest,
+                                         (int64_t)(srcInputs.size() - 1 - fixedCount), genContext);
+        EXIT_IF_FAILED_OR_NO_VALUE(tail)
+        expandedArgs.push_back(V(tail));
+        return mlir::success();
+    }
+
     mlir::LogicalResult MLIRGenImpl::emitSignatureAdapterBody(mlir::Location location, mlir::Value callee,
                                                               mlir::ValueRange leading,
                                                               mlir::ArrayRef<mlir::Type> srcInputs,
@@ -5525,7 +5567,8 @@ namespace mlirgen
         auto restArray = restArrayOf(resFuncType);
         // ...or given by a function with a rest parameter of its own, which the adapter makes (#1530)
         auto sourceRest = restArrayOf(inFuncType);
-        if (!symbolRefOp || !inFuncType || !resFuncType || (inFuncType.isVarArg() && (!sourceRest || resFuncType.isVarArg()))
+        auto restToRest = sourceRest && restArray;
+        if (!symbolRefOp || !inFuncType || !resFuncType || (inFuncType.isVarArg() && !sourceRest)
             || inFuncType.isCVarArg() || (resFuncType.isVarArg() && !restArray) || resFuncType.isCVarArg()
             || (boundOp && (!closure || inFuncType.getInputs().empty())))
         {
@@ -5546,7 +5589,10 @@ namespace mlirgen
         size_t fixedCount = destInputs.size();
         SmallVector<mlir::Type> srcExpanded;
         auto restFrom = srcInputs.empty() ? size_t(0) : srcInputs.size() - 1;
-        auto adaptable = sourceRest
+        auto adaptable = restToRest
+            ? adaptableRestToRest(srcInputs, inFuncType.getResults(), destInputs, resFuncType.getResults(), sourceRest, restArray,
+                                  dropResult, fixedCount)
+            : sourceRest
             ? adaptableFromRest(srcInputs, inFuncType.getResults(), destInputs, resFuncType.getResults(), sourceRest, dropResult,
                                 srcExpanded)
             : restArray
@@ -5558,7 +5604,12 @@ namespace mlirgen
             return mlir::Value();
         }
 
-        if (sourceRest)
+        if (restToRest)
+        {
+            // (the rest array is passed on as a parameter, not made of arguments)
+            sourceRest = {};
+        }
+        else if (sourceRest)
         {
             srcInputs = srcExpanded;
         }
@@ -5648,8 +5699,9 @@ namespace mlirgen
                     rest = builder.create<mlir_ts::LoadOp>(noLocation, restArray, restParam);
                 }
 
-                if (mlir::failed(expandRestArguments(noLocation, genContext, args, rest, restArray, fixedCount, srcInputs,
-                                                     expandedArgs)))
+                if (mlir::failed(expandRestArguments(noLocation, genContext, args, rest, restArray, fixedCount,
+                                                     restToRest ? srcInputs.drop_back() : srcInputs, expandedArgs))
+                    || (restToRest && mlir::failed(passRestTail(noLocation, rest, srcInputs, fixedCount, expandedArgs, genContext))))
                 {
                     eraseGeneratedFunction(funcOp);
                     return mlir::Value();
@@ -5730,7 +5782,8 @@ namespace mlirgen
             restArray = {};
         }
 
-        if (!srcType || !destType || (!sameRest && srcType.isVarArg() && (!sourceRest || destType.isVarArg())) || srcType.isCVarArg()
+        auto restToRest = sourceRest && restArray;
+        if (!srcType || !destType || (!sameRest && srcType.isVarArg() && !sourceRest) || srcType.isCVarArg()
             || (!sameRest && destType.isVarArg() && !restArray)
             || destType.isCVarArg())
         {
@@ -5761,7 +5814,9 @@ namespace mlirgen
         size_t fixedCount = destInputs.size();
         SmallVector<mlir::Type> srcExpanded;
         auto restFrom = srcInputs.empty() ? size_t(0) : srcInputs.size() - 1;
-        if (!(sourceRest ? adaptableFromRest(srcInputs, srcType.getResults(), destInputs, destType.getResults(), sourceRest,
+        if (!(restToRest ? adaptableRestToRest(srcInputs, srcType.getResults(), destInputs, destType.getResults(), sourceRest,
+                                               restArray, dropResult, fixedCount)
+              : sourceRest ? adaptableFromRest(srcInputs, srcType.getResults(), destInputs, destType.getResults(), sourceRest,
                                              dropResult, srcExpanded)
               : restArray ? adaptableToRestArray(srcInputs, srcType.getResults(), destInputs, destType.getResults(), restArray,
                                                dropResult, fixedCount)
@@ -5770,7 +5825,11 @@ namespace mlirgen
             return mlir::Value();
         }
 
-        if (sourceRest)
+        if (restToRest)
+        {
+            sourceRest = {};
+        }
+        else if (sourceRest)
         {
             srcInputs = srcExpanded;
         }
@@ -5844,8 +5903,9 @@ namespace mlirgen
             SmallVector<mlir::Value> expandedArgs;
             if (restArray)
             {
-                if (mlir::failed(expandRestArguments(noLocation, genContext, args, args.back(), restArray, fixedCount, srcInputs,
-                                                     expandedArgs)))
+                if (mlir::failed(expandRestArguments(noLocation, genContext, args, args.back(), restArray, fixedCount,
+                                                     restToRest ? srcInputs.drop_back() : srcInputs, expandedArgs))
+                    || (restToRest && mlir::failed(passRestTail(noLocation, args.back(), srcInputs, fixedCount, expandedArgs, genContext))))
                 {
                     eraseGeneratedFunction(funcOp);
                     return mlir::Value();
