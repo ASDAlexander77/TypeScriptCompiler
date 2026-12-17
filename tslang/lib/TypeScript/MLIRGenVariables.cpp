@@ -571,10 +571,8 @@ namespace mlirgen
                 return std::nullopt;
             }
 
-            // (an object's fields have names: no length of one. A tuple's may too, `[x: number, y: number]`)
-            SmallVector<mlir_ts::FieldInfo> fields;
-            if (index == UNION_TUPLE_LENGTH && isTuple(member) && (mlir::failed(mth.getFields(member, fields))
-                                    || llvm::any_of(fields, [](auto &field) { return !!field.id; })))
+            // (an object has no length)
+            if (index == UNION_TUPLE_LENGTH && isTuple(member) && !isTupleOfElements(member))
             {
                 return std::nullopt;
             }

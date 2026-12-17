@@ -219,7 +219,9 @@ namespace mlirgen
                     continue;
                 }
 
-                inferType(location, fieldInfo->type, concreteField.type, results, genContext);
+                // (an optional member is stored as the optional it is: `state?: State` given `state: 100` is of a number)
+                inferType(location, fieldInfo->type,
+                          fieldInfo->isConditional ? mth.stripOptionalType(concreteField.type) : concreteField.type, results, genContext);
                 continue;
             }
 

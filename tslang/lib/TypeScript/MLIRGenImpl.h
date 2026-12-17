@@ -737,6 +737,17 @@ class MLIRGenImpl
 
     mlir::LogicalResult mlirGenBody(Node body, const GenContext &genContext);
 
+    // -mm=own: `c ? ["ok", s] : ["err", n]` returned as a union of tuples is a return in each branch. The two made one value
+    // have an owner nothing can tell (#1655)
+    bool returnsEitherTuple(Expression expression, const GenContext &genContext)
+    {
+        auto returned = stripParentheses(expression);
+        return compileOptions.memoryModel == MemoryModelOwn && returned == SyntaxKind::ConditionalExpression
+            && stripParentheses(returned.as<ConditionalExpression>()->whenTrue) == SyntaxKind::ArrayLiteralExpression
+            && stripParentheses(returned.as<ConditionalExpression>()->whenFalse) == SyntaxKind::ArrayLiteralExpression
+            && isa_and_nonnull<mlir_ts::UnionType>(getExplicitReturnTypeOfCurrentFunction(genContext));
+    }
+
     void clearState(NodeArray<Statement> statements);
 
     void noteUnassignedLetReads(NodeArray<Statement> statements);
@@ -4970,6 +4981,15 @@ class MLIRGenImpl
             auto isNamedByReceiver = initializer == SyntaxKind::ArrowFunction
                 || (initializer == SyntaxKind::FunctionExpression
                     && !initializer.template as<FunctionLikeDeclarationBase>()->asteriskToken);
+            // (`const f: Function = () => {}` holds an adapter of the arrow, which is another function: both were the symbol
+            // `f`, #1652)
+            if (isNamedByReceiver && item->type && item->type == SyntaxKind::TypeReference)
+            {
+                auto typeName = item->type.template as<TypeReferenceNode>()->typeName;
+                isNamedByReceiver = typeName != SyntaxKind::Identifier
+                    || MLIRHelper::getName(typeName.template as<ts::Identifier>()) != "Function";
+            }
+
             if (!isNamedByReceiver)
             {
                 genContextWithTypeReceiver.receiverName = StringRef();
@@ -10852,6 +10872,22 @@ class MLIRGenImpl
                 return mlirGenBooleanValue(loc(binaryExpressionAST->right), true);
             }
 
+            // an interface's `n?: T`: only an object that was given one has it (it was always true)
+            if (auto interfaceType = dyn_cast<mlir_ts::InterfaceType>(rightExpressionValue.getType()); interfaceType && keyAttr)
+            {
+                auto interfaceInfo = getInterfaceInfoByFullName(interfaceType.getName().getValue());
+                auto *field = interfaceInfo ? interfaceInfo->findField(keyAttr) : nullptr;
+                if (field && field->isConditional)
+                {
+                    auto member = mlirGenPropertyAccessExpression(location, rightExpressionValue, keyAttr.getValue(), genContext);
+                    EXIT_IF_FAILED_OR_NO_VALUE(member)
+                    if (isa<mlir_ts::OptionalType>(V(member).getType()))
+                    {
+                        return V(builder.create<mlir_ts::HasValueOp>(location, getBooleanType(), V(member)));
+                    }
+                }
+            }
+
             // (a class's accessor too)
             auto hasField = !!mth.getFieldTypeByFieldName(rightExpressionValue.getType(), constantOp.getValue())
                 || (keyAttr && isa<mlir_ts::ClassType>(rightExpressionValue.getType())
@@ -12419,12 +12455,43 @@ class MLIRGenImpl
         }
     }
 
+    // the write of `undefined` made by mlirGenSaveLogic for an object that has the field
+    bool writesUndefinedWherePresent = false;
+
     ValueOrLogicalResult mlirGenSaveLogic(BinaryExpression binaryExpressionAST, const GenContext &genContext)
     {
         auto location = loc(binaryExpressionAST);
 
         auto leftExpression = binaryExpressionAST->left;
         auto rightExpression = binaryExpressionAST->right;
+
+        // `o.n = undefined` of an interface's `n?: T`: an object made without one has no place for it, and is as it should
+        // be already. It threw, as a write of a value does (#1649)
+        if (!writesUndefinedWherePresent && leftExpression == SyntaxKind::PropertyAccessExpression
+            && rightExpression == SyntaxKind::Identifier && MLIRHelper::getName(rightExpression.as<Identifier>()) == UNDEFINED_NAME)
+        {
+            auto access = leftExpression.as<PropertyAccessExpression>();
+            auto interfaceType = access->expression == SyntaxKind::Identifier
+                ? dyn_cast_or_null<mlir_ts::InterfaceType>(evaluate(access->expression, genContext)) : mlir_ts::InterfaceType();
+            auto interfaceInfo = interfaceType ? getInterfaceInfoByFullName(interfaceType.getName().getValue()) : nullptr;
+            auto *field = interfaceInfo ? interfaceInfo->findField(MLIRHelper::TupleFieldName(MLIRHelper::getName(access->name), builder.getContext()))
+                                        : nullptr;
+            if (field && field->isConditional && !mth.isAnyFunctionType(field->type))
+            {
+                MLIRValueGuard<bool> guard(writesUndefinedWherePresent, true);
+                NodeFactory nf(NodeFactoryFlags::None);
+                auto placed = [&](auto node) {
+                    node->pos = binaryExpressionAST->pos;
+                    node->_end = binaryExpressionAST->_end;
+                    return node;
+                };
+                auto isPresent = placed(nf.createBinaryExpression(leftExpression, nf.createToken(SyntaxKind::ExclamationEqualsEqualsToken),
+                                                                  placed(nf.createIdentifier(S(UNDEFINED_NAME)))));
+                auto write = placed(nf.createIfStatement(isPresent, placed(nf.createExpressionStatement(binaryExpressionAST)), undefined));
+                EXIT_IF_FAILED(mlirGen(write.as<Statement>(), genContext))
+                return mlirGen(rightExpression, genContext);
+            }
+        }
 
         if (leftExpression == SyntaxKind::ArrayLiteralExpression)
         {
@@ -16504,6 +16571,18 @@ class MLIRGenImpl
     mlir::Value InterfaceMembers(mlir::Location location, mlir::Value interfaceValue, InterfaceInfo::TypePtr interfaceInfo, 
         mlir::Attribute id, mlir::Value argument, const GenContext &genContext);
 
+    // A tuple whose elements are an array's: of no names, or written with names, `[x: number, y: string]` (USER RULING
+    // 2026-12-16, #1650: the names stay readable as fields, and the tuple has a length, is iterated and spread too).
+    // Not an object, whose storage is a tuple of named fields as well (one of the very type of a named tuple of the
+    // program can't be told from it).
+    bool isTupleOfElements(mlir::Type type)
+    {
+        auto tupleType = dyn_cast<mlir_ts::TupleType>(mth.convertConstTupleTypeToTupleType(type));
+        return tupleType && tupleType.size() > 0
+               && (llvm::none_of(tupleType.getFields(), [](auto &field) { return !!field.id; })
+                   || namedTupleTypes.contains(tupleType));
+    }
+
     // `t[i]` of a tuple of unnamed elements at an index known at run time only (`for (const x of t)`
     // reads the elements so): each element, read where it is, as the union of their types, chosen by
     // the index. An index past the last element reads the last one. None for a constant index, or a
@@ -16513,8 +16592,7 @@ class MLIRGenImpl
                                                                    mlir::Value index, T tupleType,
                                                                    const GenContext &genContext)
     {
-        if (index.getDefiningOp<mlir_ts::ConstantOp>() || tupleType.size() == 0
-            || llvm::any_of(tupleType.getFields(), [](auto &field) { return !!field.id; })
+        if (index.getDefiningOp<mlir_ts::ConstantOp>() || !isTupleOfElements(tupleType)
             || !(isa<mlir::IntegerType, mlir::FloatType, mlir::IndexType, mlir_ts::NumberType>(index.getType())))
         {
             return std::nullopt;
@@ -20311,8 +20389,7 @@ class MLIRGenImpl
         }
 
         auto tupleType = dyn_cast<mlir_ts::TupleType>(mth.convertConstTupleTypeToTupleType(tupleValue.getType()));
-        if (!tupleType || tupleType.size() == 0
-            || llvm::any_of(tupleType.getFields(), [](auto &field) { return !!field.id; }))
+        if (!tupleType || !isTupleOfElements(tupleType))
         {
             return mlir::Value();
         }
@@ -20418,8 +20495,7 @@ class MLIRGenImpl
         for (auto member : members)
         {
             auto tupleType = dyn_cast<mlir_ts::TupleType>(mth.convertConstTupleTypeToTupleType(member));
-            if (!tupleType || tupleType.size() == 0
-                || llvm::any_of(tupleType.getFields(), [](auto &field) { return !!field.id; }))
+            if (!tupleType || !isTupleOfElements(tupleType))
             {
                 return mlir::Value();
             }
@@ -20507,8 +20583,7 @@ class MLIRGenImpl
         for (auto member : members)
         {
             auto tupleType = dyn_cast<mlir_ts::TupleType>(mth.convertConstTupleTypeToTupleType(member));
-            if (!tupleType || tupleType.size() == 0
-                || llvm::any_of(tupleType.getFields(), [](auto &field) { return !!field.id; }))
+            if (!tupleType || !isTupleOfElements(tupleType))
             {
                 return std::nullopt;
             }
@@ -20885,7 +20960,24 @@ class MLIRGenImpl
             auto index = interfaceInfo ? interfaceInfo->getFieldIndex(fieldName) : -1;
             if (index >= 0)
             {
-                return interfaceInfo->fields[index].type;
+                // a `n?: number` is stored as the optional it is, as a class stores it, with a place to say it is undefined
+                // (`o.n = undefined` read as 0, #1649). A function is only read, and a @value type has its own missing value
+                auto &field = interfaceInfo->fields[index];
+                return field.isConditional && !mth.isGenericType(field.type) ? MLIRTypeHelper::storageTypeOfOptionalMember(field.type) : field.type;
+            }
+
+            // an inherited field, as one of its own: without its type the literal was copied into an object of the
+            // interface's types
+            if (interfaceInfo)
+            {
+                for (auto &extent : interfaceInfo->extends)
+                {
+                    auto inheritedType = getTypeByFieldNameFromReceiverType(fieldName, std::get<1>(extent)->interfaceType);
+                    if (inheritedType)
+                    {
+                        return inheritedType;
+                    }
+                }
             }
         }        
 
@@ -23231,14 +23323,10 @@ class MLIRGenImpl
                                         const GenContext &genContext);
 
     ValueOrLogicalResult mlirGenCreateInterfaceVTableForObject(mlir::Location location, mlir::Value in,
-            mlir_ts::ObjectType objectType, InterfaceInfo::TypePtr newInterfacePtr, const GenContext &genContext,
-            mlir::Value vtableStorage = mlir::Value());
+            mlir_ts::ObjectType objectType, InterfaceInfo::TypePtr newInterfacePtr, const GenContext &genContext);
 
     SmallVector<std::pair<int, int>> getOptionalFieldSlots(mlir_ts::TupleType storeType, InterfaceInfo::TypePtr newInterfacePtr);
 
-    mlir::Value patchAbsentOptionalFieldSlots(mlir::Location location, mlir::Value in, mlir_ts::ObjectType objectType,
-            InterfaceInfo::TypePtr newInterfacePtr, mlir::Value vtableRef, bool ownsVTable, mlir::Value vtableStorage,
-            const GenContext &genContext);
 
     StringRef interfaceVTableNameForClass(ClassInfo::TypePtr newClassPtr, InterfaceInfo::TypePtr newInterfacePtr)
     {
@@ -25515,11 +25603,8 @@ class MLIRGenImpl
                                     mlir_ts::InterfaceType interfaceType, const GenContext &genContext);
 
     ValueOrLogicalResult castObjectToInterface(mlir::Location location, mlir::Value in, mlir_ts::ObjectType objType,
-                                    InterfaceInfo::TypePtr interfaceInfo, const GenContext &genContext,
-                                    mlir::Value vtableStorage = mlir::Value(), bool freshBlock = false);
+                                    InterfaceInfo::TypePtr interfaceInfo, const GenContext &genContext, bool freshBlock = false);
 
-    ValueOrLogicalResult castTupleWithOwnVTableToInterface(mlir::Location location, mlir::Value in, mlir_ts::TupleType tupleType,
-                                    InterfaceInfo::TypePtr interfaceInfo, const GenContext &genContext);
 
     mlir_ts::CreateBoundFunctionOp createBoundMethodFromExtensionMethod(mlir::Location location, mlir_ts::CreateExtensionFunctionOp createExtentionFunction);
 
@@ -29373,6 +29458,9 @@ class MLIRGenImpl
 
     // a narrowed field (`this.head` after `this.head !== null`) and the type it is narrowed to; a
     // read of it loads the field again and casts it, so no value outlives the region it is in
+    // the tuple types written with names (`[x: number, y: string]`): isTupleOfElements
+    llvm::SmallDenseSet<mlir::Type, 8> namedTupleTypes;
+
     llvm::ScopedHashTable<SafeTypeKeyType, mlir::Type> safeTypesMap;
 
     // the built-in types by name (getEmbeddedType), made on first use; not static: they belong to

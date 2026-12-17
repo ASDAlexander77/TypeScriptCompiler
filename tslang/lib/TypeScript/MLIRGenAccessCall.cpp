@@ -306,8 +306,7 @@ namespace mlirgen
             if (fieldIndex < 0)
             {
                 // a tuple's length is its number of elements, known here
-                if (name == LENGTH_FIELD_NAME && tupleType.size() > 0
-                    && llvm::none_of(tupleType.getFields(), [](auto &field) { return !!field.id; }))
+                if (name == LENGTH_FIELD_NAME && isTupleOfElements(tupleType))
                 {
                     return builder.create<mlir_ts::ConstantOp>(location, getNumberType(),
                                                                builder.getF64FloatAttr(tupleType.size()));
@@ -2051,8 +2050,7 @@ namespace mlirgen
         for (auto member : unionType.getTypes())
         {
             auto tupleType = dyn_cast<mlir_ts::TupleType>(mth.convertConstTupleTypeToTupleType(member));
-            if (!tupleType || (int64_t)tupleType.size() <= position
-                || llvm::any_of(tupleType.getFields(), [](auto &field) { return !!field.id; }))
+            if (!tupleType || (int64_t)tupleType.size() <= position || !isTupleOfElements(tupleType))
             {
                 return mlir::Type();
             }
@@ -13421,7 +13419,15 @@ function __gpu_sort_T(__a: T[]) {
             }
             else if (auto namespaceType = dyn_cast<mlir_ts::NamespaceType>(typeOfInstance))
             {
-                emitError(location) << "'" << namespaceType.getName().getValue() << "' is a namespace, not a class: 'new' needs a class";
+                if (namespaceType.getName().getValue() == "Promise")
+                {
+                    emitError(location) << "'new Promise(executor)' is not supported: a promise is the value it settles with. Write an "
+                                           "async function that returns the value, or throws";
+                }
+                else
+                {
+                    emitError(location) << "'" << namespaceType.getName().getValue() << "' is a namespace, not a class: 'new' needs a class";
+                }
             }
             else
             {
