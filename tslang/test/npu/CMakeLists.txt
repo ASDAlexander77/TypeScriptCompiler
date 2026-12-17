@@ -8,6 +8,7 @@
 # scaled index, against the CPU), npu_values.ts (the index as
 # a value, against the CPU), npu_index_values.ts (an int[]'s elements as values), npu_loop_bounds.ts (loops bounded by a
 # parameter), npu_sparse.ts (an int[] at other elements than i), npu_ints.ts (ints past 2048, changed by ifs and loops), npu_batches.ts (npuRun of batches run in parts), npu_views.ts (npuRun of inputs reshaped, transposed and sliced),
+# npu_group_repeat.ts (a group repeated on arrays that are one another's in changing ways, against the CPU),
 # npu_array.ts (NpuArrays against f16[]s, bit for bit),
 # npu_pools.ts (poolings, pads, resizes, 3-D convolutions and batched products the NPU's compiler gets wrong), npu_calls.ts (kernels calling functions, inlined, against the CPU), npu_index.ts (gathers by int[] and number[] index arrays and through locals, against
 # the CPU), npu_loops.ts (kernels with loops, unrolled, against the CPU), and npu_groups.ts (calls one after another
