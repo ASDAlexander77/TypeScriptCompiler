@@ -850,6 +850,19 @@ export function createHost(options = {})
     const matches = new Map();
     let nextMatch = 1;
     const jsFlags = (flags) => "d" + (flags.includes("i") ? "i" : "") + (flags.includes("m") ? "m" : "");
+    // the search starts at `position` of the text, whose characters before it `^` and `\b` look at; the match's places
+    // are counted from there, and `text` is what is after it, as std::cmatch's are
+    const searchFrom = (expr, flags, s, position) =>
+    {
+        const from = N(position), text = readLatin1(s);
+        const re = new RegExp(readLatin1(expr), "g" + jsFlags(readStr(flags)));
+        re.lastIndex = from;
+        const m = re.exec(text);
+        if (!m) return null;
+        m.index -= from;
+        m.indices = m.indices.map((at) => at && [at[0] - from, at[1] - from]);
+        return { m, text: text.slice(from) };
+    };
     const regexError = (e) => { write(2, `Some other regex exception happened.\n${e.message}\n`); };
     // std::match_results::format, ECMAScript rules: $&, $n, $nn, $`, $', $$
     const formatMatch = (m, s, replacement) =>
@@ -1240,25 +1253,24 @@ export function createHost(options = {})
         parse_date: (p) => { const t = Date.parse(readStr(p)); return isNaN(t) ? -1n : BigInt(t); },
 
         // regex (regex.cpp)
-        regexp_test: (expr, flags, s) =>
+        regexp_test: (expr, flags, s, position) =>
         {
             try
             {
-                const m = new RegExp(readLatin1(expr), jsFlags(readStr(flags))).exec(readLatin1(s));
-                return m ? m.index + m[0].length : -1;
+                const found = searchFrom(expr, flags, s, position);
+                return found ? found.m.index + found.m[0].length : -1;
             }
             catch (e) { regexError(e); return -1; }
         },
-        regexp_exec: (expr, flags, s, cm) =>
+        regexp_exec: (expr, flags, s, position, cm) =>
         {
             try
             {
-                const text = readLatin1(s);
-                const m = new RegExp(readLatin1(expr), jsFlags(readStr(flags))).exec(text);
-                if (!m) return P(0);
+                const found = searchFrom(expr, flags, s, position);
+                if (!found) return P(0);
                 let handle = N(cm);
                 if (handle === 0) handle = nextMatch++;
-                matches.set(handle, { m, text });
+                matches.set(handle, found);
                 return P(handle);
             }
             catch (e) { regexError(e); return P(0); }
