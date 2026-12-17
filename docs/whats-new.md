@@ -1,5 +1,8 @@
 # What's new
 
+- The Visual Studio build customization ([docs/VisualStudio/CustomTool](VisualStudio/CustomTool/README.md)) has today's
+  options (memory model, entry point, exports, tsconfig.json, ...), puts tslang's errors in the Error List with their
+  place and `tslang(N)`, and links tslang's runtime into an executable or a DLL.
 - tslang's errors and warnings end with their number, `[tslang(20123)]`, and the VS Code extension shows them as
   `tslang(20123)`, apart from the `ts(N)` of VS Code's own checker. A parser message keeps tsc's number (`tslang(1005)`).
   The numbers are listed in [diagnostic-codes.md](diagnostic-codes.md).

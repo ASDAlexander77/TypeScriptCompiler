@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- The property page of a .ts file built by tslang in a Visual Studio C++ project (see README.md). Each property
+     is one of tslang's command-line options; tslang's help lists them all. -->
 <ProjectSchemaDefinitions xmlns="http://schemas.microsoft.com/build/2009/properties" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:sys="clr-namespace:System;assembly=mscorlib">
-  <Rule Name="TSLANG" PageTemplate="tool" DisplayName="TypeScript Compiler" Order="200">
+  <Rule Name="TSLANG" PageTemplate="tool" DisplayName="tslang (TypeScript)" Order="200">
     <Rule.DataSource>
       <DataSource Persistence="ProjectFile" ItemType="TSLANG"/>
     </Rule.DataSource>
@@ -10,14 +12,29 @@
           <sys:String>General</sys:String>
         </Category.DisplayName>
       </Category>
-      <Category Name="TypeScript Compiler Options">
+      <Category Name="Code Generation">
         <Category.DisplayName>
-          <sys:String>TypeScript Compiler Options</sys:String>
+          <sys:String>Code Generation</sys:String>
+        </Category.DisplayName>
+      </Category>
+      <Category Name="Optimization">
+        <Category.DisplayName>
+          <sys:String>Optimization</sys:String>
+        </Category.DisplayName>
+      </Category>
+      <Category Name="Memory">
+        <Category.DisplayName>
+          <sys:String>Memory</sys:String>
+        </Category.DisplayName>
+      </Category>
+      <Category Name="Language">
+        <Category.DisplayName>
+          <sys:String>Language</sys:String>
         </Category.DisplayName>
       </Category>
       <Category Name="Advanced">
         <Category.DisplayName>
-          <sys:String>Advanced </sys:String>
+          <sys:String>Advanced</sys:String>
         </Category.DisplayName>
       </Category>
       <Category Name="Command Line" Subtype="CommandLine">
@@ -26,50 +43,125 @@
         </Category.DisplayName>
       </Category>
     </Rule.Categories>
+
     <StringProperty Name="Inputs" Category="Command Line" IsRequired="true">
       <StringProperty.DataSource>
         <DataSource Persistence="ProjectFile" ItemType="TSLANG" SourceType="Item"/>
       </StringProperty.DataSource>
     </StringProperty>
-    <BoolProperty Name="DisableGarbageCollection" Category="TypeScript Compiler Options" DisplayName="Disable Garbage Collection" Description="Disable Garbage Collection.     (-mm=none)" HelpUrl="https://github.com/ASDAlexander77/TypeScriptCompiler/wiki/tsc" Switch="-mm=none"/>
-    <BoolProperty Name="DisableWarnings" Category="TypeScript Compiler Options" DisplayName="Disable Warnings" Description="Disable Warnings.     (--nowarn)" HelpUrl="https://github.com/ASDAlexander77/TypeScriptCompiler/wiki/tsc" Switch="--nowarn"/>
-    <BoolProperty Name="GenerateDebugInformation" Category="TypeScript Compiler Options" DisplayName="Generate Debug Information" Description="Generates Debug Information.     (--di)" HelpUrl="https://github.com/ASDAlexander77/TypeScriptCompiler/wiki/tsc" Switch="--di"/>
-    <BoolProperty Name="DebugInformationForLLDB" Category="TypeScript Compiler Options" DisplayName="Debug Information For LLDB" Description="Debug Information for LLDB.      (--lldb)" HelpUrl="https://github.com/ASDAlexander77/TypeScriptCompiler/wiki/tsc" Switch="--lldb"/>
-    <BoolProperty Name="Optimization" Category="TypeScript Compiler Options" DisplayName="Optimization" Description="Enable Optimization.      (--opt)" HelpUrl="https://github.com/ASDAlexander77/TypeScriptCompiler/wiki/tsc" Switch="--opt"/>
-    <EnumProperty
-      Name="OptimizationLevel" Category="TypeScript Compiler Options" DisplayName="Optimization Level" Description="Optimization Level.      (--opt_level)" HelpUrl="https://github.com/ASDAlexander77/TypeScriptCompiler/wiki/tsc">
-      <EnumValue
-        Name="0"
-        DisplayName="0 (O0)"
-        Switch="--opt_level=0"/>
-      <EnumValue
-        Name="1"
-        DisplayName="1 (O1)"
-        Switch="--opt_level=1"/>
-      <EnumValue
-        Name="2"
-        DisplayName="2 (O2)"
-        Switch="--opt_level=2"/>
-      <EnumValue
-        Name="3"
-        DisplayName="3 (O3)"
-        Switch="--opt_level=3"/>
+
+    <!-- General -->
+    <BoolProperty Name="EntryPoint" Category="General" DisplayName="Entry Point"
+      Description="This file holds the program's entry point: give it a 'main' even when its root only declares and initializes variables. Set it for the program's own .ts file when there is no C++ main.     (--entry-point)"
+      Switch="--entry-point"/>
+    <StringProperty Name="ProjectFile" Category="General" DisplayName="tsconfig.json"
+      Description="Read the options of a tsconfig.json (its 'tslang' section); the options on this page win over the file's.     (-p)"
+      Switch="-p &quot;[value]&quot;"/>
+    <StringProperty Name="DefaultLibPath" Category="General" DisplayName="Default Library Path"
+      Description="The folder with the 'defaultlib' subfolder. Defaults to $(TslangDir).     (--default-lib-path)"
+      Switch="--default-lib-path=&quot;[value]&quot;"/>
+    <BoolProperty Name="NoDefaultLib" Category="General" DisplayName="No Default Library"
+      Description="Do not load the default library.     (--no-default-lib)"
+      Switch="--no-default-lib"/>
+    <BoolProperty Name="DisableWarnings" Category="General" DisplayName="Disable Warnings"
+      Description="Disable warnings.     (--nowarn)"
+      Switch="--nowarn"/>
+    <StringListProperty Name="IncludePaths" Category="General" DisplayName="Include Paths"
+      Description="Folders searched for C/C++ headers imported by the program.     (-I)"
+      Switch="-I &quot;[value]&quot;"/>
+
+    <!-- Code Generation -->
+    <BoolProperty Name="GenerateDebugInformation" Category="Code Generation" DisplayName="Generate Debug Information"
+      Description="Generate debug information (CodeView, for the Visual Studio debugger and WinDbg). On by default in a configuration that uses the debug libraries.     (--di)"
+      Switch="--di"/>
+    <BoolProperty Name="DebugInformationForLLDB" Category="Code Generation" DisplayName="Debug Information For LLDB"
+      Description="Debug information for LLDB.     (--lldb)"
+      Switch="--lldb"/>
+    <StringProperty Name="Export" Category="Code Generation" DisplayName="Export Symbols"
+      Description="Symbols to export, comma separated: 'all', 'none', names or globs (e.g. 'add' or 'M.*'), '!name' to exclude. Without an including filter the 'export' keyword decides.     (--export)"
+      Switch="--export=&quot;[value]&quot;"/>
+    <BoolProperty Name="EmbedDeclarations" Category="Code Generation" DisplayName="Write Declarations"
+      Description="Write the exported declarations beside the object (&lt;name&gt;.d.ts), where 'import' reads them.     (--embed-declarations)"
+      Switch="--embed-declarations"/>
+    <StringProperty Name="TargetTriple" Category="Code Generation" DisplayName="Target Triple"
+      Description="Compile for another target, e.g. i686-pc-windows-msvc. Empty: the machine's.     (--mtriple)"
+      Switch="--mtriple=[value]"/>
+    <StringProperty Name="GpuArch" Category="Code Generation" DisplayName="GPU Architectures"
+      Description="GPUs gpuLaunch's kernels are compiled for, comma separated: sm_&lt;n&gt;, gfx&lt;n&gt;, intel. Empty: every GPU this tslang can compile for. See docs/gpu.md.     (--gpu-arch)"
+      Switch="--gpu-arch=[value]"/>
+
+    <!-- Optimization -->
+    <BoolProperty Name="Optimization" Category="Optimization" DisplayName="Optimization"
+      Description="Enable optimizations. On by default in a configuration that does not use the debug libraries.     (--opt)"
+      Switch="--opt"/>
+    <EnumProperty Name="OptimizationLevel" Category="Optimization" DisplayName="Optimization Level"
+      Description="Optimization level, with --opt.     (--opt_level)">
+      <EnumValue Name="0" DisplayName="0 (O0)" Switch="--opt_level=0"/>
+      <EnumValue Name="1" DisplayName="1 (O1)" Switch="--opt_level=1"/>
+      <EnumValue Name="2" DisplayName="2 (O2)" Switch="--opt_level=2"/>
+      <EnumValue Name="3" DisplayName="3 (O3)" Switch="--opt_level=3"/>
     </EnumProperty>
-    <EnumProperty
-      Name="OptimizationSizeLevel" Category="TypeScript Compiler Options" DisplayName="Optimization Size Level" Description="Optimization Size Level.      (--size_level)" HelpUrl="https://github.com/ASDAlexander77/TypeScriptCompiler/wiki/tsc" Switch="--size_level">
-      <EnumValue
-        Name="0"
-        DisplayName="0 (O2)"
-        Switch="--size_level=0"/>
-      <EnumValue
-        Name="1"
-        DisplayName="1 (Os)"
-        Switch="--size_level=1"/>
-      <EnumValue
-        Name="2"
-        DisplayName="2 (Oz)"
-        Switch="--size_level=2"/>
+    <EnumProperty Name="OptimizationSizeLevel" Category="Optimization" DisplayName="Optimization Size Level"
+      Description="With --opt: 0 optimizes for speed at the optimization level, 1 for size (-Os), 2 for minimal size (-Oz).     (--size_level)">
+      <EnumValue Name="0" DisplayName="0 (speed)" Switch="--size_level=0"/>
+      <EnumValue Name="1" DisplayName="1 (Os)" Switch="--size_level=1"/>
+      <EnumValue Name="2" DisplayName="2 (Oz)" Switch="--size_level=2"/>
     </EnumProperty>
+    <BoolProperty Name="FastMath" Category="Optimization" DisplayName="Fast Math"
+      Description="Allow aggressive floating-point optimizations (reassociation, reciprocals, FMA contraction, approximate math functions). May change results; NaN and Infinity are kept.     (--fast-math)"
+      Switch="--fast-math"/>
+    <BoolProperty Name="FastReductions" Category="Optimization" DisplayName="Fast Reductions"
+      Description="Let a floating-point sum or product in a loop be added in another order, so the loop is vectorized; its result may differ in the last bits.     (--fast-reductions)"
+      Switch="--fast-reductions"/>
+
+    <!-- Memory -->
+    <EnumProperty Name="MemoryModel" Category="Memory" DisplayName="Memory Model"
+      Description="Memory management of the compiled code. It picks the default library the program links (TslangMemoryModel in the project), so give every .ts file of a program the same one.     (--mm)">
+      <EnumValue Name="gc" DisplayName="Garbage collection (gc)" Switch="--mm=gc"/>
+      <EnumValue Name="rc" DisplayName="Reference counting (rc)" Switch="--mm=rc"/>
+      <EnumValue Name="own" DisplayName="Single ownership (own)" Switch="--mm=own"/>
+      <EnumValue Name="none" DisplayName="No reclamation (none)" Switch="--mm=none"/>
+    </EnumProperty>
+    <EnumProperty Name="OwnFallback" Category="Memory" DisplayName="-mm=own Fallback"
+      Description="-mm=own: where a move or a borrow cannot be proven, report an error, or keep rc's count for that object with a warning.     (--own-fallback)">
+      <EnumValue Name="error" DisplayName="Error" Switch="--own-fallback=error"/>
+      <EnumValue Name="count" DisplayName="Count, with a warning" Switch="--own-fallback=count"/>
+    </EnumProperty>
+    <BoolProperty Name="AtomicRc" Category="Memory" DisplayName="Atomic Reference Counts"
+      Description="-mm=rc: change reference counts with atomic operations, so objects can be shared between threads.     (--atomic-rc)"
+      Switch="--atomic-rc"/>
+    <BoolProperty Name="NoStackPromotion" Category="Memory" DisplayName="No Stack Promotion"
+      Description="Keep every allocation on the heap; by default one that never outlives its function goes on the stack.     (--no-stack-promotion)"
+      Switch="--no-stack-promotion"/>
+
+    <!-- Language -->
+    <BoolProperty Name="StrictNullChecks" Category="Language" DisplayName="Strict Null Checks"
+      Description="Strict null checks.     (--strict-null-checks)"
+      Switch="--strict-null-checks"/>
+    <StringProperty Name="Jsx" Category="Language" DisplayName="JSX"
+      Description="How JSX is compiled, as tsc's 'jsx' option: react (default), preserve or react-native.     (--jsx)"
+      Switch="--jsx=[value]"/>
+    <StringProperty Name="JsxFactory" Category="Language" DisplayName="JSX Factory"
+      Description="The function a JSX element calls (default h, the default library's).     (--jsx-factory)"
+      Switch="--jsx-factory=[value]"/>
+
+    <!-- Advanced -->
+    <BoolProperty Name="WholeProgram" Category="Advanced" DisplayName="Whole Program"
+      Description="Take this file as the whole program: leave out of each class's vtable the methods no call names. Only for a file that imports no .ts module.     (--whole-program)"
+      Switch="--whole-program"/>
+    <BoolProperty Name="NoAliasTags" Category="Advanced" DisplayName="No Alias Tags"
+      Description="Emit no alias information (TBAA) for arrays, class fields and Shared values.     (--no-alias-tags)"
+      Switch="--no-alias-tags"/>
+    <BoolProperty Name="NoLoopSplitting" Category="Advanced" DisplayName="No Loop Splitting"
+      Description="Do not split array loops before the vectorizer.     (--no-loop-splitting)"
+      Switch="--no-loop-splitting"/>
+    <BoolProperty Name="NoStringAppendBuilder" Category="Advanced" DisplayName="No String Append Builder"
+      Description="Keep every `s += x` a new string.     (--no-string-append-builder)"
+      Switch="--no-string-append-builder"/>
+    <BoolProperty Name="GctorsAsMethod" Category="Advanced" DisplayName="Static Initializers As A Method"
+      Description="Make a method (__mlir_gctors) that initializes static objects, instead of global constructors.     (--gctors-as-method)"
+      Switch="--gctors-as-method"/>
+
     <StringProperty Name="CommandLineTemplate" DisplayName="Command Line" Visible="False" IncludeInCommandLine="False"/>
     <DynamicEnumProperty Name="TSLANGBeforeTargets" Category="General" EnumProvider="Targets" IncludeInCommandLine="False">
       <DynamicEnumProperty.DisplayName>
@@ -100,6 +192,8 @@
       </DynamicEnumProperty.DataSource>
     </DynamicEnumProperty>
     <StringProperty Name="ExecutionDescription" DisplayName="Execution Description" IncludeInCommandLine="False" Visible="False"/>
+    <StringProperty Name="OutputFormat" DisplayName="Object File" IncludeInCommandLine="False" Visible="False"/>
+    <StringProperty Name="LogFile" DisplayName="Message Log" IncludeInCommandLine="False" Visible="False"/>
     <StringListProperty Name="AdditionalDependencies" DisplayName="Additional Dependencies" IncludeInCommandLine="False" Visible="False"/>
     <StringProperty Subtype="AdditionalOptions" Name="AdditionalOptions" Category="Command Line">
       <StringProperty.DisplayName>
@@ -110,7 +204,8 @@
       </StringProperty.Description>
     </StringProperty>
   </Rule>
-  <ItemType Name="TSLANG" DisplayName="TypeScript Compiler"/>
+  <ItemType Name="TSLANG" DisplayName="tslang (TypeScript)"/>
   <FileExtension Name="*.ts" ContentType="TSLANG"/>
-  <ContentType Name="TSLANG" DisplayName="TypeScript Compiler" ItemType="TSLANG"/>
+  <FileExtension Name="*.tsx" ContentType="TSLANG"/>
+  <ContentType Name="TSLANG" DisplayName="tslang (TypeScript)" ItemType="TSLANG"/>
 </ProjectSchemaDefinitions>
