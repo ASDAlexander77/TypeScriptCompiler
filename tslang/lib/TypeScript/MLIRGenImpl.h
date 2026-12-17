@@ -18860,6 +18860,28 @@ class MLIRGenImpl
     // VIRTUAL_SLOT_READS_ATTR_NAME's value: [[class, method], ...], sorted
     mlir::ArrayAttr getVirtualSlotReadsAttr();
     // {count, flags, keys, entries} (MEMBERS_NAME)
+    // `...fs: Array<T>` is `...fs: T[]`: what is given is gathered in an array, not in the library's class Array (#1705)
+    static void restTypeAsArray(ParameterDeclaration parameter)
+    {
+        if (!parameter->dotDotDotToken || !parameter->type || parameter->type != SyntaxKind::TypeReference)
+        {
+            return;
+        }
+
+        auto reference = parameter->type.as<TypeReferenceNode>();
+        if (reference->typeName != SyntaxKind::Identifier || reference->typeArguments.size() != 1
+            || MLIRHelper::getName(reference->typeName) != "Array")
+        {
+            return;
+        }
+
+        NodeFactory nf(NodeFactoryFlags::None);
+        auto arrayType = nf.createArrayTypeNode(reference->typeArguments.front());
+        arrayType->pos = reference->pos;
+        arrayType->_end = reference->_end;
+        parameter->type = arrayType;
+    }
+
     mlir_ts::TupleType getMemberTableHeaderType();
     std::string constructorNameOf(StringRef fullName);
     static std::string ownClassName(StringRef wholeName);
@@ -22797,6 +22819,7 @@ class MLIRGenImpl
             mlir::Type type;
             auto isMultiArgs = !!arg->dotDotDotToken;
             auto isOptional = !!arg->questionToken;            
+            restTypeAsArray(arg);
             auto typeParameter = arg->type;
 
             auto location = loc(typeParameter);

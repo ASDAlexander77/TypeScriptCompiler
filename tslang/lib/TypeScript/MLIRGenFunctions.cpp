@@ -311,6 +311,7 @@ namespace mlirgen
             mlir::Type type;
             auto isMultiArgs = !!arg->dotDotDotToken;
             auto isOptional = !!arg->questionToken;
+            restTypeAsArray(arg);
             auto typeParameter = arg->type;
 
             // (an untyped parameter, `item => ...`, is where its errors are: they were at "<unknown>:0")

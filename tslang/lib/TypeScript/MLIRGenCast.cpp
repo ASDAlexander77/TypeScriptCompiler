@@ -2528,10 +2528,16 @@ namespace mlirgen
                     return mlir::failure();
                 }
 
-                auto res = mlirGenCallThisMethod(location, value, "get_" SYMBOL_TO_STRING_TAG, undefined, undefined, genContext);
-                if (!res.failed_or_no_value())
+                // (asked of the class first: a call that fails to be made is an error kept, which failed the run that finds
+                // the result of `(a: A) => String(a)`, #1704)
+                auto classInfo = getClassInfoByFullName(classType.getName().getValue());
+                if (!classInfo || classInfo->findMethod("get_" SYMBOL_TO_STRING_TAG))
                 {
-                    return res;
+                    auto res = mlirGenCallThisMethod(location, value, "get_" SYMBOL_TO_STRING_TAG, undefined, undefined, genContext);
+                    if (!res.failed_or_no_value())
+                    {
+                        return res;
+                    }
                 }
 
                 return mlirGenCallThisMethod(location, value, TO_STRING, undefined, undefined, genContext);

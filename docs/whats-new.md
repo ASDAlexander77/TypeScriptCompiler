@@ -20,6 +20,7 @@
 - `x.constructor.name` is the name of the object's actual class, and `x.constructor === B` asks whether B is that class (#1691).
   Each class has two more texts in its member table, so a library built by an earlier compiler has to be built again.
 - `-mm=rc`: an object read through `any` after one of its methods was taken as a value (`const f = a.f`) threw (#1703).
+- `(a: A) => String(a)` with no declared result compiles (#1704), and so does a rest parameter typed `Array<T>` (#1705).
 - `xs.reduce((a, b) => a + b, 0)` over fractions gives their sum: the 0 made the result an integer, with no warning. A type
   parameter known from an integer literal alone is a `number` where the callback gives one (#1672).
 - `typeof cb === "function"` and `typeof s === "string"` are false for a null `cb` or `s`, and `typeof s === "object"` is true:
