@@ -394,6 +394,21 @@ class MLIRTypeHelper
                             << "' to implement the optional @" VALUE_DECORATOR " member '" << name << "' of '" << interfaceName << "'";
     }
 
+    // What an object made for an interface stores its `n?: T` as: an optional, as a class does, so there is a place to
+    // say it is undefined. A function is only read through the interface, an `any` holds undefined itself, and a @value
+    // type has its own missing value
+    static mlir::Type storageTypeOfOptionalMember(mlir::Type type)
+    {
+        if (!type || isa<mlir_ts::OptionalType, mlir_ts::ValueType, mlir_ts::AnyType, mlir_ts::UnknownType, mlir_ts::FunctionType,
+                         mlir_ts::HybridFunctionType, mlir_ts::BoundFunctionType, mlir_ts::NamedGenericType>(type)
+            || getMissingValueElement(type))
+        {
+            return type;
+        }
+
+        return mlir_ts::OptionalType::get(type);
+    }
+
     // A @value type, or one that may be missing (getMissingValueType)
     static bool holdsValueType(mlir::Type type)
     {

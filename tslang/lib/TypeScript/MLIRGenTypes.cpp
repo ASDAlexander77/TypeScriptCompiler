@@ -3854,6 +3854,11 @@ namespace mlirgen
             return mlir::Type();
         }
 
+        if (!arrayMode)
+        {
+            namedTupleTypes.insert(getTupleType(types));
+        }
+
         return getConstTupleType(types);
     }
 
@@ -3876,7 +3881,13 @@ namespace mlirgen
             return getArrayType(types.front().type);
         }
 
-        return getTupleType(types);
+        auto type = getTupleType(types);
+        if (!arrayMode)
+        {
+            namedTupleTypes.insert(type);
+        }
+
+        return type;
     }
 
     mlir::Type MLIRGenImpl::getTupleType(TypeLiteralNode typeLiteral, const GenContext &genContext)

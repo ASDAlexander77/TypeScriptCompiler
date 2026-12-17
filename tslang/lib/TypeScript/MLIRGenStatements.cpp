@@ -667,6 +667,16 @@ namespace mlirgen
 
         if (isExpression(body))
         {
+            // `(s): R => c ? ["ok", s] : ["err", n]`: as the return statement makes it (returnsEitherTuple)
+            if (!genContext.discardReturnValue && returnsEitherTuple(body.as<Expression>(), genContext))
+            {
+                NodeFactory nf(NodeFactoryFlags::None);
+                auto returnStatement = nf.createReturnStatement(body.as<Expression>());
+                returnStatement->pos = body->pos;
+                returnStatement->_end = body->_end;
+                return mlirGen(returnStatement.as<Statement>(), genContext);
+            }
+
             // expected to be what the function says it returns, as the return statement's value is (`(): [number, string] =>
             // [1, "x"]` was made an array, #1548). Not an object literal, which is cast to it once made: made as it, the
             // parameters it holds are borrows -mm=own refuses (own_fallback_returned_record_loop.ts)
@@ -699,6 +709,18 @@ namespace mlirgen
                 }
             }
 
+            // `() => print(n)` given for a function that returns `any`: undefined, as it is in JavaScript. The result was left
+            // as it was in memory, which a caller dropping it freed (#1652)
+            if (!resultValue && !genContext.discardReturnValue && !genContext.allowPartialResolve && genContext.funcOp)
+            {
+                auto results = mlir_ts::FuncOp(genContext.funcOp).getFunctionType().getResults();
+                if (results.size() == 1 && isa<mlir_ts::AnyType>(results.front()))
+                {
+                    mlir::Value undefinedValue = builder.create<mlir_ts::UndefOp>(loc(body), getUndefinedType());
+                    CAST(resultValue, loc(body), getAnyType(), undefinedValue, genContext);
+                }
+            }
+
             // `() => fail()` of a `fail` that returns `never`, `(): void => undefined`: as at the return statement,
             // the value is evaluated and nothing is returned ("can't find return variable")
             if (resultValue && !genContext.discardReturnValue
@@ -723,6 +745,13 @@ namespace mlirgen
                 // is one function (its untyped parameters `any`) and a class is its value
                 if (!getExplicitReturnTypeOfCurrentFunction(genContext))
                 {
+                    // `() => x!` of a `number | undefined` returns a number (#1651)
+                    if (auto optionalType = dyn_cast<mlir_ts::OptionalType>(resultValue.getType());
+                        optionalType && stripParentheses(body.as<Expression>()) == SyntaxKind::NonNullExpression)
+                    {
+                        resultValue = builder.create<mlir_ts::ValueOp>(loc(body), optionalType.getElementType(), resultValue);
+                    }
+
                     if (isGenericFunctionReference(resultValue))
                     {
                         auto instantiated = instantiateGenericFunctionWithAny(loc(body), resultValue, genContext);
@@ -1656,6 +1685,22 @@ namespace mlirgen
             return mlir::success();
         }
 
+        if (returnStatementAST->expression && returnsEitherTuple(returnStatementAST->expression, genContext))
+        {
+            NodeFactory nf(NodeFactoryFlags::None);
+            auto conditional = stripParentheses(returnStatementAST->expression).as<ConditionalExpression>();
+            auto returnOf = [&](Expression branch) {
+                auto branchReturn = nf.createReturnStatement(branch);
+                branchReturn->pos = returnStatementAST->pos;
+                branchReturn->_end = returnStatementAST->_end;
+                return branchReturn;
+            };
+            auto branches = nf.createIfStatement(conditional->condition, returnOf(conditional->whenTrue), returnOf(conditional->whenFalse));
+            branches->pos = returnStatementAST->pos;
+            branches->_end = returnStatementAST->_end;
+            return mlirGen(branches.as<Statement>(), genContext);
+        }
+
         if (auto expression = returnStatementAST->expression)
         {
             GenContext receiverTypeGenContext(genContext);
@@ -1723,6 +1768,13 @@ namespace mlirgen
                 }
 
                 return mlir::failure();
+            }
+
+            // `() => x!` of a `number | undefined` returns a number: that is the type inferred for it (#1651)
+            if (auto optionalType = dyn_cast<mlir_ts::OptionalType>(expressionValue.getType());
+                optionalType && !exactReturnType && stripParentheses(expression) == SyntaxKind::NonNullExpression)
+            {
+                expressionValue = builder.create<mlir_ts::ValueOp>(location, optionalType.getElementType(), expressionValue);
             }
 
             // `return undefined` in a function declared to return nothing (`(): void`, and `(): Promise<void>`
