@@ -569,8 +569,8 @@ npuFree(weights);                     // the memory given back now
   under `-mm=rc` and `-mm=own` with its last reference. Using one after `npuFree` stops the program with a message.
 
 What it saves is the copies, so it depends on how much a call computes with what it reads. A language model writing one
-token reads each weight once: [SmolLM2-135M](how/examples/npu-chat/README.md), 270 MB of weights, writes a token in 24 ms
-with its weights in `NpuArray`s and in 42 to 46 ms without, on the 285K. `test/npu/npu_array.ts` compares every kind of
+token reads each weight once: [SmolLM2-135M](how/examples/npu-chat/README.md), 270 MB of weights, writes a token in 22 to
+23 ms with its weights in `NpuArray`s and in 37 to 40 ms without, on the 285K. `test/npu/npu_array.ts` compares every kind of
 call with the same call on `f16[]`s, bit for bit.
 
 ## Precision

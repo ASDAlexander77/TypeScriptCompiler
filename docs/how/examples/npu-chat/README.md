@@ -39,8 +39,8 @@ sentences why the sky is blue, and why it is red at sunset.":
 
 | | NPU | CPU, one thread |
 |---|---|---|
-| reads 49 tokens | 85 ms | 2516 ms |
-| writes 88 tokens | 2120 ms (24 ms each) | 4707 ms (53 ms each) |
+| reads 49 tokens | 76 ms | 2349 ms |
+| writes 88 tokens | 1961 ms (22 ms each) | 4539 ms (52 ms each) |
 
 The CPU would have written 87 of the 88 tokens. The CPU's code is plain loops on one thread, so a tuned library on all
 cores is faster than that.
@@ -49,7 +49,7 @@ cores is faster than that.
 
 A layer is 7 `npuRun` calls one after another, which the runtime makes one graph. The weights are inputs, so one graph
 serves all 30 layers. They are `NpuArray`s ([docs/npu.md](../../../npu.md)): in memory the NPU reads itself, and not
-copied at each call, which took as long again as the rest (a token took 42 to 46 ms). A prompt is read 32 tokens at once,
+copied at each call, which took most of as long again (a token took 37 to 40 ms). A prompt is read 32 tokens at once,
 by another such graph; an answer is written a token at a time, and each needs all 270 MB of weights once, however many
 are read together. That is why reading is so much faster.
 
