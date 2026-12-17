@@ -7021,6 +7021,7 @@ static llvm::Error lowerNpuArrayStubs(llvm::Module &module, bool refCounted)
 //                             table of the program's kernels says which GPU, so a program with none has no GpuArray
 //                             either; collector is the collector's functions the runtime keeps the GpuArray with
 //   read(d, array)            __tslang_gpu_array_read(d, array, element size), and write the same
+//   write_part(d, array, at, from, count)   __tslang_gpu_array_write_part(d, array, element size, at, from, count)
 //   free(d)                   __tslang_gpu_array_free(d)
 //   length(d)                 __tslang_gpu_array_length(d)
 //   back(array)               __tslang_gpu_array_back(array): an array a batch keeps on the GPU is the CPU's again
@@ -7081,6 +7082,10 @@ static llvm::Error lowerGpuArrayStubs(llvm::Module &module, llvm::Constant *imag
         else if (what == "read" || what == "write" || what == "permute")
             runtime = module.getOrInsertFunction(("__tslang_gpu_array_" + what).str(),
                                                  llvm::FunctionType::get(voidType, {ptr, ptr, i32}, false));
+        else if (what == "write_part")
+            runtime = module.getOrInsertFunction(
+                "__tslang_gpu_array_write_part",
+                llvm::FunctionType::get(voidType, {ptr, ptr, i32, i64, i64, i64}, false));
         else if (what == "free" || what == "back")
             runtime = module.getOrInsertFunction(("__tslang_gpu_array_" + what).str(),
                                                  llvm::FunctionType::get(voidType, {ptr}, false));
@@ -7112,6 +7117,9 @@ static llvm::Error lowerGpuArrayStubs(llvm::Module &module, llvm::Constant *imag
                         builder.CreateSExtOrTrunc(call->getArgOperand(0), i64), size, collectorTable()};
             else if (what == "free" || what == "length" || what == "back")
                 args = {call->getArgOperand(0)};
+            else if (what == "write_part")
+                args = {call->getArgOperand(0), call->getArgOperand(1), size, call->getArgOperand(2),
+                        call->getArgOperand(3), call->getArgOperand(4)};
             else
                 args = {call->getArgOperand(0), call->getArgOperand(1), size};
 

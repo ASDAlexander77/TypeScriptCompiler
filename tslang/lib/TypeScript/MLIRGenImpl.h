@@ -17333,6 +17333,9 @@ class MLIRGenImpl
                                          NodeArray<TypeNode> typeArguments, SmallVector<mlir::Value, 4> &operands,
                                          const GenContext &genContext);
 
+    mlir::LogicalResult writePartArguments(mlir::Location location, StringRef functionName, ArrayRef<mlir::Value> places,
+                                           SmallVector<mlir::Value> &arguments, const GenContext &genContext);
+
     mlir_ts::FuncOp npuArrayFunction(mlir::Location location, StringRef name, ArrayRef<mlir::Type> inputs,
                                      mlir::Type result);
 

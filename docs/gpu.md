@@ -1201,6 +1201,8 @@ without it.
   (how many the filter kept, the folded value, the sorted order): inside a batch those arrays come back from the
   GPU first, the array sorted included (the next launch copies it in again). `gpuMap`, `gpuScan` and `gpuSort` of
   numbers stay on the GPU. `tslang/test/gpu/gpu_batch_callbacks.ts` runs each inside a batch.
+- So does an array given to `gpuArray(a)`, `gpuWrite(d, a)` or `gpuRead(d, a)`: they copy what the launches before
+  wrote, and the batch's end leaves what `gpuRead` read.
 - Class objects stay on the GPU in the batch too: each is copied in at the first launch that names it (in an
   array of them, or alone), the next launches use that copy (another array that lists it included), and when the
   batch ends the fields come back into each object. As with arrays, leave their fields to the GPU inside the
@@ -1269,6 +1271,9 @@ gpuFree(vel);
 - `gpuRead(d, a)` copies the GPU's elements into `a`, `gpuWrite(d, a)` copies `a`'s to the GPU; `a` is a `T[]`
   of the same length. `gpuRead(d)` copies them into a new `T[]`, which it gives back. `d.length` is the number of
   elements.
+- `gpuWrite(d, a, at, from, count)` writes a part and leaves the rest: `count` elements of `a`, from `a[from]` on, to
+  `d`'s element `at` and after. `from` is 0 and `count` all that follows if not given, so `gpuWrite(d, a, at)` writes
+  all of `a` there. A part that does not fit in either array stops the program with a message.
 - `gpuFree(d)` gives the GPU's memory back at once. A `GpuArray` the program no longer holds is collected as
   well: the collector finds it gone, and the next `gpuArray` gives its GPU memory back. The collector runs then
   too when the `GpuArray`s made since it last ran hold as much GPU memory as the ones before them (256 MB at
@@ -1376,6 +1381,6 @@ same output as under `-mm=gc` (61 programs, the `*_own.ts` ones among them), as 
 test suite compiles a kernel for every GPU there is a backend for, and checks the
 errors (`tslang/test/gpu`). Running ones, which need a GPU: `tslang/test/gpu/gpu_add_arrays.ts`,
 `gpu_saxpy_table.ts`, `gpu_add_ints.ts`, `gpu_math.ts`, `gpu_copy_back.ts`, `gpu_batch.ts`, `gpu_float.ts`,
-`gpu_atomics.ts`, `gpu_reduce.ts`, `gpu_batch_temporaries.ts`, `gpu_math_library.ts`, `gpu_shared.ts`, `gpu_grid.ts`, `gpu_call.ts`, `gpu_min_max.ts`, `gpu_array.ts`, `gpu_array_collect.ts`, `gpu_async.ts`, `gpu_barrier_guard.ts`, `gpu_blocks.ts`, `gpu_typed_arrays.ts`, `gpu_warp.ts`, `gpu_scan.ts`, `gpu_structs.ts`, `gpu_batch_views.ts`,
+`gpu_atomics.ts`, `gpu_reduce.ts`, `gpu_batch_temporaries.ts`, `gpu_math_library.ts`, `gpu_shared.ts`, `gpu_grid.ts`, `gpu_call.ts`, `gpu_min_max.ts`, `gpu_array.ts`, `gpu_array_write.ts`, `gpu_array_collect.ts`, `gpu_async.ts`, `gpu_barrier_guard.ts`, `gpu_blocks.ts`, `gpu_typed_arrays.ts`, `gpu_warp.ts`, `gpu_scan.ts`, `gpu_structs.ts`, `gpu_batch_views.ts`,
 `gpu_clamped_half.ts`, `gpu_classes.ts`, `gpu_print.ts`, `gpu_virtual.ts`,
 `gpu_batch_objects.ts`, `gpu_object_types.ts`, `gpu_links.ts`, `gpu_small.ts`, `gpu_fields.ts`, `gpu_object_fields.ts`, `gpu_extremes.ts`, `gpu_random.ts`, `gpu_seed.ts`, `gpu_variables.ts`, `gpu_scan_sort.ts`, `gpu_reduce_repeatable.ts`, `gpu_arrows.ts`, `gpu_objects.ts`, `gpu_small_gaps.ts`, `gpu_callbacks.ts`, `gpu_write_only.ts`, `gpu_helper_arrays.ts`, `gpu_rows.ts`, `gpu_copies.ts`, `gpu_fused.ts`, `gpu_recursion.ts`, `gpu_recursion_deep.ts`, `gpu_batch_callbacks.ts`, and `tslang/benchmarks/raytrace/rtbench_gpu.ts`.

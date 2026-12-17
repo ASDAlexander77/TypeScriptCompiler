@@ -10103,18 +10103,21 @@ function __gpu_sort_T(__a: T[]) {
             return V(gpuArrayMake(location, stub("zeros", elementType, {i64Type}, resultType), V(count)));
         }
 
-        // gpuRead(d, a), gpuRead(d), gpuWrite(d, a), gpuFree(d)
+        // gpuRead(d, a), gpuRead(d), gpuWrite(d, a), gpuWrite(d, a, at[, from[, count]]), gpuFree(d)
         auto isFree = functionName == "gpuFree";
         auto readsNew = functionName == "gpuRead" && operands.size() == 1;
+        auto writesPart = functionName == "gpuWrite" && operands.size() >= 3 && operands.size() <= 5;
         auto argumentCount = isFree || readsNew ? 1u : 2u;
-        if (operands.size() != argumentCount || !typeArguments.empty())
+        if ((!writesPart && operands.size() != argumentCount) || !typeArguments.empty())
         {
             emitError(location) << functionName
                                 << (isFree                          ? "(gpuArray) takes the GpuArray to free"
                                     : functionName == "gpuRead" ? "(gpuArray[, array]) takes a GpuArray, and the "
                                                                     "array of its elements to read into"
-                                                                  : "(gpuArray, array) takes a GpuArray and an array "
-                                                                    "of its elements");
+                                                                  : "(gpuArray, array[, at[, from[, count]]]) takes a "
+                                                                    "GpuArray and an array of its elements, and where "
+                                                                    "to write in the first, from where in the second "
+                                                                    "and how many");
             return mlir::failure();
         }
 
@@ -10178,9 +10181,54 @@ function __gpu_sort_T(__a: T[]) {
             array = V(converted);
         }
 
+        if (writesPart)
+        {
+            auto i64Type = builder.getIntegerType(64, true);
+            SmallVector<mlir::Value> arguments{operands[0], array};
+            EXIT_IF_FAILED(writePartArguments(location, functionName, ArrayRef<mlir::Value>(operands).drop_front(2),
+                                              arguments, genContext))
+            builder.create<mlir_ts::CallOp>(
+                location,
+                stub("write_part", elementType, {gpuArrayType, arrayType, i64Type, i64Type, i64Type}, mlir::Type()),
+                arguments);
+            return mlir::success();
+        }
+
         builder.create<mlir_ts::CallOp>(
             location, stub(functionName == "gpuRead" ? "read" : "write", elementType, {gpuArrayType, arrayType}, mlir::Type()),
             mlir::ValueRange{operands[0], array});
+        return mlir::success();
+    }
+
+    // gpuWrite's and npuWrite's at, from and count, as given (one to three of them), to the runtime's arguments: numbers
+    // as i64s, from 0 and count INT64_MAX when not given (to the array's end: GPU_ARRAY_REST, NPU_ARRAY_REST)
+    mlir::LogicalResult MLIRGenImpl::writePartArguments(mlir::Location location, StringRef functionName,
+                                                        ArrayRef<mlir::Value> places,
+                                                        SmallVector<mlir::Value> &arguments,
+                                                        const GenContext &genContext)
+    {
+        auto i64Type = builder.getIntegerType(64, true);
+        for (auto [i, place] : llvm::enumerate(places))
+        {
+            auto type = mth.wideStorageType(mth.stripLiteralType(place.getType()));
+            if (!(isa<mlir_ts::NumberType>(type) || isa<mlir::IntegerType>(type)))
+            {
+                emitError(location) << functionName << "(d, array, at, from, count): '"
+                                    << (i == 0 ? "at" : i == 1 ? "from" : "count") << "' is a number, not a '"
+                                    << to_print(place.getType()) << "'";
+                return mlir::failure();
+            }
+
+            auto number = cast(location, i64Type, place, genContext);
+            if (number.failed_or_no_value())
+                return mlir::failure();
+
+            arguments.push_back(V(number));
+        }
+
+        for (auto i = places.size(); i < 3; i++)
+            arguments.push_back(builder.create<mlir_ts::ConstantOp>(
+                location, i64Type, builder.getIntegerAttr(i64Type, i == 1 ? 0 : INT64_MAX)));
         return mlir::success();
     }
 
@@ -10354,28 +10402,9 @@ function __gpu_sort_T(__a: T[]) {
         if (writesPart)
         {
             auto i64Type = builder.getIntegerType(64, true);
-            SmallVector<mlir::Value, 5> arguments{operands[0], array};
-            for (size_t i = 2; i < operands.size(); i++)
-            {
-                auto type = mth.wideStorageType(mth.stripLiteralType(operands[i].getType()));
-                if (!(isa<mlir_ts::NumberType>(type) || isa<mlir::IntegerType>(type)))
-                {
-                    emitError(location) << "npuWrite(npuArray, array, at, from, count): '"
-                                        << (i == 2 ? "at" : i == 3 ? "from" : "count") << "' is a number, not a '"
-                                        << to_print(operands[i].getType()) << "'";
-                    return mlir::failure();
-                }
-
-                auto number = cast(location, i64Type, operands[i], genContext);
-                EXIT_IF_FAILED_OR_NO_VALUE(number)
-                arguments.push_back(V(number));
-            }
-
-            // (from the array's first element, and to its end: NPU_ARRAY_REST in NpuRuntime.c)
-            while (arguments.size() < 5)
-                arguments.push_back(builder.create<mlir_ts::ConstantOp>(
-                    location, i64Type, builder.getIntegerAttr(i64Type, arguments.size() == 3 ? 0 : INT64_MAX)));
-
+            SmallVector<mlir::Value> arguments{operands[0], array};
+            EXIT_IF_FAILED(writePartArguments(location, functionName, ArrayRef<mlir::Value>(operands).drop_front(2),
+                                              arguments, genContext))
             builder.create<mlir_ts::CallOp>(
                 location,
                 npuArrayFunction(location, "__tslang_npu_array_write_part",

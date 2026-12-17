@@ -2382,7 +2382,7 @@ static void gpuBatchEnd(const char *what)
 // An array the GPU holds in a batch (gpuBatch, launches in a row) is the CPU's again: the launches finish, what they
 // wrote comes back and the GPU's copy goes, so the CPU may read it and change its length; the next launch copies it
 // in again. gpuFilter's own code calls it on the arrays it reads and sizes on the CPU (MLIRGenImpl's
-// mlirGenGpuCallbackBuiltin). An array the GPU does not hold is left as it is.
+// mlirGenGpuCallbackBuiltin), and gpuArray, gpuRead and gpuWrite on the CPU's array they copy from or to. An array the GPU does not hold is left as it is.
 // gpuSort's order applied to its array in place under -mm=own (MLIRGenImpl's .gpuPermute): the element at i is the
 // one that was at order[i]. Elements of `elementSize` bytes (0: an object's pointer)
 TSLANG_GPU_EXPORT void __tslang_gpu_array_permute(TsArray *array, TsArray *order, int32_t elementSize)
@@ -2576,6 +2576,8 @@ TSLANG_GPU_EXPORT void *__tslang_gpu_array_new(const TsGpuImage *images, int32_t
     // when the GpuArrays made since it last ran hold as much GPU memory as the ones before (or 256 MB). A GPU
     // that runs out of memory would not always say so: Windows moves device memory out to the CPU's instead.
     size_t wanted = (size_t)(from ? from->length : length) * (size_t)elementSize;
+    if (from)
+        __tslang_gpu_array_back((TsArray *)from);
     if (collector && gpuArrayBytesSinceCollect + wanted >=
                          (gpuArrayBytesAfterCollect > GPU_ARRAY_COLLECT_MIN ? gpuArrayBytesAfterCollect
                                                                             : GPU_ARRAY_COLLECT_MIN))
@@ -2681,6 +2683,8 @@ static void gpuArrayCopy(void *handle, TsArray *host, int32_t elementSize, int t
     if (array->length == 0)
         return;
 
+    // one a batch holds: gpuWrite copies what its launches wrote, and the batch's end does not undo gpuRead
+    __tslang_gpu_array_back(host);
     double start = gpuProfile() ? gpuNow() : 0;
     size_t bytes = (size_t)array->length * array->elementSize;
     GpuDriver *driver = array->driver;
@@ -2709,6 +2713,55 @@ TSLANG_GPU_EXPORT void __tslang_gpu_array_read(void *handle, TsArray *host, int3
 TSLANG_GPU_EXPORT void __tslang_gpu_array_write(void *handle, TsArray *host, int32_t elementSize)
 {
     gpuArrayCopy(handle, host, elementSize, 0);
+}
+
+#define GPU_ARRAY_REST INT64_MAX // gpuWrite's count, not given: to the end of the array it copies from
+
+// count elements of host, from its element from on, into the GpuArray from its element at on
+TSLANG_GPU_EXPORT void __tslang_gpu_array_write_part(void *handle, TsArray *host, int32_t elementSize, int64_t at,
+                                                     int64_t from, int64_t count)
+{
+    // (as for the whole: the launches before it finish first)
+    gpuWait();
+    GpuArray *array = gpuArrayCheck(handle, "gpuWrite");
+    if (!host || (size_t)elementSize != array->elementSize)
+    {
+        fprintf(stderr, "tslang gpu: gpuWrite was given %s\n", host ? "an array of other elements" : "no array");
+        exit(1);
+    }
+    int64_t length = (int64_t)host->length, room = array->length;
+    if (count == GPU_ARRAY_REST && from >= 0 && from <= length)
+        count = length - from;
+    // (no sums: they could overflow)
+    if (from < 0 || from > length || count < 0 || count > length - from)
+    {
+        fprintf(stderr, "tslang gpu: gpuWrite of %lld elements from element %lld on of an array of %lld\n",
+                count == GPU_ARRAY_REST ? 0LL : (long long)count, (long long)from, (long long)length);
+        exit(1);
+    }
+    if (at < 0 || at > room || count > room - at)
+    {
+        fprintf(stderr, "tslang gpu: gpuWrite of %lld elements to element %lld on of a GpuArray of %lld\n",
+                (long long)count, (long long)at, (long long)room);
+        exit(1);
+    }
+    if (count == 0)
+        return;
+
+    __tslang_gpu_array_back(host);
+    double start = gpuProfile() ? gpuNow() : 0;
+    size_t size = array->elementSize, bytes = (size_t)count * size;
+    GpuDriver *driver = array->driver;
+    GPU(driver, driver->toDevice(array->data + (size_t)at * size, (const char *)host->data + (size_t)from * size, bytes),
+        "copying to the device");
+    if (gpuProfile())
+    {
+        double took = gpuNow() - start;
+        gpuProfileAdd("(gpuWrite)", 0, took, (double)bytes, 0, 0, 0);
+        if (gpuProfileLines())
+            fprintf(stderr, "tslang gpu: gpuWrite of %lld of %lld: %.3f ms (%.1f MB)\n", (long long)count,
+                    (long long)room, took, bytes / 1e6);
+    }
 }
 
 TSLANG_GPU_EXPORT void __tslang_gpu_array_free(void *handle)
