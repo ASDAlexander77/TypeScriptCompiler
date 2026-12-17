@@ -9,8 +9,7 @@
   - `JSON.stringify` of a union with interfaces in it, `(A | B)[]`, `(A | number)[]`, compiles (#1744).
   - `R<T, never>` given where `R<T, E>` is expected, the `Ok`/`Err` of a Result type: a module verification error (#1755).
   - A callback of `E[K]` (`on<K extends keyof E>(k: K, h: (e: E[K]) => void)`) when two keys' values have the same fields: the
-    compiler took the type for no generic one (#1758). The same check was wrong elsewhere too: a type was walked only up to the
-    first type met twice in it.
+    compiler took the type for no generic one (#1758).
   - A generic class: `new Map<K, V>()` as a field of a class whose type parameters are K and V (#1753); a static method whose
     type parameter is named as the class's (#1754); a callback that returns the class again, `flatMap` (#1759); a private
     constructor called by the class, which was not called (#1760); a private field read in an arrow of a method whose
