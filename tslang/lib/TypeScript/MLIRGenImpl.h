@@ -7496,6 +7496,60 @@ class MLIRGenImpl
                                    "with"}, name);
     }
 
+    // What a regular expression matched, of the default library (`RegExpMatchArray`, `exec`'s `MatchResults`): an object
+    // of a class, which TypeScript has as an array of strings with an index, an input and groups (USER RULING, #1706)
+    static bool isMatchObject(mlir::Type type)
+    {
+        auto classType = dyn_cast_if_present<mlir_ts::ClassType>(type);
+        return classType && (classType.getName().getValue() == "RegExpMatchArray" || classType.getName().getValue() == "MatchResults");
+    }
+
+    // ...or one that may be null
+    static bool isMatchObjectOrNull(mlir::Type type)
+    {
+        auto unionType = dyn_cast_if_present<mlir_ts::UnionType>(type);
+        return isMatchObject(type)
+               || (unionType && llvm::any_of(unionType.getTypes(), [](mlir::Type member) { return isMatchObject(member); })
+                   && llvm::all_of(unionType.getTypes(), [](mlir::Type member) { return isMatchObject(member) || isa<mlir_ts::NullType>(member); }));
+    }
+
+    // a match (or null) as an array of what it matched, a new one: where a `string[]` is expected, and for the methods of one
+    ValueOrLogicalResult mlirGenMatchAsArray(mlir::Location location, mlir::Value value, const GenContext &genContext);
+
+    // a match taken apart by a pattern (`s.match(re)!` has `| null` in its type still)
+    mlir::LogicalResult matchAsArrayForPattern(mlir::Location location, mlir::Value &matchValue, const GenContext &genContext)
+    {
+        auto arrayValue = mlirGenMatchAsArray(location, matchValue, genContext);
+        EXIT_IF_FAILED_OR_NO_VALUE(arrayValue)
+        matchValue = V(arrayValue);
+        if (isa<mlir_ts::UnionType>(matchValue.getType()))
+        {
+            matchValue = builder.create<mlir_ts::CastOp>(location, getArrayType(getStringType()), matchValue);
+        }
+
+        return mlir::success();
+    }
+
+    // `s.match(re) || []`, `s.match(re) ?? []`: the match as an array, as the other side is one
+    mlir::LogicalResult matchAsArrayBeside(mlir::Location location, mlir::Value &matchValue, Expression other, const GenContext &genContext)
+    {
+        if (!isMatchObjectOrNull(matchValue.getType()))
+        {
+            return mlir::success();
+        }
+
+        auto otherType = evaluate(other, genContext);
+        if (!otherType || !isa<mlir_ts::ArrayType, mlir_ts::ConstArrayType>(otherType))
+        {
+            return mlir::success();
+        }
+
+        auto arrayValue = mlirGenMatchAsArray(location, matchValue, genContext);
+        EXIT_IF_FAILED_OR_NO_VALUE(arrayValue)
+        matchValue = V(arrayValue);
+        return mlir::success();
+    }
+
     // The `any` read by the expression holds an array, by a test of it in this scope (`Array.isArray(x)`): it stays an
     // `any`, read by key, but `x.map(f)` is the map of an array of its elements (#1707)
     std::string anyKnownToBeArrayKey(Expression expr)
@@ -10044,6 +10098,11 @@ class MLIRGenImpl
         EXIT_IF_FAILED_OR_NO_VALUE(result)
         auto leftExpressionValue = V(result);
 
+        if (!andOp && !saveResult && mlir::failed(matchAsArrayBeside(location, leftExpressionValue, rightExpression, genContext)))
+        {
+            return mlir::failure();
+        }
+
         CAST_A(condValue, location, getBooleanType(), leftExpressionValue, genContext);
 
         // `false && right`: right never runs and is not generated, see mlirGenSkippedBranch
@@ -10613,6 +10672,11 @@ class MLIRGenImpl
         auto result = leftValue ? ValueOrLogicalResult(leftValue) : mlirGen(leftExpression, genContext);
         EXIT_IF_FAILED_OR_NO_VALUE(result)
         auto leftExpressionValue = V(result);
+
+        if (!saveResult && mlir::failed(matchAsArrayBeside(location, leftExpressionValue, rightExpression, genContext)))
+        {
+            return mlir::failure();
+        }
 
         // `a ?? b` is `b` only when `a` is null or undefined, so its type is `a`'s without them, or `b`'s
         auto leftNonNullishType = getNonNullishType(leftExpressionValue.getType());
@@ -13512,6 +13576,12 @@ class MLIRGenImpl
     {
 
         LLVM_DEBUG(dbgs() << "\n!! right expr.: " << rightExpressionValue << "\n";);
+
+        if (isMatchObjectOrNull(rightExpressionValue.getType())
+            && mlir::failed(matchAsArrayForPattern(location, rightExpressionValue, genContext)))
+        {
+            return mlir::failure();
+        }
 
         // a union of tuples and arrays: a tuple of the elements the targets take, of the member it holds (#1642)
         if (isa<mlir_ts::UnionType>(rightExpressionValue.getType())

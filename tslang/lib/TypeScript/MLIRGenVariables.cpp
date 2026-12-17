@@ -1129,6 +1129,18 @@ namespace mlirgen
             init = builder.create<mlir_ts::ValueOp>(location, typeRef, init);
         }
 
+        // `const [, year, month] = s.match(re)!`: of the array of what it matched, whose elements are strings (#1706)
+        if (isMatchObjectOrNull(typeRef))
+        {
+            if (mlir::failed(matchAsArrayForPattern(location, init, genContext)))
+            {
+                return mlir::failure();
+            }
+
+            typeRef = init.getType();
+            type = typeRef;
+        }
+
         mlir::Value arrayLikeLengthValue;
         mlir::Type arrayLikeElementType;
         auto isIterator = false;

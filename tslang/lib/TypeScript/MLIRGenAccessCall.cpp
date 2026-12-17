@@ -782,6 +782,14 @@ namespace mlirgen
             }
         }
 
+        // `s.match(re)!.map(f)`: the map of an array of what it matched (#1706)
+        if (!value && isMatchObject(objectValue.getType()) && isArrayReadMember(name))
+        {
+            auto arrayValue = mlirGenMatchAsArray(location, objectValue, genContext);
+            EXIT_IF_FAILED_OR_NO_VALUE(arrayValue)
+            return mlirGenPropertyAccessExpression(location, V(arrayValue), name, false, genContext);
+        }
+
         // `x.name` of `x: any` is `x["name"]`, looked up at run time (mlirGenAnyKey)
         if (!value && isa<mlir_ts::AnyType>(objectValue.getType()))
         {

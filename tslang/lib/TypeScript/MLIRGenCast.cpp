@@ -1041,6 +1041,27 @@ namespace mlirgen
                                  {value, boolValue(inspect), boolValue(nested)}, genContext);
     }
 
+    ValueOrLogicalResult MLIRGenImpl::mlirGenMatchAsArray(mlir::Location location, mlir::Value value, const GenContext &genContext)
+    {
+        if (isMatchObject(value.getType()))
+        {
+            return callInspectHelper(location, "match_as_array",
+                "function __match_as_array<TMatch>(__m: TMatch): string[] {\n"
+                "    const __r: string[] = [];\n"
+                "    for (let __i = 0; __i < __m.length; __i++) __r.push(__m.get(__i));\n"
+                "    return __r;\n"
+                "}\n", {value}, genContext);
+        }
+
+        return callInspectHelper(location, "match_or_null_as_array",
+            "function __match_or_null_as_array<TMatch>(__m: TMatch): string[] | null {\n"
+            "    if (__m === null) return null;\n"
+            "    const __r: string[] = [];\n"
+            "    for (let __i = 0; __i < __m.length; __i++) __r.push(__m.get(__i));\n"
+            "    return __r;\n"
+            "}\n", {value}, genContext);
+    }
+
     // `structuredClone(x)` (#1718): a copy of x and of all it holds, made by its type. Unlike JavaScript's it does not know
     // an object met twice (it is copied twice), so one that holds itself is copied without an end. A class's object, which
     // JavaScript makes a plain object of its fields, a function and an `any` are refused. Of an interface's value, the
@@ -1292,6 +1313,13 @@ namespace mlirgen
 
             auto quote = builder.create<mlir_ts::ConstantOp>(location, stringType, getStringAttr("'"));
             return concatStrings(location, {quote, value, quote});
+        }
+
+        if (isMatchObjectOrNull(type))
+        {
+            auto arrayValue = mlirGenMatchAsArray(location, value, genContext);
+            EXIT_IF_FAILED_OR_NO_VALUE(arrayValue)
+            return mlirGenInspectString(location, V(arrayValue), nested, genContext);
         }
 
         if (isa<mlir_ts::NumberType>(plainType))
@@ -1718,6 +1746,20 @@ namespace mlirgen
 
         LLVM_DEBUG(llvm::dbgs() << "\n!! cast " << valueType << "\n -> " << type
                                 << "\n";);
+
+        // a match where a `string[]` is expected (#1706)
+        if (isMatchObjectOrNull(valueType))
+        {
+            auto unionType = dyn_cast<mlir_ts::UnionType>(type);
+            if (isa<mlir_ts::ArrayType>(type)
+                || (unionType && llvm::any_of(unionType.getTypes(), [](mlir::Type member) { return isa<mlir_ts::ArrayType>(member); })
+                    && llvm::none_of(unionType.getTypes(), [](mlir::Type member) { return isMatchObject(member); })))
+            {
+                auto arrayValue = mlirGenMatchAsArray(location, value, genContext);
+                EXIT_IF_FAILED_OR_NO_VALUE(arrayValue)
+                return cast(location, type, V(arrayValue), genContext, disableStrictNullCheck);
+            }
+        }
 
         // Under -mm=own a global's initializer given the object of another global that may be assigned again (a `var`,
         // a `let`, an export's: `var c: A.Counter = <A.Counter>A.counterObj`) takes a copy of it: two globals cannot both
