@@ -1,5 +1,8 @@
 # What's new
 
+- `-mm=own`: `JSON.stringify` of an interface value writes the object it holds, with the default library of the same release; it
+  threw a TypeError. An object literal made in another module still throws: its type is not known (#1740).
+- A null interface value in an `any` is null: `x === null` was false, and its `typeof` "interface" (#1742).
 - `o["name"]` reaches a private or protected member, as in TypeScript; `o.name` and `o["#name"]` stay errors. `JSON.stringify`
   of an object of a class with such a field compiles, and writes the field as JavaScript does (#1739).
 - `process.argv()` under the JIT gives the script and its own arguments, as `main(argc, argv)` and an executable get them: it

@@ -6776,7 +6776,8 @@ class MLIRGenImpl
     MethodInfo mlirGenNoInstanceOfFunction(mlir::Location location);
     VirtualMethodOrFieldInfo interfaceVTableTypeSlot();
     bool isInterfaceVTableTypeSlot(const VirtualMethodOrFieldInfo &methodOrField);
-    mlir::Value mlirGenInterfaceVTableTypeTag(mlir::Location location, mlir::Type implementerType);
+    mlir::Value mlirGenInterfaceVTableTypeTag(mlir::Location location, mlir::Type implementerType,
+                                              InterfaceInfo::TypePtr interfaceInfo = InterfaceInfo::TypePtr());
     mlir::LogicalResult mlirGenThrowingMethodStub(mlir::Location location, StringRef name, StringRef stubName,
                                                   mlir_ts::FunctionType funcType, const GenContext &genContext,
                                                   StringRef message = "method is abstract");
@@ -18990,6 +18991,47 @@ class MLIRGenImpl
     // interface value are read in it: then each of those has a keys adapter (makePendingAnyKeysAdapters)
     llvm::SetVector<mlir::Type> interfaceImplementers;
     bool interfaceKeysRead = false;
+
+    // `__read_held_object<R>(i, f)`, which the default library's JSON.stringify uses under -mm=own, where no `any` is read by
+    // key (#1740): the generic `function f<T>(object: T): R` called with the object the interface value `i` holds, as its own type T. The call is
+    // of a function made once the module's code is, when the types an `i` can hold are known:
+    //
+    //   function __held_object_<n><I, R, T0, T1, ...>(i: I): R {
+    //       if (__is_held<T0>(i)) return f(__held_as<T0>(i));
+    //       ...
+    //       throw new TypeError(...);
+    //   }
+    //
+    // until then of a declaration (`declaredName`). Every call in it is a direct one, which the ownership passes follow.
+    struct HeldObjectCall
+    {
+        std::string declaredName;
+        std::string readerName;
+        NamespaceInfo::TypePtr readerNamespace;
+        InterfaceInfo::TypePtr interfaceInfo;
+        mlir::Type interfaceType;
+        mlir::Type resultType;
+        mlir::Location location;
+    };
+
+    SmallVector<HeldObjectCall> heldObjectCalls;
+    // what interface values are made of, and the casts of one interface to another: what an `i` can hold
+    SmallVector<std::pair<InterfaceInfo::TypePtr, mlir::Type>> heldObjectTypes;
+    SmallVector<std::pair<InterfaceInfo::TypePtr, InterfaceInfo::TypePtr>> interfaceCasts;
+
+    ValueOrLogicalResult mlirGenReadHeldObject(mlir::Location location, CallExpression callExpression, const GenContext &genContext);
+    // `__is_held<T>(i)`, `__held_as<T>(i)`: whether the object is a T, and the object as one, lent by `i`
+    ValueOrLogicalResult mlirGenHeldObjectAs(mlir::Location location, CallExpression callExpression, bool isTest,
+                                             const GenContext &genContext);
+    SmallVector<mlir::Type> typesHeldBy(InterfaceInfo::TypePtr interfaceInfo);
+
+    // a class of another module: its interface vtables, and so what they are made of, are that module's
+    void noteHeldByInterface(ClassInfo::TypePtr classInfo, InterfaceInfo::TypePtr interfaceInfo)
+    {
+        heldObjectTypes.push_back({interfaceInfo, classInfo->classType});
+    }
+
+    mlir::LogicalResult makeHeldObjectCalls(const GenContext &genContext);
 
     // Member tables (MLIRGenMemberTable.cpp, MEMBERS_NAME). An entry as it is collected.
     struct MemberTableEntry
