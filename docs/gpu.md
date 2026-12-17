@@ -1201,6 +1201,8 @@ without it.
   (how many the filter kept, the folded value, the sorted order): inside a batch those arrays come back from the
   GPU first, the array sorted included (the next launch copies it in again). `gpuMap`, `gpuScan` and `gpuSort` of
   numbers stay on the GPU. `tslang/test/gpu/gpu_batch_callbacks.ts` runs each inside a batch.
+- So does an array given to `gpuArray(a)`, `gpuWrite(d, a)` or `gpuRead(d, a)`: they copy what the launches before
+  wrote, and the batch's end leaves what `gpuRead` read.
 - Class objects stay on the GPU in the batch too: each is copied in at the first launch that names it (in an
   array of them, or alone), the next launches use that copy (another array that lists it included), and when the
   batch ends the fields come back into each object. As with arrays, leave their fields to the GPU inside the

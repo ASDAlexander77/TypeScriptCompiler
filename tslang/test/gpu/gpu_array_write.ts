@@ -1,6 +1,6 @@
 // gpuWrite of a part (docs/gpu.md): gpuWrite(d, a, at[, from[, count]]) against the same copies of CPU arrays, between
 // launches, for elements of several sizes (numbers, floats, ints, bytes, tuples), small parts and parts of many MB
-// (the runtime copies those in pieces), inside a gpuBatch, right after a launch that is not waited for. Needs a GPU
+// (the runtime copies those in pieces), inside a gpuBatch (of arrays the batch holds as well, #1726), right after a launch that is not waited for. Needs a GPU
 // and its driver, so it is not part of the test suite (test/gpu/CMakeLists.txt compiles one).
 //
 //   tslang --emit=exe gpu_array_write.ts -o gpu_array_write.exe     (with -mm=rc and -mm=own too)
@@ -125,6 +125,26 @@ function batch() {
     });
     const got = gpuRead(d);
     check("batch", got[9] == 2 && got[10] == 101 && got[12] == 301 && got[13] == 2 ? 0 : 1);
+
+    // arrays the batch holds (#1726): copied from and to as the launches before left them
+    const a: number[] = [1, 2, 3, 4], b: number[] = [1, 2, 3, 4], nine: number[] = [9, 9, 9, 9];
+    const whole = gpuArray<number>(4), part = gpuArray<number>(4), nines = gpuArray(nine);
+    gpuBatch(() => {
+        gpuLaunch(addOne, 4, a);
+        gpuWrite(whole, a);
+        gpuLaunch(addOne, 4, a);
+        gpuWrite(part, a, 2, 1, 2);
+        gpuLaunch(addOne, 4, a);
+        const made = gpuArray(a);
+        gpuLaunch(addOne, 4, made);
+        check("gpuArray in a batch", gpuRead(made)[0] == 5 ? 0 : 1);
+        gpuLaunch(addOne, 4, b);
+        gpuRead(nines, b);
+        gpuLaunch(addOne, 4, b);
+    });
+    const gw = gpuRead(whole), gp = gpuRead(part);
+    check("gpuWrite in a batch", gw[0] == 2 && gw[3] == 5 && gp[1] == 0 && gp[2] == 4 && gp[3] == 5 ? 0 : 1);
+    check("gpuRead in a batch", b[0] == 10 && b[3] == 10 && a[0] == 4 && a[3] == 7 ? 0 : 1);
 }
 
 function main() {
