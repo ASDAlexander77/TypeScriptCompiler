@@ -731,7 +731,17 @@ if (gpu_any_backend)
     set_tests_properties(test-gpu-compile-array-condition PROPERTIES
                          PASS_REGULAR_EXPRESSION "call void @__tslang_gpu_array_free"
                          FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}|LLVM ERROR" TIMEOUT 120)
+    # gpuWrite of a part: the runtime's call with the element's size, the rest of the array when no count is given
+    foreach(gpu_array_mm gc rc own)
+        add_test(NAME test-gpu-compile-array-write-part-${gpu_array_mm}
+                 COMMAND $<TARGET_FILE:tslang> --emit=llvm --no-default-lib -mm=${gpu_array_mm} "${gpu_compile_dir}/array_write_part.ts" -o -)
+        set_tests_properties(test-gpu-compile-array-write-part-${gpu_array_mm} PROPERTIES
+                             PASS_REGULAR_EXPRESSION "call void @__tslang_gpu_array_write_part\\(ptr [^\n]*, i32 8, i64 [^\n]*, i64 0, i64 9223372036854775807\\).*call void @__tslang_gpu_array_write_part\\(ptr [^\n]*, i32 8, i64 8, i64 2, i64 9223372036854775807\\).*call void @__tslang_gpu_array_write_part\\(ptr [^\n]*, i64 4\\)"
+                             FAIL_REGULAR_EXPRESSION "${gpu_fail_pattern}|LLVM ERROR|@\"__tslang_gpu_array_" TIMEOUT 120)
+    endforeach()
     foreach(gpu_array_error
+            "array_write_place|'from' is a number, not a "
+            "array_write_count|gpuWrite\\(gpuArray, array\\[, at\\[, from\\[, count\\]\\]\\]\\) takes a GpuArray"
             "array_index|access expression is not applicable to GpuArray<number>"
             "array_element|'k' takes 'number\\[\\]' where a 'GpuArray<f32>' is given"
             "array_cpu_call|a 'GpuArray<number>' lives on the GPU and can't be given for 'number\\[\\]'"

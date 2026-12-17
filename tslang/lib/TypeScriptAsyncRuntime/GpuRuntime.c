@@ -2711,6 +2711,54 @@ TSLANG_GPU_EXPORT void __tslang_gpu_array_write(void *handle, TsArray *host, int
     gpuArrayCopy(handle, host, elementSize, 0);
 }
 
+#define GPU_ARRAY_REST INT64_MAX // gpuWrite's count, not given: to the end of the array it copies from
+
+// count elements of host, from its element from on, into the GpuArray from its element at on
+TSLANG_GPU_EXPORT void __tslang_gpu_array_write_part(void *handle, TsArray *host, int32_t elementSize, int64_t at,
+                                                     int64_t from, int64_t count)
+{
+    // (as for the whole: the launches before it finish first)
+    gpuWait();
+    GpuArray *array = gpuArrayCheck(handle, "gpuWrite");
+    if (!host || (size_t)elementSize != array->elementSize)
+    {
+        fprintf(stderr, "tslang gpu: gpuWrite was given %s\n", host ? "an array of other elements" : "no array");
+        exit(1);
+    }
+    int64_t length = (int64_t)host->length, room = array->length;
+    if (count == GPU_ARRAY_REST && from >= 0 && from <= length)
+        count = length - from;
+    // (no sums: they could overflow)
+    if (from < 0 || from > length || count < 0 || count > length - from)
+    {
+        fprintf(stderr, "tslang gpu: gpuWrite of %lld elements from element %lld on of an array of %lld\n",
+                count == GPU_ARRAY_REST ? 0LL : (long long)count, (long long)from, (long long)length);
+        exit(1);
+    }
+    if (at < 0 || at > room || count > room - at)
+    {
+        fprintf(stderr, "tslang gpu: gpuWrite of %lld elements to element %lld on of a GpuArray of %lld\n",
+                (long long)count, (long long)at, (long long)room);
+        exit(1);
+    }
+    if (count == 0)
+        return;
+
+    double start = gpuProfile() ? gpuNow() : 0;
+    size_t size = array->elementSize, bytes = (size_t)count * size;
+    GpuDriver *driver = array->driver;
+    GPU(driver, driver->toDevice(array->data + (size_t)at * size, (const char *)host->data + (size_t)from * size, bytes),
+        "copying to the device");
+    if (gpuProfile())
+    {
+        double took = gpuNow() - start;
+        gpuProfileAdd("(gpuWrite)", 0, took, (double)bytes, 0, 0, 0);
+        if (gpuProfileLines())
+            fprintf(stderr, "tslang gpu: gpuWrite of %lld of %lld: %.3f ms (%.1f MB)\n", (long long)count,
+                    (long long)room, took, bytes / 1e6);
+    }
+}
+
 TSLANG_GPU_EXPORT void __tslang_gpu_array_free(void *handle)
 {
     gpuWait();

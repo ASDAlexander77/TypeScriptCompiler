@@ -116,6 +116,8 @@ extern "C" void *__tslang_gpu_array_new(const void *images, int32_t imageCount, 
                                         int32_t elementSize, const void *collector);
 extern "C" void __tslang_gpu_array_read(void *array, void *host, int32_t elementSize);
 extern "C" void __tslang_gpu_array_write(void *array, void *host, int32_t elementSize);
+extern "C" void __tslang_gpu_array_write_part(void *array, void *host, int32_t elementSize, int64_t at, int64_t from,
+                                              int64_t count);
 extern "C" void __tslang_gpu_array_free(void *array);
 extern "C" void __tslang_gpu_array_back(void *array);
 extern "C" int64_t __tslang_gpu_array_length(void *array);
@@ -1373,6 +1375,8 @@ static std::unique_ptr<llvm::orc::LLJIT> createJit(llvm::orc::JITTargetMachineBu
             llvm::orc::ExecutorAddr::fromPtr(&__tslang_gpu_array_read), llvm::JITSymbolFlags::Exported};
         dynamicLibrarySymbols[interner("__tslang_gpu_array_write")] = {
             llvm::orc::ExecutorAddr::fromPtr(&__tslang_gpu_array_write), llvm::JITSymbolFlags::Exported};
+        dynamicLibrarySymbols[interner("__tslang_gpu_array_write_part")] = {
+            llvm::orc::ExecutorAddr::fromPtr(&__tslang_gpu_array_write_part), llvm::JITSymbolFlags::Exported};
         dynamicLibrarySymbols[interner("__tslang_gpu_array_free")] = {
             llvm::orc::ExecutorAddr::fromPtr(&__tslang_gpu_array_free), llvm::JITSymbolFlags::Exported};
         dynamicLibrarySymbols[interner("__tslang_gpu_array_back")] = {
