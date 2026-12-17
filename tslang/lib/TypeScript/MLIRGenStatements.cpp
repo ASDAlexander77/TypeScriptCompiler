@@ -782,6 +782,8 @@ namespace mlirgen
                 return mlirGenReturnValue(loc(body), resultValue, false, genContext);
             }
 
+            // (and a body of no value, `({ user }) => print(user)`, as well, #1770)
+            releaseConciseBodySlots(loc(body), genContext);
             builder.create<mlir_ts::ReturnOp>(loc(body));
             return mlir::success();
         }
