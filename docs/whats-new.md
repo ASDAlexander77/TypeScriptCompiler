@@ -35,8 +35,9 @@
 - `ap({ add: a => a * 2 })` of an `ap` declared further down that takes an interface gave garbage (#1723).
 - `s.match(re)` and `s.matchAll(re)` give a match with `index`, `input` and `groups`, as `RegExp.exec` gives its `index` (#1706; with the next default library).
   It is an array of strings as before: `m[1]`, `m.length`, loops, patterns, `m.map(f)`, `m || []`, and a `string[]` made of it where one is expected. Of a global `match`, `index` is -1.
-- `Array.isArray(x) ? x.map(f) : 0` of an `unknown` or an `any` threw "called is not a function"; so do still the methods that change the array (`x.push(v)`). `x as any[]` of
-  an array of numbers or strings crashed when read: it is a new array now, so what is pushed to it is not in `x` (#1707). Not under `-mm=own`.
+- `Array.isArray(x) ? x.map(f) : 0` of an `unknown` or an `any` threw "called is not a function". The methods that change the array (`x.push(v)`, `x.sort()`) change the one
+  `x` holds; what `sort`, `reverse` and `fill` give is a copy of it. `x.length = n` drops the elements past n. `x as any[]` of an array of numbers or strings crashed when read:
+  it is a new array now, so what is pushed to it is not in `x` (#1707). Not under `-mm=own`.
 - `structuredClone(x)` of objects, arrays, tuples, `Map`, `Set`, `Date` and `Record`s. Refused of a class's object, a function and an `any`; a value that holds itself is copied without an end (#1718).
 - `xs.reduce((a, b) => a + b, 0)` over fractions gives their sum: the 0 made the result an integer, with no warning. A type
   parameter known from an integer literal alone is a `number` where the callback gives one (#1672).

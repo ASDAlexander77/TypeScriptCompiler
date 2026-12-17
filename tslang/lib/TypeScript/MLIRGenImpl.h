@@ -25872,6 +25872,7 @@ class MLIRGenImpl
     mlir::Value ensureSourceHelper(mlir::Location location, StringRef helperName, StringRef source,
         const GenContext &genContext);
 
+    std::optional<ValueOrLogicalResult> mlirGenAnyArrayChange(mlir::Location location, CallExpression callExpression, const GenContext &genContext);
     ValueOrLogicalResult mlirGenStructuredClone(mlir::Location location, mlir::Value value, const GenContext &genContext);
     ValueOrLogicalResult callInspectHelper(mlir::Location location, StringRef helperName, StringRef source,
         ArrayRef<mlir::Value> values, const GenContext &genContext);

@@ -9491,7 +9491,13 @@ namespace mlirgen
                   "return undefined;\n"
                   "}\n"
                   "if (kt == \"string\" && <string>key == \"length\") {\n"
-                  "if (op == " + set + ") " + throwTypeErrorSource("the length of an array can't be written through a value of type any") + "\n"
+                  // (a smaller length drops the elements past it)
+                  "if (op == " + set + ") {\n"
+                  "const n = <number>value;\n"
+                  "if (!(n >= 0 && n <= a.length && n % 1 == 0)) " + throwTypeErrorSource("the length of an array can't be made greater through a value of type any") + "\n"
+                  "while (a.length > n) a.pop();\n"
+                  "return undefined;\n"
+                  "}\n"
                   "return op == " + has + " ? <any>true : <any>a.length;\n"
                   "}\n" +
                   notThere +
