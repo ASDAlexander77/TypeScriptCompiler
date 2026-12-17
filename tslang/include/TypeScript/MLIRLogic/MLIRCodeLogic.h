@@ -874,13 +874,18 @@ class MLIRCustomMethods
             }
 
             // an element taken out of one array and put into another (`b.push(a.pop())`): the element itself, which is
-            // zeroed when there was none, as the cast gives it. Through the optional, -mm=own saw two owners of it
+            // zeroed when there was none, as the cast gives it. Through the optional, -mm=own saw two owners of it.
+            // Not one a `const` names (`const n = q.shift()!; o.push(n); n`), read after this too: the optional it is was
+            // erased here, and `n` read whatever took its place (#1698)
             if (auto optionalOp = value.getDefiningOp<mlir_ts::OptionalValueOp>();
                 optionalOp && optionalOp.getIn().getType() == type
+                && !optionalOp->hasAttr(OWNED_RESULT_NAMED_ATTR_NAME)
                 && mlir::isa_and_nonnull<mlir_ts::ArrayPopOp, mlir_ts::ArrayShiftOp>(optionalOp.getIn().getDefiningOp()))
             {
                 castedValues.push_back(optionalOp.getIn());
-                if (value.use_empty())
+                // (only a counted value is marked as named)
+                if (value.use_empty() && compileOptions.tracksOwnership()
+                    && MLIRTypeHelper(builder.getContext(), compileOptions).ownsHeapMemory(location, value.getType()))
                 {
                     optionalOp.erase();
                 }

@@ -3014,6 +3014,29 @@ namespace mlirgen
         return mlir::success();
     }
 
+    bool MLIRGenImpl::isOptionalField(mlir::Type type, StringRef key)
+    {
+        if (auto objectType = dyn_cast<mlir_ts::ObjectType>(type))
+        {
+            type = objectType.getStorageType();
+        }
+
+        ArrayRef<mlir_ts::FieldInfo> fields;
+        if (auto tupleType = dyn_cast<mlir_ts::TupleType>(type))
+        {
+            fields = tupleType.getFields();
+        }
+        else if (auto storageType = dyn_cast<mlir_ts::ObjectStorageType>(type))
+        {
+            fields = storageType.getFields();
+        }
+
+        return llvm::any_of(fields, [&](const mlir_ts::FieldInfo &field) {
+            auto name = dyn_cast_or_null<mlir::StringAttr>(field.id);
+            return name && name.getValue() == key && isa<mlir_ts::OptionalType>(field.type);
+        });
+    }
+
     // The keys `for...in` walks in a value of an object literal's or a tuple's type, in field order: a field's
     // name, an unnamed field's position ("0", "1", ...) and an accessor's name once for its get_/set_ pair.
     // False when the type has no fields known at compile time.
@@ -3169,6 +3192,33 @@ namespace mlirgen
             return mlir::success();
         }
 
+        // a dictionary that may be missing, read from another (`for (const m in g["a"])`): `const d = g["a"]; if (d !==
+        // undefined) for (const m in d) ...`; a missing one has no keys (#1699)
+        if (auto optionalType = dyn_cast_or_null<mlir_ts::OptionalType>(iteratedType);
+            optionalType && dictionaryClassInfoOf(optionalType.getElementType(), genContext)
+            && forInStatementAST->expression != SyntaxKind::Identifier)
+        {
+            auto placed = [&](auto made) {
+                made->pos = forInStatementAST->expression->pos;
+                made->_end = forInStatementAST->expression->_end;
+                return made;
+            };
+            auto dictionaryName = placed(nf.createIdentifier(S(".dictionary")));
+            NodeArray<VariableDeclaration> declarations;
+            declarations.push_back(placed(nf.createVariableDeclaration(dictionaryName, undefined, undefined, forInStatementAST->expression)));
+            auto overDictionary = nf.createForInStatement(forInStatementAST->initializer, dictionaryName, forInStatementAST->statement);
+            overDictionary->pos = forInStatementAST->pos;
+            overDictionary->_end = forInStatementAST->_end;
+            overDictionary->parent = forInStatementAST->parent;
+            auto isThere = placed(nf.createBinaryExpression(dictionaryName, nf.createToken(SyntaxKind::ExclamationEqualsEqualsToken),
+                                                            nf.createIdentifier(S(UNDEFINED_NAME))));
+            NodeArray<ts::Statement> statements;
+            statements.push_back(placed(nf.createVariableStatement(
+                undefined, placed(nf.createVariableDeclarationList(declarations, NodeFlags::Const)))));
+            statements.push_back(placed(nf.createIfStatement(isThere, overDictionary, undefined)));
+            return mlirGen(placed(nf.createBlock(statements)), genContext);
+        }
+
         // An `any` holds a value whose keys are known only at run time: its keys adapter lists them
         // (ANY_KEYS_OP_KEYS), and the loop is `for (key of <those keys>) body`. The keys are read once, before the
         // first turn, as JavaScript reads them; the body reads `x[key]` through the adapter too.
@@ -3318,6 +3368,16 @@ namespace mlirgen
                 statements.push_back(forInStatementAST->statement);
                 auto isThisField = nf.createBinaryExpression(_i, nf.createToken(SyntaxKind::EqualsEqualsEqualsToken),
                                                              nf.createNumericLiteral(stows(std::to_string(index))));
+                // (`key?: T`: only where the object has it)
+                if (isOptionalField(iteratedType, fieldKeys[index]))
+                {
+                    isThisField = nf.createBinaryExpression(
+                        isThisField, nf.createToken(SyntaxKind::AmpersandAmpersandToken),
+                        nf.createBinaryExpression(
+                            nf.createElementAccessExpression(_o, nf.createStringLiteral(stows(fieldKeys[index]))),
+                            nf.createToken(SyntaxKind::ExclamationEqualsEqualsToken), nf.createIdentifier(S(UNDEFINED_NAME))));
+                }
+
                 auto fieldBlock = nf.createBlock(statements);
                 fieldBlock->internalFlags |= InternalFlags::ForInFieldCopy;
                 chain = nf.createIfStatement(isThisField, fieldBlock, chain);

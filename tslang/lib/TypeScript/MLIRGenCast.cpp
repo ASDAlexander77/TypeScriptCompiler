@@ -7520,7 +7520,7 @@ namespace mlirgen
             // (a tuple too, its box saying "tuple": `string | [string, string]`, read as a tuple is from a box)
             auto supported = isa<mlir_ts::NumberType, mlir_ts::BooleanType, mlir_ts::StringType, mlir_ts::BigIntType,
                                  mlir::IntegerType, mlir::FloatType, mlir_ts::ClassType, mlir_ts::NullType, mlir_ts::UndefinedType,
-                                 mlir_ts::TupleType>(member);
+                                 mlir_ts::TupleType, mlir_ts::InterfaceType>(member);
             // (and an object type, object-literal references: its box says "object", or "tuple" for a literal boxed as
             // a value, both read by castAnyToObjectOfTuple)
             auto objectMember = dyn_cast<mlir_ts::ObjectType>(member);
@@ -7560,6 +7560,10 @@ namespace mlirgen
             std::stable_partition(members.begin(), members.end(), [&](auto &member) { return !isClass(member.first); });
         }
 
+        // an interface after them all (#1700): what is none of the others is read as it, as a plain cast to it reads the box
+        // (an object of a class that implements it)
+        std::stable_partition(members.begin(), members.end(), [](auto &member) { return !isa<mlir_ts::InterfaceType>(member.first); });
+
         if (members.empty() || isa<mlir_ts::NullType, mlir_ts::UndefinedType>(members.back().first))
         {
             return std::nullopt;
@@ -7585,6 +7589,12 @@ namespace mlirgen
             else if (isa<mlir_ts::TupleType>(member))
             {
                 auto result = castAnyToTuple(location, member, value, genContext);
+                EXIT_IF_FAILED_OR_NO_VALUE(result)
+                memberValue = V(result);
+            }
+            else if (isa<mlir_ts::InterfaceType>(member))
+            {
+                auto result = cast(location, member, value, genContext);
                 EXIT_IF_FAILED_OR_NO_VALUE(result)
                 memberValue = V(result);
             }

@@ -5167,6 +5167,20 @@ class MLIRGenImpl
             type = literalType.getElementType();
         }
 
+        // one of several numbers (`long | int`) is one: a string given for it was read as a number, with no error (#1687)
+        if (auto optionalType = dyn_cast<mlir_ts::OptionalType>(type);
+            optionalType && isa<mlir_ts::UnionType>(optionalType.getElementType()))
+        {
+            type = optionalType.getElementType();
+        }
+
+        if (auto unionType = dyn_cast<mlir_ts::UnionType>(type))
+        {
+            return llvm::all_of(unionType.getTypes(), [&](mlir::Type member) {
+                       return !isa<mlir_ts::UnionType>(member) && stringOrNumber(member) == StringOrNumber::Number; })
+                ? StringOrNumber::Number : StringOrNumber::Neither;
+        }
+
         // not a `char`: a byte, given a number (a buffer's element) as readily as made a string (`s[0]`)
         if (isa<mlir_ts::StringType>(type))
         {
@@ -8214,28 +8228,48 @@ class MLIRGenImpl
 
         auto kind = wstos(right.as<ts::StringLiteral>()->text);
         auto operand = stripParentheses(left.as<TypeOfExpression>()->expression);
-        if (operand != SyntaxKind::Identifier || (kind != "array" && kind != "tuple" && kind != "class"))
+        if (operand != SyntaxKind::Identifier
+            || !llvm::is_contained({"array", "tuple", "class", "object", "interface", "function", "string", "boolean", "number"}, kind))
         {
             return false;
         }
 
-        auto unionType = dyn_cast_or_null<mlir_ts::UnionType>(evaluate(operand, genContext));
-        if (!unionType)
+        // (or a type that may be undefined: the T a `value!` of `number | undefined` infers)
+        auto type = evaluate(operand, genContext);
+        auto optionalType = dyn_cast_or_null<mlir_ts::OptionalType>(type);
+        auto unionType = dyn_cast_or_null<mlir_ts::UnionType>(optionalType ? optionalType.getElementType() : type);
+        if (!unionType && !optionalType)
         {
             return false;
+        }
+
+        SmallVector<mlir::Type> members;
+        if (unionType)
+        {
+            llvm::append_range(members, unionType.getTypes());
+        }
+        else
+        {
+            members.push_back(optionalType.getElementType());
         }
 
         // (of members whose value says at run time what their type says; an object may say "tuple")
         TypeOfOpHelper toh(builder);
-        return llvm::all_of(unionType.getTypes(), [&](mlir::Type member) {
+        return llvm::all_of(members, [&](mlir::Type member) {
             if (isa<mlir_ts::ObjectType>(member))
             {
-                return kind != "tuple";
+                return kind == "array" || kind == "class";
             }
 
-            return (mth.isNumericType(member) ||
+            if ((kind == "object" || kind == "string" || kind == "number") && isTypeOfName(member, kind))
+            {
+                return false;
+            }
+
+            return (mth.isNumericType(member) || (!unionType && mth.isAnyFunctionType(member)) ||
                     isa<mlir_ts::StringType, mlir_ts::BooleanType, mlir_ts::NullType, mlir_ts::UndefinedType, mlir_ts::ArrayType,
-                        mlir_ts::ConstArrayType, mlir_ts::TupleType, mlir_ts::ConstTupleType, mlir_ts::ClassType>(member))
+                        mlir_ts::ConstArrayType, mlir_ts::TupleType, mlir_ts::ConstTupleType, mlir_ts::ClassType,
+                        mlir_ts::InterfaceType>(member))
                 && toh.typeOfAsString(member) != kind;
         });
     }
@@ -9251,6 +9285,9 @@ class MLIRGenImpl
 
     // the keys `for...in` walks in an object literal's or a tuple's type (MLIRGenStatements.cpp)
     static bool forInFieldKeys(mlir::Type type, SmallVector<std::string> &keys, bool withSymbols = false);
+    // a field `key?: T` of an object type: an object that was not given one has no such key (#1696). Its type says only that
+    // it may be undefined, so a `key: T | undefined` that is undefined is no key either, as among an `any`'s (anyKeysOfType)
+    static bool isOptionalField(mlir::Type type, StringRef key);
 
     // the name a field keyed by a `Symbol("s")` has: `Symbol(s)@<where>` (mlirGenSymbolCall)
     static bool isSymbolFieldName(StringRef name)
@@ -10989,6 +11026,16 @@ class MLIRGenImpl
             if (keyAttr && forInFieldKeys(rightExpressionValue.getType(), fieldKeys, true)
                 && llvm::is_contained(fieldKeys, keyAttr.getValue().str()))
             {
+                if (isOptionalField(rightExpressionValue.getType(), keyAttr.getValue()))
+                {
+                    auto member = mlirGenPropertyAccessExpression(location, rightExpressionValue, keyAttr.getValue(), genContext);
+                    EXIT_IF_FAILED_OR_NO_VALUE(member)
+                    if (isa<mlir_ts::OptionalType>(V(member).getType()))
+                    {
+                        return V(builder.create<mlir_ts::HasValueOp>(location, getBooleanType(), V(member)));
+                    }
+                }
+
                 return mlirGenBooleanValue(loc(binaryExpressionAST->right), true);
             }
 
@@ -11483,6 +11530,23 @@ class MLIRGenImpl
     ValueOrLogicalResult mlirGenInstanceOfLogic(BinaryExpression binaryExpressionAST, const GenContext &genContext)
     {
         auto location = loc(binaryExpressionAST);
+
+        // a dictionary (`Record<string, number>`) is an object of no class a program names, and known from the type: asked at
+        // run time, `.instanceOf` was an entry of it. The default library asks for its own, `x instanceof ObjectDictionary`
+        // (JSON.stringify), of any type (#1694)
+        if (binaryExpressionAST->right == SyntaxKind::Identifier)
+        {
+            auto className = MLIRHelper::getName(binaryExpressionAST->right.as<Identifier>());
+            auto leftType = evaluate(binaryExpressionAST->left, genContext);
+            auto isDictionary = leftType && dictionaryClassInfoOf(leftType, genContext);
+            auto asksDictionary = className == OBJECT_DICTIONARY_CLASS_NAME;
+            if (isDictionary || (asksDictionary && isa_and_nonnull<mlir_ts::ClassType>(leftType)))
+            {
+                auto resultLeft = mlirGen(binaryExpressionAST->left, genContext);
+                EXIT_IF_FAILED_OR_NO_VALUE(resultLeft)
+                return mlirGenBooleanValue(location, isDictionary && asksDictionary);
+            }
+        }
 
         // `x instanceof Object`, where `Object` is only a type here: true for an object of any kind, false for a
         // primitive, known from the type (the name failed with no error, so "failed statement" was all it said)
@@ -15306,6 +15370,67 @@ class MLIRGenImpl
     ValueOrLogicalResult binaryOpLogicForUnions(mlir::Location location, SyntaxKind opCode, mlir::Value leftExpressionValue,
         mlir::Value rightExpressionValue, const GenContext &genContext)
     {
+        // a union that may be undefined against another union (`a === b`, `number | string` and `number | string |
+        // undefined`): equal when neither is there, else compared when both are. The lowering has no comparison of two
+        // unions: it crashed (#1695)
+        auto taggedUnionOf = [&](mlir::Value value) {
+            auto unionType = value ? dyn_cast<mlir_ts::UnionType>(mth.stripOptionalType(value.getType())) : mlir_ts::UnionType();
+            mlir::Type baseType;
+            return unionType && mth.isUnionTypeNeedsTag(location, unionType, baseType) ? unionType : mlir_ts::UnionType();
+        };
+        auto isStrict = opCode == SyntaxKind::EqualsEqualsEqualsToken || opCode == SyntaxKind::ExclamationEqualsEqualsToken;
+        auto isEqual = opCode == SyntaxKind::EqualsEqualsToken || opCode == SyntaxKind::EqualsEqualsEqualsToken;
+        auto leftUnion = taggedUnionOf(leftExpressionValue);
+        auto rightUnion = leftUnion ? taggedUnionOf(rightExpressionValue) : mlir_ts::UnionType();
+        if (leftUnion && rightUnion
+            && (isStrict || isEqual || opCode == SyntaxKind::ExclamationEqualsToken)
+            && (isa<mlir_ts::OptionalType>(leftExpressionValue.getType()) || isa<mlir_ts::OptionalType>(rightExpressionValue.getType())))
+        {
+            // (loosely, null and undefined are equal)
+            auto holdsNull = [](mlir_ts::UnionType unionType) {
+                return llvm::any_of(unionType.getTypes(), [](mlir::Type member) { return isa<mlir_ts::NullType>(member); });
+            };
+            if (!isStrict && (holdsNull(leftUnion) || holdsNull(rightUnion)))
+            {
+                emitError(location) << "'==' of '" << to_print(leftExpressionValue.getType()) << "' and '"
+                                    << to_print(rightExpressionValue.getType()) << "' is not supported, both may be null or undefined: use '==='";
+                return mlir::failure();
+            }
+
+            auto isThere = [&](mlir::Value value) -> mlir::Value {
+                return isa<mlir_ts::OptionalType>(value.getType())
+                    ? builder.create<mlir_ts::HasValueOp>(location, getBooleanType(), value).getResult()
+                    : builder.create<mlir_ts::ConstantOp>(location, getBooleanType(), builder.getBoolAttr(true)).getResult();
+            };
+            auto held = [&](mlir::Value value) -> mlir::Value {
+                auto optionalType = dyn_cast<mlir_ts::OptionalType>(value.getType());
+                return optionalType ? builder.create<mlir_ts::ValueOp>(location, optionalType.getElementType(), value).getResult() : value;
+            };
+            auto logical = [&](SyntaxKind op, mlir::Value left, mlir::Value right) -> mlir::Value {
+                return builder.create<mlir_ts::LogicalBinaryOp>(location, getBooleanType(), builder.getI32IntegerAttr((int)op), left, right);
+            };
+
+            auto leftThere = isThere(leftExpressionValue);
+            auto rightThere = isThere(rightExpressionValue);
+            auto ifOp = builder.create<mlir_ts::IfOp>(location, mlir::TypeRange{getBooleanType()},
+                                                      logical(SyntaxKind::AmpersandAmpersandToken, leftThere, rightThere), true);
+            {
+                mlir::OpBuilder::InsertionGuard guard(builder);
+                builder.setInsertionPointToStart(&ifOp.getThenRegion().front());
+                auto compared = binaryOpLogicForUnions(location, opCode, held(leftExpressionValue), held(rightExpressionValue), genContext);
+                EXIT_IF_FAILED_OR_NO_VALUE(compared)
+                CAST_A(answer, location, getBooleanType(), V(compared), genContext);
+                builder.create<mlir_ts::ResultOp>(location, mlir::ValueRange{answer});
+
+                // one of them is not there: equal when neither is
+                builder.setInsertionPointToStart(&ifOp.getElseRegion().front());
+                auto same = logical(isEqual ? SyntaxKind::EqualsEqualsToken : SyntaxKind::ExclamationEqualsToken, leftThere, rightThere);
+                builder.create<mlir_ts::ResultOp>(location, mlir::ValueRange{same});
+            }
+
+            return V(ifOp.getResult(0));
+        }
+
         if (leftExpressionValue && rightExpressionValue)
             if (auto leftUnionType = dyn_cast<mlir_ts::UnionType>(leftExpressionValue.getType()))
             {
@@ -16817,6 +16942,8 @@ class MLIRGenImpl
     ValueOrLogicalResult mlirGenElementAccess(mlir::Location location, mlir::Value expression, mlir::Value argumentExpression, bool isConditionalAccess, const GenContext &genContext);
     std::optional<ValueOrLogicalResult> mlirGenEnumRunTimeLookup(mlir::Location location, mlir_ts::EnumType enumType, mlir::Value key,
                                                                  const GenContext &genContext);
+
+    void convertersAsCallbacks(CallExpression callExpression, const GenContext &genContext);
 
     ValueOrLogicalResult mlirGen(CallExpression callExpression, const GenContext &genContext);
     void functionArgumentsTypeLiterals(mlir::Value funcResult, NodeArray<Expression> arguments,
@@ -19537,6 +19664,23 @@ class MLIRGenImpl
         genContext.allocateVarsInContextThis = false;
         genContext.allocateVarsOutsideOfOperation = false;
 
+        // inside an expression (`b && [...g()].length`, `c ? [...g()] : []`) the loop's own locals, the iterator and what
+        // its next() gave, do not reach the end of the function's scope: they are given back after the loop (it was
+        // "operand #0 does not dominate this use", #1686)
+        SmallVector<mlir::Value> loopOwnedVars;
+        auto insideExpression = false;
+        for (auto *parentOp = builder.getInsertionBlock()->getParentOp(); parentOp && !isa<mlir_ts::FuncOp>(parentOp);
+             parentOp = parentOp->getParentOp())
+        {
+            insideExpression |= parentOp->getNumResults() > 0;
+        }
+
+        if (insideExpression && genContext.ownedVars)
+        {
+            genContext.ownedVars = &loopOwnedVars;
+            genContext.allocateScopeOwnedVarsOutsideOfOperation = false;
+        }
+
         // register vals
         auto srcArrayVarDecl = std::make_shared<VariableDeclarationDOM>(".src_array", arraySrc.getType(), location);
         DECLARE(srcArrayVarDecl, arraySrc);
@@ -19570,7 +19714,10 @@ class MLIRGenImpl
 
         LLVM_DEBUG(printDebug(forOfStat););
 
-        return mlirGen(forOfStat, genContext);
+        auto result = mlirGen(forOfStat, genContext);
+        EXIT_IF_FAILED(result)
+        releaseScopeOwnedVars(location, loopOwnedVars);
+        return result;
     }
 
     enum class TypeData
@@ -20034,6 +20181,18 @@ class MLIRGenImpl
 
         noReceiverGenContext.arrayLiteralAsTuple = literalElement && arrayInfo.elementsAsTuples;
         recevierContext.setReceiverTo(noReceiverGenContext);
+
+        // an array literal spread in an array of tuples (`[...(some ? [["a", 1]] : []), ["b", 2]]` of `[string, number][]`)
+        // is an array of them: it was given the element's type, a tuple, as its own (#1697)
+        if (item == SyntaxKind::SpreadElement && arrayInfo.dataType == TypeData::Array && isa<mlir_ts::TupleType, mlir_ts::UnionType>(arrayInfo.arrayElementType)
+            && !mth.isGenericType(arrayInfo.arrayElementType))
+        {
+            auto spread = stripParentheses(item.as<SpreadElement>()->expression);
+            if (spread == SyntaxKind::ArrayLiteralExpression || spread == SyntaxKind::ConditionalExpression)
+            {
+                noReceiverGenContext.receiverType = getArrayType(arrayInfo.arrayElementType);
+            }
+        }
 
         auto result = mlirGen(item, noReceiverGenContext);
         EXIT_IF_FAILED_OR_NO_VALUE(result)

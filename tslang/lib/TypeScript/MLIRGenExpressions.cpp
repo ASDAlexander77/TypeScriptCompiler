@@ -2459,6 +2459,8 @@ namespace mlirgen
         NodeFactory nf(NodeFactoryFlags::None);
         // (field name, the value written to it)
         SmallVector<std::pair<std::string, Expression>> writes;
+        // the sources' `key?: T` fields, written only where the source has them: a Partial<T> put 0 in those it has not (#1688)
+        llvm::SmallPtrSet<void *, 4> optionalWrites;
         for (auto source : llvm::drop_begin(arguments))
         {
             if (source == SyntaxKind::ObjectLiteralExpression)
@@ -2512,8 +2514,13 @@ namespace mlirgen
                     return std::nullopt;
                 }
 
-                writes.push_back({id.getValue().str(),
-                                  nf.createPropertyAccessExpression(source, nf.createIdentifier(stows(id.getValue().str())))});
+                Expression read = nf.createPropertyAccessExpression(source, nf.createIdentifier(stows(id.getValue().str())));
+                if (isa<mlir_ts::OptionalType>(field.type))
+                {
+                    optionalWrites.insert(read.operator->());
+                }
+
+                writes.push_back({id.getValue().str(), read});
             }
         }
 
@@ -2524,6 +2531,22 @@ namespace mlirgen
                 nf.createToken(SyntaxKind::EqualsToken), value);
             assignment->pos = value->pos;
             assignment->_end = value->_end;
+            if (optionalWrites.contains(value.operator->()))
+            {
+                assignment->right = nf.createNonNullExpression(value);
+                auto isThere = nf.createBinaryExpression(value, nf.createToken(SyntaxKind::ExclamationEqualsEqualsToken),
+                                                         nf.createIdentifier(S(UNDEFINED_NAME)));
+                auto writeIfThere = nf.createIfStatement(isThere, nf.createExpressionStatement(assignment.as<Expression>()), undefined);
+                writeIfThere->pos = arguments.front()->pos;
+                writeIfThere->_end = arguments.front()->_end;
+                if (mlir::failed(mlirGen(writeIfThere, genContext)))
+                {
+                    return ValueOrLogicalResult(mlir::failure());
+                }
+
+                continue;
+            }
+
             auto result = mlirGen(assignment.as<Expression>(), genContext);
             if (mlir::failed(result))
             {
@@ -3339,26 +3362,43 @@ namespace mlirgen
         declare(location, varDecl, objectValue, genContext);
 
         NodeArray<Expression> elements;
+        SmallVector<Expression> reads;
         for (auto &key : keys)
         {
             auto keyLiteral = nf.createStringLiteral(stows(key));
-            auto read = nf.createElementAccessExpression(nf.createIdentifier(stows(objectName.str())),
-                                                         nf.createStringLiteral(stows(key)));
-            if (method == "keys")
+            auto readField = [&]() -> Expression {
+                return nf.createElementAccessExpression(nf.createIdentifier(stows(objectName.str())),
+                                                        nf.createStringLiteral(stows(key)));
+            };
+            // `key?: T`: only where the object has it, `...(o.key !== undefined ? ["key"] : [])` (#1696)
+            auto isOptional = isOptionalField(objectValue.getType(), key);
+            auto read = isOptional ? nf.createNonNullExpression(readField()).as<Expression>() : readField();
+            reads.push_back(read);
+            Expression element = keyLiteral;
+            if (method == "values")
             {
-                elements.push_back(keyLiteral);
+                element = read;
             }
-            else if (method == "values")
-            {
-                elements.push_back(read);
-            }
-            else
+            else if (method == "entries")
             {
                 NodeArray<Expression> pair;
                 pair.push_back(keyLiteral);
                 pair.push_back(read);
-                elements.push_back(nf.createArrayLiteralExpression(pair, false));
+                element = nf.createArrayLiteralExpression(pair, false);
             }
+
+            if (isOptional)
+            {
+                NodeArray<Expression> one;
+                one.push_back(element);
+                auto isThere = nf.createBinaryExpression(readField(), nf.createToken(SyntaxKind::ExclamationEqualsEqualsToken),
+                                                         nf.createIdentifier(S(UNDEFINED_NAME)));
+                element = nf.createSpreadElement(nf.createConditionalExpression(
+                    isThere, nf.createToken(SyntaxKind::QuestionToken), nf.createArrayLiteralExpression(one, false),
+                    nf.createToken(SyntaxKind::ColonToken), nf.createArrayLiteralExpression(NodeArray<Expression>(), false)));
+            }
+
+            elements.push_back(element);
         }
 
         auto arrayLiteral = nf.createArrayLiteralExpression(elements, false);
@@ -3367,16 +3407,23 @@ namespace mlirgen
         arrayLiteral->_end = argument->_end;
         GenContext arrayGenContext(genContext);
         arrayGenContext.receiverType = mlir::Type();
-        if (method == "entries" && !keys.empty())
+        auto anyOptional = llvm::any_of(keys, [&](StringRef key) { return isOptionalField(objectValue.getType(), key); });
+        if ((method == "entries" || (method == "values" && anyOptional)) && !keys.empty())
         {
-            // `[string, T][]`, T of every value: a pair made on its own is an array of keys and values both (#1609)
+            // `[string, T][]`, T of every value: a pair made on its own is an array of keys and values both (#1609). And `T[]`
+            // of the values, some of which are there or not: an array of each one's own otherwise
             SmallVector<mlir::Type> valueTypes;
-            for (auto element : elements)
+            for (auto [read, key] : llvm::zip(reads, keys))
             {
-                auto valueType = evaluate(element.as<ArrayLiteralExpression>()->elements[1], genContext);
+                auto valueType = evaluate(read, genContext);
                 if (!valueType)
                 {
                     return mlir::failure();
+                }
+
+                if (isOptionalField(objectValue.getType(), key))
+                {
+                    valueType = mth.stripOptionalType(valueType);
                 }
 
                 valueType = mth.wideStorageType(mth.stripLiteralType(valueType));
@@ -3388,7 +3435,7 @@ namespace mlirgen
 
             auto valueType = valueTypes.size() == 1 ? valueTypes.front() : mth.getUnionTypeWithMerge(location, valueTypes);
             SmallVector<mlir_ts::FieldInfo> pairFields{{mlir::Attribute(), getStringType(), false, mlir_ts::AccessLevel::Public}, {mlir::Attribute(), valueType, false, mlir_ts::AccessLevel::Public}};
-            arrayGenContext.receiverType = getArrayType(getTupleType(pairFields));
+            arrayGenContext.receiverType = getArrayType(method == "values" ? valueType : mlir::Type(getTupleType(pairFields)));
         }
 
         auto arrayResult = mlirGen(arrayLiteral.as<Expression>(), arrayGenContext);
@@ -3511,6 +3558,54 @@ namespace mlirgen
         return undefined;
     }
 
+    // `xs.map(String)`, `xs.map(Number)`, `xs.filter(Boolean)`: the library's class, which a call without `new` converts by,
+    // given where a function is taken. It is no function here ("failed to legalize operation 'ts.ClassRef'"), so it is given
+    // as `x => String(x)` (#1690). Only to the methods that take a callback of a value: elsewhere it may be wanted as a class.
+    void MLIRGenImpl::convertersAsCallbacks(CallExpression callExpression, const GenContext &genContext)
+    {
+        if (callExpression->expression != SyntaxKind::PropertyAccessExpression)
+        {
+            return;
+        }
+
+        auto method = MLIRHelper::getName(callExpression->expression.as<PropertyAccessExpression>()->name);
+        if (!llvm::is_contained({"map", "filter", "flatMap", "some", "every", "find", "findIndex", "findLast", "findLastIndex",
+                                 "from", "then"}, method))
+        {
+            return;
+        }
+
+        for (auto &argument : callExpression->arguments)
+        {
+            if (argument != SyntaxKind::Identifier)
+            {
+                continue;
+            }
+
+            auto name = MLIRHelper::getName(argument.as<Identifier>());
+            if (!llvm::is_contained({"String", "Number", "Boolean", "BigInt"}, name)
+                || !isa_and_nonnull<mlir_ts::ClassType>(evaluate(argument, genContext)))
+            {
+                continue;
+            }
+
+            NodeFactory nf(NodeFactoryFlags::None);
+            auto placed = [&](auto made) {
+                made->pos = argument->pos;
+                made->_end = argument->_end;
+                return made;
+            };
+
+            NodeArray<ParameterDeclaration> parameters;
+            parameters.push_back(placed(nf.createParameterDeclaration(undefined, undefined, placed(nf.createIdentifier(S(".converted"))))));
+            NodeArray<Expression> converted;
+            converted.push_back(placed(nf.createIdentifier(S(".converted"))));
+            auto call = placed(nf.createCallExpression(argument, undefined, converted));
+            argument = placed(nf.createArrowFunction(undefined, undefined, parameters, undefined,
+                                                     nf.createToken(SyntaxKind::EqualsGreaterThanToken), call)).template as<Expression>();
+        }
+    }
+
     ValueOrLogicalResult MLIRGenImpl::mlirGen(CallExpression callExpression, const GenContext &genContext)
     {
         auto location = loc(callExpression);
@@ -3540,6 +3635,8 @@ namespace mlirgen
         {
             return mlirGen(asTypeOf, genContext);
         }
+
+        convertersAsCallbacks(callExpression, genContext);
 
         auto callExpr = callExpression->expression.as<Expression>();
 
