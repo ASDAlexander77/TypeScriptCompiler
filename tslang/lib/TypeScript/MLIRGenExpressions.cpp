@@ -6743,7 +6743,13 @@ namespace mlirgen
 
                 auto stringsLiteral = nf.createArrayLiteralExpression(strings, false);
                 callArguments.push_back(stringsLiteral);
-                auto &rawTexts = templateRawTexts[static_cast<const void *>(stringsLiteral.operator->())];
+                // (known by the array's address only while the call is made: the array is freed after it, and an
+                // array made later at that address - the arguments of a call of an `any` in the function's next pass -
+                // was taken for these strings, its elements read as string literals, and the compiler failed with
+                // bad_alloc, now and then)
+                auto stringsKey = static_cast<const void *>(stringsLiteral.operator->());
+                auto forgetStrings = llvm::make_scope_exit([&]() { templateRawTexts.erase(stringsKey); });
+                auto &rawTexts = templateRawTexts[stringsKey];
                 rawTexts.push_back(rawTextOf(templateExpressionAST->head ? templateExpressionAST->head.as<ts::TemplateLiteralLikeNode>()
                                                                          : templateExpressionAST.as<ts::TemplateLiteralLikeNode>()));
                 for (auto span : templateExpressionAST->templateSpans)

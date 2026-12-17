@@ -2238,6 +2238,12 @@ endforeach()
 # a string given to a union of literals of mixed kinds is the ordinary error (#1491)
 add_test(NAME test-compile-00-literal-union-assign-error COMMAND test-runner "${PROJECT_SOURCE_DIR}/test/tester/tests/00literal_union_assign_error.ts")
 set_tests_properties(test-compile-00-literal-union-assign-error PROPERTIES PASS_REGULAR_EXPRESSION "type 'string' is not assignable to type '\"a\" \\| 0'" FAIL_REGULAR_EXPRESSION "ts.Cast|Stack dump|Assertion failed")
+# the strings of a generic tag are not found again at the address of their freed array: a compile failed now and then
+add_test(NAME test-template-strings-address
+         COMMAND ${CMAKE_COMMAND}
+                 "-DTSLANG=$<TARGET_FILE:tslang>"
+                 "-DSOURCE_DIR=${PROJECT_SOURCE_DIR}/test/tester/template-strings"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/template-strings-address.cmake")
 # a parameter property's default reads the parameters before it (#1494)
 foreach(mm gc rc none own)
     tslang_add_test(NAME test-compile-${mm}-00-param-property-default-reads-earlier COMMAND test-runner -mm=${mm} "${PROJECT_SOURCE_DIR}/test/tester/tests/00param_property_default_reads_earlier.ts")

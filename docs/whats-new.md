@@ -1,5 +1,7 @@
 # What's new
 
+- A function with a generic tag (`` id`text` ``) and a call of an `any` (`f(x => x)` with `f: any`) failed to compile now and
+  then, with no message: the call's arguments were taken for the tag's strings.
 - tslang's errors and warnings end with their number, `[tslang(20123)]`, and the VS Code extension shows them as
   `tslang(20123)`, apart from the `ts(N)` of VS Code's own checker. A parser message keeps tsc's number (`tslang(1005)`).
   The numbers are listed in [diagnostic-codes.md](diagnostic-codes.md).
