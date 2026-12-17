@@ -579,8 +579,9 @@ npuFree(weights);                     // the memory given back now
 
 What it saves is the copies, so it depends on how much a call computes with what it reads. A language model writing one
 token reads each weight once: [SmolLM2-135M](how/examples/npu-chat/README.md), 270 MB of weights, wrote a token in 22 to
-23 ms with its weights in `NpuArray`s and in 37 to 40 ms without, on the 285K (before groups were kept, above). `test/npu/npu_array.ts` compares every kind of
-call with the same call on `f16[]`s, bit for bit.
+23 ms with its weights in `NpuArray`s and in 37 to 40 ms without, on the 285K (before groups were kept, above). Its keys and values change by
+one token's part a call: as `f16[]`s a token took 17.0 to 18.4 ms, as `NpuArray`s written in part 16.1 to 16.7 ms (groups
+kept, six runs of each). `test/npu/npu_array.ts` compares every kind of call with the same call on `f16[]`s, bit for bit.
 
 ## Precision
 
