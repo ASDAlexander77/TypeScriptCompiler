@@ -103,7 +103,11 @@ function main() {
     z[1] = 20;
     z[3] = 40;
     assert(arr.length == 4 && arr[1] == 20 && arr[3] == 40 && z.length == 4, "an array");
-    assert(throws(() => { z.length = 1; }), "length");
+    assert(throws(() => { z.length = 10; }), "a greater length");
+    const cut = [1, 2, 3];
+    const c: any = cut;
+    c.length = 1;
+    assert(cut.length == 1 && cut[0] == 1, "a smaller length");
     assert(throws(() => { z[10] = 1; }), "far past its end");
     assert(throws(() => { z[0] = "a"; }), "a string for a number element");
 
